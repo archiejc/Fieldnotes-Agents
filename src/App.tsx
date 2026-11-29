@@ -14,10 +14,8 @@ import {
 } from './domain/data';
 import {
   addCustomNoteSource,
-  addEntityType,
   addManualRelation,
   addPresetSource,
-  addRelationType,
   applyCurateFilters,
   applyOntologyLens,
   applySliceFocusCluster,
@@ -30,9 +28,7 @@ import {
   generateArtifactFromKG,
   getActiveStageNudge,
   jumpToCuratedSlice,
-  removeEntityType,
   resetCurateFilters,
-  resetToColdStart,
   reviewRelation,
   sendAgentMessage,
   updateOrMergeNode,
@@ -49,6 +45,11 @@ import { AddSourceModal } from './components/AddSourceModal';
 
 export default function App() {
   const [state, setState] = useState<StudioState>(() => createInitialStudioState());
+  const [agentPrefill, setAgentPrefill] = useState<{
+    context: string;
+    prompt: string;
+    nonce: number;
+  } | null>(null);
 
   // Global keyboard shortcuts: [Esc] close overlays, [← / →] move between the 3 calm stages
   useEffect(() => {
@@ -313,47 +314,22 @@ export default function App() {
                 activeSliceTheme={state.activeSliceTheme}
                 focusedSliceCount={focusedSliceCount}
                 totalSliceCount={state.slices.length}
-                schemaVersion={state.schemaVersion}
                 sources={state.sources}
+                slices={state.slices}
                 entityTypes={state.entityTypes}
                 relationTypes={state.relationTypes}
                 previewGraph={previewGraph}
-                stageNudge={stageNudge}
-                onTriggerAgentAction={handleAgentAction}
-                onDismissNudge={(id) => setState((prev) => dismissStageNudge(prev, id))}
-                onResetColdStart={() => setState((prev) => resetToColdStart(prev))}
                 onApplyLens={(lensId) =>
                   setState((prev) => applyOntologyLens(prev, lensId))
                 }
-                onSelectTheme={(themeId) =>
-                  setState((prev) => applySliceFocusCluster(prev, themeId))
-                }
-                onAddEntityType={(name, color, desc) => {
-                  const res = addEntityType(state, name, color, desc);
-                  if (!res.error) setState(res.state);
-                  return res.error;
+                onAskNewLens={(contextSummary, starterPrompt) => {
+                  setAgentPrefill({
+                    context: contextSummary,
+                    prompt: starterPrompt,
+                    nonce: Date.now(),
+                  });
+                  setState((prev) => ({ ...prev, agentDrawerOpen: true }));
                 }}
-                onRemoveEntityType={(id) => setState((prev) => removeEntityType(prev, id))}
-                onAddRelationType={(name, fromId, toId, desc) => {
-                  const res = addRelationType(state, name, fromId, toId, desc);
-                  if (!res.error) setState(res.state);
-                  return res.error;
-                }}
-                onInspectInStudio={(itemId) =>
-                  setState((prev) => ({
-                    ...prev,
-                    stage: 'studio',
-                    includeSuggestedInGraph: true,
-                    selectedGraphItemId: itemId,
-                    generatedArtifact: generateArtifactFromKG(prev, prev.activeArtifactKind),
-                  }))
-                }
-                onAskAgentAboutOntology={(prompt) =>
-                  setState((prev) => ({
-                    ...sendAgentMessage(prev, prompt),
-                    agentDrawerOpen: true,
-                  }))
-                }
                 onProceedToStudio={() =>
                   setState((prev) => ({
                     ...prev,
@@ -373,6 +349,7 @@ export default function App() {
                 relationTypes={state.relationTypes}
                 selectedItemId={state.selectedGraphItemId}
                 includeSuggested={state.includeSuggestedInGraph}
+                totalPendingLeadCount={pendingLeadCount}
                 activeArtifactKind={state.activeArtifactKind}
                 customSynthesisPrompt={state.customSynthesisPrompt}
                 artifact={state.generatedArtifact}
@@ -383,10 +360,10 @@ export default function App() {
                 onSelectGraphItem={(id) =>
                   setState((prev) => ({ ...prev, selectedGraphItemId: id }))
                 }
-                onToggleIncludeSuggested={() =>
+                onSetIncludeSuggested={(show) =>
                   setState((prev) => ({
                     ...prev,
-                    includeSuggestedInGraph: !prev.includeSuggestedInGraph,
+                    includeSuggestedInGraph: show,
                   }))
                 }
                 onApproveLead={(relId) =>
@@ -463,6 +440,10 @@ export default function App() {
         stage={state.stage}
         messages={state.agentMessages}
         open={state.agentDrawerOpen}
+        prefillContext={agentPrefill?.context ?? null}
+        prefillPrompt={agentPrefill?.prompt ?? null}
+        prefillNonce={agentPrefill?.nonce}
+        onClearPrefill={() => setAgentPrefill(null)}
         onClose={() => setState((prev) => ({ ...prev, agentDrawerOpen: false }))}
         onSendMessage={(prompt) => setState((prev) => sendAgentMessage(prev, prompt))}
         onTriggerAction={handleAgentAction}

@@ -9,7 +9,6 @@ import {
   Compass,
   Copy,
   Download,
-  Eye,
   FileText,
   Image as ImageIcon,
   Link2,
@@ -18,8 +17,8 @@ import {
   Pencil,
   Play,
   Plus,
+  ShieldCheck,
   Sparkles,
-  Volume2,
   X,
 } from 'lucide-react';
 import {
@@ -32,6 +31,7 @@ import {
   type OntologyEntityType,
   type OntologyRelationType,
   type ProjectSource,
+  type SourceModality,
 } from '../domain/data';
 import type {
   DerivedKnowledgeGraph,
@@ -39,6 +39,7 @@ import type {
   GeneratedArtifact,
   StageNudge,
 } from '../domain/workspace';
+import { MODALITY_BAR_STYLE } from './SliceDistributionChart';
 import { StageNudgeBar } from './StageNudgeBar';
 
 interface GraphStudioStageProps {
@@ -49,6 +50,7 @@ interface GraphStudioStageProps {
   relationTypes: OntologyRelationType[];
   selectedItemId: string | null;
   includeSuggested: boolean;
+  totalPendingLeadCount: number;
   activeArtifactKind: ArtifactKind;
   customSynthesisPrompt: string;
   artifact: GeneratedArtifact | null;
@@ -57,7 +59,7 @@ interface GraphStudioStageProps {
   onTriggerAgentAction: (action: AgentActionChip) => void;
   onDismissNudge: (nudgeId: string) => void;
   onSelectGraphItem: (id: string) => void;
-  onToggleIncludeSuggested: () => void;
+  onSetIncludeSuggested: (show: boolean) => void;
   onApproveLead: (relId: string) => void;
   onApproveAllLeads: () => void;
   onDismissRelation: (relId: string) => void;
@@ -89,6 +91,35 @@ const FIXED_COORDS: Record<string, { x: number; y: number }> = {
   'node-relay-r04': { x: 470, y: 405 },
 };
 
+const MODALITY_HEX: Record<SourceModality, string> = {
+  document: '#007AFF',
+  audio: '#FF9500',
+  image: '#34C759',
+  video: '#30B0C7',
+};
+
+const MODALITY_ORDER: ReadonlyArray<SourceModality> = [
+  'document',
+  'audio',
+  'image',
+  'video',
+];
+
+const QUICK_SYNTHESIS_PROMPTS: ReadonlyArray<{ label: string; prompt: string }> = [
+  { label: 'Timeline', prompt: 'Draft a chronological timeline' },
+  { label: 'Stakeholder memo', prompt: 'Write a concise stakeholder memo' },
+  { label: 'Contradiction brief', prompt: 'Summarize the maintenance contradiction' },
+];
+
+function compactEntityName(name: string): string {
+  return name
+    .replace(/^Post-Repair\s+/i, '')
+    .replace(/^Work Order\s+/i, '')
+    .replace(/^Wall Relay Cabinet\s+/i, '')
+    .replace(/^Resident\s+/i, '')
+    .trim();
+}
+
 export function GraphStudioStage({
   graph,
   sources,
@@ -97,6 +128,7 @@ export function GraphStudioStage({
   relationTypes,
   selectedItemId,
   includeSuggested,
+  totalPendingLeadCount,
   activeArtifactKind,
   customSynthesisPrompt,
   artifact,
@@ -105,7 +137,7 @@ export function GraphStudioStage({
   onTriggerAgentAction,
   onDismissNudge,
   onSelectGraphItem,
-  onToggleIncludeSuggested,
+  onSetIncludeSuggested,
   onApproveLead,
   onApproveAllLeads,
   onDismissRelation,
@@ -142,7 +174,7 @@ export function GraphStudioStage({
   const [mergeTargetId, setMergeTargetId] = useState('');
   const [editNodeError, setEditNodeError] = useState<string | null>(null);
 
-  // Inline audio playback inside Dossier
+  // Inline audio/video playback inside Dossier
   const [playingSliceId, setPlayingSliceId] = useState<string | null>(null);
   const [playheadSec, setPlayheadSec] = useState(0);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -183,6 +215,13 @@ export function GraphStudioStage({
 
   const selectedNode = graph.nodes.find((n) => n.id === effectiveSelectedId) ?? null;
   const selectedEdge = graph.edges.find((e) => e.id === effectiveSelectedId) ?? null;
+
+  const connectedEdgesForSelectedNode = useMemo(() => {
+    if (!selectedNode) return [];
+    return graph.edges.filter(
+      (e) => e.fromNodeId === selectedNode.id || e.toNodeId === selectedNode.id,
+    );
+  }, [graph.edges, selectedNode]);
 
   useEffect(() => {
     setEditingNodeId(null);
@@ -351,15 +390,26 @@ export function GraphStudioStage({
     URL.revokeObjectURL(url);
   };
 
-  // Compact click-to-expand inline slice provenance card
+  // Compact click-to-expand inline slice provenance card (matching Curate media grammar)
   const renderCompactSliceCard = (sl: DataSlice) => {
     const src = sourceMap.get(sl.sourceId);
-    const isAudio = src?.modality === 'audio' && sl.audioRangeSec;
-    const isVideo = src?.modality === 'video' && sl.videoRangeSec;
-    const isImage = src?.modality === 'image' && src.imageUrl;
+    const mod: SourceModality = src?.modality ?? 'document';
+    const isAudio = mod === 'audio' && sl.audioRangeSec;
+    const isVideo = mod === 'video' && sl.videoRangeSec;
+    const isImage = mod === 'image' && src?.imageUrl;
     const isPlaying = playingSliceId === sl.id;
     const isExp = expandedDossierSliceId === sl.id;
     const clipRange = sl.audioRangeSec ?? sl.videoRangeSec;
+    const progressPct =
+      clipRange && isPlaying && clipRange[1] > clipRange[0]
+        ? Math.min(
+            100,
+            Math.max(
+              0,
+              ((playheadSec - clipRange[0]) / (clipRange[1] - clipRange[0])) * 100,
+            ),
+          )
+        : 0;
     const region =
       isImage && sl.regionId
         ? src.regions?.find((r) => r.id === sl.regionId) ?? null
@@ -378,6 +428,10 @@ export function GraphStudioStage({
             className="flex-1 min-w-0 text-left space-y-0.5 cursor-pointer group"
           >
             <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--ink-muted)]">
+              <span
+                aria-hidden="true"
+                className={`w-2 h-2 rounded-full shrink-0 ${MODALITY_BAR_STYLE[mod].fillClass}`}
+              />
               <span className="truncate">{formatSliceSpot(sl, src)}</span>
             </div>
             <p className="text-[12.5px] font-medium text-[var(--ink)] group-hover:text-[var(--accent)] truncate">
@@ -409,8 +463,8 @@ export function GraphStudioStage({
           </button>
         </div>
 
-        {/* Visual Media (Photo crop / Video keyframe / Audio play) */}
-        {(isImage || (isVideo && src.imageUrl)) && (
+        {/* Visual Media (Photo crop / Video keyframe) */}
+        {(isImage || (isVideo && src?.imageUrl)) && src && (
           <div className="relative rounded-lg overflow-hidden bg-[#1D1D1F] max-h-[104px]">
             {!failedImages[src.id] ? (
               <img
@@ -440,15 +494,18 @@ export function GraphStudioStage({
               />
             )}
             {isVideo && (
-              <span className="absolute top-1.5 left-1.5 text-[11px] font-medium px-2 py-0.5 rounded bg-black/75 text-white">
-                Video · {sl.locator}
+              <span className="absolute top-1.5 left-1.5 text-[11px] font-medium px-2 py-0.5 rounded bg-black/75 text-white tabular-nums">
+                {isPlaying && clipRange
+                  ? `${formatTime(playheadSec)} / ${formatTime(clipRange[1])}`
+                  : `Video · ${sl.locator}`}
               </span>
             )}
           </div>
         )}
 
-        {(isAudio || isVideo) && clipRange && (
-          <div className="flex items-center gap-2 rounded-lg bg-[var(--subtle)] px-2.5 py-1.5">
+        {/* Audio Waveform Scrubber / Video Progress Scrubber */}
+        {isAudio && clipRange && (
+          <div className="flex items-center gap-2.5 rounded-lg bg-[var(--subtle)] px-2.5 py-2">
             <button
               type="button"
               onClick={() => {
@@ -458,7 +515,7 @@ export function GraphStudioStage({
                   setPlayingSliceId(sl.id);
                 }
               }}
-              aria-label={`${isPlaying ? 'Pause' : 'Play'} ${sl.id}`}
+              aria-label={`${isPlaying ? 'Pause' : 'Play'} audio clip`}
               className="h-6 w-6 rounded-full bg-[var(--ink)] text-[var(--bg)] inline-flex items-center justify-center shrink-0 cursor-pointer"
             >
               {isPlaying ? (
@@ -467,16 +524,57 @@ export function GraphStudioStage({
                 <Play className="w-3 h-3 ml-0.5" aria-hidden="true" />
               )}
             </button>
-            <div className="flex-1 flex items-center justify-between font-mono text-[11px] tabular-nums text-[var(--ink-muted)]">
-              <span className="inline-flex items-center gap-1">
-                <Volume2 className="w-3 h-3" aria-hidden="true" />
-                <span>{isVideo ? 'Video Clip' : 'Audio Clip'}</span>
-              </span>
-              <span>
-                {formatTime(isPlaying ? playheadSec : clipRange[0])} /{' '}
-                {formatTime(clipRange[1])}
-              </span>
+            <div className="flex-1 flex items-center gap-0.5 h-5" aria-hidden="true">
+              {(src?.waveform ?? [34, 60, 44, 78, 52, 68, 84, 42, 62, 74, 48, 58, 70, 40, 56, 46]).map(
+                (amp, idx, arr) => {
+                  const lit = isPlaying && ((idx + 1) / arr.length) * 100 <= progressPct;
+                  return (
+                    <span
+                      key={idx}
+                      style={{ height: `${Math.max(22, amp)}%` }}
+                      className={`flex-1 rounded-full transition-colors ${
+                        lit ? 'bg-[var(--accent)]' : 'bg-[var(--ink-muted)]/35'
+                      }`}
+                    />
+                  );
+                },
+              )}
             </div>
+            <span className="font-mono text-[10.5px] tabular-nums text-[var(--ink-muted)] shrink-0">
+              {formatTime(isPlaying ? playheadSec : clipRange[0])}/{formatTime(clipRange[1])}
+            </span>
+          </div>
+        )}
+
+        {isVideo && clipRange && (
+          <div className="flex items-center gap-2.5 rounded-lg bg-[var(--subtle)] px-2.5 py-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                if (isPlaying) setPlayingSliceId(null);
+                else {
+                  setPlayheadSec(clipRange[0]);
+                  setPlayingSliceId(sl.id);
+                }
+              }}
+              aria-label={`${isPlaying ? 'Pause' : 'Play'} video clip`}
+              className="h-6 w-6 rounded-full bg-[var(--ink)] text-[var(--bg)] inline-flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              {isPlaying ? (
+                <Pause className="w-3 h-3" aria-hidden="true" />
+              ) : (
+                <Play className="w-3 h-3 ml-0.5" aria-hidden="true" />
+              )}
+            </button>
+            <div className="flex-1 h-1.5 rounded-full bg-[var(--bg)] overflow-hidden">
+              <div
+                style={{ width: `${isPlaying ? progressPct : 0}%` }}
+                className="h-full rounded-full bg-[var(--accent)] transition-all duration-300"
+              />
+            </div>
+            <span className="font-mono text-[10.5px] tabular-nums text-[var(--ink-muted)] shrink-0">
+              {formatTime(isPlaying ? playheadSec : clipRange[0])}/{formatTime(clipRange[1])}
+            </span>
           </div>
         )}
 
@@ -545,9 +643,9 @@ export function GraphStudioStage({
             >
               <Network className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Graph</span>
-              {pendingLeads.length > 0 && (
+              {totalPendingLeadCount > 0 && (
                 <span className="font-mono text-[10.5px] px-1.5 rounded-full bg-[#FF9500]/15 text-[#D97706] dark:text-[#FF9F0A]">
-                  {pendingLeads.length}
+                  {totalPendingLeadCount}
                 </span>
               )}
             </button>
@@ -570,6 +668,7 @@ export function GraphStudioStage({
 
         <span className="font-mono text-[12px] text-[var(--ink-muted)] tabular-nums">
           {graph.nodes.length} nodes · {verifiedEdgeCount} verified
+          {totalPendingLeadCount > 0 ? ` · ${totalPendingLeadCount} pending` : ''}
         </span>
       </div>
 
@@ -583,7 +682,7 @@ export function GraphStudioStage({
       {studioView === 'graph' ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           <article className="lg:col-span-8 rounded-2xl bg-[var(--surface)] border border-[var(--border)] overflow-hidden">
-            {/* Distinct Tinted Toolbar + High-Stakes Call Strip */}
+            {/* Distinct Tinted Toolbar + Human-Readable Pending Review Bar */}
             <div
               className={`px-4 py-3 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2 ${
                 includeSuggested && pendingLeads.length > 0
@@ -595,29 +694,30 @@ export function GraphStudioStage({
                 {includeSuggested && pendingLeads.length > 0 ? (
                   <>
                     <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#D97706] text-white font-mono text-[10.5px] font-bold uppercase tracking-[0.08em] mr-0.5">
-                      Call · {pendingLeads.length}
+                      Review · {pendingLeads.length}
                     </span>
                     {pendingLeads.map((lead) => {
                       const active = effectiveSelectedId === lead.id;
+                      const readableLead = `${compactEntityName(lead.fromName)} ${lead.relationLabel} ${compactEntityName(lead.toName)}`;
                       return (
                         <button
                           key={lead.id}
                           type="button"
                           onClick={() => onSelectGraphItem(lead.id)}
-                          className={`min-h-[28px] px-2.5 rounded-full border text-[11.5px] font-medium transition-colors cursor-pointer ${
+                          className={`min-h-[28px] px-2.5 rounded-full border text-[12px] font-medium transition-colors cursor-pointer ${
                             active
                               ? 'bg-[#D97706] text-white border-[#D97706] font-semibold'
                               : 'bg-[var(--surface-solid)] text-[var(--ink)] border-[#D97706]/45 hover:border-[#D97706]'
                           }`}
                         >
-                          {lead.relationName}
+                          {readableLead}
                         </button>
                       );
                     })}
                     <button
                       type="button"
                       onClick={onApproveAllLeads}
-                      className="min-h-[28px] px-2.5 rounded-full bg-[var(--accent)] text-white text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                      className="min-h-[28px] px-2.5 rounded-full bg-[var(--accent)] text-white text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
                     >
                       <CheckCheck className="w-3 h-3" aria-hidden="true" />
                       <span>Approve all</span>
@@ -625,12 +725,12 @@ export function GraphStudioStage({
                   </>
                 ) : (
                   <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[var(--ink)] text-[var(--bg)] font-mono text-[10.5px] font-bold uppercase tracking-[0.08em]">
-                    Graph
+                    {includeSuggested ? 'Graph' : 'Verified Only'}
                   </span>
                 )}
               </div>
 
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
                   disabled={graph.nodes.length < 2 || relationTypes.length === 0}
@@ -641,19 +741,37 @@ export function GraphStudioStage({
                   <span>+ Link</span>
                 </button>
 
-                <button
-                  type="button"
-                  aria-pressed={includeSuggested}
-                  onClick={onToggleIncludeSuggested}
-                  className={`min-h-[30px] px-3 rounded-full border text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer ${
-                    includeSuggested
-                      ? 'bg-[#FF9500]/10 border-[#FF9500]/40 text-[#D97706] dark:text-[#FF9F0A]'
-                      : 'bg-[var(--subtle)] border-[var(--border)] text-[var(--ink-muted)]'
-                  }`}
+                {/* Clear Segmented Switch: All | Verified */}
+                <div
+                  role="group"
+                  aria-label="Graph visibility"
+                  className="inline-flex p-0.5 rounded-full bg-[var(--bg)] border border-[var(--border)]"
                 >
-                  <Eye className="w-3 h-3" aria-hidden="true" />
-                  <span>{includeSuggested ? 'Leads' : 'Verified'}</span>
-                </button>
+                  <button
+                    type="button"
+                    aria-pressed={includeSuggested}
+                    onClick={() => onSetIncludeSuggested(true)}
+                    className={`min-h-[26px] px-2.5 rounded-full text-[11.5px] cursor-pointer transition-colors ${
+                      includeSuggested
+                        ? 'bg-[var(--ink)] text-[var(--bg)] font-semibold'
+                        : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
+                    }`}
+                  >
+                    All
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={!includeSuggested}
+                    onClick={() => onSetIncludeSuggested(false)}
+                    className={`min-h-[26px] px-2.5 rounded-full text-[11.5px] cursor-pointer transition-colors ${
+                      !includeSuggested
+                        ? 'bg-[var(--accent)] text-white font-semibold'
+                        : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
+                    }`}
+                  >
+                    Verified
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -676,14 +794,14 @@ export function GraphStudioStage({
                     ))}
                   </select>
                   <select
-                    aria-label="Relation predicate"
+                    aria-label="Relation verb"
                     value={linkRelType || relationTypes[0]?.id || ''}
                     onChange={(e) => setLinkRelType(e.target.value)}
-                    className="h-8 rounded-lg border border-[var(--border)] bg-[var(--surface-solid)] px-2 font-mono text-[11.5px] text-[var(--ink)]"
+                    className="h-8 rounded-lg border border-[var(--border)] bg-[var(--surface-solid)] px-2 text-[12px] text-[var(--ink)]"
                   >
                     {relationTypes.map((rt) => (
                       <option key={rt.id} value={rt.id}>
-                        {rt.name}
+                        {rt.label}
                       </option>
                     ))}
                   </select>
@@ -744,195 +862,238 @@ export function GraphStudioStage({
                 No active nodes.
               </div>
             ) : (
-              <svg
-                role="group"
-                aria-label="Interactive Knowledge Graph canvas"
-                viewBox="0 0 940 475"
-                className="block w-full h-auto min-h-[260px] bg-[var(--bg)] studio-dot-grid"
-              >
-                <defs>
-                  <marker
-                    id="kg-arrow-solid"
-                    viewBox="0 0 10 10"
-                    refX="9"
-                    refY="5"
-                    markerWidth="6"
-                    markerHeight="6"
-                    orient="auto-start-reverse"
-                  >
-                    <path d="M0 1 10 5 0 9z" className="fill-[#007AFF] dark:fill-[#0A84FF]" />
-                  </marker>
-                  <marker
-                    id="kg-arrow-dashed"
-                    viewBox="0 0 10 10"
-                    refX="9"
-                    refY="5"
-                    markerWidth="6"
-                    markerHeight="6"
-                    orient="auto-start-reverse"
-                  >
-                    <path d="M0 1 10 5 0 9z" fill="#FF9500" />
-                  </marker>
-                </defs>
-
-                {graph.edges.map((edge) => {
-                  const p1 = coords.get(edge.fromNodeId);
-                  const p2 = coords.get(edge.toNodeId);
-                  if (!p1 || !p2) return null;
-                  const dx = p2.x - p1.x;
-                  const dy = p2.y - p1.y;
-                  const scaleStart =
-                    1 / Math.max(Math.abs(dx) / 95, Math.abs(dy) / 33, 0.001);
-                  const scaleEnd =
-                    1 / Math.max(Math.abs(dx) / 100, Math.abs(dy) / 38, 0.001);
-                  const sx = p1.x + dx * scaleStart;
-                  const sy = p1.y + dy * scaleStart;
-                  const ex = p2.x - dx * scaleEnd;
-                  const ey = p2.y - dy * scaleEnd;
-                  const mx = (sx + ex) / 2;
-                  const my = (sy + ey) / 2;
-                  const labelText =
-                    edge.relationName.length > 16
-                      ? `${edge.relationName.slice(0, 15)}…`
-                      : edge.relationName;
-                  const pillW = Math.max(88, Math.round(labelText.length * 6.4 + 16));
-                  const isSelected = effectiveSelectedId === edge.id;
-                  const isSuggested = edge.status === 'suggested';
-
-                  return (
-                    <g
-                      key={edge.id}
-                      role="button"
-                      tabIndex={0}
-                      aria-label={`Relation ${edge.fromName} ${edge.relationName} ${edge.toName}`}
-                      onClick={() => onSelectGraphItem(edge.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          onSelectGraphItem(edge.id);
-                        }
-                      }}
-                      className="cursor-pointer outline-none"
+              <>
+                <svg
+                  role="group"
+                  aria-label="Interactive Knowledge Graph canvas"
+                  viewBox="0 0 940 475"
+                  className="block w-full h-auto min-h-[260px] bg-[var(--bg)] studio-dot-grid"
+                >
+                  <defs>
+                    <marker
+                      id="kg-arrow-solid"
+                      viewBox="0 0 10 10"
+                      refX="9"
+                      refY="5"
+                      markerWidth="6"
+                      markerHeight="6"
+                      orient="auto-start-reverse"
                     >
-                      <line x1={sx} y1={sy} x2={ex} y2={ey} stroke="transparent" strokeWidth={24} />
-                      <line
-                        x1={sx}
-                        y1={sy}
-                        x2={ex}
-                        y2={ey}
-                        strokeDasharray={isSuggested ? '5 4' : undefined}
-                        strokeWidth={isSelected ? 2.8 : 1.75}
-                        className={
-                          isSuggested
-                            ? 'stroke-[#FF9500]'
-                            : 'stroke-[#007AFF] dark:stroke-[#0A84FF]'
-                        }
-                        markerEnd={isSuggested ? 'url(#kg-arrow-dashed)' : 'url(#kg-arrow-solid)'}
-                      />
-                      <rect
-                        x={mx - pillW / 2}
-                        y={my - 11}
-                        width={pillW}
-                        height={22}
-                        rx={11}
-                        className={
-                          isSelected
-                            ? 'fill-[#1D1D1F] dark:fill-[#F5F5F7] stroke-[#1D1D1F]'
-                            : 'fill-white dark:fill-[#1C1C1E] stroke-[#E5E5EA] dark:stroke-[#38383A]'
-                        }
-                        strokeWidth={1.2}
-                      />
-                      <text
-                        x={mx}
-                        y={my + 3.5}
-                        textAnchor="middle"
-                        fontSize={9.5}
-                        fontWeight={600}
-                        className={`font-mono pointer-events-none ${
-                          isSelected
-                            ? 'fill-white dark:fill-[#000000]'
-                            : isSuggested
-                            ? 'fill-[#D97706] dark:fill-[#FF9F0A]'
-                            : 'fill-[#007AFF] dark:fill-[#0A84FF]'
-                        }`}
-                      >
-                        {labelText}
-                      </text>
-                    </g>
-                  );
-                })}
-
-                {graph.nodes.map((node) => {
-                  const pt = coords.get(node.id);
-                  if (!pt) return null;
-                  const isSelected = effectiveSelectedId === node.id;
-                  const color = ENTITY_COLOR_STYLES[node.color];
-                  const isGhostOnly = node.verifiedCount === 0;
-
-                  return (
-                    <g
-                      key={node.id}
-                      role="button"
-                      tabIndex={0}
-                      aria-label={`Entity ${node.name} (${node.entityTypeName})`}
-                      onClick={() => onSelectGraphItem(node.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          onSelectGraphItem(node.id);
-                        }
-                      }}
-                      className="cursor-pointer outline-none"
+                      <path d="M0 1 10 5 0 9z" className="fill-[#007AFF] dark:fill-[#0A84FF]" />
+                    </marker>
+                    <marker
+                      id="kg-arrow-dashed"
+                      viewBox="0 0 10 10"
+                      refX="9"
+                      refY="5"
+                      markerWidth="6"
+                      markerHeight="6"
+                      orient="auto-start-reverse"
                     >
-                      <rect
-                        x={pt.x - 93}
-                        y={pt.y - 31}
-                        width={186}
-                        height={62}
-                        rx={14}
-                        strokeDasharray={isGhostOnly ? '4 3' : undefined}
-                        strokeWidth={isSelected ? 2.6 : 1.5}
-                        stroke={isSelected ? '#007AFF' : color.strokeHex}
-                        className="fill-white dark:fill-[#1C1C1E]"
-                      />
-                      <circle cx={pt.x - 76} cy={pt.y - 11} r={4} fill={color.strokeHex} />
-                      <text
-                        x={pt.x - 66}
-                        y={pt.y - 7.5}
-                        fontSize={10}
-                        fontWeight={600}
-                        className="fill-[#6E6E73] dark:fill-[#98989D] pointer-events-none"
+                      <path d="M0 1 10 5 0 9z" fill="#FF9500" />
+                    </marker>
+                  </defs>
+
+                  {graph.edges.map((edge) => {
+                    const p1 = coords.get(edge.fromNodeId);
+                    const p2 = coords.get(edge.toNodeId);
+                    if (!p1 || !p2) return null;
+                    const dx = p2.x - p1.x;
+                    const dy = p2.y - p1.y;
+                    const scaleStart =
+                      1 / Math.max(Math.abs(dx) / 95, Math.abs(dy) / 34, 0.001);
+                    const scaleEnd =
+                      1 / Math.max(Math.abs(dx) / 100, Math.abs(dy) / 39, 0.001);
+                    const sx = p1.x + dx * scaleStart;
+                    const sy = p1.y + dy * scaleStart;
+                    const ex = p2.x - dx * scaleEnd;
+                    const ey = p2.y - dy * scaleEnd;
+                    const mx = (sx + ex) / 2;
+                    const my = (sy + ey) / 2;
+                    const labelText =
+                      edge.relationLabel.length > 18
+                        ? `${edge.relationLabel.slice(0, 17)}…`
+                        : edge.relationLabel;
+                    const pillW = Math.max(82, Math.round(labelText.length * 6.3 + 18));
+                    const isSelected = effectiveSelectedId === edge.id;
+                    const isSuggested = edge.status === 'suggested';
+
+                    return (
+                      <g
+                        key={edge.id}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`Relation ${edge.fromName} ${edge.relationLabel} ${edge.toName}`}
+                        onClick={() => onSelectGraphItem(edge.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            onSelectGraphItem(edge.id);
+                          }
+                        }}
+                        className="cursor-pointer outline-none"
                       >
-                        {node.entityTypeName}
-                      </text>
-                      <text
-                        x={pt.x}
-                        y={pt.y + 14}
-                        textAnchor="middle"
-                        fontSize={12.5}
-                        fontWeight={600}
-                        className="fill-[#1D1D1F] dark:fill-[#F5F5F7] pointer-events-none"
+                        <line x1={sx} y1={sy} x2={ex} y2={ey} stroke="transparent" strokeWidth={24} />
+                        <line
+                          x1={sx}
+                          y1={sy}
+                          x2={ex}
+                          y2={ey}
+                          strokeDasharray={isSuggested ? '5 4' : undefined}
+                          strokeWidth={isSelected ? 2.8 : 1.75}
+                          className={
+                            isSuggested
+                              ? 'stroke-[#FF9500]'
+                              : 'stroke-[#007AFF] dark:stroke-[#0A84FF]'
+                          }
+                          markerEnd={isSuggested ? 'url(#kg-arrow-dashed)' : 'url(#kg-arrow-solid)'}
+                        />
+                        <rect
+                          x={mx - pillW / 2}
+                          y={my - 11}
+                          width={pillW}
+                          height={22}
+                          rx={11}
+                          className={
+                            isSelected
+                              ? 'fill-[#1D1D1F] dark:fill-[#F5F5F7] stroke-[#1D1D1F]'
+                              : 'fill-white dark:fill-[#1C1C1E] stroke-[#E5E5EA] dark:stroke-[#38383A]'
+                          }
+                          strokeWidth={1.2}
+                        />
+                        <text
+                          x={mx}
+                          y={my + 3.5}
+                          textAnchor="middle"
+                          fontSize={10.5}
+                          fontWeight={600}
+                          className={`pointer-events-none ${
+                            isSelected
+                              ? 'fill-white dark:fill-[#000000]'
+                              : isSuggested
+                              ? 'fill-[#D97706] dark:fill-[#FF9F0A]'
+                              : 'fill-[#007AFF] dark:fill-[#0A84FF]'
+                          }`}
+                        >
+                          {labelText}
+                        </text>
+                      </g>
+                    );
+                  })}
+
+                  {graph.nodes.map((node) => {
+                    const pt = coords.get(node.id);
+                    if (!pt) return null;
+                    const isSelected = effectiveSelectedId === node.id;
+                    const color = ENTITY_COLOR_STYLES[node.color];
+                    const isGhostOnly = node.verifiedCount === 0;
+                    const nodeMods = MODALITY_ORDER.filter((m) => node.modalities.includes(m));
+
+                    return (
+                      <g
+                        key={node.id}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`Entity ${node.name} (${node.entityTypeName})`}
+                        onClick={() => onSelectGraphItem(node.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            onSelectGraphItem(node.id);
+                          }
+                        }}
+                        className="cursor-pointer outline-none"
                       >
-                        {node.name.length > 22 ? node.name.slice(0, 21) + '…' : node.name}
-                      </text>
-                    </g>
-                  );
-                })}
-              </svg>
+                        <rect
+                          x={pt.x - 93}
+                          y={pt.y - 32}
+                          width={186}
+                          height={64}
+                          rx={14}
+                          strokeDasharray={isGhostOnly ? '4 3' : undefined}
+                          strokeWidth={isSelected ? 2.6 : 1.5}
+                          stroke={isSelected ? '#007AFF' : color.strokeHex}
+                          className="fill-white dark:fill-[#1C1C1E]"
+                        />
+                        <circle cx={pt.x - 76} cy={pt.y - 12} r={4} fill={color.strokeHex} />
+                        <text
+                          x={pt.x - 66}
+                          y={pt.y - 8.5}
+                          fontSize={10}
+                          fontWeight={600}
+                          className="fill-[#6E6E73] dark:fill-[#98989D] pointer-events-none"
+                        >
+                          {node.entityTypeName}
+                        </text>
+
+                        {/* Multimodal Evidence Dots (right side of node header) */}
+                        {nodeMods.map((mod, idx) => {
+                          const offsetFromRight = (nodeMods.length - 1 - idx) * 10;
+                          return (
+                            <circle
+                              key={mod}
+                              cx={pt.x + 78 - offsetFromRight}
+                              cy={pt.y - 12}
+                              r={3.5}
+                              fill={MODALITY_HEX[mod]}
+                            >
+                              <title>{MODALITY_BAR_STYLE[mod].label}</title>
+                            </circle>
+                          );
+                        })}
+
+                        <text
+                          x={pt.x}
+                          y={pt.y + 14}
+                          textAnchor="middle"
+                          fontSize={12.5}
+                          fontWeight={600}
+                          className="fill-[#1D1D1F] dark:fill-[#F5F5F7] pointer-events-none"
+                        >
+                          {node.name.length > 22 ? node.name.slice(0, 21) + '…' : node.name}
+                        </text>
+                      </g>
+                    );
+                  })}
+                </svg>
+
+                {/* Subtle Modality & Edge Legend Footer */}
+                <div className="px-4 py-2 border-t border-[var(--border)] bg-[var(--subtle)]/50 flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[var(--ink-muted)]">
+                  <div className="flex flex-wrap items-center gap-3">
+                    {MODALITY_ORDER.map((m) => (
+                      <span key={m} className="inline-flex items-center gap-1.5">
+                        <span className={`w-2 h-2 rounded-full ${MODALITY_BAR_STYLE[m].fillClass}`} />
+                        <span>{MODALITY_BAR_STYLE[m].label}</span>
+                      </span>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-3.5">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-4 h-0.5 bg-[#007AFF] dark:bg-[#0A84FF] rounded-full" />
+                      <span>Verified</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-4 border-t-2 border-dashed border-[#FF9500]" />
+                      <span>Pending review</span>
+                    </span>
+                  </div>
+                </div>
+              </>
             )}
           </article>
 
           {/* Compact Provenance Dossier */}
           <aside
             aria-label="Graph Evidence Dossier"
-            className="lg:col-span-4 rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4 space-y-3.5 lg:max-h-[540px] lg:overflow-y-auto"
+            className="lg:col-span-4 rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4 space-y-3.5 lg:max-h-[580px] lg:overflow-y-auto"
           >
             {selectedEdge ? (
               <>
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-[11.5px]">
                     <span className="font-medium text-[var(--ink-muted)] tabular-nums">
-                      {Math.round(selectedEdge.confidence * 100)}% confidence
+                      Backed by {selectedEdgeSlices.length}{' '}
+                      {selectedEdgeSlices.length === 1 ? 'slice' : 'slices'}
                     </span>
                     <span
                       className={
@@ -941,13 +1102,13 @@ export function GraphStudioStage({
                           : 'px-2 py-0.5 rounded-md bg-[#D97706] text-white font-semibold'
                       }
                     >
-                      {selectedEdge.status === 'verified' ? 'Verified' : 'Needs Call'}
+                      {selectedEdge.status === 'verified' ? 'Verified' : 'Pending review'}
                     </span>
                   </div>
                   <h2 className="text-[15px] font-semibold text-[var(--ink)] leading-snug">
                     {selectedEdge.fromName}{' '}
-                    <span className="font-mono text-[12px] text-[var(--accent)]">
-                      ─{selectedEdge.relationName}─▶
+                    <span className="text-[13px] font-medium px-2 py-0.5 rounded-full bg-[var(--subtle)] text-[var(--accent)]">
+                      {selectedEdge.relationLabel}
                     </span>{' '}
                     {selectedEdge.toName}
                   </h2>
@@ -974,7 +1135,7 @@ export function GraphStudioStage({
                       onClick={() => onUnverifyRelation(selectedEdge.id)}
                       className="min-h-[30px] px-3 rounded-full border border-[var(--border)] text-[12px] text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
                     >
-                      Unverify
+                      Move to review
                     </button>
                   )}
                   <button
@@ -1109,13 +1270,70 @@ export function GraphStudioStage({
                   </form>
                 )}
 
+                {/* Connected Relations & Pending Leads */}
+                {connectedEdgesForSelectedNode.length > 0 && (
+                  <div className="space-y-2 pt-3 border-t border-[var(--border)]">
+                    <div className="flex items-center gap-2">
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[var(--ink)] text-[var(--bg)] font-mono text-[10.5px] font-bold uppercase tracking-[0.08em]">
+                        Connections
+                      </span>
+                      <span className="text-[12px] font-medium text-[var(--ink-muted)] tabular-nums">
+                        {connectedEdgesForSelectedNode.length}
+                      </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {connectedEdgesForSelectedNode.map((edge) => {
+                        const isLead = edge.status === 'suggested';
+                        return (
+                          <button
+                            key={edge.id}
+                            type="button"
+                            onClick={() => onSelectGraphItem(edge.id)}
+                            className={`w-full rounded-xl border px-3 py-2 text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                              isLead
+                                ? 'border-dashed border-[#D97706]/50 bg-[#D97706]/5 hover:border-[#D97706]'
+                                : 'border-[var(--border)] bg-[var(--bg)] hover:border-[var(--accent)]/60'
+                            }`}
+                          >
+                            <div className="min-w-0 flex items-center gap-2">
+                              <span
+                                aria-hidden="true"
+                                className={`w-2 h-2 rounded-full shrink-0 ${
+                                  isLead ? 'bg-[#D97706]' : 'bg-[var(--accent)]'
+                                }`}
+                              />
+                              <span className="text-[12px] text-[var(--ink)] truncate">
+                                <span className="font-medium">{compactEntityName(edge.fromName)}</span>{' '}
+                                <span className="text-[var(--accent)] font-medium">
+                                  {edge.relationLabel}
+                                </span>{' '}
+                                <span className="font-medium">{compactEntityName(edge.toName)}</span>
+                              </span>
+                            </div>
+                            <span
+                              className={`text-[11px] font-semibold shrink-0 ${
+                                isLead
+                                  ? 'text-[#B45309] dark:text-[#FBBF24]'
+                                  : 'text-[var(--ink-muted)]'
+                              }`}
+                            >
+                              {isLead ? 'Review' : 'Inspect'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 <div className="space-y-2.5 pt-3 border-t border-[var(--border)]">
                   <div className="flex items-center gap-2">
                     <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[var(--ink)] text-[var(--bg)] font-mono text-[10.5px] font-bold uppercase tracking-[0.08em]">
                       Evidence
                     </span>
-                    <span className="font-mono text-[11.5px] font-semibold text-[var(--ink)] tabular-nums">
-                      {selectedNodeSlices.length}
+                    <span className="text-[12px] font-medium text-[var(--ink-muted)] tabular-nums">
+                      {selectedNodeSlices.length}{' '}
+                      {selectedNodeSlices.length === 1 ? 'slice' : 'slices'}
                     </span>
                   </div>
                   {selectedNodeSlices.map((sl) => renderCompactSliceCard(sl))}
@@ -1129,9 +1347,9 @@ export function GraphStudioStage({
           </aside>
         </div>
       ) : (
-        /* VIEW 2: DEDICATED GROUNDED SYNTHESIS CANVAS (Control Dock + Content Cards) */
+        /* VIEW 2: DEDICATED GROUNDED SYNTHESIS CANVAS (Control Dock + Trust Strip + Content Cards) */
         <div className="space-y-5">
-          {/* Synthesis Control Dock: PRESET + CUSTOM PROMPT */}
+          {/* Synthesis Control Dock: PRESET + CUSTOM PROMPT + QUICK EXAMPLES */}
           <div className="rounded-2xl bg-[var(--subtle)] border border-[var(--border)] overflow-hidden divide-y divide-[var(--border)]">
             <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex flex-wrap items-center gap-2">
@@ -1188,150 +1406,200 @@ export function GraphStudioStage({
               </div>
             </div>
 
-            <form onSubmit={handleCustomSynthesisSubmit} className="px-4 py-3 flex flex-wrap sm:flex-nowrap items-center gap-2.5">
-              <span className="inline-flex items-center justify-center min-w-[76px] px-2.5 py-1 rounded-lg bg-[var(--accent)] text-white font-mono text-[11px] font-bold uppercase tracking-[0.08em] shrink-0">
-                Prompt
-              </span>
-              <div className="flex-1 min-w-[180px] flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface-solid)] px-3.5 h-9 focus-within:border-[var(--accent)]">
-                <Sparkles className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" aria-hidden="true" />
-                <input
-                  type="text"
-                  value={customDraft}
-                  onChange={(e) => setCustomDraft(e.target.value)}
-                  placeholder="Custom verified brief (e.g. 'timeline' or 'stakeholder memo')..."
-                  className="flex-1 bg-transparent border-0 text-[12.5px] text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none"
-                />
+            <div className="px-4 py-3 space-y-2.5">
+              <form onSubmit={handleCustomSynthesisSubmit} className="flex flex-wrap sm:flex-nowrap items-center gap-2.5">
+                <span className="inline-flex items-center justify-center min-w-[76px] px-2.5 py-1 rounded-lg bg-[var(--accent)] text-white font-mono text-[11px] font-bold uppercase tracking-[0.08em] shrink-0">
+                  Prompt
+                </span>
+                <div className="flex-1 min-w-[180px] flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface-solid)] px-3.5 h-9 focus-within:border-[var(--accent)]">
+                  <Sparkles className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" aria-hidden="true" />
+                  <input
+                    type="text"
+                    value={customDraft}
+                    onChange={(e) => setCustomDraft(e.target.value)}
+                    placeholder="Ask for a custom verified brief..."
+                    className="flex-1 bg-transparent border-0 text-[12.5px] text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={!customDraft.trim()}
+                  className="min-h-[34px] px-4 rounded-full bg-[var(--accent)] disabled:opacity-40 text-white text-[12px] font-semibold cursor-pointer"
+                >
+                  Draft
+                </button>
+              </form>
+
+              <div className="flex flex-wrap items-center gap-1.5 sm:pl-[86px]">
+                <span className="text-[11.5px] text-[var(--ink-muted)] mr-0.5">Try:</span>
+                {QUICK_SYNTHESIS_PROMPTS.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => {
+                      setCustomDraft(preset.prompt);
+                      setExpandedSectionIdx(null);
+                      onGenerateArtifact('custom', preset.prompt);
+                    }}
+                    className="px-2.5 py-1 rounded-full bg-[var(--surface-solid)] border border-[var(--border)] hover:border-[var(--accent)] text-[11.5px] font-medium text-[var(--ink)] cursor-pointer transition-colors"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
               </div>
-              <button
-                type="submit"
-                disabled={!customDraft.trim()}
-                className="min-h-[34px] px-4 rounded-full bg-[var(--accent)] disabled:opacity-40 text-white text-[12px] font-semibold cursor-pointer"
-              >
-                Draft
-              </button>
-            </form>
+            </div>
           </div>
 
           <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 md:p-6 space-y-5">
+            {artifact && (
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <h2 className="text-[18px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
+                      {artifact.title}
+                    </h2>
+                  </div>
 
-          {artifact && (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <h2 className="text-[18px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
-                  {artifact.title}
-                </h2>
-                <span className="font-mono text-[11.5px] text-[var(--ink-muted)] tabular-nums">
-                  {artifact.subtitle}
-                </span>
-              </div>
+                  {/* Clear Grounded Trust Strip */}
+                  <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#34C759]/12 text-[#248A3D] dark:text-[#30D158] font-medium">
+                      <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>
+                        Grounded in {artifact.groundedEdgeCount} verified{' '}
+                        {artifact.groundedEdgeCount === 1 ? 'link' : 'links'} across{' '}
+                        {artifact.groundedNodeCount} nodes
+                      </span>
+                    </span>
 
-              {/* Scannable 1-Line Takeaway Cards (Click to Expand Full Grounded Prose) */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-                {artifact.sections.map((sec, idx) => {
-                  const isExp = expandedSectionIdx === idx;
-                  return (
-                    <div
-                      key={sec.heading}
-                      className="rounded-2xl bg-[var(--bg)] border border-[var(--border)] p-4 flex flex-col justify-between gap-3"
-                    >
-                      <div className="space-y-1.5">
-                        <button
-                          type="button"
-                          aria-expanded={isExp}
-                          onClick={() => setExpandedSectionIdx(isExp ? null : idx)}
-                          className="w-full text-left flex items-start justify-between gap-2 cursor-pointer group"
-                        >
-                          <h3 className="text-[13.5px] font-semibold text-[var(--ink)] group-hover:text-[var(--accent)]">
-                            {sec.heading}
-                          </h3>
-                          {isExp ? (
-                            <ChevronUp className="w-4 h-4 text-[var(--ink-muted)] shrink-0 mt-0.5" aria-hidden="true" />
-                          ) : (
-                            <ChevronDown className="w-4 h-4 text-[var(--ink-muted)] shrink-0 mt-0.5" aria-hidden="true" />
-                          )}
-                        </button>
+                    {totalPendingLeadCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSetIncludeSuggested(true);
+                          setStudioView('graph');
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#D97706]/12 text-[#B45309] dark:text-[#FBBF24] hover:bg-[#D97706]/20 font-medium cursor-pointer transition-colors"
+                      >
+                        <span>
+                          {totalPendingLeadCount} pending{' '}
+                          {totalPendingLeadCount === 1 ? 'lead' : 'leads'} excluded · Review
+                        </span>
+                        <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                </div>
 
-                        <p className="text-[13px] font-medium text-[var(--ink-muted)] leading-snug">
-                          {sec.takeaway}
-                        </p>
+                {/* Scannable 1-Line Takeaway Cards (Click to Expand Full Grounded Prose) */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+                  {artifact.sections.map((sec, idx) => {
+                    const isExp = expandedSectionIdx === idx;
+                    return (
+                      <div
+                        key={sec.heading}
+                        className="rounded-2xl bg-[var(--bg)] border border-[var(--border)] p-4 flex flex-col justify-between gap-3"
+                      >
+                        <div className="space-y-1.5">
+                          <button
+                            type="button"
+                            aria-expanded={isExp}
+                            onClick={() => setExpandedSectionIdx(isExp ? null : idx)}
+                            className="w-full text-left flex items-start justify-between gap-2 cursor-pointer group"
+                          >
+                            <h3 className="text-[13.5px] font-semibold text-[var(--ink)] group-hover:text-[var(--accent)]">
+                              {sec.heading}
+                            </h3>
+                            {isExp ? (
+                              <ChevronUp className="w-4 h-4 text-[var(--ink-muted)] shrink-0 mt-0.5" aria-hidden="true" />
+                            ) : (
+                              <ChevronDown className="w-4 h-4 text-[var(--ink-muted)] shrink-0 mt-0.5" aria-hidden="true" />
+                            )}
+                          </button>
 
-                        {isExp && (
-                          <p className="pt-2 border-t border-[var(--border)] text-[12.5px] leading-relaxed text-[var(--ink-muted)]">
-                            {sec.body}
+                          <p className="text-[13px] font-medium text-[var(--ink-muted)] leading-snug">
+                            {sec.takeaway}
                           </p>
+
+                          {isExp && (
+                            <p className="pt-2 border-t border-[var(--border)] text-[12.5px] leading-relaxed text-[var(--ink-muted)]">
+                              {sec.body}
+                            </p>
+                          )}
+                        </div>
+
+                        {(sec.citedEdgeIds.length > 0 || sec.citedNodeIds.length > 0) && (
+                          <div className="pt-2.5 border-t border-[var(--border)] flex flex-wrap items-center gap-1.5">
+                            {sec.citedEdgeIds.map((eid) => {
+                              const matchedEdge = graph.edges.find((e) => e.id === eid);
+                              const edgeText = matchedEdge
+                                ? matchedEdge.relationLabel
+                                : 'verified link';
+                              return (
+                                <button
+                                  key={eid}
+                                  type="button"
+                                  onClick={() => {
+                                    onSelectGraphItem(eid);
+                                    setStudioView('graph');
+                                  }}
+                                  className="text-[11.5px] font-medium px-2.5 py-0.5 rounded-md bg-[var(--surface-solid)] border border-[var(--border)] text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
+                                >
+                                  {edgeText}
+                                </button>
+                              );
+                            })}
+                            {sec.citedNodeIds.map((nid) => {
+                              const nName = graph.nodes.find((n) => n.id === nid)?.name ?? nid;
+                              return (
+                                <button
+                                  key={nid}
+                                  type="button"
+                                  onClick={() => {
+                                    onSelectGraphItem(nid);
+                                    setStudioView('graph');
+                                  }}
+                                  className="text-[11.5px] font-medium px-2.5 py-0.5 rounded-md bg-[var(--surface-solid)] border border-[var(--border)] text-[var(--ink)] hover:border-[var(--ink-muted)] cursor-pointer"
+                                >
+                                  {nName}
+                                </button>
+                              );
+                            })}
+                          </div>
                         )}
                       </div>
-
-                      {(sec.citedEdgeIds.length > 0 || sec.citedNodeIds.length > 0) && (
-                        <div className="pt-2.5 border-t border-[var(--border)] flex flex-wrap items-center gap-1.5">
-                          {sec.citedEdgeIds.map((eid) => {
-                            const matchedEdge = graph.edges.find((e) => e.id === eid);
-                            const edgeText = matchedEdge
-                              ? matchedEdge.relationLabel
-                              : 'verified link';
-                            return (
-                              <button
-                                key={eid}
-                                type="button"
-                                onClick={() => {
-                                  onSelectGraphItem(eid);
-                                  setStudioView('graph');
-                                }}
-                                className="text-[11.5px] font-medium px-2.5 py-0.5 rounded-md bg-[var(--surface-solid)] border border-[var(--border)] text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
-                              >
-                                {edgeText}
-                              </button>
-                            );
-                          })}
-                          {sec.citedNodeIds.map((nid) => {
-                            const nName = graph.nodes.find((n) => n.id === nid)?.name ?? nid;
-                            return (
-                              <button
-                                key={nid}
-                                type="button"
-                                onClick={() => {
-                                  onSelectGraphItem(nid);
-                                  setStudioView('graph');
-                                }}
-                                className="text-[11.5px] font-medium px-2.5 py-0.5 rounded-md bg-[var(--surface-solid)] border border-[var(--border)] text-[var(--ink)] hover:border-[var(--ink-muted)] cursor-pointer"
-                              >
-                                {nName}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-
-              {/* Compact "+ Next Evidence" Pill Row */}
-              {artifact.evidenceGaps.length > 0 && (
-                <div className="pt-3 border-t border-[var(--border)] flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[var(--ink)] text-[var(--bg)] font-mono text-[10.5px] font-bold uppercase tracking-[0.08em] mr-0.5">
-                    Next
-                  </span>
-                  {artifact.evidenceGaps.slice(0, 3).map((gap) => (
-                    <button
-                      key={gap.id}
-                      type="button"
-                      title={gap.detail}
-                      onClick={() => {
-                        if (gap.actionType === 'review_lead') setStudioView('graph');
-                        onTriggerGapAction(gap);
-                      }}
-                      className="min-h-[30px] px-3 rounded-full bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)] text-[12px] font-medium text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer transition-colors"
-                    >
-                      <Plus className="w-3 h-3 text-[var(--accent)]" aria-hidden="true" />
-                      <span>{gap.label}</span>
-                    </button>
-                  ))}
+                    );
+                  })}
                 </div>
-              )}
-            </div>
-          )}
-        </section>
+
+                {/* Compact "+ Next Evidence" Pill Row */}
+                {artifact.evidenceGaps.length > 0 && (
+                  <div className="pt-3 border-t border-[var(--border)] flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[var(--ink)] text-[var(--bg)] font-mono text-[10.5px] font-bold uppercase tracking-[0.08em] mr-0.5">
+                      Next
+                    </span>
+                    {artifact.evidenceGaps.slice(0, 3).map((gap) => (
+                      <button
+                        key={gap.id}
+                        type="button"
+                        title={gap.detail}
+                        onClick={() => {
+                          if (gap.actionType === 'review_lead') {
+                            onSetIncludeSuggested(true);
+                            setStudioView('graph');
+                          }
+                          onTriggerGapAction(gap);
+                        }}
+                        className="min-h-[30px] px-3 rounded-full bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)] text-[12px] font-medium text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer transition-colors"
+                      >
+                        <Plus className="w-3 h-3 text-[var(--accent)]" aria-hidden="true" />
+                        <span>{gap.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
         </div>
       )}
     </div>

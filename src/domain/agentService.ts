@@ -317,7 +317,7 @@ export const simulatedAgentService: FieldnotesAgentService = {
         id: 'nudge-onto-mapped',
         stage: 'ontology',
         tone: 'info',
-        summary: `${ctx.verifiedGraph.edges.length} baseline links · ${pendingLeads.length} ${pendingLeads.length === 1 ? 'lead' : 'leads'} to judge.`,
+        summary: `${ctx.fullGraph.nodes.length} entities · ${ctx.fullGraph.edges.length} links mapped under this lens.`,
         primaryAction: {
           id: 'nudge-act-open-studio',
           label: 'Open Graph & Studio →',
