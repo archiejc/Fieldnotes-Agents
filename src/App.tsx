@@ -3,48 +3,46 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
-import { Bot } from 'lucide-react';
-import type {
-  AgentActionChip,
-  ArtifactKind,
-  OntologyLensId,
-  StageId,
+import { useEffect, useMemo, useState } from 'react';
+import {
+  STAGES,
+  type AgentActionChip,
+  type ArtifactKind,
+  type OntologyLensId,
+  type SliceFocusThemeId,
+  type StageId,
 } from './domain/data';
 import {
   addCustomNoteSource,
   addEntityType,
-  addManualMention,
   addManualRelation,
   addPresetSource,
   addRelationType,
+  applyCurateFilters,
   applyOntologyLens,
   applySliceFocusCluster,
-  applySliceIdsFocus,
-  approveHighConfidence,
+  approveAllHighStakesLeads,
+  approveGraphLead,
   createInitialStudioState,
   deriveKnowledgeGraph,
-  focusAllSources,
+  dismissStageNudge,
+  formatArtifactAsMarkdown,
   generateArtifactFromKG,
-  includeSlicesInFocus,
-  isMentionInFocusedSlice,
+  getActiveStageNudge,
   jumpToCuratedSlice,
-  jumpToSourceSubPage,
   removeEntityType,
+  resetCurateFilters,
   resetToColdStart,
-  reviewMention,
   reviewRelation,
   sendAgentMessage,
-  setSourcesSubPage,
-  toggleSliceFocus,
-  toggleSourceInclusion,
+  updateOrMergeNode,
+  type EvidenceGapAction,
   type StudioState,
 } from './domain/workspace';
 import { TopNav } from './components/TopNav';
 import { EvidenceLocker } from './components/EvidenceLocker';
 import { SourcesStage } from './components/SourcesStage';
 import { OntologyStage } from './components/OntologyStage';
-import { LabelingStage } from './components/LabelingStage';
 import { GraphStudioStage } from './components/GraphStudioStage';
 import { AgentRail } from './components/AgentRail';
 import { AddSourceModal } from './components/AddSourceModal';
@@ -52,70 +50,130 @@ import { AddSourceModal } from './components/AddSourceModal';
 export default function App() {
   const [state, setState] = useState<StudioState>(() => createInitialStudioState());
 
-  // Global Escape shortcut for closing AddSourceModal or on-demand Agent drawer
+  // Global keyboard shortcuts: [Esc] close overlays, [← / →] move between the 3 calm stages
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (e.key === 'Escape') {
+        setState((prev) => {
+          if (prev.addSourceModalOpen) return { ...prev, addSourceModalOpen: false };
+          if (prev.agentDrawerOpen) return { ...prev, agentDrawerOpen: false };
+          return prev;
+        });
+        return;
+      }
+
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable ||
+          target.getAttribute('role') === 'tab')
+      ) {
+        return;
+      }
+
       setState((prev) => {
-        if (prev.addSourceModalOpen) return { ...prev, addSourceModalOpen: false };
-        if (prev.agentDrawerOpen) return { ...prev, agentDrawerOpen: false };
-        return prev;
+        if (prev.addSourceModalOpen || prev.agentDrawerOpen) return prev;
+        const idx = STAGES.findIndex((s) => s.id === prev.stage);
+        if (idx < 0) return prev;
+        const nextIdx =
+          (idx + (e.key === 'ArrowLeft' ? STAGES.length - 1 : 1)) % STAGES.length;
+        const nextStage = STAGES[nextIdx].id;
+        return {
+          ...prev,
+          stage: nextStage,
+          generatedArtifact:
+            nextStage === 'studio'
+              ? generateArtifactFromKG(prev, prev.activeArtifactKind)
+              : prev.generatedArtifact,
+        };
       });
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const includedSourceIds = new Set(
-    state.sources.filter((s) => s.included).map((s) => s.id),
+  const fullGraph = useMemo(
+    () => deriveKnowledgeGraph(state, state.includeSuggestedInGraph),
+    [state],
   );
-  const sliceFocusByAnchor = new Map(
-    state.slices.map((sl) => [sl.anchorId, sl.focused]),
+  const previewGraph = useMemo(() => deriveKnowledgeGraph(state, true), [state]);
+  const pendingLeadCount = useMemo(
+    () => previewGraph.edges.filter((e) => e.status === 'suggested').length,
+    [previewGraph],
   );
-
-  // Mentions scoped to active focused slices for downstream Labeling
-  const activeScopedMentions = state.mentions.filter((m) =>
-    isMentionInFocusedSlice(m, includedSourceIds, sliceFocusByAnchor),
+  const focusedSliceCount = useMemo(
+    () => state.slices.filter((sl) => sl.focused).length,
+    [state.slices],
   );
-
-  const selectedSource =
-    state.sources.find((s) => s.id === state.selectedSourceId) ?? state.sources[0];
-
-  const fullGraph = deriveKnowledgeGraph(state, state.includeSuggestedInGraph);
-  const allCanonicalNodes = deriveKnowledgeGraph(state, true).nodes;
+  const stageNudge = useMemo(() => getActiveStageNudge(state), [state]);
+  const artifactMarkdown = useMemo(
+    () =>
+      state.generatedArtifact
+        ? formatArtifactAsMarkdown(state, state.generatedArtifact)
+        : '',
+    [state],
+  );
 
   const handleAgentAction = (act: AgentActionChip) => {
     setState((prev) => {
-      if (act.actionType === 'apply_lens') {
-        const next = applyOntologyLens(prev, act.payload as OntologyLensId);
+      if (act.actionType === 'focus_theme') {
         return {
-          ...next,
+          ...applySliceFocusCluster(prev, act.payload as SliceFocusThemeId),
+          stage: 'sources',
+          sourcesSubPage: 'curation',
+          agentDrawerOpen: false,
+        };
+      }
+      if (act.actionType === 'apply_lens') {
+        return {
+          ...applyOntologyLens(prev, act.payload as OntologyLensId),
           stage: 'ontology',
           agentDrawerOpen: false,
-          generatedArtifact: generateArtifactFromKG(next, next.activeArtifactKind),
         };
       }
       if (act.actionType === 'goto_stage') {
+        const targetStage = act.payload as StageId;
         return {
           ...prev,
-          stage: act.payload as StageId,
+          stage: targetStage,
+          agentDrawerOpen: false,
+          generatedArtifact:
+            targetStage === 'studio'
+              ? generateArtifactFromKG(prev, prev.activeArtifactKind)
+              : prev.generatedArtifact,
+        };
+      }
+      if (act.actionType === 'inspect_slice') {
+        return {
+          ...jumpToCuratedSlice(prev, act.payload),
           agentDrawerOpen: false,
         };
       }
       if (act.actionType === 'inspect_source') {
         return {
-          ...jumpToSourceSubPage(prev, act.payload),
-          selectedSourceId: act.payload,
+          ...applyCurateFilters(prev, {
+            sourceFilterId: act.payload,
+            modalityFilter: null,
+            signalFilterId: null,
+            themeFilter: 'all',
+          }),
+          stage: 'sources',
           agentDrawerOpen: false,
         };
       }
-      if (act.actionType === 'approve_high_conf') {
-        const next = approveHighConfidence(prev);
+      if (act.actionType === 'approve_lead') {
+        const next =
+          act.payload === 'all'
+            ? approveAllHighStakesLeads(prev)
+            : approveGraphLead(prev, act.payload);
         return {
           ...next,
           stage: 'studio',
           agentDrawerOpen: false,
-          generatedArtifact: generateArtifactFromKG(next, next.activeArtifactKind),
         };
       }
       if (act.actionType === 'generate_artifact') {
@@ -127,6 +185,34 @@ export default function App() {
           generatedArtifact: generateArtifactFromKG(prev, kind),
           agentDrawerOpen: false,
         };
+      }
+      if (act.actionType === 'open_add_source') {
+        if (act.payload === 'modal') {
+          return { ...prev, addSourceModalOpen: true, agentDrawerOpen: false };
+        }
+        return {
+          ...addPresetSource(prev, act.payload, { stayOnStage: prev.stage === 'studio' }),
+          agentDrawerOpen: false,
+        };
+      }
+      return prev;
+    });
+  };
+
+  const handleGapAction = (gap: EvidenceGapAction) => {
+    setState((prev) => {
+      if (gap.actionType === 'review_lead') {
+        return {
+          ...prev,
+          includeSuggestedInGraph: true,
+          selectedGraphItemId: gap.payload,
+        };
+      }
+      if (gap.actionType === 'ingest_preset') {
+        return addPresetSource(prev, gap.payload, { stayOnStage: true });
+      }
+      if (gap.actionType === 'open_add_source') {
+        return { ...prev, addSourceModalOpen: true };
       }
       return prev;
     });
@@ -143,6 +229,7 @@ export default function App() {
 
       <TopNav
         stage={state.stage}
+        pendingLeadCount={pendingLeadCount}
         onSelectStage={(stage) =>
           setState((prev) => ({
             ...prev,
@@ -153,38 +240,20 @@ export default function App() {
                 : prev.generatedArtifact,
           }))
         }
+        onOpenAgent={() => setState((prev) => ({ ...prev, agentDrawerOpen: true }))}
         onOpenAddSource={() => setState((prev) => ({ ...prev, addSourceModalOpen: true }))}
       />
 
       {state.stage === 'sources' ? (
-        /* Stage 01: Variation 5 Two-Column Split Shell (280px Source Materials + Scrollable Curation Area) */
+        /* Stage 01: Unified Single-View Curate Shell (Source Filter Sidebar + Visual Filters + Inline Media Slices) */
         <div className="w-full min-w-0 max-w-[1400px] mx-auto px-5 md:px-10 py-6 md:py-10 lg:min-h-0 lg:overflow-hidden flex flex-col lg:grid lg:grid-cols-[auto_minmax(0,1fr)] lg:gap-14 gap-6">
           <EvidenceLocker
             sources={state.sources}
             slices={state.slices}
-            sourcesSubPage={state.sourcesSubPage}
             sourceFilterId={state.sourceFilterId}
             collapsed={state.sourcesSidebarCollapsed}
             onSelectSourceFilter={(sourceId) =>
-              setState((prev) => jumpToSourceSubPage(prev, sourceId))
-            }
-            onToggleSourceIncluded={(sourceId) =>
-              setState((prev) => {
-                const next = toggleSourceInclusion(prev, sourceId);
-                return {
-                  ...next,
-                  generatedArtifact: generateArtifactFromKG(next, next.activeArtifactKind),
-                };
-              })
-            }
-            onToggleSelectAll={(focused) =>
-              setState((prev) => {
-                const next = focusAllSources(prev, focused);
-                return {
-                  ...next,
-                  generatedArtifact: generateArtifactFromKG(next, next.activeArtifactKind),
-                };
-              })
+              setState((prev) => applyCurateFilters(prev, { sourceFilterId: sourceId }))
             }
             onToggleCollapsed={() =>
               setState((prev) => ({
@@ -203,86 +272,34 @@ export default function App() {
             <SourcesStage
               sources={state.sources}
               slices={state.slices}
-              mentions={state.mentions}
-              sourcesSubPage={state.sourcesSubPage}
               highlightedSliceId={state.highlightedSliceId}
               sourceFilterId={state.sourceFilterId}
+              modalityFilter={state.curateModalityFilter}
+              signalFilterId={state.curateSignalFilterId}
               activeSliceTheme={state.activeSliceTheme}
-              onSelectSubPage={(subPage) =>
-                setState((prev) => setSourcesSubPage(prev, subPage))
+              stageNudge={stageNudge}
+              onTriggerAgentAction={handleAgentAction}
+              onDismissNudge={(id) => setState((prev) => dismissStageNudge(prev, id))}
+              onUpdateFilters={(patch) =>
+                setState((prev) => applyCurateFilters(prev, patch))
               }
-              onJumpToSlice={(sliceId) =>
-                setState((prev) => jumpToCuratedSlice(prev, sliceId))
-              }
-              onSelectSourceFilter={(sourceId) =>
-                setState((prev) => ({ ...prev, sourceFilterId: sourceId }))
-              }
-              onToggleSliceFocus={(sliceId) =>
-                setState((prev) => {
-                  const next = toggleSliceFocus(prev, sliceId);
-                  return {
-                    ...next,
-                    generatedArtifact: generateArtifactFromKG(next, next.activeArtifactKind),
-                  };
-                })
-              }
-              onApplyFocusCluster={(themeId) =>
-                setState((prev) => {
-                  const next = applySliceFocusCluster(prev, themeId);
-                  return {
-                    ...next,
-                    generatedArtifact: generateArtifactFromKG(next, next.activeArtifactKind),
-                  };
-                })
-              }
-              onApplySliceIdsFocus={(sliceIds, label) =>
-                setState((prev) => {
-                  const next = applySliceIdsFocus(prev, sliceIds, label);
-                  return {
-                    ...next,
-                    generatedArtifact: generateArtifactFromKG(next, next.activeArtifactKind),
-                  };
-                })
-              }
-              onIncludeModalitySlices={(sliceIds) =>
-                setState((prev) => {
-                  const next = includeSlicesInFocus(prev, sliceIds);
-                  return {
-                    ...next,
-                    generatedArtifact: generateArtifactFromKG(next, next.activeArtifactKind),
-                  };
-                })
-              }
-              onSelectAllSlices={() =>
-                setState((prev) => {
-                  const next = focusAllSources(prev, true);
-                  return {
-                    ...next,
-                    activeSliceTheme: 'all',
-                    generatedArtifact: generateArtifactFromKG(next, next.activeArtifactKind),
-                  };
-                })
-              }
+              onResetFilters={() => setState((prev) => resetCurateFilters(prev))}
               onContinueToOntology={() =>
                 setState((prev) => ({ ...prev, stage: 'ontology' }))
+              }
+              onJumpToStudio={() =>
+                setState((prev) => ({
+                  ...prev,
+                  stage: 'studio',
+                  generatedArtifact: generateArtifactFromKG(prev, prev.activeArtifactKind),
+                }))
               }
             />
           </main>
         </div>
       ) : (
-        /* Stages 02–04: Single Focused Canvas + On-Demand Co-Investigator Drawer */
-        <div className="w-full min-w-0 max-w-[1400px] mx-auto px-5 md:px-10 py-6 md:py-10 lg:min-h-0 lg:overflow-y-auto space-y-5">
-          <div className="flex items-center justify-end">
-            <button
-              type="button"
-              onClick={() => setState((prev) => ({ ...prev, agentDrawerOpen: true }))}
-              className="min-h-[36px] px-4 rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--accent)] hover:border-[var(--accent)]/50 text-[12.5px] font-medium inline-flex items-center gap-2 whitespace-nowrap cursor-pointer transition-colors"
-            >
-              <Bot className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>Co-Investigator</span>
-            </button>
-          </div>
-
+        /* Stages 02 & 03: Single Focused Canvas */
+        <div className="w-full min-w-0 max-w-[1400px] mx-auto px-5 md:px-10 py-6 md:py-10 lg:min-h-0 lg:overflow-y-auto">
           <main
             id="main-stage"
             role="tabpanel"
@@ -293,18 +310,23 @@ export default function App() {
               <OntologyStage
                 coldStart={state.ontologyColdStart}
                 activeLens={state.activeLens}
+                activeSliceTheme={state.activeSliceTheme}
+                focusedSliceCount={focusedSliceCount}
+                totalSliceCount={state.slices.length}
                 schemaVersion={state.schemaVersion}
+                sources={state.sources}
                 entityTypes={state.entityTypes}
                 relationTypes={state.relationTypes}
+                previewGraph={previewGraph}
+                stageNudge={stageNudge}
+                onTriggerAgentAction={handleAgentAction}
+                onDismissNudge={(id) => setState((prev) => dismissStageNudge(prev, id))}
                 onResetColdStart={() => setState((prev) => resetToColdStart(prev))}
                 onApplyLens={(lensId) =>
-                  setState((prev) => {
-                    const next = applyOntologyLens(prev, lensId);
-                    return {
-                      ...next,
-                      generatedArtifact: generateArtifactFromKG(next, next.activeArtifactKind),
-                    };
-                  })
+                  setState((prev) => applyOntologyLens(prev, lensId))
+                }
+                onSelectTheme={(themeId) =>
+                  setState((prev) => applySliceFocusCluster(prev, themeId))
                 }
                 onAddEntityType={(name, color, desc) => {
                   const res = addEntityType(state, name, color, desc);
@@ -317,79 +339,21 @@ export default function App() {
                   if (!res.error) setState(res.state);
                   return res.error;
                 }}
+                onInspectInStudio={(itemId) =>
+                  setState((prev) => ({
+                    ...prev,
+                    stage: 'studio',
+                    includeSuggestedInGraph: true,
+                    selectedGraphItemId: itemId,
+                    generatedArtifact: generateArtifactFromKG(prev, prev.activeArtifactKind),
+                  }))
+                }
                 onAskAgentAboutOntology={(prompt) =>
                   setState((prev) => ({
                     ...sendAgentMessage(prev, prompt),
                     agentDrawerOpen: true,
                   }))
                 }
-                onProceedToLabeling={() => setState((prev) => ({ ...prev, stage: 'labeling' }))}
-              />
-            )}
-
-            {state.stage === 'labeling' && (
-              <LabelingStage
-                sources={state.sources}
-                selectedSource={selectedSource}
-                entityTypes={state.entityTypes}
-                relationTypes={state.relationTypes}
-                mentions={activeScopedMentions}
-                relations={state.relations}
-                canonicalNodes={allCanonicalNodes}
-                onSelectSource={(id) => setState((prev) => ({ ...prev, selectedSourceId: id }))}
-                onReviewMention={(id, status, overrideTypeId) =>
-                  setState((prev) => {
-                    const next = reviewMention(prev, id, status, overrideTypeId);
-                    return {
-                      ...next,
-                      generatedArtifact: generateArtifactFromKG(next, next.activeArtifactKind),
-                    };
-                  })
-                }
-                onReviewRelation={(id, status) =>
-                  setState((prev) => {
-                    const next = reviewRelation(prev, id, status);
-                    return {
-                      ...next,
-                      generatedArtifact: generateArtifactFromKG(next, next.activeArtifactKind),
-                    };
-                  })
-                }
-                onApproveHighConfidence={() =>
-                  setState((prev) => {
-                    const next = approveHighConfidence(prev);
-                    return {
-                      ...next,
-                      generatedArtifact: generateArtifactFromKG(next, next.activeArtifactKind),
-                    };
-                  })
-                }
-                onAddManualMention={(params) => {
-                  const res = addManualMention(state, params);
-                  if (!res.error) {
-                    setState({
-                      ...res.state,
-                      generatedArtifact: generateArtifactFromKG(
-                        res.state,
-                        res.state.activeArtifactKind,
-                      ),
-                    });
-                  }
-                  return res.error;
-                }}
-                onAddManualRelation={(params) => {
-                  const res = addManualRelation(state, params);
-                  if (!res.error) {
-                    setState({
-                      ...res.state,
-                      generatedArtifact: generateArtifactFromKG(
-                        res.state,
-                        res.state.activeArtifactKind,
-                      ),
-                    });
-                  }
-                  return res.error;
-                }}
                 onProceedToStudio={() =>
                   setState((prev) => ({
                     ...prev,
@@ -404,10 +368,18 @@ export default function App() {
               <GraphStudioStage
                 graph={fullGraph}
                 sources={state.sources}
+                slices={state.slices}
+                entityTypes={state.entityTypes}
+                relationTypes={state.relationTypes}
                 selectedItemId={state.selectedGraphItemId}
                 includeSuggested={state.includeSuggestedInGraph}
                 activeArtifactKind={state.activeArtifactKind}
+                customSynthesisPrompt={state.customSynthesisPrompt}
                 artifact={state.generatedArtifact}
+                artifactMarkdown={artifactMarkdown}
+                stageNudge={stageNudge}
+                onTriggerAgentAction={handleAgentAction}
+                onDismissNudge={(id) => setState((prev) => dismissStageNudge(prev, id))}
                 onSelectGraphItem={(id) =>
                   setState((prev) => ({ ...prev, selectedGraphItemId: id }))
                 }
@@ -417,41 +389,68 @@ export default function App() {
                     includeSuggestedInGraph: !prev.includeSuggestedInGraph,
                   }))
                 }
-                onVerifyRelationFromGraph={(relId) =>
-                  setState((prev) => {
-                    const next = reviewRelation(prev, relId, 'verified');
-                    return {
-                      ...next,
-                      generatedArtifact: generateArtifactFromKG(next, next.activeArtifactKind),
-                    };
-                  })
+                onApproveLead={(relId) =>
+                  setState((prev) => approveGraphLead(prev, relId))
+                }
+                onApproveAllLeads={() =>
+                  setState((prev) => approveAllHighStakesLeads(prev))
+                }
+                onDismissRelation={(relId) =>
+                  setState((prev) => reviewRelation(prev, relId, 'rejected'))
+                }
+                onUnverifyRelation={(relId) =>
+                  setState((prev) => reviewRelation(prev, relId, 'suggested'))
+                }
+                onUpdateOrMergeNode={(nodeId, params) => {
+                  const res = updateOrMergeNode(state, nodeId, params);
+                  if (!res.error) setState(res.state);
+                  return res.error;
+                }}
+                onAddManualRelation={(params) => {
+                  const res = addManualRelation(state, params);
+                  if (!res.error) setState(res.state);
+                  return res.error;
+                }}
+                onJumpToSlice={(sliceId) =>
+                  setState((prev) => jumpToCuratedSlice(prev, sliceId))
                 }
                 onInspectSource={(sourceId) =>
                   setState((prev) => ({
-                    ...jumpToSourceSubPage(prev, sourceId),
-                    selectedSourceId: sourceId,
+                    ...applyCurateFilters(prev, {
+                      sourceFilterId: sourceId,
+                      modalityFilter: null,
+                      signalFilterId: null,
+                      themeFilter: 'all',
+                    }),
+                    stage: 'sources',
                   }))
                 }
-                onGenerateArtifact={(kind) =>
-                  setState((prev) => ({
-                    ...prev,
-                    activeArtifactKind: kind,
-                    generatedArtifact: generateArtifactFromKG(prev, kind),
-                  }))
+                onGenerateArtifact={(kind, customPrompt) =>
+                  setState((prev) => {
+                    const nextCustomPrompt =
+                      customPrompt !== undefined ? customPrompt : prev.customSynthesisPrompt;
+                    return {
+                      ...prev,
+                      activeArtifactKind: kind,
+                      customSynthesisPrompt: nextCustomPrompt,
+                      generatedArtifact: generateArtifactFromKG(prev, kind, nextCustomPrompt),
+                    };
+                  })
                 }
+                onTriggerGapAction={handleGapAction}
               />
             )}
           </main>
         </div>
       )}
 
-      {/* Minimal Variation 5 Accessibility & Keyboard Shortcuts Footer */}
+      {/* Minimal Accessibility & Keyboard Shortcuts Footer */}
       <footer
         aria-label="Keyboard Shortcuts"
         className="w-full border-t border-[var(--border)] bg-[var(--bg)] pb-20 md:pb-0"
       >
-        <div className="max-w-[1400px] mx-auto px-5 md:px-10 py-4 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 text-[11.5px] text-[var(--ink-muted)]">
-          <span>FieldNotes Investigation Framework</span>
+        <div className="max-w-[1400px] mx-auto px-5 md:px-10 py-3.5 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 text-[11.5px] text-[var(--ink-muted)]">
+          <span>FieldNotes · Multimodal Knowledge Sidekick</span>
           <div className="flex flex-wrap items-center gap-x-6 gap-y-1 font-mono text-[11px]">
             <span>[Esc] Close</span>
             <span>[← / →] Stages</span>
@@ -473,7 +472,11 @@ export default function App() {
         open={state.addSourceModalOpen}
         existingSources={state.sources}
         onClose={() => setState((prev) => ({ ...prev, addSourceModalOpen: false }))}
-        onAddPreset={(presetId) => setState((prev) => addPresetSource(prev, presetId))}
+        onAddPreset={(presetId) =>
+          setState((prev) =>
+            addPresetSource(prev, presetId, { stayOnStage: prev.stage === 'studio' }),
+          )
+        }
         onAddCustom={(title, modality, content) => {
           const res = addCustomNoteSource(state, title, modality, content);
           if (!res.error) setState(res.state);

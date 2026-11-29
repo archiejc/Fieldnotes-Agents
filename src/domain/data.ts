@@ -1,8 +1,9 @@
-export type SourceModality = 'pdf' | 'transcript' | 'audio' | 'image';
+export type SourceModality = 'document' | 'audio' | 'image' | 'video';
 export type SourcesSubPageId = 'curation' | SourceModality;
-export type StageId = 'sources' | 'ontology' | 'labeling' | 'studio';
+export type StageId = 'sources' | 'ontology' | 'studio';
 export type VerificationStatus = 'verified' | 'suggested' | 'rejected';
-export type ArtifactKind = 'framework' | 'design' | 'contradictions';
+export type TrustTier = 'routine' | 'high_stakes';
+export type ArtifactKind = 'framework' | 'design' | 'contradictions' | 'custom';
 export type OntologyLensId = 'balanced' | 'safety' | 'audit';
 export type SliceFocusThemeId = 'all' | 'contradiction' | 'mobility' | 'hardware';
 
@@ -10,7 +11,7 @@ export type EntityColorKey = 'teal' | 'lapis' | 'amber' | 'crimson' | 'plum' | '
 
 export interface TextSegment {
   id: string;
-  locator: string; // e.g. "Page 1 · §2" or "Turn 02" or "00:14–00:27"
+  locator: string; // e.g. "Page 1 · #WO-612" or "Turn 02" or "00:15–00:29"
   speaker?: string;
   startTimeSec?: number;
   endTimeSec?: number;
@@ -27,13 +28,21 @@ export interface ImageRegion {
   caption: string;
 }
 
+export interface VideoKeyframe {
+  id: string;
+  timestampSec: number;
+  locator: string;
+  caption: string;
+  scene: 'alley-approach' | 'pedestrian-detour';
+}
+
 export interface ProjectSource {
   id: string;
   title: string;
   filename: string;
   modality: SourceModality;
   included: boolean;
-  meta: string; // e.g. "2 pages · Municipal Audit" or "00:42 · Field Voice Memo"
+  meta: string;
   summary: string;
   dateRecorded: string;
   segments?: TextSegment[];
@@ -41,6 +50,7 @@ export interface ProjectSource {
   durationSec?: number;
   waveform?: number[];
   regions?: ImageRegion[];
+  keyframes?: VideoKeyframe[];
 }
 
 export interface OntologyEntityType {
@@ -54,8 +64,8 @@ export interface OntologyEntityType {
 
 export interface OntologyRelationType {
   id: string;
-  name: string; // e.g. "AVOIDS_AT_NIGHT"
-  label: string; // human label e.g. "avoids at night"
+  name: string;
+  label: string;
   fromTypeId: string;
   toTypeId: string;
   description: string;
@@ -69,7 +79,7 @@ export interface EntityMention {
   canonicalName: string;
   entityTypeId: string;
   sourceId: string;
-  locator: string; // segment locator or region ID
+  locator: string;
   segmentId?: string;
   regionId?: string;
   excerpt: string;
@@ -84,21 +94,26 @@ export interface RelationTriple {
   fromNodeId: string;
   toNodeId: string;
   sourceIds: string[];
+  sliceIds: string[];
   evidenceNote: string;
   confidence: number;
   status: VerificationStatus;
+  trustTier: TrustTier;
+  judgmentReason?: string;
 }
 
 export interface AgentActionChip {
   id: string;
   label: string;
   actionType:
+    | 'focus_theme'
     | 'apply_lens'
-    | 'add_contradicts_rel'
     | 'goto_stage'
+    | 'inspect_slice'
     | 'inspect_source'
+    | 'approve_lead'
     | 'generate_artifact'
-    | 'approve_high_conf';
+    | 'open_add_source';
   payload: string;
 }
 
@@ -119,12 +134,16 @@ export interface DataSlice {
   headline: string;
   summary: string;
   fields: ReadonlyArray<{ label: string; value: string }>;
+  /** Schema-free recurring signals extracted at ingestion before any ontology exists */
+  signals: ReadonlyArray<string>;
   themes: ReadonlyArray<Exclude<SliceFocusThemeId, 'all'>>;
   boundary: string;
   rawQuote?: string;
   highlightSpan?: string;
   audioRangeSec?: [number, number];
+  videoRangeSec?: [number, number];
   regionId?: string;
+  keyframeId?: string;
   focused: boolean;
 }
 
@@ -143,22 +162,22 @@ export const SLICE_FOCUS_THEMES: ReadonlyArray<{
 }> = [
   {
     id: 'all',
-    label: 'All Slices',
-    description: 'Normalized preprocessing slices across PDF, interview transcript, audio, and photo.',
+    label: 'All',
+    description: 'All curated slices across documents, audio, photos, and video.',
   },
   {
     id: 'contradiction',
     label: 'Repair vs. Darkness',
-    description: 'Slices contrasting the June 12 ticket closure with June 16–18 nighttime outage evidence.',
+    description: 'Slices contrasting June 12 ticket closure with June 16–18 night outage evidence.',
   },
   {
     id: 'mobility',
     label: 'Nighttime Detours',
-    description: 'Slices capturing pedestrian avoidance of East Alley and rerouting onto lit South Street.',
+    description: 'Slices capturing pedestrian avoidance of East Alley and rerouting onto South Street.',
   },
   {
     id: 'hardware',
-    label: 'Relay & Pole Hardware',
+    label: 'Relay & Hardware',
     description: 'Slices isolating Lamp #07 and Wall Relay Cabinet R-04 physical and acoustic state.',
   },
 ];
@@ -166,10 +185,9 @@ export const SLICE_FOCUS_THEMES: ReadonlyArray<{
 export const CASE_DOSSIER_TITLE = 'Case #04 · East Alley Nighttime Mobility and Grid Audit';
 
 export const STAGES: ReadonlyArray<{ id: StageId; step: string; label: string }> = [
-  { id: 'sources', step: '01', label: 'Sources' },
+  { id: 'sources', step: '01', label: 'Curate' },
   { id: 'ontology', step: '02', label: 'Ontology' },
-  { id: 'labeling', step: '03', label: 'Labeling' },
-  { id: 'studio', step: '04', label: 'Studio' },
+  { id: 'studio', step: '03', label: 'Studio' },
 ];
 
 export interface ModalityCurationMeta {
@@ -181,42 +199,77 @@ export interface ModalityCurationMeta {
 }
 
 export const MODALITY_ORDER_LIST: ReadonlyArray<SourceModality> = [
-  'pdf',
-  'transcript',
+  'document',
   'audio',
   'image',
+  'video',
 ];
 
 export const MODALITY_CURATION_META: Record<SourceModality, ModalityCurationMeta> = {
-  pdf: {
-    modality: 'pdf',
-    tabLabel: 'PDF Logs',
-    pageTitle: 'PDF Document Curation',
-    pipelineLabel: 'OCR Layout & Footnote Parser',
-    curationSummary: 'Extracts structured work-order clauses, tables, and audit footnotes from municipal PDFs.',
-  },
-  transcript: {
-    modality: 'transcript',
-    tabLabel: 'Transcripts',
-    pageTitle: 'Interview Transcript Curation',
-    pipelineLabel: 'Speaker-Turn Diarization',
-    curationSummary: 'Segments witness interviews into time-indexed speaker turns with behavioral and route fields.',
+  document: {
+    modality: 'document',
+    tabLabel: 'Documents',
+    pageTitle: 'Document & Note Curation',
+    pipelineLabel: 'OCR & Speaker-Turn Parser',
+    curationSummary: 'Extracts work-order clauses, footnotes, and text interview turns.',
   },
   audio: {
     modality: 'audio',
-    tabLabel: 'MP3 Audio',
-    pageTitle: 'Field Audio & Acoustic Curation',
+    tabLabel: 'Audio',
+    pageTitle: 'Field Audio Curation',
     pipelineLabel: 'ASR + Acoustic Event Slicer',
-    curationSummary: 'Pairs spoken field observations with transient acoustic signatures like unlatched relay clicks.',
+    curationSummary: 'Pairs spoken field observations with transient acoustic signatures.',
   },
   image: {
     modality: 'image',
-    tabLabel: 'Site Photos',
-    pageTitle: 'Site Photograph Vision Curation',
+    tabLabel: 'Photos',
+    pageTitle: 'Site Photo Curation',
     pipelineLabel: 'Bounding-Region Vision Cropper',
-    curationSummary: 'Isolates street hardware, stenciled poles, and ambient light zones into verifiable image crops.',
+    curationSummary: 'Isolates street hardware, stenciled poles, and ambient light zones.',
+  },
+  video: {
+    modality: 'video',
+    tabLabel: 'Video',
+    pageTitle: 'Field Video Curation',
+    pipelineLabel: 'Keyframe & Motion Event Slicer',
+    curationSummary: 'Extracts time-indexed walk-through keyframes and pedestrian movement events.',
   },
 };
+
+export const MODALITY_READABLE: Record<SourceModality, string> = {
+  document: 'Doc',
+  audio: 'Audio',
+  image: 'Photo',
+  video: 'Video',
+};
+
+const SHORT_SOURCE_NAMES: Record<string, string> = {
+  'Municipal Maintenance Log': 'Maintenance Log',
+  'Resident Lin Interview Notes': 'Lin Interview',
+  'Night Patrol Voice Memo': 'Patrol Audio',
+  'East Alley Night Photo': 'Alley Night Photo',
+  'East Alley Walk-Through Clip': 'Alley Video',
+  'R-04 Daytime Cabinet Inspection': 'R-04 Inspection',
+  'East Alley Footfall Sensor Export': 'Footfall Counter',
+};
+
+export function formatShortSourceName(title: string): string {
+  return SHORT_SOURCE_NAMES[title] ?? title;
+}
+
+export function formatSliceSpot(
+  slice: Pick<DataSlice, 'locator'>,
+  source?: Pick<ProjectSource, 'title'>,
+): string {
+  const shortTitle = source ? formatShortSourceName(source.title) : '';
+  const cleanLoc = slice.locator
+    .replace(/^Page (\d+)\s*·\s*#WO-\d+$/i, 'p.$1')
+    .replace(/^Page (\d+)\s*·\s*Footnote$/i, 'p.$1 note')
+    .replace(/^Page (\d+)\s*·\s*Table\s*(\d+)$/i, 'p.$1 table $2')
+    .replace(/^Turn (\d+)\s*·.*$/i, 'Turn $1')
+    .replace(/^Box (#\d+).*$/i, 'Region $1');
+  return shortTitle ? `${shortTitle} · ${cleanLoc}` : cleanLoc;
+}
 
 export const ENTITY_COLOR_STYLES: Record<
   EntityColorKey,
@@ -282,37 +335,37 @@ export const ENTITY_COLOR_STYLES: Record<
 export const INITIAL_SOURCES: ProjectSource[] = [
   {
     id: 'SRC-01',
-    title: 'Municipal Lighting Maintenance Log',
+    title: 'Municipal Maintenance Log',
     filename: 'Municipal_Lighting_Audit_Jun.pdf',
-    modality: 'pdf',
+    modality: 'document',
     included: true,
     meta: 'PDF · 2 pages · Public Works',
     dateRecorded: 'June 12, 2026',
     summary:
-      'Official work-order dispatch and closure log recording power supply replacement on Lamp #07 at East Alley Junction without post-dusk luminance verification.',
+      'Work-order closure log recording driver swap on Lamp #07 without post-dusk luminance check.',
     segments: [
       {
         id: 'S01-P1',
-        locator: 'Page 1 · Work Order #WO-612',
+        locator: 'Page 1 · #WO-612',
         text: 'Ticket #WO-612 closed on June 12: Field crew replaced internal driver power unit on Lamp #07 at East Alley Junction at 14:20.',
       },
       {
         id: 'S01-P2',
-        locator: 'Page 2 · Audit Footnote',
+        locator: 'Page 2 · Footnote',
         text: 'Daytime bench continuity passed; dusk photoresistor trigger on Wall Relay Cabinet R-04 was not tested prior to ticket closure.',
       },
     ],
   },
   {
     id: 'SRC-02',
-    title: 'Resident Night-Walk Interview (Lin)',
-    filename: 'Interview_Resident_Lin_Transcript.txt',
-    modality: 'transcript',
+    title: 'Resident Lin Interview Notes',
+    filename: 'Interview_Resident_Lin.txt',
+    modality: 'document',
     included: true,
-    meta: 'Transcript · 3 turns · Field Interview',
+    meta: 'Notes · 3 turns · Interview',
     dateRecorded: 'June 16, 2026',
     summary:
-      'First-person interview with commuter Resident Lin describing detouring away from East Alley Junction onto South Street after evening shifts.',
+      'Commuter interview describing evening detours away from East Alley onto lit South Street.',
     segments: [
       {
         id: 'S02-T1',
@@ -336,19 +389,19 @@ export const INITIAL_SOURCES: ProjectSource[] = [
   },
   {
     id: 'SRC-03',
-    title: 'Night Patrol Voice Memo (June 18)',
+    title: 'Night Patrol Voice Memo',
     filename: 'Patrol_Walkthrough_Jun18.mp3',
     modality: 'audio',
     included: true,
-    meta: 'MP3 Audio · 00:42 · Field Recording',
+    meta: 'Audio · 00:29 · Field Recording',
     dateRecorded: 'June 18, 2026 · 22:15',
-    durationSec: 42,
+    durationSec: 29,
     waveform: [
       22, 38, 64, 52, 75, 44, 30, 58, 84, 92, 67, 48, 35, 62, 79, 88, 54, 41, 69, 95, 73, 50, 36,
-      60, 82, 77, 45, 32, 66, 85, 61, 39,
+      60,
     ],
     summary:
-      'On-site voice recording from community safety observer standing beneath Lamp #07 six days after Work Order #WO-612, noting an audible relay click failure.',
+      'On-site recording beneath Lamp #07 six days after #WO-612, capturing audible 10s R-04 relay clicks.',
     segments: [
       {
         id: 'S03-A1',
@@ -366,27 +419,19 @@ export const INITIAL_SOURCES: ProjectSource[] = [
         speaker: 'Field Observer',
         text: 'Standing next to Wall Relay Cabinet R-04—you can hear the dusk timer clicking every ten seconds, failing to latch power to the pole.',
       },
-      {
-        id: 'S03-A3',
-        locator: '00:30–00:42',
-        startTimeSec: 30,
-        endTimeSec: 42,
-        speaker: 'Field Observer',
-        text: 'Three night-shift pedestrians just turned back at the puddle and rerouted toward South Street.',
-      },
     ],
   },
   {
     id: 'SRC-04',
-    title: 'East Alley Corner Night Photograph',
+    title: 'East Alley Night Photo',
     filename: 'East_Alley_Corner_Night_07.jpg',
     modality: 'image',
     included: true,
-    meta: 'Image · 16:9 · Site Evidence Photo',
+    meta: 'Photo · 16:9 · Site Evidence',
     dateRecorded: 'June 18, 2026 · 22:17',
     imageUrl: '/src/assets/images/east_alley_night_lamp_1795848856948.jpg',
     summary:
-      'Nighttime documentary photograph showing stenciled pole #07 unlit in foreground, wall-mounted relay box R-04 on brick corner, and warm ambient light down South Street.',
+      'Nighttime site photo showing unlit pole #07, corner relay box R-04, and warm South Street glow.',
     regions: [
       {
         id: 'REG-01',
@@ -408,12 +453,57 @@ export const INITIAL_SOURCES: ProjectSource[] = [
       },
       {
         id: 'REG-03',
-        label: 'Box #3 · South Street Storefront Glow',
+        label: 'Box #3 · South Street Glow',
         x: 58,
         y: 34,
         w: 13,
         h: 22,
-        caption: 'Warm cafe & shopfront illumination drawing night foot traffic.',
+        caption: 'Warm cafe illumination drawing night foot traffic.',
+      },
+    ],
+  },
+  {
+    id: 'SRC-05',
+    title: 'East Alley Walk-Through Clip',
+    filename: 'East_Alley_Walkthrough_Jun18.mp4',
+    modality: 'video',
+    included: true,
+    meta: 'Video · 00:18 · Street Footage',
+    dateRecorded: 'June 18, 2026 · 22:18',
+    durationSec: 18,
+    imageUrl: '/src/assets/images/east_alley_night_lamp_1795848856948.jpg',
+    summary:
+      '18-second handheld walk-through showing zero illumination under Lamp #07 and three pedestrians turning back toward South Street.',
+    keyframes: [
+      {
+        id: 'KF-01',
+        timestampSec: 3,
+        locator: '00:00–00:08',
+        caption: 'Handheld pan approaching dark East Alley corner beneath unlit luminaire #07.',
+        scene: 'alley-approach',
+      },
+      {
+        id: 'KF-02',
+        timestampSec: 13,
+        locator: '00:08–00:18',
+        caption: 'Three night-shift pedestrians pause at wet puddle and turn back toward South Street glow.',
+        scene: 'pedestrian-detour',
+      },
+    ],
+    segments: [
+      {
+        id: 'S05-V1',
+        locator: '00:00–00:08',
+        startTimeSec: 0,
+        endTimeSec: 8,
+        text: 'Approaching East Alley Junction on foot: zero light cone below Lamp #07 across wet asphalt.',
+      },
+      {
+        id: 'S05-V2',
+        locator: '00:08–00:18',
+        startTimeSec: 8,
+        endTimeSec: 18,
+        text: 'Three night-shift pedestrians halt at the dark puddle and reverse course toward lit South Street.',
       },
     ],
   },
@@ -423,20 +513,20 @@ export const STAGED_PRESET_SOURCES: StagedPresetSource[] = [
   {
     presetId: 'PRESET-IMG-RELAY',
     source: {
-      id: 'SRC-05',
-      title: 'Daytime Relay Cabinet Inspection Photo',
+      id: 'SRC-06',
+      title: 'R-04 Cabinet Inspection Photo',
       filename: 'Relay_Cabinet_R04_Inspection.jpg',
       modality: 'image',
       included: true,
-      meta: 'Image · 4:3 · Hardware Inspection',
+      meta: 'Photo · 4:3 · Hardware Inspection',
       dateRecorded: 'June 19, 2026 · 10:40',
       imageUrl: '/src/assets/images/junction_box_inspection_1795848857373.jpg',
       summary:
-        'Close-up inspection inside Wall Relay Cabinet R-04 confirming the power driver was tagged REPLACED, while the lower photoresistor contactor remains corroded.',
+        'Close-up inside R-04 confirming upper driver REPLACED while lower dusk contactor stays oxidized.',
       regions: [
         {
-          id: 'REG-05-1',
-          label: 'Box #1 · Replaced Power Driver Tag',
+          id: 'REG-06-1',
+          label: 'Box #1 · REPLACED Driver Tag',
           x: 46,
           y: 35,
           w: 16,
@@ -444,8 +534,8 @@ export const STAGED_PRESET_SOURCES: StagedPresetSource[] = [
           caption: 'Yellow REPLACED maintenance tag attached to upper driver unit.',
         },
         {
-          id: 'REG-05-2',
-          label: 'Box #2 · Corroded Dusk Contactor',
+          id: 'REG-06-2',
+          label: 'Box #2 · Oxidized Dusk Contactor',
           x: 41,
           y: 57,
           w: 14,
@@ -460,12 +550,12 @@ export const STAGED_PRESET_SOURCES: StagedPresetSource[] = [
         canonicalNodeId: 'node-relay-r04',
         canonicalName: 'Wall Relay Cabinet R-04',
         entityTypeId: 'ET-ASSET',
-        sourceId: 'SRC-05',
-        locator: 'Box #2 · Corroded Dusk Contactor',
-        regionId: 'REG-05-2',
+        sourceId: 'SRC-06',
+        locator: 'Box #2 · Oxidized Contactor',
+        regionId: 'REG-06-2',
         excerpt: 'Lower relay terminal block showing unserviced oxidation inside R-04.',
         confidence: 0.94,
-        rationale: 'Visual inspection pin matches Relay Cabinet R-04 referenced in PDF & MP3.',
+        rationale: 'Visual inspection matches Relay Cabinet R-04 in document & audio.',
         status: 'suggested',
       },
       {
@@ -473,13 +563,13 @@ export const STAGED_PRESET_SOURCES: StagedPresetSource[] = [
         canonicalNodeId: 'node-wo-612',
         canonicalName: 'Work Order #WO-612',
         entityTypeId: 'ET-RECORD',
-        sourceId: 'SRC-05',
-        locator: 'Box #1 · Replaced Power Driver Tag',
-        regionId: 'REG-05-1',
+        sourceId: 'SRC-06',
+        locator: 'Box #1 · REPLACED Tag',
+        regionId: 'REG-06-1',
         excerpt: 'Yellow REPLACED tag corroborates June 12 driver swap.',
         confidence: 0.91,
         rationale: 'Physical maintenance tag links directly to Ticket #WO-612.',
-        status: 'suggested',
+        status: 'verified',
       },
     ],
     relations: [
@@ -488,48 +578,51 @@ export const STAGED_PRESET_SOURCES: StagedPresetSource[] = [
         relationTypeId: 'RT-CAUSES',
         fromNodeId: 'node-relay-r04',
         toNodeId: 'node-blackout',
-        sourceIds: ['SRC-05', 'SRC-03'],
+        sourceIds: ['SRC-06', 'SRC-03'],
+        sliceIds: ['SLC-13', 'SLC-06'],
         evidenceNote:
-          'Unserviced dusk contactor inside R-04 explains why Lamp #07 stays dark at night despite new power unit.',
+          'Oxidized dusk contactor inside R-04 explains nocturnal failure despite new driver.',
         confidence: 0.95,
         status: 'suggested',
+        trustTier: 'high_stakes',
+        judgmentReason: 'Hardware root-cause confirmation across photo & audio',
       },
     ],
     slices: [
       {
-        id: 'SLC-11',
-        sourceId: 'SRC-05',
-        anchorId: 'REG-05-1',
+        id: 'SLC-12',
+        sourceId: 'SRC-06',
+        anchorId: 'REG-06-1',
         method: 'Vision Crop',
-        locator: 'Region #1',
-        headline: 'Yellow REPLACED tag verified on upper power driver',
-        summary:
-          'Daytime cabinet inspection photo confirms the internal power unit swap logged under #WO-612 took place.',
+        locator: 'Box #1',
+        headline: 'REPLACED tag verified on upper power driver',
+        summary: 'Cabinet inspection confirms the June 12 driver swap under #WO-612.',
         fields: [
           { label: 'Component', value: 'Upper driver unit' },
           { label: 'Tag', value: 'REPLACED (June 12)' },
         ],
+        signals: ['Work Order #WO-612', 'Relay Cabinet R-04'],
         themes: ['hardware', 'contradiction'],
-        regionId: 'REG-05-1',
-        boundary: 'Confirms daytime hardware swap; does not validate downstream night switching.',
+        regionId: 'REG-06-1',
+        boundary: 'Confirms daytime swap; does not validate night switching.',
         focused: true,
       },
       {
-        id: 'SLC-12',
-        sourceId: 'SRC-05',
-        anchorId: 'REG-05-2',
+        id: 'SLC-13',
+        sourceId: 'SRC-06',
+        anchorId: 'REG-06-2',
         method: 'Vision Crop',
-        locator: 'Region #2',
+        locator: 'Box #2',
         headline: 'Unserviced oxidation on lower dusk contactor block',
-        summary:
-          'Close-up crop inside Wall Relay Cabinet R-04 reveals heavy oxidation on the lower dusk contactor terminals.',
+        summary: 'Close-up inside R-04 reveals heavy oxidation on dusk contactor terminals.',
         fields: [
           { label: 'Component', value: 'R-04 dusk contactor' },
-          { label: 'Condition', value: 'Oxidized / unserviced' },
+          { label: 'State', value: 'Oxidized / unserviced' },
         ],
+        signals: ['Relay Cabinet R-04', 'Post-Repair Darkness'],
         themes: ['hardware', 'contradiction'],
-        regionId: 'REG-05-2',
-        boundary: 'Provides physical root-cause proof matching the June 18 10-second clicking audio.',
+        regionId: 'REG-06-2',
+        boundary: 'Physical root-cause proof matching June 18 10s clicking audio.',
         focused: true,
       },
     ],
@@ -537,18 +630,18 @@ export const STAGED_PRESET_SOURCES: StagedPresetSource[] = [
   {
     presetId: 'PRESET-PDF-SENSOR',
     source: {
-      id: 'SRC-06',
-      title: 'Pedestrian Footfall Counter Summary',
+      id: 'SRC-07',
+      title: 'Pedestrian Footfall Counter PDF',
       filename: 'Footfall_Counter_Log_W24.pdf',
-      modality: 'pdf',
+      modality: 'document',
       included: true,
       meta: 'PDF · 1 page · Mobility Sensor',
       dateRecorded: 'June 20, 2026',
       summary:
-        'Infrared pedestrian counter summary comparing 21:00–24:00 footfall between East Alley Junction (-62%) and South Street (+48%).',
+        'Infrared counter comparing post-21:00 footfall: East Alley (-62%) vs South Street (+48%).',
       segments: [
         {
-          id: 'S06-P1',
+          id: 'S07-P1',
           locator: 'Page 1 · Table 3',
           text: 'Post-21:00 pedestrian passages at East Alley Junction dropped 62% between June 5 and June 19, while South Street evening passages rose 48%.',
         },
@@ -556,24 +649,23 @@ export const STAGED_PRESET_SOURCES: StagedPresetSource[] = [
     },
     slices: [
       {
-        id: 'SLC-13',
-        sourceId: 'SRC-06',
-        anchorId: 'S06-P1',
+        id: 'SLC-14',
+        sourceId: 'SRC-07',
+        anchorId: 'S07-P1',
         method: 'OCR Table',
         locator: 'Page 1 · Table 3',
-        headline: 'Night footfall dropped 62% in East Alley and rose 48% on South Street',
-        summary:
-          'Infrared counter log (June 5–19, post-21:00) quantifies corridor-level rerouting from East Alley to South Street.',
+        headline: 'Night footfall: East Alley -62% · South Street +48%',
+        summary: 'Infrared counter log quantifies corridor-level rerouting post-21:00.',
         fields: [
           { label: 'East Alley', value: '-62% post-21:00' },
           { label: 'South Street', value: '+48% post-21:00' },
-          { label: 'Span', value: 'June 5–19' },
         ],
+        signals: ['East Alley Junction', 'South Street'],
         themes: ['mobility'],
         rawQuote:
           'Post-21:00 pedestrian passages at East Alley Junction dropped 62% between June 5 and June 19, while South Street evening passages rose 48%.',
         highlightSpan: 'dropped 62% between June 5 and June 19, while South Street evening passages rose 48%',
-        boundary: 'Quantifies aggregate corridor shift; does not distinguish individual trip motives.',
+        boundary: 'Aggregate corridor shift; does not distinguish individual motives.',
         focused: true,
       },
     ],
@@ -583,13 +675,13 @@ export const STAGED_PRESET_SOURCES: StagedPresetSource[] = [
         canonicalNodeId: 'node-east-alley',
         canonicalName: 'East Alley Junction',
         entityTypeId: 'ET-PLACE',
-        sourceId: 'SRC-06',
+        sourceId: 'SRC-07',
         locator: 'Page 1 · Table 3',
-        segmentId: 'S06-P1',
+        segmentId: 'S07-P1',
         excerpt: 'Post-21:00 pedestrian passages at East Alley Junction dropped 62%',
         confidence: 0.96,
-        rationale: 'Quantitative corridor match with interview and patrol location.',
-        status: 'suggested',
+        rationale: 'Quantitative corridor match with interview and video location.',
+        status: 'verified',
       },
     ],
     relations: [
@@ -598,10 +690,13 @@ export const STAGED_PRESET_SOURCES: StagedPresetSource[] = [
         relationTypeId: 'RT-CAUSES',
         fromNodeId: 'node-blackout',
         toNodeId: 'node-south-street',
-        sourceIds: ['SRC-06', 'SRC-02'],
+        sourceIds: ['SRC-07', 'SRC-02'],
+        sliceIds: ['SLC-14', 'SLC-03'],
         evidenceNote: '62% drop in East Alley night footfall aligns with +48% spillover onto South Street.',
         confidence: 0.89,
         status: 'suggested',
+        trustTier: 'high_stakes',
+        judgmentReason: 'Corridor-level causal attribution (89% confidence)',
       },
     ],
   },
@@ -614,19 +709,18 @@ export const INITIAL_SLICES: DataSlice[] = [
     anchorId: 'S01-P1',
     method: 'OCR Record',
     locator: 'Page 1 · #WO-612',
-    headline: 'Daytime power driver replacement logged on Lamp #07',
-    summary:
-      'Public Works closed Ticket #WO-612 on June 12 at 14:20 after replacing the internal driver unit on Lamp #07.',
+    headline: 'Daytime driver replacement logged on Lamp #07',
+    summary: 'Public Works closed #WO-612 on June 12 at 14:20 after replacing Lamp #07 driver unit.',
     fields: [
       { label: 'Asset', value: 'Lamp #07' },
       { label: 'Logged', value: 'June 12 · 14:20' },
-      { label: 'Action', value: 'Driver unit swap' },
     ],
+    signals: ['Lamp #07', 'East Alley Junction', 'Work Order #WO-612'],
     themes: ['contradiction', 'hardware'],
     rawQuote:
       'Ticket #WO-612 closed on June 12: Field crew replaced internal driver power unit on Lamp #07 at East Alley Junction at 14:20.',
     highlightSpan: 'replaced internal driver power unit on Lamp #07',
-    boundary: 'Establishes daytime component replacement and ticket closure; does not verify nighttime illumination.',
+    boundary: 'Establishes daytime component swap; does not verify nighttime illumination.',
     focused: true,
   },
   {
@@ -634,20 +728,19 @@ export const INITIAL_SLICES: DataSlice[] = [
     sourceId: 'SRC-01',
     anchorId: 'S01-P2',
     method: 'OCR Footnote',
-    locator: 'Page 2 · Audit Note',
+    locator: 'Page 2 · Footnote',
     headline: 'Dusk photoresistor trigger left untested before closure',
-    summary:
-      'Audit footnote notes that Wall Relay Cabinet R-04 dusk switching was skipped during the daytime bench check.',
+    summary: 'Audit footnote notes Wall Relay Cabinet R-04 dusk trigger went untested.',
     fields: [
       { label: 'Component', value: 'Relay Cabinet R-04' },
-      { label: 'Check', value: 'Daytime continuity only' },
       { label: 'Gap', value: 'Dusk trigger untested' },
     ],
+    signals: ['Relay Cabinet R-04', 'Work Order #WO-612'],
     themes: ['contradiction', 'hardware'],
     rawQuote:
       'Daytime bench continuity passed; dusk photoresistor trigger on Wall Relay Cabinet R-04 was not tested prior to ticket closure.',
     highlightSpan: 'dusk photoresistor trigger on Wall Relay Cabinet R-04 was not tested',
-    boundary: 'Documents a procedural verification omission on June 12; does not alone confirm hardware failure.',
+    boundary: 'Documents procedural omission; does not alone confirm hardware failure.',
     focused: true,
   },
   {
@@ -656,19 +749,18 @@ export const INITIAL_SLICES: DataSlice[] = [
     anchorId: 'S02-T2',
     method: 'Speaker Turn',
     locator: 'Turn 02 · 21:06',
-    headline: 'Commuter detours from dark East Alley onto lit South Street',
-    summary:
-      'Resident Lin avoids East Alley Junction after 21:00 following the Lamp #07 outage, rerouting down cafe-lit South Street.',
+    headline: 'Commuter detours from dark East Alley onto South Street',
+    summary: 'Resident Lin avoids East Alley after 21:00 and detours down cafe-lit South Street.',
     fields: [
       { label: 'Speaker', value: 'Resident Lin' },
-      { label: 'Window', value: 'After 21:00' },
-      { label: 'Route Shift', value: 'East Alley → South Street' },
+      { label: 'Route', value: 'East Alley → South Street' },
     ],
+    signals: ['Lamp #07', 'East Alley Junction', 'South Street', 'Resident Lin'],
     themes: ['mobility'],
     rawQuote:
       'Ever since Lamp #07 went dark at East Alley Junction, I avoid cutting through there after 9 PM and detour down South Street where the cafe storefronts stay lit.',
     highlightSpan: 'avoid cutting through there after 9 PM and detour down South Street',
-    boundary: 'Captures one commuter’s habitual route change; does not measure neighborhood-wide volume.',
+    boundary: 'Single commuter route shift; does not measure neighborhood volume.',
     focused: true,
   },
   {
@@ -677,19 +769,18 @@ export const INITIAL_SLICES: DataSlice[] = [
     anchorId: 'S02-T3',
     method: 'Speaker Turn',
     locator: 'Turn 03 · 21:08',
-    headline: 'Corner reported pitch black four days after city repair claim',
-    summary:
-      'Resident Lin reports East Alley Junction was still completely dark on Tuesday night (June 16), four days after #WO-612 closed.',
+    headline: 'Corner still pitch black four days after repair claim',
+    summary: 'Resident Lin reports East Alley remained dark on Tuesday night (June 16).',
     fields: [
       { label: 'Observed', value: 'June 16 · Night' },
-      { label: 'Location', value: 'East Alley Junction' },
       { label: 'Condition', value: 'Pitch black' },
     ],
+    signals: ['East Alley Junction', 'Post-Repair Darkness', 'Work Order #WO-612', 'Resident Lin'],
     themes: ['contradiction', 'mobility'],
     rawQuote:
       'Even this Tuesday night—four days after the city said they fixed it—that corner was still pitch black.',
     highlightSpan: 'four days after the city said they fixed it—that corner was still pitch black',
-    boundary: 'Witness report contradicting post-June 12 recovery; does not identify electrical root cause.',
+    boundary: 'Witness report contradicting recovery; does not identify electrical root cause.',
     focused: true,
   },
   {
@@ -698,20 +789,19 @@ export const INITIAL_SLICES: DataSlice[] = [
     anchorId: 'S03-A1',
     method: 'ASR + Audio',
     locator: '00:00–00:14',
-    headline: 'On-site patrol verifies Lamp #07 unlit six days post-repair',
-    summary:
-      'Field recording on June 18 at 22:15 confirms Lamp #07 overhead remains dark despite closed Work Order #WO-612.',
+    headline: 'Patrol audio verifies Lamp #07 unlit six days post-repair',
+    summary: 'June 18 recording confirms Lamp #07 overhead remains dark despite closed #WO-612.',
     fields: [
       { label: 'Observed', value: 'June 18 · 22:15' },
-      { label: 'Asset', value: 'Lamp #07' },
       { label: 'Clip', value: '00:00–00:14 (14s)' },
     ],
+    signals: ['Lamp #07', 'East Alley Junction', 'Work Order #WO-612', 'Post-Repair Darkness'],
     themes: ['contradiction'],
     audioRangeSec: [0, 14],
     rawQuote:
       'June 18, 10:15 PM at East Alley Junction. Rain just stopped; Lamp #07 overhead is completely unlit despite Work Order #WO-612.',
     highlightSpan: 'Lamp #07 overhead is completely unlit despite Work Order #WO-612',
-    boundary: 'Timestamped field verification of nocturnal blackout six days after logged repair.',
+    boundary: 'Timestamped field verification of nocturnal blackout six days post-repair.',
     focused: true,
   },
   {
@@ -720,99 +810,115 @@ export const INITIAL_SLICES: DataSlice[] = [
     anchorId: 'S03-A2',
     method: 'ASR + Acoustic',
     locator: '00:15–00:29',
-    headline: 'Audible 10-second dusk relay click failing to latch power',
-    summary:
-      'Standing beside Wall Relay Cabinet R-04, patrol audio captures a recurring 10-second dusk timer click that fails to latch.',
+    headline: 'Audible 10-second dusk relay click failing to latch',
+    summary: 'Audio beside Wall Relay Cabinet R-04 captures recurring 10-second unlatched click.',
     fields: [
       { label: 'Component', value: 'Relay Cabinet R-04' },
-      { label: 'Acoustic Event', value: '0.1 Hz unlatched click' },
-      { label: 'Clip', value: '00:15–00:29 (14s)' },
+      { label: 'Acoustic', value: '0.1 Hz unlatched click' },
     ],
+    signals: ['Relay Cabinet R-04', 'Lamp #07', 'Post-Repair Darkness'],
     themes: ['contradiction', 'hardware'],
     audioRangeSec: [15, 29],
     rawQuote:
       'Standing next to Wall Relay Cabinet R-04—you can hear the dusk timer clicking every ten seconds, failing to latch power to the pole.',
     highlightSpan: 'dusk timer clicking every ten seconds, failing to latch power',
-    boundary: 'Isolates active nighttime switching fault at R-04; interior terminal wear requires visual opening.',
+    boundary: 'Isolates switching fault at R-04; interior wear requires opening cabinet.',
     focused: true,
   },
   {
     id: 'SLC-07',
-    sourceId: 'SRC-03',
-    anchorId: 'S03-A3',
-    method: 'ASR + Audio',
-    locator: '00:30–00:42',
-    headline: 'Three night-shift pedestrians turn back toward South Street',
-    summary:
-      'Field observer logs three pedestrians reversing at the dark alley corner and detouring toward South Street.',
-    fields: [
-      { label: 'Observed Count', value: '3 pedestrians' },
-      { label: 'Clip', value: '00:30–00:42 (12s)' },
-      { label: 'Behavior', value: 'Turned back → South Street' },
-    ],
-    themes: ['mobility'],
-    audioRangeSec: [30, 42],
-    rawQuote:
-      'Three night-shift pedestrians just turned back at the puddle and rerouted toward South Street.',
-    highlightSpan: 'turned back at the puddle and rerouted toward South Street',
-    boundary: 'Independent behavioral corroboration of night detours within a short 12-second window.',
-    focused: true,
-  },
-  {
-    id: 'SLC-08',
     sourceId: 'SRC-04',
     anchorId: 'REG-01',
     method: 'Vision Crop',
-    locator: 'Region #1',
-    headline: 'Unlit stenciled #07 luminaire above wet alley asphalt',
-    summary:
-      'Night photograph bounding region #1 isolates pole #07 with zero downward light cone on June 18 at 22:17.',
+    locator: 'Box #1',
+    headline: 'Unlit stenciled #07 luminaire over wet alley asphalt',
+    summary: 'Night photo region #1 isolates pole #07 with zero downward light cone.',
     fields: [
       { label: 'Asset', value: 'Lamp #07 Pole' },
       { label: 'State', value: 'Unlit luminaire' },
-      { label: 'Region', value: 'x:25% y:12%' },
     ],
+    signals: ['Lamp #07', 'Post-Repair Darkness'],
     themes: ['contradiction', 'hardware'],
     regionId: 'REG-01',
     boundary: 'Photographic proof matching pole stencil #07 to nocturnal blackout.',
     focused: true,
   },
   {
-    id: 'SLC-09',
+    id: 'SLC-08',
     sourceId: 'SRC-04',
     anchorId: 'REG-02',
     method: 'Vision Crop',
-    locator: 'Region #2',
-    headline: 'Corner-mounted Wall Relay Cabinet R-04 beside dark pole',
-    summary:
-      'Night photograph bounding region #2 anchors weatherproof cabinet R-04 on the brick corner wall adjacent to Lamp #07.',
+    locator: 'Box #2',
+    headline: 'Wall Relay Cabinet R-04 mounted beside dark pole',
+    summary: 'Night photo region #2 anchors weatherproof cabinet R-04 on adjacent brick wall.',
     fields: [
       { label: 'Component', value: 'Relay Cabinet R-04' },
       { label: 'Placement', value: 'Brick corner wall' },
-      { label: 'Region', value: 'x:38% y:36%' },
     ],
+    signals: ['Relay Cabinet R-04', 'Lamp #07'],
     themes: ['hardware'],
     regionId: 'REG-02',
-    boundary: 'Establishes physical proximity between R-04 and Lamp #07; cabinet door is closed.',
+    boundary: 'Establishes physical proximity between R-04 and Lamp #07; door closed.',
+    focused: true,
+  },
+  {
+    id: 'SLC-09',
+    sourceId: 'SRC-04',
+    anchorId: 'REG-03',
+    method: 'Vision Crop',
+    locator: 'Box #3',
+    headline: 'Warm commercial storefront light along South Street',
+    summary: 'Night photo region #3 captures ambient shopfront illumination along South Street.',
+    fields: [
+      { label: 'Corridor', value: 'South Street' },
+      { label: 'Illumination', value: 'Storefront spillover' },
+    ],
+    signals: ['South Street'],
+    themes: ['mobility'],
+    regionId: 'REG-03',
+    boundary: 'Visual confirmation of ambient lighting pull factor.',
     focused: true,
   },
   {
     id: 'SLC-10',
-    sourceId: 'SRC-04',
-    anchorId: 'REG-03',
-    method: 'Vision Crop',
-    locator: 'Region #3',
-    headline: 'Warm commercial storefront light along South Street',
-    summary:
-      'Night photograph bounding region #3 captures continuous ambient shopfront illumination along South Street.',
+    sourceId: 'SRC-05',
+    anchorId: 'S05-V1',
+    method: 'Video Keyframe',
+    locator: '00:00–00:08',
+    headline: 'Walk-through footage shows zero light cone under Lamp #07',
+    summary: 'Handheld night video confirms pitch-dark alley approach under stenciled pole #07.',
     fields: [
-      { label: 'Corridor', value: 'South Street' },
-      { label: 'Illumination', value: 'Storefront spillover' },
-      { label: 'Region', value: 'x:58% y:34%' },
+      { label: 'Clip', value: '00:00–00:08 (8s)' },
+      { label: 'Asset', value: 'Lamp #07' },
     ],
+    signals: ['Lamp #07', 'East Alley Junction', 'Post-Repair Darkness'],
+    themes: ['contradiction', 'hardware'],
+    videoRangeSec: [0, 8],
+    keyframeId: 'KF-01',
+    rawQuote: 'Approaching East Alley Junction on foot: zero light cone below Lamp #07 across wet asphalt.',
+    highlightSpan: 'zero light cone below Lamp #07',
+    boundary: 'Continuous motion footage confirming post-repair darkness; no interior cabinet view.',
+    focused: true,
+  },
+  {
+    id: 'SLC-11',
+    sourceId: 'SRC-05',
+    anchorId: 'S05-V2',
+    method: 'Video Motion',
+    locator: '00:08–00:18',
+    headline: 'Video captures 3 night pedestrians reversing toward South Street',
+    summary: 'Street footage shows three commuters stopping at wet dark corner and turning back to South Street.',
+    fields: [
+      { label: 'Clip', value: '00:08–00:18 (10s)' },
+      { label: 'Observed', value: '3 pedestrians reverse' },
+    ],
+    signals: ['East Alley Junction', 'South Street'],
     themes: ['mobility'],
-    regionId: 'REG-03',
-    boundary: 'Visual confirmation of ambient lighting pull factor described in commuter interview.',
+    videoRangeSec: [8, 18],
+    keyframeId: 'KF-02',
+    rawQuote: 'Three night-shift pedestrians halt at the dark puddle and reverse course toward lit South Street.',
+    highlightSpan: 'reverse course toward lit South Street',
+    boundary: 'Direct behavioral video proof of night detours within a 10-second window.',
     focused: true,
   },
 ];
@@ -859,7 +965,7 @@ export const ONTOLOGY_LENSES: Record<
         name: 'Condition',
         color: 'crimson',
         description: 'Observable failures, nocturnal blackouts, or hardware malfunctions.',
-        examples: 'Post-Repair Darkness, Relay Latch Failure',
+        examples: 'Post-Repair Darkness',
         origin: 'agent',
       },
       {
@@ -1071,7 +1177,7 @@ export const INITIAL_MENTIONS: EntityMention[] = [
     canonicalName: 'Work Order #WO-612',
     entityTypeId: 'ET-RECORD',
     sourceId: 'SRC-01',
-    locator: 'Page 1 · Work Order #WO-612',
+    locator: 'Page 1 · #WO-612',
     segmentId: 'S01-P1',
     excerpt: 'Ticket #WO-612 closed on June 12: Field crew replaced internal driver power unit',
     confidence: 0.98,
@@ -1084,11 +1190,24 @@ export const INITIAL_MENTIONS: EntityMention[] = [
     canonicalName: 'Lamp #07',
     entityTypeId: 'ET-ASSET',
     sourceId: 'SRC-01',
-    locator: 'Page 1 · Work Order #WO-612',
+    locator: 'Page 1 · #WO-612',
     segmentId: 'S01-P1',
     excerpt: 'replaced internal driver power unit on Lamp #07 at East Alley Junction',
     confidence: 0.99,
-    rationale: 'Numbered lighting asset appearing across PDF, interview, audio, and photo.',
+    rationale: 'Numbered lighting asset appearing across document, audio, photo, and video.',
+    status: 'verified',
+  },
+  {
+    id: 'M-02B',
+    canonicalNodeId: 'node-east-alley',
+    canonicalName: 'East Alley Junction',
+    entityTypeId: 'ET-PLACE',
+    sourceId: 'SRC-01',
+    locator: 'Page 1 · #WO-612',
+    segmentId: 'S01-P1',
+    excerpt: 'replaced internal driver power unit on Lamp #07 at East Alley Junction',
+    confidence: 0.97,
+    rationale: 'Work order anchors Lamp #07 maintenance directly to East Alley Junction.',
     status: 'verified',
   },
   {
@@ -1097,7 +1216,7 @@ export const INITIAL_MENTIONS: EntityMention[] = [
     canonicalName: 'Wall Relay Cabinet R-04',
     entityTypeId: 'ET-ASSET',
     sourceId: 'SRC-01',
-    locator: 'Page 2 · Audit Footnote',
+    locator: 'Page 2 · Footnote',
     segmentId: 'S01-P2',
     excerpt: 'dusk photoresistor trigger on Wall Relay Cabinet R-04 was not tested',
     confidence: 0.92,
@@ -1127,7 +1246,7 @@ export const INITIAL_MENTIONS: EntityMention[] = [
     segmentId: 'S02-T2',
     excerpt: 'Ever since Lamp #07 went dark at East Alley Junction',
     confidence: 0.98,
-    rationale: 'Primary corridor node shared across all four sources.',
+    rationale: 'Primary corridor node shared across sources.',
     status: 'verified',
   },
   {
@@ -1151,9 +1270,22 @@ export const INITIAL_MENTIONS: EntityMention[] = [
     sourceId: 'SRC-03',
     locator: '00:00–00:14',
     segmentId: 'S03-A1',
-    excerpt: 'June 18, 10:15 PM... Lamp #07 overhead is completely unlit despite Work Order #WO-612',
+    excerpt: 'Lamp #07 overhead is completely unlit despite Work Order #WO-612',
     confidence: 0.95,
     rationale: 'Audio timestamp confirms blackout persists 6 days after repair log.',
+    status: 'verified',
+  },
+  {
+    id: 'M-07B',
+    canonicalNodeId: 'node-blackout',
+    canonicalName: 'Post-Repair Darkness',
+    entityTypeId: 'ET-INCIDENT',
+    sourceId: 'SRC-05',
+    locator: '00:00–00:08',
+    segmentId: 'S05-V1',
+    excerpt: 'Approaching East Alley Junction on foot: zero light cone below Lamp #07 across wet asphalt.',
+    confidence: 0.96,
+    rationale: 'Handheld night walk-through video confirms persistent blackout beneath Lamp #07.',
     status: 'verified',
   },
   {
@@ -1166,7 +1298,7 @@ export const INITIAL_MENTIONS: EntityMention[] = [
     segmentId: 'S03-A2',
     excerpt: 'Standing next to Wall Relay Cabinet R-04—you can hear the dusk timer clicking',
     confidence: 0.93,
-    rationale: 'Acoustic evidence in MP3 corroborates PDF footnote about Relay R-04.',
+    rationale: 'Acoustic evidence corroborates PDF footnote about Relay R-04.',
     status: 'suggested',
   },
   {
@@ -1188,12 +1320,38 @@ export const INITIAL_MENTIONS: EntityMention[] = [
     canonicalName: 'South Street',
     entityTypeId: 'ET-PLACE',
     sourceId: 'SRC-04',
-    locator: 'Box #3 · South Street Storefront Glow',
+    locator: 'Box #3 · South Street Glow',
     regionId: 'REG-03',
     excerpt: 'Visual Region Box #3: Warm cafe illumination visible down adjacent street.',
     confidence: 0.9,
-    rationale: 'Visual evidence of ambient commercial light described in Resident Lin interview.',
-    status: 'suggested',
+    rationale: 'Visual evidence of ambient commercial light.',
+    status: 'verified',
+  },
+  {
+    id: 'M-09C',
+    canonicalNodeId: 'node-lamp-07',
+    canonicalName: 'Lamp #07',
+    entityTypeId: 'ET-ASSET',
+    sourceId: 'SRC-05',
+    locator: '00:00–00:08',
+    segmentId: 'S05-V1',
+    excerpt: 'Zero light cone below Lamp #07 across wet asphalt.',
+    confidence: 0.96,
+    rationale: 'Night walk-through footage confirms Lamp #07 outage.',
+    status: 'verified',
+  },
+  {
+    id: 'M-09D',
+    canonicalNodeId: 'node-south-street',
+    canonicalName: 'South Street',
+    entityTypeId: 'ET-PLACE',
+    sourceId: 'SRC-05',
+    locator: '00:08–00:18',
+    segmentId: 'S05-V2',
+    excerpt: 'Three night-shift pedestrians reverse course toward lit South Street.',
+    confidence: 0.95,
+    rationale: 'Direct video evidence of detour destination.',
+    status: 'verified',
   },
 ];
 
@@ -1203,10 +1361,12 @@ export const INITIAL_RELATIONS: RelationTriple[] = [
     relationTypeId: 'RT-LOCATED',
     fromNodeId: 'node-lamp-07',
     toNodeId: 'node-east-alley',
-    sourceIds: ['SRC-01', 'SRC-04'],
-    evidenceNote: 'PDF Work Order #WO-612 and night photo Box #1 place Lamp #07 at East Alley Junction.',
+    sourceIds: ['SRC-01', 'SRC-04', 'SRC-05'],
+    sliceIds: ['SLC-01', 'SLC-07', 'SLC-10'],
+    evidenceNote: 'Document #WO-612, night photo Box #1, and walk-through video place Lamp #07 at East Alley Junction.',
     confidence: 0.99,
     status: 'verified',
+    trustTier: 'routine',
   },
   {
     id: 'REL-02',
@@ -1214,9 +1374,11 @@ export const INITIAL_RELATIONS: RelationTriple[] = [
     fromNodeId: 'node-wo-612',
     toNodeId: 'node-lamp-07',
     sourceIds: ['SRC-01'],
+    sliceIds: ['SLC-01'],
     evidenceNote: 'Ticket #WO-612 logs June 12 daytime replacement of internal power unit on Lamp #07.',
     confidence: 0.98,
     status: 'verified',
+    trustTier: 'routine',
   },
   {
     id: 'REL-03',
@@ -1224,30 +1386,37 @@ export const INITIAL_RELATIONS: RelationTriple[] = [
     fromNodeId: 'node-lin',
     toNodeId: 'node-east-alley',
     sourceIds: ['SRC-02'],
-    evidenceNote: 'Resident Lin states avoiding East Alley Junction after 9 PM following the outage.',
+    sliceIds: ['SLC-03'],
+    evidenceNote: 'Resident Lin avoids East Alley Junction after 9 PM following the outage.',
     confidence: 0.96,
     status: 'verified',
+    trustTier: 'routine',
   },
   {
     id: 'REL-04',
     relationTypeId: 'RT-DETOURS',
     fromNodeId: 'node-lin',
     toNodeId: 'node-south-street',
-    sourceIds: ['SRC-02', 'SRC-04'],
-    evidenceNote: 'Resident Lin detours along South Street where commercial storefronts provide light.',
+    sourceIds: ['SRC-02', 'SRC-04', 'SRC-05'],
+    sliceIds: ['SLC-03', 'SLC-09', 'SLC-11'],
+    evidenceNote: 'Resident Lin detours along South Street, corroborated by night photo glow and pedestrian reversal footage.',
     confidence: 0.95,
     status: 'verified',
+    trustTier: 'routine',
   },
   {
     id: 'REL-05',
     relationTypeId: 'RT-CONTRADICTS',
     fromNodeId: 'node-blackout',
     toNodeId: 'node-wo-612',
-    sourceIds: ['SRC-03', 'SRC-02', 'SRC-04'],
+    sourceIds: ['SRC-03', 'SRC-02', 'SRC-04', 'SRC-05'],
+    sliceIds: ['SLC-05', 'SLC-04', 'SLC-07', 'SLC-10'],
     evidenceNote:
-      'June 16 interview and June 18 MP3/photo prove Lamp #07 remained dark days after #WO-612 closed.',
+      'Interview notes, patrol audio, site photo, and walk-through video prove Lamp #07 remained dark days after #WO-612 closed.',
     confidence: 0.94,
     status: 'suggested',
+    trustTier: 'high_stakes',
+    judgmentReason: 'Conflicts with #WO-612 closure log',
   },
   {
     id: 'REL-06',
@@ -1255,10 +1424,13 @@ export const INITIAL_RELATIONS: RelationTriple[] = [
     fromNodeId: 'node-relay-r04',
     toNodeId: 'node-blackout',
     sourceIds: ['SRC-01', 'SRC-03'],
+    sliceIds: ['SLC-02', 'SLC-06'],
     evidenceNote:
-      'Untested photoresistor in PDF p.2 + clicking dusk relay in MP3 (00:15–00:29) pinpoint R-04 as root cause.',
+      'Untested photoresistor in PDF p.2 + clicking dusk relay in Audio (00:15–00:29) pinpoint R-04 as root cause.',
     confidence: 0.91,
     status: 'suggested',
+    trustTier: 'high_stakes',
+    judgmentReason: 'Causal leap: PDF note + relay click',
   },
 ];
 
@@ -1267,19 +1439,19 @@ export const INITIAL_AGENT_MESSAGES: AgentMessage[] = [
     id: 'MSG-01',
     role: 'agent',
     timestamp: '22:50',
-    text: 'I scanned your 4 multimodal sources (1 PDF log, 1 interview transcript, 1 MP3 patrol memo, and 1 night photo). Notice a key detective lead: Ticket #WO-612 claims Lamp #07 was fixed June 12, yet both the June 16 transcript and June 18 MP3/photo show the alley is still dark.',
+    text: '11 slices curated across Documents, Audio, Photos & Video · 4 baseline links ready · 2 high-stakes leads need your call.',
     actions: [
       {
         id: 'ACT-1',
-        label: 'Inspect MP3 Relay Clue (00:15)',
-        actionType: 'inspect_source',
-        payload: 'SRC-03',
+        label: 'Focus 7 Tension Slices',
+        actionType: 'focus_theme',
+        payload: 'contradiction',
       },
       {
         id: 'ACT-2',
-        label: 'Review 3 Pending NER/REL Clues',
+        label: 'Judge 2 Leads in Studio',
         actionType: 'goto_stage',
-        payload: 'labeling',
+        payload: 'studio',
       },
     ],
   },

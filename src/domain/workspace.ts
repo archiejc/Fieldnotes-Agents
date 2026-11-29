@@ -7,7 +7,6 @@ import {
   ONTOLOGY_LENSES,
   SLICE_FOCUS_THEMES,
   STAGED_PRESET_SOURCES,
-  type AgentActionChip,
   type AgentMessage,
   type ArtifactKind,
   type DataSlice,
@@ -24,56 +23,29 @@ import {
   type StageId,
   type VerificationStatus,
 } from './data';
+import { computeSliceDistribution } from './distribution';
+import {
+  simulatedAgentService,
+  type ArtifactSection,
+  type CanonicalGraphNode,
+  type DerivedGraphEdge,
+  type DerivedKnowledgeGraph,
+  type EvidenceGapAction,
+  type FieldnotesAgentService,
+  type GeneratedArtifact,
+  type StageNudge,
+} from './agentService';
 
-export interface CanonicalGraphNode {
-  id: string;
-  name: string;
-  entityTypeId: string;
-  entityTypeName: string;
-  color: EntityColorKey;
-  modalities: SourceModality[];
-  sourceIds: string[];
-  verifiedCount: number;
-  suggestedCount: number;
-  mentions: EntityMention[];
-}
-
-export interface DerivedGraphEdge {
-  id: string;
-  relationTypeId: string;
-  relationName: string;
-  relationLabel: string;
-  fromNodeId: string;
-  toNodeId: string;
-  fromName: string;
-  toName: string;
-  sourceIds: string[];
-  evidenceNote: string;
-  confidence: number;
-  status: VerificationStatus;
-}
-
-export interface DerivedKnowledgeGraph {
-  nodes: CanonicalGraphNode[];
-  edges: DerivedGraphEdge[];
-}
-
-export interface ArtifactSection {
-  heading: string;
-  body: string;
-  citedEdgeIds: string[];
-  citedNodeIds: string[];
-}
-
-export interface GeneratedArtifact {
-  kind: ArtifactKind;
-  title: string;
-  subtitle: string;
-  generatedAtVersion: number;
-  groundedNodeCount: number;
-  groundedEdgeCount: number;
-  sections: ArtifactSection[];
-}
+export type {
+  ArtifactSection,
+  CanonicalGraphNode,
+  DerivedGraphEdge,
+  DerivedKnowledgeGraph,
+  EvidenceGapAction,
+  FieldnotesAgentService,
+  GeneratedArtifact,
+  StageNudge,
+};
 
 export interface StudioState {
   stage: StageId;
@@ -82,13 +54,13 @@ export interface StudioState {
   sources: ProjectSource[];
   slices: DataSlice[];
   sourceFilterId: string | null;
+  curateModalityFilter: SourceModality | null;
+  curateSignalFilterId: string | null;
   activeSliceTheme: SliceFocusThemeId;
   sourcesSidebarCollapsed: boolean;
-  selectedSourceId: string;
   ontologyColdStart: boolean;
   activeLens: OntologyLensId | 'custom';
   schemaVersion: number;
-  schemaLocked: boolean;
   entityTypes: OntologyEntityType[];
   relationTypes: OntologyRelationType[];
   mentions: EntityMention[];
@@ -96,7 +68,9 @@ export interface StudioState {
   selectedGraphItemId: string | null;
   includeSuggestedInGraph: boolean;
   activeArtifactKind: ArtifactKind;
+  customSynthesisPrompt: string;
   generatedArtifact: GeneratedArtifact | null;
+  dismissedNudgeIds: string[];
   agentMessages: AgentMessage[];
   agentDrawerOpen: boolean;
   addSourceModalOpen: boolean;
@@ -115,7 +89,24 @@ function syncSourcesWithSlices(sources: ProjectSource[], slices: DataSlice[]): P
   });
 }
 
-export function createInitialStudioState(): StudioState {
+function withSyncedArtifact(
+  state: StudioState,
+  agent: FieldnotesAgentService = simulatedAgentService,
+): StudioState {
+  return {
+    ...state,
+    generatedArtifact: generateArtifactFromKG(
+      state,
+      state.activeArtifactKind,
+      state.customSynthesisPrompt,
+      agent,
+    ),
+  };
+}
+
+export function createInitialStudioState(
+  agent: FieldnotesAgentService = simulatedAgentService,
+): StudioState {
   const baseLens = ONTOLOGY_LENSES.balanced;
   const initial: StudioState = {
     stage: 'sources',
@@ -124,31 +115,30 @@ export function createInitialStudioState(): StudioState {
     sources: [...INITIAL_SOURCES],
     slices: [...INITIAL_SLICES],
     sourceFilterId: null,
+    curateModalityFilter: null,
+    curateSignalFilterId: null,
     activeSliceTheme: 'all',
     sourcesSidebarCollapsed: false,
-    selectedSourceId: 'SRC-01',
     ontologyColdStart: false,
     activeLens: 'balanced',
     schemaVersion: 1,
-    schemaLocked: true,
     entityTypes: [...baseLens.entityTypes],
     relationTypes: [...baseLens.relationTypes],
     mentions: [...INITIAL_MENTIONS],
     relations: [...INITIAL_RELATIONS],
-    selectedGraphItemId: 'REL-02',
+    selectedGraphItemId: 'REL-05',
     includeSuggestedInGraph: true,
     activeArtifactKind: 'framework',
+    customSynthesisPrompt: '',
     generatedArtifact: null,
+    dismissedNudgeIds: [],
     agentMessages: [...INITIAL_AGENT_MESSAGES],
     agentDrawerOpen: false,
     addSourceModalOpen: false,
     notice: '',
     seq: 100,
   };
-  return {
-    ...initial,
-    generatedArtifact: generateArtifactFromKG(initial, 'framework'),
-  };
+  return withSyncedArtifact(initial, agent);
 }
 
 export function toggleSourceInclusion(state: StudioState, sourceId: string): StudioState {
@@ -161,23 +151,123 @@ export function toggleSourceInclusion(state: StudioState, sourceId: string): Stu
   const slices = state.slices.map((sl) =>
     sl.sourceId === sourceId ? { ...sl, focused: nextIncluded } : sl,
   );
-  return {
+  return withSyncedArtifact({
     ...state,
     sources,
     slices,
     notice: `${current.title} ${nextIncluded ? 'included in' : 'excluded from'} active focus.`,
-  };
+  });
+}
+
+export interface CurateFilterPatch {
+  sourceFilterId?: string | null;
+  modalityFilter?: SourceModality | null;
+  signalFilterId?: string | null;
+  themeFilter?: SliceFocusThemeId;
+}
+
+/**
+ * Unified Stage 01 filter-to-scope ("what you filter is what you analyze"):
+ * Any combination of Source × Modality × Signal × Theme immediately scopes
+ * the active slices feeding Stage 02 (Ontology) and Stage 03 (Studio).
+ */
+export function applyCurateFilters(
+  state: StudioState,
+  patch: CurateFilterPatch,
+): StudioState {
+  let nextSourceId =
+    patch.sourceFilterId !== undefined ? patch.sourceFilterId : state.sourceFilterId;
+  let nextModality =
+    patch.modalityFilter !== undefined ? patch.modalityFilter : state.curateModalityFilter;
+  const nextSignalId =
+    patch.signalFilterId !== undefined ? patch.signalFilterId : state.curateSignalFilterId;
+  const nextTheme =
+    patch.themeFilter !== undefined ? patch.themeFilter : state.activeSliceTheme;
+
+  const sourceMap = new Map(state.sources.map((s) => [s.id, s]));
+
+  // Reconcile Source vs Modality so picking one never dead-ends against the other
+  if (patch.sourceFilterId !== undefined && patch.sourceFilterId !== null) {
+    nextModality = null;
+  } else if (patch.modalityFilter !== undefined && patch.modalityFilter !== null && nextSourceId) {
+    const activeSrc = sourceMap.get(nextSourceId);
+    if (!activeSrc || activeSrc.modality !== patch.modalityFilter) {
+      nextSourceId = null;
+    }
+  }
+
+  let signalSliceIdSet: Set<string> | null = null;
+  if (nextSignalId) {
+    const sigDist = computeSliceDistribution({
+      sources: state.sources,
+      slices: state.slices,
+      sourceFilterId: null,
+      modalityFilter: null,
+      mode: 'signals',
+    });
+    const sigCluster = sigDist.items.find((item) => item.id === nextSignalId);
+    signalSliceIdSet = new Set(sigCluster?.sliceIds ?? []);
+  }
+
+  const slices = state.slices.map((sl) => {
+    const src = sourceMap.get(sl.sourceId);
+    const matchesSource = !nextSourceId || sl.sourceId === nextSourceId;
+    const matchesModality = !nextModality || src?.modality === nextModality;
+    const matchesSignal = !signalSliceIdSet || signalSliceIdSet.has(sl.id);
+    const matchesTheme = nextTheme === 'all' || sl.themes.includes(nextTheme);
+    return {
+      ...sl,
+      focused: matchesSource && matchesModality && matchesSignal && matchesTheme,
+    };
+  });
+
+  const sources = syncSourcesWithSlices(state.sources, slices);
+  const inScopeCount = slices.filter((sl) => sl.focused).length;
+  const hasAnyFilter =
+    nextSourceId !== null ||
+    nextModality !== null ||
+    nextSignalId !== null ||
+    nextTheme !== 'all';
+
+  return withSyncedArtifact({
+    ...state,
+    sourceFilterId: nextSourceId,
+    curateModalityFilter: nextModality,
+    curateSignalFilterId: nextSignalId,
+    activeSliceTheme: nextTheme,
+    highlightedSliceId: null,
+    slices,
+    sources,
+    notice: hasAnyFilter
+      ? `${inScopeCount} of ${slices.length} slices in scope.`
+      : `All ${slices.length} slices in scope.`,
+  });
+}
+
+export function resetCurateFilters(state: StudioState): StudioState {
+  return applyCurateFilters(state, {
+    sourceFilterId: null,
+    modalityFilter: null,
+    signalFilterId: null,
+    themeFilter: 'all',
+  });
 }
 
 export function focusAllSources(state: StudioState, focused: boolean): StudioState {
   const sources = state.sources.map((s) => ({ ...s, included: focused }));
   const slices = state.slices.map((sl) => ({ ...sl, focused }));
-  return {
+  return withSyncedArtifact({
     ...state,
     sources,
     slices,
-    notice: focused ? 'All preprocessed slices selected for focus.' : 'Cleared slice focus selection.',
-  };
+    sourceFilterId: null,
+    curateModalityFilter: null,
+    curateSignalFilterId: null,
+    activeSliceTheme: 'all',
+    notice: focused
+      ? 'All preprocessed slices selected for focus.'
+      : 'Cleared slice focus selection.',
+  });
 }
 
 export function toggleSliceFocus(state: StudioState, sliceId: string): StudioState {
@@ -186,14 +276,14 @@ export function toggleSliceFocus(state: StudioState, sliceId: string): StudioSta
   );
   const sources = syncSourcesWithSlices(state.sources, slices);
   const target = slices.find((sl) => sl.id === sliceId);
-  return {
+  return withSyncedArtifact({
     ...state,
     slices,
     sources,
     notice: target
       ? `Slice ${target.id} ${target.focused ? 'added to' : 'removed from'} focus.`
       : state.notice,
-  };
+  });
 }
 
 export function applySliceFocusCluster(
@@ -207,14 +297,16 @@ export function applySliceFocusCluster(
   const sources = syncSourcesWithSlices(state.sources, slices);
   const focusedCount = slices.filter((sl) => sl.focused).length;
   const themeMeta = SLICE_FOCUS_THEMES.find((t) => t.id === themeId);
-  return {
+  return withSyncedArtifact({
     ...state,
     activeSliceTheme: themeId,
     sourceFilterId: null,
+    curateModalityFilter: null,
+    curateSignalFilterId: null,
     slices,
     sources,
-    notice: `Focused ${focusedCount} preprocessed slices under "${themeMeta?.label ?? themeId}".`,
-  };
+    notice: `Focused ${focusedCount} slices under "${themeMeta?.label ?? themeId}".`,
+  });
 }
 
 export function applySliceIdsFocus(
@@ -229,13 +321,15 @@ export function applySliceIdsFocus(
   }));
   const sources = syncSourcesWithSlices(state.sources, slices);
   const focusedCount = slices.filter((sl) => sl.focused).length;
-  return {
+  return withSyncedArtifact({
     ...state,
     activeSliceTheme: 'all',
+    curateModalityFilter: null,
+    curateSignalFilterId: null,
     slices,
     sources,
-    notice: `Focused ${focusedCount} preprocessed slices mentioning "${clusterLabel}".`,
-  };
+    notice: `Focused ${focusedCount} slices matching "${clusterLabel}".`,
+  });
 }
 
 export function includeSlicesInFocus(
@@ -247,12 +341,12 @@ export function includeSlicesInFocus(
     idSet.has(sl.id) ? { ...sl, focused: true } : sl,
   );
   const sources = syncSourcesWithSlices(state.sources, slices);
-  return {
+  return withSyncedArtifact({
     ...state,
     slices,
     sources,
     notice: `Included ${sliceIds.length} modality slices in active focus.`,
-  };
+  });
 }
 
 export function setSourcesSubPage(
@@ -273,13 +367,15 @@ export function jumpToCuratedSlice(state: StudioState, sliceId: string): StudioS
   if (!targetSlice) return state;
   const src = state.sources.find((s) => s.id === targetSlice.sourceId);
   if (!src) return state;
+  // Ensure the target slice is visible in the unified Curate list if current filters hide it
+  const baseState = !targetSlice.focused ? resetCurateFilters(state) : state;
   return {
-    ...state,
+    ...baseState,
     stage: 'sources',
     sourcesSubPage: src.modality,
     sourceFilterId: null,
     highlightedSliceId: sliceId,
-    notice: `Opened ${src.modality.toUpperCase()} curation result for ${sliceId}.`,
+    notice: `Opened ${src.modality.toUpperCase()} provenance for ${sliceId}.`,
   };
 }
 
@@ -307,36 +403,47 @@ export function jumpToSourceSubPage(
   };
 }
 
-export function addPresetSource(state: StudioState, presetId: string): StudioState {
+export function addPresetSource(
+  state: StudioState,
+  presetId: string,
+  options?: { stayOnStage?: boolean },
+): StudioState {
   const preset = STAGED_PRESET_SOURCES.find((p) => p.presetId === presetId);
   if (!preset) return state;
   if (state.sources.some((s) => s.id === preset.source.id)) {
     return {
       ...state,
-      selectedSourceId: preset.source.id,
       sourcesSubPage: preset.source.modality,
       sourceFilterId: preset.source.id,
       highlightedSliceId: null,
-      stage: 'sources',
+      stage: options?.stayOnStage ? state.stage : 'sources',
       addSourceModalOpen: false,
-      notice: `${preset.source.title} is already preprocessed.`,
+      notice: `${preset.source.title} is already curated.`,
     };
   }
-  return {
+  const stayInStudio = options?.stayOnStage && state.stage === 'studio';
+  const next: StudioState = {
     ...state,
     sources: [...state.sources, preset.source],
     slices: [...state.slices, ...preset.slices],
     mentions: [...state.mentions, ...preset.mentions],
     relations: [...state.relations, ...preset.relations],
-    selectedSourceId: preset.source.id,
     sourcesSubPage: preset.source.modality,
     sourceFilterId: null,
+    curateModalityFilter: null,
+    curateSignalFilterId: null,
     highlightedSliceId: preset.slices[0]?.id ?? null,
+    selectedGraphItemId: stayInStudio
+      ? preset.relations[0]?.id ?? state.selectedGraphItemId
+      : state.selectedGraphItemId,
     activeSliceTheme: 'all',
-    stage: 'sources',
+    stage: stayInStudio ? 'studio' : 'sources',
     addSourceModalOpen: false,
-    notice: `Preprocessed ${preset.source.title} into ${preset.slices.length} new data slice(s).`,
+    notice: `Curated ${preset.source.title} into ${preset.slices.length} new slice(s)${
+      preset.relations.length > 0 ? ` and ${preset.relations.length} new lead(s)` : ''
+    }.`,
   };
+  return withSyncedArtifact(next);
 }
 
 export function addCustomNoteSource(
@@ -344,6 +451,7 @@ export function addCustomNoteSource(
   title: string,
   modality: SourceModality,
   rawContent: string,
+  agent: FieldnotesAgentService = simulatedAgentService,
 ): { state: StudioState; error: string | null } {
   const cleanTitle = title.trim();
   const cleanBody = rawContent.trim();
@@ -354,13 +462,13 @@ export function addCustomNoteSource(
   const newId = `SRC-0${state.sources.length + 1}`;
   const segId = `${newId}-S1`;
   const ext =
-    modality === 'pdf'
-      ? '.pdf'
+    modality === 'document'
+      ? '.txt'
       : modality === 'audio'
       ? '.mp3'
-      : modality === 'image'
-      ? '.jpg'
-      : '.txt';
+      : modality === 'video'
+      ? '.mp4'
+      : '.jpg';
 
   const newSource: ProjectSource = {
     id: newId,
@@ -371,13 +479,13 @@ export function addCustomNoteSource(
     meta: `${modality.toUpperCase()} · Field Note`,
     dateRecorded: 'Just added',
     summary: cleanBody.slice(0, 140),
-    durationSec: modality === 'audio' ? 24 : undefined,
+    durationSec: modality === 'audio' ? 24 : modality === 'video' ? 16 : undefined,
     waveform:
       modality === 'audio'
         ? [30, 55, 72, 48, 64, 86, 51, 39, 68, 78, 44, 35, 62, 74, 52, 40]
         : undefined,
     imageUrl:
-      modality === 'image'
+      modality === 'image' || modality === 'video'
         ? '/src/assets/images/junction_box_inspection_1795848857373.jpg'
         : undefined,
     regions:
@@ -394,24 +502,81 @@ export function addCustomNoteSource(
             },
           ]
         : undefined,
+    keyframes:
+      modality === 'video'
+        ? [
+            {
+              id: `${newId}-KF1`,
+              timestampSec: 4,
+              locator: '00:00–00:16',
+              caption: cleanBody,
+              scene: 'alley-approach',
+            },
+          ]
+        : undefined,
     segments:
       modality !== 'image'
         ? [
             {
               id: segId,
-              locator: modality === 'audio' ? '00:00–00:24' : 'Section 01',
-              startTimeSec: modality === 'audio' ? 0 : undefined,
-              endTimeSec: modality === 'audio' ? 24 : undefined,
-              speaker: modality === 'transcript' ? 'Field Researcher' : undefined,
+              locator:
+                modality === 'audio'
+                  ? '00:00–00:24'
+                  : modality === 'video'
+                  ? '00:00–00:16'
+                  : 'Section 01',
+              startTimeSec: modality === 'audio' || modality === 'video' ? 0 : undefined,
+              endTimeSec: modality === 'audio' ? 24 : modality === 'video' ? 16 : undefined,
+              speaker: modality === 'document' ? 'Field Researcher' : undefined,
               text: cleanBody,
             },
           ]
         : undefined,
   };
 
-  // Auto-detect if Lamp #07, South Street, or East Alley is mentioned for instant detective delight
+  const anchorId = modality === 'image' ? `${newId}-R1` : segId;
+  const extracted = agent.extractSliceSignals(cleanTitle, cleanBody);
+
+  const newSlice: DataSlice = {
+    id: `SLC-${state.slices.length + 1}`,
+    sourceId: newId,
+    anchorId,
+    method:
+      modality === 'document'
+        ? 'OCR / Text Block'
+        : modality === 'audio'
+        ? 'ASR + Audio'
+        : modality === 'video'
+        ? 'Video Keyframe'
+        : 'Vision Crop',
+    locator:
+      modality === 'image'
+        ? 'Box #1'
+        : modality === 'audio'
+        ? '00:00–00:24'
+        : modality === 'video'
+        ? '00:00–00:16'
+        : 'Section 01',
+    headline: cleanTitle,
+    summary: cleanBody.length > 150 ? `${cleanBody.slice(0, 147)}…` : cleanBody,
+    fields: [
+      { label: 'Source', value: newId },
+      { label: 'Signals', value: extracted.signals.slice(0, 2).join(', ') },
+    ],
+    signals: extracted.signals,
+    themes: extracted.themes,
+    rawQuote: modality !== 'image' ? cleanBody : undefined,
+    audioRangeSec: modality === 'audio' ? [0, 24] : undefined,
+    videoRangeSec: modality === 'video' ? [0, 16] : undefined,
+    regionId: modality === 'image' ? anchorId : undefined,
+    keyframeId: modality === 'video' ? `${newId}-KF1` : undefined,
+    boundary: extracted.boundary,
+    focused: true,
+  };
+
+  // Auto-anchor a mention if a known lighting/corridor asset appears so it links immediately in Studio
   const autoMentions: EntityMention[] = [];
-  if (/lamp|07|light/i.test(cleanBody) && state.entityTypes[0]) {
+  if (/lamp|07|light/i.test(cleanBody) && state.entityTypes.length > 0) {
     const assetType = state.entityTypes.find((t) => t.id === 'ET-ASSET') ?? state.entityTypes[0];
     autoMentions.push({
       id: `M-${nextSeq}`,
@@ -419,93 +584,75 @@ export function addCustomNoteSource(
       canonicalName: 'Lamp #07',
       entityTypeId: assetType.id,
       sourceId: newId,
-      locator: modality === 'image' ? 'Box #1 · Annotated Evidence' : newSource.segments![0].locator,
+      locator: newSlice.locator,
       segmentId: modality !== 'image' ? segId : undefined,
-      regionId: modality === 'image' ? `${newId}-R1` : undefined,
-      excerpt: cleanBody.slice(0, 90),
-      confidence: 0.88,
-      rationale: 'Auto-detected lighting reference in newly added source.',
-      status: 'suggested',
+      regionId: modality === 'image' ? anchorId : undefined,
+      excerpt: cleanBody.slice(0, 96),
+      confidence: 0.92,
+      rationale: 'Routine asset reference anchored from newly added field note.',
+      status: 'verified',
+    });
+  } else if (state.entityTypes.length > 0) {
+    const fallbackType = state.entityTypes[0];
+    autoMentions.push({
+      id: `M-${nextSeq}`,
+      canonicalNodeId: `node-custom-${nextSeq}`,
+      canonicalName: cleanTitle.slice(0, 28),
+      entityTypeId: fallbackType.id,
+      sourceId: newId,
+      locator: newSlice.locator,
+      segmentId: modality !== 'image' ? segId : undefined,
+      regionId: modality === 'image' ? anchorId : undefined,
+      excerpt: cleanBody.slice(0, 96),
+      confidence: 0.85,
+      rationale: 'New field note node staged for graph integration.',
+      status: 'verified',
     });
   }
 
-  const anchorId = modality === 'image' ? `${newId}-R1` : segId;
-  const inferredThemes: Array<Exclude<SliceFocusThemeId, 'all'>> = [];
-  if (/dark|unlit|wo-612|contradict/i.test(cleanBody)) inferredThemes.push('contradiction');
-  if (/street|walk|detour|pedestrian|route/i.test(cleanBody)) inferredThemes.push('mobility');
-  if (/lamp|07|relay|fuse|power|driver/i.test(cleanBody)) inferredThemes.push('hardware');
-  if (inferredThemes.length === 0) inferredThemes.push('hardware');
-
-  const newSlice: DataSlice = {
-    id: `SLC-${state.slices.length + 1}`,
-    sourceId: newId,
-    anchorId,
-    method:
-      modality === 'pdf'
-        ? 'OCR Block'
-        : modality === 'audio'
-        ? 'ASR + Audio'
-        : modality === 'image'
-        ? 'Vision Crop'
-        : 'Speaker Turn',
-    locator: modality === 'image' ? 'Region #1' : modality === 'audio' ? '00:00–00:24' : 'Section 01',
-    headline: cleanTitle,
-    summary: cleanBody.length > 150 ? `${cleanBody.slice(0, 147)}…` : cleanBody,
-    fields: [
-      { label: 'Source', value: newId },
-      { label: 'Status', value: 'Normalized' },
-    ],
-    themes: inferredThemes,
-    rawQuote: modality !== 'image' ? cleanBody : undefined,
-    audioRangeSec: modality === 'audio' ? [0, 24] : undefined,
-    regionId: modality === 'image' ? anchorId : undefined,
-    boundary: 'Newly ingested field slice; cross-source corroboration pending ontology review.',
-    focused: true,
-  };
-
   return {
     error: null,
-    state: {
+    state: withSyncedArtifact({
       ...state,
       seq: nextSeq + 1,
       sources: [...state.sources, newSource],
       slices: [...state.slices, newSlice],
       mentions: [...state.mentions, ...autoMentions],
-      selectedSourceId: newId,
       sourcesSubPage: modality,
       sourceFilterId: null,
+      curateModalityFilter: null,
+      curateSignalFilterId: null,
       highlightedSliceId: newSlice.id,
       activeSliceTheme: 'all',
       stage: 'sources',
       addSourceModalOpen: false,
-      notice: `Preprocessed "${cleanTitle}" into slice ${newSlice.id}.`,
-    },
+      notice: `Curated "${cleanTitle}" into slice ${newSlice.id}.`,
+    }, agent),
   };
 }
 
 export function resetToColdStart(state: StudioState): StudioState {
-  return {
+  return withSyncedArtifact({
     ...state,
     ontologyColdStart: true,
-    schemaLocked: false,
     entityTypes: [],
     relationTypes: [],
-    notice: 'Reset to Cold Start — talk with the Co-Investigator or pick a lens to discover an ontology.',
-  };
+    notice:
+      'Reset to Blank Start — apply a proposed lens or talk with the Co-Investigator to frame an ontology.',
+  });
 }
 
 export function applyOntologyLens(state: StudioState, lensId: OntologyLensId): StudioState {
   const lens = ONTOLOGY_LENSES[lensId];
-  return {
+  return withSyncedArtifact({
     ...state,
     ontologyColdStart: false,
     activeLens: lensId,
     schemaVersion: state.schemaVersion + 1,
-    schemaLocked: true,
     entityTypes: [...lens.entityTypes],
     relationTypes: [...lens.relationTypes],
-    notice: `Applied "${lens.name}" (Schema v${state.schemaVersion + 1}).`,
-  };
+    notice: `Applied "${lens.name}" (Schema v${state.schemaVersion + 1}). Verified decisions preserved.`,
+  });
 }
 
 export function addEntityType(
@@ -532,7 +679,7 @@ export function addEntityType(
   };
   return {
     error: null,
-    state: {
+    state: withSyncedArtifact({
       ...state,
       seq: nextSeq,
       ontologyColdStart: false,
@@ -540,12 +687,12 @@ export function addEntityType(
       schemaVersion: state.schemaVersion + 1,
       entityTypes: [...state.entityTypes, newType],
       notice: `Added entity type "${trimmed}" to Ontology v${state.schemaVersion + 1}.`,
-    },
+    }),
   };
 }
 
 export function removeEntityType(state: StudioState, entityTypeId: string): StudioState {
-  return {
+  return withSyncedArtifact({
     ...state,
     activeLens: 'custom',
     schemaVersion: state.schemaVersion + 1,
@@ -554,7 +701,7 @@ export function removeEntityType(state: StudioState, entityTypeId: string): Stud
       (r) => r.fromTypeId !== entityTypeId && r.toTypeId !== entityTypeId,
     ),
     notice: 'Removed entity type and dependent relation rules.',
-  };
+  });
 }
 
 export function addRelationType(
@@ -587,7 +734,7 @@ export function addRelationType(
 
   return {
     error: null,
-    state: {
+    state: withSyncedArtifact({
       ...state,
       seq: nextSeq,
       ontologyColdStart: false,
@@ -595,29 +742,69 @@ export function addRelationType(
       schemaVersion: state.schemaVersion + 1,
       relationTypes: [...state.relationTypes, newRel],
       notice: `Added relation "${formattedName}" to Ontology v${state.schemaVersion + 1}.`,
-    },
+    }),
   };
 }
 
-export function reviewMention(
-  state: StudioState,
-  mentionId: string,
-  status: VerificationStatus,
-  overrideEntityTypeId?: string,
-): StudioState {
-  const mentions = state.mentions.map((m) =>
-    m.id === mentionId
-      ? {
-          ...m,
-          status,
-          entityTypeId: overrideEntityTypeId ?? m.entityTypeId,
-        }
-      : m,
+/**
+ * Atomically approves a high-stakes relation lead AND any unverified endpoint mentions
+ * in currently focused slices so a newly verified edge never vanishes in Verified KG Only
+ * or synthesized deliverables.
+ */
+export function approveGraphLead(state: StudioState, relationId: string): StudioState {
+  const target = state.relations.find((r) => r.id === relationId);
+  if (!target) return state;
+
+  const includedSourceIds = new Set(
+    state.sources.filter((s) => s.included).map((s) => s.id),
   );
-  return {
+  const sliceFocusByAnchor = new Map(
+    state.slices.map((sl) => [sl.anchorId, sl.focused]),
+  );
+  const endpointNodeIds = new Set([target.fromNodeId, target.toNodeId]);
+
+  let verifiedEndpointMentions = 0;
+  const mentions = state.mentions.map((m) => {
+    if (
+      m.status === 'suggested' &&
+      endpointNodeIds.has(m.canonicalNodeId) &&
+      isMentionInFocusedSlice(m, includedSourceIds, sliceFocusByAnchor)
+    ) {
+      verifiedEndpointMentions++;
+      return { ...m, status: 'verified' as const };
+    }
+    return m;
+  });
+
+  const relations = state.relations.map((r) =>
+    r.id === relationId ? { ...r, status: 'verified' as const } : r,
+  );
+
+  return withSyncedArtifact({
     ...state,
     mentions,
-    notice: `Mention ${mentionId} marked as ${status}.`,
+    relations,
+    notice:
+      verifiedEndpointMentions > 0
+        ? `Approved ${relationId} and confirmed ${verifiedEndpointMentions} backing endpoint mention(s) into the KG.`
+        : `Approved ${relationId} into the verified Knowledge Graph.`,
+  });
+}
+
+export function approveAllHighStakesLeads(state: StudioState): StudioState {
+  const fullGraph = deriveKnowledgeGraph(state, true);
+  const pendingEdges = fullGraph.edges.filter((e) => e.status === 'suggested');
+  if (pendingEdges.length === 0) {
+    return { ...state, notice: 'No pending high-stakes leads to approve.' };
+  }
+
+  let next = state;
+  for (const edge of pendingEdges) {
+    next = approveGraphLead(next, edge.id);
+  }
+  return {
+    ...next,
+    notice: `Approved all ${pendingEdges.length} pending high-stakes lead(s) and backing endpoints into the KG.`,
   };
 }
 
@@ -626,107 +813,115 @@ export function reviewRelation(
   relationId: string,
   status: VerificationStatus,
 ): StudioState {
-  const relations = state.relations.map((r) => (r.id === relationId ? { ...r, status } : r));
-  return {
+  if (status === 'verified') {
+    return approveGraphLead(state, relationId);
+  }
+  const relations = state.relations.map((r) =>
+    r.id === relationId ? { ...r, status } : r,
+  );
+  return withSyncedArtifact({
     ...state,
     relations,
-    notice: `Relation ${relationId} marked as ${status}.`,
-  };
+    notice:
+      status === 'rejected'
+        ? `Dismissed lead ${relationId} from Knowledge Graph.`
+        : `Moved ${relationId} back to Needs Your Call.`,
+  });
 }
 
-export function approveHighConfidence(state: StudioState): StudioState {
-  const includedIds = new Set(state.sources.filter((s) => s.included).map((s) => s.id));
-  const validEntityTypes = new Set(state.entityTypes.map((e) => e.id));
-  const validRelTypes = new Set(state.relationTypes.map((r) => r.id));
-
-  let count = 0;
-  const mentions = state.mentions.map((m) => {
-    if (
-      m.status === 'suggested' &&
-      m.confidence >= 0.9 &&
-      includedIds.has(m.sourceId) &&
-      validEntityTypes.has(m.entityTypeId)
-    ) {
-      count++;
-      return { ...m, status: 'verified' as const };
-    }
-    return m;
-  });
-
-  const relations = state.relations.map((r) => {
-    if (
-      r.status === 'suggested' &&
-      r.confidence >= 0.9 &&
-      r.sourceIds.some((sid) => includedIds.has(sid)) &&
-      validRelTypes.has(r.relationTypeId)
-    ) {
-      count++;
-      return { ...r, status: 'verified' as const };
-    }
-    return r;
-  });
-
-  return {
-    ...state,
-    mentions,
-    relations,
-    notice: count > 0 ? `Verified ${count} high-confidence NER & REL clues.` : 'No pending ≥90% clues to approve.',
-  };
-}
-
-export function addManualMention(
+/**
+ * Lightweight inline graph edit escape hatch:
+ * Rename a node, re-type its ontology EntityType, or merge duplicate nodes cleanly.
+ */
+export function updateOrMergeNode(
   state: StudioState,
+  nodeId: string,
   params: {
-    canonicalName: string;
-    entityTypeId: string;
-    sourceId: string;
-    locator: string;
-    excerpt: string;
-    segmentId?: string;
-    regionId?: string;
+    newName?: string;
+    newEntityTypeId?: string;
+    mergeIntoNodeId?: string;
   },
 ): { state: StudioState; error: string | null } {
-  const name = params.canonicalName.trim();
-  const excerpt = params.excerpt.trim();
-  if (!name || !excerpt) {
-    return { state, error: 'Entity label and evidence excerpt are required.' };
-  }
-  if (!params.entityTypeId) {
-    return { state, error: 'Select an ontology entity type first.' };
-  }
-
-  const nextSeq = state.seq + 1;
-  // Reuse canonical node ID if same canonical name already exists
-  const existingNode = state.mentions.find(
-    (m) => m.canonicalName.toLowerCase() === name.toLowerCase(),
+  const sourceMentions = state.mentions.filter(
+    (m) => m.canonicalNodeId === nodeId && m.status !== 'rejected',
   );
-  const canonicalNodeId =
-    existingNode?.canonicalNodeId ??
-    `node-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${nextSeq}`;
+  if (sourceMentions.length === 0) {
+    return { state, error: 'Target entity node could not be found.' };
+  }
 
-  const mention: EntityMention = {
-    id: `M-${nextSeq}`,
-    canonicalNodeId,
-    canonicalName: name,
-    entityTypeId: params.entityTypeId,
-    sourceId: params.sourceId,
-    locator: params.locator,
-    segmentId: params.segmentId,
-    regionId: params.regionId,
-    excerpt,
-    confidence: 1.0,
-    rationale: 'Manually tagged by investigator.',
-    status: 'verified',
-  };
+  // Case 1: Merge duplicate node into another existing canonical node
+  if (params.mergeIntoNodeId && params.mergeIntoNodeId !== nodeId) {
+    const targetMention = state.mentions.find(
+      (m) => m.canonicalNodeId === params.mergeIntoNodeId && m.status !== 'rejected',
+    );
+    if (!targetMention) {
+      return { state, error: 'Select a valid destination entity to merge into.' };
+    }
+
+    const mentions = state.mentions.map((m) =>
+      m.canonicalNodeId === nodeId
+        ? {
+            ...m,
+            canonicalNodeId: targetMention.canonicalNodeId,
+            canonicalName: targetMention.canonicalName,
+            entityTypeId: targetMention.entityTypeId,
+          }
+        : m,
+    );
+
+    const seenKeys = new Set<string>();
+    const relations: RelationTriple[] = [];
+    for (const r of state.relations) {
+      const nextFrom = r.fromNodeId === nodeId ? targetMention.canonicalNodeId : r.fromNodeId;
+      const nextTo = r.toNodeId === nodeId ? targetMention.canonicalNodeId : r.toNodeId;
+      if (nextFrom === nextTo) continue; // drop self-loops created by merge
+      const dedupeKey = `${nextFrom}|${r.relationTypeId}|${nextTo}`;
+      if (seenKeys.has(dedupeKey)) continue;
+      seenKeys.add(dedupeKey);
+      relations.push({ ...r, fromNodeId: nextFrom, toNodeId: nextTo });
+    }
+
+    return {
+      error: null,
+      state: withSyncedArtifact({
+        ...state,
+        mentions,
+        relations,
+        selectedGraphItemId: targetMention.canonicalNodeId,
+        notice: `Merged "${sourceMentions[0].canonicalName}" into "${targetMention.canonicalName}".`,
+      }),
+    };
+  }
+
+  // Case 2: Rename and/or re-type node
+  const trimmedName = params.newName?.trim();
+  if (params.newName !== undefined && !trimmedName) {
+    return { state, error: 'Entity name cannot be empty.' };
+  }
+  if (
+    params.newEntityTypeId &&
+    !state.entityTypes.some((et) => et.id === params.newEntityTypeId)
+  ) {
+    return { state, error: 'Selected ontology entity type does not exist.' };
+  }
+
+  const mentions = state.mentions.map((m) =>
+    m.canonicalNodeId === nodeId
+      ? {
+          ...m,
+          canonicalName: trimmedName ?? m.canonicalName,
+          entityTypeId: params.newEntityTypeId ?? m.entityTypeId,
+        }
+      : m,
+  );
 
   return {
     error: null,
-    state: {
+    state: withSyncedArtifact({
       ...state,
-      seq: nextSeq,
-      mentions: [mention, ...state.mentions],
-      notice: `Tagged "${name}" as verified entity.`,
-    },
+      mentions,
+      notice: `Updated entity "${trimmedName ?? sourceMentions[0].canonicalName}".`,
+    }),
   };
 }
 
@@ -736,8 +931,8 @@ export function addManualRelation(
     fromNodeId: string;
     relationTypeId: string;
     toNodeId: string;
-    sourceId: string;
     evidenceNote: string;
+    sliceId?: string;
   },
 ): { state: StudioState; error: string | null } {
   if (!params.fromNodeId || !params.relationTypeId || !params.toNodeId) {
@@ -746,26 +941,52 @@ export function addManualRelation(
   if (params.fromNodeId === params.toNodeId) {
     return { state, error: 'Select two distinct entities to connect.' };
   }
+
+  const graph = deriveKnowledgeGraph(state, true);
+  const fromNode = graph.nodes.find((n) => n.id === params.fromNodeId);
+  const toNode = graph.nodes.find((n) => n.id === params.toNodeId);
+
+  const chosenSlice = params.sliceId
+    ? state.slices.find((sl) => sl.id === params.sliceId)
+    : undefined;
+
+  const inferredSliceIds = chosenSlice
+    ? [chosenSlice.id]
+    : Array.from(new Set([...(fromNode?.sliceIds ?? []), ...(toNode?.sliceIds ?? [])])).slice(0, 2);
+
+  const inferredSourceIds = chosenSlice
+    ? [chosenSlice.sourceId]
+    : Array.from(new Set([...(fromNode?.sourceIds ?? []), ...(toNode?.sourceIds ?? [])]));
+
+  const fallbackSourceId =
+    inferredSourceIds[0] ?? state.sources.find((s) => s.included)?.id ?? state.sources[0]?.id;
+
   const nextSeq = state.seq + 1;
   const newTriple: RelationTriple = {
     id: `REL-${nextSeq}`,
     relationTypeId: params.relationTypeId,
     fromNodeId: params.fromNodeId,
     toNodeId: params.toNodeId,
-    sourceIds: [params.sourceId],
-    evidenceNote: params.evidenceNote.trim() || 'Linked manually on detective labeling board.',
+    sourceIds: inferredSourceIds.length > 0 ? inferredSourceIds : fallbackSourceId ? [fallbackSourceId] : [],
+    sliceIds: inferredSliceIds,
+    evidenceNote:
+      params.evidenceNote.trim() || 'Connected directly by investigator in Graph Studio.',
     confidence: 1.0,
     status: 'verified',
+    trustTier: 'routine',
+  };
+
+  // Ensure both endpoints are verified in focused slices so the new link is grounded immediately
+  const withAdded: StudioState = {
+    ...state,
+    seq: nextSeq,
+    relations: [newTriple, ...state.relations],
+    selectedGraphItemId: newTriple.id,
   };
 
   return {
     error: null,
-    state: {
-      ...state,
-      seq: nextSeq,
-      relations: [newTriple, ...state.relations],
-      notice: 'Connected verified relation triple into Knowledge Graph.',
-    },
+    state: approveGraphLead(withAdded, newTriple.id),
   };
 }
 
@@ -793,6 +1014,12 @@ export function deriveKnowledgeGraph(
   const sliceFocusByAnchor = new Map(
     state.slices.map((sl) => [sl.anchorId, sl.focused]),
   );
+  const sliceIdByAnchor = new Map(
+    state.slices.map((sl) => [sl.anchorId, sl.id]),
+  );
+  const focusedSliceIds = new Set(
+    state.slices.filter((sl) => sl.focused).map((sl) => sl.id),
+  );
   const entityTypeMap = new Map(state.entityTypes.map((t) => [t.id, t]));
   const relationTypeMap = new Map(state.relationTypes.map((r) => [r.id, r]));
 
@@ -806,11 +1033,17 @@ export function deriveKnowledgeGraph(
     if (!includeSuggested && m.status !== 'verified') continue;
 
     const source = includedSources.get(m.sourceId)!;
+    const anchor = m.segmentId ?? m.regionId;
+    const resolvedSliceId = anchor ? sliceIdByAnchor.get(anchor) : undefined;
+
     const existing = nodeMap.get(m.canonicalNodeId);
     if (existing) {
       existing.mentions.push(m);
       if (!existing.sourceIds.includes(m.sourceId)) {
         existing.sourceIds.push(m.sourceId);
+      }
+      if (resolvedSliceId && !existing.sliceIds.includes(resolvedSliceId)) {
+        existing.sliceIds.push(resolvedSliceId);
       }
       if (!existing.modalities.includes(source.modality)) {
         existing.modalities.push(source.modality);
@@ -826,6 +1059,7 @@ export function deriveKnowledgeGraph(
         color: et.color,
         modalities: [source.modality],
         sourceIds: [m.sourceId],
+        sliceIds: resolvedSliceId ? [resolvedSliceId] : [],
         verifiedCount: m.status === 'verified' ? 1 : 0,
         suggestedCount: m.status === 'suggested' ? 1 : 0,
         mentions: [m],
@@ -842,8 +1076,14 @@ export function deriveKnowledgeGraph(
     const fromNode = nodeMap.get(r.fromNodeId);
     const toNode = nodeMap.get(r.toNodeId);
     if (!fromNode || !toNode) continue;
+
+    const activeSliceIds = r.sliceIds.filter((sid) => focusedSliceIds.has(sid));
     const activeSourceIds = r.sourceIds.filter((sid) => includedSources.has(sid));
-    if (activeSourceIds.length === 0) continue;
+    if (r.sliceIds.length > 0) {
+      if (activeSliceIds.length === 0) continue;
+    } else if (activeSourceIds.length === 0) {
+      continue;
+    }
 
     edges.push({
       id: r.id,
@@ -855,9 +1095,12 @@ export function deriveKnowledgeGraph(
       fromName: fromNode.name,
       toName: toNode.name,
       sourceIds: activeSourceIds,
+      sliceIds: activeSliceIds,
       evidenceNote: r.evidenceNote,
       confidence: r.confidence,
       status: r.status,
+      trustTier: r.trustTier,
+      judgmentReason: r.judgmentReason,
     });
   }
 
@@ -867,142 +1110,120 @@ export function deriveKnowledgeGraph(
   };
 }
 
-export function generateArtifactFromKG(
+export function getActiveStageNudge(
   state: StudioState,
-  kind: ArtifactKind,
-): GeneratedArtifact {
-  // Artifacts strictly consume VERIFIED Knowledge Graph nodes & triples!
+  agent: FieldnotesAgentService = simulatedAgentService,
+): StageNudge | null {
+  const activeLensName =
+    state.activeLens === 'custom'
+      ? 'Custom Ontology'
+      : ONTOLOGY_LENSES[state.activeLens].name;
   const verifiedGraph = deriveKnowledgeGraph(state, false);
-  const nodes = verifiedGraph.nodes;
-  const edges = verifiedGraph.edges;
+  const fullGraph = deriveKnowledgeGraph(state, true);
+  const nudge = agent.computeStageNudge({
+    stage: state.stage,
+    ontologyColdStart: state.ontologyColdStart,
+    activeLensName,
+    slices: state.slices,
+    sources: state.sources,
+    verifiedGraph,
+    fullGraph,
+  });
+  if (!nudge) return null;
+  if (state.dismissedNudgeIds.includes(nudge.id)) return null;
+  return nudge;
+}
 
-  const hasContradictionVerified = edges.some((e) => e.relationName.includes('CONTRADICT') || e.relationName.includes('INVALIDATE'));
-  const hasRelayCauseVerified = edges.some((e) => e.fromNodeId === 'node-relay-r04');
-  const multiModalNodes = nodes.filter((n) => n.modalities.length >= 2);
-
-  if (kind === 'framework') {
-    return {
-      kind: 'framework',
-      title: 'Socio-Technical Nighttime Mobility Research Framework',
-      subtitle: `Synthesized strictly from ${nodes.length} verified KG entities & ${edges.length} verified relational triples (Ontology v${state.schemaVersion}).`,
-      generatedAtVersion: state.schemaVersion,
-      groundedNodeCount: nodes.length,
-      groundedEdgeCount: edges.length,
-      sections: [
-        {
-          heading: '1. Core Theoretical Constructs (Mapped from Ontology)',
-          body:
-            state.entityTypes.length > 0
-              ? `Active ontology establishes ${state.entityTypes.length} structural dimensions (${state.entityTypes
-                  .map((e) => e.name)
-                  .join(', ')}). Cross-modal entity resolution links ${
-                  multiModalNodes.length
-                } shared anchors (${multiModalNodes.map((n) => n.name).join(', ') || 'Lamp #07'}) across documentary, acoustic, and visual evidence.`
-              : 'No ontology entities are currently defined. Discover or lock an ontology first to ground constructs.',
-          citedNodeIds: nodes.slice(0, 3).map((n) => n.id),
-          citedEdgeIds: edges.slice(0, 2).map((e) => e.id),
-        },
-        {
-          heading: '2. Verified Behavioral & Operational Mechanism',
-          body: hasContradictionVerified
-            ? 'Verified KG triples demonstrate an "Administrative Closure vs. Lived Darkness" gap: daytime component swaps (Work Order #WO-612) fail to restore nighttime perceived safety when dusk control loops go untested, sustaining pedestrian detours toward commercial storefront spillover on South Street.'
-            : 'Current verified triples confirm nighttime pedestrian rerouting away from East Alley Junction toward South Street alongside logged maintenance on Lamp #07. Note: Pending contradiction clues between the June 18 patrol audio and Work Order #WO-612 are not yet verified in the KG.',
-          citedNodeIds: ['node-lin', 'node-east-alley', 'node-south-street'].filter((id) =>
-            nodes.some((n) => n.id === id),
-          ),
-          citedEdgeIds: edges
-            .filter((e) => ['REL-02', 'REL-03', 'REL-04', 'REL-05'].includes(e.id))
-            .map((e) => e.id),
-        },
-        {
-          heading: '3. Next Empirical Sampling Protocol',
-          body: hasRelayCauseVerified
-            ? 'Because Wall Relay Cabinet R-04 is verified in the KG as triggering the blackout, field sampling should pair post-21:00 lux metering with photoresistor latch diagnostics across all R-series cabinets.'
-            : 'Verify the candidate Wall Relay Cabinet R-04 clues in Labeling (PDF p.2 + MP3 00:15) or add sensor footfall data to complete the causal mechanism.',
-          citedNodeIds: nodes.filter((n) => n.id === 'node-lamp-07' || n.id === 'node-relay-r04').map((n) => n.id),
-          citedEdgeIds: edges.filter((e) => e.id === 'REL-01' || e.id === 'REL-06').map((e) => e.id),
-        },
-      ],
-    };
-  }
-
-  if (kind === 'design') {
-    return {
-      kind: 'design',
-      title: 'Urban Lighting & Maintenance Redesign Brief',
-      subtitle: `Actionable system & spatial interventions traced to ${edges.length} verified KG triples.`,
-      generatedAtVersion: state.schemaVersion,
-      groundedNodeCount: nodes.length,
-      groundedEdgeCount: edges.length,
-      sections: [
-        {
-          heading: 'Intervention A · Dusk-Verified Work Order Protocol',
-          body: hasContradictionVerified
-            ? 'Replace daytime-only bench sign-off on tickets like #WO-612 with mandatory post-dusk luminaire telemetry or resident QR check-in before a ticket can transition to CLOSED.'
-            : 'Link municipal work-order closure (#WO-612) to nighttime illumination confirmation at Lamp #07 so daytime bench tests cannot mask nocturnal outages.',
-          citedNodeIds: ['node-wo-612', 'node-lamp-07'].filter((id) => nodes.some((n) => n.id === id)),
-          citedEdgeIds: edges.filter((e) => e.id === 'REL-02' || e.id === 'REL-05').map((e) => e.id),
-        },
-        {
-          heading: 'Intervention B · Relay Cabinet R-04 Contactor Retrofit',
-          body: hasRelayCauseVerified
-            ? 'Verified acoustic & inspection triples isolate Wall Relay Cabinet R-04 dusk contactor chatter as the single point of failure; prioritize sealed solid-state photo-relays at East Alley Junction.'
-            : 'Inspect upstream relay control hardware at East Alley Junction (currently queued in candidate clues) rather than repeatedly swapping Lamp #07 internal drivers.',
-          citedNodeIds: ['node-lamp-07', 'node-east-alley', 'node-relay-r04'].filter((id) =>
-            nodes.some((n) => n.id === id),
-          ),
-          citedEdgeIds: edges.filter((e) => e.id === 'REL-01' || e.id === 'REL-06' || e.id === 'REL-07').map((e) => e.id),
-        },
-        {
-          heading: 'Intervention C · Transitional Wayfinding Along South Street Threshold',
-          body: 'Bridge the dark corner threshold between East Alley Junction and South Street commercial spillover with secondary low-glare pedestrian bollards.',
-          citedNodeIds: ['node-east-alley', 'node-south-street'].filter((id) =>
-            nodes.some((n) => n.id === id),
-          ),
-          citedEdgeIds: edges.filter((e) => e.id === 'REL-03' || e.id === 'REL-04').map((e) => e.id),
-        },
-      ],
-    };
-  }
-
-  const pendingMentions = state.mentions.filter((m) => m.status === 'suggested').length;
-  const pendingRelations = state.relations.filter((r) => r.status === 'suggested').length;
-
+export function dismissStageNudge(state: StudioState, nudgeId: string): StudioState {
+  if (state.dismissedNudgeIds.includes(nudgeId)) return state;
   return {
-    kind: 'contradictions',
-    title: 'Detective Cross-Source Discrepancy & Blindspot Audit',
-    subtitle: `Cross-examining PDF logs, interview transcripts, MP3 audio, and site photography.`,
-    generatedAtVersion: state.schemaVersion,
-    groundedNodeCount: nodes.length,
-    groundedEdgeCount: edges.length,
-    sections: [
-      {
-        heading: 'Discrepancy 01 · June 12 Repair Log vs. June 18 Night Reality',
-        body: hasContradictionVerified
-          ? 'CONFIRMED CONFLICT IN KG: Work Order #WO-612 claims Lamp #07 was repaired June 12, directly contradicted by verified Post-Repair Darkness observed on June 16 (Transcript) and June 18 (MP3 & Night Photo).'
-          : 'UNVERIFIED LEAD: Work Order #WO-612 logs a June 12 fix on Lamp #07, but Post-Repair Darkness is present in the June 18 audio. Approve relation REL-05 (CONTRADICTS) in Labeling to lock this conflict into the KG.',
-        citedNodeIds: ['node-wo-612', 'node-lamp-07', 'node-blackout'].filter((id) =>
-          nodes.some((n) => n.id === id),
-        ),
-        citedEdgeIds: edges.filter((e) => e.id === 'REL-02' || e.id === 'REL-05').map((e) => e.id),
-      },
-      {
-        heading: 'Discrepancy 02 · Unverified Queue & Missing Population Scope',
-        body: `There are currently ${pendingMentions} unverified NER mentions and ${pendingRelations} unverified REL links awaiting human review. Additionally, Resident Lin's transcript documents individual avoidance, but population-wide pedestrian volume requires adding the Mobility Sensor PDF source.`,
-        citedNodeIds: ['node-lin', 'node-east-alley'].filter((id) => nodes.some((n) => n.id === id)),
-        citedEdgeIds: edges.filter((e) => e.id === 'REL-03').map((e) => e.id),
-      },
-    ],
+    ...state,
+    dismissedNudgeIds: [...state.dismissedNudgeIds, nudgeId],
   };
 }
 
-export function sendAgentMessage(state: StudioState, rawPrompt: string): StudioState {
+export function generateArtifactFromKG(
+  state: StudioState,
+  kind: ArtifactKind,
+  customPrompt?: string,
+  agent: FieldnotesAgentService = simulatedAgentService,
+): GeneratedArtifact {
+  const verifiedGraph = deriveKnowledgeGraph(state, false);
+  const fullGraph = deriveKnowledgeGraph(state, true);
+  const pendingLeads = fullGraph.edges.filter((e) => e.status === 'suggested');
+  return agent.synthesizeDeliverable({
+    kind,
+    customPrompt: customPrompt ?? state.customSynthesisPrompt,
+    schemaVersion: state.schemaVersion,
+    entityTypes: state.entityTypes,
+    sources: state.sources,
+    verifiedGraph,
+    pendingLeads,
+  });
+}
+
+export function formatArtifactAsMarkdown(
+  state: StudioState,
+  artifact: GeneratedArtifact,
+): string {
+  const verifiedGraph = deriveKnowledgeGraph(state, false);
+  const edgeMap = new Map(verifiedGraph.edges.map((e) => [e.id, e]));
+  const nodeMap = new Map(verifiedGraph.nodes.map((n) => [n.id, n]));
+  const sliceMap = new Map(state.slices.map((sl) => [sl.id, sl]));
+
+  const lines: string[] = [
+    `# ${artifact.title}`,
+    '',
+    `> ${artifact.subtitle}`,
+    '',
+  ];
+
+  for (const sec of artifact.sections) {
+    lines.push(`## ${sec.heading}`, '', sec.body, '');
+    const traceParts: string[] = [];
+    for (const eid of sec.citedEdgeIds) {
+      const edge = edgeMap.get(eid);
+      if (edge) {
+        const sliceRefs = edge.sliceIds
+          .map((sid) => {
+            const sl = sliceMap.get(sid);
+            return sl ? `${sl.id} (${sl.locator})` : sid;
+          })
+          .join(', ');
+        traceParts.push(
+          `- **${edge.id}**: ${edge.fromName} \`${edge.relationName}\` ${edge.toName}${
+            sliceRefs ? ` — *${sliceRefs}*` : ''
+          }`,
+        );
+      }
+    }
+    if (traceParts.length === 0 && sec.citedNodeIds.length > 0) {
+      const nodeNames = sec.citedNodeIds
+        .map((nid) => nodeMap.get(nid)?.name ?? nid)
+        .join(', ');
+      traceParts.push(`- **Cited entities**: ${nodeNames}`);
+    }
+    if (traceParts.length > 0) {
+      lines.push('**Verified KG Trace:**', ...traceParts, '');
+    }
+  }
+
+  return lines.join('\n').trim() + '\n';
+}
+
+export function sendAgentMessage(
+  state: StudioState,
+  rawPrompt: string,
+  agent: FieldnotesAgentService = simulatedAgentService,
+): StudioState {
   const text = rawPrompt.trim();
   if (!text) return state;
 
   const nextSeq = state.seq + 1;
   const now = new Date();
-  const timestamp = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  const timestamp = `${String(now.getHours()).padStart(2, '0')}:${String(
+    now.getMinutes(),
+  ).padStart(2, '0')}`;
 
   const userMsg: AgentMessage = {
     id: `MSG-${nextSeq}`,
@@ -1011,81 +1232,22 @@ export function sendAgentMessage(state: StudioState, rawPrompt: string): StudioS
     text,
   };
 
-  const lower = text.toLowerCase();
-  let replyText = '';
-  let actions: AgentActionChip[] = [];
+  const verifiedGraph = deriveKnowledgeGraph(state, false);
+  const fullGraph = deriveKnowledgeGraph(state, true);
+  const pendingLeads = fullGraph.edges.filter((e) => e.status === 'suggested');
 
-  if (lower.includes('ontology') || lower.includes('schema') || lower.includes('idea') || lower.includes('start')) {
-    replyText =
-      'Looking across your PDF work order, interview, MP3 recording, and alley photo, a 5-part Socio-Technical Ontology works best: Actor, Corridor, GridAsset, Condition, and OfficialRecord—especially with a CONTRADICTS relation so you can capture when field audio disproves a closed ticket.';
-    actions = [
-      {
-        id: `ACT-${nextSeq}-1`,
-        label: 'Apply Socio-Technical Schema',
-        actionType: 'apply_lens',
-        payload: 'balanced',
-      },
-      {
-        id: `ACT-${nextSeq}-2`,
-        label: 'Try Safety Perception Schema',
-        actionType: 'apply_lens',
-        payload: 'safety',
-      },
-    ];
-  } else if (lower.includes('contradict') || lower.includes('mp3') || lower.includes('why') || lower.includes('dark')) {
-    replyText =
-      'Here is the smoking gun across modalities: PDF Page 2 admits Relay Cabinet R-04 dusk trigger went untested on June 12, and in the June 18 MP3 (00:15–00:29) you can hear R-04 clicking without latching power to Lamp #07.';
-    actions = [
-      {
-        id: `ACT-${nextSeq}-1`,
-        label: 'Open MP3 Clue (00:15)',
-        actionType: 'inspect_source',
-        payload: 'SRC-03',
-      },
-      {
-        id: `ACT-${nextSeq}-2`,
-        label: 'Approve ≥90% Clues into KG',
-        actionType: 'approve_high_conf',
-        payload: 'all',
-      },
-    ];
-  } else if (lower.includes('framework') || lower.includes('design') || lower.includes('report') || lower.includes('generate')) {
-    replyText =
-      'I can synthesize either a Research Framework or an Urban & Grid Redesign Brief strictly grounded in your verified Knowledge Graph triples—so every claim traces back to labeled PDF, audio, or photo evidence.';
-    actions = [
-      {
-        id: `ACT-${nextSeq}-1`,
-        label: 'Generate Research Framework',
-        actionType: 'generate_artifact',
-        payload: 'framework',
-      },
-      {
-        id: `ACT-${nextSeq}-2`,
-        label: 'Generate Design Brief',
-        actionType: 'generate_artifact',
-        payload: 'design',
-      },
-    ];
-  } else {
-    const pendingCount =
-      state.mentions.filter((m) => m.status === 'suggested').length +
-      state.relations.filter((r) => r.status === 'suggested').length;
-    replyText = `Noted. With ${state.entityTypes.length} entity types active in Ontology v${state.schemaVersion}, you currently have ${pendingCount} suggested NER/REL clues ready to verify before locking your final Knowledge Graph artifact.`;
-    actions = [
-      {
-        id: `ACT-${nextSeq}-1`,
-        label: 'Go to NER/REL Labeling',
-        actionType: 'goto_stage',
-        payload: 'labeling',
-      },
-      {
-        id: `ACT-${nextSeq}-2`,
-        label: 'Open Graph Studio',
-        actionType: 'goto_stage',
-        payload: 'studio',
-      },
-    ];
-  }
+  const { replyText, actions } = agent.replyToInvestigator({
+    stage: state.stage,
+    prompt: text,
+    schemaVersion: state.schemaVersion,
+    entityTypes: state.entityTypes,
+    relationTypes: state.relationTypes,
+    slices: state.slices,
+    sources: state.sources,
+    verifiedGraph,
+    pendingLeads,
+    seq: nextSeq,
+  });
 
   const agentMsg: AgentMessage = {
     id: `MSG-${nextSeq + 1}`,
