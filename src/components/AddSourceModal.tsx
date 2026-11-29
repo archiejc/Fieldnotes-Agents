@@ -25,7 +25,7 @@ export function AddSourceModal({
 }: AddSourceModalProps) {
   const [tab, setTab] = useState<'presets' | 'custom'>('presets');
   const [title, setTitle] = useState('');
-  const [modality, setModality] = useState<SourceModality>('transcript');
+  const [modality, setModality] = useState<SourceModality>('document');
   const [content, setContent] = useState('');
   const [error, setError] = useState<string | null>(null);
 
@@ -185,10 +185,10 @@ export function AddSourceModal({
                   onChange={(e) => setModality(e.target.value as SourceModality)}
                   className="w-full h-10 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-2.5 text-[13px] text-[var(--ink)]"
                 >
-                  <option value="transcript">Transcript (.txt)</option>
-                  <option value="pdf">PDF Excerpt (.pdf)</option>
-                  <option value="audio">Voice Log (.mp3)</option>
-                  <option value="image">Photo Note (.jpg)</option>
+                  <option value="document">Document / Note (.pdf / .txt)</option>
+                  <option value="audio">Audio Recording (.mp3)</option>
+                  <option value="image">Site Photo (.jpg)</option>
+                  <option value="video">Field Video (.mp4)</option>
                 </select>
               </div>
             </div>

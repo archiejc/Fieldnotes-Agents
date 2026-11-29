@@ -1,310 +1,360 @@
 import {
-  MODALITY_CURATION_META,
   type SliceFocusThemeId,
   type SourceModality,
 } from '../domain/data';
 import type {
   DistributionClusterItem,
-  DistributionMode,
   SliceDistributionResult,
 } from '../domain/distribution';
-import { ModalityVisualIcon } from './ModalityVisualIcon';
 
 interface SliceDistributionChartProps {
-  distribution: SliceDistributionResult;
-  mode: DistributionMode;
-  modalityScope?: SourceModality | null;
-  selectedEntityId: string | null;
+  signalDistribution: SliceDistributionResult;
+  themeDistribution: SliceDistributionResult;
+  selectedSignalId: string | null;
   activeViewTheme: SliceFocusThemeId;
-  onChangeMode: (mode: DistributionMode) => void;
-  onSelectEntityCluster: (entityId: string | null) => void;
+  activeModalityFilter: SourceModality | null;
+  modalityCounts: Record<SourceModality, number>;
+  activeFilterCount: number;
+  onSelectSignalCluster: (signalId: string | null) => void;
   onSelectThemeCluster: (themeId: SliceFocusThemeId) => void;
+  onSelectModalityFilter: (modality: SourceModality | null) => void;
+  onClearFilters: () => void;
 }
 
-const MODALITY_BAR_STYLE: Record<
+export const MODALITY_BAR_STYLE: Record<
   SourceModality,
   { label: string; shortLabel: string; fillClass: string }
 > = {
-  pdf: {
-    label: 'PDF',
-    shortLabel: 'PDF',
+  document: {
+    label: 'Documents',
+    shortLabel: 'DOC',
     fillClass: 'bg-[#007AFF] dark:bg-[#0A84FF]',
   },
-  transcript: {
-    label: 'Transcript',
-    shortLabel: 'TXT',
-    fillClass: 'bg-[#30B0C7] dark:bg-[#5AC8FA]',
-  },
   audio: {
-    label: 'MP3 Audio',
+    label: 'Audio',
     shortLabel: 'MP3',
     fillClass: 'bg-[#FF9500] dark:bg-[#FF9F0A]',
   },
   image: {
-    label: 'Photo',
+    label: 'Photos',
     shortLabel: 'IMG',
     fillClass: 'bg-[#34C759] dark:bg-[#30D158]',
   },
+  video: {
+    label: 'Video',
+    shortLabel: 'VID',
+    fillClass: 'bg-[#30B0C7] dark:bg-[#5AC8FA]',
+  },
+};
+
+const THEME_TAKEAWAY: Record<Exclude<SliceFocusThemeId, 'all'>, string> = {
+  contradiction: 'June 12 fix claim vs. June 16–18 night outage',
+  mobility: 'Pedestrian avoidance & South Street detours',
+  hardware: 'Lamp #07 & Wall Relay R-04 physical state',
 };
 
 const LEGEND_MODALITIES: ReadonlyArray<SourceModality> = [
-  'pdf',
-  'transcript',
+  'document',
   'audio',
   'image',
+  'video',
 ];
 
-export function SliceDistributionChart({
-  distribution,
-  mode,
-  modalityScope = null,
-  selectedEntityId,
-  activeViewTheme,
-  onChangeMode,
-  onSelectEntityCluster,
-  onSelectThemeCluster,
-}: SliceDistributionChartProps) {
-  const { items, poolSize, peakCluster } = distribution;
-
-  const isItemSelected = (item: DistributionClusterItem): boolean => {
-    if (mode === 'entities') {
-      return selectedEntityId === item.id;
-    }
-    return item.themeId !== undefined && activeViewTheme === item.themeId;
-  };
-
-  const activeItem = items.find((item) => isItemSelected(item)) ?? null;
-
-  const handleRowClick = (item: DistributionClusterItem) => {
-    if (mode === 'entities') {
-      onSelectEntityCluster(selectedEntityId === item.id ? null : item.id);
-    } else if (item.themeId) {
-      onSelectThemeCluster(activeViewTheme === item.themeId ? 'all' : item.themeId);
-    }
-  };
-
-  const formatBreakdownSummary = (item: DistributionClusterItem): string => {
-    return item.byModality
-      .map((b) => `${b.count} ${MODALITY_BAR_STYLE[b.modality].label}`)
-      .join(' · ');
-  };
-
-  const visibleLegendModalities = modalityScope
-    ? [modalityScope]
-    : LEGEND_MODALITIES;
-
+function ModalityStackedBar({
+  item,
+  poolSize,
+}: {
+  item: DistributionClusterItem;
+  poolSize: number;
+}) {
   return (
-    <section
-      aria-label="Information Cluster Distribution"
-      data-testid="slice-distribution-chart"
-      className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4 sm:p-5 space-y-3.5"
+    <div
+      aria-hidden="true"
+      className="h-2.5 w-full rounded-full bg-[var(--subtle)] overflow-hidden flex items-stretch p-[1px] gap-[2px]"
     >
-      {/* Header & Dimension Switcher */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="space-y-0.5 min-w-0">
-          <h3 className="text-[14.5px] font-semibold text-[var(--ink)]">
-            Information Cluster Distribution
-          </h3>
-          <p className="text-[12px] text-[var(--ink-muted)] tabular-nums">
-            {peakCluster ? (
-              <>
-                Peak cluster:{' '}
-                <strong className="font-medium text-[var(--ink)]">
-                  {peakCluster.label}
-                </strong>{' '}
-                · {peakCluster.totalCount} of {poolSize}{' '}
-                {modalityScope
-                  ? `${MODALITY_CURATION_META[modalityScope].tabLabel} slices`
-                  : `slices · ${peakCluster.modalityCount} ${
-                      peakCluster.modalityCount === 1 ? 'modality' : 'modalities'
-                    }`}
-              </>
-            ) : (
-              'No curated slices in current source scope.'
+      {item.byModality.map((seg) => {
+        const style = MODALITY_BAR_STYLE[seg.modality];
+        const focusedWidthPct =
+          seg.focusedCount > 0 && poolSize > 0 ? (seg.focusedCount / poolSize) * 100 : 0;
+        const unfocusedCount = seg.count - seg.focusedCount;
+        const unfocusedWidthPct =
+          unfocusedCount > 0 && poolSize > 0 ? (unfocusedCount / poolSize) * 100 : 0;
+
+        return (
+          <span key={seg.modality} className="contents">
+            {focusedWidthPct > 0 && (
+              <span
+                style={{ width: `${focusedWidthPct}%` }}
+                className={`h-full rounded-full ${style.fillClass}`}
+              />
             )}
-          </p>
-        </div>
+            {unfocusedWidthPct > 0 && (
+              <span
+                style={{ width: `${unfocusedWidthPct}%` }}
+                className={`h-full rounded-full opacity-30 ${style.fillClass}`}
+              />
+            )}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
 
-        <div
-          role="group"
-          aria-label="Distribution chart dimension"
-          className="self-start sm:self-auto inline-flex items-center gap-1 p-1 rounded-full bg-[var(--subtle)] border border-[var(--border)] shrink-0"
+export function SliceDistributionChart({
+  signalDistribution,
+  themeDistribution,
+  selectedSignalId,
+  activeViewTheme,
+  activeModalityFilter,
+  modalityCounts,
+  activeFilterCount,
+  onSelectSignalCluster,
+  onSelectThemeCluster,
+  onSelectModalityFilter,
+  onClearFilters,
+}: SliceDistributionChartProps) {
+  return (
+    <div className="space-y-2.5" data-testid="slice-distribution-chart">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 items-stretch">
+        {/* Left Visual Filter Card: Cues (Observed across modalities) */}
+        <section
+          aria-label="Filter by Cues across modalities"
+          className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] overflow-hidden flex flex-col"
         >
-          <button
-            type="button"
-            aria-pressed={mode === 'entities'}
-            onClick={() => onChangeMode('entities')}
-            className={`min-h-[30px] px-3 rounded-full text-[12px] whitespace-nowrap shrink-0 cursor-pointer ${
-              mode === 'entities'
-                ? 'bg-[var(--surface-solid)] text-[var(--ink)] font-semibold shadow-xs'
-                : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
-            }`}
-          >
-            Entity Mentions
-          </button>
-          <button
-            type="button"
-            aria-pressed={mode === 'themes'}
-            onClick={() => onChangeMode('themes')}
-            className={`min-h-[30px] px-3 rounded-full text-[12px] whitespace-nowrap shrink-0 cursor-pointer ${
-              mode === 'themes'
-                ? 'bg-[var(--surface-solid)] text-[var(--ink)] font-semibold shadow-xs'
-                : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
-            }`}
-          >
-            Source Themes
-          </button>
-        </div>
-      </div>
+          <div className="px-4 py-2.5 bg-[var(--subtle)]/75 border-b border-[var(--border)] flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[var(--ink)] text-[var(--bg)] font-mono text-[10.5px] font-bold uppercase tracking-[0.08em] shrink-0">
+                Cues
+              </span>
+              <span className="text-[12px] text-[var(--ink-muted)] truncate">
+                Across modalities
+              </span>
+            </div>
+            {selectedSignalId ? (
+              <button
+                type="button"
+                onClick={() => onSelectSignalCluster(null)}
+                className="text-[11.5px] font-medium text-[var(--accent)] hover:underline cursor-pointer shrink-0"
+              >
+                Clear
+              </button>
+            ) : (
+              <span className="font-mono text-[10.5px] uppercase tracking-[0.08em] text-[var(--ink-muted)] shrink-0">
+                Filter
+              </span>
+            )}
+          </div>
 
-      {/* Distribution Bars */}
-      {items.length === 0 || poolSize === 0 ? (
-        <div className="py-6 text-center text-[13px] text-[var(--ink-muted)]">
-          No {mode === 'entities' ? 'entity mentions' : 'theme clusters'} detected in this source scope.
-        </div>
-      ) : (
-        <div className="space-y-1" role="list" aria-label="Information density clusters">
-          {items.map((item) => {
-            const selected = isItemSelected(item);
-            const dimmed = activeItem !== null && !selected;
-            const sharePct = Math.round(item.shareOfPool * 100);
-
-            return (
-              <div key={item.id} role="listitem">
-                <button
-                  type="button"
-                  aria-pressed={selected}
-                  aria-label={`Filter slices by ${item.label}: ${item.totalCount} of ${poolSize} slices`}
-                  onClick={() => handleRowClick(item)}
-                  className={`w-full min-h-[44px] sm:min-h-[36px] px-2.5 py-1.5 rounded-xl text-left transition-colors cursor-pointer sm:grid sm:grid-cols-[208px_1fr_118px] sm:items-center sm:gap-3.5 ${
-                    selected
-                      ? 'bg-[var(--accent)]/10'
-                      : 'hover:bg-[var(--subtle)]'
-                  } ${dimmed ? 'opacity-55 hover:opacity-100' : ''}`}
-                >
-                  {/* Row Label + Mobile Count */}
-                  <div className="flex items-baseline justify-between gap-2 min-w-0">
-                    <div className="flex items-baseline gap-1.5 min-w-0">
+          <div className="p-3.5 space-y-1 flex-1" role="list" aria-label="Cue filters">
+            {signalDistribution.items.length === 0 || signalDistribution.poolSize === 0 ? (
+              <div className="py-6 text-center text-[12.5px] text-[var(--ink-muted)]">
+                No cues in scope.
+              </div>
+            ) : (
+              signalDistribution.items.map((item) => {
+                const selected = selectedSignalId === item.id;
+                const dimmed = selectedSignalId !== null && !selected;
+                return (
+                  <div key={item.id} role="listitem">
+                    <button
+                      type="button"
+                      aria-pressed={selected}
+                      aria-label={`Filter by cue ${item.label}: ${item.totalCount} of ${signalDistribution.poolSize} slices`}
+                      onClick={() => onSelectSignalCluster(selected ? null : item.id)}
+                      className={`w-full min-h-[34px] px-2.5 py-1.5 rounded-xl text-left transition-all cursor-pointer grid grid-cols-[minmax(108px,142px)_1fr_54px] items-center gap-2.5 ${
+                        selected
+                          ? 'bg-[var(--ink)]/8 ring-1 ring-[var(--ink)]/45'
+                          : 'hover:bg-[var(--subtle)]'
+                      } ${dimmed ? 'opacity-45 hover:opacity-100' : ''}`}
+                    >
                       <span
-                        className={`text-[13px] truncate ${
+                        className={`text-[12.5px] truncate ${
                           selected
-                            ? 'font-semibold text-[var(--accent)]'
+                            ? 'font-semibold text-[var(--ink)]'
                             : 'font-medium text-[var(--ink)]'
                         }`}
                       >
                         {item.label}
                       </span>
-                      {item.isHighDensity && (
-                        <span className="font-mono text-[10.5px] text-[var(--accent)] whitespace-nowrap shrink-0">
-                          · High
-                        </span>
-                      )}
-                    </div>
-
-                    <span className="sm:hidden font-mono text-[11px] tabular-nums text-[var(--ink-muted)] whitespace-nowrap shrink-0">
-                      <strong className="font-semibold text-[var(--ink)]">
-                        {item.totalCount}/{poolSize}
-                      </strong>{' '}
-                      · {modalityScope ? `${sharePct}%` : `${item.modalityCount}m`}
-                    </span>
+                      <ModalityStackedBar item={item} poolSize={signalDistribution.poolSize} />
+                      <span
+                        className={`text-right text-[11.5px] tabular-nums whitespace-nowrap ${
+                          selected
+                            ? 'font-semibold text-[var(--ink)]'
+                            : 'text-[var(--ink-muted)]'
+                        }`}
+                      >
+                        {item.totalCount} {item.totalCount === 1 ? 'slice' : 'slices'}
+                      </span>
+                    </button>
                   </div>
+                );
+              })
+            )}
+          </div>
+        </section>
 
-                  {/* Proportional Cross-Modal Stacked Bar */}
-                  <div
-                    aria-hidden="true"
-                    className="mt-1.5 sm:mt-0 h-2.5 w-full rounded-full bg-[var(--subtle)] overflow-hidden flex items-stretch p-[1px] gap-[2px]"
-                  >
-                    {item.byModality.map((seg) => {
-                      const style = MODALITY_BAR_STYLE[seg.modality];
-                      const focusedWidthPct =
-                        seg.focusedCount > 0 ? (seg.focusedCount / poolSize) * 100 : 0;
-                      const unfocusedCount = seg.count - seg.focusedCount;
-                      const unfocusedWidthPct =
-                        unfocusedCount > 0 ? (unfocusedCount / poolSize) * 100 : 0;
-
-                      return (
-                        <span key={seg.modality} className="contents">
-                          {focusedWidthPct > 0 && (
-                            <span
-                              style={{ width: `${focusedWidthPct}%` }}
-                              className={`h-full rounded-full ${style.fillClass}`}
-                            />
-                          )}
-                          {unfocusedWidthPct > 0 && (
-                            <span
-                              style={{ width: `${unfocusedWidthPct}%` }}
-                              className={`h-full rounded-full opacity-30 ${style.fillClass}`}
-                            />
-                          )}
-                        </span>
-                      );
-                    })}
-                  </div>
-
-                  {/* Desktop Tabular Density Readout */}
-                  <div className="hidden sm:flex items-center justify-end gap-1.5 font-mono text-[11.5px] tabular-nums whitespace-nowrap">
-                    <span
-                      className={`font-semibold ${
-                        selected
-                          ? 'text-[var(--accent)]'
-                          : 'text-[var(--ink)]'
-                      }`}
-                    >
-                      {item.totalCount}/{poolSize}
-                    </span>
-                    <span aria-hidden="true" className="text-[var(--ink-muted)]">
-                      ·
-                    </span>
-                    <span className="text-[var(--ink-muted)]">
-                      {modalityScope ? `${sharePct}%` : `${item.modalityCount} mod.`}
-                    </span>
-                  </div>
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Modality Legend (with Generated Visualization Icons) & Active Cluster Breakdown */}
-      <div className="pt-2.5 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-[11.5px] text-[var(--ink-muted)]">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-          {visibleLegendModalities.map((modality) => {
-            const meta = MODALITY_BAR_STYLE[modality];
-            return (
-              <span key={modality} className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                <ModalityVisualIcon kind={modality} size="xs" decorative />
-                <span>{meta.label}</span>
+        {/* Right Visual Filter Card: Themes (Thematic analysis results) */}
+        <section
+          aria-label="Filter by Thematic Analysis"
+          className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] overflow-hidden flex flex-col"
+        >
+          <div className="px-4 py-2.5 bg-[var(--subtle)]/75 border-b border-[var(--border)] flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[var(--accent)] text-white font-mono text-[10.5px] font-bold uppercase tracking-[0.08em] shrink-0">
+                Themes
               </span>
-            );
-          })}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5 tabular-nums">
-          {activeItem ? (
-            <>
-              <span className="text-[var(--ink)]">
-                {activeItem.label}: {formatBreakdownSummary(activeItem)}
+              <span className="text-[12px] text-[var(--ink-muted)] truncate">
+                Thematic analysis
               </span>
+            </div>
+            {activeViewTheme !== 'all' ? (
               <button
                 type="button"
-                onClick={() => {
-                  if (mode === 'entities') {
-                    onSelectEntityCluster(null);
-                  } else {
-                    onSelectThemeCluster('all');
-                  }
-                }}
-                className="font-medium text-[var(--accent)] hover:underline whitespace-nowrap cursor-pointer"
+                onClick={() => onSelectThemeCluster('all')}
+                className="text-[11.5px] font-medium text-[var(--accent)] hover:underline cursor-pointer shrink-0"
               >
-                Clear cluster filter
+                Clear
               </button>
-            </>
-          ) : (
-            <span>Click any bar to isolate matching slices below</span>
-          )}
-        </div>
+            ) : (
+              <span className="font-mono text-[10.5px] uppercase tracking-[0.08em] text-[var(--ink-muted)] shrink-0">
+                Filter
+              </span>
+            )}
+          </div>
+
+          <div className="p-3.5 space-y-2 flex-1" role="list" aria-label="Theme filters">
+            {themeDistribution.items.length === 0 || themeDistribution.poolSize === 0 ? (
+              <div className="py-6 text-center text-[12.5px] text-[var(--ink-muted)]">
+                No themes in scope.
+              </div>
+            ) : (
+              themeDistribution.items.map((item) => {
+                const themeId = item.themeId;
+                const selected = themeId !== undefined && activeViewTheme === themeId;
+                const dimmed = activeViewTheme !== 'all' && !selected;
+                const takeaway = themeId ? THEME_TAKEAWAY[themeId] : '';
+
+                return (
+                  <div key={item.id} role="listitem">
+                    <button
+                      type="button"
+                      aria-pressed={selected}
+                      aria-label={`Filter by theme ${item.label}: ${item.totalCount} of ${themeDistribution.poolSize} slices`}
+                      onClick={() => {
+                        if (!themeId) return;
+                        onSelectThemeCluster(selected ? 'all' : themeId);
+                      }}
+                      className={`w-full px-3 py-2.5 rounded-xl border text-left transition-all cursor-pointer space-y-1.5 ${
+                        selected
+                          ? 'bg-[var(--accent)]/10 border-[var(--accent)]'
+                          : 'bg-[var(--bg)] border-[var(--border)] hover:border-[var(--accent)]/50 hover:bg-[var(--subtle)]/50'
+                      } ${dimmed ? 'opacity-45 hover:opacity-100' : ''}`}
+                    >
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span
+                          className={`text-[13px] truncate ${
+                            selected
+                              ? 'font-semibold text-[var(--accent)]'
+                              : 'font-semibold text-[var(--ink)]'
+                          }`}
+                        >
+                          {item.label}
+                        </span>
+                        <span
+                          className={`text-[11.5px] tabular-nums shrink-0 ${
+                            selected
+                              ? 'font-semibold text-[var(--accent)]'
+                              : 'text-[var(--ink-muted)]'
+                          }`}
+                        >
+                          {item.totalCount} {item.totalCount === 1 ? 'slice' : 'slices'}
+                        </span>
+                      </div>
+                      {takeaway && (
+                        <p className="text-[12px] text-[var(--ink-muted)] leading-snug truncate">
+                          {takeaway}
+                        </p>
+                      )}
+                      <ModalityStackedBar item={item} poolSize={themeDistribution.poolSize} />
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </section>
       </div>
-    </section>
+
+      {/* Unified Clickable Modality Filter + Color Key Strip */}
+      <div
+        role="group"
+        aria-label="Filter by Modality"
+        className="px-3 py-2 rounded-xl bg-[var(--subtle)]/75 border border-[var(--border)] flex flex-wrap items-center justify-between gap-2"
+      >
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[var(--surface-solid)] border border-[var(--border)] font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--ink-muted)] mr-0.5">
+            Modality
+          </span>
+          <button
+            type="button"
+            aria-pressed={activeModalityFilter === null}
+            onClick={() => onSelectModalityFilter(null)}
+            className={`min-h-[28px] px-2.5 rounded-full border text-[12px] transition-colors cursor-pointer ${
+              activeModalityFilter === null
+                ? 'bg-[var(--ink)] text-[var(--bg)] border-[var(--ink)] font-semibold'
+                : 'bg-[var(--surface-solid)] text-[var(--ink-muted)] border-[var(--border)] hover:text-[var(--ink)] font-medium'
+            }`}
+          >
+            All
+          </button>
+          {LEGEND_MODALITIES.map((modality) => {
+            const active = activeModalityFilter === modality;
+            const count = modalityCounts[modality] ?? 0;
+            return (
+              <button
+                key={modality}
+                type="button"
+                aria-pressed={active}
+                onClick={() => onSelectModalityFilter(active ? null : modality)}
+                className={`min-h-[28px] px-2.5 rounded-full border inline-flex items-center gap-1.5 text-[12px] whitespace-nowrap transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[var(--ink)] text-[var(--bg)] border-[var(--ink)] font-semibold'
+                    : 'bg-[var(--surface-solid)] text-[var(--ink)] border-[var(--border)] hover:border-[var(--ink-muted)] font-medium'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`w-2 h-2 rounded-full shrink-0 ${MODALITY_BAR_STYLE[modality].fillClass}`}
+                />
+                <span>{MODALITY_BAR_STYLE[modality].label}</span>
+                <span
+                  className={`font-mono text-[11px] tabular-nums ${
+                    active ? 'opacity-80' : 'text-[var(--ink-muted)]'
+                  }`}
+                >
+                  {count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {activeFilterCount > 0 ? (
+          <button
+            type="button"
+            onClick={onClearFilters}
+            className="text-[12px] font-medium text-[var(--accent)] hover:underline cursor-pointer px-1"
+          >
+            Reset {activeFilterCount === 1 ? 'filter' : 'filters'}
+          </button>
+        ) : (
+          <span className="text-[11.5px] text-[var(--ink-muted)] px-1">
+            Filters directly scope Ontology &amp; Studio
+          </span>
+        )}
+      </div>
+    </div>
   );
 }

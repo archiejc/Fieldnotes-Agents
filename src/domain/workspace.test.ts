@@ -3,85 +3,130 @@ import assert from 'node:assert/strict';
 import {
   addCustomNoteSource,
   addEntityType,
-  addManualMention,
   addManualRelation,
   addPresetSource,
   addRelationType,
+  applyCurateFilters,
   applyOntologyLens,
   applySliceFocusCluster,
   applySliceIdsFocus,
-  approveHighConfidence,
+  approveAllHighStakesLeads,
+  approveGraphLead,
   createInitialStudioState,
   deriveKnowledgeGraph,
+  dismissStageNudge,
   focusAllSources,
+  formatArtifactAsMarkdown,
   generateArtifactFromKG,
+  getActiveStageNudge,
   includeSlicesInFocus,
   jumpToCuratedSlice,
   jumpToSourceSubPage,
+  resetCurateFilters,
   resetToColdStart,
-  reviewMention,
   reviewRelation,
   sendAgentMessage,
   setSourcesSubPage,
   toggleSliceFocus,
   toggleSourceInclusion,
+  updateOrMergeNode,
 } from './workspace';
 import { computeSliceDistribution } from './distribution';
 
-test('initial state opens on Sources with 10 preprocessed data slices and aggregates canonical KG nodes', () => {
+test('initial state opens on Curate with 5 sources across 4 pure media modalities (document, audio, image, video) and 11 slices', () => {
   const state = createInitialStudioState();
   assert.equal(state.stage, 'sources');
-  assert.equal(state.sources.length, 4);
-  assert.equal(state.slices.length, 10);
-  const modalities = state.sources.map((s) => s.modality).sort();
-  assert.deepEqual(modalities, ['audio', 'image', 'pdf', 'transcript']);
+  assert.equal(state.sources.length, 5);
+  assert.equal(state.slices.length, 11);
+  const distinctModalities = Array.from(new Set(state.sources.map((s) => s.modality))).sort();
+  assert.deepEqual(distinctModalities, ['audio', 'document', 'image', 'video']);
 
   const verifiedOnly = deriveKnowledgeGraph(state, false);
-  // Lamp #07 is verified in both PDF (SRC-01) and Image (SRC-04)
   const lampNode = verifiedOnly.nodes.find((n) => n.id === 'node-lamp-07');
   assert.ok(lampNode);
-  assert.deepEqual(lampNode.modalities.sort(), ['image', 'pdf']);
+  assert.deepEqual(lampNode.modalities.sort(), ['document', 'image', 'video']);
   assert.equal(verifiedOnly.edges.length, 4);
+
+  const fullGraph = deriveKnowledgeGraph(state, true);
+  const pendingLeads = fullGraph.edges.filter((e) => e.status === 'suggested');
+  assert.equal(pendingLeads.length, 2);
+  assert.deepEqual(
+    pendingLeads.map((e) => e.id).sort(),
+    ['REL-05', 'REL-06'],
+  );
 });
 
-test('focusing a slice cluster or toggling individual slices scopes downstream KG entities cleanly', () => {
+test('atomic lead approval verifies ghost endpoint mentions so newly approved edges stay visible in Verified KG & artifacts', () => {
   let state = createInitialStudioState();
 
-  // Focus only on "Repair vs. Darkness" cluster -> commuter detour slice (SLC-03, Resident Lin) is unfocused
+  assert.equal(
+    deriveKnowledgeGraph(state, false).nodes.some((n) => n.id === 'node-relay-r04'),
+    false,
+  );
+
+  state = approveGraphLead(state, 'REL-06');
+  const verifiedAfterR04 = deriveKnowledgeGraph(state, false);
+  assert.equal(
+    verifiedAfterR04.nodes.some((n) => n.id === 'node-relay-r04'),
+    true,
+  );
+  assert.equal(
+    verifiedAfterR04.edges.some((e) => e.id === 'REL-06'),
+    true,
+  );
+
+  const frameworkAfterR04 = generateArtifactFromKG(state, 'framework');
+  assert.match(frameworkAfterR04.sections[2].body, /Wall Relay Cabinet R-04 is verified/);
+
+  const beforeAudit = generateArtifactFromKG(state, 'contradictions');
+  assert.match(beforeAudit.sections[0].body, /UNVERIFIED LEAD/);
+
+  state = approveAllHighStakesLeads(state);
+  const afterAudit = generateArtifactFromKG(state, 'contradictions');
+  assert.match(afterAudit.sections[0].body, /CONFIRMED CONFLICT IN KG/);
+});
+
+test('slice-level scoping cleanly filters both KG nodes and slice-anchored relations', () => {
+  let state = createInitialStudioState();
+
+  // Focus only on "Repair vs. Darkness" -> 7 contradiction slices across document, audio, image, video
   state = applySliceFocusCluster(state, 'contradiction');
-  const focusedContradiction = state.slices.filter((sl) => sl.focused);
-  assert.equal(focusedContradiction.length, 6);
+  assert.equal(state.slices.filter((sl) => sl.focused).length, 7);
   const scopedGraph = deriveKnowledgeGraph(state, true);
   assert.equal(scopedGraph.nodes.some((n) => n.id === 'node-lin'), false);
+  assert.equal(scopedGraph.edges.some((e) => e.id === 'REL-03'), false);
   assert.equal(scopedGraph.nodes.some((n) => n.id === 'node-lamp-07'), true);
 
-  // Toggling SLC-03 back into focus restores Resident Lin to the active scope
   state = toggleSliceFocus(state, 'SLC-03');
   assert.equal(deriveKnowledgeGraph(state, true).nodes.some((n) => n.id === 'node-lin'), true);
+  assert.equal(deriveKnowledgeGraph(state, true).edges.some((e) => e.id === 'REL-03'), true);
 
-  // Clearing all sources unfocuses all slices, and selecting all restores all 10
   state = focusAllSources(state, false);
   assert.equal(state.slices.filter((sl) => sl.focused).length, 0);
   state = focusAllSources(state, true);
-  assert.equal(state.slices.filter((sl) => sl.focused).length, 10);
+  assert.equal(state.slices.filter((sl) => sl.focused).length, 11);
 });
 
-test('cold-start ontology reset clears schema and applying agent lens restores structured NER/REL types', () => {
+test('ontology lenses preserve human-verified decisions when switching lenses and support custom types', () => {
   let state = createInitialStudioState();
+  state = approveGraphLead(state, 'REL-05');
+  assert.equal(state.relations.find((r) => r.id === 'REL-05')?.status, 'verified');
+
+  state = applyOntologyLens(state, 'safety');
+  assert.equal(deriveKnowledgeGraph(state, false).edges.some((e) => e.id === 'REL-05'), false);
+
+  state = applyOntologyLens(state, 'balanced');
+  assert.equal(deriveKnowledgeGraph(state, false).edges.some((e) => e.id === 'REL-05'), true);
+
   state = resetToColdStart(state);
   assert.equal(state.ontologyColdStart, true);
   assert.equal(state.entityTypes.length, 0);
   assert.equal(deriveKnowledgeGraph(state, true).nodes.length, 0);
 
   state = applyOntologyLens(state, 'safety');
-  assert.equal(state.ontologyColdStart, false);
-  assert.equal(state.entityTypes.length, 4);
-
   const addedEntity = addEntityType(state, 'SensorMetric', 'forest', 'Quantitative footfall count');
   assert.equal(addedEntity.error, null);
   state = addedEntity.state;
-  assert.equal(state.entityTypes.length, 5);
-
   const addedRel = addRelationType(
     state,
     'corroborates metric',
@@ -93,204 +138,212 @@ test('cold-start ontology reset clears schema and applying agent lens restores s
   assert.ok(addedRel.state.relationTypes.some((r) => r.name === 'CORROBORATES_METRIC'));
 });
 
-test('NER & REL labeling workflow approves candidates, supports manual tagging/linking, and updates KG artifacts', () => {
+test('theme scoping in Ontology accurately surfaces found vs. to-investigate entities and relations', () => {
   let state = createInitialStudioState();
-  const beforeArtifact = generateArtifactFromKG(state, 'contradictions');
-  assert.match(beforeArtifact.sections[0].body, /UNVERIFIED LEAD/);
 
-  // Approve Relay R-04 mentions and REL-05 (CONTRADICTS) + REL-06 (TRIGGERS)
-  state = approveHighConfidence(state);
-  const verifiedGraph = deriveKnowledgeGraph(state, false);
-  assert.ok(verifiedGraph.edges.some((e) => e.id === 'REL-05'));
-  assert.ok(verifiedGraph.edges.some((e) => e.id === 'REL-06'));
+  // Hardware theme preserves GridAsset (Lamp #07 found, R-04 to investigate) + TRIGGERS lead
+  state = applySliceFocusCluster(state, 'hardware');
+  const hwGraph = deriveKnowledgeGraph(state, true);
+  assert.equal(hwGraph.nodes.some((n) => n.id === 'node-lin'), false);
+  assert.equal(hwGraph.nodes.some((n) => n.id === 'node-relay-r04' && n.verifiedCount === 0), true);
+  assert.equal(hwGraph.edges.some((e) => e.id === 'REL-06' && e.status === 'suggested'), true);
+  assert.equal(hwGraph.edges.some((e) => e.id === 'REL-01' && e.status === 'verified'), true);
 
-  const afterArtifact = generateArtifactFromKG(state, 'contradictions');
-  assert.match(afterArtifact.sections[0].body, /CONFIRMED CONFLICT IN KG/);
-
-  // Manual mention + manual relation validation and creation
-  const badMention = addManualMention(state, {
-    canonicalName: '',
-    entityTypeId: 'ET-ASSET',
-    sourceId: 'SRC-02',
-    locator: 'Turn 03',
-    excerpt: '',
-  });
-  assert.ok(badMention.error);
-
-  const goodMention = addManualMention(state, {
-    canonicalName: 'Cafe Storefront Sign',
-    entityTypeId: 'ET-ASSET',
-    sourceId: 'SRC-02',
-    locator: 'Turn 02 · 21:06',
-    excerpt: 'where the cafe storefronts stay lit',
-  });
-  assert.equal(goodMention.error, null);
-  state = goodMention.state;
-
-  const newNode = deriveKnowledgeGraph(state, false).nodes.find(
-    (n) => n.name === 'Cafe Storefront Sign',
+  // Mobility theme surfaces Actor + Corridor behavioral routes and hides Maintenance records
+  state = applySliceFocusCluster(state, 'mobility');
+  const mobGraph = deriveKnowledgeGraph(state, true);
+  assert.equal(mobGraph.nodes.some((n) => n.id === 'node-lin' && n.verifiedCount > 0), true);
+  assert.equal(mobGraph.nodes.some((n) => n.id === 'node-wo-612'), false);
+  assert.deepEqual(
+    mobGraph.edges.map((e) => e.id).sort(),
+    ['REL-03', 'REL-04'],
   );
-  assert.ok(newNode);
 
-  const manualRel = addManualRelation(state, {
-    fromNodeId: newNode.id,
-    relationTypeId: 'RT-LOCATED',
-    toNodeId: 'node-south-street',
-    sourceId: 'SRC-02',
-    evidenceNote: 'Storefront sign illuminates South Street detour.',
-  });
-  assert.equal(manualRel.error, null);
-  assert.equal(deriveKnowledgeGraph(manualRel.state, false).edges.length, verifiedGraph.edges.length + 1);
+  // Maintenance Chain lens + Contradiction theme keeps both high-stakes leads visible to investigate
+  state = applySliceFocusCluster(state, 'contradiction');
+  state = applyOntologyLens(state, 'audit');
+  const auditGraph = deriveKnowledgeGraph(state, true);
+  assert.deepEqual(
+    auditGraph.edges.filter((e) => e.status === 'suggested').map((e) => e.id).sort(),
+    ['REL-05', 'REL-06'],
+  );
 });
 
-test('excluding a source unfocuses its slices and adding preset/custom sources expands preprocessed slices', () => {
+test('inline Graph Studio controls support renaming, re-typing, merging duplicate nodes, and manual linking', () => {
   let state = createInitialStudioState();
-  // Exclude SRC-02 (Resident Lin interview) -> Resident Lin node disappears from KG
+
+  const renamed = updateOrMergeNode(state, 'node-lamp-07', {
+    newName: 'Streetlamp Pole #07',
+    newEntityTypeId: 'ET-ASSET',
+  });
+  assert.equal(renamed.error, null);
+  state = renamed.state;
+  assert.equal(
+    deriveKnowledgeGraph(state, false).nodes.find((n) => n.id === 'node-lamp-07')?.name,
+    'Streetlamp Pole #07',
+  );
+
+  const linked = addManualRelation(state, {
+    fromNodeId: 'node-lamp-07',
+    relationTypeId: 'RT-CAUSES',
+    toNodeId: 'node-blackout',
+    evidenceNote: 'Confirmed unlit fixture drives corner darkness.',
+    sliceId: 'SLC-10',
+  });
+  assert.equal(linked.error, null);
+  state = linked.state;
+  const createdEdge = deriveKnowledgeGraph(state, false).edges.find(
+    (e) => e.fromNodeId === 'node-lamp-07' && e.toNodeId === 'node-blackout',
+  );
+  assert.ok(createdEdge);
+  assert.deepEqual(createdEdge.sliceIds, ['SLC-10']);
+
+  const beforeCount = deriveKnowledgeGraph(state, true).nodes.length;
+  const merged = updateOrMergeNode(state, 'node-relay-r04', {
+    mergeIntoNodeId: 'node-lamp-07',
+  });
+  assert.equal(merged.error, null);
+  state = merged.state;
+  assert.equal(deriveKnowledgeGraph(state, true).nodes.length, beforeCount - 1);
+  assert.equal(
+    deriveKnowledgeGraph(state, true).nodes.some((n) => n.id === 'node-relay-r04'),
+    false,
+  );
+});
+
+test('custom KG synthesis, Markdown export with citations, and stage nudges work coherently', () => {
+  let state = createInitialStudioState();
+  state = approveAllHighStakesLeads(state);
+
+  const customArtifact = generateArtifactFromKG(state, 'custom', 'Draft a chronological timeline');
+  assert.equal(customArtifact.kind, 'custom');
+  assert.match(customArtifact.title, /Timeline/);
+  assert.ok(customArtifact.sections.every((s) => s.takeaway.length > 0));
+  assert.ok(customArtifact.evidenceGaps.length > 0);
+
+  const md = formatArtifactAsMarkdown(state, customArtifact);
+  assert.match(md, /# Verified Evidence Timeline/);
+  assert.match(md, /Verified KG Trace/);
+
+  const curNudge = getActiveStageNudge(state);
+  assert.ok(curNudge);
+  state = dismissStageNudge(state, curNudge.id);
+  assert.equal(getActiveStageNudge(state), null);
+});
+
+test('schema-free Stage 01 signal distribution spans all 4 media modalities including video', () => {
+  let state = createInitialStudioState();
+
+  const signalDist = computeSliceDistribution({
+    sources: state.sources,
+    slices: state.slices,
+    sourceFilterId: null,
+    mode: 'signals',
+  });
+  assert.equal(signalDist.poolSize, 11);
+  assert.ok(signalDist.peakCluster);
+  assert.equal(signalDist.peakCluster.label, 'Lamp #07');
+  assert.equal(signalDist.peakCluster.totalCount, 7);
+  assert.equal(signalDist.peakCluster.modalityCount, 4);
+  assert.equal(signalDist.peakCluster.isHighDensity, true);
+
+  const videoDist = computeSliceDistribution({
+    sources: state.sources,
+    slices: state.slices,
+    sourceFilterId: null,
+    modalityFilter: 'video',
+    mode: 'signals',
+  });
+  assert.equal(videoDist.poolSize, 2);
+  assert.equal(videoDist.peakCluster?.label, 'East Alley Junction');
+
+  const relayCluster = signalDist.items.find((i) => i.label === 'Relay Cabinet R-04');
+  assert.ok(relayCluster);
+  state = applySliceIdsFocus(state, relayCluster.sliceIds, relayCluster.label);
+  assert.equal(state.sources.find((s) => s.id === 'SRC-02')?.included, false);
+
+  state = addPresetSource(state, 'PRESET-IMG-RELAY');
+  const updatedDist = computeSliceDistribution({
+    sources: state.sources,
+    slices: state.slices,
+    sourceFilterId: null,
+    mode: 'signals',
+  });
+  const updatedRelay = updatedDist.items.find((i) => i.label === 'Relay Cabinet R-04');
+  assert.ok(updatedRelay);
+  assert.equal(updatedRelay.totalCount, relayCluster.totalCount + 2);
+});
+
+test('adding custom video/document sources, jumping to video provenance, and Co-Investigator chat work end-to-end', () => {
+  let state = createInitialStudioState();
   state = toggleSourceInclusion(state, 'SRC-02');
   assert.equal(state.slices.filter((sl) => sl.sourceId === 'SRC-02' && sl.focused).length, 0);
-  const withoutInterview = deriveKnowledgeGraph(state, true);
-  assert.equal(withoutInterview.nodes.some((n) => n.id === 'node-lin'), false);
 
-  // Add preset inspection photo SRC-05 -> adds 2 new Vision Crop slices
-  state = addPresetSource(state, 'PRESET-IMG-RELAY');
-  assert.equal(state.sources.length, 5);
-  assert.equal(state.slices.length, 12);
-
-  // Add custom field note -> preprocesses into 1 new slice
   const custom = addCustomNoteSource(
     state,
-    'Electrician Follow-Up Note',
-    'transcript',
-    'Checked Lamp #07 pole base fuse; fuse is intact.',
+    'Electrician Follow-Up Clip',
+    'video',
+    'Filmed Lamp #07 base fuse; fuse is intact while R-04 stays unlatched.',
   );
   assert.equal(custom.error, null);
   assert.equal(custom.state.sources.length, 6);
-  assert.equal(custom.state.slices.length, 13);
+  assert.equal(custom.state.slices.length, 12);
+  assert.ok(custom.state.slices.at(-1)?.videoRangeSec);
 
-  // Rejecting a relation removes it from graph
-  const afterReject = reviewRelation(custom.state, 'REL-01', 'rejected');
-  assert.equal(deriveKnowledgeGraph(afterReject, true).edges.some((e) => e.id === 'REL-01'), false);
+  state = jumpToCuratedSlice(custom.state, 'SLC-10');
+  assert.equal(state.sourcesSubPage, 'video');
+  assert.equal(state.highlightedSliceId, 'SLC-10');
 
-  // Reviewing mention updates status
-  const afterMentionReject = reviewMention(afterReject, 'M-01', 'rejected');
-  assert.equal(afterMentionReject.mentions.find((m) => m.id === 'M-01')?.status, 'rejected');
-
-  // Agent chat appends user and agent turns with actionable chips
-  const chatted = sendAgentMessage(afterMentionReject, 'Help me figure out an ontology');
-  assert.equal(chatted.agentMessages.length, INITIAL_STATE_MSG_LEN + 2);
-  assert.ok((chatted.agentMessages.at(-1)?.actions?.length ?? 0) > 0);
-});
-
-test('computeSliceDistribution ranks high-density entity mentions and source themes and scopes slice focus', () => {
-  let state = createInitialStudioState();
-
-  // 1. Entity Mentions distribution ranks Lamp #07 (5 slices, 4 modalities) at peak density
-  const entityDist = computeSliceDistribution({
-    sources: state.sources,
-    slices: state.slices,
-    mentions: state.mentions,
-    sourceFilterId: null,
-    mode: 'entities',
-  });
-  assert.equal(entityDist.poolSize, 10);
-  assert.ok(entityDist.peakCluster);
-  assert.equal(entityDist.peakCluster.id, 'node-lamp-07');
-  assert.equal(entityDist.peakCluster.totalCount, 5);
-  assert.equal(entityDist.peakCluster.modalityCount, 4);
-  assert.equal(entityDist.peakCluster.isHighDensity, true);
-
-  const linCluster = entityDist.items.find((i) => i.id === 'node-lin');
-  assert.ok(linCluster);
-  assert.equal(linCluster.totalCount, 2);
-  assert.equal(linCluster.modalityCount, 1);
-  assert.equal(linCluster.isHighDensity, false);
-
-  // 2. Source Themes distribution ranks Repair vs. Darkness (6 slices, 4 modalities) at peak density
-  const themeDist = computeSliceDistribution({
-    sources: state.sources,
-    slices: state.slices,
-    mentions: state.mentions,
-    sourceFilterId: null,
-    mode: 'themes',
-  });
-  assert.ok(themeDist.peakCluster);
-  assert.equal(themeDist.peakCluster.id, 'contradiction');
-  assert.equal(themeDist.peakCluster.totalCount, 6);
-  assert.equal(themeDist.peakCluster.modalityCount, 4);
-
-  // 3. Focusing an entity cluster scopes slices & downstream KG cleanly
-  const relayCluster = entityDist.items.find((i) => i.id === 'node-relay-r04');
-  assert.ok(relayCluster);
-  assert.equal(relayCluster.totalCount, 3);
-  state = applySliceIdsFocus(state, relayCluster.sliceIds, relayCluster.label);
-  assert.equal(state.slices.filter((sl) => sl.focused).length, 3);
-  // SRC-02 (Resident Lin transcript) has no R-04 slices, so it is automatically excluded
-  assert.equal(state.sources.find((s) => s.id === 'SRC-02')?.included, false);
-
-  // 4. Adding inspection photo preset dynamically grows Wall Relay Cabinet R-04 cluster
-  state = addPresetSource(state, 'PRESET-IMG-RELAY');
-  const updatedEntityDist = computeSliceDistribution({
-    sources: state.sources,
-    slices: state.slices,
-    mentions: state.mentions,
-    sourceFilterId: null,
-    mode: 'entities',
-  });
-  const updatedRelay = updatedEntityDist.items.find((i) => i.id === 'node-relay-r04');
-  assert.ok(updatedRelay);
-  assert.equal(updatedRelay.totalCount, 4);
-});
-
-test('Data Curation tab jumps to dedicated source-type sub-pages and computes per-modality information clusters', () => {
-  let state = createInitialStudioState();
-  assert.equal(state.sourcesSubPage, 'curation');
-  assert.equal(state.highlightedSliceId, null);
-
-  // Clicking curated slice SLC-06 in Data Curation list jumps straight to MP3 Audio sub-page
-  state = jumpToCuratedSlice(state, 'SLC-06');
-  assert.equal(state.sourcesSubPage, 'audio');
-  assert.equal(state.highlightedSliceId, 'SLC-06');
-
-  // Audio sub-page distribution chart scopes strictly to the 3 MP3 slices
-  const audioThemeDist = computeSliceDistribution({
-    sources: state.sources,
-    slices: state.slices,
-    mentions: state.mentions,
-    sourceFilterId: state.sourceFilterId,
-    modalityFilter: 'audio',
-    mode: 'themes',
-  });
-  assert.equal(audioThemeDist.poolSize, 3);
-  assert.equal(audioThemeDist.peakCluster?.id, 'contradiction');
-  assert.equal(audioThemeDist.peakCluster?.totalCount, 2);
-
-  // Photo sub-page distribution chart scopes strictly to the 3 Image vision crops
-  const photoEntityDist = computeSliceDistribution({
-    sources: state.sources,
-    slices: state.slices,
-    mentions: state.mentions,
-    sourceFilterId: null,
-    modalityFilter: 'image',
-    mode: 'entities',
-  });
-  assert.equal(photoEntityDist.poolSize, 3);
-  assert.equal(photoEntityDist.peakCluster?.id, 'node-lamp-07');
-  assert.equal(photoEntityDist.peakCluster?.totalCount, 2);
-
-  // Jumping via left Sources panel opens that file's modality sub-page, and clearing returns to Data Curation
   state = jumpToSourceSubPage(state, 'SRC-01');
-  assert.equal(state.sourcesSubPage, 'pdf');
+  assert.equal(state.sourcesSubPage, 'document');
   assert.equal(state.sourceFilterId, 'SRC-01');
 
   state = setSourcesSubPage(state, 'curation');
   assert.equal(state.sourcesSubPage, 'curation');
-  assert.equal(state.sourceFilterId, null);
 
-  // Re-including modality slices restores focus cleanly
   state = focusAllSources(state, false);
   state = includeSlicesInFocus(state, ['SLC-01', 'SLC-02']);
   assert.equal(state.slices.filter((sl) => sl.focused).length, 2);
-  assert.equal(state.sources.find((s) => s.id === 'SRC-01')?.included, true);
+
+  state = reviewRelation(state, 'REL-01', 'rejected');
+  assert.equal(deriveKnowledgeGraph(state, true).edges.some((e) => e.id === 'REL-01'), false);
+
+  const chatted = sendAgentMessage(state, 'Which slices isolate the tension?');
+  assert.equal(chatted.agentMessages.length, 3);
+  assert.ok((chatted.agentMessages.at(-1)?.actions?.length ?? 0) > 0);
 });
 
-const INITIAL_STATE_MSG_LEN = 1;
+test('unified Curate filters (Source x Modality x Signal x Theme) directly drive Ontology & KG scope', () => {
+  let state = createInitialStudioState();
+
+  // Filter by Signal (Lamp #07) + Theme (Repair vs. Darkness) -> directly updates focused slices & KG
+  state = applyCurateFilters(state, {
+    signalFilterId: 'sig-lamp-07',
+    themeFilter: 'contradiction',
+  });
+  const focusedIds = state.slices.filter((sl) => sl.focused).map((sl) => sl.id);
+  assert.ok(focusedIds.length > 0 && focusedIds.length < state.slices.length);
+  assert.equal(state.activeSliceTheme, 'contradiction');
+  assert.equal(deriveKnowledgeGraph(state, true).nodes.some((n) => n.id === 'node-lin'), false);
+  assert.equal(deriveKnowledgeGraph(state, true).nodes.some((n) => n.id === 'node-lamp-07'), true);
+
+  // Add Modality filter (Video) -> narrows intersection to video slices matching Lamp #07 + Contradiction
+  state = applyCurateFilters(state, { modalityFilter: 'video' });
+  assert.equal(state.curateModalityFilter, 'video');
+  assert.equal(state.slices.filter((sl) => sl.focused).length, 1);
+  assert.equal(state.slices.find((sl) => sl.focused)?.id, 'SLC-10');
+
+  // Selecting a specific Source clears an incompatible Modality filter instead of dead-ending
+  state = applyCurateFilters(state, { sourceFilterId: 'SRC-01', signalFilterId: null, themeFilter: 'all' });
+  assert.equal(state.curateModalityFilter, null);
+  assert.equal(state.sourceFilterId, 'SRC-01');
+  assert.equal(state.slices.filter((sl) => sl.focused).every((sl) => sl.sourceId === 'SRC-01'), true);
+
+  // Reset restores all 11 slices directly into scope
+  state = resetCurateFilters(state);
+  assert.equal(state.slices.filter((sl) => sl.focused).length, 11);
+  assert.equal(state.sourceFilterId, null);
+  assert.equal(state.curateModalityFilter, null);
+  assert.equal(state.curateSignalFilterId, null);
+  assert.equal(state.activeSliceTheme, 'all');
+});

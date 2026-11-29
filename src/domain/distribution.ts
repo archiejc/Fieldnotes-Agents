@@ -1,13 +1,17 @@
 import {
   SLICE_FOCUS_THEMES,
   type DataSlice,
-  type EntityMention,
   type ProjectSource,
   type SliceFocusThemeId,
   type SourceModality,
 } from './data';
 
-export type DistributionMode = 'entities' | 'themes';
+/**
+ * Schema-free Stage 01 clustering dimensions:
+ * - 'signals': recurring phrases / anchors spotted across raw slices BEFORE any ontology is defined
+ * - 'themes': emergent cross-source themes discovered during ingestion
+ */
+export type DistributionMode = 'signals' | 'themes';
 
 export interface ModalityBreakdown {
   modality: SourceModality;
@@ -36,53 +40,10 @@ export interface SliceDistributionResult {
   peakCluster: DistributionClusterItem | null;
 }
 
-const MODALITY_ORDER: ReadonlyArray<SourceModality> = ['pdf', 'transcript', 'audio', 'image'];
+const MODALITY_ORDER: ReadonlyArray<SourceModality> = ['document', 'audio', 'image', 'video'];
 
-/**
- * Known domain aliases so canonical entities discovered across multimodal transcripts,
- * PDF footnotes, audio memos, and vision crops match normalized slices accurately.
- */
-const CANONICAL_ENTITY_PATTERNS: Record<string, ReadonlyArray<RegExp>> = {
-  'node-lamp-07': [/\blamp\s*#?07\b/i, /\bstenciled\s*#07\b/i, /\bpole\s*#07\b/i],
-  'node-east-alley': [/\beast\s+alley\b/i],
-  'node-relay-r04': [/\br-04\b/i, /\brelay\s+cabinet\s+r-04\b/i],
-  'node-south-street': [/\bsouth\s+street\b/i],
-  'node-wo-612': [/#?wo-612\b/i],
-  'node-blackout': [/\bpitch\s+black\b/i, /\bunlit\s+luminaire\b/i, /\bcompletely\s+unlit\b/i],
-  'node-lin': [/\bresident\s+lin\b/i],
-};
-
-function buildSliceSearchText(slice: DataSlice): string {
-  const fieldValues = slice.fields.map((f) => `${f.label} ${f.value}`).join(' ');
-  return `${slice.headline} ${slice.summary} ${slice.rawQuote ?? ''} ${fieldValues}`;
-}
-
-export function doesSliceMatchEntity(
-  slice: DataSlice,
-  canonicalNodeId: string,
-  canonicalName: string,
-  mentions: ReadonlyArray<EntityMention>,
-): boolean {
-  // 1. Direct non-rejected mention anchored to this slice's segment or region
-  const hasDirectAnchor = mentions.some(
-    (m) =>
-      m.status !== 'rejected' &&
-      m.canonicalNodeId === canonicalNodeId &&
-      m.sourceId === slice.sourceId &&
-      (m.segmentId === slice.anchorId || m.regionId === slice.anchorId),
-  );
-  if (hasDirectAnchor) return true;
-
-  // 2. Canonical alias or exact phrase match in normalized slice text
-  const haystack = buildSliceSearchText(slice);
-  const patterns = CANONICAL_ENTITY_PATTERNS[canonicalNodeId];
-  if (patterns && patterns.some((re) => re.test(haystack))) {
-    return true;
-  }
-
-  const trimmed = canonicalName.trim();
-  if (!trimmed) return false;
-  return haystack.toLowerCase().includes(trimmed.toLowerCase());
+function slugifySignal(label: string): string {
+  return `sig-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`;
 }
 
 function buildClusterItem(params: {
@@ -130,7 +91,6 @@ function buildClusterItem(params: {
 export function computeSliceDistribution(params: {
   sources: ReadonlyArray<ProjectSource>;
   slices: ReadonlyArray<DataSlice>;
-  mentions: ReadonlyArray<EntityMention>;
   sourceFilterId: string | null;
   modalityFilter?: SourceModality | null;
   mode: DistributionMode;
@@ -138,7 +98,6 @@ export function computeSliceDistribution(params: {
   const {
     sources,
     slices,
-    mentions,
     sourceFilterId,
     modalityFilter = null,
     mode,
@@ -183,29 +142,35 @@ export function computeSliceDistribution(params: {
       })
       .filter((item) => item.totalCount > 0);
   } else {
-    // Collect distinct canonical entities from non-rejected mentions
-    const canonicalEntities = new Map<string, string>();
-    for (const m of mentions) {
-      if (m.status === 'rejected') continue;
-      if (!canonicalEntities.has(m.canonicalNodeId)) {
-        canonicalEntities.set(m.canonicalNodeId, m.canonicalName);
+    // Schema-free signal aggregation purely from ingestion-extracted slice.signals
+    const signalGroups = new Map<string, { label: string; slices: DataSlice[] }>();
+    for (const sl of poolSlices) {
+      for (const rawSignal of sl.signals) {
+        const label = rawSignal.trim();
+        if (!label) continue;
+        const key = slugifySignal(label);
+        const existing = signalGroups.get(key);
+        if (existing) {
+          if (!existing.slices.some((s) => s.id === sl.id)) {
+            existing.slices.push(sl);
+          }
+        } else {
+          signalGroups.set(key, { label, slices: [sl] });
+        }
       }
     }
 
-    items = Array.from(canonicalEntities.entries())
-      .map(([nodeId, canonicalName]) => {
-        const matchedSlices = poolSlices.filter((sl) =>
-          doesSliceMatchEntity(sl, nodeId, canonicalName, mentions),
-        );
-        return buildClusterItem({
-          id: nodeId,
-          label: canonicalName,
-          kind: 'entities',
-          matchedSlices,
+    items = Array.from(signalGroups.entries())
+      .map(([id, entry]) =>
+        buildClusterItem({
+          id,
+          label: entry.label,
+          kind: 'signals',
+          matchedSlices: entry.slices,
           poolSize,
           sourceModalityMap,
-        });
-      })
+        }),
+      )
       .filter((item) => item.totalCount > 0);
   }
 
@@ -216,7 +181,7 @@ export function computeSliceDistribution(params: {
     return a.label.localeCompare(b.label);
   });
 
-  // Mark standout high-density clusters (must exceed minimum count and sit in top density tier)
+  // Mark standout high-density clusters (cross-modal breadth in overview; peak count in modality drill-down)
   const minCount = items.at(-1)?.totalCount ?? 0;
   const maxCount = items[0]?.totalCount ?? 0;
   items = items.map((item, idx) => {

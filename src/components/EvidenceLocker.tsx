@@ -1,52 +1,39 @@
+import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import {
-  CheckSquare,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Square,
-} from 'lucide-react';
-import type {
-  DataSlice,
-  ProjectSource,
-  SourceModality,
-  SourcesSubPageId,
+  formatShortSourceName,
+  type DataSlice,
+  type ProjectSource,
+  type SourceModality,
 } from '../domain/data';
 import { ModalityVisualIcon } from './ModalityVisualIcon';
 
 interface EvidenceLockerProps {
   sources: ProjectSource[];
   slices: DataSlice[];
-  sourcesSubPage: SourcesSubPageId;
   sourceFilterId: string | null;
   collapsed: boolean;
   onSelectSourceFilter: (sourceId: string | null) => void;
-  onToggleSourceIncluded: (sourceId: string) => void;
-  onToggleSelectAll: (focused: boolean) => void;
   onToggleCollapsed: () => void;
 }
 
 export const MODALITY_SHORT: Record<SourceModality, string> = {
-  pdf: 'PDF',
-  transcript: 'TXT',
-  audio: 'MP3',
-  image: 'IMG',
+  document: 'Doc',
+  audio: 'Audio',
+  image: 'Photo',
+  video: 'Video',
 };
 
 export function EvidenceLocker({
   sources,
   slices,
-  sourcesSubPage,
   sourceFilterId,
   collapsed,
   onSelectSourceFilter,
-  onToggleSourceIncluded,
-  onToggleSelectAll,
   onToggleCollapsed,
 }: EvidenceLockerProps) {
-  const allSelected = slices.length > 0 && slices.every((sl) => sl.focused);
-
   return (
     <>
-      {/* Desktop Source Materials Sidebar matching Variation 5 */}
+      {/* Desktop Source Materials Filter Sidebar */}
       {collapsed ? (
         <aside
           aria-label="Source Materials"
@@ -64,18 +51,20 @@ export function EvidenceLocker({
 
           {sources.map((src) => {
             const active = sourceFilterId === src.id;
+            const inScope = slices.some((sl) => sl.sourceId === src.id && sl.focused);
             return (
               <button
                 key={src.id}
                 type="button"
+                aria-pressed={active}
                 onClick={() => onSelectSourceFilter(active ? null : src.id)}
-                aria-label={`Open curation page for ${src.title}`}
+                aria-label={`Filter by ${src.title}`}
                 title={src.title}
                 className={`h-10 w-10 rounded-xl bg-[var(--surface)] border inline-flex items-center justify-center transition-all cursor-pointer ${
                   active
                     ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]/25'
                     : 'border-[var(--border)] hover:border-[var(--ink-muted)]'
-                } ${!src.included ? 'opacity-45' : ''}`}
+                } ${!inScope && !active ? 'opacity-45 hover:opacity-100' : ''}`}
               >
                 <ModalityVisualIcon kind={src.modality} size="sm" decorative />
               </button>
@@ -85,100 +74,74 @@ export function EvidenceLocker({
       ) : (
         <aside
           aria-label="Source Materials"
-          className="hidden lg:flex lg:w-[280px] shrink-0 flex-col gap-3 lg:max-h-full lg:overflow-y-auto no-scrollbar pr-1"
+          className="hidden lg:flex lg:w-[272px] shrink-0 flex-col gap-3 lg:max-h-full lg:overflow-y-auto no-scrollbar pr-1"
         >
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="font-mono text-[10.5px] uppercase tracking-[0.1em] text-[var(--ink-muted)]">
-              Source Materials
-            </h2>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => onToggleSelectAll(!allSelected)}
-                className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--ink-muted)] hover:text-[var(--ink)] transition-colors cursor-pointer"
-              >
-                {allSelected ? (
-                  <CheckSquare className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
-                ) : (
-                  <Square className="w-3.5 h-3.5" aria-hidden="true" />
-                )}
-                <span>Select all</span>
-              </button>
-
+          <div className="rounded-xl bg-[var(--subtle)] border border-[var(--border)] px-3 py-2 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[var(--ink)] text-[var(--bg)] font-mono text-[10.5px] font-bold uppercase tracking-[0.08em]">
+                Sources
+              </span>
+              <span className="font-mono text-[11.5px] font-semibold text-[var(--ink)] tabular-nums">
+                {sources.length}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {sourceFilterId && (
+                <button
+                  type="button"
+                  onClick={() => onSelectSourceFilter(null)}
+                  className="text-[11.5px] font-medium text-[var(--accent)] hover:underline cursor-pointer"
+                >
+                  All
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onToggleCollapsed}
                 aria-label="Collapse sources panel"
                 title="Collapse sources panel"
-                className="h-7 w-7 rounded-lg inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] transition-colors cursor-pointer"
+                className="h-7 w-7 rounded-lg inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface)] transition-colors cursor-pointer"
               >
                 <PanelLeftClose className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             </div>
           </div>
 
-          {sourcesSubPage !== 'curation' && (
-            <button
-              type="button"
-              onClick={() => onSelectSourceFilter(null)}
-              className="self-start text-[12px] font-medium text-[var(--accent)] hover:underline cursor-pointer"
-            >
-              ← View all in Curation Stage
-            </button>
-          )}
-
           <ul className="space-y-2 pt-0.5">
             {sources.map((src) => {
-              const isFiltered =
-                sourceFilterId === src.id ||
-                (sourceFilterId === null &&
-                  sourcesSubPage === src.modality &&
-                  sources.filter((s) => s.modality === src.modality).length === 1);
+              const isSelected = sourceFilterId === src.id;
               const srcSlices = slices.filter((sl) => sl.sourceId === src.id);
-              const focusedInSrc = srcSlices.filter((sl) => sl.focused).length;
+              const inScopeCount = srcSlices.filter((sl) => sl.focused).length;
+              const dimmed = inScopeCount === 0 && !isSelected;
 
               return (
-                <li
-                  key={src.id}
-                  className={`rounded-xl bg-[var(--surface)] border p-3 flex items-center gap-3 transition-all duration-200 hover:-translate-y-0.5 ${
-                    isFiltered
-                      ? 'border-[var(--accent)] shadow-xs'
-                      : 'border-[var(--border)] hover:border-[var(--ink-muted)]'
-                  } ${!src.included ? 'opacity-45' : ''}`}
-                >
+                <li key={src.id}>
                   <button
                     type="button"
-                    onClick={() => onSelectSourceFilter(sourceFilterId === src.id ? null : src.id)}
-                    className="flex-1 min-w-0 text-left flex items-center gap-3 cursor-pointer"
+                    aria-pressed={isSelected}
+                    title={src.title}
+                    onClick={() => onSelectSourceFilter(isSelected ? null : src.id)}
+                    className={`w-full rounded-xl bg-[var(--surface)] border p-3 text-left flex items-center gap-3 transition-all duration-150 cursor-pointer ${
+                      isSelected
+                        ? 'border-[var(--accent)] ring-1 ring-[var(--accent)]/30 shadow-xs'
+                        : 'border-[var(--border)] hover:border-[var(--ink-muted)]'
+                    } ${dimmed ? 'opacity-45 hover:opacity-100' : ''}`}
                   >
                     <ModalityVisualIcon kind={src.modality} size="sm" decorative />
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <p className="text-[13px] font-semibold leading-snug text-[var(--ink)] truncate">
-                        {src.title}
+                        {formatShortSourceName(src.title)}
                       </p>
                       <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--ink-muted)] tabular-nums">
-                        <span>
-                          {focusedInSrc === srcSlices.length
-                            ? `${srcSlices.length} slices`
-                            : `${focusedInSrc}/${srcSlices.length} slices`}
-                        </span>
-                        <span aria-hidden="true">·</span>
                         <span>{MODALITY_SHORT[src.modality]}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {inScopeCount === srcSlices.length
+                            ? `${srcSlices.length} ${srcSlices.length === 1 ? 'slice' : 'slices'}`
+                            : `${inScopeCount}/${srcSlices.length} in scope`}
+                        </span>
                       </div>
                     </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => onToggleSourceIncluded(src.id)}
-                    aria-label={`${src.included ? 'Deselect' : 'Select'} ${src.title}`}
-                    className="p-1 text-[var(--ink-muted)] hover:text-[var(--accent)] shrink-0 cursor-pointer"
-                  >
-                    {src.included ? (
-                      <CheckSquare className="w-4 h-4 text-[var(--accent)]" aria-hidden="true" />
-                    ) : (
-                      <Square className="w-4 h-4" aria-hidden="true" />
-                    )}
                   </button>
                 </li>
               );
@@ -194,31 +157,34 @@ export function EvidenceLocker({
       >
         <button
           type="button"
+          aria-pressed={sourceFilterId === null}
           onClick={() => onSelectSourceFilter(null)}
-          className={`min-h-[38px] px-3.5 rounded-full border text-[12.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-            sourcesSubPage === 'curation' && sourceFilterId === null
+          className={`min-h-[36px] px-3.5 rounded-full border text-[12.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+            sourceFilterId === null
               ? 'bg-[var(--ink)] text-[var(--bg)] border-[var(--ink)] font-semibold'
               : 'bg-[var(--surface)] text-[var(--ink-muted)] border-[var(--border)] font-medium'
           }`}
         >
-          Curation Stage ({sources.length})
+          All files ({sources.length})
         </button>
 
         {sources.map((src) => {
           const isSelected = sourceFilterId === src.id;
+          const inScope = slices.some((sl) => sl.sourceId === src.id && sl.focused);
           return (
             <button
               key={src.id}
               type="button"
+              aria-pressed={isSelected}
               onClick={() => onSelectSourceFilter(isSelected ? null : src.id)}
-              className={`min-h-[38px] px-3 rounded-full border inline-flex items-center gap-2 text-[12.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              className={`min-h-[36px] px-3 rounded-full border inline-flex items-center gap-2 text-[12.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                 isSelected
                   ? 'bg-[var(--ink)] text-[var(--bg)] border-[var(--ink)] font-semibold'
                   : 'bg-[var(--surface)] text-[var(--ink)] border-[var(--border)] font-medium'
-              } ${!src.included ? 'opacity-45' : ''}`}
+              } ${!inScope && !isSelected ? 'opacity-45' : ''}`}
             >
               <ModalityVisualIcon kind={src.modality} size="xs" decorative />
-              <span className="max-w-[140px] truncate">{src.title}</span>
+              <span className="max-w-[140px] truncate">{formatShortSourceName(src.title)}</span>
             </button>
           );
         })}

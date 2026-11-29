@@ -29,21 +29,13 @@ const LIQUID_PALETTES: Record<SourcesSubPageId, GlassPalette> = {
     secondaryBottom: '#818CF8',
     shadowColor: '#3730A3',
   },
-  pdf: {
+  document: {
     topStop: '#60C5FF',
     midStop: '#007AFF',
     bottomStop: '#0055D4',
     secondaryTop: '#BAE6FD',
     secondaryBottom: '#38BDF8',
     shadowColor: '#0040A8',
-  },
-  transcript: {
-    topStop: '#67E8F9',
-    midStop: '#1CA7C9',
-    bottomStop: '#0E7490',
-    secondaryTop: '#A5F3FC',
-    secondaryBottom: '#22D3EE',
-    shadowColor: '#0E5E75',
   },
   audio: {
     topStop: '#FCD34D',
@@ -60,6 +52,14 @@ const LIQUID_PALETTES: Record<SourcesSubPageId, GlassPalette> = {
     secondaryTop: '#BBF7D0',
     secondaryBottom: '#4ADE80',
     shadowColor: '#166534',
+  },
+  video: {
+    topStop: '#67E8F9',
+    midStop: '#1CA7C9',
+    bottomStop: '#0E7490',
+    secondaryTop: '#A5F3FC',
+    secondaryBottom: '#22D3EE',
+    shadowColor: '#0E5E75',
   },
 };
 
@@ -180,7 +180,7 @@ export function ModalityVisualIcon({
             </>
           )}
 
-          {kind === 'pdf' && (
+          {kind === 'document' && (
             <>
               {/* Sculpted Sapphire glass sheet */}
               <path
@@ -206,25 +206,26 @@ export function ModalityVisualIcon({
             </>
           )}
 
-          {kind === 'transcript' && (
+          {kind === 'video' && (
             <>
-              {/* Secondary translucent dialogue bubble */}
+              {/* Sculpted Cyan glass cinema frame */}
               <rect
-                x="19.8"
-                y="11.8"
-                width="16.8"
-                height="13.2"
-                rx="6.6"
-                fill={`url(#${secondaryGradId})`}
-                stroke={`url(#${rimGradId})`}
-                strokeWidth="0.85"
-              />
-              {/* Primary sculpted glass speech capsule */}
-              <path
-                d="M19 17.4H23.6C27.8 17.4 31.2 20.8 31.2 25C31.2 29.2 27.8 32.6 23.6 32.6H16.8L13.1 34.85C12.35 35.3 11.45 34.6 11.72 33.76L12.68 30.65C11.87 29.02 11.4 27.08 11.4 25C11.4 20.8 14.8 17.4 19 17.4Z"
+                x="11.6"
+                y="13.6"
+                width="24.8"
+                height="20.8"
+                rx="6.2"
                 fill={`url(#${primaryGradId})`}
                 stroke={`url(#${rimGradId})`}
                 strokeWidth="0.95"
+              />
+              {/* Frosted play triangle */}
+              <path
+                d="M21.2 19.2L29.6 24L21.2 28.8V19.2Z"
+                fill={`url(#${frostGradId})`}
+                stroke="#FFFFFF"
+                strokeOpacity="0.85"
+                strokeWidth="0.6"
                 strokeLinejoin="round"
               />
             </>

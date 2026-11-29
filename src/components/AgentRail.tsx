@@ -13,19 +13,15 @@ interface AgentRailProps {
 
 const STAGE_PROMPTS: Record<StageId, string[]> = {
   sources: [
-    'Which slices best isolate the repair contradiction?',
-    'Help me figure out an ontology from these slices',
+    'Which slices isolate the repair tension?',
+    'Help me frame an ontology from these cues',
   ],
   ontology: [
-    'I have no idea about the ontology—propose one',
-    'Why do we need a CONTRADICTS relation?',
-  ],
-  labeling: [
+    'Propose the best lens for my focused slices',
     'Why does the June 18 MP3 contradict the PDF?',
-    'Generate a Research Framework once labeled',
   ],
   studio: [
-    'Generate an Urban Lighting Design Brief from KG',
+    'Explain why Relay Cabinet R-04 is a high-stakes lead',
     'What evidence is still missing from our KG?',
   ],
 };
@@ -88,7 +84,7 @@ export function AgentRail({
                 Co-Investigator Agent
               </h2>
               <p className="text-[11px] text-[var(--ink-muted)] truncate">
-                Ontology Architect & KG Analyst · [Esc] Close
+                Slicing · Ontology · Grounded KG · [Esc] Close
               </p>
             </div>
           </div>
@@ -165,7 +161,7 @@ export function AgentRail({
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
                 onKeyDown={handleKeyDown}
-                placeholder="Ask to shape ontology, resolve clues, or draft frameworks..."
+                placeholder="Ask to scope slices, frame ontology, explain leads, or spot gaps..."
                 className="flex-1 min-w-0 bg-transparent border-0 resize-none text-[13px] leading-snug text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none py-0.5"
               />
               <button

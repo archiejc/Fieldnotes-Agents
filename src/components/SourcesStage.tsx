@@ -1,382 +1,674 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
-  ArrowUpRight,
-  CheckSquare,
-  Square,
+  ChevronDown,
+  ChevronUp,
+  Image as ImageIcon,
+  Pause,
+  Play,
+  Volume2,
+  X,
 } from 'lucide-react';
 import {
-  MODALITY_CURATION_META,
-  MODALITY_ORDER_LIST,
+  formatShortSourceName,
+  formatSliceSpot,
   SLICE_FOCUS_THEMES,
+  type AgentActionChip,
   type DataSlice,
-  type EntityMention,
   type ProjectSource,
   type SliceFocusThemeId,
   type SourceModality,
-  type SourcesSubPageId,
 } from '../domain/data';
 import { computeSliceDistribution } from '../domain/distribution';
-import { ModalityCurationSubPage } from './ModalityCurationSubPage';
-import { ModalityVisualIcon } from './ModalityVisualIcon';
+import type { CurateFilterPatch, StageNudge } from '../domain/workspace';
+import { MODALITY_BAR_STYLE, SliceDistributionChart } from './SliceDistributionChart';
+import { StageNudgeBar } from './StageNudgeBar';
 
 interface SourcesStageProps {
   sources: ProjectSource[];
   slices: DataSlice[];
-  mentions: EntityMention[];
-  sourcesSubPage: SourcesSubPageId;
   highlightedSliceId: string | null;
   sourceFilterId: string | null;
+  modalityFilter: SourceModality | null;
+  signalFilterId: string | null;
   activeSliceTheme: SliceFocusThemeId;
-  onSelectSubPage: (subPage: SourcesSubPageId) => void;
-  onJumpToSlice: (sliceId: string) => void;
-  onSelectSourceFilter: (sourceId: string | null) => void;
-  onToggleSliceFocus: (sliceId: string) => void;
-  onApplyFocusCluster: (themeId: SliceFocusThemeId) => void;
-  onApplySliceIdsFocus: (sliceIds: ReadonlyArray<string>, label: string) => void;
-  onIncludeModalitySlices: (sliceIds: ReadonlyArray<string>) => void;
-  onSelectAllSlices: () => void;
+  stageNudge: StageNudge | null;
+  onTriggerAgentAction: (action: AgentActionChip) => void;
+  onDismissNudge: (nudgeId: string) => void;
+  onUpdateFilters: (patch: CurateFilterPatch) => void;
+  onResetFilters: () => void;
   onContinueToOntology: () => void;
+  onJumpToStudio: () => void;
 }
 
 export function SourcesStage({
   sources,
   slices,
-  mentions,
-  sourcesSubPage,
   highlightedSliceId,
   sourceFilterId,
+  modalityFilter,
+  signalFilterId,
   activeSliceTheme,
-  onSelectSubPage,
-  onJumpToSlice,
-  onSelectSourceFilter,
-  onToggleSliceFocus,
-  onApplyFocusCluster,
-  onApplySliceIdsFocus,
-  onIncludeModalitySlices,
-  onSelectAllSlices,
+  stageNudge,
+  onTriggerAgentAction,
+  onDismissNudge,
+  onUpdateFilters,
+  onResetFilters,
   onContinueToOntology,
+  onJumpToStudio,
 }: SourcesStageProps) {
-  const [curationThemeFilter, setCurationThemeFilter] =
-    useState<SliceFocusThemeId>(activeSliceTheme);
+  const [expandedSliceId, setExpandedSliceId] = useState<string | null>(highlightedSliceId);
+  const [playingSliceId, setPlayingSliceId] = useState<string | null>(null);
+  const [playheadSec, setPlayheadSec] = useState<number>(0);
+  const [failedImageIds, setFailedImageIds] = useState<Record<string, boolean>>({});
+  const audioCtxRef = useRef<AudioContext | null>(null);
+
+  const sourceMap = useMemo(() => new Map(sources.map((s) => [s.id, s])), [sources]);
 
   useEffect(() => {
-    setCurationThemeFilter(activeSliceTheme);
-  }, [activeSliceTheme]);
+    if (!highlightedSliceId) return;
+    setExpandedSliceId(highlightedSliceId);
+    const el = document.getElementById(`curated-slice-${highlightedSliceId}`);
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [highlightedSliceId]);
 
-  const sourceMap = new Map(sources.map((s) => [s.id, s]));
-  const totalFocusedCount = slices.filter((sl) => sl.focused).length;
+  useEffect(() => {
+    if (!playingSliceId) return;
+    const activeSlice = slices.find((sl) => sl.id === playingSliceId);
+    if (!activeSlice) {
+      setPlayingSliceId(null);
+      return;
+    }
+    const activeMod = sourceMap.get(activeSlice.sourceId)?.modality;
+    const [startSec, endSec] = activeSlice.audioRangeSec ?? activeSlice.videoRangeSec ?? [0, 14];
 
-  const countForModality = (modality: SourceModality) =>
-    slices.filter((sl) => sourceMap.get(sl.sourceId)?.modality === modality).length;
+    const triggerSoftClick = () => {
+      if (activeMod === 'video') return;
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtx) return;
+        if (!audioCtxRef.current) {
+          audioCtxRef.current = new AudioCtx();
+        }
+        const ctx = audioCtxRef.current;
+        if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(320, ctx.currentTime);
+        gain.gain.setValueAtTime(0.015, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.06);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.065);
+      } catch {
+        // Ignore headless audio restrictions
+      }
+    };
 
-  const focusedForModality = (modality: SourceModality) =>
-    slices.filter(
-      (sl) => sourceMap.get(sl.sourceId)?.modality === modality && sl.focused,
-    ).length;
+    triggerSoftClick();
+    const interval = window.setInterval(() => {
+      setPlayheadSec((prev) => {
+        if (prev + 1 > endSec) {
+          setPlayingSliceId(null);
+          return startSec;
+        }
+        if ((prev + 1 - startSec) % 5 === 0) triggerSoftClick();
+        return prev + 1;
+      });
+    }, 1000);
 
-  const filteredCurationSlices = slices.filter((sl) =>
-    curationThemeFilter === 'all' ? true : sl.themes.includes(curationThemeFilter),
+    return () => window.clearInterval(interval);
+  }, [playingSliceId, slices, sourceMap]);
+
+  useEffect(() => {
+    return () => {
+      audioCtxRef.current?.close().catch(() => {});
+    };
+  }, []);
+
+  const signalDistribution = useMemo(
+    () =>
+      computeSliceDistribution({
+        sources,
+        slices,
+        sourceFilterId: null,
+        modalityFilter: null,
+        mode: 'signals',
+      }),
+    [sources, slices],
   );
 
-  const isExactThemeFocused =
-    curationThemeFilter !== 'all' &&
-    slices.every((sl) => sl.focused === sl.themes.includes(curationThemeFilter));
+  const themeDistribution = useMemo(
+    () =>
+      computeSliceDistribution({
+        sources,
+        slices,
+        sourceFilterId: null,
+        modalityFilter: null,
+        mode: 'themes',
+      }),
+    [sources, slices],
+  );
 
-  const currentThemeObj =
-    SLICE_FOCUS_THEMES.find((t) => t.id === curationThemeFilter) ?? SLICE_FOCUS_THEMES[0];
+  const modalityCounts = useMemo<Record<SourceModality, number>>(() => {
+    const counts: Record<SourceModality, number> = {
+      document: 0,
+      audio: 0,
+      image: 0,
+      video: 0,
+    };
+    for (const sl of slices) {
+      const mod = sourceMap.get(sl.sourceId)?.modality;
+      if (mod) counts[mod] += 1;
+    }
+    return counts;
+  }, [slices, sourceMap]);
 
-  const subNavTabs: ReadonlyArray<{
-    id: SourcesSubPageId;
-    label: string;
-    count: number;
-  }> = [
-    { id: 'curation', label: 'Data Curation', count: slices.length },
-    ...MODALITY_ORDER_LIST.map((mod) => ({
-      id: mod,
-      label: MODALITY_CURATION_META[mod].tabLabel,
-      count: countForModality(mod),
-    })),
-  ];
+  const selectedSource = sourceFilterId ? sourceMap.get(sourceFilterId) ?? null : null;
+  const selectedSignalCluster = signalFilterId
+    ? signalDistribution.items.find((item) => item.id === signalFilterId) ?? null
+    : null;
+  const selectedThemeMeta =
+    activeSliceTheme !== 'all'
+      ? SLICE_FOCUS_THEMES.find((t) => t.id === activeSliceTheme) ?? null
+      : null;
+
+  const activeFilterCount =
+    (selectedSource ? 1 : 0) +
+    (modalityFilter ? 1 : 0) +
+    (selectedSignalCluster ? 1 : 0) +
+    (selectedThemeMeta ? 1 : 0);
+
+  // What you filter is directly what is in scope (slices.filter(sl => sl.focused))
+  const visibleSlices = useMemo(
+    () => slices.filter((sl) => sl.focused),
+    [slices],
+  );
+
+  const inScopeCount = visibleSlices.length;
+
+  const formatTime = (sec: number) => {
+    const m = Math.floor(sec / 60);
+    const s = Math.floor(sec % 60);
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  };
+
+  const renderHighlightedQuote = (quote: string, span?: string) => {
+    if (!span) return <>“{quote}”</>;
+    const idx = quote.indexOf(span);
+    if (idx < 0) return <>“{quote}”</>;
+    return (
+      <>
+        “{quote.slice(0, idx)}
+        <mark className="bg-[var(--accent)]/15 text-[var(--ink)] px-1 rounded-xs">
+          {span}
+        </mark>
+        {quote.slice(idx + span.length)}”
+      </>
+    );
+  };
+
+  const togglePlaySlice = (sl: DataSlice) => {
+    const clipRange = sl.audioRangeSec ?? sl.videoRangeSec;
+    if (!clipRange) return;
+    if (playingSliceId === sl.id) {
+      setPlayingSliceId(null);
+    } else {
+      setPlayheadSec(clipRange[0]);
+      setPlayingSliceId(sl.id);
+    }
+  };
 
   return (
-    <div className="space-y-8 pb-4">
-      {/* 1. Variation 5 Editorial Display Hero */}
-      <div className="space-y-2">
-        <h1 className="text-[36px] md:text-[48px] font-semibold tracking-[-0.04em] leading-none text-[var(--ink)]">
-          Curation Stage
-        </h1>
-        <p className="text-[15px] md:text-[16px] text-[var(--ink-muted)] tabular-nums">
-          {slices.length} curated slices across {sources.length} sources in East Alley ·{' '}
-          <strong className="font-medium text-[var(--ink)]">
-            {totalFocusedCount} in focus
-          </strong>
-        </p>
+    <div className="space-y-5 pb-4" data-testid="data-curation-tab">
+      {/* 1. Compact Header */}
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div className="flex items-baseline gap-3">
+          <h1 className="text-[28px] md:text-[34px] font-semibold tracking-[-0.035em] leading-none text-[var(--ink)]">
+            Curate
+          </h1>
+          <span className="font-mono text-[12px] text-[var(--ink-muted)] tabular-nums">
+            {activeFilterCount > 0
+              ? `${inScopeCount} of ${slices.length} in scope`
+              : `${slices.length} slices in scope`}
+          </span>
+        </div>
+
+        {activeFilterCount > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              setPlayingSliceId(null);
+              onResetFilters();
+            }}
+            className="text-[12px] font-medium text-[var(--accent)] hover:underline cursor-pointer"
+          >
+            Reset filters
+          </button>
+        )}
       </div>
 
-      {/* 2. Sub-Page Navigation Bar (Data Curation Index Tab + Dedicated Modality Pages) */}
-      <div
-        role="tablist"
-        aria-label="Data Curation and Source Type Pages"
-        className="flex items-center gap-2 overflow-x-auto no-scrollbar border-b border-[var(--border)]"
+      {/* 2. Micro Inline Nudge */}
+      <StageNudgeBar
+        nudge={stageNudge}
+        onTriggerAction={onTriggerAgentAction}
+        onDismiss={onDismissNudge}
+      />
+
+      {/* 3. Single Unified Visual Filter Deck: Signals + Themes + Clickable Modality Key */}
+      <SliceDistributionChart
+        signalDistribution={signalDistribution}
+        themeDistribution={themeDistribution}
+        selectedSignalId={signalFilterId}
+        activeViewTheme={activeSliceTheme}
+        activeModalityFilter={modalityFilter}
+        modalityCounts={modalityCounts}
+        activeFilterCount={activeFilterCount}
+        onSelectSignalCluster={(sigId) => {
+          setExpandedSliceId(null);
+          onUpdateFilters({ signalFilterId: sigId });
+        }}
+        onSelectThemeCluster={(themeId) => {
+          setExpandedSliceId(null);
+          onUpdateFilters({ themeFilter: themeId });
+        }}
+        onSelectModalityFilter={(mod) => {
+          setExpandedSliceId(null);
+          onUpdateFilters({ modalityFilter: mod });
+        }}
+        onClearFilters={() => {
+          setExpandedSliceId(null);
+          setPlayingSliceId(null);
+          onResetFilters();
+        }}
+      />
+
+      {/* 4. Single Unified Slices List with Inline Native Multimodal Media Expand */}
+      <section
+        aria-label="Curated Slices"
+        className="rounded-2xl border border-[var(--border)] overflow-hidden bg-[var(--bg)]"
       >
-        {subNavTabs.map((tab) => {
-          const active = sourcesSubPage === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => onSelectSubPage(tab.id)}
-              className={`relative min-h-[42px] px-3 py-2 inline-flex items-center gap-2 text-[13.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                active
-                  ? 'text-[var(--ink)] font-semibold'
-                  : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
-              }`}
-            >
-              <ModalityVisualIcon kind={tab.id} size="xs" decorative />
-              <span>{tab.label}</span>
-              <span className="font-mono text-[11px] opacity-65 tabular-nums">
-                {tab.count}
-              </span>
-              {active && (
+        <div className="px-4 py-2.5 bg-[var(--subtle)] border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[var(--ink)] text-[var(--bg)] font-mono text-[10.5px] font-bold uppercase tracking-[0.08em]">
+              Slices
+            </span>
+            <span className="font-mono text-[11.5px] font-semibold text-[var(--ink)] tabular-nums">
+              {activeFilterCount > 0 ? `${inScopeCount} of ${slices.length}` : `${slices.length} total`}
+            </span>
+
+            {selectedSource && (
+              <button
+                type="button"
+                onClick={() => onUpdateFilters({ sourceFilterId: null })}
+                aria-label={`Remove file filter ${selectedSource.title}`}
+                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--surface-solid)] border border-[var(--border)] text-[var(--ink)] text-[11.5px] font-medium hover:border-[var(--ink-muted)] cursor-pointer"
+              >
+                <span>{formatShortSourceName(selectedSource.title)}</span>
+                <X className="w-3 h-3" aria-hidden="true" />
+              </button>
+            )}
+
+            {modalityFilter && (
+              <button
+                type="button"
+                onClick={() => onUpdateFilters({ modalityFilter: null })}
+                aria-label={`Remove modality filter ${MODALITY_BAR_STYLE[modalityFilter].label}`}
+                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--surface-solid)] border border-[var(--border)] text-[var(--ink)] text-[11.5px] font-medium hover:border-[var(--ink-muted)] cursor-pointer"
+              >
                 <span
                   aria-hidden="true"
-                  className="absolute bottom-0 inset-x-2 h-[2px] bg-[var(--accent)]"
+                  className={`w-2 h-2 rounded-full ${MODALITY_BAR_STYLE[modalityFilter].fillClass}`}
                 />
-              )}
+                <span>{MODALITY_BAR_STYLE[modalityFilter].label}</span>
+                <X className="w-3 h-3" aria-hidden="true" />
+              </button>
+            )}
+
+            {selectedSignalCluster && (
+              <button
+                type="button"
+                onClick={() => onUpdateFilters({ signalFilterId: null })}
+                aria-label={`Remove cue filter ${selectedSignalCluster.label}`}
+                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--ink)] text-[var(--bg)] text-[11.5px] font-medium hover:opacity-85 cursor-pointer"
+              >
+                <span>{selectedSignalCluster.label}</span>
+                <X className="w-3 h-3" aria-hidden="true" />
+              </button>
+            )}
+
+            {selectedThemeMeta && (
+              <button
+                type="button"
+                onClick={() => onUpdateFilters({ themeFilter: 'all' })}
+                aria-label={`Remove theme filter ${selectedThemeMeta.label}`}
+                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--accent)] text-white text-[11.5px] font-medium hover:opacity-90 cursor-pointer"
+              >
+                <span>{selectedThemeMeta.label}</span>
+                <X className="w-3 h-3" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+
+          {activeFilterCount > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setPlayingSliceId(null);
+                onResetFilters();
+              }}
+              className="px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--surface-solid)] text-[11.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
+            >
+              Reset
             </button>
-          );
-        })}
-      </div>
+          )}
+        </div>
 
-      {/* 3. Active View: Either the Data Curation Index Tab OR a Dedicated Source-Type Sub-Page */}
-      {sourcesSubPage === 'curation' ? (
-        <div className="space-y-8" data-testid="data-curation-tab">
-          {/* A. Source-Type Curation Pipelines (Click any card to jump to its sub-page) */}
-          <section aria-label="Data Source Type Curation Pages" className="space-y-3">
-            <div className="flex flex-wrap items-baseline justify-between gap-3">
-              <h2 className="font-mono text-[10.5px] uppercase tracking-[0.1em] text-[var(--ink-muted)]">
-                Curation by Source Modality
-              </h2>
-              <span className="text-[12px] text-[var(--ink-muted)]">
-                Select a source type to inspect its cluster chart and curation output
-              </span>
-            </div>
+        {visibleSlices.length === 0 ? (
+          <div className="px-4 py-8 text-center space-y-2.5">
+            <p className="text-[13px] text-[var(--ink-muted)]">
+              No slices match this filter combination.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setPlayingSliceId(null);
+                onResetFilters();
+              }}
+              className="px-3.5 py-1.5 rounded-full border border-[var(--border)] bg-[var(--surface-solid)] text-[12px] font-medium text-[var(--accent)] hover:border-[var(--accent)]/50 cursor-pointer"
+            >
+              Reset filters
+            </button>
+          </div>
+        ) : (
+          <div className="divide-y divide-[var(--border)]">
+            {visibleSlices.map((sl) => {
+              const src = sourceMap.get(sl.sourceId);
+              const mod: SourceModality = src?.modality ?? 'document';
+              const isExp = expandedSliceId === sl.id;
+              const isHighlighted = highlightedSliceId === sl.id;
+              const isPlaying = playingSliceId === sl.id;
+              const spotLabel = formatSliceSpot(sl, src);
+              const clipRange = sl.audioRangeSec ?? sl.videoRangeSec;
+              const progressPct =
+                clipRange && isPlaying && clipRange[1] > clipRange[0]
+                  ? Math.min(
+                      100,
+                      Math.max(
+                        0,
+                        ((playheadSec - clipRange[0]) / (clipRange[1] - clipRange[0])) * 100,
+                      ),
+                    )
+                  : 0;
+              const activeRegion =
+                mod === 'image' && src && sl.regionId
+                  ? src.regions?.find((r) => r.id === sl.regionId) ?? null
+                  : null;
+              const activeKeyframe =
+                mod === 'video' && src && sl.keyframeId
+                  ? src.keyframes?.find((k) => k.id === sl.keyframeId) ?? null
+                  : null;
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              {MODALITY_ORDER_LIST.map((mod) => {
-                const meta = MODALITY_CURATION_META[mod];
-                const total = countForModality(mod);
-                const focused = focusedForModality(mod);
-                const fileCount = sources.filter((s) => s.modality === mod).length;
-                const modPeak = computeSliceDistribution({
-                  sources,
-                  slices,
-                  mentions,
-                  sourceFilterId: null,
-                  modalityFilter: mod,
-                  mode: 'entities',
-                }).peakCluster;
-
-                return (
-                  <button
-                    key={mod}
-                    type="button"
-                    onClick={() => onSelectSubPage(mod)}
-                    className="group rounded-2xl bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--ink-muted)] hover:-translate-y-0.5 p-4 text-left flex items-start gap-3.5 transition-all duration-200 cursor-pointer"
-                  >
-                    <ModalityVisualIcon kind={mod} size="md" decorative />
-
-                    <div className="flex-1 min-w-0 space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <h3 className="text-[14.5px] font-semibold text-[var(--ink)] group-hover:text-[var(--accent)] transition-colors truncate">
-                          {meta.pageTitle}
-                        </h3>
-                        <ArrowUpRight
-                          className="w-4 h-4 text-[var(--ink-muted)] group-hover:text-[var(--accent)] shrink-0 transition-colors"
-                          aria-hidden="true"
-                        />
-                      </div>
-
-                      <p className="text-[13px] leading-snug text-[var(--ink-muted)]">
-                        {meta.curationSummary}
-                      </p>
-
-                      <p className="pt-1 text-[11.5px] font-mono text-[var(--ink-muted)] tabular-nums">
-                        {fileCount} {fileCount === 1 ? 'file' : 'files'} ·{' '}
-                        <strong className="font-medium text-[var(--ink)]">
-                          {focused}/{total} slices
-                        </strong>
-                        {modPeak ? ` · Top: ${modPeak.label}` : ''}
-                      </p>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* B. Complete Data Curation Index List (.slice-grid / .slice-row from Variation 5) */}
-          <section aria-label="Curated Data Slices Directory" className="space-y-3.5">
-            <div className="space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="font-mono text-[10.5px] uppercase tracking-[0.1em] text-[var(--ink-muted)]">
-                  Data Curation List
-                </h2>
-
-                <div
-                  role="group"
-                  aria-label="Suggested slice focus clusters"
-                  className="inline-flex flex-wrap items-center gap-1 p-1 rounded-full bg-[var(--subtle)] border border-[var(--border)]"
+              return (
+                <article
+                  key={sl.id}
+                  id={`curated-slice-${sl.id}`}
+                  className={`px-4 py-3 transition-colors ${
+                    isHighlighted
+                      ? 'bg-[var(--surface-solid)] ring-1 ring-inset ring-[var(--accent)]/40'
+                      : 'hover:bg-[var(--surface)]/70'
+                  }`}
                 >
-                  {SLICE_FOCUS_THEMES.map((theme) => {
-                    const active = curationThemeFilter === theme.id;
-                    const tid = theme.id;
-                    const count =
-                      tid === 'all'
-                        ? slices.length
-                        : slices.filter((sl) => sl.themes.includes(tid)).length;
-                    return (
-                      <button
-                        key={theme.id}
-                        type="button"
-                        onClick={() => setCurationThemeFilter(theme.id)}
-                        className={`min-h-[30px] px-3 rounded-full text-[12px] whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-[var(--surface-solid)] text-[var(--ink)] font-semibold shadow-xs'
-                            : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
-                        }`}
-                      >
-                        <span>{theme.label}</span>
-                        <span className="ml-1.5 font-mono text-[11px] opacity-70 tabular-nums">
-                          {count}
+                  <div className="flex items-center gap-3">
+                    <span
+                      aria-hidden="true"
+                      title={MODALITY_BAR_STYLE[mod].label}
+                      className={`w-2.5 h-2.5 rounded-full shrink-0 ${MODALITY_BAR_STYLE[mod].fillClass}`}
+                    />
+
+                    <button
+                      type="button"
+                      onClick={() => setExpandedSliceId(isExp ? null : sl.id)}
+                      aria-expanded={isExp}
+                      className="flex-1 min-w-0 text-left flex flex-wrap sm:flex-nowrap items-center gap-2 cursor-pointer group"
+                    >
+                      <span className="text-[12px] font-medium text-[var(--ink-muted)] shrink-0">
+                        {spotLabel}
+                      </span>
+                      <span className="text-[13.5px] font-medium text-[var(--ink)] group-hover:text-[var(--accent)] truncate">
+                        {sl.headline}
+                      </span>
+                      {clipRange && isPlaying && (
+                        <span className="font-mono text-[11px] text-[var(--accent)] inline-flex items-center gap-1 shrink-0 tabular-nums">
+                          <Volume2 className="w-3 h-3" aria-hidden="true" />
+                          {formatTime(playheadSec)} / {formatTime(clipRange[1])}
                         </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-3 text-[12.5px] text-[var(--ink-muted)]">
-                <span>
-                  {currentThemeObj.description} Click any curated row to open its source-type page.
-                </span>
-
-                <div className="flex items-center gap-3 shrink-0">
-                  {curationThemeFilter !== 'all' &&
-                    !isExactThemeFocused &&
-                    filteredCurationSlices.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => onApplyFocusCluster(curationThemeFilter)}
-                        className="font-medium text-[var(--accent)] hover:underline whitespace-nowrap cursor-pointer"
-                      >
-                        Focus only these {filteredCurationSlices.length} slices
-                      </button>
-                    )}
-                  {totalFocusedCount < slices.length && (
-                    <button
-                      type="button"
-                      onClick={onSelectAllSlices}
-                      className="font-medium text-[var(--ink)] hover:underline whitespace-nowrap cursor-pointer"
-                    >
-                      Select all {slices.length}
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-px bg-[var(--border)] border border-[var(--border)] rounded-2xl overflow-hidden">
-              {filteredCurationSlices.map((sl) => {
-                const src = sourceMap.get(sl.sourceId);
-                const mod: SourceModality = src?.modality ?? 'pdf';
-                const modMeta = MODALITY_CURATION_META[mod];
-
-                return (
-                  <div
-                    key={sl.id}
-                    className={`bg-[var(--bg)] hover:bg-[var(--surface)] px-4 sm:px-6 py-5 flex items-center gap-4 md:gap-5 transition-colors ${
-                      !sl.focused ? 'opacity-45' : ''
-                    }`}
-                  >
-                    {/* Focus Checkbox */}
-                    <button
-                      type="button"
-                      onClick={() => onToggleSliceFocus(sl.id)}
-                      aria-label={`${sl.focused ? 'Remove from focus:' : 'Add to focus:'} ${sl.headline}`}
-                      className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--accent)] shrink-0 cursor-pointer"
-                    >
-                      {sl.focused ? (
-                        <CheckSquare
-                          className="w-[17px] h-[17px] text-[var(--accent)]"
-                          aria-hidden="true"
-                        />
-                      ) : (
-                        <Square className="w-[17px] h-[17px]" aria-hidden="true" />
                       )}
                     </button>
 
-                    {/* Clickable Curation Item -> Jumps to Modality Sub-Page */}
                     <button
                       type="button"
-                      onClick={() => onJumpToSlice(sl.id)}
-                      className="flex-1 min-w-0 text-left flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-5 cursor-pointer group"
+                      onClick={() => setExpandedSliceId(isExp ? null : sl.id)}
+                      aria-expanded={isExp}
+                      aria-label={`${isExp ? 'Collapse' : 'Expand'} ${spotLabel}`}
+                      className="text-[var(--ink-muted)] hover:text-[var(--ink)] shrink-0 cursor-pointer"
                     >
-                      <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-5 min-w-0">
-                        <span className="font-mono text-[11.5px] text-[var(--ink-muted)] sm:min-w-[68px] tabular-nums shrink-0">
-                          {sl.id}
-                        </span>
-
-                        <div className="min-w-0 space-y-1">
-                          <h3 className="text-[15px] font-semibold text-[var(--ink)] group-hover:text-[var(--accent)] transition-colors">
-                            {sl.headline}
-                          </h3>
-                          <p className="text-[14px] text-[var(--ink-muted)] line-clamp-1">
-                            {sl.summary}
-                          </p>
-                        </div>
-                      </div>
-
-                      <span className="self-start sm:self-center inline-flex items-center gap-1 text-[12px] font-medium text-[var(--ink-muted)] group-hover:text-[var(--accent)] whitespace-nowrap shrink-0 transition-colors">
-                        <span>{modMeta.tabLabel}</span>
-                        <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
-                      </span>
+                      {isExp ? (
+                        <ChevronUp className="w-4 h-4" aria-hidden="true" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4" aria-hidden="true" />
+                      )}
                     </button>
                   </div>
-                );
-              })}
-            </div>
-          </section>
-        </div>
-      ) : (
-        <ModalityCurationSubPage
-          modality={sourcesSubPage}
-          sources={sources}
-          slices={slices}
-          mentions={mentions}
-          sourceFilterId={sourceFilterId}
-          highlightedSliceId={highlightedSliceId}
-          onBackToCuration={() => onSelectSubPage('curation')}
-          onSelectSourceFilter={onSelectSourceFilter}
-          onToggleSliceFocus={onToggleSliceFocus}
-          onApplySliceIdsFocus={onApplySliceIdsFocus}
-          onSelectAllInModality={onIncludeModalitySlices}
-        />
-      )}
 
-      {/* 4. Variation 5 Primary Accent Action Bar */}
-      <div className="pt-2 flex items-center justify-end">
+                  {/* Inline Native Multimodal Preview */}
+                  {isExp && (
+                    <div className="mt-3 pt-3 pl-5 border-t border-[var(--border)] space-y-3 text-[12.5px]">
+                      {/* Photo Inline Bounding Box Preview */}
+                      {mod === 'image' && src && (
+                        <div className="rounded-xl bg-[var(--surface)] border border-[var(--border)] p-3 space-y-2 max-w-[560px]">
+                          <div className="flex items-center justify-between gap-2 text-[12px]">
+                            <span className="font-medium text-[var(--ink)] truncate">
+                              {src.title}
+                            </span>
+                            <span className="font-mono text-[11px] text-[var(--ink-muted)] shrink-0">
+                              {src.dateRecorded}
+                            </span>
+                          </div>
+                          <div className="relative w-full max-h-[240px] rounded-lg overflow-hidden bg-[#1D1D1F]">
+                            {!failedImageIds[src.id] && src.imageUrl ? (
+                              <img
+                                src={src.imageUrl}
+                                alt={src.title}
+                                referrerPolicy="no-referrer"
+                                onError={() =>
+                                  setFailedImageIds((prev) => ({ ...prev, [src.id]: true }))
+                                }
+                                className="w-full max-h-[240px] object-cover block"
+                              />
+                            ) : (
+                              <div className="aspect-video flex items-center justify-center gap-2 text-white/80 bg-[#1D1D1F] p-6">
+                                <ImageIcon className="w-5 h-5" aria-hidden="true" />
+                                <span className="text-xs">{src.title}</span>
+                              </div>
+                            )}
+
+                            {(src.regions ?? []).map((reg, idx) => {
+                              const isThisRegion = reg.id === sl.regionId;
+                              return (
+                                <div
+                                  key={reg.id}
+                                  style={{
+                                    left: `${reg.x}%`,
+                                    top: `${reg.y}%`,
+                                    width: `${reg.w}%`,
+                                    height: `${reg.h}%`,
+                                  }}
+                                  className={`absolute rounded-md border-2 flex items-start justify-start p-1 ${
+                                    isThisRegion
+                                      ? 'border-[#0A84FF] bg-[#0A84FF]/25'
+                                      : 'border-[#FF9F0A]/70 bg-[#FF9F0A]/10'
+                                  }`}
+                                >
+                                  <span className="font-mono text-[10px] font-semibold leading-none px-1 py-0.5 rounded bg-black/80 text-white">
+                                    #{idx + 1}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                          {activeRegion && (
+                            <p className="text-[12px] text-[var(--ink)]">
+                              <span className="font-medium">{activeRegion.label}:</span>{' '}
+                              {activeRegion.caption}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Video Inline Keyframe + Scrubber Preview */}
+                      {mod === 'video' && src && (
+                        <div className="rounded-xl bg-[var(--surface)] border border-[var(--border)] p-3 space-y-2.5 max-w-[560px]">
+                          <div className="relative aspect-[16/8] rounded-lg bg-[#141923] overflow-hidden">
+                            {src.imageUrl && !failedImageIds[src.id] ? (
+                              <img
+                                src={src.imageUrl}
+                                alt={activeKeyframe?.caption ?? sl.headline}
+                                referrerPolicy="no-referrer"
+                                onError={() =>
+                                  setFailedImageIds((prev) => ({ ...prev, [src.id]: true }))
+                                }
+                                className={`w-full h-full object-cover ${
+                                  activeKeyframe?.scene === 'pedestrian-detour'
+                                    ? 'scale-110 object-right'
+                                    : 'object-left'
+                                }`}
+                              />
+                            ) : null}
+                            <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent" />
+                            <span className="absolute top-2 left-2 font-mono text-[11px] font-semibold px-2 py-0.5 rounded-full bg-black/75 text-white tabular-nums">
+                              {isPlaying && clipRange
+                                ? `${formatTime(playheadSec)} / ${formatTime(clipRange[1])}`
+                                : activeKeyframe?.locator ?? sl.locator}
+                            </span>
+                            <span className="absolute bottom-2 inset-x-2.5 text-[12px] font-medium text-white truncate">
+                              {activeKeyframe?.caption ?? sl.headline}
+                            </span>
+                          </div>
+
+                          {clipRange && (
+                            <div className="flex items-center gap-3">
+                              <button
+                                type="button"
+                                onClick={() => togglePlaySlice(sl)}
+                                aria-label={`${isPlaying ? 'Pause' : 'Play'} video clip`}
+                                className="h-7 w-7 rounded-full bg-[var(--ink)] text-[var(--bg)] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                              >
+                                {isPlaying ? (
+                                  <Pause className="w-3 h-3" aria-hidden="true" />
+                                ) : (
+                                  <Play className="w-3 h-3 ml-0.5" aria-hidden="true" />
+                                )}
+                              </button>
+                              <div className="flex-1 h-1.5 rounded-full bg-[var(--subtle)] overflow-hidden">
+                                <div
+                                  style={{ width: `${isPlaying ? progressPct : 0}%` }}
+                                  className="h-full rounded-full bg-[var(--accent)] transition-all duration-300"
+                                />
+                              </div>
+                              <span className="font-mono text-[11px] text-[var(--ink-muted)] tabular-nums shrink-0">
+                                {formatTime(isPlaying ? playheadSec : clipRange[0])} /{' '}
+                                {formatTime(clipRange[1])}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Audio Inline Waveform Player */}
+                      {mod === 'audio' && clipRange && (
+                        <div className="rounded-xl bg-[var(--surface)] border border-[var(--border)] px-3.5 py-2.5 flex items-center gap-3 max-w-[560px]">
+                          <button
+                            type="button"
+                            onClick={() => togglePlaySlice(sl)}
+                            aria-label={`${isPlaying ? 'Pause' : 'Play'} audio clip`}
+                            className="h-8 w-8 rounded-full bg-[var(--ink)] text-[var(--bg)] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                          >
+                            {isPlaying ? (
+                              <Pause className="w-3.5 h-3.5" aria-hidden="true" />
+                            ) : (
+                              <Play className="w-3.5 h-3.5 ml-0.5" aria-hidden="true" />
+                            )}
+                          </button>
+
+                          <div className="flex-1 flex items-center gap-1 h-7" aria-hidden="true">
+                            {(src?.waveform ?? [35, 60, 45, 78, 52, 68, 84, 42, 62, 74, 48, 58, 70, 40, 56, 46]).map(
+                              (amp, idx, arr) => {
+                                const barPct = ((idx + 1) / arr.length) * 100;
+                                const lit = isPlaying && barPct <= progressPct;
+                                return (
+                                  <span
+                                    key={idx}
+                                    style={{ height: `${Math.max(20, amp)}%` }}
+                                    className={`flex-1 rounded-full transition-colors ${
+                                      lit ? 'bg-[var(--accent)]' : 'bg-[var(--ink-muted)]/35'
+                                    }`}
+                                  />
+                                );
+                              },
+                            )}
+                          </div>
+
+                          <span className="font-mono text-[11.5px] text-[var(--ink-muted)] tabular-nums shrink-0">
+                            {formatTime(isPlaying ? playheadSec : clipRange[0])} /{' '}
+                            {formatTime(clipRange[1])}
+                          </span>
+                        </div>
+                      )}
+
+                      {sl.rawQuote && (
+                        <p className="text-[13.5px] text-[var(--ink)] leading-relaxed">
+                          {renderHighlightedQuote(sl.rawQuote, sl.highlightSpan)}
+                        </p>
+                      )}
+
+                      <p className="text-[var(--ink-muted)]">
+                        <span className="font-medium text-[var(--ink)]">Boundary:</span>{' '}
+                        {sl.boundary}
+                      </p>
+                    </div>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* 5. Calm Progression Bar */}
+      <div className="pt-1 flex flex-wrap items-center justify-end gap-2.5">
         <button
           type="button"
-          disabled={totalFocusedCount === 0}
-          onClick={onContinueToOntology}
-          className="min-h-[42px] px-5 py-2.5 rounded-full bg-[var(--accent)] hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed text-white text-[13.5px] font-medium inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-opacity cursor-pointer"
+          disabled={inScopeCount === 0}
+          onClick={onJumpToStudio}
+          className="min-h-[38px] px-4 rounded-full border border-[var(--border)] text-[var(--ink)] hover:border-[var(--ink-muted)] disabled:opacity-40 text-[13px] font-medium whitespace-nowrap cursor-pointer"
         >
-          <span>Continue Investigation ({totalFocusedCount})</span>
-          <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+          Graph &amp; Studio
+        </button>
+        <button
+          type="button"
+          disabled={inScopeCount === 0}
+          onClick={onContinueToOntology}
+          className="min-h-[38px] px-5 rounded-full bg-[var(--accent)] hover:opacity-90 disabled:opacity-40 text-white text-[13px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+        >
+          <span>Ontology ({inScopeCount})</span>
+          <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
         </button>
       </div>
     </div>
