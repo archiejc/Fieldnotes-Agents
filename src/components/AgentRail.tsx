@@ -6,6 +6,10 @@ interface AgentRailProps {
   stage: StageId;
   messages: AgentMessage[];
   open: boolean;
+  prefillContext?: string | null;
+  prefillPrompt?: string | null;
+  prefillNonce?: number;
+  onClearPrefill?: () => void;
   onClose: () => void;
   onSendMessage: (text: string) => void;
   onTriggerAction: (action: AgentActionChip) => void;
@@ -18,7 +22,7 @@ const STAGE_PROMPTS: Record<StageId, string[]> = {
   ],
   ontology: [
     'Propose the best lens for my focused slices',
-    'Why does the June 18 MP3 contradict the PDF?',
+    'Compare what Maintenance Chain vs. Safety & Perception reveals',
   ],
   studio: [
     'Explain why Relay Cabinet R-04 is a high-stakes lead',
@@ -30,18 +34,37 @@ export function AgentRail({
   stage,
   messages,
   open,
+  prefillContext,
+  prefillPrompt,
+  prefillNonce,
+  onClearPrefill,
   onClose,
   onSendMessage,
   onTriggerAction,
 }: AgentRailProps) {
   const [draft, setDraft] = useState('');
   const scrollRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     if (open && scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, [messages.length, open]);
+
+  useEffect(() => {
+    if (open && prefillPrompt) {
+      setDraft(prefillPrompt);
+      const timer = window.setTimeout(() => {
+        const el = textareaRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(el.value.length, el.value.length);
+        }
+      }, 30);
+      return () => window.clearTimeout(timer);
+    }
+  }, [open, prefillPrompt, prefillNonce]);
 
   if (!open) return null;
 
@@ -50,6 +73,7 @@ export function AgentRail({
     if (!draft.trim()) return;
     onSendMessage(draft);
     setDraft('');
+    onClearPrefill?.();
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -58,6 +82,7 @@ export function AgentRail({
       if (draft.trim()) {
         onSendMessage(draft);
         setDraft('');
+        onClearPrefill?.();
       }
     }
   };
@@ -137,6 +162,28 @@ export function AgentRail({
 
         {/* Stage-Aware Quick Prompts & Composer */}
         <div className="p-4 border-t border-[var(--border)] space-y-2.5 shrink-0 bg-[var(--surface-solid)]">
+          {prefillContext && (
+            <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-[var(--accent)]/10 border border-[var(--accent)]/25 text-[11.5px] text-[var(--accent)]">
+              <span className="truncate font-medium inline-flex items-center gap-1.5">
+                <Sparkles className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span className="truncate">{prefillContext}</span>
+              </span>
+              {onClearPrefill && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClearPrefill();
+                    setDraft('');
+                  }}
+                  aria-label="Clear context"
+                  className="text-[var(--accent)] hover:opacity-75 shrink-0 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center gap-1.5">
             {STAGE_PROMPTS[stage].map((prompt) => (
               <button
@@ -156,12 +203,13 @@ export function AgentRail({
             </label>
             <div className="flex items-end gap-2 rounded-2xl border border-[var(--border)] bg-[var(--bg)] p-2 pl-3.5 focus-within:border-[var(--accent)]">
               <textarea
+                ref={textareaRef}
                 id="agent-chat-input"
-                rows={2}
+                rows={3}
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
                 onKeyDown={handleKeyDown}
-                placeholder="Ask to scope slices, frame ontology, explain leads, or spot gaps..."
+                placeholder="Ask to scope slices, explore a new ontology lens, or spot gaps..."
                 className="flex-1 min-w-0 bg-transparent border-0 resize-none text-[13px] leading-snug text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none py-0.5"
               />
               <button
