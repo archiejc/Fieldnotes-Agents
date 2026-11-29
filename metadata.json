@@ -1,0 +1,6 @@
+{
+  "name": "FieldNotes · 东巷夜间照明",
+  "description": "极简现代、移动友好的田野研究与本体探索工作台，支持原件溯源、切片对照、两步本体审定与知识图谱验证。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
