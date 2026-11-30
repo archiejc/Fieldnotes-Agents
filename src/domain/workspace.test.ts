@@ -22,6 +22,7 @@ import {
   includeSlicesInFocus,
   jumpToCuratedSlice,
   jumpToSourceSubPage,
+  planSidekickThinkingSteps,
   resetCurateFilters,
   resetToColdStart,
   reviewRelation,
@@ -347,3 +348,68 @@ test('unified Curate filters (Source x Modality x Signal x Theme) directly drive
   assert.equal(state.curateSignalFilterId, null);
   assert.equal(state.activeSliceTheme, 'all');
 });
+
+test('Sidekick drafts structured full-graph deliverables with Markdown trace inline in conversation', () => {
+  let state = createInitialStudioState();
+  state = sendAgentMessage(state, 'Draft a Research Framework from the current graph');
+  const fwReply = state.agentMessages.at(-1);
+  assert.ok(fwReply?.artifact);
+  assert.equal(fwReply.artifact.kind, 'framework');
+  assert.equal(fwReply.artifact.groundedNodeCount, 7);
+  assert.equal(fwReply.artifact.groundedEdgeCount, 6);
+  assert.ok(fwReply.artifactMarkdown && fwReply.artifactMarkdown.includes('# Nighttime Mobility Research Framework'));
+  assert.ok(fwReply.artifact.evidenceGaps.some((g) => g.actionType === 'ingest_preset'));
+
+  state = sendAgentMessage(state, 'Draft a chronological timeline from the current graph');
+  const tlReply = state.agentMessages.at(-1);
+  assert.ok(tlReply?.artifact);
+  assert.equal(tlReply.artifact.kind, 'custom');
+  assert.match(tlReply.artifact.title, /Timeline/);
+  assert.equal(tlReply.artifact.groundedEdgeCount, 6);
+});
+
+test('unified floating Sidekick plans working steps and live-updates Curate, Ontology, and Graph in place', () => {
+  let state = createInitialStudioState();
+
+  // Stage 01 (Curate): focusing tension & filtering modality live-updates the page
+  assert.equal(planSidekickThinkingSteps(state, 'Focus the #WO-612 tension').length, 2);
+  state = sendAgentMessage(state, 'Focus the #WO-612 tension');
+  assert.equal(state.activeSliceTheme, 'contradiction');
+  assert.ok(state.agentMessages.at(-1)?.pageUpdate?.summary.includes('Repair vs. Darkness'));
+
+  state = sendAgentMessage(state, '只看视频切片');
+  assert.equal(state.curateModalityFilter, 'video');
+  assert.ok(state.slices.filter((sl) => sl.focused).length < 11);
+
+  state = sendAgentMessage(state, 'Restore all slices');
+  assert.equal(state.slices.filter((sl) => sl.focused).length, 11);
+
+  // Stage 02 (Ontology): switching lens & adding custom Community Trust angle live-updates schema
+  state = { ...state, stage: 'ontology' };
+  state = sendAgentMessage(state, 'Switch to the Maintenance Chain lens');
+  assert.equal(state.activeLens, 'audit');
+  assert.ok(state.agentMessages.at(-1)?.pageUpdate?.summary.includes('Maintenance Chain'));
+
+  const beforeTypes = state.entityTypes.length;
+  state = sendAgentMessage(state, 'Explore another angle focusing on Community Trust');
+  assert.equal(state.activeLens, 'custom');
+  assert.equal(state.entityTypes.length, beforeTypes + 1);
+  assert.ok(state.entityTypes.some((et) => et.name === 'Community Trust'));
+
+  // Stage 03 (Graph): highlighting tensions, focusing entity, and ingesting R-04 photo live-update Graph
+  state = { ...applyOntologyLens(state, 'balanced'), stage: 'studio' };
+  state = sendAgentMessage(state, 'Highlight tensions on the graph');
+  assert.deepEqual(state.graphCanvasFilter, { kind: 'edgeNature', nature: 'hypothesis' });
+
+  state = sendAgentMessage(state, 'Focus Lamp #07');
+  assert.equal(state.selectedGraphItemId, 'node-lamp-07');
+  assert.equal(state.graphCanvasFilter, null);
+
+  const beforeSources = state.sources.length;
+  state = sendAgentMessage(state, 'Add R-04 inspection photo');
+  assert.equal(state.sources.length, beforeSources + 1);
+  assert.equal(state.stage, 'studio');
+  assert.equal(state.selectedGraphItemId, 'REL-07');
+});
+
+

@@ -12,13 +12,8 @@ interface SliceDistributionChartProps {
   themeDistribution: SliceDistributionResult;
   selectedSignalId: string | null;
   activeViewTheme: SliceFocusThemeId;
-  activeModalityFilter: SourceModality | null;
-  modalityCounts: Record<SourceModality, number>;
-  activeFilterCount: number;
   onSelectSignalCluster: (signalId: string | null) => void;
   onSelectThemeCluster: (themeId: SliceFocusThemeId) => void;
-  onSelectModalityFilter: (modality: SourceModality | null) => void;
-  onClearFilters: () => void;
 }
 
 export const MODALITY_BAR_STYLE: Record<
@@ -26,7 +21,7 @@ export const MODALITY_BAR_STYLE: Record<
   { label: string; shortLabel: string; fillClass: string }
 > = {
   document: {
-    label: 'Documents',
+    label: 'Docs',
     shortLabel: 'DOC',
     fillClass: 'bg-[#007AFF] dark:bg-[#0A84FF]',
   },
@@ -53,13 +48,6 @@ const THEME_TAKEAWAY: Record<Exclude<SliceFocusThemeId, 'all'>, string> = {
   hardware: 'Lamp #07 & Wall Relay R-04 physical state',
 };
 
-const LEGEND_MODALITIES: ReadonlyArray<SourceModality> = [
-  'document',
-  'audio',
-  'image',
-  'video',
-];
-
 function ModalityStackedBar({
   item,
   poolSize,
@@ -70,7 +58,7 @@ function ModalityStackedBar({
   return (
     <div
       aria-hidden="true"
-      className="h-2.5 w-full rounded-full bg-[var(--subtle)] overflow-hidden flex items-stretch p-[1px] gap-[2px]"
+      className="h-1.5 w-full rounded-full bg-[var(--subtle)] overflow-hidden flex items-stretch gap-[2px]"
     >
       {item.byModality.map((seg) => {
         const style = MODALITY_BAR_STYLE[seg.modality];
@@ -85,13 +73,13 @@ function ModalityStackedBar({
             {focusedWidthPct > 0 && (
               <span
                 style={{ width: `${focusedWidthPct}%` }}
-                className={`h-full rounded-full ${style.fillClass}`}
+                className={`h-full rounded-full opacity-85 ${style.fillClass}`}
               />
             )}
             {unfocusedWidthPct > 0 && (
               <span
                 style={{ width: `${unfocusedWidthPct}%` }}
-                className={`h-full rounded-full opacity-30 ${style.fillClass}`}
+                className={`h-full rounded-full opacity-25 ${style.fillClass}`}
               />
             )}
           </span>
@@ -106,255 +94,160 @@ export function SliceDistributionChart({
   themeDistribution,
   selectedSignalId,
   activeViewTheme,
-  activeModalityFilter,
-  modalityCounts,
-  activeFilterCount,
   onSelectSignalCluster,
   onSelectThemeCluster,
-  onSelectModalityFilter,
-  onClearFilters,
 }: SliceDistributionChartProps) {
   return (
-    <div className="space-y-2.5" data-testid="slice-distribution-chart">
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 items-stretch">
-        {/* Left Visual Filter Card: Cues (Observed across modalities) */}
-        <section
-          aria-label="Filter by Cues across modalities"
-          className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] overflow-hidden flex flex-col"
-        >
-          <div className="px-4 py-2.5 bg-[var(--subtle)]/75 border-b border-[var(--border)] flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[var(--ink)] text-[var(--bg)] font-mono text-[10.5px] font-bold uppercase tracking-[0.08em] shrink-0">
-                Cues
-              </span>
-              <span className="text-[12px] text-[var(--ink-muted)] truncate">
-                Across modalities
-              </span>
-            </div>
-            {selectedSignalId ? (
-              <button
-                type="button"
-                onClick={() => onSelectSignalCluster(null)}
-                className="text-[11.5px] font-medium text-[var(--accent)] hover:underline cursor-pointer shrink-0"
-              >
-                Clear
-              </button>
-            ) : (
-              <span className="font-mono text-[10.5px] uppercase tracking-[0.08em] text-[var(--ink-muted)] shrink-0">
-                Filter
-              </span>
-            )}
-          </div>
+    <div
+      className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch"
+      data-testid="slice-distribution-chart"
+    >
+      {/* Left: High-Level Thematic Lenses */}
+      <section
+        aria-label="Filter by Themes"
+        className="lg-card rounded-[24px] p-4 flex flex-col gap-2"
+      >
+        <div className="px-2 flex items-center justify-between gap-2">
+          <span className="lg-eyebrow">Themes</span>
+          {activeViewTheme !== 'all' && (
+            <button
+              type="button"
+              onClick={() => onSelectThemeCluster('all')}
+              className="text-[11.5px] font-medium text-[var(--accent)] hover:underline cursor-pointer"
+            >
+              Clear
+            </button>
+          )}
+        </div>
 
-          <div className="p-3.5 space-y-1 flex-1" role="list" aria-label="Cue filters">
-            {signalDistribution.items.length === 0 || signalDistribution.poolSize === 0 ? (
-              <div className="py-6 text-center text-[12.5px] text-[var(--ink-muted)]">
-                No cues in scope.
-              </div>
-            ) : (
-              signalDistribution.items.map((item) => {
-                const selected = selectedSignalId === item.id;
-                const dimmed = selectedSignalId !== null && !selected;
-                return (
-                  <div key={item.id} role="listitem">
-                    <button
-                      type="button"
-                      aria-pressed={selected}
-                      aria-label={`Filter by cue ${item.label}: ${item.totalCount} of ${signalDistribution.poolSize} slices`}
-                      onClick={() => onSelectSignalCluster(selected ? null : item.id)}
-                      className={`w-full min-h-[34px] px-2.5 py-1.5 rounded-xl text-left transition-all cursor-pointer grid grid-cols-[minmax(108px,142px)_1fr_54px] items-center gap-2.5 ${
-                        selected
-                          ? 'bg-[var(--ink)]/8 ring-1 ring-[var(--ink)]/45'
-                          : 'hover:bg-[var(--subtle)]'
-                      } ${dimmed ? 'opacity-45 hover:opacity-100' : ''}`}
-                    >
+        <div className="flex-1 flex flex-col gap-1" role="list" aria-label="Theme filters">
+          {themeDistribution.items.length === 0 || themeDistribution.poolSize === 0 ? (
+            <div className="py-6 text-center text-[12.5px] text-[var(--ink-muted)]">
+              No themes in scope.
+            </div>
+          ) : (
+            themeDistribution.items.map((item) => {
+              const themeId = item.themeId;
+              const selected = themeId !== undefined && activeViewTheme === themeId;
+              const dimmed = activeViewTheme !== 'all' && !selected;
+              const takeaway = themeId ? THEME_TAKEAWAY[themeId] : '';
+
+              return (
+                <div key={item.id} role="listitem" className="flex-1 flex flex-col">
+                  <button
+                    type="button"
+                    aria-pressed={selected}
+                    aria-label={`Filter by theme ${item.label}: ${item.totalCount} of ${themeDistribution.poolSize} slices`}
+                    onClick={() => {
+                      if (!themeId) return;
+                      onSelectThemeCluster(selected ? 'all' : themeId);
+                    }}
+                    className={`w-full flex-1 flex flex-col justify-center px-3 py-2 rounded-2xl text-left transition-all duration-150 cursor-pointer space-y-1.5 ${
+                      selected
+                        ? 'lg-pill-active'
+                        : 'hover:bg-[var(--subtle)]'
+                    } ${dimmed ? 'opacity-40 hover:opacity-95' : ''}`}
+                  >
+                    <div className="flex items-baseline justify-between gap-2">
                       <span
-                        className={`text-[12.5px] truncate ${
+                        className={`text-[13.5px] truncate ${
                           selected
-                            ? 'font-semibold text-[var(--ink)]'
+                            ? 'font-semibold text-[var(--accent)]'
                             : 'font-medium text-[var(--ink)]'
                         }`}
                       >
                         {item.label}
                       </span>
-                      <ModalityStackedBar item={item} poolSize={signalDistribution.poolSize} />
                       <span
-                        className={`text-right text-[11.5px] tabular-nums whitespace-nowrap ${
+                        className={`font-mono text-[11.5px] tabular-nums shrink-0 ${
                           selected
-                            ? 'font-semibold text-[var(--ink)]'
+                            ? 'font-semibold text-[var(--accent)]'
                             : 'text-[var(--ink-muted)]'
                         }`}
                       >
-                        {item.totalCount} {item.totalCount === 1 ? 'slice' : 'slices'}
+                        {item.totalCount}
                       </span>
-                    </button>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </section>
+                    </div>
+                    {takeaway && (
+                      <p className="text-[12px] text-[var(--ink-muted)] leading-snug truncate">
+                        {takeaway}
+                      </p>
+                    )}
+                    <ModalityStackedBar item={item} poolSize={themeDistribution.poolSize} />
+                  </button>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </section>
 
-        {/* Right Visual Filter Card: Themes (Thematic analysis results) */}
-        <section
-          aria-label="Filter by Thematic Analysis"
-          className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] overflow-hidden flex flex-col"
-        >
-          <div className="px-4 py-2.5 bg-[var(--subtle)]/75 border-b border-[var(--border)] flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[var(--accent)] text-white font-mono text-[10.5px] font-bold uppercase tracking-[0.08em] shrink-0">
-                Themes
-              </span>
-              <span className="text-[12px] text-[var(--ink-muted)] truncate">
-                Thematic analysis
-              </span>
-            </div>
-            {activeViewTheme !== 'all' ? (
-              <button
-                type="button"
-                onClick={() => onSelectThemeCluster('all')}
-                className="text-[11.5px] font-medium text-[var(--accent)] hover:underline cursor-pointer shrink-0"
-              >
-                Clear
-              </button>
-            ) : (
-              <span className="font-mono text-[10.5px] uppercase tracking-[0.08em] text-[var(--ink-muted)] shrink-0">
-                Filter
-              </span>
-            )}
-          </div>
-
-          <div className="p-3.5 space-y-2 flex-1" role="list" aria-label="Theme filters">
-            {themeDistribution.items.length === 0 || themeDistribution.poolSize === 0 ? (
-              <div className="py-6 text-center text-[12.5px] text-[var(--ink-muted)]">
-                No themes in scope.
-              </div>
-            ) : (
-              themeDistribution.items.map((item) => {
-                const themeId = item.themeId;
-                const selected = themeId !== undefined && activeViewTheme === themeId;
-                const dimmed = activeViewTheme !== 'all' && !selected;
-                const takeaway = themeId ? THEME_TAKEAWAY[themeId] : '';
-
-                return (
-                  <div key={item.id} role="listitem">
-                    <button
-                      type="button"
-                      aria-pressed={selected}
-                      aria-label={`Filter by theme ${item.label}: ${item.totalCount} of ${themeDistribution.poolSize} slices`}
-                      onClick={() => {
-                        if (!themeId) return;
-                        onSelectThemeCluster(selected ? 'all' : themeId);
-                      }}
-                      className={`w-full px-3 py-2.5 rounded-xl border text-left transition-all cursor-pointer space-y-1.5 ${
-                        selected
-                          ? 'bg-[var(--accent)]/10 border-[var(--accent)]'
-                          : 'bg-[var(--bg)] border-[var(--border)] hover:border-[var(--accent)]/50 hover:bg-[var(--subtle)]/50'
-                      } ${dimmed ? 'opacity-45 hover:opacity-100' : ''}`}
-                    >
-                      <div className="flex items-baseline justify-between gap-2">
-                        <span
-                          className={`text-[13px] truncate ${
-                            selected
-                              ? 'font-semibold text-[var(--accent)]'
-                              : 'font-semibold text-[var(--ink)]'
-                          }`}
-                        >
-                          {item.label}
-                        </span>
-                        <span
-                          className={`text-[11.5px] tabular-nums shrink-0 ${
-                            selected
-                              ? 'font-semibold text-[var(--accent)]'
-                              : 'text-[var(--ink-muted)]'
-                          }`}
-                        >
-                          {item.totalCount} {item.totalCount === 1 ? 'slice' : 'slices'}
-                        </span>
-                      </div>
-                      {takeaway && (
-                        <p className="text-[12px] text-[var(--ink-muted)] leading-snug truncate">
-                          {takeaway}
-                        </p>
-                      )}
-                      <ModalityStackedBar item={item} poolSize={themeDistribution.poolSize} />
-                    </button>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </section>
-      </div>
-
-      {/* Unified Clickable Modality Filter + Color Key Strip */}
-      <div
-        role="group"
-        aria-label="Filter by Modality"
-        className="px-3 py-2 rounded-xl bg-[var(--subtle)]/75 border border-[var(--border)] flex flex-wrap items-center justify-between gap-2"
+      {/* Right: Concrete Multimodal Cues */}
+      <section
+        aria-label="Filter by Cues"
+        className="lg-card rounded-[24px] p-4 flex flex-col gap-2"
       >
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[var(--surface-solid)] border border-[var(--border)] font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--ink-muted)] mr-0.5">
-            Modality
-          </span>
-          <button
-            type="button"
-            aria-pressed={activeModalityFilter === null}
-            onClick={() => onSelectModalityFilter(null)}
-            className={`min-h-[28px] px-2.5 rounded-full border text-[12px] transition-colors cursor-pointer ${
-              activeModalityFilter === null
-                ? 'bg-[var(--ink)] text-[var(--bg)] border-[var(--ink)] font-semibold'
-                : 'bg-[var(--surface-solid)] text-[var(--ink-muted)] border-[var(--border)] hover:text-[var(--ink)] font-medium'
-            }`}
-          >
-            All
-          </button>
-          {LEGEND_MODALITIES.map((modality) => {
-            const active = activeModalityFilter === modality;
-            const count = modalityCounts[modality] ?? 0;
-            return (
-              <button
-                key={modality}
-                type="button"
-                aria-pressed={active}
-                onClick={() => onSelectModalityFilter(active ? null : modality)}
-                className={`min-h-[28px] px-2.5 rounded-full border inline-flex items-center gap-1.5 text-[12px] whitespace-nowrap transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-[var(--ink)] text-[var(--bg)] border-[var(--ink)] font-semibold'
-                    : 'bg-[var(--surface-solid)] text-[var(--ink)] border-[var(--border)] hover:border-[var(--ink-muted)] font-medium'
-                }`}
-              >
-                <span
-                  aria-hidden="true"
-                  className={`w-2 h-2 rounded-full shrink-0 ${MODALITY_BAR_STYLE[modality].fillClass}`}
-                />
-                <span>{MODALITY_BAR_STYLE[modality].label}</span>
-                <span
-                  className={`font-mono text-[11px] tabular-nums ${
-                    active ? 'opacity-80' : 'text-[var(--ink-muted)]'
-                  }`}
-                >
-                  {count}
-                </span>
-              </button>
-            );
-          })}
+        <div className="px-2 flex items-center justify-between gap-2">
+          <span className="lg-eyebrow">Cues</span>
+          {selectedSignalId && (
+            <button
+              type="button"
+              onClick={() => onSelectSignalCluster(null)}
+              className="text-[11.5px] font-medium text-[var(--accent)] hover:underline cursor-pointer"
+            >
+              Clear
+            </button>
+          )}
         </div>
 
-        {activeFilterCount > 0 ? (
-          <button
-            type="button"
-            onClick={onClearFilters}
-            className="text-[12px] font-medium text-[var(--accent)] hover:underline cursor-pointer px-1"
-          >
-            Reset {activeFilterCount === 1 ? 'filter' : 'filters'}
-          </button>
-        ) : (
-          <span className="text-[11.5px] text-[var(--ink-muted)] px-1">
-            Filters directly scope Ontology &amp; Studio
-          </span>
-        )}
-      </div>
+        <div className="flex-1 flex flex-col justify-between gap-0.5" role="list" aria-label="Cue filters">
+          {signalDistribution.items.length === 0 || signalDistribution.poolSize === 0 ? (
+            <div className="py-6 text-center text-[12.5px] text-[var(--ink-muted)]">
+              No cues in scope.
+            </div>
+          ) : (
+            signalDistribution.items.map((item) => {
+              const selected = selectedSignalId === item.id;
+              const dimmed = selectedSignalId !== null && !selected;
+              return (
+                <div key={item.id} role="listitem">
+                  <button
+                    type="button"
+                    aria-pressed={selected}
+                    aria-label={`Filter by cue ${item.label}: ${item.totalCount} of ${signalDistribution.poolSize} slices`}
+                    onClick={() => onSelectSignalCluster(selected ? null : item.id)}
+                    className={`w-full min-h-[34px] px-3 py-1.5 rounded-xl text-left transition-all duration-150 cursor-pointer grid grid-cols-[minmax(112px,148px)_1fr_28px] items-center gap-3 ${
+                      selected
+                        ? 'lg-pill-active'
+                        : 'hover:bg-[var(--subtle)]'
+                    } ${dimmed ? 'opacity-40 hover:opacity-95' : ''}`}
+                  >
+                    <span
+                      className={`text-[13px] truncate ${
+                        selected
+                          ? 'font-semibold text-[var(--accent)]'
+                          : 'font-medium text-[var(--ink)]'
+                      }`}
+                    >
+                      {item.label}
+                    </span>
+                    <ModalityStackedBar item={item} poolSize={signalDistribution.poolSize} />
+                    <span
+                      className={`font-mono text-right text-[11.5px] tabular-nums ${
+                        selected
+                          ? 'font-semibold text-[var(--accent)]'
+                          : 'text-[var(--ink-muted)]'
+                      }`}
+                    >
+                      {item.totalCount}
+                    </span>
+                  </button>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </section>
     </div>
   );
 }

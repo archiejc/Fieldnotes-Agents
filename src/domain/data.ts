@@ -117,12 +117,56 @@ export interface AgentActionChip {
   payload: string;
 }
 
+export interface ArtifactSection {
+  heading: string;
+  /** Ultra-concise 1-line scannable takeaway shown by default */
+  takeaway: string;
+  /** Full grounded prose revealed inline on click */
+  body: string;
+  citedEdgeIds: string[];
+  citedNodeIds: string[];
+}
+
+export interface EvidenceGapAction {
+  id: string;
+  label: string;
+  detail: string;
+  actionType: 'ingest_preset' | 'open_add_source' | 'review_lead';
+  payload: string;
+}
+
+export interface GeneratedArtifact {
+  kind: ArtifactKind;
+  customPrompt?: string;
+  title: string;
+  subtitle: string;
+  generatedAtVersion: number;
+  groundedNodeCount: number;
+  groundedEdgeCount: number;
+  sections: ArtifactSection[];
+  evidenceGaps: EvidenceGapAction[];
+}
+
+export type GraphCanvasFilter =
+  | { kind: 'modality'; modality: SourceModality }
+  | { kind: 'edgeNature'; nature: 'observed' | 'hypothesis' };
+
+export interface PageUpdateNotice {
+  stage: StageId;
+  summary: string;
+}
+
 export interface AgentMessage {
   id: string;
   role: 'agent' | 'user';
   timestamp: string;
   text: string;
   actions?: AgentActionChip[];
+  /** Optional confirmation badge when Sidekick directly updated the current stage */
+  pageUpdate?: PageUpdateNotice;
+  /** Optional rich grounded deliverable generated inline inside Sidekick */
+  artifact?: GeneratedArtifact;
+  artifactMarkdown?: string;
 }
 
 export interface DataSlice {
@@ -187,7 +231,7 @@ export const CASE_DOSSIER_TITLE = 'Case #04 · East Alley Nighttime Mobility and
 export const STAGES: ReadonlyArray<{ id: StageId; step: string; label: string }> = [
   { id: 'sources', step: '01', label: 'Curate' },
   { id: 'ontology', step: '02', label: 'Ontology' },
-  { id: 'studio', step: '03', label: 'Studio' },
+  { id: 'studio', step: '03', label: 'Graph' },
 ];
 
 export interface ModalityCurationMeta {
@@ -1439,17 +1483,17 @@ export const INITIAL_AGENT_MESSAGES: AgentMessage[] = [
     id: 'MSG-01',
     role: 'agent',
     timestamp: '22:50',
-    text: '11 slices curated across Documents, Audio, Photos & Video · 4 baseline links ready · 2 high-stakes leads need your call.',
+    text: '11 slices curated across Documents, Audio, Photos & Video · 7 entities and 6 links mapped. Ask me anything on this page—I can filter evidence, reframe ontology lenses, highlight graph links, ingest sources, or draft grounded briefs and update the view live.',
     actions: [
       {
         id: 'ACT-1',
-        label: 'Focus 7 Tension Slices',
+        label: 'Focus #WO-612 Tension',
         actionType: 'focus_theme',
         payload: 'contradiction',
       },
       {
         id: 'ACT-2',
-        label: 'Judge 2 Leads in Studio',
+        label: 'Open Graph',
         actionType: 'goto_stage',
         payload: 'studio',
       },

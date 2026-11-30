@@ -2,9 +2,12 @@ import {
   STAGED_PRESET_SOURCES,
   type AgentActionChip,
   type ArtifactKind,
+  type ArtifactSection,
   type DataSlice,
   type EntityColorKey,
   type EntityMention,
+  type EvidenceGapAction,
+  type GeneratedArtifact,
   type OntologyEntityType,
   type OntologyLensId,
   type OntologyRelationType,
@@ -15,6 +18,8 @@ import {
   type TrustTier,
   type VerificationStatus,
 } from './data';
+
+export type { ArtifactSection, EvidenceGapAction, GeneratedArtifact };
 
 export interface CanonicalGraphNode {
   id: string;
@@ -51,36 +56,6 @@ export interface DerivedGraphEdge {
 export interface DerivedKnowledgeGraph {
   nodes: CanonicalGraphNode[];
   edges: DerivedGraphEdge[];
-}
-
-export interface ArtifactSection {
-  heading: string;
-  /** Ultra-concise 1-line scannable takeaway shown by default */
-  takeaway: string;
-  /** Full grounded prose revealed inline on click */
-  body: string;
-  citedEdgeIds: string[];
-  citedNodeIds: string[];
-}
-
-export interface EvidenceGapAction {
-  id: string;
-  label: string;
-  detail: string;
-  actionType: 'ingest_preset' | 'open_add_source' | 'review_lead';
-  payload: string;
-}
-
-export interface GeneratedArtifact {
-  kind: ArtifactKind;
-  customPrompt?: string;
-  title: string;
-  subtitle: string;
-  generatedAtVersion: number;
-  groundedNodeCount: number;
-  groundedEdgeCount: number;
-  sections: ArtifactSection[];
-  evidenceGaps: EvidenceGapAction[];
 }
 
 export interface StageNudge {
@@ -270,7 +245,7 @@ export const simulatedAgentService: FieldnotesAgentService = {
           },
           secondaryAction: {
             id: 'nudge-act-goto-studio',
-            label: 'Graph & Studio →',
+            label: 'Graph →',
             actionType: 'goto_stage',
             payload: 'studio',
           },
@@ -290,7 +265,7 @@ export const simulatedAgentService: FieldnotesAgentService = {
         },
         secondaryAction: {
           id: 'nudge-act-jump-studio',
-          label: 'Graph & Studio →',
+          label: 'Graph →',
           actionType: 'goto_stage',
           payload: 'studio',
         },
@@ -320,7 +295,7 @@ export const simulatedAgentService: FieldnotesAgentService = {
         summary: `${ctx.fullGraph.nodes.length} entities · ${ctx.fullGraph.edges.length} links mapped under this lens.`,
         primaryAction: {
           id: 'nudge-act-open-studio',
-          label: 'Open Graph & Studio →',
+          label: 'Open Graph →',
           actionType: 'goto_stage',
           payload: 'studio',
         },
@@ -386,8 +361,8 @@ export const simulatedAgentService: FieldnotesAgentService = {
     if (kind === 'custom' && customPrompt?.trim()) {
       const cleanPrompt = customPrompt.trim();
       const lower = cleanPrompt.toLowerCase();
-      const isTimeline = /timeline|chrono|sequence|date/i.test(lower);
-      const isMemo = /memo|email|mayor|city|stakeholder|letter|briefing/i.test(lower);
+      const isTimeline = /timeline|chrono|sequence|date|时间线|时间轴/i.test(lower);
+      const isMemo = /memo|email|mayor|city|stakeholder|letter|briefing|备忘录|汇报|干系人|邮件/i.test(lower);
 
       return {
         kind: 'custom',
@@ -674,24 +649,31 @@ export const simulatedAgentService: FieldnotesAgentService = {
       lower.includes('ontology') ||
       lower.includes('schema') ||
       lower.includes('lens') ||
+      lower.includes('angle') ||
       lower.includes('idea') ||
       lower.includes('start')
     ) {
       return {
         replyText:
-          'Socio-Technical Lens (5E·6R) captures both South Street detours and the #WO-612 contradiction.',
+          'Compare Socio-Technical (full behavior + maintenance), Safety & Perception (pedestrian routing & lighting), and Maintenance Chain (hardware & ticket audit).',
         actions: [
           {
             id: `ACT-${seq}-1`,
-            label: 'Apply Socio-Technical',
+            label: 'Socio-Technical',
             actionType: 'apply_lens',
             payload: 'balanced' satisfies OntologyLensId,
           },
           {
             id: `ACT-${seq}-2`,
-            label: 'Try Safety Lens',
+            label: 'Safety & Perception',
             actionType: 'apply_lens',
             payload: 'safety' satisfies OntologyLensId,
+          },
+          {
+            id: `ACT-${seq}-3`,
+            label: 'Maintenance Chain',
+            actionType: 'apply_lens',
+            payload: 'audit' satisfies OntologyLensId,
           },
         ],
       };
@@ -707,24 +689,20 @@ export const simulatedAgentService: FieldnotesAgentService = {
     ) {
       return {
         replyText:
-          'PDF p.2 skips testing R-04 dusk switching (SLC-02); MP3 00:15–00:29 records R-04 clicking without latching (SLC-06).',
+          'Maintenance Log p.2 skips testing R-04 dusk switching (SLC-02), while Patrol Audio at 00:15–00:29 records R-04 clicking without latching (SLC-06).',
         actions: [
           {
             id: `ACT-${seq}-1`,
-            label: 'Open SLC-06',
-            actionType: 'inspect_slice',
-            payload: 'SLC-06',
+            label: 'Inspect on Graph',
+            actionType: 'goto_stage',
+            payload: 'studio',
           },
-          ...(pendingLeads.length > 0
-            ? [
-                {
-                  id: `ACT-${seq}-2`,
-                  label: `Approve ${pendingLeads.length} Leads`,
-                  actionType: 'approve_lead' as const,
-                  payload: 'all',
-                },
-              ]
-            : []),
+          {
+            id: `ACT-${seq}-2`,
+            label: 'Draft Tensions Brief',
+            actionType: 'generate_artifact',
+            payload: 'contradictions',
+          },
         ],
       };
     }
@@ -737,7 +715,7 @@ export const simulatedAgentService: FieldnotesAgentService = {
     ) {
       return {
         replyText:
-          'Two gaps remain: interior R-04 hardware proof and corridor-wide night footfall counts.',
+          'Two field gaps stand out: interior R-04 hardware proof and corridor-wide night footfall counts.',
         actions: [
           {
             id: `ACT-${seq}-1`,
@@ -755,58 +733,21 @@ export const simulatedAgentService: FieldnotesAgentService = {
       };
     }
 
-    if (
-      lower.includes('framework') ||
-      lower.includes('design') ||
-      lower.includes('report') ||
-      lower.includes('brief') ||
-      lower.includes('generate')
-    ) {
-      return {
-        replyText: `Ready to synthesize strictly from ${verifiedGraph.nodes.length} verified entities and ${verifiedGraph.edges.length} links.`,
-        actions: [
-          {
-            id: `ACT-${seq}-1`,
-            label: 'Research Framework',
-            actionType: 'generate_artifact',
-            payload: 'framework',
-          },
-          {
-            id: `ACT-${seq}-2`,
-            label: 'Design Brief',
-            actionType: 'generate_artifact',
-            payload: 'design',
-          },
-        ],
-      };
-    }
-
     return {
-      replyText: `Ontology v${schemaVersion} (${entityTypes.length} types): ${verifiedGraph.edges.length} verified links, ${pendingLeads.length} pending.`,
+      replyText: `Active graph maps ${verifiedGraph.nodes.length} entities and ${verifiedGraph.edges.length + pendingLeads.length} links (${entityTypes.length} ontology types). Ask me to explore another lens or draft a grounded brief.`,
       actions: [
         {
           id: `ACT-${seq}-1`,
-          label: 'Open Graph & Studio',
+          label: 'Open Graph',
           actionType: 'goto_stage',
           payload: 'studio',
         },
-        ...(pendingLeads.length > 0
-          ? [
-              {
-                id: `ACT-${seq}-2`,
-                label: `Approve ${pendingLeads.length} Leads`,
-                actionType: 'approve_lead' as const,
-                payload: 'all',
-              },
-            ]
-          : [
-              {
-                id: `ACT-${seq}-2`,
-                label: 'Discrepancy Audit',
-                actionType: 'generate_artifact' as const,
-                payload: 'contradictions',
-              },
-            ]),
+        {
+          id: `ACT-${seq}-2`,
+          label: 'Draft Research Framework',
+          actionType: 'generate_artifact',
+          payload: 'framework',
+        },
       ],
     };
   },
