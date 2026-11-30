@@ -1,9 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   ArrowRight,
   ChevronDown,
   ChevronUp,
-  Sparkles,
   X,
 } from 'lucide-react';
 import {
@@ -38,8 +37,6 @@ interface OntologyStageProps {
   relationTypes: OntologyRelationType[];
   previewGraph: DerivedKnowledgeGraph;
   onApplyLens: (lensId: OntologyLensId) => void;
-  onAskNewLens: (contextSummary: string, starterPrompt: string) => void;
-  onProceedToStudio: () => void;
 }
 
 const SHORT_LENS_LABEL: Record<OntologyLensId, string> = {
@@ -49,10 +46,10 @@ const SHORT_LENS_LABEL: Record<OntologyLensId, string> = {
 };
 
 const MODALITY_DOT_COLOR: Record<SourceModality, string> = {
-  document: '#3B82F6',
-  audio: '#10B981',
-  image: '#F59E0B',
-  video: '#8B5CF6',
+  document: '#007AFF',
+  audio: '#FF9500',
+  image: '#34C759',
+  video: '#30B0C7',
 };
 
 function SourceProvenanceInline({
@@ -82,7 +79,7 @@ function SourceProvenanceInline({
   return (
     <div className="mt-2.5 pt-2.5 border-t border-[var(--border)] space-y-2">
       {evidenceNote && (
-        <p className="text-[12.5px] leading-relaxed text-[var(--ink)]">
+        <p className="text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">
           {evidenceNote}
         </p>
       )}
@@ -96,21 +93,18 @@ function SourceProvenanceInline({
             return (
               <div
                 key={sl.id}
-                className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 space-y-1"
+                className="rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-3 py-2 space-y-1"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
-                  <span className="inline-flex items-center gap-1.5 font-medium text-[var(--ink)]">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-[var(--ink-muted)]">
                     <span
-                      className="w-2 h-2 rounded-full shrink-0"
+                      className="w-1.5 h-1.5 rounded-full shrink-0"
                       style={{ backgroundColor: MODALITY_DOT_COLOR[modality] }}
                       aria-hidden="true"
                     />
                     <span>{sourceName}</span>
-                    <span className="text-[11px] font-normal px-1.5 py-0.5 rounded bg-[var(--subtle)] text-[var(--ink-muted)]">
-                      {MODALITY_READABLE[modality]}
-                    </span>
                   </span>
-                  <span className="font-mono text-[11px] text-[var(--ink-muted)]">
+                  <span className="font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
                     {sl.locator}
                   </span>
                 </div>
@@ -131,10 +125,10 @@ function SourceProvenanceInline({
           {fallbackSources.map((src) => (
             <span
               key={src.id}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-[12px] text-[var(--ink)]"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--surface-solid)] text-[12px] text-[var(--ink)]"
             >
               <span
-                className="w-2 h-2 rounded-full shrink-0"
+                className="w-1.5 h-1.5 rounded-full shrink-0"
                 style={{ backgroundColor: MODALITY_DOT_COLOR[src.modality] }}
                 aria-hidden="true"
               />
@@ -166,8 +160,6 @@ export function OntologyStage({
   relationTypes,
   previewGraph,
   onApplyLens,
-  onAskNewLens,
-  onProceedToStudio,
 }: OntologyStageProps) {
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
   const [expandedRelId, setExpandedRelId] = useState<string | null>(null);
@@ -194,8 +186,6 @@ export function OntologyStage({
 
   const activeLensMeta =
     activeLens !== 'custom' ? ONTOLOGY_LENSES[activeLens] : null;
-  const activeLensShort =
-    activeLens !== 'custom' ? SHORT_LENS_LABEL[activeLens] : 'Custom';
 
   const activeThemeLabel =
     activeSliceTheme !== 'all'
@@ -230,73 +220,29 @@ export function OntologyStage({
       ).length
     : 0;
 
-  const getModalitiesForSources = (sourceIds: ReadonlyArray<string>): SourceModality[] => {
-    const set = new Set<SourceModality>();
-    for (const id of sourceIds) {
-      const mod = sourceMap.get(id)?.modality;
-      if (mod) set.add(mod);
-    }
-    return Array.from(set);
-  };
-
-  const formatSourceSummary = (sourceIds: ReadonlyArray<string>) => {
-    const names = sourceIds
-      .map((id) => sourceMap.get(id))
-      .filter((s): s is ProjectSource => Boolean(s))
-      .map((s) => formatShortSourceName(s.title));
-    if (names.length === 0) return '';
-    if (names.length <= 2) return names.join(', ');
-    return `${names.slice(0, 2).join(', ')} +${names.length - 2}`;
-  };
-
-  const handleExploreAnotherAngle = () => {
-    const scopeText =
-      focusedSliceCount === totalSliceCount
-        ? `${totalSliceCount} Curate slices`
-        : `${focusedSliceCount} of ${totalSliceCount} Curate slices${activeThemeLabel ? ` (${activeThemeLabel})` : ''}`;
-    const contextSummary = `02. Ontology · ${activeLensShort} lens · ${scopeText}`;
-    const starterPrompt = `Looking at my ${scopeText} (currently exploring the ${activeLensShort} lens), propose another ontology lens focusing on `;
-    onAskNewLens(contextSummary, starterPrompt);
-  };
-
   const scopeBadgeText =
     focusedSliceCount === totalSliceCount
-      ? `Based on ${totalSliceCount} Curate slices`
-      : `Based on ${focusedSliceCount} of ${totalSliceCount} Curate slices${activeThemeLabel ? ` · ${activeThemeLabel}` : ''}`;
+      ? `${totalSliceCount} slices`
+      : `${focusedSliceCount} of ${totalSliceCount} slices${activeThemeLabel ? ` · ${activeThemeLabel}` : ''}`;
+
+  const displayedEntities = selectedEntity ? selectedEntityNodes : previewGraph.nodes;
 
   return (
-    <div className="space-y-5 pb-4">
-      {/* Calm Header: Title + Read-Only Curate Scope + Primary Next Step */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-baseline gap-3">
-          <h1 className="text-[28px] md:text-[34px] font-semibold tracking-[-0.035em] leading-none text-[var(--ink)]">
-            Ontology
-          </h1>
-          <span className="text-[12.5px] text-[var(--ink-muted)] tabular-nums">
-            {scopeBadgeText}
-          </span>
-        </div>
-
-        <button
-          type="button"
-          onClick={onProceedToStudio}
-          disabled={entityTypes.length === 0}
-          className="min-h-[36px] px-4 rounded-full bg-[var(--accent)] hover:opacity-90 disabled:opacity-40 text-white text-[13px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-        >
-          <span>Graph &amp; Studio</span>
-          <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-        </button>
-      </div>
-
-      {/* Single Unified Control Bar: AI-Proposed Lenses + Explore Another Angle */}
-      <div className="rounded-2xl bg-[var(--subtle)] border border-[var(--border)] overflow-hidden divide-y divide-[var(--border)]">
-        <div className="px-4 py-3 flex flex-wrap items-center gap-2.5">
-          <span className="inline-flex items-center justify-center min-w-[76px] px-2.5 py-1 rounded-lg bg-[var(--ink)] text-[var(--bg)] font-mono text-[11px] font-bold uppercase tracking-[0.08em] shrink-0">
-            Lenses
-          </span>
+    <div className="space-y-4 pb-28 md:pb-24">
+      {/* 1. Calm Header + Recessed Liquid Glass Lenses Capsule */}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-baseline gap-3">
+            <h1 className="text-[28px] md:text-[32px] font-semibold tracking-[-0.035em] leading-none text-[var(--ink)]">
+              Ontology
+            </h1>
+            <span className="text-[13px] text-[var(--ink-muted)] tabular-nums">
+              {scopeBadgeText}
+            </span>
+          </div>
 
           <div
-            className="flex flex-wrap items-center gap-1.5"
+            className="inline-flex flex-wrap items-center gap-0.5 p-1 rounded-full lg-track"
             role="group"
             aria-label="AI-proposed ontology lenses"
           >
@@ -316,10 +262,10 @@ export function OntologyStage({
                     setExpandedEdgeId(null);
                     onApplyLens(lensKey);
                   }}
-                  className={`min-h-[34px] px-3.5 rounded-full border text-[12.5px] inline-flex items-center transition-all cursor-pointer ${
+                  className={`min-h-[30px] px-3.5 rounded-full text-[12.5px] inline-flex items-center transition-all cursor-pointer ${
                     isSelected
-                      ? 'bg-[var(--ink)] text-[var(--bg)] border-[var(--ink)] font-semibold shadow-xs'
-                      : 'bg-[var(--surface-solid)] border-[var(--border)] text-[var(--ink)] hover:border-[var(--ink-muted)] font-medium'
+                      ? 'lg-pill-active font-semibold'
+                      : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
                   }`}
                 >
                   {SHORT_LENS_LABEL[lensKey]}
@@ -327,77 +273,71 @@ export function OntologyStage({
               );
             })}
 
-            <button
-              type="button"
-              onClick={handleExploreAnotherAngle}
-              className="min-h-[34px] px-3.5 rounded-full border border-dashed border-[var(--accent)]/55 bg-[var(--accent)]/6 hover:bg-[var(--accent)]/12 text-[var(--accent)] text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-            >
-              <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>Explore another angle</span>
-            </button>
+            {activeLens === 'custom' && (
+              <span className="min-h-[30px] px-3.5 rounded-full lg-pill-active text-[12.5px] font-semibold inline-flex items-center text-[var(--accent)]">
+                Custom
+              </span>
+            )}
           </div>
         </div>
 
-        {/* Active Lens Overview & Structural Summary */}
-        <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12.5px] bg-[var(--surface)]/65">
-          <p className="text-[var(--ink-muted)] leading-snug">
-            {activeLensMeta
-              ? activeLensMeta.tagline
-              : 'Custom ontology lens shaped with your Co-Investigator.'}
-          </p>
-          <span className="text-[12px] text-[var(--ink-muted)] tabular-nums shrink-0">
-            {entityTypes.length} types · {previewGraph.nodes.length} entities · {previewGraph.edges.length} links
-          </span>
-        </div>
+        <p className="text-[13px] text-[var(--ink-muted)] leading-snug">
+          {activeLensMeta
+            ? activeLensMeta.tagline
+            : 'Custom ontology lens shaped live with Sidekick.'}
+        </p>
       </div>
 
-      {/* Empty Fallback (only if programmatically cleared) */}
+      {/* Empty Fallback */}
       {(coldStart || entityTypes.length === 0) && (
-        <div className="rounded-2xl bg-[var(--surface)] border border-dashed border-[var(--border)] p-8 text-center max-w-md mx-auto space-y-3">
+        <div className="lg-card rounded-[24px] p-8 text-center max-w-md mx-auto space-y-3">
           <p className="text-[15px] font-semibold text-[var(--ink)]">
             No lens active yet
           </p>
           <p className="text-[12.5px] text-[var(--ink-muted)]">
-            Pick an AI-proposed lens above or describe a new analytical angle.
+            Select a lens above or ask Sidekick below to shape a custom angle.
           </p>
           <div className="flex flex-wrap justify-center gap-2">
             <button
               type="button"
               onClick={() => onApplyLens('balanced')}
-              className="min-h-[36px] px-4 rounded-full bg-[var(--ink)] text-[var(--bg)] text-[12.5px] font-medium cursor-pointer"
+              className="lg-btn min-h-[36px] px-4 rounded-full text-[var(--accent)] text-[12.5px] font-semibold cursor-pointer"
             >
               Load Socio-Technical
-            </button>
-            <button
-              type="button"
-              onClick={handleExploreAnotherAngle}
-              className="min-h-[36px] px-4 rounded-full border border-[var(--accent)]/50 text-[var(--accent)] text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Explore another angle</span>
             </button>
           </div>
         </div>
       )}
 
-      {/* Structural Explorer: Entities + Relations (Zero CRUD / Zero Audit / Inline Provenance) */}
+      {/* 2. Equal-Height Liquid Glass Explorer: Entities (Left) + Relations (Right) */}
       {entityTypes.length > 0 && (
-        <div className="space-y-5">
-          {/* 1. Entities Card */}
-          <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] overflow-hidden">
-            <div className="px-4 sm:px-5 py-3 bg-[var(--subtle)]/75 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="inline-flex items-center px-2 py-0.5 rounded-md bg-[var(--ink)] text-[var(--bg)] font-mono text-[10.5px] font-bold uppercase tracking-[0.08em]">
-                  Entities
-                </h2>
-                <span className="text-[12px] text-[var(--ink-muted)]">
-                  Click a type to view discovered entities &amp; highlight linked relations
-                </span>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:items-stretch lg:h-[clamp(490px,calc(100dvh-245px),680px)]">
+          {/* Left: Entities */}
+          <section className="lg:col-span-5 lg-card rounded-[24px] overflow-hidden flex flex-col lg:h-full">
+            <div className="px-5 pt-4 pb-3 space-y-3 shrink-0">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <h2 className="lg-eyebrow">Entities</h2>
+                  <span className="font-mono text-[11.5px] text-[var(--ink-muted)] tabular-nums">
+                    {displayedEntities.length}
+                  </span>
+                </div>
+                {selectedEntity && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedEntityId(null);
+                      setExpandedNodeId(null);
+                    }}
+                    className="text-[12px] font-medium text-[var(--accent)] hover:underline cursor-pointer"
+                  >
+                    All
+                  </button>
+                )}
               </div>
-            </div>
 
-            <div className="p-4 sm:p-5 space-y-3.5">
-              <div className="flex flex-wrap items-center gap-2.5">
+              {/* Clean Glass Entity-Type Pills (zero loud colored borders) */}
+              <div className="flex flex-wrap items-center gap-1.5">
                 {entityTypes.map((et) => {
                   const style = ENTITY_COLOR_STYLES[et.color];
                   const active = selectedEntityId === et.id;
@@ -411,27 +351,27 @@ export function OntologyStage({
                     <button
                       key={et.id}
                       type="button"
-                      aria-expanded={active}
+                      aria-pressed={active}
                       onClick={() => {
                         setSelectedEntityId(active ? null : et.id);
                         setExpandedNodeId(null);
                       }}
-                      className={`min-h-[38px] px-3.5 rounded-xl border inline-flex items-center gap-2 text-[13px] font-medium transition-all cursor-pointer ${
+                      className={`min-h-[28px] px-2.5 rounded-full inline-flex items-center gap-1.5 text-[12px] transition-all cursor-pointer ${
                         active
-                          ? `${style.subtleBg} ${style.border} text-[var(--ink)] font-semibold ring-2 ring-[var(--accent)]/35`
+                          ? 'lg-pill-active font-semibold ring-1 ring-[var(--accent)]/35'
                           : usedByExpandedRel
-                            ? `${style.subtleBg} ${style.border} text-[var(--ink)] font-semibold`
+                            ? 'lg-pill-active font-semibold'
                             : empty
-                              ? 'bg-[var(--bg)] border-dashed border-[var(--border)] text-[var(--ink-muted)] opacity-50 hover:opacity-85'
-                              : 'bg-[var(--bg)] border-[var(--border)] text-[var(--ink)] hover:border-[var(--ink-muted)]'
+                              ? 'bg-[var(--subtle)]/50 text-[var(--ink-muted)] opacity-45 hover:opacity-85 font-medium'
+                              : 'bg-[var(--subtle)]/75 hover:bg-[var(--subtle)] text-[var(--ink)] font-medium'
                       }`}
                     >
                       <span
-                        className={`w-2.5 h-2.5 rounded-full ${style.dot}`}
+                        className={`w-2 h-2 rounded-full ${style.dot}`}
                         aria-hidden="true"
                       />
                       <span>{et.name}</span>
-                      <span className="text-[11.5px] text-[var(--ink-muted)] tabular-nums">
+                      <span className="font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
                         {matched.length}
                       </span>
                     </button>
@@ -439,131 +379,115 @@ export function OntologyStage({
                 })}
               </div>
 
-              {/* Expanded Entity Type -> Clickable Instances -> Inline Sources */}
               {selectedEntity && (
-                <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] px-4 py-3 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
-                    <p className="text-[var(--ink-muted)]">{selectedEntity.description}</p>
-                    <span className="text-[12px] text-[var(--ink-muted)] tabular-nums shrink-0">
-                      {selectedEntityNodes.length}{' '}
-                      {selectedEntityNodes.length === 1 ? 'entity' : 'entities'} · click one to inspect sources
-                    </span>
-                  </div>
+                <p className="text-[12px] text-[var(--ink-muted)] leading-snug fn-reveal">
+                  {selectedEntity.description}
+                </p>
+              )}
+            </div>
 
-                  {selectedEntityNodes.length === 0 ? (
-                    <p className="text-[12px] text-[var(--ink-muted)]">
-                      No entities of this type appear in the current Curate selection.
-                    </p>
-                  ) : (
-                    <div className="divide-y divide-[var(--border)] rounded-lg border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
-                      {selectedEntityNodes.map((node) => {
-                        const isNodeOpen = expandedNodeId === node.id;
-                        const sourceSummary = formatSourceSummary(node.sourceIds);
-                        const mods = getModalitiesForSources(node.sourceIds);
-                        return (
-                          <div key={node.id} className="px-3.5 py-2.5">
-                            <button
-                              type="button"
-                              aria-expanded={isNodeOpen}
-                              onClick={() =>
-                                setExpandedNodeId(isNodeOpen ? null : node.id)
-                              }
-                              className="w-full flex flex-wrap items-center justify-between gap-2 text-left cursor-pointer"
-                            >
-                              <div className="flex flex-wrap items-center gap-2 min-w-0">
-                                <span className="text-[13px] font-medium text-[var(--ink)]">
-                                  {node.name}
-                                </span>
-                                {sourceSummary && (
-                                  <span className="text-[12px] text-[var(--ink-muted)]">
-                                    {sourceSummary}
-                                  </span>
-                                )}
-                              </div>
+            {/* Scrollable Discovered Entities */}
+            <div className="border-t border-[var(--border)] lg:flex-1 lg:min-h-0 lg:overflow-y-auto">
+              {displayedEntities.length === 0 ? (
+                <div className="p-6 text-center text-[12.5px] text-[var(--ink-muted)]">
+                  No entities of this type appear in the current Curate selection.
+                </div>
+              ) : (
+                <div className="divide-y divide-[var(--border)]">
+                  {displayedEntities.map((node) => {
+                    const isNodeOpen = expandedNodeId === node.id;
+                    const nodeType = entityMap.get(node.entityTypeId);
+                    const dotClass = nodeType
+                      ? ENTITY_COLOR_STYLES[nodeType.color].dot
+                      : ENTITY_COLOR_STYLES.teal.dot;
 
-                              <div className="flex items-center gap-2 shrink-0">
-                                {mods.length > 0 && (
-                                  <span
-                                    className="inline-flex items-center gap-1"
-                                    aria-label={`Modalities: ${mods.map((m) => MODALITY_READABLE[m]).join(', ')}`}
-                                  >
-                                    {mods.map((m) => (
-                                      <span
-                                        key={m}
-                                        className="w-2 h-2 rounded-full"
-                                        style={{ backgroundColor: MODALITY_DOT_COLOR[m] }}
-                                        title={MODALITY_READABLE[m]}
-                                      />
-                                    ))}
-                                  </span>
-                                )}
-                                <span className="text-[11.5px] text-[var(--ink-muted)] tabular-nums">
-                                  {node.sourceIds.length}{' '}
-                                  {node.sourceIds.length === 1 ? 'source' : 'sources'}
-                                </span>
-                                {isNodeOpen ? (
-                                  <ChevronUp
-                                    className="w-3.5 h-3.5 text-[var(--ink-muted)]"
-                                    aria-hidden="true"
-                                  />
-                                ) : (
-                                  <ChevronDown
-                                    className="w-3.5 h-3.5 text-[var(--ink-muted)]"
-                                    aria-hidden="true"
-                                  />
-                                )}
-                              </div>
-                            </button>
-
-                            {isNodeOpen && (
-                              <SourceProvenanceInline
-                                sliceIds={node.sliceIds}
-                                sourceIds={node.sourceIds}
-                                sliceMap={sliceMap}
-                                sourceMap={sourceMap}
-                              />
-                            )}
+                    return (
+                      <div
+                        key={node.id}
+                        className={`px-5 py-3 transition-colors ${
+                          isNodeOpen ? 'bg-[var(--subtle)]/40' : 'hover:bg-[var(--subtle)]/45'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          aria-expanded={isNodeOpen}
+                          onClick={() =>
+                            setExpandedNodeId(isNodeOpen ? null : node.id)
+                          }
+                          className="w-full flex items-center justify-between gap-3 text-left cursor-pointer group"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${dotClass}`}
+                              aria-hidden="true"
+                            />
+                            <span className="text-[13.5px] font-medium text-[var(--ink)] group-hover:text-[var(--accent)] transition-colors truncate">
+                              {node.name}
+                            </span>
                           </div>
-                        );
-                      })}
-                    </div>
-                  )}
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="text-[11.5px] text-[var(--ink-muted)] tabular-nums">
+                              {node.sourceIds.length}{' '}
+                              {node.sourceIds.length === 1 ? 'source' : 'sources'}
+                            </span>
+                            <span className="text-[var(--ink-muted)] opacity-55 group-hover:opacity-100 transition-opacity">
+                              {isNodeOpen ? (
+                                <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                              ) : (
+                                <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                              )}
+                            </span>
+                          </div>
+                        </button>
+
+                        <div className="fn-accordion" data-open={isNodeOpen ? 'true' : 'false'}>
+                          <div className="fn-accordion-inner">
+                            <SourceProvenanceInline
+                              sliceIds={node.sliceIds}
+                              sourceIds={node.sourceIds}
+                              sliceMap={sliceMap}
+                              sourceMap={sourceMap}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
           </section>
 
-          {/* 2. Relations Card */}
-          <section className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] overflow-hidden">
-            <div className="px-4 sm:px-5 py-3 bg-[var(--subtle)]/75 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="inline-flex items-center px-2 py-0.5 rounded-md bg-[var(--ink)] text-[var(--bg)] font-mono text-[10.5px] font-bold uppercase tracking-[0.08em]">
-                  Relations
-                </h2>
-                {selectedEntity ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedEntityId(null);
-                      setExpandedNodeId(null);
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--accent)]/12 text-[var(--accent)] text-[11.5px] font-semibold hover:bg-[var(--accent)]/20 cursor-pointer"
-                  >
-                    <span>
-                      Linked to {selectedEntity.name} ({linkedRelationsCount})
-                    </span>
-                    <X className="w-3 h-3" aria-hidden="true" />
-                  </button>
-                ) : (
-                  <span className="text-[12px] text-[var(--ink-muted)]">
-                    Click a pattern to inspect discovered links &amp; backing sources
-                  </span>
-                )}
+          {/* Right: Relations */}
+          <section className="lg:col-span-7 lg-card rounded-[24px] overflow-hidden flex flex-col lg:h-full">
+            <div className="px-5 pt-4 pb-3 flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2">
+                <h2 className="lg-eyebrow">Relations</h2>
+                <span className="font-mono text-[11.5px] text-[var(--ink-muted)] tabular-nums">
+                  {relationTypes.length}
+                </span>
               </div>
+
+              {selectedEntity && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedEntityId(null);
+                    setExpandedNodeId(null);
+                  }}
+                  className="lg-btn inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[var(--accent)] text-[11.5px] font-medium cursor-pointer"
+                >
+                  <span>
+                    Linked to {selectedEntity.name} ({linkedRelationsCount})
+                  </span>
+                  <X className="w-3 h-3" aria-hidden="true" />
+                </button>
+              )}
             </div>
 
-            <div className="p-4 sm:p-5">
-              <div className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--bg)] overflow-hidden">
+            <div className="border-t border-[var(--border)] lg:flex-1 lg:min-h-0 lg:overflow-y-auto">
+              <div className="divide-y divide-[var(--border)]">
                 {relationTypes.map((rt) => {
                   const fromEt = entityMap.get(rt.fromTypeId);
                   const toEt = entityMap.get(rt.toTypeId);
@@ -586,14 +510,16 @@ export function OntologyStage({
                   return (
                     <div
                       key={rt.id}
-                      className={`px-4 py-3 transition-all ${
+                      className={`px-5 py-3.5 transition-all ${
                         linkedToSelectedEntity
-                          ? 'bg-[var(--accent)]/6 border-l-[3px] border-l-[var(--accent)]'
-                          : dimmedByEntity
-                            ? 'opacity-35 hover:opacity-100'
-                            : empty && !isExp
-                              ? 'opacity-50 hover:opacity-85'
-                              : ''
+                          ? 'bg-[var(--accent)]/5'
+                          : isExp
+                            ? 'bg-[var(--subtle)]/35'
+                            : dimmedByEntity
+                              ? 'opacity-35 hover:opacity-95'
+                              : empty
+                                ? 'opacity-50 hover:opacity-85'
+                                : 'hover:bg-[var(--subtle)]/45'
                       }`}
                     >
                       <button
@@ -603,9 +529,9 @@ export function OntologyStage({
                           setExpandedRelId(isExp ? null : rt.id);
                           setExpandedEdgeId(null);
                         }}
-                        className="w-full flex items-center justify-between gap-3 text-left cursor-pointer"
+                        className="w-full flex items-center justify-between gap-3 text-left cursor-pointer group"
                       >
-                        <div className="flex flex-wrap items-center gap-2 text-[13px] min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-[13.5px] min-w-0">
                           <span
                             className={`inline-flex items-center gap-1.5 ${
                               selectedEntityId === rt.fromTypeId
@@ -619,15 +545,16 @@ export function OntologyStage({
                             />
                             <span>{fromEt?.name ?? 'Entity'}</span>
                           </span>
-                          <span aria-hidden="true" className="text-[var(--ink-muted)]">
-                            ──
-                          </span>
-                          <span className="text-[12.5px] font-medium px-2.5 py-0.5 rounded-full bg-[var(--subtle)] text-[var(--accent)]">
+
+                          <span className="text-[12px] font-medium px-2.5 py-0.5 rounded-full bg-[var(--subtle)] text-[var(--accent)]">
                             {rt.label}
                           </span>
-                          <span aria-hidden="true" className="text-[var(--ink-muted)]">
-                            ─▶
-                          </span>
+
+                          <ArrowRight
+                            className="w-3.5 h-3.5 text-[var(--ink-muted)] opacity-60 shrink-0"
+                            aria-hidden="true"
+                          />
+
                           <span
                             className={`inline-flex items-center gap-1.5 ${
                               selectedEntityId === rt.toTypeId
@@ -644,125 +571,96 @@ export function OntologyStage({
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0">
-                          <span className="text-[12px] text-[var(--ink-muted)] tabular-nums">
-                            {matchedEdges.length}{' '}
-                            {matchedEdges.length === 1 ? 'link' : 'links'}
+                          <span className="font-mono text-[11.5px] text-[var(--ink-muted)] tabular-nums">
+                            {matchedEdges.length}
                           </span>
-                          {isExp ? (
-                            <ChevronUp
-                              className="w-4 h-4 text-[var(--ink-muted)] shrink-0"
-                              aria-hidden="true"
-                            />
-                          ) : (
-                            <ChevronDown
-                              className="w-4 h-4 text-[var(--ink-muted)] shrink-0"
-                              aria-hidden="true"
-                            />
-                          )}
+                          <span className="text-[var(--ink-muted)] opacity-55 group-hover:opacity-100 transition-opacity">
+                            {isExp ? (
+                              <ChevronUp className="w-4 h-4 shrink-0" aria-hidden="true" />
+                            ) : (
+                              <ChevronDown className="w-4 h-4 shrink-0" aria-hidden="true" />
+                            )}
+                          </span>
                         </div>
                       </button>
 
-                      {isExp && (
-                        <div className="mt-3 pt-2.5 border-t border-[var(--border)] space-y-2.5">
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
-                            <p className="text-[var(--ink-muted)]">{rt.description}</p>
-                            {matchedEdges.length > 0 && (
-                              <span className="text-[12px] text-[var(--ink-muted)] shrink-0">
-                                Click a link to see its sources
-                              </span>
+                      <div className="fn-accordion" data-open={isExp ? 'true' : 'false'}>
+                        <div className="fn-accordion-inner">
+                          <div className="mt-3 pt-2.5 border-t border-[var(--border)] space-y-2.5">
+                            <p className="text-[12.5px] text-[var(--ink-muted)] leading-snug">
+                              {rt.description}
+                            </p>
+
+                            {matchedEdges.length === 0 ? (
+                              <p className="text-[12px] text-[var(--ink-muted)]">
+                                No links of this pattern appear in the current Curate selection.
+                              </p>
+                            ) : (
+                              <div className="space-y-1.5">
+                                {matchedEdges.map((edge) => {
+                                  const isEdgeOpen = expandedEdgeId === edge.id;
+                                  return (
+                                    <div
+                                      key={edge.id}
+                                      className="rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-3.5 py-2.5"
+                                    >
+                                      <button
+                                        type="button"
+                                        aria-expanded={isEdgeOpen}
+                                        onClick={() =>
+                                          setExpandedEdgeId(isEdgeOpen ? null : edge.id)
+                                        }
+                                        className="w-full flex flex-wrap items-center justify-between gap-2 text-left cursor-pointer group"
+                                      >
+                                        <div className="flex flex-wrap items-center gap-1.5 min-w-0 text-[13px]">
+                                          <span className="font-medium text-[var(--ink)]">
+                                            {edge.fromName}
+                                          </span>
+                                          <span className="text-[12px] text-[var(--accent)] font-medium">
+                                            {edge.relationLabel}
+                                          </span>
+                                          <span className="font-medium text-[var(--ink)]">
+                                            {edge.toName}
+                                          </span>
+                                        </div>
+
+                                        <div className="flex items-center gap-2 shrink-0">
+                                          <span className="text-[11.5px] text-[var(--ink-muted)] tabular-nums">
+                                            {edge.sourceIds.length}{' '}
+                                            {edge.sourceIds.length === 1 ? 'source' : 'sources'}
+                                          </span>
+                                          <span className="text-[var(--ink-muted)] opacity-60 group-hover:opacity-100">
+                                            {isEdgeOpen ? (
+                                              <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                                            ) : (
+                                              <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                                            )}
+                                          </span>
+                                        </div>
+                                      </button>
+
+                                      <div
+                                        className="fn-accordion"
+                                        data-open={isEdgeOpen ? 'true' : 'false'}
+                                      >
+                                        <div className="fn-accordion-inner">
+                                          <SourceProvenanceInline
+                                            sliceIds={edge.sliceIds}
+                                            sourceIds={edge.sourceIds}
+                                            evidenceNote={edge.evidenceNote}
+                                            sliceMap={sliceMap}
+                                            sourceMap={sourceMap}
+                                          />
+                                        </div>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
                             )}
                           </div>
-
-                          {matchedEdges.length === 0 ? (
-                            <p className="text-[12px] text-[var(--ink-muted)]">
-                              No links of this pattern appear in the current Curate selection.
-                            </p>
-                          ) : (
-                            <div className="space-y-1.5">
-                              {matchedEdges.map((edge) => {
-                                const isEdgeOpen = expandedEdgeId === edge.id;
-                                const srcNames = formatSourceSummary(edge.sourceIds);
-                                const mods = getModalitiesForSources(edge.sourceIds);
-                                return (
-                                  <div
-                                    key={edge.id}
-                                    className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5"
-                                  >
-                                    <button
-                                      type="button"
-                                      aria-expanded={isEdgeOpen}
-                                      onClick={() =>
-                                        setExpandedEdgeId(isEdgeOpen ? null : edge.id)
-                                      }
-                                      className="w-full flex flex-wrap items-center justify-between gap-2 text-left cursor-pointer"
-                                    >
-                                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                                        <span className="text-[13px] font-medium text-[var(--ink)]">
-                                          {edge.fromName}
-                                        </span>
-                                        <span className="text-[12px] text-[var(--accent)] font-medium">
-                                          {edge.relationLabel}
-                                        </span>
-                                        <span className="text-[13px] font-medium text-[var(--ink)]">
-                                          {edge.toName}
-                                        </span>
-                                        {srcNames && (
-                                          <span className="text-[12px] text-[var(--ink-muted)] ml-1">
-                                            · {srcNames}
-                                          </span>
-                                        )}
-                                      </div>
-
-                                      <div className="flex items-center gap-2 shrink-0">
-                                        {mods.length > 0 && (
-                                          <span
-                                            className="inline-flex items-center gap-1"
-                                            aria-label={`Modalities: ${mods.map((m) => MODALITY_READABLE[m]).join(', ')}`}
-                                          >
-                                            {mods.map((m) => (
-                                              <span
-                                                key={m}
-                                                className="w-2 h-2 rounded-full"
-                                                style={{ backgroundColor: MODALITY_DOT_COLOR[m] }}
-                                                title={MODALITY_READABLE[m]}
-                                              />
-                                            ))}
-                                          </span>
-                                        )}
-                                        <span className="text-[11.5px] text-[var(--ink-muted)] tabular-nums">
-                                          {edge.sourceIds.length}{' '}
-                                          {edge.sourceIds.length === 1 ? 'source' : 'sources'}
-                                        </span>
-                                        {isEdgeOpen ? (
-                                          <ChevronUp
-                                            className="w-3.5 h-3.5 text-[var(--ink-muted)]"
-                                            aria-hidden="true"
-                                          />
-                                        ) : (
-                                          <ChevronDown
-                                            className="w-3.5 h-3.5 text-[var(--ink-muted)]"
-                                            aria-hidden="true"
-                                          />
-                                        )}
-                                      </div>
-                                    </button>
-
-                                    {isEdgeOpen && (
-                                      <SourceProvenanceInline
-                                        sliceIds={edge.sliceIds}
-                                        sourceIds={edge.sourceIds}
-                                        evidenceNote={edge.evidenceNote}
-                                        sliceMap={sliceMap}
-                                        sourceMap={sourceMap}
-                                      />
-                                    )}
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
                         </div>
-                      )}
+                      </div>
                     </div>
                   );
                 })}

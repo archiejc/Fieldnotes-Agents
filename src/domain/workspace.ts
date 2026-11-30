@@ -7,14 +7,17 @@ import {
   ONTOLOGY_LENSES,
   SLICE_FOCUS_THEMES,
   STAGED_PRESET_SOURCES,
+  type AgentActionChip,
   type AgentMessage,
   type ArtifactKind,
   type DataSlice,
   type EntityColorKey,
   type EntityMention,
+  type GraphCanvasFilter,
   type OntologyEntityType,
   type OntologyLensId,
   type OntologyRelationType,
+  type PageUpdateNotice,
   type ProjectSource,
   type RelationTriple,
   type SliceFocusThemeId,
@@ -66,6 +69,7 @@ export interface StudioState {
   mentions: EntityMention[];
   relations: RelationTriple[];
   selectedGraphItemId: string | null;
+  graphCanvasFilter: GraphCanvasFilter | null;
   includeSuggestedInGraph: boolean;
   activeArtifactKind: ArtifactKind;
   customSynthesisPrompt: string;
@@ -127,6 +131,7 @@ export function createInitialStudioState(
     mentions: [...INITIAL_MENTIONS],
     relations: [...INITIAL_RELATIONS],
     selectedGraphItemId: 'REL-05',
+    graphCanvasFilter: null,
     includeSuggestedInGraph: true,
     activeArtifactKind: 'framework',
     customSynthesisPrompt: '',
@@ -1147,17 +1152,22 @@ export function generateArtifactFromKG(
   kind: ArtifactKind,
   customPrompt?: string,
   agent: FieldnotesAgentService = simulatedAgentService,
+  options?: { includeAllDiscovered?: boolean },
 ): GeneratedArtifact {
-  const verifiedGraph = deriveKnowledgeGraph(state, false);
   const fullGraph = deriveKnowledgeGraph(state, true);
-  const pendingLeads = fullGraph.edges.filter((e) => e.status === 'suggested');
+  const activeGraph = options?.includeAllDiscovered
+    ? fullGraph
+    : deriveKnowledgeGraph(state, false);
+  const pendingLeads = options?.includeAllDiscovered
+    ? []
+    : fullGraph.edges.filter((e) => e.status === 'suggested');
   return agent.synthesizeDeliverable({
     kind,
     customPrompt: customPrompt ?? state.customSynthesisPrompt,
     schemaVersion: state.schemaVersion,
     entityTypes: state.entityTypes,
     sources: state.sources,
-    verifiedGraph,
+    verifiedGraph: activeGraph,
     pendingLeads,
   });
 }
@@ -1165,10 +1175,14 @@ export function generateArtifactFromKG(
 export function formatArtifactAsMarkdown(
   state: StudioState,
   artifact: GeneratedArtifact,
+  options?: { includeAllDiscovered?: boolean },
 ): string {
-  const verifiedGraph = deriveKnowledgeGraph(state, false);
-  const edgeMap = new Map(verifiedGraph.edges.map((e) => [e.id, e]));
-  const nodeMap = new Map(verifiedGraph.nodes.map((n) => [n.id, n]));
+  const activeGraph = deriveKnowledgeGraph(
+    state,
+    Boolean(options?.includeAllDiscovered),
+  );
+  const edgeMap = new Map(activeGraph.edges.map((e) => [e.id, e]));
+  const nodeMap = new Map(activeGraph.nodes.map((n) => [n.id, n]));
   const sliceMap = new Map(state.slices.map((sl) => [sl.id, sl]));
 
   const lines: string[] = [
@@ -1211,6 +1225,126 @@ export function formatArtifactAsMarkdown(
   return lines.join('\n').trim() + '\n';
 }
 
+export function planSidekickThinkingSteps(
+  state: StudioState,
+  rawPrompt: string,
+): string[] {
+  const text = rawPrompt.trim();
+  const lower = text.toLowerCase();
+  const focusedCount = state.slices.filter((sl) => sl.focused).length;
+  const fullGraph = deriveKnowledgeGraph(state, true);
+
+  if (
+    /r-04.*(photo|image|pic|cabinet)|巡检照片|加入.*r-04|footfall|sensor|counter|客流/i.test(
+      text,
+    )
+  ) {
+    return [
+      'Locating staged multimodal field file…',
+      'Ingesting slices & refreshing active view…',
+    ];
+  }
+
+  const wantsDeliverable =
+    /\b(draft|summarize|summary|write|synthesize|framework|design brief|timeline|memo|report)\b/i.test(
+      lower,
+    ) ||
+    /\b(generate|create)\s+(a\s+)?(brief|framework|timeline|memo|report|summary)\b/i.test(
+      lower,
+    ) ||
+    /简报|总结|框架|备忘录|时间线|报告|草稿|摘要/.test(text);
+
+  if (wantsDeliverable) {
+    return [
+      `Traversing ${fullGraph.nodes.length} entities & ${fullGraph.edges.length} grounded links…`,
+      'Drafting structured deliverable with graph trace…',
+    ];
+  }
+
+  if (state.stage === 'sources') {
+    return [
+      `Scanning ${state.slices.length} slices across ${state.sources.length} sources…`,
+      'Updating Curate scope & filters…',
+    ];
+  }
+
+  if (state.stage === 'ontology') {
+    return [
+      `Evaluating ${focusedCount} Curate slices under active schema…`,
+      'Updating Ontology lens & structural types…',
+    ];
+  }
+
+  return [
+    `Tracing ${fullGraph.nodes.length} entities & ${fullGraph.edges.length} links on Graph…`,
+    'Updating Graph focus & Evidence Dossier…',
+  ];
+}
+
+function buildCustomDimensionFromPrompt(text: string): {
+  entityName: string;
+  entityDesc: string;
+  relationName: string;
+  relationDesc: string;
+  color: EntityColorKey;
+} {
+  const lower = text.toLowerCase();
+  if (/trust|信任|居民信心|口碑/.test(lower)) {
+    return {
+      entityName: 'Community Trust',
+      entityDesc: 'Resident confidence in municipal maintenance responsiveness and nighttime safety.',
+      relationName: 'ERODES',
+      relationDesc: 'Unresolved outages or administrative gaps erode resident trust.',
+      color: 'plum',
+    };
+  }
+  if (/govern|accountab|policy|治理|责任|流程|制度/.test(lower)) {
+    return {
+      entityName: 'Governance Gap',
+      entityDesc: 'Procedural blindspots between daytime maintenance sign-off and nighttime verification.',
+      relationName: 'DELAYS',
+      relationDesc: 'Procedural gaps delay effective root-cause remediation.',
+      color: 'amber',
+    };
+  }
+  if (/acoustic|sound|noise|audio|声学|声音|异响/.test(lower)) {
+    return {
+      entityName: 'Acoustic Cue',
+      entityDesc: 'Field-recorded mechanical or environmental sound signatures pointing to faults.',
+      relationName: 'SIGNALS',
+      relationDesc: 'Acoustic cues signal upstream electrical or mechanical failure.',
+      color: 'teal',
+    };
+  }
+  if (/spatial|corridor|zone|空间|动线|区域/.test(lower)) {
+    return {
+      entityName: 'Micro-Zone',
+      entityDesc: 'Fine-grained spatial thresholds where lighting transitions alter pedestrian choice.',
+      relationName: 'CHANNELS',
+      relationDesc: 'Micro-zone illumination channels nighttime pedestrian flow.',
+      color: 'forest',
+    };
+  }
+  const cleaned = text
+    .replace(
+      /^(add|create|propose|explore|new|try|focus on|looking at.*?on|加一个|新增|探索|添加一个|围绕|关于)\s*/i,
+      '',
+    )
+    .replace(/^(a|an|the|another|lens|angle|dimension|perspective|视角|维度)\s*/i, '')
+    .trim();
+  const label =
+    cleaned.length >= 3 && cleaned.length <= 28
+      ? cleaned.replace(/[.?!。？！]+$/, '')
+      : 'Contextual Factor';
+  return {
+    entityName: label.charAt(0).toUpperCase() + label.slice(1),
+    entityDesc: `Custom analytical dimension proposed with Sidekick from "${text.slice(0, 64)}".`,
+    relationName: 'SHAPES',
+    relationDesc: `Links "${label}" to observed nighttime mobility and grid patterns.`,
+    color: 'plum',
+  };
+}
+
 export function sendAgentMessage(
   state: StudioState,
   rawPrompt: string,
@@ -1232,8 +1366,530 @@ export function sendAgentMessage(
     text,
   };
 
-  const verifiedGraph = deriveKnowledgeGraph(state, false);
+  const attachReply = (
+    nextState: StudioState,
+    replyText: string,
+    opts?: {
+      pageUpdate?: PageUpdateNotice;
+      actions?: AgentActionChip[];
+      artifact?: GeneratedArtifact;
+      artifactMarkdown?: string;
+    },
+  ): StudioState => {
+    const agentMsg: AgentMessage = {
+      id: `MSG-${nextSeq + 1}`,
+      role: 'agent',
+      timestamp,
+      text: replyText,
+      pageUpdate: opts?.pageUpdate,
+      actions: opts?.actions,
+      artifact: opts?.artifact,
+      artifactMarkdown: opts?.artifactMarkdown,
+    };
+    return {
+      ...nextState,
+      seq: Math.max(nextState.seq, nextSeq + 2),
+      agentMessages: [...nextState.agentMessages, userMsg, agentMsg],
+    };
+  };
+
+  const lower = text.toLowerCase();
+
+  // 1. Universal Source Ingestion (stays on active stage and updates live)
+  if (
+    (/(add|ingest|import|include|load|bring|加|导入|补充)/i.test(text) &&
+      /(r-04|relay|cabinet|photo|inspection|巡检|照片)/i.test(text)) ||
+    /r-04\s*(inspection\s*)?photo/i.test(lower)
+  ) {
+    const alreadyAdded = state.sources.some((s) => s.id === 'SRC-06');
+    const updated = addPresetSource(state, 'PRESET-IMG-RELAY', { stayOnStage: true });
+    const withSelection =
+      updated.stage === 'studio'
+        ? { ...updated, selectedGraphItemId: 'REL-07', graphCanvasFilter: null }
+        : updated;
+    return attachReply(
+      withSelection,
+      alreadyAdded
+        ? 'R-04 Inspection Photo is already active in your workspace—highlighted its link on the current view.'
+        : 'Ingested R-04 Cabinet Inspection Photo (SRC-06) with 2 grounded visual slices and linked R-04 relay corrosion directly to Lamp #07.',
+      {
+        pageUpdate: {
+          stage: withSelection.stage,
+          summary: alreadyAdded
+            ? 'R-04 Inspection Photo already active'
+            : 'Added R-04 Inspection Photo (+2 slices, +1 link)',
+        },
+        actions:
+          withSelection.stage !== 'studio'
+            ? [{ id: `ACT-${nextSeq}-g`, label: 'View on Graph →', actionType: 'goto_stage', payload: 'studio' }]
+            : undefined,
+      },
+    );
+  }
+
+  if (
+    (/(add|ingest|import|include|load|bring|加|导入|补充)/i.test(text) &&
+      /(footfall|sensor|counter|pdf|corridor|客流|人流)/i.test(text)) ||
+    /footfall\s*counter/i.test(lower)
+  ) {
+    const alreadyAdded = state.sources.some((s) => s.id === 'SRC-07');
+    const updated = addPresetSource(state, 'PRESET-PDF-SENSOR', { stayOnStage: true });
+    const withSelection =
+      updated.stage === 'studio'
+        ? { ...updated, selectedGraphItemId: 'REL-08', graphCanvasFilter: null }
+        : updated;
+    return attachReply(
+      withSelection,
+      alreadyAdded
+        ? 'Footfall Counter PDF is already active in your workspace—highlighted its spillover link.'
+        : 'Ingested Night Footfall Counter PDF (SRC-07): -62% East Alley traffic and +48% South Street spillover now live in this view.',
+      {
+        pageUpdate: {
+          stage: withSelection.stage,
+          summary: alreadyAdded
+            ? 'Footfall Counter PDF already active'
+            : 'Added Footfall Counter PDF (+2 slices, +1 link)',
+        },
+        actions:
+          withSelection.stage !== 'studio'
+            ? [{ id: `ACT-${nextSeq}-g`, label: 'View on Graph →', actionType: 'goto_stage', payload: 'studio' }]
+            : undefined,
+      },
+    );
+  }
+
+  // 2. Grounded Deliverable Drafting (inline card inside Sidekick)
+  const wantsDeliverable =
+    /\b(draft|summarize|summary|write|synthesize|framework|design brief|timeline|memo|report)\b/i.test(
+      lower,
+    ) ||
+    /\b(generate|create)\s+(a\s+)?(brief|framework|timeline|memo|report|summary)\b/i.test(
+      lower,
+    ) ||
+    /简报|总结|框架|备忘录|时间线|报告|草稿|摘要/.test(text);
+
+  if (wantsDeliverable) {
+    let kind: ArtifactKind = 'custom';
+    if (lower.includes('framework') || /框架/.test(text)) {
+      kind = 'framework';
+    } else if (lower.includes('design') || /设计/.test(text)) {
+      kind = 'design';
+    } else if (
+      (lower.includes('tension') ||
+        lower.includes('blindspot') ||
+        lower.includes('contradict')) &&
+      !lower.includes('timeline') &&
+      !lower.includes('memo')
+    ) {
+      kind = 'contradictions';
+    }
+
+    const artifact = generateArtifactFromKG(
+      state,
+      kind,
+      kind === 'custom' ? text : undefined,
+      agent,
+      { includeAllDiscovered: true },
+    );
+    const artifactMarkdown = formatArtifactAsMarkdown(state, artifact, {
+      includeAllDiscovered: true,
+    });
+
+    const nextState: StudioState = {
+      ...state,
+      activeArtifactKind: kind,
+      customSynthesisPrompt: kind === 'custom' ? text : state.customSynthesisPrompt,
+      generatedArtifact: artifact,
+      graphCanvasFilter:
+        state.stage === 'studio' && kind === 'contradictions'
+          ? { kind: 'edgeNature', nature: 'hypothesis' }
+          : state.graphCanvasFilter,
+    };
+
+    return attachReply(
+      nextState,
+      `Drafted "${artifact.title}" from ${artifact.groundedNodeCount} entities and ${artifact.groundedEdgeCount} links in your active graph.`,
+      {
+        pageUpdate:
+          state.stage === 'studio' && kind === 'contradictions'
+            ? { stage: 'studio', summary: 'Highlighted tensions on Graph & drafted brief' }
+            : undefined,
+        artifact,
+        artifactMarkdown,
+      },
+    );
+  }
+
+  // 3. Stage 01 (Curate) Live Page Mutations
+  if (state.stage === 'sources') {
+    if (/\b(reset|clear filter|show all|all slices|restore)\b|恢复全部|清空筛选|全部切片/i.test(text)) {
+      const updated = resetCurateFilters(state);
+      return attachReply(
+        updated,
+        `Restored all ${updated.slices.length} slices across ${updated.sources.length} multimodal sources in Curate.`,
+        {
+          pageUpdate: { stage: 'sources', summary: `Restored all ${updated.slices.length} slices` },
+          actions: [
+            { id: `ACT-${nextSeq}-o`, label: 'Open Ontology →', actionType: 'goto_stage', payload: 'ontology' },
+          ],
+        },
+      );
+    }
+
+    if (/\b(tensions?|contradict\w*|conflicts?|wo-612|repair)\b|矛盾|冲突|工单/i.test(text)) {
+      const updated = applyCurateFilters(state, {
+        sourceFilterId: null,
+        modalityFilter: null,
+        signalFilterId: null,
+        themeFilter: 'contradiction',
+      });
+      const count = updated.slices.filter((sl) => sl.focused).length;
+      return attachReply(
+        updated,
+        `Filtered Curate to the ${count} slices contrasting #WO-612's June 12 daytime closure against June 16–18 nighttime darkness across all 4 modalities.`,
+        {
+          pageUpdate: { stage: 'sources', summary: `Focused ${count} slices on Repair vs. Darkness` },
+          actions: [
+            { id: `ACT-${nextSeq}-r`, label: 'Restore All', actionType: 'focus_theme', payload: 'all' },
+            { id: `ACT-${nextSeq}-o`, label: 'Open Ontology →', actionType: 'goto_stage', payload: 'ontology' },
+          ],
+        },
+      );
+    }
+
+    if (/\b(detours?|mobility|pedestrians?|south street|walk\w*|resident lin)\b|绕行|行人|动线/i.test(text)) {
+      const updated = applyCurateFilters(state, {
+        sourceFilterId: null,
+        modalityFilter: null,
+        signalFilterId: null,
+        themeFilter: 'mobility',
+      });
+      const count = updated.slices.filter((sl) => sl.focused).length;
+      return attachReply(
+        updated,
+        `Filtered Curate to ${count} slices capturing nighttime avoidance of East Alley and pedestrian spillover onto South Street.`,
+        {
+          pageUpdate: { stage: 'sources', summary: `Focused ${count} slices on Nighttime Detours` },
+          actions: [
+            { id: `ACT-${nextSeq}-r`, label: 'Restore All', actionType: 'focus_theme', payload: 'all' },
+          ],
+        },
+      );
+    }
+
+    if (/\b(hardware|relays?|r-04|lamps?|grid|outages?|faults?)\b|硬件|继电器|故障|路灯/i.test(text)) {
+      const updated = applyCurateFilters(state, {
+        sourceFilterId: null,
+        modalityFilter: null,
+        signalFilterId: null,
+        themeFilter: 'hardware',
+      });
+      const count = updated.slices.filter((sl) => sl.focused).length;
+      return attachReply(
+        updated,
+        `Filtered Curate to ${count} hardware & relay slices covering Lamp #07 and Wall Relay Cabinet R-04.`,
+        {
+          pageUpdate: { stage: 'sources', summary: `Focused ${count} slices on Hardware & Grid` },
+          actions: [
+            { id: `ACT-${nextSeq}-r`, label: 'Restore All', actionType: 'focus_theme', payload: 'all' },
+          ],
+        },
+      );
+    }
+
+    const modalityMatch: SourceModality | null =
+      /\b(videos?|clips?|footage)\b|视频/i.test(text)
+        ? 'video'
+        : /\b(audio|recordings?|sounds?|voice|patrol)\b|音频|录音/i.test(text)
+        ? 'audio'
+        : /\b(photos?|images?|pictures?)\b|照片|图片/i.test(text)
+        ? 'image'
+        : /\b(docs?|documents?|pdfs?|logs?|notes?|transcripts?)\b|文档|记录|笔记/i.test(text)
+        ? 'document'
+        : null;
+
+    if (modalityMatch) {
+      const updated = applyCurateFilters(state, {
+        sourceFilterId: null,
+        modalityFilter: modalityMatch,
+        signalFilterId: null,
+        themeFilter: 'all',
+      });
+      const count = updated.slices.filter((sl) => sl.focused).length;
+      const modLabel =
+        modalityMatch === 'document'
+          ? 'Documents'
+          : modalityMatch === 'audio'
+          ? 'Audio'
+          : modalityMatch === 'image'
+          ? 'Photos'
+          : 'Video';
+      return attachReply(
+        updated,
+        `Filtered Curate to ${count} ${modLabel} ${count === 1 ? 'slice' : 'slices'}. Ontology & Graph will now scope to this selection.`,
+        {
+          pageUpdate: { stage: 'sources', summary: `Filtered Curate to ${modLabel} (${count} slices)` },
+          actions: [
+            { id: `ACT-${nextSeq}-r`, label: 'Restore All', actionType: 'focus_theme', payload: 'all' },
+          ],
+        },
+      );
+    }
+  }
+
+  // 4. Stage 02 (Ontology) Live Page Mutations
+  if (state.stage === 'ontology') {
+    if (
+      /\b(safety|perception|behavior|detour)\b|安全|感知|行为/i.test(text) &&
+      !/compare|对比/i.test(text)
+    ) {
+      const updated = applyOntologyLens(state, 'safety');
+      return attachReply(
+        updated,
+        `Switched Ontology to the Safety & Perception lens (${updated.entityTypes.length} entity types, ${updated.relationTypes.length} relations) to emphasize pedestrian fear, lighting cues, and South Street detours.`,
+        {
+          pageUpdate: { stage: 'ontology', summary: 'Switched lens to Safety & Perception' },
+          actions: [
+            { id: `ACT-${nextSeq}-g`, label: 'View on Graph →', actionType: 'goto_stage', payload: 'studio' },
+          ],
+        },
+      );
+    }
+
+    if (
+      /\b(maintenance|hardware|root cause|ticket|relay|grid)\b|维修|硬件|根因|工单/i.test(text) &&
+      !/compare|对比/i.test(text)
+    ) {
+      const updated = applyOntologyLens(state, 'audit');
+      return attachReply(
+        updated,
+        `Switched Ontology to the Maintenance Chain lens (${updated.entityTypes.length} entity types, ${updated.relationTypes.length} relations) isolating Lamp #07, #WO-612 closure gaps, and Wall Relay Cabinet R-04.`,
+        {
+          pageUpdate: { stage: 'ontology', summary: 'Switched lens to Maintenance Chain' },
+          actions: [
+            { id: `ACT-${nextSeq}-g`, label: 'View on Graph →', actionType: 'goto_stage', payload: 'studio' },
+          ],
+        },
+      );
+    }
+
+    if (/\b(socio|balanced|default|reset|original)\b|综合|默认|恢复|重置/i.test(text)) {
+      const updated = applyOntologyLens(state, 'balanced');
+      return attachReply(
+        updated,
+        'Restored the Socio-Technical lens balancing infrastructure assets, municipal records, field faults, and lived nighttime mobility.',
+        {
+          pageUpdate: { stage: 'ontology', summary: 'Switched lens to Socio-Technical' },
+        },
+      );
+    }
+
+    if (
+      /\b(angle|new lens|custom|dimension|add|create|propose|trust|govern|policy|acoustic|spatial|reframe)\b|新视角|维度|加一个|新增|信任|治理|另一个角度|重构/i.test(
+        text,
+      )
+    ) {
+      const dim = buildCustomDimensionFromPrompt(text);
+      const addedEt = addEntityType(state, dim.entityName, dim.color, dim.entityDesc);
+      let updated = addedEt.state;
+      const newEtId = updated.entityTypes.at(-1)?.id;
+      const anchorEtId = updated.entityTypes[0]?.id;
+      if (!addedEt.error && newEtId && anchorEtId && newEtId !== anchorEtId) {
+        const addedRel = addRelationType(
+          updated,
+          dim.relationName,
+          anchorEtId,
+          newEtId,
+          dim.relationDesc,
+        );
+        if (!addedRel.error) updated = addedRel.state;
+      }
+      return attachReply(
+        updated,
+        addedEt.error
+          ? `"${dim.entityName}" is already part of your active custom Ontology.`
+          : `Added "${dim.entityName}" and relation "${dim.relationName.toLowerCase()}" to your Ontology (v${updated.schemaVersion}) so you can explore this angle across your ${updated.slices.filter((s) => s.focused).length} Curate slices.`,
+        {
+          pageUpdate: {
+            stage: 'ontology',
+            summary: addedEt.error
+              ? `Ontology already includes ${dim.entityName}`
+              : `Added "${dim.entityName}" + "${dim.relationName.toLowerCase()}" (v${updated.schemaVersion})`,
+          },
+          actions: [
+            { id: `ACT-${nextSeq}-b`, label: 'Reset to Socio-Technical', actionType: 'apply_lens', payload: 'balanced' },
+            { id: `ACT-${nextSeq}-g`, label: 'Open Graph →', actionType: 'goto_stage', payload: 'studio' },
+          ],
+        },
+      );
+    }
+  }
+
+  // 5. Stage 03 (Graph) Live Page Mutations
   const fullGraph = deriveKnowledgeGraph(state, true);
+
+  if (state.stage === 'studio') {
+    if (/\b(clear|reset|show all|unfilter|all links)\b|取消高亮|显示全部|全部关系|恢复/i.test(text)) {
+      const updated: StudioState = { ...state, graphCanvasFilter: null };
+      return attachReply(
+        updated,
+        `Cleared subgraph highlight—all ${fullGraph.nodes.length} entities and ${fullGraph.edges.length} links are now visible at full prominence.`,
+        {
+          pageUpdate: { stage: 'studio', summary: 'Cleared subgraph highlight' },
+        },
+      );
+    }
+
+    if (/\b(tensions?|hypothes(?:is|es)|dashed|contradict\w*|conflicts?)\b|冲突|假设|虚线|矛盾/i.test(text)) {
+      const targetEdge =
+        fullGraph.edges.find((e) => e.id === 'REL-05') ??
+        fullGraph.edges.find((e) => e.trustTier === 'high_stakes' || e.status === 'suggested');
+      const updated: StudioState = {
+        ...state,
+        graphCanvasFilter: { kind: 'edgeNature', nature: 'hypothesis' },
+        selectedGraphItemId: targetEdge?.id ?? state.selectedGraphItemId,
+      };
+      const tensionCount = fullGraph.edges.filter(
+        (e) => e.trustTier === 'high_stakes' || e.status === 'suggested' || e.relationName.includes('CONTRADICT'),
+      ).length;
+      return attachReply(
+        updated,
+        `Highlighted the ${tensionCount} Tension / Hypothesis links (dashed amber) on the graph and opened ${targetEdge ? `"${targetEdge.fromName} ${targetEdge.relationLabel} ${targetEdge.toName}"` : 'the primary tension'} in the Evidence Dossier.`,
+        {
+          pageUpdate: { stage: 'studio', summary: 'Highlighted Tension / Hypothesis subgraph' },
+        },
+      );
+    }
+
+    if (/\b(observed|solid|factual|baseline)\b|已观察|实线|事实/i.test(text)) {
+      const updated: StudioState = {
+        ...state,
+        graphCanvasFilter: { kind: 'edgeNature', nature: 'observed' },
+      };
+      return attachReply(
+        updated,
+        'Highlighted directly Observed (solid blue) links on the graph and dimmed unresolved hypotheses.',
+        {
+          pageUpdate: { stage: 'studio', summary: 'Highlighted Observed links on Graph' },
+        },
+      );
+    }
+
+    const graphModMatch: SourceModality | null =
+      /\b(videos?|clips?)\b|视频/i.test(text)
+        ? 'video'
+        : /\b(audio|recordings?|sounds?)\b|音频|录音/i.test(text)
+        ? 'audio'
+        : /\b(photos?|images?|pictures?)\b|照片|图片/i.test(text)
+        ? 'image'
+        : /\b(docs?|documents?|pdfs?|logs?)\b|文档|记录/i.test(text)
+        ? 'document'
+        : null;
+
+    if (graphModMatch) {
+      const modLabel =
+        graphModMatch === 'document'
+          ? 'Documents'
+          : graphModMatch === 'audio'
+          ? 'Audio'
+          : graphModMatch === 'image'
+          ? 'Photos'
+          : 'Video';
+      const updated: StudioState = {
+        ...state,
+        graphCanvasFilter: { kind: 'modality', modality: graphModMatch },
+      };
+      return attachReply(
+        updated,
+        `Highlighted all entities and links backed by ${modLabel} evidence on the graph.`,
+        {
+          pageUpdate: { stage: 'studio', summary: `Highlighted ${modLabel} evidence subgraph` },
+        },
+      );
+    }
+
+    // Switch lens while watching the live Graph
+    if (/\b(maintenance lens|maintenance chain)\b|维修链路/i.test(text)) {
+      const updated = { ...applyOntologyLens(state, 'audit'), stage: 'studio' as StageId, graphCanvasFilter: null };
+      const nextG = deriveKnowledgeGraph(updated, true);
+      return attachReply(
+        updated,
+        `Reframed the live Graph through the Maintenance Chain lens (${nextG.nodes.length} entities, ${nextG.edges.length} links).`,
+        {
+          pageUpdate: { stage: 'studio', summary: 'Reframed Graph via Maintenance Chain lens' },
+        },
+      );
+    }
+
+    if (/\b(safety lens|safety & perception|perception lens)\b|安全感知/i.test(text)) {
+      const updated = { ...applyOntologyLens(state, 'safety'), stage: 'studio' as StageId, graphCanvasFilter: null };
+      const nextG = deriveKnowledgeGraph(updated, true);
+      return attachReply(
+        updated,
+        `Reframed the live Graph through the Safety & Perception lens (${nextG.nodes.length} entities, ${nextG.edges.length} links).`,
+        {
+          pageUpdate: { stage: 'studio', summary: 'Reframed Graph via Safety & Perception lens' },
+        },
+      );
+    }
+
+    // Focus a specific entity or link live on the Graph & Dossier
+    const nodeTargetMap: ReadonlyArray<{ re: RegExp; id: string }> = [
+      { re: /r-04|relay|cabinet|继电器/i, id: 'node-relay-r04' },
+      { re: /lamp\s*#?07|lamp 07|路灯|7号灯/i, id: 'node-lamp-07' },
+      { re: /wo-612|work order|ticket|工单/i, id: 'node-wo-612' },
+      { re: /resident lin|lin|居民|林/i, id: 'node-lin' },
+      { re: /south street|south st|南街/i, id: 'node-south-street' },
+      { re: /east alley|东巷/i, id: 'node-east-alley' },
+      { re: /blackout|darkness|dark|漆黑|停电|未亮/i, id: 'node-blackout' },
+    ];
+    for (const entry of nodeTargetMap) {
+      if (entry.re.test(text)) {
+        const matchedNode = fullGraph.nodes.find((n) => n.id === entry.id);
+        if (matchedNode) {
+          const updated: StudioState = {
+            ...state,
+            selectedGraphItemId: matchedNode.id,
+            graphCanvasFilter: null,
+          };
+          const relCount = fullGraph.edges.filter(
+            (e) => e.fromNodeId === matchedNode.id || e.toNodeId === matchedNode.id,
+          ).length;
+          return attachReply(
+            updated,
+            `Focused "${matchedNode.name}" (${matchedNode.entityTypeName}) on the graph and opened its ${matchedNode.sliceIds.length} backing slices and ${relCount} connections in the Evidence Dossier.`,
+            {
+              pageUpdate: { stage: 'studio', summary: `Focused ${matchedNode.name} on Graph & Dossier` },
+            },
+          );
+        }
+      }
+    }
+
+    // Explain / inspect currently selected graph item
+    if (/\b(explain|why|selected|this|current|refine|trust|confidence)\b|解释|为什么|这个|当前|可信/i.test(text)) {
+      const selEdge = fullGraph.edges.find((e) => e.id === state.selectedGraphItemId);
+      const selNode = fullGraph.nodes.find((n) => n.id === state.selectedGraphItemId);
+      if (selEdge) {
+        return attachReply(
+          state,
+          `"${selEdge.fromName} ${selEdge.relationLabel} ${selEdge.toName}" is grounded in ${selEdge.sliceIds.length} slices across ${selEdge.sourceIds.length} sources (${Math.round(selEdge.confidence * 100)}% model confidence). ${selEdge.evidenceNote}`,
+        );
+      }
+      if (selNode) {
+        const rels = fullGraph.edges.filter(
+          (e) => e.fromNodeId === selNode.id || e.toNodeId === selNode.id,
+        );
+        return attachReply(
+          state,
+          `"${selNode.name}" (${selNode.entityTypeName}) appears across ${selNode.sourceIds.length} sources (${selNode.modalities.join(', ')}) and connects to ${rels.length} ${rels.length === 1 ? 'relation' : 'relations'} on the graph.`,
+        );
+      }
+    }
+  }
+
+  // Fallback to FieldnotesAgentService conversational reply
+  const verifiedGraph = deriveKnowledgeGraph(state, false);
   const pendingLeads = fullGraph.edges.filter((e) => e.status === 'suggested');
 
   const { replyText, actions } = agent.replyToInvestigator({
@@ -1249,17 +1905,5 @@ export function sendAgentMessage(
     seq: nextSeq,
   });
 
-  const agentMsg: AgentMessage = {
-    id: `MSG-${nextSeq + 1}`,
-    role: 'agent',
-    timestamp,
-    text: replyText,
-    actions,
-  };
-
-  return {
-    ...state,
-    seq: nextSeq + 2,
-    agentMessages: [...state.agentMessages, userMsg, agentMsg],
-  };
+  return attachReply(state, replyText, { actions });
 }
