@@ -1,0 +1,412 @@
+import { and, eq, inArray } from 'drizzle-orm';
+import {
+  Router,
+  type NextFunction,
+  type Request,
+  type RequestHandler,
+  type Response,
+} from 'express';
+import type {
+  ActivateProjectResponse,
+  BootstrapResponse,
+  CreateProjectResponse,
+  DataSlice,
+  DeleteProjectResponse,
+  HealthResponse,
+  ListProjectsResponse,
+  ProjectExportBundle,
+  StudioState,
+  WorkspaceResponse,
+} from '../../src/domain/apiTypes';
+import { schema, type AppDatabase, type DatabaseContext } from '../db/client';
+import { seedCase04IfEmpty } from '../db/seedCase04';
+import {
+  activateProject,
+  createBlankProject,
+  deleteProject,
+  exportProjectBundle,
+  getActiveProjectId,
+  hydrateWorkspaceState,
+  listProjects,
+} from '../db/workspaceHydrator';
+import type { ManageableModelRouter } from '../providers/modelRouter';
+import type { BlobStorageAdapter } from '../storage/blobStorage';
+
+export class HttpRequestError extends Error {
+  public readonly statusCode: number;
+  public readonly code: string;
+
+  constructor(statusCode: number, code: string, message: string) {
+    super(message);
+    this.name = 'HttpRequestError';
+    this.statusCode = statusCode;
+    this.code = code;
+  }
+}
+
+export function asyncHandler(
+  fn: (req: Request, res: Response, next: NextFunction) => Promise<unknown>,
+): RequestHandler {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    void Promise.resolve(fn(req, res, next)).catch(next);
+  };
+}
+
+export function sanitizeDownloadFilename(raw: string, fallback: string): string {
+  const collapsed = raw
+    .slice(0, 240)
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/-+/g, '-')
+    .slice(0, 80);
+  let start = 0;
+  while (start < collapsed.length && collapsed.charCodeAt(start) === 45) {
+    start += 1;
+  }
+  let end = collapsed.length;
+  while (end > start && collapsed.charCodeAt(end - 1) === 45) {
+    end -= 1;
+  }
+  return collapsed.slice(start, end) || fallback;
+}
+
+const CASE04_SEED_SLICE_ID_RE = /^SLC-(?:0[1-9]|1[0-4])$/;
+const CASE04_SEED_SOURCE_ID_RE = /^SRC-0[1-7]$/;
+
+export function isCase04SeedSlice(workspace: StudioState, slice: DataSlice): boolean {
+  return (
+    Boolean(workspace.isCase04Seed) &&
+    CASE04_SEED_SLICE_ID_RE.test(slice.id) &&
+    CASE04_SEED_SOURCE_ID_RE.test(slice.sourceId)
+  );
+}
+
+/**
+ * Enriches non-Case-04 uploaded/note slices with granular `anchorKind`, `pageNo`,
+ * and `structuredPayload` from `source_anchors` while leaving Case #04 seed slices
+ * (`SLC-01..14`) 100% untouched for exact baseline parity and `<10ms` lens switches.
+ */
+export async function enrichWorkspaceNonSeedSlices(
+  db: AppDatabase,
+  workspace: StudioState,
+): Promise<StudioState> {
+  if (workspace.slices.length === 0) {
+    return workspace;
+  }
+
+  const nonSeedSlices = workspace.slices.filter(
+    (sl) => !isCase04SeedSlice(workspace, sl),
+  );
+  if (nonSeedSlices.length === 0) {
+    return workspace;
+  }
+
+  const projectId = workspace.projectId;
+  if (!projectId) {
+    return workspace;
+  }
+
+  const anchorIds = Array.from(
+    new Set(nonSeedSlices.map((sl) => sl.anchorId).filter(Boolean)),
+  );
+  if (anchorIds.length === 0) {
+    return workspace;
+  }
+
+  const anchorRows = await db
+    .select({
+      id: schema.sourceAnchors.id,
+      anchorKind: schema.sourceAnchors.anchorKind,
+      pageNo: schema.sourceAnchors.pageNo,
+      structuredPayloadJson: schema.sourceAnchors.structuredPayloadJson,
+    })
+    .from(schema.sourceAnchors)
+    .where(
+      and(
+        eq(schema.sourceAnchors.projectId, projectId),
+        inArray(schema.sourceAnchors.id, anchorIds),
+      ),
+    );
+
+  if (anchorRows.length === 0) {
+    return workspace;
+  }
+
+  const anchorMap = new Map(anchorRows.map((row) => [row.id, row]));
+
+  const enrichedSlices: DataSlice[] = workspace.slices.map((sl) => {
+    if (isCase04SeedSlice(workspace, sl)) {
+      return sl;
+    }
+    const anchor = anchorMap.get(sl.anchorId);
+    if (!anchor) {
+      return sl;
+    }
+    const hasStructured =
+      anchor.structuredPayloadJson !== null &&
+      anchor.structuredPayloadJson !== undefined &&
+      Object.keys(anchor.structuredPayloadJson).length > 0;
+
+    return {
+      ...sl,
+      anchorKind: anchor.anchorKind,
+      ...(anchor.pageNo !== null && anchor.pageNo !== undefined
+        ? { pageNo: anchor.pageNo }
+        : {}),
+      ...(hasStructured ? { structuredPayload: anchor.structuredPayloadJson } : {}),
+    };
+  });
+
+  return {
+    ...workspace,
+    slices: enrichedSlices,
+  };
+}
+
+export async function hydrateEnrichedWorkspace(
+  db: AppDatabase,
+  projectId: string,
+): Promise<StudioState> {
+  const raw = await hydrateWorkspaceState(db, projectId);
+  return enrichWorkspaceNonSeedSlices(db, raw);
+}
+
+export function enrichExportBundleNonSeedSlices(
+  bundle: ProjectExportBundle,
+): ProjectExportBundle {
+  if (bundle.slices.length === 0) {
+    return bundle;
+  }
+
+  const nonSeedExist = bundle.slices.some(
+    (sl) => !isCase04SeedSlice(bundle.workspace, sl),
+  );
+  if (!nonSeedExist) {
+    return bundle;
+  }
+
+  const anchorMap = new Map(bundle.sourceAnchors.map((a) => [a.id, a]));
+  const mapSlice = (sl: DataSlice): DataSlice => {
+    if (isCase04SeedSlice(bundle.workspace, sl)) {
+      return sl;
+    }
+    const anchor = anchorMap.get(sl.anchorId);
+    if (!anchor) {
+      return sl;
+    }
+    const hasStructured =
+      anchor.structuredPayload !== null &&
+      anchor.structuredPayload !== undefined &&
+      Object.keys(anchor.structuredPayload).length > 0;
+    return {
+      ...sl,
+      anchorKind: anchor.anchorKind,
+      ...(anchor.pageNo !== null && anchor.pageNo !== undefined
+        ? { pageNo: anchor.pageNo }
+        : {}),
+      ...(hasStructured ? { structuredPayload: anchor.structuredPayload } : {}),
+    };
+  };
+
+  const enrichedSlices = bundle.slices.map(mapSlice);
+  const enrichedWorkspace: StudioState = {
+    ...bundle.workspace,
+    slices: bundle.workspace.slices.map(mapSlice),
+  };
+  const enrichedSnapshot: StudioState = {
+    ...bundle.workspaceSnapshot,
+    slices: bundle.workspaceSnapshot.slices.map(mapSlice),
+  };
+
+  return {
+    ...bundle,
+    slices: enrichedSlices,
+    workspace: enrichedWorkspace,
+    workspaceSnapshot: enrichedSnapshot,
+  };
+}
+
+async function ensureActiveProjectId(db: AppDatabase): Promise<string> {
+  const currentActive = await getActiveProjectId(db);
+  if (currentActive) {
+    return currentActive;
+  }
+  const existing = await listProjects(db);
+  if (existing.length > 0) {
+    const activated = await activateProject(db, existing[0].id);
+    return activated.activeProjectId;
+  }
+  const seeded = await seedCase04IfEmpty(db);
+  return seeded.projectId;
+}
+
+export interface ProjectsRouterDeps {
+  dbCtx: DatabaseContext;
+  blobStorage: BlobStorageAdapter;
+  modelRouter: ManageableModelRouter;
+}
+
+export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
+  const router = Router();
+  const { dbCtx, blobStorage, modelRouter } = deps;
+  const db = dbCtx.db;
+
+  router.get(
+    '/health',
+    asyncHandler(async (_req, res) => {
+      const [activeProjectId, fastConfigured, deepConfigured] =
+        await Promise.all([
+          ensureActiveProjectId(db),
+          modelRouter.isSlotConfigured('fast_extract'),
+          modelRouter.isSlotConfigured('deep_reasoning'),
+        ]);
+      const payload: HealthResponse = {
+        ok: true,
+        storageMode: dbCtx.storageMode,
+        blobMode: blobStorage.mode,
+        activeProjectId,
+        modelConfigured: fastConfigured && deepConfigured,
+      };
+      res.status(200).json(payload);
+    }),
+  );
+
+  router.get(
+    '/bootstrap',
+    asyncHandler(async (_req, res) => {
+      const activeProjectId = await ensureActiveProjectId(db);
+      const [projects, workspace, modelStatus] = await Promise.all([
+        listProjects(db),
+        hydrateEnrichedWorkspace(db, activeProjectId),
+        modelRouter.getOnboardingStatus(),
+      ]);
+      const payload: BootstrapResponse = {
+        projects,
+        activeProjectId,
+        workspace,
+        modelStatus,
+      };
+      res.status(200).json(payload);
+    }),
+  );
+
+  router.get(
+    '/projects',
+    asyncHandler(async (_req, res) => {
+      const activeProjectId = await ensureActiveProjectId(db);
+      const projects = await listProjects(db);
+      const payload: ListProjectsResponse = {
+        projects,
+        activeProjectId,
+      };
+      res.status(200).json(payload);
+    }),
+  );
+
+  router.post(
+    '/projects',
+    asyncHandler(async (req, res) => {
+      const rawBody: unknown = req.body;
+      if (
+        rawBody !== undefined &&
+        rawBody !== null &&
+        (typeof rawBody !== 'object' || Array.isArray(rawBody))
+      ) {
+        throw new HttpRequestError(
+          400,
+          'BAD_REQUEST',
+          'Request body must be a JSON object.',
+        );
+      }
+      const bodyObj = (rawBody ?? {}) as Record<string, unknown>;
+      if (bodyObj.title !== undefined && typeof bodyObj.title !== 'string') {
+        throw new HttpRequestError(
+          400,
+          'BAD_REQUEST',
+          'Project "title" must be a string.',
+        );
+      }
+      if (
+        bodyObj.description !== undefined &&
+        bodyObj.description !== null &&
+        typeof bodyObj.description !== 'string'
+      ) {
+        throw new HttpRequestError(
+          400,
+          'BAD_REQUEST',
+          'Project "description" must be a string.',
+        );
+      }
+
+      const created = await createBlankProject(db, {
+        title: typeof bodyObj.title === 'string' ? bodyObj.title : '',
+        description:
+          typeof bodyObj.description === 'string' ? bodyObj.description : undefined,
+      });
+      const workspace = await enrichWorkspaceNonSeedSlices(db, created.workspace);
+      const payload: CreateProjectResponse = {
+        project: created.project,
+        workspace,
+      };
+      res.status(201).json(payload);
+    }),
+  );
+
+  router.post(
+    '/projects/:projectId/activate',
+    asyncHandler(async (req, res) => {
+      const { projectId } = req.params;
+      const activated = await activateProject(db, projectId);
+      const workspace = await enrichWorkspaceNonSeedSlices(db, activated.workspace);
+      const payload: ActivateProjectResponse = {
+        activeProjectId: activated.activeProjectId,
+        workspace,
+      };
+      res.status(200).json(payload);
+    }),
+  );
+
+  router.delete(
+    '/projects/:projectId',
+    asyncHandler(async (req, res) => {
+      const { projectId } = req.params;
+      const deleted = await deleteProject(db, blobStorage, projectId);
+      const workspace = await enrichWorkspaceNonSeedSlices(db, deleted.workspace);
+      const payload: DeleteProjectResponse = {
+        ok: true,
+        activeProjectId: deleted.activeProjectId,
+        workspace,
+      };
+      res.status(200).json(payload);
+    }),
+  );
+
+  router.get(
+    '/projects/:projectId/workspace',
+    asyncHandler(async (req, res) => {
+      const { projectId } = req.params;
+      const workspace = await hydrateEnrichedWorkspace(db, projectId);
+      const payload: WorkspaceResponse = { workspace };
+      res.status(200).json(payload);
+    }),
+  );
+
+  router.get(
+    '/projects/:projectId/export',
+    asyncHandler(async (req, res) => {
+      const { projectId } = req.params;
+      const rawBundle = await exportProjectBundle(db, projectId);
+      const bundle = enrichExportBundleNonSeedSlices(rawBundle);
+      const filename = `${sanitizeDownloadFilename(
+        bundle.project.title || projectId,
+        'fieldnotes-project',
+      )}-backup.json`;
+
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.status(200).send(JSON.stringify(bundle, null, 2));
+    }),
+  );
+
+  return router;
+}

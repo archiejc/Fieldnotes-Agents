@@ -1,4 +1,9 @@
 import {
+  CASE_04_INITIAL_NODES,
+  CASE_04_LENSES,
+  CASE_04_PROJECT_ID,
+  CASE_04_THEMES,
+  CASE_DOSSIER_TITLE,
   INITIAL_AGENT_MESSAGES,
   INITIAL_MENTIONS,
   INITIAL_RELATIONS,
@@ -10,15 +15,20 @@ import {
   type AgentActionChip,
   type AgentMessage,
   type ArtifactKind,
+  type CanonicalNodeMeta,
   type DataSlice,
+  type DeliverableKind,
+  type EdgeNature,
   type EntityColorKey,
   type EntityMention,
   type GraphCanvasFilter,
   type OntologyEntityType,
+  type OntologyLensConfig,
   type OntologyLensId,
   type OntologyRelationType,
   type PageUpdateNotice,
   type ProjectSource,
+  type ProjectThemeItem,
   type RelationTriple,
   type SliceFocusThemeId,
   type SourceModality,
@@ -42,15 +52,32 @@ import {
 export type {
   ArtifactSection,
   CanonicalGraphNode,
+  CanonicalNodeMeta,
+  DeliverableKind,
   DerivedGraphEdge,
   DerivedKnowledgeGraph,
+  EdgeNature,
   EvidenceGapAction,
   FieldnotesAgentService,
   GeneratedArtifact,
+  OntologyLensConfig,
+  ProjectThemeItem,
   StageNudge,
 };
 
+function isPresetOntologyLensId(id: string | null | undefined): id is OntologyLensId {
+  return id === 'balanced' || id === 'safety' || id === 'audit';
+}
+
+function isPresetSliceFocusThemeId(id: string | null | undefined): id is SliceFocusThemeId {
+  return id === 'all' || id === 'contradiction' || id === 'mobility' || id === 'hardware';
+}
+
 export interface StudioState {
+  projectId?: string;
+  projectTitle?: string;
+  caseDossierTitle?: string;
+  isCase04Seed?: boolean;
   stage: StageId;
   sourcesSubPage: SourcesSubPageId;
   highlightedSliceId: string | null;
@@ -60,12 +87,17 @@ export interface StudioState {
   curateModalityFilter: SourceModality | null;
   curateSignalFilterId: string | null;
   activeSliceTheme: SliceFocusThemeId;
+  activeThemeSlug?: string;
+  projectThemes?: ProjectThemeItem[];
   sourcesSidebarCollapsed: boolean;
   ontologyColdStart: boolean;
   activeLens: OntologyLensId | 'custom';
+  activeLensId?: string | null;
+  lenses?: OntologyLensConfig[];
   schemaVersion: number;
   entityTypes: OntologyEntityType[];
   relationTypes: OntologyRelationType[];
+  canonicalNodes?: CanonicalNodeMeta[];
   mentions: EntityMention[];
   relations: RelationTriple[];
   selectedGraphItemId: string | null;
@@ -74,6 +106,8 @@ export interface StudioState {
   activeArtifactKind: ArtifactKind;
   customSynthesisPrompt: string;
   generatedArtifact: GeneratedArtifact | null;
+  latestArtifact?: GeneratedArtifact | null;
+  artifactHistory?: GeneratedArtifact[];
   dismissedNudgeIds: string[];
   agentMessages: AgentMessage[];
   agentDrawerOpen: boolean;
@@ -97,14 +131,16 @@ function withSyncedArtifact(
   state: StudioState,
   agent: FieldnotesAgentService = simulatedAgentService,
 ): StudioState {
+  const generatedArtifact = generateArtifactFromKG(
+    state,
+    state.activeArtifactKind,
+    state.customSynthesisPrompt,
+    agent,
+  );
   return {
     ...state,
-    generatedArtifact: generateArtifactFromKG(
-      state,
-      state.activeArtifactKind,
-      state.customSynthesisPrompt,
-      agent,
-    ),
+    generatedArtifact,
+    latestArtifact: generatedArtifact,
   };
 }
 
@@ -113,6 +149,10 @@ export function createInitialStudioState(
 ): StudioState {
   const baseLens = ONTOLOGY_LENSES.balanced;
   const initial: StudioState = {
+    projectId: CASE_04_PROJECT_ID,
+    projectTitle: CASE_DOSSIER_TITLE,
+    caseDossierTitle: CASE_DOSSIER_TITLE,
+    isCase04Seed: true,
     stage: 'sources',
     sourcesSubPage: 'curation',
     highlightedSliceId: null,
@@ -122,12 +162,24 @@ export function createInitialStudioState(
     curateModalityFilter: null,
     curateSignalFilterId: null,
     activeSliceTheme: 'all',
+    activeThemeSlug: 'all',
+    projectThemes: CASE_04_THEMES.map((t) => ({ ...t })),
     sourcesSidebarCollapsed: false,
     ontologyColdStart: false,
     activeLens: 'balanced',
+    activeLensId: 'balanced',
+    lenses: CASE_04_LENSES.map((l) => ({
+      ...l,
+      entityTypes: [...l.entityTypes],
+      relationTypes: [...l.relationTypes],
+    })),
     schemaVersion: 1,
     entityTypes: [...baseLens.entityTypes],
     relationTypes: [...baseLens.relationTypes],
+    canonicalNodes: CASE_04_INITIAL_NODES.map((n) => ({
+      ...n,
+      aliases: n.aliases ? [...n.aliases] : undefined,
+    })),
     mentions: [...INITIAL_MENTIONS],
     relations: [...INITIAL_RELATIONS],
     selectedGraphItemId: 'REL-05',
@@ -136,6 +188,8 @@ export function createInitialStudioState(
     activeArtifactKind: 'framework',
     customSynthesisPrompt: '',
     generatedArtifact: null,
+    latestArtifact: null,
+    artifactHistory: [],
     dismissedNudgeIds: [],
     agentMessages: [...INITIAL_AGENT_MESSAGES],
     agentDrawerOpen: false,
@@ -143,7 +197,11 @@ export function createInitialStudioState(
     notice: '',
     seq: 100,
   };
-  return withSyncedArtifact(initial, agent);
+  const synced = withSyncedArtifact(initial, agent);
+  return {
+    ...synced,
+    artifactHistory: synced.generatedArtifact ? [synced.generatedArtifact] : [],
+  };
 }
 
 export function toggleSourceInclusion(state: StudioState, sourceId: string): StudioState {
@@ -168,7 +226,7 @@ export interface CurateFilterPatch {
   sourceFilterId?: string | null;
   modalityFilter?: SourceModality | null;
   signalFilterId?: string | null;
-  themeFilter?: SliceFocusThemeId;
+  themeFilter?: SliceFocusThemeId | string;
 }
 
 /**
@@ -186,8 +244,23 @@ export function applyCurateFilters(
     patch.modalityFilter !== undefined ? patch.modalityFilter : state.curateModalityFilter;
   const nextSignalId =
     patch.signalFilterId !== undefined ? patch.signalFilterId : state.curateSignalFilterId;
-  const nextTheme =
-    patch.themeFilter !== undefined ? patch.themeFilter : state.activeSliceTheme;
+  const fallbackThemeSlug =
+    state.activeThemeSlug !== undefined
+      ? isPresetSliceFocusThemeId(state.activeThemeSlug) &&
+        state.activeThemeSlug !== state.activeSliceTheme
+        ? state.activeSliceTheme
+        : state.activeThemeSlug
+      : state.activeSliceTheme;
+  const rawThemeSlug =
+    patch.themeFilter !== undefined ? patch.themeFilter : fallbackThemeSlug;
+  const matchedTheme =
+    rawThemeSlug !== 'all'
+      ? state.projectThemes?.find((t) => t.slug === rawThemeSlug || t.id === rawThemeSlug)
+      : undefined;
+  const nextThemeSlug = matchedTheme ? matchedTheme.slug : rawThemeSlug;
+  const nextSliceTheme: SliceFocusThemeId = isPresetSliceFocusThemeId(nextThemeSlug)
+    ? nextThemeSlug
+    : 'all';
 
   const sourceMap = new Map(state.sources.map((s) => [s.id, s]));
 
@@ -219,7 +292,13 @@ export function applyCurateFilters(
     const matchesSource = !nextSourceId || sl.sourceId === nextSourceId;
     const matchesModality = !nextModality || src?.modality === nextModality;
     const matchesSignal = !signalSliceIdSet || signalSliceIdSet.has(sl.id);
-    const matchesTheme = nextTheme === 'all' || sl.themes.includes(nextTheme);
+    const matchesTheme =
+      nextThemeSlug === 'all' ||
+      sl.themes.includes(nextThemeSlug) ||
+      sl.themes.includes(rawThemeSlug) ||
+      (matchedTheme
+        ? sl.themes.includes(matchedTheme.slug) || sl.themes.includes(matchedTheme.id)
+        : false);
     return {
       ...sl,
       focused: matchesSource && matchesModality && matchesSignal && matchesTheme,
@@ -232,14 +311,15 @@ export function applyCurateFilters(
     nextSourceId !== null ||
     nextModality !== null ||
     nextSignalId !== null ||
-    nextTheme !== 'all';
+    nextThemeSlug !== 'all';
 
   return withSyncedArtifact({
     ...state,
     sourceFilterId: nextSourceId,
     curateModalityFilter: nextModality,
     curateSignalFilterId: nextSignalId,
-    activeSliceTheme: nextTheme,
+    activeSliceTheme: nextSliceTheme,
+    activeThemeSlug: nextThemeSlug,
     highlightedSliceId: null,
     slices,
     sources,
@@ -269,6 +349,7 @@ export function focusAllSources(state: StudioState, focused: boolean): StudioSta
     curateModalityFilter: null,
     curateSignalFilterId: null,
     activeSliceTheme: 'all',
+    activeThemeSlug: 'all',
     notice: focused
       ? 'All preprocessed slices selected for focus.'
       : 'Cleared slice focus selection.',
@@ -293,18 +374,30 @@ export function toggleSliceFocus(state: StudioState, sliceId: string): StudioSta
 
 export function applySliceFocusCluster(
   state: StudioState,
-  themeId: SliceFocusThemeId,
+  themeId: SliceFocusThemeId | string,
 ): StudioState {
+  const matchedProjectTheme =
+    themeId !== 'all'
+      ? state.projectThemes?.find((t) => t.slug === themeId || t.id === themeId)
+      : undefined;
+  const themeMeta =
+    matchedProjectTheme ?? SLICE_FOCUS_THEMES.find((t) => t.id === themeId);
+  const resolvedSlug = matchedProjectTheme ? matchedProjectTheme.slug : themeId;
   const slices = state.slices.map((sl) => ({
     ...sl,
-    focused: themeId === 'all' ? true : sl.themes.includes(themeId),
+    focused:
+      resolvedSlug === 'all'
+        ? true
+        : sl.themes.includes(resolvedSlug) ||
+          sl.themes.includes(themeId) ||
+          (matchedProjectTheme ? sl.themes.includes(matchedProjectTheme.id) : false),
   }));
   const sources = syncSourcesWithSlices(state.sources, slices);
   const focusedCount = slices.filter((sl) => sl.focused).length;
-  const themeMeta = SLICE_FOCUS_THEMES.find((t) => t.id === themeId);
   return withSyncedArtifact({
     ...state,
-    activeSliceTheme: themeId,
+    activeSliceTheme: isPresetSliceFocusThemeId(resolvedSlug) ? resolvedSlug : 'all',
+    activeThemeSlug: resolvedSlug,
     sourceFilterId: null,
     curateModalityFilter: null,
     curateSignalFilterId: null,
@@ -329,6 +422,7 @@ export function applySliceIdsFocus(
   return withSyncedArtifact({
     ...state,
     activeSliceTheme: 'all',
+    activeThemeSlug: 'all',
     curateModalityFilter: null,
     curateSignalFilterId: null,
     slices,
@@ -442,6 +536,7 @@ export function addPresetSource(
       ? preset.relations[0]?.id ?? state.selectedGraphItemId
       : state.selectedGraphItemId,
     activeSliceTheme: 'all',
+    activeThemeSlug: 'all',
     stage: stayInStudio ? 'studio' : 'sources',
     addSourceModalOpen: false,
     notice: `Curated ${preset.source.title} into ${preset.slices.length} new slice(s)${
@@ -629,6 +724,7 @@ export function addCustomNoteSource(
       curateSignalFilterId: null,
       highlightedSliceId: newSlice.id,
       activeSliceTheme: 'all',
+      activeThemeSlug: 'all',
       stage: 'sources',
       addSourceModalOpen: false,
       notice: `Curated "${cleanTitle}" into slice ${newSlice.id}.`,
@@ -640,6 +736,7 @@ export function resetToColdStart(state: StudioState): StudioState {
   return withSyncedArtifact({
     ...state,
     ontologyColdStart: true,
+    activeLensId: null,
     entityTypes: [],
     relationTypes: [],
     notice:
@@ -647,12 +744,22 @@ export function resetToColdStart(state: StudioState): StudioState {
   });
 }
 
-export function applyOntologyLens(state: StudioState, lensId: OntologyLensId): StudioState {
-  const lens = ONTOLOGY_LENSES[lensId];
+export function applyOntologyLens(
+  state: StudioState,
+  lensId: OntologyLensId | string,
+): StudioState {
+  const dynamicLens = state.lenses?.find((l) => l.id === lensId || l.slug === lensId);
+  const presetLens = isPresetOntologyLensId(lensId) ? ONTOLOGY_LENSES[lensId] : undefined;
+  const lens = dynamicLens ?? presetLens;
+  if (!lens) {
+    return state;
+  }
+  const resolvedSlug = dynamicLens?.slug ?? dynamicLens?.id ?? lensId;
   return withSyncedArtifact({
     ...state,
     ontologyColdStart: false,
-    activeLens: lensId,
+    activeLens: isPresetOntologyLensId(resolvedSlug) ? resolvedSlug : 'custom',
+    activeLensId: resolvedSlug,
     schemaVersion: state.schemaVersion + 1,
     entityTypes: [...lens.entityTypes],
     relationTypes: [...lens.relationTypes],
@@ -689,6 +796,7 @@ export function addEntityType(
       seq: nextSeq,
       ontologyColdStart: false,
       activeLens: 'custom',
+      activeLensId: 'custom',
       schemaVersion: state.schemaVersion + 1,
       entityTypes: [...state.entityTypes, newType],
       notice: `Added entity type "${trimmed}" to Ontology v${state.schemaVersion + 1}.`,
@@ -700,6 +808,7 @@ export function removeEntityType(state: StudioState, entityTypeId: string): Stud
   return withSyncedArtifact({
     ...state,
     activeLens: 'custom',
+    activeLensId: 'custom',
     schemaVersion: state.schemaVersion + 1,
     entityTypes: state.entityTypes.filter((t) => t.id !== entityTypeId),
     relationTypes: state.relationTypes.filter(
@@ -744,6 +853,7 @@ export function addRelationType(
       seq: nextSeq,
       ontologyColdStart: false,
       activeLens: 'custom',
+      activeLensId: 'custom',
       schemaVersion: state.schemaVersion + 1,
       relationTypes: [...state.relationTypes, newRel],
       notice: `Added relation "${formattedName}" to Ontology v${state.schemaVersion + 1}.`,
@@ -766,6 +876,9 @@ export function approveGraphLead(state: StudioState, relationId: string): Studio
   const sliceFocusByAnchor = new Map(
     state.slices.map((sl) => [sl.anchorId, sl.focused]),
   );
+  const sliceFocusById = new Map(
+    state.slices.map((sl) => [sl.id, sl.focused]),
+  );
   const endpointNodeIds = new Set([target.fromNodeId, target.toNodeId]);
 
   let verifiedEndpointMentions = 0;
@@ -773,7 +886,7 @@ export function approveGraphLead(state: StudioState, relationId: string): Studio
     if (
       m.status === 'suggested' &&
       endpointNodeIds.has(m.canonicalNodeId) &&
-      isMentionInFocusedSlice(m, includedSourceIds, sliceFocusByAnchor)
+      isMentionInFocusedSlice(m, includedSourceIds, sliceFocusByAnchor, sliceFocusById)
     ) {
       verifiedEndpointMentions++;
       return { ...m, status: 'verified' as const };
@@ -886,10 +999,29 @@ export function updateOrMergeNode(
       relations.push({ ...r, fromNodeId: nextFrom, toNodeId: nextTo });
     }
 
+    const sourceNodeMeta = state.canonicalNodes?.find((n) => n.id === nodeId);
+    const canonicalNodes = state.canonicalNodes
+      ?.filter((n) => n.id !== nodeId)
+      .map((n) => {
+        if (n.id !== targetMention.canonicalNodeId) return n;
+        const mergedAliases = Array.from(
+          new Set([
+            ...(n.aliases ?? []),
+            sourceMentions[0].canonicalName,
+            ...(sourceNodeMeta?.aliases ?? []),
+          ].filter((a) => a && a !== n.canonicalName)),
+        );
+        return {
+          ...n,
+          aliases: mergedAliases.length > 0 ? mergedAliases : n.aliases,
+        };
+      });
+
     return {
       error: null,
       state: withSyncedArtifact({
         ...state,
+        ...(canonicalNodes ? { canonicalNodes } : {}),
         mentions,
         relations,
         selectedGraphItemId: targetMention.canonicalNodeId,
@@ -920,10 +1052,21 @@ export function updateOrMergeNode(
       : m,
   );
 
+  const canonicalNodes = state.canonicalNodes?.map((n) =>
+    n.id === nodeId
+      ? {
+          ...n,
+          canonicalName: trimmedName ?? n.canonicalName,
+          primaryTypeId: params.newEntityTypeId ?? n.primaryTypeId,
+        }
+      : n,
+  );
+
   return {
     error: null,
     state: withSyncedArtifact({
       ...state,
+      ...(canonicalNodes ? { canonicalNodes } : {}),
       mentions,
       notice: `Updated entity "${trimmedName ?? sourceMentions[0].canonicalName}".`,
     }),
@@ -999,13 +1142,28 @@ export function isMentionInFocusedSlice(
   mention: EntityMention,
   includedSourceIds: Set<string>,
   sliceFocusByAnchor: Map<string, boolean>,
+  sliceFocusById?: Map<string, boolean>,
 ): boolean {
   if (!includedSourceIds.has(mention.sourceId)) return false;
-  const anchor = mention.segmentId ?? mention.regionId;
+  if (mention.sliceId && sliceFocusById?.has(mention.sliceId)) {
+    return sliceFocusById.get(mention.sliceId) === true;
+  }
+  const anchor = mention.anchorId ?? mention.segmentId ?? mention.regionId;
   if (anchor && sliceFocusByAnchor.has(anchor)) {
     return sliceFocusByAnchor.get(anchor) === true;
   }
   return true;
+}
+
+function inferDefaultEdgeNature(triple: RelationTriple, relationName: string): EdgeNature {
+  if (triple.edgeNature) return triple.edgeNature;
+  if (relationName.includes('CONTRADICT') || relationName.includes('INVALIDATE')) {
+    return 'tension';
+  }
+  if (triple.status === 'suggested' || triple.trustTier === 'high_stakes') {
+    return 'hypothesis';
+  }
+  return 'observed';
 }
 
 export function deriveKnowledgeGraph(
@@ -1019,27 +1177,41 @@ export function deriveKnowledgeGraph(
   const sliceFocusByAnchor = new Map(
     state.slices.map((sl) => [sl.anchorId, sl.focused]),
   );
+  const sliceFocusById = new Map(
+    state.slices.map((sl) => [sl.id, sl.focused]),
+  );
   const sliceIdByAnchor = new Map(
     state.slices.map((sl) => [sl.anchorId, sl.id]),
   );
+  const allSliceIds = new Set(state.slices.map((sl) => sl.id));
   const focusedSliceIds = new Set(
     state.slices.filter((sl) => sl.focused).map((sl) => sl.id),
   );
   const entityTypeMap = new Map(state.entityTypes.map((t) => [t.id, t]));
   const relationTypeMap = new Map(state.relationTypes.map((r) => [r.id, r]));
 
+  const fallbackMeta = state.isCase04Seed !== false ? CASE_04_INITIAL_NODES : [];
+  const canonicalNodeMetaMap = new Map<string, CanonicalNodeMeta>(
+    (state.canonicalNodes ?? fallbackMeta).map((n) => [n.id, n]),
+  );
+
   const nodeMap = new Map<string, CanonicalGraphNode>();
 
   for (const m of state.mentions) {
-    if (!isMentionInFocusedSlice(m, includedSourceIds, sliceFocusByAnchor)) continue;
+    if (!isMentionInFocusedSlice(m, includedSourceIds, sliceFocusByAnchor, sliceFocusById)) continue;
     const et = entityTypeMap.get(m.entityTypeId);
     if (!et) continue;
     if (m.status === 'rejected') continue;
     if (!includeSuggested && m.status !== 'verified') continue;
 
     const source = includedSources.get(m.sourceId)!;
-    const anchor = m.segmentId ?? m.regionId;
-    const resolvedSliceId = anchor ? sliceIdByAnchor.get(anchor) : undefined;
+    const anchor = m.anchorId ?? m.segmentId ?? m.regionId;
+    const resolvedSliceId =
+      m.sliceId && allSliceIds.has(m.sliceId)
+        ? m.sliceId
+        : anchor
+        ? sliceIdByAnchor.get(anchor)
+        : undefined;
 
     const existing = nodeMap.get(m.canonicalNodeId);
     if (existing) {
@@ -1056,6 +1228,7 @@ export function deriveKnowledgeGraph(
       if (m.status === 'verified') existing.verifiedCount++;
       if (m.status === 'suggested') existing.suggestedCount++;
     } else {
+      const meta = canonicalNodeMetaMap.get(m.canonicalNodeId);
       nodeMap.set(m.canonicalNodeId, {
         id: m.canonicalNodeId,
         name: m.canonicalName,
@@ -1068,6 +1241,8 @@ export function deriveKnowledgeGraph(
         verifiedCount: m.status === 'verified' ? 1 : 0,
         suggestedCount: m.status === 'suggested' ? 1 : 0,
         mentions: [m],
+        ...(meta ? { layoutX: meta.layoutX, layoutY: meta.layoutY } : {}),
+        ...(meta?.aliases ? { aliases: [...meta.aliases] } : {}),
       });
     }
   }
@@ -1105,6 +1280,7 @@ export function deriveKnowledgeGraph(
       confidence: r.confidence,
       status: r.status,
       trustTier: r.trustTier,
+      edgeNature: inferDefaultEdgeNature(r, rt.name),
       judgmentReason: r.judgmentReason,
     });
   }
@@ -1119,10 +1295,15 @@ export function getActiveStageNudge(
   state: StudioState,
   agent: FieldnotesAgentService = simulatedAgentService,
 ): StageNudge | null {
+  const activeLensKey = state.activeLensId ?? state.activeLens;
+  const dynamicLens = state.lenses?.find(
+    (l) => l.id === activeLensKey || l.slug === activeLensKey,
+  );
   const activeLensName =
-    state.activeLens === 'custom'
+    dynamicLens?.name ??
+    (state.activeLens === 'custom'
       ? 'Custom Ontology'
-      : ONTOLOGY_LENSES[state.activeLens].name;
+      : ONTOLOGY_LENSES[state.activeLens]?.name ?? 'Custom Ontology');
   const verifiedGraph = deriveKnowledgeGraph(state, false);
   const fullGraph = deriveKnowledgeGraph(state, true);
   const nudge = agent.computeStageNudge({
@@ -1149,7 +1330,7 @@ export function dismissStageNudge(state: StudioState, nudgeId: string): StudioSt
 
 export function generateArtifactFromKG(
   state: StudioState,
-  kind: ArtifactKind,
+  kind: DeliverableKind,
   customPrompt?: string,
   agent: FieldnotesAgentService = simulatedAgentService,
   options?: { includeAllDiscovered?: boolean },

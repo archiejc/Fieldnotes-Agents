@@ -1,8 +1,11 @@
 import { useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
   ChevronDown,
   ChevronUp,
+  Loader2,
+  Sparkles,
   X,
 } from 'lucide-react';
 import {
@@ -13,9 +16,11 @@ import {
   SLICE_FOCUS_THEMES,
   type DataSlice,
   type OntologyEntityType,
+  type OntologyLensConfig,
   type OntologyLensId,
   type OntologyRelationType,
   type ProjectSource,
+  type ProjectThemeItem,
   type SliceFocusThemeId,
   type SourceModality,
 } from '../domain/data';
@@ -25,10 +30,15 @@ import type {
   DerivedKnowledgeGraph,
 } from '../domain/workspace';
 
-interface OntologyStageProps {
+export interface OntologyStageProps {
   coldStart: boolean;
-  activeLens: OntologyLensId | 'custom';
+  activeLens: OntologyLensId | 'custom' | string;
+  activeLensId?: string | null;
+  lenses?: OntologyLensConfig[];
+  isCase04Seed?: boolean;
   activeSliceTheme: SliceFocusThemeId;
+  activeThemeSlug?: string;
+  projectThemes?: ReadonlyArray<ProjectThemeItem>;
   focusedSliceCount: number;
   totalSliceCount: number;
   sources: ProjectSource[];
@@ -36,7 +46,10 @@ interface OntologyStageProps {
   entityTypes: OntologyEntityType[];
   relationTypes: OntologyRelationType[];
   previewGraph: DerivedKnowledgeGraph;
-  onApplyLens: (lensId: OntologyLensId) => void;
+  onApplyLens: (lensId: OntologyLensId | string) => void;
+  onInduceLenses?: () => void;
+  onGotoCurate?: () => void;
+  isInducing?: boolean;
 }
 
 const SHORT_LENS_LABEL: Record<OntologyLensId, string> = {
@@ -44,6 +57,12 @@ const SHORT_LENS_LABEL: Record<OntologyLensId, string> = {
   safety: 'Safety & Perception',
   audit: 'Maintenance Chain',
 };
+
+function getPresetShortLabel(id: string): string | undefined {
+  return Object.prototype.hasOwnProperty.call(SHORT_LENS_LABEL, id)
+    ? SHORT_LENS_LABEL[id as OntologyLensId]
+    : undefined;
+}
 
 const MODALITY_DOT_COLOR: Record<SourceModality, string> = {
   document: '#007AFF',
@@ -89,7 +108,9 @@ function SourceProvenanceInline({
           {supportingSlices.map((sl) => {
             const src = sourceMap.get(sl.sourceId);
             const modality: SourceModality = src?.modality ?? 'document';
-            const sourceName = src ? formatShortSourceName(src.title) : sl.sourceId;
+            const sourceName = src
+              ? formatShortSourceName(src.title)
+              : sl.sourceId;
             return (
               <div
                 key={sl.id}
@@ -148,10 +169,24 @@ function SourceProvenanceInline({
   );
 }
 
+interface NormalizedLensOption {
+  key: string;
+  id: string;
+  slug?: string;
+  name: string;
+  shortLabel: string;
+  tagline: string;
+}
+
 export function OntologyStage({
   coldStart,
   activeLens,
+  activeLensId,
+  lenses,
+  isCase04Seed,
   activeSliceTheme,
+  activeThemeSlug,
+  projectThemes,
   focusedSliceCount,
   totalSliceCount,
   sources,
@@ -160,6 +195,9 @@ export function OntologyStage({
   relationTypes,
   previewGraph,
   onApplyLens,
+  onInduceLenses,
+  onGotoCurate,
+  isInducing = false,
 }: OntologyStageProps) {
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
   const [expandedRelId, setExpandedRelId] = useState<string | null>(null);
@@ -179,18 +217,94 @@ export function OntologyStage({
     [slices],
   );
 
-  const selectedEntity = selectedEntityId ? entityMap.get(selectedEntityId) ?? null : null;
+  const selectedEntity = selectedEntityId
+    ? (entityMap.get(selectedEntityId) ?? null)
+    : null;
   const expandedRel = expandedRelId
-    ? relationTypes.find((rt) => rt.id === expandedRelId) ?? null
+    ? (relationTypes.find((rt) => rt.id === expandedRelId) ?? null)
+    : null;
+
+  const resolvedLenses = useMemo<NormalizedLensOption[]>(() => {
+    if (lenses && lenses.length > 0) {
+      return lenses.map((l) => {
+        const key = l.slug || l.id;
+        return {
+          key,
+          id: l.id,
+          slug: l.slug,
+          name: l.name,
+          shortLabel:
+            l.shortLabel ||
+            getPresetShortLabel(key) ||
+            getPresetShortLabel(l.id) ||
+            l.name,
+          tagline: l.tagline || l.description,
+        };
+      });
+    }
+    if (isCase04Seed === false && Array.isArray(lenses) && lenses.length === 0) {
+      return [];
+    }
+    return (Object.keys(ONTOLOGY_LENSES) as OntologyLensId[]).map((lensKey) => ({
+      key: lensKey,
+      id: lensKey,
+      slug: lensKey,
+      name: ONTOLOGY_LENSES[lensKey].name,
+      shortLabel: SHORT_LENS_LABEL[lensKey],
+      tagline: ONTOLOGY_LENSES[lensKey].tagline,
+    }));
+  }, [lenses, isCase04Seed]);
+
+  const effectiveLensKey =
+    typeof activeLensId === 'string' && activeLensId.length > 0
+      ? activeLensId
+      : activeLens;
+
+  const matchesLensOption = (
+    l: NormalizedLensOption,
+    candidate: string | null | undefined,
+  ): boolean =>
+    Boolean(candidate) &&
+    (l.key === candidate ||
+      l.id === candidate ||
+      (l.slug !== undefined && l.slug === candidate));
+
+  const matchedDynamicLens = !coldStart
+    ? (resolvedLenses.find(
+        (l) =>
+          matchesLensOption(l, effectiveLensKey) ||
+          (activeLens !== 'custom' && matchesLensOption(l, activeLens)),
+      ) ?? null)
     : null;
 
   const activeLensMeta =
-    activeLens !== 'custom' ? ONTOLOGY_LENSES[activeLens] : null;
+    matchedDynamicLens ??
+    (!coldStart &&
+    effectiveLensKey !== 'custom' &&
+    Object.prototype.hasOwnProperty.call(ONTOLOGY_LENSES, effectiveLensKey)
+      ? ONTOLOGY_LENSES[effectiveLensKey as OntologyLensId]
+      : null);
 
-  const activeThemeLabel =
-    activeSliceTheme !== 'all'
-      ? SLICE_FOCUS_THEMES.find((t) => t.id === activeSliceTheme)?.label ?? null
-      : null;
+  const showCustomBadge =
+    !coldStart && activeLens === 'custom' && matchedDynamicLens === null;
+
+  const effectiveThemeSlug =
+    activeThemeSlug !== undefined
+      ? activeThemeSlug === 'all' && activeSliceTheme !== 'all'
+        ? activeSliceTheme
+        : activeThemeSlug
+      : activeSliceTheme;
+
+  const activeThemeLabel = useMemo(() => {
+    if (!effectiveThemeSlug || effectiveThemeSlug === 'all') return null;
+    const fromProject = projectThemes?.find(
+      (t) => t.slug === effectiveThemeSlug || t.id === effectiveThemeSlug,
+    );
+    if (fromProject) return fromProject.label;
+    return (
+      SLICE_FOCUS_THEMES.find((t) => t.id === effectiveThemeSlug)?.label ?? null
+    );
+  }, [effectiveThemeSlug, projectThemes]);
 
   const nodesByType = useMemo(() => {
     const map = new Map<string, CanonicalGraphNode[]>();
@@ -212,11 +326,15 @@ export function OntologyStage({
     return map;
   }, [previewGraph.edges]);
 
-  const selectedEntityNodes = selectedEntity ? nodesByType.get(selectedEntity.id) ?? [] : [];
+  const selectedEntityNodes = selectedEntity
+    ? (nodesByType.get(selectedEntity.id) ?? [])
+    : [];
 
   const linkedRelationsCount = selectedEntity
     ? relationTypes.filter(
-        (rt) => rt.fromTypeId === selectedEntity.id || rt.toTypeId === selectedEntity.id,
+        (rt) =>
+          rt.fromTypeId === selectedEntity.id ||
+          rt.toTypeId === selectedEntity.id,
       ).length
     : 0;
 
@@ -225,7 +343,9 @@ export function OntologyStage({
       ? `${totalSliceCount} slices`
       : `${focusedSliceCount} of ${totalSliceCount} slices${activeThemeLabel ? ` · ${activeThemeLabel}` : ''}`;
 
-  const displayedEntities = selectedEntity ? selectedEntityNodes : previewGraph.nodes;
+  const displayedEntities = selectedEntity
+    ? selectedEntityNodes
+    : previewGraph.nodes;
 
   return (
     <div className="space-y-4 pb-28 md:pb-24">
@@ -246,34 +366,43 @@ export function OntologyStage({
             role="group"
             aria-label="AI-proposed ontology lenses"
           >
-            {(Object.keys(ONTOLOGY_LENSES) as OntologyLensId[]).map((lensKey) => {
-              const lens = ONTOLOGY_LENSES[lensKey];
-              const isSelected = !coldStart && activeLens === lensKey;
-              return (
-                <button
-                  key={lensKey}
-                  type="button"
-                  aria-pressed={isSelected}
-                  title={lens.tagline}
-                  onClick={() => {
-                    setSelectedEntityId(null);
-                    setExpandedRelId(null);
-                    setExpandedNodeId(null);
-                    setExpandedEdgeId(null);
-                    onApplyLens(lensKey);
-                  }}
-                  className={`min-h-[30px] px-3.5 rounded-full text-[12.5px] inline-flex items-center transition-all cursor-pointer ${
-                    isSelected
-                      ? 'lg-pill-active font-semibold'
-                      : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
-                  }`}
-                >
-                  {SHORT_LENS_LABEL[lensKey]}
-                </button>
-              );
-            })}
+            {resolvedLenses.length === 0 ? (
+              <span className="min-h-[30px] px-3.5 rounded-full text-[12px] font-medium inline-flex items-center text-[var(--ink-muted)]">
+                Pending Induction · 待归纳透镜
+              </span>
+            ) : (
+              resolvedLenses.map((lens) => {
+                const isSelected =
+                  !coldStart &&
+                  matchedDynamicLens !== null &&
+                  matchedDynamicLens.id === lens.id &&
+                  matchedDynamicLens.key === lens.key;
+                return (
+                  <button
+                    key={lens.id || lens.key}
+                    type="button"
+                    aria-pressed={isSelected}
+                    title={lens.tagline}
+                    onClick={() => {
+                      setSelectedEntityId(null);
+                      setExpandedRelId(null);
+                      setExpandedNodeId(null);
+                      setExpandedEdgeId(null);
+                      onApplyLens(lens.key);
+                    }}
+                    className={`min-h-[30px] px-3.5 rounded-full text-[12.5px] inline-flex items-center transition-all cursor-pointer ${
+                      isSelected
+                        ? 'lg-pill-active font-semibold'
+                        : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
+                    }`}
+                  >
+                    {lens.shortLabel}
+                  </button>
+                );
+              })
+            )}
 
-            {activeLens === 'custom' && (
+            {showCustomBadge && (
               <span className="min-h-[30px] px-3.5 rounded-full lg-pill-active text-[12.5px] font-semibold inline-flex items-center text-[var(--accent)]">
                 Custom
               </span>
@@ -282,35 +411,126 @@ export function OntologyStage({
         </div>
 
         <p className="text-[13px] text-[var(--ink-muted)] leading-snug">
-          {activeLensMeta
-            ? activeLensMeta.tagline
-            : 'Custom ontology lens shaped live with Sidekick.'}
+          {coldStart
+            ? 'Curate-First gate active — induce 3 candidate research lenses from your focused Stage 01 slices.'
+            : activeLensMeta
+              ? activeLensMeta.tagline
+              : 'Custom ontology lens shaped live with Sidekick.'}
         </p>
       </div>
 
-      {/* Empty Fallback */}
+      {/* Cold-Start Induction Card (F19) */}
       {(coldStart || entityTypes.length === 0) && (
-        <div className="lg-card rounded-[24px] p-8 text-center max-w-md mx-auto space-y-3">
-          <p className="text-[15px] font-semibold text-[var(--ink)]">
-            No lens active yet
-          </p>
-          <p className="text-[12.5px] text-[var(--ink-muted)]">
-            Select a lens above or ask Sidekick below to shape a custom angle.
-          </p>
-          <div className="flex flex-wrap justify-center gap-2">
+        <div
+          data-testid="ontology-cold-start-card"
+          className="lg-card rounded-[24px] p-8 max-w-lg mx-auto text-center space-y-4"
+        >
+          <div className="flex justify-center">
+            <span
+              data-testid="cold-start-slice-count"
+              className="inline-flex items-center gap-2 px-3 py-1 rounded-full lg-track text-[12px] font-medium text-[var(--ink)] tabular-nums"
+            >
+              <span
+                aria-hidden="true"
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  focusedSliceCount > 0 ? 'bg-[#34C759]' : 'bg-[#FF9500]'
+                }`}
+              />
+              <span>
+                {focusedSliceCount > 0
+                  ? `已就绪 ${focusedSliceCount} 条聚焦切片 · ${focusedSliceCount} of ${totalSliceCount} focused slices ready`
+                  : '当前 0 条聚焦切片 · 0 focused slices in scope'}
+              </span>
+            </span>
+          </div>
+
+          <div className="space-y-1.5">
+            <h2 className="text-[16.5px] font-semibold text-[var(--ink)]">
+              Stage 02 · 研究透镜冷启动归纳 (Research Lens Induction)
+            </h2>
+            <p className="text-[12.5px] text-[var(--ink-muted)] leading-relaxed">
+              Sidekick synthesizes 3 complementary candidate lenses over a shared
+              entity &amp; relation pool directly from your focused Stage 01 slices.
+            </p>
+          </div>
+
+          <div className="pt-1 flex flex-col items-center gap-3">
             <button
               type="button"
-              onClick={() => onApplyLens('balanced')}
-              className="lg-btn min-h-[36px] px-4 rounded-full text-[var(--accent)] text-[12.5px] font-semibold cursor-pointer"
+              data-testid="induce-lenses-btn"
+              disabled={focusedSliceCount === 0 || isInducing}
+              onClick={() => onInduceLenses?.()}
+              className={`min-h-[40px] px-5 rounded-full bg-[var(--accent)] text-white text-[13px] font-semibold inline-flex items-center justify-center gap-2 transition-opacity shadow-xs ${
+                focusedSliceCount === 0 || isInducing
+                  ? 'opacity-40 cursor-not-allowed'
+                  : 'hover:opacity-92 cursor-pointer'
+              }`}
             >
-              Load Socio-Technical
+              {isInducing ? (
+                <>
+                  <Loader2
+                    className="w-4 h-4 animate-spin shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>正在归纳候选研究透镜… (Inducing Lenses…)</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    从聚焦切片归纳研究透镜 · Induce Research Lenses from Focused
+                    Slices
+                  </span>
+                </>
+              )}
             </button>
+
+            {focusedSliceCount === 0 && (
+              <div className="space-y-2.5 w-full">
+                <div
+                  role="note"
+                  data-testid="curate-first-hint"
+                  className="rounded-2xl border border-[#F59E0B]/35 bg-[#F59E0B]/8 px-4 py-2.5 text-[12px] text-[var(--ink-secondary)] leading-relaxed"
+                >
+                  Curate-First 门禁：请先前往 01 Curate 上传材料或勾选至少 1 条聚焦切片，随后即可一键归纳研究透镜。
+                  (Select or upload at least 1 focused slice in Stage 01 Curate before inducing lenses.)
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="goto-curate-btn"
+                  onClick={() => onGotoCurate?.()}
+                  className="lg-btn min-h-[34px] px-4 rounded-full text-[12.5px] font-semibold text-[var(--accent)] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>前往 01 Curate 筛选切片 · Go to 01 Curate</span>
+                </button>
+              </div>
+            )}
+
+            {resolvedLenses.length > 0 && (
+              <div className="pt-2 border-t border-[var(--border)] w-full flex flex-wrap items-center justify-center gap-2">
+                <span className="text-[11.5px] text-[var(--ink-muted)]">
+                  Or apply existing lens:
+                </span>
+                {resolvedLenses.map((lens) => (
+                  <button
+                    key={lens.key}
+                    type="button"
+                    onClick={() => onApplyLens(lens.key)}
+                    className="lg-btn min-h-[30px] px-3 rounded-full text-[var(--accent)] text-[12px] font-semibold cursor-pointer"
+                  >
+                    Load {lens.shortLabel}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}
 
       {/* 2. Equal-Height Liquid Glass Explorer: Entities (Left) + Relations (Right) */}
-      {entityTypes.length > 0 && (
+      {!coldStart && entityTypes.length > 0 && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:items-stretch lg:h-[clamp(490px,calc(100dvh-245px),680px)]">
           {/* Left: Entities */}
           <section className="lg:col-span-5 lg-card rounded-[24px] overflow-hidden flex flex-col lg:h-full">
@@ -339,11 +559,13 @@ export function OntologyStage({
               {/* Clean Glass Entity-Type Pills (zero loud colored borders) */}
               <div className="flex flex-wrap items-center gap-1.5">
                 {entityTypes.map((et) => {
-                  const style = ENTITY_COLOR_STYLES[et.color];
+                  const style =
+                    ENTITY_COLOR_STYLES[et.color] ?? ENTITY_COLOR_STYLES.teal;
                   const active = selectedEntityId === et.id;
                   const usedByExpandedRel =
                     expandedRel !== null &&
-                    (expandedRel.fromTypeId === et.id || expandedRel.toTypeId === et.id);
+                    (expandedRel.fromTypeId === et.id ||
+                      expandedRel.toTypeId === et.id);
                   const matched = nodesByType.get(et.id) ?? [];
                   const empty = matched.length === 0;
 
@@ -398,7 +620,8 @@ export function OntologyStage({
                     const isNodeOpen = expandedNodeId === node.id;
                     const nodeType = entityMap.get(node.entityTypeId);
                     const dotClass = nodeType
-                      ? ENTITY_COLOR_STYLES[nodeType.color].dot
+                      ? (ENTITY_COLOR_STYLES[nodeType.color] ??
+                          ENTITY_COLOR_STYLES.teal).dot
                       : ENTITY_COLOR_STYLES.teal.dot;
 
                     return (
@@ -492,10 +715,12 @@ export function OntologyStage({
                   const fromEt = entityMap.get(rt.fromTypeId);
                   const toEt = entityMap.get(rt.toTypeId);
                   const fromColor = fromEt
-                    ? ENTITY_COLOR_STYLES[fromEt.color]
+                    ? (ENTITY_COLOR_STYLES[fromEt.color] ??
+                      ENTITY_COLOR_STYLES.teal)
                     : ENTITY_COLOR_STYLES.teal;
                   const toColor = toEt
-                    ? ENTITY_COLOR_STYLES[toEt.color]
+                    ? (ENTITY_COLOR_STYLES[toEt.color] ??
+                      ENTITY_COLOR_STYLES.lapis)
                     : ENTITY_COLOR_STYLES.lapis;
                   const isExp = expandedRelId === rt.id;
                   const matchedEdges = edgesByType.get(rt.id) ?? [];

@@ -1,9 +1,10 @@
 import {
   STAGED_PRESET_SOURCES,
   type AgentActionChip,
-  type ArtifactKind,
   type ArtifactSection,
   type DataSlice,
+  type DeliverableKind,
+  type EdgeNature,
   type EntityColorKey,
   type EntityMention,
   type EvidenceGapAction,
@@ -33,6 +34,9 @@ export interface CanonicalGraphNode {
   verifiedCount: number;
   suggestedCount: number;
   mentions: EntityMention[];
+  layoutX?: number;
+  layoutY?: number;
+  aliases?: string[];
 }
 
 export interface DerivedGraphEdge {
@@ -50,6 +54,7 @@ export interface DerivedGraphEdge {
   confidence: number;
   status: VerificationStatus;
   trustTier: TrustTier;
+  edgeNature?: EdgeNature;
   judgmentReason?: string;
 }
 
@@ -68,7 +73,7 @@ export interface StageNudge {
 }
 
 export interface SynthesisContext {
-  kind: ArtifactKind;
+  kind: DeliverableKind;
   customPrompt?: string;
   schemaVersion: number;
   entityTypes: ReadonlyArray<OntologyEntityType>;
@@ -358,6 +363,60 @@ export const simulatedAgentService: FieldnotesAgentService = {
     const hasFootfallSource = sources.some((s) => s.id === 'SRC-07' && s.included);
     const multiModalNodes = nodes.filter((n) => n.modalities.length >= 2);
 
+    const buildTimelineSections = (): ArtifactSection[] => [
+      {
+        heading: 'June 12 · Daytime Closure',
+        takeaway: '#WO-612 closed at 14:20 after daytime driver swap; no night check.',
+        body: 'Municipal log (SRC-01) records Work Order #WO-612 closing at 14:20 after an internal power driver swap on Lamp #07 at East Alley Junction, with daytime bench continuity only.',
+        citedNodeIds: ['node-wo-612', 'node-lamp-07'].filter((id) =>
+          nodes.some((n) => n.id === id),
+        ),
+        citedEdgeIds: edges.filter((e) => e.id === 'REL-02' || e.id === 'REL-01').map((e) => e.id),
+      },
+      {
+        heading: 'June 16–18 · Night Outage',
+        takeaway: hasContradictionVerified
+          ? 'Confirmed dark post-repair; pedestrians detour to South Street.'
+          : 'Baseline detours verified; June 18 conflict awaits graph approval.',
+        body: hasContradictionVerified
+          ? 'Resident Lin (June 16) and on-site night patrol audio/photo (June 18, 22:15–22:17) confirm Lamp #07 stayed unlit post-repair, directly contradicting #WO-612 while pushing evening foot traffic onto South Street.'
+          : 'Verified baseline links document Resident Lin avoiding East Alley Junction after 21:00 in favor of South Street. Approve the dashed CONTRADICTS lead on the graph to lock the June 18 conflict into this timeline.',
+        citedNodeIds: ['node-lin', 'node-east-alley', 'node-south-street', 'node-blackout'].filter(
+          (id) => nodes.some((n) => n.id === id),
+        ),
+        citedEdgeIds: edges
+          .filter((e) => ['REL-03', 'REL-04', 'REL-05'].includes(e.id))
+          .map((e) => e.id),
+      },
+      {
+        heading: 'Diagnostic Horizon',
+        takeaway: hasRelayCauseVerified
+          ? 'R-04 dusk relay verified as failure trigger.'
+          : 'R-04 root-cause link awaits graph approval.',
+        body: hasRelayCauseVerified
+          ? 'Wall Relay Cabinet R-04 is verified as the upstream switching trigger causing nocturnal failure—shifting remediation from pole drivers to dusk contactor replacement.'
+          : 'Root-cause attribution to Wall Relay Cabinet R-04 currently remains a dashed lead awaiting your 1-click call on the graph.',
+        citedNodeIds: ['node-relay-r04', 'node-blackout'].filter((id) =>
+          nodes.some((n) => n.id === id),
+        ),
+        citedEdgeIds: edges.filter((e) => e.id === 'REL-06' || e.id === 'REL-07').map((e) => e.id),
+      },
+    ];
+
+    if (kind === 'timeline') {
+      return {
+        kind: 'timeline',
+        ...(customPrompt?.trim() ? { customPrompt: customPrompt.trim() } : {}),
+        title: 'Verified Evidence Timeline',
+        subtitle: `${nodes.length} verified entities · ${edges.length} verified links · v${schemaVersion}`,
+        generatedAtVersion: schemaVersion,
+        groundedNodeCount: nodes.length,
+        groundedEdgeCount: edges.length,
+        evidenceGaps,
+        sections: buildTimelineSections(),
+      };
+    }
+
     if (kind === 'custom' && customPrompt?.trim()) {
       const cleanPrompt = customPrompt.trim();
       const lower = cleanPrompt.toLowerCase();
@@ -378,45 +437,7 @@ export const simulatedAgentService: FieldnotesAgentService = {
         groundedEdgeCount: edges.length,
         evidenceGaps,
         sections: isTimeline
-          ? [
-              {
-                heading: 'June 12 · Daytime Closure',
-                takeaway: '#WO-612 closed at 14:20 after daytime driver swap; no night check.',
-                body: 'Municipal log (SRC-01) records Work Order #WO-612 closing at 14:20 after an internal power driver swap on Lamp #07 at East Alley Junction, with daytime bench continuity only.',
-                citedNodeIds: ['node-wo-612', 'node-lamp-07'].filter((id) =>
-                  nodes.some((n) => n.id === id),
-                ),
-                citedEdgeIds: edges.filter((e) => e.id === 'REL-02' || e.id === 'REL-01').map((e) => e.id),
-              },
-              {
-                heading: 'June 16–18 · Night Outage',
-                takeaway: hasContradictionVerified
-                  ? 'Confirmed dark post-repair; pedestrians detour to South Street.'
-                  : 'Baseline detours verified; June 18 conflict awaits graph approval.',
-                body: hasContradictionVerified
-                  ? 'Resident Lin (June 16) and on-site night patrol audio/photo (June 18, 22:15–22:17) confirm Lamp #07 stayed unlit post-repair, directly contradicting #WO-612 while pushing evening foot traffic onto South Street.'
-                  : 'Verified baseline links document Resident Lin avoiding East Alley Junction after 21:00 in favor of South Street. Approve the dashed CONTRADICTS lead on the graph to lock the June 18 conflict into this timeline.',
-                citedNodeIds: ['node-lin', 'node-east-alley', 'node-south-street', 'node-blackout'].filter(
-                  (id) => nodes.some((n) => n.id === id),
-                ),
-                citedEdgeIds: edges
-                  .filter((e) => ['REL-03', 'REL-04', 'REL-05'].includes(e.id))
-                  .map((e) => e.id),
-              },
-              {
-                heading: 'Diagnostic Horizon',
-                takeaway: hasRelayCauseVerified
-                  ? 'R-04 dusk relay verified as failure trigger.'
-                  : 'R-04 root-cause link awaits graph approval.',
-                body: hasRelayCauseVerified
-                  ? 'Wall Relay Cabinet R-04 is verified as the upstream switching trigger causing nocturnal failure—shifting remediation from pole drivers to dusk contactor replacement.'
-                  : 'Root-cause attribution to Wall Relay Cabinet R-04 currently remains a dashed lead awaiting your 1-click call on the graph.',
-                citedNodeIds: ['node-relay-r04', 'node-blackout'].filter((id) =>
-                  nodes.some((n) => n.id === id),
-                ),
-                citedEdgeIds: edges.filter((e) => e.id === 'REL-06' || e.id === 'REL-07').map((e) => e.id),
-              },
-            ]
+          ? buildTimelineSections()
           : [
               {
                 heading: '1. Verified Findings',

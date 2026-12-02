@@ -1,0 +1,81 @@
+import 'dotenv/config';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { createApp, formatSafePrimitive } from './app';
+
+async function main(): Promise<void> {
+  const host = process.env.HOST?.trim() || '0.0.0.0';
+  const rawPort = process.env.PORT?.trim();
+  const parsedPort =
+    rawPort !== undefined && rawPort !== ''
+      ? Number.parseInt(rawPort, 10)
+      : 3000;
+
+  if (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
+    process.stderr.write(
+      `[fieldnotes-server] Invalid PORT="${String(rawPort)}". Expected integer 0..65535.\n`,
+    );
+    process.exit(1);
+  }
+
+  const appInstance = await createApp();
+  const httpServer = http.createServer(appInstance.app);
+
+  let shuttingDown = false;
+  const shutdown = async (signal: string): Promise<void> => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+
+    try {
+      await new Promise<void>((resolve) => {
+        httpServer.close(() => resolve());
+        httpServer.closeIdleConnections?.();
+      });
+    } catch {
+      // Ignore httpServer close errors during shutdown
+    }
+
+    try {
+      await appInstance.close();
+    } catch (err) {
+      process.stderr.write(
+        `[fieldnotes-server] Error closing database on ${signal}: ${
+          err instanceof Error ? err.message : formatSafePrimitive(err)
+        }\n`,
+      );
+      process.exit(1);
+    }
+
+    process.exit(0);
+  };
+
+  process.once('SIGTERM', () => {
+    void shutdown('SIGTERM');
+  });
+  process.once('SIGINT', () => {
+    void shutdown('SIGINT');
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    httpServer.once('error', reject);
+    httpServer.listen(parsedPort, host, () => {
+      httpServer.off('error', reject);
+      resolve();
+    });
+  });
+
+  const addr = httpServer.address() as AddressInfo | null;
+  const boundPort = addr ? addr.port : parsedPort;
+  process.stdout.write(
+    `[fieldnotes-server] Ready on http://${host}:${boundPort} (mode=${appInstance.mode}, db=${appInstance.dbCtx.storageMode}, blobs=${appInstance.blobStorage.mode})\n`,
+  );
+}
+
+main().catch((err: unknown) => {
+  const message =
+    err instanceof Error
+      ? `${err.name}: ${err.message}`
+      : formatSafePrimitive(err);
+  process.stderr.write(`[fieldnotes-server] Startup failed: ${message}\n`);
+  process.exit(1);
+});

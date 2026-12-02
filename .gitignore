@@ -6,3 +6,7 @@ coverage/
 *.log
 .env*
 !.env.example
+.agents/
+.fieldnotes-data/
+playwright-report/
+test-results/

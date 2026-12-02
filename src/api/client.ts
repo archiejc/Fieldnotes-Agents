@@ -1,0 +1,1020 @@
+import type {
+  ActivateProjectResponse,
+  AddNoteSourceRequest,
+  AddPresetSourceRequest,
+  BootstrapResponse,
+  CodexCliStatus,
+  CreateProjectRequest,
+  CreateProjectResponse,
+  CurationPatchRequest,
+  DeleteProjectResponse,
+  HealthResponse,
+  ListArtifactsResponse,
+  ListProjectsResponse,
+  ModelNotConfiguredHttpError,
+  ModelOnboardingStatus,
+  ProjectExportBundle,
+  SidekickErrorPayload,
+  SidekickMessageFinalPayload,
+  SidekickPageUpdatePayload,
+  SidekickSseEvent,
+  SidekickSseEventName,
+  SidekickStatePatchPayload,
+  SidekickStepPlanPayload,
+  SidekickStepProgressPayload,
+  SidekickStreamRequest,
+  SidekickTokenDeltaPayload,
+  SwitchLensRequest,
+  SwitchLensResponse,
+  TaskModelSlot,
+  TestProviderRequest,
+  TestProviderResponse,
+  UpdateBindingsRequest,
+  UploadSourceResponse,
+  UpsertProviderRequest,
+  WorkspaceResponse,
+} from '../domain/apiTypes';
+
+let defaultApiBaseUrl = '';
+
+export function setApiBaseUrl(baseUrl: string): void {
+  defaultApiBaseUrl = baseUrl.replace(/\/+$/, '');
+}
+
+export function getApiBaseUrl(): string {
+  return defaultApiBaseUrl;
+}
+
+function cleanBaseUrl(baseUrl?: string): string {
+  const chosen = baseUrl !== undefined ? baseUrl : defaultApiBaseUrl;
+  return chosen.replace(/\/+$/, '');
+}
+
+function enc(segment: string): string {
+  return encodeURIComponent(segment);
+}
+
+export interface ApiClientOptions {
+  baseUrl?: string;
+  fetchImpl?: typeof fetch;
+}
+
+export interface ApiRequestOptions extends ApiClientOptions {
+  signal?: AbortSignal;
+}
+
+export interface UploadSourceFileInput {
+  file: File | Blob;
+  filename?: string;
+  title?: string;
+}
+
+export class ApiHttpError extends Error {
+  readonly status: number;
+  readonly errorCode?: string;
+  readonly body?: unknown;
+
+  constructor(
+    status: number,
+    message: string,
+    opts?: { errorCode?: string; body?: unknown },
+  ) {
+    super(message);
+    this.name = 'ApiHttpError';
+    this.status = status;
+    this.errorCode = opts?.errorCode;
+    this.body = opts?.body;
+  }
+}
+
+export interface ModelNotConfiguredErrorPayload {
+  errorCode: 'MODEL_NOT_CONFIGURED';
+  requiredSlot: TaskModelSlot;
+  message: string;
+  modelStatus?: ModelOnboardingStatus;
+}
+
+export class ModelNotConfiguredApiError extends ApiHttpError {
+  override readonly errorCode = 'MODEL_NOT_CONFIGURED' as const;
+  readonly requiredSlot: TaskModelSlot;
+  readonly modelStatus: ModelOnboardingStatus | undefined;
+
+  constructor(
+    payload: ModelNotConfiguredHttpError | ModelNotConfiguredErrorPayload,
+    status = 428,
+  ) {
+    super(
+      status,
+      payload.message || `No active model provider bound to slot "${payload.requiredSlot}".`,
+      {
+        errorCode: 'MODEL_NOT_CONFIGURED',
+        body: payload,
+      },
+    );
+    this.name = 'ModelNotConfiguredApiError';
+    this.requiredSlot = payload.requiredSlot;
+    this.modelStatus = payload.modelStatus;
+  }
+}
+
+export function isModelNotConfiguredError(
+  err: unknown,
+): err is ModelNotConfiguredApiError {
+  if (err instanceof ModelNotConfiguredApiError) return true;
+  if (
+    typeof err === 'object' &&
+    err !== null &&
+    (err as { errorCode?: unknown }).errorCode === 'MODEL_NOT_CONFIGURED' &&
+    typeof (err as { requiredSlot?: unknown }).requiredSlot === 'string' &&
+    ((err as { modelStatus?: unknown }).modelStatus === undefined ||
+      typeof (err as { modelStatus?: unknown }).modelStatus === 'object')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export interface SidekickStreamHandlers {
+  onStepPlan?: (payload: SidekickStepPlanPayload) => void;
+  onStepProgress?: (payload: SidekickStepProgressPayload) => void;
+  onTokenDelta?: (payload: SidekickTokenDeltaPayload) => void;
+  onStatePatch?: (payload: SidekickStatePatchPayload) => void;
+  onPageUpdate?: (payload: SidekickPageUpdatePayload) => void;
+  onMessageFinal?: (payload: SidekickMessageFinalPayload) => void;
+  onError?: (payload: SidekickErrorPayload) => void;
+  onEvent?: (evt: SidekickSseEvent) => void;
+  onComment?: (comment: string) => void;
+}
+
+function createAbortError(reason?: unknown): Error {
+  if (reason instanceof Error) {
+    if (reason.name !== 'AbortError') {
+      const wrapped = new Error(reason.message || 'The operation was aborted.');
+      wrapped.name = 'AbortError';
+      return wrapped;
+    }
+    return reason;
+  }
+  if (typeof DOMException !== 'undefined') {
+    return new DOMException(
+      typeof reason === 'string' && reason ? reason : 'The operation was aborted.',
+      'AbortError',
+    );
+  }
+  const err = new Error(
+    typeof reason === 'string' && reason ? reason : 'The operation was aborted.',
+  );
+  err.name = 'AbortError';
+  return err;
+}
+
+function isRecord(val: unknown): val is Record<string, unknown> {
+  return typeof val === 'object' && val !== null;
+}
+
+function resolveRequiredSlot(
+  rawSlot: unknown,
+  fallback: TaskModelSlot,
+): TaskModelSlot {
+  if (
+    rawSlot === 'multimodal_ingest' ||
+    rawSlot === 'fast_extract' ||
+    rawSlot === 'deep_reasoning' ||
+    rawSlot === 'embedding'
+  ) {
+    return rawSlot;
+  }
+  return fallback;
+}
+
+function buildModelNotConfiguredPayload(
+  parsed: unknown,
+  rawText: string,
+  fallbackSlot: TaskModelSlot,
+): ModelNotConfiguredErrorPayload {
+  const requiredSlot = isRecord(parsed)
+    ? resolveRequiredSlot(parsed.requiredSlot, fallbackSlot)
+    : fallbackSlot;
+  const trimmedRaw = rawText.trim();
+  const message = isRecord(parsed)
+    ? typeof parsed.message === 'string' && parsed.message.trim().length > 0
+      ? parsed.message
+      : typeof parsed.error === 'string' && parsed.error.trim().length > 0
+        ? parsed.error
+        : `No active model provider bound to slot "${requiredSlot}".`
+    : typeof parsed === 'string' && parsed.trim().length > 0
+      ? parsed.trim()
+      : trimmedRaw.length > 0 && trimmedRaw !== 'null'
+        ? trimmedRaw
+        : 'Model provider is not configured for this task slot.';
+  const modelStatus =
+    isRecord(parsed) && isRecord(parsed.modelStatus)
+      ? (parsed.modelStatus as unknown as ModelOnboardingStatus)
+      : undefined;
+  return {
+    errorCode: 'MODEL_NOT_CONFIGURED',
+    requiredSlot,
+    message,
+    modelStatus,
+  };
+}
+
+async function throwForNonOkResponse(res: Response): Promise<never> {
+  const rawText = await res.text();
+  let parsed: unknown = undefined;
+  if (rawText) {
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      parsed = undefined;
+    }
+  }
+
+  if (
+    res.status === 428 ||
+    (isRecord(parsed) && parsed.errorCode === 'MODEL_NOT_CONFIGURED')
+  ) {
+    const payload = buildModelNotConfiguredPayload(
+      parsed,
+      rawText,
+      'multimodal_ingest',
+    );
+    throw new ModelNotConfiguredApiError(payload, res.status);
+  }
+
+  const errorCode = isRecord(parsed)
+    ? typeof parsed.errorCode === 'string'
+      ? parsed.errorCode
+      : typeof parsed.code === 'string'
+        ? parsed.code
+        : undefined
+    : undefined;
+
+  const message = isRecord(parsed)
+    ? typeof parsed.message === 'string' && parsed.message.length > 0
+      ? parsed.message
+      : typeof parsed.error === 'string' && parsed.error.length > 0
+        ? parsed.error
+        : `HTTP ${res.status}`
+    : rawText.trim() || `HTTP ${res.status}`;
+
+  throw new ApiHttpError(res.status, message, {
+    errorCode,
+    body: parsed !== undefined ? parsed : rawText,
+  });
+}
+
+function triggerBrowserDownload(
+  content: string | Blob,
+  filename: string,
+  mimeType: string,
+): void {
+  if (
+    typeof document === 'undefined' ||
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
+    return;
+  }
+  const blob =
+    typeof content === 'string'
+      ? new Blob([content], { type: mimeType })
+      : content;
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.style.display = 'none';
+  document.body?.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+/**
+ * WHATWG-compliant SSE stream parser over ReadableStream<Uint8Array>:
+ * - Uses TextDecoder('utf-8') with `{ stream: true }` so multi-byte CJK / emoji codepoints
+ *   split across arbitrary byte chunks reconstruct with zero U+FFFD replacement corruption.
+ * - Tracks `pendingCR` across chunk boundaries so `\r` + `\n` split across two chunks emits
+ *   exactly one line break instead of a phantom empty frame delimiter.
+ * - Supports multi-line `data:` concatenation, `: heartbeat` comment skipping, and all 7
+ *   typed Sidekick SSE events.
+ */
+export async function parseSseStream(
+  stream: ReadableStream<Uint8Array>,
+  handlers: SidekickStreamHandlers,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal?.aborted) {
+    throw createAbortError(signal.reason);
+  }
+
+  const reader = stream.getReader();
+  const decoder = new TextDecoder('utf-8');
+
+  let lineBuffer = '';
+  let pendingCR = false;
+  let eventName = '';
+  let dataLines: string[] = [];
+  let sawFirstChar = false;
+
+  const dispatchFrame = () => {
+    if (dataLines.length === 0) {
+      eventName = '';
+      return;
+    }
+    const rawData = dataLines.join('\n');
+    const resolvedEvent = (eventName || 'message') as SidekickSseEventName | 'message';
+    eventName = '';
+    dataLines = [];
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawData);
+    } catch {
+      const errPayload: SidekickErrorPayload = {
+        code: 'INVALID_SSE_JSON',
+        message: `Malformed JSON in SSE "${resolvedEvent}" frame.`,
+      };
+      handlers.onError?.(errPayload);
+      handlers.onEvent?.({ event: 'error', data: errPayload });
+      return;
+    }
+
+    switch (resolvedEvent) {
+      case 'step_plan': {
+        const payload = parsed as SidekickStepPlanPayload;
+        handlers.onStepPlan?.(payload);
+        handlers.onEvent?.({ event: 'step_plan', data: payload });
+        break;
+      }
+      case 'step_progress': {
+        const payload = parsed as SidekickStepProgressPayload;
+        handlers.onStepProgress?.(payload);
+        handlers.onEvent?.({ event: 'step_progress', data: payload });
+        break;
+      }
+      case 'token_delta': {
+        const payload = parsed as SidekickTokenDeltaPayload;
+        handlers.onTokenDelta?.(payload);
+        handlers.onEvent?.({ event: 'token_delta', data: payload });
+        break;
+      }
+      case 'state_patch': {
+        const payload = parsed as SidekickStatePatchPayload;
+        handlers.onStatePatch?.(payload);
+        handlers.onEvent?.({ event: 'state_patch', data: payload });
+        break;
+      }
+      case 'page_update': {
+        const payload = parsed as SidekickPageUpdatePayload;
+        handlers.onPageUpdate?.(payload);
+        handlers.onEvent?.({ event: 'page_update', data: payload });
+        break;
+      }
+      case 'message_final': {
+        const payload = parsed as SidekickMessageFinalPayload;
+        handlers.onMessageFinal?.(payload);
+        handlers.onEvent?.({ event: 'message_final', data: payload });
+        break;
+      }
+      case 'error': {
+        const payload = parsed as SidekickErrorPayload;
+        handlers.onError?.(payload);
+        handlers.onEvent?.({ event: 'error', data: payload });
+        break;
+      }
+      default:
+        break;
+    }
+  };
+
+  const processLine = (line: string) => {
+    if (line === '') {
+      dispatchFrame();
+      return;
+    }
+    if (line.startsWith(':')) {
+      handlers.onComment?.(line.slice(1).trimStart());
+      return;
+    }
+    const colonIdx = line.indexOf(':');
+    let field: string;
+    let value: string;
+    if (colonIdx === -1) {
+      field = line;
+      value = '';
+    } else {
+      field = line.slice(0, colonIdx);
+      value = line.slice(colonIdx + 1);
+      if (value.startsWith(' ')) {
+        value = value.slice(1);
+      }
+    }
+
+    if (field === 'event') {
+      eventName = value.trim();
+    } else if (field === 'data') {
+      dataLines.push(value);
+    }
+  };
+
+  const feedText = (rawChunkText: string) => {
+    if (rawChunkText.length === 0) return;
+    let chunkText = rawChunkText;
+    if (!sawFirstChar) {
+      sawFirstChar = true;
+      if (chunkText.charCodeAt(0) === 0xfeff) {
+        chunkText = chunkText.slice(1);
+        if (chunkText.length === 0) return;
+      }
+    }
+
+    let idx = 0;
+    if (pendingCR) {
+      if (chunkText[0] === '\n') {
+        idx = 1;
+      }
+      pendingCR = false;
+    }
+
+    while (idx < chunkText.length) {
+      const ch = chunkText[idx];
+      if (ch === '\r') {
+        processLine(lineBuffer);
+        lineBuffer = '';
+        if (idx + 1 < chunkText.length) {
+          if (chunkText[idx + 1] === '\n') {
+            idx += 2;
+          } else {
+            idx += 1;
+          }
+        } else {
+          pendingCR = true;
+          idx += 1;
+        }
+      } else if (ch === '\n') {
+        processLine(lineBuffer);
+        lineBuffer = '';
+        idx += 1;
+      } else {
+        lineBuffer += ch;
+        idx += 1;
+      }
+    }
+  };
+
+  const onAbort = () => {
+    void reader.cancel().catch(() => {});
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    while (true) {
+      if (signal?.aborted) {
+        throw createAbortError(signal.reason);
+      }
+      const { done, value } = await reader.read();
+      if (signal?.aborted) {
+        throw createAbortError(signal.reason);
+      }
+      if (done) {
+        const flushed = decoder.decode();
+        if (flushed.length > 0) {
+          feedText(flushed);
+        }
+        pendingCR = false;
+        if (lineBuffer.length > 0) {
+          processLine(lineBuffer);
+          lineBuffer = '';
+        }
+        if (dataLines.length > 0) {
+          dispatchFrame();
+        }
+        break;
+      }
+      if (value && value.byteLength > 0) {
+        const decoded = decoder.decode(value, { stream: true });
+        if (decoded.length > 0) {
+          feedText(decoded);
+        }
+      }
+    }
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore releaseLock if already released
+    }
+  }
+}
+
+export function createApiClient(defaultOpts?: ApiClientOptions) {
+  const resolveUrl = (path: string, callOpts?: ApiClientOptions): string => {
+    const base =
+      callOpts?.baseUrl !== undefined
+        ? cleanBaseUrl(callOpts.baseUrl)
+        : defaultOpts?.baseUrl !== undefined
+          ? cleanBaseUrl(defaultOpts.baseUrl)
+          : cleanBaseUrl();
+    return `${base}${path}`;
+  };
+
+  const resolveFetch = (callOpts?: ApiClientOptions): typeof fetch => {
+    return callOpts?.fetchImpl ?? defaultOpts?.fetchImpl ?? fetch;
+  };
+
+  const requestJson = async <T>(
+    path: string,
+    init: RequestInit,
+    opts?: ApiRequestOptions,
+  ): Promise<T> => {
+    const fetchFn = resolveFetch(opts);
+    const res = await fetchFn(resolveUrl(path, opts), {
+      ...init,
+      signal: opts?.signal ?? init.signal,
+    });
+    if (!res.ok) {
+      await throwForNonOkResponse(res);
+    }
+    return (await res.json()) as T;
+  };
+
+  const getProjectExportUrl = (projectId: string, baseUrl?: string): string => {
+    const base =
+      baseUrl !== undefined
+        ? cleanBaseUrl(baseUrl)
+        : defaultOpts?.baseUrl !== undefined
+          ? cleanBaseUrl(defaultOpts.baseUrl)
+          : cleanBaseUrl();
+    return `${base}/api/projects/${enc(projectId)}/export`;
+  };
+
+  const getSourceMediaUrl = (
+    projectId: string,
+    sourceId: string,
+    baseUrl?: string,
+  ): string => {
+    const base =
+      baseUrl !== undefined
+        ? cleanBaseUrl(baseUrl)
+        : defaultOpts?.baseUrl !== undefined
+          ? cleanBaseUrl(defaultOpts.baseUrl)
+          : cleanBaseUrl();
+    return `${base}/api/projects/${enc(projectId)}/sources/${enc(sourceId)}/media`;
+  };
+
+  const getBlobUrl = (
+    projectId: string,
+    blobKey: string,
+    baseUrl?: string,
+  ): string => {
+    const base =
+      baseUrl !== undefined
+        ? cleanBaseUrl(baseUrl)
+        : defaultOpts?.baseUrl !== undefined
+          ? cleanBaseUrl(defaultOpts.baseUrl)
+          : cleanBaseUrl();
+    return `${base}/api/projects/${enc(projectId)}/blobs/${enc(blobKey)}`;
+  };
+
+  const getArtifactMarkdownUrl = (
+    projectId: string,
+    artifactId: string,
+    baseUrl?: string,
+  ): string => {
+    const base =
+      baseUrl !== undefined
+        ? cleanBaseUrl(baseUrl)
+        : defaultOpts?.baseUrl !== undefined
+          ? cleanBaseUrl(defaultOpts.baseUrl)
+          : cleanBaseUrl();
+    return `${base}/api/projects/${enc(projectId)}/artifacts/${enc(artifactId)}/markdown`;
+  };
+
+  const fetchProjectExport = (
+    projectId: string,
+    opts?: ApiRequestOptions,
+  ): Promise<ProjectExportBundle> =>
+    requestJson<ProjectExportBundle>(
+      `/api/projects/${enc(projectId)}/export`,
+      { method: 'GET', headers: { Accept: 'application/json' } },
+      opts,
+    );
+
+  const downloadProjectExport = async (
+    projectId: string,
+    filename?: string,
+    opts?: ApiRequestOptions,
+  ): Promise<ProjectExportBundle> => {
+    const bundle = await fetchProjectExport(projectId, opts);
+    const resolvedFilename =
+      filename ||
+      `${(bundle.project?.title || projectId)
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'fieldnotes-project'}-backup.json`;
+    triggerBrowserDownload(
+      JSON.stringify(bundle, null, 2),
+      resolvedFilename,
+      'application/json;charset=utf-8',
+    );
+    return bundle;
+  };
+
+  const uploadSourceFile = async (
+    projectId: string,
+    fileOrInput: File | Blob | UploadSourceFileInput,
+    titleOrOpts?: string | ApiRequestOptions,
+    maybeOpts?: ApiRequestOptions,
+  ): Promise<UploadSourceResponse> => {
+    let file: File | Blob;
+    let filename: string | undefined;
+    let title: string | undefined;
+    let opts: ApiRequestOptions | undefined;
+
+    if (
+      typeof fileOrInput === 'object' &&
+      fileOrInput !== null &&
+      !(fileOrInput instanceof Blob) &&
+      'file' in fileOrInput
+    ) {
+      file = fileOrInput.file;
+      filename = fileOrInput.filename;
+      title = fileOrInput.title;
+      opts =
+        typeof titleOrOpts === 'object' && titleOrOpts !== null
+          ? titleOrOpts
+          : maybeOpts;
+    } else {
+      file = fileOrInput as File | Blob;
+      if (typeof titleOrOpts === 'string') {
+        title = titleOrOpts;
+        opts = maybeOpts;
+      } else {
+        opts = titleOrOpts;
+      }
+    }
+
+    const inferredName =
+      filename ||
+      (typeof File !== 'undefined' && file instanceof File && file.name
+        ? file.name
+        : 'upload.bin');
+
+    const formData = new FormData();
+    formData.append('file', file, inferredName);
+    if (title && title.trim().length > 0) {
+      formData.append('title', title.trim());
+    }
+
+    // Do NOT set Content-Type header manually so fetch attaches multipart boundary
+    return requestJson<UploadSourceResponse>(
+      `/api/projects/${enc(projectId)}/sources/upload`,
+      {
+        method: 'POST',
+        body: formData,
+      },
+      opts,
+    );
+  };
+
+  const fetchArtifactMarkdown = async (
+    projectId: string,
+    artifactId: string,
+    opts?: ApiRequestOptions,
+  ): Promise<string> => {
+    const fetchFn = resolveFetch(opts);
+    const res = await fetchFn(
+      resolveUrl(
+        `/api/projects/${enc(projectId)}/artifacts/${enc(artifactId)}/markdown`,
+        opts,
+      ),
+      {
+        method: 'GET',
+        headers: { Accept: 'text/markdown, text/plain;q=0.9, */*;q=0.8' },
+        signal: opts?.signal,
+      },
+    );
+    if (!res.ok) {
+      await throwForNonOkResponse(res);
+    }
+    return res.text();
+  };
+
+  const downloadArtifactMarkdown = async (
+    projectId: string,
+    artifactId: string | null | undefined,
+    fallbackMarkdown: string,
+    filename?: string,
+    opts?: ApiRequestOptions,
+  ): Promise<string> => {
+    let markdown = fallbackMarkdown;
+    if (projectId && artifactId) {
+      try {
+        const fetched = await fetchArtifactMarkdown(projectId, artifactId, opts);
+        if (fetched.trim().length > 0) {
+          markdown = fetched;
+        }
+      } catch {
+        // Fall back cleanly to client-side traced Markdown when offline or unsaved
+      }
+    }
+    const resolvedFilename = filename || 'fieldnotes-deliverable.md';
+    triggerBrowserDownload(
+      markdown,
+      resolvedFilename,
+      'text/markdown;charset=utf-8',
+    );
+    return markdown;
+  };
+
+  const streamSidekick = async (
+    projectId: string,
+    request: SidekickStreamRequest,
+    handlers: SidekickStreamHandlers,
+    signalOrOpts?: AbortSignal | ApiRequestOptions,
+  ): Promise<void> => {
+    const opts: ApiRequestOptions =
+      signalOrOpts && 'aborted' in signalOrOpts
+        ? { signal: signalOrOpts }
+        : (signalOrOpts ?? {});
+
+    const fetchFn = resolveFetch(opts);
+    const res = await fetchFn(
+      resolveUrl(`/api/projects/${enc(projectId)}/sidekick/stream`, opts),
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+        },
+        body: JSON.stringify(request),
+        signal: opts.signal,
+      },
+    );
+
+    if (!res.ok) {
+      const rawText = await res.text();
+      let parsed: unknown = undefined;
+      if (rawText) {
+        try {
+          parsed = JSON.parse(rawText);
+        } catch {
+          parsed = undefined;
+        }
+      }
+
+      if (
+        res.status === 428 ||
+        (isRecord(parsed) && parsed.errorCode === 'MODEL_NOT_CONFIGURED')
+      ) {
+        const payload = buildModelNotConfiguredPayload(
+          parsed,
+          rawText,
+          'deep_reasoning',
+        );
+        const errPayload: SidekickErrorPayload = {
+          code: 'MODEL_NOT_CONFIGURED',
+          message: payload.message,
+          onboardingRequired: true,
+          modelStatus: payload.modelStatus,
+        };
+        handlers.onError?.(errPayload);
+        handlers.onEvent?.({ event: 'error', data: errPayload });
+        throw new ModelNotConfiguredApiError(payload, res.status);
+      }
+
+      const code = isRecord(parsed)
+        ? typeof parsed.code === 'string'
+          ? parsed.code
+          : typeof parsed.errorCode === 'string'
+            ? parsed.errorCode
+            : `HTTP_${res.status}`
+        : `HTTP_${res.status}`;
+      const message = isRecord(parsed)
+        ? typeof parsed.message === 'string' && parsed.message.length > 0
+          ? parsed.message
+          : typeof parsed.error === 'string' && parsed.error.length > 0
+            ? parsed.error
+            : `HTTP ${res.status}`
+        : rawText.trim() || `HTTP ${res.status}`;
+      const errPayload: SidekickErrorPayload = {
+        code,
+        message,
+        onboardingRequired: isRecord(parsed)
+          ? Boolean(parsed.onboardingRequired)
+          : undefined,
+        modelStatus: isRecord(parsed)
+          ? (parsed.modelStatus as ModelOnboardingStatus | undefined)
+          : undefined,
+      };
+      handlers.onError?.(errPayload);
+      handlers.onEvent?.({ event: 'error', data: errPayload });
+      throw new ApiHttpError(res.status, message, {
+        errorCode: code,
+        body: parsed !== undefined ? parsed : rawText,
+      });
+    }
+
+    if (!res.body) {
+      return;
+    }
+
+    await parseSseStream(res.body, handlers, opts.signal);
+  };
+
+  return {
+    getHealth: (opts?: ApiRequestOptions) =>
+      requestJson<HealthResponse>('/api/health', { method: 'GET' }, opts),
+    getBootstrap: (opts?: ApiRequestOptions) =>
+      requestJson<BootstrapResponse>('/api/bootstrap', { method: 'GET' }, opts),
+    listProjects: (opts?: ApiRequestOptions) =>
+      requestJson<ListProjectsResponse>('/api/projects', { method: 'GET' }, opts),
+    createProject: (req: CreateProjectRequest, opts?: ApiRequestOptions) =>
+      requestJson<CreateProjectResponse>(
+        '/api/projects',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(req),
+        },
+        opts,
+      ),
+    activateProject: (projectId: string, opts?: ApiRequestOptions) =>
+      requestJson<ActivateProjectResponse>(
+        `/api/projects/${enc(projectId)}/activate`,
+        { method: 'POST' },
+        opts,
+      ),
+    deleteProject: (projectId: string, opts?: ApiRequestOptions) =>
+      requestJson<DeleteProjectResponse>(
+        `/api/projects/${enc(projectId)}`,
+        { method: 'DELETE' },
+        opts,
+      ),
+    getWorkspace: (projectId: string, opts?: ApiRequestOptions) =>
+      requestJson<WorkspaceResponse>(
+        `/api/projects/${enc(projectId)}/workspace`,
+        { method: 'GET' },
+        opts,
+      ),
+    getProjectExportUrl,
+    fetchProjectExport,
+    downloadProjectExport,
+    uploadSourceFile,
+    createSourceNote: (
+      projectId: string,
+      req: AddNoteSourceRequest,
+      opts?: ApiRequestOptions,
+    ) =>
+      requestJson<UploadSourceResponse>(
+        `/api/projects/${enc(projectId)}/sources/note`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(req),
+        },
+        opts,
+      ),
+    ingestSourcePreset: (
+      projectId: string,
+      req: AddPresetSourceRequest | string,
+      opts?: ApiRequestOptions,
+    ) => {
+      const payload: AddPresetSourceRequest =
+        typeof req === 'string' ? { presetId: req } : req;
+      return requestJson<WorkspaceResponse>(
+        `/api/projects/${enc(projectId)}/sources/preset`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        },
+        opts,
+      );
+    },
+    patchCuration: (
+      projectId: string,
+      patch: CurationPatchRequest,
+      opts?: ApiRequestOptions,
+    ) =>
+      requestJson<WorkspaceResponse>(
+        `/api/projects/${enc(projectId)}/curation`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(patch),
+        },
+        opts,
+      ),
+    getSourceMediaUrl,
+    getBlobUrl,
+    switchOntologyLens: (
+      projectId: string,
+      req: SwitchLensRequest | string,
+      opts?: ApiRequestOptions,
+    ) => {
+      const payload: SwitchLensRequest =
+        typeof req === 'string' ? { lensId: req } : req;
+      return requestJson<SwitchLensResponse>(
+        `/api/projects/${enc(projectId)}/ontology/lens`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        },
+        opts,
+      );
+    },
+    getModelStatus: (opts?: ApiRequestOptions) =>
+      requestJson<ModelOnboardingStatus>(
+        '/api/models/status',
+        { method: 'GET' },
+        opts,
+      ),
+    getCodexStatus: (opts?: ApiRequestOptions) =>
+      requestJson<CodexCliStatus>(
+        '/api/models/codex-status',
+        { method: 'GET' },
+        opts,
+      ),
+    upsertModelProvider: (
+      req: UpsertProviderRequest,
+      opts?: ApiRequestOptions,
+    ) =>
+      requestJson<ModelOnboardingStatus>(
+        '/api/models/providers',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(req),
+        },
+        opts,
+      ),
+    updateModelBindings: (
+      req: UpdateBindingsRequest,
+      opts?: ApiRequestOptions,
+    ) =>
+      requestJson<ModelOnboardingStatus>(
+        '/api/models/bindings',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(req),
+        },
+        opts,
+      ),
+    testModelProvider: (req: TestProviderRequest, opts?: ApiRequestOptions) =>
+      requestJson<TestProviderResponse>(
+        '/api/models/test',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(req),
+        },
+        opts,
+      ),
+    listArtifacts: (projectId: string, opts?: ApiRequestOptions) =>
+      requestJson<ListArtifactsResponse>(
+        `/api/projects/${enc(projectId)}/artifacts`,
+        { method: 'GET' },
+        opts,
+      ),
+    getArtifactMarkdownUrl,
+    fetchArtifactMarkdown,
+    downloadArtifactMarkdown,
+    streamSidekick,
+  };
+}
+
+const defaultClient = createApiClient();
+
+export const getHealth = defaultClient.getHealth;
+export const getBootstrap = defaultClient.getBootstrap;
+export const listProjects = defaultClient.listProjects;
+export const createProject = defaultClient.createProject;
+export const activateProject = defaultClient.activateProject;
+export const deleteProject = defaultClient.deleteProject;
+export const getWorkspace = defaultClient.getWorkspace;
+export const getProjectExportUrl = defaultClient.getProjectExportUrl;
+export const fetchProjectExport = defaultClient.fetchProjectExport;
+export const downloadProjectExport = defaultClient.downloadProjectExport;
+export const uploadSourceFile = defaultClient.uploadSourceFile;
+export const createSourceNote = defaultClient.createSourceNote;
+export const ingestSourcePreset = defaultClient.ingestSourcePreset;
+export const patchCuration = defaultClient.patchCuration;
+export const getSourceMediaUrl = defaultClient.getSourceMediaUrl;
+export const getBlobUrl = defaultClient.getBlobUrl;
+export const switchOntologyLens = defaultClient.switchOntologyLens;
+export const getModelStatus = defaultClient.getModelStatus;
+export const getCodexStatus = defaultClient.getCodexStatus;
+export const upsertModelProvider = defaultClient.upsertModelProvider;
+export const updateModelBindings = defaultClient.updateModelBindings;
+export const testModelProvider = defaultClient.testModelProvider;
+export const listArtifacts = defaultClient.listArtifacts;
+export const getArtifactMarkdownUrl = defaultClient.getArtifactMarkdownUrl;
+export const fetchArtifactMarkdown = defaultClient.fetchArtifactMarkdown;
+export const downloadArtifactMarkdown = defaultClient.downloadArtifactMarkdown;
+export const streamSidekick = defaultClient.streamSidekick;

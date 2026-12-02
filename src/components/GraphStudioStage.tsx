@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -15,17 +15,23 @@ import {
   formatShortSourceName,
   formatSliceSpot,
   type DataSlice,
+  type EdgeNature,
   type GraphCanvasFilter,
   type ProjectSource,
   type SourceModality,
 } from '../domain/data';
 import type {
+  CanonicalGraphNode,
   DerivedGraphEdge,
   DerivedKnowledgeGraph,
 } from '../domain/workspace';
+import { downloadArtifactMarkdown } from '../api/client';
+import { useMediaSegmentPlayer } from '../hooks/useMediaSegmentPlayer';
 import { MODALITY_BAR_STYLE } from './SliceDistributionChart';
 
-interface GraphStudioStageProps {
+export interface GraphStudioStageProps {
+  projectId?: string;
+  activeArtifactId?: string | null;
   graph: DerivedKnowledgeGraph;
   sources: ProjectSource[];
   slices: DataSlice[];
@@ -37,7 +43,7 @@ interface GraphStudioStageProps {
   onChangeCanvasFilter: (next: GraphCanvasFilter | null) => void;
 }
 
-const FIXED_COORDS: Record<string, { x: number; y: number }> = {
+export const FIXED_COORDS: Record<string, { x: number; y: number }> = {
   'node-lin': { x: 150, y: 100 },
   'node-east-alley': { x: 470, y: 100 },
   'node-south-street': { x: 150, y: 315 },
@@ -46,6 +52,156 @@ const FIXED_COORDS: Record<string, { x: number; y: number }> = {
   'node-blackout': { x: 790, y: 320 },
   'node-relay-r04': { x: 470, y: 430 },
 };
+
+const CANVAS_MIN_X = 104;
+const CANVAS_MAX_X = 836;
+const CANVAS_MIN_Y = 46;
+const CANVAS_MAX_Y = 454;
+
+function clampCoord(val: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, val));
+}
+
+/**
+ * 3-Tier spatial coordinate resolver for 940x500 SVG canvas:
+ * 1. Finite server `(node.layoutX, node.layoutY)` clamped to `[104, 836] x [46, 454]`.
+ * 2. Case #04 `FIXED_COORDS` fallback when `layoutX/layoutY` are absent.
+ * 3. Deterministic collision-avoiding bounded grid inside `[148, 792] x [88, 424]`.
+ */
+export function resolveGraphNodeCoords(
+  nodes: ReadonlyArray<Pick<CanonicalGraphNode, 'id' | 'layoutX' | 'layoutY'>>,
+): Map<string, { x: number; y: number }> {
+  const coords = new Map<string, { x: number; y: number }>();
+  const unplaced: Array<Pick<CanonicalGraphNode, 'id'>> = [];
+
+  for (const node of nodes) {
+    if (
+      typeof node.layoutX === 'number' &&
+      Number.isFinite(node.layoutX) &&
+      typeof node.layoutY === 'number' &&
+      Number.isFinite(node.layoutY)
+    ) {
+      coords.set(node.id, {
+        x: Math.round(clampCoord(node.layoutX, CANVAS_MIN_X, CANVAS_MAX_X)),
+        y: Math.round(clampCoord(node.layoutY, CANVAS_MIN_Y, CANVAS_MAX_Y)),
+      });
+    } else if (Object.prototype.hasOwnProperty.call(FIXED_COORDS, node.id)) {
+      const fixed = FIXED_COORDS[node.id]!;
+      coords.set(node.id, {
+        x: clampCoord(fixed.x, CANVAS_MIN_X, CANVAS_MAX_X),
+        y: clampCoord(fixed.y, CANVAS_MIN_Y, CANVAS_MAX_Y),
+      });
+    } else {
+      unplaced.push(node);
+    }
+  }
+
+  if (unplaced.length === 0) {
+    return coords;
+  }
+
+  const placedList = Array.from(coords.values());
+  const totalSlotsNeeded = nodes.length + 4;
+  const cols = Math.max(3, Math.min(4, Math.ceil(Math.sqrt(totalSlotsNeeded))));
+  const rows = Math.max(4, Math.ceil(totalSlotsNeeded / cols));
+
+  const candidateSlots: Array<{ x: number; y: number }> = [];
+  for (let r = 0; r < rows; r++) {
+    const y =
+      rows === 1 ? 250 : Math.round(88 + (r / (rows - 1)) * (424 - 88));
+    for (let c = 0; c < cols; c++) {
+      const x =
+        cols === 1 ? 470 : Math.round(148 + (c / (cols - 1)) * (792 - 148));
+      candidateSlots.push({
+        x: clampCoord(x, CANVAS_MIN_X, CANVAS_MAX_X),
+        y: clampCoord(y, CANVAS_MIN_Y, CANVAS_MAX_Y),
+      });
+    }
+  }
+
+  const collidesWithPlaced = (pt: { x: number; y: number }) =>
+    placedList.some(
+      (p) => Math.abs(pt.x - p.x) < 190 && Math.abs(pt.y - p.y) < 66,
+    );
+
+  for (let i = 0; i < unplaced.length; i++) {
+    const freeSlot = candidateSlots.find((slot) => !collidesWithPlaced(slot));
+    let chosen: { x: number; y: number };
+    if (freeSlot) {
+      chosen = freeSlot;
+    } else {
+      let bestSlot = candidateSlots[i % candidateSlots.length]!;
+      let bestClearance = -1;
+      for (const slot of candidateSlots) {
+        const minClearance = placedList.reduce((acc, p) => {
+          const normDist = Math.hypot((slot.x - p.x) / 190, (slot.y - p.y) / 66);
+          return Math.min(acc, normDist);
+        }, Infinity);
+        if (minClearance > bestClearance) {
+          bestClearance = minClearance;
+          bestSlot = slot;
+        }
+      }
+      chosen = bestSlot;
+    }
+    coords.set(unplaced[i]!.id, chosen);
+    placedList.push(chosen);
+  }
+
+  return coords;
+}
+
+/**
+ * Epistemic edge nature resolver:
+ * - Explicit `edgeNature` ('observed' | 'confirmed' | 'tension' | 'hypothesis') takes strict priority.
+ * - Legacy heuristic fallback runs ONLY when `edge.edgeNature` is undefined.
+ */
+export function resolveEdgeNature(
+  edge: Pick<DerivedGraphEdge, 'status' | 'relationName' | 'trustTier'> & {
+    edgeNature?: EdgeNature | 'confirmed' | string;
+  },
+): EdgeNature {
+  const raw = edge.edgeNature;
+  if (raw === 'observed' || raw === 'confirmed') {
+    return 'observed';
+  }
+  if (raw === 'tension') {
+    return 'tension';
+  }
+  if (raw === 'hypothesis') {
+    return 'hypothesis';
+  }
+  if (
+    edge.relationName.includes('CONTRADICT') ||
+    edge.relationName.includes('INVALIDATE')
+  ) {
+    return 'tension';
+  }
+  if (edge.status === 'suggested' || edge.trustTier === 'high_stakes') {
+    return 'hypothesis';
+  }
+  return 'observed';
+}
+
+export function isTensionOrHypothesis(
+  edge: Pick<DerivedGraphEdge, 'status' | 'relationName' | 'trustTier'> & {
+    edgeNature?: EdgeNature | 'confirmed' | string;
+  },
+): boolean {
+  const nature = resolveEdgeNature(edge);
+  return nature === 'tension' || nature === 'hypothesis';
+}
+
+export function edgeNatureTag(
+  edge: Pick<DerivedGraphEdge, 'status' | 'relationName' | 'trustTier'> & {
+    edgeNature?: EdgeNature | 'confirmed' | string;
+  },
+): 'Observed' | 'Tension' | 'Hypothesis' {
+  const nature = resolveEdgeNature(edge);
+  if (nature === 'tension') return 'Tension';
+  if (nature === 'hypothesis') return 'Hypothesis';
+  return 'Observed';
+}
 
 const MODALITY_HEX: Record<SourceModality, string> = {
   document: '#007AFF',
@@ -70,23 +226,9 @@ function compactEntityName(name: string): string {
     .trim();
 }
 
-function isTensionOrHypothesis(edge: DerivedGraphEdge): boolean {
-  return (
-    edge.status === 'suggested' ||
-    edge.relationName.includes('CONTRADICT') ||
-    edge.relationName.includes('INVALIDATE') ||
-    edge.trustTier === 'high_stakes'
-  );
-}
-
-function edgeNatureTag(edge: DerivedGraphEdge): string {
-  if (edge.relationName.includes('CONTRADICT') || edge.relationName.includes('INVALIDATE')) {
-    return 'Tension';
-  }
-  return isTensionOrHypothesis(edge) ? 'Hypothesis' : 'Observed';
-}
-
 export function GraphStudioStage({
+  projectId,
+  activeArtifactId,
   graph,
   sources,
   slices,
@@ -97,43 +239,46 @@ export function GraphStudioStage({
   onSelectGraphItem,
   onChangeCanvasFilter,
 }: GraphStudioStageProps) {
-  const sourceMap = useMemo(() => new Map(sources.map((s) => [s.id, s])), [sources]);
-  const sliceMap = useMemo(() => new Map(slices.map((sl) => [sl.id, sl])), [slices]);
+  const sourceMap = useMemo(
+    () => new Map(sources.map((s) => [s.id, s])),
+    [sources],
+  );
+  const sliceMap = useMemo(
+    () => new Map(slices.map((sl) => [sl.id, sl])),
+    [slices],
+  );
 
-  const [expandedDossierSliceId, setExpandedDossierSliceId] = useState<string | null>(null);
-  const [playingSliceId, setPlayingSliceId] = useState<string | null>(null);
-  const [playheadSec, setPlayheadSec] = useState(0);
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
+  const [expandedDossierSliceId, setExpandedDossierSliceId] = useState<
+    string | null
+  >(null);
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>(
+    () => Object.create(null) as Record<string, boolean>,
+  );
   const [copiedMd, setCopiedMd] = useState(false);
+
+  const player = useMediaSegmentPlayer({ projectId });
 
   const tensionEdges = useMemo(
     () => graph.edges.filter((e) => isTensionOrHypothesis(e)),
     [graph.edges],
   );
 
-  const coords = new Map<string, { x: number; y: number }>();
-  let customIdx = 0;
-  for (const node of graph.nodes) {
-    if (FIXED_COORDS[node.id]) {
-      coords.set(node.id, FIXED_COORDS[node.id]);
-    } else {
-      const col = customIdx % 3;
-      const row = Math.floor(customIdx / 3);
-      coords.set(node.id, { x: 175 + col * 295, y: 418 + row * 72 });
-      customIdx++;
-    }
-  }
+  const coords = useMemo(
+    () => resolveGraphNodeCoords(graph.nodes),
+    [graph.nodes],
+  );
 
   const effectiveSelectedId =
     selectedItemId &&
     (graph.nodes.some((n) => n.id === selectedItemId) ||
       graph.edges.some((e) => e.id === selectedItemId))
       ? selectedItemId
-      : tensionEdges[0]?.id ?? graph.edges[0]?.id ?? graph.nodes[0]?.id ?? null;
+      : (tensionEdges[0]?.id ?? graph.edges[0]?.id ?? graph.nodes[0]?.id ?? null);
 
-  const selectedNode = graph.nodes.find((n) => n.id === effectiveSelectedId) ?? null;
-  const selectedEdge = graph.edges.find((e) => e.id === effectiveSelectedId) ?? null;
+  const selectedNode =
+    graph.nodes.find((n) => n.id === effectiveSelectedId) ?? null;
+  const selectedEdge =
+    graph.edges.find((e) => e.id === effectiveSelectedId) ?? null;
 
   const connectedEdgesForSelectedNode = useMemo(() => {
     if (!selectedNode) return [];
@@ -159,113 +304,60 @@ export function GraphStudioStage({
   }, [selectedEdge, selectedNode, connectedEdgesForSelectedNode]);
 
   // Interactive legend highlight matching sets
-  const { highlightedNodeIds, highlightedEdgeIds, activeHighlightLabel } = useMemo(() => {
-    if (!canvasFilter) {
-      return {
-        highlightedNodeIds: null as Set<string> | null,
-        highlightedEdgeIds: null as Set<string> | null,
-        activeHighlightLabel: null as string | null,
-      };
-    }
+  const { highlightedNodeIds, highlightedEdgeIds, activeHighlightLabel } =
+    useMemo(() => {
+      if (!canvasFilter) {
+        return {
+          highlightedNodeIds: null as Set<string> | null,
+          highlightedEdgeIds: null as Set<string> | null,
+          activeHighlightLabel: null as string | null,
+        };
+      }
 
-    if (canvasFilter.kind === 'modality') {
-      const targetMod = canvasFilter.modality;
-      const nSet = new Set(
-        graph.nodes
-          .filter((n) => n.modalities.includes(targetMod))
-          .map((n) => n.id),
+      if (canvasFilter.kind === 'modality') {
+        const targetMod = canvasFilter.modality;
+        const nSet = new Set(
+          graph.nodes
+            .filter((n) => n.modalities.includes(targetMod))
+            .map((n) => n.id),
+        );
+        const eSet = new Set(
+          graph.edges
+            .filter((e) =>
+              e.sourceIds.some(
+                (sid) => sourceMap.get(sid)?.modality === targetMod,
+              ),
+            )
+            .map((e) => e.id),
+        );
+        return {
+          highlightedNodeIds: nSet,
+          highlightedEdgeIds: eSet,
+          activeHighlightLabel: MODALITY_BAR_STYLE[targetMod].label,
+        };
+      }
+
+      const wantHypothesis = canvasFilter.nature === 'hypothesis';
+      const matchingEdges = graph.edges.filter(
+        (e) => isTensionOrHypothesis(e) === wantHypothesis,
       );
-      const eSet = new Set(
-        graph.edges
-          .filter((e) =>
-            e.sourceIds.some((sid) => sourceMap.get(sid)?.modality === targetMod),
-          )
-          .map((e) => e.id),
-      );
+      const eSet = new Set(matchingEdges.map((e) => e.id));
+      const nSet = new Set<string>();
+      for (const e of matchingEdges) {
+        nSet.add(e.fromNodeId);
+        nSet.add(e.toNodeId);
+      }
       return {
         highlightedNodeIds: nSet,
         highlightedEdgeIds: eSet,
-        activeHighlightLabel: MODALITY_BAR_STYLE[targetMod].label,
+        activeHighlightLabel: wantHypothesis ? 'Tension' : 'Observed',
       };
-    }
-
-    const wantHypothesis = canvasFilter.nature === 'hypothesis';
-    const matchingEdges = graph.edges.filter(
-      (e) => isTensionOrHypothesis(e) === wantHypothesis,
-    );
-    const eSet = new Set(matchingEdges.map((e) => e.id));
-    const nSet = new Set<string>();
-    for (const e of matchingEdges) {
-      nSet.add(e.fromNodeId);
-      nSet.add(e.toNodeId);
-    }
-    return {
-      highlightedNodeIds: nSet,
-      highlightedEdgeIds: eSet,
-      activeHighlightLabel: wantHypothesis ? 'Tension' : 'Observed',
-    };
-  }, [canvasFilter, graph.edges, graph.nodes, sourceMap]);
+    }, [canvasFilter, graph.edges, graph.nodes, sourceMap]);
 
   useEffect(() => {
     setExpandedDossierSliceId(null);
-    setPlayingSliceId(null);
-  }, [effectiveSelectedId]);
-
-  useEffect(() => {
-    if (!playingSliceId) return;
-    const sl = sliceMap.get(playingSliceId);
-    const clipRange = sl?.audioRangeSec ?? sl?.videoRangeSec;
-    if (!clipRange) {
-      setPlayingSliceId(null);
-      return;
-    }
-    const [startSec, endSec] = clipRange;
-    const isVideo = Boolean(sl?.videoRangeSec);
-
-    const triggerPulse = () => {
-      if (isVideo) return;
-      try {
-        const AudioCtx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        if (!AudioCtx) return;
-        if (!audioCtxRef.current) audioCtxRef.current = new AudioCtx();
-        const ctx = audioCtxRef.current;
-        if (ctx.state === 'suspended') ctx.resume().catch(() => {});
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(320, ctx.currentTime);
-        gain.gain.setValueAtTime(0.014, ctx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.06);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start();
-        osc.stop(ctx.currentTime + 0.065);
-      } catch {
-        // Ignore headless audio restrictions
-      }
-    };
-
-    triggerPulse();
-    const interval = window.setInterval(() => {
-      setPlayheadSec((prev) => {
-        if (prev + 1 > endSec) {
-          setPlayingSliceId(null);
-          return startSec;
-        }
-        if ((prev + 1 - startSec) % 5 === 0) triggerPulse();
-        return prev + 1;
-      });
-    }, 1000);
-    return () => window.clearInterval(interval);
-  }, [playingSliceId, sliceMap]);
-
-  useEffect(() => {
-    return () => {
-      audioCtxRef.current?.close().catch(() => {});
-    };
-  }, []);
+    player.stop();
+  }, [effectiveSelectedId, player.stop]);
 
   const formatTime = (sec: number) => {
     const m = Math.floor(sec / 60);
@@ -305,13 +397,17 @@ export function GraphStudioStage({
   };
 
   const handleCopyMarkdown = async () => {
-    try {
-      await navigator.clipboard.writeText(exportMarkdown);
-    } catch {
-      // Ignore clipboard permission errors in sandboxed iframes
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      try {
+        await navigator.clipboard.writeText(exportMarkdown);
+      } catch {
+        // Ignore clipboard permission errors in sandboxed iframes
+      }
     }
     setCopiedMd(true);
-    window.setTimeout(() => setCopiedMd(false), 1800);
+    if (typeof window !== 'undefined') {
+      window.setTimeout(() => setCopiedMd(false), 1800);
+    }
   };
 
   const handleDownloadMarkdown = () => {
@@ -319,38 +415,49 @@ export function GraphStudioStage({
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '');
-    const blob = new Blob([exportMarkdown], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${slug}.md`;
-    a.click();
-    URL.revokeObjectURL(url);
+    void downloadArtifactMarkdown(
+      projectId ?? '',
+      activeArtifactId,
+      exportMarkdown,
+      `${slug}.md`,
+    );
+  };
+
+  const handleTrackClickSeek = (
+    e: React.MouseEvent<HTMLElement>,
+    sl: DataSlice,
+    src: ProjectSource | undefined,
+    range: [number, number],
+  ) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (!(rect.width > 0)) return;
+    const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    const targetSec = range[0] + ratio * (range[1] - range[0]);
+    player.seekSlice(sl, src, targetSec);
   };
 
   // Self-contained inline multimodal evidence row (clean vertical reading axis)
   const renderCompactSliceCard = (sl: DataSlice) => {
     const src = sourceMap.get(sl.sourceId);
     const mod: SourceModality = src?.modality ?? 'document';
-    const isAudio = mod === 'audio' && sl.audioRangeSec;
-    const isVideo = mod === 'video' && sl.videoRangeSec;
-    const isImage = mod === 'image' && src?.imageUrl;
-    const isPlaying = playingSliceId === sl.id;
+    const sliceMediaUrl = player.getSliceMediaUrl(src);
+    const isAudio = mod === 'audio' && Boolean(sl.audioRangeSec);
+    const isVideo = mod === 'video' && Boolean(sl.videoRangeSec);
+    const resolvedImageUrl = src
+      ? src.imageUrl || (mod === 'image' ? sliceMediaUrl : null)
+      : null;
+    const isImage = mod === 'image' && Boolean(resolvedImageUrl);
+    const isPlaying = player.isSlicePlaying(sl.id);
+    const isActiveSlice = player.activeSliceId === sl.id;
     const isExp = expandedDossierSliceId === sl.id;
     const clipRange = sl.audioRangeSec ?? sl.videoRangeSec;
-    const progressPct =
-      clipRange && isPlaying && clipRange[1] > clipRange[0]
-        ? Math.min(
-            100,
-            Math.max(
-              0,
-              ((playheadSec - clipRange[0]) / (clipRange[1] - clipRange[0])) * 100,
-            ),
-          )
-        : 0;
+    const displaySec = isActiveSlice
+      ? player.currentTime
+      : (clipRange?.[0] ?? 0);
+    const progressPct = isActiveSlice ? player.progressPct : 0;
     const region =
-      isImage && sl.regionId
-        ? src.regions?.find((r) => r.id === sl.regionId) ?? null
+      isImage && src && sl.regionId
+        ? (src.regions?.find((r) => r.id === sl.regionId) ?? null)
         : null;
 
     return (
@@ -395,56 +502,89 @@ export function GraphStudioStage({
         <div className="fn-accordion" data-open={isExp ? 'true' : 'false'}>
           <div className="fn-accordion-inner">
             <div className="pt-2.5 mt-2 border-t border-[var(--border)] space-y-2">
-              {(isImage || (isVideo && src?.imageUrl)) && src && (
-                <div className="relative rounded-xl overflow-hidden bg-[#1D1D1F] max-h-[120px]">
-                  {!failedImages[src.id] ? (
-                    <img
-                      src={src.imageUrl}
-                      alt={src.title}
-                      referrerPolicy="no-referrer"
-                      onError={() =>
-                        setFailedImages((prev) => ({ ...prev, [src.id]: true }))
-                      }
-                      className="w-full max-h-[120px] object-cover block"
-                    />
-                  ) : (
-                    <div className="h-[80px] flex items-center justify-center text-white/70">
-                      <ImageIcon className="w-5 h-5" aria-hidden="true" />
-                    </div>
-                  )}
-                  {region && (
-                    <div
-                      aria-hidden="true"
-                      style={{
-                        left: `${region.x}%`,
-                        top: `${region.y}%`,
-                        width: `${region.w}%`,
-                        height: `${region.h}%`,
-                      }}
-                      className="absolute rounded-md border-2 border-[#0A84FF] bg-[#0A84FF]/20"
-                    />
-                  )}
-                  {isVideo && (
-                    <span className="absolute top-1.5 left-1.5 font-mono text-[10.5px] font-medium px-2 py-0.5 rounded-full bg-black/70 backdrop-blur-xs text-white tabular-nums">
-                      {isPlaying && clipRange
-                        ? `${formatTime(playheadSec)} / ${formatTime(clipRange[1])}`
-                        : sl.locator}
-                    </span>
-                  )}
-                </div>
-              )}
+              {(isImage || (isVideo && (sliceMediaUrl || src?.imageUrl))) &&
+                src && (
+                  <div className="relative rounded-xl overflow-hidden bg-[#1D1D1F] max-h-[120px]">
+                    {isVideo && sliceMediaUrl ? (
+                      <video
+                        ref={player.getMediaRefCallback(sl.id)}
+                        src={sliceMediaUrl}
+                        poster={src.imageUrl ?? undefined}
+                        playsInline
+                        preload={isExp || isActiveSlice ? 'metadata' : 'none'}
+                        onError={() =>
+                          player.markMediaElementError(src.id, sl, src)
+                        }
+                        className="w-full max-h-[120px] object-cover block"
+                        data-testid={`graph-video-${sl.id}`}
+                      />
+                    ) : !(
+                        Object.prototype.hasOwnProperty.call(
+                          failedImages,
+                          src.id,
+                        ) && Boolean(failedImages[src.id])
+                      ) &&
+                      (resolvedImageUrl || src.imageUrl) ? (
+                      <img
+                        src={resolvedImageUrl || src.imageUrl}
+                        alt={src.title}
+                        referrerPolicy="no-referrer"
+                        onError={() =>
+                          setFailedImages((prev) => {
+                            const next: Record<string, boolean> = Object.assign(
+                              Object.create(null) as Record<string, boolean>,
+                              prev,
+                            );
+                            next[src.id] = true;
+                            return next;
+                          })
+                        }
+                        className="w-full max-h-[120px] object-cover block"
+                      />
+                    ) : (
+                      <div className="h-[80px] flex items-center justify-center text-white/70">
+                        <ImageIcon className="w-5 h-5" aria-hidden="true" />
+                      </div>
+                    )}
+                    {region && (
+                      <div
+                        aria-hidden="true"
+                        style={{
+                          left: `${region.x}%`,
+                          top: `${region.y}%`,
+                          width: `${region.w}%`,
+                          height: `${region.h}%`,
+                        }}
+                        className="absolute rounded-md border-2 border-[#0A84FF] bg-[#0A84FF]/20 pointer-events-none"
+                      />
+                    )}
+                    {isVideo && (
+                      <span className="absolute top-1.5 left-1.5 font-mono text-[10.5px] font-medium px-2 py-0.5 rounded-full bg-black/70 backdrop-blur-xs text-white tabular-nums pointer-events-none">
+                        {isPlaying && clipRange
+                          ? `${formatTime(displaySec)} / ${formatTime(clipRange[1])}`
+                          : sl.locator}
+                      </span>
+                    )}
+                  </div>
+                )}
 
               {isAudio && clipRange && (
                 <div className="flex items-center gap-2.5 rounded-xl bg-[var(--subtle)] px-2.5 py-2">
+                  {sliceMediaUrl && (
+                    <audio
+                      ref={player.getMediaRefCallback(sl.id)}
+                      src={sliceMediaUrl}
+                      preload={isExp || isActiveSlice ? 'metadata' : 'none'}
+                      onError={() =>
+                        src && player.markMediaElementError(src.id, sl, src)
+                      }
+                      className="sr-only"
+                      data-testid={`graph-audio-${sl.id}`}
+                    />
+                  )}
                   <button
                     type="button"
-                    onClick={() => {
-                      if (isPlaying) setPlayingSliceId(null);
-                      else {
-                        setPlayheadSec(clipRange[0]);
-                        setPlayingSliceId(sl.id);
-                      }
-                    }}
+                    onClick={() => player.toggleSlice(sl, src)}
                     aria-label={`${isPlaying ? 'Pause' : 'Play'} audio clip`}
                     className="h-6 w-6 rounded-full bg-[var(--accent)] text-white inline-flex items-center justify-center shrink-0 cursor-pointer"
                   >
@@ -454,24 +594,47 @@ export function GraphStudioStage({
                       <Play className="w-3 h-3 ml-0.5" aria-hidden="true" />
                     )}
                   </button>
-                  <div className="flex-1 flex items-center gap-0.5 h-5" aria-hidden="true">
-                    {(src?.waveform ?? [34, 60, 44, 78, 52, 68, 84, 42, 62, 74, 48, 58, 70, 40, 56, 46]).map(
-                      (amp, idx, arr) => {
-                        const lit = isPlaying && ((idx + 1) / arr.length) * 100 <= progressPct;
-                        return (
-                          <span
-                            key={idx}
-                            style={{ height: `${Math.max(22, amp)}%` }}
-                            className={`flex-1 rounded-full transition-colors ${
-                              lit ? 'bg-[var(--accent)]' : 'bg-[var(--ink-muted)]/30'
-                            }`}
-                          />
-                        );
-                      },
-                    )}
+                  <div
+                    role="slider"
+                    aria-label="Seek audio segment"
+                    aria-valuemin={clipRange[0]}
+                    aria-valuemax={clipRange[1]}
+                    aria-valuenow={Math.round(displaySec)}
+                    tabIndex={0}
+                    onClick={(e) => handleTrackClickSeek(e, sl, src, clipRange)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'ArrowRight') {
+                        player.seekSlice(sl, src, displaySec + 1);
+                      } else if (e.key === 'ArrowLeft') {
+                        player.seekSlice(sl, src, displaySec - 1);
+                      }
+                    }}
+                    className="flex-1 flex items-center gap-0.5 h-5 cursor-pointer"
+                  >
+                    {(
+                      src?.waveform ?? [
+                        34, 60, 44, 78, 52, 68, 84, 42, 62, 74, 48, 58, 70, 40,
+                        56, 46,
+                      ]
+                    ).map((amp, idx, arr) => {
+                      const lit =
+                        isActiveSlice &&
+                        ((idx + 1) / arr.length) * 100 <= progressPct;
+                      return (
+                        <span
+                          key={idx}
+                          style={{ height: `${Math.max(22, amp)}%` }}
+                          className={`flex-1 rounded-full transition-colors ${
+                            lit
+                              ? 'bg-[var(--accent)]'
+                              : 'bg-[var(--ink-muted)]/30'
+                          }`}
+                        />
+                      );
+                    })}
                   </div>
                   <span className="font-mono text-[10.5px] tabular-nums text-[var(--ink-muted)] shrink-0">
-                    {formatTime(isPlaying ? playheadSec : clipRange[0])}/{formatTime(clipRange[1])}
+                    {formatTime(displaySec)}/{formatTime(clipRange[1])}
                   </span>
                 </div>
               )}
@@ -480,13 +643,7 @@ export function GraphStudioStage({
                 <div className="flex items-center gap-2.5 rounded-xl bg-[var(--subtle)] px-2.5 py-1.5">
                   <button
                     type="button"
-                    onClick={() => {
-                      if (isPlaying) setPlayingSliceId(null);
-                      else {
-                        setPlayheadSec(clipRange[0]);
-                        setPlayingSliceId(sl.id);
-                      }
-                    }}
+                    onClick={() => player.toggleSlice(sl, src)}
                     aria-label={`${isPlaying ? 'Pause' : 'Play'} video clip`}
                     className="h-6 w-6 rounded-full bg-[var(--accent)] text-white inline-flex items-center justify-center shrink-0 cursor-pointer"
                   >
@@ -496,14 +653,30 @@ export function GraphStudioStage({
                       <Play className="w-3 h-3 ml-0.5" aria-hidden="true" />
                     )}
                   </button>
-                  <div className="flex-1 h-1.5 rounded-full bg-[var(--bg)] overflow-hidden">
+                  <div
+                    role="slider"
+                    aria-label="Seek video segment"
+                    aria-valuemin={clipRange[0]}
+                    aria-valuemax={clipRange[1]}
+                    aria-valuenow={Math.round(displaySec)}
+                    tabIndex={0}
+                    onClick={(e) => handleTrackClickSeek(e, sl, src, clipRange)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'ArrowRight') {
+                        player.seekSlice(sl, src, displaySec + 1);
+                      } else if (e.key === 'ArrowLeft') {
+                        player.seekSlice(sl, src, displaySec - 1);
+                      }
+                    }}
+                    className="flex-1 h-1.5 rounded-full bg-[var(--bg)] overflow-hidden cursor-pointer"
+                  >
                     <div
-                      style={{ width: `${isPlaying ? progressPct : 0}%` }}
-                      className="h-full rounded-full bg-[var(--accent)] transition-all duration-300"
+                      style={{ width: `${progressPct}%` }}
+                      className="h-full rounded-full bg-[var(--accent)] transition-all duration-150"
                     />
                   </div>
                   <span className="font-mono text-[10.5px] tabular-nums text-[var(--ink-muted)] shrink-0">
-                    {formatTime(isPlaying ? playheadSec : clipRange[0])}/{formatTime(clipRange[1])}
+                    {formatTime(displaySec)}/{formatTime(clipRange[1])}
                   </span>
                 </div>
               )}
@@ -514,7 +687,9 @@ export function GraphStudioStage({
                     {renderHighlightedQuote(sl.rawQuote, sl.highlightSpan)}
                   </blockquote>
                 )}
-                <p className="text-[var(--ink-muted)] leading-snug">{sl.boundary}</p>
+                <p className="text-[var(--ink-muted)] leading-snug">
+                  {sl.boundary}
+                </p>
               </div>
             </div>
           </div>
@@ -558,14 +733,20 @@ export function GraphStudioStage({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={handleCopyMarkdown}
+            onClick={() => void handleCopyMarkdown()}
             disabled={graph.nodes.length === 0}
             className="lg-btn min-h-[32px] px-3.5 rounded-full disabled:opacity-40 text-[var(--ink)] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
           >
             {copiedMd ? (
-              <Check className="w-3.5 h-3.5 text-[#34C759]" aria-hidden="true" />
+              <Check
+                className="w-3.5 h-3.5 text-[#34C759]"
+                aria-hidden="true"
+              />
             ) : (
-              <Copy className="w-3.5 h-3.5 text-[var(--ink-muted)]" aria-hidden="true" />
+              <Copy
+                className="w-3.5 h-3.5 text-[var(--ink-muted)]"
+                aria-hidden="true"
+              />
             )}
             <span>{copiedMd ? 'Copied' : 'Copy MD'}</span>
           </button>
@@ -613,9 +794,27 @@ export function GraphStudioStage({
                   className="block w-full h-full min-w-[600px]"
                 >
                   <defs>
-                    <filter id="kg-glass-shadow" x="-12%" y="-12%" width="124%" height="132%">
-                      <feDropShadow dx="0" dy="5" stdDeviation="7" floodColor="#0F172A" floodOpacity="0.065" />
-                      <feDropShadow dx="0" dy="1" stdDeviation="1.5" floodColor="#0F172A" floodOpacity="0.04" />
+                    <filter
+                      id="kg-glass-shadow"
+                      x="-12%"
+                      y="-12%"
+                      width="124%"
+                      height="132%"
+                    >
+                      <feDropShadow
+                        dx="0"
+                        dy="5"
+                        stdDeviation="7"
+                        floodColor="#0F172A"
+                        floodOpacity="0.065"
+                      />
+                      <feDropShadow
+                        dx="0"
+                        dy="1"
+                        stdDeviation="1.5"
+                        floodColor="#0F172A"
+                        floodOpacity="0.04"
+                      />
                     </filter>
                     <marker
                       id="kg-arrow-muted"
@@ -626,7 +825,10 @@ export function GraphStudioStage({
                       markerHeight="5.5"
                       orient="auto-start-reverse"
                     >
-                      <path d="M0 1.5 9.5 5 0 8.5z" className="fill-[#94A3B8] dark:fill-[#64748B]" />
+                      <path
+                        d="M0 1.5 9.5 5 0 8.5z"
+                        className="fill-[#94A3B8] dark:fill-[#64748B]"
+                      />
                     </marker>
                     <marker
                       id="kg-arrow-selected"
@@ -637,7 +839,10 @@ export function GraphStudioStage({
                       markerHeight="6"
                       orient="auto-start-reverse"
                     >
-                      <path d="M0 1 10 5 0 9z" className="fill-[#007AFF] dark:fill-[#0A84FF]" />
+                      <path
+                        d="M0 1 10 5 0 9z"
+                        className="fill-[#007AFF] dark:fill-[#0A84FF]"
+                      />
                     </marker>
                     <marker
                       id="kg-arrow-tension"
@@ -659,9 +864,11 @@ export function GraphStudioStage({
                     const dx = p2.x - p1.x;
                     const dy = p2.y - p1.y;
                     const scaleStart =
-                      1 / Math.max(Math.abs(dx) / 95, Math.abs(dy) / 34, 0.001);
+                      1 /
+                      Math.max(Math.abs(dx) / 95, Math.abs(dy) / 34, 0.001);
                     const scaleEnd =
-                      1 / Math.max(Math.abs(dx) / 100, Math.abs(dy) / 39, 0.001);
+                      1 /
+                      Math.max(Math.abs(dx) / 100, Math.abs(dy) / 39, 0.001);
                     const sx = p1.x + dx * scaleStart;
                     const sy = p1.y + dy * scaleStart;
                     const ex = p2.x - dx * scaleEnd;
@@ -672,14 +879,22 @@ export function GraphStudioStage({
                       edge.relationLabel.length > 18
                         ? `${edge.relationLabel.slice(0, 17)}…`
                         : edge.relationLabel;
-                    const pillW = Math.max(82, Math.round(labelText.length * 6.3 + 20));
+                    const pillW = Math.max(
+                      82,
+                      Math.round(labelText.length * 6.3 + 20),
+                    );
                     const isSelected = effectiveSelectedId === edge.id;
                     const isConnectedToSelectedNode =
                       selectedNode !== null &&
-                      (edge.fromNodeId === selectedNode.id || edge.toNodeId === selectedNode.id);
-                    const isTension = isTensionOrHypothesis(edge);
+                      (edge.fromNodeId === selectedNode.id ||
+                        edge.toNodeId === selectedNode.id);
+                    const resolvedNature = resolveEdgeNature(edge);
+                    const isTension =
+                      resolvedNature === 'tension' ||
+                      resolvedNature === 'hypothesis';
                     const isFilterDimmed =
-                      highlightedEdgeIds !== null && !highlightedEdgeIds.has(edge.id);
+                      highlightedEdgeIds !== null &&
+                      !highlightedEdgeIds.has(edge.id);
 
                     const edgeOpacity = isFilterDimmed
                       ? 0.14
@@ -692,6 +907,8 @@ export function GraphStudioStage({
                     return (
                       <g
                         key={edge.id}
+                        data-edge-id={edge.id}
+                        data-edge-nature={resolvedNature}
                         role="button"
                         tabIndex={0}
                         aria-label={`Relation ${edge.fromName} ${edge.relationLabel} ${edge.toName}`}
@@ -708,14 +925,23 @@ export function GraphStudioStage({
                         }}
                         className="cursor-pointer outline-none"
                       >
-                        <line x1={sx} y1={sy} x2={ex} y2={ey} stroke="transparent" strokeWidth={24} />
+                        <line
+                          x1={sx}
+                          y1={sy}
+                          x2={ex}
+                          y2={ey}
+                          stroke="transparent"
+                          strokeWidth={24}
+                        />
                         <line
                           x1={sx}
                           y1={sy}
                           x2={ex}
                           y2={ey}
                           strokeDasharray={isTension ? '5 4' : undefined}
-                          strokeWidth={isSelected ? 2.6 : isTension ? 1.9 : 1.45}
+                          strokeWidth={
+                            isSelected ? 2.6 : isTension ? 1.9 : 1.45
+                          }
                           className={
                             isTension
                               ? 'stroke-[#F59E0B]'
@@ -773,10 +999,15 @@ export function GraphStudioStage({
                     if (!pt) return null;
                     const isSelected = effectiveSelectedId === node.id;
                     const isActiveNeighbor = activeNeighborNodeIds.has(node.id);
-                    const color = ENTITY_COLOR_STYLES[node.color];
-                    const nodeMods = MODALITY_ORDER.filter((m) => node.modalities.includes(m));
+                    const color =
+                      ENTITY_COLOR_STYLES[node.color] ??
+                      ENTITY_COLOR_STYLES.teal;
+                    const nodeMods = MODALITY_ORDER.filter((m) =>
+                      node.modalities.includes(m),
+                    );
                     const isFilterDimmed =
-                      highlightedNodeIds !== null && !highlightedNodeIds.has(node.id);
+                      highlightedNodeIds !== null &&
+                      !highlightedNodeIds.has(node.id);
 
                     const nodeOpacity = isFilterDimmed
                       ? 0.15
@@ -787,6 +1018,9 @@ export function GraphStudioStage({
                     return (
                       <g
                         key={node.id}
+                        data-node-id={node.id}
+                        data-layout-x={pt.x}
+                        data-layout-y={pt.y}
                         role="button"
                         tabIndex={0}
                         aria-label={`Entity ${node.name} (${node.entityTypeName})`}
@@ -811,7 +1045,9 @@ export function GraphStudioStage({
                           height={62}
                           rx={18}
                           filter="url(#kg-glass-shadow)"
-                          strokeWidth={isSelected ? 2.2 : isActiveNeighbor ? 1.4 : 1}
+                          strokeWidth={
+                            isSelected ? 2.2 : isActiveNeighbor ? 1.4 : 1
+                          }
                           className={
                             isSelected
                               ? 'fill-white dark:fill-[#2B2D36] stroke-[#007AFF] dark:stroke-[#0A84FF]'
@@ -820,7 +1056,12 @@ export function GraphStudioStage({
                                 : 'fill-white/92 dark:fill-[#23252C]/92 stroke-[#0F172A]/10 dark:stroke-white/12'
                           }
                         />
-                        <circle cx={pt.x - 75} cy={pt.y - 11} r={3.5} fill={color.strokeHex} />
+                        <circle
+                          cx={pt.x - 75}
+                          cy={pt.y - 11}
+                          r={3.5}
+                          fill={color.strokeHex}
+                        />
                         <text
                           x={pt.x - 66}
                           y={pt.y - 7.5}
@@ -832,7 +1073,8 @@ export function GraphStudioStage({
                         </text>
 
                         {nodeMods.map((mod, idx) => {
-                          const offsetFromRight = (nodeMods.length - 1 - idx) * 8.5;
+                          const offsetFromRight =
+                            (nodeMods.length - 1 - idx) * 8.5;
                           return (
                             <circle
                               key={mod}
@@ -855,7 +1097,9 @@ export function GraphStudioStage({
                           fontWeight={600}
                           className="fill-[#1D1D1F] dark:fill-[#F5F5F7] pointer-events-none"
                         >
-                          {node.name.length > 22 ? node.name.slice(0, 21) + '…' : node.name}
+                          {node.name.length > 22
+                            ? node.name.slice(0, 21) + '…'
+                            : node.name}
                         </text>
                       </g>
                     );
@@ -872,7 +1116,8 @@ export function GraphStudioStage({
                 <div className="inline-flex flex-wrap items-center gap-0.5 p-0.5 rounded-full lg-track">
                   {MODALITY_ORDER.map((m) => {
                     const active =
-                      canvasFilter?.kind === 'modality' && canvasFilter.modality === m;
+                      canvasFilter?.kind === 'modality' &&
+                      canvasFilter.modality === m;
                     return (
                       <button
                         key={m}
@@ -898,11 +1143,13 @@ export function GraphStudioStage({
                   <button
                     type="button"
                     aria-pressed={
-                      canvasFilter?.kind === 'edgeNature' && canvasFilter.nature === 'observed'
+                      canvasFilter?.kind === 'edgeNature' &&
+                      canvasFilter.nature === 'observed'
                     }
                     onClick={() => handleToggleEdgeNatureFilter('observed')}
                     className={`min-h-[26px] px-2.5 rounded-full inline-flex items-center gap-1.5 transition-all cursor-pointer ${
-                      canvasFilter?.kind === 'edgeNature' && canvasFilter.nature === 'observed'
+                      canvasFilter?.kind === 'edgeNature' &&
+                      canvasFilter.nature === 'observed'
                         ? 'lg-pill-active font-semibold'
                         : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
                     }`}
@@ -914,11 +1161,13 @@ export function GraphStudioStage({
                   <button
                     type="button"
                     aria-pressed={
-                      canvasFilter?.kind === 'edgeNature' && canvasFilter.nature === 'hypothesis'
+                      canvasFilter?.kind === 'edgeNature' &&
+                      canvasFilter.nature === 'hypothesis'
                     }
                     onClick={() => handleToggleEdgeNatureFilter('hypothesis')}
                     className={`min-h-[26px] px-2.5 rounded-full inline-flex items-center gap-1.5 transition-all cursor-pointer ${
-                      canvasFilter?.kind === 'edgeNature' && canvasFilter.nature === 'hypothesis'
+                      canvasFilter?.kind === 'edgeNature' &&
+                      canvasFilter.nature === 'hypothesis'
                         ? 'lg-pill-active font-semibold text-[#B45309] dark:text-[#FBBF24]'
                         : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
                     }`}
@@ -932,7 +1181,7 @@ export function GraphStudioStage({
           )}
         </article>
 
-        {/* Right: Self-Contained Liquid Glass Evidence Dossier */}
+        {/* Right: Self-Contained Liquid Glass Evidence Dossier (zero approval buttons) */}
         <aside
           aria-label="Graph Evidence Dossier"
           className="lg:col-span-4 lg-card rounded-[24px] p-5 flex flex-col lg:h-full overflow-hidden"
@@ -1023,10 +1272,12 @@ export function GraphStudioStage({
                 <div className="flex items-center justify-between gap-2 text-[11.5px]">
                   <span className="inline-flex items-center gap-1.5">
                     <span
-                      className={`w-2 h-2 rounded-full ${ENTITY_COLOR_STYLES[selectedNode.color].dot}`}
+                      className={`w-2 h-2 rounded-full ${(ENTITY_COLOR_STYLES[selectedNode.color] ?? ENTITY_COLOR_STYLES.teal).dot}`}
                       aria-hidden="true"
                     />
-                    <span className="lg-eyebrow">{selectedNode.entityTypeName}</span>
+                    <span className="lg-eyebrow">
+                      {selectedNode.entityTypeName}
+                    </span>
                   </span>
                   <span className="text-[var(--ink-muted)] tabular-nums">
                     {selectedNode.sourceIds.length}{' '}
@@ -1036,6 +1287,14 @@ export function GraphStudioStage({
                 <h2 className="text-[18px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
                   {selectedNode.name}
                 </h2>
+                {selectedNode.aliases && selectedNode.aliases.length > 0 && (
+                  <p
+                    data-testid="selected-node-aliases"
+                    className="text-[11.5px] text-[var(--ink-muted)] leading-snug"
+                  >
+                    Also referenced as: {selectedNode.aliases.join(', ')}
+                  </p>
+                )}
               </div>
 
               <div className="space-y-4 pt-3.5 border-t border-[var(--border)] lg:flex-1 lg:min-h-0 lg:overflow-y-auto pr-0.5">
