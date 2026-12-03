@@ -1,0 +1,585 @@
+import { z } from 'zod';
+import type { AgentMessage } from '../../../src/domain/data';
+import type {
+  CodexCliStatus,
+  ModelOnboardingStatus,
+  TestProviderResponse,
+} from '../../../src/domain/apiTypes';
+import type { StudioState } from '../../../src/domain/workspace';
+
+export const StageIdSchema = z.enum(['sources', 'ontology', 'studio']);
+
+export const SourceModalitySchema = z.enum(['document', 'audio', 'image', 'video']);
+
+export const SourcesSubPageIdSchema = z.enum([
+  'curation',
+  'document',
+  'audio',
+  'image',
+  'video',
+]);
+
+export const SourceAnchorKindSchema = z.enum([
+  'paragraph',
+  'speaker_turn',
+  'table',
+  'formula',
+  'figure',
+  'footnote',
+  'audio_segment',
+  'audio_event',
+  'image_region',
+  'video_keyframe',
+]);
+
+export const EntityColorKeySchema = z.enum([
+  'teal',
+  'lapis',
+  'amber',
+  'crimson',
+  'plum',
+  'forest',
+]);
+
+export const VerificationStatusSchema = z.enum(['verified', 'suggested', 'rejected']);
+
+export const TrustTierSchema = z.enum(['routine', 'high_stakes']);
+
+export const EdgeNatureSchema = z.enum(['observed', 'tension', 'hypothesis']);
+
+export const DeliverableKindSchema = z.enum([
+  'framework',
+  'design',
+  'contradictions',
+  'timeline',
+  'custom',
+]);
+
+export const LegacyArtifactKindSchema = z.enum([
+  'framework',
+  'design',
+  'contradictions',
+  'custom',
+]);
+
+export const TaskModelSlotSchema = z.enum([
+  'multimodal_ingest',
+  'fast_extract',
+  'deep_reasoning',
+  'embedding',
+]);
+
+export const ProviderKindSchema = z.enum([
+  'gemini_api',
+  'vertex_adc',
+  'openai_compatible',
+  'codex_cli',
+]);
+
+export const ModelOnboardingActionSchema = z.enum([
+  'status',
+  'upsert_provider',
+  'update_bindings',
+  'delete_provider',
+  'test_provider',
+  'codex_status',
+]);
+
+export const ProviderHeaderEntrySchema = z.object({
+  name: z.string(),
+  value: z.string(),
+});
+
+export const ProviderExtraConfigInputSchema = z.object({
+  project: z.string().nullish(),
+  location: z.string().nullish(),
+  credentialsJson: z.string().nullish(),
+  headers: z.array(ProviderHeaderEntrySchema).nullish(),
+});
+
+export const BindSlotsInputSchema = z.object({
+  multimodal_ingest: z.string().nullish(),
+  fast_extract: z.string().nullish(),
+  deep_reasoning: z.string().nullish(),
+  embedding: z.string().nullish(),
+});
+
+export const UpsertProviderOnboardingInputSchema = z.object({
+  id: z.string().nullish(),
+  kind: ProviderKindSchema,
+  label: z.string(),
+  baseUrl: z.string().nullish(),
+  apiKey: z.string().nullish(),
+  defaultModel: z.string().nullish(),
+  project: z.string().nullish(),
+  location: z.string().nullish(),
+  credentialsJson: z.string().nullish(),
+  extraConfig: ProviderExtraConfigInputSchema.nullish(),
+  enabled: z.boolean().nullish(),
+  bindSlots: BindSlotsInputSchema.nullish(),
+});
+
+export const SlotBindingUpdateEntrySchema = z.object({
+  slot: TaskModelSlotSchema,
+  providerId: z.string().nullable(),
+  modelId: z.string().nullable(),
+});
+
+export const TestProviderOnboardingInputSchema = z.object({
+  providerId: z.string().nullish(),
+  kind: ProviderKindSchema,
+  baseUrl: z.string().nullish(),
+  apiKey: z.string().nullish(),
+  modelId: z.string().nullish(),
+  slot: TaskModelSlotSchema.nullish(),
+  project: z.string().nullish(),
+  location: z.string().nullish(),
+  credentialsJson: z.string().nullish(),
+  extraConfig: ProviderExtraConfigInputSchema.nullish(),
+});
+
+export const ModelOnboardingInputSchema = z.object({
+  action: ModelOnboardingActionSchema.nullish(),
+  prompt: z.string().nullish(),
+  stage: StageIdSchema.nullish(),
+  missingSlot: TaskModelSlotSchema.nullish(),
+  upsertProvider: UpsertProviderOnboardingInputSchema.nullish(),
+  updateBindings: z.array(SlotBindingUpdateEntrySchema).nullish(),
+  deleteProviderId: z.string().nullish(),
+  testProvider: TestProviderOnboardingInputSchema.nullish(),
+  persistMessage: z.boolean().nullish(),
+});
+
+export type ModelOnboardingInput = z.infer<typeof ModelOnboardingInputSchema>;
+
+export const ProviderProfileDTOSchema = z.object({
+  id: z.string(),
+  kind: ProviderKindSchema,
+  label: z.string(),
+  baseUrl: z.string().nullable(),
+  hasApiKey: z.boolean(),
+  maskedApiKey: z.string().nullable(),
+  defaultModel: z.string().nullable(),
+  extraConfig: z.object({
+    project: z.string().optional(),
+    location: z.string().optional(),
+    hasCredentialsJson: z.boolean().optional(),
+  }),
+  enabled: z.boolean(),
+  eligibleSlots: z.array(TaskModelSlotSchema),
+  lastTestedAt: z.string().nullable(),
+  lastTestOk: z.boolean().nullable(),
+});
+
+export const TaskModelBindingDTOSchema = z.object({
+  slot: TaskModelSlotSchema,
+  providerId: z.string().nullable(),
+  providerKind: ProviderKindSchema.nullable(),
+  providerLabel: z.string().nullable(),
+  modelId: z.string().nullable(),
+  configured: z.boolean(),
+});
+
+export const CodexCliStatusSchema = z.object({
+  installed: z.boolean(),
+  loggedIn: z.boolean(),
+  authMode: z.enum(['chatgpt', 'api_key', 'agent_identity', 'none', 'unknown']),
+  statusText: z.string(),
+  eligibleSlots: z.array(TaskModelSlotSchema),
+  loginHint: z.string(),
+});
+
+export const GoogleComplianceNoticeSchema = z.object({
+  headline: z.string(),
+  summary: z.string(),
+  prohibitedChannelWarning: z.string(),
+  recommendedChannels: z.array(z.string()),
+});
+
+export const ModelOnboardingStatusSchema = z.object({
+  configured: z.boolean(),
+  allSlotsConfigured: z.boolean(),
+  slots: z.object({
+    multimodal_ingest: TaskModelBindingDTOSchema,
+    fast_extract: TaskModelBindingDTOSchema,
+    deep_reasoning: TaskModelBindingDTOSchema,
+    embedding: TaskModelBindingDTOSchema,
+  }),
+  providers: z.array(ProviderProfileDTOSchema),
+  codexCli: CodexCliStatusSchema,
+  envDetected: z.object({
+    geminiApiKey: z.boolean(),
+    openaiApiKey: z.boolean(),
+    vertexAdc: z.boolean(),
+  }),
+  complianceNotice: GoogleComplianceNoticeSchema,
+});
+
+export const TestProviderResponseSchema = z.object({
+  ok: z.boolean(),
+  latencyMs: z.number(),
+  message: z.string(),
+  detectedModels: z.array(z.string()).optional(),
+});
+
+// --- Shared Strict Workspace & Hydrated Domain DTO Schemas (Zero looseObject / Zero record) ---
+
+export const PageUpdateNoticeSchema = z.object({
+  stage: StageIdSchema,
+  summary: z.string(),
+});
+
+export const AgentActionChipSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  actionType: z.enum([
+    'focus_theme',
+    'apply_lens',
+    'goto_stage',
+    'inspect_slice',
+    'inspect_source',
+    'approve_lead',
+    'generate_artifact',
+    'open_add_source',
+    'open_model_setup',
+    'induce_lenses',
+  ]),
+  payload: z.string(),
+});
+
+export const TextSegmentSchema = z.object({
+  id: z.string(),
+  locator: z.string(),
+  speaker: z.string().optional(),
+  startTimeSec: z.number().optional(),
+  endTimeSec: z.number().optional(),
+  text: z.string(),
+});
+
+export const ImageRegionSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  x: z.number(),
+  y: z.number(),
+  w: z.number(),
+  h: z.number(),
+  caption: z.string(),
+});
+
+export const VideoKeyframeSchema = z.object({
+  id: z.string(),
+  timestampSec: z.number(),
+  locator: z.string(),
+  caption: z.string(),
+  scene: z.string(),
+});
+
+export const ProjectSourceSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  filename: z.string(),
+  modality: SourceModalitySchema,
+  included: z.boolean(),
+  meta: z.string(),
+  summary: z.string(),
+  dateRecorded: z.string(),
+  segments: z.array(TextSegmentSchema).optional(),
+  imageUrl: z.string().optional(),
+  durationSec: z.number().optional(),
+  waveform: z.array(z.number()).optional(),
+  regions: z.array(ImageRegionSchema).optional(),
+  keyframes: z.array(VideoKeyframeSchema).optional(),
+  mimeType: z.string().nullable().optional(),
+  mediaUrl: z.string().nullable().optional(),
+  hasBlob: z.boolean().optional(),
+  blobKey: z.string().nullable().optional(),
+  ingestStatus: z.enum(['ready', 'processing', 'failed']).optional(),
+  isStagedPreset: z.boolean().optional(),
+  presetId: z.string().nullable().optional(),
+});
+
+export const AnchorStructuredPayloadSchema = z.object({
+  markdownTable: z.string().optional(),
+  latex: z.string().optional(),
+  displayMode: z.boolean().optional(),
+  figureCaption: z.string().optional(),
+  footnoteMarker: z.string().optional(),
+  cropUri: z.string().optional(),
+  scene: z.string().optional(),
+  acousticEvent: z.string().optional(),
+  waveformBars: z.array(z.number()).optional(),
+});
+
+export const DataSliceSchema = z.object({
+  id: z.string(),
+  sourceId: z.string(),
+  anchorId: z.string(),
+  anchorKind: SourceAnchorKindSchema.optional(),
+  pageNo: z.number().int().nullable().optional(),
+  structuredPayload: AnchorStructuredPayloadSchema.nullable().optional(),
+  method: z.string(),
+  locator: z.string(),
+  headline: z.string(),
+  summary: z.string(),
+  fields: z.array(
+    z.object({
+      label: z.string(),
+      value: z.string(),
+    }),
+  ),
+  signals: z.array(z.string()),
+  themes: z.array(z.string()),
+  boundary: z.string(),
+  rawQuote: z.string().optional(),
+  highlightSpan: z.string().optional(),
+  audioRangeSec: z.array(z.number()).optional(),
+  videoRangeSec: z.array(z.number()).optional(),
+  regionId: z.string().optional(),
+  keyframeId: z.string().optional(),
+  focused: z.boolean(),
+});
+
+export const ProjectThemeItemSchema = z.object({
+  id: z.string(),
+  slug: z.string(),
+  label: z.string(),
+  takeaway: z.string(),
+  description: z.string(),
+  origin: z.enum(['seed', 'agent', 'user']),
+});
+
+export const OntologyEntityTypeSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  color: EntityColorKeySchema,
+  description: z.string(),
+  examples: z.string(),
+  origin: z.enum(['agent', 'user']),
+});
+
+export const OntologyRelationTypeSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  label: z.string(),
+  fromTypeId: z.string(),
+  toTypeId: z.string(),
+  description: z.string(),
+  isSymmetric: z.boolean().optional(),
+  origin: z.enum(['agent', 'user']),
+});
+
+export const OntologyLensConfigSchema = z.object({
+  id: z.string(),
+  slug: z.string().optional(),
+  name: z.string(),
+  shortLabel: z.string(),
+  tagline: z.string(),
+  description: z.string(),
+  origin: z.enum(['seed', 'agent', 'user']).optional(),
+  entityTypes: z.array(OntologyEntityTypeSchema),
+  relationTypes: z.array(OntologyRelationTypeSchema),
+});
+
+export const CanonicalNodeMetaSchema = z.object({
+  id: z.string(),
+  canonicalName: z.string(),
+  primaryTypeId: z.string(),
+  layoutX: z.number(),
+  layoutY: z.number(),
+  aliases: z.array(z.string()).optional(),
+  description: z.string().optional(),
+});
+
+export const EntityMentionSchema = z.object({
+  id: z.string(),
+  canonicalNodeId: z.string(),
+  canonicalName: z.string(),
+  entityTypeId: z.string(),
+  sourceId: z.string(),
+  sliceId: z.string().optional(),
+  anchorId: z.string().optional(),
+  locator: z.string(),
+  segmentId: z.string().optional(),
+  regionId: z.string().optional(),
+  excerpt: z.string(),
+  confidence: z.number(),
+  rationale: z.string(),
+  status: VerificationStatusSchema,
+});
+
+export const RelationTripleSchema = z.object({
+  id: z.string(),
+  relationTypeId: z.string(),
+  fromNodeId: z.string(),
+  toNodeId: z.string(),
+  sourceIds: z.array(z.string()),
+  sliceIds: z.array(z.string()),
+  evidenceNote: z.string(),
+  confidence: z.number(),
+  status: VerificationStatusSchema,
+  trustTier: TrustTierSchema,
+  edgeNature: EdgeNatureSchema.optional(),
+  judgmentReason: z.string().optional(),
+});
+
+export const GraphCanvasFilterSchema = z.union([
+  z.object({
+    kind: z.literal('modality'),
+    modality: SourceModalitySchema,
+  }),
+  z.object({
+    kind: z.literal('edgeNature'),
+    nature: z.enum(['observed', 'hypothesis']),
+  }),
+]);
+
+export const ArtifactSectionSchema = z.object({
+  heading: z.string(),
+  takeaway: z.string(),
+  body: z.string(),
+  citedEdgeIds: z.array(z.string()),
+  citedNodeIds: z.array(z.string()),
+});
+
+export const EvidenceGapActionSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  detail: z.string(),
+  actionType: z.enum(['ingest_preset', 'open_add_source', 'review_lead']),
+  payload: z.string(),
+});
+
+export const GeneratedArtifactSchema = z.object({
+  id: z.string().optional(),
+  kind: DeliverableKindSchema,
+  versionNo: z.number().int().optional(),
+  parentArtifactId: z.string().nullable().optional(),
+  customPrompt: z.string().optional(),
+  title: z.string(),
+  subtitle: z.string(),
+  generatedAtVersion: z.number(),
+  groundedNodeCount: z.number(),
+  groundedEdgeCount: z.number(),
+  sections: z.array(ArtifactSectionSchema),
+  evidenceGaps: z.array(EvidenceGapActionSchema),
+  markdownContent: z.string().optional(),
+  createdAt: z.string().optional(),
+});
+
+export const AgentMessageSchema = z.object({
+  id: z.string(),
+  role: z.enum(['agent', 'user']),
+  timestamp: z.string(),
+  stage: StageIdSchema.optional(),
+  text: z.string(),
+  actions: z.array(AgentActionChipSchema).optional(),
+  pageUpdate: PageUpdateNoticeSchema.optional(),
+  artifact: GeneratedArtifactSchema.optional(),
+  artifactId: z.string().nullable().optional(),
+  artifactMarkdown: z.string().optional(),
+  modelSetupCard: z.boolean().optional(),
+});
+
+export const OnboardingAgentMessageSchema = AgentMessageSchema;
+
+export const StudioStateSchema = z.object({
+  projectId: z.string().optional(),
+  projectTitle: z.string().optional(),
+  caseDossierTitle: z.string().optional(),
+  isCase04Seed: z.boolean().optional(),
+  stage: StageIdSchema,
+  sourcesSubPage: SourcesSubPageIdSchema,
+  highlightedSliceId: z.string().nullable(),
+  sources: z.array(ProjectSourceSchema),
+  slices: z.array(DataSliceSchema),
+  sourceFilterId: z.string().nullable(),
+  curateModalityFilter: SourceModalitySchema.nullable(),
+  curateSignalFilterId: z.string().nullable(),
+  activeSliceTheme: z.enum(['all', 'contradiction', 'mobility', 'hardware']),
+  activeThemeSlug: z.string().optional(),
+  projectThemes: z.array(ProjectThemeItemSchema).optional(),
+  sourcesSidebarCollapsed: z.boolean(),
+  ontologyColdStart: z.boolean(),
+  activeLens: z.enum(['balanced', 'safety', 'audit', 'custom']),
+  activeLensId: z.string().nullable().optional(),
+  lenses: z.array(OntologyLensConfigSchema).optional(),
+  schemaVersion: z.number(),
+  entityTypes: z.array(OntologyEntityTypeSchema),
+  relationTypes: z.array(OntologyRelationTypeSchema),
+  canonicalNodes: z.array(CanonicalNodeMetaSchema).optional(),
+  mentions: z.array(EntityMentionSchema),
+  relations: z.array(RelationTripleSchema),
+  selectedGraphItemId: z.string().nullable(),
+  graphCanvasFilter: GraphCanvasFilterSchema.nullable(),
+  includeSuggestedInGraph: z.boolean(),
+  activeArtifactKind: LegacyArtifactKindSchema,
+  customSynthesisPrompt: z.string(),
+  generatedArtifact: GeneratedArtifactSchema.nullable(),
+  latestArtifact: GeneratedArtifactSchema.nullable().optional(),
+  artifactHistory: z.array(GeneratedArtifactSchema).optional(),
+  dismissedNudgeIds: z.array(z.string()),
+  agentMessages: z.array(AgentMessageSchema),
+  agentDrawerOpen: z.boolean(),
+  addSourceModalOpen: z.boolean(),
+  notice: z.string(),
+  seq: z.number(),
+});
+
+export const WorkspaceSnapshotPassThroughSchema = StudioStateSchema.nullable();
+
+export interface ModelOnboardingOutput {
+  ok: boolean;
+  action: z.infer<typeof ModelOnboardingActionSchema>;
+  status: ModelOnboardingStatus;
+  codexStatus: CodexCliStatus;
+  testResult: TestProviderResponse | null;
+  validationError: string | null;
+  assistantMessage: AgentMessage;
+  workspace: StudioState | null;
+}
+
+export const ModelOnboardingOutputSchema: z.ZodType<ModelOnboardingOutput> = z.object({
+  ok: z.boolean(),
+  action: ModelOnboardingActionSchema,
+  status: ModelOnboardingStatusSchema,
+  codexStatus: CodexCliStatusSchema,
+  testResult: TestProviderResponseSchema.nullable(),
+  validationError: z.string().nullable(),
+  assistantMessage: AgentMessageSchema,
+  workspace: WorkspaceSnapshotPassThroughSchema,
+}) as unknown as z.ZodType<ModelOnboardingOutput>;
+
+const MODEL_ONBOARDING_TRIGGER_PATTERNS: ReadonlyArray<RegExp> = [
+  /配置模型/,
+  /模型配置/,
+  /模型设置/,
+  /设置模型/,
+  /切换接口/,
+  /切换模型/,
+  /绑定模型/,
+  /接入模型/,
+  /更换模型/,
+  /配置\s*api/i,
+  /填写\s*key/i,
+  /\bmodel\s+setup\b/i,
+  /\bsetup\s+models?\b/i,
+  /\bconfigure\s+models?\b/i,
+  /\bmodel\s+config(?:uration)?\b/i,
+  /\bswitch\s+(?:model|provider|endpoint)s?\b/i,
+  /\bbind\s+(?:model|slot)s?\b/i,
+  /\bcodex\s+login\b/i,
+  /\bgoogle\s+one\b/i,
+  /\bai\s+ultra\b/i,
+  /\bapi\s*key\s+(?:setup|config)/i,
+  /\bbase\s*url\b/i,
+];
+
+/**
+ * Detects whether a researcher's natural-language prompt in Sidekick
+ * is requesting conversational model setup, provider switching, or subscription guidance.
+ */
+export function isModelOnboardingIntent(prompt: string | null | undefined): boolean {
+  const cleaned = (prompt ?? '').trim();
+  if (!cleaned) return false;
+  return MODEL_ONBOARDING_TRIGGER_PATTERNS.some((re) => re.test(cleaned));
+}

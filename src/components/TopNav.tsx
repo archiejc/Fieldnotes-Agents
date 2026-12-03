@@ -1,11 +1,35 @@
-import React from 'react';
-import { FolderOpen, Network, Plus, Shapes } from 'lucide-react';
-import { STAGES, type StageId } from '../domain/data';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Check,
+  ChevronDown,
+  Download,
+  FolderOpen,
+  Network,
+  Plus,
+  Shapes,
+  Trash2,
+} from 'lucide-react';
+import {
+  CASE_04_PROJECT_ID,
+  CASE_DOSSIER_TITLE,
+  STAGES,
+  type StageId,
+} from '../domain/data';
+import type { ProjectSummary } from '../domain/apiTypes';
 
-interface TopNavProps {
+export interface TopNavProps {
   stage: StageId;
   onSelectStage: (stage: StageId) => void;
   onOpenAddSource: () => void;
+  projects?: ReadonlyArray<ProjectSummary>;
+  activeProjectId?: string;
+  activeProjectTitle?: string;
+  projectBusy?: boolean;
+  onSelectProject?: (projectId: string) => void | Promise<void>;
+  onCreateProject?: (title: string, description?: string) => void | Promise<void>;
+  onExportProject?: (projectId: string) => void | Promise<void>;
+  onDeleteProject?: (projectId: string) => void | Promise<void>;
+  defaultProjectMenuOpen?: boolean;
 }
 
 const STAGE_ICONS: Record<StageId, React.ComponentType<{ className?: string }>> = {
@@ -18,35 +42,299 @@ export function TopNav({
   stage,
   onSelectStage,
   onOpenAddSource,
+  projects,
+  activeProjectId,
+  activeProjectTitle,
+  projectBusy = false,
+  onSelectProject,
+  onCreateProject,
+  onExportProject,
+  onDeleteProject,
+  defaultProjectMenuOpen = false,
 }: TopNavProps) {
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
-    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'Home' || e.key === 'End') {
+  const [menuOpen, setMenuOpen] = useState<boolean>(defaultProjectMenuOpen);
+  const [newTitle, setNewTitle] = useState<string>('');
+  const menuContainerRef = useRef<HTMLDivElement>(null);
+
+  const resolvedProjectId =
+    activeProjectId ??
+    projects?.find((p) => p.isActive)?.id ??
+    projects?.[0]?.id ??
+    CASE_04_PROJECT_ID;
+
+  const activeSummary =
+    projects?.find((p) => p.id === resolvedProjectId) ?? null;
+
+  const resolvedProjectTitle =
+    activeProjectTitle ?? activeSummary?.title ?? CASE_DOSSIER_TITLE;
+
+  const projectItems: ReadonlyArray<
+    Pick<ProjectSummary, 'id' | 'title'> & Partial<ProjectSummary>
+  > =
+    projects && projects.length > 0
+      ? projects
+      : [
+          {
+            id: resolvedProjectId,
+            title: resolvedProjectTitle,
+            isActive: true,
+            isCase04Seed: resolvedProjectId === CASE_04_PROJECT_ID,
+          },
+        ];
+
+  const canDeleteProjects = projectItems.length > 1 && Boolean(onDeleteProject);
+
+  useEffect(() => {
+    if (!menuOpen || typeof document === 'undefined') return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (
+        menuContainerRef.current &&
+        target &&
+        !menuContainerRef.current.contains(target)
+      ) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [menuOpen]);
+
+  const handleKeyDown = (
+    e: React.KeyboardEvent<HTMLButtonElement>,
+    idx: number,
+  ) => {
+    if (
+      e.key === 'ArrowRight' ||
+      e.key === 'ArrowLeft' ||
+      e.key === 'Home' ||
+      e.key === 'End'
+    ) {
       e.preventDefault();
       let nextIdx = idx;
       if (e.key === 'Home') nextIdx = 0;
       else if (e.key === 'End') nextIdx = STAGES.length - 1;
-      else nextIdx = (idx + (e.key === 'ArrowLeft' ? STAGES.length - 1 : 1)) % STAGES.length;
+      else {
+        nextIdx =
+          (idx + (e.key === 'ArrowLeft' ? STAGES.length - 1 : 1)) %
+          STAGES.length;
+      }
       const nextStage = STAGES[nextIdx].id;
       onSelectStage(nextStage);
-      document.getElementById(`desktop-stage-${nextStage}`)?.focus();
+      if (typeof document !== 'undefined') {
+        document.getElementById(`desktop-stage-${nextStage}`)?.focus();
+      }
     }
+  };
+
+  const handleCreateProjectSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newTitle.trim();
+    if (!trimmed || projectBusy) return;
+    await onCreateProject?.(trimmed);
+    setNewTitle('');
+    setMenuOpen(false);
+  };
+
+  const handleExportActiveProject = async () => {
+    if (onExportProject) {
+      await onExportProject(resolvedProjectId);
+      setMenuOpen(false);
+      return;
+    }
+    if (typeof document !== 'undefined') {
+      const link = document.createElement('a');
+      link.href = `/api/projects/${encodeURIComponent(resolvedProjectId)}/export`;
+      link.download = `${resolvedProjectId}-backup.json`;
+      link.style.display = 'none';
+      document.body?.appendChild(link);
+      link.click();
+      link.remove();
+    }
+    setMenuOpen(false);
   };
 
   return (
     <>
       <header className="sticky top-0 z-30 lg-header">
         <div className="max-w-[1400px] mx-auto px-5 md:px-10 h-[58px] flex items-center justify-between gap-4 md:gap-8">
-          {/* Zone 1: Calm Wordmark */}
-          <a
-            href="#main-stage"
-            onClick={(e) => {
-              e.preventDefault();
-              onSelectStage('sources');
-            }}
-            className="text-[18px] font-semibold tracking-[-0.025em] text-[var(--ink)] whitespace-nowrap shrink-0"
-          >
-            FieldNotes
-          </a>
+          {/* Zone 1: Calm Wordmark + Liquid Glass Project Capsule */}
+          <div className="flex items-center gap-2.5 min-w-0">
+            <a
+              href="#main-stage"
+              onClick={(e) => {
+                e.preventDefault();
+                onSelectStage('sources');
+              }}
+              className="text-[18px] font-semibold tracking-[-0.025em] text-[var(--ink)] whitespace-nowrap shrink-0"
+            >
+              FieldNotes
+            </a>
+
+            <span
+              aria-hidden="true"
+              className="h-4 w-px bg-[var(--border)] shrink-0"
+            />
+
+            <div ref={menuContainerRef} className="relative min-w-0">
+              <button
+                type="button"
+                data-testid="project-switcher-trigger"
+                aria-haspopup="dialog"
+                aria-expanded={menuOpen}
+                aria-label={`Project: ${resolvedProjectTitle}`}
+                title={resolvedProjectTitle}
+                onClick={() => setMenuOpen((prev) => !prev)}
+                className="lg-btn min-h-[32px] pl-3 pr-2.5 rounded-full inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--ink)] max-w-[156px] sm:max-w-[210px] lg:max-w-[250px] cursor-pointer"
+              >
+                <span
+                  aria-hidden="true"
+                  className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] shrink-0"
+                />
+                <span className="truncate">{resolvedProjectTitle}</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 text-[var(--ink-muted)] shrink-0 transition-transform duration-150 ${
+                    menuOpen ? 'rotate-180' : ''
+                  }`}
+                  aria-hidden="true"
+                />
+              </button>
+
+              {menuOpen && (
+                <div
+                  role="dialog"
+                  aria-label="Research project switcher"
+                  data-testid="project-switcher-menu"
+                  className="absolute left-0 top-[calc(100%+8px)] z-50 w-[min(348px,calc(100vw-2rem))] lg-card rounded-[22px] p-2.5 space-y-2.5 fn-reveal"
+                >
+                  <div className="flex items-center justify-between gap-2 px-1">
+                    <span className="lg-eyebrow px-0.5">Projects</span>
+                    <button
+                      type="button"
+                      data-testid="project-export-btn"
+                      aria-label="Export project JSON backup"
+                      onClick={() => void handleExportActiveProject()}
+                      className="lg-btn min-h-[26px] px-2.5 rounded-full text-[11.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Download
+                        className="w-3 h-3 text-[var(--accent)]"
+                        aria-hidden="true"
+                      />
+                      <span>Export JSON</span>
+                    </button>
+                  </div>
+
+                  <div
+                    role="listbox"
+                    aria-label="Available research projects"
+                    className="max-h-[220px] overflow-y-auto space-y-1"
+                  >
+                    {projectItems.map((proj) => {
+                      const isCurrent = proj.id === resolvedProjectId;
+                      const countsLabel =
+                        typeof proj.sliceCount === 'number'
+                          ? `${proj.sourceCount ?? 0} src · ${proj.sliceCount} slices`
+                          : null;
+
+                      return (
+                        <div
+                          key={proj.id}
+                          className="flex items-center gap-1 min-w-0"
+                        >
+                          <button
+                            type="button"
+                            role="option"
+                            aria-selected={isCurrent}
+                            data-testid={`project-item-${proj.id}`}
+                            disabled={projectBusy}
+                            onClick={() => {
+                              void onSelectProject?.(proj.id);
+                              setMenuOpen(false);
+                            }}
+                            className={`flex-1 min-w-0 rounded-2xl px-2.5 py-2 text-left flex items-center justify-between gap-2 transition-all cursor-pointer ${
+                              isCurrent
+                                ? 'lg-pill-active'
+                                : 'hover:bg-[var(--subtle)]'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <p
+                                className={`text-[13px] truncate ${
+                                  isCurrent
+                                    ? 'font-semibold text-[var(--ink)]'
+                                    : 'font-medium text-[var(--ink)]'
+                                }`}
+                              >
+                                {proj.title}
+                              </p>
+                              {countsLabel && (
+                                <p className="text-[11px] font-mono text-[var(--ink-muted)] tabular-nums">
+                                  {countsLabel}
+                                </p>
+                              )}
+                            </div>
+                            {isCurrent && (
+                              <Check
+                                className="w-3.5 h-3.5 text-[var(--accent)] shrink-0"
+                                aria-hidden="true"
+                              />
+                            )}
+                          </button>
+
+                          {canDeleteProjects && (
+                            <button
+                              type="button"
+                              data-testid={`project-delete-${proj.id}`}
+                              aria-label={`Delete project ${proj.title}`}
+                              disabled={projectBusy}
+                              onClick={() => void onDeleteProject?.(proj.id)}
+                              className="h-8 w-8 rounded-full inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[#FF3B30] hover:bg-[var(--subtle)] transition-colors shrink-0 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <form
+                    onSubmit={(e) => void handleCreateProjectSubmit(e)}
+                    className="pt-2 border-t border-[var(--border)] flex items-center gap-1.5"
+                  >
+                    <input
+                      type="text"
+                      value={newTitle}
+                      onChange={(e) => setNewTitle(e.target.value)}
+                      placeholder="New blank project…"
+                      aria-label="New project title"
+                      data-testid="new-project-input"
+                      className="flex-1 min-w-0 h-8 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-2.5 text-[12.5px] text-[var(--ink)]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!newTitle.trim() || projectBusy}
+                      data-testid="create-project-btn"
+                      className="min-h-[32px] px-3 rounded-full bg-[var(--accent)] hover:opacity-90 disabled:opacity-40 text-white text-[12px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>New</span>
+                    </button>
+                  </form>
+                </div>
+              )}
+            </div>
+          </div>
 
           {/* Zone 2: 3 Investigation Stages inside Recessed Liquid Glass Track */}
           <nav
@@ -75,7 +363,9 @@ export function TopNav({
                 >
                   <span
                     className={`font-mono text-[11px] tabular-nums ${
-                      active ? 'text-[var(--accent)] font-semibold' : 'opacity-55'
+                      active
+                        ? 'text-[var(--accent)] font-semibold'
+                        : 'opacity-55'
                     }`}
                   >
                     {item.step}
@@ -93,7 +383,10 @@ export function TopNav({
               onClick={onOpenAddSource}
               className="lg-btn min-h-[34px] px-3.5 rounded-full text-[var(--ink)] text-[13px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Plus className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
+              <Plus
+                className="w-3.5 h-3.5 text-[var(--accent)]"
+                aria-hidden="true"
+              />
               <span>Source</span>
             </button>
           </div>
@@ -105,7 +398,11 @@ export function TopNav({
         aria-label="Mobile Investigation Stages"
         className="md:hidden fixed bottom-0 inset-x-0 z-30 lg-header border-t border-[var(--glass-edge)] border-b-0 pb-[env(safe-area-inset-bottom)]"
       >
-        <div role="tablist" aria-label="Investigation Stages" className="grid grid-cols-3 h-[54px]">
+        <div
+          role="tablist"
+          aria-label="Investigation Stages"
+          className="grid grid-cols-3 h-[54px]"
+        >
           {STAGES.map((item) => {
             const Icon = STAGE_ICONS[item.id];
             const active = stage === item.id;

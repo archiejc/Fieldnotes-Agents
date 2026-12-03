@@ -1,0 +1,153 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { PGlite } from '@electric-sql/pglite';
+import { vector } from '@electric-sql/pglite-pgvector';
+import pg from 'pg';
+import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
+import { drizzle as drizzleNodePg } from 'drizzle-orm/node-postgres';
+import type { PgDatabase } from 'drizzle-orm/pg-core';
+import * as schema from './schema';
+import { BOOTSTRAP_SQL } from './bootstrapSql';
+
+export type AppDatabase = PgDatabase<any, typeof schema>;
+
+export interface DatabaseContext {
+  db: AppDatabase;
+  storageMode: 'pglite' | 'postgres';
+  execRaw(sqlText: string): Promise<void>;
+  close(): Promise<void>;
+}
+
+export interface CreateDatabaseOptions {
+  /** Local PGlite directory. Default: path.resolve(process.cwd(), '.fieldnotes-data/pgdata') */
+  dataDir?: string;
+  /** Ephemeral in-memory PGlite ('memory://') for isolated unit/integration tests */
+  inMemory?: boolean;
+  /** PostgreSQL URL override; defaults to process.env.DATABASE_URL?.trim() when !inMemory */
+  databaseUrl?: string;
+  /** Optional injected pg.Pool (enables isomorphic Postgres wiring tests without live TCP server) */
+  pool?: pg.Pool;
+  /** Run idempotent BOOTSTRAP_SQL on initialization (default: true) */
+  runBootstrap?: boolean;
+}
+
+export function isPgliteVirtualUri(value: string | undefined): boolean {
+  const v = (value ?? '').trim().toLowerCase();
+  return (
+    v === 'memory://' ||
+    v.startsWith('memory://') ||
+    v === 'idb://' ||
+    v.startsWith('idb://')
+  );
+}
+
+function normalizePgliteVirtualUri(value: string | undefined): string {
+  const trimmed = (value ?? '').trim();
+  const lower = trimmed.toLowerCase();
+  if (!trimmed || lower === 'memory://') {
+    return 'memory://';
+  }
+  if (lower.startsWith('memory://')) {
+    return `memory://${trimmed.slice('memory://'.length)}`;
+  }
+  if (lower === 'idb://') {
+    return 'idb://';
+  }
+  if (lower.startsWith('idb://')) {
+    return `idb://${trimmed.slice('idb://'.length)}`;
+  }
+  return 'memory://';
+}
+
+export async function createDatabase(opts: CreateDatabaseOptions = {}): Promise<DatabaseContext> {
+  const runBootstrap = opts.runBootstrap ?? true;
+  const explicitVirtualUri = isPgliteVirtualUri(opts.dataDir);
+  const envVirtualUri =
+    opts.dataDir === undefined &&
+    !opts.databaseUrl &&
+    !opts.pool &&
+    isPgliteVirtualUri(process.env.FIELDNOTES_PGDATA_DIR);
+  const useVirtualPglite = Boolean(opts.inMemory || explicitVirtualUri || envVirtualUri);
+
+  const envDbUrl = useVirtualPglite
+    ? undefined
+    : (opts.databaseUrl ?? process.env.DATABASE_URL)?.trim();
+
+  if (!useVirtualPglite && (opts.pool || envDbUrl)) {
+    const ownsPool = !opts.pool;
+    const pool =
+      opts.pool ??
+      new pg.Pool({
+        connectionString: envDbUrl,
+        max: 10,
+        idleTimeoutMillis: 30_000,
+        connectionTimeoutMillis: 10_000,
+      });
+
+    let closed = false;
+    const execRaw = async (sqlText: string): Promise<void> => {
+      await pool.query(sqlText);
+    };
+    const close = async (): Promise<void> => {
+      if (closed) return;
+      closed = true;
+      if (ownsPool) {
+        await pool.end();
+      }
+    };
+
+    try {
+      if (runBootstrap) {
+        await execRaw(BOOTSTRAP_SQL);
+      }
+      const db: AppDatabase = drizzleNodePg(pool, { schema });
+      return { db, storageMode: 'postgres', execRaw, close };
+    } catch (err) {
+      await close().catch(() => undefined);
+      throw err;
+    }
+  }
+
+  // Default Local-First Mode: @electric-sql/pglite@0.6.1 + @electric-sql/pglite-pgvector@0.1.1
+  let targetUri = 'memory://';
+  if (useVirtualPglite) {
+    targetUri = opts.inMemory
+      ? 'memory://'
+      : normalizePgliteVirtualUri(opts.dataDir ?? process.env.FIELDNOTES_PGDATA_DIR);
+  } else {
+    const rawDiskDir =
+      opts.dataDir?.trim() ||
+      process.env.FIELDNOTES_PGDATA_DIR?.trim() ||
+      './.fieldnotes-data/pgdata';
+    const resolvedDir = path.resolve(rawDiskDir);
+    fs.mkdirSync(resolvedDir, { recursive: true });
+    targetUri = resolvedDir;
+  }
+
+  const pglite = await PGlite.create(targetUri, { extensions: { vector } });
+  let closed = false;
+
+  const execRaw = async (sqlText: string): Promise<void> => {
+    await pglite.exec(sqlText);
+  };
+  const close = async (): Promise<void> => {
+    if (closed) return;
+    closed = true;
+    if (!pglite.closed) {
+      await pglite.close();
+    }
+  };
+
+  try {
+    if (runBootstrap) {
+      await execRaw(BOOTSTRAP_SQL);
+    }
+    const db: AppDatabase = drizzlePglite(pglite, { schema });
+    return { db, storageMode: 'pglite', execRaw, close };
+  } catch (err) {
+    await close().catch(() => undefined);
+    throw err;
+  }
+}
+
+export { schema };

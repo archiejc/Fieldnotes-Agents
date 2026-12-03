@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
   Check,
@@ -7,6 +7,8 @@ import {
   ChevronUp,
   Copy,
   Download,
+  Edit3,
+  FileJson,
   Loader2,
   MessageSquare,
   Plus,
@@ -21,15 +23,30 @@ import type {
   PageUpdateNotice,
   StageId,
 } from '../domain/data';
+import type {
+  ModelOnboardingStatus,
+  TaskModelSlot,
+} from '../domain/apiTypes';
 import type { DerivedKnowledgeGraph } from '../domain/workspace';
+import {
+  downloadArtifactMarkdown,
+  getArtifactMarkdownUrl,
+} from '../api/client';
+import { SidekickModelSetupCard } from './SidekickModelSetupCard';
 
 export interface AgentWorkingState {
   prompt: string;
+  promptPersisted?: boolean;
   steps: string[];
+  skillChain?: string[];
   activeStepIdx: number;
+  activeSkill?: string;
+  streamingText?: string;
+  pageUpdate?: PageUpdateNotice | null;
 }
 
-interface AgentRailProps {
+export interface AgentRailProps {
+  projectId?: string;
   stage: StageId;
   contextLabel: string;
   messages: AgentMessage[];
@@ -37,6 +54,18 @@ interface AgentRailProps {
   open: boolean;
   workingState: AgentWorkingState | null;
   recentPageUpdate: PageUpdateNotice | null;
+  artifactHistory?: GeneratedArtifact[];
+  modelStatus?: ModelOnboardingStatus | null;
+  modelSetupOpen?: boolean;
+  setupRequiredSlot?: TaskModelSlot | null;
+  onCloseModelSetup?: () => void;
+  onModelStatusUpdated?: (next: ModelOnboardingStatus) => void;
+  onRewriteArtifactSection?: (
+    artifact: GeneratedArtifact,
+    sectionIndex: number,
+    instruction: string,
+  ) => void;
+  onExportProjectJson?: () => void;
   onToggleOpen: (nextOpen: boolean) => void;
   onSendMessage: (text: string) => void;
   onTriggerAction: (action: AgentActionChip) => void;
@@ -44,32 +73,72 @@ interface AgentRailProps {
   onTriggerGapAction: (gap: EvidenceGapAction) => void;
 }
 
-const STAGE_PROMPTS: Record<StageId, ReadonlyArray<{ label: string; prompt: string }>> = {
+const STAGE_PROMPTS: Record<
+  StageId,
+  ReadonlyArray<{ label: string; prompt: string }>
+> = {
   sources: [
-    { label: 'Focus #WO-612 tension', prompt: 'Focus the #WO-612 repair tension slices' },
+    {
+      label: 'Focus #WO-612 tension',
+      prompt: 'Focus the #WO-612 repair tension slices',
+    },
     { label: 'Only video', prompt: 'Filter Curate to video slices only' },
-    { label: 'Add R-04 photo', prompt: 'Add R-04 inspection photo into this investigation' },
+    {
+      label: 'Add R-04 photo',
+      prompt: 'Add R-04 inspection photo into this investigation',
+    },
     { label: 'Restore all', prompt: 'Restore all slices in Curate' },
+    { label: 'Model setup', prompt: '配置模型' },
   ],
   ontology: [
-    { label: 'Safety & Perception', prompt: 'Switch to the Safety & Perception lens' },
-    { label: 'Maintenance Chain', prompt: 'Switch to the Maintenance Chain lens' },
-    { label: 'Add Community Trust', prompt: 'Explore another angle focusing on Community Trust' },
-    { label: 'Compare lenses', prompt: 'Compare Safety & Perception vs. Maintenance Chain lenses' },
+    {
+      label: 'Safety & Perception',
+      prompt: 'Switch to the Safety & Perception lens',
+    },
+    {
+      label: 'Maintenance Chain',
+      prompt: 'Switch to the Maintenance Chain lens',
+    },
+    {
+      label: 'Add Community Trust',
+      prompt: 'Explore another angle focusing on Community Trust',
+    },
+    {
+      label: 'Compare lenses',
+      prompt: 'Compare Safety & Perception vs. Maintenance Chain lenses',
+    },
+    { label: 'Model setup', prompt: '配置模型' },
   ],
   studio: [
-    { label: 'Highlight tensions', prompt: 'Highlight tensions and hypotheses on the graph' },
-    { label: 'Research Framework', prompt: 'Draft a Research Framework from the current graph' },
-    { label: 'Timeline', prompt: 'Draft a chronological timeline from the current graph' },
-    { label: 'Add R-04 photo', prompt: 'Add R-04 inspection photo to the graph' },
-    { label: 'Spot gaps', prompt: 'What evidence is still missing from our graph?' },
+    {
+      label: 'Highlight tensions',
+      prompt: 'Highlight tensions and hypotheses on the graph',
+    },
+    {
+      label: 'Research Framework',
+      prompt: 'Draft a Research Framework from the current graph',
+    },
+    {
+      label: 'Timeline',
+      prompt: 'Draft a chronological timeline from the current graph',
+    },
+    {
+      label: 'Add R-04 photo',
+      prompt: 'Add R-04 inspection photo to the graph',
+    },
+    {
+      label: 'Spot gaps',
+      prompt: 'What evidence is still missing from our graph?',
+    },
+    { label: 'Model setup', prompt: '配置模型' },
   ],
 };
 
 const STAGE_PLACEHOLDER: Record<StageId, string> = {
   sources: 'Filter slices, focus tensions, or ingest a new source…',
   ontology: 'Switch lenses, add a dimension, or reframe this ontology…',
-  studio: 'Highlight links, inspect an entity, or draft a framework / brief / timeline…',
+  studio:
+    'Highlight links, govern entities via natural language, or draft a framework / brief / timeline…',
 };
 
 const STAGE_COMPACT_HINT: Record<StageId, string> = {
@@ -78,112 +147,301 @@ const STAGE_COMPACT_HINT: Record<StageId, string> = {
   studio: 'Ask Sidekick…',
 };
 
+function buildArtifactFallbackMarkdown(artifact: GeneratedArtifact): string {
+  if (artifact.markdownContent && artifact.markdownContent.trim().length > 0) {
+    return artifact.markdownContent;
+  }
+  const lines: string[] = [
+    `# ${artifact.title}`,
+    '',
+    `> ${artifact.subtitle}`,
+    '',
+  ];
+  for (const sec of artifact.sections) {
+    lines.push(`## ${sec.heading}`, '', sec.body, '');
+  }
+  return `${lines.join('\n').trim()}\n`;
+}
+
 function SidekickDeliverableCard({
+  projectId,
   artifact,
   markdown,
+  artifactHistory,
   graph,
   onTraceGraphItem,
   onTriggerGapAction,
+  onRewriteSection,
+  onExportProjectJson,
 }: {
+  projectId?: string;
   artifact: GeneratedArtifact;
   markdown: string;
+  artifactHistory?: GeneratedArtifact[];
   graph: DerivedKnowledgeGraph;
   onTraceGraphItem: (itemId: string) => void;
   onTriggerGapAction: (gap: EvidenceGapAction) => void;
+  onRewriteSection?: (
+    artifact: GeneratedArtifact,
+    sectionIndex: number,
+    instruction: string,
+  ) => void;
+  onExportProjectJson?: () => void;
 }) {
+  const matchingVersions = useMemo(() => {
+    const pool = (artifactHistory ?? []).filter((a) => a.kind === artifact.kind);
+    const byKey = new Map<string, GeneratedArtifact>();
+    for (const item of pool) {
+      const key = item.id ?? `v-${item.versionNo ?? 1}-${item.title}`;
+      byKey.set(key, item);
+    }
+    const selfKey = artifact.id ?? `v-${artifact.versionNo ?? 1}-${artifact.title}`;
+    if (!byKey.has(selfKey)) {
+      byKey.set(selfKey, artifact);
+    }
+    return Array.from(byKey.values()).sort(
+      (a, b) => (a.versionNo ?? 1) - (b.versionNo ?? 1),
+    );
+  }, [artifact, artifactHistory]);
+
+  const initialVerIdx = useMemo(() => {
+    const idx = matchingVersions.findIndex(
+      (v) =>
+        (artifact.id && v.id === artifact.id) ||
+        (artifact.versionNo !== undefined && v.versionNo === artifact.versionNo),
+    );
+    return idx >= 0 ? idx : matchingVersions.length - 1;
+  }, [artifact.id, artifact.versionNo, matchingVersions]);
+
+  const [selectedVerIdx, setSelectedVerIdx] = useState<number>(initialVerIdx);
   const [expandedIdx, setExpandedIdx] = useState<number | null>(0);
   const [copied, setCopied] = useState(false);
+  const [rewriteIdx, setRewriteIdx] = useState<number | null>(null);
+  const [rewriteDraft, setRewriteDraft] = useState('');
 
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(markdown);
-    } catch {
-      // Ignore clipboard permission errors in sandboxed iframes
-    }
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1600);
-  };
+  useEffect(() => {
+    setSelectedVerIdx(initialVerIdx);
+  }, [initialVerIdx]);
 
-  const handleDownload = () => {
-    const slug = (artifact.title || 'fieldnotes-brief')
+  const activeArtifact = matchingVersions[selectedVerIdx] ?? artifact;
+  const activeMarkdown =
+    activeArtifact === artifact
+      ? markdown || buildArtifactFallbackMarkdown(activeArtifact)
+      : buildArtifactFallbackMarkdown(activeArtifact);
+
+  const versionNo = activeArtifact.versionNo ?? selectedVerIdx + 1;
+  const slug =
+    (activeArtifact.title || 'fieldnotes-brief')
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '');
-    const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${slug}.md`;
-    a.click();
-    URL.revokeObjectURL(url);
+      .replace(/^-|-$/g, '') || 'fieldnotes-brief';
+  const downloadFilename = `${slug}-v${versionNo}.md`;
+  const serverMarkdownUrl =
+    projectId && activeArtifact.id
+      ? getArtifactMarkdownUrl(projectId, activeArtifact.id)
+      : null;
+
+  const handleCopy = async () => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      try {
+        await navigator.clipboard.writeText(activeMarkdown);
+      } catch {
+        // Ignore clipboard permission errors in sandboxed iframes
+      }
+    }
+    setCopied(true);
+    if (typeof window !== 'undefined') {
+      window.setTimeout(() => setCopied(false), 1600);
+    }
+  };
+
+  const handleDownload = async () => {
+    await downloadArtifactMarkdown(
+      projectId ?? '',
+      activeArtifact.id,
+      activeMarkdown,
+      downloadFilename,
+    );
+  };
+
+  const handleRewriteSubmit = (e: React.FormEvent, secIdx: number) => {
+    e.preventDefault();
+    const clean = rewriteDraft.trim();
+    if (!clean) return;
+    onRewriteSection?.(activeArtifact, secIdx, clean);
+    setRewriteDraft('');
+    setRewriteIdx(null);
   };
 
   return (
-    <div className="mt-2 rounded-2xl border border-[var(--border)] bg-[var(--surface-solid)] p-3.5 space-y-2.5 text-[var(--ink)]">
-      <div className="flex items-start justify-between gap-2">
+    <div
+      data-testid="sidekick-deliverable-card"
+      className="mt-2 rounded-2xl border border-[var(--border)] bg-[var(--surface-solid)] p-3.5 space-y-2.5 text-[var(--ink)]"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 space-y-1">
-          <h3 className="text-[13px] font-semibold leading-snug text-[var(--ink)]">
-            {artifact.title}
-          </h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-[13px] font-semibold leading-snug text-[var(--ink)]">
+              {activeArtifact.title}
+            </h3>
+
+            {matchingVersions.length > 1 ? (
+              <div
+                role="group"
+                aria-label="Deliverable versions"
+                data-testid="deliverable-version-switcher"
+                className="inline-flex items-center gap-0.5 p-0.5 rounded-full lg-track"
+              >
+                {matchingVersions.map((ver, idx) => {
+                  const vNum = ver.versionNo ?? idx + 1;
+                  const active = idx === selectedVerIdx;
+                  return (
+                    <button
+                      key={ver.id ?? `v-${vNum}`}
+                      type="button"
+                      aria-pressed={active}
+                      data-testid={`deliverable-version-v${vNum}`}
+                      onClick={() => setSelectedVerIdx(idx)}
+                      className={`px-2 py-0.5 rounded-full font-mono text-[10.5px] cursor-pointer transition-all ${
+                        active
+                          ? 'lg-pill-active font-semibold text-[var(--accent)]'
+                          : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                      }`}
+                    >
+                      v{vNum}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <span className="px-2 py-0.5 rounded-full bg-[var(--subtle)] font-mono text-[10.5px] font-medium text-[var(--ink-muted)]">
+                v{versionNo}
+              </span>
+            )}
+          </div>
+
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#34C759]/12 text-[#248A3D] dark:text-[#30D158] text-[11px] font-medium">
             <ShieldCheck className="w-3 h-3 shrink-0" aria-hidden="true" />
             <span>
-              Grounded in {artifact.groundedEdgeCount}{' '}
-              {artifact.groundedEdgeCount === 1 ? 'link' : 'links'} · {artifact.groundedNodeCount} entities
+              Grounded in {activeArtifact.groundedEdgeCount}{' '}
+              {activeArtifact.groundedEdgeCount === 1 ? 'link' : 'links'} ·{' '}
+              {activeArtifact.groundedNodeCount} entities
             </span>
           </span>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex flex-wrap items-center gap-1 shrink-0">
           <button
             type="button"
-            onClick={handleCopy}
+            onClick={() => void handleCopy()}
             className="lg-btn min-h-[26px] px-2.5 rounded-full text-[11px] font-medium text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer"
           >
             {copied ? (
               <Check className="w-3 h-3 text-[#34C759]" aria-hidden="true" />
             ) : (
-              <Copy className="w-3 h-3 text-[var(--ink-muted)]" aria-hidden="true" />
+              <Copy
+                className="w-3 h-3 text-[var(--ink-muted)]"
+                aria-hidden="true"
+              />
             )}
             <span>{copied ? 'Copied' : 'Copy MD'}</span>
           </button>
-          <button
-            type="button"
-            onClick={handleDownload}
-            aria-label="Download Markdown"
-            title="Download Markdown"
-            className="lg-btn min-h-[26px] w-[26px] rounded-full text-[var(--ink-muted)] hover:text-[var(--ink)] inline-flex items-center justify-center cursor-pointer"
-          >
-            <Download className="w-3 h-3" aria-hidden="true" />
-          </button>
+
+          {serverMarkdownUrl ? (
+            <a
+              href={serverMarkdownUrl}
+              download={downloadFilename}
+              data-testid="deliverable-download-md"
+              onClick={(e) => {
+                e.preventDefault();
+                void handleDownload();
+              }}
+              aria-label="Download Markdown"
+              title="Download Traced Markdown"
+              className="lg-btn min-h-[26px] px-2 rounded-full text-[11px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Download className="w-3 h-3" aria-hidden="true" />
+              <span>MD</span>
+            </a>
+          ) : (
+            <button
+              type="button"
+              data-testid="deliverable-download-md"
+              onClick={() => void handleDownload()}
+              aria-label="Download Markdown"
+              title="Download Markdown"
+              className="lg-btn min-h-[26px] px-2 rounded-full text-[11px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Download className="w-3 h-3" aria-hidden="true" />
+              <span>MD</span>
+            </button>
+          )}
+
+          {onExportProjectJson && (
+            <button
+              type="button"
+              data-testid="deliverable-export-json"
+              onClick={onExportProjectJson}
+              title="Export full project JSON backup"
+              className="lg-btn min-h-[26px] px-2 rounded-full text-[11px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer"
+            >
+              <FileJson className="w-3 h-3" aria-hidden="true" />
+              <span>JSON</span>
+            </button>
+          )}
         </div>
       </div>
 
       <div className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--bg)]/60 overflow-hidden">
-        {artifact.sections.map((sec, idx) => {
+        {activeArtifact.sections.map((sec, idx) => {
           const isExp = expandedIdx === idx;
+          const isRewriting = rewriteIdx === idx;
           return (
-            <div key={sec.heading} className="p-2.5 space-y-1.5">
-              <button
-                type="button"
-                aria-expanded={isExp}
-                onClick={() => setExpandedIdx(isExp ? null : idx)}
-                className="w-full text-left flex items-start justify-between gap-2 cursor-pointer group"
-              >
-                <div className="min-w-0 space-y-0.5">
-                  <p className="text-[12px] font-semibold text-[var(--ink)] group-hover:text-[var(--accent)]">
-                    {sec.heading}
-                  </p>
-                  <p className="text-[11.5px] text-[var(--ink-muted)] leading-snug">
-                    {sec.takeaway}
-                  </p>
-                </div>
-                {isExp ? (
-                  <ChevronUp className="w-3.5 h-3.5 text-[var(--ink-muted)] shrink-0 mt-0.5" aria-hidden="true" />
-                ) : (
-                  <ChevronDown className="w-3.5 h-3.5 text-[var(--ink-muted)] shrink-0 mt-0.5" aria-hidden="true" />
+            <div key={`${idx}-${sec.heading}`} className="p-2.5 space-y-1.5">
+              <div className="flex items-start justify-between gap-2">
+                <button
+                  type="button"
+                  aria-expanded={isExp}
+                  onClick={() => setExpandedIdx(isExp ? null : idx)}
+                  className="flex-1 min-w-0 text-left flex items-start justify-between gap-2 cursor-pointer group"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="text-[12px] font-semibold text-[var(--ink)] group-hover:text-[var(--accent)]">
+                      {sec.heading}
+                    </p>
+                    <p className="text-[11.5px] text-[var(--ink-muted)] leading-snug">
+                      {sec.takeaway}
+                    </p>
+                  </div>
+                  {isExp ? (
+                    <ChevronUp
+                      className="w-3.5 h-3.5 text-[var(--ink-muted)] shrink-0 mt-0.5"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <ChevronDown
+                      className="w-3.5 h-3.5 text-[var(--ink-muted)] shrink-0 mt-0.5"
+                      aria-hidden="true"
+                    />
+                  )}
+                </button>
+
+                {onRewriteSection && (
+                  <button
+                    type="button"
+                    data-testid={`rewrite-section-btn-${idx}`}
+                    onClick={() => {
+                      setRewriteIdx(isRewriting ? null : idx);
+                      setRewriteDraft('');
+                    }}
+                    title="Rewrite this section inline"
+                    className="lg-btn min-h-[22px] px-2 rounded-full text-[10.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--accent)] inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                  >
+                    <Edit3 className="w-2.5 h-2.5" aria-hidden="true" />
+                    <span>Rewrite</span>
+                  </button>
                 )}
-              </button>
+              </div>
 
               <div className="fn-accordion" data-open={isExp ? 'true' : 'false'}>
                 <div className="fn-accordion-inner">
@@ -192,6 +450,29 @@ function SidekickDeliverableCard({
                   </p>
                 </div>
               </div>
+
+              {isRewriting && (
+                <form
+                  onSubmit={(e) => handleRewriteSubmit(e, idx)}
+                  className="pt-1.5 flex items-center gap-1.5"
+                >
+                  <input
+                    type="text"
+                    value={rewriteDraft}
+                    onChange={(e) => setRewriteDraft(e.target.value)}
+                    placeholder={`Instruction for "${sec.heading}" (e.g. emphasize hardware root cause)…`}
+                    aria-label={`Rewrite instruction for ${sec.heading}`}
+                    className="flex-1 min-w-0 h-7 rounded-lg border border-[var(--border)] bg-[var(--surface-solid)] px-2.5 text-[11.5px] text-[var(--ink)]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!rewriteDraft.trim()}
+                    className="min-h-[28px] px-2.5 rounded-full bg-[var(--accent)] hover:opacity-90 disabled:opacity-40 text-white text-[11px] font-semibold cursor-pointer"
+                  >
+                    Apply
+                  </button>
+                </form>
+              )}
 
               {(sec.citedEdgeIds.length > 0 || sec.citedNodeIds.length > 0) && (
                 <div className="pt-1 flex flex-wrap gap-1">
@@ -230,10 +511,10 @@ function SidekickDeliverableCard({
         })}
       </div>
 
-      {artifact.evidenceGaps.length > 0 && (
+      {activeArtifact.evidenceGaps.length > 0 && (
         <div className="pt-0.5 flex flex-wrap items-center gap-1.5">
           <span className="lg-eyebrow">Next</span>
-          {artifact.evidenceGaps.slice(0, 3).map((gap) => (
+          {activeArtifact.evidenceGaps.slice(0, 3).map((gap) => (
             <button
               key={gap.id}
               type="button"
@@ -241,7 +522,10 @@ function SidekickDeliverableCard({
               onClick={() => onTriggerGapAction(gap)}
               className="lg-btn min-h-[24px] px-2.5 rounded-full text-[11px] font-medium text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer"
             >
-              <Plus className="w-2.5 h-2.5 text-[var(--accent)]" aria-hidden="true" />
+              <Plus
+                className="w-2.5 h-2.5 text-[var(--accent)]"
+                aria-hidden="true"
+              />
               <span>{gap.label}</span>
             </button>
           ))}
@@ -254,9 +538,11 @@ function SidekickDeliverableCard({
 /**
  * Refractive Apple Liquid Glass Sidekick Capsule:
  * Rests weightlessly as a compact pill at bottom center so core research content commands 100% attention.
- * Clicking zooms open a frosted composer + upward thread; outside click or Esc shrinks it back down.
+ * Clicking zooms open a frosted composer + upward thread; outside click or Esc shrinks it back down
+ * (strictly guarded when `SidekickModelSetupCard` is open or SSE streaming is active).
  */
 export function AgentRail({
+  projectId,
   stage,
   contextLabel,
   messages,
@@ -264,6 +550,14 @@ export function AgentRail({
   open,
   workingState,
   recentPageUpdate,
+  artifactHistory,
+  modelStatus = null,
+  modelSetupOpen,
+  setupRequiredSlot = null,
+  onCloseModelSetup,
+  onModelStatusUpdated,
+  onRewriteArtifactSection,
+  onExportProjectJson,
   onToggleOpen,
   onSendMessage,
   onTriggerAction,
@@ -276,18 +570,37 @@ export function AgentRail({
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  const isExpanded = dockExpanded || open || Boolean(workingState);
+  const latestSetupMsgIdx = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i]?.modelSetupCard) {
+        return i;
+      }
+    }
+    return -1;
+  }, [messages]);
+
+  const isSetupCardVisible =
+    modelSetupOpen !== undefined ? modelSetupOpen : latestSetupMsgIdx !== -1;
+  const threadOpen = open || isSetupCardVisible || Boolean(workingState);
+  const isExpanded = dockExpanded || threadOpen;
 
   useEffect(() => {
-    if (open && scrollRef.current) {
+    if (threadOpen && scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [messages.length, workingState?.activeStepIdx, workingState?.prompt, open]);
+  }, [
+    messages.length,
+    workingState?.activeStepIdx,
+    workingState?.prompt,
+    workingState?.streamingText,
+    threadOpen,
+    isSetupCardVisible,
+  ]);
 
   useEffect(() => {
-    if (!isExpanded) return;
+    if (!isExpanded || typeof document === 'undefined') return;
     const onPointerDown = (e: PointerEvent) => {
-      if (workingState || draft.trim()) return;
+      if (workingState || isSetupCardVisible || draft.trim()) return;
       const target = e.target as Node | null;
       if (dockRef.current && target && !dockRef.current.contains(target)) {
         setDockExpanded(false);
@@ -296,6 +609,10 @@ export function AgentRail({
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (workingState) return;
+        if (isSetupCardVisible) {
+          onCloseModelSetup?.();
+        }
         setDockExpanded(false);
         if (open) onToggleOpen(false);
       }
@@ -306,17 +623,30 @@ export function AgentRail({
       document.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [isExpanded, open, workingState, draft, onToggleOpen]);
+  }, [
+    isExpanded,
+    open,
+    workingState,
+    isSetupCardVisible,
+    draft,
+    onToggleOpen,
+    onCloseModelSetup,
+  ]);
 
   const handleActivateDock = (alsoOpenThread = false) => {
     setDockExpanded(true);
     if (alsoOpenThread) onToggleOpen(true);
-    window.setTimeout(() => {
-      textareaRef.current?.focus();
-    }, 60);
+    if (typeof window !== 'undefined') {
+      window.setTimeout(() => {
+        textareaRef.current?.focus();
+      }, 60);
+    }
   };
 
   const handleMinimizeDock = () => {
+    if (isSetupCardVisible) {
+      onCloseModelSetup?.();
+    }
     setDockExpanded(false);
     if (open) onToggleOpen(false);
   };
@@ -342,9 +672,22 @@ export function AgentRail({
     }
   };
 
+  const handleFallbackSectionRewrite = (
+    art: GeneratedArtifact,
+    secIdx: number,
+    instruction: string,
+  ) => {
+    if (onRewriteArtifactSection) {
+      onRewriteArtifactSection(art, secIdx, instruction);
+      return;
+    }
+    const secTitle = art.sections[secIdx]?.heading ?? `Section ${secIdx + 1}`;
+    onSendMessage(`Rewrite section "${secTitle}" of ${art.title}: ${instruction}`);
+  };
+
   const userTurnCount = messages.filter((m) => m.role === 'user').length;
   const activeStepText = workingState
-    ? workingState.steps[workingState.activeStepIdx] ?? workingState.steps[0]
+    ? (workingState.steps[workingState.activeStepIdx] ?? workingState.steps[0])
     : null;
 
   return (
@@ -375,7 +718,10 @@ export function AgentRail({
               />
               {recentPageUpdate ? (
                 <span className="inline-flex items-center gap-1.5 font-medium text-[#15803D] dark:text-[#30D158] truncate">
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <CheckCircle2
+                    className="w-3.5 h-3.5 shrink-0"
+                    aria-hidden="true"
+                  />
                   <span className="truncate">{recentPageUpdate.summary}</span>
                 </span>
               ) : (
@@ -402,12 +748,18 @@ export function AgentRail({
         ) : (
           /* Expanded Refractive Liquid Glass Sheet */
           <div className="fn-reveal">
-            <div className="fn-accordion" data-open={open ? 'true' : 'false'}>
+            <div
+              className="fn-accordion"
+              data-open={threadOpen ? 'true' : 'false'}
+            >
               <div className="fn-accordion-inner">
                 <div className="border-b border-[var(--border)]">
                   <div className="px-4 py-2.5 border-b border-[var(--border)] flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
-                      <Sparkles className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" aria-hidden="true" />
+                      <Sparkles
+                        className="w-3.5 h-3.5 text-[var(--accent)] shrink-0"
+                        aria-hidden="true"
+                      />
                       <span className="text-[12.5px] font-semibold text-[var(--ink)] shrink-0">
                         Sidekick
                       </span>
@@ -430,86 +782,178 @@ export function AgentRail({
 
                   <div
                     ref={scrollRef}
-                    className="max-h-[40dvh] overflow-y-auto px-4 py-3 space-y-2.5"
+                    className="max-h-[44dvh] overflow-y-auto px-4 py-3 space-y-2.5"
                   >
-                    {messages.map((msg) => (
-                      <div
-                        key={msg.id}
-                        className={`rounded-2xl px-3.5 py-2.5 space-y-1.5 text-[12.5px] leading-relaxed ${
-                          msg.role === 'user'
-                            ? 'bg-[var(--accent)] text-white ml-12 shadow-xs'
-                            : 'bg-[var(--surface-solid)] text-[var(--ink)] border border-[var(--border)]'
-                        }`}
-                      >
-                        {msg.pageUpdate && (
-                          <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#34C759]/12 text-[#15803D] dark:text-[#30D158] text-[11px] font-semibold">
-                            <CheckCircle2 className="w-3 h-3 shrink-0" aria-hidden="true" />
-                            <span>Updated · {msg.pageUpdate.summary}</span>
-                          </div>
-                        )}
+                    {messages.map((msg, idx) => {
+                      const renderSetupHere =
+                        isSetupCardVisible && idx === latestSetupMsgIdx;
+                      const showReopenSetupBtn =
+                        Boolean(msg.modelSetupCard) && !renderSetupHere;
 
-                        <p>{msg.text}</p>
+                      return (
+                        <div
+                          key={`${idx}-${msg.id}`}
+                          className={`rounded-2xl px-3.5 py-2.5 space-y-2 text-[12.5px] leading-relaxed ${
+                            msg.role === 'user'
+                              ? 'bg-[var(--accent)] text-white ml-12 shadow-xs'
+                              : 'bg-[var(--surface-solid)] text-[var(--ink)] border border-[var(--border)]'
+                          }`}
+                        >
+                          {msg.pageUpdate && (
+                            <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#34C759]/12 text-[#15803D] dark:text-[#30D158] text-[11px] font-semibold">
+                              <CheckCircle2
+                                className="w-3 h-3 shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span>Updated · {msg.pageUpdate.summary}</span>
+                            </div>
+                          )}
 
-                        {msg.artifact && msg.artifactMarkdown && (
-                          <SidekickDeliverableCard
-                            artifact={msg.artifact}
-                            markdown={msg.artifactMarkdown}
-                            graph={graph}
-                            onTraceGraphItem={onTraceGraphItem}
-                            onTriggerGapAction={onTriggerGapAction}
-                          />
-                        )}
+                          <p>{msg.text}</p>
 
-                        {msg.actions && msg.actions.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5 pt-1">
-                            {msg.actions.map((act) => (
+                          {renderSetupHere && (
+                            <SidekickModelSetupCard
+                              modelStatus={modelStatus}
+                              requiredSlot={setupRequiredSlot}
+                              onStatusUpdated={onModelStatusUpdated}
+                              onClose={onCloseModelSetup}
+                            />
+                          )}
+
+                          {showReopenSetupBtn && (
+                            <div>
                               <button
-                                key={act.id}
                                 type="button"
-                                onClick={() => onTriggerAction(act)}
-                                className="lg-btn min-h-[26px] px-2.5 rounded-full text-[11.5px] font-medium text-[var(--accent)] cursor-pointer inline-flex items-center gap-1"
+                                onClick={() =>
+                                  onTriggerAction({
+                                    id: `reopen-setup-${idx}-${msg.id}`,
+                                    label: 'Configure Model Slots',
+                                    actionType: 'open_model_setup',
+                                    payload: 'card',
+                                  })
+                                }
+                                className="lg-btn min-h-[26px] px-3 rounded-full text-[11.5px] font-semibold text-[var(--accent)] inline-flex items-center gap-1.5 cursor-pointer"
                               >
-                                <Sparkles className="w-3 h-3 shrink-0" aria-hidden="true" />
-                                <span>{act.label}</span>
+                                <Sparkles
+                                  className="w-3 h-3 shrink-0"
+                                  aria-hidden="true"
+                                />
+                                <span>Configure Model Slots · 配置模型</span>
                               </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    ))}
+                            </div>
+                          )}
+
+                          {msg.artifact && (
+                            <SidekickDeliverableCard
+                              projectId={projectId}
+                              artifact={msg.artifact}
+                              markdown={
+                                msg.artifactMarkdown ??
+                                buildArtifactFallbackMarkdown(msg.artifact)
+                              }
+                              artifactHistory={artifactHistory}
+                              graph={graph}
+                              onTraceGraphItem={onTraceGraphItem}
+                              onTriggerGapAction={onTriggerGapAction}
+                              onRewriteSection={handleFallbackSectionRewrite}
+                              onExportProjectJson={onExportProjectJson}
+                            />
+                          )}
+
+                          {msg.actions && msg.actions.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 pt-1">
+                              {msg.actions.map((act) => (
+                                <button
+                                  key={act.id}
+                                  type="button"
+                                  onClick={() => onTriggerAction(act)}
+                                  className="lg-btn min-h-[26px] px-2.5 rounded-full text-[11.5px] font-medium text-[var(--accent)] cursor-pointer inline-flex items-center gap-1"
+                                >
+                                  <Sparkles
+                                    className="w-3 h-3 shrink-0"
+                                    aria-hidden="true"
+                                  />
+                                  <span>{act.label}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    {/* Dedicated single-instance Setup Card when opened directly without a setup message */}
+                    {isSetupCardVisible && latestSetupMsgIdx === -1 && (
+                      <SidekickModelSetupCard
+                        modelStatus={modelStatus}
+                        requiredSlot={setupRequiredSlot}
+                        onStatusUpdated={onModelStatusUpdated}
+                        onClose={onCloseModelSetup}
+                      />
+                    )}
 
                     {workingState && (
                       <>
-                        <div className="rounded-2xl px-3.5 py-2.5 text-[12.5px] leading-relaxed bg-[var(--accent)] text-white ml-12 shadow-xs">
-                          <p>{workingState.prompt}</p>
-                        </div>
+                        {!workingState.promptPersisted && (
+                          <div className="rounded-2xl px-3.5 py-2.5 text-[12.5px] leading-relaxed bg-[var(--accent)] text-white ml-12 shadow-xs">
+                            <p>{workingState.prompt}</p>
+                          </div>
+                        )}
 
                         <div
                           role="status"
                           aria-live="polite"
-                          className="rounded-2xl px-3.5 py-2.5 bg-[var(--surface-solid)] border border-[var(--border)] space-y-1.5"
+                          data-testid="sidekick-working-card"
+                          className="rounded-2xl px-3.5 py-2.5 bg-[var(--surface-solid)] border border-[var(--border)] space-y-2"
                         >
-                          <div className="flex items-center gap-2 text-[11.5px] font-semibold text-[var(--accent)]">
-                            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
-                            <span>Updating workspace…</span>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 text-[11.5px] font-semibold text-[var(--accent)]">
+                              <Loader2
+                                className="w-3.5 h-3.5 animate-spin shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span>Updating workspace…</span>
+                            </div>
+
+                            {workingState.activeSkill && (
+                              <span className="px-2 py-0.5 rounded-full bg-[var(--subtle)] font-mono text-[10.5px] text-[var(--ink-muted)]">
+                                {workingState.activeSkill}
+                              </span>
+                            )}
                           </div>
+
+                          {workingState.pageUpdate && (
+                            <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#34C759]/12 text-[#15803D] dark:text-[#30D158] text-[11px] font-semibold">
+                              <CheckCircle2
+                                className="w-3 h-3 shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span>
+                                Updated · {workingState.pageUpdate.summary}
+                              </span>
+                            </div>
+                          )}
+
                           <div className="space-y-1 pl-5">
                             {workingState.steps.map((step, idx) => {
                               const done = idx < workingState.activeStepIdx;
                               const active = idx === workingState.activeStepIdx;
                               return (
                                 <div
-                                  key={step}
+                                  key={`${idx}-${step}`}
                                   className={`flex items-center gap-1.5 text-[11.5px] transition-opacity ${
                                     done
                                       ? 'text-[#15803D] dark:text-[#30D158]'
                                       : active
-                                      ? 'text-[var(--ink)] font-medium'
-                                      : 'text-[var(--ink-muted)] opacity-55'
+                                        ? 'text-[var(--ink)] font-medium'
+                                        : 'text-[var(--ink-muted)] opacity-55'
                                   }`}
                                 >
                                   {done ? (
-                                    <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                    <Check
+                                      className="w-3 h-3 shrink-0"
+                                      aria-hidden="true"
+                                    />
                                   ) : (
                                     <span
                                       aria-hidden="true"
@@ -525,6 +969,15 @@ export function AgentRail({
                               );
                             })}
                           </div>
+
+                          {workingState.streamingText && (
+                            <p
+                              data-testid="sidekick-streaming-text"
+                              className="pt-2 border-t border-[var(--border)] text-[12.5px] leading-relaxed text-[var(--ink)] whitespace-pre-wrap"
+                            >
+                              {workingState.streamingText}
+                            </p>
+                          )}
                         </div>
                       </>
                     )}
@@ -533,23 +986,36 @@ export function AgentRail({
               </div>
             </div>
 
-            {!open && (
+            {!threadOpen && (
               <div className="px-4 pt-2.5 pb-1 flex items-center justify-between gap-2">
                 <div className="min-w-0 flex items-center gap-1.5 text-[11.5px]">
                   {workingState ? (
                     <span className="inline-flex items-center gap-1.5 font-medium text-[var(--accent)] truncate">
-                      <Loader2 className="w-3 h-3 animate-spin shrink-0" aria-hidden="true" />
+                      <Loader2
+                        className="w-3 h-3 animate-spin shrink-0"
+                        aria-hidden="true"
+                      />
                       <span className="truncate">{activeStepText}</span>
                     </span>
                   ) : recentPageUpdate ? (
                     <span className="inline-flex items-center gap-1.5 font-medium text-[#15803D] dark:text-[#30D158] truncate">
-                      <CheckCircle2 className="w-3 h-3 shrink-0" aria-hidden="true" />
-                      <span className="truncate">Updated · {recentPageUpdate.summary}</span>
+                      <CheckCircle2
+                        className="w-3 h-3 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">
+                        Updated · {recentPageUpdate.summary}
+                      </span>
                     </span>
                   ) : (
                     <span className="inline-flex items-center gap-1.5 text-[var(--ink-muted)] truncate">
-                      <Sparkles className="w-3 h-3 text-[var(--accent)] shrink-0" aria-hidden="true" />
-                      <span className="font-medium text-[var(--ink)] shrink-0">Sidekick</span>
+                      <Sparkles
+                        className="w-3 h-3 text-[var(--accent)] shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span className="font-medium text-[var(--ink)] shrink-0">
+                        Sidekick
+                      </span>
                       <span className="truncate">· {contextLabel}</span>
                     </span>
                   )}
@@ -562,8 +1028,13 @@ export function AgentRail({
                     aria-label="Expand Sidekick conversation"
                     className="px-2 py-0.5 rounded-full hover:bg-[var(--subtle)] text-[11.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer transition-colors"
                   >
-                    <MessageSquare className="w-3 h-3 shrink-0" aria-hidden="true" />
-                    <span>{userTurnCount > 0 ? `Thread (${messages.length})` : 'History'}</span>
+                    <MessageSquare
+                      className="w-3 h-3 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {userTurnCount > 0 ? `Thread (${messages.length})` : 'History'}
+                    </span>
                     <ChevronUp className="w-3 h-3 shrink-0" aria-hidden="true" />
                   </button>
                   <button
@@ -603,7 +1074,10 @@ export function AgentRail({
                   className="h-8 w-8 rounded-full bg-[var(--accent)] hover:opacity-90 disabled:opacity-25 text-white inline-flex items-center justify-center shrink-0 cursor-pointer transition-opacity"
                 >
                   {workingState ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    <Loader2
+                      className="w-3.5 h-3.5 animate-spin"
+                      aria-hidden="true"
+                    />
                   ) : (
                     <ArrowUp className="w-4 h-4" aria-hidden="true" />
                   )}

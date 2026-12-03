@@ -1,0 +1,558 @@
+import type {
+  AgentActionChip,
+  AgentMessage,
+  ArtifactKind as LegacyArtifactKind,
+  ArtifactSection,
+  CanonicalNodeMeta,
+  DataSlice,
+  DeliverableArtifactKind,
+  DeliverableKind,
+  EdgeNature,
+  EpistemicEdgeNature,
+  EntityColorKey,
+  EntityMention,
+  EvidenceGapAction,
+  ExtendedArtifactKind,
+  GeneratedArtifact,
+  GraphCanvasFilter,
+  ImageRegion,
+  OntologyEntityType,
+  OntologyLensConfig,
+  OntologyRelationType,
+  PageUpdateNotice,
+  ProjectSource,
+  ProjectThemeItem,
+  RelationTriple,
+  SourceAnchorKind,
+  SourceModality,
+  SourcesSubPageId,
+  StageId,
+  TextSegment,
+  TrustTier,
+  VerificationStatus,
+  VideoKeyframe,
+} from './data';
+import type {
+  CanonicalGraphNode,
+  DerivedGraphEdge,
+  DerivedKnowledgeGraph,
+  StudioState,
+} from './workspace';
+
+/** Full 5-kind deliverable union ('framework' | 'design' | 'contradictions' | 'timeline' | 'custom') */
+export type ArtifactKind = DeliverableKind;
+export type ServerArtifactKind = DeliverableKind;
+export type {
+  AgentActionChip,
+  AgentMessage,
+  ArtifactSection,
+  CanonicalGraphNode,
+  CanonicalNodeMeta,
+  DataSlice,
+  DeliverableArtifactKind,
+  DeliverableKind,
+  DerivedGraphEdge,
+  DerivedKnowledgeGraph,
+  EdgeNature,
+  EntityColorKey,
+  EntityMention,
+  EpistemicEdgeNature,
+  EvidenceGapAction,
+  ExtendedArtifactKind,
+  GeneratedArtifact,
+  GraphCanvasFilter,
+  ImageRegion,
+  LegacyArtifactKind,
+  OntologyEntityType,
+  OntologyLensConfig,
+  OntologyRelationType,
+  PageUpdateNotice,
+  ProjectSource,
+  ProjectThemeItem,
+  RelationTriple,
+  SourceAnchorKind,
+  SourceModality,
+  SourcesSubPageId,
+  StageId,
+  StudioState,
+  TextSegment,
+  TrustTier,
+  VerificationStatus,
+  VideoKeyframe,
+};
+
+// --- Model Routing & Onboarding DTOs ---
+export type TaskModelSlot =
+  | 'multimodal_ingest'
+  | 'fast_extract'
+  | 'deep_reasoning'
+  | 'embedding';
+
+export const ALL_TASK_MODEL_SLOTS: ReadonlyArray<TaskModelSlot> = [
+  'multimodal_ingest',
+  'fast_extract',
+  'deep_reasoning',
+  'embedding',
+];
+
+export type ProviderKind =
+  | 'gemini_api'
+  | 'vertex_adc'
+  | 'openai_compatible'
+  | 'codex_cli';
+
+export interface ProviderExtraConfigJson {
+  project?: string;
+  location?: string;
+  credentialsJsonEncrypted?: string;
+  headers?: Record<string, string>;
+}
+
+export interface ProviderProfileDTO {
+  id: string;
+  kind: ProviderKind;
+  label: string;
+  baseUrl: string | null;
+  hasApiKey: boolean;
+  /** Masked suffix e.g. "••••7f9a"; NEVER exposes plaintext key */
+  maskedApiKey: string | null;
+  defaultModel: string | null;
+  extraConfig: {
+    project?: string;
+    location?: string;
+    hasCredentialsJson?: boolean;
+  };
+  enabled: boolean;
+  /** codex_cli -> ['fast_extract', 'deep_reasoning']; others -> all 4 slots */
+  eligibleSlots: TaskModelSlot[];
+  lastTestedAt: string | null;
+  lastTestOk: boolean | null;
+}
+
+export type ProviderProfileSummary = ProviderProfileDTO;
+
+export interface TaskModelBindingDTO {
+  slot: TaskModelSlot;
+  providerId: string | null;
+  providerKind: ProviderKind | null;
+  providerLabel: string | null;
+  modelId: string | null;
+  configured: boolean;
+}
+
+export interface CodexCliStatus {
+  installed: boolean;
+  loggedIn: boolean;
+  authMode: 'chatgpt' | 'api_key' | 'agent_identity' | 'none' | 'unknown';
+  statusText: string;
+  eligibleSlots: ReadonlyArray<TaskModelSlot>;
+  loginHint: string;
+}
+
+export interface GoogleComplianceNotice {
+  headline: string;
+  summary: string;
+  /** Explicit Clause 6 warning against wrapping consumer Google One AI Pro/Ultra `agy` OAuth */
+  prohibitedChannelWarning: string;
+  recommendedChannels: string[];
+}
+
+export interface ModelOnboardingStatus {
+  /** True when core text reasoning slots (fast_extract & deep_reasoning) have active bindings/env */
+  configured: boolean;
+  /** True when all 4 slots (including multimodal_ingest & embedding) are bound */
+  allSlotsConfigured: boolean;
+  slots: Record<TaskModelSlot, TaskModelBindingDTO>;
+  providers: ProviderProfileDTO[];
+  codexCli: CodexCliStatus;
+  envDetected: {
+    geminiApiKey: boolean;
+    openaiApiKey: boolean;
+    vertexAdc: boolean;
+  };
+  complianceNotice: GoogleComplianceNotice;
+}
+
+// --- Granular Anchors, Themes, Lenses & Governance DTOs ---
+export interface AnchorBBoxJson {
+  x: number; // 0..100 normalized percentage
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface AnchorStructuredPayloadJson {
+  markdownTable?: string;
+  latex?: string;
+  cropUri?: string;
+  scene?: 'alley-approach' | 'pedestrian-detour' | string;
+  acousticEvent?: string;
+  [key: string]: unknown;
+}
+
+export type UserGraphOverrideKind =
+  | 'merge_node'
+  | 'rename_node'
+  | 'retype_node'
+  | 'delete_node'
+  | 'delete_edge'
+  | 'set_edge_nature'
+  | 'add_edge';
+
+export interface UserGraphOverridePayloadJson {
+  newName?: string;
+  aliases?: string[];
+  newEntityTypeId?: string;
+  edgeNature?: EdgeNature;
+  status?: VerificationStatus;
+  evidenceNote?: string;
+  judgmentReason?: string;
+  sliceIds?: string[];
+  sourceIds?: string[];
+  confidence?: number;
+}
+
+export interface UserGraphOverrideRecord {
+  id: string;
+  projectId?: string;
+  overrideKind: UserGraphOverrideKind;
+  targetNodeId: string | null;
+  mergedIntoNodeId: string | null;
+  targetEdgeId: string | null;
+  fromNodeId: string | null;
+  relationTypeId: string | null;
+  toNodeId: string | null;
+  payload: UserGraphOverridePayloadJson;
+  reason: string;
+  active: boolean;
+  createdAt: string;
+}
+
+export interface ProjectSummary {
+  id: string;
+  title: string;
+  description: string;
+  caseDossierTitle: string;
+  isCase04Seed: boolean;
+  isActive: boolean;
+  activeStage: StageId;
+  sourceCount: number;
+  sliceCount: number;
+  nodeCount: number;
+  edgeCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectExportBundle {
+  formatVersion: 'fieldnotes-project-export-v1';
+  version: '1.0';
+  exportedAt: string;
+  project: {
+    id: string;
+    title: string;
+    description: string;
+    caseDossierTitle: string;
+    isCase04Seed: boolean;
+    activeStage: StageId;
+    activeLensId: string | null;
+    ontologyColdStart: boolean;
+    schemaVersion: number;
+    embeddingModelId: string | null;
+    uiState: Record<string, unknown>;
+    createdAt: string;
+    updatedAt: string;
+  };
+  themes: ProjectThemeItem[];
+  sources: Array<ProjectSource & { blobKey?: string | null }>;
+  sourceAnchors: Array<{
+    id: string;
+    sourceId: string;
+    anchorKind: SourceAnchorKind;
+    pageNo: number | null;
+    locator: string;
+    startSec: number | null;
+    endSec: number | null;
+    bbox: AnchorBBoxJson | null;
+    speaker: string | null;
+    rawText: string;
+    structuredPayload: AnchorStructuredPayloadJson | null;
+    sortOrder: number;
+  }>;
+  slices: DataSlice[];
+  ontologyPool: {
+    entityTypes: OntologyEntityType[];
+    relationTypes: OntologyRelationType[];
+    lenses: OntologyLensConfig[];
+    memberships: Array<{
+      id: string;
+      lensId: string;
+      memberKind: 'entity' | 'relation';
+      entityTypeId: string | null;
+      relationTypeId: string | null;
+      overrideName: string | null;
+      overrideLabel: string | null;
+      overrideDescription: string | null;
+      overrideExamples: string | null;
+      sortOrder: number;
+    }>;
+  };
+  knowledgeGraph: {
+    canonicalNodes: Array<{
+      id: string;
+      canonicalName: string;
+      aliases: string[];
+      primaryTypeId: string;
+      description: string;
+      layoutX: number;
+      layoutY: number;
+      mergedIntoId: string | null;
+    }>;
+    mentions: EntityMention[];
+    relations: RelationTriple[];
+    tripleSlices: Array<{
+      id: string;
+      tripleId: string;
+      sliceId: string;
+      sourceId: string;
+      sortOrder: number;
+    }>;
+    overrides: UserGraphOverrideRecord[];
+  };
+  artifacts: Array<GeneratedArtifact & { markdownContent: string; createdAt: string }>;
+  agentMessages: AgentMessage[];
+  workspaceSnapshot: StudioState;
+  workspace: StudioState;
+}
+
+// --- REST Endpoint Request & Response Contracts ---
+export interface HealthResponse {
+  ok: true;
+  storageMode: 'pglite' | 'postgres';
+  blobMode: 'local' | 's3';
+  activeProjectId: string;
+  modelConfigured: boolean;
+}
+
+export interface BootstrapResponse {
+  projects: ProjectSummary[];
+  activeProjectId: string;
+  workspace: StudioState;
+  modelStatus: ModelOnboardingStatus;
+}
+
+export interface ListProjectsResponse {
+  projects: ProjectSummary[];
+  activeProjectId: string;
+}
+
+export interface CreateProjectRequest {
+  title: string;
+  description?: string;
+}
+
+export interface CreateProjectResponse {
+  project: ProjectSummary;
+  workspace: StudioState;
+}
+
+export interface ActivateProjectResponse {
+  activeProjectId: string;
+  workspace: StudioState;
+}
+
+export interface DeleteProjectResponse {
+  ok: true;
+  activeProjectId: string;
+  workspace: StudioState;
+}
+
+export interface WorkspaceResponse {
+  workspace: StudioState;
+}
+
+export interface UploadSourceResponse {
+  source: ProjectSource;
+  slices: DataSlice[];
+  workspace: StudioState;
+}
+
+export interface ModelNotConfiguredHttpError {
+  errorCode: 'MODEL_NOT_CONFIGURED';
+  requiredSlot: TaskModelSlot;
+  message: string;
+  modelStatus: ModelOnboardingStatus;
+}
+
+export interface AddNoteSourceRequest {
+  title: string;
+  modality?: SourceModality;
+  content: string;
+}
+
+export interface AddPresetSourceRequest {
+  presetId: string;
+}
+
+export interface CurationPatchRequest {
+  sourceFilterId?: string | null;
+  modalityFilter?: SourceModality | null;
+  signalFilterId?: string | null;
+  themeFilter?: string | null; // 'all' | dynamic theme slug
+  resetFilters?: boolean;
+  toggleSourceId?: string;
+  setSourceIncluded?: { sourceId: string; included: boolean };
+  toggleSliceId?: string;
+  focusOnlySliceIds?: string[];
+  includeSliceIds?: string[];
+  focusAll?: boolean;
+  sourcesSubPage?: SourcesSubPageId;
+  highlightedSliceId?: string | null;
+}
+
+export interface SwitchLensRequest {
+  lensId: string;
+}
+
+export interface SwitchLensResponse {
+  workspace: StudioState;
+  elapsedMs: number;
+}
+
+export interface UpsertProviderRequest {
+  id?: string;
+  kind: ProviderKind;
+  label: string;
+  baseUrl?: string | null;
+  apiKey?: string | null;
+  defaultModel?: string | null;
+  extraConfig?: {
+    project?: string;
+    location?: string;
+    credentialsJson?: string;
+    headers?: Record<string, string>;
+  };
+  enabled?: boolean;
+  bindSlots?: Partial<Record<TaskModelSlot, string>>;
+}
+
+export interface UpdateBindingsRequest {
+  bindings: Array<{
+    slot: TaskModelSlot;
+    providerId: string | null;
+    modelId: string | null;
+  }>;
+}
+
+export interface TestProviderRequest {
+  providerId?: string;
+  kind: ProviderKind;
+  baseUrl?: string | null;
+  apiKey?: string | null;
+  modelId?: string | null;
+  slot?: TaskModelSlot;
+  extraConfig?: {
+    project?: string;
+    location?: string;
+    credentialsJson?: string;
+  };
+}
+
+export interface TestProviderResponse {
+  ok: boolean;
+  latencyMs: number;
+  message: string;
+  detectedModels?: string[];
+}
+
+export interface ListArtifactsResponse {
+  artifacts: GeneratedArtifact[];
+}
+
+// --- Sidekick SSE Streaming Protocol (7 Event Types) ---
+export type SidekickExplicitAction =
+  | { kind: 'open_model_setup' }
+  | { kind: 'induce_lenses' }
+  | {
+      kind: 'evolve_ontology';
+      entityName?: string;
+      color?: EntityColorKey;
+      description?: string;
+      relationName?: string;
+      fromTypeId?: string;
+      toTypeId?: string;
+    }
+  | { kind: 'run_epistemic_audit' }
+  | { kind: 'curate_graph'; operation?: UserGraphOverrideKind; targetId?: string }
+  | {
+      kind: 'synthesize_artifact';
+      artifactKind: DeliverableKind;
+      parentArtifactId?: string | null;
+      targetSectionIndex?: number | null;
+    }
+  | { kind: 'ingest_preset'; presetId: string };
+
+export interface SidekickStreamRequest {
+  prompt: string;
+  stage: StageId;
+  selectedGraphItemId?: string | null;
+  explicitAction?: SidekickExplicitAction;
+}
+
+export interface SidekickStepPlanPayload {
+  steps: string[];
+  skillChain: string[];
+}
+
+export interface SidekickStepProgressPayload {
+  activeStepIdx: number;
+  stepLabel: string;
+  skill: string;
+}
+
+export interface SidekickTokenDeltaPayload {
+  delta: string;
+}
+
+export interface SidekickStatePatchPayload {
+  workspace: StudioState;
+}
+
+export interface SidekickPageUpdatePayload {
+  stage: StageId;
+  summary: string;
+}
+
+export interface SidekickMessageFinalPayload {
+  message: AgentMessage;
+  workspace: StudioState;
+  modelStatus?: ModelOnboardingStatus;
+}
+
+export interface SidekickErrorPayload {
+  code: string;
+  message: string;
+  onboardingRequired?: boolean;
+  modelStatus?: ModelOnboardingStatus;
+}
+
+export interface SidekickSseEventMap {
+  step_plan: SidekickStepPlanPayload;
+  step_progress: SidekickStepProgressPayload;
+  token_delta: SidekickTokenDeltaPayload;
+  state_patch: SidekickStatePatchPayload;
+  page_update: SidekickPageUpdatePayload;
+  message_final: SidekickMessageFinalPayload;
+  error: SidekickErrorPayload;
+}
+
+export type SidekickSseEventName = keyof SidekickSseEventMap;
+
+export type SidekickSseEvent =
+  | { event: 'step_plan'; data: SidekickStepPlanPayload }
+  | { event: 'step_progress'; data: SidekickStepProgressPayload }
+  | { event: 'token_delta'; data: SidekickTokenDeltaPayload }
+  | { event: 'state_patch'; data: SidekickStatePatchPayload }
+  | { event: 'page_update'; data: SidekickPageUpdatePayload }
+  | { event: 'message_final'; data: SidekickMessageFinalPayload }
+  | { event: 'error'; data: SidekickErrorPayload };

@@ -3,11 +3,61 @@ export type SourcesSubPageId = 'curation' | SourceModality;
 export type StageId = 'sources' | 'ontology' | 'studio';
 export type VerificationStatus = 'verified' | 'suggested' | 'rejected';
 export type TrustTier = 'routine' | 'high_stakes';
+export type EdgeNature = 'observed' | 'tension' | 'hypothesis';
+export type EpistemicEdgeNature = EdgeNature;
 export type ArtifactKind = 'framework' | 'design' | 'contradictions' | 'custom';
-export type OntologyLensId = 'balanced' | 'safety' | 'audit';
-export type SliceFocusThemeId = 'all' | 'contradiction' | 'mobility' | 'hardware';
+export type DeliverableKind = ArtifactKind | 'timeline';
+export type DeliverableArtifactKind = DeliverableKind;
+export type ExtendedArtifactKind = DeliverableKind;
+export type PresetOntologyLensId = 'balanced' | 'safety' | 'audit';
+export type OntologyLensId = PresetOntologyLensId;
+export type PresetSliceFocusThemeId = 'all' | 'contradiction' | 'mobility' | 'hardware';
+export type SliceFocusThemeId = PresetSliceFocusThemeId;
 
 export type EntityColorKey = 'teal' | 'lapis' | 'amber' | 'crimson' | 'plum' | 'forest';
+
+export type SourceAnchorKind =
+  | 'paragraph'
+  | 'speaker_turn'
+  | 'table'
+  | 'formula'
+  | 'figure'
+  | 'footnote'
+  | 'audio_segment'
+  | 'audio_event'
+  | 'image_region'
+  | 'video_keyframe';
+
+export interface ProjectThemeItem {
+  id: string;
+  slug: string;
+  label: string;
+  takeaway: string;
+  description: string;
+  origin: 'seed' | 'agent' | 'user';
+}
+
+export interface OntologyLensConfig {
+  id: string;
+  slug?: string;
+  name: string;
+  shortLabel: string;
+  tagline: string;
+  description: string;
+  origin?: 'seed' | 'agent' | 'user';
+  entityTypes: OntologyEntityType[];
+  relationTypes: OntologyRelationType[];
+}
+
+export interface CanonicalNodeMeta {
+  id: string;
+  canonicalName: string;
+  primaryTypeId: string;
+  layoutX: number;
+  layoutY: number;
+  aliases?: string[];
+  description?: string;
+}
 
 export interface TextSegment {
   id: string;
@@ -33,7 +83,7 @@ export interface VideoKeyframe {
   timestampSec: number;
   locator: string;
   caption: string;
-  scene: 'alley-approach' | 'pedestrian-detour';
+  scene: 'alley-approach' | 'pedestrian-detour' | (string & {});
 }
 
 export interface ProjectSource {
@@ -51,6 +101,13 @@ export interface ProjectSource {
   waveform?: number[];
   regions?: ImageRegion[];
   keyframes?: VideoKeyframe[];
+  mimeType?: string | null;
+  mediaUrl?: string | null;
+  hasBlob?: boolean;
+  blobKey?: string | null;
+  ingestStatus?: 'ready' | 'processing' | 'failed';
+  isStagedPreset?: boolean;
+  presetId?: string | null;
 }
 
 export interface OntologyEntityType {
@@ -79,6 +136,8 @@ export interface EntityMention {
   canonicalName: string;
   entityTypeId: string;
   sourceId: string;
+  sliceId?: string;
+  anchorId?: string;
   locator: string;
   segmentId?: string;
   regionId?: string;
@@ -99,6 +158,7 @@ export interface RelationTriple {
   confidence: number;
   status: VerificationStatus;
   trustTier: TrustTier;
+  edgeNature?: EdgeNature;
   judgmentReason?: string;
 }
 
@@ -113,7 +173,9 @@ export interface AgentActionChip {
     | 'inspect_source'
     | 'approve_lead'
     | 'generate_artifact'
-    | 'open_add_source';
+    | 'open_add_source'
+    | 'open_model_setup'
+    | 'induce_lenses';
   payload: string;
 }
 
@@ -136,7 +198,10 @@ export interface EvidenceGapAction {
 }
 
 export interface GeneratedArtifact {
-  kind: ArtifactKind;
+  id?: string;
+  kind: DeliverableKind;
+  versionNo?: number;
+  parentArtifactId?: string | null;
   customPrompt?: string;
   title: string;
   subtitle: string;
@@ -145,6 +210,8 @@ export interface GeneratedArtifact {
   groundedEdgeCount: number;
   sections: ArtifactSection[];
   evidenceGaps: EvidenceGapAction[];
+  markdownContent?: string;
+  createdAt?: string;
 }
 
 export type GraphCanvasFilter =
@@ -160,19 +227,25 @@ export interface AgentMessage {
   id: string;
   role: 'agent' | 'user';
   timestamp: string;
+  stage?: StageId;
   text: string;
   actions?: AgentActionChip[];
   /** Optional confirmation badge when Sidekick directly updated the current stage */
   pageUpdate?: PageUpdateNotice;
   /** Optional rich grounded deliverable generated inline inside Sidekick */
   artifact?: GeneratedArtifact;
+  artifactId?: string | null;
   artifactMarkdown?: string;
+  modelSetupCard?: boolean;
 }
 
 export interface DataSlice {
   id: string;
   sourceId: string;
   anchorId: string;
+  anchorKind?: SourceAnchorKind;
+  pageNo?: number | null;
+  structuredPayload?: Record<string, unknown> | null;
   method: string;
   locator: string;
   headline: string;
@@ -180,7 +253,7 @@ export interface DataSlice {
   fields: ReadonlyArray<{ label: string; value: string }>;
   /** Schema-free recurring signals extracted at ingestion before any ontology exists */
   signals: ReadonlyArray<string>;
-  themes: ReadonlyArray<Exclude<SliceFocusThemeId, 'all'>>;
+  themes: ReadonlyArray<string>;
   boundary: string;
   rawQuote?: string;
   highlightSpan?: string;
@@ -595,6 +668,8 @@ export const STAGED_PRESET_SOURCES: StagedPresetSource[] = [
         canonicalName: 'Wall Relay Cabinet R-04',
         entityTypeId: 'ET-ASSET',
         sourceId: 'SRC-06',
+        sliceId: 'SLC-13',
+        anchorId: 'REG-06-2',
         locator: 'Box #2 · Oxidized Contactor',
         regionId: 'REG-06-2',
         excerpt: 'Lower relay terminal block showing unserviced oxidation inside R-04.',
@@ -608,6 +683,8 @@ export const STAGED_PRESET_SOURCES: StagedPresetSource[] = [
         canonicalName: 'Work Order #WO-612',
         entityTypeId: 'ET-RECORD',
         sourceId: 'SRC-06',
+        sliceId: 'SLC-12',
+        anchorId: 'REG-06-1',
         locator: 'Box #1 · REPLACED Tag',
         regionId: 'REG-06-1',
         excerpt: 'Yellow REPLACED tag corroborates June 12 driver swap.',
@@ -629,6 +706,7 @@ export const STAGED_PRESET_SOURCES: StagedPresetSource[] = [
         confidence: 0.95,
         status: 'suggested',
         trustTier: 'high_stakes',
+        edgeNature: 'hypothesis',
         judgmentReason: 'Hardware root-cause confirmation across photo & audio',
       },
     ],
@@ -720,6 +798,8 @@ export const STAGED_PRESET_SOURCES: StagedPresetSource[] = [
         canonicalName: 'East Alley Junction',
         entityTypeId: 'ET-PLACE',
         sourceId: 'SRC-07',
+        sliceId: 'SLC-14',
+        anchorId: 'S07-P1',
         locator: 'Page 1 · Table 3',
         segmentId: 'S07-P1',
         excerpt: 'Post-21:00 pedestrian passages at East Alley Junction dropped 62%',
@@ -740,6 +820,7 @@ export const STAGED_PRESET_SOURCES: StagedPresetSource[] = [
         confidence: 0.89,
         status: 'suggested',
         trustTier: 'high_stakes',
+        edgeNature: 'hypothesis',
         judgmentReason: 'Corridor-level causal attribution (89% confidence)',
       },
     ],
@@ -1221,6 +1302,8 @@ export const INITIAL_MENTIONS: EntityMention[] = [
     canonicalName: 'Work Order #WO-612',
     entityTypeId: 'ET-RECORD',
     sourceId: 'SRC-01',
+    sliceId: 'SLC-01',
+    anchorId: 'S01-P1',
     locator: 'Page 1 · #WO-612',
     segmentId: 'S01-P1',
     excerpt: 'Ticket #WO-612 closed on June 12: Field crew replaced internal driver power unit',
@@ -1234,6 +1317,8 @@ export const INITIAL_MENTIONS: EntityMention[] = [
     canonicalName: 'Lamp #07',
     entityTypeId: 'ET-ASSET',
     sourceId: 'SRC-01',
+    sliceId: 'SLC-01',
+    anchorId: 'S01-P1',
     locator: 'Page 1 · #WO-612',
     segmentId: 'S01-P1',
     excerpt: 'replaced internal driver power unit on Lamp #07 at East Alley Junction',
@@ -1247,6 +1332,8 @@ export const INITIAL_MENTIONS: EntityMention[] = [
     canonicalName: 'East Alley Junction',
     entityTypeId: 'ET-PLACE',
     sourceId: 'SRC-01',
+    sliceId: 'SLC-01',
+    anchorId: 'S01-P1',
     locator: 'Page 1 · #WO-612',
     segmentId: 'S01-P1',
     excerpt: 'replaced internal driver power unit on Lamp #07 at East Alley Junction',
@@ -1260,6 +1347,8 @@ export const INITIAL_MENTIONS: EntityMention[] = [
     canonicalName: 'Wall Relay Cabinet R-04',
     entityTypeId: 'ET-ASSET',
     sourceId: 'SRC-01',
+    sliceId: 'SLC-02',
+    anchorId: 'S01-P2',
     locator: 'Page 2 · Footnote',
     segmentId: 'S01-P2',
     excerpt: 'dusk photoresistor trigger on Wall Relay Cabinet R-04 was not tested',
@@ -1273,6 +1362,8 @@ export const INITIAL_MENTIONS: EntityMention[] = [
     canonicalName: 'Resident Lin',
     entityTypeId: 'ET-ACTOR',
     sourceId: 'SRC-02',
+    sliceId: 'SLC-03',
+    anchorId: 'S02-T2',
     locator: 'Turn 02 · 21:06',
     segmentId: 'S02-T2',
     excerpt: 'I avoid cutting through there after 9 PM and detour down South Street',
@@ -1286,6 +1377,8 @@ export const INITIAL_MENTIONS: EntityMention[] = [
     canonicalName: 'East Alley Junction',
     entityTypeId: 'ET-PLACE',
     sourceId: 'SRC-02',
+    sliceId: 'SLC-03',
+    anchorId: 'S02-T2',
     locator: 'Turn 02 · 21:06',
     segmentId: 'S02-T2',
     excerpt: 'Ever since Lamp #07 went dark at East Alley Junction',
@@ -1299,6 +1392,8 @@ export const INITIAL_MENTIONS: EntityMention[] = [
     canonicalName: 'South Street',
     entityTypeId: 'ET-PLACE',
     sourceId: 'SRC-02',
+    sliceId: 'SLC-03',
+    anchorId: 'S02-T2',
     locator: 'Turn 02 · 21:06',
     segmentId: 'S02-T2',
     excerpt: 'detour down South Street where the cafe storefronts stay lit',
@@ -1312,6 +1407,8 @@ export const INITIAL_MENTIONS: EntityMention[] = [
     canonicalName: 'Post-Repair Darkness',
     entityTypeId: 'ET-INCIDENT',
     sourceId: 'SRC-03',
+    sliceId: 'SLC-05',
+    anchorId: 'S03-A1',
     locator: '00:00–00:14',
     segmentId: 'S03-A1',
     excerpt: 'Lamp #07 overhead is completely unlit despite Work Order #WO-612',
@@ -1325,6 +1422,8 @@ export const INITIAL_MENTIONS: EntityMention[] = [
     canonicalName: 'Post-Repair Darkness',
     entityTypeId: 'ET-INCIDENT',
     sourceId: 'SRC-05',
+    sliceId: 'SLC-10',
+    anchorId: 'S05-V1',
     locator: '00:00–00:08',
     segmentId: 'S05-V1',
     excerpt: 'Approaching East Alley Junction on foot: zero light cone below Lamp #07 across wet asphalt.',
@@ -1338,6 +1437,8 @@ export const INITIAL_MENTIONS: EntityMention[] = [
     canonicalName: 'Wall Relay Cabinet R-04',
     entityTypeId: 'ET-ASSET',
     sourceId: 'SRC-03',
+    sliceId: 'SLC-06',
+    anchorId: 'S03-A2',
     locator: '00:15–00:29',
     segmentId: 'S03-A2',
     excerpt: 'Standing next to Wall Relay Cabinet R-04—you can hear the dusk timer clicking',
@@ -1351,6 +1452,8 @@ export const INITIAL_MENTIONS: EntityMention[] = [
     canonicalName: 'Lamp #07',
     entityTypeId: 'ET-ASSET',
     sourceId: 'SRC-04',
+    sliceId: 'SLC-07',
+    anchorId: 'REG-01',
     locator: 'Box #1 · Lamp #07 Pole',
     regionId: 'REG-01',
     excerpt: 'Visual Region Box #1: Stenciled #07 post standing unlit at night.',
@@ -1364,6 +1467,8 @@ export const INITIAL_MENTIONS: EntityMention[] = [
     canonicalName: 'South Street',
     entityTypeId: 'ET-PLACE',
     sourceId: 'SRC-04',
+    sliceId: 'SLC-09',
+    anchorId: 'REG-03',
     locator: 'Box #3 · South Street Glow',
     regionId: 'REG-03',
     excerpt: 'Visual Region Box #3: Warm cafe illumination visible down adjacent street.',
@@ -1377,6 +1482,8 @@ export const INITIAL_MENTIONS: EntityMention[] = [
     canonicalName: 'Lamp #07',
     entityTypeId: 'ET-ASSET',
     sourceId: 'SRC-05',
+    sliceId: 'SLC-10',
+    anchorId: 'S05-V1',
     locator: '00:00–00:08',
     segmentId: 'S05-V1',
     excerpt: 'Zero light cone below Lamp #07 across wet asphalt.',
@@ -1390,6 +1497,8 @@ export const INITIAL_MENTIONS: EntityMention[] = [
     canonicalName: 'South Street',
     entityTypeId: 'ET-PLACE',
     sourceId: 'SRC-05',
+    sliceId: 'SLC-11',
+    anchorId: 'S05-V2',
     locator: '00:08–00:18',
     segmentId: 'S05-V2',
     excerpt: 'Three night-shift pedestrians reverse course toward lit South Street.',
@@ -1411,6 +1520,7 @@ export const INITIAL_RELATIONS: RelationTriple[] = [
     confidence: 0.99,
     status: 'verified',
     trustTier: 'routine',
+    edgeNature: 'observed',
   },
   {
     id: 'REL-02',
@@ -1423,6 +1533,7 @@ export const INITIAL_RELATIONS: RelationTriple[] = [
     confidence: 0.98,
     status: 'verified',
     trustTier: 'routine',
+    edgeNature: 'observed',
   },
   {
     id: 'REL-03',
@@ -1435,6 +1546,7 @@ export const INITIAL_RELATIONS: RelationTriple[] = [
     confidence: 0.96,
     status: 'verified',
     trustTier: 'routine',
+    edgeNature: 'observed',
   },
   {
     id: 'REL-04',
@@ -1447,6 +1559,7 @@ export const INITIAL_RELATIONS: RelationTriple[] = [
     confidence: 0.95,
     status: 'verified',
     trustTier: 'routine',
+    edgeNature: 'observed',
   },
   {
     id: 'REL-05',
@@ -1460,6 +1573,7 @@ export const INITIAL_RELATIONS: RelationTriple[] = [
     confidence: 0.94,
     status: 'suggested',
     trustTier: 'high_stakes',
+    edgeNature: 'tension',
     judgmentReason: 'Conflicts with #WO-612 closure log',
   },
   {
@@ -1474,6 +1588,7 @@ export const INITIAL_RELATIONS: RelationTriple[] = [
     confidence: 0.91,
     status: 'suggested',
     trustTier: 'high_stakes',
+    edgeNature: 'hypothesis',
     judgmentReason: 'Causal leap: PDF note + relay click',
   },
 ];
@@ -1498,5 +1613,136 @@ export const INITIAL_AGENT_MESSAGES: AgentMessage[] = [
         payload: 'studio',
       },
     ],
+  },
+];
+
+export const CASE_04_PROJECT_ID = 'case-04-east-alley';
+
+export const CASE_04_THEMES: ReadonlyArray<ProjectThemeItem> = [
+  {
+    id: 'case04-theme-contradiction',
+    slug: 'contradiction',
+    label: 'Repair vs. Darkness',
+    takeaway: 'June 12 fix claim vs. June 16–18 night outage',
+    description: 'Slices contrasting June 12 ticket closure with June 16–18 night outage evidence.',
+    origin: 'seed',
+  },
+  {
+    id: 'case04-theme-mobility',
+    slug: 'mobility',
+    label: 'Nighttime Detours',
+    takeaway: 'Pedestrian avoidance & South Street detours',
+    description: 'Slices capturing pedestrian avoidance of East Alley and rerouting onto South Street.',
+    origin: 'seed',
+  },
+  {
+    id: 'case04-theme-hardware',
+    slug: 'hardware',
+    label: 'Relay & Hardware',
+    takeaway: 'Lamp #07 & Wall Relay R-04 physical state',
+    description: 'Slices isolating Lamp #07 and Wall Relay Cabinet R-04 physical and acoustic state.',
+    origin: 'seed',
+  },
+];
+
+export const CASE_04_INITIAL_NODES: ReadonlyArray<CanonicalNodeMeta> = [
+  {
+    id: 'node-lin',
+    canonicalName: 'Resident Lin',
+    primaryTypeId: 'ET-ACTOR',
+    layoutX: 150,
+    layoutY: 100,
+    aliases: ['Lin', 'Commuter Lin'],
+    description: 'Evening commuter avoiding East Alley Junction after 21:00 in favor of South Street.',
+  },
+  {
+    id: 'node-east-alley',
+    canonicalName: 'East Alley Junction',
+    primaryTypeId: 'ET-PLACE',
+    layoutX: 470,
+    layoutY: 100,
+    aliases: ['East Alley', 'East Alley Corner'],
+    description: 'Dark pedestrian alleyway intersection beneath Lamp #07.',
+  },
+  {
+    id: 'node-south-street',
+    canonicalName: 'South Street',
+    primaryTypeId: 'ET-PLACE',
+    layoutX: 150,
+    layoutY: 315,
+    aliases: ['South St', 'South Street Storefronts'],
+    description: 'Adjacent commercial street with warm evening cafe storefront lighting.',
+  },
+  {
+    id: 'node-lamp-07',
+    canonicalName: 'Lamp #07',
+    primaryTypeId: 'ET-ASSET',
+    layoutX: 470,
+    layoutY: 265,
+    aliases: ['Pole #07', 'Luminaire #07'],
+    description: 'Numbered municipal streetlamp at East Alley Junction logged under #WO-612.',
+  },
+  {
+    id: 'node-wo-612',
+    canonicalName: 'Work Order #WO-612',
+    primaryTypeId: 'ET-RECORD',
+    layoutX: 790,
+    layoutY: 105,
+    aliases: ['Ticket #WO-612', '#WO-612'],
+    description: 'Municipal maintenance ticket closed June 12 after daytime driver replacement.',
+  },
+  {
+    id: 'node-blackout',
+    canonicalName: 'Post-Repair Darkness',
+    primaryTypeId: 'ET-INCIDENT',
+    layoutX: 790,
+    layoutY: 320,
+    aliases: ['Nocturnal Outage', 'Night Blackout'],
+    description: 'Persistent nighttime blackout under Lamp #07 observed June 16–18 after #WO-612 closure.',
+  },
+  {
+    id: 'node-relay-r04',
+    canonicalName: 'Wall Relay Cabinet R-04',
+    primaryTypeId: 'ET-ASSET',
+    layoutX: 470,
+    layoutY: 430,
+    aliases: ['Relay Cabinet R-04', 'R-04'],
+    description: 'Corner wall electrical junction cabinet housing the dusk photoresistor contactor.',
+  },
+];
+
+export const CASE_04_LENSES: ReadonlyArray<OntologyLensConfig> = [
+  {
+    id: 'balanced',
+    slug: 'balanced',
+    name: ONTOLOGY_LENSES.balanced.name,
+    shortLabel: 'Socio-Technical',
+    tagline: ONTOLOGY_LENSES.balanced.tagline,
+    description: ONTOLOGY_LENSES.balanced.tagline,
+    origin: 'seed',
+    entityTypes: ONTOLOGY_LENSES.balanced.entityTypes,
+    relationTypes: ONTOLOGY_LENSES.balanced.relationTypes,
+  },
+  {
+    id: 'safety',
+    slug: 'safety',
+    name: ONTOLOGY_LENSES.safety.name,
+    shortLabel: 'Safety & Perception',
+    tagline: ONTOLOGY_LENSES.safety.tagline,
+    description: ONTOLOGY_LENSES.safety.tagline,
+    origin: 'seed',
+    entityTypes: ONTOLOGY_LENSES.safety.entityTypes,
+    relationTypes: ONTOLOGY_LENSES.safety.relationTypes,
+  },
+  {
+    id: 'audit',
+    slug: 'audit',
+    name: ONTOLOGY_LENSES.audit.name,
+    shortLabel: 'Maintenance Chain',
+    tagline: ONTOLOGY_LENSES.audit.tagline,
+    description: ONTOLOGY_LENSES.audit.tagline,
+    origin: 'seed',
+    entityTypes: ONTOLOGY_LENSES.audit.entityTypes,
+    relationTypes: ONTOLOGY_LENSES.audit.relationTypes,
   },
 ];

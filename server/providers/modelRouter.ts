@@ -1,0 +1,945 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { and, asc, eq, inArray } from 'drizzle-orm';
+import {
+  ALL_TASK_MODEL_SLOTS,
+  type CodexCliStatus,
+  type GoogleComplianceNotice,
+  type ModelOnboardingStatus,
+  type ProviderExtraConfigJson,
+  type ProviderKind,
+  type ProviderProfileDTO,
+  type TaskModelBindingDTO,
+  type TaskModelSlot,
+  type TestProviderRequest,
+  type TestProviderResponse,
+  type UpdateBindingsRequest,
+  type UpsertProviderRequest,
+} from '../../src/domain/apiTypes';
+import type { AppDatabase } from '../db/client';
+import * as schema from '../db/schema';
+import {
+  ModelNotConfiguredError,
+  type ModelRouterInterface,
+  type StructuredGenerateInput,
+} from '../skills/types';
+import {
+  CODEX_ELIGIBLE_SLOTS,
+  CodexCliProviderAdapter,
+  getCodexCliStatus,
+} from './codexCliProvider';
+import {
+  decryptSecret,
+  encryptSecret,
+  maskApiKey,
+  type SecretCryptoOptions,
+} from './crypto';
+import { GeminiProviderAdapter } from './geminiProvider';
+import { OpenAICompatibleProviderAdapter } from './openaiCompatibleProvider';
+
+export class InvalidSlotBindingError extends Error {
+  public readonly statusCode = 400;
+  public readonly code = 'INVALID_SLOT_BINDING';
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'InvalidSlotBindingError';
+  }
+}
+
+export interface CreateModelRouterOptions {
+  db: AppDatabase;
+  secretKeyPath?: string;
+  masterKey?: string | Buffer;
+  codexPath?: string;
+  scratchDir?: string;
+  env?: Record<string, string | undefined>;
+  /**
+   * Allow zero-config env fallback (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_CLOUD_PROJECT`+ADC)
+   * when no DB provider profiles have been configured yet. Default: true.
+   */
+  enableEnvFallback?: boolean;
+}
+
+export type TestProviderConnectionInput = TestProviderRequest & {
+  extraConfig?: NonNullable<TestProviderRequest['extraConfig']> & {
+    headers?: Record<string, string>;
+  };
+};
+
+export interface ManageableModelRouter extends ModelRouterInterface {
+  upsertProviderProfile(req: UpsertProviderRequest): Promise<ModelOnboardingStatus>;
+  updateSlotBindings(req: UpdateBindingsRequest): Promise<ModelOnboardingStatus>;
+  deleteProviderProfile(providerId: string): Promise<ModelOnboardingStatus>;
+  testProviderConnection(req: TestProviderConnectionInput): Promise<TestProviderResponse>;
+  getCodexCliStatus(): Promise<CodexCliStatus>;
+}
+
+const PLACEHOLDER_API_KEYS = new Set([
+  '',
+  'my_gemini_api_key',
+  'your_api_key',
+  'your_gemini_api_key',
+  'your_openai_api_key',
+  'replace_me',
+  'changeme',
+  'placeholder',
+  'insert_api_key_here',
+]);
+
+function isRealEnvApiKey(raw: string | undefined): raw is string {
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (PLACEHOLDER_API_KEYS.has(trimmed.toLowerCase())) return false;
+  if (/^<.*>$/.test(trimmed)) return false;
+  return true;
+}
+
+function detectPassiveVertexAdc(envSource: Record<string, string | undefined>): boolean {
+  const project =
+    envSource.GOOGLE_CLOUD_PROJECT?.trim() || envSource.GCLOUD_PROJECT?.trim() || '';
+  if (!project) return false;
+
+  const explicitAdc = envSource.GOOGLE_APPLICATION_CREDENTIALS?.trim()
+    || envSource.google_application_credentials?.trim();
+  if (explicitAdc && fs.existsSync(explicitAdc)) {
+    return true;
+  }
+
+  // The SDK's explicit Vertex opt-in also supports an ADC chain with no local file.
+  if (envSource.GOOGLE_GENAI_USE_VERTEXAI?.trim().toLowerCase() === 'true') {
+    return true;
+  }
+
+  const homeDir = envSource.HOME?.trim() || os.homedir();
+  const configDir = envSource.CLOUDSDK_CONFIG?.trim()
+    || (process.platform === 'win32'
+      ? (envSource.APPDATA && path.join(envSource.APPDATA, 'gcloud'))
+      : (homeDir && path.join(homeDir, '.config', 'gcloud')));
+  return Boolean(configDir && fs.existsSync(path.join(configDir, 'application_default_credentials.json')));
+}
+
+export function eligibleSlotsForProviderKind(kind: ProviderKind): TaskModelSlot[] {
+  if (kind === 'codex_cli') {
+    return [...CODEX_ELIGIBLE_SLOTS];
+  }
+  return [...ALL_TASK_MODEL_SLOTS];
+}
+
+function assertSlotCompatibleWithKind(slot: TaskModelSlot, kind: ProviderKind, label: string): void {
+  const eligible = eligibleSlotsForProviderKind(kind);
+  if (!eligible.includes(slot)) {
+    throw new InvalidSlotBindingError(
+      `Provider "${label}" (${kind}) cannot be bound to slot "${slot}". Codex CLI supports text-only reasoning slots (${CODEX_ELIGIBLE_SLOTS.join(', ')}); use Gemini or an OpenAI-compatible provider for "${slot}".`,
+    );
+  }
+}
+
+export function buildGoogleComplianceNotice(): GoogleComplianceNotice {
+  return {
+    headline: 'Google Subscription & Antigravity (`agy`) OAuth Compliance Notice',
+    summary:
+      'Personal consumer Google One AI Pro / AI Ultra subscriptions migrated to closed Antigravity (`agy`) OAuth endpoints. Wrapping personal consumer `agy` OAuth tokens inside third-party tools violates Google Terms of Service (Clause 6) and carries automated account ban/suspension risk.',
+    prohibitedChannelWarning:
+      'STRICTLY PROHIBITED (Clause 6 Account Suspension Risk): Do NOT extract, proxy, or wrap personal Google One AI Pro / AI Ultra consumer `agy` OAuth tokens. Use official API keys, Vertex AI ADC, or Google Cloud Credits instead.',
+    recommendedChannels: [
+      'Google AI Studio API Key (`gemini_api` — official free & pay-as-you-go Gemini API channel)',
+      'Vertex AI Application Default Credentials (`vertex_adc` — enterprise IAM or `gcloud auth application-default login`)',
+      'Google Cloud Credits (including Cloud Credits bundled with Google One AI Ultra / Developer programs via Vertex AI)',
+      'Official Local OpenAI Codex CLI (`codex login` — compliant ChatGPT Plus/Pro reuse for `fast_extract` & `deep_reasoning`)',
+      'OpenAI-Compatible Endpoints (`openai_compatible` — custom `baseURL` + `apiKey` + model ID)',
+    ],
+  };
+}
+
+interface ResolvedSlotTarget {
+  providerId: string;
+  providerKind: ProviderKind;
+  providerLabel: string;
+  modelId: string;
+  baseUrl: string | null;
+  apiKey: string | null;
+  extraConfig: {
+    project?: string;
+    location?: string;
+    credentialsJson?: string;
+    headers?: Record<string, string>;
+  };
+}
+
+function defaultEnvModelForSlot(kind: 'gemini_api' | 'vertex_adc' | 'openai_compatible', slot: TaskModelSlot): string {
+  if (kind === 'openai_compatible') {
+    if (slot === 'embedding') return 'text-embedding-3-small';
+    if (slot === 'deep_reasoning') return 'gpt-4o';
+    return 'gpt-4o-mini';
+  }
+  if (slot === 'embedding') return 'gemini-embedding-001';
+  if (slot === 'deep_reasoning') return 'gemini-2.5-pro';
+  return 'gemini-2.5-flash';
+}
+
+export class ModelRouter implements ManageableModelRouter {
+  private readonly db: AppDatabase;
+  private readonly cryptoOptions: SecretCryptoOptions;
+  private readonly codexPath?: string;
+  private readonly scratchDir?: string;
+  private readonly envSource: Record<string, string | undefined>;
+  private readonly enableEnvFallback: boolean;
+
+  constructor(options: CreateModelRouterOptions) {
+    this.db = options.db;
+    this.envSource = options.env ?? process.env;
+    this.cryptoOptions = {
+      masterKey: options.masterKey,
+      secretKeyPath: options.secretKeyPath,
+      env: this.envSource,
+    };
+    this.codexPath = options.codexPath;
+    this.scratchDir = options.scratchDir;
+    this.enableEnvFallback = options.enableEnvFallback ?? true;
+  }
+
+  private getEnvDetection(): ModelOnboardingStatus['envDetected'] {
+    return {
+      geminiApiKey:
+        isRealEnvApiKey(this.envSource.GEMINI_API_KEY) ||
+        isRealEnvApiKey(this.envSource.GOOGLE_API_KEY),
+      openaiApiKey: isRealEnvApiKey(this.envSource.OPENAI_API_KEY),
+      vertexAdc: detectPassiveVertexAdc(this.envSource),
+    };
+  }
+
+  private toProviderProfileDTO(row: typeof schema.providerProfiles.$inferSelect): ProviderProfileDTO {
+    const extra: ProviderExtraConfigJson =
+      row.extraConfigJson && typeof row.extraConfigJson === 'object'
+        ? row.extraConfigJson
+        : {};
+
+    return {
+      id: row.id,
+      kind: row.kind,
+      label: row.label,
+      baseUrl: row.baseUrl ?? null,
+      hasApiKey: Boolean(row.apiKeyEncrypted),
+      maskedApiKey: row.apiKeyHint ?? null,
+      defaultModel: row.defaultModel ?? null,
+      extraConfig: {
+        ...(extra.project ? { project: extra.project } : {}),
+        ...(extra.location ? { location: extra.location } : {}),
+        hasCredentialsJson: Boolean(extra.credentialsJsonEncrypted),
+      },
+      enabled: row.enabled,
+      eligibleSlots: eligibleSlotsForProviderKind(row.kind),
+      lastTestedAt: row.lastTestedAt ? row.lastTestedAt.toISOString() : null,
+      lastTestOk: row.lastTestOk ?? null,
+    };
+  }
+
+  private resolveEnvFallbackTarget(slot: TaskModelSlot): ResolvedSlotTarget | null {
+    if (!this.enableEnvFallback) {
+      return null;
+    }
+    const envDetected = this.getEnvDetection();
+
+    if (envDetected.geminiApiKey) {
+      const rawKey =
+        (isRealEnvApiKey(this.envSource.GEMINI_API_KEY)
+          ? this.envSource.GEMINI_API_KEY.trim()
+          : this.envSource.GOOGLE_API_KEY?.trim()) ?? '';
+      return {
+        providerId: 'env:gemini_api',
+        providerKind: 'gemini_api',
+        providerLabel: 'Environment GEMINI_API_KEY',
+        modelId: defaultEnvModelForSlot('gemini_api', slot),
+        baseUrl: this.envSource.GEMINI_BASE_URL?.trim() || null,
+        apiKey: rawKey,
+        extraConfig: {},
+      };
+    }
+
+    if (envDetected.vertexAdc) {
+      return {
+        providerId: 'env:vertex_adc',
+        providerKind: 'vertex_adc',
+        providerLabel: 'Environment Vertex AI ADC',
+        modelId: defaultEnvModelForSlot('vertex_adc', slot),
+        baseUrl: null,
+        apiKey: null,
+        extraConfig: {
+          project:
+            this.envSource.GOOGLE_CLOUD_PROJECT?.trim() ||
+            this.envSource.GCLOUD_PROJECT?.trim(),
+          location: this.envSource.GOOGLE_CLOUD_LOCATION?.trim() || 'us-central1',
+        },
+      };
+    }
+
+    if (envDetected.openaiApiKey) {
+      return {
+        providerId: 'env:openai_compatible',
+        providerKind: 'openai_compatible',
+        providerLabel: 'Environment OPENAI_API_KEY',
+        modelId: defaultEnvModelForSlot('openai_compatible', slot),
+        baseUrl: this.envSource.OPENAI_BASE_URL?.trim() || null,
+        apiKey: this.envSource.OPENAI_API_KEY!.trim(),
+        extraConfig: {},
+      };
+    }
+
+    return null;
+  }
+
+  private async resolveSlotTarget(slot: TaskModelSlot): Promise<ResolvedSlotTarget | null> {
+    const [bindingRows, providerRows] = await Promise.all([
+      this.db
+        .select()
+        .from(schema.taskModelBindings)
+        .where(eq(schema.taskModelBindings.slot, slot)),
+      this.db.select().from(schema.providerProfiles),
+    ]);
+
+    const binding = bindingRows[0];
+    if (binding) {
+      const provider = providerRows.find((p) => p.id === binding.providerId);
+      if (!provider || !provider.enabled || !binding.modelId.trim()) {
+        return null;
+      }
+      if (!eligibleSlotsForProviderKind(provider.kind).includes(slot)) {
+        return null;
+      }
+
+      if (provider.kind === 'codex_cli') {
+        const codexStatus = await this.getCodexCliStatus();
+        if (!codexStatus.installed || !codexStatus.loggedIn) {
+          return null;
+        }
+      }
+
+      const apiKey = provider.apiKeyEncrypted
+        ? decryptSecret(provider.apiKeyEncrypted, this.cryptoOptions)
+        : null;
+
+      if (provider.kind === 'gemini_api' && !apiKey) {
+        return null;
+      }
+
+      const rawExtra: ProviderExtraConfigJson =
+        provider.extraConfigJson && typeof provider.extraConfigJson === 'object'
+          ? provider.extraConfigJson
+          : {};
+      const credentialsJson = rawExtra.credentialsJsonEncrypted
+        ? decryptSecret(rawExtra.credentialsJsonEncrypted, this.cryptoOptions)
+        : undefined;
+
+      return {
+        providerId: provider.id,
+        providerKind: provider.kind,
+        providerLabel: provider.label,
+        modelId: binding.modelId.trim(),
+        baseUrl: provider.baseUrl ?? null,
+        apiKey,
+        extraConfig: {
+          project: rawExtra.project,
+          location: rawExtra.location,
+          credentialsJson,
+          headers: rawExtra.headers,
+        },
+      };
+    }
+
+    // Only fall back to environment variables when zero DB provider profiles exist
+    if (providerRows.length === 0) {
+      return this.resolveEnvFallbackTarget(slot);
+    }
+
+    return null;
+  }
+
+  async isSlotConfigured(slot: TaskModelSlot): Promise<boolean> {
+    try {
+      const target = await this.resolveSlotTarget(slot);
+      return target !== null;
+    } catch {
+      return false;
+    }
+  }
+
+  async getCodexCliStatus(): Promise<CodexCliStatus> {
+    return getCodexCliStatus({
+      codexPath: this.codexPath,
+      scratchDir: this.scratchDir,
+      env: this.envSource as NodeJS.ProcessEnv,
+    });
+  }
+
+  async getOnboardingStatus(): Promise<ModelOnboardingStatus> {
+    const [providerRows, bindingRows, codexCli] = await Promise.all([
+      this.db
+        .select()
+        .from(schema.providerProfiles)
+        .orderBy(asc(schema.providerProfiles.createdAt), asc(schema.providerProfiles.id)),
+      this.db.select().from(schema.taskModelBindings),
+      this.getCodexCliStatus(),
+    ]);
+
+    const providerMap = new Map(providerRows.map((p) => [p.id, p]));
+    const bindingMap = new Map(bindingRows.map((b) => [b.slot, b]));
+    const envDetected = this.getEnvDetection();
+
+    const slots = {} as Record<TaskModelSlot, TaskModelBindingDTO>;
+    for (const slot of ALL_TASK_MODEL_SLOTS) {
+      const binding = bindingMap.get(slot);
+      if (binding) {
+        const provider = providerMap.get(binding.providerId);
+        const isEligible = provider
+          ? eligibleSlotsForProviderKind(provider.kind).includes(slot)
+          : false;
+        const hasRequiredCreds =
+          provider?.kind === 'gemini_api'
+            ? Boolean(provider.apiKeyEncrypted)
+            : provider?.kind === 'codex_cli'
+              ? codexCli.installed && codexCli.loggedIn
+              : true;
+        const configured = Boolean(
+          provider &&
+            provider.enabled &&
+            isEligible &&
+            hasRequiredCreds &&
+            binding.modelId.trim().length > 0,
+        );
+
+        slots[slot] = {
+          slot,
+          providerId: provider ? provider.id : null,
+          providerKind: provider ? provider.kind : null,
+          providerLabel: provider ? provider.label : null,
+          modelId: binding.modelId.trim() || null,
+          configured,
+        };
+        continue;
+      }
+
+      if (providerRows.length === 0) {
+        const envTarget = this.resolveEnvFallbackTarget(slot);
+        if (envTarget) {
+          slots[slot] = {
+            slot,
+            providerId: envTarget.providerId,
+            providerKind: envTarget.providerKind,
+            providerLabel: envTarget.providerLabel,
+            modelId: envTarget.modelId,
+            configured: true,
+          };
+          continue;
+        }
+      }
+
+      slots[slot] = {
+        slot,
+        providerId: null,
+        providerKind: null,
+        providerLabel: null,
+        modelId: null,
+        configured: false,
+      };
+    }
+
+    const configured = slots.fast_extract.configured && slots.deep_reasoning.configured;
+    const allSlotsConfigured = ALL_TASK_MODEL_SLOTS.every((s) => slots[s].configured);
+
+    return {
+      configured,
+      allSlotsConfigured,
+      slots,
+      providers: providerRows.map((row) => this.toProviderProfileDTO(row)),
+      codexCli,
+      envDetected,
+      complianceNotice: buildGoogleComplianceNotice(),
+    };
+  }
+
+  async upsertProviderProfile(req: UpsertProviderRequest): Promise<ModelOnboardingStatus> {
+    const cleanLabel = (req.label ?? '').trim();
+    if (!cleanLabel) {
+      throw new InvalidSlotBindingError('Provider profile label must not be empty.');
+    }
+
+    if (req.bindSlots) {
+      for (const [rawSlot, rawModel] of Object.entries(req.bindSlots)) {
+        const slot = rawSlot as TaskModelSlot;
+        if (!ALL_TASK_MODEL_SLOTS.includes(slot)) {
+          throw new InvalidSlotBindingError(`Unknown task model slot "${rawSlot}".`);
+        }
+        if (typeof rawModel === 'string' && rawModel.trim().length > 0) {
+          assertSlotCompatibleWithKind(slot, req.kind, cleanLabel);
+        }
+      }
+    }
+
+    const existingRows = req.id?.trim()
+      ? await this.db
+          .select()
+          .from(schema.providerProfiles)
+          .where(eq(schema.providerProfiles.id, req.id.trim()))
+      : [];
+    const existing = existingRows[0];
+
+    const providerId =
+      existing?.id ||
+      req.id?.trim() ||
+      `prov-${req.kind.replace(/_/g, '-')}-${crypto.randomBytes(3).toString('hex')}`;
+
+    let apiKeyEncrypted = existing?.apiKeyEncrypted ?? null;
+    let apiKeyHint = existing?.apiKeyHint ?? null;
+    if (typeof req.apiKey === 'string' && req.apiKey.trim().length > 0) {
+      const trimmedKey = req.apiKey.trim();
+      if (!isRealEnvApiKey(trimmedKey)) {
+        throw new InvalidSlotBindingError(
+          `API key "${trimmedKey}" is a placeholder value. Provide a valid API key instead.`,
+        );
+      }
+      apiKeyEncrypted = encryptSecret(trimmedKey, this.cryptoOptions);
+      apiKeyHint = maskApiKey(trimmedKey);
+    }
+
+    const prevExtra: ProviderExtraConfigJson =
+      existing?.extraConfigJson && typeof existing.extraConfigJson === 'object'
+        ? { ...existing.extraConfigJson }
+        : {};
+
+    const nextExtra: ProviderExtraConfigJson = {
+      ...prevExtra,
+      ...(req.extraConfig?.project !== undefined
+        ? { project: req.extraConfig.project.trim() || undefined }
+        : {}),
+      ...(req.extraConfig?.location !== undefined
+        ? { location: req.extraConfig.location.trim() || undefined }
+        : {}),
+      ...(req.extraConfig?.headers !== undefined ? { headers: req.extraConfig.headers } : {}),
+    };
+
+    if (
+      typeof req.extraConfig?.credentialsJson === 'string' &&
+      req.extraConfig.credentialsJson.trim().length > 0
+    ) {
+      nextExtra.credentialsJsonEncrypted = encryptSecret(
+        req.extraConfig.credentialsJson.trim(),
+        this.cryptoOptions,
+      );
+    }
+
+    const baseUrl =
+      req.baseUrl !== undefined
+        ? req.baseUrl?.trim() || null
+        : (existing?.baseUrl ?? null);
+    const defaultModel =
+      req.defaultModel !== undefined
+        ? req.defaultModel?.trim() || null
+        : (existing?.defaultModel ?? null);
+    const enabled = req.enabled !== undefined ? req.enabled : (existing?.enabled ?? true);
+    const now = new Date();
+
+    await this.db.transaction(async (tx) => {
+      if (existing) {
+        await tx
+          .update(schema.providerProfiles)
+          .set({
+            kind: req.kind,
+            label: cleanLabel,
+            baseUrl,
+            apiKeyEncrypted,
+            apiKeyHint,
+            defaultModel,
+            extraConfigJson: nextExtra,
+            enabled,
+            updatedAt: now,
+          })
+          .where(eq(schema.providerProfiles.id, providerId));
+
+        if (req.kind === 'codex_cli') {
+          await tx
+            .delete(schema.taskModelBindings)
+            .where(
+              and(
+                eq(schema.taskModelBindings.providerId, providerId),
+                inArray(schema.taskModelBindings.slot, ['multimodal_ingest', 'embedding']),
+              ),
+            );
+        }
+      } else {
+        await tx.insert(schema.providerProfiles).values({
+          id: providerId,
+          kind: req.kind,
+          label: cleanLabel,
+          baseUrl,
+          apiKeyEncrypted,
+          apiKeyHint,
+          defaultModel,
+          extraConfigJson: nextExtra,
+          enabled,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+
+      if (req.bindSlots) {
+        for (const [rawSlot, rawModel] of Object.entries(req.bindSlots)) {
+          const slot = rawSlot as TaskModelSlot;
+          const cleanModel = typeof rawModel === 'string' ? rawModel.trim() : '';
+          if (!cleanModel) continue;
+
+          await tx
+            .insert(schema.taskModelBindings)
+            .values({
+              slot,
+              providerId,
+              modelId: cleanModel,
+              createdAt: now,
+              updatedAt: now,
+            })
+            .onConflictDoUpdate({
+              target: schema.taskModelBindings.slot,
+              set: {
+                providerId,
+                modelId: cleanModel,
+                updatedAt: now,
+              },
+            });
+        }
+      }
+    });
+
+    return this.getOnboardingStatus();
+  }
+
+  async updateSlotBindings(req: UpdateBindingsRequest): Promise<ModelOnboardingStatus> {
+    const providerRows = await this.db.select().from(schema.providerProfiles);
+    const providerMap = new Map(providerRows.map((p) => [p.id, p]));
+
+    const toDelete: TaskModelSlot[] = [];
+    const toUpsert: Array<{ slot: TaskModelSlot; providerId: string; modelId: string }> = [];
+
+    for (const entry of req.bindings ?? []) {
+      if (!ALL_TASK_MODEL_SLOTS.includes(entry.slot)) {
+        throw new InvalidSlotBindingError(`Unknown task model slot "${String(entry.slot)}".`);
+      }
+
+      const cleanProviderId = entry.providerId?.trim() || '';
+      const cleanModelId = entry.modelId?.trim() || '';
+
+      if (!cleanProviderId || !cleanModelId) {
+        toDelete.push(entry.slot);
+        continue;
+      }
+
+      const provider = providerMap.get(cleanProviderId);
+      if (!provider) {
+        throw new InvalidSlotBindingError(
+          `Provider profile "${cleanProviderId}" does not exist.`,
+        );
+      }
+
+      assertSlotCompatibleWithKind(entry.slot, provider.kind, provider.label);
+      toUpsert.push({
+        slot: entry.slot,
+        providerId: cleanProviderId,
+        modelId: cleanModelId,
+      });
+    }
+
+    const now = new Date();
+    await this.db.transaction(async (tx) => {
+      for (const slot of toDelete) {
+        await tx
+          .delete(schema.taskModelBindings)
+          .where(eq(schema.taskModelBindings.slot, slot));
+      }
+
+      for (const item of toUpsert) {
+        await tx
+          .insert(schema.taskModelBindings)
+          .values({
+            slot: item.slot,
+            providerId: item.providerId,
+            modelId: item.modelId,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .onConflictDoUpdate({
+            target: schema.taskModelBindings.slot,
+            set: {
+              providerId: item.providerId,
+              modelId: item.modelId,
+              updatedAt: now,
+            },
+          });
+      }
+    });
+
+    return this.getOnboardingStatus();
+  }
+
+  async deleteProviderProfile(providerId: string): Promise<ModelOnboardingStatus> {
+    const cleanId = providerId.trim();
+    if (!cleanId) {
+      return this.getOnboardingStatus();
+    }
+
+    await this.db.transaction(async (tx) => {
+      await tx
+        .delete(schema.taskModelBindings)
+        .where(eq(schema.taskModelBindings.providerId, cleanId));
+      await tx
+        .delete(schema.providerProfiles)
+        .where(eq(schema.providerProfiles.id, cleanId));
+    });
+
+    return this.getOnboardingStatus();
+  }
+
+  async testProviderConnection(req: TestProviderConnectionInput): Promise<TestProviderResponse> {
+    const storedRows = req.providerId?.trim()
+      ? await this.db
+          .select()
+          .from(schema.providerProfiles)
+          .where(eq(schema.providerProfiles.id, req.providerId.trim()))
+      : [];
+    const stored = storedRows[0];
+
+    const kind = req.kind ?? stored?.kind;
+    if (!kind) {
+      return {
+        ok: false,
+        latencyMs: 1,
+        message: 'Provider kind is required for connectivity testing.',
+      };
+    }
+
+    if (req.slot && !eligibleSlotsForProviderKind(kind).includes(req.slot)) {
+      return {
+        ok: false,
+        latencyMs: 1,
+        message: `Provider kind "${kind}" cannot serve slot "${req.slot}".`,
+      };
+    }
+
+    const baseUrl =
+      typeof req.baseUrl === 'string' && req.baseUrl.trim().length > 0
+        ? req.baseUrl.trim()
+        : (stored?.baseUrl ?? null);
+    const explicitApiKey =
+      typeof req.apiKey === 'string' && req.apiKey.trim().length > 0 ? req.apiKey.trim() : null;
+    if (explicitApiKey && !isRealEnvApiKey(explicitApiKey)) {
+      throw new InvalidSlotBindingError(
+        `API key "${explicitApiKey}" is a placeholder value. Provide a valid API key instead.`,
+      );
+    }
+    const apiKey =
+      explicitApiKey ??
+      (stored?.apiKeyEncrypted
+        ? decryptSecret(stored.apiKeyEncrypted, this.cryptoOptions)
+        : null);
+
+    const storedExtra: ProviderExtraConfigJson =
+      stored?.extraConfigJson && typeof stored.extraConfigJson === 'object'
+        ? stored.extraConfigJson
+        : {};
+    const credentialsJson =
+      typeof req.extraConfig?.credentialsJson === 'string' &&
+      req.extraConfig.credentialsJson.trim().length > 0
+        ? req.extraConfig.credentialsJson.trim()
+        : storedExtra.credentialsJsonEncrypted
+          ? decryptSecret(storedExtra.credentialsJsonEncrypted, this.cryptoOptions)
+          : undefined;
+
+    const rawInlineHeaders = req.extraConfig?.headers;
+    let inlineHeaders: Record<string, string> | undefined;
+    if (
+      rawInlineHeaders &&
+      typeof rawInlineHeaders === 'object' &&
+      !Array.isArray(rawInlineHeaders)
+    ) {
+      const cleaned: Record<string, string> = {};
+      for (const [k, v] of Object.entries(rawInlineHeaders)) {
+        const trimmedKey = k.trim();
+        if (trimmedKey && v !== undefined && v !== null) {
+          cleaned[trimmedKey] = String(v);
+        }
+      }
+      if (Object.keys(cleaned).length > 0) {
+        inlineHeaders = cleaned;
+      }
+    }
+    const effectiveHeaders = inlineHeaders
+      ? { ...(storedExtra.headers ?? {}), ...inlineHeaders }
+      : storedExtra.headers;
+
+    const modelId = req.modelId?.trim() || stored?.defaultModel || null;
+    let result: TestProviderResponse;
+
+    if (kind === 'gemini_api' || kind === 'vertex_adc') {
+      const adapter = new GeminiProviderAdapter({
+        kind,
+        apiKey,
+        baseUrl,
+        project: req.extraConfig?.project ?? storedExtra.project,
+        location: req.extraConfig?.location ?? storedExtra.location,
+        credentialsJson,
+        headers: effectiveHeaders,
+        env: this.envSource,
+      });
+      result = await adapter.testConnection({ modelId, slot: req.slot });
+    } else if (kind === 'openai_compatible') {
+      const adapter = new OpenAICompatibleProviderAdapter({
+        apiKey,
+        baseUrl,
+        headers: effectiveHeaders,
+      });
+      result = await adapter.testConnection({ modelId, slot: req.slot });
+    } else {
+      const adapter = new CodexCliProviderAdapter({
+        codexPath: this.codexPath,
+        scratchDir: this.scratchDir,
+        env: this.envSource as NodeJS.ProcessEnv,
+      });
+      result = await adapter.testConnection({ slot: req.slot });
+    }
+
+    if (stored) {
+      await this.db
+        .update(schema.providerProfiles)
+        .set({
+          lastTestedAt: new Date(),
+          lastTestOk: result.ok,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.providerProfiles.id, stored.id));
+    }
+
+    return result;
+  }
+
+  async generateStructured<T>(
+    input: StructuredGenerateInput<T>,
+  ): Promise<{ data: T; providerId: string; modelId: string }> {
+    const target = await this.resolveSlotTarget(input.slot);
+    if (!target) {
+      throw new ModelNotConfiguredError(input.slot);
+    }
+
+    if (target.providerKind === 'gemini_api' || target.providerKind === 'vertex_adc') {
+      const adapter = new GeminiProviderAdapter({
+        kind: target.providerKind,
+        apiKey: target.apiKey,
+        baseUrl: target.baseUrl,
+        project: target.extraConfig.project,
+        location: target.extraConfig.location,
+        credentialsJson: target.extraConfig.credentialsJson,
+        headers: target.extraConfig.headers,
+        env: this.envSource,
+      });
+      const data = await adapter.generateStructured(target.modelId, input);
+      return {
+        data,
+        providerId: target.providerId,
+        modelId: target.modelId,
+      };
+    }
+
+    if (target.providerKind === 'openai_compatible') {
+      const adapter = new OpenAICompatibleProviderAdapter({
+        apiKey: target.apiKey,
+        baseUrl: target.baseUrl,
+        headers: target.extraConfig.headers,
+      });
+      const data = await adapter.generateStructured(target.modelId, input);
+      return {
+        data,
+        providerId: target.providerId,
+        modelId: target.modelId,
+      };
+    }
+
+    const codexAdapter = new CodexCliProviderAdapter({
+      codexPath: this.codexPath,
+      scratchDir: this.scratchDir,
+      env: this.envSource as NodeJS.ProcessEnv,
+    });
+    const data = await codexAdapter.generateStructured(target.modelId, input);
+    return {
+      data,
+      providerId: target.providerId,
+      modelId: target.modelId,
+    };
+  }
+
+  async embedTexts(
+    texts: string[],
+    opts?: { isQuery?: boolean },
+  ): Promise<{ vectors: number[][]; modelId: string; embeddingSpaceId: string }> {
+    const target = await this.resolveSlotTarget('embedding');
+    if (!target) {
+      throw new ModelNotConfiguredError('embedding');
+    }
+
+    const modelId = target.modelId;
+    const envEndpoint = {
+      gemini_api: process.env.GOOGLE_GEMINI_BASE_URL,
+      vertex_adc: process.env.GOOGLE_VERTEX_BASE_URL,
+      openai_compatible: process.env.OPENAI_BASE_URL,
+      codex_cli: undefined,
+    }[target.providerKind]?.trim();
+    const vertexProject = target.providerKind === 'vertex_adc'
+      ? target.extraConfig.project || this.envSource.GOOGLE_CLOUD_PROJECT || this.envSource.GCLOUD_PROJECT
+      : undefined;
+    const vertexLocation = target.providerKind === 'vertex_adc'
+      ? target.extraConfig.location || this.envSource.GOOGLE_CLOUD_LOCATION || 'us-central1'
+      : undefined;
+    const embeddingSpaceId = crypto.createHash('sha256').update(JSON.stringify([
+      target.providerKind,
+      target.providerId,
+      target.baseUrl || envEndpoint,
+      vertexProject?.trim(),
+      vertexLocation?.trim(),
+      modelId,
+    ])).digest('hex');
+    if (texts.length === 0) return { vectors: [], modelId, embeddingSpaceId };
+
+    if (target.providerKind === 'gemini_api' || target.providerKind === 'vertex_adc') {
+      const adapter = new GeminiProviderAdapter({
+        kind: target.providerKind,
+        apiKey: target.apiKey,
+        baseUrl: target.baseUrl,
+        project: target.extraConfig.project,
+        location: target.extraConfig.location,
+        credentialsJson: target.extraConfig.credentialsJson,
+        headers: target.extraConfig.headers,
+        env: this.envSource,
+      });
+      const vectors = await adapter.embedTexts(target.modelId, texts, opts);
+      return { vectors, modelId, embeddingSpaceId };
+    }
+
+    if (target.providerKind === 'openai_compatible') {
+      const adapter = new OpenAICompatibleProviderAdapter({
+        apiKey: target.apiKey,
+        baseUrl: target.baseUrl,
+        headers: target.extraConfig.headers,
+      });
+      const vectors = await adapter.embedTexts(target.modelId, texts);
+      return { vectors, modelId, embeddingSpaceId };
+    }
+
+    throw new ModelNotConfiguredError(
+      'embedding',
+      `Provider kind "${target.providerKind}" does not support embedding vectors.`,
+    );
+  }
+}
+
+export function createModelRouter(options: CreateModelRouterOptions): ModelRouter {
+  return new ModelRouter(options);
+}

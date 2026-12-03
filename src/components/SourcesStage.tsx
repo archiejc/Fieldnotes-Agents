@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -14,14 +14,17 @@ import {
   SLICE_FOCUS_THEMES,
   type DataSlice,
   type ProjectSource,
+  type ProjectThemeItem,
   type SliceFocusThemeId,
   type SourceModality,
 } from '../domain/data';
 import { computeSliceDistribution } from '../domain/distribution';
 import type { CurateFilterPatch } from '../domain/workspace';
+import { useMediaSegmentPlayer } from '../hooks/useMediaSegmentPlayer';
 import { MODALITY_BAR_STYLE, SliceDistributionChart } from './SliceDistributionChart';
 
-interface SourcesStageProps {
+export interface SourcesStageProps {
+  projectId?: string;
   sources: ProjectSource[];
   slices: DataSlice[];
   highlightedSliceId: string | null;
@@ -29,8 +32,12 @@ interface SourcesStageProps {
   modalityFilter: SourceModality | null;
   signalFilterId: string | null;
   activeSliceTheme: SliceFocusThemeId;
+  activeThemeSlug?: string;
+  projectThemes?: ReadonlyArray<ProjectThemeItem>;
   onUpdateFilters: (patch: CurateFilterPatch) => void;
   onResetFilters: () => void;
+  onToggleSliceFocus?: (sliceId: string) => void;
+  onToggleSourceInclusion?: (sourceId: string) => void;
 }
 
 const MODALITY_FILTER_ORDER: ReadonlyArray<SourceModality> = [
@@ -40,7 +47,81 @@ const MODALITY_FILTER_ORDER: ReadonlyArray<SourceModality> = [
   'video',
 ];
 
+function renderMarkdownTablePayload(
+  markdownTable: string,
+  sliceId: string,
+): React.ReactNode {
+  const lines = markdownTable
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+  const hasUnescapedPipe = (line: string) => /(?<!\\)\|/.test(line);
+  const pipeRows = lines.filter(hasUnescapedPipe);
+  if (pipeRows.length < 2) {
+    return (
+      <pre
+        data-testid={`slice-table-${sliceId}`}
+        className="rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] p-3 overflow-x-auto max-w-[68ch] font-mono text-[11.5px] text-[var(--ink)]"
+      >
+        {markdownTable}
+      </pre>
+    );
+  }
+
+  const parseCells = (row: string) =>
+    row
+      .replace(/^\|/, '')
+      .replace(/(?<!\\)\|$/, '')
+      .split(/(?<!\\)\|/)
+      .map((c) => c.replace(/\\\|/g, '|').trim());
+
+  const headerCells = parseCells(pipeRows[0]!);
+  const isSeparator = (row: string) =>
+    parseCells(row).every((cell) => /^:?-{2,}:?$/.test(cell));
+  const bodyRows = pipeRows
+    .slice(1)
+    .filter((row) => !isSeparator(row))
+    .map(parseCells);
+
+  return (
+    <div
+      data-testid={`slice-table-${sliceId}`}
+      className="rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] overflow-x-auto max-w-[68ch]"
+    >
+      <table className="w-full text-left text-[12px] border-collapse">
+        <thead>
+          <tr className="border-b border-[var(--border)] bg-[var(--subtle)]/55">
+            {headerCells.map((cell, idx) => (
+              <th
+                key={idx}
+                className="px-3 py-1.5 font-semibold text-[var(--ink)] whitespace-nowrap"
+              >
+                {cell}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-[var(--border)]">
+          {bodyRows.map((row, rIdx) => (
+            <tr key={rIdx}>
+              {row.map((cell, cIdx) => (
+                <td
+                  key={cIdx}
+                  className="px-3 py-1.5 text-[var(--ink-secondary)] tabular-nums"
+                >
+                  {cell}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 export function SourcesStage({
+  projectId,
   sources,
   slices,
   highlightedSliceId,
@@ -48,83 +129,75 @@ export function SourcesStage({
   modalityFilter,
   signalFilterId,
   activeSliceTheme,
+  activeThemeSlug,
+  projectThemes,
   onUpdateFilters,
   onResetFilters,
+  onToggleSliceFocus,
 }: SourcesStageProps) {
-  const [expandedSliceId, setExpandedSliceId] = useState<string | null>(highlightedSliceId);
-  const [playingSliceId, setPlayingSliceId] = useState<string | null>(null);
-  const [playheadSec, setPlayheadSec] = useState<number>(0);
-  const [failedImageIds, setFailedImageIds] = useState<Record<string, boolean>>({});
-  const audioCtxRef = useRef<AudioContext | null>(null);
+  const [expandedSliceId, setExpandedSliceId] = useState<string | null>(
+    highlightedSliceId,
+  );
+  const [failedImageIds, setFailedImageIds] = useState<Record<string, boolean>>(
+    () => Object.create(null) as Record<string, boolean>,
+  );
+  const hasFailedImage = (sourceId: string) =>
+    Object.prototype.hasOwnProperty.call(failedImageIds, sourceId) &&
+    Boolean(failedImageIds[sourceId]);
+  const markFailedImage = (sourceId: string) => {
+    setFailedImageIds((prev) => {
+      const next: Record<string, boolean> = Object.assign(
+        Object.create(null) as Record<string, boolean>,
+        prev,
+      );
+      next[sourceId] = true;
+      return next;
+    });
+  };
 
-  const sourceMap = useMemo(() => new Map(sources.map((s) => [s.id, s])), [sources]);
+  const player = useMediaSegmentPlayer({ projectId });
+
+  const sourceMap = useMemo(
+    () => new Map(sources.map((s) => [s.id, s])),
+    [sources],
+  );
 
   useEffect(() => {
     if (!highlightedSliceId) return;
     setExpandedSliceId(highlightedSliceId);
-    const el = document.getElementById(`curated-slice-${highlightedSliceId}`);
-    if (el && typeof el.scrollIntoView === 'function') {
-      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    if (typeof document !== 'undefined') {
+      const el = document.getElementById(`curated-slice-${highlightedSliceId}`);
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
     }
   }, [highlightedSliceId]);
 
-  useEffect(() => {
-    if (!playingSliceId) return;
-    const activeSlice = slices.find((sl) => sl.id === playingSliceId);
-    if (!activeSlice) {
-      setPlayingSliceId(null);
-      return;
+  const effectiveProjectThemes = useMemo(() => {
+    if (!projectThemes || projectThemes.length === 0) return undefined;
+    const known = new Set<string>();
+    for (const t of projectThemes) {
+      known.add(t.slug);
+      known.add(t.id);
     }
-    const activeMod = sourceMap.get(activeSlice.sourceId)?.modality;
-    const [startSec, endSec] = activeSlice.audioRangeSec ?? activeSlice.videoRangeSec ?? [0, 14];
-
-    const triggerSoftClick = () => {
-      if (activeMod === 'video') return;
-      try {
-        const AudioCtx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        if (!AudioCtx) return;
-        if (!audioCtxRef.current) {
-          audioCtxRef.current = new AudioCtx();
+    const extras: ProjectThemeItem[] = [];
+    for (const sl of slices) {
+      for (const slug of sl.themes) {
+        if (slug && slug !== 'all' && !known.has(slug)) {
+          known.add(slug);
+          extras.push({
+            id: slug,
+            slug,
+            label: slug,
+            takeaway: '',
+            description: '',
+            origin: 'agent',
+          });
         }
-        const ctx = audioCtxRef.current;
-        if (ctx.state === 'suspended') ctx.resume().catch(() => {});
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(320, ctx.currentTime);
-        gain.gain.setValueAtTime(0.015, ctx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.06);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start();
-        osc.stop(ctx.currentTime + 0.065);
-      } catch {
-        // Ignore headless audio restrictions
       }
-    };
-
-    triggerSoftClick();
-    const interval = window.setInterval(() => {
-      setPlayheadSec((prev) => {
-        if (prev + 1 > endSec) {
-          setPlayingSliceId(null);
-          return startSec;
-        }
-        if ((prev + 1 - startSec) % 5 === 0) triggerSoftClick();
-        return prev + 1;
-      });
-    }, 1000);
-
-    return () => window.clearInterval(interval);
-  }, [playingSliceId, slices, sourceMap]);
-
-  useEffect(() => {
-    return () => {
-      audioCtxRef.current?.close().catch(() => {});
-    };
-  }, []);
+    }
+    return extras.length > 0 ? [...projectThemes, ...extras] : projectThemes;
+  }, [projectThemes, slices]);
 
   const signalDistribution = useMemo(
     () =>
@@ -146,18 +219,42 @@ export function SourcesStage({
         sourceFilterId: null,
         modalityFilter: null,
         mode: 'themes',
+        projectThemes: effectiveProjectThemes,
       }),
-    [sources, slices],
+    [sources, slices, effectiveProjectThemes],
   );
 
-  const selectedSource = sourceFilterId ? sourceMap.get(sourceFilterId) ?? null : null;
-  const selectedSignalCluster = signalFilterId
-    ? signalDistribution.items.find((item) => item.id === signalFilterId) ?? null
+  const effectiveThemeSlug =
+    activeThemeSlug !== undefined
+      ? activeThemeSlug === 'all' && activeSliceTheme !== 'all'
+        ? activeSliceTheme
+        : activeThemeSlug
+      : activeSliceTheme;
+
+  const selectedSource = sourceFilterId
+    ? (sourceMap.get(sourceFilterId) ?? null)
     : null;
-  const selectedThemeMeta =
-    activeSliceTheme !== 'all'
-      ? SLICE_FOCUS_THEMES.find((t) => t.id === activeSliceTheme) ?? null
-      : null;
+  const selectedSignalCluster = signalFilterId
+    ? (signalDistribution.items.find((item) => item.id === signalFilterId) ??
+      null)
+    : null;
+
+  const selectedThemeMeta = useMemo(() => {
+    if (!effectiveThemeSlug || effectiveThemeSlug === 'all') return null;
+    const fromProject = (effectiveProjectThemes ?? projectThemes)?.find(
+      (t) => t.slug === effectiveThemeSlug || t.id === effectiveThemeSlug,
+    );
+    if (fromProject) {
+      return { id: fromProject.slug, label: fromProject.label };
+    }
+    const fromPreset = SLICE_FOCUS_THEMES.find(
+      (t) => t.id === effectiveThemeSlug,
+    );
+    if (fromPreset) {
+      return { id: fromPreset.id, label: fromPreset.label };
+    }
+    return { id: effectiveThemeSlug, label: effectiveThemeSlug };
+  }, [effectiveThemeSlug, effectiveProjectThemes, projectThemes]);
 
   const activeFilterCount =
     (selectedSource ? 1 : 0) +
@@ -171,6 +268,7 @@ export function SourcesStage({
   );
 
   const inScopeCount = visibleSlices.length;
+  const isScopedSubset = activeFilterCount > 0 || inScopeCount < slices.length;
 
   const formatTime = (sec: number) => {
     const m = Math.floor(sec / 60);
@@ -193,15 +291,17 @@ export function SourcesStage({
     );
   };
 
-  const togglePlaySlice = (sl: DataSlice) => {
-    const clipRange = sl.audioRangeSec ?? sl.videoRangeSec;
-    if (!clipRange) return;
-    if (playingSliceId === sl.id) {
-      setPlayingSliceId(null);
-    } else {
-      setPlayheadSec(clipRange[0]);
-      setPlayingSliceId(sl.id);
-    }
+  const handleTrackClickSeek = (
+    e: React.MouseEvent<HTMLElement>,
+    sl: DataSlice,
+    src: ProjectSource | undefined,
+    range: [number, number],
+  ) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (!(rect.width > 0)) return;
+    const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    const targetSec = range[0] + ratio * (range[1] - range[0]);
+    player.seekSlice(sl, src, targetSec);
   };
 
   return (
@@ -213,7 +313,7 @@ export function SourcesStage({
             Curate
           </h1>
           <span className="text-[13px] text-[var(--ink-muted)] tabular-nums">
-            {activeFilterCount > 0
+            {isScopedSubset
               ? `${inScopeCount} of ${slices.length} slices`
               : `${slices.length} slices`}
           </span>
@@ -274,7 +374,8 @@ export function SourcesStage({
         signalDistribution={signalDistribution}
         themeDistribution={themeDistribution}
         selectedSignalId={signalFilterId}
-        activeViewTheme={activeSliceTheme}
+        activeViewTheme={selectedThemeMeta?.id ?? effectiveThemeSlug}
+        projectThemes={effectiveProjectThemes ?? projectThemes}
         onSelectSignalCluster={(sigId) => {
           setExpandedSliceId(null);
           onUpdateFilters({ signalFilterId: sigId });
@@ -290,8 +391,8 @@ export function SourcesStage({
         aria-label="Curated Slices"
         className="lg-card rounded-[24px] overflow-hidden"
       >
-        {/* Active Filter Strip ONLY appears when filtered (zero clutter in resting state) */}
-        {activeFilterCount > 0 && (
+        {/* Active Filter Strip ONLY appears when filtered or custom-scoped (zero clutter in resting state) */}
+        {isScopedSubset && (
           <div className="px-5 py-2.5 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="lg-eyebrow mr-1">Filtered</span>
@@ -304,7 +405,10 @@ export function SourcesStage({
                   className="lg-btn inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[var(--ink)] text-[11.5px] font-medium cursor-pointer"
                 >
                   <span>{formatShortSourceName(selectedSource.title)}</span>
-                  <X className="w-3 h-3 text-[var(--ink-muted)]" aria-hidden="true" />
+                  <X
+                    className="w-3 h-3 text-[var(--ink-muted)]"
+                    aria-hidden="true"
+                  />
                 </button>
               )}
 
@@ -320,7 +424,10 @@ export function SourcesStage({
                     className={`w-1.5 h-1.5 rounded-full ${MODALITY_BAR_STYLE[modalityFilter].fillClass}`}
                   />
                   <span>{MODALITY_BAR_STYLE[modalityFilter].label}</span>
-                  <X className="w-3 h-3 text-[var(--ink-muted)]" aria-hidden="true" />
+                  <X
+                    className="w-3 h-3 text-[var(--ink-muted)]"
+                    aria-hidden="true"
+                  />
                 </button>
               )}
 
@@ -347,12 +454,18 @@ export function SourcesStage({
                   <X className="w-3 h-3" aria-hidden="true" />
                 </button>
               )}
+
+              {activeFilterCount === 0 && inScopeCount < slices.length && (
+                <span className="lg-btn inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[var(--accent)] text-[11.5px] font-medium">
+                  Semantic / Custom Scope ({inScopeCount}/{slices.length})
+                </span>
+              )}
             </div>
 
             <button
               type="button"
               onClick={() => {
-                setPlayingSliceId(null);
+                player.stop();
                 onResetFilters();
               }}
               className="text-[12px] font-medium text-[var(--accent)] hover:underline cursor-pointer"
@@ -370,7 +483,7 @@ export function SourcesStage({
             <button
               type="button"
               onClick={() => {
-                setPlayingSliceId(null);
+                player.stop();
                 onResetFilters();
               }}
               className="lg-btn px-4 py-1.5 rounded-full text-[12.5px] font-medium text-[var(--accent)] cursor-pointer"
@@ -385,26 +498,38 @@ export function SourcesStage({
               const mod: SourceModality = src?.modality ?? 'document';
               const isExp = expandedSliceId === sl.id;
               const isHighlighted = highlightedSliceId === sl.id;
-              const isPlaying = playingSliceId === sl.id;
+              const sliceMediaUrl = player.getSliceMediaUrl(src);
+              const isPlaying = player.isSlicePlaying(sl.id);
+              const isActiveSlice = player.activeSliceId === sl.id;
               const spotLabel = formatSliceSpot(sl, src);
               const clipRange = sl.audioRangeSec ?? sl.videoRangeSec;
-              const progressPct =
-                clipRange && isPlaying && clipRange[1] > clipRange[0]
-                  ? Math.min(
-                      100,
-                      Math.max(
-                        0,
-                        ((playheadSec - clipRange[0]) / (clipRange[1] - clipRange[0])) * 100,
-                      ),
-                    )
-                  : 0;
+              const displaySec = isActiveSlice
+                ? player.currentTime
+                : (clipRange?.[0] ?? 0);
+              const progressPct = isActiveSlice ? player.progressPct : 0;
+
               const activeRegion =
                 mod === 'image' && src && sl.regionId
-                  ? src.regions?.find((r) => r.id === sl.regionId) ?? null
+                  ? (src.regions?.find((r) => r.id === sl.regionId) ?? null)
                   : null;
               const activeKeyframe =
                 mod === 'video' && src && sl.keyframeId
-                  ? src.keyframes?.find((k) => k.id === sl.keyframeId) ?? null
+                  ? (src.keyframes?.find((k) => k.id === sl.keyframeId) ?? null)
+                  : null;
+              const resolvedImgUrl = src
+                ? src.imageUrl ||
+                  sliceMediaUrl ||
+                  (typeof sl.structuredPayload?.cropUri === 'string'
+                    ? sl.structuredPayload.cropUri
+                    : null)
+                : null;
+              const markdownTable =
+                typeof sl.structuredPayload?.markdownTable === 'string'
+                  ? sl.structuredPayload.markdownTable
+                  : null;
+              const latexFormula =
+                typeof sl.structuredPayload?.latex === 'string'
+                  ? sl.structuredPayload.latex
                   : null;
 
               return (
@@ -436,7 +561,7 @@ export function SourcesStage({
                       {clipRange && isPlaying && (
                         <span className="font-mono text-[11px] text-[var(--accent)] inline-flex items-center gap-1 shrink-0 tabular-nums">
                           <Volume2 className="w-3 h-3" aria-hidden="true" />
-                          {formatTime(playheadSec)}/{formatTime(clipRange[1])}
+                          {formatTime(displaySec)}/{formatTime(clipRange[1])}
                         </span>
                       )}
                     </div>
@@ -456,7 +581,10 @@ export function SourcesStage({
                   </button>
 
                   {/* Smooth Accordion Native Multimodal Preview */}
-                  <div className="fn-accordion" data-open={isExp ? 'true' : 'false'}>
+                  <div
+                    className="fn-accordion"
+                    data-open={isExp ? 'true' : 'false'}
+                  >
                     <div className="fn-accordion-inner">
                       <div className="mt-3 pt-3 pl-5 border-t border-[var(--border)] space-y-3 text-[13px]">
                         <p className="sm:hidden text-[11.5px] text-[var(--ink-muted)]">
@@ -475,19 +603,20 @@ export function SourcesStage({
                               </span>
                             </div>
                             <div className="relative w-full max-h-[228px] rounded-xl overflow-hidden bg-[#1D1D1F]">
-                              {!failedImageIds[src.id] && src.imageUrl ? (
+                              {!hasFailedImage(src.id) && resolvedImgUrl ? (
                                 <img
-                                  src={src.imageUrl}
+                                  src={resolvedImgUrl}
                                   alt={src.title}
                                   referrerPolicy="no-referrer"
-                                  onError={() =>
-                                    setFailedImageIds((prev) => ({ ...prev, [src.id]: true }))
-                                  }
+                                  onError={() => markFailedImage(src.id)}
                                   className="w-full max-h-[228px] object-cover block"
                                 />
                               ) : (
                                 <div className="aspect-video flex items-center justify-center gap-2 text-white/80 bg-[#1D1D1F] p-6">
-                                  <ImageIcon className="w-5 h-5" aria-hidden="true" />
+                                  <ImageIcon
+                                    className="w-5 h-5"
+                                    aria-hidden="true"
+                                  />
                                   <span className="text-xs">{src.title}</span>
                                 </div>
                               )}
@@ -527,18 +656,31 @@ export function SourcesStage({
                           </div>
                         )}
 
-                        {/* Video Inline Keyframe + Scrubber Preview */}
+                        {/* Video Inline Keyframe + HTTP 206 Range Scrubber Preview */}
                         {mod === 'video' && src && (
                           <div className="rounded-2xl bg-[var(--surface-solid)] border border-[var(--border)] p-3 space-y-2.5 max-w-[540px]">
                             <div className="relative aspect-[16/8] rounded-xl bg-[#141923] overflow-hidden">
-                              {src.imageUrl && !failedImageIds[src.id] ? (
+                              {sliceMediaUrl ? (
+                                <video
+                                  ref={player.getMediaRefCallback(sl.id)}
+                                  src={sliceMediaUrl}
+                                  poster={src.imageUrl ?? undefined}
+                                  playsInline
+                                  preload={
+                                    isExp || isActiveSlice ? 'metadata' : 'none'
+                                  }
+                                  onError={() =>
+                                    player.markMediaElementError(src.id, sl, src)
+                                  }
+                                  className="w-full h-full object-cover block"
+                                  data-testid={`slice-video-${sl.id}`}
+                                />
+                              ) : src.imageUrl && !hasFailedImage(src.id) ? (
                                 <img
                                   src={src.imageUrl}
                                   alt={activeKeyframe?.caption ?? sl.headline}
                                   referrerPolicy="no-referrer"
-                                  onError={() =>
-                                    setFailedImageIds((prev) => ({ ...prev, [src.id]: true }))
-                                  }
+                                  onError={() => markFailedImage(src.id)}
                                   className={`w-full h-full object-cover ${
                                     activeKeyframe?.scene === 'pedestrian-detour'
                                       ? 'scale-110 object-right'
@@ -546,13 +688,13 @@ export function SourcesStage({
                                   }`}
                                 />
                               ) : null}
-                              <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent" />
-                              <span className="absolute top-2.5 left-2.5 font-mono text-[11px] font-medium px-2 py-0.5 rounded-full bg-black/65 backdrop-blur-xs text-white tabular-nums">
+                              <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent pointer-events-none" />
+                              <span className="absolute top-2.5 left-2.5 font-mono text-[11px] font-medium px-2 py-0.5 rounded-full bg-black/65 backdrop-blur-xs text-white tabular-nums pointer-events-none">
                                 {isPlaying && clipRange
-                                  ? `${formatTime(playheadSec)} / ${formatTime(clipRange[1])}`
-                                  : activeKeyframe?.locator ?? sl.locator}
+                                  ? `${formatTime(displaySec)} / ${formatTime(clipRange[1])}`
+                                  : (activeKeyframe?.locator ?? sl.locator)}
                               </span>
-                              <span className="absolute bottom-2.5 inset-x-3 text-[12px] font-medium text-white truncate">
+                              <span className="absolute bottom-2.5 inset-x-3 text-[12px] font-medium text-white truncate pointer-events-none">
                                 {activeKeyframe?.caption ?? sl.headline}
                               </span>
                             </div>
@@ -561,24 +703,48 @@ export function SourcesStage({
                               <div className="flex items-center gap-3">
                                 <button
                                   type="button"
-                                  onClick={() => togglePlaySlice(sl)}
+                                  onClick={() => player.toggleSlice(sl, src)}
                                   aria-label={`${isPlaying ? 'Pause' : 'Play'} video clip`}
                                   className="h-7 w-7 rounded-full bg-[var(--accent)] text-white inline-flex items-center justify-center shrink-0 cursor-pointer"
                                 >
                                   {isPlaying ? (
-                                    <Pause className="w-3 h-3" aria-hidden="true" />
+                                    <Pause
+                                      className="w-3 h-3"
+                                      aria-hidden="true"
+                                    />
                                   ) : (
-                                    <Play className="w-3 h-3 ml-0.5" aria-hidden="true" />
+                                    <Play
+                                      className="w-3 h-3 ml-0.5"
+                                      aria-hidden="true"
+                                    />
                                   )}
                                 </button>
-                                <div className="flex-1 h-1.5 rounded-full bg-[var(--subtle)] overflow-hidden">
+                                <div
+                                  role="slider"
+                                  aria-label="Seek video segment"
+                                  aria-valuemin={clipRange[0]}
+                                  aria-valuemax={clipRange[1]}
+                                  aria-valuenow={Math.round(displaySec)}
+                                  tabIndex={0}
+                                  onClick={(e) =>
+                                    handleTrackClickSeek(e, sl, src, clipRange)
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'ArrowRight') {
+                                      player.seekSlice(sl, src, displaySec + 1);
+                                    } else if (e.key === 'ArrowLeft') {
+                                      player.seekSlice(sl, src, displaySec - 1);
+                                    }
+                                  }}
+                                  className="flex-1 h-1.5 rounded-full bg-[var(--subtle)] overflow-hidden cursor-pointer"
+                                >
                                   <div
-                                    style={{ width: `${isPlaying ? progressPct : 0}%` }}
-                                    className="h-full rounded-full bg-[var(--accent)] transition-all duration-300"
+                                    style={{ width: `${progressPct}%` }}
+                                    className="h-full rounded-full bg-[var(--accent)] transition-all duration-150"
                                   />
                                 </div>
                                 <span className="font-mono text-[11px] text-[var(--ink-muted)] tabular-nums shrink-0">
-                                  {formatTime(isPlaying ? playheadSec : clipRange[0])} /{' '}
+                                  {formatTime(displaySec)} /{' '}
                                   {formatTime(clipRange[1])}
                                 </span>
                               </div>
@@ -586,56 +752,131 @@ export function SourcesStage({
                           </div>
                         )}
 
-                        {/* Audio Inline Waveform Player */}
+                        {/* Audio Inline Waveform + HTTP 206 Range Player */}
                         {mod === 'audio' && clipRange && (
                           <div className="rounded-2xl bg-[var(--surface-solid)] border border-[var(--border)] px-3.5 py-2.5 flex items-center gap-3 max-w-[540px]">
+                            {sliceMediaUrl && (
+                              <audio
+                                ref={player.getMediaRefCallback(sl.id)}
+                                src={sliceMediaUrl}
+                                preload={
+                                  isExp || isActiveSlice ? 'metadata' : 'none'
+                                }
+                                onError={() =>
+                                  src &&
+                                  player.markMediaElementError(src.id, sl, src)
+                                }
+                                className="sr-only"
+                                data-testid={`slice-audio-${sl.id}`}
+                              />
+                            )}
+
                             <button
                               type="button"
-                              onClick={() => togglePlaySlice(sl)}
+                              onClick={() => player.toggleSlice(sl, src)}
                               aria-label={`${isPlaying ? 'Pause' : 'Play'} audio clip`}
                               className="h-8 w-8 rounded-full bg-[var(--accent)] text-white inline-flex items-center justify-center shrink-0 cursor-pointer"
                             >
                               {isPlaying ? (
-                                <Pause className="w-3.5 h-3.5" aria-hidden="true" />
+                                <Pause
+                                  className="w-3.5 h-3.5"
+                                  aria-hidden="true"
+                                />
                               ) : (
-                                <Play className="w-3.5 h-3.5 ml-0.5" aria-hidden="true" />
+                                <Play
+                                  className="w-3.5 h-3.5 ml-0.5"
+                                  aria-hidden="true"
+                                />
                               )}
                             </button>
 
-                            <div className="flex-1 flex items-center gap-1 h-6" aria-hidden="true">
-                              {(src?.waveform ?? [35, 60, 45, 78, 52, 68, 84, 42, 62, 74, 48, 58, 70, 40, 56, 46]).map(
-                                (amp, idx, arr) => {
-                                  const barPct = ((idx + 1) / arr.length) * 100;
-                                  const lit = isPlaying && barPct <= progressPct;
-                                  return (
-                                    <span
-                                      key={idx}
-                                      style={{ height: `${Math.max(20, amp)}%` }}
-                                      className={`flex-1 rounded-full transition-colors ${
-                                        lit ? 'bg-[var(--accent)]' : 'bg-[var(--ink-muted)]/30'
-                                      }`}
-                                    />
-                                  );
-                                },
-                              )}
+                            <div
+                              role="slider"
+                              aria-label="Seek audio segment"
+                              aria-valuemin={clipRange[0]}
+                              aria-valuemax={clipRange[1]}
+                              aria-valuenow={Math.round(displaySec)}
+                              tabIndex={0}
+                              onClick={(e) =>
+                                handleTrackClickSeek(e, sl, src, clipRange)
+                              }
+                              onKeyDown={(e) => {
+                                if (e.key === 'ArrowRight') {
+                                  player.seekSlice(sl, src, displaySec + 1);
+                                } else if (e.key === 'ArrowLeft') {
+                                  player.seekSlice(sl, src, displaySec - 1);
+                                }
+                              }}
+                              className="flex-1 flex items-center gap-1 h-6 cursor-pointer"
+                            >
+                              {(
+                                src?.waveform ?? [
+                                  35, 60, 45, 78, 52, 68, 84, 42, 62, 74, 48,
+                                  58, 70, 40, 56, 46,
+                                ]
+                              ).map((amp, idx, arr) => {
+                                const barPct = ((idx + 1) / arr.length) * 100;
+                                const lit =
+                                  isActiveSlice && barPct <= progressPct;
+                                return (
+                                  <span
+                                    key={idx}
+                                    style={{ height: `${Math.max(20, amp)}%` }}
+                                    className={`flex-1 rounded-full transition-colors ${
+                                      lit
+                                        ? 'bg-[var(--accent)]'
+                                        : 'bg-[var(--ink-muted)]/30'
+                                    }`}
+                                  />
+                                );
+                              })}
                             </div>
 
                             <span className="font-mono text-[11.5px] text-[var(--ink-muted)] tabular-nums shrink-0">
-                              {formatTime(isPlaying ? playheadSec : clipRange[0])} /{' '}
+                              {formatTime(displaySec)} /{' '}
                               {formatTime(clipRange[1])}
                             </span>
                           </div>
                         )}
 
+                        {markdownTable &&
+                          renderMarkdownTablePayload(markdownTable, sl.id)}
+
+                        {latexFormula && (
+                          <div
+                            data-testid={`slice-formula-${sl.id}`}
+                            className="rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-3.5 py-2 max-w-[68ch] font-mono text-[12.5px] text-[var(--ink)]"
+                          >
+                            {latexFormula}
+                          </div>
+                        )}
+
                         {sl.rawQuote && (
                           <p className="text-[13.5px] text-[var(--ink)] leading-relaxed max-w-[68ch]">
-                            {renderHighlightedQuote(sl.rawQuote, sl.highlightSpan)}
+                            {renderHighlightedQuote(
+                              sl.rawQuote,
+                              sl.highlightSpan,
+                            )}
                           </p>
                         )}
 
                         <p className="text-[12px] text-[var(--ink-muted)] leading-relaxed max-w-[68ch]">
                           {sl.boundary}
                         </p>
+
+                        {onToggleSliceFocus && (
+                          <div>
+                            <button
+                              type="button"
+                              onClick={() => onToggleSliceFocus(sl.id)}
+                              className="text-[11.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--accent)] cursor-pointer"
+                            >
+                              {sl.focused
+                                ? 'Exclude slice from scope'
+                                : 'Include slice in scope'}
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>
