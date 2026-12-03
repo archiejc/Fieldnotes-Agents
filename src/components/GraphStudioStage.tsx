@@ -57,6 +57,9 @@ const CANVAS_MIN_X = 104;
 const CANVAS_MAX_X = 836;
 const CANVAS_MIN_Y = 46;
 const CANVAS_MAX_Y = 454;
+// The server packs its outer node columns slightly closer to the canvas edges.
+const SERVER_LAYOUT_MIN_X = 90;
+const SERVER_LAYOUT_MAX_X = 850;
 
 function clampCoord(val: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, val));
@@ -64,7 +67,7 @@ function clampCoord(val: number, min: number, max: number): number {
 
 /**
  * 3-Tier spatial coordinate resolver for 940x500 SVG canvas:
- * 1. Finite server `(node.layoutX, node.layoutY)` clamped to `[104, 836] x [46, 454]`.
+ * 1. Preserve valid server `(node.layoutX, node.layoutY)`, including fractional coordinates.
  * 2. Case #04 `FIXED_COORDS` fallback when `layoutX/layoutY` are absent.
  * 3. Deterministic collision-avoiding bounded grid inside `[148, 792] x [88, 424]`.
  */
@@ -81,9 +84,12 @@ export function resolveGraphNodeCoords(
       typeof node.layoutY === 'number' &&
       Number.isFinite(node.layoutY)
     ) {
+      const x = node.layoutX;
       coords.set(node.id, {
-        x: Math.round(clampCoord(node.layoutX, CANVAS_MIN_X, CANVAS_MAX_X)),
-        y: Math.round(clampCoord(node.layoutY, CANVAS_MIN_Y, CANVAS_MAX_Y)),
+        x: x >= SERVER_LAYOUT_MIN_X && x <= SERVER_LAYOUT_MAX_X
+          ? x
+          : clampCoord(x, CANVAS_MIN_X, CANVAS_MAX_X),
+        y: clampCoord(node.layoutY, CANVAS_MIN_Y, CANVAS_MAX_Y),
       });
     } else if (Object.prototype.hasOwnProperty.call(FIXED_COORDS, node.id)) {
       const fixed = FIXED_COORDS[node.id]!;
@@ -791,7 +797,7 @@ export function GraphStudioStage({
                   aria-label="Interactive Knowledge Graph canvas"
                   viewBox="0 0 940 500"
                   preserveAspectRatio="xMidYMid meet"
-                  className="block w-full h-full min-w-[600px]"
+                  className="block w-full h-full min-w-[600px] overflow-visible"
                 >
                   <defs>
                     <filter
@@ -898,7 +904,7 @@ export function GraphStudioStage({
 
                     const edgeOpacity = isFilterDimmed
                       ? 0.14
-                      : isSelected || isConnectedToSelectedNode
+                      : highlightedEdgeIds !== null || isSelected || isConnectedToSelectedNode
                         ? 1
                         : isTension
                           ? 0.9
@@ -1037,6 +1043,7 @@ export function GraphStudioStage({
                         }}
                         className="cursor-pointer outline-none"
                       >
+                        <title>{node.name}</title>
                         {/* Liquid Glass Squircle Node (zero colored category borders) */}
                         <rect
                           x={pt.x - 93}

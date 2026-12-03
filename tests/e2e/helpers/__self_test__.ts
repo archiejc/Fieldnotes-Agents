@@ -249,7 +249,9 @@ describe('E2E Shared Harness & Fixtures Standalone Self-Test (__self_test__.ts)'
 
   it('1. enforces non-system scratch directories with 0700 permissions and Case #04 wire parity', () => {
     const root = resolveScratchRoot();
-    assert.ok(root.startsWith('/home/antigravity/.gemini/jetski/scratch/'));
+    assert.ok(path.isAbsolute(root));
+    assert.equal(assertNonSystemScratchPath(root), root);
+    assert.equal(path.dirname(suiteScratchDir), root);
     const childDir = createWorkerScratchDir('perm-check', suiteScratchDir);
     const stat = fs.statSync(childDir);
     assert.equal(stat.mode & 0o777, 0o700);
@@ -1354,11 +1356,31 @@ describe('E2E Shared Harness & Fixtures Standalone Self-Test (__self_test__.ts)'
           }
         }
 
-        await new Promise<void>((resolve, reject) => {
-          vid.addEventListener('seeked', () => resolve(), { once: true });
-          vid.currentTime = 1.0;
-          setTimeout(() => reject(new Error('Video seek timeout at 1.0s')), 10_000);
-        });
+        const videoFrames = {
+          seek(time: number): Promise<number> {
+            return new Promise((resolve, reject) => {
+              let callbackId = 0;
+              const timeout = window.setTimeout(() => {
+                vid.cancelVideoFrameCallback(callbackId);
+                reject(new Error(`Video frame not presented after seeking to ${time}s`));
+              }, 10_000);
+              const presented = {
+                onFrame(_now: number, frame: VideoFrameCallbackMetadata) {
+                  if (Math.abs(frame.mediaTime - time) > 0.5) {
+                    callbackId = vid.requestVideoFrameCallback(presented.onFrame);
+                    return;
+                  }
+                  window.clearTimeout(timeout);
+                  resolve(vid.currentTime);
+                },
+              };
+              callbackId = vid.requestVideoFrameCallback(presented.onFrame);
+              vid.currentTime = time;
+            });
+          },
+        };
+
+        await videoFrames.seek(1.0);
 
         const canvas = document.createElement('canvas');
         canvas.width = vid.videoWidth;
@@ -1379,11 +1401,7 @@ describe('E2E Shared Harness & Fixtures Standalone Self-Test (__self_test__.ts)'
           setTimeout(() => reject(new Error('Audio seek timeout at 8.5s')), 10_000);
         });
 
-        const videoSeekedTime = await new Promise<number>((resolve, reject) => {
-          vid.addEventListener('seeked', () => resolve(vid.currentTime), { once: true });
-          vid.currentTime = 8.5;
-          setTimeout(() => reject(new Error('Video seek timeout at 8.5s')), 10_000);
-        });
+        const videoSeekedTime = await videoFrames.seek(8.5);
 
         ctx2d.drawImage(vid, 0, 0);
         const lateData = ctx2d.getImageData(

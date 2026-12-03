@@ -608,10 +608,20 @@ export async function runEpistemicAuditor(
     ctx.emitStep?.('Auditing cross-source contradictions, causal hypotheses & field blind spots…');
 
     const skillDoc = loadSkillMarkdown(SKILL_MD_PATH);
+    const firstSliceBySource = new Map<string, typeof focusedSlices[number]>();
+    for (const slice of focusedSlices) {
+      if (!firstSliceBySource.has(slice.sourceId)) firstSliceBySource.set(slice.sourceId, slice);
+    }
+    const promptSlices = [...firstSliceBySource.values(), ...focusedSlices.filter(
+      (slice) => firstSliceBySource.get(slice.sourceId)?.id !== slice.id,
+    )].slice(0, 28);
     const auditPrompt = [
       `Project: ${project.title} (${project.caseDossierTitle})`,
       input.prompt ? `Researcher Audit Focus: ${input.prompt}` : null,
       input.focusItemId ? `Focused Graph Item ID: ${input.focusItemId}` : null,
+      input.readOnly
+        ? 'Answer the researcher using the available evidence. Treat proposed inferences as unverified and do not claim any change to the graph.'
+        : null,
       '',
       `Governed Canonical Nodes (${governed.canonicalNodes.length}):`,
       ...governed.canonicalNodes.map((n) => {
@@ -654,9 +664,9 @@ export async function runEpistemicAuditor(
         : ['- (NONE — do NOT emit ingest_preset; use open_add_source or review_lead)']),
       '',
       `Focused Empirical Slices (${focusedSlices.length}):`,
-      ...focusedSlices.slice(0, 28).map((sl) => {
+      ...promptSlices.map((sl) => {
         const src = includedSourceMap.get(sl.sourceId);
-        return `- [${sl.id}] (${src?.modality ?? 'document'} · ${src?.dateRecorded ?? ''} · ${sl.locator}): ${sl.headline} | ${sl.summary}${
+        return `- [${sl.id}] (source=${sl.sourceId} · ${src?.modality ?? 'document'} · ${src?.dateRecorded ?? ''} · ${sl.locator}): ${sl.headline} | ${sl.summary}${
           sl.epistemicBoundary ? ` | Boundary: ${sl.epistemicBoundary}` : ''
         }`;
       }),
@@ -884,6 +894,8 @@ export async function runEpistemicAuditor(
         }
       }
 
+      if (input.readOnly) return;
+
       const now = new Date();
       let leadSeq = 0;
 
@@ -896,6 +908,10 @@ export async function runEpistemicAuditor(
           new Set(cand.sliceIds.map((s) => s.trim()).filter((s) => focusedSliceMap.has(s))),
         );
         if (validSliceIds.length === 0) continue;
+        const sourceIds = Array.from(
+          new Set(validSliceIds.map((sid) => focusedSliceMap.get(sid)!.sourceId)),
+        );
+        if (cand.edgeNature === 'tension' && sourceIds.length < 2) continue;
 
         const fromNode = survivingNodeById.get(fromId)!;
         const toNode = survivingNodeById.get(toId)!;
@@ -982,12 +998,9 @@ export async function runEpistemicAuditor(
         // Strict user_graph_overrides compliance: NEVER resurrect dismissed leads or demote observed facts!
         if (isSemKeyLockedOrSuppressed(semKey) || isSemKeyLockedOrSuppressed(revSemKey)) continue;
 
-        const sourceIds = Array.from(
-          new Set(validSliceIds.map((sid) => focusedSliceMap.get(sid)!.sourceId)),
-        );
         const cleanEvidenceNote =
           cand.evidenceNote.trim() ||
-          `Cross-source ${cand.edgeNature} grounded in ${validSliceIds.join(', ')}.`;
+          `${cand.edgeNature === 'tension' ? 'Cross-source tension' : 'Causal hypothesis'} grounded in ${validSliceIds.join(', ')}.`;
         const cleanJudgmentReason =
           cand.judgmentReason.trim() ||
           (cand.edgeNature === 'tension'
@@ -1240,7 +1253,9 @@ export async function runEpistemicAuditor(
     });
 
     const workspace = await hydrateWorkspaceState(ctx.db, ctx.projectId);
-    const pageSummary = `Epistemic audit surfaced ${tensionsInferred} tension(s), ${hypothesesInferred} hypothesis lead(s), and ${validatedGaps.length} field evidence gap(s).`;
+    const pageSummary = input.readOnly
+      ? `Reviewed the available evidence and identified ${validatedGaps.length} field evidence gap(s).`
+      : `Epistemic audit surfaced ${tensionsInferred} tension(s), ${hypothesesInferred} hypothesis lead(s), and ${validatedGaps.length} field evidence gap(s).`;
 
     const actions: AgentActionChip[] = [
       {

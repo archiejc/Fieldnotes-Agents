@@ -49,7 +49,7 @@ export interface ModelRouterInterface {
   embedTexts(
     texts: string[],
     opts?: { isQuery?: boolean },
-  ): Promise<{ vectors: number[][]; modelId: string }>;
+  ): Promise<{ vectors: number[][]; modelId: string; embeddingSpaceId?: string }>;
 }
 
 export interface SkillExecutionContext {

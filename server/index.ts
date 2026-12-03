@@ -5,21 +5,19 @@ import { createApp, formatSafePrimitive } from './app';
 
 async function main(): Promise<void> {
   const host = process.env.HOST?.trim() || '0.0.0.0';
-  const rawPort = process.env.PORT?.trim();
-  const parsedPort =
-    rawPort !== undefined && rawPort !== ''
-      ? Number.parseInt(rawPort, 10)
-      : 3000;
+  const rawPort = process.env.PORT?.trim() || '3000';
+  const parsedPort = Number(rawPort);
 
-  if (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
+  if (!/^\d+$/.test(rawPort) || !Number.isInteger(parsedPort) || parsedPort > 65535) {
     process.stderr.write(
       `[fieldnotes-server] Invalid PORT="${String(rawPort)}". Expected integer 0..65535.\n`,
     );
     process.exit(1);
   }
 
-  const appInstance = await createApp();
-  const httpServer = http.createServer(appInstance.app);
+  const httpServer = http.createServer();
+  const appInstance = await createApp({ httpServer });
+  httpServer.on('request', appInstance.app);
 
   let shuttingDown = false;
   const shutdown = async (signal: string): Promise<void> => {
@@ -27,10 +25,12 @@ async function main(): Promise<void> {
     shuttingDown = true;
 
     try {
-      await new Promise<void>((resolve) => {
+      const serverClosed = new Promise<void>((resolve) => {
         httpServer.close(() => resolve());
         httpServer.closeIdleConnections?.();
       });
+      await appInstance.closeFrontend().catch(() => {});
+      await serverClosed;
     } catch {
       // Ignore httpServer close errors during shutdown
     }
@@ -56,13 +56,18 @@ async function main(): Promise<void> {
     void shutdown('SIGINT');
   });
 
-  await new Promise<void>((resolve, reject) => {
-    httpServer.once('error', reject);
-    httpServer.listen(parsedPort, host, () => {
-      httpServer.off('error', reject);
-      resolve();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      httpServer.once('error', reject);
+      httpServer.listen(parsedPort, host, () => {
+        httpServer.off('error', reject);
+        resolve();
+      });
     });
-  });
+  } catch (err) {
+    await appInstance.close().catch(() => {});
+    throw err;
+  }
 
   const addr = httpServer.address() as AddressInfo | null;
   const boundPort = addr ? addr.port : parsedPort;

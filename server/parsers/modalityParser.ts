@@ -81,6 +81,13 @@ const ALL_ANCHOR_KINDS = [
   'video_keyframe',
 ] as const satisfies ReadonlyArray<SourceAnchorKind>;
 
+const ANCHOR_KINDS_BY_MODALITY: Record<SourceModality, ReadonlySet<SourceAnchorKind>> = {
+  document: new Set(['paragraph', 'speaker_turn', 'table', 'formula', 'figure', 'footnote']),
+  audio: new Set(['speaker_turn', 'audio_segment', 'audio_event']),
+  image: new Set(['image_region']),
+  video: new Set(['video_keyframe', 'speaker_turn', 'audio_segment', 'audio_event']),
+};
+
 export const GeminiModalityAnchorSchema = z.object({
   anchorKind: z.enum(ALL_ANCHOR_KINDS),
   pageNo: z.number().int().nullable(),
@@ -212,33 +219,31 @@ function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
 }
 
-/**
- * Clamps an arbitrary bounding box into normalized `[0..100]` percentages
- * guaranteeing `0 <= x <= 99`, `0 <= y <= 99`, `w >= 1`, `h >= 1`, `x + w <= 100`, `y + h <= 100`.
- */
+/** Returns the visible portion of a valid bounding box in `[0..100]` percentages. */
 export function normalizeBBox0To100(
   raw: Partial<AnchorBBoxJson> | null | undefined,
 ): AnchorBBoxJson | null {
-  if (!raw || typeof raw !== 'object') {
-    return null;
-  }
+  const { x, y, w, h } = raw ?? {};
+  if (
+    typeof x !== 'number' || typeof y !== 'number' ||
+    typeof w !== 'number' || typeof h !== 'number' ||
+    ![x, y, w, h].every(Number.isFinite) || w <= 0 || h <= 0
+  ) return null;
 
-  const finiteOr = (v: unknown, fallback: number): number =>
-    typeof v === 'number' && Number.isFinite(v) ? v : fallback;
-
-  const x = Number(clamp(finiteOr(raw.x, 0), 0, 99).toFixed(2));
-  const y = Number(clamp(finiteOr(raw.y, 0), 0, 99).toFixed(2));
-  let w = Number(clamp(finiteOr(raw.w, 10), 1, 100 - x).toFixed(2));
-  let h = Number(clamp(finiteOr(raw.h, 10), 1, 100 - y).toFixed(2));
-
-  if (x + w > 100) {
-    w = Number(Math.max(1, 100 - x).toFixed(2));
-  }
-  if (y + h > 100) {
-    h = Number(Math.max(1, 100 - y).toFixed(2));
-  }
-
-  return { x, y, w, h };
+  // Work in hundredths so rounding does not extend a clipped box past the image.
+  const left = Math.round(clamp(x, 0, 100) * 100);
+  const top = Math.round(clamp(y, 0, 100) * 100);
+  const right = Math.round(clamp(x + w, 0, 100) * 100);
+  const bottom = Math.round(clamp(y + h, 0, 100) * 100);
+  if (right <= left || bottom <= top) return null;
+  const normalizedX = left / 100;
+  const normalizedY = top / 100;
+  return {
+    x: normalizedX,
+    y: normalizedY,
+    w: Math.min((right - left) / 100, 100 - normalizedX),
+    h: Math.min((bottom - top) / 100, 100 - normalizedY),
+  };
 }
 
 function formatMMSS(sec: number): string {
@@ -275,10 +280,9 @@ export function computeAudioWaveformBars(
     buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
     buffer.subarray(8, 12).toString('ascii') === 'WAVE'
   ) {
-    let audioFormat = 1;
-    let numChannels = 1;
-    let sampleRate = 8000;
-    let byteRate = 0;
+    let audioFormat = 0;
+    let numChannels = 0;
+    let sampleRate = 0;
     let blockAlign = 2;
     let bitsPerSample = 16;
     let dataStart = -1;
@@ -292,9 +296,8 @@ export function computeAudioWaveformBars(
 
       if (chunkId === 'fmt ' && chunkSize >= 16 && chunkBodyOffset + 16 <= buffer.byteLength) {
         audioFormat = buffer.readUInt16LE(chunkBodyOffset);
-        numChannels = Math.max(1, buffer.readUInt16LE(chunkBodyOffset + 2));
-        sampleRate = Math.max(1, buffer.readUInt32LE(chunkBodyOffset + 4));
-        byteRate = buffer.readUInt32LE(chunkBodyOffset + 8);
+        numChannels = buffer.readUInt16LE(chunkBodyOffset + 2);
+        sampleRate = buffer.readUInt32LE(chunkBodyOffset + 4);
         blockAlign = Math.max(1, buffer.readUInt16LE(chunkBodyOffset + 12));
         bitsPerSample = Math.max(8, buffer.readUInt16LE(chunkBodyOffset + 14));
         if (
@@ -314,12 +317,14 @@ export function computeAudioWaveformBars(
       offset = chunkBodyOffset + padded;
     }
 
-    if (dataStart >= 0 && dataLength > 0 && (audioFormat === 1 || audioFormat === 3)) {
+    if (
+      dataStart >= 0 && dataLength > 0 && sampleRate > 0 && numChannels > 0 &&
+      (audioFormat === 1 || audioFormat === 3)
+    ) {
       const bytesPerSample = Math.max(1, Math.floor(bitsPerSample / 8));
       const frameSize = Math.max(blockAlign, bytesPerSample * numChannels);
       const totalFrames = Math.floor(dataLength / frameSize);
-      const effectiveByteRate = byteRate > 0 ? byteRate : sampleRate * frameSize;
-      const durationSec = Number((dataLength / effectiveByteRate).toFixed(2));
+      const durationSec = totalFrames / sampleRate;
 
       if (totalFrames > 0) {
         const rmsPerBar = new Array<number>(safeBarCount).fill(0);
@@ -456,13 +461,42 @@ export function computeAudioWaveformBars(
     return clamp(Math.round(20 + ratio * 74), 18, 96);
   });
 
-  // Approximate compressed duration at ~128 kbps if unknown
-  const approxDuration = payload.byteLength >= 4096 ? Number((payload.byteLength / 16000).toFixed(1)) : null;
+  return { waveformBars, durationSec: null };
+}
 
-  return {
-    waveformBars,
-    durationSec: approxDuration,
-  };
+function findMp4Box(buffer: Buffer, type: string, start: number, end: number): [number, number] | null {
+  for (let offset = start; offset + 8 <= end;) {
+    let size = buffer.readUInt32BE(offset);
+    let headerSize = 8;
+    if (size === 1) {
+      headerSize = 16;
+      if (offset + headerSize > end) return null;
+      size = Number(buffer.readBigUInt64BE(offset + 8));
+    } else if (size === 0) {
+      size = end - offset;
+    }
+    if (size < headerSize || size > end - offset) return null;
+    if (buffer.toString('ascii', offset + 4, offset + 8) === type) {
+      return [offset + headerSize, offset + size];
+    }
+    offset += size;
+  }
+  return null;
+}
+
+function readMp4Duration(buffer: Buffer): number | null {
+  const movie = findMp4Box(buffer, 'moov', 0, buffer.length);
+  const header = movie && findMp4Box(buffer, 'mvhd', movie[0], movie[1]);
+  if (!header) return null;
+  const [start, end] = header;
+  const version = buffer[start];
+  if (version !== 0 && version !== 1) return null;
+  if (end - start < (version === 0 ? 20 : 32)) return null;
+  const timescale = buffer.readUInt32BE(start + (version === 0 ? 12 : 20));
+  if (timescale === 0) return null;
+  const ticks = version === 0 ? BigInt(buffer.readUInt32BE(start + 16)) : buffer.readBigUInt64BE(start + 24);
+  const unknown = version === 0 ? 0xffff_ffffn : 0xffff_ffff_ffff_ffffn;
+  return ticks > 0n && ticks !== unknown ? Number(ticks) / timescale : null;
 }
 
 function buildCanonicalLocator(
@@ -475,29 +509,20 @@ function buildCanonicalLocator(
   endSec: number | null,
 ): string {
   const trimmed = (rawLocator ?? '').trim();
-  if (trimmed) {
-    if (anchorKind === 'image_region' && !/^box\s*#/i.test(trimmed)) {
-      return `Box #${indexOneBased} · ${trimmed}`;
-    }
-    return trimmed;
+  const padded = String(indexOneBased).padStart(2, '0');
+  if (modality === 'audio' || modality === 'video') {
+    if (startSec === null) return `Section ${padded}`;
+    if (endSec !== null) return formatTimeRangeLocator(startSec, endSec);
+    return anchorKind === 'video_keyframe'
+      ? `${formatMMSS(startSec)} · Keyframe ${indexOneBased}`
+      : formatMMSS(startSec);
   }
 
-  const padded = String(indexOneBased).padStart(2, '0');
   if (anchorKind === 'image_region') {
-    return `Box #${indexOneBased} · Region ${indexOneBased}`;
+    if (/^box\s*#/i.test(trimmed)) return trimmed;
+    return `Box #${indexOneBased} · ${trimmed || `Region ${indexOneBased}`}`;
   }
-  if (anchorKind === 'video_keyframe') {
-    const ts = startSec ?? 0;
-    return `${formatMMSS(ts)} · Keyframe ${indexOneBased}`;
-  }
-  if (anchorKind === 'audio_segment' || anchorKind === 'audio_event' || modality === 'audio') {
-    const s = startSec ?? (indexOneBased - 1) * 10;
-    const e = endSec ?? s + 10;
-    return formatTimeRangeLocator(s, e);
-  }
-  if (anchorKind === 'speaker_turn') {
-    return `Turn ${padded}`;
-  }
+  if (trimmed) return trimmed;
   if (pageNo !== null && pageNo > 0) {
     const labelMap: Record<string, string> = {
       table: `Table ${indexOneBased}`,
@@ -508,6 +533,7 @@ function buildCanonicalLocator(
     };
     return `Page ${pageNo} · ${labelMap[anchorKind] ?? `Block ${indexOneBased}`}`;
   }
+  if (anchorKind === 'speaker_turn') return `Turn ${padded}`;
 
   const noteLabelMap: Record<string, string> = {
     table: `Table ${indexOneBased}`,
@@ -547,6 +573,8 @@ export class GeminiNativeModalityParser implements ModalityParserAdapter {
 
     const audioMetrics =
       modality === 'audio' ? computeAudioWaveformBars(input.buffer, 24) : null;
+    const measuredDuration =
+      modality === 'video' ? readMp4Duration(input.buffer) : audioMetrics?.durationSec ?? null;
 
     const systemInstruction = [
       'You are the FieldNotes Native Multimodal Layout & Signal Parser (`PP-Structure`-compatible anchor extractor).',
@@ -555,7 +583,7 @@ export class GeminiNativeModalityParser implements ModalityParserAdapter {
       '- For Audio (`modality: "audio"`): emit verbatim ASR `audio_segment` / `speaker_turn` anchors AND non-speech environmental `audio_event` anchors (e.g. relay buzz, footfall, hum) with `startSec` and `endSec`.',
       '- For Photos (`modality: "image"`): emit `image_region` anchors with normalized `[0..100]` percentage `bbox: { x, y, w, h }` and descriptive `rawText` captions.',
       '- For Video (`modality: "video"`): emit BOTH `video_keyframe` anchors (`startSec` timestamp + `scene` tag) AND time-ranged `audio_segment` / `audio_event` motion/narration intervals (`startSec`, `endSec`).',
-      'Never invent facts absent from the source.',
+      'Emit only locations supported by the source. Leave the end timestamp null for an instantaneous observation. Never invent facts absent from the source.',
     ].join('\n');
 
     const userPrompt = [
@@ -565,6 +593,9 @@ export class GeminiNativeModalityParser implements ModalityParserAdapter {
       `MIME Type: ${input.mimeType}`,
       audioMetrics?.durationSec != null
         ? `Measured Audio Duration: ${audioMetrics.durationSec}s`
+        : '',
+      modality === 'video' && measuredDuration !== null
+        ? `Measured Video Duration: ${measuredDuration}s`
         : '',
       'Extract summary, metadata line (`meta`), recorded date if visible, duration if temporal, and ordered granular anchors.',
     ]
@@ -589,16 +620,36 @@ export class GeminiNativeModalityParser implements ModalityParserAdapter {
 
     const payload = generated.data;
     const anchors: ParsedAnchorDraft[] = [];
+    const temporal = modality === 'audio' || modality === 'video';
+    const resolvedDurationSec = temporal
+      ? measuredDuration ?? (payload.durationSec !== null && payload.durationSec > 0 ? payload.durationSec : null)
+      : null;
 
-    for (let i = 0; i < payload.anchors.length; i++) {
-      const rawAnc = payload.anchors[i]!;
-      const idx1 = i + 1;
+    for (const rawAnc of payload.anchors) {
+      if (!ANCHOR_KINDS_BY_MODALITY[modality].has(rawAnc.anchorKind)) continue;
+      const idx1 = anchors.length + 1;
       const anchorId = `${input.sourceId}-anc-${String(idx1).padStart(2, '0')}`;
+      const bboxJson = temporal ? null : normalizeBBox0To100(rawAnc.bbox);
+      const pageNo = modality === 'document' && rawAnc.pageNo !== null && rawAnc.pageNo > 0 && rawAnc.pageNo <= 0x7fff_ffff
+        ? rawAnc.pageNo
+        : null;
+      const startSec = temporal && rawAnc.startSec !== null && rawAnc.startSec >= 0
+        ? rawAnc.startSec
+        : null;
+      const cappedEnd = rawAnc.endSec === null
+        ? null
+        : Math.min(rawAnc.endSec, resolvedDurationSec ?? rawAnc.endSec);
+      const endSec = startSec !== null && cappedEnd !== null && cappedEnd > startSec
+        ? cappedEnd
+        : null;
 
-      let bboxJson = normalizeBBox0To100(rawAnc.bbox);
-      if (rawAnc.anchorKind === 'image_region' && !bboxJson) {
-        bboxJson = { x: 10, y: 10, w: 80, h: 80 };
-      }
+      if (modality === 'document' && pageNo === null) continue;
+      if (modality === 'image' && !bboxJson) continue;
+      if (
+        temporal && (
+          startSec === null || (resolvedDurationSec !== null && startSec >= resolvedDurationSec)
+        )
+      ) continue;
 
       const structured: AnchorStructuredPayloadJson = {};
       if (rawAnc.markdownTable) structured.markdownTable = rawAnc.markdownTable;
@@ -607,7 +658,7 @@ export class GeminiNativeModalityParser implements ModalityParserAdapter {
       if (rawAnc.footnoteMarker) structured.footnoteMarker = rawAnc.footnoteMarker;
       if (rawAnc.acousticEvent) structured.acousticEvent = rawAnc.acousticEvent;
       if (rawAnc.scene) structured.scene = rawAnc.scene;
-      if (modality === 'audio' && audioMetrics && i === 0) {
+      if (modality === 'audio' && audioMetrics && anchors.length === 0) {
         structured.waveformBars = audioMetrics.waveformBars;
       }
 
@@ -618,21 +669,6 @@ export class GeminiNativeModalityParser implements ModalityParserAdapter {
         rawAnc.figureCaption?.trim() ||
         rawAnc.acousticEvent?.trim() ||
         `${rawAnc.anchorKind} #${idx1}`;
-
-      const startSec =
-        rawAnc.startSec !== null && Number.isFinite(rawAnc.startSec)
-          ? Math.max(0, Number(rawAnc.startSec.toFixed(2)))
-          : null;
-      const endSec =
-        rawAnc.endSec !== null && Number.isFinite(rawAnc.endSec)
-          ? Math.max(startSec ?? 0, Number(rawAnc.endSec.toFixed(2)))
-          : null;
-      const pageNo =
-        rawAnc.pageNo !== null && Number.isFinite(rawAnc.pageNo) && rawAnc.pageNo > 0
-          ? Math.floor(rawAnc.pageNo)
-          : modality === 'document'
-            ? 1
-            : null;
 
       anchors.push({
         id: anchorId,
@@ -653,12 +689,13 @@ export class GeminiNativeModalityParser implements ModalityParserAdapter {
         speaker: rawAnc.speaker?.trim() || null,
         rawText: rawTextFallback,
         structuredPayloadJson: Object.keys(structured).length > 0 ? structured : null,
-        sortOrder: i,
+        sortOrder: anchors.length,
       });
     }
 
-    // Guarantee non-empty anchors and modality-specific hydration invariants
+    // A source-wide observation can be grounded by the frame or measured media bounds.
     if (anchors.length === 0) {
+      const rawText = payload.summary.trim() || input.title;
       if (modality === 'image') {
         anchors.push({
           id: `${input.sourceId}-anc-01`,
@@ -667,130 +704,32 @@ export class GeminiNativeModalityParser implements ModalityParserAdapter {
           locator: 'Box #1 · Full Frame',
           startSec: null,
           endSec: null,
-          bboxJson: { x: 8, y: 8, w: 84, h: 84 },
+          bboxJson: { x: 0, y: 0, w: 100, h: 100 },
           speaker: null,
-          rawText: payload.summary || input.title,
+          rawText,
           structuredPayloadJson: null,
           sortOrder: 0,
         });
-      } else if (modality === 'audio') {
-        const dur = audioMetrics?.durationSec ?? payload.durationSec ?? 15;
+      } else if (temporal && measuredDuration !== null) {
         anchors.push({
           id: `${input.sourceId}-anc-01`,
           anchorKind: 'audio_segment',
           pageNo: null,
-          locator: formatTimeRangeLocator(0, dur),
+          locator: formatTimeRangeLocator(0, measuredDuration),
           startSec: 0,
-          endSec: dur,
+          endSec: measuredDuration,
           bboxJson: null,
           speaker: null,
-          rawText: payload.summary || input.title,
+          rawText,
           structuredPayloadJson: audioMetrics
             ? { waveformBars: audioMetrics.waveformBars }
             : null,
           sortOrder: 0,
         });
-      } else if (modality === 'video') {
-        const dur = payload.durationSec ?? 12;
-        anchors.push({
-          id: `${input.sourceId}-anc-01`,
-          anchorKind: 'video_keyframe',
-          pageNo: null,
-          locator: '00:00 · Keyframe 1',
-          startSec: 0,
-          endSec: null,
-          bboxJson: null,
-          speaker: null,
-          rawText: payload.summary || input.title,
-          structuredPayloadJson: { scene: 'alley-approach' },
-          sortOrder: 0,
-        });
-        anchors.push({
-          id: `${input.sourceId}-anc-02`,
-          anchorKind: 'audio_segment',
-          pageNo: null,
-          locator: formatTimeRangeLocator(0, dur),
-          startSec: 0,
-          endSec: dur,
-          bboxJson: null,
-          speaker: null,
-          rawText: payload.summary || input.title,
-          structuredPayloadJson: null,
-          sortOrder: 1,
-        });
       } else {
-        anchors.push({
-          id: `${input.sourceId}-anc-01`,
-          anchorKind: 'paragraph',
-          pageNo: 1,
-          locator: 'Page 1 · Clause 1',
-          startSec: null,
-          endSec: null,
-          bboxJson: null,
-          speaker: null,
-          rawText: payload.summary || input.title,
-          structuredPayloadJson: null,
-          sortOrder: 0,
-        });
+        throw new Error('The model did not return any anchors with a usable location in the uploaded source.');
       }
-    } else if (modality === 'video') {
-      // Video Dual-Anchor Convention: ensure BOTH video_keyframe AND non-keyframe segment exist
-      const hasKeyframe = anchors.some((a) => a.anchorKind === 'video_keyframe');
-      const hasSegment = anchors.some(
-        (a) => a.anchorKind !== 'video_keyframe' && a.anchorKind !== 'image_region',
-      );
-
-      if (!hasKeyframe) {
-        const first = anchors[0]!;
-        anchors.unshift({
-          id: `${input.sourceId}-anc-kf-01`,
-          anchorKind: 'video_keyframe',
-          pageNo: null,
-          locator: `${formatMMSS(first.startSec ?? 0)} · Keyframe 1`,
-          startSec: first.startSec ?? 0,
-          endSec: null,
-          bboxJson: null,
-          speaker: null,
-          rawText: first.rawText,
-          structuredPayloadJson: { scene: 'alley-approach' },
-          sortOrder: 0,
-        });
-      }
-      if (!hasSegment) {
-        const kf = anchors.find((a) => a.anchorKind === 'video_keyframe')!;
-        const start = kf.startSec ?? 0;
-        const end = Math.max(start + 6, payload.durationSec ?? start + 8);
-        anchors.push({
-          id: `${input.sourceId}-anc-seg-01`,
-          anchorKind: 'audio_segment',
-          pageNo: null,
-          locator: formatTimeRangeLocator(start, end),
-          startSec: start,
-          endSec: end,
-          bboxJson: null,
-          speaker: null,
-          rawText: kf.rawText,
-          structuredPayloadJson: null,
-          sortOrder: anchors.length,
-        });
-      }
-      anchors.forEach((a, idx) => {
-        a.sortOrder = idx;
-      });
     }
-
-    const maxAnchorEndSec = anchors.reduce<number | null>((acc, anc) => {
-      const candidate = anc.endSec ?? anc.startSec;
-      if (candidate === null) return acc;
-      return acc === null ? candidate : Math.max(acc, candidate);
-    }, null);
-
-    const resolvedDurationSec =
-      modality === 'audio'
-        ? (audioMetrics?.durationSec ?? payload.durationSec ?? maxAnchorEndSec ?? 15)
-        : modality === 'video'
-          ? (payload.durationSec ?? maxAnchorEndSec ?? 12)
-          : null;
 
     const todayStr = input.dateRecorded?.trim() || payload.dateRecorded?.trim() || new Date().toISOString().slice(0, 10);
 
@@ -820,7 +759,6 @@ export class GeminiNativeModalityParser implements ModalityParserAdapter {
  * - Footnotes `[^id]: text` / `Footnote: text` (`footnote` + `footnoteMarker`)
  * - Speaker turns `Speaker [HH:MM]: text` / `Name: text` (`speaker_turn` + `speaker`)
  * - Section-aware prose paragraphs (`paragraph`)
- * - Custom modality note fallbacks (`image_region`, `audio_segment`, `video_keyframe`)
  */
 export class DeterministicTextParser implements ModalityParserAdapter {
   public readonly id = 'deterministic-text';
@@ -839,113 +777,6 @@ export class DeterministicTextParser implements ModalityParserAdapter {
           : '';
     const normalized = rawBody.replace(/\r\n/g, '\n').trim();
     const todayStr = input.dateRecorded?.trim() || new Date().toISOString().slice(0, 10);
-
-    if (modality === 'image') {
-      const caption = normalized || input.title;
-      return {
-        modality: 'image',
-        mimeType: input.mimeType || 'text/plain; charset=utf-8',
-        summary: caption.slice(0, 220),
-        meta: 'Field Visual Note · 1 region',
-        dateRecorded: todayStr,
-        durationSec: null,
-        waveform: null,
-        anchors: [
-          {
-            id: `${input.sourceId}-anc-01`,
-            anchorKind: 'image_region',
-            pageNo: null,
-            locator: 'Box #1 · Noted Region',
-            startSec: null,
-            endSec: null,
-            bboxJson: { x: 20, y: 20, w: 60, h: 60 },
-            speaker: null,
-            rawText: caption,
-            structuredPayloadJson: null,
-            sortOrder: 0,
-          },
-        ],
-        parserId: this.id,
-        providerId: null,
-        modelId: null,
-      };
-    }
-
-    if (modality === 'audio') {
-      const text = normalized || input.title;
-      const pseudoWaveform = computeAudioWaveformBars(Buffer.from(text, 'utf8'), 24).waveformBars;
-      return {
-        modality: 'audio',
-        mimeType: input.mimeType || 'text/plain; charset=utf-8',
-        summary: text.slice(0, 220),
-        meta: 'Audio Field Note · 00:24',
-        dateRecorded: todayStr,
-        durationSec: 24,
-        waveform: pseudoWaveform,
-        anchors: [
-          {
-            id: `${input.sourceId}-anc-01`,
-            anchorKind: 'audio_segment',
-            pageNo: null,
-            locator: '00:00\u201300:24',
-            startSec: 0,
-            endSec: 24,
-            bboxJson: null,
-            speaker: null,
-            rawText: text,
-            structuredPayloadJson: { waveformBars: pseudoWaveform },
-            sortOrder: 0,
-          },
-        ],
-        parserId: this.id,
-        providerId: null,
-        modelId: null,
-      };
-    }
-
-    if (modality === 'video') {
-      const text = normalized || input.title;
-      return {
-        modality: 'video',
-        mimeType: input.mimeType || 'text/plain; charset=utf-8',
-        summary: text.slice(0, 220),
-        meta: 'Video Observation Note · 00:16',
-        dateRecorded: todayStr,
-        durationSec: 16,
-        waveform: null,
-        anchors: [
-          {
-            id: `${input.sourceId}-anc-01`,
-            anchorKind: 'video_keyframe',
-            pageNo: null,
-            locator: '00:04 · Keyframe 1',
-            startSec: 4,
-            endSec: null,
-            bboxJson: null,
-            speaker: null,
-            rawText: text,
-            structuredPayloadJson: { scene: 'alley-approach' },
-            sortOrder: 0,
-          },
-          {
-            id: `${input.sourceId}-anc-02`,
-            anchorKind: 'audio_segment',
-            pageNo: null,
-            locator: '00:00\u201300:16',
-            startSec: 0,
-            endSec: 16,
-            bboxJson: null,
-            speaker: null,
-            rawText: text,
-            structuredPayloadJson: null,
-            sortOrder: 1,
-          },
-        ],
-        parserId: this.id,
-        providerId: null,
-        modelId: null,
-      };
-    }
 
     const lines = normalized.split('\n');
     const anchors: ParsedAnchorDraft[] = [];
@@ -1198,7 +1029,7 @@ export class DeterministicTextParser implements ModalityParserAdapter {
         : `Researcher Note · ${anchors.length} structural anchors`;
 
     return {
-      modality: 'document',
+      modality,
       mimeType: input.mimeType || 'text/markdown; charset=utf-8',
       summary: firstPreview || input.title,
       meta: metaLabel,

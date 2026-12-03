@@ -1,28 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { defineConfig, devices } from '@playwright/test';
+import { resolveScratchRoot } from './tests/e2e/helpers/serverHarness';
 
-const SCRATCH_BASE = '/home/antigravity/.gemini/jetski/scratch/teamwork_tmp';
 const SYSTEM_TEMP_PATTERN = /^\/(?:var\/)?t[m]p(?:\/|$)/;
 
-function resolveNonSystemScratchRoot(): string {
-  const candidates = [
-    process.env.FIELDNOTES_E2E_SCRATCH_DIR,
-    process.env.TMPDIR,
-  ];
-  for (const raw of candidates) {
-    const trimmed = raw?.trim();
-    if (trimmed && path.isAbsolute(trimmed) && !SYSTEM_TEMP_PATTERN.test(trimmed)) {
-      fs.mkdirSync(trimmed, { recursive: true, mode: 0o700 });
-      return trimmed;
-    }
-  }
-  const fallback = path.join(SCRATCH_BASE, `pw-e2e-${process.pid}`);
-  fs.mkdirSync(fallback, { recursive: true, mode: 0o700 });
-  return fallback;
-}
-
-const scratchRoot = resolveNonSystemScratchRoot();
+const scratchRoot = resolveScratchRoot();
 const transformCacheDir =
   process.env.PLAYWRIGHT_TRANSFORM_CACHE_DIR &&
   !SYSTEM_TEMP_PATTERN.test(process.env.PLAYWRIGHT_TRANSFORM_CACHE_DIR)
@@ -43,7 +26,9 @@ for (const dir of [transformCacheDir, pwCacheDir, outputDir, reportDir]) {
 process.env.TMPDIR = scratchRoot;
 process.env.PLAYWRIGHT_TRANSFORM_CACHE_DIR = transformCacheDir;
 process.env.PWTEST_CACHE_DIR = pwCacheDir;
-process.env.PLAYWRIGHT_BROWSERS_PATH ||= '/opt/ms-playwright';
+if (!process.env.PLAYWRIGHT_BROWSERS_PATH && fs.existsSync('/opt/ms-playwright')) {
+  process.env.PLAYWRIGHT_BROWSERS_PATH = '/opt/ms-playwright';
+}
 
 export default defineConfig({
   testDir: './tests/e2e',
@@ -79,7 +64,6 @@ export default defineConfig({
         TMPDIR: scratchRoot,
         PLAYWRIGHT_TRANSFORM_CACHE_DIR: transformCacheDir,
         PWTEST_CACHE_DIR: pwCacheDir,
-        PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH || '/opt/ms-playwright',
       },
     },
   },

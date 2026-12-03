@@ -236,6 +236,10 @@ describe('Suite 1 — src/api/client.ts SSE Parser & REST Client', () => {
     const chunk1 = fullBytes.subarray(0, cjkStart + 1); // ends right after 0xE4!
     const chunk2 = fullBytes.subarray(cjkStart + 1, cjkStart + 5); // mid-codepoint continuation
     const chunk3 = fullBytes.subarray(cjkStart + 5);
+    const finalFrame = `event: message_final\ndata: ${JSON.stringify({
+      message: { id: 'MSG-SSE-UTF8', role: 'agent', timestamp: '22:55', text: cjkDelta },
+      workspace: createInitialStudioState(),
+    })}\n\n`;
 
     const deltas: string[] = [];
 
@@ -249,7 +253,7 @@ describe('Suite 1 — src/api/client.ts SSE Parser & REST Client', () => {
         setTimeout(() => {
           res.write(Buffer.from(chunk2));
           setTimeout(() => {
-            res.end(Buffer.from(chunk3));
+            res.end(Buffer.concat([chunk3, Buffer.from(finalFrame)]));
           }, 5);
         }, 5);
       },
@@ -395,6 +399,35 @@ describe('Suite 1 — src/api/client.ts SSE Parser & REST Client', () => {
         );
       },
     );
+  });
+
+  it('reports a missing or interrupted Sidekick event stream as an error', async () => {
+    const request = { prompt: 'Draft a brief', stage: 'studio' } as const;
+    const events: string[] = [];
+    await withTestServer(
+      (req, res) => {
+        if (req.url?.includes('no-stream')) {
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end('event: token_delta\ndata: {"delta":"Drafting..."}\n\n');
+      },
+      async () => {
+        await assert.rejects(
+          streamSidekick('no-stream', request, {}),
+          /returned no event stream/,
+        );
+        await assert.rejects(
+          streamSidekick('interrupted', request, {
+            onTokenDelta: ({ delta }) => events.push(delta),
+          }),
+          /interrupted before the final response/,
+        );
+      },
+    );
+    assert.deepEqual(events, ['Drafting...']);
   });
 
   it('1.4 handles multipart upload HTTP 428 ModelNotConfiguredApiError and core REST endpoints', async () => {
@@ -1181,6 +1214,17 @@ describe('Suite 7 — GraphStudioStage.tsx Server Coordinates, Epistemic Edges &
     assert.deepEqual(coords.get('n-server'), { x: 260, y: 190 });
     assert.deepEqual(coords.get('n-oob'), { x: 104, y: 454 });
     assert.deepEqual(coords.get('node-lamp-07'), { x: 470, y: 265 });
+
+    const serverPositions = [
+      { id: 'left', layoutX: 90, layoutY: 142.25 },
+      { id: 'left-inner', layoutX: 280, layoutY: 142.25 },
+      { id: 'right-inner', layoutX: 660, layoutY: 142.25 },
+      { id: 'right', layoutX: 850, layoutY: 142.25 },
+    ];
+    const rendered = resolveGraphNodeCoords(serverPositions);
+    for (const { id, layoutX, layoutY } of serverPositions) {
+      assert.deepEqual(rendered.get(id), { x: layoutX, y: layoutY });
+    }
 
     const gridPoints: Array<{ x: number; y: number }> = [];
     for (let i = 0; i < 8; i++) {
@@ -2999,5 +3043,3 @@ describe('Suite 11 — Round 3 Precision Remediations', () => {
     assert.match(graphHtml, /<img[^>]+src="\/assets\/east-alley-lamp07\.jpg"/);
   });
 });
-
-

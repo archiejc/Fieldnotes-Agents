@@ -7,11 +7,11 @@
    - Every E2E test interacts with `Fieldnotes-Agents` strictly as an external researcher / HTTP client via:
      - Public REST & HTTP `206` Range endpoints (`PROJECT.md § Interface Contracts § 3`)
      - Public Sidekick SSE stream (`POST /api/projects/:projectId/sidekick/stream`, `text/event-stream`)
-     - Server process environment variables & CLI startup (`npx tsx server/index.ts`)
-     - Real Chromium browser UI (`@playwright/test@1.65.1`, `PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright`)
+     - Server process environment variables and the CLI entry point (`node --import tsx server/index.ts`)
+     - Real Chromium browser UI (`@playwright/test@1.65.1`, with `PLAYWRIGHT_BROWSERS_PATH` available for an existing browser installation)
 2. **Zero-`/tmp` Scratch Discipline**:
    - **NEVER** use `/tmp` or `/var/tmp` (`TMPDIR`, Playwright transform cache, Playwright `outputDir`/reports, server `DATA_DIR`, PGlite WAL, or `codex` temp files).
-   - All scratch directories, Playwright artifacts, per-worker PGlite databases, blob directories, and mock CLI shims MUST reside under `/home/antigravity/.gemini/jetski/scratch/teamwork_tmp/<run-or-worker-id>` (`chmod 0700`) with `TMPDIR`, `PLAYWRIGHT_TRANSFORM_CACHE_DIR`, and `PWTEST_CACHE_DIR` explicitly set, and be cleaned up on teardown.
+   - Scratch directories, Playwright artifacts, per-worker PGlite databases, blob directories, and mock CLI shims use a private run directory (`chmod 0700`) in `FIELDNOTES_E2E_SCRATCH_DIR`, `TMPDIR`, or `test-results/.scratch/`. The runner configures `TMPDIR`, `PLAYWRIGHT_TRANSFORM_CACHE_DIR`, and `PWTEST_CACHE_DIR` and the fixtures clean up per-test data on teardown.
 3. **Per-Server Ephemeral Port & Storage Isolation**:
    - Never collide on port `3000` or repo `./.fieldnotes-data/`.
    - Every spawned server instance binds `HOST=127.0.0.1` on an OS-allocated free TCP `PORT` and sets **all** storage/encryption isolation env vars:
@@ -33,7 +33,7 @@
 ## 2. Directory & File Layout (`[Owned: E2E]`)
 
 ```text
-/home/antigravity/archiejc/Fieldnotes-Agents/
+Fieldnotes-Agents/
 ├── TEST_INFRA.md                                    # This design index & traceability specification
 ├── TEST_READY.md                                    # Published ONLY after 5/5 Verifier Gate + Auditor CLEAN
 ├── playwright.config.ts                             # 4 projects (tier1..tier4), zero-/tmp scratch config
@@ -134,21 +134,17 @@ export interface FieldnotesFixtures {
 ### Wave 2 Validation (Before `server/index.ts` Exists)
 ```bash
 # 1. Zero-error TypeScript 7 check across src/, server/, playwright.config.ts, and tests/e2e/**/*.ts
-TMPDIR=/home/antigravity/.gemini/jetski/scratch/teamwork_tmp/<id> npm run lint
+npm run lint
 
 # 2. Standalone E2E Harness Self-Test (boots mockLlmServer, mockCodexCli, PDF/WAV/PNG/MP4 fixtures, sseClient, and Headless Chromium Range media!)
-TMPDIR=/home/antigravity/.gemini/jetski/scratch/teamwork_tmp/<id> npx tsx --test tests/e2e/helpers/__self_test__.ts
+npx tsx --test tests/e2e/helpers/__self_test__.ts
 
 # 3. Playwright Discovery & Threshold Verification across all 4 projects (zero /tmp writes)
-FIELDNOTES_E2E_SCRATCH_DIR=/home/antigravity/.gemini/jetski/scratch/teamwork_tmp/<id> \
-TMPDIR=/home/antigravity/.gemini/jetski/scratch/teamwork_tmp/<id> \
-npx playwright test --list
+npm run test:e2e -- --list
 ```
 
 ### Wave 4 (`M6`) Live Full-Stack Execution
 ```bash
-FIELDNOTES_E2E_SCRATCH_DIR=/home/antigravity/.gemini/jetski/scratch/teamwork_tmp/<id> \
-TMPDIR=/home/antigravity/.gemini/jetski/scratch/teamwork_tmp/<id> \
-npx playwright test --project=tier1
+npm run test:e2e -- --project=tier1
 # Followed sequentially by --project=tier2, --project=tier3, --project=tier4 (or npm run test:e2e)
 ```

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { eq } from 'drizzle-orm';
@@ -12,7 +13,11 @@ import { computeSliceDistribution } from '../../../src/domain/distribution';
 import type { SourceAnchorKind } from '../../../src/domain/data';
 import { createDatabase } from '../../db/client';
 import * as schema from '../../db/schema';
-import { seedCase04 } from '../../db/seedCase04';
+import {
+  computeDeterministicTextEmbedding768,
+  DETERMINISTIC_EMBEDDING_SPACE_ID,
+  seedCase04,
+} from '../../db/seedCase04';
 import { createBlankProject } from '../../db/workspaceHydrator';
 import * as modalityParserExports from '../../parsers/modalityParser';
 import {
@@ -62,9 +67,14 @@ import {
   type StructuredGenerateInput,
 } from '../types';
 
-const TEAMWORK_TMP_BASE = '/home/antigravity/.gemini/jetski/scratch/teamwork_tmp';
+const systemTemp = path.resolve(tmpdir());
+// The Codex adapter redirects /tmp scratch paths. Keep the fixture under the
+// test working directory when the default would bypass the configured path.
+const scratchBase = /^\/(?:var\/)?tmp(?:\/|$)/.test(systemTemp)
+  ? path.resolve('.agents')
+  : systemTemp;
 const SUITE_SCRATCH_ROOT = path.join(
-  TEAMWORK_TMP_BASE,
+  scratchBase,
   `m2_suite_${process.pid}_${crypto.randomBytes(4).toString('hex')}`,
 );
 
@@ -1271,6 +1281,22 @@ process.exit(2);
                 acousticEvent: null,
                 scene: 'pedestrian-detour',
               },
+              {
+                anchorKind: 'audio_segment',
+                pageNo: null,
+                locator: '00:05–00:09',
+                startSec: 5,
+                endSec: 9,
+                bbox: null,
+                speaker: null,
+                rawText: 'The group changes course and walks toward the lit crossing.',
+                markdownTable: null,
+                latex: null,
+                figureCaption: null,
+                footnoteMarker: null,
+                acousticEvent: null,
+                scene: null,
+              },
             ],
           };
         }
@@ -1525,6 +1551,7 @@ process.exit(2);
         };
       },
       async generateStructured<T>(input: StructuredGenerateInput<T>) {
+        assert.equal(input.slot, 'multimodal_ingest');
         if (input.schemaName === 'gemini_modality_parse') {
           const mime = input.attachments?.[0]?.mimeType ?? '';
           if (mime === 'application/pdf') {
@@ -1631,7 +1658,7 @@ process.exit(2);
                   pageNo: null,
                   locator: '00:03 · Detour Turn',
                   startSec: 3,
-                  endSec: null,
+                  endSec: 4,
                   bbox: null,
                   speaker: null,
                   rawText: 'Two residents stop at unlit Lamp #07 cone and detour west.',
@@ -1641,6 +1668,22 @@ process.exit(2);
                   footnoteMarker: null,
                   acousticEvent: null,
                   scene: 'pedestrian-detour',
+                },
+                {
+                  anchorKind: 'audio_segment',
+                  pageNo: null,
+                  locator: '00:04–00:08',
+                  startSec: 4,
+                  endSec: 8,
+                  bbox: null,
+                  speaker: null,
+                  rawText: 'Two residents continue west after the turn.',
+                  markdownTable: null,
+                  latex: null,
+                  figureCaption: null,
+                  footnoteMarker: null,
+                  acousticEvent: null,
+                  scene: null,
                 },
               ],
             }),
@@ -1757,7 +1800,7 @@ process.exit(2);
     assert.ok((mp4Out.source.keyframes?.length ?? 0) >= 1);
     assert.ok((mp4Out.source.segments?.length ?? 0) >= 1);
     assert.equal(mp4Out.slices[0]?.keyframeId, mp4Out.source.keyframes?.[0]?.id);
-    assert.ok(Array.isArray(mp4Out.slices[0]?.videoRangeSec));
+    assert.deepEqual(mp4Out.slices[0]?.videoRangeSec, [3, 4]);
 
     // Dynamic project_themes PK scoping & computeSliceDistribution parity
     const finalWorkspace = mp4Out.workspace;
@@ -1843,10 +1886,11 @@ process.exit(2);
     const relayVec = makeDirectionalBasisVector(0);
     const mobilityVec = makeDirectionalBasisVector(1);
     const orthogonalVec = makeDirectionalBasisVector(2);
+    let embeddingSpaceId = 'test-gemini-embedding';
 
     await dbCtx.db
       .update(schema.dataSlices)
-      .set({ embedding: orthogonalVec })
+      .set({ embedding: orthogonalVec, embeddingSpaceId })
       .where(eq(schema.dataSlices.projectId, projectId));
     await dbCtx.db
       .update(schema.dataSlices)
@@ -1860,6 +1904,12 @@ process.exit(2);
       .update(schema.dataSlices)
       .set({ embedding: mobilityVec })
       .where(eq(schema.dataSlices.id, 'SLC-10')); // SRC-05 video slice
+    await dbCtx.db.update(schema.dataSlices)
+      .set({ embedding: relayVec, embeddingSpaceId: 'old-provider-same-model' })
+      .where(eq(schema.dataSlices.id, 'SLC-01'));
+    await dbCtx.db.update(schema.dataSlices)
+      .set({ embedding: relayVec, embeddingSpaceId: null })
+      .where(eq(schema.dataSlices.id, 'SLC-02'));
 
     let nextCompiledPlan: Record<string, unknown> = {};
     const isQueryFlags: boolean[] = [];
@@ -1876,6 +1926,7 @@ process.exit(2);
         return {
           modelId: 'gemini-embedding-001',
           vectors: [relayVec],
+          embeddingSpaceId,
         };
       },
       async generateStructured<T>(input: StructuredGenerateInput<T>) {
@@ -1924,6 +1975,28 @@ process.exit(2);
     assert.deepEqual(focusedInWs, ['SLC-06', 'SLC-08']);
     const includedSources = semRes.workspace.sources.filter((s) => s.included).map((s) => s.id).sort();
     assert.deepEqual(includedSources, ['SRC-03', 'SRC-04']);
+
+    embeddingSpaceId = 'new-provider-same-model';
+    const afterSwitch = await curationScoperSkill.run({ prompt: 'Scope to relay hardware' }, ctx);
+    assert.equal(afterSwitch.usedSemanticVector, false);
+    assert.equal(afterSwitch.zeroMatchSafeguard, true);
+    assert.deepEqual(afterSwitch.workspace.slices.filter((s) => s.focused).map((s) => s.id).sort(), focusedInWs);
+
+    const semanticQuery = 'oxidized relay chattering inside junction cabinet';
+    await dbCtx.db.update(schema.dataSlices)
+      .set({ embedding: relayVec, embeddingSpaceId })
+      .where(eq(schema.dataSlices.id, 'SLC-08'));
+    await dbCtx.db.update(schema.dataSlices)
+      .set({
+        embedding: computeDeterministicTextEmbedding768(semanticQuery),
+        embeddingSpaceId: DETERMINISTIC_EMBEDDING_SPACE_ID,
+      })
+      .where(eq(schema.dataSlices.id, 'SLC-06'));
+    nextCompiledPlan = { ...nextCompiledPlan, modalities: ['audio'], semanticQuery };
+    const filteredSpace = await curationScoperSkill.run({ prompt: 'Find relay hardware in audio' }, ctx);
+    assert.equal(filteredSpace.usedSemanticVector, true);
+    assert.equal(filteredSpace.zeroMatchSafeguard, false);
+    assert.deepEqual(filteredSpace.matchedSliceIds, ['SLC-06']);
 
     // 2. Multi-dimensional SQL filter: modalities + themeSlugs + sig-... signal slug + excludeSourceIds
     nextCompiledPlan = {
@@ -3519,5 +3592,48 @@ process.exit(0);
       curationScoperSkill.outputSchema.parse(singleSourceScopeOut),
       singleSourceScopeOut,
     );
+  });
+
+  it('returns the Codex CLI failure when the process exits before reading its prompt', async () => {
+    const codexPath = path.join(SUITE_SCRATCH_ROOT, 'codex-early-exit');
+    const scratchDir = path.join(SUITE_SCRATCH_ROOT, 'codex-early-exit-scratch');
+    await fsp.writeFile(codexPath, '#!/bin/sh\nprintf "Unavailable model" >&2\nexit 2\n', {
+      mode: 0o700,
+    });
+    const adapter = new CodexCliProviderAdapter({ codexPath, scratchDir });
+
+    await assert.rejects(
+      adapter.generateStructured('unavailable-model', {
+        slot: 'deep_reasoning',
+        schemaName: 'result',
+        outputSchema: z.object({ text: z.string() }),
+        systemInstruction: 'Summarize field notes.',
+        userPrompt: 'A field observation. '.repeat(20_000),
+      }),
+      /Codex CLI exited with code 2: Unavailable model/,
+    );
+    assert.deepEqual(await fsp.readdir(scratchDir), []);
+  });
+
+  it('allows the SDK to discover Vertex ADC without a local credential file', async (t) => {
+    const dbCtx = await createDatabase({ inMemory: true });
+    t.after(() => dbCtx.close());
+    const env = {
+      GOOGLE_CLOUD_PROJECT: 'fixture-project',
+      CLOUDSDK_CONFIG: path.join(SUITE_SCRATCH_ROOT, 'no-gcloud-credentials'),
+    };
+    const adapter = new GeminiProviderAdapter({ kind: 'vertex_adc', env });
+
+    // Constructing the client must leave the SDK free to discover workload identity at request time.
+    assert.doesNotThrow(() => adapter['createClient']());
+    const noCredentials = createModelRouter({ db: dbCtx.db, env });
+    assert.equal(await noCredentials.isSlotConfigured('deep_reasoning'), false);
+
+    const optedIn = createModelRouter({
+      db: dbCtx.db,
+      env: { ...env, GOOGLE_GENAI_USE_VERTEXAI: 'true' },
+    });
+    assert.equal(await optedIn.isSlotConfigured('deep_reasoning'), true);
+    assert.equal((await optedIn.embedTexts([])).modelId, 'gemini-embedding-001');
   });
 });

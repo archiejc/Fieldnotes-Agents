@@ -26,6 +26,7 @@ import type { AppDatabase } from './client';
 import * as schema from './schema';
 
 export { CASE_04_PROJECT_ID };
+export const DETERMINISTIC_EMBEDDING_SPACE_ID = 'deterministic-hash-768';
 
 /**
  * Deterministic signed feature-hashing 768-d embedding generator for offline seed data.
@@ -241,7 +242,7 @@ export async function seedCase04(
       activeLensId: 'balanced',
       ontologyColdStart: false,
       schemaVersion: 1,
-      embeddingModelId: 'deterministic-hash-768',
+      embeddingModelId: DETERMINISTIC_EMBEDDING_SPACE_ID,
       uiStateJson: {
         sourcesSubPage: 'curation',
         highlightedSliceId: null,
@@ -401,6 +402,7 @@ export async function seedCase04(
           isStagedPreset,
           presetId,
           embedding: computeDeterministicTextEmbedding768(embedInput),
+          embeddingSpaceId: DETERMINISTIC_EMBEDDING_SPACE_ID,
           sortOrder,
           createdAt: new Date(ts),
           updatedAt: new Date(ts),
@@ -518,6 +520,7 @@ export async function seedCase04(
         embedding: computeDeterministicTextEmbedding768(
           `${node.canonicalName} ${(node.aliases ?? []).join(' ')} ${node.description ?? ''}`,
         ),
+        embeddingSpaceId: DETERMINISTIC_EMBEDDING_SPACE_ID,
         createdAt: new Date(baseEpoch + 2000 + idx),
         updatedAt: new Date(baseEpoch + 2000 + idx),
       })),

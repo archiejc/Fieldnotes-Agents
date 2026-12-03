@@ -10,7 +10,11 @@ import type {
   RelationTriple,
   VerificationStatus,
 } from '../../../src/domain/data';
-import { deriveKnowledgeGraph, type StudioState } from '../../../src/domain/workspace';
+import {
+  deriveKnowledgeGraph,
+  isMentionInFocusedSlice,
+  type StudioState,
+} from '../../../src/domain/workspace';
 import type { AppDatabase } from '../../db/client';
 import * as schema from '../../db/schema';
 import {
@@ -522,6 +526,11 @@ async function recordSkillRun(
   });
 }
 
+type RelationTypeForGovernance = Pick<
+  typeof schema.ontologyRelationTypes.$inferSelect,
+  'id' | 'name' | 'label' | 'fromTypeId' | 'toTypeId' | 'isSymmetric'
+>;
+
 type ValidatedAction =
   | {
       kind: 'merge_node';
@@ -578,13 +587,7 @@ type ValidatedAction =
       fromNodeId: string;
       toNodeId: string;
       relationTypeId: string;
-      mintNewRelationType: {
-        id: string;
-        name: string;
-        label: string;
-        fromTypeId: string;
-        toTypeId: string;
-      } | null;
+      mintNewRelationType: RelationTypeForGovernance | null;
       edgeNature: EdgeNature;
       status: VerificationStatus;
       evidenceNote: string;
@@ -892,13 +895,17 @@ export async function runGraphCurator(
       allRawNodes.map((n) => [n.id, n.mergedIntoId ?? null]),
     );
     const rawNodeById = new Map(allRawNodes.map((n) => [n.id, n]));
-    const focusedSlices = hydrated.slices.filter((sl) => sl.focused);
+    const includedSourceIds = new Set(hydrated.sources.filter((source) => source.included).map((source) => source.id));
+    const focusedSlices = hydrated.slices.filter((slice) => slice.focused && includedSourceIds.has(slice.sourceId));
     const focusedSliceIds = new Set(focusedSlices.map((sl) => sl.id));
     const sliceSourceMap = new Map(hydrated.slices.map((sl) => [sl.id, sl.sourceId]));
-    const includedSources = hydrated.sources.filter((s) => s.included);
+    const sliceFocusByAnchor = new Map(hydrated.slices.map((sl) => [sl.anchorId, sl.focused]));
+    const sliceFocusById = new Map(hydrated.slices.map((sl) => [sl.id, sl.focused]));
+    const sliceIdByAnchor = new Map(hydrated.slices.map((sl) => [sl.anchorId, sl.id]));
 
     const getSurvivingNodes = (): CanonicalNodeMeta[] => Array.from(survivingNodesMap.values());
     const validatedActions: ValidatedAction[] = [];
+    const plannedRelationTypes = new Map<string, RelationTypeForGovernance>();
     const queuedAbsorbedNodeIds = new Set<string>();
 
     for (const op of compiledOps) {
@@ -1297,58 +1304,78 @@ export async function runGraphCurator(
           );
         }
 
-        const matchedRt = resolveRelationType(op.relationTypeRef);
-        let relTypeId: string;
-        let mintNewRelationType: {
-          id: string;
-          name: string;
-          label: string;
-          fromTypeId: string;
-          toTypeId: string;
-        } | null = null;
-
-        if (matchedRt) {
-          relTypeId = matchedRt.id;
-        } else if (op.relationTypeRef && op.relationTypeRef.trim()) {
-          const rawVerb = op.relationTypeRef.trim();
-          const upperName = formatRelationUpperName(rawVerb);
-          const mintedId = `rt-${projHash}-${deterministicSlug(upperName, 'user-rt')}`;
-          relTypeId = mintedId;
-          mintNewRelationType = {
-            id: mintedId,
-            name: upperName,
-            label: rawVerb.toLowerCase().replace(/_/g, ' ').slice(0, 24) || 'relates to',
-            fromTypeId: fromOut.node.primaryTypeId,
-            toTypeId: toOut.node.primaryTypeId,
-          };
-        } else {
+        const relationRef = op.relationTypeRef?.trim();
+        if (!relationRef) {
           return returnClarification(
             'Please specify the relation type to connect the two entities.',
           );
         }
 
-        // Ground sliceIds & sourceIds so deriveKnowledgeGraph renders the added edge immediately
+        let relationType: RelationTypeForGovernance | null = resolveRelationType(relationRef);
+        let mintNewRelationType: RelationTypeForGovernance | null = null;
+        if (!relationType) {
+          const upperName = formatRelationUpperName(relationRef);
+          const mintedId = `rt-${projHash}-${deterministicSlug(upperName, 'user-rt')}`;
+          relationType = plannedRelationTypes.get(mintedId) ?? null;
+          if (
+            (relationType && relationType.name !== upperName) ||
+            poolRelationTypes.some((type) => type.id === mintedId)
+          ) {
+            return returnClarification(`Please choose a distinct name for relation "${relationRef}".`);
+          }
+          if (!relationType) {
+            relationType = {
+              id: mintedId,
+              name: upperName,
+              label: Array.from(relationRef.toLowerCase().replace(/_/g, ' ')).slice(0, 24).join('') || 'relates to',
+              fromTypeId: fromOut.node.primaryTypeId,
+              toTypeId: toOut.node.primaryTypeId,
+              isSymmetric: false,
+            };
+            plannedRelationTypes.set(mintedId, relationType);
+            mintNewRelationType = relationType;
+          }
+        }
+
+        const fromType = fromOut.node.primaryTypeId;
+        const toType = toOut.node.primaryTypeId;
+        const matchesDirection = relationType.fromTypeId === fromType && relationType.toTypeId === toType;
+        const matchesSymmetricDirection = relationType.isSymmetric &&
+          relationType.fromTypeId === toType && relationType.toTypeId === fromType;
+        if (!matchesDirection && !matchesSymmetricDirection) {
+          return returnClarification(
+            `The relation "${relationType.label}" does not connect these entity types. Which relation should connect them?`,
+          );
+        }
+
+        // Use cited in-scope evidence or existing evidence attached to the endpoints.
         const citedFocusedSlices = (op.sliceIds ?? [])
           .map((s) => s.trim())
           .filter((s) => focusedSliceIds.has(s));
+        if (op.sliceIds?.length && citedFocusedSlices.length === 0) {
+          return returnClarification('Which focused evidence slice supports this relation? The cited slices are unavailable in the current focus.');
+        }
 
-        const endpointNodeGraphFrom = derivedGraph.nodes.find((n) => n.id === fromOut.node.id);
-        const endpointNodeGraphTo = derivedGraph.nodes.find((n) => n.id === toOut.node.id);
-        const endpointFocusedSlices = Array.from(
-          new Set([
-            ...(endpointNodeGraphFrom?.sliceIds ?? []),
-            ...(endpointNodeGraphTo?.sliceIds ?? []),
-          ]),
-        ).filter((s) => focusedSliceIds.has(s));
+        const endpointMentions = hydrated.mentions.filter((mention) => {
+          const isEndpoint =
+            mention.canonicalNodeId === fromOut.node.id || mention.canonicalNodeId === toOut.node.id;
+          return (
+            isEndpoint && mention.status !== 'rejected' &&
+            isMentionInFocusedSlice(mention, includedSourceIds, sliceFocusByAnchor, sliceFocusById)
+          );
+        });
+        const endpointFocusedSlices = new Set<string>();
+        for (const mention of endpointMentions) {
+          const anchorId = mention.anchorId ?? mention.segmentId ?? mention.regionId;
+          const sliceId = mention.sliceId && sliceSourceMap.has(mention.sliceId)
+            ? mention.sliceId
+            : anchorId ? sliceIdByAnchor.get(anchorId) : undefined;
+          if (sliceId && focusedSliceIds.has(sliceId)) endpointFocusedSlices.add(sliceId);
+        }
 
-        const finalSliceIds =
-          citedFocusedSlices.length > 0
-            ? Array.from(new Set(citedFocusedSlices))
-            : endpointFocusedSlices.length > 0
-            ? endpointFocusedSlices.slice(0, 3)
-            : focusedSlices[0]
-            ? [focusedSlices[0].id]
-            : [];
+        const finalSliceIds = citedFocusedSlices.length > 0
+          ? Array.from(new Set(citedFocusedSlices))
+          : Array.from(endpointFocusedSlices).slice(0, 3);
 
         const finalSourceIds = Array.from(
           new Set(
@@ -1357,15 +1384,18 @@ export async function runGraphCurator(
               .filter((s): s is string => Boolean(s)),
           ),
         );
-        if (finalSourceIds.length === 0 && includedSources[0]) {
-          finalSourceIds.push(includedSources[0].id);
+        if (finalSourceIds.length === 0) {
+          finalSourceIds.push(...new Set(endpointMentions.map((mention) => mention.sourceId)));
+        }
+        if (finalSourceIds.length === 0) {
+          return returnClarification('Which focused evidence slice supports this relation?');
         }
 
         const edgeNature: EdgeNature = op.edgeNature ?? 'observed';
         const status: VerificationStatus =
           edgeNature === 'observed' ? 'verified' : 'suggested';
         const targetEdgeId = `REL-USER-${projHash}-${shortHash(
-          `${fromOut.node.id}|${relTypeId}|${toOut.node.id}|${Date.now()}`,
+          `${fromOut.node.id}|${relationType.id}|${toOut.node.id}|${Date.now()}`,
           6,
         ).toUpperCase()}`;
 
@@ -1374,7 +1404,7 @@ export async function runGraphCurator(
           targetEdgeId,
           fromNodeId: fromOut.node.id,
           toNodeId: toOut.node.id,
-          relationTypeId: relTypeId,
+          relationTypeId: relationType.id,
           mintNewRelationType,
           edgeNature,
           status,
@@ -1396,132 +1426,129 @@ export async function runGraphCurator(
 
     ctx.emitStep?.('Recording immutable user_graph_overrides & synchronizing base graph…');
 
-    // Pre-insert any newly minted user relation types BEFORE recordUserGraphOverride / base sync
-    for (const act of validatedActions) {
-      if (act.kind === 'add_edge' && act.mintNewRelationType) {
-        const m = act.mintNewRelationType;
-        await ctx.db
-          .insert(schema.ontologyRelationTypes)
-          .values({
-            id: m.id,
-            projectId: ctx.projectId,
-            name: m.name,
-            label: m.label,
-            fromTypeId: m.fromTypeId,
-            toTypeId: m.toTypeId,
-            description: `User-curated relation ${m.name}.`,
-            isSymmetric: false,
-            origin: 'user',
-            sortOrder: poolRelationTypes.length + 1,
-          })
-          .onConflictDoNothing();
-      }
-    }
-
-    // Phase 4: Record immutable overrides via recordUserGraphOverride OUTSIDE outer db.transaction!
     const appliedOverrides: UserGraphOverrideRecord[] = [];
-
-    for (const act of validatedActions) {
-      if (act.kind === 'merge_node') {
-        const rec = await recordUserGraphOverride(ctx.db, {
-          projectId: ctx.projectId,
-          overrideKind: 'merge_node',
-          targetNodeId: act.absorbedId,
-          mergedIntoNodeId: act.survivorId,
-          payload: {
-            aliases: act.mergedAliases,
-            ...(act.finalSurvivorName ? { newName: act.finalSurvivorName } : {}),
-          },
-          reason: act.reason,
-        });
-        appliedOverrides.push(rec);
-      } else if (act.kind === 'rename_node') {
-        const rec = await recordUserGraphOverride(ctx.db, {
-          projectId: ctx.projectId,
-          overrideKind: 'rename_node',
-          targetNodeId: act.targetNodeId,
-          payload: {
-            newName: act.newName,
-            aliases: act.updatedAliases,
-          },
-          reason: act.reason,
-        });
-        appliedOverrides.push(rec);
-      } else if (act.kind === 'retype_node') {
-        const rec = await recordUserGraphOverride(ctx.db, {
-          projectId: ctx.projectId,
-          overrideKind: 'retype_node',
-          targetNodeId: act.targetNodeId,
-          payload: {
-            newEntityTypeId: act.newEntityTypeId,
-          },
-          reason: act.reason,
-        });
-        appliedOverrides.push(rec);
-      } else if (act.kind === 'delete_node') {
-        const rec = await recordUserGraphOverride(ctx.db, {
-          projectId: ctx.projectId,
-          overrideKind: 'delete_node',
-          targetNodeId: act.targetNodeId,
-          reason: act.reason,
-        });
-        appliedOverrides.push(rec);
-      } else if (act.kind === 'delete_edge') {
-        const rec = await recordUserGraphOverride(ctx.db, {
-          projectId: ctx.projectId,
-          overrideKind: 'delete_edge',
-          targetEdgeId: act.targetEdgeId,
-          fromNodeId: act.fromNodeId,
-          relationTypeId: act.relationTypeId,
-          toNodeId: act.toNodeId,
-          reason: act.reason,
-        });
-        appliedOverrides.push(rec);
-      } else if (act.kind === 'set_edge_nature') {
-        const rec = await recordUserGraphOverride(ctx.db, {
-          projectId: ctx.projectId,
-          overrideKind: 'set_edge_nature',
-          targetEdgeId: act.targetEdgeId,
-          fromNodeId: act.fromNodeId,
-          relationTypeId: act.relationTypeId,
-          toNodeId: act.toNodeId,
-          payload: {
-            edgeNature: act.edgeNature,
-            status: act.status,
-            ...(act.evidenceNote ? { evidenceNote: act.evidenceNote } : {}),
-            ...(act.judgmentReason ? { judgmentReason: act.judgmentReason } : {}),
-          },
-          reason: act.reason,
-        });
-        appliedOverrides.push(rec);
-      } else if (act.kind === 'add_edge') {
-        const rec = await recordUserGraphOverride(ctx.db, {
-          projectId: ctx.projectId,
-          overrideKind: 'add_edge',
-          targetEdgeId: act.targetEdgeId,
-          fromNodeId: act.fromNodeId,
-          relationTypeId: act.relationTypeId,
-          toNodeId: act.toNodeId,
-          payload: {
-            edgeNature: act.edgeNature,
-            status: act.status,
-            evidenceNote: act.evidenceNote,
-            sliceIds: act.sliceIds,
-            sourceIds: act.sourceIds,
-            confidence: 1.0,
-          },
-          reason: act.reason,
-        });
-        appliedOverrides.push(rec);
-      }
-    }
-
-    // Phase 5: Single fast transaction synchronizing base SQL tables cleanly
     const activeLensRow =
       allLenses.find((l) => l.slug === project.activeLensId || l.id === project.activeLensId) ??
       null;
 
     await ctx.db.transaction(async (tx) => {
+      // Commit new relation types, immutable overrides, and base graph changes together.
+      for (const act of validatedActions) {
+        if (act.kind === 'add_edge' && act.mintNewRelationType) {
+          const m = act.mintNewRelationType;
+          await tx
+            .insert(schema.ontologyRelationTypes)
+            .values({
+              id: m.id,
+              projectId: ctx.projectId,
+              name: m.name,
+              label: m.label,
+              fromTypeId: m.fromTypeId,
+              toTypeId: m.toTypeId,
+              description: `User-curated relation ${m.name}.`,
+              isSymmetric: m.isSymmetric,
+              origin: 'user',
+              sortOrder: poolRelationTypes.length + 1,
+            })
+            .onConflictDoNothing();
+        }
+      }
+
+      for (const act of validatedActions) {
+        if (act.kind === 'merge_node') {
+          const rec = await recordUserGraphOverride(tx, {
+            projectId: ctx.projectId,
+            overrideKind: 'merge_node',
+            targetNodeId: act.absorbedId,
+            mergedIntoNodeId: act.survivorId,
+            payload: {
+              aliases: act.mergedAliases,
+              ...(act.finalSurvivorName ? { newName: act.finalSurvivorName } : {}),
+            },
+            reason: act.reason,
+          });
+          appliedOverrides.push(rec);
+        } else if (act.kind === 'rename_node') {
+          const rec = await recordUserGraphOverride(tx, {
+            projectId: ctx.projectId,
+            overrideKind: 'rename_node',
+            targetNodeId: act.targetNodeId,
+            payload: {
+              newName: act.newName,
+              aliases: act.updatedAliases,
+            },
+            reason: act.reason,
+          });
+          appliedOverrides.push(rec);
+        } else if (act.kind === 'retype_node') {
+          const rec = await recordUserGraphOverride(tx, {
+            projectId: ctx.projectId,
+            overrideKind: 'retype_node',
+            targetNodeId: act.targetNodeId,
+            payload: {
+              newEntityTypeId: act.newEntityTypeId,
+            },
+            reason: act.reason,
+          });
+          appliedOverrides.push(rec);
+        } else if (act.kind === 'delete_node') {
+          const rec = await recordUserGraphOverride(tx, {
+            projectId: ctx.projectId,
+            overrideKind: 'delete_node',
+            targetNodeId: act.targetNodeId,
+            reason: act.reason,
+          });
+          appliedOverrides.push(rec);
+        } else if (act.kind === 'delete_edge') {
+          const rec = await recordUserGraphOverride(tx, {
+            projectId: ctx.projectId,
+            overrideKind: 'delete_edge',
+            targetEdgeId: act.targetEdgeId,
+            fromNodeId: act.fromNodeId,
+            relationTypeId: act.relationTypeId,
+            toNodeId: act.toNodeId,
+            reason: act.reason,
+          });
+          appliedOverrides.push(rec);
+        } else if (act.kind === 'set_edge_nature') {
+          const rec = await recordUserGraphOverride(tx, {
+            projectId: ctx.projectId,
+            overrideKind: 'set_edge_nature',
+            targetEdgeId: act.targetEdgeId,
+            fromNodeId: act.fromNodeId,
+            relationTypeId: act.relationTypeId,
+            toNodeId: act.toNodeId,
+            payload: {
+              edgeNature: act.edgeNature,
+              status: act.status,
+              ...(act.evidenceNote ? { evidenceNote: act.evidenceNote } : {}),
+              ...(act.judgmentReason ? { judgmentReason: act.judgmentReason } : {}),
+            },
+            reason: act.reason,
+          });
+          appliedOverrides.push(rec);
+        } else if (act.kind === 'add_edge') {
+          const rec = await recordUserGraphOverride(tx, {
+            projectId: ctx.projectId,
+            overrideKind: 'add_edge',
+            targetEdgeId: act.targetEdgeId,
+            fromNodeId: act.fromNodeId,
+            relationTypeId: act.relationTypeId,
+            toNodeId: act.toNodeId,
+            payload: {
+              edgeNature: act.edgeNature,
+              status: act.status,
+              evidenceNote: act.evidenceNote,
+              sliceIds: act.sliceIds,
+              sourceIds: act.sourceIds,
+              confidence: 1.0,
+            },
+            reason: act.reason,
+          });
+          appliedOverrides.push(rec);
+        }
+      }
+
       const now = new Date();
       let nextSelectedItemId: string | null | undefined = undefined;
 

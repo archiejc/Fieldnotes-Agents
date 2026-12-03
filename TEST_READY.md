@@ -2,11 +2,11 @@
 
 - **Status**: **READY (`Round 3 Gate: 5/5 PASS + Forensic Auditor CLEAN`)**
 - **Track**: E2E Testing Track (`[Owned: E2E]`: `TEST_INFRA.md`, `playwright.config.ts`, `tests/e2e/**`, `TEST_READY.md`)
-- **Design & Traceability Specification**: [`TEST_INFRA.md`](file:///home/antigravity/archiejc/Fieldnotes-Agents/TEST_INFRA.md)
-- **Playwright Configuration**: [`playwright.config.ts`](file:///home/antigravity/archiejc/Fieldnotes-Agents/playwright.config.ts) (`@playwright/test@1.65.1`, `PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright`)
+- **Design & Traceability Specification**: [`TEST_INFRA.md`](TEST_INFRA.md)
+- **Playwright Configuration**: [`playwright.config.ts`](playwright.config.ts) (`@playwright/test@1.65.1`)
 - **Opaque-Box & Zero-`/tmp` Guarantees**:
   - **`0` repo code/type imports** from `src/**` or `server/**` across all `24` TypeScript files (`playwright.config.ts` + `10` helpers + `13` spec files).
-  - **`0` `/tmp` or `/var/tmp` writes**: every artifact, transform cache, PGlite database, blob directory, and `codex` CLI shim is confined to `$FIELDNOTES_E2E_SCRATCH_DIR` / `$TMPDIR` under `/home/antigravity/.gemini/jetski/scratch/teamwork_tmp/<id>` (`chmod 0700`).
+  - Artifacts, transform caches, PGlite databases, blobs, and `codex` CLI shims use the selected non-system scratch directory. The runner defaults to a private run directory inside `test-results/.scratch/`.
   - **`320 / 320` Playwright E2E specs** have `>= 2` direct `expect(...)` assertions (`2,419` direct spec `expect` calls, `0` `.skip`/`.only`/`.todo`).
   - **`8 / 8` standalone harness self-tests** passing in `tests/e2e/helpers/__self_test__.ts` (excluded from Playwright `testMatch`).
 
@@ -14,11 +14,11 @@
 
 ## 1. Runner Commands (Zero-`/tmp` Scratch Isolation)
 
-Always allocate an isolated `0700` scratch directory under `/home/antigravity/.gemini/jetski/scratch/teamwork_tmp/<id>` and export both `TMPDIR` and `FIELDNOTES_E2E_SCRATCH_DIR` before invoking Playwright or `tsx`:
+Run `npx playwright install chromium` to install the Playwright browser if needed. Set `PLAYWRIGHT_BROWSERS_PATH` if your environment keeps that installation outside the default cache. To keep the reports from one run at a known path, select a private scratch directory before invoking Playwright or `tsx`.
 
 ```bash
-export SCRATCH="/home/antigravity/.gemini/jetski/scratch/teamwork_tmp/<run-id>"
-mkdir -p -m 700 "$SCRATCH"
+mkdir -p -m 700 "$PWD/test-results/.scratch"
+export SCRATCH="$(mktemp -d "$PWD/test-results/.scratch/run-XXXXXX")"
 ```
 
 ### 1.1 Pre-Flight Typecheck, Harness Self-Test & Discovery
@@ -57,7 +57,7 @@ rm -rf "$SCRATCH" && test ! -e "$SCRATCH"
 ```
 
 ### 1.4 Expected Server Entrypoint & Environment Contract (`serverHarness.ts`)
-`tests/e2e/helpers/serverHarness.ts` spawns `npx tsx server/index.ts` per isolated server instance with:
+`tests/e2e/helpers/serverHarness.ts` spawns `node --import tsx server/index.ts` per isolated server instance with:
 - `HOST=127.0.0.1` and an OS-allocated ephemeral `PORT` (polls `GET /api/health` until HTTP `200` `{ ok: true }`)
 - `DATA_DIR`, `FIELDNOTES_DATA_DIR`, `FIELDNOTES_PGDATA_DIR`, `FIELDNOTES_BLOBS_DIR`, `FIELDNOTES_MASTER_KEY` (`64` hex chars), `DISABLE_HMR=true`, and `TMPDIR` isolated under `$SCRATCH`
 - Scrubbed ambient cloud/API env vars (`DATABASE_URL=""`, `S3_BUCKET=""`, `GEMINI_API_KEY=""`, `GOOGLE_API_KEY=""`, `OPENAI_API_KEY=""`, `GOOGLE_APPLICATION_CREDENTIALS=""`, `GOOGLE_CLOUD_PROJECT=""`) unless overridden via `spawnIsolatedServer({ envOverrides })`.

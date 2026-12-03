@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import request from 'supertest';
@@ -10,6 +11,7 @@ import { asc, cosineDistance, eq, sql } from 'drizzle-orm';
 import {
   DeleteObjectsCommand,
   GetObjectCommand,
+  HeadObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
 } from '@aws-sdk/client-s3';
@@ -85,6 +87,7 @@ import {
   switchProjectLens,
 } from '../workspaceHydrator';
 import {
+  BlobDeletionError,
   BlobNotFoundError,
   BlobPathTraversalError,
   LocalFsBlobStorage,
@@ -102,10 +105,14 @@ import {
   zodToStrictJsonSchema,
 } from '../../skills/types';
 
-const TEST_TMP_ROOT = path.resolve(process.cwd(), '.fieldnotes-data/__test_tmp__');
+const requestedScratch = path.resolve(os.tmpdir());
+const scratchBase = /^\/(?:var\/)?tmp(?:\/|$)/.test(requestedScratch)
+  ? path.resolve('.agents')
+  : requestedScratch;
+fs.mkdirSync(scratchBase, { recursive: true, mode: 0o700 });
+const TEST_TMP_ROOT = fs.mkdtempSync(path.join(scratchBase, 'fieldnotes-foundation-'));
 
 async function makeIsolatedTestDir(prefix: string): Promise<string> {
-  await fsp.mkdir(TEST_TMP_ROOT, { recursive: true });
   return fsp.mkdtemp(path.join(TEST_TMP_ROOT, `${prefix}-`));
 }
 
@@ -625,6 +632,16 @@ test('6. Multi-project isolation, blank project cold-start, JSON export bundle, 
   );
 
   // Delete the LAST remaining project (Case #04) -> auto-provisions a fresh blank project!
+  const deleteBlobs = blobStorage.deleteProjectBlobs.bind(blobStorage);
+  blobStorage.deleteProjectBlobs = async () => {
+    throw new BlobDeletionError(CASE_04_PROJECT_ID);
+  };
+  await assert.rejects(() => deleteProject(ctx.db, blobStorage, CASE_04_PROJECT_ID), BlobDeletionError);
+  assert.equal(await getActiveProjectId(ctx.db), CASE_04_PROJECT_ID);
+  assert.equal((await listProjects(ctx.db)).length, 1);
+  assert.equal((await hydrateWorkspaceState(ctx.db, CASE_04_PROJECT_ID)).slices.length, 11);
+
+  blobStorage.deleteProjectBlobs = deleteBlobs;
   const afterDeleteLast = await deleteProject(ctx.db, blobStorage, CASE_04_PROJECT_ID);
   assert.equal(afterDeleteLast.ok, true);
   assert.notEqual(afterDeleteLast.activeProjectId, CASE_04_PROJECT_ID);
@@ -693,6 +710,10 @@ test('7. Deterministic 7-step user_graph_overrides: transitive & cyclic merges, 
   });
   await seedCase04IfEmpty(ctx.db);
 
+  // The photo preset contributes a higher-confidence duplicate of REL-06.
+  const { workspace: afterPreset } = await ingestCase04Preset(ctx.db, CASE_04_PROJECT_ID, 'PRESET-IMG-RELAY');
+  assert.ok(afterPreset.relations.some((r) => r.id === 'REL-07'));
+
   // 1) Promote REL-06 ('hypothesis') to 'observed' -> atomically verifies suggested endpoint mentions on node-relay-r04!
   await recordUserGraphOverride(ctx.db, {
     projectId: CASE_04_PROJECT_ID,
@@ -707,6 +728,9 @@ test('7. Deterministic 7-step user_graph_overrides: transitive & cyclic merges, 
   assert.equal(rel06AfterPromote.edgeNature, 'observed');
   assert.equal(rel06AfterPromote.status, 'verified');
   assert.equal(rel06AfterPromote.trustTier, 'routine');
+  assert.deepEqual(new Set(rel06AfterPromote.sliceIds), new Set(['SLC-02', 'SLC-06', 'SLC-13']));
+  assert.deepEqual(new Set(rel06AfterPromote.sourceIds), new Set(['SRC-01', 'SRC-03', 'SRC-06']));
+  assert.equal(ws.relations.some((r) => r.id === 'REL-07'), false);
   // Verified-only KG now includes node-relay-r04 and REL-06!
   const verifiedKg = deriveKnowledgeGraph(ws, false);
   assert.equal(verifiedKg.nodes.some((n) => n.id === 'node-relay-r04'), true);
@@ -1035,8 +1059,21 @@ test('8. BlobStorageAdapter: LocalFsBlobStorage mimeType restart fidelity, path-
   assert.match(presigned.presignedUrl, /X-Amz-Expires=900/);
   assert.match(presigned.presignedUrl, /X-Amz-Signature=[0-9a-f]+/);
 
+  const methods: string[] = [];
+  const recordingPresigner = new S3PresignedBlobStorage({
+    s3Bucket: 'fieldnotes-r2-bucket',
+    presignFn: async (_client, command) => {
+      methods.push(command instanceof HeadObjectCommand ? 'HEAD' : 'GET');
+      return presigned.presignedUrl;
+    },
+  });
+  await recordingPresigner.getBlobStreamUrl('proj-1', '1700000-abcd1234-clip.mp4');
+  await recordingPresigner.getBlobStreamUrl('proj-1', '1700000-abcd1234-clip.mp4', 'HEAD');
+  assert.deepEqual(methods, ['GET', 'HEAD']);
+
   // Intercept client.send to verify PutObjectCommand, GetObjectCommand, and paginated ListObjectsV2 + DeleteObjects with trailing-slash Prefix!
   const sentCommands: any[] = [];
+  let failedDeleteKey: string | undefined;
   const s3Objects = new Map<string, { body: Buffer; contentType: string }>();
   s3Objects.set('blobs/proj-10/must-survive.pdf', {
     body: Buffer.from('sibling'),
@@ -1085,10 +1122,15 @@ test('8. BlobStorageAdapter: LocalFsBlobStorage mimeType restart fidelity, path-
       };
     }
     if (cmd instanceof DeleteObjectsCommand) {
+      const errors = [];
       for (const obj of cmd.input.Delete?.Objects ?? []) {
-        if (obj.Key) s3Objects.delete(obj.Key);
+        if (obj.Key && obj.Key === failedDeleteKey) {
+          errors.push({ Key: obj.Key, Code: 'AccessDenied' });
+        } else if (obj.Key) {
+          s3Objects.delete(obj.Key);
+        }
       }
-      return {};
+      return { Errors: errors };
     }
     throw new Error(`Unexpected S3 command: ${cmd?.constructor?.name}`);
   };
@@ -1099,7 +1141,7 @@ test('8. BlobStorageAdapter: LocalFsBlobStorage mimeType restart fidelity, path-
     mimeType: 'video/mp4',
     buffer: Buffer.from('MP4-DATA-A'),
   });
-  await s3Adapter.putBlob({
+  const s3PutB = await s3Adapter.putBlob({
     projectId: 'proj-1',
     filename: 'patrol.mp3',
     mimeType: 'audio/mpeg',
@@ -1111,13 +1153,21 @@ test('8. BlobStorageAdapter: LocalFsBlobStorage mimeType restart fidelity, path-
   assert.equal(s3ReadA.buffer.toString('utf8'), 'MP4-DATA-A');
 
   // Delete 'proj-1' -> must paginate with Prefix 'blobs/proj-1/' (trailing slash!) and preserve 'proj-10'!
-  await s3Adapter.deleteProjectBlobs('proj-1');
+  failedDeleteKey = `blobs/proj-1/${s3PutB.blobKey}`;
+  await assert.rejects(() => s3Adapter.deleteProjectBlobs('proj-1'), BlobDeletionError);
   const listCmds = sentCommands.filter((c) => c instanceof ListObjectsV2Command);
   assert.equal(listCmds.length, 2);
   assert.equal(listCmds[0].input.Prefix, 'blobs/proj-1/');
   assert.equal(s3Objects.has('blobs/proj-10/must-survive.pdf'), true);
   await assert.rejects(
     () => s3Adapter.readBlobBuffer('proj-1', s3PutA.blobKey),
+    BlobNotFoundError,
+  );
+  assert.equal(s3Objects.has(failedDeleteKey), true);
+  failedDeleteKey = undefined;
+  await s3Adapter.deleteProjectBlobs('proj-1');
+  await assert.rejects(
+    () => s3Adapter.readBlobBuffer('proj-1', s3PutB.blobKey),
     BlobNotFoundError,
   );
 });

@@ -103,20 +103,23 @@ function detectPassiveVertexAdc(envSource: Record<string, string | undefined>): 
     envSource.GOOGLE_CLOUD_PROJECT?.trim() || envSource.GCLOUD_PROJECT?.trim() || '';
   if (!project) return false;
 
-  const explicitAdc = envSource.GOOGLE_APPLICATION_CREDENTIALS?.trim();
+  const explicitAdc = envSource.GOOGLE_APPLICATION_CREDENTIALS?.trim()
+    || envSource.google_application_credentials?.trim();
   if (explicitAdc && fs.existsSync(explicitAdc)) {
     return true;
   }
 
+  // The SDK's explicit Vertex opt-in also supports an ADC chain with no local file.
+  if (envSource.GOOGLE_GENAI_USE_VERTEXAI?.trim().toLowerCase() === 'true') {
+    return true;
+  }
+
   const homeDir = envSource.HOME?.trim() || os.homedir();
-  if (!homeDir) return false;
-  const defaultAdcPath = path.join(
-    homeDir,
-    '.config',
-    'gcloud',
-    'application_default_credentials.json',
-  );
-  return fs.existsSync(defaultAdcPath);
+  const configDir = envSource.CLOUDSDK_CONFIG?.trim()
+    || (process.platform === 'win32'
+      ? (envSource.APPDATA && path.join(envSource.APPDATA, 'gcloud'))
+      : (homeDir && path.join(homeDir, '.config', 'gcloud')));
+  return Boolean(configDir && fs.existsSync(path.join(configDir, 'application_default_credentials.json')));
 }
 
 export function eligibleSlotsForProviderKind(kind: ProviderKind): TaskModelSlot[] {
@@ -876,15 +879,34 @@ export class ModelRouter implements ManageableModelRouter {
   async embedTexts(
     texts: string[],
     opts?: { isQuery?: boolean },
-  ): Promise<{ vectors: number[][]; modelId: string }> {
+  ): Promise<{ vectors: number[][]; modelId: string; embeddingSpaceId: string }> {
     const target = await this.resolveSlotTarget('embedding');
     if (!target) {
       throw new ModelNotConfiguredError('embedding');
     }
 
-    if (texts.length === 0) {
-      return { vectors: [], modelId: target.modelId };
-    }
+    const modelId = target.modelId;
+    const envEndpoint = {
+      gemini_api: process.env.GOOGLE_GEMINI_BASE_URL,
+      vertex_adc: process.env.GOOGLE_VERTEX_BASE_URL,
+      openai_compatible: process.env.OPENAI_BASE_URL,
+      codex_cli: undefined,
+    }[target.providerKind]?.trim();
+    const vertexProject = target.providerKind === 'vertex_adc'
+      ? target.extraConfig.project || this.envSource.GOOGLE_CLOUD_PROJECT || this.envSource.GCLOUD_PROJECT
+      : undefined;
+    const vertexLocation = target.providerKind === 'vertex_adc'
+      ? target.extraConfig.location || this.envSource.GOOGLE_CLOUD_LOCATION || 'us-central1'
+      : undefined;
+    const embeddingSpaceId = crypto.createHash('sha256').update(JSON.stringify([
+      target.providerKind,
+      target.providerId,
+      target.baseUrl || envEndpoint,
+      vertexProject?.trim(),
+      vertexLocation?.trim(),
+      modelId,
+    ])).digest('hex');
+    if (texts.length === 0) return { vectors: [], modelId, embeddingSpaceId };
 
     if (target.providerKind === 'gemini_api' || target.providerKind === 'vertex_adc') {
       const adapter = new GeminiProviderAdapter({
@@ -898,7 +920,7 @@ export class ModelRouter implements ManageableModelRouter {
         env: this.envSource,
       });
       const vectors = await adapter.embedTexts(target.modelId, texts, opts);
-      return { vectors, modelId: target.modelId };
+      return { vectors, modelId, embeddingSpaceId };
     }
 
     if (target.providerKind === 'openai_compatible') {
@@ -908,7 +930,7 @@ export class ModelRouter implements ManageableModelRouter {
         headers: target.extraConfig.headers,
       });
       const vectors = await adapter.embedTexts(target.modelId, texts);
-      return { vectors, modelId: target.modelId };
+      return { vectors, modelId, embeddingSpaceId };
     }
 
     throw new ModelNotConfiguredError(

@@ -846,7 +846,10 @@ test.describe('Tier 4 Real-World Researcher Journeys — Clinical, Urban, Mobili
     expect(bundle.version).toBe('1.0');
     expect(bundle.project.id).toBe(projectId);
     expect(bundle.sources).toHaveLength(2);
-    expect(bundle.ontologyPool.lenses).toHaveLength(3);
+    const { lenses } = bundle.ontologyPool;
+    expect(lenses.filter((lens) => lens.origin === 'agent')).toHaveLength(3);
+    expect(lenses.find((lens) => lens.origin === 'user')?.entityTypes.map((type) => type.id))
+      .toContain(newCustomTypeId);
     expect(
       bundle.ontologyPool.entityTypes.some((et) => et.id === newCustomTypeId),
     ).toBe(true);

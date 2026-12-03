@@ -38,6 +38,7 @@ export const EpistemicAuditorInputSchema = z.object({
   prompt: z.string().nullable().optional(),
   focusItemId: z.string().nullable().optional(),
   messageId: z.string().nullable().optional(),
+  readOnly: z.boolean().optional(),
 });
 export type EpistemicAuditorInput = z.infer<typeof EpistemicAuditorInputSchema>;
 

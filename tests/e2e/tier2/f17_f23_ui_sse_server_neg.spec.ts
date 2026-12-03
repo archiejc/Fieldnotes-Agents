@@ -674,25 +674,22 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
     }
 
     const dossier = getGraphDossier(page);
-    const sliceExpandBtns = dossier.locator('button[aria-expanded="false"]');
-    const btnCount = await sliceExpandBtns.count();
-    for (let i = 0; i < btnCount; i++) {
-      await sliceExpandBtns.nth(i).click();
-    }
-
+    const audioEvidence = dossier
+      .locator('button[aria-expanded]')
+      .filter({ hasText: 'Audible 10-second dusk relay click failing to latch' });
+    await audioEvidence.click();
+    await expect(audioEvidence).toHaveAttribute('aria-expanded', 'true');
     const playAudioBtn = dossier
       .getByRole('button', { name: /Play audio clip|播放/i })
       .first();
-    if (await playAudioBtn.isVisible().catch(() => false)) {
-      await playAudioBtn.click();
-      await expect(
-        dossier.getByRole('button', { name: /Pause audio clip|暂停/i }).first(),
-      ).toBeVisible();
-      await dossier
-        .getByRole('button', { name: /Pause audio clip|暂停/i })
-        .first()
-        .click();
-    }
+    await expect(playAudioBtn).toBeVisible();
+    await playAudioBtn.click();
+    const pauseAudioBtn = dossier
+      .getByRole('button', { name: /Pause audio clip|暂停/i })
+      .first();
+    await expect(pauseAudioBtn).toBeVisible();
+    await pauseAudioBtn.click();
+    await expect(playAudioBtn).toBeVisible();
 
     expect(pageErrors).toEqual([]);
   });

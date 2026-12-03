@@ -36,6 +36,7 @@ import { SidekickModelSetupCard } from './SidekickModelSetupCard';
 
 export interface AgentWorkingState {
   prompt: string;
+  promptPersisted?: boolean;
   steps: string[];
   skillChain?: string[];
   activeStepIdx: number;
@@ -893,9 +894,11 @@ export function AgentRail({
 
                     {workingState && (
                       <>
-                        <div className="rounded-2xl px-3.5 py-2.5 text-[12.5px] leading-relaxed bg-[var(--accent)] text-white ml-12 shadow-xs">
-                          <p>{workingState.prompt}</p>
-                        </div>
+                        {!workingState.promptPersisted && (
+                          <div className="rounded-2xl px-3.5 py-2.5 text-[12.5px] leading-relaxed bg-[var(--accent)] text-white ml-12 shadow-xs">
+                            <p>{workingState.prompt}</p>
+                          </div>
+                        )}
 
                         <div
                           role="status"

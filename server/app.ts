@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import type { Server as HttpServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, {
@@ -17,6 +18,7 @@ import {
 } from './db/client';
 import { seedCase04IfEmpty } from './db/seedCase04';
 import {
+  hydrateWorkspaceState,
   LensNotFoundError,
   ProjectNotFoundError,
 } from './db/workspaceHydrator';
@@ -47,6 +49,7 @@ import {
 } from './skills/registry';
 import { ModelNotConfiguredError } from './skills/types';
 import {
+  BlobDeletionError,
   BlobNotFoundError,
   BlobPathTraversalError,
   createBlobStorage,
@@ -59,6 +62,16 @@ const prodBuildCache = new Map<string, Promise<string>>();
 
 const STATIC_ASSET_EXT_RE =
   /\.(?:js|mjs|cjs|css|map|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|eot|wasm|mp3|wav|ogg|m4a|mp4|webm|pdf)$/i;
+
+// Vite replaces its default deny list when server.fs.deny is configured.
+const VITE_FS_DENY = [
+  '.env',
+  '.env.*',
+  '*.{crt,pem,key,p12,pfx,cer,der}',
+  '.npmrc',
+  '.yarnrc.yml',
+  '**/.git/**',
+];
 
 export type AppServeMode = 'development' | 'production' | 'api_only';
 
@@ -77,6 +90,7 @@ export interface CreateAppOptions {
   enableEnvFallback?: boolean;
   seedOnBoot?: boolean;
   enableFrontend?: boolean;
+  httpServer?: HttpServer;
   mode?: AppServeMode;
   distDir?: string;
   skillRegistry?: SkillRegistry;
@@ -97,6 +111,7 @@ export interface AppInstance {
     secretKeyPath: string;
     scratchDir: string;
   };
+  closeFrontend(): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -163,12 +178,28 @@ const FORBIDDEN_PROTO_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 
-export function sanitizeJsonWellFormedUtf16(value: unknown): unknown {
+const MAX_JSON_NESTING = 64;
+
+function validateJsonString(value: string): string {
+  if (value.includes('\0')) {
+    throw new HttpRequestError(
+      400,
+      'BAD_REQUEST',
+      'Null bytes (\\u0000) are not allowed in JSON payloads.',
+    );
+  }
+  return sanitizeWellFormedUtf16(value);
+}
+
+export function sanitizeJsonWellFormedUtf16(value: unknown, depth = 0): unknown {
+  if (depth > MAX_JSON_NESTING) {
+    throw new HttpRequestError(400, 'BAD_REQUEST', 'JSON payload is nested too deeply.');
+  }
   if (typeof value === 'string') {
-    return sanitizeWellFormedUtf16(value);
+    return validateJsonString(value);
   }
   if (Array.isArray(value)) {
-    return value.map(sanitizeJsonWellFormedUtf16);
+    return value.map((item) => sanitizeJsonWellFormedUtf16(item, depth + 1));
   }
   if (
     typeof value === 'object' &&
@@ -178,12 +209,12 @@ export function sanitizeJsonWellFormedUtf16(value: unknown): unknown {
   ) {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
-      const cleanKey = sanitizeWellFormedUtf16(k);
+      const cleanKey = validateJsonString(k);
       if (FORBIDDEN_PROTO_KEYS.has(cleanKey)) {
         continue;
       }
       Object.defineProperty(out, cleanKey, {
-        value: sanitizeJsonWellFormedUtf16(v),
+        value: sanitizeJsonWellFormedUtf16(v, depth + 1),
         enumerable: true,
         writable: true,
         configurable: true,
@@ -192,6 +223,21 @@ export function sanitizeJsonWellFormedUtf16(value: unknown): unknown {
     return out;
   }
   return value;
+}
+
+function allowsBrowserOrigin(req: Request): boolean {
+  const fetchSite = req.get('sec-fetch-site');
+  if (fetchSite === 'same-origin') return true;
+  if (fetchSite === 'cross-site' || fetchSite === 'same-site') return false;
+
+  const origin = req.get('origin');
+  if (!origin) return true;
+  try {
+    const requestOrigin = new URL(`${req.protocol}://${req.get('host')}`).origin;
+    return new URL(origin).origin === requestOrigin;
+  } catch {
+    return false;
+  }
 }
 
 async function ensureProductionDistBuilt(outDir: string): Promise<string> {
@@ -304,8 +350,17 @@ export async function createApp(
   let viteServer: ViteDevServer | null = null;
 
   try {
-    if (options.seedOnBoot !== false) {
-      await seedCase04IfEmpty(dbCtx.db);
+    const seed = options.seedOnBoot === false ? null : await seedCase04IfEmpty(dbCtx.db);
+
+    if (dbCtx.storageMode === 'pglite') {
+      // Requests share the embedded session. Prepare the switch without
+      // changing project state, and warm hydration for the bounded new example.
+      await dbCtx.execRaw('SELECT fn_switch_project_lens(NULL::text, NULL::text)');
+      if (seed?.seeded) {
+        await hydrateWorkspaceState(dbCtx.db, seed.projectId);
+      } else {
+        await dbCtx.execRaw('SELECT fn_hydrate_project_snapshot(NULL::text)');
+      }
     }
 
     const rawS3Endpoint = env.S3_ENDPOINT?.trim() ?? '';
@@ -362,7 +417,19 @@ export async function createApp(
   const app = express();
   app.disable('x-powered-by');
 
-  // 1. Inline CORS middleware (zero external cors dependency)
+  // 1. The frontend and API share an origin. Native HTTP clients need no Origin header.
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    res.vary('Origin');
+    res.vary('Sec-Fetch-Site');
+    if (!allowsBrowserOrigin(req)) {
+      next(
+        new HttpRequestError(403, 'ORIGIN_NOT_ALLOWED', 'Cross-origin API requests are not allowed.'),
+      );
+      return;
+    }
+    next();
+  });
+
   app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader(
@@ -434,15 +501,6 @@ export async function createApp(
   );
   app.use('/api', (req: Request, res: Response, next: NextFunction) => {
     if (req.body !== undefined) {
-      if (containsNullByte(req.body)) {
-        res.status(400).json({
-          errorCode: 'BAD_REQUEST',
-          code: 'BAD_REQUEST',
-          error: 'Null bytes (\\u0000) are not allowed in JSON payloads.',
-          message: 'Null bytes (\\u0000) are not allowed in JSON payloads.',
-        });
-        return;
-      }
       req.body = sanitizeJsonWellFormedUtf16(req.body);
     }
     next();
@@ -536,8 +594,8 @@ export async function createApp(
         return;
       }
 
-      if (err instanceof BlobNotFoundError) {
-        res.status(404).json({
+      if (err instanceof BlobNotFoundError || err instanceof BlobDeletionError) {
+        res.status(err.statusCode).json({
           errorCode: err.code,
           code: err.code,
           error: err.message,
@@ -665,17 +723,29 @@ export async function createApp(
         res.sendFile(path.join(activeDistDir, 'index.html'));
       });
     } else if (resolvedMode === 'development') {
-      const { createServer: createViteServer } = await import('vite');
-      const disableHmr = env.DISABLE_HMR === 'true';
+      const { createServer: createViteServer, normalizePath } = await import('vite');
+      const disableHmr = env.DISABLE_HMR === 'true' || !options.httpServer;
+      const privateDirectories = [baseDataDir, blobsDir, scratchDir];
+      if (!isPgliteVirtualUri(pgDataDir)) privateDirectories.push(pgDataDir);
+      const privatePatterns = privateDirectories.map((dir) => `${normalizePath(dir)}/**`);
       viteServer = await createViteServer({
         root: REPO_ROOT,
         appType: 'spa',
         server: {
           middlewareMode: true,
+          fs: {
+            deny: [
+              ...VITE_FS_DENY,
+              ...privatePatterns,
+              normalizePath(secretKeyPath),
+            ],
+          },
           hmr: disableHmr ? false : undefined,
+          // Vite's dev client opens a socket even when hot updates are disabled.
+          ws: options.httpServer ? { server: options.httpServer } : false,
           watch: disableHmr
             ? null
-            : { ignored: ['**/.fieldnotes-data/**', '**/.agents/**'] },
+            : { ignored: ['**/.fieldnotes-data/**', '**/.agents/**', ...privatePatterns] },
         },
       });
       app.use(viteServer.middlewares);
@@ -688,14 +758,17 @@ export async function createApp(
     throw err;
   }
 
+  const closeFrontend = async (): Promise<void> => {
+    const server = viteServer;
+    viteServer = null;
+    await server?.close();
+  };
+
   let closed = false;
   const close = async (): Promise<void> => {
     if (closed) return;
     closed = true;
-    if (viteServer) {
-      await viteServer.close().catch(() => {});
-      viteServer = null;
-    }
+    await closeFrontend().catch(() => {});
     await dbCtx.close();
   };
 
@@ -714,6 +787,7 @@ export async function createApp(
       secretKeyPath,
       scratchDir,
     },
+    closeFrontend,
     close,
   };
 }

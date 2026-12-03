@@ -2167,15 +2167,19 @@ function buildBlueprintD_KgExtractor(ctx: PromptContext): Record<string, unknown
     const isActorType = /actor|person|resident|commuter|operator|team|staff/i.test(
       `${lastEt.id} ${lastEt.name}`,
     );
-    const fifthName = isActorType ? 'Resident Lin' : `${ctx.primaryKeyword} Observation`;
+    const focusedEvidence = ctx.fullText.split(/^Focused Slices Batch\b/m, 2)[1] ?? '';
+    const mentionsResidentLin = isActorType && /\bResident Lin\b/i.test(focusedEvidence);
+    const actorName = mentionsResidentLin ? 'Resident Lin' : 'Field Participant';
+    const fifthName = isActorType ? actorName : `${ctx.primaryKeyword} Observation`;
+    const actorId = mentionsResidentLin ? 'node-lin' : 'node-field-participant';
     entities.push({
-      id: isActorType ? 'node-lin' : 'node-custom-instance',
+      id: isActorType ? actorId : 'node-custom-instance',
       mentionTempId: 'ent-5',
       tempId: 'ent-5',
       surfaceName: fifthName,
       canonicalName: fifthName,
       name: fifthName,
-      aliases: isActorType ? ['Commuter Lin', 'Night Pedestrians'] : [ctx.primaryKeyword],
+      aliases: isActorType ? [] : [ctx.primaryKeyword],
       entityTypeId: lastEt.id,
       primaryTypeId: lastEt.id,
       typeId: lastEt.id,
@@ -2187,7 +2191,7 @@ function buildBlueprintD_KgExtractor(ctx: PromptContext): Record<string, unknown
       sourceIds: [src1],
       locator: '00:05–00:11',
       excerpt: isActorType
-        ? 'Resident Lin detours from dark East Alley threshold toward lit South Street.'
+        ? `${actorName} appears in the focused field observations.`
         : `Direct field observation of ${ctx.primaryKeyword} linked to nocturnal darkness.`,
       rationale: 'Grounded instance extracted for active target entity dimension.',
       description: `Grounded field instance for ${fifthName}.`,
@@ -2372,12 +2376,15 @@ function buildBlueprintE_EpistemicAuditor(ctx: PromptContext): Record<string, un
   };
 
   const focusedSliceIds: string[] = [];
+  const firstSliceBySource = new Map<string, string>();
   const focusedSecMatch = /Focused Empirical Slices\s*\(\d+\):\n([\s\S]*)$/.exec(ctx.fullText);
   if (focusedSecMatch) {
-    const fRx = /^-\s*\[([^\]]+)\]/gm;
+    const fRx = /^-\s*\[([^\]]+)\](?: \(source=([^\s)]+))?/gm;
     let m: RegExpExecArray | null;
     while ((m = fRx.exec(focusedSecMatch[1])) !== null) {
-      focusedSliceIds.push(m[1].trim());
+      const sliceId = m[1].trim();
+      focusedSliceIds.push(sliceId);
+      if (m[2] && !firstSliceBySource.has(m[2])) firstSliceBySource.set(m[2], sliceId);
     }
   }
 
@@ -2386,6 +2393,9 @@ function buildBlueprintE_EpistemicAuditor(ctx: PromptContext): Record<string, un
   const n2 = ctx.nodeIds[2] ?? n0;
   const sls =
     focusedSliceIds.length > 0 ? focusedSliceIds.slice(0, 2) : ctx.sliceIds.slice(0, 2);
+  const tensionSliceIds = firstSliceBySource.size > 0
+    ? [...firstSliceBySource.values()].slice(0, 2)
+    : sls;
   const srcs = ctx.sourceIds.slice(0, 2);
 
   const defaultTensionRel =
@@ -2405,7 +2415,7 @@ function buildBlueprintE_EpistemicAuditor(ctx: PromptContext): Record<string, un
     defaultTensionRel,
   );
   let tensionKey: string | undefined;
-  if (tensionPicked) {
+  if (tensionPicked && tensionSliceIds.length === 2) {
     tensionKey = `${tensionPicked.fromNodeId}|${tensionPicked.relationTypeId}|${tensionPicked.toNodeId}`;
     inferredList.push({
       id: 'REL-AUD-TENSION-1',
@@ -2413,7 +2423,7 @@ function buildBlueprintE_EpistemicAuditor(ctx: PromptContext): Record<string, un
       fromNodeId: tensionPicked.fromNodeId,
       toNodeId: tensionPicked.toNodeId,
       sourceIds: srcs,
-      sliceIds: sls,
+      sliceIds: tensionSliceIds,
       evidenceNote: 'Daytime ticket closure log conflicts with nighttime field darkness evidence.',
       confidence: 0.93,
       status: 'suggested',
@@ -2601,6 +2611,29 @@ function resolveTargetNodesFromCommand(
   };
 }
 
+function findCompatibleGovernanceRelation(
+  prompt: string,
+  fromNodeId: string,
+  toNodeId: string,
+): string | null {
+  const nodeRosterHead = /^Surviving Canonical Nodes[ \t]*\(\d+\):\n/m.exec(prompt);
+  if (!nodeRosterHead) return null;
+  const nodeRoster = prompt.slice(nodeRosterHead.index + nodeRosterHead[0].length).split('\n\n', 1)[0];
+  const nodeTypes = new Map<string, string>();
+  for (const [, id, type] of nodeRoster.matchAll(/^-\s*\[([^\]]+)\].*\(type=([^\s,)]+)/gm)) {
+    nodeTypes.set(id, type);
+  }
+  const fromType = nodeTypes.get(fromNodeId);
+  const toType = nodeTypes.get(toNodeId);
+  if (!fromType || !toType) return null;
+
+  const relations = /^Shared Relation Types:[ \t]*([^\n]*)/m.exec(prompt)?.[1] ?? '';
+  for (const [, id, domain, range] of relations.matchAll(/([^\s,]+):"[^"\n]*"\s*\(([^\s]+)->([^\s)]+)\)/g)) {
+    if (domain === fromType && range === toType) return id;
+  }
+  return null;
+}
+
 function buildBlueprintF_GraphCurator(ctx: PromptContext): Record<string, unknown> {
   const cmdMatch = /^[ \t]*Researcher Command\s*:\s*(.+)$/im.exec(ctx.fullText);
   const instrMatch = /^[ \t]*Instruction\s*:\s*(.+)$/im.exec(ctx.fullText);
@@ -2665,7 +2698,7 @@ function buildBlueprintF_GraphCurator(ctx: PromptContext): Record<string, unknow
       commandText,
     );
 
-  const needsClarification =
+  const targetNeedsClarification =
     hasMissingExplicitEdge || hasMissingExplicitNode || hasProseAmbiguousOrMissing;
 
   const targetEdgeId =
@@ -2763,10 +2796,17 @@ function buildBlueprintF_GraphCurator(ctx: PromptContext): Record<string, unknow
     commandText,
     /\b(?:RT-[A-Za-z0-9_-]+|rt-[A-Za-z0-9_-]+)\b/g,
   )[0];
-  const addEdgeRelType =
-    overrideKind === 'add_edge'
-      ? (explicitRelInCmd ?? ctx.relationTypeIds[0] ?? 'RT-LOCATED')
-      : null;
+  const explicitRelInHint = typeof explicitHintObj?.relationTypeId === 'string'
+    ? explicitHintObj.relationTypeId.trim() || null
+    : null;
+  const addEdgeRelType = overrideKind === 'add_edge'
+    ? explicitRelInHint ?? explicitRelInCmd ?? (hasStructuredInventory
+      ? findCompatibleGovernanceRelation(ctx.fullText, primaryNodeId, secondaryNodeId)
+      : ctx.relationTypeIds[0] ?? 'RT-LOCATED')
+    : null;
+  const citedSlices = overrideKind === 'add_edge'
+    ? extractRegexMatches(commandText, /\b(?:SLC-|slc-|slice-|slc_)[A-Za-z0-9_-]+\b/g)
+    : [];
 
   const targetNodeVal =
     overrideKind === 'merge_node' ||
@@ -2802,7 +2842,7 @@ function buildBlueprintF_GraphCurator(ctx: PromptContext): Record<string, unknow
         ? `Researcher-curated relation: ${commandText.slice(0, 100)}`
         : null,
     judgmentReason: null,
-    sliceIds: overrideKind === 'add_edge' ? ctx.sliceIds.slice(0, 1) : null,
+    sliceIds: citedSlices.length > 0 ? citedSlices : null,
     // Legacy *Id properties for standalone helper/unit schemas:
     targetNodeId: targetNodeVal,
     sourceNodeId: overrideKind === 'merge_node' ? primaryNodeId : null,
@@ -2823,9 +2863,10 @@ function buildBlueprintF_GraphCurator(ctx: PromptContext): Record<string, unknow
     reason: `Applied researcher governance instruction: ${commandText.slice(0, 120)}`,
   };
 
-  if (needsClarification) {
-    const clarifyMsg =
-      'Could not find the specified node or relation in the active knowledge graph; please clarify the exact target.';
+  if (targetNeedsClarification || (overrideKind === 'add_edge' && !addEdgeRelType)) {
+    const clarifyMsg = targetNeedsClarification
+      ? 'Could not find the specified node or relation in the active knowledge graph; please clarify the exact target.'
+      : 'Which relation type should connect these two entities?';
     return {
       ...singleOp,
       needsClarification: true,

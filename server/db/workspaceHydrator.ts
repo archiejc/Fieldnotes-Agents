@@ -29,7 +29,7 @@ import type {
   UserGraphOverrideRecord,
 } from '../../src/domain/apiTypes';
 import type { StudioState } from '../../src/domain/workspace';
-import type { BlobStorageAdapter } from '../storage/blobStorage';
+import { BlobDeletionError, type BlobStorageAdapter } from '../storage/blobStorage';
 import type { AppDatabase } from './client';
 import * as schema from './schema';
 
@@ -282,7 +282,8 @@ export function applyUserGraphOverrides(
     `${fromId}|${relTypeId}|${toId}`;
 
   // Steps 4, 5, 6: Apply chronological `delete_edge`, `add_edge`, and `set_edge_nature` rules
-  for (const ov of activeOverrides) {
+  const selectedEdgeOrder = new Map<string, number>();
+  for (const [order, ov] of activeOverrides.entries()) {
     if (ov.overrideKind === 'delete_edge') {
       const explicitSemanticKey =
         ov.fromNodeId && ov.relationTypeId && ov.toNodeId
@@ -356,6 +357,7 @@ export function applyUserGraphOverrides(
       }
 
       workingRelations.push(addedTriple);
+      selectedEdgeOrder.set(manualEdgeId, order);
     } else if (ov.overrideKind === 'set_edge_nature') {
       const nextNature: EdgeNature = ov.payload?.edgeNature ?? 'observed';
       const targetSemanticKey =
@@ -377,6 +379,7 @@ export function applyUserGraphOverrides(
         if (!matchesId && !matchesSemantic) {
           return r;
         }
+        if (matchesId) selectedEdgeOrder.set(r.id, order);
 
         if (nextNature === 'observed') {
           promotedEndpoints.add(r.fromNodeId);
@@ -446,6 +449,9 @@ export function applyUserGraphOverrides(
     }
 
     const sortedWinners = [...group].sort((a, b) => {
+      // Keep the latest explicitly governed edge ID when semantic matches share its lock.
+      const selectedOrder = (selectedEdgeOrder.get(b.id) ?? -1) - (selectedEdgeOrder.get(a.id) ?? -1);
+      if (selectedOrder !== 0) return selectedOrder;
       const aUser = a.__userManaged ? 1 : 0;
       const bUser = b.__userManaged ? 1 : 0;
       if (bUser !== aUser) return bUser - aUser;
@@ -663,8 +669,8 @@ function hydrateSourceFromRow(
   const keyframes: VideoKeyframe[] = [];
 
   for (const anc of anchors) {
-    if (anc.anchorKind === 'image_region') {
-      const bbox = anc.bboxJson ?? { x: 0, y: 0, w: 100, h: 100 };
+    if (anc.anchorKind === 'image_region' && anc.bboxJson) {
+      const bbox = anc.bboxJson;
       regions.push({
         id: anc.id,
         label: anc.locator,
@@ -674,14 +680,14 @@ function hydrateSourceFromRow(
         h: bbox.h,
         caption: anc.rawText,
       });
-    } else if (anc.anchorKind === 'video_keyframe') {
+    } else if (anc.anchorKind === 'video_keyframe' && anc.startSec !== null) {
       const scene =
         typeof anc.structuredPayloadJson?.scene === 'string' && anc.structuredPayloadJson.scene
           ? anc.structuredPayloadJson.scene
-          : 'alley-approach';
+          : anc.locator;
       keyframes.push({
         id: anc.id,
-        timestampSec: anc.startSec ?? 0,
+        timestampSec: anc.startSec,
         locator: anc.locator,
         caption: anc.rawText,
         scene,
@@ -1073,6 +1079,7 @@ function assembleStudioStateFromSnapshotRow(
       isStagedPreset: false,
       presetId: null,
       embedding: null,
+      embeddingSpaceId: null,
       sortOrder: 0,
       createdAt: new Date(0),
       updatedAt: new Date(0),
@@ -1437,8 +1444,8 @@ export async function hydrateWorkspaceState(
 }
 
 /**
- * `<10ms` zero-LLM ontology lens projection over `lens_type_memberships`.
- * Executes via cached-plan `fn_switch_project_lens` (`~3.5ms` single MVCC round-trip).
+ * Projects a saved lens over `lens_type_memberships` without a model call.
+ * The database updates the active lens and hydrates the workspace in one round trip.
  */
 export async function switchProjectLens(
   db: AppDatabase,
@@ -1755,6 +1762,10 @@ function slugifyProjectId(title: string): string {
   return `proj-${base || 'untitled'}-${rand}`;
 }
 
+async function lockProjectLifecycle(db: AppDatabase): Promise<void> {
+  await db.execute(sql`SELECT pg_advisory_xact_lock(hashtext('fieldnotes:project-lifecycle'))`);
+}
+
 /**
  * Creates a clean blank research project starting on Stage 01 (`sources`)
  * with `ontologyColdStart: true` and activates it immediately.
@@ -1771,6 +1782,7 @@ export async function createBlankProject(
   let insertedRow!: typeof schema.projects.$inferSelect;
 
   await db.transaction(async (tx) => {
+    await lockProjectLifecycle(tx);
     await tx.update(schema.projects).set({ isActive: false });
     const [created] = await tx
       .insert(schema.projects)
@@ -1825,16 +1837,14 @@ export async function activateProject(
   db: AppDatabase,
   projectId: string,
 ): Promise<{ activeProjectId: string; workspace: StudioState }> {
-  const existing = await db
-    .select({ id: schema.projects.id })
-    .from(schema.projects)
-    .where(eq(schema.projects.id, projectId));
-
-  if (existing.length === 0) {
-    throw new ProjectNotFoundError(projectId);
-  }
-
   await db.transaction(async (tx) => {
+    await lockProjectLifecycle(tx);
+    const [existing] = await tx
+      .select({ id: schema.projects.id })
+      .from(schema.projects)
+      .where(eq(schema.projects.id, projectId));
+    if (!existing) throw new ProjectNotFoundError(projectId);
+
     await tx.update(schema.projects).set({ isActive: false });
     await tx
       .update(schema.projects)
@@ -1856,46 +1866,51 @@ export async function deleteProject(
   blobStorage: BlobStorageAdapter,
   projectId: string,
 ): Promise<{ ok: true; activeProjectId: string; workspace: StudioState }> {
-  const existing = await db
-    .select({ id: schema.projects.id })
-    .from(schema.projects)
-    .where(eq(schema.projects.id, projectId));
+  return db.transaction(async (tx) => {
+    await lockProjectLifecycle(tx);
+    const [deleted] = await tx
+      .delete(schema.projects)
+      .where(eq(schema.projects.id, projectId))
+      .returning({ id: schema.projects.id });
+    if (!deleted) throw new ProjectNotFoundError(projectId);
 
-  if (existing.length === 0) {
-    throw new ProjectNotFoundError(projectId);
-  }
+    const [nextProject] = await tx
+      .select({ id: schema.projects.id, isActive: schema.projects.isActive })
+      .from(schema.projects)
+      .orderBy(desc(schema.projects.isActive), desc(schema.projects.updatedAt), asc(schema.projects.id))
+      .limit(1);
 
-  await db.delete(schema.projects).where(eq(schema.projects.id, projectId));
-  await blobStorage.deleteProjectBlobs(projectId);
+    let workspace: StudioState;
+    let activeProjectId: string;
+    if (nextProject) {
+      activeProjectId = nextProject.id;
+      if (!nextProject.isActive) {
+        await tx
+          .update(schema.projects)
+          .set({ isActive: true, updatedAt: new Date() })
+          .where(eq(schema.projects.id, activeProjectId));
+      }
+      workspace = await hydrateWorkspaceState(tx, activeProjectId);
+    } else {
+      const fallback = await createBlankProject(tx, { title: 'Untitled Research Project' });
+      activeProjectId = fallback.project.id;
+      workspace = fallback.workspace;
+    }
 
-  const remaining = await db
-    .select()
-    .from(schema.projects)
-    .orderBy(desc(schema.projects.isActive), desc(schema.projects.updatedAt), asc(schema.projects.id));
-
-  if (remaining.length === 0) {
-    const fallback = await createBlankProject(db, { title: 'Untitled Research Project' });
+    // A failed or partial blob purge leaves the project ID available for retry.
+    // Both storage adapters make deletion of already removed blobs idempotent.
+    try {
+      await blobStorage.deleteProjectBlobs(projectId);
+    } catch (err) {
+      if (err instanceof BlobDeletionError) throw err;
+      throw new BlobDeletionError(projectId, { cause: err });
+    }
     return {
-      ok: true,
-      activeProjectId: fallback.project.id,
-      workspace: fallback.workspace,
+      ok: true as const,
+      activeProjectId,
+      workspace,
     };
-  }
-
-  const nextTarget = remaining[0]!;
-  if (!nextTarget.isActive) {
-    await db
-      .update(schema.projects)
-      .set({ isActive: true, updatedAt: new Date() })
-      .where(eq(schema.projects.id, nextTarget.id));
-  }
-
-  const workspace = await hydrateWorkspaceState(db, nextTarget.id);
-  return {
-    ok: true,
-    activeProjectId: nextTarget.id,
-    workspace,
-  };
+  });
 }
 
 /**

@@ -1,5 +1,6 @@
 import path from 'node:path';
-import { and, eq } from 'drizzle-orm';
+import { crc32 } from 'node:zlib';
+import { and, eq, sql } from 'drizzle-orm';
 import {
   Router,
   type NextFunction,
@@ -132,7 +133,43 @@ const EXPLICITLY_BLOCKED_MIMES: ReadonlySet<string> = new Set([
   'application/javascript',
   'text/javascript',
   'text/html',
+  'application/xhtml+xml',
+  'image/svg+xml',
+  'application/xml',
+  'text/xml',
+  'application/ecmascript',
+  'text/ecmascript',
   'application/wasm',
+]);
+
+const SUPPORTED_UPLOAD_MIMES: ReadonlySet<string> = new Set([
+  'application/pdf',
+  'application/markdown',
+  'text/plain',
+  'text/markdown',
+  'text/x-markdown',
+  'text/csv',
+  'text/tab-separated-values',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/wave',
+  'audio/mp4',
+  'audio/x-m4a',
+  'audio/ogg',
+  'audio/flac',
+  'audio/x-flac',
+  'audio/aac',
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'image/bmp',
+  'image/x-ms-bmp',
+  'video/mp4',
+  'video/quicktime',
+  'video/webm',
 ]);
 
 const VALID_MODALITIES: ReadonlySet<SourceModality> = new Set([
@@ -275,6 +312,38 @@ function hasExecutableMagicBytes(buf: Buffer): boolean {
   return false;
 }
 
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const PNG_IHDR = 0x49484452;
+const PNG_IDAT = 0x49444154;
+const PNG_IEND = 0x49454e44;
+
+function isCompletePng(buffer: Buffer): boolean {
+  if (
+    buffer.length < 33 ||
+    !buffer.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE) ||
+    buffer.readUInt32BE(8) !== 13 ||
+    buffer.readUInt32BE(12) !== PNG_IHDR ||
+    buffer.readUInt32BE(16) === 0 ||
+    buffer.readUInt32BE(20) === 0
+  ) return false;
+
+  let offset = PNG_SIGNATURE.length;
+  let hasImageData = false;
+  while (offset + 12 <= buffer.length) {
+    const chunkLength = buffer.readUInt32BE(offset);
+    const chunkType = buffer.readUInt32BE(offset + 4);
+    const checksumOffset = offset + 8 + chunkLength;
+    if (checksumOffset + 4 > buffer.length) return false;
+    if (crc32(buffer.subarray(offset + 4, checksumOffset)) !== buffer.readUInt32BE(checksumOffset)) {
+      return false;
+    }
+    if (chunkType === PNG_IDAT && chunkLength > 0) hasImageData = true;
+    if (chunkType === PNG_IEND) return hasImageData && chunkLength === 0;
+    offset = checksumOffset + 4;
+  }
+  return false;
+}
+
 function detectKnownMediaMagicMime(buf: Buffer): string | null {
   if (buf.byteLength >= 5 && buf.subarray(0, 5).toString('ascii') === '%PDF-') {
     return 'application/pdf';
@@ -286,13 +355,7 @@ function detectKnownMediaMagicMime(buf: Buffer): string | null {
   ) {
     return 'audio/wav';
   }
-  if (
-    buf.byteLength >= 8 &&
-    buf[0] === 0x89 &&
-    buf[1] === 0x50 &&
-    buf[2] === 0x4e &&
-    buf[3] === 0x47
-  ) {
+  if (buf.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
     return 'image/png';
   }
   if (buf.byteLength >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
@@ -338,25 +401,7 @@ function detectKnownMediaMagicMime(buf: Buffer): string | null {
 }
 
 function isSupportedDeclaredMime(mime: string): boolean {
-  const clean = mime.split(';')[0].trim().toLowerCase();
-  if (!clean || EXPLICITLY_BLOCKED_MIMES.has(clean)) {
-    return false;
-  }
-  if (
-    clean === 'application/pdf' ||
-    clean === 'text/plain' ||
-    clean === 'text/markdown' ||
-    clean === 'application/markdown' ||
-    clean === 'text/csv' ||
-    clean === 'text/tab-separated-values'
-  ) {
-    return true;
-  }
-  return (
-    clean.startsWith('audio/') ||
-    clean.startsWith('image/') ||
-    clean.startsWith('video/')
-  );
+  return SUPPORTED_UPLOAD_MIMES.has(mime.split(';')[0].trim().toLowerCase());
 }
 
 function defaultExtensionForMime(mime: string): string {
@@ -421,10 +466,16 @@ function validateAndNormalizeUploadedFile(file: Express.Multer.File): {
   }
 
   const magicMime = detectKnownMediaMagicMime(file.buffer);
+  if (
+    (ext === '.png' || rawMime === 'image/png' || magicMime === 'image/png') &&
+    !isCompletePng(file.buffer)
+  ) {
+    throw new HttpRequestError(422, 'INVALID_MEDIA', 'The PNG file is incomplete or corrupted.');
+  }
 
   if (ALLOWED_UPLOAD_EXTENSIONS.has(ext)) {
     const resolvedMime =
-      rawMime && rawMime !== 'application/octet-stream'
+      isSupportedDeclaredMime(rawMime)
         ? rawMime
         : magicMime ?? normalizeMimeType(undefined, rawName);
     return {
@@ -450,6 +501,13 @@ function validateAndNormalizeUploadedFile(file: Express.Multer.File): {
     'UNSUPPORTED_MEDIA_TYPE',
     `Unsupported file format "${ext || rawMime || rawName}". Upload PDF, MP3/WAV, JPG/PNG, MP4, or TXT/MD.`,
   );
+}
+
+function prepareLocalMediaResponse(res: Response, mimeType: string): string {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (isSupportedDeclaredMime(mimeType)) return mimeType;
+  res.setHeader('Content-Disposition', 'attachment');
+  return 'application/octet-stream';
 }
 
 async function assertProjectExists(
@@ -498,6 +556,9 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
     defParamCharset: 'utf8',
     limits: {
       fileSize: MAX_UPLOAD_BYTES,
+      fieldSize: 16 * 1024,
+      fields: 8,
+      parts: 10,
     },
   });
 
@@ -794,7 +855,6 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
     '/projects/:projectId/curation',
     asyncHandler(async (req, res) => {
       const { projectId } = req.params;
-      const project = await assertProjectExists(db, projectId);
 
       if (!isPlainObject(req.body)) {
         throw new HttpRequestError(
@@ -805,149 +865,170 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
       }
 
       const patch = validateCurationPatchBody(req.body);
-      let nextState: StudioState = await hydrateWorkspaceState(db, projectId);
-      const sourceIdsInProject = new Set(nextState.sources.map((s) => s.id));
-      const sliceIdsInProject = new Set(nextState.slices.map((s) => s.id));
-
-      if (patch.resetFilters === true) {
-        nextState = resetCurateFilters(nextState);
-      }
-
-      if (typeof patch.focusAll === 'boolean') {
-        nextState = focusAllSources(nextState, patch.focusAll);
-      }
-
-      if (typeof patch.toggleSourceId === 'string') {
-        if (sourceIdsInProject.has(patch.toggleSourceId)) {
-          nextState = toggleSourceInclusion(nextState, patch.toggleSourceId);
-        }
-      }
-
-      if (
-        patch.setSourceIncluded &&
-        isPlainObject(patch.setSourceIncluded) &&
-        typeof patch.setSourceIncluded.sourceId === 'string' &&
-        typeof patch.setSourceIncluded.included === 'boolean'
-      ) {
-        const targetSrc = nextState.sources.find(
-          (s) => s.id === patch.setSourceIncluded!.sourceId,
+      const workspace = await db.transaction(async (tx) => {
+        // Serialize curation patches for this project without locking a project
+        // row ahead of source/slice writers that update their project last.
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(hashtext('fieldnotes:curation'), hashtext(${projectId}))`,
         );
-        if (targetSrc && targetSrc.included !== patch.setSourceIncluded.included) {
-          nextState = toggleSourceInclusion(nextState, targetSrc.id);
-        }
-      }
+        const [project] = await tx
+          .select({ uiStateJson: schema.projects.uiStateJson })
+          .from(schema.projects)
+          .where(eq(schema.projects.id, projectId));
+        if (!project) throw new ProjectNotFoundError(projectId);
+        const previousState = await hydrateWorkspaceState(tx, projectId);
+        let nextState: StudioState = previousState;
+        const sourceIdsInProject = new Set(nextState.sources.map((s) => s.id));
+        const sliceIdsInProject = new Set(nextState.slices.map((s) => s.id));
 
-      if (typeof patch.toggleSliceId === 'string') {
-        if (sliceIdsInProject.has(patch.toggleSliceId)) {
-          nextState = toggleSliceFocus(nextState, patch.toggleSliceId);
-        }
-      }
-
-      if (Array.isArray(patch.focusOnlySliceIds)) {
-        const cleanIds = patch.focusOnlySliceIds.filter(
-          (id): id is string => typeof id === 'string',
-        );
-        nextState = applySliceIdsFocus(nextState, cleanIds, 'custom selection');
-      }
-
-      if (Array.isArray(patch.includeSliceIds)) {
-        const cleanIds = patch.includeSliceIds.filter(
-          (id): id is string =>
-            typeof id === 'string' && sliceIdsInProject.has(id),
-        );
-        if (cleanIds.length > 0) {
-          nextState = includeSlicesInFocus(nextState, cleanIds);
-        }
-      }
-
-      const hasFilterPatch =
-        !patch.resetFilters &&
-        (patch.sourceFilterId !== undefined ||
-          patch.modalityFilter !== undefined ||
-          patch.signalFilterId !== undefined ||
-          patch.themeFilter !== undefined);
-
-      if (hasFilterPatch) {
-        if (
-          patch.modalityFilter !== undefined &&
-          patch.modalityFilter !== null &&
-          !VALID_MODALITIES.has(patch.modalityFilter)
-        ) {
-          throw new HttpRequestError(
-            400,
-            'INVALID_MODALITY_FILTER',
-            `Invalid modalityFilter "${formatSafePrimitive(patch.modalityFilter)}".`,
-          );
+        if (patch.resetFilters === true) {
+          nextState = resetCurateFilters(nextState);
         }
 
-        const safeSourceFilterId =
-          patch.sourceFilterId === undefined
-            ? undefined
-            : patch.sourceFilterId === null
-              ? null
-              : sourceIdsInProject.has(patch.sourceFilterId)
-                ? patch.sourceFilterId
-                : undefined;
+        if (typeof patch.focusAll === 'boolean') {
+          nextState = focusAllSources(nextState, patch.focusAll);
+        }
+
+        if (typeof patch.toggleSourceId === 'string') {
+          if (sourceIdsInProject.has(patch.toggleSourceId)) {
+            nextState = toggleSourceInclusion(nextState, patch.toggleSourceId);
+          }
+        }
 
         if (
-          safeSourceFilterId !== undefined ||
-          patch.modalityFilter !== undefined ||
-          patch.signalFilterId !== undefined ||
-          patch.themeFilter !== undefined
+          patch.setSourceIncluded &&
+          isPlainObject(patch.setSourceIncluded) &&
+          typeof patch.setSourceIncluded.sourceId === 'string' &&
+          typeof patch.setSourceIncluded.included === 'boolean'
         ) {
-          nextState = applyCurateFilters(nextState, {
-            ...(safeSourceFilterId !== undefined
-              ? { sourceFilterId: safeSourceFilterId }
-              : {}),
-            ...(patch.modalityFilter !== undefined
-              ? { modalityFilter: patch.modalityFilter }
-              : {}),
-            ...(patch.signalFilterId !== undefined
-              ? { signalFilterId: patch.signalFilterId }
-              : {}),
-            ...(patch.themeFilter !== undefined
-              ? { themeFilter: patch.themeFilter ?? 'all' }
-              : {}),
-          });
-        }
-      }
-
-      if (patch.sourcesSubPage !== undefined) {
-        if (!VALID_SUBPAGES.has(patch.sourcesSubPage)) {
-          throw new HttpRequestError(
-            400,
-            'INVALID_SOURCES_SUBPAGE',
-            `Invalid sourcesSubPage "${formatSafePrimitive(patch.sourcesSubPage)}".`,
+          const targetSrc = nextState.sources.find(
+            (s) => s.id === patch.setSourceIncluded!.sourceId,
           );
+          if (targetSrc && targetSrc.included !== patch.setSourceIncluded.included) {
+            nextState = toggleSourceInclusion(nextState, targetSrc.id);
+          }
         }
-        nextState = {
-          ...nextState,
-          sourcesSubPage: patch.sourcesSubPage,
-        };
-      }
 
-      if (patch.highlightedSliceId !== undefined) {
-        nextState = {
-          ...nextState,
-          highlightedSliceId:
-            patch.highlightedSliceId &&
-            sliceIdsInProject.has(patch.highlightedSliceId)
-              ? patch.highlightedSliceId
-              : null,
-        };
-      }
+        if (typeof patch.toggleSliceId === 'string') {
+          if (sliceIdsInProject.has(patch.toggleSliceId)) {
+            nextState = toggleSliceFocus(nextState, patch.toggleSliceId);
+          }
+        }
 
-      const now = new Date();
-      const prevUi: ProjectUiStateJson = isPlainObject(project.uiStateJson)
-        ? { ...project.uiStateJson }
-        : {};
-      const prevSeq =
-        typeof prevUi.seq === 'number' && Number.isFinite(prevUi.seq)
-          ? prevUi.seq
-          : 1;
+        const hasFilterPatch =
+          !patch.resetFilters &&
+          (patch.sourceFilterId !== undefined ||
+            patch.modalityFilter !== undefined ||
+            patch.signalFilterId !== undefined ||
+            patch.themeFilter !== undefined);
 
-      await db.transaction(async (tx) => {
+        if (hasFilterPatch) {
+          if (
+            patch.modalityFilter !== undefined &&
+            patch.modalityFilter !== null &&
+            !VALID_MODALITIES.has(patch.modalityFilter)
+          ) {
+            throw new HttpRequestError(
+              400,
+              'INVALID_MODALITY_FILTER',
+              `Invalid modalityFilter "${formatSafePrimitive(patch.modalityFilter)}".`,
+            );
+          }
+
+          const safeSourceFilterId =
+            patch.sourceFilterId === undefined
+              ? undefined
+              : patch.sourceFilterId === null
+                ? null
+                : sourceIdsInProject.has(patch.sourceFilterId)
+                  ? patch.sourceFilterId
+                  : undefined;
+
+          if (
+            safeSourceFilterId !== undefined ||
+            patch.modalityFilter !== undefined ||
+            patch.signalFilterId !== undefined ||
+            patch.themeFilter !== undefined
+          ) {
+            nextState = applyCurateFilters(nextState, {
+              ...(safeSourceFilterId !== undefined
+                ? { sourceFilterId: safeSourceFilterId }
+                : {}),
+              ...(patch.modalityFilter !== undefined
+                ? { modalityFilter: patch.modalityFilter }
+                : {}),
+              ...(patch.signalFilterId !== undefined
+                ? { signalFilterId: patch.signalFilterId }
+                : {}),
+              ...(patch.themeFilter !== undefined
+                ? { themeFilter: patch.themeFilter ?? 'all' }
+                : {}),
+            });
+          }
+        }
+
+        // Explicit slice selections take precedence over filter-derived focus.
+        if (Array.isArray(patch.focusOnlySliceIds)) {
+          const focusedState = applySliceIdsFocus(
+            nextState,
+            patch.focusOnlySliceIds,
+            'custom selection',
+          );
+          nextState = hasFilterPatch
+            ? {
+                ...focusedState,
+                activeSliceTheme: nextState.activeSliceTheme,
+                activeThemeSlug: nextState.activeThemeSlug,
+                curateModalityFilter: nextState.curateModalityFilter,
+                curateSignalFilterId: nextState.curateSignalFilterId,
+              }
+            : focusedState;
+        }
+
+        if (Array.isArray(patch.includeSliceIds)) {
+          const cleanIds = patch.includeSliceIds.filter((id) => sliceIdsInProject.has(id));
+          if (cleanIds.length > 0) nextState = includeSlicesInFocus(nextState, cleanIds);
+        }
+
+        if (patch.sourcesSubPage !== undefined) {
+          if (!VALID_SUBPAGES.has(patch.sourcesSubPage)) {
+            throw new HttpRequestError(
+              400,
+              'INVALID_SOURCES_SUBPAGE',
+              `Invalid sourcesSubPage "${formatSafePrimitive(patch.sourcesSubPage)}".`,
+            );
+          }
+          nextState = {
+            ...nextState,
+            sourcesSubPage: patch.sourcesSubPage,
+          };
+        }
+
+        if (patch.highlightedSliceId !== undefined) {
+          nextState = {
+            ...nextState,
+            highlightedSliceId:
+              patch.highlightedSliceId &&
+              sliceIdsInProject.has(patch.highlightedSliceId)
+                ? patch.highlightedSliceId
+                : null,
+          };
+        }
+
+        const now = new Date();
+        const prevUi: ProjectUiStateJson = isPlainObject(project.uiStateJson)
+          ? { ...project.uiStateJson }
+          : {};
+        const prevSeq =
+          typeof prevUi.seq === 'number' && Number.isFinite(prevUi.seq)
+            ? prevUi.seq
+            : 1;
+
+        const previousSliceFocus = new Map(
+          previousState.slices.map((slice) => [slice.id, slice.focused]),
+        );
         for (const sl of nextState.slices) {
+          if (previousSliceFocus.get(sl.id) === sl.focused) continue;
           await tx
             .update(schema.dataSlices)
             .set({ focused: sl.focused, updatedAt: now })
@@ -959,7 +1040,11 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
             );
         }
 
+        const previousSourceInclusion = new Map(
+          previousState.sources.map((source) => [source.id, source.included]),
+        );
         for (const src of nextState.sources) {
+          if (previousSourceInclusion.get(src.id) === src.included) continue;
           await tx
             .update(schema.sources)
             .set({ included: src.included, updatedAt: now })
@@ -992,9 +1077,8 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
             updatedAt: now,
           })
           .where(eq(schema.projects.id, projectId));
+        return hydrateEnrichedWorkspace(tx, projectId);
       });
-
-      const workspace = await hydrateEnrichedWorkspace(db, projectId);
       const payload: WorkspaceResponse = { workspace };
       res.status(200).json(payload);
     }),
@@ -1030,6 +1114,7 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
     const streamTarget = await blobStorage.getBlobStreamUrl(
       projectId,
       sourceRow.blobKey,
+      req.method === 'HEAD' ? 'HEAD' : 'GET',
     );
     if (streamTarget.kind === 'redirect_url') {
       res.redirect(302, streamTarget.presignedUrl);
@@ -1040,7 +1125,7 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
       req,
       res,
       absolutePath: streamTarget.absolutePath,
-      mimeType: sourceRow.mimeType || streamTarget.mimeType,
+      mimeType: prepareLocalMediaResponse(res, sourceRow.mimeType || streamTarget.mimeType),
     });
   });
 
@@ -1070,6 +1155,7 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
     const streamTarget = await blobStorage.getBlobStreamUrl(
       projectId,
       rawWildcard,
+      req.method === 'HEAD' ? 'HEAD' : 'GET',
     );
     if (streamTarget.kind === 'redirect_url') {
       res.redirect(302, streamTarget.presignedUrl);
@@ -1080,7 +1166,7 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
       req,
       res,
       absolutePath: streamTarget.absolutePath,
-      mimeType: streamTarget.mimeType,
+      mimeType: prepareLocalMediaResponse(res, streamTarget.mimeType),
     });
   });
 

@@ -13,7 +13,10 @@ import type {
 } from '../../../src/domain/data';
 import type { AppDatabase } from '../../db/client';
 import * as schema from '../../db/schema';
-import { computeDeterministicTextEmbedding768 } from '../../db/seedCase04';
+import {
+  computeDeterministicTextEmbedding768,
+  DETERMINISTIC_EMBEDDING_SPACE_ID,
+} from '../../db/seedCase04';
 import {
   applyUserGraphOverrides,
   hydrateWorkspaceState,
@@ -540,27 +543,25 @@ function buildGovernanceLockIndex(params: {
 async function computeBatchEmbeddings768(
   ctx: SkillExecutionContext,
   texts: string[],
-): Promise<{ vectors: number[][]; modelId: string }> {
-  if (texts.length === 0) {
-    return { vectors: [], modelId: 'deterministic-768' };
-  }
-  const embeddingConfigured = await ctx.modelRouter.isSlotConfigured('embedding');
-  if (embeddingConfigured) {
-    const res = await ctx.modelRouter.embedTexts(texts, { isQuery: false });
+): Promise<Array<{ vector: number[]; spaceId: string }>> {
+  if (texts.length === 0) return [];
+  const result = await ctx.modelRouter.isSlotConfigured('embedding')
+    ? await ctx.modelRouter.embedTexts(texts, { isQuery: false })
+    : null;
+
+  return texts.map((text, idx) => {
+    const raw = result?.vectors[idx];
+    if (result && raw?.length) {
+      const vector = normalizeEmbeddingTo768(raw);
+      if (vector.some((value) => value !== 0)) {
+        return { vector, spaceId: result.embeddingSpaceId ?? result.modelId };
+      }
+    }
     return {
-      vectors: texts.map((txt, idx) => {
-        const raw = res.vectors[idx];
-        return raw && raw.length > 0
-          ? normalizeEmbeddingTo768(raw)
-          : computeDeterministicTextEmbedding768(txt);
-      }),
-      modelId: res.modelId,
+      vector: computeDeterministicTextEmbedding768(text),
+      spaceId: DETERMINISTIC_EMBEDDING_SPACE_ID,
     };
-  }
-  return {
-    vectors: texts.map((txt) => computeDeterministicTextEmbedding768(txt)),
-    modelId: 'deterministic-hash-768',
-  };
+  });
 }
 
 async function recordSkillRun(
@@ -636,6 +637,7 @@ interface WorkingCanonicalNode {
   existingLayoutX: number | null;
   existingLayoutY: number | null;
   embedding: number[];
+  embeddingSpaceId: string | null;
   isNew: boolean;
   dirtyExisting: boolean;
 }
@@ -901,6 +903,7 @@ export async function runKgExtractorResolver(
         existingLayoutX: row.layoutX,
         existingLayoutY: row.layoutY,
         embedding: hasValidEmb ? normalizeEmbeddingTo768(row.embedding!) : [],
+        embeddingSpaceId: row.embeddingSpaceId,
         isNew: false,
         dirtyExisting: false,
       };
@@ -930,7 +933,7 @@ export async function runKgExtractorResolver(
       }
     }
 
-    // Backfill any missing persisted canonical_nodes embeddings so pgvector SQL covers 100% of existing nodes
+    // Backfill missing vectors using the same per-vector provenance as newly extracted entities.
     if (nodesMissingEmbedding.length > 0) {
       const missingTexts = nodesMissingEmbedding.map(
         (n) => `${n.canonicalName} ${n.aliases.join(' ')} ${n.description}`.trim(),
@@ -938,10 +941,12 @@ export async function runKgExtractorResolver(
       const backfilled = await computeBatchEmbeddings768(ctx, missingTexts);
       for (let i = 0; i < nodesMissingEmbedding.length; i++) {
         const node = nodesMissingEmbedding[i]!;
-        node.embedding = backfilled.vectors[i]!;
+        const { vector, spaceId } = backfilled[i]!;
+        node.embedding = vector;
+        node.embeddingSpaceId = spaceId;
         await ctx.db
           .update(schema.canonicalNodes)
-          .set({ embedding: node.embedding })
+          .set({ embedding: vector, embeddingSpaceId: spaceId })
           .where(eq(schema.canonicalNodes.id, node.id));
       }
     }
@@ -1057,8 +1062,8 @@ export async function runKgExtractorResolver(
 
     if (rawNodes.length > 0 && validCandidateMentions.length > 0) {
       for (let idx = 0; idx < validCandidateMentions.length; idx++) {
-        const vec = mentionEmbeddings.vectors[idx]!;
-        const simExpr = sql<number>`1 - (${cosineDistance(schema.canonicalNodes.embedding, vec)})`;
+        const { vector, spaceId } = mentionEmbeddings[idx]!;
+        const simExpr = sql<number>`1 - (${cosineDistance(schema.canonicalNodes.embedding, vector)})`;
         const nearest = await ctx.db
           .select({
             id: schema.canonicalNodes.id,
@@ -1068,6 +1073,7 @@ export async function runKgExtractorResolver(
           .where(
             and(
               eq(schema.canonicalNodes.projectId, ctx.projectId),
+              eq(schema.canonicalNodes.embeddingSpaceId, spaceId),
               isNotNull(schema.canonicalNodes.embedding),
             ),
           )
@@ -1105,7 +1111,7 @@ export async function runKgExtractorResolver(
 
     for (let idx = 0; idx < validCandidateMentions.length; idx++) {
       const { raw, resolvedEntityTypeId, slice } = validCandidateMentions[idx]!;
-      const vec = mentionEmbeddings.vectors[idx]!;
+      const { vector, spaceId } = mentionEmbeddings[idx]!;
       const candidateStrings = [
         raw.canonicalName,
         raw.surfaceName,
@@ -1276,7 +1282,9 @@ export async function runKgExtractorResolver(
 
           const pgSim = pgScores.get(wNode.id);
           const inMemSim =
-            wNode.embedding.length === 768 ? cosineSimilarity768(vec, wNode.embedding) : -1;
+            wNode.embeddingSpaceId === spaceId && wNode.embedding.length === 768
+              ? cosineSimilarity768(vector, wNode.embedding)
+              : -1;
           const cosine = Math.max(pgSim ?? -1, inMemSim);
 
           const nodeCore = normalizeCoreConcept(wNode.canonicalName);
@@ -1338,7 +1346,8 @@ export async function runKgExtractorResolver(
           description: raw.description.trim() || `${cleanCanonical} extracted from field slice.`,
           existingLayoutX: null,
           existingLayoutY: null,
-          embedding: vec,
+          embedding: vector,
+          embeddingSpaceId: spaceId,
           isNew: true,
           dirtyExisting: false,
         };
@@ -1659,6 +1668,7 @@ export async function runKgExtractorResolver(
             layoutY: pos.layoutY,
             mergedIntoId: null,
             embedding: wNode.embedding,
+            embeddingSpaceId: wNode.embeddingSpaceId,
             createdAt: now,
             updatedAt: now,
           });

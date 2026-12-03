@@ -20,7 +20,10 @@ import type {
   SliceFocusThemeId,
 } from '../../../src/domain/data';
 import * as schema from '../../db/schema';
-import { computeDeterministicTextEmbedding768 } from '../../db/seedCase04';
+import {
+  computeDeterministicTextEmbedding768,
+  DETERMINISTIC_EMBEDDING_SPACE_ID,
+} from '../../db/seedCase04';
 import {
   ProjectNotFoundError,
   hydrateWorkspaceState,
@@ -430,30 +433,7 @@ export const curationScoperSkill: SkillModule<CurationScoperInput, CurationScope
       };
     }
 
-    // 4. Compute semantic query embedding when `semanticQuery` is present (outside transaction)
-    let queryVector: number[] | null = null;
-    const semanticText = compiledPlan.semanticQuery?.trim() || '';
-
-    if (semanticText) {
-      if (await ctx.modelRouter.isSlotConfigured('embedding')) {
-        ctx.emitStep?.('Embedding semantic curation query (768-d query vector)…');
-        const embRes = await ctx.modelRouter.embedTexts([semanticText], { isQuery: true });
-        if (embRes.vectors[0] && embRes.vectors[0].length > 0) {
-          const normalized = normalizeEmbeddingTo768(embRes.vectors[0]);
-          if (normalized.some((v) => v !== 0)) {
-            queryVector = normalized;
-          }
-        }
-      } else if (project.embeddingModelId === 'deterministic-hash-768') {
-        const detVec = computeDeterministicTextEmbedding768(semanticText);
-        if (detVec.some((v) => v !== 0)) {
-          queryVector = detVec;
-        }
-      }
-    }
-
-    // 5. Build Hybrid SQL + pgvector `<=>` Cosine Query
-    ctx.emitStep?.('Executing hybrid multi-dimensional + pgvector cosine slice search…');
+    // 4. Build structural and keyword predicates for the candidate slices.
 
     const conditions: SQL[] = [
       eq(schema.dataSlices.projectId, ctx.projectId),
@@ -618,23 +598,60 @@ export const curationScoperSkill: SkillModule<CurationScoperInput, CurationScope
       }
     }
 
-    const distExpr = queryVector
-      ? cosineDistance(schema.dataSlices.embedding, queryVector)
+    // 5. Choose a comparable query embedding from the filtered candidates.
+    let queryEmbedding: { vector: number[]; spaceId: string } | null = null;
+    const semanticText = compiledPlan.semanticQuery?.trim() || '';
+
+    if (semanticText) {
+      const candidateSpaces = await ctx.db
+        .selectDistinct({ spaceId: schema.dataSlices.embeddingSpaceId })
+        .from(schema.dataSlices)
+        .innerJoin(schema.sources, eq(schema.dataSlices.sourceId, schema.sources.id))
+        .where(and(
+          ...conditions,
+          isNotNull(schema.dataSlices.embedding),
+          isNotNull(schema.dataSlices.embeddingSpaceId),
+        ));
+      const spaceIds = new Set(candidateSpaces.map((row) => row.spaceId));
+      if (spaceIds.size > 0 && await ctx.modelRouter.isSlotConfigured('embedding')) {
+        ctx.emitStep?.('Embedding semantic curation query (768-d query vector)…');
+        const embRes = await ctx.modelRouter.embedTexts([semanticText], { isQuery: true });
+        const spaceId = embRes.embeddingSpaceId ?? embRes.modelId;
+        if (embRes.vectors[0]?.length && spaceIds.has(spaceId)) {
+          const normalized = normalizeEmbeddingTo768(embRes.vectors[0]);
+          if (normalized.some((v) => v !== 0)) {
+            queryEmbedding = { vector: normalized, spaceId };
+          }
+        }
+      }
+      if (!queryEmbedding && spaceIds.has(DETERMINISTIC_EMBEDDING_SPACE_ID)) {
+        const detVec = computeDeterministicTextEmbedding768(semanticText);
+        if (detVec.some((v) => v !== 0)) {
+          queryEmbedding = { vector: detVec, spaceId: DETERMINISTIC_EMBEDDING_SPACE_ID };
+        }
+      }
+    }
+
+    ctx.emitStep?.('Executing hybrid multi-dimensional + pgvector cosine slice search…');
+    const distExpr = queryEmbedding
+      ? cosineDistance(schema.dataSlices.embedding, queryEmbedding.vector)
       : null;
 
     let effectiveTopK =
-      compiledPlan.topK !== null && compiledPlan.topK > 0 ? compiledPlan.topK : null;
+      (!semanticText || queryEmbedding) && compiledPlan.topK !== null && compiledPlan.topK > 0
+        ? compiledPlan.topK
+        : null;
 
-    if (distExpr) {
+    if (distExpr && queryEmbedding) {
+      conditions.push(eq(schema.dataSlices.embeddingSpaceId, queryEmbedding.spaceId));
+      conditions.push(isNotNull(schema.dataSlices.embedding));
       hasNarrowingFilterCondition = true;
       if (compiledPlan.minSimilarity !== null && Number.isFinite(compiledPlan.minSimilarity)) {
         const clampedMinSim = Math.max(-1, Math.min(1, compiledPlan.minSimilarity));
         const maxCosineDist = 1 - clampedMinSim;
-        conditions.push(isNotNull(schema.dataSlices.embedding));
         conditions.push(sql`(${distExpr})::float8 <= ${maxCosineDist}`);
       } else if (!hasStructuralOrKeywordPredicate && effectiveTopK === null) {
         // Pure semantic query without explicit threshold/topK: scope to top relevant embedded slices
-        conditions.push(isNotNull(schema.dataSlices.embedding));
         effectiveTopK = Math.max(1, Math.min(5, Math.ceil(totalSliceCount * 0.5)));
       }
     }
@@ -646,6 +663,11 @@ export const curationScoperSkill: SkillModule<CurationScoperInput, CurationScope
       } else if (!excludeSourceIds || excludeSourceIds.length === 0) {
         conditions.push(sql`1 = 0`);
       }
+    }
+
+    if (semanticText && !queryEmbedding && !hasStructuralOrKeywordPredicate) {
+      // Keep the existing focus when a pure semantic request has no comparable vectors.
+      conditions.push(sql`FALSE`);
     }
 
     const baseQuery = ctx.db
@@ -776,7 +798,7 @@ export const curationScoperSkill: SkillModule<CurationScoperInput, CurationScope
             matchedSliceCount: 0,
             focusedSliceCount: preservedIds.length,
             totalSliceCount,
-            usedSemanticVector: Boolean(queryVector),
+            usedSemanticVector: Boolean(queryEmbedding),
             zeroMatchSafeguard: true,
           },
           errorMessage: null,
@@ -793,7 +815,7 @@ export const curationScoperSkill: SkillModule<CurationScoperInput, CurationScope
         matchedSliceIds: [],
         focusedSliceCount: existingFocusedCount,
         totalSliceCount,
-        usedSemanticVector: Boolean(queryVector),
+        usedSemanticVector: Boolean(queryEmbedding),
         zeroMatchSafeguard: true,
         pageUpdate,
         assistantMessage,
@@ -984,7 +1006,7 @@ export const curationScoperSkill: SkillModule<CurationScoperInput, CurationScope
           matchedSliceIds: matchedIds,
           focusedSliceCount: matchedIds.length,
           totalSliceCount,
-          usedSemanticVector: Boolean(queryVector),
+          usedSemanticVector: Boolean(queryEmbedding),
           zeroMatchSafeguard: false,
         },
         errorMessage: null,
@@ -1002,7 +1024,7 @@ export const curationScoperSkill: SkillModule<CurationScoperInput, CurationScope
       matchedSliceIds: matchedIds,
       focusedSliceCount: matchedIds.length,
       totalSliceCount,
-      usedSemanticVector: Boolean(queryVector),
+      usedSemanticVector: Boolean(queryEmbedding),
       zeroMatchSafeguard: false,
       pageUpdate,
       assistantMessage,

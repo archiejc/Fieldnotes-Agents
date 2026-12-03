@@ -176,10 +176,12 @@ function normalizeWorkspaceMessages(
 function mergeWorkspacePreservingUi(
   prev: StudioState,
   incoming: StudioState,
+  stage = prev.stage,
 ): StudioState {
   const normalized = normalizeWorkspaceMessages(incoming, prev.seq);
   return {
     ...normalized,
+    stage,
     sourcesSidebarCollapsed: prev.sourcesSidebarCollapsed,
     agentDrawerOpen: prev.agentDrawerOpen,
     addSourceModalOpen: prev.addSourceModalOpen,
@@ -243,7 +245,7 @@ export default function App() {
   const [modelSetupOpen, setModelSetupOpen] = useState<boolean>(false);
   const [setupRequiredSlot, setSetupRequiredSlot] =
     useState<TaskModelSlot | null>(null);
-  const [backendConnected, setBackendConnected] = useState<boolean>(false);
+  const [backendConnected, setBackendConnected] = useState<boolean | null>(null);
 
   const [workingState, setWorkingState] = useState<AgentWorkingState | null>(
     null,
@@ -303,7 +305,9 @@ export default function App() {
         });
       })
       .catch(() => {
-        // Offline / pure unit environment: retain createInitialStudioState() silently
+        if (!bootAbort.signal.aborted) {
+          setBackendConnected(false);
+        }
       });
 
     return () => {
@@ -562,6 +566,11 @@ export default function App() {
     streamAbortRef.current = controller;
     const reqEpoch = projectEpochRef.current;
     const reqProjectId = activeProjectIdRef.current;
+    const previousMessageIds = new Set(state.agentMessages.map((msg) => msg.id));
+    const hasSubmittedPrompt = (messages: ReadonlyArray<AgentMessage>) =>
+      messages.some(
+        (msg) => msg.role === 'user' && msg.text === prompt && !previousMessageIds.has(msg.id),
+      );
 
     const initialSteps = planSidekickThinkingSteps(state, prompt);
     setState((prev) => ({ ...prev, agentDrawerOpen: true }));
@@ -573,6 +582,38 @@ export default function App() {
     });
 
     let errorHandled = false;
+    let receivedFinal = false;
+
+    const appendLocalError = (message: string, needsSetup = false) => {
+      const timestamp = nowHHMM();
+      setState((prev) => {
+        let { seq, agentMessages } = prev;
+        if (!hasSubmittedPrompt(agentMessages)) {
+          const userMsgId = mintUniqueMessageId(prev);
+          agentMessages = [
+            ...agentMessages,
+            { id: `local-${userMsgId.id}`, role: 'user', timestamp, text: prompt },
+          ];
+          seq = userMsgId.nextSeq;
+        }
+        const errorId = mintUniqueMessageId({ seq, agentMessages });
+        return {
+          ...prev,
+          seq: errorId.nextSeq,
+          agentDrawerOpen: true,
+          agentMessages: [
+            ...agentMessages,
+            {
+              id: `local-${errorId.id}`,
+              role: 'agent',
+              timestamp,
+              text: message,
+              modelSetupCard: needsSetup || undefined,
+            },
+          ],
+        };
+      });
+    };
 
     void (async () => {
       try {
@@ -638,10 +679,15 @@ export default function App() {
               ) {
                 return;
               }
+              const promptPersisted = hasSubmittedPrompt(payload.workspace.agentMessages);
+              setWorkingState((prev) =>
+                prev ? { ...prev, promptPersisted } : null,
+              );
               setState((prev) => {
                 const merged = mergeWorkspacePreservingUi(
                   prev,
                   payload.workspace,
+                  payload.workspace.stage,
                 );
                 syncSummaryFromWorkspace(merged);
                 return merged;
@@ -664,6 +710,8 @@ export default function App() {
               ) {
                 return;
               }
+              receivedFinal = true;
+              setWorkingState(null);
               if (payload.modelStatus) {
                 setModelStatus(payload.modelStatus);
               }
@@ -684,8 +732,15 @@ export default function App() {
               });
             },
             onError: (payload) => {
-              if (isStaleProjectResponse(reqEpoch, reqProjectId)) return;
+              if (
+                receivedFinal ||
+                errorHandled ||
+                isStaleProjectResponse(reqEpoch, reqProjectId)
+              ) {
+                return;
+              }
               errorHandled = true;
+              setWorkingState(null);
               if (payload.modelStatus) {
                 setModelStatus(payload.modelStatus);
               }
@@ -695,45 +750,23 @@ export default function App() {
               if (needsSetup) {
                 setModelSetupOpen(true);
               }
-              setState((prev) => {
-                const ts = nowHHMM();
-                const first = mintUniqueMessageId(prev);
-                const userMsg: AgentMessage = {
-                  id: first.id,
-                  role: 'user',
-                  timestamp: ts,
-                  text: prompt,
-                };
-                const second = mintUniqueMessageId({
-                  seq: first.nextSeq,
-                  agentMessages: [...prev.agentMessages, userMsg],
-                });
-                const errMsg: AgentMessage = {
-                  id: second.id,
-                  role: 'agent',
-                  timestamp: ts,
-                  text: payload.message,
-                  modelSetupCard: needsSetup || undefined,
-                };
-                return {
-                  ...prev,
-                  seq: second.nextSeq,
-                  agentDrawerOpen: true,
-                  agentMessages: [...prev.agentMessages, userMsg, errMsg],
-                };
-              });
+              appendLocalError(payload.message, needsSetup);
             },
           },
           controller.signal,
         );
       } catch (err: unknown) {
-        if ((err as { name?: string } | null)?.name === 'AbortError') {
+        if (
+          receivedFinal ||
+          (err as { name?: string } | null)?.name === 'AbortError'
+        ) {
           return;
         }
         if (isStaleProjectResponse(reqEpoch, reqProjectId)) {
           return;
         }
-        if (isModelNotConfiguredError(err)) {
+        const needsSetup = isModelNotConfiguredError(err);
+        if (needsSetup) {
           setSetupRequiredSlot(err.requiredSlot);
           if (err.modelStatus) {
             setModelStatus(err.modelStatus);
@@ -743,83 +776,13 @@ export default function App() {
         if (errorHandled) {
           return;
         }
-        if (isModelNotConfiguredError(err)) {
-          setState((prev) => {
-            const ts = nowHHMM();
-            const first = mintUniqueMessageId(prev);
-            const userMsg: AgentMessage = {
-              id: first.id,
-              role: 'user',
-              timestamp: ts,
-              text: prompt,
-            };
-            const second = mintUniqueMessageId({
-              seq: first.nextSeq,
-              agentMessages: [...prev.agentMessages, userMsg],
-            });
-            const setupMsg: AgentMessage = {
-              id: second.id,
-              role: 'agent',
-              timestamp: ts,
-              text: err.message,
-              modelSetupCard: true,
-            };
-            return {
-              ...prev,
-              seq: second.nextSeq,
-              agentDrawerOpen: true,
-              agentMessages: [...prev.agentMessages, userMsg, setupMsg],
-            };
-          });
-          return;
-        }
-        if (err instanceof TypeError) {
-          setBackendConnected(false);
-          setState((prev) => {
-            const safeSeq = computeMonotonicSeq(
-              prev.seq,
-              undefined,
-              prev.agentMessages,
-            );
-            const next = sendAgentMessage(
-              { ...prev, seq: safeSeq, agentDrawerOpen: true },
-              prompt,
-            );
-            const latestUpdate = next.agentMessages.at(-1)?.pageUpdate;
-            showRecentPageUpdate(latestUpdate);
-            syncSummaryFromWorkspace(next);
-            return next;
-          });
-          return;
-        }
         const message =
-          err instanceof Error ? err.message : 'Sidekick request failed.';
-        setState((prev) => {
-          const ts = nowHHMM();
-          const first = mintUniqueMessageId(prev);
-          const userMsg: AgentMessage = {
-            id: first.id,
-            role: 'user',
-            timestamp: ts,
-            text: prompt,
-          };
-          const second = mintUniqueMessageId({
-            seq: first.nextSeq,
-            agentMessages: [...prev.agentMessages, userMsg],
-          });
-          const errMsg: AgentMessage = {
-            id: second.id,
-            role: 'agent',
-            timestamp: ts,
-            text: message,
-          };
-          return {
-            ...prev,
-            seq: second.nextSeq,
-            agentDrawerOpen: true,
-            agentMessages: [...prev.agentMessages, userMsg, errMsg],
-          };
-        });
+          err instanceof TypeError
+            ? 'The connection to Sidekick was interrupted before the final response.'
+            : err instanceof Error
+              ? err.message
+              : 'Sidekick request failed.';
+        appendLocalError(message, needsSetup);
       } finally {
         if (streamAbortRef.current === controller) {
           setWorkingState(null);
@@ -1328,10 +1291,7 @@ export default function App() {
               return;
             }
             setState((prev) =>
-              mergeWorkspacePreservingUi(
-                { ...prev, stage: 'sources' },
-                res.workspace,
-              ),
+              mergeWorkspacePreservingUi(prev, res.workspace),
             );
           })
           .catch(() => {});
@@ -1357,10 +1317,7 @@ export default function App() {
               return;
             }
             setState((prev) =>
-              mergeWorkspacePreservingUi(
-                { ...prev, stage: 'ontology' },
-                res.workspace,
-              ),
+              mergeWorkspacePreservingUi(prev, res.workspace),
             );
           })
           .catch(() => {});
@@ -1451,8 +1408,11 @@ export default function App() {
     });
   };
 
-  return (
-    <div className="min-h-dvh lg:h-dvh lg:overflow-hidden grid grid-cols-[minmax(0,1fr)] grid-rows-[auto_1fr] bg-[var(--bg)] text-[var(--ink)]">
+  const workspace = (
+    <div
+      inert={backendConnected === null}
+      className="min-h-dvh lg:h-dvh lg:overflow-hidden grid grid-cols-[minmax(0,1fr)] grid-rows-[auto_1fr] bg-[var(--bg)] text-[var(--ink)]"
+    >
       <a
         href="#main-stage"
         className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-3 focus:z-50 focus:px-3.5 focus:py-2 focus:rounded-full focus:bg-[var(--surface-solid)] focus:text-[var(--accent)] focus:border focus:border-[var(--accent)] text-sm font-medium"
@@ -1641,6 +1601,19 @@ export default function App() {
         {state.notice}
       </div>
     </div>
+  );
+  return (
+    <>
+      {backendConnected === null && (
+        <div
+          role="status"
+          className="fixed inset-0 z-50 grid place-items-center bg-[var(--bg)] text-[var(--ink-muted)]"
+        >
+          Loading workspace…
+        </div>
+      )}
+      {workspace}
+    </>
   );
 }
 

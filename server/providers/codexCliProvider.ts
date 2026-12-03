@@ -226,6 +226,7 @@ export class CodexCliProviderAdapter {
 
         let stdout = '';
         let stderr = '';
+        let stdinError: Error | undefined;
         let settled = false;
 
         const timer = setTimeout(() => {
@@ -244,6 +245,10 @@ export class CodexCliProviderAdapter {
         });
         child.stderr.on('data', (chunk: string) => {
           stderr += chunk;
+        });
+        child.stdin.on('error', (err) => {
+          // Codex may exit before reading the prompt. Wait for the exit status and stderr.
+          stdinError = err;
         });
 
         child.on('error', (err) => {
@@ -268,11 +273,14 @@ export class CodexCliProviderAdapter {
             );
             return;
           }
+          if (stdinError) {
+            reject(new Error(`Failed to send the prompt to Codex CLI: ${stdinError.message}`));
+            return;
+          }
           resolve(stdout);
         });
 
-        child.stdin.write(fullPrompt, 'utf8');
-        child.stdin.end();
+        child.stdin.end(fullPrompt, 'utf8');
       });
 
       let rawOutput = '';

@@ -42,16 +42,19 @@ export async function assertZeroTopNavSettingsClutter(page: Page): Promise<void>
   // 1. Strictly 3 stage tabs in desktop header (no 4th Deliverables / Settings tab)
   await expect(header.locator('[role="tab"]')).toHaveCount(3);
 
-  // 2. Zero settings buttons, aria-labels, or title attributes
+  // Project controls include the user-provided title in their accessible name.
+  const controlsWithoutProjectTitles = header.locator(
+    ':not([data-testid="project-switcher-trigger"], [data-testid^="project-item-"], [data-testid^="project-delete-"])',
+  );
   await expect(
     header.getByRole('button', {
       name: /\b(settings?|config|preferences?|gear)\b|设置|配置/i,
-    }),
+    }).and(controlsWithoutProjectTitles),
   ).toHaveCount(0);
   await expect(
     header.locator(
       '[aria-label*="setting" i], [title*="setting" i], [aria-label*="设置"], [title*="设置"]',
-    ),
+    ).and(controlsWithoutProjectTitles),
   ).toHaveCount(0);
 
   // 3. Zero Lucide settings / cog / sliders SVG icons
@@ -468,14 +471,12 @@ export async function expandSliceCard(
   page: Page,
   sliceIdOrHeadline: string,
 ): Promise<Locator> {
-  const byId = page.locator(`#curated-slice-${sliceIdOrHeadline}`);
-  const article =
-    (await byId.count()) > 0
-      ? byId.first()
-      : page
-          .locator('section[aria-label="Curated Slices"] article')
-          .filter({ hasText: sliceIdOrHeadline })
-          .first();
+  const cards = page.locator('section[aria-label="Curated Slices"] article');
+  const id = `curated-slice-${sliceIdOrHeadline}`;
+  const article = cards
+    .and(page.locator(`[id=${JSON.stringify(id)}]`))
+    .or(cards.filter({ hasText: sliceIdOrHeadline }))
+    .first();
 
   await expect(article).toBeVisible();
   const headerBtn = article.locator('button[aria-expanded]').first();
@@ -607,6 +608,8 @@ export function getSidekickDock(page: Page): Locator {
 
 export async function ensureSidekickComposerExpanded(page: Page): Promise<Locator> {
   const dock = getSidekickDock(page);
+  await expect(dock).toBeVisible();
+  await expect(dock.locator('xpath=ancestor::*[@inert]')).toHaveCount(0);
   const expandInputBtn = dock.getByRole('button', {
     name: /Expand Sidekick input|Ask Sidekick/i,
   });
@@ -646,7 +649,6 @@ export async function sendSidekickPromptViaUi(
   prompt: string,
   opts: { waitForStreamComplete?: boolean } = {},
 ): Promise<void> {
-  const dock = getSidekickDock(page);
   const textarea = await ensureSidekickComposerExpanded(page);
   const waitStream = opts.waitForStreamComplete ?? true;
 
@@ -659,9 +661,10 @@ export async function sendSidekickPromptViaUi(
     : null;
 
   await textarea.fill(prompt);
-  const sendBtn = dock
+  const composer = textarea.locator('xpath=ancestor::form[1]');
+  const sendBtn = composer
     .getByRole('button', { name: /Send message to Sidekick|Send|发送/i })
-    .or(dock.locator('button[type="submit"]'))
+    .or(composer.locator('button[type="submit"]'))
     .first();
   await sendBtn.click();
 
@@ -705,9 +708,10 @@ export function getModelSetupCardLocators(page: Page): {
       /deep_reasoning|deep\s*reasoning|深度.*推理/i,
     ),
     slotEmbedding: dock.getByText(/embedding|向量.*嵌入|语义向量/i),
-    googleComplianceWarning: dock.getByText(
-      /agy|oauth|google one|clause\s*6|封号|account\s*(ban|suspension)|prohibit/i,
-    ),
+    googleComplianceWarning: dock
+      .getByTestId('google-agy-compliance-warning')
+      .or(dock.getByText(/agy|oauth|google one|clause\s*6|封号|account\s*(ban|suspension)|prohibit/i))
+      .first(),
     googleCompliantAlternatives: dock.getByText(
       /AI Studio|Vertex|ADC|Cloud Credits/i,
     ),

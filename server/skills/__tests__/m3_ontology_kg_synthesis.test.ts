@@ -8,6 +8,7 @@ import * as schema from '../../db/schema';
 import {
   CASE_04_PROJECT_ID,
   computeDeterministicTextEmbedding768,
+  DETERMINISTIC_EMBEDDING_SPACE_ID,
   seedCase04,
 } from '../../db/seedCase04';
 import {
@@ -1241,6 +1242,16 @@ test('4 & 5. F13 Cross-Modal Entity Resolution (pgvector + Cues + Disjoint Veto)
         confidence: 0.91,
       },
       {
+        edgeNature: 'tension',
+        fromNodeId: blackoutNode.id,
+        toNodeId: woNode.id,
+        relationTypeId: rtByName.get('CONTRADICTS')!,
+        sliceIds: [`${project.id}-SLC-3`, `${project.id}-SLC-3`],
+        evidenceNote: 'A single source cannot establish this cross-source tension.',
+        judgmentReason: 'The second source is missing.',
+        confidence: 0.9,
+      },
+      {
         edgeNature: 'hypothesis',
         fromNodeId: r04Node.id,
         toNodeId: blackoutNode.id,
@@ -1285,6 +1296,13 @@ test('4 & 5. F13 Cross-Modal Entity Resolution (pgvector + Cues + Disjoint Veto)
     ],
     replyText: 'Surfaced 1 cross-source tension and 1 causal hypothesis.',
   }));
+
+  const existingTriples = await dbCtx.db.select().from(schema.relationTriples)
+    .where(eq(schema.relationTriples.projectId, project.id));
+  const diagnostic = await epistemicAuditorSkill.run({ readOnly: true }, ctx);
+  assert.deepEqual(diagnostic.inferredTripleIds, []);
+  assert.deepEqual(await dbCtx.db.select().from(schema.relationTriples)
+    .where(eq(schema.relationTriples.projectId, project.id)), existingTriples);
 
   const auditOut = await epistemicAuditorSkill.run({}, ctx);
   assert.equal(auditOut.tensionsInferred, 1);
@@ -2698,6 +2716,7 @@ test('13. Round 2 Regression (Fixes 4 & 5): F13 Combined NUM+CODE Veto, Hardware
     layoutY: 70,
     mergedIntoId: null,
     embedding: [...unitVec768],
+    embeddingSpaceId: 'identical-1.0-cosine-mock',
     createdAt: now,
     updatedAt: now,
   });
@@ -3521,6 +3540,7 @@ test('17. Round 3 Regression (Fixes 2 & 3): F13 Tier 0 Cross-Type/Unnumbered Vet
     layoutY: 70,
     mergedIntoId: null,
     embedding: [...unitVec768],
+    embeddingSpaceId: 'identical-1.0-cosine-mock',
     createdAt: now,
     updatedAt: now,
   });
@@ -4147,3 +4167,254 @@ test('19. Round 3 Regression (Fix 7): F16 Brand-New ArtifactKind Synthesis Never
   assert.equal(contraV1.parentArtifactId, null);
 });
 
+test('F15 rolls back a governance batch when the base graph write fails', async (t) => {
+  const dbCtx = await createDatabase({ inMemory: true });
+  t.after(() => dbCtx.close());
+  await seedCase04(dbCtx.db, { makeActive: true });
+
+  const router = new MockModelRouter();
+  const unusedFields = {
+    targetNodeRef: null,
+    absorbedNodeRefs: null,
+    survivorNodeRef: null,
+    newName: null,
+    newEntityTypeRef: null,
+    targetEdgeRef: null,
+    fromNodeRef: null,
+    toNodeRef: null,
+    relationTypeRef: null,
+    edgeNature: null,
+    evidenceNote: null,
+    judgmentReason: null,
+    sliceIds: null,
+  };
+  router.onSchema('graph_governance_plan', () => ({
+    needsClarification: false,
+    clarificationQuestion: null,
+    operations: [
+      {
+        ...unusedFields,
+        operationKind: 'rename_node',
+        targetNodeRef: 'node-east-alley',
+        newName: 'East Alley Corridor',
+        reason: 'Use the field team’s preferred name.',
+      },
+      {
+        ...unusedFields,
+        operationKind: 'add_edge',
+        fromNodeRef: 'node-lamp-07',
+        toNodeRef: 'node-east-alley',
+        relationTypeRef: 'illuminates approach',
+        edgeNature: 'observed',
+        sliceIds: ['SLC-01'],
+        reason: 'Record the observed relation.',
+      },
+    ],
+    replyText: 'Updated the name and relation.',
+  }));
+  const ctx: SkillExecutionContext = {
+    db: dbCtx.db,
+    blobStorage: new InMemoryBlobStorage(),
+    modelRouter: router,
+    projectId: CASE_04_PROJECT_ID,
+  };
+
+  const [beforeNode] = await ctx.db
+    .select()
+    .from(schema.canonicalNodes)
+    .where(eq(schema.canonicalNodes.id, 'node-east-alley'));
+  const beforeTypes = await ctx.db.select().from(schema.ontologyRelationTypes);
+  const beforeMemberships = await ctx.db.select().from(schema.lensTypeMemberships);
+  const beforeTriples = await ctx.db.select().from(schema.relationTriples);
+  const input = { prompt: 'Rename East Alley and add the observed relation.' };
+
+  await dbCtx.execRaw(`
+    ALTER TABLE relation_triples ADD CONSTRAINT test_base_triple_write_failure
+      CHECK (origin <> 'user') NOT VALID;
+  `);
+  await assert.rejects(graphCuratorSkill.run(input, ctx));
+  assert.deepEqual(await ctx.db.select().from(schema.userGraphOverrides), []);
+  assert.deepEqual(await ctx.db.select().from(schema.ontologyRelationTypes), beforeTypes);
+  assert.deepEqual(await ctx.db.select().from(schema.lensTypeMemberships), beforeMemberships);
+  assert.deepEqual(await ctx.db.select().from(schema.relationTriples), beforeTriples);
+  const [afterNode] = await ctx.db
+    .select()
+    .from(schema.canonicalNodes)
+    .where(eq(schema.canonicalNodes.id, 'node-east-alley'));
+  assert.deepEqual(afterNode, beforeNode);
+
+  await dbCtx.execRaw(`ALTER TABLE relation_triples DROP CONSTRAINT test_base_triple_write_failure;`);
+  const result = await graphCuratorSkill.run(input, ctx);
+  assert.equal(result.status, 'applied');
+  assert.deepEqual(result.appliedOverrides.map((override) => override.overrideKind), [
+    'rename_node',
+    'add_edge',
+  ]);
+  assert.ok(result.workspace.canonicalNodes?.some((node) => node.canonicalName === 'East Alley Corridor'));
+  assert.ok(result.workspace.relations.some((relation) =>
+    relation.id === result.appliedOverrides[1]?.targetEdgeId && relation.sliceIds.includes('SLC-01')));
+
+  router.onSchema('graph_governance_plan', () => ({
+    needsClarification: false,
+    clarificationQuestion: null,
+    operations: ['node-lamp-07', 'node-lin'].map((fromNodeRef) => ({
+      ...unusedFields,
+      operationKind: 'add_edge',
+      fromNodeRef,
+      toNodeRef: 'node-east-alley',
+      relationTypeRef: 'passes along',
+      sliceIds: ['SLC-01'],
+      reason: 'Group nearby observations.',
+    })),
+    replyText: '',
+  }));
+  const conflictingBatch = await graphCuratorSkill.run({ prompt: 'Add both passes-along relations.' }, ctx);
+  assert.equal(conflictingBatch.status, 'clarification_needed');
+  assert.equal((await ctx.db.select().from(schema.userGraphOverrides)).length, 2);
+  assert.deepEqual(
+    await ctx.db.select().from(schema.ontologyRelationTypes).where(eq(schema.ontologyRelationTypes.name, 'PASSES_ALONG')),
+    [],
+  );
+});
+
+test('F15 validates relation typing and in-scope evidence before recording overrides', async (t) => {
+  const dbCtx = await createDatabase({ inMemory: true });
+  t.after(() => dbCtx.close());
+  await seedCase04(dbCtx.db, { makeActive: true });
+  const ctx: SkillExecutionContext = {
+    db: dbCtx.db,
+    blobStorage: new InMemoryBlobStorage(),
+    modelRouter: new MockModelRouter(),
+    projectId: CASE_04_PROJECT_ID,
+  };
+
+  await ctx.db.insert(schema.canonicalNodes).values([
+    {
+      id: 'node-new-east-entrance',
+      projectId: ctx.projectId,
+      canonicalName: 'New East Entrance',
+      primaryTypeId: 'ET-PLACE',
+      layoutX: 100,
+      layoutY: 100,
+    },
+    {
+      id: 'node-new-west-entrance',
+      projectId: ctx.projectId,
+      canonicalName: 'New West Entrance',
+      primaryTypeId: 'ET-PLACE',
+      layoutX: 200,
+      layoutY: 100,
+    },
+  ]);
+  const result = await graphCuratorSkill.run({
+    explicitOperation: {
+      operationKind: 'add_edge',
+      fromNodeId: 'node-new-east-entrance',
+      toNodeId: 'node-new-west-entrance',
+      relationTypeId: 'leads to',
+    },
+  }, ctx);
+  assert.equal(result.status, 'clarification_needed');
+  assert.match(result.clarificationQuestion ?? '', /focused evidence slice/i);
+
+  const missingCitation = await graphCuratorSkill.run({
+    explicitOperation: {
+      operationKind: 'add_edge',
+      fromNodeId: 'node-lamp-07',
+      toNodeId: 'node-east-alley',
+      relationTypeId: 'RT-LOCATED',
+      sliceIds: ['SLC-DOES-NOT-EXIST'],
+    },
+  }, ctx);
+  assert.equal(missingCitation.status, 'clarification_needed');
+  assert.match(missingCitation.clarificationQuestion ?? '', /cited slices are unavailable/i);
+
+  const reversed = {
+    operationKind: 'add_edge' as const,
+    fromNodeId: 'node-east-alley',
+    toNodeId: 'node-lamp-07',
+    sliceIds: ['SLC-01'],
+  };
+  const invalidDirection = await graphCuratorSkill.run({
+    explicitOperation: { ...reversed, relationTypeId: 'RT-LOCATED' },
+  }, ctx);
+  assert.equal(invalidDirection.status, 'clarification_needed');
+  assert.match(invalidDirection.clarificationQuestion ?? '', /does not connect these entity types/i);
+  assert.deepEqual(await ctx.db.select().from(schema.userGraphOverrides), []);
+
+  await ctx.db.insert(schema.ontologyRelationTypes).values({
+    id: 'RT-ADJACENT-TEST',
+    projectId: ctx.projectId,
+    name: 'ADJACENT_TO',
+    label: 'adjacent to',
+    fromTypeId: 'ET-ASSET',
+    toTypeId: 'ET-PLACE',
+    isSymmetric: true,
+  });
+  const symmetric = await graphCuratorSkill.run({
+    explicitOperation: { ...reversed, relationTypeId: 'RT-ADJACENT-TEST' },
+  }, ctx);
+  assert.equal(symmetric.status, 'applied');
+  assert.equal(symmetric.appliedOverrides[0]?.relationTypeId, 'RT-ADJACENT-TEST');
+});
+
+test('F13 keeps aliases and separates incompatible embedding spaces during co-reference', async (t) => {
+  const dbCtx = await createDatabase({ inMemory: true });
+  t.after(() => dbCtx.close());
+  const { projectId } = await seedCase04(dbCtx.db, { makeActive: true });
+  const oldNodeId = 'node-east-alley';
+  const unitVector = [1, ...Array<number>(767).fill(0)];
+  await dbCtx.db.update(schema.canonicalNodes)
+    .set({ embedding: unitVector, embeddingSpaceId: 'previous-provider' })
+    .where(eq(schema.canonicalNodes.id, oldNodeId));
+  await recordUserGraphOverride(dbCtx.db, {
+    projectId,
+    overrideKind: 'rename_node',
+    targetNodeId: oldNodeId,
+    payload: { newName: 'East Alley Research Site' },
+    reason: 'Name confirmed in field notes',
+  });
+
+  const router = new MockModelRouter();
+  router.embedTexts = async (texts) => ({
+    modelId: 'shared-model-name',
+    embeddingSpaceId: 'current-provider',
+    vectors: texts.map((text) => text.includes('Orchard irrigation canal') ? [] : unitVector),
+  });
+  const names = ['Riverside Footpath', 'New Promenade', 'East Alley Corner', 'Orchard irrigation canal'];
+  router.onSchema('kg_extraction_batch', () => ({
+    mentions: names.map((name, idx) => ({
+      mentionTempId: `mention-${idx}`,
+      sliceId: 'SLC-01',
+      surfaceName: name,
+      canonicalName: name,
+      aliases: [],
+      entityTypeId: 'ET-PLACE',
+      matchedExistingNodeId: null,
+      description: `Field reference to ${name}`,
+      excerpt: name,
+      confidence: 0.95,
+      rationale: 'Observed place label',
+    })),
+    observedTriples: [],
+  }));
+
+  const result = await kgExtractorResolverSkill.run({ mode: 'full' }, {
+    db: dbCtx.db,
+    blobStorage: new InMemoryBlobStorage(),
+    modelRouter: router,
+    projectId,
+  });
+  const mentions = new Map(result.workspace.mentions.map((mention) => [mention.excerpt, mention.canonicalNodeId]));
+  const riversideId = mentions.get('Riverside Footpath');
+  assert.ok(riversideId && riversideId !== oldNodeId);
+  assert.equal(mentions.get('New Promenade'), riversideId);
+  assert.equal(mentions.get('East Alley Corner'), oldNodeId);
+  assert.equal(result.workspace.canonicalNodes?.find((node) => node.id === oldNodeId)?.canonicalName, 'East Alley Research Site');
+
+  const rows = await dbCtx.db.select().from(schema.canonicalNodes);
+  const spaceById = new Map(rows.map((row) => [row.id, row.embeddingSpaceId]));
+  assert.equal(spaceById.get(oldNodeId), 'previous-provider');
+  assert.equal(spaceById.get(riversideId), 'current-provider');
+  assert.equal(spaceById.get(mentions.get('Orchard irrigation canal')!), DETERMINISTIC_EMBEDDING_SPACE_ID);
+});

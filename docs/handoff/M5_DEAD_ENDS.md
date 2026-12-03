@@ -1,5 +1,7 @@
 # Milestone M5 Dead Ends (`sub_orch_m5_gen8`)
 
+**Remaining limitation:** Sidekick selects skills through stage-aware command rules and uses configured models within those skills. Indirect or mixed-intent phrasing can receive guidance or an evidence review. Explicit actions, such as the Stage 02 induction button, provide a reliable way to request writes.
+
 - **NEVER use uncollapsed `/-+$/` or `/\s+suffix$/` suffix regexes on unclamped strings**: Even without `.*`, an unanchored suffix alternation `|-+$` on `"a" + "-".repeat(N) + "a"` or `/\s+(?:lens|透镜|视角)$/` on `"a" + " ".repeat(N) + "a"` causes quadratic $O(N^2)$ backtracking! Always clamp input length upfront, collapse repeated delimiters first, and strip suffixes with deterministic index loops.
 - **NEVER use unbounded `.*`, `.+`, `[\s\S]*`, `[\s\S]+`, or `(?!.*...)` quantifiers in Sidekick prompt classifiers**: Keep `sliceClassifierHead` (`<= 1,000` UTF-16 units) and bounded windows across all classifiers, and `0` `new RegExp()` in production code.
 - **Do NOT allow interrogative complementizers (`verify/confirm/see/determine if/whether`, `确认/核实/验证/看看/看下...是否/有没有`) to reach `graph-curator` or Stage 02 diagnostic questions to reach `ontology-architect`**: Both must match `isDiagnosticOrInterrogativeGraphPrompt === true` and route to read-only `epistemic-auditor` (`0` `user_graph_overrides` mutations, `0` `schemaVersion` increments).

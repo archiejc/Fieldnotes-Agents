@@ -818,11 +818,31 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
       });
     }
 
-    if (!res.body) {
-      return;
+    const contentType = res.headers
+      .get('content-type')?.split(';')[0]?.trim().toLowerCase();
+    if (!res.body || contentType !== 'text/event-stream') {
+      throw new Error('Sidekick returned no event stream.');
     }
 
-    await parseSseStream(res.body, handlers, opts.signal);
+    let completed = false;
+    await parseSseStream(
+      res.body,
+      {
+        ...handlers,
+        onEvent: (event) => {
+          if (event.event === 'message_final' || event.event === 'error') {
+            completed = true;
+          }
+          handlers.onEvent?.(event);
+        },
+      },
+      opts.signal,
+    );
+    if (!completed) {
+      throw new Error(
+        'The connection to Sidekick was interrupted before the final response.',
+      );
+    }
   };
 
   return {

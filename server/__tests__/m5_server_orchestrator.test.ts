@@ -68,7 +68,7 @@ const SAFE_SCRATCH_BASE = (() => {
   ) {
     return envTmp;
   }
-  return '/home/antigravity/.gemini/jetski/scratch/teamwork_tmp';
+  return path.join(REPO_ROOT, '.agents');
 })();
 
 const SUITE_SCRATCH_DIR = path.join(
@@ -10699,6 +10699,101 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
       }
     } finally {
       await r16Srv.close();
+    }
+  });
+
+  it('23. Ontology writes require a command and complete after a stream disconnect', async () => {
+    const srv = await bootTestServer({ inMemory: true });
+    try {
+      await bindMockOpenAiAllSlots(srv.origin, mockLlm.baseUrl);
+      const created = await fetch(`${srv.origin}/api/projects`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Ontology consent and disconnect' }),
+      });
+      assert.equal(created.status, 201);
+      const projectId = ((await created.json()) as CreateProjectResponse).project.id;
+      const note = await fetch(`${srv.origin}/api/projects/${projectId}/sources/note`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Field log',
+          content: 'Relay Cabinet R-04 buzzes and Lamp #07 cuts out at night.',
+        }),
+      });
+      assert.equal(note.status, 200);
+
+      const callsBeforeChat = mockLlm.state.chatCallCount;
+      for (const [id, stage, prompt, expectedVersion] of [
+        [projectId, 'ontology', 'Hello', 0],
+        [projectId, 'ontology', 'Please do not generate research lenses yet.', 0],
+        [projectId, 'ontology', '先不要生成研究透镜。', 0],
+        [projectId, 'sources', 'Generate research lenses from focused slices', 0],
+        [CASE_04_PROJECT_ID, 'ontology', 'Thanks', 1],
+        [CASE_04_PROJECT_ID, 'ontology', 'The team may add a new category later.', 1],
+      ] as const) {
+        const turn = await collectSidekickSse(srv.origin, id, { stage, prompt });
+        assert.equal(turn.status, 200);
+        const final = turn.events.find((event) => event.event === 'message_final');
+        assert.ok(final && final.event === 'message_final', prompt);
+        assert.equal(final.data.workspace.schemaVersion, expectedVersion, prompt);
+        assert.equal(final.data.workspace.stage, stage, prompt);
+      }
+      assert.equal(mockLlm.state.chatCallCount, callsBeforeChat);
+
+      const db = srv.appInstance.dbCtx.db;
+      const readSeedTriples = () => db.select()
+        .from(schema.relationTriples)
+        .where(eq(schema.relationTriples.projectId, CASE_04_PROJECT_ID))
+        .orderBy(asc(schema.relationTriples.id));
+      const triplesBeforeDiagnostics = await readSeedTriples();
+      for (const prompt of [
+        'The reviewers can delete this edge and promote REL-06.',
+        '维修人员删除了这条连线。',
+        '删除这条连线会影响图谱吗？',
+        'Would removing this relation leave a gap in the evidence?',
+      ]) {
+        const turn = await collectSidekickSse(srv.origin, CASE_04_PROJECT_ID, {
+          stage: 'studio',
+          selectedGraphItemId: 'REL-06',
+          prompt,
+        });
+        assert.equal(turn.status, 200);
+        const plan = turn.events.find((event) => event.event === 'step_plan');
+        assert.deepEqual(plan?.data.skillChain, ['epistemic-auditor'], prompt);
+      }
+      assert.deepEqual(await readSeedTriples(), triplesBeforeDiagnostics);
+      const overrides = await db
+        .select({ id: schema.userGraphOverrides.id })
+        .from(schema.userGraphOverrides)
+        .where(eq(schema.userGraphOverrides.projectId, CASE_04_PROJECT_ID));
+      assert.equal(overrides.length, 0);
+
+      const controller = new AbortController();
+      const orchestrator = srv.appInstance.sidekickOrchestrator;
+      const request = await orchestrator.validateRequest(projectId, {
+        stage: 'ontology',
+        prompt: 'Generate research lenses from focused slices',
+      });
+      await orchestrator.runStream({
+        projectId,
+        request,
+        signal: controller.signal,
+        emit(event) {
+          if (event === 'state_patch') controller.abort();
+        },
+      });
+      assert.equal(controller.signal.aborted, true);
+
+      const runs = await srv.appInstance.dbCtx.db
+        .select({ skill: schema.agentSkillRuns.skillName, status: schema.agentSkillRuns.status })
+        .from(schema.agentSkillRuns)
+        .where(eq(schema.agentSkillRuns.projectId, projectId));
+      for (const skill of ['ontology-architect', 'kg-extractor-resolver', 'epistemic-auditor']) {
+        assert.ok(runs.some((run) => run.skill === skill && run.status === 'succeeded'), skill);
+      }
+    } finally {
+      await srv.close();
     }
   });
 });

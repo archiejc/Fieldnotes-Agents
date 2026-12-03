@@ -2216,23 +2216,35 @@ function inferDeliverableKindFromPrompt(prompt: string): DeliverableKind {
 
 function isOntologyInductionPrompt(prompt: string): boolean {
   const head = sliceClassifierHead(prompt);
-  if (!head) return false;
-  return /\b(?:induce|propose|discover|derive|generate)\b[\s\S]{0,40}\b(?:3\s+|three\s+|candidate\s+|research\s+|comparative\s+)?lenses\b|(?:归纳|生成|冷启动|提取)[^\n]{0,25}(?:透镜|视角)/i.test(
-    head,
+  if (!head || /^请问/.test(head)) return false;
+  return collectCommandClauses(head).some(
+    (clause) =>
+      /^(?:induce|propose|discover|derive|generate)\b[^\n.!?]{0,40}\blenses\b/i.test(
+        stripEnglishCommandLead(clause),
+      ) ||
+      /^(?:从(?:当前|已)?(?:聚焦|选中|选定)(?:的)?切片\s{0,2})?(?:归纳|生成|冷启动|提取)[^\n。！？]{0,25}(?:透镜|视角)/.test(
+        stripChineseCommandLead(clause),
+      ),
   );
 }
 
 function isOntologyEvolutionPrompt(prompt: string): boolean {
   const head = sliceClassifierHead(prompt);
-  if (!head) return false;
+  if (!head || /^请问/.test(head)) return false;
   if (
     isPureLensSwitchCommand(head, 'ontology') ||
     isBareSelfOrDeicticLensSwitchPrompt(head, 'ontology')
   ) {
     return false;
   }
-  return /\b(?:add|create|define|introduce|evolve|extend)\b[\s\S]{0,40}\b(?:(?:custom|new)\s+type|(?:custom\s+|new\s+)?(?:entity\s+type|relation\s+type|dimension|concept|category|ontology\s+type))\b|\breframe\b[\s\S]{0,30}\b(?:ontology|schema|lenses?)\b|\bexplore\s+another\s+angle\b|(?:新增|添加|增加|创建|定义|引入|扩展|补充|演化|重构|重塑)[\s\S]{0,20}(?:自定义)?(?:实体类型|关系类型|维度|概念|本体|透镜|视角)/i.test(
-    head,
+  return collectCommandClauses(head).some(
+    (clause) =>
+      /^(?:(?:add|create|define|introduce|evolve|extend)\b[^\n.!?]{0,40}\b(?:(?:custom|new)\s{1,4}type|entity\s{1,4}type|relation\s{1,4}type|dimension|concept|category|ontology(?:\s{1,4}type)?)\b|reframe\b[^\n.!?]{0,30}\b(?:ontology|schema|lenses?)\b|explore\s{1,4}another\s{1,4}angle\b)/i.test(
+        stripEnglishCommandLead(clause),
+      ) ||
+      /^(?:新增|添加|增加|创建|定义|引入|扩展|补充|演化|重构|重塑)[^\n。！？]{0,20}(?:自定义)?(?:实体类型|关系类型|维度|概念|本体|透镜|视角)/.test(
+        stripChineseCommandLead(clause),
+      ),
   );
 }
 
@@ -2322,7 +2334,8 @@ function isCoreGraphGovernanceMutationPrompt(head: string): boolean {
       matchesEnglishGovernanceMutationPatterns(head)) ||
     isAnchoredEnConfirmGovernance(head) ||
     isAnchoredEnVerifyGovernance(head) ||
-    matchesChineseGovernanceMutationPatterns(head) ||
+    (matchesChineseGovernanceMutationPatterns(head) &&
+      hasChineseGovernanceCommandHead(head)) ||
     isAnchoredZhConfirmGovernance(head)
   );
 }
@@ -2598,6 +2611,15 @@ function stripChineseCommandLead(clause: string): string {
   return m && m[0].length > 0 ? clause.slice(m[0].length).trimStart() : clause;
 }
 
+function hasChineseGovernanceCommandHead(head: string): boolean {
+  if (/^请问/.test(head)) return false;
+  return collectCommandClauses(head).some((clause) =>
+    /^(?:把|将(?!会|要|被)|(?:(?:这个|那个|这条|那条|当前|选中)?(?:节点|实体|连线|关系|三元组|假设|张力|虚线|实线)|(?:REL|TR)-\d{1,8})?\s{0,2}(?:合并|归并|重命名|改名|改类|修改|归类|删|移除|剔除|忽略|驳回|采信|确认为(?!什么|何)|升格|转为|改为|设为|标为|标记为|添加关系|新增连线|建立连线))/i.test(
+      stripChineseCommandLead(clause),
+    ),
+  );
+}
+
 function matchesAtCommandHead(clause: string, re: RegExp): boolean {
   const m = re.exec(clause);
   return m !== null && m.index === 0;
@@ -2631,42 +2653,17 @@ function isAnchoredZhConfirmGovernance(head: string): boolean {
   });
 }
 
-const EN_IMPERATIVE_CLAUSE_BREAKS = ',;:.!?\n，。；：！？—–';
-
-// R17: an English governance verb counts as a command ONLY when everything before it in its clause is an allowed
-// imperative lead-in (`please`, `can you`, `help me`, `go ahead and`, `and/then` …) — never a subject NP, negation, or modal.
 function hasEnglishImperativeGovernanceHead(head: string): boolean {
   if (!EN_IMPERATIVE_GOVERNANCE_VERB_RE.test(head)) return false;
-  for (const clause of collectCommandClauses(head)) {
-    let offset = 0;
-    let scans = 0;
-    while (offset < clause.length && scans < 64) {
-      scans++;
-      const m = EN_IMPERATIVE_GOVERNANCE_VERB_RE.exec(clause.slice(offset));
-      if (!m) break;
-      const idx = offset + m.index;
-      let start = Math.max(0, idx - 120);
-      for (let i = idx - 1; i >= start; i--) {
-        if (EN_IMPERATIVE_CLAUSE_BREAKS.includes(clause[i]!)) {
-          start = i + 1;
-          break;
-        }
-      }
-      let prefix = clause.slice(start, idx);
-      const lowerPrefix = prefix.toLowerCase();
-      const cut = Math.max(
-        lowerPrefix.lastIndexOf(' and '),
-        lowerPrefix.lastIndexOf(' then '),
-      );
-      if (cut >= 0) prefix = prefix.slice(cut + 1);
-      const lead = prefix.trim().replace(/^["'\u201c\u2018(\[*>\u2022-]{1,4}\s{0,2}/, '');
-      if (!lead || stripEnglishCommandLead(`${lead} `).trim() === '') {
-        return true;
-      }
-      offset = idx + m[0].length;
-    }
-  }
-  return false;
+  return collectCommandClauses(head).some((clause) =>
+    // A new sentence can follow a context note. Conjunctions and commas can belong to declarative clauses.
+    stripQuotedSpans(clause).split(/[.!?]\s{1,4}(?=[A-Z*>\u2022-])/).some((sentence) =>
+      matchesAtCommandHead(
+        stripEnglishCommandLead(sentence.replace(/^[*>\u2022-]{1,4}\s{0,2}/, '')),
+        EN_IMPERATIVE_GOVERNANCE_VERB_RE,
+      ),
+    ),
+  );
 }
 
 function stripQuotedSpans(head: string): string {
@@ -2713,7 +2710,8 @@ function isNonImperativeGovernanceForm(head: string): boolean {
     EN_WH_INTERROGATIVE_WORD_RE.test(unquoted) ||
     ZH_WH_INTERROGATIVE_WORD_RE.test(unquoted) ||
     EN_DELIBERATIVE_GOVERNANCE_RE.test(unquoted) ||
-    ZH_DELIBERATIVE_GOVERNANCE_RE.test(unquoted)
+    ZH_DELIBERATIVE_GOVERNANCE_RE.test(unquoted) ||
+    /(?:节点|实体|连线|关系|边|假设|张力|它|这个|那个|(?:REL|TR)-\d{1,8})\s{0,2}(?:会不会|(?:之后|以后|后)\s{0,2}(?:还|也)|(?:会|能)(?:影响|导致|造成|改变|解决|保留|破坏|丢失|让|使|有))[^\n。！？?]{0,60}(?:吗|么|[？?])[。！？?!]{0,4}$/i.test(unquoted)
   ) {
     return true;
   }
@@ -2973,6 +2971,19 @@ function isEpistemicAuditPrompt(prompt: string): boolean {
   return false;
 }
 
+function requestsGraphAudit(head: string): boolean {
+  return collectCommandClauses(head).some((clause) => {
+    const en = stripEnglishCommandLead(clause);
+    const zh = stripChineseCommandLead(clause);
+    return (
+      /^(?:re[- ]?run|run|perform|execute|start)\s{1,4}(?:(?:an?|the)\s{1,4})?(?:(?:epistemic|evidence|graph)\s{1,4})?audit\b/i.test(en) ||
+      /^audit\b(?!\s{1,4}(?:if|whether|why|how|what|which)\b)/i.test(en) ||
+      /^infer\s{1,4}(?:cross-source\s{1,4})?(?:tensions?|hypotheses)\b/i.test(en) ||
+      /^(?:(?:运行|执行|开始|重新)\s{0,2})?(?:(?:认识论|证据|图谱)审计|审计(?:图谱|证据)|推理(?:跨源)?(?:张力|假设))/.test(zh)
+    );
+  });
+}
+
 function isDeicticGraphGovernancePrompt(
   prompt: string,
   selectedGraphItemId: string | null,
@@ -3043,9 +3054,9 @@ function isDeicticGraphGovernancePrompt(
         ))) ||
     isAnchoredEnConfirmGovernance(head) ||
     isAnchoredEnVerifyGovernance(head) ||
-    /(?:合并|归并|重命名|改名|改类|修改|删|移除|剔除|忽略|驳回|采信|确认为(?!什么|何)|升格|转为|改为|设为)/.test(
+    (/(?:合并|归并|重命名|改名|改类|修改|删|移除|剔除|忽略|驳回|采信|确认为(?!什么|何)|升格|转为|改为|设为)/.test(
       head,
-    ) ||
+    ) && hasChineseGovernanceCommandHead(head)) ||
     isAnchoredZhConfirmGovernance(head)
   );
 }
@@ -4812,28 +4823,31 @@ export function createSidekickOrchestrator(
       }
 
       // 7. Cold-Start Ontology Induction Chain: SK3 -> SK4 -> SK5
+      const requestsOntologyInduction =
+        !request.explicitAction && isOntologyInductionPrompt(promptHead) &&
+        !isDiagnosticOrInterrogativeGraphPrompt(promptHead);
       const shouldInduceLenses =
         request.explicitAction?.kind === 'induce_lenses' ||
-        (!request.explicitAction &&
-          (isOntologyInductionPrompt(request.prompt) ||
-            (request.stage === 'ontology' &&
-              initialWorkspace.ontologyColdStart &&
-              !isUnmatchedPureLensSwitchAttempt(
-                request.prompt,
-                request.stage,
-                initialWorkspace.lenses ?? [],
-                switchSelectedGraphItemId,
-              ) &&
-              !isBareSelfOrDeicticLensSwitchPrompt(
-                request.prompt,
-                request.stage,
-              ) &&
-              !isDiagnosticOrInterrogativeGraphPrompt(request.prompt) &&
-              !isEpistemicAuditPrompt(request.prompt) &&
-              !isOntologyEvolutionPrompt(request.prompt) &&
-              !isGraphGovernancePrompt(request.prompt) &&
-              !isExplicitCurateScoperPrompt(request.prompt) &&
-              !isCoreCanvasHighlightPrompt(request.prompt))));
+        (request.stage === 'ontology' && requestsOntologyInduction);
+
+      if (!shouldInduceLenses && requestsOntologyInduction) {
+        const text = 'Open **02 Ontology** to induce research lenses from your focused slices.';
+        emitReplyPreviewDelta(text);
+        const finalized = await persistAssistantAndHydrate({
+          projectId,
+          turnStartMs,
+          stage: request.stage,
+          text,
+          actions: [{
+            id: 'act-induce-goto-ontology',
+            label: 'Go to 02 Ontology',
+            actionType: 'goto_stage',
+            payload: 'ontology',
+          }],
+        });
+        safeEmit('message_final', finalized);
+        return;
+      }
 
       if (shouldInduceLenses) {
         const sk3 = registry.getSkill('ontology-architect');
@@ -4875,7 +4889,9 @@ export function createSidekickOrchestrator(
           await runOnboardingFallback('fast_extract');
           return;
         }
+        if (signal?.aborted) return;
 
+        // Finish dependent writes once ontology induction has started, even if the SSE client disconnects.
         const sk3Out = await sk3.run(
           {
             mode: 'induce_lenses',
@@ -4884,8 +4900,6 @@ export function createSidekickOrchestrator(
           },
           makeSkillCtx('ontology-architect'),
         );
-        if (signal?.aborted) return;
-
         const wsAfterSk3 = await enrichWorkspaceNonSeedSlices(
           db,
           sk3Out.workspace,
@@ -4902,8 +4916,6 @@ export function createSidekickOrchestrator(
           },
           makeSkillCtx('kg-extractor-resolver'),
         );
-        if (signal?.aborted) return;
-
         const wsAfterSk4 = await enrichWorkspaceNonSeedSlices(
           db,
           sk4Out.workspace,
@@ -4917,8 +4929,6 @@ export function createSidekickOrchestrator(
           },
           makeSkillCtx('epistemic-auditor'),
         );
-        if (signal?.aborted) return;
-
         const wsAfterSk5 = await enrichWorkspaceNonSeedSlices(
           db,
           sk5Out.workspace,
@@ -4957,24 +4967,8 @@ export function createSidekickOrchestrator(
       const shouldEvolveOntology =
         request.explicitAction?.kind === 'evolve_ontology' ||
         (!request.explicitAction &&
-          (isOntologyEvolutionPrompt(request.prompt) ||
-            (request.stage === 'ontology' &&
-              !initialWorkspace.ontologyColdStart &&
-              !isUnmatchedPureLensSwitchAttempt(
-                request.prompt,
-                request.stage,
-                initialWorkspace.lenses ?? [],
-                switchSelectedGraphItemId,
-              ) &&
-              !isBareSelfOrDeicticLensSwitchPrompt(
-                request.prompt,
-                request.stage,
-              ) &&
-              !isGraphGovernancePrompt(request.prompt) &&
-              !isEpistemicAuditPrompt(request.prompt) &&
-              !isDiagnosticOrInterrogativeGraphPrompt(request.prompt) &&
-              !isExplicitCurateScoperPrompt(request.prompt) &&
-              !isCoreCanvasHighlightPrompt(request.prompt))));
+          isOntologyEvolutionPrompt(promptHead) &&
+          !isDiagnosticOrInterrogativeGraphPrompt(promptHead));
 
       if (shouldEvolveOntology) {
         const sk3 = registry.getSkill('ontology-architect');
@@ -5044,7 +5038,9 @@ export function createSidekickOrchestrator(
           await runOnboardingFallback('fast_extract');
           return;
         }
+        if (signal?.aborted) return;
 
+        // Keep incremental extraction and audit in the same serialized turn as the schema write.
         const sk3Out = await sk3.run(
           {
             mode: 'evolve_dimension',
@@ -5054,8 +5050,6 @@ export function createSidekickOrchestrator(
           },
           makeSkillCtx('ontology-architect'),
         );
-        if (signal?.aborted) return;
-
         const wsAfterSk3 = await enrichWorkspaceNonSeedSlices(
           db,
           sk3Out.workspace,
@@ -5079,8 +5073,6 @@ export function createSidekickOrchestrator(
             },
             makeSkillCtx('kg-extractor-resolver'),
           );
-          if (signal?.aborted) return;
-
           const wsAfterSk4 = await enrichWorkspaceNonSeedSlices(
             db,
             sk4Out.workspace,
@@ -5094,8 +5086,6 @@ export function createSidekickOrchestrator(
             },
             makeSkillCtx('epistemic-auditor'),
           );
-          if (signal?.aborted) return;
-
           const wsAfterSk5 = await enrichWorkspaceNonSeedSlices(
             db,
             sk5Out.workspace,
@@ -5370,6 +5360,9 @@ export function createSidekickOrchestrator(
             prompt: llmPrompt,
             focusItemId: effectiveSelectedGraphItemId,
             messageId: userMsgId,
+            readOnly:
+              request.explicitAction?.kind !== 'run_epistemic_audit' &&
+              !requestsGraphAudit(promptHead),
           },
           makeSkillCtx('epistemic-auditor'),
         );
@@ -5395,6 +5388,21 @@ export function createSidekickOrchestrator(
           message: finalized.message,
           workspace: finalized.workspace,
         });
+        return;
+      }
+
+      if (request.stage === 'ontology' && !isCurationScoperPrompt(promptHead)) {
+        const text = initialWorkspace.ontologyColdStart
+          ? 'When your focused slices are ready, you can ask me to induce research lenses.'
+          : 'You can ask me to switch or compare research lenses, or describe a new entity or relation type to add.';
+        emitReplyPreviewDelta(text);
+        const finalized = await persistAssistantAndHydrate({
+          projectId,
+          turnStartMs,
+          stage: request.stage,
+          text,
+        });
+        safeEmit('message_final', finalized);
         return;
       }
 

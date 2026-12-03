@@ -4,8 +4,10 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
+  DeleteObjectCommand,
   DeleteObjectsCommand,
   GetObjectCommand,
+  HeadObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
@@ -23,11 +25,12 @@ export interface BlobPutInput {
 export interface BlobStorageAdapter {
   readonly mode: 'local' | 's3';
   putBlob(input: BlobPutInput): Promise<{ blobKey: string; sizeBytes: number }>;
-  getBlobStreamUrl(projectId: string, blobKey: string): Promise<
+  getBlobStreamUrl(projectId: string, blobKey: string, method?: 'GET' | 'HEAD'): Promise<
     | { kind: 'local_path'; absolutePath: string; mimeType: string }
     | { kind: 'redirect_url'; presignedUrl: string }
   >;
   readBlobBuffer(projectId: string, blobKey: string): Promise<{ buffer: Buffer; mimeType: string }>;
+  deleteBlob?(projectId: string, blobKey: string): Promise<void>;
   deleteProjectBlobs(projectId: string): Promise<void>;
 }
 
@@ -48,6 +51,16 @@ export class BlobNotFoundError extends Error {
   constructor(projectId: string, blobKey: string) {
     super(`Blob "${blobKey}" not found in project "${projectId}".`);
     this.name = 'BlobNotFoundError';
+  }
+}
+
+export class BlobDeletionError extends Error {
+  public readonly statusCode = 502;
+  public readonly code = 'BLOB_DELETE_FAILED';
+
+  constructor(projectId: string, options?: ErrorOptions) {
+    super(`Could not remove all blobs for project "${projectId}". Retry the project deletion.`, options);
+    this.name = 'BlobDeletionError';
   }
 }
 
@@ -370,16 +383,17 @@ export class LocalFsBlobStorage implements BlobStorageAdapter {
       createdAt: new Date().toISOString(),
     };
 
+    let installedBlob = false;
     try {
       await fsp.writeFile(blobTmpPath, input.buffer);
       await fsp.rename(blobTmpPath, blobPath);
+      installedBlob = true;
 
       const realBlobPath = await fsp.realpath(blobPath);
       if (
         !realBlobPath.startsWith(realProjectDir + path.sep) ||
         !realBlobPath.startsWith(realRoot + path.sep)
       ) {
-        await fsp.rm(blobPath, { force: true }).catch(() => undefined);
         throw new BlobPathTraversalError('Written blob escaped canonical blob root.');
       }
 
@@ -388,6 +402,9 @@ export class LocalFsBlobStorage implements BlobStorageAdapter {
     } catch (err) {
       await fsp.rm(blobTmpPath, { force: true }).catch(() => undefined);
       await fsp.rm(metaTmpPath, { force: true }).catch(() => undefined);
+      if (installedBlob) {
+        await fsp.rm(blobPath, { force: true }).catch(() => undefined);
+      }
       throw err;
     }
 
@@ -445,6 +462,18 @@ export class LocalFsBlobStorage implements BlobStorageAdapter {
       return;
     }
     await fsp.rm(realProjectDir, { recursive: true, force: true });
+  }
+
+  async deleteBlob(projectId: string, blobKey: string): Promise<void> {
+    const { projectDir } = this.resolveBlobPaths(projectId, blobKey);
+    const realRoot = await this.ensureSafeRootRealpath(false);
+    if (!realRoot) return;
+    const realProjectDir = await this.verifySafeProjectDirRealpath(projectDir, realRoot, false);
+    if (!realProjectDir) return;
+
+    const blobPath = path.join(realProjectDir, blobKey);
+    await fsp.rm(blobPath, { force: true });
+    await fsp.rm(`${blobPath}.meta.json`, { force: true });
   }
 }
 
@@ -707,7 +736,7 @@ export interface S3BlobStorageOptions {
   s3Client?: S3Client;
   presignFn?: (
     client: S3Client,
-    command: GetObjectCommand,
+    command: GetObjectCommand | HeadObjectCommand,
     options?: { expiresIn?: number },
   ) => Promise<string>;
 }
@@ -720,7 +749,7 @@ export class S3PresignedBlobStorage implements BlobStorageAdapter {
   private readonly client: S3Client;
   private readonly presignFn: (
     client: S3Client,
-    command: GetObjectCommand,
+    command: GetObjectCommand | HeadObjectCommand,
     options?: { expiresIn?: number },
   ) => Promise<string>;
 
@@ -813,12 +842,11 @@ export class S3PresignedBlobStorage implements BlobStorageAdapter {
   async getBlobStreamUrl(
     projectId: string,
     blobKey: string,
+    method: 'GET' | 'HEAD' = 'GET',
   ): Promise<{ kind: 'redirect_url'; presignedUrl: string }> {
     const Key = this.buildObjectKey(projectId, blobKey);
-    const command = new GetObjectCommand({
-      Bucket: this.bucket,
-      Key,
-    });
+    const input = { Bucket: this.bucket, Key };
+    const command = method === 'HEAD' ? new HeadObjectCommand(input) : new GetObjectCommand(input);
     const presignedUrl = await this.presignFn(this.client, command, {
       expiresIn: this.presignExpiresInSec,
     });
@@ -888,6 +916,8 @@ export class S3PresignedBlobStorage implements BlobStorageAdapter {
     assertSafeProjectId(projectId);
     // CRITICAL: Trailing slash guarantees deleting 'proj-1' never matches 'proj-10'!
     const prefix = `${this.keyPrefix}${projectId}/`;
+    const keys = new Set<string>();
+    const seenTokens = new Set<string>();
     let continuationToken: string | undefined;
 
     do {
@@ -899,24 +929,37 @@ export class S3PresignedBlobStorage implements BlobStorageAdapter {
         }),
       );
 
-      const keys = (listed.Contents ?? [])
-        .map((obj) => obj.Key)
-        .filter((k): k is string => typeof k === 'string' && k.length > 0);
-
-      if (keys.length > 0) {
-        await this.client.send(
-          new DeleteObjectsCommand({
-            Bucket: this.bucket,
-            Delete: {
-              Objects: keys.map((Key) => ({ Key })),
-              Quiet: true,
-            },
-          }),
-        );
+      for (const { Key } of listed.Contents ?? []) {
+        if (Key?.startsWith(prefix)) keys.add(Key);
       }
 
       continuationToken = listed.IsTruncated ? listed.NextContinuationToken : undefined;
+      if (listed.IsTruncated && (!continuationToken || seenTokens.has(continuationToken))) {
+        throw new BlobDeletionError(projectId);
+      }
+      if (continuationToken) seenTokens.add(continuationToken);
     } while (continuationToken);
+
+    // Snapshot the key list before mutating it and honor S3's 1,000-object batch limit.
+    const listedKeys = [...keys];
+    const batchSize = 1000;
+    for (let start = 0; start < listedKeys.length; start += batchSize) {
+      const deleted = await this.client.send(
+        new DeleteObjectsCommand({
+          Bucket: this.bucket,
+          Delete: {
+            Objects: listedKeys.slice(start, start + batchSize).map((Key) => ({ Key })),
+            Quiet: true,
+          },
+        }),
+      );
+      if (deleted.Errors?.length) throw new BlobDeletionError(projectId);
+    }
+  }
+
+  async deleteBlob(projectId: string, blobKey: string): Promise<void> {
+    const Key = this.buildObjectKey(projectId, blobKey);
+    await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key }));
   }
 }
 

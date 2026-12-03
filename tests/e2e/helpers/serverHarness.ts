@@ -9,20 +9,18 @@ import type { MockCodexHandle } from './mockCodexCli';
 import type { MockLlmServerHandle } from './mockLlmServer';
 import type { HealthResponse, ModelOnboardingStatus } from './wireTypes';
 
-export const DEFAULT_SCRATCH_BASE =
-  '/home/antigravity/.gemini/jetski/scratch/teamwork_tmp';
-
-const SYSTEM_TEMP_PATTERN = /^\/(?:var\/)?t[m]p(?:\/|$)/;
-
 const HELPER_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(HELPER_DIR, '..', '..', '..');
-const TSX_BIN = path.join(REPO_ROOT, 'node_modules', '.bin', 'tsx');
+export const DEFAULT_SCRATCH_BASE = path.join(REPO_ROOT, 'test-results', '.scratch');
+
+const SYSTEM_TEMP_PATTERN = /^\/(?:var\/)?t[m]p(?:\/|$)/;
+const SERVER_READY_PORT = /^\[fieldnotes-server\] Ready on http:\/\/[^\s/]+:(\d{1,5}) \(/m;
 
 export function assertNonSystemScratchPath(candidatePath: string): string {
   const resolved = path.resolve(candidatePath);
   if (SYSTEM_TEMP_PATTERN.test(resolved)) {
     throw new Error(
-      `Forbidden system temp directory detected ("${resolved}"). All scratch artifacts must stay under ${DEFAULT_SCRATCH_BASE}.`,
+      `Forbidden system temp directory detected ("${resolved}"). Set FIELDNOTES_E2E_SCRATCH_DIR to a path outside the system temp directory.`,
     );
   }
   return resolved;
@@ -35,12 +33,15 @@ export function resolveScratchRoot(): string {
   ];
   for (const raw of candidates) {
     const trimmed = raw?.trim();
-    if (trimmed && path.isAbsolute(trimmed) && !SYSTEM_TEMP_PATTERN.test(trimmed)) {
-      fs.mkdirSync(trimmed, { recursive: true, mode: 0o700 });
-      return trimmed;
+    if (trimmed && path.isAbsolute(trimmed)) {
+      const resolved = path.resolve(trimmed);
+      if (!SYSTEM_TEMP_PATTERN.test(resolved)) {
+        fs.mkdirSync(resolved, { recursive: true, mode: 0o700 });
+        return resolved;
+      }
     }
   }
-  const fallback = path.join(DEFAULT_SCRATCH_BASE, `e2e-run-${process.pid}`);
+  const fallback = assertNonSystemScratchPath(path.join(DEFAULT_SCRATCH_BASE, `e2e-run-${process.pid}`));
   fs.mkdirSync(fallback, { recursive: true, mode: 0o700 });
   return fallback;
 }
@@ -159,12 +160,16 @@ const SCRUBBED_CREDENTIAL_ENV: Record<string, string> = {
   GOOGLE_API_KEY: '',
   OPENAI_API_KEY: '',
   GOOGLE_APPLICATION_CREDENTIALS: '',
+  google_application_credentials: '',
   GOOGLE_CLOUD_PROJECT: '',
+  GCLOUD_PROJECT: '',
   GOOGLE_CLOUD_LOCATION: '',
+  GOOGLE_GENAI_USE_VERTEXAI: '',
+  CLOUDSDK_CONFIG: '',
+  FIELDNOTES_CODEX_PATH: '',
 };
 
 function buildIsolatedServerEnv(params: {
-  port: number;
   dataDir: string;
   pgdataDir: string;
   blobsDir: string;
@@ -176,18 +181,22 @@ function buildIsolatedServerEnv(params: {
   omitCodexFromPath: boolean;
   envOverrides?: Record<string, string | undefined>;
 }): NodeJS.ProcessEnv {
-  const basePath = process.env.PATH ?? '';
-  const effectivePath =
-    !params.omitCodexFromPath && params.codexBinDir
-      ? `${params.codexBinDir}:${basePath}`
-      : basePath;
+  let pathEntries = (process.env.PATH ?? '').split(path.delimiter);
+  if (params.omitCodexFromPath) {
+    pathEntries = pathEntries.filter((entry) => {
+      const binary = process.platform === 'win32' ? 'codex.exe' : 'codex';
+      return !fs.existsSync(path.resolve(REPO_ROOT, entry, binary));
+    });
+  } else if (params.codexBinDir) {
+    pathEntries.unshift(params.codexBinDir);
+  }
 
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     ...SCRUBBED_CREDENTIAL_ENV,
     NODE_ENV: params.nodeEnv,
     HOST: '127.0.0.1',
-    PORT: String(params.port),
+    PORT: '0',
     DATA_DIR: params.dataDir,
     FIELDNOTES_DATA_DIR: params.dataDir,
     FIELDNOTES_PGDATA_DIR: params.pgdataDir,
@@ -198,7 +207,7 @@ function buildIsolatedServerEnv(params: {
     CODEX_HOME: params.codexHomeDir,
     PLAYWRIGHT_BROWSERS_PATH:
       process.env.PLAYWRIGHT_BROWSERS_PATH || '/opt/ms-playwright',
-    PATH: effectivePath,
+    PATH: pathEntries.join(path.delimiter) || params.runtimeScratchDir,
   };
 
   if (params.envOverrides) {
@@ -349,14 +358,12 @@ export async function spawnFieldnotesServer(
     if (extraEnvOverrides) {
       persistedOverrides = { ...persistedOverrides, ...extraEnvOverrides };
     }
-    currentPort = await allocateFreePort();
-    currentOrigin = `http://127.0.0.1:${currentPort}`;
-    currentApi = createApiClient(currentOrigin);
+    currentPort = 0;
+    currentOrigin = '';
     stdoutLog = '';
     stderrLog = '';
 
     const childEnv = buildIsolatedServerEnv({
-      port: currentPort,
       dataDir,
       pgdataDir,
       blobsDir,
@@ -369,7 +376,7 @@ export async function spawnFieldnotesServer(
       envOverrides: persistedOverrides,
     });
 
-    const child = spawn(TSX_BIN, [serverEntrypoint], {
+    const child = spawn(process.execPath, ['--import', 'tsx', serverEntrypoint], {
       cwd: REPO_ROOT,
       env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -378,6 +385,14 @@ export async function spawnFieldnotesServer(
 
     child.stdout?.on('data', (chunk: Buffer) => {
       stdoutLog = (stdoutLog + chunk.toString('utf-8')).slice(-24_000);
+      if (currentPort === 0) {
+        const match = SERVER_READY_PORT.exec(stdoutLog);
+        if (match) {
+          currentPort = Number(match[1]);
+          currentOrigin = `http://127.0.0.1:${currentPort}`;
+          currentApi = createApiClient(currentOrigin);
+        }
+      }
     });
     child.stderr?.on('data', (chunk: Buffer) => {
       stderrLog = (stderrLog + chunk.toString('utf-8')).slice(-24_000);
@@ -409,14 +424,16 @@ export async function spawnFieldnotesServer(
           );
         }
 
-        try {
-          const health = await currentApi.getHealth();
-          if (health && health.ok === true) {
-            latestHealth = health;
-            return;
+        if (currentPort !== 0) {
+          try {
+            const health = await currentApi.getHealth();
+            if (health?.ok === true) {
+              latestHealth = health;
+              return;
+            }
+          } catch {
+            // Retry until the newly bound server answers the health check.
           }
-        } catch {
-          // Server still initializing PGlite / Express / Vite
         }
 
         await new Promise((r) => setTimeout(r, 120));
@@ -424,7 +441,7 @@ export async function spawnFieldnotesServer(
 
       await terminateChildProcess(child);
       throw new ServerStartupError(
-        `Timed out after ${startupTimeoutMs}ms waiting for ${currentOrigin}/api/health.\nSTDERR:\n${stderrLog}\nSTDOUT:\n${stdoutLog}`,
+        `Timed out after ${startupTimeoutMs}ms waiting for the Fieldnotes server${currentOrigin ? ` at ${currentOrigin}/api/health` : ' to bind a port'}.\nSTDERR:\n${stderrLog}\nSTDOUT:\n${stdoutLog}`,
         child.exitCode,
         child.signalCode,
         stdoutLog,
@@ -435,11 +452,15 @@ export async function spawnFieldnotesServer(
     }
   };
 
-  await bootProcess();
-
-  if (opts.preconfigureMockLlm) {
-    await configureServerWithMockLlm(currentApi, opts.preconfigureMockLlm);
-    latestHealth = await currentApi.getHealth();
+  try {
+    await bootProcess();
+    if (opts.preconfigureMockLlm) {
+      await configureServerWithMockLlm(currentApi, opts.preconfigureMockLlm);
+      latestHealth = await currentApi.getHealth();
+    }
+  } catch (err) {
+    await terminateChildProcess(currentChild);
+    throw err;
   }
 
   const handle: RunningServerHandle = {

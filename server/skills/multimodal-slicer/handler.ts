@@ -29,7 +29,6 @@ import {
   normalizeEmbeddingTo768,
   type SkillExecutionContext,
   type SkillModule,
-  type TaskModelSlot,
 } from '../types';
 import {
   LlmSliceSynthesisSchema,
@@ -357,22 +356,25 @@ function maxNumericIdSuffix(ids: Iterable<string>, prefix: string): number {
   return max;
 }
 
-async function cleanupLocalBlobBestEffort(
+async function cleanupBlobBestEffort(
   blobStorage: SkillExecutionContext['blobStorage'],
   projectId: string,
   blobKey: string | null | undefined,
 ): Promise<void> {
-  if (!blobKey || blobStorage.mode !== 'local') {
-    return;
-  }
+  if (!blobKey) return;
   try {
+    if (blobStorage.deleteBlob) {
+      await blobStorage.deleteBlob(projectId, blobKey);
+      return;
+    }
+    if (blobStorage.mode !== 'local') return;
     const info = await blobStorage.getBlobStreamUrl(projectId, blobKey);
     if (info.kind === 'local_path') {
       await fsp.rm(info.absolutePath, { force: true }).catch(() => undefined);
       await fsp.rm(`${info.absolutePath}.meta.json`, { force: true }).catch(() => undefined);
     }
   } catch {
-    // Best-effort cleanup of orphan or superseded local blob
+    // Preserve the outcome of the database operation if blob cleanup fails.
   }
 }
 
@@ -648,21 +650,24 @@ export function createMultimodalSlicerSkill(
           id: candidateId,
         };
       });
+      if (anchors.length === 0) {
+        throw new Error('The source parser returned no usable anchors.');
+      }
+      const anchorMap = new Map(anchors.map((anchor) => [anchor.id, anchor]));
 
       const distinctSignals = Array.from(
         new Set(existingSlices.flatMap((sl) => sl.signals ?? [])),
       );
 
       // 4. Synthesize slices, dynamic project_themes, signals & epistemic_boundary (outside transaction)
-      const [fastExtractReady, multimodalIngestReady] = await Promise.all([
-        ctx.modelRouter.isSlotConfigured('fast_extract'),
-        ctx.modelRouter.isSlotConfigured('multimodal_ingest'),
-      ]);
-      const synthesisSlot: Exclude<TaskModelSlot, 'embedding'> | null = fastExtractReady
-        ? 'fast_extract'
-        : multimodalIngestReady
-          ? 'multimodal_ingest'
-          : null;
+      let synthesisSlot: 'multimodal_ingest' | 'fast_extract' | null = null;
+      if (isBinary) {
+        synthesisSlot = 'multimodal_ingest';
+      } else if (await ctx.modelRouter.isSlotConfigured('fast_extract')) {
+        synthesisSlot = 'fast_extract';
+      } else if (await ctx.modelRouter.isSlotConfigured('multimodal_ingest')) {
+        synthesisSlot = 'multimodal_ingest';
+      }
 
       let synthesisPayload: LlmSliceSynthesisPayload;
       let usedProviderId: string | null = parseResult.providerId;
@@ -730,7 +735,11 @@ export function createMultimodalSlicerSkill(
         });
       }
 
-      if (!synthesisPayload.slices || synthesisPayload.slices.length === 0) {
+      synthesisPayload = {
+        ...synthesisPayload,
+        slices: synthesisPayload.slices.filter((slice) => anchorMap.has(slice.anchorId)),
+      };
+      if (synthesisPayload.slices.length === 0) {
         synthesisPayload = buildDeterministicSliceSynthesis({
           sourceTitle: rawTitle,
           modality,
@@ -777,13 +786,6 @@ export function createMultimodalSlicerSkill(
         });
       }
 
-      const anchorMap = new Map(anchors.map((a) => [a.id, a]));
-      const imageRegionAnchors = anchors.filter((a) => a.anchorKind === 'image_region');
-      const videoKeyframeAnchors = anchors.filter((a) => a.anchorKind === 'video_keyframe');
-      const videoSegmentAnchors = anchors.filter(
-        (a) => a.anchorKind !== 'video_keyframe' && a.anchorKind !== 'image_region',
-      );
-
       const usedSliceIds = new Set(allGlobalSlices.map((s) => s.id));
       let nextSliceCounter = Math.max(
         existingSlices.length + 1,
@@ -810,9 +812,8 @@ export function createMultimodalSlicerSkill(
         embeddingText: string;
       }
 
-      const preparedSlices: PreparedSliceRecord[] = synthesisPayload.slices.map((rawSl, idx) => {
-        const backingAnchor =
-          anchorMap.get(rawSl.anchorId) ?? anchors[idx % anchors.length]!;
+      const preparedSlices: PreparedSliceRecord[] = synthesisPayload.slices.map((rawSl) => {
+        const backingAnchor = anchorMap.get(rawSl.anchorId)!;
         const sliceId = allocateNextSliceId(usedSliceIds, nextSliceCounter++);
 
         const cleanThemes: string[] = [];
@@ -874,53 +875,33 @@ export function createMultimodalSlicerSkill(
         let keyframeId: string | null = null;
         let sliceLocator = backingAnchor.locator;
 
-        if (modality === 'audio') {
-          const s = backingAnchor.startSec ?? 0;
-          const e =
-            backingAnchor.endSec !== null && backingAnchor.endSec > s
-              ? backingAnchor.endSec
-              : Math.max(s + 5, parseResult.durationSec ?? s + 10);
-          audioRangeJson = [s, e];
-          sliceLocator = formatTimeRangeLocator(s, e);
-        } else if (modality === 'image') {
-          const matchedRegion =
-            backingAnchor.anchorKind === 'image_region'
-              ? backingAnchor
-              : imageRegionAnchors[0];
-          regionId = matchedRegion?.id ?? null;
-          if (matchedRegion) {
-            const boxPrefix = matchedRegion.locator.split('·')[0]?.trim();
-            sliceLocator = boxPrefix || matchedRegion.locator;
-          }
-        } else if (modality === 'video') {
-          const matchedKf =
-            backingAnchor.anchorKind === 'video_keyframe'
-              ? backingAnchor
-              : videoKeyframeAnchors[0];
-          keyframeId = matchedKf?.id ?? null;
-
-          const pairedSeg = videoSegmentAnchors[idx] ?? videoSegmentAnchors[0];
-          const vStart = backingAnchor.startSec ?? pairedSeg?.startSec ?? 0;
-          const vEnd =
-            backingAnchor.endSec !== null && backingAnchor.endSec > vStart
-              ? backingAnchor.endSec
-              : pairedSeg?.endSec !== null &&
-                  pairedSeg?.endSec !== undefined &&
-                  pairedSeg.endSec > vStart
-                ? pairedSeg.endSec
-                : Math.max(vStart + 6, parseResult.durationSec ?? vStart + 8);
-          videoRangeJson = [vStart, vEnd];
-          sliceLocator = formatTimeRangeLocator(vStart, vEnd);
+        const { startSec, endSec } = backingAnchor;
+        if (
+          (modality === 'audio' || modality === 'video') &&
+          startSec !== null && endSec !== null && endSec > startSec
+        ) {
+          if (modality === 'audio') audioRangeJson = [startSec, endSec];
+          else videoRangeJson = [startSec, endSec];
+          sliceLocator = formatTimeRangeLocator(startSec, endSec);
+        }
+        if (modality === 'image' && backingAnchor.anchorKind === 'image_region' && backingAnchor.bboxJson) {
+          regionId = backingAnchor.id;
+          const boxPrefix = backingAnchor.locator.split('·')[0]?.trim();
+          sliceLocator = boxPrefix || backingAnchor.locator;
+        }
+        if (modality === 'video' && backingAnchor.anchorKind === 'video_keyframe' && startSec !== null) {
+          keyframeId = backingAnchor.id;
         }
 
-        const rawQuote =
-          rawSl.rawQuote?.trim() ||
-          backingAnchor.rawText.trim().slice(0, 360) ||
-          null;
-        let highlightSpan = rawSl.highlightSpan?.trim() || null;
-        if (rawQuote && highlightSpan && !rawQuote.includes(highlightSpan)) {
-          highlightSpan = rawQuote.slice(0, Math.min(rawQuote.length, 64));
-        }
+        const anchorText = backingAnchor.rawText.trim();
+        const requestedQuote = rawSl.rawQuote?.trim();
+        const rawQuote = requestedQuote && anchorText.includes(requestedQuote)
+          ? requestedQuote
+          : anchorText.slice(0, 360).replace(/[\uD800-\uDBFF]$/, '') || null;
+        const requestedHighlight = rawSl.highlightSpan?.trim();
+        const highlightSpan = requestedHighlight && rawQuote?.includes(requestedHighlight)
+          ? requestedHighlight
+          : null;
 
         const headline =
           rawSl.headline.trim() ||
@@ -952,22 +933,15 @@ export function createMultimodalSlicerSkill(
           videoRangeJson,
           regionId,
           keyframeId,
-          embeddingText: [
-            headline,
-            summary,
-            `Signals: ${finalSignals.join(', ')}`,
-            `Themes: ${cleanThemes.join(', ')}`,
-            `Boundary: ${epistemicBoundary}`,
-            rawQuote ?? '',
-          ]
-            .filter(Boolean)
-            .join('\n'),
+          // Rank anchored evidence semantically. Themes and signals also have their own filters.
+          embeddingText: rawQuote ?? rawTitle,
         };
       });
 
       // 6. Compute 768-d normalized embeddings if `embedding` slot is configured (outside transaction)
       let sliceEmbeddings: Array<number[] | null> = preparedSlices.map(() => null);
       let resolvedEmbeddingModelId: string | null = null;
+      let embeddingSpaceId: string | null = null;
       let embeddedSliceCount = 0;
 
       if (await ctx.modelRouter.isSlotConfigured('embedding')) {
@@ -977,11 +951,14 @@ export function createMultimodalSlicerSkill(
           { isQuery: false },
         );
         resolvedEmbeddingModelId = embRes.modelId;
+        embeddingSpaceId = embRes.embeddingSpaceId ?? embRes.modelId;
         sliceEmbeddings = preparedSlices.map((_, idx) => {
           const rawVec = embRes.vectors[idx];
           if (!rawVec || rawVec.length === 0) return null;
+          const normalized = normalizeEmbeddingTo768(rawVec);
+          if (!normalized.some((value) => value !== 0)) return null;
           embeddedSliceCount += 1;
-          return normalizeEmbeddingTo768(rawVec);
+          return normalized;
         });
       }
 
@@ -1422,6 +1399,7 @@ export function createMultimodalSlicerSkill(
                 isStagedPreset: false,
                 presetId: null,
                 embedding: sliceEmbeddings[idx] ?? null,
+                embeddingSpaceId: sliceEmbeddings[idx] ? embeddingSpaceId : null,
                 sortOrder: liveBaseSliceSortOrder + idx,
                 createdAt: now,
                 updatedAt: now,
@@ -1437,7 +1415,7 @@ export function createMultimodalSlicerSkill(
           await tx
             .update(schema.projects)
             .set({
-              ...(resolvedEmbeddingModelId && !liveProject.embeddingModelId
+              ...(resolvedEmbeddingModelId && embeddedSliceCount > 0
                 ? { embeddingModelId: resolvedEmbeddingModelId }
                 : {}),
               uiStateJson: {
@@ -1522,7 +1500,7 @@ export function createMultimodalSlicerSkill(
         });
       } catch (txErr) {
         if (newlyWrittenBlobKey) {
-          await cleanupLocalBlobBestEffort(ctx.blobStorage, ctx.projectId, newlyWrittenBlobKey);
+          await cleanupBlobBestEffort(ctx.blobStorage, ctx.projectId, newlyWrittenBlobKey);
         }
         throw txErr;
       }
@@ -1538,7 +1516,7 @@ export function createMultimodalSlicerSkill(
             ),
           );
         if (remainingRefs.length === 0) {
-          await cleanupLocalBlobBestEffort(
+          await cleanupBlobBestEffort(
             ctx.blobStorage,
             ctx.projectId,
             committedPreviousBlobKey,

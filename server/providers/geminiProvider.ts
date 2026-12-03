@@ -1,6 +1,4 @@
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import {
   FileState,
   GoogleGenAI,
@@ -34,17 +32,6 @@ const LARGE_FILE_UPLOAD_THRESHOLD_BYTES = 15 * 1024 * 1024;
 const FILE_POLL_INTERVAL_MS = 500;
 const FILE_POLL_MAX_ATTEMPTS = 60;
 const EMBED_BATCH_LIMIT = 100;
-
-function hasLocalAdcCredentialsFile(envSource: Record<string, string | undefined>): boolean {
-  const explicitAdc = envSource.GOOGLE_APPLICATION_CREDENTIALS?.trim();
-  if (explicitAdc && fs.existsSync(explicitAdc)) {
-    return true;
-  }
-  const homeDir = envSource.HOME?.trim() || os.homedir();
-  if (!homeDir) return false;
-  const gcloudAdc = path.join(homeDir, '.config', 'gcloud', 'application_default_credentials.json');
-  return fs.existsSync(gcloudAdc);
-}
 
 function normalizeGeminiEmbedModelId(modelId: string): string {
   return modelId.trim().replace(/^(?:publishers\/google\/)?models\//, '');
@@ -93,6 +80,7 @@ export class GeminiProviderAdapter {
         throw new Error('Gemini API key is required for provider kind "gemini_api".');
       }
       const opts: GoogleGenAIOptions = {
+        vertexai: false,
         apiKey,
         ...(httpOptions ? { httpOptions } : {}),
       };
@@ -114,6 +102,8 @@ export class GeminiProviderAdapter {
 
     let googleAuthOptions: GoogleGenAIOptions['googleAuthOptions'];
     const rawCreds = this.config.credentialsJson?.trim();
+    const credentialsFile = envSource.GOOGLE_APPLICATION_CREDENTIALS?.trim()
+      || envSource.google_application_credentials?.trim();
     if (rawCreds) {
       let parsedCreds: Record<string, unknown>;
       try {
@@ -122,11 +112,10 @@ export class GeminiProviderAdapter {
         throw new Error('Invalid Vertex AI service account credentialsJson: must be valid JSON.');
       }
       googleAuthOptions = { credentials: parsedCreds };
-    } else if (!baseUrl && !hasLocalAdcCredentialsFile(envSource)) {
-      throw new Error(
-        'Vertex AI Application Default Credentials (ADC) not found. Run `gcloud auth application-default login`, set GOOGLE_APPLICATION_CREDENTIALS, or provide credentialsJson.',
-      );
+    } else if (credentialsFile) {
+      googleAuthOptions = { keyFilename: credentialsFile };
     }
+    // Leave normal ADC discovery, including workload identity and metadata, to the SDK.
 
     const opts: GoogleGenAIOptions = {
       vertexai: true,

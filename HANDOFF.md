@@ -1,5 +1,7 @@
 # HANDOFF — Agent Backend Implementation (for the next AI agent)
 
+> M5 and M6 have been completed and accepted. See [PROJECT.md](PROJECT.md) for the final status and verification. The rest of this document records the original handoff checkpoint.
+
 This branch contains the agent backend, database, skills, frontend integration and E2E test suite for Fieldnotes-Agents.
 It was built by a multi-agent team. The team stopped on 2026-12-02 because quota ran out. **About 85–90% of the work is done.**
 Continue from the checkpoint below. Do not redo completed milestones.
