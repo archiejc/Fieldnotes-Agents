@@ -99,7 +99,8 @@ export type ProviderKind =
   | 'gemini_api'
   | 'vertex_adc'
   | 'openai_compatible'
-  | 'codex_cli';
+  | 'codex_cli'
+  | 'antigravity_acp';
 
 export interface ProviderExtraConfigJson {
   project?: string;
@@ -123,7 +124,7 @@ export interface ProviderProfileDTO {
     hasCredentialsJson?: boolean;
   };
   enabled: boolean;
-  /** codex_cli -> ['fast_extract', 'deep_reasoning']; others -> all 4 slots */
+  /** codex_cli & antigravity_acp -> ['fast_extract', 'deep_reasoning']; others -> all 4 slots */
   eligibleSlots: TaskModelSlot[];
   lastTestedAt: string | null;
   lastTestOk: boolean | null;
@@ -149,6 +150,17 @@ export interface CodexCliStatus {
   loginHint: string;
 }
 
+export interface AntigravityAcpStatus {
+  installed: boolean;
+  loggedIn: boolean;
+  authMode: 'acp_oauth' | 'antigravity_cli' | 'none' | 'unknown';
+  acpSupported: boolean;
+  statusText: string;
+  eligibleSlots: ReadonlyArray<TaskModelSlot>;
+  loginHint: string;
+  versionText?: string;
+}
+
 export interface GoogleComplianceNotice {
   headline: string;
   summary: string;
@@ -165,6 +177,7 @@ export interface ModelOnboardingStatus {
   slots: Record<TaskModelSlot, TaskModelBindingDTO>;
   providers: ProviderProfileDTO[];
   codexCli: CodexCliStatus;
+  antigravityAcp?: AntigravityAcpStatus;
   envDetected: {
     geminiApiKey: boolean;
     openaiApiKey: boolean;

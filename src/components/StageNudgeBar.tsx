@@ -1,5 +1,6 @@
 import { Sparkles, X } from 'lucide-react';
 import type { AgentActionChip } from '../domain/data';
+import { useLocale } from '../domain/i18n';
 import type { StageNudge } from '../domain/workspace';
 
 interface StageNudgeBarProps {
@@ -13,6 +14,9 @@ export function StageNudgeBar({
   onTriggerAction,
   onDismiss,
 }: StageNudgeBarProps) {
+  const { locale } = useLocale();
+  const isEn = locale === 'en';
+
   if (!nudge) return null;
 
   const toneStyle =
@@ -32,7 +36,7 @@ export function StageNudgeBar({
   return (
     <div
       role="region"
-      aria-label="Co-Investigator inline guidance"
+      aria-label={isEn ? 'Stage guidance' : '阶段引导提示'}
       data-testid="stage-nudge-bar"
       className={`rounded-full border px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 transition-colors ${toneStyle}`}
     >
@@ -65,7 +69,7 @@ export function StageNudgeBar({
         <button
           type="button"
           onClick={() => onDismiss(nudge.id)}
-          aria-label="Dismiss nudge"
+          aria-label={isEn ? 'Dismiss notice' : '关闭提示'}
           className="h-6 w-6 rounded-full inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] transition-colors cursor-pointer"
         >
           <X className="w-3 h-3" aria-hidden="true" />

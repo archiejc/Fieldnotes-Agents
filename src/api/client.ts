@@ -2,6 +2,7 @@ import type {
   ActivateProjectResponse,
   AddNoteSourceRequest,
   AddPresetSourceRequest,
+  AntigravityAcpStatus,
   BootstrapResponse,
   CodexCliStatus,
   CreateProjectRequest,
@@ -884,6 +885,19 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
     fetchProjectExport,
     downloadProjectExport,
     uploadSourceFile,
+    resliceSource: (
+      projectId: string,
+      sourceId: string,
+      opts?: ApiRequestOptions,
+    ) =>
+      requestJson<UploadSourceResponse>(
+        `/api/projects/${enc(projectId)}/sources/${enc(sourceId)}/reslice`,
+        {
+          method: 'POST',
+          headers: { Accept: 'application/json' },
+        },
+        opts,
+      ),
     createSourceNote: (
       projectId: string,
       req: AddNoteSourceRequest,
@@ -960,6 +974,12 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
         { method: 'GET' },
         opts,
       ),
+    getAntigravityAcpStatus: (opts?: ApiRequestOptions) =>
+      requestJson<AntigravityAcpStatus>(
+        '/api/models/agy-status',
+        { method: 'GET' },
+        opts,
+      ),
     upsertModelProvider: (
       req: UpsertProviderRequest,
       opts?: ApiRequestOptions,
@@ -1022,6 +1042,7 @@ export const getProjectExportUrl = defaultClient.getProjectExportUrl;
 export const fetchProjectExport = defaultClient.fetchProjectExport;
 export const downloadProjectExport = defaultClient.downloadProjectExport;
 export const uploadSourceFile = defaultClient.uploadSourceFile;
+export const resliceSource = defaultClient.resliceSource;
 export const createSourceNote = defaultClient.createSourceNote;
 export const ingestSourcePreset = defaultClient.ingestSourcePreset;
 export const patchCuration = defaultClient.patchCuration;
@@ -1030,6 +1051,7 @@ export const getBlobUrl = defaultClient.getBlobUrl;
 export const switchOntologyLens = defaultClient.switchOntologyLens;
 export const getModelStatus = defaultClient.getModelStatus;
 export const getCodexStatus = defaultClient.getCodexStatus;
+export const getAntigravityAcpStatus = defaultClient.getAntigravityAcpStatus;
 export const upsertModelProvider = defaultClient.upsertModelProvider;
 export const updateModelBindings = defaultClient.updateModelBindings;
 export const testModelProvider = defaultClient.testModelProvider;

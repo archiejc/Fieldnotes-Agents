@@ -1,0 +1,298 @@
+import React, { createContext, useContext, useMemo } from 'react';
+import {
+  ENTITY_COLOR_STYLES,
+  MODALITY_CURATION_META,
+  MODALITY_READABLE,
+  SHORT_SOURCE_NAMES,
+  STAGES,
+  formatShortSourceName,
+  formatSliceSpot,
+  shortSourceName,
+  type DataSlice,
+  type EntityColorKey,
+  type ModalityCurationMeta,
+  type ProjectSource,
+  type SourceModality,
+  type StageMeta,
+} from './data';
+
+export type AppLocale = 'zh' | 'en';
+
+export const LOCALE_STORAGE_KEY = 'fieldnotes-locale';
+
+export function resolveInitialLocale(): AppLocale {
+  if (typeof window === 'undefined') {
+    return 'zh';
+  }
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const queryLang = params.get('lang')?.trim().toLowerCase();
+    if (queryLang === 'en' || queryLang === 'en-us' || queryLang === 'en-gb') {
+      return 'en';
+    }
+    if (queryLang === 'zh' || queryLang === 'zh-cn') {
+      return 'zh';
+    }
+  } catch {
+    // Ignore URL parsing issues
+  }
+  try {
+    const stored = window.localStorage.getItem(LOCALE_STORAGE_KEY)?.trim().toLowerCase();
+    if (stored === 'en') return 'en';
+    if (stored === 'zh') return 'zh';
+  } catch {
+    // Ignore storage issues in restricted sandboxes
+  }
+  return 'zh';
+}
+
+export interface LocaleContextValue {
+  locale: AppLocale;
+  setLocale: (next: AppLocale) => void;
+  toggleLocale: () => void;
+}
+
+const defaultSetLocale = () => {};
+
+export const LocaleContext = createContext<LocaleContextValue>({
+  locale: 'zh',
+  setLocale: defaultSetLocale,
+  toggleLocale: defaultSetLocale,
+});
+
+export function LocaleProvider({
+  locale,
+  setLocale,
+  children,
+}: {
+  locale: AppLocale;
+  setLocale?: (next: AppLocale) => void;
+  children?: React.ReactNode;
+}) {
+  const value = useMemo<LocaleContextValue>(() => {
+    const apply = setLocale ?? defaultSetLocale;
+    return {
+      locale,
+      setLocale: apply,
+      toggleLocale: () => apply(locale === 'zh' ? 'en' : 'zh'),
+    };
+  }, [locale, setLocale]);
+
+  return <LocaleContext.Provider value={value}>{children}</LocaleContext.Provider>;
+}
+
+export function useLocale(): LocaleContextValue {
+  return useContext(LocaleContext);
+}
+
+export const STAGES_EN: ReadonlyArray<StageMeta> = [
+  {
+    id: 'sources',
+    step: '01',
+    label: 'Data Curation',
+    tagline: 'Review multimodal field materials and scope high-signal evidence slices',
+  },
+  {
+    id: 'ontology',
+    step: '02',
+    label: 'Ontology',
+    tagline: 'Compose or switch analytical lenses defining entity and relation schemas',
+  },
+  {
+    id: 'studio',
+    step: '03',
+    label: 'Knowledge Graph',
+    tagline: 'Explore grounded entity-relation networks and core tensions with provenance',
+  },
+];
+
+export function getStagesForLocale(locale: AppLocale): ReadonlyArray<StageMeta> {
+  return locale === 'en' ? STAGES_EN : STAGES;
+}
+
+export const MODALITY_READABLE_EN: Record<SourceModality, string> = {
+  document: 'Docs',
+  audio: 'Audio',
+  image: 'Photos',
+  video: 'Video',
+};
+
+export const MODALITY_SINGULAR_EN: Record<SourceModality, string> = {
+  document: 'Document',
+  audio: 'Audio',
+  image: 'Photo',
+  video: 'Video',
+};
+
+export const MODALITY_CURATION_META_EN: Record<SourceModality, ModalityCurationMeta> = {
+  document: {
+    modality: 'document',
+    label: 'Document',
+    pluralLabel: 'Docs',
+    pageTitle: 'Document Sources',
+    subPageTitle: 'Documents (PDF · TXT)',
+    slicingStrategy: 'Sliced along clause and paragraph boundaries, preserving page numbers, footnotes, ticket IDs, and speaker anchors',
+    unitNoun: 'text span',
+    formatBadge: 'PDF / TXT',
+  },
+  audio: {
+    modality: 'audio',
+    label: 'Audio',
+    pluralLabel: 'Audio',
+    pageTitle: 'Audio Sources',
+    subPageTitle: 'Audio Recordings (MP3 · WAV)',
+    slicingStrategy: 'Sliced by time windows and acoustic events, preserving timestamps, waveform anchors, and ambient audio notes',
+    unitNoun: 'audio window',
+    formatBadge: 'MP3 / WAV',
+  },
+  image: {
+    modality: 'image',
+    label: 'Photo',
+    pluralLabel: 'Photos',
+    pageTitle: 'Photo Sources',
+    subPageTitle: 'Field Photos (JPG · PNG)',
+    slicingStrategy: 'Sliced by spatial bounding regions, preserving box coordinates and visual inspection notes',
+    unitNoun: 'image region',
+    formatBadge: 'JPG / PNG',
+  },
+  video: {
+    modality: 'video',
+    label: 'Video',
+    pluralLabel: 'Video',
+    pageTitle: 'Video Sources',
+    subPageTitle: 'Field Video (MP4 · MOV)',
+    slicingStrategy: 'Sliced by keyframes and behavioral clips, aligning visual framing, trajectories, and spoken commentary',
+    unitNoun: 'video clip',
+    formatBadge: 'MP4 / MOV',
+  },
+};
+
+export function getModalityLabel(modality: SourceModality, locale: AppLocale): string {
+  return locale === 'en' ? MODALITY_READABLE_EN[modality] : MODALITY_READABLE[modality];
+}
+
+export function getModalitySingularLabel(modality: SourceModality, locale: AppLocale): string {
+  return locale === 'en' ? MODALITY_SINGULAR_EN[modality] : MODALITY_READABLE[modality];
+}
+
+export function getModalityMeta(modality: SourceModality, locale: AppLocale): ModalityCurationMeta {
+  return locale === 'en' ? MODALITY_CURATION_META_EN[modality] : MODALITY_CURATION_META[modality];
+}
+
+export const ENTITY_COLOR_LABELS_EN: Record<EntityColorKey, string> = {
+  teal: 'Assets & Fixtures',
+  lapis: 'Actors & Groups',
+  amber: 'Faults & Hazards',
+  crimson: 'Tensions & Conflicts',
+  forest: 'Places & Corridors',
+  plum: 'Records & Logs',
+};
+
+export function getEntityColorLabel(color: EntityColorKey, locale: AppLocale): string {
+  return locale === 'en' ? ENTITY_COLOR_LABELS_EN[color] : ENTITY_COLOR_STYLES[color].label;
+}
+
+export const SHORT_SOURCE_NAMES_EN: Record<string, string> = {
+  'SRC-01': 'Municipal Repair Log',
+  'SRC-02': 'Ms. Lin Interview',
+  'SRC-03': 'East Alley Night Audio',
+  'SRC-04': 'East Alley Night Photo',
+  'SRC-05': '21:30 Dusk Walk Video',
+  'SRC-06': 'R-04 Cabinet Photo',
+  'SRC-07': 'IR Footfall Report PDF',
+};
+
+export function shortSourceNameForLocale(
+  sourceId: string,
+  locale: AppLocale,
+  fallbackTitle?: string,
+): string {
+  if (locale === 'zh') {
+    return shortSourceName(sourceId, fallbackTitle);
+  }
+  if (SHORT_SOURCE_NAMES_EN[sourceId]) {
+    return SHORT_SOURCE_NAMES_EN[sourceId];
+  }
+  if (fallbackTitle) {
+    return fallbackTitle.length > 28 ? `${fallbackTitle.slice(0, 27)}…` : fallbackTitle;
+  }
+  return sourceId;
+}
+
+export function formatShortSourceNameForLocale(
+  titleOrId: string,
+  locale: AppLocale,
+  fallbackTitle?: string,
+): string {
+  if (locale === 'zh') {
+    return formatShortSourceName(titleOrId, fallbackTitle);
+  }
+  if (SHORT_SOURCE_NAMES_EN[titleOrId]) {
+    return SHORT_SOURCE_NAMES_EN[titleOrId];
+  }
+  const raw = (fallbackTitle || titleOrId || '').trim();
+  return raw.length > 24 ? `${raw.slice(0, 23)}…` : raw;
+}
+
+export function formatSliceSpotForLocale(
+  sliceOrLocator: DataSlice | string,
+  sourceOrModality: ProjectSource | SourceModality | undefined,
+  locale: AppLocale,
+): string {
+  if (locale === 'zh') {
+    return formatSliceSpot(sliceOrLocator, sourceOrModality);
+  }
+
+  const locator =
+    typeof sliceOrLocator === 'string' ? sliceOrLocator : sliceOrLocator.locator;
+  const modality: SourceModality =
+    typeof sourceOrModality === 'string'
+      ? sourceOrModality
+      : sourceOrModality?.modality ?? 'document';
+
+  let spot: string;
+  const pageMatch = /^(?:Page\s+|第\s*)(\d+)(?:\s*页)?/i.exec(locator);
+  if (pageMatch) {
+    spot = `Page ${pageMatch[1]}`;
+  } else {
+    const boxMatch = /^(?:Box|区域)\s*#?(\d+)/i.exec(locator);
+    if (boxMatch) {
+      spot = `Box #${boxMatch[1]}`;
+    } else {
+      const timeMatch = /(\d{2}:\d{2}(?:\s*[–-]\s*\d{2}:\d{2})?)/.exec(locator);
+      if (timeMatch) {
+        spot = timeMatch[1];
+      } else if (modality === 'document') {
+        spot = locator.split('·')[0].trim();
+      } else {
+        spot = locator.length > 20 ? `${locator.slice(0, 19)}…` : locator;
+      }
+    }
+  }
+
+  if (sourceOrModality && typeof sourceOrModality !== 'string') {
+    const shortSrc = shortSourceNameForLocale(
+      sourceOrModality.id,
+      locale,
+      sourceOrModality.title,
+    );
+    return `${shortSrc} · ${spot}`;
+  }
+  return spot;
+}
+
+export function getPresetLensShortLabel(
+  id: string | null | undefined,
+  locale: AppLocale,
+): string | null {
+  if (locale === 'en') {
+    if (id === 'balanced') return 'Socio-Technical';
+    if (id === 'safety') return 'Safety & Perception';
+    if (id === 'audit') return 'Ops & Fault Chain';
+    return null;
+  }
+  if (id === 'balanced') return '社会技术视角';
+  if (id === 'safety') return '安全与感知';
+  if (id === 'audit') return '运维故障链';
+  return null;
+}

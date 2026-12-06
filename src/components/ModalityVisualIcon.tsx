@@ -1,8 +1,6 @@
 import { useId } from 'react';
-import {
-  MODALITY_CURATION_META,
-  type SourcesSubPageId,
-} from '../domain/data';
+import { type SourcesSubPageId } from '../domain/data';
+import { getModalityMeta, useLocale } from '../domain/i18n';
 
 interface ModalityVisualIconProps {
   kind: SourcesSubPageId;
@@ -76,6 +74,8 @@ export function ModalityVisualIcon({
   decorative = true,
   label,
 }: ModalityVisualIconProps) {
+  const { locale } = useLocale();
+  const isEn = locale === 'en';
   const rawId = useId();
   const uid = rawId.replace(/[^a-zA-Z0-9_-]/g, '');
   const palette = LIQUID_PALETTES[kind];
@@ -91,8 +91,12 @@ export function ModalityVisualIcon({
   const accessibleLabel =
     label ??
     (kind === 'curation'
-      ? 'Data Curation icon'
-      : `${MODALITY_CURATION_META[kind].pageTitle} icon`);
+      ? isEn
+        ? 'Data Curation icon'
+        : '线索整理图标'
+      : isEn
+        ? `${getModalityMeta(kind, locale).pageTitle} icon`
+        : `${getModalityMeta(kind, locale).pageTitle}图标`);
 
   return (
     <span

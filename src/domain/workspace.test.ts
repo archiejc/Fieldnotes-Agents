@@ -77,14 +77,14 @@ test('atomic lead approval verifies ghost endpoint mentions so newly approved ed
   );
 
   const frameworkAfterR04 = generateArtifactFromKG(state, 'framework');
-  assert.match(frameworkAfterR04.sections[2].body, /Wall Relay Cabinet R-04 is verified/);
+  assert.match(frameworkAfterR04.sections[2].body, /R-04 壁挂继电箱已核验/);
 
   const beforeAudit = generateArtifactFromKG(state, 'contradictions');
-  assert.match(beforeAudit.sections[0].body, /UNVERIFIED LEAD/);
+  assert.match(beforeAudit.sections[0].body, /待核验线索/);
 
   state = approveAllHighStakesLeads(state);
   const afterAudit = generateArtifactFromKG(state, 'contradictions');
-  assert.match(afterAudit.sections[0].body, /CONFIRMED CONFLICT IN KG/);
+  assert.match(afterAudit.sections[0].body, /图谱已确认冲突/);
 });
 
 test('slice-level scoping cleanly filters both KG nodes and slice-anchored relations', () => {
@@ -218,13 +218,13 @@ test('custom KG synthesis, Markdown export with citations, and stage nudges work
 
   const customArtifact = generateArtifactFromKG(state, 'custom', 'Draft a chronological timeline');
   assert.equal(customArtifact.kind, 'custom');
-  assert.match(customArtifact.title, /Timeline/);
+  assert.match(customArtifact.title, /时间线/);
   assert.ok(customArtifact.sections.every((s) => s.takeaway.length > 0));
   assert.ok(customArtifact.evidenceGaps.length > 0);
 
   const md = formatArtifactAsMarkdown(state, customArtifact);
-  assert.match(md, /# Verified Evidence Timeline/);
-  assert.match(md, /Verified KG Trace/);
+  assert.match(md, /# 已核验证据时间线/);
+  assert.match(md, /图谱证据溯源/);
 
   const curNudge = getActiveStageNudge(state);
   assert.ok(curNudge);
@@ -243,7 +243,7 @@ test('schema-free Stage 01 signal distribution spans all 4 media modalities incl
   });
   assert.equal(signalDist.poolSize, 11);
   assert.ok(signalDist.peakCluster);
-  assert.equal(signalDist.peakCluster.label, 'Lamp #07');
+  assert.equal(signalDist.peakCluster.label, '#07 号路灯');
   assert.equal(signalDist.peakCluster.totalCount, 7);
   assert.equal(signalDist.peakCluster.modalityCount, 4);
   assert.equal(signalDist.peakCluster.isHighDensity, true);
@@ -256,9 +256,9 @@ test('schema-free Stage 01 signal distribution spans all 4 media modalities incl
     mode: 'signals',
   });
   assert.equal(videoDist.poolSize, 2);
-  assert.equal(videoDist.peakCluster?.label, 'East Alley Junction');
+  assert.equal(videoDist.peakCluster?.label, '东巷路口');
 
-  const relayCluster = signalDist.items.find((i) => i.label === 'Relay Cabinet R-04');
+  const relayCluster = signalDist.items.find((i) => i.label === 'R-04 继电箱');
   assert.ok(relayCluster);
   state = applySliceIdsFocus(state, relayCluster.sliceIds, relayCluster.label);
   assert.equal(state.sources.find((s) => s.id === 'SRC-02')?.included, false);
@@ -270,7 +270,7 @@ test('schema-free Stage 01 signal distribution spans all 4 media modalities incl
     sourceFilterId: null,
     mode: 'signals',
   });
-  const updatedRelay = updatedDist.items.find((i) => i.label === 'Relay Cabinet R-04');
+  const updatedRelay = updatedDist.items.find((i) => i.label === 'R-04 继电箱');
   assert.ok(updatedRelay);
   assert.equal(updatedRelay.totalCount, relayCluster.totalCount + 2);
 });
@@ -317,9 +317,9 @@ test('adding custom video/document sources, jumping to video provenance, and Co-
 test('unified Curate filters (Source x Modality x Signal x Theme) directly drive Ontology & KG scope', () => {
   let state = createInitialStudioState();
 
-  // Filter by Signal (Lamp #07) + Theme (Repair vs. Darkness) -> directly updates focused slices & KG
+  // Filter by Signal (#07 号路灯) + Theme (报修与熄灯矛盾) -> directly updates focused slices & KG
   state = applyCurateFilters(state, {
-    signalFilterId: 'sig-lamp-07',
+    signalFilterId: 'sig-07-号路灯',
     themeFilter: 'contradiction',
   });
   const focusedIds = state.slices.filter((sl) => sl.focused).map((sl) => sl.id);
@@ -357,14 +357,14 @@ test('Sidekick drafts structured full-graph deliverables with Markdown trace inl
   assert.equal(fwReply.artifact.kind, 'framework');
   assert.equal(fwReply.artifact.groundedNodeCount, 7);
   assert.equal(fwReply.artifact.groundedEdgeCount, 6);
-  assert.ok(fwReply.artifactMarkdown && fwReply.artifactMarkdown.includes('# Nighttime Mobility Research Framework'));
+  assert.ok(fwReply.artifactMarkdown && fwReply.artifactMarkdown.includes('# 夜间出行与照明治理研究框架'));
   assert.ok(fwReply.artifact.evidenceGaps.some((g) => g.actionType === 'ingest_preset'));
 
   state = sendAgentMessage(state, 'Draft a chronological timeline from the current graph');
   const tlReply = state.agentMessages.at(-1);
   assert.ok(tlReply?.artifact);
   assert.equal(tlReply.artifact.kind, 'custom');
-  assert.match(tlReply.artifact.title, /Timeline/);
+  assert.match(tlReply.artifact.title, /时间线/);
   assert.equal(tlReply.artifact.groundedEdgeCount, 6);
 });
 
@@ -375,7 +375,7 @@ test('unified floating Sidekick plans working steps and live-updates Curate, Ont
   assert.equal(planSidekickThinkingSteps(state, 'Focus the #WO-612 tension').length, 2);
   state = sendAgentMessage(state, 'Focus the #WO-612 tension');
   assert.equal(state.activeSliceTheme, 'contradiction');
-  assert.ok(state.agentMessages.at(-1)?.pageUpdate?.summary.includes('Repair vs. Darkness'));
+  assert.ok(state.agentMessages.at(-1)?.pageUpdate?.summary.includes('报修与熄灯矛盾'));
 
   state = sendAgentMessage(state, '只看视频切片');
   assert.equal(state.curateModalityFilter, 'video');
@@ -388,13 +388,13 @@ test('unified floating Sidekick plans working steps and live-updates Curate, Ont
   state = { ...state, stage: 'ontology' };
   state = sendAgentMessage(state, 'Switch to the Maintenance Chain lens');
   assert.equal(state.activeLens, 'audit');
-  assert.ok(state.agentMessages.at(-1)?.pageUpdate?.summary.includes('Maintenance Chain'));
+  assert.ok(state.agentMessages.at(-1)?.pageUpdate?.summary.includes('运维故障链视角'));
 
   const beforeTypes = state.entityTypes.length;
   state = sendAgentMessage(state, 'Explore another angle focusing on Community Trust');
   assert.equal(state.activeLens, 'custom');
   assert.equal(state.entityTypes.length, beforeTypes + 1);
-  assert.ok(state.entityTypes.some((et) => et.name === 'Community Trust'));
+  assert.ok(state.entityTypes.some((et) => et.name === '社区信任'));
 
   // Stage 03 (Graph): highlighting tensions, focusing entity, and ingesting R-04 photo live-update Graph
   state = { ...applyOntologyLens(state, 'balanced'), stage: 'studio' };

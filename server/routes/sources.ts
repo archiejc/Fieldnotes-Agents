@@ -850,6 +850,97 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
     }),
   );
 
+  // POST /api/projects/:projectId/sources/:sourceId/reslice
+  router.post(
+    '/projects/:projectId/sources/:sourceId/reslice',
+    asyncHandler(async (req, res) => {
+      const { projectId, sourceId } = req.params;
+      assertSafeProjectId(projectId);
+      assertSafeSourceId(sourceId);
+      await assertProjectExists(db, projectId);
+
+      const sourceRows = await db
+        .select()
+        .from(schema.sources)
+        .where(
+          and(
+            eq(schema.sources.projectId, projectId),
+            eq(schema.sources.id, sourceId),
+          ),
+        )
+        .limit(1);
+      const existingSource = sourceRows[0];
+      if (!existingSource) {
+        throw new HttpRequestError(
+          404,
+          'SOURCE_NOT_FOUND',
+          `Source "${sourceId}" does not exist in project "${projectId}".`,
+        );
+      }
+      if (!existingSource.blobKey) {
+        throw new HttpRequestError(
+          400,
+          'RESLICE_REQUIRES_BLOB',
+          `Source "${sourceId}" has no stored binary media blob to re-slice.`,
+        );
+      }
+
+      const slicerSkill = registry.getSkill('multimodal-slicer');
+      const ctx: SkillExecutionContext = {
+        db,
+        blobStorage,
+        modelRouter,
+        projectId,
+      };
+
+      try {
+        const out = await slicerSkill.run(
+          {
+            sourceId: existingSource.id,
+            title: existingSource.title,
+            filename: existingSource.filename,
+            mimeType: existingSource.mimeType,
+            modality: existingSource.modality,
+            blobKey: existingSource.blobKey,
+            persistMessage: false,
+          },
+          ctx,
+        );
+
+        const enrichedWorkspace = await enrichWorkspaceNonSeedSlices(
+          db,
+          out.workspace,
+        );
+        const enrichedSource =
+          enrichedWorkspace.sources.find((s) => s.id === out.source.id) ??
+          out.source;
+        const enrichedSlices = enrichedWorkspace.slices.filter(
+          (sl) => sl.sourceId === out.source.id,
+        );
+
+        const payload: UploadSourceResponse = {
+          source: enrichedSource,
+          slices: enrichedSlices,
+          workspace: enrichedWorkspace,
+        };
+        res.status(200).json(payload);
+      } catch (err: unknown) {
+        if (err instanceof ModelNotConfiguredError) {
+          const modelStatus = await modelRouter.getOnboardingStatus();
+          const errPayload: ModelNotConfiguredHttpError = {
+            errorCode: 'MODEL_NOT_CONFIGURED',
+            requiredSlot: err.slot,
+            message: err.message,
+            modelStatus,
+          };
+          res.status(428).json(errPayload);
+          return;
+        }
+        throw err;
+      }
+    }),
+  );
+
   // PATCH /api/projects/:projectId/curation
   router.patch(
     '/projects/:projectId/curation',

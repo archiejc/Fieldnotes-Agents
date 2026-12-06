@@ -58,6 +58,7 @@ import {
   isModelNotConfiguredError,
   listProjects,
   patchCuration,
+  resliceSource,
   streamSidekick,
   switchOntologyLens,
   uploadSourceFile,
@@ -72,18 +73,21 @@ import {
   AddSourceModal,
   type ModelSetupRedirectInfo,
 } from './components/AddSourceModal';
-
-const SHORT_LENS_LABEL: Record<OntologyLensId, string> = {
-  balanced: 'Socio-Technical',
-  safety: 'Safety & Perception',
-  audit: 'Maintenance Chain',
-};
-
-function getPresetShortLabel(id: string): string | undefined {
-  return Object.prototype.hasOwnProperty.call(SHORT_LENS_LABEL, id)
-    ? SHORT_LENS_LABEL[id as OntologyLensId]
-    : undefined;
-}
+import { PluginConnectModal } from './components/PluginConnectModal';
+import {
+  LOCALE_STORAGE_KEY,
+  LocaleProvider,
+  getPresetLensShortLabel,
+  resolveInitialLocale,
+  type AppLocale,
+} from './domain/i18n';
+import {
+  formatArtifactMarkdownForLocale,
+  localizeProjectsForLocale,
+  localizeStudioStateForLocale,
+  synthesizeDeliverableForLocale,
+  toCanonicalCase04SignalId,
+} from './domain/case04En';
 
 function nowHHMM(): string {
   const now = new Date();
@@ -98,7 +102,7 @@ function buildFallbackProjectSummary(ws: StudioState): ProjectSummary {
   return {
     id: ws.projectId ?? CASE_04_PROJECT_ID,
     title: ws.projectTitle ?? ws.caseDossierTitle ?? CASE_DOSSIER_TITLE,
-    description: 'Case #04 East Alley nighttime mobility & lighting audit.',
+    description: '案例 #04 · 东巷夜间出行与照明审计。',
     caseDossierTitle: ws.caseDossierTitle ?? CASE_DOSSIER_TITLE,
     isCase04Seed: ws.isCase04Seed !== false,
     isActive: true,
@@ -231,6 +235,7 @@ const MODEL_SETUP_INTENT_RE =
   /配置模型|切换接口|模型设置|切换模型|绑定模型|\b(model\s*setup|setup\s*model|configure\s*models?|switch\s*models?)\b/i;
 
 export default function App() {
+  const [locale, setLocale] = useState<AppLocale>(() => resolveInitialLocale());
   const [state, setState] = useState<StudioState>(() =>
     createInitialStudioState(),
   );
@@ -243,6 +248,7 @@ export default function App() {
   const [modelStatus, setModelStatus] =
     useState<ModelOnboardingStatus | null>(null);
   const [modelSetupOpen, setModelSetupOpen] = useState<boolean>(false);
+  const [pluginModalOpen, setPluginModalOpen] = useState<boolean>(false);
   const [setupRequiredSlot, setSetupRequiredSlot] =
     useState<TaskModelSlot | null>(null);
   const [backendConnected, setBackendConnected] = useState<boolean | null>(null);
@@ -252,6 +258,9 @@ export default function App() {
   );
   const [recentPageUpdate, setRecentPageUpdate] =
     useState<PageUpdateNotice | null>(null);
+  const [reslicingSourceId, setReslicingSourceId] = useState<string | null>(
+    null,
+  );
 
   const streamAbortRef = useRef<AbortController | null>(null);
   const updateBannerTimerRef = useRef<number | null>(null);
@@ -294,13 +303,31 @@ export default function App() {
         setProjects(res.projects);
         transitionActiveProject(res.activeProjectId);
         const hydrated = normalizeWorkspaceMessages(res.workspace, 0);
-        const shouldOpenSetup = !res.modelStatus.configured;
+        const searchParams =
+          typeof window !== 'undefined'
+            ? new URLSearchParams(window.location.search)
+            : null;
+        const latestMsgIsSetup = Boolean(
+          hydrated.agentMessages.at(-1)?.modelSetupCard,
+        );
+        const shouldOpenSetup =
+          !res.modelStatus.configured ||
+          latestMsgIsSetup ||
+          searchParams?.get('setup') === '1';
         setModelStatus(res.modelStatus);
         if (shouldOpenSetup) {
           setModelSetupOpen(true);
         }
+        const rawStageParam = searchParams?.get('stage');
+        const queryStage: StageId | undefined =
+          rawStageParam === 'sources' ||
+          rawStageParam === 'ontology' ||
+          rawStageParam === 'studio'
+            ? rawStageParam
+            : undefined;
         setState({
           ...hydrated,
+          ...(queryStage ? { stage: queryStage } : {}),
           agentDrawerOpen: shouldOpenSetup ? true : hydrated.agentDrawerOpen,
         });
       })
@@ -321,6 +348,56 @@ export default function App() {
       }
     };
   }, []);
+
+  // Live SSE auto-sync for external host-agent MCP writes (Codex, Antigravity, Claude Code, DeepSeek Harness)
+  useEffect(() => {
+    if (
+      !backendConnected ||
+      !activeProjectId ||
+      typeof window === 'undefined' ||
+      typeof EventSource === 'undefined'
+    ) {
+      return;
+    }
+    const url = `/api/projects/${encodeURIComponent(activeProjectId)}/events`;
+    const es = new EventSource(url);
+    const handleSyncEvent = (ev: MessageEvent<string>) => {
+      try {
+        const payload = JSON.parse(ev.data) as {
+          projectId?: string;
+          stage?: StageId;
+          summary?: string;
+          workspace?: StudioState;
+          pageUpdate?: PageUpdateNotice;
+        };
+        if (payload.projectId && payload.projectId !== activeProjectIdRef.current) {
+          return;
+        }
+        if (payload.workspace) {
+          const incomingWs = payload.workspace;
+          setState((prev) =>
+            mergeWorkspacePreservingUi(
+              prev,
+              incomingWs,
+              payload.stage ?? incomingWs.stage,
+            ),
+          );
+        } else if (payload.stage) {
+          setState((prev) => ({ ...prev, stage: payload.stage! }));
+        }
+        if (payload.pageUpdate) {
+          setRecentPageUpdate(payload.pageUpdate);
+        }
+      } catch {
+        // Ignore malformed SSE payloads
+      }
+    };
+    es.addEventListener('workspace_updated', handleSyncEvent as EventListener);
+    es.addEventListener('viewer_navigate', handleSyncEvent as EventListener);
+    return () => {
+      es.close();
+    };
+  }, [backendConnected, activeProjectId]);
 
   // Global keyboard shortcuts: [Esc] minimize overlays/thread, [← / →] move between the 3 calm stages
   useEffect(() => {
@@ -369,27 +446,61 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [workingState]);
 
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+      } catch {
+        // Ignore restricted storage environments
+      }
+    }
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = locale === 'en' ? 'en' : 'zh-CN';
+      document.title =
+        locale === 'en'
+          ? 'FieldNotes · East Alley Lighting Audit'
+          : 'FieldNotes · 东巷夜间照明';
+    }
+  }, [locale]);
+
+  const displayState = useMemo(
+    () => localizeStudioStateForLocale(state, locale),
+    [state, locale],
+  );
+  const displayProjects = useMemo(
+    () => localizeProjectsForLocale(projects, locale),
+    [projects, locale],
+  );
+
   const previewGraph = useMemo(
-    () => deriveKnowledgeGraph(state, true),
-    [state],
+    () => deriveKnowledgeGraph(displayState, true),
+    [displayState],
   );
   const focusedSliceCount = useMemo(
-    () => state.slices.filter((sl) => sl.focused).length,
-    [state.slices],
+    () => displayState.slices.filter((sl) => sl.focused).length,
+    [displayState.slices],
   );
-  const studioArtifact = useMemo(
-    () =>
-      generateArtifactFromKG(
-        state,
-        state.activeArtifactKind,
-        state.customSynthesisPrompt,
-        undefined,
-        { includeAllDiscovered: true },
-      ),
-    [state],
-  );
+  const studioArtifact = useMemo(() => {
+    if (locale === 'en') {
+      const enArt = synthesizeDeliverableForLocale(
+        displayState,
+        displayState.activeArtifactKind,
+        'en',
+        displayState.customSynthesisPrompt,
+        true,
+      );
+      if (enArt) return enArt;
+    }
+    return generateArtifactFromKG(
+      displayState,
+      displayState.activeArtifactKind,
+      displayState.customSynthesisPrompt,
+      undefined,
+      { includeAllDiscovered: true },
+    );
+  }, [displayState, locale]);
   const activeExportArtifact =
-    state.latestArtifact ?? state.generatedArtifact ?? studioArtifact;
+    displayState.latestArtifact ?? displayState.generatedArtifact ?? studioArtifact;
   const artifactMarkdown = useMemo(() => {
     if (
       activeExportArtifact.markdownContent &&
@@ -397,58 +508,74 @@ export default function App() {
     ) {
       return activeExportArtifact.markdownContent;
     }
-    return formatArtifactAsMarkdown(state, activeExportArtifact, {
+    return formatArtifactMarkdownForLocale(displayState, activeExportArtifact, locale, {
       includeAllDiscovered: true,
     });
-  }, [state, activeExportArtifact]);
+  }, [displayState, activeExportArtifact, locale]);
 
   // Live context badge shown inside the unified floating bottom Sidekick dock
   const sidekickContextLabel = useMemo(() => {
-    if (state.stage === 'sources') {
-      return focusedSliceCount === state.slices.length
-        ? `01 Curate · ${state.slices.length} slices`
-        : `01 Curate · ${focusedSliceCount}/${state.slices.length} slices`;
-    }
-    if (state.stage === 'ontology') {
-      if (state.ontologyColdStart) {
-        return `02 Ontology · Cold Start (${focusedSliceCount} slices)`;
+    if (displayState.stage === 'sources') {
+      if (locale === 'en') {
+        return focusedSliceCount === displayState.slices.length
+          ? `01 Data Curation · ${displayState.slices.length} slices`
+          : `01 Data Curation · ${focusedSliceCount}/${displayState.slices.length} slices`;
       }
-      const effectiveKey = state.activeLensId ?? state.activeLens;
-      const dynamicMatch = state.lenses?.find(
+      return focusedSliceCount === displayState.slices.length
+        ? `01 线索整理 · 共 ${displayState.slices.length} 条切片`
+        : `01 线索整理 · ${focusedSliceCount}/${displayState.slices.length} 条切片`;
+    }
+    if (displayState.stage === 'ontology') {
+      if (displayState.ontologyColdStart) {
+        return locale === 'en'
+          ? `02 Ontology · Cold Start (${focusedSliceCount} slices)`
+          : `02 本体框架 · 冷启动（${focusedSliceCount} 条切片）`;
+      }
+      const effectiveKey = displayState.activeLensId ?? displayState.activeLens;
+      const dynamicMatch = displayState.lenses?.find(
         (l) => l.id === effectiveKey || l.slug === effectiveKey,
       );
       const lensName =
         dynamicMatch?.shortLabel ??
         dynamicMatch?.name ??
-        getPresetShortLabel(effectiveKey) ??
-        'Custom Lens';
-      return `02 Ontology · ${lensName} (${state.entityTypes.length} types)`;
+        getPresetLensShortLabel(effectiveKey, locale) ??
+        (locale === 'en' ? 'Custom Lens' : '自定义透镜');
+      return locale === 'en'
+        ? `02 Ontology · ${lensName} (${displayState.entityTypes.length} entity types)`
+        : `02 本体框架 · ${lensName}（${displayState.entityTypes.length} 类实体）`;
     }
     const selEdge = previewGraph.edges.find(
-      (e) => e.id === state.selectedGraphItemId,
+      (e) => e.id === displayState.selectedGraphItemId,
     );
     if (selEdge) {
-      return `03 Graph · ${selEdge.fromName} ${selEdge.relationLabel} ${selEdge.toName}`;
+      return locale === 'en'
+        ? `03 Knowledge Graph · ${selEdge.fromName} ${selEdge.relationLabel} ${selEdge.toName}`
+        : `03 知识图谱 · ${selEdge.fromName} ${selEdge.relationLabel} ${selEdge.toName}`;
     }
     const selNode = previewGraph.nodes.find(
-      (n) => eNodeMatches(n.id, state.selectedGraphItemId),
+      (n) => eNodeMatches(n.id, displayState.selectedGraphItemId),
     );
     if (selNode) {
-      return `03 Graph · ${selNode.name}`;
+      return locale === 'en'
+        ? `03 Knowledge Graph · ${selNode.name}`
+        : `03 知识图谱 · ${selNode.name}`;
     }
-    return `03 Graph · ${previewGraph.nodes.length} entities · ${previewGraph.edges.length} links`;
+    return locale === 'en'
+      ? `03 Knowledge Graph · ${previewGraph.nodes.length} entities · ${previewGraph.edges.length} relations`
+      : `03 知识图谱 · ${previewGraph.nodes.length} 个实体 · ${previewGraph.edges.length} 条关联`;
   }, [
-    state.stage,
-    state.slices.length,
-    state.ontologyColdStart,
-    state.activeLens,
-    state.activeLensId,
-    state.lenses,
-    state.entityTypes.length,
-    state.selectedGraphItemId,
+    displayState.stage,
+    displayState.slices.length,
+    displayState.ontologyColdStart,
+    displayState.activeLens,
+    displayState.activeLensId,
+    displayState.lenses,
+    displayState.entityTypes.length,
+    displayState.selectedGraphItemId,
     focusedSliceCount,
     previewGraph.nodes,
     previewGraph.edges,
+    locale,
   ]);
 
   const syncSummaryFromWorkspace = (ws: StudioState) => {
@@ -524,7 +651,10 @@ export default function App() {
             id: second.id,
             role: 'agent',
             timestamp: ts,
-            text: 'Configure your 4 task capability slots below (Google Official Gemini / Vertex ADC, Local Codex CLI text reasoning, or any OpenAI-compatible API).',
+            text:
+              locale === 'en'
+                ? 'Configure your model below (supports Google Gemini / Vertex AI ADC or any OpenAI-compatible endpoint).'
+                : '请在下方配置模型（支持 Google Gemini / Vertex AI ADC，或任意 OpenAI 兼容接口）。',
             modelSetupCard: true,
           };
           return {
@@ -778,10 +908,14 @@ export default function App() {
         }
         const message =
           err instanceof TypeError
-            ? 'The connection to Sidekick was interrupted before the final response.'
+            ? locale === 'en'
+              ? 'Connection to Sidekick dropped before receiving the final reply. Please retry.'
+              : '与 Sidekick 的连接在收到最终回复前中断，请稍后重试。'
             : err instanceof Error
               ? err.message
-              : 'Sidekick request failed.';
+              : locale === 'en'
+                ? 'Sidekick request failed.'
+                : 'Sidekick 请求失败。';
         appendLocalError(message, needsSetup);
       } finally {
         if (streamAbortRef.current === controller) {
@@ -970,8 +1104,56 @@ export default function App() {
     });
     showRecentPageUpdate({
       stage: 'sources',
-      summary: `Sliced ${res.source.title} into ${res.slices.length} ${res.slices.length === 1 ? 'slice' : 'slices'}`,
+      summary:
+        locale === 'en'
+          ? `Sliced "${res.source.title}" into ${res.slices.length} slices`
+          : `已将「${res.source.title}」切分为 ${res.slices.length} 条切片`,
     });
+  };
+
+  const handleResliceSource = async (sourceId: string) => {
+    if (!backendConnected || reslicingSourceId) return;
+    const reqEpoch = projectEpochRef.current;
+    const reqProjectId = activeProjectIdRef.current;
+    setReslicingSourceId(sourceId);
+    try {
+      const res = await resliceSource(reqProjectId, sourceId);
+      if (isStaleProjectResponse(reqEpoch, reqProjectId, res.workspace)) {
+        return;
+      }
+      setState((prev) => {
+        const hydrated = normalizeWorkspaceMessages(res.workspace, prev.seq);
+        syncSummaryFromWorkspace(hydrated);
+        return {
+          ...hydrated,
+          sourcesSidebarCollapsed: prev.sourcesSidebarCollapsed,
+          sourceFilterId: prev.sourceFilterId,
+          stage: 'sources',
+          highlightedSliceId:
+            res.slices[0]?.id ?? hydrated.highlightedSliceId ?? null,
+        };
+      });
+      showRecentPageUpdate({
+        stage: 'sources',
+        summary:
+          locale === 'en'
+            ? `Re-sliced "${res.source.title}" (${res.slices.length} slices)`
+            : `已重新切分「${res.source.title}」（共 ${res.slices.length} 条切片）`,
+      });
+    } catch (err) {
+      if (isStaleProjectResponse(reqEpoch, reqProjectId)) {
+        return;
+      }
+      if (isModelNotConfiguredError(err)) {
+        handleRequireModelSetup({
+          requiredSlot: err.requiredSlot,
+          message: err.message,
+          modelStatus: err.modelStatus,
+        });
+      }
+    } finally {
+      setReslicingSourceId((curr) => (curr === sourceId ? null : curr));
+    }
   };
 
   const handleRequireModelSetup = (info: ModelSetupRedirectInfo) => {
@@ -986,7 +1168,10 @@ export default function App() {
         id: minted.id,
         role: 'agent',
         timestamp: nowHHMM(),
-        text: `Model slot "${info.requiredSlot}" is required: ${info.message}`,
+        text:
+          locale === 'en'
+            ? `Model slot "${info.requiredSlot}" requires setup: ${info.message}`
+            : `需要配置模型槽位「${info.requiredSlot}」：${info.message}`,
         modelSetupCard: true,
       };
       return {
@@ -1034,7 +1219,9 @@ export default function App() {
     content: string,
   ): Promise<string | null> => {
     if (!title.trim() || !content.trim()) {
-      return 'Please provide both a source title and excerpt content.';
+      return locale === 'en'
+        ? 'Please fill in both the source title and body excerpt.'
+        : '请同时填写素材标题和正文摘录内容。';
     }
 
     if (!backendConnected) {
@@ -1071,7 +1258,10 @@ export default function App() {
       });
       showRecentPageUpdate({
         stage: 'sources',
-        summary: `Added "${res.source.title}" (${res.slices.length} slices)`,
+        summary:
+          locale === 'en'
+            ? `Added "${res.source.title}" (${res.slices.length} slices)`
+            : `已添加「${res.source.title}」（${res.slices.length} 条切片）`,
       });
       return null;
     } catch (err) {
@@ -1086,28 +1276,39 @@ export default function App() {
         });
         return null;
       }
-      return err instanceof Error ? err.message : 'Failed to save note source.';
+      return err instanceof Error
+        ? err.message
+        : locale === 'en'
+          ? 'Failed to save note source.'
+          : '保存文本素材失败。';
     }
   };
 
   const handleUpdateFilters = (patch: CurateFilterPatch) => {
-    setState((prev) => applyCurateFilters(prev, patch));
+    const normalizedPatch: CurateFilterPatch =
+      state.isCase04Seed !== false && patch.signalFilterId !== undefined
+        ? {
+            ...patch,
+            signalFilterId: toCanonicalCase04SignalId(patch.signalFilterId) ?? null,
+          }
+        : patch;
+    setState((prev) => applyCurateFilters(prev, normalizedPatch));
     if (!backendConnected) return;
     const reqEpoch = projectEpochRef.current;
     const reqProjectId = activeProjectIdRef.current;
     const seq = ++curationReqSeqRef.current;
     void patchCuration(reqProjectId, {
-      ...(patch.sourceFilterId !== undefined
-        ? { sourceFilterId: patch.sourceFilterId }
+      ...(normalizedPatch.sourceFilterId !== undefined
+        ? { sourceFilterId: normalizedPatch.sourceFilterId }
         : {}),
-      ...(patch.modalityFilter !== undefined
-        ? { modalityFilter: patch.modalityFilter }
+      ...(normalizedPatch.modalityFilter !== undefined
+        ? { modalityFilter: normalizedPatch.modalityFilter }
         : {}),
-      ...(patch.signalFilterId !== undefined
-        ? { signalFilterId: patch.signalFilterId }
+      ...(normalizedPatch.signalFilterId !== undefined
+        ? { signalFilterId: normalizedPatch.signalFilterId }
         : {}),
-      ...(patch.themeFilter !== undefined
-        ? { themeFilter: patch.themeFilter }
+      ...(normalizedPatch.themeFilter !== undefined
+        ? { themeFilter: normalizedPatch.themeFilter }
         : {}),
     })
       .then((res) => {
@@ -1200,9 +1401,14 @@ export default function App() {
   };
 
   const handleInduceLenses = () => {
-    handleSendSidekickMessage('从聚焦切片归纳研究透镜', {
-      kind: 'induce_lenses',
-    });
+    handleSendSidekickMessage(
+      locale === 'en'
+        ? 'Induce analytical lenses from focused slices'
+        : '从聚焦切片归纳研究透镜',
+      {
+        kind: 'induce_lenses',
+      },
+    );
   };
 
   const handleRewriteArtifactSection = (
@@ -1211,9 +1417,12 @@ export default function App() {
     instruction: string,
   ) => {
     const secTitle =
-      artifact.sections[sectionIndex]?.heading ?? `Section ${sectionIndex + 1}`;
+      artifact.sections[sectionIndex]?.heading ??
+      (locale === 'en' ? `Section ${sectionIndex + 1}` : `第 ${sectionIndex + 1} 节`);
     handleSendSidekickMessage(
-      `Rewrite section "${secTitle}" of "${artifact.title}": ${instruction}`,
+      locale === 'en'
+        ? `Rewrite "${secTitle}" in "${artifact.title}": ${instruction}`
+        : `改写「${artifact.title}」的「${secTitle}」章节：${instruction}`,
       {
         kind: 'synthesize_artifact',
         artifactKind: artifact.kind,
@@ -1223,34 +1432,53 @@ export default function App() {
     );
   };
 
+  const handleOpenModelSetup = () => {
+    setModelSetupOpen(true);
+    setSetupRequiredSlot(null);
+    setState((prev) => ({ ...prev, agentDrawerOpen: true }));
+  };
+
   const handleAgentAction = (act: AgentActionChip) => {
     if (act.actionType === 'open_model_setup') {
-      setModelSetupOpen(true);
-      setSetupRequiredSlot(null);
-      setState((prev) => ({ ...prev, agentDrawerOpen: true }));
+      handleOpenModelSetup();
       return;
     }
 
     if (act.actionType === 'induce_lenses') {
       setState((prev) => ({ ...prev, stage: 'ontology' }));
-      handleSendSidekickMessage('从聚焦切片归纳研究透镜', {
-        kind: 'induce_lenses',
-      });
+      handleSendSidekickMessage(
+        locale === 'en'
+          ? 'Induce analytical lenses from focused slices'
+          : '从聚焦切片归纳研究透镜',
+        {
+          kind: 'induce_lenses',
+        },
+      );
       return;
     }
 
     if (act.actionType === 'generate_artifact') {
       const kind = (act.payload || 'framework') as DeliverableKind;
-      const promptByKind: Record<DeliverableKind, string> = {
-        framework: 'Draft a Research Framework from the current graph',
-        design: 'Draft a Design Brief from the current graph',
-        contradictions:
-          'Draft a Tensions & Blindspots Brief from the current graph',
-        timeline: 'Draft a chronological timeline from the current graph',
-        custom:
-          state.customSynthesisPrompt ||
-          'Summarize key findings from the current graph',
-      };
+      const promptByKind: Record<DeliverableKind, string> =
+        locale === 'en'
+          ? {
+              framework: 'Draft a grounded research framework from the current knowledge graph',
+              design: 'Draft a grounded design brief from the current knowledge graph',
+              contradictions: 'Draft a contradiction and blindspot audit from the current knowledge graph',
+              timeline: 'Generate a chronological evidence timeline from the current knowledge graph',
+              custom:
+                state.customSynthesisPrompt ||
+                'Summarize core grounded findings from the current knowledge graph',
+            }
+          : {
+              framework: '基于当前知识图谱起草一份研究框架',
+              design: '基于当前知识图谱起草一份设计简报',
+              contradictions: '基于当前知识图谱起草一份张力与证据盲区报告',
+              timeline: '基于当前知识图谱生成按时间顺序排列的事件时间线',
+              custom:
+                state.customSynthesisPrompt ||
+                '基于当前知识图谱总结核心研究发现',
+            };
       handleSendSidekickMessage(
         promptByKind[kind] ?? promptByKind.custom,
         {
@@ -1384,7 +1612,7 @@ export default function App() {
           if (isStaleProjectResponse(reqEpoch, reqProjectId)) return;
           showRecentPageUpdate({
             stage: reqStage,
-            summary: `Added ${gap.label}`,
+            summary: locale === 'en' ? `Added ${gap.label}` : `已添加 ${gap.label}`,
           });
         })
         .catch(() => {});
@@ -1417,33 +1645,40 @@ export default function App() {
         href="#main-stage"
         className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-3 focus:z-50 focus:px-3.5 focus:py-2 focus:rounded-full focus:bg-[var(--surface-solid)] focus:text-[var(--accent)] focus:border focus:border-[var(--accent)] text-sm font-medium"
       >
-        Skip to workspace
+        {locale === 'en' ? 'Skip to main workspace' : '跳转到主工作区'}
       </a>
 
       <TopNav
-        stage={state.stage}
-        projects={projects}
+        stage={displayState.stage}
+        projects={displayProjects}
         activeProjectId={activeProjectId}
-        activeProjectTitle={state.projectTitle ?? state.caseDossierTitle}
+        activeProjectTitle={displayState.projectTitle ?? displayState.caseDossierTitle}
         projectBusy={projectBusy}
         onSelectProject={handleSelectProject}
         onCreateProject={handleCreateProject}
         onDeleteProject={handleDeleteProject}
         onExportProject={handleExportProject}
         onSelectStage={(stage) => setState((prev) => ({ ...prev, stage }))}
+        modelConfigured={
+          modelStatus === null ? true : Boolean(modelStatus.configured)
+        }
+        onOpenModelSetup={handleOpenModelSetup}
+        onOpenPluginConnect={() => setPluginModalOpen(true)}
         onOpenAddSource={() =>
           setState((prev) => ({ ...prev, addSourceModalOpen: true }))
         }
       />
 
-      {state.stage === 'sources' ? (
+      {displayState.stage === 'sources' ? (
         /* Stage 01: Unified Single-View Curate Shell */
         <div className="w-full min-w-0 max-w-[1400px] mx-auto px-5 md:px-10 py-6 md:py-8 lg:min-h-0 lg:overflow-hidden flex flex-col lg:grid lg:grid-cols-[auto_minmax(0,1fr)] lg:gap-7 gap-5">
           <EvidenceLocker
-            sources={state.sources}
-            slices={state.slices}
-            sourceFilterId={state.sourceFilterId}
-            collapsed={state.sourcesSidebarCollapsed}
+            sources={displayState.sources}
+            slices={displayState.slices}
+            sourceFilterId={displayState.sourceFilterId}
+            collapsed={displayState.sourcesSidebarCollapsed}
+            reslicingSourceId={reslicingSourceId}
+            onResliceSource={(sourceId) => void handleResliceSource(sourceId)}
             onSelectSourceFilter={(sourceId) =>
               handleUpdateFilters({ sourceFilterId: sourceId })
             }
@@ -1463,15 +1698,17 @@ export default function App() {
           >
             <SourcesStage
               projectId={activeProjectId}
-              sources={state.sources}
-              slices={state.slices}
-              highlightedSliceId={state.highlightedSliceId}
-              sourceFilterId={state.sourceFilterId}
-              modalityFilter={state.curateModalityFilter}
-              signalFilterId={state.curateSignalFilterId}
-              activeSliceTheme={state.activeSliceTheme}
-              activeThemeSlug={state.activeThemeSlug}
-              projectThemes={state.projectThemes}
+              sources={displayState.sources}
+              slices={displayState.slices}
+              highlightedSliceId={displayState.highlightedSliceId}
+              sourceFilterId={displayState.sourceFilterId}
+              modalityFilter={displayState.curateModalityFilter}
+              signalFilterId={displayState.curateSignalFilterId}
+              activeSliceTheme={displayState.activeSliceTheme}
+              activeThemeSlug={displayState.activeThemeSlug}
+              projectThemes={displayState.projectThemes}
+              reslicingSourceId={reslicingSourceId}
+              onResliceSource={(sourceId) => void handleResliceSource(sourceId)}
               onUpdateFilters={handleUpdateFilters}
               onResetFilters={handleResetFilters}
               onToggleSliceFocus={handleToggleSliceFocus}
@@ -1488,24 +1725,24 @@ export default function App() {
             tabIndex={-1}
             className="min-w-0 focus:outline-none"
           >
-            {state.stage === 'ontology' && (
+            {displayState.stage === 'ontology' && (
               <OntologyStage
-                coldStart={state.ontologyColdStart}
-                activeLens={state.activeLens}
-                activeLensId={state.activeLensId}
-                lenses={state.lenses}
-                isCase04Seed={state.isCase04Seed}
-                activeSliceTheme={state.activeSliceTheme}
-                activeThemeSlug={state.activeThemeSlug}
-                projectThemes={state.projectThemes}
+                coldStart={displayState.ontologyColdStart}
+                activeLens={displayState.activeLens}
+                activeLensId={displayState.activeLensId}
+                lenses={displayState.lenses}
+                isCase04Seed={displayState.isCase04Seed}
+                activeSliceTheme={displayState.activeSliceTheme}
+                activeThemeSlug={displayState.activeThemeSlug}
+                projectThemes={displayState.projectThemes}
                 focusedSliceCount={focusedSliceCount}
-                totalSliceCount={state.slices.length}
-                sources={state.sources}
-                slices={state.slices}
-                entityTypes={state.entityTypes}
-                relationTypes={state.relationTypes}
+                totalSliceCount={displayState.slices.length}
+                sources={displayState.sources}
+                slices={displayState.slices}
+                entityTypes={displayState.entityTypes}
+                relationTypes={displayState.relationTypes}
                 previewGraph={previewGraph}
-                isInducing={Boolean(workingState && state.stage === 'ontology')}
+                isInducing={Boolean(workingState && displayState.stage === 'ontology')}
                 onApplyLens={handleApplyLens}
                 onInduceLenses={handleInduceLenses}
                 onGotoCurate={() =>
@@ -1514,15 +1751,15 @@ export default function App() {
               />
             )}
 
-            {state.stage === 'studio' && (
+            {displayState.stage === 'studio' && (
               <GraphStudioStage
                 projectId={activeProjectId}
                 activeArtifactId={activeExportArtifact.id ?? null}
                 graph={previewGraph}
-                sources={state.sources}
-                slices={state.slices}
-                selectedItemId={state.selectedGraphItemId}
-                canvasFilter={state.graphCanvasFilter}
+                sources={displayState.sources}
+                slices={displayState.slices}
+                selectedItemId={displayState.selectedGraphItemId}
+                canvasFilter={displayState.graphCanvasFilter}
                 exportTitle={activeExportArtifact.title}
                 exportMarkdown={artifactMarkdown}
                 onSelectGraphItem={(id) =>
@@ -1540,17 +1777,19 @@ export default function App() {
       {/* Unified Floating Bottom Sidekick Dock Across All 3 Stages */}
       <AgentRail
         projectId={activeProjectId}
-        stage={state.stage}
+        isCase04Seed={displayState.isCase04Seed}
+        stage={displayState.stage}
         contextLabel={sidekickContextLabel}
-        messages={state.agentMessages}
+        messages={displayState.agentMessages}
         graph={previewGraph}
-        open={state.agentDrawerOpen}
+        open={displayState.agentDrawerOpen}
         workingState={workingState}
         recentPageUpdate={recentPageUpdate}
-        artifactHistory={state.artifactHistory}
+        artifactHistory={displayState.artifactHistory}
         modelStatus={modelStatus}
         modelSetupOpen={modelSetupOpen}
         setupRequiredSlot={setupRequiredSlot}
+        onOpenModelSetup={handleOpenModelSetup}
         onCloseModelSetup={() => {
           setModelSetupOpen(false);
           setSetupRequiredSlot(null);
@@ -1559,8 +1798,6 @@ export default function App() {
           setModelStatus(next);
           if (setupRequiredSlot && next.slots[setupRequiredSlot]?.configured) {
             setSetupRequiredSlot(null);
-            setModelSetupOpen(false);
-          } else if (!setupRequiredSlot && next.configured) {
             setModelSetupOpen(false);
           }
         }}
@@ -1584,10 +1821,10 @@ export default function App() {
       />
 
       <AddSourceModal
-        open={state.addSourceModalOpen}
-        existingSources={state.sources}
+        open={displayState.addSourceModalOpen}
+        existingSources={displayState.sources}
         projectId={activeProjectId}
-        isCase04Seed={state.isCase04Seed}
+        isCase04Seed={displayState.isCase04Seed}
         onClose={() =>
           setState((prev) => ({ ...prev, addSourceModalOpen: false }))
         }
@@ -1597,23 +1834,36 @@ export default function App() {
         onRequireModelSetup={handleRequireModelSetup}
       />
 
+      <PluginConnectModal
+        open={pluginModalOpen}
+        onClose={() => setPluginModalOpen(false)}
+        modelStatus={modelStatus}
+        onModelStatusUpdated={(next) => {
+          setModelStatus(next);
+          if (setupRequiredSlot && next.slots[setupRequiredSlot]?.configured) {
+            setSetupRequiredSlot(null);
+            setModelSetupOpen(false);
+          }
+        }}
+      />
+
       <div className="sr-only" role="status" aria-live="polite">
-        {state.notice}
+        {displayState.notice}
       </div>
     </div>
   );
   return (
-    <>
+    <LocaleProvider locale={locale} setLocale={setLocale}>
       {backendConnected === null && (
         <div
           role="status"
           className="fixed inset-0 z-50 grid place-items-center bg-[var(--bg)] text-[var(--ink-muted)]"
         >
-          Loading workspace…
+          {locale === 'en' ? 'Loading workspace…' : '正在加载工作台…'}
         </div>
       )}
       {workspace}
-    </>
+    </LocaleProvider>
   );
 }
 

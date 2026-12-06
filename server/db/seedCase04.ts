@@ -152,21 +152,21 @@ function buildAnchorsForSource(
 
   if (src.segments && src.segments.length > 0) {
     for (const seg of src.segments) {
-      const pageMatch = /^Page\s+(\d+)/i.exec(seg.locator);
+      const pageMatch = /^(?:Page\s+|第\s*)(\d+)/i.exec(seg.locator);
       const pageNo = pageMatch ? Number(pageMatch[1]) : null;
       let anchorKind: SourceAnchorKind = 'paragraph';
       let structuredPayloadJson: AnchorStructuredPayloadJson | null = null;
 
-      if (/Footnote/i.test(seg.locator)) {
+      if (/Footnote|脚注/i.test(seg.locator)) {
         anchorKind = 'footnote';
-      } else if (/Table\s*\d+/i.test(seg.locator)) {
+      } else if (/Table\s*\d+|表\s*\d+/i.test(seg.locator)) {
         anchorKind = 'table';
       } else if (seg.speaker && src.modality === 'document') {
         anchorKind = 'speaker_turn';
       } else if (src.modality === 'audio') {
-        if (/clicking/i.test(seg.text)) {
+        if (/clicking|咔嗒/i.test(seg.text)) {
           anchorKind = 'audio_event';
-          structuredPayloadJson = { acousticEvent: '0.1 Hz unlatched relay click' };
+          structuredPayloadJson = { acousticEvent: '0.1 Hz 继电器未吸合咔嗒声' };
         } else {
           anchorKind = 'audio_segment';
         }
@@ -234,7 +234,7 @@ export async function seedCase04(
       id: CASE_04_PROJECT_ID,
       title: CASE_DOSSIER_TITLE,
       description:
-        'FieldNotes · 东巷夜间照明 — Nighttime pedestrian detours, Lamp #07 outage, and Wall Relay Cabinet R-04 audit.',
+        'FieldNotes · 案例 #04：东巷夜间行人绕行、#07 号路灯持续熄灭与 R-04 壁挂继电箱故障审计。',
       caseDossierTitle: CASE_DOSSIER_TITLE,
       isCase04Seed: true,
       isActive: shouldActivate,

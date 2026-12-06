@@ -5,12 +5,11 @@ import {
   Image as ImageIcon,
   Pause,
   Play,
+  RefreshCw,
   Volume2,
   X,
 } from 'lucide-react';
 import {
-  formatShortSourceName,
-  formatSliceSpot,
   SLICE_FOCUS_THEMES,
   type DataSlice,
   type ProjectSource,
@@ -20,6 +19,13 @@ import {
 } from '../domain/data';
 import { computeSliceDistribution } from '../domain/distribution';
 import type { CurateFilterPatch } from '../domain/workspace';
+import { CASE_04_EN_THEMES } from '../domain/case04En';
+import {
+  formatShortSourceNameForLocale,
+  formatSliceSpotForLocale,
+  getModalityLabel,
+  useLocale,
+} from '../domain/i18n';
 import { useMediaSegmentPlayer } from '../hooks/useMediaSegmentPlayer';
 import { MODALITY_BAR_STYLE, SliceDistributionChart } from './SliceDistributionChart';
 
@@ -34,6 +40,8 @@ export interface SourcesStageProps {
   activeSliceTheme: SliceFocusThemeId;
   activeThemeSlug?: string;
   projectThemes?: ReadonlyArray<ProjectThemeItem>;
+  reslicingSourceId?: string | null;
+  onResliceSource?: (sourceId: string) => void;
   onUpdateFilters: (patch: CurateFilterPatch) => void;
   onResetFilters: () => void;
   onToggleSliceFocus?: (sliceId: string) => void;
@@ -131,10 +139,14 @@ export function SourcesStage({
   activeSliceTheme,
   activeThemeSlug,
   projectThemes,
+  reslicingSourceId = null,
+  onResliceSource,
   onUpdateFilters,
   onResetFilters,
   onToggleSliceFocus,
 }: SourcesStageProps) {
+  const { locale } = useLocale();
+  const isEn = locale === 'en';
   const [expandedSliceId, setExpandedSliceId] = useState<string | null>(
     highlightedSliceId,
   );
@@ -174,9 +186,15 @@ export function SourcesStage({
   }, [highlightedSliceId]);
 
   const effectiveProjectThemes = useMemo(() => {
-    if (!projectThemes || projectThemes.length === 0) return undefined;
+    const baseThemes =
+      projectThemes && projectThemes.length > 0
+        ? projectThemes
+        : isEn && slices.some((sl) => sl.id.startsWith('SLC-'))
+          ? CASE_04_EN_THEMES
+          : undefined;
+    if (!baseThemes || baseThemes.length === 0) return undefined;
     const known = new Set<string>();
-    for (const t of projectThemes) {
+    for (const t of baseThemes) {
       known.add(t.slug);
       known.add(t.id);
     }
@@ -196,8 +214,8 @@ export function SourcesStage({
         }
       }
     }
-    return extras.length > 0 ? [...projectThemes, ...extras] : projectThemes;
-  }, [projectThemes, slices]);
+    return extras.length > 0 ? [...baseThemes, ...extras] : baseThemes;
+  }, [projectThemes, slices, isEn]);
 
   const signalDistribution = useMemo(
     () =>
@@ -247,6 +265,14 @@ export function SourcesStage({
     if (fromProject) {
       return { id: fromProject.slug, label: fromProject.label };
     }
+    if (isEn) {
+      const fromEn = CASE_04_EN_THEMES.find(
+        (t) => t.slug === effectiveThemeSlug || t.id === effectiveThemeSlug,
+      );
+      if (fromEn) {
+        return { id: fromEn.slug, label: fromEn.label };
+      }
+    }
     const fromPreset = SLICE_FOCUS_THEMES.find(
       (t) => t.id === effectiveThemeSlug,
     );
@@ -254,7 +280,7 @@ export function SourcesStage({
       return { id: fromPreset.id, label: fromPreset.label };
     }
     return { id: effectiveThemeSlug, label: effectiveThemeSlug };
-  }, [effectiveThemeSlug, effectiveProjectThemes, projectThemes]);
+  }, [effectiveThemeSlug, effectiveProjectThemes, projectThemes, isEn]);
 
   const activeFilterCount =
     (selectedSource ? 1 : 0) +
@@ -310,19 +336,23 @@ export function SourcesStage({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-baseline gap-3">
           <h1 className="text-[28px] md:text-[32px] font-semibold tracking-[-0.035em] leading-none text-[var(--ink)]">
-            Curate
+            {isEn ? 'Data Curation' : '线索整理'}
           </h1>
           <span className="text-[13px] text-[var(--ink-muted)] tabular-nums">
             {isScopedSubset
-              ? `${inScopeCount} of ${slices.length} slices`
-              : `${slices.length} slices`}
+              ? isEn
+                ? `${inScopeCount} / ${slices.length} slices in scope`
+                : `已选 ${inScopeCount} / ${slices.length} 条切片`
+              : isEn
+                ? `${slices.length} slices`
+                : `共 ${slices.length} 条切片`}
           </span>
         </div>
 
         {/* Modality Segmented Track (doubles as subtle color key) */}
         <div
           role="group"
-          aria-label="Filter by Modality"
+          aria-label={isEn ? 'Filter by modality' : '按模态筛选'}
           className="inline-flex flex-wrap items-center gap-0.5 p-1 rounded-full lg-track"
         >
           <button
@@ -338,11 +368,12 @@ export function SourcesStage({
                 : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
             }`}
           >
-            All
+            {isEn ? 'All' : '全部'}
           </button>
 
           {MODALITY_FILTER_ORDER.map((mod) => {
             const active = modalityFilter === mod;
+            const modLabel = getModalityLabel(mod, locale);
             return (
               <button
                 key={mod}
@@ -362,7 +393,7 @@ export function SourcesStage({
                   aria-hidden="true"
                   className={`w-1.5 h-1.5 rounded-full shrink-0 ${MODALITY_BAR_STYLE[mod].fillClass}`}
                 />
-                <span>{MODALITY_BAR_STYLE[mod].label}</span>
+                <span>{modLabel}</span>
               </button>
             );
           })}
@@ -388,23 +419,35 @@ export function SourcesStage({
 
       {/* 3. Core Attention Zone: Evidence Slices Sheet */}
       <section
-        aria-label="Curated Slices"
+        aria-label={isEn ? 'Curated slices' : '已整理切片'}
         className="lg-card rounded-[24px] overflow-hidden"
       >
         {/* Active Filter Strip ONLY appears when filtered or custom-scoped (zero clutter in resting state) */}
         {isScopedSubset && (
           <div className="px-5 py-2.5 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="lg-eyebrow mr-1">Filtered</span>
+              <span className="lg-eyebrow mr-1">
+                {isEn ? 'Filtered' : '已筛选'}
+              </span>
 
               {selectedSource && (
                 <button
                   type="button"
                   onClick={() => onUpdateFilters({ sourceFilterId: null })}
-                  aria-label={`Remove file filter ${selectedSource.title}`}
+                  aria-label={
+                    isEn
+                      ? `Remove source filter ${selectedSource.title}`
+                      : `移除素材筛选 ${selectedSource.title}`
+                  }
                   className="lg-btn inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[var(--ink)] text-[11.5px] font-medium cursor-pointer"
                 >
-                  <span>{formatShortSourceName(selectedSource.title)}</span>
+                  <span>
+                    {formatShortSourceNameForLocale(
+                      selectedSource.id,
+                      locale,
+                      selectedSource.title,
+                    )}
+                  </span>
                   <X
                     className="w-3 h-3 text-[var(--ink-muted)]"
                     aria-hidden="true"
@@ -416,14 +459,18 @@ export function SourcesStage({
                 <button
                   type="button"
                   onClick={() => onUpdateFilters({ modalityFilter: null })}
-                  aria-label={`Remove modality filter ${MODALITY_BAR_STYLE[modalityFilter].label}`}
+                  aria-label={
+                    isEn
+                      ? `Remove modality filter ${getModalityLabel(modalityFilter, locale)}`
+                      : `移除模态筛选 ${MODALITY_BAR_STYLE[modalityFilter].label}`
+                  }
                   className="lg-btn inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[var(--ink)] text-[11.5px] font-medium cursor-pointer"
                 >
                   <span
                     aria-hidden="true"
                     className={`w-1.5 h-1.5 rounded-full ${MODALITY_BAR_STYLE[modalityFilter].fillClass}`}
                   />
-                  <span>{MODALITY_BAR_STYLE[modalityFilter].label}</span>
+                  <span>{getModalityLabel(modalityFilter, locale)}</span>
                   <X
                     className="w-3 h-3 text-[var(--ink-muted)]"
                     aria-hidden="true"
@@ -435,7 +482,11 @@ export function SourcesStage({
                 <button
                   type="button"
                   onClick={() => onUpdateFilters({ signalFilterId: null })}
-                  aria-label={`Remove cue filter ${selectedSignalCluster.label}`}
+                  aria-label={
+                    isEn
+                      ? `Remove cue filter ${selectedSignalCluster.label}`
+                      : `移除线索筛选 ${selectedSignalCluster.label}`
+                  }
                   className="lg-btn inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[var(--accent)] text-[11.5px] font-medium cursor-pointer"
                 >
                   <span>{selectedSignalCluster.label}</span>
@@ -447,7 +498,11 @@ export function SourcesStage({
                 <button
                   type="button"
                   onClick={() => onUpdateFilters({ themeFilter: 'all' })}
-                  aria-label={`Remove theme filter ${selectedThemeMeta.label}`}
+                  aria-label={
+                    isEn
+                      ? `Remove theme filter ${selectedThemeMeta.label}`
+                      : `移除主题筛选 ${selectedThemeMeta.label}`
+                  }
                   className="lg-btn inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[var(--accent)] text-[11.5px] font-medium cursor-pointer"
                 >
                   <span>{selectedThemeMeta.label}</span>
@@ -457,28 +512,62 @@ export function SourcesStage({
 
               {activeFilterCount === 0 && inScopeCount < slices.length && (
                 <span className="lg-btn inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[var(--accent)] text-[11.5px] font-medium">
-                  Semantic / Custom Scope ({inScopeCount}/{slices.length})
+                  {isEn
+                    ? `Custom scope (${inScopeCount}/${slices.length})`
+                    : `语义 / 自定义范围（${inScopeCount}/${slices.length}）`}
                 </span>
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                player.stop();
-                onResetFilters();
-              }}
-              className="text-[12px] font-medium text-[var(--accent)] hover:underline cursor-pointer"
-            >
-              Reset
-            </button>
+            <div className="flex items-center gap-3 shrink-0">
+              {selectedSource?.hasBlob && onResliceSource && (
+                <button
+                  type="button"
+                  data-testid="reslice-selected-source-btn"
+                  disabled={Boolean(reslicingSourceId)}
+                  onClick={() => onResliceSource(selectedSource.id)}
+                  className="lg-btn min-h-[26px] px-2.5 rounded-full text-[11.5px] font-medium text-[var(--accent)] disabled:opacity-45 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <RefreshCw
+                    className={`w-3 h-3 shrink-0 ${
+                      reslicingSourceId === selectedSource.id
+                        ? 'animate-spin'
+                        : ''
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {reslicingSourceId === selectedSource.id
+                      ? isEn
+                        ? 'Re-slicing…'
+                        : '正在重新切片…'
+                      : isEn
+                        ? 'Re-slice'
+                        : '重新切片'}
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  player.stop();
+                  onResetFilters();
+                }}
+                className="text-[12px] font-medium text-[var(--accent)] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {isEn ? 'Reset' : '重置'}
+              </button>
+            </div>
           </div>
         )}
 
         {visibleSlices.length === 0 ? (
           <div className="px-5 py-10 text-center space-y-3">
             <p className="text-[13.5px] text-[var(--ink-muted)]">
-              No slices match this filter combination.
+              {isEn
+                ? 'No evidence slices match the active filters.'
+                : '没有符合当前筛选条件的切片。'}
             </p>
             <button
               type="button"
@@ -488,7 +577,7 @@ export function SourcesStage({
               }}
               className="lg-btn px-4 py-1.5 rounded-full text-[12.5px] font-medium text-[var(--accent)] cursor-pointer"
             >
-              Reset filters
+              {isEn ? 'Reset Filters' : '重置筛选'}
             </button>
           </div>
         ) : (
@@ -501,7 +590,7 @@ export function SourcesStage({
               const sliceMediaUrl = player.getSliceMediaUrl(src);
               const isPlaying = player.isSlicePlaying(sl.id);
               const isActiveSlice = player.activeSliceId === sl.id;
-              const spotLabel = formatSliceSpot(sl, src);
+              const spotLabel = formatSliceSpotForLocale(sl, src, locale);
               const clipRange = sl.audioRangeSec ?? sl.videoRangeSec;
               const displaySec = isActiveSlice
                 ? player.currentTime
@@ -552,7 +641,7 @@ export function SourcesStage({
                     <div className="min-w-0 flex items-center gap-3">
                       <span
                         aria-hidden="true"
-                        title={MODALITY_BAR_STYLE[mod].label}
+                        title={getModalityLabel(mod, locale)}
                         className={`w-2 h-2 rounded-full shrink-0 ${MODALITY_BAR_STYLE[mod].fillClass}`}
                       />
                       <span className="text-[14px] font-medium text-[var(--ink)] group-hover:text-[var(--accent)] transition-colors truncate">
@@ -704,7 +793,11 @@ export function SourcesStage({
                                 <button
                                   type="button"
                                   onClick={() => player.toggleSlice(sl, src)}
-                                  aria-label={`${isPlaying ? 'Pause' : 'Play'} video clip`}
+                                  aria-label={
+                                    isEn
+                                      ? `${isPlaying ? 'Pause' : 'Play'} video clip`
+                                      : `${isPlaying ? '暂停' : '播放'}视频片段`
+                                  }
                                   className="h-7 w-7 rounded-full bg-[var(--accent)] text-white inline-flex items-center justify-center shrink-0 cursor-pointer"
                                 >
                                   {isPlaying ? (
@@ -721,7 +814,11 @@ export function SourcesStage({
                                 </button>
                                 <div
                                   role="slider"
-                                  aria-label="Seek video segment"
+                                  aria-label={
+                                    isEn
+                                      ? 'Scrub video clip progress'
+                                      : '拖动视频片段进度'
+                                  }
                                   aria-valuemin={clipRange[0]}
                                   aria-valuemax={clipRange[1]}
                                   aria-valuenow={Math.round(displaySec)}
@@ -774,7 +871,11 @@ export function SourcesStage({
                             <button
                               type="button"
                               onClick={() => player.toggleSlice(sl, src)}
-                              aria-label={`${isPlaying ? 'Pause' : 'Play'} audio clip`}
+                              aria-label={
+                                isEn
+                                  ? `${isPlaying ? 'Pause' : 'Play'} audio clip`
+                                  : `${isPlaying ? '暂停' : '播放'}音频片段`
+                              }
                               className="h-8 w-8 rounded-full bg-[var(--accent)] text-white inline-flex items-center justify-center shrink-0 cursor-pointer"
                             >
                               {isPlaying ? (
@@ -792,7 +893,11 @@ export function SourcesStage({
 
                             <div
                               role="slider"
-                              aria-label="Seek audio segment"
+                              aria-label={
+                                isEn
+                                  ? 'Scrub audio clip progress'
+                                  : '拖动音频片段进度'
+                              }
                               aria-valuemin={clipRange[0]}
                               aria-valuemax={clipRange[1]}
                               aria-valuenow={Math.round(displaySec)}
@@ -872,8 +977,12 @@ export function SourcesStage({
                               className="text-[11.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--accent)] cursor-pointer"
                             >
                               {sl.focused
-                                ? 'Exclude slice from scope'
-                                : 'Include slice in scope'}
+                                ? isEn
+                                  ? 'Exclude slice from current scope'
+                                  : '从当前范围中排除此切片'
+                                : isEn
+                                  ? 'Include slice in current scope'
+                                  : '将此切片纳入当前范围'}
                             </button>
                           </div>
                         )}

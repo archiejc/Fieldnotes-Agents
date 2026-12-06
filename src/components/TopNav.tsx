@@ -7,20 +7,25 @@ import {
   Network,
   Plus,
   Shapes,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import {
   CASE_04_PROJECT_ID,
   CASE_DOSSIER_TITLE,
-  STAGES,
   type StageId,
 } from '../domain/data';
 import type { ProjectSummary } from '../domain/apiTypes';
+import { CASE_04_EN_PROJECT_TITLE } from '../domain/case04En';
+import { getStagesForLocale, useLocale } from '../domain/i18n';
 
 export interface TopNavProps {
   stage: StageId;
   onSelectStage: (stage: StageId) => void;
   onOpenAddSource: () => void;
+  modelConfigured?: boolean;
+  onOpenModelSetup?: () => void;
+  onOpenPluginConnect?: () => void;
   projects?: ReadonlyArray<ProjectSummary>;
   activeProjectId?: string;
   activeProjectTitle?: string;
@@ -42,6 +47,9 @@ export function TopNav({
   stage,
   onSelectStage,
   onOpenAddSource,
+  modelConfigured = true,
+  onOpenModelSetup,
+  onOpenPluginConnect,
   projects,
   activeProjectId,
   activeProjectTitle,
@@ -52,6 +60,10 @@ export function TopNav({
   onDeleteProject,
   defaultProjectMenuOpen = false,
 }: TopNavProps) {
+  const { locale, toggleLocale } = useLocale();
+  const isEn = locale === 'en';
+  const stages = getStagesForLocale(locale);
+
   const [menuOpen, setMenuOpen] = useState<boolean>(defaultProjectMenuOpen);
   const [newTitle, setNewTitle] = useState<string>('');
   const menuContainerRef = useRef<HTMLDivElement>(null);
@@ -65,8 +77,9 @@ export function TopNav({
   const activeSummary =
     projects?.find((p) => p.id === resolvedProjectId) ?? null;
 
+  const defaultCaseTitle = isEn ? CASE_04_EN_PROJECT_TITLE : CASE_DOSSIER_TITLE;
   const resolvedProjectTitle =
-    activeProjectTitle ?? activeSummary?.title ?? CASE_DOSSIER_TITLE;
+    activeProjectTitle ?? activeSummary?.title ?? defaultCaseTitle;
 
   const projectItems: ReadonlyArray<
     Pick<ProjectSummary, 'id' | 'title'> & Partial<ProjectSummary>
@@ -123,13 +136,13 @@ export function TopNav({
       e.preventDefault();
       let nextIdx = idx;
       if (e.key === 'Home') nextIdx = 0;
-      else if (e.key === 'End') nextIdx = STAGES.length - 1;
+      else if (e.key === 'End') nextIdx = stages.length - 1;
       else {
         nextIdx =
-          (idx + (e.key === 'ArrowLeft' ? STAGES.length - 1 : 1)) %
-          STAGES.length;
+          (idx + (e.key === 'ArrowLeft' ? stages.length - 1 : 1)) %
+          stages.length;
       }
-      const nextStage = STAGES[nextIdx].id;
+      const nextStage = stages[nextIdx].id;
       onSelectStage(nextStage);
       if (typeof document !== 'undefined') {
         document.getElementById(`desktop-stage-${nextStage}`)?.focus();
@@ -192,7 +205,11 @@ export function TopNav({
                 data-testid="project-switcher-trigger"
                 aria-haspopup="dialog"
                 aria-expanded={menuOpen}
-                aria-label={`Project: ${resolvedProjectTitle}`}
+                aria-label={
+                  isEn
+                    ? `Active project: ${resolvedProjectTitle}`
+                    : `当前项目：${resolvedProjectTitle}`
+                }
                 title={resolvedProjectTitle}
                 onClick={() => setMenuOpen((prev) => !prev)}
                 className="lg-btn min-h-[32px] pl-3 pr-2.5 rounded-full inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--ink)] max-w-[156px] sm:max-w-[210px] lg:max-w-[250px] cursor-pointer"
@@ -213,16 +230,22 @@ export function TopNav({
               {menuOpen && (
                 <div
                   role="dialog"
-                  aria-label="Research project switcher"
+                  aria-label={isEn ? 'Project switcher' : '研究项目切换'}
                   data-testid="project-switcher-menu"
                   className="absolute left-0 top-[calc(100%+8px)] z-50 w-[min(348px,calc(100vw-2rem))] lg-card rounded-[22px] p-2.5 space-y-2.5 fn-reveal"
                 >
                   <div className="flex items-center justify-between gap-2 px-1">
-                    <span className="lg-eyebrow px-0.5">Projects</span>
+                    <span className="lg-eyebrow px-0.5">
+                      {isEn ? 'Projects' : '项目列表'}
+                    </span>
                     <button
                       type="button"
                       data-testid="project-export-btn"
-                      aria-label="Export project JSON backup"
+                      aria-label={
+                        isEn
+                          ? 'Export project JSON backup'
+                          : '导出项目 JSON 备份'
+                      }
                       onClick={() => void handleExportActiveProject()}
                       className="lg-btn min-h-[26px] px-2.5 rounded-full text-[11.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer"
                     >
@@ -230,20 +253,22 @@ export function TopNav({
                         className="w-3 h-3 text-[var(--accent)]"
                         aria-hidden="true"
                       />
-                      <span>Export JSON</span>
+                      <span>{isEn ? 'Export JSON' : '导出 JSON'}</span>
                     </button>
                   </div>
 
                   <div
                     role="listbox"
-                    aria-label="Available research projects"
+                    aria-label={isEn ? 'Available projects' : '可用研究项目'}
                     className="max-h-[220px] overflow-y-auto space-y-1"
                   >
                     {projectItems.map((proj) => {
                       const isCurrent = proj.id === resolvedProjectId;
                       const countsLabel =
                         typeof proj.sliceCount === 'number'
-                          ? `${proj.sourceCount ?? 0} src · ${proj.sliceCount} slices`
+                          ? isEn
+                            ? `${proj.sourceCount ?? 0} sources · ${proj.sliceCount} slices`
+                            : `${proj.sourceCount ?? 0} 份素材 · ${proj.sliceCount} 条切片`
                           : null;
 
                       return (
@@ -295,7 +320,11 @@ export function TopNav({
                             <button
                               type="button"
                               data-testid={`project-delete-${proj.id}`}
-                              aria-label={`Delete project ${proj.title}`}
+                              aria-label={
+                                isEn
+                                  ? `Delete project ${proj.title}`
+                                  : `删除项目 ${proj.title}`
+                              }
                               disabled={projectBusy}
                               onClick={() => void onDeleteProject?.(proj.id)}
                               className="h-8 w-8 rounded-full inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[#FF3B30] hover:bg-[var(--subtle)] transition-colors shrink-0 cursor-pointer"
@@ -316,8 +345,8 @@ export function TopNav({
                       type="text"
                       value={newTitle}
                       onChange={(e) => setNewTitle(e.target.value)}
-                      placeholder="New blank project…"
-                      aria-label="New project title"
+                      placeholder={isEn ? 'New blank project…' : '新建空白项目…'}
+                      aria-label={isEn ? 'New project title' : '新建项目标题'}
                       data-testid="new-project-input"
                       className="flex-1 min-w-0 h-8 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-2.5 text-[12.5px] text-[var(--ink)]"
                     />
@@ -328,7 +357,7 @@ export function TopNav({
                       className="min-h-[32px] px-3 rounded-full bg-[var(--accent)] hover:opacity-90 disabled:opacity-40 text-white text-[12px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>New</span>
+                      <span>{isEn ? 'Create' : '新建'}</span>
                     </button>
                   </form>
                 </div>
@@ -339,10 +368,10 @@ export function TopNav({
           {/* Zone 2: 3 Investigation Stages inside Recessed Liquid Glass Track */}
           <nav
             role="tablist"
-            aria-label="Investigation Stages"
+            aria-label={isEn ? 'Investigation stages' : '研究阶段导航'}
             className="hidden md:inline-flex items-center gap-0.5 p-1 rounded-full lg-track"
           >
-            {STAGES.map((item, idx) => {
+            {stages.map((item, idx) => {
               const active = stage === item.id;
               return (
                 <button
@@ -376,8 +405,66 @@ export function TopNav({
             })}
           </nav>
 
-          {/* Zone 3: Tactile Liquid Glass Source Action */}
+          {/* Zone 3: Language Switcher + Unified AI Connect + Source Action */}
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="language-toggle-btn"
+              aria-label={
+                isEn ? 'Switch language to Chinese' : '切换界面语言为英文'
+              }
+              title={isEn ? 'Switch to 中文' : '切换为 English'}
+              onClick={toggleLocale}
+              className="lg-btn min-h-[34px] px-2.5 rounded-full text-[12px] font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <span
+                className={
+                  !isEn
+                    ? 'font-semibold text-[var(--accent)]'
+                    : 'text-[var(--ink-muted)]'
+                }
+              >
+                中
+              </span>
+              <span
+                aria-hidden="true"
+                className="text-[11px] text-[var(--ink-muted)] opacity-55"
+              >
+                /
+              </span>
+              <span
+                className={
+                  isEn
+                    ? 'font-semibold text-[var(--accent)]'
+                    : 'text-[var(--ink-muted)]'
+                }
+              >
+                EN
+              </span>
+            </button>
+
+            {(onOpenPluginConnect || onOpenModelSetup) && (
+              <button
+                type="button"
+                data-testid="topnav-plugin-connect-btn"
+                aria-label={isEn ? 'Connect Agent or Models' : '连接 Agent 或模型'}
+                title={
+                  isEn
+                    ? 'One-click connect Codex / Antigravity / Claude Code / DeepSeek or configure models'
+                    : '一键连接 Codex / Antigravity / Claude Code / DeepSeek 或配置模型'
+                }
+                onClick={onOpenPluginConnect ?? onOpenModelSetup}
+                className="lg-btn min-h-[34px] px-3.5 rounded-full text-[var(--ink)] text-[12.5px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Sparkles
+                  className={`w-3.5 h-3.5 ${
+                    modelConfigured ? 'text-[var(--accent)]' : 'text-[#D97706]'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>{isEn ? 'AI Connect' : 'AI 接入'}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onOpenAddSource}
@@ -387,7 +474,7 @@ export function TopNav({
                 className="w-3.5 h-3.5 text-[var(--accent)]"
                 aria-hidden="true"
               />
-              <span>Source</span>
+              <span>{isEn ? 'Add Source' : '导入素材'}</span>
             </button>
           </div>
         </div>
@@ -395,15 +482,15 @@ export function TopNav({
 
       {/* Mobile Bottom Liquid Glass Tab Bar */}
       <nav
-        aria-label="Mobile Investigation Stages"
+        aria-label={isEn ? 'Mobile investigation stages' : '移动端研究阶段导航'}
         className="md:hidden fixed bottom-0 inset-x-0 z-30 lg-header border-t border-[var(--glass-edge)] border-b-0 pb-[env(safe-area-inset-bottom)]"
       >
         <div
           role="tablist"
-          aria-label="Investigation Stages"
+          aria-label={isEn ? 'Investigation stages' : '研究阶段导航'}
           className="grid grid-cols-3 h-[54px]"
         >
-          {STAGES.map((item) => {
+          {stages.map((item) => {
             const Icon = STAGE_ICONS[item.id];
             const active = stage === item.id;
             return (

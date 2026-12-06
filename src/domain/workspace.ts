@@ -65,7 +65,9 @@ export type {
   StageNudge,
 };
 
-function isPresetOntologyLensId(id: string | null | undefined): id is OntologyLensId {
+function isPresetOntologyLensId(
+  id: string | null | undefined,
+): id is Exclude<OntologyLensId, 'custom'> {
   return id === 'balanced' || id === 'safety' || id === 'audit';
 }
 
@@ -218,7 +220,7 @@ export function toggleSourceInclusion(state: StudioState, sourceId: string): Stu
     ...state,
     sources,
     slices,
-    notice: `${current.title} ${nextIncluded ? 'included in' : 'excluded from'} active focus.`,
+    notice: `${current.title}已${nextIncluded ? '纳入' : '移出'}当前聚焦范围。`,
   });
 }
 
@@ -324,8 +326,8 @@ export function applyCurateFilters(
     slices,
     sources,
     notice: hasAnyFilter
-      ? `${inScopeCount} of ${slices.length} slices in scope.`
-      : `All ${slices.length} slices in scope.`,
+      ? `已按当前筛选聚焦 ${inScopeCount} / ${slices.length} 条切片。`
+      : `当前范围已包含全部 ${slices.length} 条切片。`,
   });
 }
 
@@ -351,8 +353,8 @@ export function focusAllSources(state: StudioState, focused: boolean): StudioSta
     activeSliceTheme: 'all',
     activeThemeSlug: 'all',
     notice: focused
-      ? 'All preprocessed slices selected for focus.'
-      : 'Cleared slice focus selection.',
+      ? '已恢复全部预处理切片进入聚焦范围。'
+      : '已清空当前切片聚焦范围。',
   });
 }
 
@@ -367,7 +369,7 @@ export function toggleSliceFocus(state: StudioState, sliceId: string): StudioSta
     slices,
     sources,
     notice: target
-      ? `Slice ${target.id} ${target.focused ? 'added to' : 'removed from'} focus.`
+      ? `切片 ${target.id} 已${target.focused ? '纳入' : '移出'}聚焦范围。`
       : state.notice,
   });
 }
@@ -403,7 +405,7 @@ export function applySliceFocusCluster(
     curateSignalFilterId: null,
     slices,
     sources,
-    notice: `Focused ${focusedCount} slices under "${themeMeta?.label ?? themeId}".`,
+    notice: `已聚焦主题“${themeMeta?.label ?? themeId}”下的 ${focusedCount} 条切片。`,
   });
 }
 
@@ -427,7 +429,7 @@ export function applySliceIdsFocus(
     curateSignalFilterId: null,
     slices,
     sources,
-    notice: `Focused ${focusedCount} slices matching "${clusterLabel}".`,
+    notice: `已聚焦匹配“${clusterLabel}”的 ${focusedCount} 条切片。`,
   });
 }
 
@@ -444,7 +446,7 @@ export function includeSlicesInFocus(
     ...state,
     slices,
     sources,
-    notice: `Included ${sliceIds.length} modality slices in active focus.`,
+    notice: `已将 ${sliceIds.length} 条切片纳入聚焦范围。`,
   });
 }
 
@@ -474,7 +476,7 @@ export function jumpToCuratedSlice(state: StudioState, sliceId: string): StudioS
     sourcesSubPage: src.modality,
     sourceFilterId: null,
     highlightedSliceId: sliceId,
-    notice: `Opened ${src.modality.toUpperCase()} provenance for ${sliceId}.`,
+    notice: `已定位切片 ${sliceId} 的原始素材溯源。`,
   };
 }
 
@@ -517,7 +519,7 @@ export function addPresetSource(
       highlightedSliceId: null,
       stage: options?.stayOnStage ? state.stage : 'sources',
       addSourceModalOpen: false,
-      notice: `${preset.source.title} is already curated.`,
+      notice: `“${preset.source.title}”已在当前工作台中。`,
     };
   }
   const stayInStudio = options?.stayOnStage && state.stage === 'studio';
@@ -539,9 +541,9 @@ export function addPresetSource(
     activeThemeSlug: 'all',
     stage: stayInStudio ? 'studio' : 'sources',
     addSourceModalOpen: false,
-    notice: `Curated ${preset.source.title} into ${preset.slices.length} new slice(s)${
-      preset.relations.length > 0 ? ` and ${preset.relations.length} new lead(s)` : ''
-    }.`,
+    notice: `已导入“${preset.source.title}”，生成 ${preset.slices.length} 条新切片${
+      preset.relations.length > 0 ? `与 ${preset.relations.length} 条图谱关联` : ''
+    }。`,
   };
   return withSyncedArtifact(next);
 }
@@ -556,7 +558,7 @@ export function addCustomNoteSource(
   const cleanTitle = title.trim();
   const cleanBody = rawContent.trim();
   if (!cleanTitle || !cleanBody) {
-    return { state, error: 'Please provide both a source title and excerpt content.' };
+    return { state, error: '请填写素材标题与正文摘录内容。' };
   }
   const nextSeq = state.seq + 1;
   const newId = `SRC-0${state.sources.length + 1}`;
@@ -727,7 +729,7 @@ export function addCustomNoteSource(
       activeThemeSlug: 'all',
       stage: 'sources',
       addSourceModalOpen: false,
-      notice: `Curated "${cleanTitle}" into slice ${newSlice.id}.`,
+      notice: `已将“${cleanTitle}”整理为切片 ${newSlice.id}。`,
     }, agent),
   };
 }
@@ -739,8 +741,7 @@ export function resetToColdStart(state: StudioState): StudioState {
     activeLensId: null,
     entityTypes: [],
     relationTypes: [],
-    notice:
-      'Reset to Blank Start — apply a proposed lens or talk with the Co-Investigator to frame an ontology.',
+    notice: '已重置为空白本体框架，可选择预设透镜或让 Sidekick 从聚焦切片重新归纳。',
   });
 }
 
@@ -763,7 +764,7 @@ export function applyOntologyLens(
     schemaVersion: state.schemaVersion + 1,
     entityTypes: [...lens.entityTypes],
     relationTypes: [...lens.relationTypes],
-    notice: `Applied "${lens.name}" (Schema v${state.schemaVersion + 1}). Verified decisions preserved.`,
+    notice: `已应用“${lens.name}”（版本 v${state.schemaVersion + 1}），已核验决策已保留。`,
   });
 }
 
@@ -775,18 +776,18 @@ export function addEntityType(
 ): { state: StudioState; error: string | null } {
   const trimmed = name.trim();
   if (!trimmed) {
-    return { state, error: 'Entity type name is required.' };
+    return { state, error: '请输入实体类型名称。' };
   }
   if (state.entityTypes.some((t) => t.name.toLowerCase() === trimmed.toLowerCase())) {
-    return { state, error: 'An entity type with this name already exists.' };
+    return { state, error: '已存在同名的实体类型。' };
   }
   const nextSeq = state.seq + 1;
   const newType: OntologyEntityType = {
     id: `ET-USER-${nextSeq}`,
     name: trimmed,
     color,
-    description: description.trim() || 'Custom researcher-defined entity class.',
-    examples: 'User-defined instances',
+    description: description.trim() || '研究者自定义实体维度。',
+    examples: '待从聚焦切片归纳',
     origin: 'user',
   };
   return {
@@ -799,7 +800,7 @@ export function addEntityType(
       activeLensId: 'custom',
       schemaVersion: state.schemaVersion + 1,
       entityTypes: [...state.entityTypes, newType],
-      notice: `Added entity type "${trimmed}" to Ontology v${state.schemaVersion + 1}.`,
+      notice: `已向本体 v${state.schemaVersion + 1} 添加实体类型“${trimmed}”。`,
     }),
   };
 }
@@ -814,7 +815,7 @@ export function removeEntityType(state: StudioState, entityTypeId: string): Stud
     relationTypes: state.relationTypes.filter(
       (r) => r.fromTypeId !== entityTypeId && r.toTypeId !== entityTypeId,
     ),
-    notice: 'Removed entity type and dependent relation rules.',
+    notice: '已移除该实体类型及其关联规则。',
   });
 }
 
@@ -827,10 +828,10 @@ export function addRelationType(
 ): { state: StudioState; error: string | null } {
   const cleanRaw = name.trim();
   if (!cleanRaw) {
-    return { state, error: 'Relation name is required.' };
+    return { state, error: '请输入关系名称。' };
   }
   if (!fromTypeId || !toTypeId) {
-    return { state, error: 'Select both domain and range entity types.' };
+    return { state, error: '请选择关系的起点与终点实体类型。' };
   }
   const formattedName = cleanRaw.toUpperCase().replace(/\s+/g, '_');
   const label = cleanRaw.toLowerCase().replace(/_/g, ' ');
@@ -842,7 +843,7 @@ export function addRelationType(
     label,
     fromTypeId,
     toTypeId,
-    description: description.trim() || 'Custom relational link defined during investigation.',
+    description: description.trim() || '研究者自定义关系规则。',
     origin: 'user',
   };
 
@@ -856,7 +857,7 @@ export function addRelationType(
       activeLensId: 'custom',
       schemaVersion: state.schemaVersion + 1,
       relationTypes: [...state.relationTypes, newRel],
-      notice: `Added relation "${formattedName}" to Ontology v${state.schemaVersion + 1}.`,
+      notice: `已向本体 v${state.schemaVersion + 1} 添加关系“${formattedName}”。`,
     }),
   };
 }
@@ -1157,7 +1158,13 @@ export function isMentionInFocusedSlice(
 
 function inferDefaultEdgeNature(triple: RelationTriple, relationName: string): EdgeNature {
   if (triple.edgeNature) return triple.edgeNature;
-  if (relationName.includes('CONTRADICT') || relationName.includes('INVALIDATE')) {
+  if (
+    triple.relationTypeId === 'RT-CONTRADICTS' ||
+    relationName.includes('CONTRADICT') ||
+    relationName.includes('INVALIDATE') ||
+    relationName.includes('矛盾') ||
+    relationName.includes('证伪')
+  ) {
     return 'tension';
   }
   if (triple.status === 'suggested' || triple.trustTier === 'high_stakes') {
@@ -1302,8 +1309,8 @@ export function getActiveStageNudge(
   const activeLensName =
     dynamicLens?.name ??
     (state.activeLens === 'custom'
-      ? 'Custom Ontology'
-      : ONTOLOGY_LENSES[state.activeLens]?.name ?? 'Custom Ontology');
+      ? '自定义本体'
+      : ONTOLOGY_LENSES[state.activeLens]?.name ?? '自定义本体');
   const verifiedGraph = deriveKnowledgeGraph(state, false);
   const fullGraph = deriveKnowledgeGraph(state, true);
   const nudge = agent.computeStageNudge({
@@ -1396,10 +1403,10 @@ export function formatArtifactAsMarkdown(
       const nodeNames = sec.citedNodeIds
         .map((nid) => nodeMap.get(nid)?.name ?? nid)
         .join(', ');
-      traceParts.push(`- **Cited entities**: ${nodeNames}`);
+      traceParts.push(`- **引用实体**：${nodeNames}`);
     }
     if (traceParts.length > 0) {
-      lines.push('**Verified KG Trace:**', ...traceParts, '');
+      lines.push('**图谱证据溯源：**', ...traceParts, '');
     }
   }
 
@@ -1421,8 +1428,8 @@ export function planSidekickThinkingSteps(
     )
   ) {
     return [
-      'Locating staged multimodal field file…',
-      'Ingesting slices & refreshing active view…',
+      '正在定位预置多模态田野素材…',
+      '正在导入证据切片并刷新当前视图…',
     ];
   }
 
@@ -1437,28 +1444,28 @@ export function planSidekickThinkingSteps(
 
   if (wantsDeliverable) {
     return [
-      `Traversing ${fullGraph.nodes.length} entities & ${fullGraph.edges.length} grounded links…`,
-      'Drafting structured deliverable with graph trace…',
+      `正在遍历图谱中的 ${fullGraph.nodes.length} 个实体与 ${fullGraph.edges.length} 条证据关联…`,
+      '正在起草带证据溯源的结构化简报…',
     ];
   }
 
   if (state.stage === 'sources') {
     return [
-      `Scanning ${state.slices.length} slices across ${state.sources.length} sources…`,
-      'Updating Curate scope & filters…',
+      `正在检索 ${state.sources.length} 份素材中的 ${state.slices.length} 条切片…`,
+      '正在更新线索整理筛选范围…',
     ];
   }
 
   if (state.stage === 'ontology') {
     return [
-      `Evaluating ${focusedCount} Curate slices under active schema…`,
-      'Updating Ontology lens & structural types…',
+      `正在基于当前本体评估 ${focusedCount} 条聚焦切片…`,
+      '正在更新本体透镜与结构类型…',
     ];
   }
 
   return [
-    `Tracing ${fullGraph.nodes.length} entities & ${fullGraph.edges.length} links on Graph…`,
-    'Updating Graph focus & Evidence Dossier…',
+    `正在检索图谱中的 ${fullGraph.nodes.length} 个实体与 ${fullGraph.edges.length} 条关联…`,
+    '正在更新知识图谱焦点与证据档案…',
   ];
 }
 
@@ -1472,37 +1479,37 @@ function buildCustomDimensionFromPrompt(text: string): {
   const lower = text.toLowerCase();
   if (/trust|信任|居民信心|口碑/.test(lower)) {
     return {
-      entityName: 'Community Trust',
-      entityDesc: 'Resident confidence in municipal maintenance responsiveness and nighttime safety.',
-      relationName: 'ERODES',
-      relationDesc: 'Unresolved outages or administrative gaps erode resident trust.',
+      entityName: '社区信任',
+      entityDesc: '居民对市政报修响应速度与夜间出行安全保障的信赖程度。',
+      relationName: '削弱信任',
+      relationDesc: '久拖未决的熄灯故障与行政验收缺口持续削弱居民信任。',
       color: 'plum',
     };
   }
   if (/govern|accountab|policy|治理|责任|流程|制度/.test(lower)) {
     return {
-      entityName: 'Governance Gap',
-      entityDesc: 'Procedural blindspots between daytime maintenance sign-off and nighttime verification.',
-      relationName: 'DELAYS',
-      relationDesc: 'Procedural gaps delay effective root-cause remediation.',
+      entityName: '治理流程盲区',
+      entityDesc: '日间台架验收结单与夜间实测缺位之间的制度缝隙。',
+      relationName: '延误整改',
+      relationDesc: '流程盲区延误了针对上游继电故障的有效根治。',
       color: 'amber',
     };
   }
   if (/acoustic|sound|noise|audio|声学|声音|异响/.test(lower)) {
     return {
-      entityName: 'Acoustic Cue',
-      entityDesc: 'Field-recorded mechanical or environmental sound signatures pointing to faults.',
-      relationName: 'SIGNALS',
-      relationDesc: 'Acoustic cues signal upstream electrical or mechanical failure.',
-      color: 'teal',
+      entityName: '声学故障线索',
+      entityDesc: '现场录音捕捉到的继电器空跳、电流声等机械异常信号。',
+      relationName: '提示故障',
+      relationDesc: '规律声学异响直接指向配电或光控硬件异常。',
+      color: 'lapis',
     };
   }
   if (/spatial|corridor|zone|空间|动线|区域/.test(lower)) {
     return {
-      entityName: 'Micro-Zone',
-      entityDesc: 'Fine-grained spatial thresholds where lighting transitions alter pedestrian choice.',
-      relationName: 'CHANNELS',
-      relationDesc: 'Micro-zone illumination channels nighttime pedestrian flow.',
+      entityName: '微空间阈值',
+      entityDesc: '照明明暗骤变从而改变行人夜间路线选择的关键街角边界。',
+      relationName: '引导人流',
+      relationDesc: '微空间光环境反差直接引导夜间步行流向。',
       color: 'forest',
     };
   }
@@ -1514,14 +1521,14 @@ function buildCustomDimensionFromPrompt(text: string): {
     .replace(/^(a|an|the|another|lens|angle|dimension|perspective|视角|维度)\s*/i, '')
     .trim();
   const label =
-    cleaned.length >= 3 && cleaned.length <= 28
+    cleaned.length >= 2 && cleaned.length <= 28
       ? cleaned.replace(/[.?!。？！]+$/, '')
-      : 'Contextual Factor';
+      : '情境因素';
   return {
-    entityName: label.charAt(0).toUpperCase() + label.slice(1),
-    entityDesc: `Custom analytical dimension proposed with Sidekick from "${text.slice(0, 64)}".`,
-    relationName: 'SHAPES',
-    relationDesc: `Links "${label}" to observed nighttime mobility and grid patterns.`,
+    entityName: label,
+    entityDesc: `由 Sidekick 根据“${text.slice(0, 48)}”提出的自定义分析维度。`,
+    relationName: '影响',
+    relationDesc: `将“${label}”关联至夜间出行与照明故障模式。`,
     color: 'plum',
   };
 }
@@ -1591,18 +1598,18 @@ export function sendAgentMessage(
     return attachReply(
       withSelection,
       alreadyAdded
-        ? 'R-04 Inspection Photo is already active in your workspace—highlighted its link on the current view.'
-        : 'Ingested R-04 Cabinet Inspection Photo (SRC-06) with 2 grounded visual slices and linked R-04 relay corrosion directly to Lamp #07.',
+        ? 'R-04 继电箱巡检照片已在当前工作台中，已在当前视图高亮其关联。'
+        : '已导入 R-04 继电箱巡检照片（SRC-06），生成 2 条视觉证据切片，并将 R-04 触点氧化直接关联至 #07 号路灯。',
       {
         pageUpdate: {
           stage: withSelection.stage,
           summary: alreadyAdded
-            ? 'R-04 Inspection Photo already active'
-            : 'Added R-04 Inspection Photo (+2 slices, +1 link)',
+            ? 'R-04 继电箱巡检照片已在工作台中'
+            : '已导入 R-04 巡检照片（+2 切片，+1 关联）',
         },
         actions:
           withSelection.stage !== 'studio'
-            ? [{ id: `ACT-${nextSeq}-g`, label: 'View on Graph →', actionType: 'goto_stage', payload: 'studio' }]
+            ? [{ id: `ACT-${nextSeq}-g`, label: '查看知识图谱 →', actionType: 'goto_stage', payload: 'studio' }]
             : undefined,
       },
     );
@@ -1622,18 +1629,18 @@ export function sendAgentMessage(
     return attachReply(
       withSelection,
       alreadyAdded
-        ? 'Footfall Counter PDF is already active in your workspace—highlighted its spillover link.'
-        : 'Ingested Night Footfall Counter PDF (SRC-07): -62% East Alley traffic and +48% South Street spillover now live in this view.',
+        ? '夜间红外客流统计 PDF 已在工作台中，已为你高亮外溢关联。'
+        : '已导入夜间红外客流统计 PDF（SRC-07）：东巷客流下降 62% 与南街客流上升 48% 已实时同步至当前视图。',
       {
         pageUpdate: {
           stage: withSelection.stage,
           summary: alreadyAdded
-            ? 'Footfall Counter PDF already active'
-            : 'Added Footfall Counter PDF (+2 slices, +1 link)',
+            ? '夜间客流统计 PDF 已在工作台中'
+            : '已导入夜间客流 PDF（+1 切片，+1 关联）',
         },
         actions:
           withSelection.stage !== 'studio'
-            ? [{ id: `ACT-${nextSeq}-g`, label: 'View on Graph →', actionType: 'goto_stage', payload: 'studio' }]
+            ? [{ id: `ACT-${nextSeq}-g`, label: '查看知识图谱 →', actionType: 'goto_stage', payload: 'studio' }]
             : undefined,
       },
     );
@@ -1658,9 +1665,11 @@ export function sendAgentMessage(
     } else if (
       (lower.includes('tension') ||
         lower.includes('blindspot') ||
-        lower.includes('contradict')) &&
+        lower.includes('contradict') ||
+        /矛盾|张力|盲区/.test(text)) &&
       !lower.includes('timeline') &&
-      !lower.includes('memo')
+      !lower.includes('memo') &&
+      !/时间线|备忘录/.test(text)
     ) {
       kind = 'contradictions';
     }
@@ -1689,11 +1698,11 @@ export function sendAgentMessage(
 
     return attachReply(
       nextState,
-      `Drafted "${artifact.title}" from ${artifact.groundedNodeCount} entities and ${artifact.groundedEdgeCount} links in your active graph.`,
+      `已基于当前图谱的 ${artifact.groundedNodeCount} 个实体与 ${artifact.groundedEdgeCount} 条关联起草《${artifact.title}》。`,
       {
         pageUpdate:
           state.stage === 'studio' && kind === 'contradictions'
-            ? { stage: 'studio', summary: 'Highlighted tensions on Graph & drafted brief' }
+            ? { stage: 'studio', summary: '已高亮图谱张力并起草审计简报' }
             : undefined,
         artifact,
         artifactMarkdown,
@@ -1707,11 +1716,11 @@ export function sendAgentMessage(
       const updated = resetCurateFilters(state);
       return attachReply(
         updated,
-        `Restored all ${updated.slices.length} slices across ${updated.sources.length} multimodal sources in Curate.`,
+        `已恢复全部 ${updated.sources.length} 份多模态素材下的 ${updated.slices.length} 条证据切片。`,
         {
-          pageUpdate: { stage: 'sources', summary: `Restored all ${updated.slices.length} slices` },
+          pageUpdate: { stage: 'sources', summary: `已恢复全部 ${updated.slices.length} 条切片` },
           actions: [
-            { id: `ACT-${nextSeq}-o`, label: 'Open Ontology →', actionType: 'goto_stage', payload: 'ontology' },
+            { id: `ACT-${nextSeq}-o`, label: '进入本体框架 →', actionType: 'goto_stage', payload: 'ontology' },
           ],
         },
       );
@@ -1727,12 +1736,12 @@ export function sendAgentMessage(
       const count = updated.slices.filter((sl) => sl.focused).length;
       return attachReply(
         updated,
-        `Filtered Curate to the ${count} slices contrasting #WO-612's June 12 daytime closure against June 16–18 nighttime darkness across all 4 modalities.`,
+        `已将线索整理筛选为 ${count} 条聚焦“报修与熄灯矛盾”的切片，跨 4 种模态对比工单 #WO-612 与 6 月 16–18 日夜间实测。`,
         {
-          pageUpdate: { stage: 'sources', summary: `Focused ${count} slices on Repair vs. Darkness` },
+          pageUpdate: { stage: 'sources', summary: `已聚焦 ${count} 条报修与熄灯矛盾切片` },
           actions: [
-            { id: `ACT-${nextSeq}-r`, label: 'Restore All', actionType: 'focus_theme', payload: 'all' },
-            { id: `ACT-${nextSeq}-o`, label: 'Open Ontology →', actionType: 'goto_stage', payload: 'ontology' },
+            { id: `ACT-${nextSeq}-r`, label: '恢复全部', actionType: 'focus_theme', payload: 'all' },
+            { id: `ACT-${nextSeq}-o`, label: '进入本体框架 →', actionType: 'goto_stage', payload: 'ontology' },
           ],
         },
       );
@@ -1748,11 +1757,11 @@ export function sendAgentMessage(
       const count = updated.slices.filter((sl) => sl.focused).length;
       return attachReply(
         updated,
-        `Filtered Curate to ${count} slices capturing nighttime avoidance of East Alley and pedestrian spillover onto South Street.`,
+        `已筛选出 ${count} 条记录夜间避开东巷、人流向南街外溢的切片。`,
         {
-          pageUpdate: { stage: 'sources', summary: `Focused ${count} slices on Nighttime Detours` },
+          pageUpdate: { stage: 'sources', summary: `已聚焦 ${count} 条夜间绕行轨迹切片` },
           actions: [
-            { id: `ACT-${nextSeq}-r`, label: 'Restore All', actionType: 'focus_theme', payload: 'all' },
+            { id: `ACT-${nextSeq}-r`, label: '恢复全部', actionType: 'focus_theme', payload: 'all' },
           ],
         },
       );
@@ -1768,11 +1777,11 @@ export function sendAgentMessage(
       const count = updated.slices.filter((sl) => sl.focused).length;
       return attachReply(
         updated,
-        `Filtered Curate to ${count} hardware & relay slices covering Lamp #07 and Wall Relay Cabinet R-04.`,
+        `已筛选出 ${count} 条覆盖 #07 号路灯与 R-04 壁挂继电箱的硬件诊断切片。`,
         {
-          pageUpdate: { stage: 'sources', summary: `Focused ${count} slices on Hardware & Grid` },
+          pageUpdate: { stage: 'sources', summary: `已聚焦 ${count} 条继电器与硬件切片` },
           actions: [
-            { id: `ACT-${nextSeq}-r`, label: 'Restore All', actionType: 'focus_theme', payload: 'all' },
+            { id: `ACT-${nextSeq}-r`, label: '恢复全部', actionType: 'focus_theme', payload: 'all' },
           ],
         },
       );
@@ -1799,19 +1808,19 @@ export function sendAgentMessage(
       const count = updated.slices.filter((sl) => sl.focused).length;
       const modLabel =
         modalityMatch === 'document'
-          ? 'Documents'
+          ? '文档'
           : modalityMatch === 'audio'
-          ? 'Audio'
+          ? '音频'
           : modalityMatch === 'image'
-          ? 'Photos'
-          : 'Video';
+          ? '照片'
+          : '视频';
       return attachReply(
         updated,
-        `Filtered Curate to ${count} ${modLabel} ${count === 1 ? 'slice' : 'slices'}. Ontology & Graph will now scope to this selection.`,
+        `已筛选出 ${count} 条${modLabel}切片，本体框架与知识图谱也将同步限定在此范围。`,
         {
-          pageUpdate: { stage: 'sources', summary: `Filtered Curate to ${modLabel} (${count} slices)` },
+          pageUpdate: { stage: 'sources', summary: `已筛选为${modLabel}切片（${count} 条）` },
           actions: [
-            { id: `ACT-${nextSeq}-r`, label: 'Restore All', actionType: 'focus_theme', payload: 'all' },
+            { id: `ACT-${nextSeq}-r`, label: '恢复全部', actionType: 'focus_theme', payload: 'all' },
           ],
         },
       );
@@ -1827,40 +1836,40 @@ export function sendAgentMessage(
       const updated = applyOntologyLens(state, 'safety');
       return attachReply(
         updated,
-        `Switched Ontology to the Safety & Perception lens (${updated.entityTypes.length} entity types, ${updated.relationTypes.length} relations) to emphasize pedestrian fear, lighting cues, and South Street detours.`,
+        `已将本体切换为“安全与感知视角”（${updated.entityTypes.length} 类实体、${updated.relationTypes.length} 类关系），重点突出行人心理安全感、照度反差与南街绕行。`,
         {
-          pageUpdate: { stage: 'ontology', summary: 'Switched lens to Safety & Perception' },
+          pageUpdate: { stage: 'ontology', summary: '已切换至安全与感知视角' },
           actions: [
-            { id: `ACT-${nextSeq}-g`, label: 'View on Graph →', actionType: 'goto_stage', payload: 'studio' },
+            { id: `ACT-${nextSeq}-g`, label: '查看知识图谱 →', actionType: 'goto_stage', payload: 'studio' },
           ],
         },
       );
     }
 
     if (
-      /\b(maintenance|hardware|root cause|ticket|relay|grid)\b|维修|硬件|根因|工单/i.test(text) &&
+      /\b(maintenance|hardware|root cause|ticket|relay|grid)\b|维修|运维|硬件|根因|工单/i.test(text) &&
       !/compare|对比/i.test(text)
     ) {
       const updated = applyOntologyLens(state, 'audit');
       return attachReply(
         updated,
-        `Switched Ontology to the Maintenance Chain lens (${updated.entityTypes.length} entity types, ${updated.relationTypes.length} relations) isolating Lamp #07, #WO-612 closure gaps, and Wall Relay Cabinet R-04.`,
+        `已将本体切换为“运维故障链视角”（${updated.entityTypes.length} 类实体、${updated.relationTypes.length} 类关系），聚焦 #07 号路灯、工单 #WO-612 验收漏洞与 R-04 壁挂继电箱。`,
         {
-          pageUpdate: { stage: 'ontology', summary: 'Switched lens to Maintenance Chain' },
+          pageUpdate: { stage: 'ontology', summary: '已切换至运维故障链视角' },
           actions: [
-            { id: `ACT-${nextSeq}-g`, label: 'View on Graph →', actionType: 'goto_stage', payload: 'studio' },
+            { id: `ACT-${nextSeq}-g`, label: '查看知识图谱 →', actionType: 'goto_stage', payload: 'studio' },
           ],
         },
       );
     }
 
-    if (/\b(socio|balanced|default|reset|original)\b|综合|默认|恢复|重置/i.test(text)) {
+    if (/\b(socio|balanced|default|reset|original)\b|综合|社会技术|默认|恢复|重置/i.test(text)) {
       const updated = applyOntologyLens(state, 'balanced');
       return attachReply(
         updated,
-        'Restored the Socio-Technical lens balancing infrastructure assets, municipal records, field faults, and lived nighttime mobility.',
+        '已恢复“社会技术综合视角”，同步覆盖照明设备、市政工单、现场故障与夜间出行轨迹。',
         {
-          pageUpdate: { stage: 'ontology', summary: 'Switched lens to Socio-Technical' },
+          pageUpdate: { stage: 'ontology', summary: '已切换至社会技术综合视角' },
         },
       );
     }
@@ -1888,18 +1897,18 @@ export function sendAgentMessage(
       return attachReply(
         updated,
         addedEt.error
-          ? `"${dim.entityName}" is already part of your active custom Ontology.`
-          : `Added "${dim.entityName}" and relation "${dim.relationName.toLowerCase()}" to your Ontology (v${updated.schemaVersion}) so you can explore this angle across your ${updated.slices.filter((s) => s.focused).length} Curate slices.`,
+          ? `“${dim.entityName}”已在当前的自定义本体框架中。`
+          : `已向本体框架（v${updated.schemaVersion}）新增实体类型“${dim.entityName}”与关系“${dim.relationName}”，可用于分析当前 ${updated.slices.filter((s) => s.focused).length} 条聚焦切片。`,
         {
           pageUpdate: {
             stage: 'ontology',
             summary: addedEt.error
-              ? `Ontology already includes ${dim.entityName}`
-              : `Added "${dim.entityName}" + "${dim.relationName.toLowerCase()}" (v${updated.schemaVersion})`,
+              ? `本体已包含“${dim.entityName}”`
+              : `已新增“${dim.entityName}”与“${dim.relationName}”（v${updated.schemaVersion}）`,
           },
           actions: [
-            { id: `ACT-${nextSeq}-b`, label: 'Reset to Socio-Technical', actionType: 'apply_lens', payload: 'balanced' },
-            { id: `ACT-${nextSeq}-g`, label: 'Open Graph →', actionType: 'goto_stage', payload: 'studio' },
+            { id: `ACT-${nextSeq}-b`, label: '恢复社会技术视角', actionType: 'apply_lens', payload: 'balanced' },
+            { id: `ACT-${nextSeq}-g`, label: '打开知识图谱 →', actionType: 'goto_stage', payload: 'studio' },
           ],
         },
       );
@@ -1914,14 +1923,14 @@ export function sendAgentMessage(
       const updated: StudioState = { ...state, graphCanvasFilter: null };
       return attachReply(
         updated,
-        `Cleared subgraph highlight—all ${fullGraph.nodes.length} entities and ${fullGraph.edges.length} links are now visible at full prominence.`,
+        `已取消子图高亮，当前完整展示全部 ${fullGraph.nodes.length} 个实体与 ${fullGraph.edges.length} 条关联。`,
         {
-          pageUpdate: { stage: 'studio', summary: 'Cleared subgraph highlight' },
+          pageUpdate: { stage: 'studio', summary: '已取消子图高亮' },
         },
       );
     }
 
-    if (/\b(tensions?|hypothes(?:is|es)|dashed|contradict\w*|conflicts?)\b|冲突|假设|虚线|矛盾/i.test(text)) {
+    if (/\b(tensions?|hypothes(?:is|es)|dashed|contradict\w*|conflicts?)\b|冲突|假设|虚线|矛盾|张力/i.test(text)) {
       const targetEdge =
         fullGraph.edges.find((e) => e.id === 'REL-05') ??
         fullGraph.edges.find((e) => e.trustTier === 'high_stakes' || e.status === 'suggested');
@@ -1931,27 +1940,32 @@ export function sendAgentMessage(
         selectedGraphItemId: targetEdge?.id ?? state.selectedGraphItemId,
       };
       const tensionCount = fullGraph.edges.filter(
-        (e) => e.trustTier === 'high_stakes' || e.status === 'suggested' || e.relationName.includes('CONTRADICT'),
+        (e) =>
+          e.trustTier === 'high_stakes' ||
+          e.status === 'suggested' ||
+          e.relationTypeId === 'RT-CONTRADICTS' ||
+          e.relationName.includes('CONTRADICT') ||
+          e.relationName.includes('矛盾'),
       ).length;
       return attachReply(
         updated,
-        `Highlighted the ${tensionCount} Tension / Hypothesis links (dashed amber) on the graph and opened ${targetEdge ? `"${targetEdge.fromName} ${targetEdge.relationLabel} ${targetEdge.toName}"` : 'the primary tension'} in the Evidence Dossier.`,
+        `已在图谱上高亮 ${tensionCount} 条张力/假设关联（琥珀色虚线），并在右侧证据档案中打开${targetEdge ? `“${targetEdge.fromName} ${targetEdge.relationLabel} ${targetEdge.toName}”` : '核心矛盾关联'}。`,
         {
-          pageUpdate: { stage: 'studio', summary: 'Highlighted Tension / Hypothesis subgraph' },
+          pageUpdate: { stage: 'studio', summary: '已高亮图谱张力与假设子图' },
         },
       );
     }
 
-    if (/\b(observed|solid|factual|baseline)\b|已观察|实线|事实/i.test(text)) {
+    if (/\b(observed|solid|factual|baseline)\b|已观察|已观测|实线|事实/i.test(text)) {
       const updated: StudioState = {
         ...state,
         graphCanvasFilter: { kind: 'edgeNature', nature: 'observed' },
       };
       return attachReply(
         updated,
-        'Highlighted directly Observed (solid blue) links on the graph and dimmed unresolved hypotheses.',
+        '已在图谱上高亮直接观测到的实线关联，并淡化未决假设连线。',
         {
-          pageUpdate: { stage: 'studio', summary: 'Highlighted Observed links on Graph' },
+          pageUpdate: { stage: 'studio', summary: '已高亮直接观测关联' },
         },
       );
     }
@@ -1970,59 +1984,59 @@ export function sendAgentMessage(
     if (graphModMatch) {
       const modLabel =
         graphModMatch === 'document'
-          ? 'Documents'
+          ? '文档'
           : graphModMatch === 'audio'
-          ? 'Audio'
+          ? '音频'
           : graphModMatch === 'image'
-          ? 'Photos'
-          : 'Video';
+          ? '照片'
+          : '视频';
       const updated: StudioState = {
         ...state,
         graphCanvasFilter: { kind: 'modality', modality: graphModMatch },
       };
       return attachReply(
         updated,
-        `Highlighted all entities and links backed by ${modLabel} evidence on the graph.`,
+        `已在图谱上高亮全部由${modLabel}证据支撑的实体与关联。`,
         {
-          pageUpdate: { stage: 'studio', summary: `Highlighted ${modLabel} evidence subgraph` },
+          pageUpdate: { stage: 'studio', summary: `已高亮${modLabel}证据子图` },
         },
       );
     }
 
     // Switch lens while watching the live Graph
-    if (/\b(maintenance lens|maintenance chain)\b|维修链路/i.test(text)) {
+    if (/\b(maintenance lens|maintenance chain)\b|维修链路|运维故障链/i.test(text)) {
       const updated = { ...applyOntologyLens(state, 'audit'), stage: 'studio' as StageId, graphCanvasFilter: null };
       const nextG = deriveKnowledgeGraph(updated, true);
       return attachReply(
         updated,
-        `Reframed the live Graph through the Maintenance Chain lens (${nextG.nodes.length} entities, ${nextG.edges.length} links).`,
+        `已通过“运维故障链视角”重构实时图谱（共 ${nextG.nodes.length} 个实体、${nextG.edges.length} 条关联）。`,
         {
-          pageUpdate: { stage: 'studio', summary: 'Reframed Graph via Maintenance Chain lens' },
+          pageUpdate: { stage: 'studio', summary: '已按运维故障链视角重构图谱' },
         },
       );
     }
 
-    if (/\b(safety lens|safety & perception|perception lens)\b|安全感知/i.test(text)) {
+    if (/\b(safety lens|safety & perception|perception lens)\b|安全感知|安全与感知/i.test(text)) {
       const updated = { ...applyOntologyLens(state, 'safety'), stage: 'studio' as StageId, graphCanvasFilter: null };
       const nextG = deriveKnowledgeGraph(updated, true);
       return attachReply(
         updated,
-        `Reframed the live Graph through the Safety & Perception lens (${nextG.nodes.length} entities, ${nextG.edges.length} links).`,
+        `已通过“安全与感知视角”重构实时图谱（共 ${nextG.nodes.length} 个实体、${nextG.edges.length} 条关联）。`,
         {
-          pageUpdate: { stage: 'studio', summary: 'Reframed Graph via Safety & Perception lens' },
+          pageUpdate: { stage: 'studio', summary: '已按安全与感知视角重构图谱' },
         },
       );
     }
 
     // Focus a specific entity or link live on the Graph & Dossier
     const nodeTargetMap: ReadonlyArray<{ re: RegExp; id: string }> = [
-      { re: /r-04|relay|cabinet|继电器/i, id: 'node-relay-r04' },
-      { re: /lamp\s*#?07|lamp 07|路灯|7号灯/i, id: 'node-lamp-07' },
+      { re: /r-04|relay|cabinet|继电/i, id: 'node-relay-r04' },
+      { re: /lamp\s*#?07|lamp 07|路灯|7\s*号灯|#07/i, id: 'node-lamp-07' },
       { re: /wo-612|work order|ticket|工单/i, id: 'node-wo-612' },
       { re: /resident lin|lin|居民|林/i, id: 'node-lin' },
       { re: /south street|south st|南街/i, id: 'node-south-street' },
       { re: /east alley|东巷/i, id: 'node-east-alley' },
-      { re: /blackout|darkness|dark|漆黑|停电|未亮/i, id: 'node-blackout' },
+      { re: /blackout|darkness|dark|漆黑|停电|未亮|熄灯/i, id: 'node-blackout' },
     ];
     for (const entry of nodeTargetMap) {
       if (entry.re.test(text)) {
@@ -2038,9 +2052,9 @@ export function sendAgentMessage(
           ).length;
           return attachReply(
             updated,
-            `Focused "${matchedNode.name}" (${matchedNode.entityTypeName}) on the graph and opened its ${matchedNode.sliceIds.length} backing slices and ${relCount} connections in the Evidence Dossier.`,
+            `已在图谱中定位“${matchedNode.name}”（${matchedNode.entityTypeName}），并在右侧证据档案展开其 ${matchedNode.sliceIds.length} 条支撑切片与 ${relCount} 条关联。`,
             {
-              pageUpdate: { stage: 'studio', summary: `Focused ${matchedNode.name} on Graph & Dossier` },
+              pageUpdate: { stage: 'studio', summary: `已在图谱聚焦“${matchedNode.name}”` },
             },
           );
         }
@@ -2054,7 +2068,7 @@ export function sendAgentMessage(
       if (selEdge) {
         return attachReply(
           state,
-          `"${selEdge.fromName} ${selEdge.relationLabel} ${selEdge.toName}" is grounded in ${selEdge.sliceIds.length} slices across ${selEdge.sourceIds.length} sources (${Math.round(selEdge.confidence * 100)}% model confidence). ${selEdge.evidenceNote}`,
+          `“${selEdge.fromName} ${selEdge.relationLabel} ${selEdge.toName}”由来自 ${selEdge.sourceIds.length} 份素材的 ${selEdge.sliceIds.length} 条切片共同支撑（模型置信度 ${Math.round(selEdge.confidence * 100)}%）。${selEdge.evidenceNote}`,
         );
       }
       if (selNode) {
@@ -2063,7 +2077,7 @@ export function sendAgentMessage(
         );
         return attachReply(
           state,
-          `"${selNode.name}" (${selNode.entityTypeName}) appears across ${selNode.sourceIds.length} sources (${selNode.modalities.join(', ')}) and connects to ${rels.length} ${rels.length === 1 ? 'relation' : 'relations'} on the graph.`,
+          `“${selNode.name}”（${selNode.entityTypeName}）出现于 ${selNode.sourceIds.length} 份素材中，在当前图谱中连接 ${rels.length} 条关系。`,
         );
       }
     }

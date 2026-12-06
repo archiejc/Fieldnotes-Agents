@@ -51,6 +51,12 @@ function formatHHMM(date = new Date()): string {
   return `${hh}:${mm}`;
 }
 
+function sanitizePgText(raw: string): string {
+  return (raw ?? '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD');
+}
+
 function normalizeThemeSlug(raw: string): string {
   const slug = (raw ?? '')
     .toLowerCase()
@@ -72,7 +78,11 @@ function humanizeSlug(slug: string): string {
     .join(' ');
 }
 
-function defaultMethodForAnchor(modality: SourceModality, kind: SourceAnchorKind): string {
+function defaultMethodForAnchor(
+  modality: SourceModality,
+  kind: SourceAnchorKind,
+  parserId?: string,
+): string {
   if (modality === 'audio') {
     return kind === 'audio_event' ? 'ASR + Acoustic' : 'ASR + Audio';
   }
@@ -82,19 +92,20 @@ function defaultMethodForAnchor(modality: SourceModality, kind: SourceAnchorKind
   if (modality === 'video') {
     return kind === 'video_keyframe' ? 'Video Keyframe' : 'Video Motion';
   }
+  const isPPStructure = parserId === 'pp-structure-v3';
   switch (kind) {
     case 'table':
-      return 'OCR Table';
+      return isPPStructure ? 'PP-TableMagic' : 'OCR Table';
     case 'formula':
-      return 'OCR Formula';
+      return isPPStructure ? 'PP-FormulaNet' : 'OCR Formula';
     case 'figure':
-      return 'OCR Figure';
+      return isPPStructure ? 'PP-Chart2Table / Figure' : 'OCR Figure';
     case 'footnote':
-      return 'OCR Footnote';
+      return isPPStructure ? 'PP-DocLayout Footnote' : 'OCR Footnote';
     case 'speaker_turn':
       return 'Speaker Turn';
     default:
-      return 'Field Record';
+      return isPPStructure ? 'PP-DocBlockLayout' : 'Field Record';
   }
 }
 
@@ -237,8 +248,9 @@ function buildDeterministicSliceSynthesis(params: {
   anchors: ParsedAnchorDraft[];
   existingThemes: Array<typeof schema.projectThemes.$inferSelect>;
   existingSignals: string[];
+  parserId?: string;
 }): LlmSliceSynthesisPayload {
-  const { sourceTitle, modality, anchors, existingThemes, existingSignals } = params;
+  const { sourceTitle, modality, anchors, existingThemes, existingSignals, parserId } = params;
 
   // For video dual-anchors (video_keyframe + paired audio_segment), prefer slicing primary anchors cleanly
   const candidateAnchors =
@@ -326,7 +338,7 @@ function buildDeterministicSliceSynthesis(params: {
 
     return {
       anchorId: anc.id,
-      method: defaultMethodForAnchor(modality, anc.anchorKind),
+      method: defaultMethodForAnchor(modality, anc.anchorKind, parserId),
       headline,
       summary: cleanText.slice(0, 260) || headline,
       fields,
@@ -660,8 +672,11 @@ export function createMultimodalSlicerSkill(
       );
 
       // 4. Synthesize slices, dynamic project_themes, signals & epistemic_boundary (outside transaction)
+      const isPPStructureDoc = parseResult.parserId === 'pp-structure-v3';
       let synthesisSlot: 'multimodal_ingest' | 'fast_extract' | null = null;
-      if (isBinary) {
+      if (isPPStructureDoc && (await ctx.modelRouter.isSlotConfigured('fast_extract'))) {
+        synthesisSlot = 'fast_extract';
+      } else if (isBinary) {
         synthesisSlot = 'multimodal_ingest';
       } else if (await ctx.modelRouter.isSlotConfigured('fast_extract')) {
         synthesisSlot = 'fast_extract';
@@ -686,44 +701,110 @@ export function createMultimodalSlicerSkill(
                     `- slug="${t.slug}" | label="${t.label}" | takeaway="${t.takeaway}"`,
                 )
                 .join('\n')
-            : '(No project themes yet — propose 1 to 3 concise analytical themes in `newThemes`.)';
+            : '(No project themes yet — propose 2 to 4 concise analytical themes in `newThemes`.)';
 
         const signalsPromptBlock =
           distinctSignals.length > 0
             ? distinctSignals.slice(0, 40).join(', ')
             : '(No prior project signals yet.)';
 
-        const anchorsPromptBlock = anchors
-          .map(
-            (a) =>
-              `[${a.id}] kind=${a.anchorKind} | locator="${a.locator}"${a.speaker ? ` | speaker="${a.speaker}"` : ''}\n${a.rawText.slice(0, 900)}`,
-          )
-          .join('\n\n');
+        const SYNTH_BATCH_SIZE = 10;
+        const anchorBatches: ParsedAnchorDraft[][] = [];
+        for (let b = 0; b < anchors.length; b += SYNTH_BATCH_SIZE) {
+          anchorBatches.push(anchors.slice(b, b + SYNTH_BATCH_SIZE));
+        }
 
-        const userPrompt = [
-          `Project Title: ${project.title}`,
-          `Source ID: ${sourceId} | Title: ${rawTitle} | Modality: ${modality} | Summary: ${parseResult.summary}`,
-          '',
-          'Existing Project Themes (reuse matching `slug`s before proposing `newThemes`):',
-          themesPromptBlock,
-          '',
-          `Existing Project Signals (reuse canonical naming when matching): ${signalsPromptBlock}`,
-          '',
-          'Parsed Source Anchors (every slice MUST reference a valid `anchorId` from this list):',
-          anchorsPromptBlock,
-        ].join('\n');
+        const mergedNewThemes: LlmSliceSynthesisPayload['newThemes'] = [];
+        const mergedSlices: LlmSliceSynthesisPayload['slices'] = [];
+        const MAX_CONCURRENT_BATCHES = isPPStructureDoc ? 5 : 3;
+        const PP_BATCH_TIMEOUT_MS = 22_000;
 
-        const synthRes = await ctx.modelRouter.generateStructured({
-          slot: synthesisSlot,
-          schemaName: 'multimodal_slice_synthesis',
-          outputSchema: LlmSliceSynthesisSchema,
-          systemInstruction: skillDoc.body,
-          userPrompt,
-        });
+        let succeededBatchCount = 0;
+        let firstBatchError: unknown = null;
 
-        synthesisPayload = synthRes.data;
-        if (!usedProviderId) usedProviderId = synthRes.providerId;
-        if (!usedModelId) usedModelId = synthRes.modelId;
+        for (let w = 0; w < anchorBatches.length; w += MAX_CONCURRENT_BATCHES) {
+          const windowBatches = anchorBatches.slice(w, w + MAX_CONCURRENT_BATCHES);
+          const batchOutputs = await Promise.all(
+            windowBatches.map(async (batchAnchors, relIdx) => {
+              const batchNum = w + relIdx + 1;
+              const anchorsPromptBlock = batchAnchors
+                .map(
+                  (a) =>
+                    `[${a.id}] kind=${a.anchorKind} | locator="${sanitizePgText(a.locator)}"${a.speaker ? ` | speaker="${sanitizePgText(a.speaker)}"` : ''}\n${sanitizePgText(a.rawText).slice(0, 900)}`,
+                )
+                .join('\n\n');
+
+              const coverageDirective = isPPStructureDoc
+                ? `CRITICAL COVERAGE RULE (Batch ${batchNum}/${anchorBatches.length}): Emit ONE grounded slice for EVERY SINGLE anchor listed below (${batchAnchors.length} anchors -> ${batchAnchors.length} slices). Never drop, merge, or skip any anchorId.`
+                : 'Parsed Source Anchors (every slice MUST reference a valid `anchorId` from this list):';
+
+              const userPrompt = [
+                `Project Title: ${project.title}`,
+                `Source ID: ${sourceId} | Title: ${rawTitle} | Modality: ${modality} | Summary: ${sanitizePgText(parseResult.summary)}`,
+                '',
+                'Existing Project Themes (reuse matching `slug`s before proposing `newThemes`):',
+                themesPromptBlock,
+                '',
+                `Existing Project Signals (reuse canonical naming when matching): ${signalsPromptBlock}`,
+                '',
+                coverageDirective,
+                anchorsPromptBlock,
+              ].join('\n');
+
+              let timer: ReturnType<typeof setTimeout> | null = null;
+              try {
+                const llmPromise = ctx.modelRouter.generateStructured({
+                  slot: synthesisSlot!,
+                  schemaName: 'multimodal_slice_synthesis',
+                  outputSchema: LlmSliceSynthesisSchema,
+                  systemInstruction: skillDoc.body,
+                  userPrompt,
+                });
+                if (!isPPStructureDoc) {
+                  return await llmPromise;
+                }
+                const timeoutPromise = new Promise<never>((_resolve, reject) => {
+                  timer = setTimeout(
+                    () => reject(new Error(`PP-StructureV3 synthesis batch ${batchNum} timed out`)),
+                    PP_BATCH_TIMEOUT_MS,
+                  );
+                });
+                return await Promise.race([llmPromise, timeoutPromise]);
+              } catch (batchErr) {
+                if (batchErr instanceof ModelNotConfiguredError || !isPPStructureDoc) {
+                  throw batchErr;
+                }
+                if (!firstBatchError) firstBatchError = batchErr;
+                return null;
+              } finally {
+                if (timer) clearTimeout(timer);
+              }
+            }),
+          );
+
+          for (const synthRes of batchOutputs) {
+            if (!synthRes) continue;
+            succeededBatchCount += 1;
+            if (!usedProviderId) usedProviderId = synthRes.providerId;
+            if (!usedModelId) usedModelId = synthRes.modelId;
+            for (const th of synthRes.data.newThemes ?? []) {
+              if (!mergedNewThemes.some((x) => x.slug === th.slug)) {
+                mergedNewThemes.push(th);
+              }
+            }
+            mergedSlices.push(...(synthRes.data.slices ?? []));
+          }
+        }
+
+        // If every single batch failed with an upstream provider/auth error (not merely schema truncation on 1 batch), surface it unless deterministic fallback applies
+        if (succeededBatchCount === 0 && firstBatchError && anchorBatches.length === 1) {
+          throw firstBatchError;
+        }
+
+        synthesisPayload = {
+          newThemes: mergedNewThemes,
+          slices: mergedSlices,
+        };
       } else {
         ctx.emitStep?.('Synthesizing deterministic Stage 01 slices & epistemic boundaries…');
         synthesisPayload = buildDeterministicSliceSynthesis({
@@ -732,13 +813,62 @@ export function createMultimodalSlicerSkill(
           anchors,
           existingThemes,
           existingSignals: distinctSignals,
+          parserId: parseResult.parserId,
         });
       }
 
-      synthesisPayload = {
-        ...synthesisPayload,
-        slices: synthesisPayload.slices.filter((slice) => anchorMap.has(slice.anchorId)),
-      };
+      const validSlices = synthesisPayload.slices.filter((slice) => anchorMap.has(slice.anchorId));
+
+      // Guarantee 100% anchor-to-slice coverage on PP-StructureV3 multi-block documents so LLM compression
+      // can never collapse a 20-page paper's extracted sections/tables/formulas/figures into 2 slices.
+      if (isPPStructureDoc && validSlices.length < anchors.length) {
+        const coveredIds = new Set(validSlices.map((s) => s.anchorId));
+        const missingAnchors = anchors.filter((a) => !coveredIds.has(a.id));
+        const availableThemeRows: Array<typeof schema.projectThemes.$inferSelect> = [
+          ...existingThemes,
+          ...(synthesisPayload.newThemes ?? []).map((t, idx) => ({
+            id: `${ctx.projectId}::theme::${normalizeThemeSlug(t.slug || t.label) || `theme-${idx}`}`,
+            projectId: ctx.projectId,
+            slug: normalizeThemeSlug(t.slug || t.label) || `theme-${idx}`,
+            label: t.label,
+            takeaway: t.takeaway,
+            description: t.description,
+            origin: 'agent' as const,
+            sortOrder: existingThemes.length + idx,
+            createdAt: startedAt,
+            updatedAt: startedAt,
+          })),
+        ];
+        const backfill = buildDeterministicSliceSynthesis({
+          sourceTitle: rawTitle,
+          modality,
+          anchors: missingAnchors,
+          existingThemes: availableThemeRows,
+          existingSignals: distinctSignals,
+          parserId: parseResult.parserId,
+        });
+
+        const byAnchorOrder = new Map<string, LlmSliceSynthesisPayload['slices'][number]>();
+        for (const sl of validSlices) {
+          if (!byAnchorOrder.has(sl.anchorId)) byAnchorOrder.set(sl.anchorId, sl);
+        }
+        for (const sl of backfill.slices) {
+          if (!byAnchorOrder.has(sl.anchorId)) byAnchorOrder.set(sl.anchorId, sl);
+        }
+
+        synthesisPayload = {
+          newThemes: [...(synthesisPayload.newThemes ?? []), ...(backfill.newThemes ?? [])],
+          slices: anchors
+            .map((a) => byAnchorOrder.get(a.id))
+            .filter((s): s is LlmSliceSynthesisPayload['slices'][number] => Boolean(s)),
+        };
+      } else {
+        synthesisPayload = {
+          ...synthesisPayload,
+          slices: validSlices,
+        };
+      }
+
       if (synthesisPayload.slices.length === 0) {
         synthesisPayload = buildDeterministicSliceSynthesis({
           sourceTitle: rawTitle,
@@ -746,6 +876,7 @@ export function createMultimodalSlicerSkill(
           anchors,
           existingThemes,
           existingSignals: distinctSignals,
+          parserId: parseResult.parserId,
         });
       }
 
@@ -893,38 +1024,47 @@ export function createMultimodalSlicerSkill(
           keyframeId = backingAnchor.id;
         }
 
-        const anchorText = backingAnchor.rawText.trim();
-        const requestedQuote = rawSl.rawQuote?.trim();
+        const anchorText = sanitizePgText(backingAnchor.rawText).trim();
+        const requestedQuote = rawSl.rawQuote ? sanitizePgText(rawSl.rawQuote).trim() : undefined;
         const rawQuote = requestedQuote && anchorText.includes(requestedQuote)
           ? requestedQuote
           : anchorText.slice(0, 360).replace(/[\uD800-\uDBFF]$/, '') || null;
-        const requestedHighlight = rawSl.highlightSpan?.trim();
+        const requestedHighlight = rawSl.highlightSpan
+          ? sanitizePgText(rawSl.highlightSpan).trim()
+          : undefined;
         const highlightSpan = requestedHighlight && rawQuote?.includes(requestedHighlight)
           ? requestedHighlight
           : null;
 
         const headline =
-          rawSl.headline.trim() ||
-          `${rawTitle} · ${backingAnchor.locator}`;
+          sanitizePgText(rawSl.headline).trim() ||
+          `${rawTitle} · ${sanitizePgText(backingAnchor.locator)}`;
         const summary =
-          rawSl.summary.trim() ||
-          backingAnchor.rawText.trim().slice(0, 260) ||
+          sanitizePgText(rawSl.summary).trim() ||
+          anchorText.slice(0, 260) ||
           headline;
         const epistemicBoundary =
-          rawSl.epistemicBoundary.trim() ||
+          sanitizePgText(rawSl.epistemicBoundary).trim() ||
           `Directly documents ${backingAnchor.anchorKind.replace(/_/g, ' ')} at ${sliceLocator} in "${rawTitle}", but requires independent cross-source corroboration to generalize.`;
 
         return {
           id: sliceId,
           anchorId: backingAnchor.id,
-          method:
-            rawSl.method.trim() ||
-            defaultMethodForAnchor(modality, backingAnchor.anchorKind),
-          locator: sliceLocator,
+          method: sanitizePgText(
+            isPPStructureDoc &&
+              (!rawSl.method.trim() || /^(?:field record|multimodal|gemini)/i.test(rawSl.method.trim()))
+              ? defaultMethodForAnchor(modality, backingAnchor.anchorKind, parseResult.parserId)
+              : rawSl.method.trim() ||
+                  defaultMethodForAnchor(modality, backingAnchor.anchorKind, parseResult.parserId),
+          ),
+          locator: sanitizePgText(sliceLocator),
           headline,
           summary,
-          fields: rawSl.fields ?? [],
-          signals: finalSignals,
+          fields: (rawSl.fields ?? []).map((f) => ({
+            label: sanitizePgText(f.label),
+            value: sanitizePgText(f.value),
+          })),
+          signals: finalSignals.map((s) => sanitizePgText(s)).filter(Boolean),
           themeSlugs: cleanThemes,
           epistemicBoundary,
           rawQuote,
@@ -1340,13 +1480,15 @@ export function createMultimodalSlicerSkill(
                 sourceId: finalSourceId,
                 anchorKind: anc.anchorKind,
                 pageNo: anc.pageNo,
-                locator: anc.locator,
+                locator: sanitizePgText(anc.locator),
                 startSec: anc.startSec,
                 endSec: anc.endSec,
                 bboxJson: anc.bboxJson,
-                speaker: anc.speaker,
-                rawText: anc.rawText,
-                structuredPayloadJson: anc.structuredPayloadJson,
+                speaker: anc.speaker ? sanitizePgText(anc.speaker) : null,
+                rawText: sanitizePgText(anc.rawText),
+                structuredPayloadJson: anc.structuredPayloadJson
+                  ? JSON.parse(sanitizePgText(JSON.stringify(anc.structuredPayloadJson)))
+                  : null,
                 sortOrder: anc.sortOrder,
                 createdAt: now,
               })),

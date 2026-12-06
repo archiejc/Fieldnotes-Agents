@@ -5,6 +5,7 @@ import path from 'node:path';
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import {
   ALL_TASK_MODEL_SLOTS,
+  type AntigravityAcpStatus,
   type CodexCliStatus,
   type GoogleComplianceNotice,
   type ModelOnboardingStatus,
@@ -26,9 +27,16 @@ import {
   type StructuredGenerateInput,
 } from '../skills/types';
 import {
+  ANTIGRAVITY_ELIGIBLE_SLOTS,
+  AntigravityAcpProviderAdapter,
+  getAntigravityAcpStatus,
+  type AcpMcpServerLaunchSpec,
+} from './antigravityAcpProvider';
+import {
   CODEX_ELIGIBLE_SLOTS,
   CodexCliProviderAdapter,
   getCodexCliStatus,
+  type CodexAgentMcpServerConfig,
 } from './codexCliProvider';
 import {
   decryptSecret,
@@ -54,6 +62,7 @@ export interface CreateModelRouterOptions {
   secretKeyPath?: string;
   masterKey?: string | Buffer;
   codexPath?: string;
+  agyPath?: string;
   scratchDir?: string;
   env?: Record<string, string | undefined>;
   /**
@@ -69,12 +78,44 @@ export type TestProviderConnectionInput = TestProviderRequest & {
   };
 };
 
+export interface AgentTurnDispatchInput {
+  preferredSlots?: ReadonlyArray<Exclude<TaskModelSlot, 'embedding'>>;
+  systemInstruction: string;
+  userPrompt: string;
+  cwd: string;
+  tools: Array<{
+    name: string;
+    description: string;
+    parametersJsonSchema: Record<string, unknown>;
+  }>;
+  mcpServer?: CodexAgentMcpServerConfig;
+  maxSteps?: number;
+  signal?: AbortSignal;
+  onToolCall: (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  onTextDelta?: (delta: string) => void;
+  onExternalToolUpdate?: (info: { toolName: string; status: string; title?: string }) => void;
+  onExternalPlanUpdate?: (steps: string[]) => void;
+}
+
+export interface AgentTurnDispatchResult {
+  handled: boolean;
+  unsupportedFallback?: boolean;
+  providerKind: ProviderKind;
+  providerId: string;
+  modelId: string;
+  replyText: string;
+  toolCallCount: number;
+}
+
 export interface ManageableModelRouter extends ModelRouterInterface {
   upsertProviderProfile(req: UpsertProviderRequest): Promise<ModelOnboardingStatus>;
   updateSlotBindings(req: UpdateBindingsRequest): Promise<ModelOnboardingStatus>;
   deleteProviderProfile(providerId: string): Promise<ModelOnboardingStatus>;
   testProviderConnection(req: TestProviderConnectionInput): Promise<TestProviderResponse>;
   getCodexCliStatus(): Promise<CodexCliStatus>;
+  getAntigravityAcpStatus(): Promise<AntigravityAcpStatus>;
+  getSlotProviderKind(slot: TaskModelSlot): Promise<ProviderKind | null>;
+  runAgentTurn(input: AgentTurnDispatchInput): Promise<AgentTurnDispatchResult>;
 }
 
 const PLACEHOLDER_API_KEYS = new Set([
@@ -126,6 +167,9 @@ export function eligibleSlotsForProviderKind(kind: ProviderKind): TaskModelSlot[
   if (kind === 'codex_cli') {
     return [...CODEX_ELIGIBLE_SLOTS];
   }
+  if (kind === 'antigravity_acp') {
+    return [...ANTIGRAVITY_ELIGIBLE_SLOTS];
+  }
   return [...ALL_TASK_MODEL_SLOTS];
 }
 
@@ -133,22 +177,22 @@ function assertSlotCompatibleWithKind(slot: TaskModelSlot, kind: ProviderKind, l
   const eligible = eligibleSlotsForProviderKind(kind);
   if (!eligible.includes(slot)) {
     throw new InvalidSlotBindingError(
-      `Provider "${label}" (${kind}) cannot be bound to slot "${slot}". Codex CLI supports text-only reasoning slots (${CODEX_ELIGIBLE_SLOTS.join(', ')}); use Gemini or an OpenAI-compatible provider for "${slot}".`,
+      `Provider "${label}" (${kind}) cannot be bound to slot "${slot}". CLI providers (${kind}) support text-only reasoning slots (${eligible.join(', ')}); use Gemini or an OpenAI-compatible provider for "${slot}".`,
     );
   }
 }
 
 export function buildGoogleComplianceNotice(): GoogleComplianceNotice {
   return {
-    headline: 'Google Subscription & Antigravity (`agy`) OAuth Compliance Notice',
+    headline: 'Google Subscription & Antigravity (`agy acp`) Compliance Notice',
     summary:
-      'Personal consumer Google One AI Pro / AI Ultra subscriptions migrated to closed Antigravity (`agy`) OAuth endpoints. Wrapping personal consumer `agy` OAuth tokens inside third-party tools violates Google Terms of Service (Clause 6) and carries automated account ban/suspension risk.',
+      'Use official Google Antigravity ACP (`agy acp` via unmodified `agy` CLI), Gemini API Key, or Vertex AI ADC. Extracting or proxying raw consumer `agy` OAuth tokens remains prohibited under Google Terms of Service Clause 6.',
     prohibitedChannelWarning:
-      'STRICTLY PROHIBITED (Clause 6 Account Suspension Risk): Do NOT extract, proxy, or wrap personal Google One AI Pro / AI Ultra consumer `agy` OAuth tokens. Use official API keys, Vertex AI ADC, or Google Cloud Credits instead.',
+      'STRICTLY PROHIBITED (Clause 6 Account Suspension Risk): Do NOT extract, proxy, or wrap raw personal Google consumer `agy` OAuth tokens directly. For subscription-backed integration, use unmodified `agy acp` / `agy -p` ACP mode, AI Studio API Key, Vertex AI ADC, or Google Cloud Credits.',
     recommendedChannels: [
+      'Official Antigravity CLI via ACP (`agy acp` — compliant stdio Agent Client Protocol over local CLI session)',
       'Google AI Studio API Key (`gemini_api` — official free & pay-as-you-go Gemini API channel)',
       'Vertex AI Application Default Credentials (`vertex_adc` — enterprise IAM or `gcloud auth application-default login`)',
-      'Google Cloud Credits (including Cloud Credits bundled with Google One AI Ultra / Developer programs via Vertex AI)',
       'Official Local OpenAI Codex CLI (`codex login` — compliant ChatGPT Plus/Pro reuse for `fast_extract` & `deep_reasoning`)',
       'OpenAI-Compatible Endpoints (`openai_compatible` — custom `baseURL` + `apiKey` + model ID)',
     ],
@@ -177,14 +221,14 @@ function defaultEnvModelForSlot(kind: 'gemini_api' | 'vertex_adc' | 'openai_comp
     return 'gpt-4o-mini';
   }
   if (slot === 'embedding') return 'gemini-embedding-001';
-  if (slot === 'deep_reasoning') return 'gemini-2.5-pro';
-  return 'gemini-2.5-flash';
+  return 'gemini-3.5-flash-lite';
 }
 
 export class ModelRouter implements ManageableModelRouter {
   private readonly db: AppDatabase;
   private readonly cryptoOptions: SecretCryptoOptions;
   private readonly codexPath?: string;
+  private readonly agyPath?: string;
   private readonly scratchDir?: string;
   private readonly envSource: Record<string, string | undefined>;
   private readonly enableEnvFallback: boolean;
@@ -198,6 +242,7 @@ export class ModelRouter implements ManageableModelRouter {
       env: this.envSource,
     };
     this.codexPath = options.codexPath;
+    this.agyPath = options.agyPath;
     this.scratchDir = options.scratchDir;
     this.enableEnvFallback = options.enableEnvFallback ?? true;
   }
@@ -318,6 +363,13 @@ export class ModelRouter implements ManageableModelRouter {
         }
       }
 
+      if (provider.kind === 'antigravity_acp') {
+        const agyStatus = await this.getAntigravityAcpStatus();
+        if (!agyStatus.installed || !agyStatus.acpSupported || !agyStatus.loggedIn) {
+          return null;
+        }
+      }
+
       const apiKey = provider.apiKeyEncrypted
         ? decryptSecret(provider.apiKeyEncrypted, this.cryptoOptions)
         : null;
@@ -375,14 +427,28 @@ export class ModelRouter implements ManageableModelRouter {
     });
   }
 
+  async getAntigravityAcpStatus(): Promise<AntigravityAcpStatus> {
+    return getAntigravityAcpStatus({
+      agyPath: this.agyPath,
+      scratchDir: this.scratchDir,
+      env: this.envSource as NodeJS.ProcessEnv,
+    });
+  }
+
+  async getSlotProviderKind(slot: TaskModelSlot): Promise<ProviderKind | null> {
+    const target = await this.resolveSlotTarget(slot);
+    return target?.providerKind ?? null;
+  }
+
   async getOnboardingStatus(): Promise<ModelOnboardingStatus> {
-    const [providerRows, bindingRows, codexCli] = await Promise.all([
+    const [providerRows, bindingRows, codexCli, antigravityAcp] = await Promise.all([
       this.db
         .select()
         .from(schema.providerProfiles)
         .orderBy(asc(schema.providerProfiles.createdAt), asc(schema.providerProfiles.id)),
       this.db.select().from(schema.taskModelBindings),
       this.getCodexCliStatus(),
+      this.getAntigravityAcpStatus(),
     ]);
 
     const providerMap = new Map(providerRows.map((p) => [p.id, p]));
@@ -402,7 +468,9 @@ export class ModelRouter implements ManageableModelRouter {
             ? Boolean(provider.apiKeyEncrypted)
             : provider?.kind === 'codex_cli'
               ? codexCli.installed && codexCli.loggedIn
-              : true;
+              : provider?.kind === 'antigravity_acp'
+                ? antigravityAcp.installed && antigravityAcp.acpSupported && antigravityAcp.loggedIn
+                : true;
         const configured = Boolean(
           provider &&
             provider.enabled &&
@@ -456,6 +524,7 @@ export class ModelRouter implements ManageableModelRouter {
       slots,
       providers: providerRows.map((row) => this.toProviderProfileDTO(row)),
       codexCli,
+      antigravityAcp,
       envDetected,
       complianceNotice: buildGoogleComplianceNotice(),
     };
@@ -559,7 +628,7 @@ export class ModelRouter implements ManageableModelRouter {
           })
           .where(eq(schema.providerProfiles.id, providerId));
 
-        if (req.kind === 'codex_cli') {
+        if (req.kind === 'codex_cli' || req.kind === 'antigravity_acp') {
           await tx
             .delete(schema.taskModelBindings)
             .where(
@@ -799,6 +868,13 @@ export class ModelRouter implements ManageableModelRouter {
         headers: effectiveHeaders,
       });
       result = await adapter.testConnection({ modelId, slot: req.slot });
+    } else if (kind === 'antigravity_acp') {
+      const adapter = new AntigravityAcpProviderAdapter({
+        agyPath: this.agyPath,
+        scratchDir: this.scratchDir,
+        env: this.envSource as NodeJS.ProcessEnv,
+      });
+      result = await adapter.testConnection({ slot: req.slot });
     } else {
       const adapter = new CodexCliProviderAdapter({
         codexPath: this.codexPath,
@@ -863,6 +939,20 @@ export class ModelRouter implements ManageableModelRouter {
       };
     }
 
+    if (target.providerKind === 'antigravity_acp') {
+      const agyAdapter = new AntigravityAcpProviderAdapter({
+        agyPath: this.agyPath,
+        scratchDir: this.scratchDir,
+        env: this.envSource as NodeJS.ProcessEnv,
+      });
+      const data = await agyAdapter.generateStructured(target.modelId, input);
+      return {
+        data,
+        providerId: target.providerId,
+        modelId: target.modelId,
+      };
+    }
+
     const codexAdapter = new CodexCliProviderAdapter({
       codexPath: this.codexPath,
       scratchDir: this.scratchDir,
@@ -873,6 +963,138 @@ export class ModelRouter implements ManageableModelRouter {
       data,
       providerId: target.providerId,
       modelId: target.modelId,
+    };
+  }
+
+  async runAgentTurn(input: AgentTurnDispatchInput): Promise<AgentTurnDispatchResult> {
+    const candidateSlots = input.preferredSlots ?? ['deep_reasoning', 'fast_extract'];
+    let target: ResolvedSlotTarget | null = null;
+    for (const slot of candidateSlots) {
+      target = await this.resolveSlotTarget(slot);
+      if (target) break;
+    }
+    if (!target) {
+      throw new ModelNotConfiguredError(candidateSlots[0] ?? 'deep_reasoning');
+    }
+
+    if (target.providerKind === 'antigravity_acp') {
+      const adapter = new AntigravityAcpProviderAdapter({
+        agyPath: this.agyPath,
+        scratchDir: this.scratchDir,
+        env: this.envSource as NodeJS.ProcessEnv,
+      });
+      const mcpServers: AcpMcpServerLaunchSpec[] = input.mcpServer
+        ? [
+            {
+              name: input.mcpServer.name,
+              command: input.mcpServer.command,
+              args: input.mcpServer.args,
+              env: input.mcpServer.env
+                ? Object.entries(input.mcpServer.env).map(([name, value]) => ({ name, value }))
+                : undefined,
+            },
+          ]
+        : [];
+      const res = await adapter.runAgentTurn({
+        systemInstruction: input.systemInstruction,
+        userPrompt: input.userPrompt,
+        cwd: input.cwd,
+        modelId: target.modelId,
+        mcpServers,
+        signal: input.signal,
+        onTextDelta: input.onTextDelta,
+        onToolUpdate: input.onExternalToolUpdate,
+        onPlanUpdate: input.onExternalPlanUpdate,
+      });
+      return {
+        handled: true,
+        providerKind: target.providerKind,
+        providerId: target.providerId,
+        modelId: target.modelId,
+        replyText: res.replyText,
+        toolCallCount: 0,
+      };
+    }
+
+    if (target.providerKind === 'codex_cli') {
+      const adapter = new CodexCliProviderAdapter({
+        codexPath: this.codexPath,
+        scratchDir: this.scratchDir,
+        env: this.envSource as NodeJS.ProcessEnv,
+      });
+      const res = await adapter.runAgentTurn({
+        systemInstruction: input.systemInstruction,
+        userPrompt: input.userPrompt,
+        cwd: input.cwd,
+        modelId: target.modelId,
+        mcpServers: input.mcpServer ? [input.mcpServer] : [],
+        signal: input.signal,
+        onTextDelta: input.onTextDelta,
+      });
+      return {
+        handled: true,
+        providerKind: target.providerKind,
+        providerId: target.providerId,
+        modelId: target.modelId,
+        replyText: res.replyText,
+        toolCallCount: 0,
+      };
+    }
+
+    if (target.providerKind === 'gemini_api' || target.providerKind === 'vertex_adc') {
+      const adapter = new GeminiProviderAdapter({
+        kind: target.providerKind,
+        apiKey: target.apiKey,
+        baseUrl: target.baseUrl,
+        project: target.extraConfig.project,
+        location: target.extraConfig.location,
+        credentialsJson: target.extraConfig.credentialsJson,
+        headers: target.extraConfig.headers,
+        env: this.envSource,
+      });
+      const res = await adapter.generateAgentToolLoop({
+        modelId: target.modelId,
+        systemInstruction: input.systemInstruction,
+        userPrompt: input.userPrompt,
+        tools: input.tools,
+        maxSteps: input.maxSteps,
+        signal: input.signal,
+        onToolCall: input.onToolCall,
+        onTextDelta: input.onTextDelta,
+      });
+      return {
+        handled: true,
+        providerKind: target.providerKind,
+        providerId: target.providerId,
+        modelId: target.modelId,
+        replyText: res.replyText,
+        toolCallCount: res.toolCallCount,
+      };
+    }
+
+    const openaiAdapter = new OpenAICompatibleProviderAdapter({
+      apiKey: target.apiKey,
+      baseUrl: target.baseUrl,
+      headers: target.extraConfig.headers,
+    });
+    const res = await openaiAdapter.generateAgentToolLoop({
+      modelId: target.modelId,
+      systemInstruction: input.systemInstruction,
+      userPrompt: input.userPrompt,
+      tools: input.tools,
+      maxSteps: input.maxSteps,
+      signal: input.signal,
+      onToolCall: input.onToolCall,
+      onTextDelta: input.onTextDelta,
+    });
+    return {
+      handled: !res.unsupportedFallback,
+      unsupportedFallback: res.unsupportedFallback,
+      providerKind: target.providerKind,
+      providerId: target.providerId,
+      modelId: target.modelId,
+      replyText: res.replyText,
+      toolCallCount: res.toolCallCount,
     };
   }
 
@@ -891,6 +1113,7 @@ export class ModelRouter implements ManageableModelRouter {
       vertex_adc: process.env.GOOGLE_VERTEX_BASE_URL,
       openai_compatible: process.env.OPENAI_BASE_URL,
       codex_cli: undefined,
+      antigravity_acp: undefined,
     }[target.providerKind]?.trim();
     const vertexProject = target.providerKind === 'vertex_adc'
       ? target.extraConfig.project || this.envSource.GOOGLE_CLOUD_PROJECT || this.envSource.GCLOUD_PROJECT

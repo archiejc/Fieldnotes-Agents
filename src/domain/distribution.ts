@@ -52,7 +52,10 @@ function isPresetThemeSlug(slug: string): slug is Exclude<SliceFocusThemeId, 'al
 }
 
 function slugifySignal(label: string): string {
-  return `sig-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`;
+  return `sig-${label
+    .toLowerCase()
+    .replace(/[^a-z0-9\u4e00-\u9fff]+/g, '-')
+    .replace(/^-|-$/g, '')}`;
 }
 
 function buildClusterItem(params: {

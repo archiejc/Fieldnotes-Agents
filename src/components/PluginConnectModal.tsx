@@ -1,0 +1,1566 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  Copy,
+  ExternalLink,
+  KeyRound,
+  Loader2,
+  LogIn,
+  RefreshCw,
+  Sparkles,
+  Terminal,
+  X,
+} from 'lucide-react';
+import type {
+  HostAgentLiveState,
+  HostLoginResponse,
+  HostSetupResponse,
+  HostsStatusResponse,
+  PluginInstallGuide,
+  SupportedPluginHostId,
+} from '../../server/mcp/hostConfigs';
+import type {
+  ModelOnboardingStatus,
+  TestProviderResponse,
+} from '../domain/apiTypes';
+import {
+  getModelStatus,
+  testModelProvider,
+  upsertModelProvider,
+} from '../api/client';
+import { useLocale } from '../domain/i18n';
+
+export type UnifiedConnectMode = 'agent' | 'api';
+
+export interface PluginConnectModalProps {
+  open: boolean;
+  onClose: () => void;
+  initialGuide?: PluginInstallGuide | null;
+  initialMode?: UnifiedConnectMode;
+  modelStatus?: ModelOnboardingStatus | null;
+  onModelStatusUpdated?: (next: ModelOnboardingStatus) => void;
+}
+
+const HOST_TABS: ReadonlyArray<{
+  id: SupportedPluginHostId;
+  label: string;
+  subtitle: string;
+}> = [
+  { id: 'codex', label: 'Codex CLI', subtitle: 'OpenAI / ChatGPT' },
+  { id: 'antigravity', label: 'Antigravity', subtitle: 'Google ACP' },
+  { id: 'claude_code', label: 'Claude Code', subtitle: 'Anthropic' },
+  { id: 'deepseek_harness', label: 'DeepSeek', subtitle: 'DeepSeek V3 / R1' },
+];
+
+function buildFallbackHostsFromGuide(
+  guide: PluginInstallGuide | null,
+): HostAgentLiveState[] {
+  const defaults: Array<{
+    id: SupportedPluginHostId;
+    name: string;
+    shortName: string;
+    accountProviderName: string;
+    tagline: string;
+    supportsAutoCliInstall: boolean;
+    supportsBrowserLogin: boolean;
+    supportsApiKeyLogin: boolean;
+    apiKeyLabel: string;
+    apiKeyPlaceholder: string;
+    apiKeyPortalUrl: string | null;
+    defaultModel: string;
+    fallbackInstallCommand: string;
+  }> = [
+    {
+      id: 'codex',
+      name: 'OpenAI Codex CLI',
+      shortName: 'Codex CLI',
+      accountProviderName: 'OpenAI / ChatGPT',
+      tagline: '自动配置 Codex 工作区插件，并在当前页面登录你的 ChatGPT / OpenAI 账号',
+      supportsAutoCliInstall: true,
+      supportsBrowserLogin: true,
+      supportsApiKeyLogin: true,
+      apiKeyLabel: 'OpenAI API Key（可选免终端直连）',
+      apiKeyPlaceholder: 'sk-proj-...',
+      apiKeyPortalUrl: 'https://platform.openai.com/api-keys',
+      defaultModel: 'gpt-5-codex',
+      fallbackInstallCommand: 'npm install -g @openai/codex && codex login',
+    },
+    {
+      id: 'antigravity',
+      name: 'Google Antigravity',
+      shortName: 'Antigravity',
+      accountProviderName: 'Google Antigravity',
+      tagline: '自动写入 Antigravity MCP 与研究技能，通过官方 ACP 协议安全连接账号',
+      supportsAutoCliInstall: false,
+      supportsBrowserLogin: true,
+      supportsApiKeyLogin: false,
+      apiKeyLabel: '',
+      apiKeyPlaceholder: '',
+      apiKeyPortalUrl: 'https://idx.google.com/',
+      defaultModel: 'gemini-3.5-pro',
+      fallbackInstallCommand: 'agy acp --login',
+    },
+    {
+      id: 'claude_code',
+      name: 'Claude Code',
+      shortName: 'Claude Code',
+      accountProviderName: 'Anthropic Claude',
+      tagline: '一键部署项目级 MCP 与 `/fieldnotes` 技能，并在页面内登录 Claude 账号',
+      supportsAutoCliInstall: true,
+      supportsBrowserLogin: true,
+      supportsApiKeyLogin: true,
+      apiKeyLabel: 'Anthropic API Key（可选直接登录）',
+      apiKeyPlaceholder: 'sk-ant-...',
+      apiKeyPortalUrl: 'https://console.anthropic.com/settings/keys',
+      defaultModel: 'claude-sonnet-4-20250514',
+      fallbackInstallCommand:
+        'npm install -g @anthropic-ai/claude-code && claude auth login',
+    },
+    {
+      id: 'deepseek_harness',
+      name: 'DeepSeek',
+      shortName: 'DeepSeek',
+      accountProviderName: 'DeepSeek 开放平台',
+      tagline: '一键部署 DeepSeek 插件并连接你的 DeepSeek 账号，无需命令行操作',
+      supportsAutoCliInstall: false,
+      supportsBrowserLogin: false,
+      supportsApiKeyLogin: true,
+      apiKeyLabel: 'DeepSeek 账号密钥 (API Key)',
+      apiKeyPlaceholder: 'sk-...',
+      apiKeyPortalUrl: 'https://platform.deepseek.com/api_keys',
+      defaultModel: 'deepseek-chat',
+      fallbackInstallCommand: 'npm run plugin:install -- --host=deepseek_harness',
+    },
+  ];
+
+  return defaults.map((d) => {
+    const g = guide?.hosts.find((h) => h.id === d.id);
+    return {
+      ...d,
+      pluginConfigured: false,
+      cliInstalled: d.id === 'deepseek_harness',
+      loggedIn: false,
+      boundInRouter: false,
+      ready: false,
+      statusLabel: '自动准备中',
+      detailMessage: d.tagline,
+      fallbackLoginCommand: d.fallbackInstallCommand,
+      configPath: g?.configPath ?? '',
+      skillInstallPath: g?.skillInstallPath ?? '',
+      loginSession: null,
+    };
+  });
+}
+
+function localizeHostForUi(
+  host: HostAgentLiveState,
+  isEn: boolean,
+): HostAgentLiveState {
+  if (!isEn) return host;
+
+  const enMetaByHost: Record<
+    SupportedPluginHostId,
+    {
+      accountProviderName: string;
+      tagline: string;
+      apiKeyLabel: string;
+    }
+  > = {
+    codex: {
+      accountProviderName: 'OpenAI / ChatGPT',
+      tagline:
+        'Automatically configures the Codex workspace plugin and signs in to your ChatGPT / OpenAI account right here.',
+      apiKeyLabel: 'OpenAI API Key (Optional direct connect)',
+    },
+    antigravity: {
+      accountProviderName: 'Google Antigravity',
+      tagline:
+        'Automatically configures Antigravity MCP and research skills with secure official ACP account sign-in.',
+      apiKeyLabel: '',
+    },
+    claude_code: {
+      accountProviderName: 'Anthropic Claude',
+      tagline:
+        'One-click project MCP & /fieldnotes skill setup with in-page Claude account sign-in.',
+      apiKeyLabel: 'Anthropic API Key (Optional direct login)',
+    },
+    deepseek_harness: {
+      accountProviderName: 'DeepSeek Platform',
+      tagline:
+        'One-click DeepSeek plugin deployment and account connection with zero CLI steps.',
+      apiKeyLabel: 'DeepSeek API Key',
+    },
+  };
+
+  const enMeta = enMetaByHost[host.id];
+  const statusLabel = host.ready
+    ? 'Ready'
+    : host.pluginConfigured
+      ? 'Plugin ready · Sign in required'
+      : 'Preparing';
+  const hasCjkDetail = /[\u4e00-\u9fff]/.test(host.detailMessage || '');
+  const detailMessage = hasCjkDetail
+    ? host.ready
+      ? `${host.shortName} plugin and account authorization are active.`
+      : enMeta.tagline
+    : host.detailMessage || enMeta.tagline;
+
+  return {
+    ...host,
+    accountProviderName: enMeta.accountProviderName,
+    tagline: enMeta.tagline,
+    apiKeyLabel: enMeta.apiKeyLabel || host.apiKeyLabel,
+    statusLabel,
+    detailMessage,
+  };
+}
+
+export function PluginConnectModal({
+  open,
+  onClose,
+  initialGuide = null,
+  initialMode = 'agent',
+  modelStatus = null,
+  onModelStatusUpdated,
+}: PluginConnectModalProps) {
+  const { locale } = useLocale();
+  const isEn = locale === 'en';
+  const [mode, setMode] = useState<UnifiedConnectMode>(initialMode);
+  const [activeHostId, setActiveHostId] =
+    useState<SupportedPluginHostId>('codex');
+  const [hostsData, setHostsData] = useState<HostsStatusResponse | null>(() =>
+    initialGuide
+      ? {
+          serverOrigin: initialGuide.serverOrigin,
+          mcpEndpointUrl: initialGuide.mcpEndpointUrl,
+          ppStructureUrl:
+            initialGuide.ppStructureConfiguredUrl ??
+            initialGuide.ppStructureDefaultUrl,
+          hosts: buildFallbackHostsFromGuide(initialGuide),
+        }
+      : null,
+  );
+  const [loadingHosts, setLoadingHosts] = useState<boolean>(false);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [bannerMessage, setBannerMessage] = useState<{
+    tone: 'success' | 'info' | 'warning';
+    text: string;
+  } | null>(null);
+
+  // Track which host encountered an install/CLI failure so fallback terminal shows ONLY on failure
+  const [fallbackRevealedByHost, setFallbackRevealedByHost] = useState<
+    Partial<Record<SupportedPluginHostId, boolean>>
+  >({});
+
+  // Inline login inputs per host
+  const [hostApiKeyDraft, setHostApiKeyDraft] = useState<string>('');
+  const [hostModelDraft, setHostModelDraft] = useState<string>('deepseek-chat');
+  const [authCodeDraft, setAuthCodeDraft] = useState<string>('');
+  const [showKeyOption, setShowKeyOption] = useState<boolean>(false);
+  const [showRelogin, setShowRelogin] = useState<boolean>(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Clean Direct Model API state (Mode 2 — zero CLI overlap, zero 4-slot clutter)
+  const [apiProvider, setApiProvider] = useState<'gemini_api' | 'openai_compatible'>(
+    'gemini_api',
+  );
+  const [directApiKey, setDirectApiKey] = useState<string>('');
+  const [directBaseUrl, setDirectBaseUrl] = useState<string>(
+    'https://api.openai.com/v1',
+  );
+  const [directModel, setDirectModel] = useState<string>(
+    'gemini-3.5-flash-lite',
+  );
+  const [directTestRes, setDirectTestRes] =
+    useState<TestProviderResponse | null>(null);
+
+  const autoDeployedRef = useRef<Set<SupportedPluginHostId>>(new Set());
+
+  useEffect(() => {
+    setMode(initialMode);
+  }, [initialMode, open]);
+
+  const refreshModelStatusSilent = useCallback(async () => {
+    try {
+      const next = await getModelStatus();
+      onModelStatusUpdated?.(next);
+    } catch {
+      // Ignore silent refresh error
+    }
+  }, [onModelStatusUpdated]);
+
+  const upsertSingleHostInState = useCallback((updated: HostAgentLiveState) => {
+    setHostsData((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        hosts: prev.hosts.map((h) => (h.id === updated.id ? updated : h)),
+      };
+    });
+  }, []);
+
+  // Load all 4 host statuses when modal opens
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    setLoadingHosts(true);
+    void fetch('/api/mcp/hosts/status')
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return (await res.json()) as HostsStatusResponse;
+      })
+      .then((data) => {
+        if (!cancelled) {
+          setHostsData(data);
+          setLoadingHosts(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLoadingHosts(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
+  const fallbackHosts = useMemo(
+    () => buildFallbackHostsFromGuide(initialGuide),
+    [initialGuide],
+  );
+  const hostsList = hostsData?.hosts ?? fallbackHosts;
+  const rawActiveHost: HostAgentLiveState =
+    hostsList.find((h) => h.id === activeHostId) ?? hostsList[0]!;
+  const activeHost = useMemo(
+    () => localizeHostForUi(rawActiveHost, isEn),
+    [rawActiveHost, isEn],
+  );
+
+  // Reset per-tab transient inputs when switching host tabs
+  useEffect(() => {
+    setHostApiKeyDraft('');
+    setAuthCodeDraft('');
+    setShowKeyOption(false);
+    setShowRelogin(false);
+    setBannerMessage(null);
+    setHostModelDraft(activeHost.defaultModel || 'deepseek-chat');
+  }, [activeHostId, activeHost.defaultModel]);
+
+  // Automatic one-click plugin configuration when user selects a host tab!
+  useEffect(() => {
+    if (!open || mode !== 'agent' || !hostsData) return;
+    const current = hostsData.hosts.find((h) => h.id === activeHostId);
+    if (!current || current.pluginConfigured) return;
+    if (autoDeployedRef.current.has(activeHostId)) return;
+
+    autoDeployedRef.current.add(activeHostId);
+    let cancelled = false;
+    setBusyAction(`auto-deploy-${activeHostId}`);
+
+    void fetch(`/api/mcp/hosts/${activeHostId}/setup`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'FieldNotes-UI',
+      },
+      body: JSON.stringify({ autoInstallCli: false }),
+    })
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return (await res.json()) as HostSetupResponse;
+      })
+      .then((payload) => {
+        if (cancelled) return;
+        upsertSingleHostInState(payload.host);
+        if (payload.host.boundInRouter) {
+          void refreshModelStatusSilent();
+        }
+      })
+      .catch(() => {
+        // Ignore silent auto-deploy error
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setBusyAction((prev) =>
+            prev === `auto-deploy-${activeHostId}` ? null : prev,
+          );
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    open,
+    mode,
+    hostsData,
+    activeHostId,
+    upsertSingleHostInState,
+    refreshModelStatusSilent,
+  ]);
+
+  // Live poll while an interactive browser/device login session is waiting for the user
+  useEffect(() => {
+    if (!open || mode !== 'agent' || !activeHost.loginSession?.active) return;
+    const timer = window.setInterval(() => {
+      void fetch(`/api/mcp/hosts/${activeHost.id}/status`)
+        .then(async (res) => {
+          if (!res.ok) return null;
+          return (await res.json()) as { host: HostAgentLiveState };
+        })
+        .then((data) => {
+          if (!data?.host) return;
+          upsertSingleHostInState(data.host);
+          if (data.host.loggedIn) {
+            setBannerMessage({
+              tone: 'success',
+              text: isEn
+                ? `${data.host.shortName} authorization complete — ready to use!`
+                : `${data.host.shortName} 账号授权已完成，可直接开始使用！`,
+            });
+            void refreshModelStatusSilent();
+          }
+        })
+        .catch(() => undefined);
+    }, 2_400);
+    return () => window.clearInterval(timer);
+  }, [
+    open,
+    mode,
+    isEn,
+    activeHost.id,
+    activeHost.loginSession?.active,
+    upsertSingleHostInState,
+    refreshModelStatusSilent,
+  ]);
+
+  // Escape key closes modal
+  useEffect(() => {
+    if (!open || typeof window === 'undefined') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const ppStructureUrl =
+    hostsData?.ppStructureUrl ??
+    initialGuide?.ppStructureConfiguredUrl ??
+    initialGuide?.ppStructureDefaultUrl ??
+    'http://127.0.0.1:8080';
+
+  const handleCopy = async (key: string, value: string) => {
+    try {
+      await navigator.clipboard?.writeText(value);
+      setCopiedKey(key);
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+      }, 1_800);
+    } catch {
+      setCopiedKey(null);
+    }
+  };
+
+  // Primary One-Click Setup + Browser/OAuth Login handler
+  const handleOneClickConnectAndLogin = async () => {
+    const targetId = activeHost.id;
+    setBusyAction(`connect-${targetId}`);
+    setBannerMessage(null);
+
+    try {
+      // If CLI is not installed yet and supports auto-install, attempt automatic local install first!
+      if (!activeHost.cliInstalled && activeHost.supportsAutoCliInstall) {
+        const setupRes = await fetch(`/api/mcp/hosts/${targetId}/setup`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'FieldNotes-UI',
+          },
+          body: JSON.stringify({ autoInstallCli: true }),
+        });
+        const setupData = (await setupRes.json()) as HostSetupResponse;
+        upsertSingleHostInState(setupData.host);
+
+        if (setupData.fallbackRequired || !setupData.host.cliInstalled) {
+          setFallbackRevealedByHost((prev) => ({ ...prev, [targetId]: true }));
+          if (setupData.host.supportsApiKeyLogin) {
+            setShowKeyOption(true);
+          }
+          setBannerMessage({
+            tone: 'warning',
+            text: setupData.message,
+          });
+          return;
+        }
+      }
+
+      // Now trigger in-page browser / device-code login
+      const loginRes = await fetch(`/api/mcp/hosts/${targetId}/login`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'FieldNotes-UI',
+        },
+        body: JSON.stringify({ mode: 'device' }),
+      });
+      const loginData = (await loginRes.json()) as HostLoginResponse;
+      upsertSingleHostInState(loginData.host);
+
+      if (loginData.fallbackRequired) {
+        setFallbackRevealedByHost((prev) => ({ ...prev, [targetId]: true }));
+        if (loginData.host.supportsApiKeyLogin) {
+          setShowKeyOption(true);
+        }
+        setBannerMessage({
+          tone: 'warning',
+          text: loginData.message,
+        });
+      } else {
+        setBannerMessage({
+          tone: loginData.host.loggedIn ? 'success' : 'info',
+          text: loginData.message,
+        });
+        if (loginData.host.loggedIn) {
+          setShowRelogin(false);
+          await refreshModelStatusSilent();
+        }
+      }
+    } catch (err) {
+      setFallbackRevealedByHost((prev) => ({ ...prev, [targetId]: true }));
+      setBannerMessage({
+        tone: 'warning',
+        text:
+          err instanceof Error
+            ? isEn
+              ? `Automatic connection issue: ${err.message}`
+              : `自动连接遇到问题：${err.message}`
+            : isEn
+              ? 'Automatic connection incomplete — use the fallback command below.'
+              : '自动连接未完成，请使用下方备用命令。',
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  // In-page API Key login (DeepSeek primary, or Codex/Claude inline option)
+  const handleHostKeyLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetId = activeHost.id;
+    setBusyAction(`key-login-${targetId}`);
+    setBannerMessage(null);
+
+    try {
+      const res = await fetch(`/api/mcp/hosts/${targetId}/login`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'FieldNotes-UI',
+        },
+        body: JSON.stringify({
+          mode: 'api_key',
+          apiKey: hostApiKeyDraft.trim(),
+          modelId: hostModelDraft.trim() || activeHost.defaultModel,
+        }),
+      });
+      const data = (await res.json()) as HostLoginResponse;
+      upsertSingleHostInState(data.host);
+      setBannerMessage({
+        tone: data.ok ? 'success' : 'warning',
+        text: data.message,
+      });
+      if (data.ok) {
+        setHostApiKeyDraft('');
+        setShowRelogin(false);
+        await refreshModelStatusSilent();
+      }
+    } catch (err) {
+      setBannerMessage({
+        tone: 'warning',
+        text:
+          err instanceof Error
+            ? err.message
+            : isEn
+              ? 'API key verification failed.'
+              : '账号密钥验证失败。',
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  // Submit authorization code for interactive CLI prompts
+  const handleSubmitAuthCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authCodeDraft.trim()) return;
+    const targetId = activeHost.id;
+    setBusyAction(`code-${targetId}`);
+    try {
+      const res = await fetch(`/api/mcp/hosts/${targetId}/login`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'FieldNotes-UI',
+        },
+        body: JSON.stringify({
+          mode: 'code',
+          authCode: authCodeDraft.trim(),
+        }),
+      });
+      const data = (await res.json()) as HostLoginResponse;
+      upsertSingleHostInState(data.host);
+      setBannerMessage({
+        tone: data.ok ? 'success' : 'info',
+        text: data.message,
+      });
+      if (data.ok) {
+        setAuthCodeDraft('');
+        await refreshModelStatusSilent();
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRecheckHost = async () => {
+    const targetId = activeHost.id;
+    setBusyAction(`recheck-${targetId}`);
+    setBannerMessage(null);
+    try {
+      const res = await fetch(`/api/mcp/hosts/${targetId}/setup`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'FieldNotes-UI',
+        },
+        body: JSON.stringify({ autoInstallCli: false }),
+      });
+      const data = (await res.json()) as HostSetupResponse;
+      upsertSingleHostInState(data.host);
+      if (data.host.ready) {
+        setFallbackRevealedByHost((prev) => ({ ...prev, [targetId]: false }));
+        setBannerMessage({
+          tone: 'success',
+          text: isEn
+            ? `${data.host.shortName} is ready!`
+            : `${data.host.shortName} 已检测就绪！`,
+        });
+        await refreshModelStatusSilent();
+      } else {
+        const localized = localizeHostForUi(data.host, isEn);
+        setBannerMessage({
+          tone: 'info',
+          text: localized.detailMessage,
+        });
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  // Direct Model API handlers (Mode 2 — pure & simple)
+  const handleSwitchDirectProvider = (
+    nextKind: 'gemini_api' | 'openai_compatible',
+  ) => {
+    setApiProvider(nextKind);
+    setDirectTestRes(null);
+    setBannerMessage(null);
+    setDirectModel(
+      nextKind === 'gemini_api' ? 'gemini-3.5-flash-lite' : 'gpt-4o',
+    );
+  };
+
+  const handleSaveDirectModel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusyAction('save-direct-api');
+    setBannerMessage(null);
+    setDirectTestRes(null);
+    try {
+      const cleanModel =
+        directModel.trim() ||
+        (apiProvider === 'gemini_api' ? 'gemini-3.5-flash-lite' : 'gpt-4o');
+
+      const nextStatus =
+        apiProvider === 'gemini_api'
+          ? await upsertModelProvider({
+              kind: 'gemini_api',
+              label: 'Google Gemini API',
+              apiKey: directApiKey.trim() || undefined,
+              defaultModel: cleanModel,
+              enabled: true,
+              bindSlots: {
+                multimodal_ingest: cleanModel,
+                fast_extract: cleanModel,
+                deep_reasoning: cleanModel,
+                embedding: 'gemini-embedding-001',
+              },
+            })
+          : await upsertModelProvider({
+              kind: 'openai_compatible',
+              label: 'Custom OpenAI API',
+              baseUrl: directBaseUrl.trim() || 'https://api.openai.com/v1',
+              apiKey: directApiKey.trim() || undefined,
+              defaultModel: cleanModel,
+              enabled: true,
+              bindSlots: {
+                fast_extract: cleanModel,
+                deep_reasoning: cleanModel,
+              },
+            });
+
+      onModelStatusUpdated?.(nextStatus);
+      setDirectApiKey('');
+      setBannerMessage({
+        tone: 'success',
+        text: isEn
+          ? `Saved and enabled model ${cleanModel}.`
+          : `已保存并启用模型 ${cleanModel}。`,
+      });
+    } catch (err) {
+      setBannerMessage({
+        tone: 'warning',
+        text:
+          err instanceof Error
+            ? err.message
+            : isEn
+              ? 'Failed to save model settings.'
+              : '保存模型配置失败。',
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleTestDirectModel = async () => {
+    setBusyAction('test-direct-api');
+    setDirectTestRes(null);
+    try {
+      const cleanModel =
+        directModel.trim() ||
+        (apiProvider === 'gemini_api' ? 'gemini-3.5-flash-lite' : 'gpt-4o');
+      const res = await testModelProvider(
+        apiProvider === 'gemini_api'
+          ? {
+              kind: 'gemini_api',
+              apiKey: directApiKey.trim() || undefined,
+              modelId: cleanModel,
+            }
+          : {
+              kind: 'openai_compatible',
+              baseUrl: directBaseUrl.trim() || 'https://api.openai.com/v1',
+              apiKey: directApiKey.trim() || undefined,
+              modelId: cleanModel,
+            },
+      );
+      setDirectTestRes(res);
+    } catch (err) {
+      setDirectTestRes({
+        ok: false,
+        latencyMs: 0,
+        message:
+          err instanceof Error
+            ? err.message
+            : isEn
+              ? 'Connection test failed.'
+              : '连接测试失败。',
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const isFallbackVisible = Boolean(fallbackRevealedByHost[activeHost.id]);
+  const showLoginForm = !activeHost.ready || showRelogin;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={
+        isEn ? 'AI Engine & Agent Connection Setup' : 'AI 引擎与 Agent 连接设置'
+      }
+      data-testid="plugin-connect-modal"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/30 backdrop-blur-sm fn-reveal"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="w-full max-w-[620px] max-h-[88vh] overflow-y-auto lg-card rounded-[24px] p-5 md:p-6 space-y-5 shadow-2xl">
+        {/* Clean Header + Unified 2-Mode Switch */}
+        <div className="space-y-3.5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="space-y-1">
+              <h2 className="text-[17px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
+                {isEn ? 'AI Engine & Agent Setup' : 'AI 引擎与 Agent 设置'}
+              </h2>
+              <p className="text-[12.5px] text-[var(--ink-muted)] leading-relaxed">
+                {isEn
+                  ? 'Select an agent for one-click workspace setup and in-page sign-in, or configure a direct model API.'
+                  : '选择一个常用 Agent 自动部署并在当前页面登录账号，或直接填写底层模型 API。'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={
+                isEn ? 'Close AI setup dialog' : '关闭 AI 接入设置弹窗'
+              }
+              data-testid="close-plugin-modal-btn"
+              className="lg-btn h-8 w-8 rounded-full inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink)] shrink-0 cursor-pointer"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label={isEn ? 'AI connection mode' : 'AI 接入方式'}
+            className="inline-flex items-center gap-1 p-1 rounded-xl bg-[var(--subtle)] border border-[var(--border)]"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'agent'}
+              data-testid="connect-mode-agent"
+              onClick={() => {
+                setMode('agent');
+                setBannerMessage(null);
+              }}
+              className={`min-h-[32px] px-3.5 rounded-lg text-[12.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                mode === 'agent'
+                  ? 'bg-[var(--surface-solid)] text-[var(--ink)] font-semibold shadow-xs'
+                  : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
+              }`}
+            >
+              {isEn ? 'One-Click Agent' : 'Agent 一键接入'}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'api'}
+              data-testid="connect-mode-api"
+              onClick={() => {
+                setMode('api');
+                setBannerMessage(null);
+              }}
+              className={`min-h-[32px] px-3.5 rounded-lg text-[12.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                mode === 'api'
+                  ? 'bg-[var(--surface-solid)] text-[var(--ink)] font-semibold shadow-xs'
+                  : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
+              }`}
+            >
+              {isEn ? 'Model API' : '基础模型 API'}
+            </button>
+          </div>
+        </div>
+
+        {/* MODE 1: One-Click Agent Deploy + In-Page Login */}
+        {mode === 'agent' && (
+          <div className="space-y-4">
+            {/* 4 Selectable Agent Host Buttons */}
+            <div
+              role="tablist"
+              aria-label={isEn ? 'Supported agent clients' : '支持的 Agent 客户端'}
+              className="grid grid-cols-2 sm:grid-cols-4 gap-2"
+            >
+              {HOST_TABS.map((tab) => {
+                const selected = activeHostId === tab.id;
+                const hostItem = hostsList.find((h) => h.id === tab.id);
+                const isReady = Boolean(hostItem?.ready);
+
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    data-testid={`plugin-host-tab-${tab.id}`}
+                    onClick={() => setActiveHostId(tab.id)}
+                    className={`rounded-xl border px-3 py-2.5 text-left transition-colors cursor-pointer ${
+                      selected
+                        ? 'border-[var(--accent)] bg-[var(--accent)]/8'
+                        : 'border-[var(--border)] bg-[var(--surface-solid)]/60 hover:border-[var(--ink-muted)]/40'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-[13px] font-semibold text-[var(--ink)] whitespace-nowrap truncate">
+                        {tab.label}
+                      </span>
+                      {isReady && (
+                        <CheckCircle2
+                          className="w-3.5 h-3.5 text-[#16A34A] shrink-0"
+                          aria-label={isEn ? 'Connected' : '已连接'}
+                        />
+                      )}
+                    </div>
+                    <p className="text-[11px] text-[var(--ink-muted)] truncate mt-0.5">
+                      {isReady ? (isEn ? 'Connected' : '已连接') : tab.subtitle}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Active Host One-Click Workspace & Login Panel */}
+            <div
+              data-testid={`plugin-host-panel-${activeHost.id}`}
+              className="pt-3 border-t border-[var(--border)] space-y-4"
+            >
+              {/* Status Summary Line (Clean unboxed metadata) */}
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-[15px] font-semibold text-[var(--ink)]">
+                      {activeHost.name}
+                    </h3>
+                    <span className="text-[var(--ink-muted)]" aria-hidden="true">
+                      ·
+                    </span>
+                    <span
+                      className={`text-[12px] font-medium inline-flex items-center gap-1 ${
+                        activeHost.ready
+                          ? 'text-[#16A34A]'
+                          : 'text-[var(--ink-secondary)]'
+                      }`}
+                    >
+                      {busyAction === `auto-deploy-${activeHost.id}` ||
+                      loadingHosts ? (
+                        <>
+                          <Loader2
+                            className="w-3.5 h-3.5 animate-spin"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {isEn
+                              ? 'Auto-configuring workspace plugin…'
+                              : '正在自动配置工作区插件…'}
+                          </span>
+                        </>
+                      ) : activeHost.ready ? (
+                        <>
+                          <CheckCircle2
+                            className="w-3.5 h-3.5 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>{activeHost.statusLabel}</span>
+                        </>
+                      ) : activeHost.pluginConfigured ? (
+                        <>
+                          <Check
+                            className="w-3.5 h-3.5 text-[var(--accent)] shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {isEn
+                              ? 'Plugin ready · Sign in required'
+                              : '插件已自动就绪 · 待登录账号'}
+                          </span>
+                        </>
+                      ) : (
+                        <span>{activeHost.statusLabel}</span>
+                      )}
+                    </span>
+                  </div>
+                  <p className="text-[12.5px] text-[var(--ink-muted)] leading-relaxed">
+                    {activeHost.detailMessage}
+                  </p>
+                </div>
+
+                {activeHost.ready && !showRelogin && (
+                  <button
+                    type="button"
+                    onClick={() => setShowRelogin(true)}
+                    className="lg-btn min-h-[30px] px-3 rounded-lg text-[12px] font-medium text-[var(--ink)] cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    {isEn ? 'Switch Account' : '切换账号'}
+                  </button>
+                )}
+              </div>
+
+              {/* In-Page Account Login Section */}
+              {showLoginForm && (
+                <div className="space-y-3.5">
+                  {/* Browser / OAuth / One-Click Login for Codex, Antigravity, Claude Code */}
+                  {activeHost.supportsBrowserLogin && (
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <button
+                          type="button"
+                          data-testid={`one-click-login-${activeHost.id}`}
+                          disabled={busyAction !== null}
+                          onClick={() => void handleOneClickConnectAndLogin()}
+                          className="min-h-[38px] px-4 rounded-xl bg-[var(--accent)] hover:opacity-90 disabled:opacity-45 text-white text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                        >
+                          {busyAction === `connect-${activeHost.id}` ? (
+                            <Loader2
+                              className="w-4 h-4 animate-spin"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <LogIn className="w-4 h-4" aria-hidden="true" />
+                          )}
+                          <span>
+                            {activeHost.cliInstalled
+                              ? isEn
+                                ? `Sign in with ${activeHost.accountProviderName}`
+                                : `在页面内登录 ${activeHost.accountProviderName} 账号`
+                              : activeHost.supportsAutoCliInstall
+                                ? isEn
+                                  ? `One-Click Setup & Sign in to ${activeHost.shortName}`
+                                  : `一键自动部署并登录 ${activeHost.shortName}`
+                                : isEn
+                                  ? `Connect & Sign in to ${activeHost.shortName}`
+                                  : `连接并登录 ${activeHost.shortName} 账号`}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={busyAction !== null}
+                          onClick={() => void handleRecheckHost()}
+                          className="lg-btn min-h-[38px] px-3.5 rounded-xl text-[12.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                        >
+                          <RefreshCw
+                            className={`w-3.5 h-3.5 ${
+                              busyAction === `recheck-${activeHost.id}`
+                                ? 'animate-spin'
+                                : ''
+                            }`}
+                            aria-hidden="true"
+                          />
+                          <span>{isEn ? 'Refresh Status' : '刷新状态'}</span>
+                        </button>
+
+                        {activeHost.supportsApiKeyLogin && (
+                          <button
+                            type="button"
+                            onClick={() => setShowKeyOption((prev) => !prev)}
+                            className="text-[12px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-4 px-1 cursor-pointer whitespace-nowrap"
+                          >
+                            {showKeyOption
+                              ? isEn
+                                ? 'Hide API key login'
+                                : '收起密钥登录'
+                              : isEn
+                                ? 'Sign in with API key'
+                                : '使用密钥直接登录'}
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Live OAuth / Device Verification Box right inside this modal */}
+                      {activeHost.loginSession &&
+                        (activeHost.loginSession.authUrl ||
+                          activeHost.loginSession.userCode) && (
+                          <div
+                            data-testid={`active-oauth-box-${activeHost.id}`}
+                            className="rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] p-3.5 space-y-2.5"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[12.5px] font-semibold text-[var(--ink)]">
+                                {isEn
+                                  ? `Complete ${activeHost.accountProviderName} authorization`
+                                  : `完成 ${activeHost.accountProviderName} 账号授权`}
+                              </span>
+                              {activeHost.loginSession.active && (
+                                <span className="text-[11.5px] text-[var(--ink-muted)] inline-flex items-center gap-1.5">
+                                  <Loader2
+                                    className="w-3 h-3 animate-spin"
+                                    aria-hidden="true"
+                                  />
+                                  <span>
+                                    {isEn
+                                      ? 'Waiting for authorization…'
+                                      : '正在自动等待授权完成…'}
+                                  </span>
+                                </span>
+                              )}
+                            </div>
+
+                            {activeHost.loginSession.userCode && (
+                              <div className="flex items-center justify-between gap-2 py-1.5 px-3 rounded-lg bg-[var(--subtle)]">
+                                <span className="text-[12px] text-[var(--ink-muted)]">
+                                  {isEn
+                                    ? 'One-time device code:'
+                                    : '一次性设备验证码：'}
+                                  <strong className="ml-1.5 font-mono text-[14px] text-[var(--ink)] tracking-wider tabular-nums">
+                                    {activeHost.loginSession.userCode}
+                                  </strong>
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleCopy(
+                                      'device-code',
+                                      activeHost.loginSession!.userCode!,
+                                    )
+                                  }
+                                  className="text-[12px] font-medium text-[var(--accent)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                >
+                                  {copiedKey === 'device-code' ? (
+                                    <>
+                                      <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                                      <span>{isEn ? 'Copied' : '已复制'}</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                                      <span>
+                                        {isEn ? 'Copy Code' : '复制验证码'}
+                                      </span>
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                            )}
+
+                            {activeHost.loginSession.authUrl && (
+                              <div>
+                                <a
+                                  href={activeHost.loginSession.authUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="min-h-[36px] px-4 rounded-lg bg-[var(--ink)] text-[var(--bg)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                                >
+                                  <span>
+                                    {isEn
+                                      ? 'Open Official Authorization Page'
+                                      : '打开官方授权页面'}
+                                  </span>
+                                  <ExternalLink
+                                    className="w-3.5 h-3.5"
+                                    aria-hidden="true"
+                                  />
+                                </a>
+                              </div>
+                            )}
+
+                            {activeHost.loginSession.acceptsCodeInput && (
+                              <form
+                                onSubmit={(e) => void handleSubmitAuthCode(e)}
+                                className="flex items-center gap-2 pt-1"
+                              >
+                                <input
+                                  type="text"
+                                  value={authCodeDraft}
+                                  onChange={(e) =>
+                                    setAuthCodeDraft(e.target.value)
+                                  }
+                                  placeholder={
+                                    isEn
+                                      ? 'Paste authorization code…'
+                                      : '粘贴页面返回的授权码…'
+                                  }
+                                  aria-label={isEn ? 'Authorization code' : '授权码'}
+                                  className="flex-1 min-w-0 h-9 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 font-mono text-[12px] text-[var(--ink)]"
+                                />
+                                <button
+                                  type="submit"
+                                  disabled={
+                                    !authCodeDraft.trim() || busyAction !== null
+                                  }
+                                  className="min-h-[36px] px-3.5 rounded-lg bg-[var(--accent)] text-white text-[12px] font-semibold cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                                >
+                                  {isEn ? 'Verify Code' : '确认授权码'}
+                                </button>
+                              </form>
+                            )}
+                          </div>
+                        )}
+                    </div>
+                  )}
+
+                  {/* Inline Account Token / API Key Login (Primary for DeepSeek; Optional toggle for Codex & Claude Code) */}
+                  {activeHost.supportsApiKeyLogin &&
+                    (!activeHost.supportsBrowserLogin || showKeyOption) && (
+                      <form
+                        onSubmit={(e) => void handleHostKeyLogin(e)}
+                        data-testid={`host-key-login-form-${activeHost.id}`}
+                        className="space-y-3 pt-1"
+                      >
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                          <div className="sm:col-span-2">
+                            <div className="flex items-center justify-between gap-2 mb-1">
+                              <label
+                                htmlFor={`host-key-input-${activeHost.id}`}
+                                className="text-[12px] font-medium text-[var(--ink-secondary)]"
+                              >
+                                {activeHost.apiKeyLabel}
+                              </label>
+                              {activeHost.apiKeyPortalUrl && (
+                                <a
+                                  href={activeHost.apiKeyPortalUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-[11.5px] text-[var(--accent)] hover:underline inline-flex items-center gap-1 whitespace-nowrap"
+                                >
+                                  <span>
+                                    {isEn ? 'Get API Key' : '前往登录获取密钥'}
+                                  </span>
+                                  <ExternalLink
+                                    className="w-3 h-3"
+                                    aria-hidden="true"
+                                  />
+                                </a>
+                              )}
+                            </div>
+                            <input
+                              id={`host-key-input-${activeHost.id}`}
+                              data-testid={`host-key-input-${activeHost.id}`}
+                              type="password"
+                              value={hostApiKeyDraft}
+                              onChange={(e) =>
+                                setHostApiKeyDraft(e.target.value)
+                              }
+                              placeholder={activeHost.apiKeyPlaceholder}
+                              className="w-full h-9 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-3 text-[12.5px] text-[var(--ink)]"
+                            />
+                          </div>
+
+                          <div>
+                            <label
+                              htmlFor={`host-model-input-${activeHost.id}`}
+                              className="block text-[12px] font-medium text-[var(--ink-secondary)] mb-1"
+                            >
+                              {isEn ? 'Default Model' : '默认模型'}
+                            </label>
+                            {activeHost.id === 'deepseek_harness' ? (
+                              <select
+                                id={`host-model-input-${activeHost.id}`}
+                                value={hostModelDraft}
+                                onChange={(e) =>
+                                  setHostModelDraft(e.target.value)
+                                }
+                                className="w-full h-9 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-2.5 font-mono text-[12px] text-[var(--ink)]"
+                              >
+                                <option value="deepseek-chat">
+                                  deepseek-chat (V3)
+                                </option>
+                                <option value="deepseek-reasoner">
+                                  deepseek-reasoner (R1)
+                                </option>
+                              </select>
+                            ) : (
+                              <input
+                                id={`host-model-input-${activeHost.id}`}
+                                type="text"
+                                value={hostModelDraft}
+                                onChange={(e) =>
+                                  setHostModelDraft(e.target.value)
+                                }
+                                className="w-full h-9 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-2.5 font-mono text-[12px] text-[var(--ink)]"
+                              />
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2.5">
+                          <button
+                            type="submit"
+                            data-testid={`host-key-submit-${activeHost.id}`}
+                            disabled={busyAction !== null}
+                            className="min-h-[36px] px-4 rounded-xl bg-[var(--accent)] hover:opacity-90 disabled:opacity-45 text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          >
+                            {busyAction === `key-login-${activeHost.id}` ? (
+                              <Loader2
+                                className="w-3.5 h-3.5 animate-spin"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <KeyRound
+                                className="w-3.5 h-3.5"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span>
+                              {isEn
+                                ? `Connect & Enable ${activeHost.shortName}`
+                                : `连接并启用 ${activeHost.shortName}`}
+                            </span>
+                          </button>
+                        </div>
+                      </form>
+                    )}
+                </div>
+              )}
+
+              {/* Conditional Terminal Fallback Section — ONLY rendered when auto-install or CLI launch fails! */}
+              {isFallbackVisible && !activeHost.ready && (
+                <div
+                  data-testid={`terminal-fallback-${activeHost.id}`}
+                  className="pt-3 border-t border-[var(--border)] space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2 text-[12px]">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-[var(--ink-secondary)]">
+                      <Terminal
+                        className="w-3.5 h-3.5 text-[var(--ink-muted)]"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {isEn
+                          ? 'Fallback Terminal Command (Only if auto-setup is restricted)'
+                          : '终端备用安装命令（仅在自动部署受限时使用）'}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopy(
+                          `fallback-${activeHost.id}`,
+                          activeHost.fallbackInstallCommand,
+                        )
+                      }
+                      className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--accent)] hover:underline cursor-pointer whitespace-nowrap"
+                    >
+                      {copiedKey === `fallback-${activeHost.id}` ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>{isEn ? 'Copied' : '已复制'}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>{isEn ? 'Copy Command' : '复制命令'}</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  <pre className="rounded-xl bg-[var(--subtle)] border border-[var(--border)] px-3 py-2 text-[11.5px] font-mono text-[var(--ink)] overflow-x-auto">
+                    {activeHost.fallbackInstallCommand}
+                  </pre>
+
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => void handleRecheckHost()}
+                      className="text-[12px] font-medium text-[var(--accent)] hover:underline cursor-pointer"
+                    >
+                      {isEn
+                        ? 'Installed in terminal — Recheck status →'
+                        : '我已在终端完成安装，重新检测 →'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* MODE 2: Clean Direct Model API Setup (Zero CLI mentions, zero 4-slot routing clutter) */}
+        {mode === 'api' && (
+          <form
+            onSubmit={(e) => void handleSaveDirectModel(e)}
+            data-testid="direct-model-api-panel"
+            className="space-y-4 pt-1 border-t border-[var(--border)]"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+              <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[var(--subtle)] border border-[var(--border)]">
+                <button
+                  type="button"
+                  onClick={() => handleSwitchDirectProvider('gemini_api')}
+                  className={`min-h-[30px] px-3 rounded-lg text-[12px] cursor-pointer whitespace-nowrap ${
+                    apiProvider === 'gemini_api'
+                      ? 'bg-[var(--surface-solid)] text-[var(--ink)] font-semibold shadow-xs'
+                      : 'text-[var(--ink-muted)] font-medium'
+                  }`}
+                >
+                  Google Gemini
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleSwitchDirectProvider('openai_compatible')
+                  }
+                  className={`min-h-[30px] px-3 rounded-lg text-[12px] cursor-pointer whitespace-nowrap ${
+                    apiProvider === 'openai_compatible'
+                      ? 'bg-[var(--surface-solid)] text-[var(--ink)] font-semibold shadow-xs'
+                      : 'text-[var(--ink-muted)] font-medium'
+                  }`}
+                >
+                  {isEn ? 'OpenAI-Compatible' : 'OpenAI 兼容接口'}
+                </button>
+              </div>
+
+              {modelStatus?.configured && (
+                <span className="text-[12px] text-[#16A34A] font-medium inline-flex items-center gap-1">
+                  <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{isEn ? 'Model active' : '当前模型已生效'}</span>
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {apiProvider === 'openai_compatible' && (
+                <div className="sm:col-span-2">
+                  <label
+                    htmlFor="direct-api-baseurl"
+                    className="block text-[12px] font-medium text-[var(--ink-secondary)] mb-1"
+                  >
+                    {isEn ? 'Endpoint Base URL' : '接口地址 (Base URL)'}
+                  </label>
+                  <input
+                    id="direct-api-baseurl"
+                    type="url"
+                    value={directBaseUrl}
+                    onChange={(e) => setDirectBaseUrl(e.target.value)}
+                    placeholder="https://api.openai.com/v1"
+                    className="w-full h-9 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-3 font-mono text-[12px] text-[var(--ink)]"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor="direct-api-key"
+                  className="block text-[12px] font-medium text-[var(--ink-secondary)] mb-1"
+                >
+                  API Key{' '}
+                  {apiProvider === 'gemini_api' &&
+                  modelStatus?.envDetected?.geminiApiKey
+                    ? isEn
+                      ? '(Env detected, optional)'
+                      : '（已检测到环境变量，可留空）'
+                    : ''}
+                </label>
+                <input
+                  id="direct-api-key"
+                  type="password"
+                  value={directApiKey}
+                  onChange={(e) => setDirectApiKey(e.target.value)}
+                  placeholder={
+                    apiProvider === 'gemini_api'
+                      ? isEn
+                        ? 'AIzaSy... (Leave blank for default key)'
+                        : 'AIzaSy...（留空则使用默认密钥）'
+                      : 'sk-...'
+                  }
+                  className="w-full h-9 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-3 text-[12.5px] text-[var(--ink)]"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="direct-model-id"
+                  className="block text-[12px] font-medium text-[var(--ink-secondary)] mb-1"
+                >
+                  {isEn ? 'Model Name' : '模型名称'}
+                </label>
+                <input
+                  id="direct-model-id"
+                  type="text"
+                  value={directModel}
+                  onChange={(e) => setDirectModel(e.target.value)}
+                  placeholder={
+                    apiProvider === 'gemini_api'
+                      ? 'gemini-3.5-flash-lite'
+                      : 'gpt-4o'
+                  }
+                  className="w-full h-9 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-3 font-mono text-[12px] text-[var(--ink)]"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => void handleTestDirectModel()}
+                className="lg-btn min-h-[36px] px-3.5 rounded-xl text-[12.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap"
+              >
+                {busyAction === 'test-direct-api' && (
+                  <Loader2
+                    className="w-3.5 h-3.5 animate-spin"
+                    aria-hidden="true"
+                  />
+                )}
+                <span>{isEn ? 'Test Connection' : '测试连通性'}</span>
+              </button>
+
+              <button
+                type="submit"
+                data-testid="save-direct-model-btn"
+                disabled={busyAction !== null}
+                className="min-h-[36px] px-4 rounded-xl bg-[var(--accent)] hover:opacity-90 disabled:opacity-45 text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                {busyAction === 'save-direct-api' ? (
+                  <Loader2
+                    className="w-3.5 h-3.5 animate-spin"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span>{isEn ? 'Save Model Settings' : '保存模型设置'}</span>
+              </button>
+            </div>
+
+            {directTestRes && (
+              <p
+                role="status"
+                className={`text-[12px] ${
+                  directTestRes.ok ? 'text-[#16A34A]' : 'text-[#DC2626]'
+                }`}
+              >
+                {directTestRes.ok
+                  ? isEn
+                    ? `Connected (${directTestRes.latencyMs}ms) · ${directTestRes.message}`
+                    : `连接正常 (${directTestRes.latencyMs}ms) · ${directTestRes.message}`
+                  : directTestRes.message}
+              </p>
+            )}
+          </form>
+        )}
+
+        {/* Feedback Banner */}
+        {bannerMessage && (
+          <div
+            role="status"
+            className={`rounded-xl px-3.5 py-2.5 text-[12px] flex items-start gap-2 ${
+              bannerMessage.tone === 'success'
+                ? 'bg-[#16A34A]/10 text-[#15803D] dark:text-[#30D158]'
+                : bannerMessage.tone === 'warning'
+                  ? 'bg-[#D97706]/12 text-[#B45309] dark:text-[#FBBF24]'
+                  : 'bg-[var(--subtle)] text-[var(--ink-secondary)]'
+            }`}
+          >
+            {bannerMessage.tone === 'success' ? (
+              <CheckCircle2
+                className="w-4 h-4 shrink-0 mt-0.5"
+                aria-hidden="true"
+              />
+            ) : (
+              <AlertCircle
+                className="w-4 h-4 shrink-0 mt-0.5"
+                aria-hidden="true"
+              />
+            )}
+            <span className="leading-relaxed">{bannerMessage.text}</span>
+          </div>
+        )}
+
+        {/* Quiet Single-Line Local Service Metadata (Zero-Pill Discipline) */}
+        <div className="pt-3 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[var(--ink-muted)]">
+          <span>
+            {isEn ? 'Local PP-Structure Service · ' : '本地 PP-Structure 服务 · '}
+            <span className="font-mono tabular-nums">{ppStructureUrl}</span>
+          </span>
+          <span>
+            {isEn
+              ? 'Local offline layout parser · Live canvas sync'
+              : '本机离线版面解析 · 实时画面自动同步'}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}

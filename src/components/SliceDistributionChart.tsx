@@ -8,6 +8,8 @@ import type {
   DistributionClusterItem,
   SliceDistributionResult,
 } from '../domain/distribution';
+import { CASE_04_EN_THEMES } from '../domain/case04En';
+import { useLocale } from '../domain/i18n';
 
 export interface SliceDistributionChartProps {
   signalDistribution: SliceDistributionResult;
@@ -24,31 +26,37 @@ export const MODALITY_BAR_STYLE: Record<
   { label: string; shortLabel: string; fillClass: string }
 > = {
   document: {
-    label: 'Docs',
-    shortLabel: 'DOC',
+    label: '文档',
+    shortLabel: '文档',
     fillClass: 'bg-[#007AFF] dark:bg-[#0A84FF]',
   },
   audio: {
-    label: 'Audio',
-    shortLabel: 'MP3',
+    label: '音频',
+    shortLabel: '音频',
     fillClass: 'bg-[#FF9500] dark:bg-[#FF9F0A]',
   },
   image: {
-    label: 'Photos',
-    shortLabel: 'IMG',
+    label: '照片',
+    shortLabel: '照片',
     fillClass: 'bg-[#34C759] dark:bg-[#30D158]',
   },
   video: {
-    label: 'Video',
-    shortLabel: 'VID',
+    label: '视频',
+    shortLabel: '视频',
     fillClass: 'bg-[#30B0C7] dark:bg-[#5AC8FA]',
   },
 };
 
 const CASE04_THEME_TAKEAWAY: Record<Exclude<SliceFocusThemeId, 'all'>, string> = {
-  contradiction: 'June 12 fix claim vs. June 16–18 night outage',
-  mobility: 'Pedestrian avoidance & South Street detours',
-  hardware: 'Lamp #07 & Wall Relay R-04 physical state',
+  contradiction: '6 月 12 日维修结单声明 vs. 6 月 16–18 日夜间持续熄灯',
+  mobility: '行人夜间避开东巷并绕行至南街商业路段',
+  hardware: '#07 号路灯与 R-04 壁挂继电箱物理运行状态',
+};
+
+const CASE04_THEME_TAKEAWAY_EN: Record<Exclude<SliceFocusThemeId, 'all'>, string> = {
+  contradiction: 'Jun 12 repair closure claim vs. Jun 16–18 persistent nighttime blackout',
+  mobility: 'Pedestrians avoid East Alley after 21:00 and detour via South Street',
+  hardware: 'Physical diagnostics across Streetlamp #07 and R-04 Relay Cabinet',
 };
 
 const CASE04_THEME_DOT_CLASS: Record<Exclude<SliceFocusThemeId, 'all'>, string> = {
@@ -133,14 +141,23 @@ export function SliceDistributionChart({
   onSelectSignalCluster,
   onSelectThemeCluster,
 }: SliceDistributionChartProps) {
+  const { locale } = useLocale();
+  const isEn = locale === 'en';
+
   const themeLookup = useMemo(() => {
     const map = new Map<string, ProjectThemeItem>();
-    for (const theme of projectThemes ?? []) {
+    const sourceList =
+      projectThemes && projectThemes.length > 0
+        ? projectThemes
+        : isEn
+          ? CASE_04_EN_THEMES
+          : [];
+    for (const theme of sourceList) {
       if (theme.slug) map.set(theme.slug, theme);
       if (theme.id) map.set(theme.id, theme);
     }
     return map;
-  }, [projectThemes]);
+  }, [projectThemes, isEn]);
 
   return (
     <div
@@ -149,31 +166,31 @@ export function SliceDistributionChart({
     >
       {/* Left: High-Level Thematic Lenses */}
       <section
-        aria-label="Filter by Themes"
+        aria-label={isEn ? 'Filter by theme' : '按主题筛选'}
         className="lg-card rounded-[24px] p-4 flex flex-col gap-2"
       >
         <div className="px-2 flex items-center justify-between gap-2">
-          <span className="lg-eyebrow">Themes</span>
+          <span className="lg-eyebrow">{isEn ? 'Themes' : '主题聚类'}</span>
           {activeViewTheme !== 'all' && (
             <button
               type="button"
               onClick={() => onSelectThemeCluster('all')}
               className="text-[11.5px] font-medium text-[var(--accent)] hover:underline cursor-pointer"
             >
-              Clear
+              {isEn ? 'Clear' : '清除'}
             </button>
           )}
         </div>
 
         <div
-          className="flex-1 flex flex-col gap-1"
+          className="flex flex-col justify-start gap-1.5 max-h-[276px] overflow-y-auto pr-0.5"
           role="list"
-          aria-label="Theme filters"
+          aria-label={isEn ? 'Theme filter list' : '主题筛选列表'}
         >
           {themeDistribution.items.length === 0 ||
           themeDistribution.poolSize === 0 ? (
             <div className="py-6 text-center text-[12.5px] text-[var(--ink-muted)]">
-              No themes in scope.
+              {isEn ? 'No themes in current scope.' : '当前范围内暂无主题。'}
             </div>
           ) : (
             themeDistribution.items.map((item) => {
@@ -196,7 +213,9 @@ export function SliceDistributionChart({
                 resolvedSlug === 'contradiction' ||
                 resolvedSlug === 'mobility' ||
                 resolvedSlug === 'hardware'
-                  ? CASE04_THEME_TAKEAWAY[resolvedSlug]
+                  ? isEn
+                    ? CASE04_THEME_TAKEAWAY_EN[resolvedSlug]
+                    : CASE04_THEME_TAKEAWAY[resolvedSlug]
                   : '';
               const takeaway =
                 themeMeta?.takeaway ||
@@ -208,16 +227,20 @@ export function SliceDistributionChart({
               const dotClass = getThemeAccentDotClass(resolvedSlug || item.id);
 
               return (
-                <div key={item.id} role="listitem" className="flex-1 flex flex-col">
+                <div key={item.id} role="listitem">
                   <button
                     type="button"
                     aria-pressed={selected}
-                    aria-label={`Filter by theme ${displayLabel}: ${item.totalCount} of ${themeDistribution.poolSize} slices`}
+                    aria-label={
+                      isEn
+                        ? `Filter by theme "${displayLabel}": ${item.totalCount} of ${themeDistribution.poolSize} slices`
+                        : `按主题“${displayLabel}”筛选：${item.totalCount} / ${themeDistribution.poolSize} 条切片`
+                    }
                     onClick={() => {
                       if (!resolvedSlug) return;
                       onSelectThemeCluster(selected ? 'all' : resolvedSlug);
                     }}
-                    className={`w-full flex-1 flex flex-col justify-center px-3 py-2 rounded-2xl text-left transition-all duration-150 cursor-pointer space-y-1.5 ${
+                    className={`w-full flex flex-col justify-start px-3 py-2.5 rounded-2xl text-left transition-all duration-150 cursor-pointer space-y-1.5 ${
                       selected ? 'lg-pill-active' : 'hover:bg-[var(--subtle)]'
                     } ${dimmed ? 'opacity-40 hover:opacity-95' : ''}`}
                   >
@@ -266,26 +289,32 @@ export function SliceDistributionChart({
 
       {/* Right: Concrete Multimodal Cues */}
       <section
-        aria-label="Filter by Cues"
+        aria-label={isEn ? 'Filter by high-frequency cues' : '按高频线索筛选'}
         className="lg-card rounded-[24px] p-4 flex flex-col gap-2"
       >
         <div className="px-2 flex items-center justify-between gap-2">
-          <span className="lg-eyebrow">Cues</span>
+          <span className="lg-eyebrow">
+            {isEn ? 'High-Frequency Cues' : '高频线索'}
+          </span>
           {selectedSignalId && (
             <button
               type="button"
               onClick={() => onSelectSignalCluster(null)}
               className="text-[11.5px] font-medium text-[var(--accent)] hover:underline cursor-pointer"
             >
-              Clear
+              {isEn ? 'Clear' : '清除'}
             </button>
           )}
         </div>
 
-        <div className="flex-1 flex flex-col justify-between gap-0.5" role="list" aria-label="Cue filters">
+        <div
+          className="flex flex-col justify-start gap-0.5 max-h-[276px] overflow-y-auto pr-0.5"
+          role="list"
+          aria-label={isEn ? 'Cue filter list' : '线索筛选列表'}
+        >
           {signalDistribution.items.length === 0 || signalDistribution.poolSize === 0 ? (
             <div className="py-6 text-center text-[12.5px] text-[var(--ink-muted)]">
-              No cues in scope.
+              {isEn ? 'No cues in current scope.' : '当前范围内暂无线索。'}
             </div>
           ) : (
             signalDistribution.items.map((item) => {
@@ -296,7 +325,11 @@ export function SliceDistributionChart({
                   <button
                     type="button"
                     aria-pressed={selected}
-                    aria-label={`Filter by cue ${item.label}: ${item.totalCount} of ${signalDistribution.poolSize} slices`}
+                    aria-label={
+                      isEn
+                        ? `Filter by cue "${item.label}": ${item.totalCount} of ${signalDistribution.poolSize} slices`
+                        : `按线索“${item.label}”筛选：${item.totalCount} / ${signalDistribution.poolSize} 条切片`
+                    }
                     onClick={() => onSelectSignalCluster(selected ? null : item.id)}
                     className={`w-full min-h-[34px] px-3 py-1.5 rounded-xl text-left transition-all duration-150 cursor-pointer grid grid-cols-[minmax(112px,148px)_1fr_28px] items-center gap-3 ${
                       selected

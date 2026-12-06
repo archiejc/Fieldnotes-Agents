@@ -1826,6 +1826,12 @@ function buildMockStructuredPayload(
       };
     }
 
+    case 'co_investigator_discussion':
+      return {
+        replyText:
+          'Grounded Co-Investigator research plan and methodological discussion based on your active sources and slices.',
+      };
+
     default:
       return { ok: true };
   }

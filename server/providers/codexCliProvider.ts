@@ -72,12 +72,14 @@ export async function getCodexCliStatus(
   const codexBin = resolveCodexBinary(options);
   const timeout = options?.statusTimeoutMs ?? 5_000;
   const scratchDir = resolveSafeScratchDir(options);
+  await fs.mkdir(scratchDir, { recursive: true, mode: 0o700 }).catch(() => undefined);
   const baseEnv = options?.env ?? process.env;
   const childEnv: NodeJS.ProcessEnv = {
     ...baseEnv,
     PATH: baseEnv.PATH || process.env.PATH,
     TMPDIR: scratchDir,
   };
+  delete childEnv.NODE_OPTIONS;
 
   return new Promise<CodexCliStatus>((resolve) => {
     execFile(
@@ -147,6 +149,50 @@ export async function getCodexCliStatus(
   });
 }
 
+export interface CodexAgentMcpServerConfig {
+  name: string;
+  command: string;
+  args: string[];
+  env?: Record<string, string>;
+}
+
+export interface CodexAgentTurnInput {
+  systemInstruction: string;
+  userPrompt: string;
+  modelId?: string;
+  cwd?: string;
+  mcpServers?: CodexAgentMcpServerConfig[];
+  signal?: AbortSignal;
+  onTextDelta?: (delta: string) => void;
+  onItemCompleted?: (text: string) => void;
+}
+
+export interface CodexAgentTurnResult {
+  replyText: string;
+  usedJsonEvents: boolean;
+}
+
+function encodeTomlStringArray(items: string[]): string {
+  return `[${items.map((item) => JSON.stringify(item)).join(',')}]`;
+}
+
+function buildCodexMcpConfigArgs(mcpServers?: CodexAgentMcpServerConfig[]): string[] {
+  if (!mcpServers || mcpServers.length === 0) return [];
+  const args: string[] = [];
+  for (const srv of mcpServers) {
+    const cleanName = srv.name.replace(/[^A-Za-z0-9_-]/g, '_');
+    args.push('-c', `mcp_servers.${cleanName}.command=${JSON.stringify(srv.command)}`);
+    args.push('-c', `mcp_servers.${cleanName}.args=${encodeTomlStringArray(srv.args)}`);
+    if (srv.env && Object.keys(srv.env).length > 0) {
+      const pairs = Object.entries(srv.env)
+        .map(([k, v]) => `${k}=${JSON.stringify(v)}`)
+        .join(',');
+      args.push('-c', `mcp_servers.${cleanName}.env={${pairs}}`);
+    }
+  }
+  return args;
+}
+
 export class CodexCliProviderAdapter {
   private readonly options: CodexCliProviderOptions;
 
@@ -156,6 +202,192 @@ export class CodexCliProviderAdapter {
 
   async getStatus(): Promise<CodexCliStatus> {
     return getCodexCliStatus(this.options);
+  }
+
+  async runAgentTurn(input: CodexAgentTurnInput): Promise<CodexAgentTurnResult> {
+    const codexBin = resolveCodexBinary(this.options);
+    const scratchDir = resolveSafeScratchDir(this.options);
+    await fs.mkdir(scratchDir, { recursive: true, mode: 0o700 });
+
+    const runToken = crypto.randomUUID();
+    const outputPath = path.join(scratchDir, `codex-agent-out-${runToken}.txt`);
+    const cleanModel = (input.modelId ?? '').trim();
+    const execTimeoutMs = this.options.execTimeoutMs ?? 120_000;
+
+    const fullPrompt = [input.systemInstruction.trim(), input.userPrompt.trim()]
+      .filter(Boolean)
+      .join('\n\n---\n\n');
+
+    const mcpConfigArgs = buildCodexMcpConfigArgs(input.mcpServers);
+    const args: string[] = [
+      'exec',
+      '--skip-git-repo-check',
+      '--ephemeral',
+      '--sandbox',
+      'read-only',
+      '--json',
+      ...(cleanModel ? ['--model', cleanModel] : []),
+      ...(input.cwd ? ['-C', input.cwd] : []),
+      ...mcpConfigArgs,
+      ...(this.options.extraExecArgs ?? []),
+      '-o',
+      outputPath,
+      '-',
+    ];
+
+    try {
+      let stdoutAccum = '';
+      let lastAgentMessage = '';
+      let usedJsonEvents = false;
+
+      await new Promise<void>((resolve, reject) => {
+        const baseExecEnv = this.options.env ?? process.env;
+        const execChildEnv: NodeJS.ProcessEnv = {
+          ...baseExecEnv,
+          PATH: baseExecEnv.PATH || process.env.PATH,
+          TMPDIR: scratchDir,
+        };
+        delete execChildEnv.NODE_OPTIONS;
+
+        const child = spawn(codexBin, args, {
+          stdio: ['pipe', 'pipe', 'pipe'],
+          shell: false,
+          env: execChildEnv,
+        });
+
+        let lineBuf = '';
+        let stderr = '';
+        let stdinError: Error | undefined;
+        let settled = false;
+
+        const onAbort = () => {
+          if (!settled) {
+            settled = true;
+            try {
+              child.kill('SIGTERM');
+            } catch {
+              // ignore
+            }
+            reject(new Error('Codex CLI agent turn aborted.'));
+          }
+        };
+
+        const timer = setTimeout(() => {
+          input.signal?.removeEventListener('abort', onAbort);
+          if (!settled) {
+            settled = true;
+            child.kill('SIGKILL');
+            reject(new Error(`Codex CLI agent turn timed out after ${execTimeoutMs}ms.`));
+          }
+        }, execTimeoutMs);
+
+        if (input.signal) {
+          if (input.signal.aborted) {
+            clearTimeout(timer);
+            try {
+              child.kill('SIGKILL');
+            } catch {
+              // ignore
+            }
+            reject(new Error('Codex CLI agent turn aborted.'));
+            return;
+          }
+          input.signal.addEventListener('abort', onAbort, { once: true });
+        }
+
+        child.stdout.setEncoding('utf8');
+        child.stderr.setEncoding('utf8');
+
+        child.stdout.on('data', (chunk: string) => {
+          stdoutAccum += chunk;
+          lineBuf += chunk;
+          let nl = lineBuf.indexOf('\n');
+          while (nl >= 0) {
+            const rawLine = lineBuf.slice(0, nl).trim();
+            lineBuf = lineBuf.slice(nl + 1);
+            nl = lineBuf.indexOf('\n');
+            if (!rawLine || !rawLine.startsWith('{')) continue;
+            try {
+              const evt = JSON.parse(rawLine) as {
+                type?: string;
+                item?: { type?: string; text?: string };
+                delta?: string;
+              };
+              usedJsonEvents = true;
+              if (
+                evt.type === 'item.completed' &&
+                evt.item?.type === 'agent_message' &&
+                typeof evt.item.text === 'string'
+              ) {
+                lastAgentMessage = evt.item.text;
+                input.onItemCompleted?.(evt.item.text);
+                input.onTextDelta?.(evt.item.text);
+              } else if (typeof evt.delta === 'string' && evt.delta) {
+                input.onTextDelta?.(evt.delta);
+              }
+            } catch {
+              // non-JSON line
+            }
+          }
+        });
+
+        child.stderr.on('data', (chunk: string) => {
+          stderr += chunk;
+        });
+
+        child.stdin.on('error', (err) => {
+          stdinError = err;
+        });
+
+        child.on('error', (err) => {
+          input.signal?.removeEventListener('abort', onAbort);
+          clearTimeout(timer);
+          if (!settled) {
+            settled = true;
+            reject(new Error(`Failed to launch Codex CLI (${codexBin}): ${err.message}`));
+          }
+        });
+
+        child.on('close', (code) => {
+          input.signal?.removeEventListener('abort', onAbort);
+          clearTimeout(timer);
+          if (settled) return;
+          settled = true;
+          if (code !== 0) {
+            reject(
+              new Error(
+                `Codex CLI exited with code ${code}: ${(stderr || stdoutAccum).trim().slice(0, 400)}`,
+              ),
+            );
+            return;
+          }
+          if (stdinError) {
+            reject(new Error(`Failed to send prompt to Codex CLI: ${stdinError.message}`));
+            return;
+          }
+          resolve();
+        });
+
+        child.stdin.end(fullPrompt, 'utf8');
+      });
+
+      let fileOutput = '';
+      try {
+        fileOutput = await fs.readFile(outputPath, 'utf8');
+      } catch {
+        fileOutput = '';
+      }
+
+      const replyText =
+        fileOutput.trim() || lastAgentMessage.trim() || stdoutAccum.trim();
+
+      return {
+        replyText,
+        usedJsonEvents,
+      };
+    } finally {
+      await fs.rm(outputPath, { force: true }).catch(() => undefined);
+    }
   }
 
   async generateStructured<T>(modelId: string, input: StructuredGenerateInput<T>): Promise<T> {
@@ -215,13 +447,15 @@ export class CodexCliProviderAdapter {
 
       const stdoutText = await new Promise<string>((resolve, reject) => {
         const baseExecEnv = this.options.env ?? process.env;
+        const execChildEnv: NodeJS.ProcessEnv = {
+          ...baseExecEnv,
+          PATH: baseExecEnv.PATH || process.env.PATH,
+          TMPDIR: scratchDir,
+        };
+        delete execChildEnv.NODE_OPTIONS;
         const child = spawn(codexBin, args, {
           stdio: ['pipe', 'pipe', 'pipe'],
-          env: {
-            ...baseExecEnv,
-            PATH: baseExecEnv.PATH || process.env.PATH,
-            TMPDIR: scratchDir,
-          },
+          env: execChildEnv,
         });
 
         let stdout = '';

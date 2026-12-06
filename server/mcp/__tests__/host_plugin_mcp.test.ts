@@ -1,0 +1,627 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { PluginConnectModal } from '../../../src/components/PluginConnectModal';
+import { createApp } from '../../app';
+import { buildPluginInstallGuide } from '../hostConfigs';
+import {
+  createHostSetupService,
+  parseCliAuthOutput,
+} from '../hostSetupService';
+
+const REPO_ROOT = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
+const TSX_CLI = path.join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+const MCP_CLI = path.join(REPO_ROOT, 'server', 'mcp', 'fieldnotesMcpCli.ts');
+
+async function rpcCall(
+  origin: string,
+  method: string,
+  params?: Record<string, unknown>,
+  token?: string,
+  id: number = 1,
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  const res = await fetch(`${origin}/api/mcp`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+  });
+  const body = (await res.json()) as Record<string, unknown>;
+  return { status: res.status, body };
+}
+
+function parseToolResult(rpcBody: Record<string, unknown>): {
+  isError: boolean;
+  data: Record<string, unknown>;
+} {
+  const result = rpcBody.result as {
+    isError?: boolean;
+    content: Array<{ type: string; text: string }>;
+  };
+  return {
+    isError: Boolean(result.isError),
+    data: JSON.parse(result.content[0]!.text) as Record<string, unknown>,
+  };
+}
+
+describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, DeepSeek Harness)', () => {
+  it('1. builds accurate MCP + SKILL.md configs for all 4 hosts & local PP-Structure default', () => {
+    const guide = buildPluginInstallGuide({
+      serverOrigin: 'http://127.0.0.1:3000/',
+      repoRoot: REPO_ROOT,
+      nodeExecPath: '/usr/bin/node',
+    });
+
+    assert.equal(guide.mcpEndpointUrl, 'http://127.0.0.1:3000/api/mcp');
+    assert.equal(guide.ppStructureDefaultUrl, 'http://127.0.0.1:8080');
+    assert.deepEqual(
+      guide.hosts.map((h) => h.id),
+      ['codex', 'antigravity', 'claude_code', 'deepseek_harness'],
+    );
+
+    const codex = guide.hosts.find((h) => h.id === 'codex')!;
+    assert.equal(codex.configFormat, 'toml');
+    assert.match(codex.configSnippet, /\[mcp_servers\.fieldnotes\]/);
+    assert.match(codex.configSnippet, /FIELDNOTES_PP_STRUCTURE_URL/);
+
+    const agy = guide.hosts.find((h) => h.id === 'antigravity')!;
+    assert.equal(agy.configFormat, 'json');
+    assert.doesNotThrow(() => JSON.parse(agy.configSnippet));
+
+    const claude = guide.hosts.find((h) => h.id === 'claude_code')!;
+    const claudeParsed = JSON.parse(claude.configSnippet) as {
+      mcpServers: { fieldnotes: { type: string } };
+    };
+    assert.equal(claudeParsed.mcpServers.fieldnotes.type, 'stdio');
+
+    const deepseek = guide.hosts.find((h) => h.id === 'deepseek_harness')!;
+    const dsParsed = JSON.parse(deepseek.configSnippet) as {
+      mcp_servers: { fieldnotes: { http_fallback_url: string } };
+      skills: string[];
+    };
+    assert.equal(
+      dsParsed.mcp_servers.fieldnotes.http_fallback_url,
+      'http://127.0.0.1:3000/api/mcp',
+    );
+    assert.equal(dsParsed.skills.length, 1);
+  });
+
+  it('2. executes full zero-API-key Curate -> Ontology -> Graph -> Artifact -> Navigate workflow + SSE broadcast', async () => {
+    const appInstance = await createApp({
+      inMemory: true,
+      enableEnvFallback: false,
+      seedOnBoot: true,
+      enableFrontend: false,
+      mode: 'api_only',
+    });
+    const server = http.createServer(appInstance.app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    try {
+      // Install guide & SKILL.md HTTP endpoints
+      const guideRes = await fetch(`${origin}/api/mcp/install-guide`);
+      assert.equal(guideRes.status, 200);
+      const guide = (await guideRes.json()) as { hosts: Array<{ id: string }> };
+      assert.equal(guide.hosts.length, 4);
+
+      const skillRes = await fetch(`${origin}/api/mcp/skill`);
+      assert.equal(skillRes.status, 200);
+      const skillMd = await skillRes.text();
+      assert.match(skillMd, /fieldnotes_add_source_and_slices/);
+
+      // MCP initialize + tools/list + resources/read
+      const initRes = await rpcCall(origin, 'initialize');
+      assert.equal(initRes.status, 200);
+      assert.equal(
+        (initRes.body.result as { serverInfo: { name: string } }).serverInfo.name,
+        'fieldnotes-mcp',
+      );
+
+      const listRes = await rpcCall(origin, 'tools/list');
+      const tools = (listRes.body.result as { tools: Array<{ name: string }> }).tools;
+      assert.equal(tools.length, 11);
+
+      const readSkillRes = await rpcCall(origin, 'resources/read', {
+        uri: 'fieldnotes://skill/SKILL.md',
+      });
+      const contents = (
+        readSkillRes.body.result as { contents: Array<{ text: string }> }
+      ).contents;
+      assert.match(contents[0]!.text, /DeepSeek Harness/);
+
+      // Create blank project (zero API keys configured!)
+      const createRes = await rpcCall(origin, 'tools/call', {
+        name: 'fieldnotes_create_project',
+        arguments: { title: 'Offline Grid Audit', description: 'Driven by host LLM' },
+      });
+      const created = parseToolResult(createRes.body);
+      assert.equal(created.isError, false);
+      const projectId = (created.data.project as { id: string }).id;
+
+      // Subscribe to live SSE workspace events
+      const receivedEvents: string[] = [];
+      const sseAbort = new AbortController();
+      const ssePromise = (async () => {
+        const res = await fetch(`${origin}/api/projects/${projectId}/events`, {
+          signal: sseAbort.signal,
+        });
+        const reader = res.body!.getReader();
+        const dec = new TextDecoder();
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          const chunk = dec.decode(value, { stream: true });
+          for (const line of chunk.split('\n')) {
+            if (line.startsWith('event: ')) {
+              receivedEvents.push(line.slice(7).trim());
+            }
+          }
+        }
+      })().catch(() => undefined);
+
+      // Give SSE a brief moment to connect
+      await new Promise((r) => setTimeout(r, 120));
+
+      // Curate-First gate: saving ontology on 0 slices MUST fail
+      const gateRes = await rpcCall(origin, 'tools/call', {
+        name: 'fieldnotes_save_ontology_lenses',
+        arguments: {
+          projectId,
+          entityTypes: [{ name: 'Asset', color: 'teal' }],
+          relationTypes: [
+            {
+              name: 'links',
+              label: 'links to',
+              fromTypeNameOrId: 'Asset',
+              toTypeNameOrId: 'Asset',
+            },
+          ],
+          lenses: [
+            {
+              slug: 'core',
+              name: 'Core',
+              shortLabel: 'Core',
+              entityTypeNamesOrIds: ['Asset'],
+              relationTypeNamesOrIds: ['links'],
+            },
+          ],
+        },
+      });
+      assert.equal(parseToolResult(gateRes.body).isError, true);
+
+      // Stage 01: add source & 2 slices (including local PP-Structure table anchor)
+      const addRes = await rpcCall(origin, 'tools/call', {
+        name: 'fieldnotes_add_source_and_slices',
+        arguments: {
+          projectId,
+          title: 'Substation Inspection PDF',
+          modality: 'document',
+          themes: [{ slug: 'thermal', label: 'Thermal Anomaly', takeaway: 'Breaker heated' }],
+          slices: [
+            {
+              locator: 'p.1 · Table 1',
+              anchorKind: 'table',
+              pageNo: 1,
+              headline: 'Breaker B-12 reads 82C under load',
+              summary: 'Local PP-Structure table shows Breaker B-12 exceeding 65C threshold.',
+              markdownTable: '| Unit | Temp |\n| --- | --- |\n| B-12 | 82C |',
+              signals: ['Breaker B-12', 'Thermal'],
+              themeSlugs: ['thermal'],
+            },
+            {
+              locator: 'p.2',
+              headline: 'Routine log marks B-12 nominal',
+              summary: 'Shift handover claimed all breakers stayed below 60C.',
+              signals: ['Breaker B-12'],
+              themeSlugs: ['thermal'],
+            },
+          ],
+        },
+      });
+      const added = parseToolResult(addRes.body);
+      assert.equal(added.isError, false);
+      const sliceIds = added.data.sliceIds as string[];
+      assert.equal(sliceIds.length, 2);
+
+      // Scope slices via keyword then restore all
+      const scopeRes = await rpcCall(origin, 'tools/call', {
+        name: 'fieldnotes_scope_slices',
+        arguments: { projectId, mode: 'keyword', keyword: '82C' },
+      });
+      assert.equal(parseToolResult(scopeRes.body).data.focusedSlices, 1);
+
+      const restoreRes = await rpcCall(origin, 'tools/call', {
+        name: 'fieldnotes_scope_slices',
+        arguments: { projectId, mode: 'focus_all' },
+      });
+      assert.equal(parseToolResult(restoreRes.body).data.focusedSlices, 2);
+
+      // Stage 02: save ontology with 2 lenses & switch lens
+      const ontRes = await rpcCall(origin, 'tools/call', {
+        name: 'fieldnotes_save_ontology_lenses',
+        arguments: {
+          projectId,
+          entityTypes: [
+            { name: 'Hardware', color: 'teal', description: 'Electrical equipment' },
+            { name: 'Claim', color: 'amber', description: 'Logged inspection statement' },
+          ],
+          relationTypes: [
+            {
+              name: 'contradicts',
+              label: 'contradicts',
+              fromTypeNameOrId: 'Hardware',
+              toTypeNameOrId: 'Claim',
+            },
+          ],
+          lenses: [
+            {
+              slug: 'thermal-audit',
+              name: 'Thermal Audit',
+              shortLabel: 'Thermal',
+              entityTypeNamesOrIds: ['Hardware', 'Claim'],
+              relationTypeNamesOrIds: ['contradicts'],
+            },
+            {
+              slug: 'claims-only',
+              name: 'Claims Review',
+              shortLabel: 'Claims',
+              entityTypeNamesOrIds: ['Hardware', 'Claim'],
+              relationTypeNamesOrIds: ['contradicts'],
+            },
+          ],
+        },
+      });
+      assert.equal(parseToolResult(ontRes.body).isError, false);
+
+      const switchRes = await rpcCall(origin, 'tools/call', {
+        name: 'fieldnotes_switch_lens',
+        arguments: { projectId, lensIdOrSlug: 'claims-only', stage: 'ontology' },
+      });
+      assert.equal(parseToolResult(switchRes.body).isError, false);
+
+      // Stage 03: upsert knowledge graph nodes, mention & tension triple
+      const kgRes = await rpcCall(origin, 'tools/call', {
+        name: 'fieldnotes_upsert_knowledge_graph',
+        arguments: {
+          projectId,
+          nodes: [
+            { canonicalName: 'Breaker B-12', entityTypeIdOrName: 'Hardware', aliases: ['B-12'] },
+            { canonicalName: 'Nominal Handover Log', entityTypeIdOrName: 'Claim' },
+          ],
+          mentions: [
+            {
+              nodeIdOrName: 'Breaker B-12',
+              sliceId: sliceIds[0]!,
+              excerpt: 'B-12 | 82C',
+            },
+          ],
+          triples: [
+            {
+              fromNodeIdOrName: 'Breaker B-12',
+              relationTypeIdOrName: 'contradicts',
+              toNodeIdOrName: 'Nominal Handover Log',
+              edgeNature: 'tension',
+              evidenceNote: 'Table shows 82C vs handover claiming <60C.',
+              sliceIds,
+            },
+          ],
+        },
+      });
+      const kg = parseToolResult(kgRes.body);
+      assert.equal(kg.isError, false);
+      const nodeIds = kg.data.nodeIds as string[];
+      const tripleIds = kg.data.tripleIds as string[];
+
+      // Apply immutable human governance override
+      const ovRes = await rpcCall(origin, 'tools/call', {
+        name: 'fieldnotes_apply_graph_override',
+        arguments: {
+          projectId,
+          overrideKind: 'rename_node',
+          targetNodeId: nodeIds[0]!,
+          newName: 'Main Breaker B-12',
+          reason: 'Clarified label',
+        },
+      });
+      assert.equal(parseToolResult(ovRes.body).isError, false);
+
+      // Save versioned deliverable with verified citations
+      const artRes = await rpcCall(origin, 'tools/call', {
+        name: 'fieldnotes_save_artifact',
+        arguments: {
+          projectId,
+          kind: 'contradictions',
+          title: 'Substation B-12 Contradiction Brief',
+          sections: [
+            {
+              heading: 'Thermal vs Handover Tension',
+              takeaway: '82C reading contradicts nominal handover log.',
+              body: 'Measured 82C directly contradicts the shift report.',
+              citedNodeIds: [...nodeIds, 'FAKE-HALLUCINATED-ID'],
+              citedEdgeIds: tripleIds,
+            },
+          ],
+        },
+      });
+      const art = parseToolResult(artRes.body);
+      assert.equal(art.isError, false);
+      assert.equal(art.data.versionNo, 1);
+
+      // Navigate viewer live
+      const navRes = await rpcCall(origin, 'tools/call', {
+        name: 'fieldnotes_navigate_viewer',
+        arguments: {
+          projectId,
+          stage: 'studio',
+          graphFilter: 'hypothesis',
+          summary: 'Inspect tension on B-12',
+        },
+      });
+      const nav = parseToolResult(navRes.body);
+      assert.equal(nav.isError, false);
+      assert.match(String(nav.data.viewerUrl), /stage=studio/);
+
+      await new Promise((r) => setTimeout(r, 120));
+      sseAbort.abort();
+      await ssePromise;
+
+      assert.ok(receivedEvents.includes('connected'));
+      assert.ok(receivedEvents.includes('workspace_updated'));
+      assert.ok(receivedEvents.includes('viewer_navigate'));
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await appInstance.close();
+    }
+  });
+
+  it('3. enforces timing-safe Bearer auth when FIELDNOTES_MCP_TOKEN is configured', async () => {
+    const secret = 'test-mcp-bearer-token-256bit';
+    const appInstance = await createApp({
+      inMemory: true,
+      enableEnvFallback: false,
+      seedOnBoot: true,
+      enableFrontend: false,
+      mode: 'api_only',
+      env: { FIELDNOTES_MCP_TOKEN: secret },
+    });
+    const server = http.createServer(appInstance.app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    try {
+      const noAuth = await rpcCall(origin, 'tools/list');
+      assert.equal(noAuth.status, 401);
+
+      const badAuth = await rpcCall(origin, 'tools/list', undefined, 'wrong-token');
+      assert.equal(badAuth.status, 401);
+
+      const goodAuth = await rpcCall(origin, 'tools/list', undefined, secret);
+      assert.equal(goodAuth.status, 200);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await appInstance.close();
+    }
+  });
+
+  it('4. standalone stdio MCP CLI forwards initialize & tools/list cleanly to running viewer', async () => {
+    const appInstance = await createApp({
+      inMemory: true,
+      enableEnvFallback: false,
+      seedOnBoot: true,
+      enableFrontend: false,
+      mode: 'api_only',
+    });
+    const server = http.createServer(appInstance.app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    try {
+      const childEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        FIELDNOTES_URL: origin,
+        FIELDNOTES_AUTO_START: 'false',
+      };
+      delete childEnv.NODE_OPTIONS;
+
+      const child = spawn(process.execPath, [TSX_CLI, MCP_CLI], {
+        cwd: REPO_ROOT,
+        env: childEnv,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+
+      const lines: string[] = [];
+      let stdoutBuf = '';
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk: string) => {
+        stdoutBuf += chunk;
+        let idx = stdoutBuf.indexOf('\n');
+        while (idx >= 0) {
+          const line = stdoutBuf.slice(0, idx).trim();
+          stdoutBuf = stdoutBuf.slice(idx + 1);
+          if (line) lines.push(line);
+          idx = stdoutBuf.indexOf('\n');
+        }
+      });
+
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' })}\n`);
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' })}\n`);
+      child.stdin.end();
+
+      const exitCode = await new Promise<number | null>((resolve) =>
+        child.once('exit', (code) => resolve(code)),
+      );
+      assert.equal(exitCode, 0);
+      assert.equal(lines.length, 2);
+
+      const first = JSON.parse(lines[0]!) as { id: number; result: { serverInfo: { name: string } } };
+      assert.equal(first.id, 1);
+      assert.equal(first.result.serverInfo.name, 'fieldnotes-mcp');
+
+      const second = JSON.parse(lines[1]!) as { id: number; result: { tools: unknown[] } };
+      assert.equal(second.id, 2);
+      assert.equal(second.result.tools.length, 11);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await appInstance.close();
+    }
+  });
+
+  it('5. renders PluginConnectModal with all 4 host tabs & local PP-Structure note', () => {
+    const guide = buildPluginInstallGuide({
+      serverOrigin: 'http://127.0.0.1:3000',
+      repoRoot: REPO_ROOT,
+    });
+    const html = renderToStaticMarkup(
+      React.createElement(PluginConnectModal, {
+        open: true,
+        onClose: () => {},
+        initialGuide: guide,
+      }),
+    );
+
+    assert.match(html, /data-testid="plugin-connect-modal"/);
+    assert.match(html, /data-testid="plugin-host-tab-codex"/);
+    assert.match(html, /data-testid="plugin-host-tab-antigravity"/);
+    assert.match(html, /data-testid="plugin-host-tab-claude_code"/);
+    assert.match(html, /data-testid="plugin-host-tab-deepseek_harness"/);
+    assert.match(html, /本地 PP-Structure 服务/);
+    assert.match(html, /127\.0\.0\.1:8080/);
+    // Terminal fallback box must NOT be visible on initial render before any failure
+    assert.equal(/data-testid="terminal-fallback-/.test(html), false);
+
+    // Direct API mode renders clean model setup without Codex/Antigravity CLI tabs
+    const apiHtml = renderToStaticMarkup(
+      React.createElement(PluginConnectModal, {
+        open: true,
+        onClose: () => {},
+        initialGuide: guide,
+        initialMode: 'api',
+      }),
+    );
+    assert.match(apiHtml, /data-testid="direct-model-api-panel"/);
+    assert.equal(/Codex CLI/i.test(apiHtml), false);
+  });
+
+  it('6. parses ANSI-wrapped CLI auth URLs, device codes, and code prompts cleanly', () => {
+    const parsedCodex = parseCliAuthOutput(
+      '\u001b[32mOpen this link in your browser:\u001b[0m https://auth.openai.com/activate?user_code=WXYZ-9876\nEnter verification code: WXYZ-9876',
+    );
+    assert.equal(
+      parsedCodex.authUrl,
+      'https://auth.openai.com/activate?user_code=WXYZ-9876',
+    );
+    assert.equal(parsedCodex.userCode, 'WXYZ-9876');
+
+    const parsedClaude = parseCliAuthOutput(
+      'Visit https://claude.ai/oauth/authorize?client_id=test to sign in, then paste authorization code below:',
+    );
+    assert.equal(
+      parsedClaude.authUrl,
+      'https://claude.ai/oauth/authorize?client_id=test',
+    );
+    assert.equal(parsedClaude.acceptsCodeInput, true);
+  });
+
+  it('7. deploys host plugin files in one click, surfaces fallbackRequired only on failed CLI install, and binds DeepSeek in-page login', async () => {
+    const isolatedRoot = path.join(
+      REPO_ROOT,
+      '.fieldnotes-data',
+      `test-host-setup-${Date.now()}`,
+    );
+    const fakeHome = path.join(isolatedRoot, 'home');
+    const fakeData = path.join(isolatedRoot, 'data');
+    const fakeScratch = path.join(isolatedRoot, 'scratch');
+
+    const appInstance = await createApp({
+      inMemory: true,
+      enableFrontend: false,
+      seedOnBoot: false,
+      dataDir: fakeData,
+      scratchDir: fakeScratch,
+    });
+
+    const service = createHostSetupService({
+      repoRoot: REPO_ROOT,
+      baseDataDir: fakeData,
+      scratchDir: fakeScratch,
+      homeDir: fakeHome,
+      modelRouter: appInstance.modelRouter,
+      execRunner: async (bin, args) => {
+        if (bin === 'npm' && args[0] === 'install') {
+          return {
+            ok: false,
+            code: 1,
+            stdout: '',
+            stderr: 'Simulated offline registry error',
+          };
+        }
+        return {
+          ok: false,
+          code: 1,
+          errnoCode: 'ENOENT',
+          stdout: '',
+          stderr: 'not found',
+        };
+      },
+    });
+
+    try {
+      // 1. One-click Codex plugin deploy succeeds without terminal commands
+      const codexSetup = await service.setupHost(
+        'codex',
+        'http://127.0.0.1:3000',
+        { autoInstallCli: false },
+      );
+      assert.equal(codexSetup.ok, true);
+      assert.equal(codexSetup.fallbackRequired, false);
+      assert.equal(codexSetup.host.pluginConfigured, true);
+
+      const codexToml = await fs.readFile(
+        path.join(fakeHome, '.codex', 'config.toml'),
+        'utf8',
+      );
+      assert.match(codexToml, /\[mcp_servers\.fieldnotes\]/);
+
+      // 2. Auto-install failure cleanly sets fallbackRequired = true
+      const failedAutoInstall = await service.setupHost(
+        'codex',
+        'http://127.0.0.1:3000',
+        { autoInstallCli: true },
+      );
+      assert.equal(failedAutoInstall.ok, false);
+      assert.equal(failedAutoInstall.fallbackRequired, true);
+      assert.equal(failedAutoInstall.host.pluginConfigured, true);
+
+      // 3. In-page DeepSeek login deploys MCP + Skill and binds provider in modelRouter
+      const dsLogin = await service.loginHost(
+        'deepseek_harness',
+        'http://127.0.0.1:3000',
+        {
+          mode: 'api_key',
+          apiKey: 'sk-test-deepseek-token-12345',
+          modelId: 'deepseek-reasoner',
+        },
+      );
+      assert.equal(dsLogin.ok, true);
+      assert.equal(dsLogin.fallbackRequired, false);
+      assert.equal(dsLogin.host.pluginConfigured, true);
+      assert.equal(dsLogin.host.loggedIn, true);
+      assert.equal(dsLogin.host.ready, true);
+      assert.equal(dsLogin.host.boundInRouter, true);
+    } finally {
+      service.closeAllSessions();
+      await appInstance.close();
+      await fs.rm(isolatedRoot, { recursive: true, force: true });
+    }
+  });
+});

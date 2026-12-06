@@ -107,8 +107,8 @@ export interface ChatContext {
 
 /**
  * Clean agent service boundary.
- * Currently backed by deterministic local simulation for instant UI/UX iteration;
- * ready to be swapped with server-side @google/genai endpoints without changing UI components.
+ * Backed by deterministic local synthesis for offline/instant fallback;
+ * live execution routes through the server-side Sidekick orchestrator.
  */
 export interface FieldnotesAgentService {
   extractSliceSignals(
@@ -127,6 +127,16 @@ export interface FieldnotesAgentService {
   };
 }
 
+function isContradictionEdge(edge: DerivedGraphEdge): boolean {
+  return (
+    edge.relationTypeId === 'RT-CONTRADICTS' ||
+    edge.relationName.includes('CONTRADICT') ||
+    edge.relationName.includes('INVALIDATE') ||
+    edge.relationName.includes('矛盾') ||
+    edge.relationName.includes('证伪')
+  );
+}
+
 function buildEvidenceGaps(
   sources: ReadonlyArray<ProjectSource>,
   verifiedGraph: DerivedKnowledgeGraph,
@@ -138,8 +148,8 @@ function buildEvidenceGaps(
   if (pendingLeads.length > 0) {
     gaps.push({
       id: 'gap-pending-leads',
-      label: `Review ${pendingLeads.length} pending ${pendingLeads.length === 1 ? 'lead' : 'leads'}`,
-      detail: 'Unapproved leads are excluded from deliverables.',
+      label: `复核 ${pendingLeads.length} 条待查线索`,
+      detail: '尚未核验的假设关联不会直接计入正式结论。',
       actionType: 'review_lead',
       payload: pendingLeads[0].id,
     });
@@ -149,8 +159,8 @@ function buildEvidenceGaps(
   if (relayPreset && !existingSourceIds.has(relayPreset.source.id)) {
     gaps.push({
       id: 'gap-relay-photo',
-      label: 'R-04 Inspection Photo',
-      detail: 'Confirm corroded contactor inside R-04.',
+      label: 'R-04 继电箱巡检照片',
+      detail: '确认 R-04 箱内 3 号光控接触器是否氧化烧蚀。',
       actionType: 'ingest_preset',
       payload: relayPreset.presetId,
     });
@@ -160,8 +170,8 @@ function buildEvidenceGaps(
   if (sensorPreset && !existingSourceIds.has(sensorPreset.source.id)) {
     gaps.push({
       id: 'gap-footfall-sensor',
-      label: 'Footfall Counter PDF',
-      detail: 'Add corridor-wide post-21:00 counts.',
+      label: '夜间红外客流统计 PDF',
+      detail: '补充 21:00 后东巷与南街的街区尺度客流对比。',
       actionType: 'ingest_preset',
       payload: sensorPreset.presetId,
     });
@@ -170,8 +180,8 @@ function buildEvidenceGaps(
   if (verifiedGraph.nodes.length > 0) {
     gaps.push({
       id: 'gap-custom-source',
-      label: 'Custom Field Note',
-      detail: 'Add new observation to Stage 01.',
+      label: '导入新田野笔记',
+      detail: '向阶段 01 补充新的现场观测或访谈记录。',
       actionType: 'open_add_source',
       payload: 'modal',
     });
@@ -185,30 +195,29 @@ export const simulatedAgentService: FieldnotesAgentService = {
     const combined = `${title} ${rawContent}`;
     const signals: string[] = [];
 
-    if (/lamp\s*#?0?7|pole\s*#?0?7|light/i.test(combined)) signals.push('Lamp #07');
-    if (/east\s+alley/i.test(combined)) signals.push('East Alley Junction');
-    if (/r-04|relay/i.test(combined)) signals.push('Relay Cabinet R-04');
-    if (/south\s+street/i.test(combined)) signals.push('South Street');
-    if (/wo-612|work\s+order|ticket/i.test(combined)) signals.push('Work Order #WO-612');
-    if (/dark|unlit|blackout|outage/i.test(combined)) signals.push('Post-Repair Darkness');
-    if (/lin|resident|commuter|pedestrian/i.test(combined)) signals.push('Resident Lin');
+    if (/lamp\s*#?0?7|pole\s*#?0?7|light|路灯|7\s*号灯/i.test(combined)) signals.push('#07 号路灯');
+    if (/east\s+alley|东巷/i.test(combined)) signals.push('东巷路口');
+    if (/r-04|relay|继电/i.test(combined)) signals.push('R-04 继电箱');
+    if (/south\s+street|南街/i.test(combined)) signals.push('南街');
+    if (/wo-612|work\s+order|ticket|工单/i.test(combined)) signals.push('工单 #WO-612');
+    if (/dark|unlit|blackout|outage|熄灯|未亮|漆黑/i.test(combined)) signals.push('修后夜间未亮');
+    if (/lin|resident|commuter|pedestrian|居民|林女士|行人/i.test(combined)) signals.push('居民林女士');
 
     if (signals.length === 0) {
-      const cleanTag = title.trim().slice(0, 28) || 'Field Observation';
+      const cleanTag = title.trim().slice(0, 28) || '田野观测记录';
       signals.push(cleanTag);
     }
 
     const themes: Array<Exclude<SliceFocusThemeId, 'all'>> = [];
-    if (/dark|unlit|wo-612|contradict|outage/i.test(combined)) themes.push('contradiction');
-    if (/street|walk|detour|pedestrian|route|footfall/i.test(combined)) themes.push('mobility');
-    if (/lamp|07|relay|fuse|power|driver|contactor/i.test(combined)) themes.push('hardware');
+    if (/dark|unlit|wo-612|contradict|outage|矛盾|熄灯|未亮|工单/i.test(combined)) themes.push('contradiction');
+    if (/street|walk|detour|pedestrian|route|footfall|绕行|行人|南街|客流/i.test(combined)) themes.push('mobility');
+    if (/lamp|07|relay|fuse|power|driver|contactor|路灯|继电|电源|触点|硬件/i.test(combined)) themes.push('hardware');
     if (themes.length === 0) themes.push('hardware');
 
     return {
       signals,
       themes,
-      boundary:
-        'Local observation only; cross-source corroboration pending.',
+      boundary: '仅代表单点现场观察，跨素材交叉印证待补充。',
     };
   },
 
@@ -226,10 +235,10 @@ export const simulatedAgentService: FieldnotesAgentService = {
           id: 'nudge-sources-empty',
           stage: 'sources',
           tone: 'attention',
-          summary: 'No slices in focus.',
+          summary: '当前范围尚未选中任何切片。',
           primaryAction: {
             id: 'nudge-act-all',
-            label: `Restore all (${ctx.slices.length})`,
+            label: `恢复全部 (${ctx.slices.length})`,
             actionType: 'focus_theme',
             payload: 'all',
           },
@@ -241,16 +250,16 @@ export const simulatedAgentService: FieldnotesAgentService = {
           id: 'nudge-sources-tension',
           stage: 'sources',
           tone: 'attention',
-          summary: `${contradictionSlices.length} slices contradict #WO-612 across 4 modalities.`,
+          summary: `跨 4 种模态共有 ${contradictionSlices.length} 条切片与工单 #WO-612 存在矛盾。`,
           primaryAction: {
             id: 'nudge-act-focus-tension',
-            label: `Focus ${contradictionSlices.length} tension slices`,
+            label: `聚焦 ${contradictionSlices.length} 条矛盾切片`,
             actionType: 'focus_theme',
             payload: 'contradiction',
           },
           secondaryAction: {
             id: 'nudge-act-goto-studio',
-            label: 'Graph →',
+            label: '查看知识图谱 →',
             actionType: 'goto_stage',
             payload: 'studio',
           },
@@ -261,16 +270,16 @@ export const simulatedAgentService: FieldnotesAgentService = {
         id: 'nudge-sources-scoped',
         stage: 'sources',
         tone: 'settled',
-        summary: `${focusedSlices.length} slices focused.`,
+        summary: `已聚焦 ${focusedSlices.length} 条证据切片。`,
         primaryAction: {
           id: 'nudge-act-next-onto',
-          label: 'Ontology',
+          label: '本体框架',
           actionType: 'goto_stage',
           payload: 'ontology',
         },
         secondaryAction: {
           id: 'nudge-act-jump-studio',
-          label: 'Graph →',
+          label: '知识图谱 →',
           actionType: 'goto_stage',
           payload: 'studio',
         },
@@ -283,10 +292,10 @@ export const simulatedAgentService: FieldnotesAgentService = {
           id: 'nudge-onto-cold',
           stage: 'ontology',
           tone: 'attention',
-          summary: `Blank schema · ${focusedSlices.length} focused slices ready.`,
+          summary: `本体为空 · ${focusedSlices.length} 条已聚焦切片等待归纳。`,
           primaryAction: {
             id: 'nudge-act-balanced',
-            label: 'Apply Socio-Technical',
+            label: '应用社会技术视角',
             actionType: 'apply_lens',
             payload: 'balanced',
           },
@@ -297,10 +306,10 @@ export const simulatedAgentService: FieldnotesAgentService = {
         id: 'nudge-onto-mapped',
         stage: 'ontology',
         tone: 'info',
-        summary: `${ctx.fullGraph.nodes.length} entities · ${ctx.fullGraph.edges.length} links mapped under this lens.`,
+        summary: `当前透镜下已映射 ${ctx.fullGraph.nodes.length} 个实体与 ${ctx.fullGraph.edges.length} 条关联。`,
         primaryAction: {
           id: 'nudge-act-open-studio',
-          label: 'Open Graph →',
+          label: '进入知识图谱 →',
           actionType: 'goto_stage',
           payload: 'studio',
         },
@@ -313,10 +322,10 @@ export const simulatedAgentService: FieldnotesAgentService = {
         id: 'nudge-studio-leads',
         stage: 'studio',
         tone: 'attention',
-        summary: `${pendingLeads.length} high-stakes ${pendingLeads.length === 1 ? 'lead needs' : 'leads need'} your call.`,
+        summary: `当前图谱中有 ${pendingLeads.length} 条高价值待查张力或假设关联。`,
         primaryAction: {
           id: 'nudge-act-approve-all',
-          label: `Approve all (${pendingLeads.length})`,
+          label: `确认全部 (${pendingLeads.length})`,
           actionType: 'approve_lead',
           payload: 'all',
         },
@@ -330,11 +339,11 @@ export const simulatedAgentService: FieldnotesAgentService = {
       id: 'nudge-studio-settled',
       stage: 'studio',
       tone: 'settled',
-      summary: `Graph settled · ${ctx.verifiedGraph.nodes.length} entities · ${ctx.verifiedGraph.edges.length} verified links.`,
+      summary: `图谱已收口 · 共 ${ctx.verifiedGraph.nodes.length} 个实体与 ${ctx.verifiedGraph.edges.length} 条已核验关联。`,
       primaryAction: missingPreset
         ? {
             id: 'nudge-act-add-next',
-            label: `+ ${missingPreset.source.modality === 'image' ? 'R-04 Photo' : 'Footfall PDF'}`,
+            label: `+ ${missingPreset.source.modality === 'image' ? 'R-04 巡检照片' : '夜间客流 PDF'}`,
             actionType: 'open_add_source',
             payload: missingPreset.presetId,
           }
@@ -356,31 +365,29 @@ export const simulatedAgentService: FieldnotesAgentService = {
     const edges = verifiedGraph.edges;
     const evidenceGaps = buildEvidenceGaps(sources, verifiedGraph, pendingLeads);
 
-    const hasContradictionVerified = edges.some(
-      (e) => e.relationName.includes('CONTRADICT') || e.relationName.includes('INVALIDATE'),
-    );
+    const hasContradictionVerified = edges.some((e) => isContradictionEdge(e));
     const hasRelayCauseVerified = edges.some((e) => e.fromNodeId === 'node-relay-r04');
     const hasFootfallSource = sources.some((s) => s.id === 'SRC-07' && s.included);
     const multiModalNodes = nodes.filter((n) => n.modalities.length >= 2);
 
     const buildTimelineSections = (): ArtifactSection[] => [
       {
-        heading: 'June 12 · Daytime Closure',
-        takeaway: '#WO-612 closed at 14:20 after daytime driver swap; no night check.',
-        body: 'Municipal log (SRC-01) records Work Order #WO-612 closing at 14:20 after an internal power driver swap on Lamp #07 at East Alley Junction, with daytime bench continuity only.',
+        heading: '6 月 12 日 · 日间维修结单',
+        takeaway: '工单 #WO-612 于 14:20 更换驱动电源后结单，未开展夜间复检。',
+        body: '市政维修日志（SRC-01）记录工单 #WO-612 于 14:20 更换东巷路口 #07 号路灯内部驱动电源，仅通过日间测试台导通检查即标记结单。',
         citedNodeIds: ['node-wo-612', 'node-lamp-07'].filter((id) =>
           nodes.some((n) => n.id === id),
         ),
         citedEdgeIds: edges.filter((e) => e.id === 'REL-02' || e.id === 'REL-01').map((e) => e.id),
       },
       {
-        heading: 'June 16–18 · Night Outage',
+        heading: '6 月 16–18 日 · 夜间持续熄灯',
         takeaway: hasContradictionVerified
-          ? 'Confirmed dark post-repair; pedestrians detour to South Street.'
-          : 'Baseline detours verified; June 18 conflict awaits graph approval.',
+          ? '实测证实修后依然漆黑，夜间行人普遍改道南街。'
+          : '夜间绕行基线已确认；6 月 18 日核心矛盾仍在图谱中待确认。',
         body: hasContradictionVerified
-          ? 'Resident Lin (June 16) and on-site night patrol audio/photo (June 18, 22:15–22:17) confirm Lamp #07 stayed unlit post-repair, directly contradicting #WO-612 while pushing evening foot traffic onto South Street.'
-          : 'Verified baseline links document Resident Lin avoiding East Alley Junction after 21:00 in favor of South Street. Approve the dashed CONTRADICTS lead on the graph to lock the June 18 conflict into this timeline.',
+          ? '居民林女士访谈（6 月 16 日）与现场夜间巡检录音/实拍（6 月 18 日 22:15–22:17）交叉证实 #07 号路灯修后仍未点亮，直接反驳工单 #WO-612，并迫使晚间行人外溢至南街。'
+          : '已核验基线记录了居民林女士在 21:00 后避开东巷路口、改走南街商业路段的通行轨迹；请进一步复核图谱上的虚线矛盾关联以锁定 6 月 18 日冲突。',
         citedNodeIds: ['node-lin', 'node-east-alley', 'node-south-street', 'node-blackout'].filter(
           (id) => nodes.some((n) => n.id === id),
         ),
@@ -389,13 +396,13 @@ export const simulatedAgentService: FieldnotesAgentService = {
           .map((e) => e.id),
       },
       {
-        heading: 'Diagnostic Horizon',
+        heading: '故障排查指向',
         takeaway: hasRelayCauseVerified
-          ? 'R-04 dusk relay verified as failure trigger.'
-          : 'R-04 root-cause link awaits graph approval.',
+          ? '已核验 R-04 壁挂继电箱为夜间无法吸合的上游故障源。'
+          : 'R-04 上游致因链目前仍为待核验假设。',
         body: hasRelayCauseVerified
-          ? 'Wall Relay Cabinet R-04 is verified as the upstream switching trigger causing nocturnal failure—shifting remediation from pole drivers to dusk contactor replacement.'
-          : 'Root-cause attribution to Wall Relay Cabinet R-04 currently remains a dashed lead awaiting your 1-click call on the graph.',
+          ? 'R-04 壁挂继电箱已被确认为触发夜间熄灯的上游切换故障点，整改重心应从反复更换灯杆电源转向更换光控接触器。'
+          : '将熄灯根因归结至 R-04 壁挂继电箱目前仍以虚线假设呈现，建议结合开箱巡检照片进一步确认。',
         citedNodeIds: ['node-relay-r04', 'node-blackout'].filter((id) =>
           nodes.some((n) => n.id === id),
         ),
@@ -407,8 +414,8 @@ export const simulatedAgentService: FieldnotesAgentService = {
       return {
         kind: 'timeline',
         ...(customPrompt?.trim() ? { customPrompt: customPrompt.trim() } : {}),
-        title: 'Verified Evidence Timeline',
-        subtitle: `${nodes.length} verified entities · ${edges.length} verified links · v${schemaVersion}`,
+        title: '已核验证据时间线',
+        subtitle: `${nodes.length} 个实体 · ${edges.length} 条关联 · v${schemaVersion}`,
         generatedAtVersion: schemaVersion,
         groundedNodeCount: nodes.length,
         groundedEdgeCount: edges.length,
@@ -427,11 +434,11 @@ export const simulatedAgentService: FieldnotesAgentService = {
         kind: 'custom',
         customPrompt: cleanPrompt,
         title: isTimeline
-          ? 'Verified Evidence Timeline'
+          ? '已核验证据时间线'
           : isMemo
-          ? 'Stakeholder Escalation Memo'
-          : `Custom Brief · ${cleanPrompt.slice(0, 44)}${cleanPrompt.length > 44 ? '…' : ''}`,
-        subtitle: `${nodes.length} verified entities · ${edges.length} verified links · v${schemaVersion}`,
+          ? '干系人升级汇报备忘录'
+          : `定制简报 · ${cleanPrompt.slice(0, 36)}${cleanPrompt.length > 36 ? '…' : ''}`,
+        subtitle: `${nodes.length} 个实体 · ${edges.length} 条关联 · v${schemaVersion}`,
         generatedAtVersion: schemaVersion,
         groundedNodeCount: nodes.length,
         groundedEdgeCount: edges.length,
@@ -440,39 +447,39 @@ export const simulatedAgentService: FieldnotesAgentService = {
           ? buildTimelineSections()
           : [
               {
-                heading: '1. Verified Findings',
-                takeaway: `${edges.length} verified links grounded${hasFootfallSource ? ' · -62% alley / +48% South St' : ''}.`,
+                heading: '1. 已核验核心发现',
+                takeaway: `基于 ${edges.length} 条图谱关联${hasFootfallSource ? ' · 东巷客流 -62% / 南街 +48%' : ''}。`,
                 body:
                   edges.length > 0
-                    ? `Answering "${cleanPrompt}" strictly from verified KG triples: ${edges
+                    ? `围绕“${cleanPrompt}”，严格依据图谱已核验三元组得出：${edges
                         .slice(0, 4)
                         .map((e) => `${e.fromName} ${e.relationLabel} ${e.toName}`)
-                        .join('; ')}.${hasFootfallSource ? ' Quantitative infrared counts confirm a -62% night drop in East Alley alongside +48% spillover onto South Street.' : ''}`
-                    : 'No verified KG links are currently active. Approve leads or adjust your slice focus and ontology first.',
+                        .join('；')}。${hasFootfallSource ? ' 红外客流计数同时证实 21:00 后东巷客流下降 62%、南街外溢上升 48%。' : ''}`
+                    : '当前图谱暂无已激活的核验关联，请先在阶段 01/02 调整切片范围与本体框架。',
                 citedNodeIds: nodes.slice(0, 4).map((n) => n.id),
                 citedEdgeIds: edges.slice(0, 4).map((e) => e.id),
               },
               {
-                heading: '2. Epistemic Boundary',
+                heading: '2. 证据边界说明',
                 takeaway: hasContradictionVerified
-                  ? '#WO-612 conflict verified; safe to cite.'
-                  : 'Unverified dashed leads excluded from this brief.',
+                  ? '工单 #WO-612 矛盾已核验，可直接对外引用。'
+                  : '未核验的虚线线索已自动排除出正式结论。',
                 body: hasContradictionVerified
-                  ? 'The core administrative-vs-field contradiction (#WO-612 vs. Post-Repair Darkness) is human-verified and safe to cite externally.'
-                  : 'Only routine baseline links are cited above. Unverified dashed leads on the graph (such as the #WO-612 contradiction or R-04 fault trigger) were intentionally excluded to prevent unsupported claims.',
+                  ? '行政结单与夜间实测之间的核心矛盾（工单 #WO-612 与修后夜间未亮）已获核验，可作为正式汇报依据。'
+                  : '以上仅引用常规基线关联；图谱中尚待确认的虚线线索（如 #WO-612 矛盾或 R-04 致因）暂未纳入正式断言，以防止过度推断。',
                 citedNodeIds: ['node-wo-612', 'node-blackout'].filter((id) =>
                   nodes.some((n) => n.id === id),
                 ),
                 citedEdgeIds: edges.filter((e) => e.id === 'REL-05' || e.id === 'REL-06').map((e) => e.id),
               },
               {
-                heading: '3. Next Action',
+                heading: '3. 下一步行动建议',
                 takeaway: hasRelayCauseVerified
-                  ? 'Replace R-04 dusk contactor & require night sign-off.'
-                  : 'Judge dashed leads or ingest R-04 photo.',
+                  ? '更换 R-04 光控接触器并增设夜间验收签核。'
+                  : '复核虚线线索或补充 R-04 开箱巡检照片。',
                 body: hasRelayCauseVerified
-                  ? 'Dispatch electrical maintenance specifically for the dusk photoresistor contactor inside Wall Relay Cabinet R-04, and require post-dusk luminance verification before closing tickets.'
-                  : 'Review the remaining dashed lead(s) on the graph above or ingest the daytime R-04 cabinet photo to close the causal loop before distributing this memo.',
+                  ? '建议向电气运维班组派发专项整改单，更换 R-04 壁挂继电箱内老化的光控接触器，并规定此后工单结单前须附带日落后照度复测记录。'
+                  : '建议先在图谱中查看剩余虚线线索，或导入日间 R-04 继电箱开箱巡检照片以闭合故障因果链。',
                 citedNodeIds: ['node-relay-r04', 'node-lamp-07'].filter((id) =>
                   nodes.some((n) => n.id === id),
                 ),
@@ -485,35 +492,35 @@ export const simulatedAgentService: FieldnotesAgentService = {
     if (kind === 'framework') {
       return {
         kind: 'framework',
-        title: 'Nighttime Mobility Research Framework',
-        subtitle: `${nodes.length} verified entities · ${edges.length} verified links · v${schemaVersion}`,
+        title: '夜间出行与照明治理研究框架',
+        subtitle: `${nodes.length} 个实体 · ${edges.length} 条关联 · v${schemaVersion}`,
         generatedAtVersion: schemaVersion,
         groundedNodeCount: nodes.length,
         groundedEdgeCount: edges.length,
         evidenceGaps,
         sections: [
           {
-            heading: '1. Theoretical Constructs',
-            takeaway: `${entityTypes.length} ontology dimensions · ${multiModalNodes.length} cross-modal anchors.`,
+            heading: '1. 核心分析维度',
+            takeaway: `${entityTypes.length} 个本体维度 · ${multiModalNodes.length} 个跨模态锚点实体。`,
             body:
               entityTypes.length > 0
-                ? `Active ontology establishes ${entityTypes.length} structural dimensions (${entityTypes
+                ? `当前本体框架确立了 ${entityTypes.length} 个结构维度（${entityTypes
                     .map((e) => e.name)
-                    .join(', ')}). Cross-modal resolution anchors ${
+                    .join('、')}）。跨模态实体对齐在文档、录音与影像之间锁定了 ${
                     multiModalNodes.length
-                  } shared nodes (${multiModalNodes.map((n) => n.name).join(', ') || 'Lamp #07'}) across documentary, acoustic, and visual evidence.`
-                : 'No ontology entities are currently defined. Discover or apply a lens in Stage 02 to ground constructs.',
+                  } 个共享核心节点（${multiModalNodes.map((n) => n.name).join('、') || '#07 号路灯'}）。`
+                : '当前尚未定义本体实体类型，请在阶段 02 归纳或选择研究透镜。',
             citedNodeIds: nodes.slice(0, 3).map((n) => n.id),
             citedEdgeIds: edges.slice(0, 2).map((e) => e.id),
           },
           {
-            heading: '2. Behavioral Mechanism',
+            heading: '2. 行为与运维脱节机制',
             takeaway: hasContradictionVerified
-              ? 'Daytime closure ≠ night safety → sustained South St detours.'
-              : 'Detours to South St verified · #WO-612 conflict still pending.',
+              ? '日间结单 ≠ 夜间安全 → 推动行人持续绕行南街。'
+              : '南街绕行规律已确认 · #WO-612 矛盾待进一步锁定。',
             body: hasContradictionVerified
-              ? 'Verified KG triples demonstrate an "Administrative Closure vs. Lived Darkness" gap: daytime component swaps (Work Order #WO-612) fail to restore nighttime perceived safety when dusk control loops go untested, sustaining pedestrian detours toward commercial storefront spillover on South Street.'
-              : 'Current verified baseline links confirm nighttime pedestrian rerouting away from East Alley Junction toward South Street alongside logged maintenance on Lamp #07. Note: The dashed contradiction lead between the June 18 patrol audio and #WO-612 is awaiting your call on the graph.',
+              ? '图谱三元组揭示了“行政结单与夜间真实体验脱节”的结构性缺口：工单 #WO-612 在日间更换灯杆电源却未验证黄昏光控回路，导致居民夜间安全感未恢复，人流持续向南街商铺溢光带外溢。'
+              : '当前基线关联证实夜间行人持续避开东巷路口转向南街，同时记录了 #07 号路灯的维修台账；6 月 18 日巡检录音与 #WO-612 之间的矛盾线索尚待在图谱中进一步核验。',
             citedNodeIds: ['node-lin', 'node-east-alley', 'node-south-street'].filter((id) =>
               nodes.some((n) => n.id === id),
             ),
@@ -522,13 +529,13 @@ export const simulatedAgentService: FieldnotesAgentService = {
               .map((e) => e.id),
           },
           {
-            heading: '3. Next Sampling Protocol',
+            heading: '3. 后续田野抽样方案',
             takeaway: hasRelayCauseVerified
-              ? 'Pair post-21:00 lux metering with R-series latch checks.'
-              : 'Approve R-04 causal lead or add inspection photo.',
+              ? '将 21:00 后照度复测与 R 系列继电箱吸合检查绑定。'
+              : '补充 R-04 开箱巡检照片以验证光控接触器故障。',
             body: hasRelayCauseVerified
-              ? 'Because Wall Relay Cabinet R-04 is verified in the KG as triggering the blackout, field sampling should pair post-21:00 lux metering with photoresistor latch diagnostics across all R-series cabinets.'
-              : 'Approve the dashed Wall Relay Cabinet R-04 causal lead on the graph above—or ingest the daytime cabinet inspection photo—to complete the causal mechanism.',
+              ? '由于 R-04 壁挂继电箱已核验为夜间熄灯的上游故障点，后续田野抽样应将 21:00 后路面照度实测与全片区 R 系列继电箱光控触点检测结合执行。'
+              : '建议复核图谱中关于 R-04 壁挂继电箱的虚线因果线索，或导入日间开箱巡检照片以补全技术归因。',
             citedNodeIds: nodes
               .filter((n) => n.id === 'node-lamp-07' || n.id === 'node-relay-r04')
               .map((n) => n.id),
@@ -543,34 +550,34 @@ export const simulatedAgentService: FieldnotesAgentService = {
     if (kind === 'design') {
       return {
         kind: 'design',
-        title: 'Lighting & Maintenance Redesign Brief',
-        subtitle: `${edges.length} verified links · v${schemaVersion}`,
+        title: '照明运维与街区改造设计简报',
+        subtitle: `${edges.length} 条关联 · v${schemaVersion}`,
         generatedAtVersion: schemaVersion,
         groundedNodeCount: nodes.length,
         groundedEdgeCount: edges.length,
         evidenceGaps,
         sections: [
           {
-            heading: 'A · Dusk-Verified Closure',
+            heading: 'A · 夜间实测闭环验收',
             takeaway: hasContradictionVerified
-              ? 'Mandate post-dusk luminance check before closing tickets.'
-              : 'Link #WO-612 sign-off to nighttime lamp confirmation.',
+              ? '工单结单前强制要求日落后点亮与照度复核。'
+              : '将 #WO-612 结单与夜间灯具点亮确认绑定。',
             body: hasContradictionVerified
-              ? 'Replace daytime-only bench sign-off on tickets like #WO-612 with mandatory post-dusk luminaire telemetry or resident QR check-in before a ticket can transition to CLOSED.'
-              : 'Link municipal work-order closure (#WO-612) to nighttime illumination confirmation at Lamp #07 so daytime bench tests cannot mask nocturnal outages.',
+              ? '将 #WO-612 这类仅依赖日间测试台导通即结单的流程，升级为须上传日落后照度遥测或居民扫码复核后方可关闭工单。'
+              : '将市政工单（#WO-612）结单节点与 #07 号路灯夜间点亮确认挂钩，避免日间台架检测掩盖夜间光控失效。',
             citedNodeIds: ['node-wo-612', 'node-lamp-07'].filter((id) =>
               nodes.some((n) => n.id === id),
             ),
             citedEdgeIds: edges.filter((e) => e.id === 'REL-02' || e.id === 'REL-05').map((e) => e.id),
           },
           {
-            heading: 'B · R-04 Contactor Retrofit',
+            heading: 'B · R-04 继电箱光控触点改造',
             takeaway: hasRelayCauseVerified
-              ? 'Retrofit solid-state photo-relay inside Cabinet R-04.'
-              : 'Audit upstream R-04 hardware before swapping pole drivers.',
+              ? '将 R-04 箱内机械触点升级为密封固态光控继电器。'
+              : '在反复更换灯杆电源前优先排查 R-04 上游继电控制回路。',
             body: hasRelayCauseVerified
-              ? 'Verified acoustic & inspection triples isolate Wall Relay Cabinet R-04 dusk contactor chatter as the single point of failure; prioritize sealed solid-state photo-relays at East Alley Junction.'
-              : 'Inspect upstream relay control hardware at East Alley Junction (currently a dashed lead on the graph) rather than repeatedly swapping Lamp #07 internal drivers.',
+              ? '声学与开箱证据共同将单点故障锁定在 R-04 壁挂继电箱的黄昏光控接触器，建议在东巷路口优先替换为密封固态光控继电器。'
+              : '建议优先检查东巷路口上游继电箱控制回路，而非反复更换 #07 号路灯杆内驱动电源。',
             citedNodeIds: ['node-lamp-07', 'node-east-alley', 'node-relay-r04'].filter((id) =>
               nodes.some((n) => n.id === id),
             ),
@@ -579,9 +586,9 @@ export const simulatedAgentService: FieldnotesAgentService = {
               .map((e) => e.id),
           },
           {
-            heading: 'C · South St Wayfinding',
-            takeaway: 'Add low-glare bollards bridging East Alley to South Street.',
-            body: 'Bridge the dark corner threshold between East Alley Junction and South Street commercial spillover with secondary low-glare pedestrian bollards.',
+            heading: 'C · 东巷至南街过渡段补光导视',
+            takeaway: '在暗区转角增设低眩光人行道矮柱灯衔接南街。',
+            body: '在东巷路口暗角与南街商铺溢光带之间增设辅助低眩光人行矮柱灯，消除夜间照度断层与视觉盲区。',
             citedNodeIds: ['node-east-alley', 'node-south-street'].filter((id) =>
               nodes.some((n) => n.id === id),
             ),
@@ -595,37 +602,37 @@ export const simulatedAgentService: FieldnotesAgentService = {
 
     return {
       kind: 'contradictions',
-      title: 'Discrepancy & Blindspot Audit',
-      subtitle: `${edges.length} verified links · v${schemaVersion}`,
+      title: '证据矛盾与调查盲区审计',
+      subtitle: `${edges.length} 条关联 · v${schemaVersion}`,
       generatedAtVersion: schemaVersion,
       groundedNodeCount: nodes.length,
       groundedEdgeCount: edges.length,
       evidenceGaps,
       sections: [
         {
-          heading: '01 · June 12 Log vs. Night Reality',
+          heading: '01 · 6 月 12 日台账 vs. 夜间实地现状',
           takeaway: hasContradictionVerified
-            ? 'CONFIRMED: June 16–18 evidence contradicts #WO-612 closure.'
-            : 'UNVERIFIED LEAD: Approve REL-05 to lock #WO-612 conflict.',
+            ? '已确认冲突：6 月 16–18 日多模态实测直接反驳 #WO-612 结单记录。'
+            : '待核验线索：请确认 REL-05 以在图谱中锁定 #WO-612 冲突。',
           body: hasContradictionVerified
-            ? 'CONFIRMED CONFLICT IN KG: Work Order #WO-612 claims Lamp #07 was repaired June 12, directly contradicted by verified Post-Repair Darkness observed on June 16 (Transcript) and June 18 (MP3 & Night Photo).'
-            : 'UNVERIFIED LEAD: Work Order #WO-612 logs a June 12 fix on Lamp #07, while June 18 field audio reports Post-Repair Darkness. Click Approve on REL-05 (CONTRADICTS) on the graph above to lock this conflict into the KG.',
+            ? '图谱已确认冲突：工单 #WO-612 声称 6 月 12 日已修复 #07 号路灯，但 6 月 16 日访谈与 6 月 18 日巡检录音、夜间实拍均交叉证实修后夜间仍持续未亮。'
+            : '待核验线索：工单 #WO-612 记录 6 月 12 日已修复 #07 号路灯，而 6 月 18 日现场录音报告修后夜间未亮；确认 REL-05 后即可将该冲突锁定进正式图谱。',
           citedNodeIds: ['node-wo-612', 'node-lamp-07', 'node-blackout'].filter((id) =>
             nodes.some((n) => n.id === id),
           ),
           citedEdgeIds: edges.filter((e) => e.id === 'REL-02' || e.id === 'REL-05').map((e) => e.id),
         },
         {
-          heading: '02 · Pending Calls & Scope',
-          takeaway: `${pendingLeads.length} pending ${pendingLeads.length === 1 ? 'lead' : 'leads'} · ${hasFootfallSource ? 'Footfall sensor grounded' : 'Missing corridor volume'}.`,
+          heading: '02 · 待查线索与证据缺口',
+          takeaway: `${pendingLeads.length} 条待核验线索 · ${hasFootfallSource ? '客流传感器数据已接入' : '仍缺街区尺度夜间客流统计'}。`,
           body: `${
             pendingLeads.length > 0
-              ? `There ${pendingLeads.length === 1 ? 'is 1 high-stakes lead' : `are ${pendingLeads.length} high-stakes leads`} waiting for your call on the graph.`
-              : 'All high-stakes leads on the active graph have been adjudicated.'
-          } ${
+              ? `当前图谱仍有 ${pendingLeads.length} 条高价值待查线索等待进一步核验。`
+              : '当前图谱中所有高价值待查线索均已完成研判。'
+          }${
             hasFootfallSource
-              ? 'Corridor-wide pedestrian volume is now grounded via the Footfall Counter PDF (-62% East Alley / +48% South Street).'
-              : 'Resident Lin’s transcript captures individual avoidance, but neighborhood-wide volume still requires adding the Mobility Sensor PDF.'
+              ? ' 夜间红外客流统计 PDF 已提供街区尺度的量化佐证（东巷 -62% / 南街 +48%）。'
+              : ' 居民林女士访谈记录了个体绕行经验，但街区尺度的整体人流变化仍需补充夜间红外客流统计 PDF。'
           }`,
           citedNodeIds: ['node-lin', 'node-east-alley'].filter((id) =>
             nodes.some((n) => n.id === id),
@@ -637,28 +644,29 @@ export const simulatedAgentService: FieldnotesAgentService = {
   },
 
   replyToInvestigator(ctx) {
-    const { prompt, seq, schemaVersion, entityTypes, pendingLeads, verifiedGraph } = ctx;
+    const { prompt, seq, entityTypes, pendingLeads, verifiedGraph } = ctx;
     const lower = prompt.toLowerCase();
 
     if (
       lower.includes('focus') ||
       lower.includes('slice') ||
       lower.includes('tension') ||
-      lower.includes('signal')
+      lower.includes('signal') ||
+      /聚焦|切片|矛盾|张力|线索/.test(prompt)
     ) {
       return {
         replyText:
-          '6 slices isolate the #WO-612 repair tension across PDF, transcript, audio, and photo.',
+          '已定位到跨 PDF、访谈文本、巡检录音、照片与视频的核心矛盾切片，集中对比工单 #WO-612 结单与夜间持续熄灯。',
         actions: [
           {
             id: `ACT-${seq}-1`,
-            label: 'Focus 6 Tension Slices',
+            label: '聚焦矛盾切片',
             actionType: 'focus_theme',
             payload: 'contradiction',
           },
           {
             id: `ACT-${seq}-2`,
-            label: 'Open MP3 Click (SLC-06)',
+            label: '查看录音异响 (SLC-06)',
             actionType: 'inspect_slice',
             payload: 'SLC-06',
           },
@@ -672,27 +680,28 @@ export const simulatedAgentService: FieldnotesAgentService = {
       lower.includes('lens') ||
       lower.includes('angle') ||
       lower.includes('idea') ||
-      lower.includes('start')
+      lower.includes('start') ||
+      /本体|透镜|视角|对比|框架/.test(prompt)
     ) {
       return {
         replyText:
-          'Compare Socio-Technical (full behavior + maintenance), Safety & Perception (pedestrian routing & lighting), and Maintenance Chain (hardware & ticket audit).',
+          '你可以在三种分析视角间随时切换对比：社会技术综合视角（行为+运维全貌）、安全与感知视角（行人绕行与照度反差）、运维故障链视角（硬件与工单审计）。',
         actions: [
           {
             id: `ACT-${seq}-1`,
-            label: 'Socio-Technical',
+            label: '社会技术视角',
             actionType: 'apply_lens',
             payload: 'balanced' satisfies OntologyLensId,
           },
           {
             id: `ACT-${seq}-2`,
-            label: 'Safety & Perception',
+            label: '安全与感知',
             actionType: 'apply_lens',
             payload: 'safety' satisfies OntologyLensId,
           },
           {
             id: `ACT-${seq}-3`,
-            label: 'Maintenance Chain',
+            label: '运维故障链',
             actionType: 'apply_lens',
             payload: 'audit' satisfies OntologyLensId,
           },
@@ -706,21 +715,22 @@ export const simulatedAgentService: FieldnotesAgentService = {
       lower.includes('why') ||
       lower.includes('dark') ||
       lower.includes('relay') ||
-      lower.includes('r-04')
+      lower.includes('r-04') ||
+      /为什么|不亮|熄灯|继电|录音/.test(prompt)
     ) {
       return {
         replyText:
-          'Maintenance Log p.2 skips testing R-04 dusk switching (SLC-02), while Patrol Audio at 00:15–00:29 records R-04 clicking without latching (SLC-06).',
+          '维修日志第 2 页脚注显示日间维修跳过了 R-04 夜间吸合测试（SLC-02），而巡检录音 00:15–00:29 录下了 R-04 每 10 秒空跳却未吸合的咔嗒声（SLC-06）。',
         actions: [
           {
             id: `ACT-${seq}-1`,
-            label: 'Inspect on Graph',
+            label: '在知识图谱查看',
             actionType: 'goto_stage',
             payload: 'studio',
           },
           {
             id: `ACT-${seq}-2`,
-            label: 'Draft Tensions Brief',
+            label: '起草矛盾审计简报',
             actionType: 'generate_artifact',
             payload: 'contradictions',
           },
@@ -732,21 +742,22 @@ export const simulatedAgentService: FieldnotesAgentService = {
       lower.includes('missing') ||
       lower.includes('gap') ||
       lower.includes('blindspot') ||
-      lower.includes('next')
+      lower.includes('next') ||
+      /缺口|盲区|缺少|下一步|补充/.test(prompt)
     ) {
       return {
         replyText:
-          'Two field gaps stand out: interior R-04 hardware proof and corridor-wide night footfall counts.',
+          '目前最突出的两项证据缺口是：R-04 继电箱内部硬件开箱照片，以及街区尺度的夜间红外客流统计数据。',
         actions: [
           {
             id: `ACT-${seq}-1`,
-            label: '+ R-04 Inspection Photo',
+            label: '+ R-04 继电箱巡检照片',
             actionType: 'open_add_source',
             payload: 'PRESET-IMG-RELAY',
           },
           {
             id: `ACT-${seq}-2`,
-            label: '+ Footfall Counter PDF',
+            label: '+ 夜间红外客流统计 PDF',
             actionType: 'open_add_source',
             payload: 'PRESET-PDF-SENSOR',
           },
@@ -755,17 +766,17 @@ export const simulatedAgentService: FieldnotesAgentService = {
     }
 
     return {
-      replyText: `Active graph maps ${verifiedGraph.nodes.length} entities and ${verifiedGraph.edges.length + pendingLeads.length} links (${entityTypes.length} ontology types). Ask me to explore another lens or draft a grounded brief.`,
+      replyText: `当前知识图谱已映射 ${verifiedGraph.nodes.length} 个实体与 ${verifiedGraph.edges.length + pendingLeads.length} 条关联（基于 ${entityTypes.length} 类本体实体）。你可以让我切换分析透镜，或直接基于图谱起草研究简报。`,
       actions: [
         {
           id: `ACT-${seq}-1`,
-          label: 'Open Graph',
+          label: '打开知识图谱',
           actionType: 'goto_stage',
           payload: 'studio',
         },
         {
           id: `ACT-${seq}-2`,
-          label: 'Draft Research Framework',
+          label: '生成研究框架',
           actionType: 'generate_artifact',
           payload: 'framework',
         },

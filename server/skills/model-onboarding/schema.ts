@@ -74,6 +74,7 @@ export const ProviderKindSchema = z.enum([
   'vertex_adc',
   'openai_compatible',
   'codex_cli',
+  'antigravity_acp',
 ]);
 
 export const ModelOnboardingActionSchema = z.enum([
@@ -189,6 +190,17 @@ export const CodexCliStatusSchema = z.object({
   loginHint: z.string(),
 });
 
+export const AntigravityAcpStatusSchema = z.object({
+  installed: z.boolean(),
+  acpSupported: z.boolean(),
+  loggedIn: z.boolean(),
+  authMode: z.enum(['antigravity_acp', 'none', 'unknown']).optional(),
+  versionText: z.string().optional(),
+  statusText: z.string(),
+  eligibleSlots: z.array(TaskModelSlotSchema),
+  loginHint: z.string().optional(),
+});
+
 export const GoogleComplianceNoticeSchema = z.object({
   headline: z.string(),
   summary: z.string(),
@@ -207,6 +219,7 @@ export const ModelOnboardingStatusSchema = z.object({
   }),
   providers: z.array(ProviderProfileDTOSchema),
   codexCli: CodexCliStatusSchema,
+  antigravityAcp: AntigravityAcpStatusSchema.optional(),
   envDetected: z.object({
     geminiApiKey: z.boolean(),
     openaiApiKey: z.boolean(),

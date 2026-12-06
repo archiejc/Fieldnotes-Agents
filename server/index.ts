@@ -2,15 +2,18 @@ import 'dotenv/config';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createApp, formatSafePrimitive } from './app';
+import { resolveServerListenOptions } from './listenOptions';
 
 async function main(): Promise<void> {
-  const host = process.env.HOST?.trim() || '0.0.0.0';
-  const rawPort = process.env.PORT?.trim() || '3000';
-  const parsedPort = Number(rawPort);
-
-  if (!/^\d+$/.test(rawPort) || !Number.isInteger(parsedPort) || parsedPort > 65535) {
+  let host: string;
+  let parsedPort: number;
+  try {
+    const listen = resolveServerListenOptions(process.env, process.argv.slice(2));
+    host = listen.host;
+    parsedPort = listen.port;
+  } catch (err) {
     process.stderr.write(
-      `[fieldnotes-server] Invalid PORT="${String(rawPort)}". Expected integer 0..65535.\n`,
+      `[fieldnotes-server] ${err instanceof Error ? err.message : formatSafePrimitive(err)}\n`,
     );
     process.exit(1);
   }

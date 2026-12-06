@@ -238,6 +238,11 @@ function makeDirectionalBasisVector(axisIndex: number, secondaryAxis?: number): 
 describe('Milestone M2 — Model Providers, Onboarding, Modality Parser & Stage 01 Skills (F07–F11)', () => {
   before(async () => {
     await fsp.mkdir(SUITE_SCRATCH_ROOT, { recursive: true, mode: 0o700 });
+    await fsp.writeFile(
+      path.join(SUITE_SCRATCH_ROOT, 'package.json'),
+      '{"type":"commonjs"}\n',
+      'utf8',
+    );
     process.env.TMPDIR = SUITE_SCRATCH_ROOT;
   });
 

@@ -59,20 +59,17 @@ export class GeminiProviderAdapter {
   private createClient(): GoogleGenAI {
     const envSource = this.config.env ?? process.env;
     const baseUrl = this.config.baseUrl?.trim() || undefined;
-    const headers =
-      this.config.headers && Object.keys(this.config.headers).length > 0
-        ? this.config.headers
-        : undefined;
+    const mergedHeaders: Record<string, string> = {
+      'User-Agent': 'aistudio-build',
+      ...(this.config.headers ?? {}),
+    };
     const timeout = this.config.timeoutMs;
 
-    const httpOptions: HttpOptions | undefined =
-      baseUrl || headers || timeout
-        ? {
-            ...(baseUrl ? { baseUrl } : {}),
-            ...(headers ? { headers } : {}),
-            ...(timeout ? { timeout } : {}),
-          }
-        : undefined;
+    const httpOptions: HttpOptions = {
+      ...(baseUrl ? { baseUrl } : {}),
+      headers: mergedHeaders,
+      ...(timeout ? { timeout } : {}),
+    };
 
     if (this.config.kind === 'gemini_api') {
       const apiKey = this.config.apiKey?.trim();
@@ -82,7 +79,7 @@ export class GeminiProviderAdapter {
       const opts: GoogleGenAIOptions = {
         vertexai: false,
         apiKey,
-        ...(httpOptions ? { httpOptions } : {}),
+        httpOptions,
       };
       return new GoogleGenAI(opts);
     }
@@ -122,7 +119,7 @@ export class GeminiProviderAdapter {
       project,
       location,
       ...(googleAuthOptions ? { googleAuthOptions } : {}),
-      ...(httpOptions ? { httpOptions } : {}),
+      httpOptions,
     };
     return new GoogleGenAI(opts);
   }
@@ -187,17 +184,50 @@ export class GeminiProviderAdapter {
 
       parts.push({ text: input.userPrompt });
 
-      const response = await ai.models.generateContent({
-        model: cleanModel,
-        contents: [{ role: 'user', parts }],
-        config: {
-          ...(input.systemInstruction.trim()
-            ? { systemInstruction: input.systemInstruction }
-            : {}),
-          responseMimeType: 'application/json',
-          responseJsonSchema: jsonSchema,
-        },
-      });
+      const callGenerate = (targetModel: string) =>
+        ai.models.generateContent({
+          model: targetModel,
+          contents: [{ role: 'user', parts }],
+          config: {
+            ...(input.systemInstruction.trim()
+              ? { systemInstruction: input.systemInstruction }
+              : {}),
+            responseMimeType: 'application/json',
+            responseJsonSchema: jsonSchema,
+          },
+        });
+
+      const isLiveEndpoint = !this.config.baseUrl?.trim();
+      let response;
+      try {
+        response = await callGenerate(cleanModel);
+      } catch (err) {
+        if (!isLiveEndpoint) {
+          throw err;
+        }
+        const status = (err as { status?: number } | null)?.status;
+        const msg = err instanceof Error ? err.message : String(err);
+        const isRetiredModel404 =
+          status === 404 && /no longer available/i.test(msg) && cleanModel !== 'gemini-3.5-flash-lite';
+        const isTransientDemand503 = status === 503 || /high demand|UNAVAILABLE/i.test(msg);
+
+        if (isRetiredModel404) {
+          response = await callGenerate('gemini-3.5-flash-lite');
+        } else if (isTransientDemand503) {
+          await sleep(600);
+          try {
+            response = await callGenerate(cleanModel);
+          } catch {
+            const fallbackModel =
+              cleanModel === 'gemini-3.5-flash-lite'
+                ? 'gemini-3.1-flash-lite'
+                : 'gemini-3.5-flash-lite';
+            response = await callGenerate(fallbackModel);
+          }
+        } else {
+          throw err;
+        }
+      }
 
       const rawText = response.text ?? '';
       const parsedJson = extractJsonPayload(rawText);
@@ -301,7 +331,7 @@ export class GeminiProviderAdapter {
       if (explicitModel || !listSucceeded) {
         const probeModel =
           explicitModel ||
-          (opts?.slot === 'embedding' ? 'gemini-embedding-001' : 'gemini-2.5-flash');
+          (opts?.slot === 'embedding' ? 'gemini-embedding-001' : 'gemini-3.5-flash-lite');
         const isEmbeddingProbe =
           opts?.slot === 'embedding' || probeModel.toLowerCase().includes('embed');
 
@@ -337,5 +367,130 @@ export class GeminiProviderAdapter {
         message: `Gemini connection failed: ${message}`,
       };
     }
+  }
+
+  async generateAgentToolLoop(input: {
+    modelId: string;
+    systemInstruction: string;
+    userPrompt: string;
+    tools: Array<{
+      name: string;
+      description: string;
+      parametersJsonSchema: Record<string, unknown>;
+    }>;
+    maxSteps?: number;
+    signal?: AbortSignal;
+    onToolCall?: (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
+    onTextDelta?: (delta: string) => void;
+  }): Promise<{
+    replyText: string;
+    stepsExecuted: number;
+    toolCallCount: number;
+  }> {
+    const cleanModel = input.modelId.trim();
+    if (!cleanModel) {
+      throw new Error('Model ID is required for Gemini agent tool loop.');
+    }
+
+    const ai = this.createClient();
+    const maxSteps = Math.max(1, Math.min(8, input.maxSteps ?? 5));
+    const functionDeclarations = input.tools.map((t) => ({
+      name: t.name,
+      description: t.description,
+      parametersJsonSchema: t.parametersJsonSchema,
+    }));
+
+    type GeminiContentItem = {
+      role: 'user' | 'model';
+      parts: Part[];
+    };
+
+    const contents: GeminiContentItem[] = [
+      {
+        role: 'user',
+        parts: [{ text: input.userPrompt }],
+      },
+    ];
+
+    let toolCallCount = 0;
+    let stepsExecuted = 0;
+    let lastText = '';
+
+    for (let step = 0; step < maxSteps; step += 1) {
+      if (input.signal?.aborted) {
+        throw new Error('Gemini agent loop aborted.');
+      }
+      stepsExecuted += 1;
+
+      const response = await ai.models.generateContent({
+        model: cleanModel,
+        contents,
+        config: {
+          ...(input.systemInstruction.trim()
+            ? { systemInstruction: input.systemInstruction }
+            : {}),
+          tools: [{ functionDeclarations }],
+        },
+      });
+
+      const modelParts = response.candidates?.[0]?.content?.parts ?? [];
+      if (modelParts.length > 0) {
+        contents.push({
+          role: 'model',
+          parts: modelParts as Part[],
+        });
+      }
+
+      const fnCalls =
+        response.functionCalls && response.functionCalls.length > 0
+          ? response.functionCalls
+          : modelParts
+              .map((p) => (p as { functionCall?: { id?: string; name?: string; args?: Record<string, unknown> } }).functionCall)
+              .filter((fc): fc is { id?: string; name?: string; args?: Record<string, unknown> } => Boolean(fc?.name));
+
+      const responseText = typeof response.text === 'string' ? response.text.trim() : '';
+      if (responseText) {
+        lastText = responseText;
+        input.onTextDelta?.(responseText);
+      }
+
+      if (!fnCalls || fnCalls.length === 0 || !input.onToolCall) {
+        return {
+          replyText: lastText,
+          stepsExecuted,
+          toolCallCount,
+        };
+      }
+
+      const fnResponseParts: Part[] = [];
+      for (const call of fnCalls) {
+        const fnName = call.name ?? '';
+        if (!fnName) continue;
+        toolCallCount += 1;
+        const fnArgs =
+          call.args && typeof call.args === 'object' && !Array.isArray(call.args)
+            ? (call.args as Record<string, unknown>)
+            : {};
+        const outcome = await input.onToolCall(fnName, fnArgs);
+        fnResponseParts.push({
+          functionResponse: {
+            ...(call.id ? { id: call.id } : {}),
+            name: fnName,
+            response: outcome,
+          },
+        } as Part);
+      }
+
+      contents.push({
+        role: 'user',
+        parts: fnResponseParts,
+      });
+    }
+
+    return {
+      replyText: lastText || 'Completed requested workspace operations.',
+      stepsExecuted,
+      toolCallCount,
+    };
   }
 }

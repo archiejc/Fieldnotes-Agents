@@ -76,6 +76,13 @@ import {
   resolveGraphNodeCoords,
 } from '../GraphStudioStage';
 import { AgentRail } from '../AgentRail';
+import { PluginConnectModal } from '../PluginConnectModal';
+import { LocaleProvider } from '../../domain/i18n';
+import {
+  localizeProjectsForLocale,
+  localizeStudioStateForLocale,
+  toCanonicalCase04SignalId,
+} from '../../domain/case04En';
 import App, {
   computeMonotonicSeq,
   mintUniqueMessageId,
@@ -715,16 +722,16 @@ describe('Suite 2 — TopNav.tsx Project Capsule & Zero Settings Gear Invariant'
     assert.match(htmlMulti, /FieldNotes/);
     assert.match(htmlMulti, /data-testid="project-switcher-trigger"/);
     assert.match(htmlMulti, /data-testid="project-switcher-menu"/);
-    assert.match(htmlMulti, /East Alley Nighttime Mobility/);
+    assert.match(htmlMulti, /案例 #04 · 东巷夜间出行与照明审计/);
     assert.match(htmlMulti, /Metro Exit Wayfinding Study/);
     assert.match(htmlMulti, /data-testid="new-project-input"/);
     assert.match(htmlMulti, /data-testid="project-export-btn"/);
     assert.match(htmlMulti, /data-testid="project-delete-proj-metro-night"/);
 
-    // 3-stage navigation preserved
-    assert.match(htmlMulti, /Curate/);
-    assert.match(htmlMulti, /Ontology/);
-    assert.match(htmlMulti, /Graph/);
+    // 3-stage navigation preserved (Stage 01 renamed to 线索整理)
+    assert.match(htmlMulti, /线索整理/);
+    assert.match(htmlMulti, /本体框架/);
+    assert.match(htmlMulti, /知识图谱/);
 
     // HARD INVARIANT: ZERO settings gear icon / global settings button
     assert.equal(
@@ -772,13 +779,13 @@ describe('Suite 3 — SidekickModelSetupCard.tsx Compliance & 4-Slot Guardrails'
     ]) {
       assert.match(html, new RegExp(`data-testid="model-slot-${slot}"`));
     }
-    assert.match(html, /Slot required: multimodal_ingest/);
+    assert.match(html, /需配置槽位：.*multimodal_ingest/);
 
     // Channel 1: Google Clause 6 `agy` OAuth compliance warning + compliant paths
     assert.match(html, /data-testid="google-agy-compliance-warning"/);
     assert.match(html, /agy/);
     assert.match(html, /Clause 6/i);
-    assert.match(html, /account suspension/i);
+    assert.match(html, /account suspension|封禁|封号/i);
     assert.match(html, /Google AI Studio API Key/);
     assert.match(html, /Vertex AI ADC/);
     assert.match(html, /Google Cloud Credits/);
@@ -804,7 +811,7 @@ describe('Suite 3 — SidekickModelSetupCard.tsx Compliance & 4-Slot Guardrails'
     // Also verify codex_cli <option> is disabled inside multimodal_ingest & embedding <select>
     assert.match(
       html,
-      /<option value="prov-codex" disabled="">Local Codex CLI \(Disabled · text-only\)<\/option>/,
+      /<option value="prov-codex" disabled="">Local Codex CLI（不可用 · 仅限文本）<\/option>/,
     );
 
     // Channel 3: OpenAI-Compatible baseURL + Test Connection button
@@ -859,7 +866,7 @@ describe('Suite 4 — AddSourceModal.tsx Multimodal Upload & Preset Gating', () 
       /accept="\.pdf,\.mp3,\.wav,\.m4a,\.jpg,\.jpeg,\.png,\.webp,\.mp4,\.mov,\.txt,\.md"/,
     );
     assert.match(htmlCase04, /data-testid="stage01-slicing-progress"/);
-    assert.match(htmlCase04, /Curate-First gate/);
+    assert.match(htmlCase04, /先整理后建构/);
 
     const htmlCustomProj = renderToStaticMarkup(
       React.createElement(AddSourceModal, {
@@ -908,12 +915,12 @@ describe('Suite 5 — SliceDistributionChart & SourcesStage Dynamic Themes & Anc
       }),
     );
 
-    assert.match(html, /Repair vs\. Darkness/);
-    assert.match(html, /June 12 fix claim vs\. June 16–18 night outage/);
-    assert.match(html, /Nighttime Detours/);
-    assert.match(html, /Pedestrian avoidance &amp; South Street detours/);
-    assert.match(html, /Relay &amp; Hardware/);
-    assert.match(html, /Lamp #07 &amp; Wall Relay R-04 physical state/);
+    assert.match(html, /报修与熄灯矛盾/);
+    assert.match(html, /工单 #WO-612 记录 6 月 12 日已修复结单；6 月 16–18 日现场实测仍持续漆黑。/);
+    assert.match(html, /夜间绕行轨迹/);
+    assert.match(html, /居民在 21:00 后主动避开东巷路口，人流明显外溢至南街商铺溢光段。/);
+    assert.match(html, /继电器与硬件状态/);
+    assert.match(html, /R-04 光控继电器仅间歇咔嗒作响却未吸合；日间维修未执行夜间通电复检。/);
   });
 
   it('5.2 renders custom projectThemes, structured markdownTable/latex anchors, uploaded audio/photo mediaUrl, and blobless fallback', () => {
@@ -1069,16 +1076,15 @@ describe('Suite 6 — OntologyStage.tsx Cold-Start Card & Dynamic Lenses (F19)',
       }),
     );
 
-    assert.match(html, /已就绪 8 条聚焦切片/);
+    assert.match(html, /已就绪 8 \/ 10 条聚焦切片/);
     assert.match(html, /从聚焦切片归纳研究透镜/);
-    assert.match(html, /Induce Research Lenses from Focused Slices/);
     assert.equal(
       /<button[^>]*data-testid="induce-lenses-btn"[^>]*\sdisabled(?:=""|\s|>)/.test(
         html,
       ),
       false,
     );
-    assert.match(html, /Pending Induction/);
+    assert.match(html, /待归纳透镜/);
   });
 
   it('6.2 disables induction CTA and renders Curate-First guardrail when focusedSliceCount === 0', () => {
@@ -1324,7 +1330,7 @@ describe('Suite 7 — GraphStudioStage.tsx Server Coordinates, Epistemic Edges &
     assert.match(html, /<rect x="219" y="193"/);
 
     // Aliases rendered in Evidence Dossier
-    assert.match(html, /Also referenced as: Pole #07, Luminaire #07/);
+    assert.match(html, /别名：Pole #07、Luminaire #07/);
 
     // REL-05 promoted to observed -> NO stroke-dasharray inside its <g> group
     const rel05Match = html.match(
@@ -1484,7 +1490,7 @@ describe('Suite 8 — AgentRail.tsx & App.tsx Inline Setup, SSE Progress & Versi
     // Live SSE progress, active skill badge, and token_delta streaming text
     assert.match(html, /epistemic-auditor/);
     assert.match(html, /Found conflict between #WO-612 and June 18 audio/);
-    assert.match(html, /Updated · Added 1 hypothesis edge/);
+    assert.match(html, /已更新 · Added 1 hypothesis edge/);
 
     // Versioned deliverable v1/v2 selector + server Markdown link + section Rewrite
     assert.match(html, /data-testid="deliverable-version-v1"/);
@@ -1498,7 +1504,7 @@ describe('Suite 8 — AgentRail.tsx & App.tsx Inline Setup, SSE Progress & Versi
     // Full <App /> SSR render succeeds with zero window/document crashes
     const appHtml = renderToStaticMarkup(React.createElement(App));
     assert.match(appHtml, /FieldNotes/);
-    assert.match(appHtml, /Curate/);
+    assert.match(appHtml, /线索整理/);
   });
 });
 
@@ -2242,7 +2248,7 @@ describe('Suite 10 — Round 2 Adversarial Edge-Case Regressions', () => {
     assert.deepEqual(tdCells, ['a | b', 'norm |x| = 1']);
     assert.match(
       sourcesHtml,
-      /<button[^>]*aria-pressed="true"[^>]*aria-label="Filter by theme Harmonic Norm:/,
+      /<button[^>]*aria-pressed="true"[^>]*aria-label="按主题“Harmonic Norm”筛选：/,
     );
 
     // Direct SliceDistributionChart render with activeViewTheme = theme.id ('theme-uuid-99')
@@ -2272,7 +2278,7 @@ describe('Suite 10 — Round 2 Adversarial Edge-Case Regressions', () => {
     );
     assert.match(
       chartHtml,
-      /<button[^>]*aria-pressed="true"[^>]*aria-label="Filter by theme Harmonic Norm:/,
+      /<button[^>]*aria-pressed="true"[^>]*aria-label="按主题“Harmonic Norm”筛选：/,
     );
   });
 });
@@ -2447,8 +2453,8 @@ describe('Suite 11 — Round 3 Precision Remediations', () => {
       1,
       'Must render strictly 1 SidekickModelSetupCard even when two setup messages share id="MSG-2"',
     );
-    assert.match(railOpenHtml, /Configure Model Slots · 配置模型/);
-    assert.match(railOpenHtml, /Slot required: multimodal_ingest/);
+    assert.match(railOpenHtml, /模型设置/);
+    assert.match(railOpenHtml, /需配置槽位：.*multimodal_ingest/);
 
     const railClosedHtml = renderToStaticMarkup(
       React.createElement(AgentRail, {
@@ -3043,3 +3049,259 @@ describe('Suite 11 — Round 3 Precision Remediations', () => {
     assert.match(graphHtml, /<img[^>]+src="\/assets\/east-alley-lamp07\.jpg"/);
   });
 });
+
+// ============================================================================
+// Suite 16: Bilingual (zh / en) Switcher & Stage 01 线索整理 Localization
+// ============================================================================
+describe('Suite 16 — Bilingual (zh / en) Switcher & Stage 01 线索整理 Localization', () => {
+  it('16.1 renders 线索整理 in Chinese default and Data Curation / Ontology / Knowledge Graph in English while preserving hard UI invariants', () => {
+    const initial = createInitialStudioState();
+    const case04Project: ProjectSummary = {
+      id: CASE_04_PROJECT_ID,
+      title: CASE_DOSSIER_TITLE,
+      description: 'Seed project',
+      caseDossierTitle: CASE_DOSSIER_TITLE,
+      isCase04Seed: true,
+      isActive: true,
+      activeStage: 'sources',
+      sourceCount: initial.sources.length,
+      sliceCount: initial.slices.length,
+      nodeCount: 7,
+      edgeCount: 6,
+      createdAt: '2026-06-18T00:00:00Z',
+      updatedAt: '2026-06-18T00:00:00Z',
+    };
+
+    // Default Chinese (`zh`) TopNav & SourcesStage
+    const zhNavHtml = renderToStaticMarkup(
+      React.createElement(TopNav, {
+        stage: 'sources',
+        onSelectStage: noop,
+        onOpenAddSource: noop,
+        onOpenPluginConnect: noop,
+        projects: [case04Project],
+        activeProjectId: CASE_04_PROJECT_ID,
+      }),
+    );
+    assert.match(zhNavHtml, /data-testid="language-toggle-btn"/);
+    assert.match(zhNavHtml, /线索整理/);
+    assert.equal(/切片整理/.test(zhNavHtml), false);
+
+    // English (`en`) TopNav, SourcesStage, OntologyStage, GraphStudioStage, PluginConnectModal, SidekickModelSetupCard
+    const enProjects = localizeProjectsForLocale([case04Project], 'en');
+    const enState = localizeStudioStateForLocale(initial, 'en');
+    const enGraph = deriveKnowledgeGraph(enState, true);
+
+    const enNavHtml = renderToStaticMarkup(
+      React.createElement(
+        LocaleProvider,
+        { locale: 'en', setLocale: noop },
+        React.createElement(TopNav, {
+          stage: 'sources',
+          onSelectStage: noop,
+          onOpenAddSource: noop,
+          onOpenPluginConnect: noop,
+          projects: enProjects,
+          activeProjectId: CASE_04_PROJECT_ID,
+          defaultProjectMenuOpen: true,
+        }),
+      ),
+    );
+    assert.match(enNavHtml, /Data Curation/);
+    assert.match(enNavHtml, /Ontology/);
+    assert.match(enNavHtml, /Knowledge Graph/);
+    assert.match(enNavHtml, /AI Connect/);
+    assert.match(enNavHtml, /Add Source/);
+    assert.match(
+      enNavHtml,
+      /Case #04 · East Alley Nighttime Mobility &amp; Lighting Audit/,
+    );
+    // Preserve TopNav zero-settings invariant in English too
+    assert.equal(
+      /settings|gear|lucide-settings|lucide-cog|lucide-sliders|设置齿轮|全局设置/i.test(
+        enNavHtml,
+      ),
+      false,
+    );
+
+    const enSourcesHtml = renderToStaticMarkup(
+      React.createElement(
+        LocaleProvider,
+        { locale: 'en', setLocale: noop },
+        React.createElement(SourcesStage, {
+          projectId: CASE_04_PROJECT_ID,
+          sources: enState.sources,
+          slices: enState.slices,
+          projectThemes: enState.projectThemes,
+          highlightedSliceId: enState.highlightedSliceId,
+          sourceFilterId: null,
+          modalityFilter: null,
+          signalFilterId: null,
+          activeSliceTheme: 'all',
+          onUpdateFilters: noop,
+          onResetFilters: noop,
+        }),
+      ),
+    );
+    assert.match(enSourcesHtml, /Data Curation/);
+    assert.match(enSourcesHtml, /Themes/);
+    assert.match(enSourcesHtml, /High-Frequency Cues/);
+    assert.match(enSourcesHtml, /Streetlamp #07/);
+
+    const enOntologyHtml = renderToStaticMarkup(
+      React.createElement(
+        LocaleProvider,
+        { locale: 'en', setLocale: noop },
+        React.createElement(OntologyStage, {
+          coldStart: false,
+          activeLens: 'balanced',
+          isCase04Seed: true,
+          activeSliceTheme: 'all',
+          projectThemes: enState.projectThemes,
+          focusedSliceCount: enState.slices.filter((s) => s.focused).length,
+          totalSliceCount: enState.slices.length,
+          sources: enState.sources,
+          slices: enState.slices,
+          entityTypes: enState.entityTypes,
+          relationTypes: enState.relationTypes,
+          previewGraph: enGraph,
+          onApplyLens: noop,
+          onGotoCurate: noop,
+        }),
+      ),
+    );
+    assert.match(enOntologyHtml, /Ontology/);
+    assert.match(enOntologyHtml, /Entities/);
+    assert.match(enOntologyHtml, /Relations/);
+    assert.match(enOntologyHtml, /East Alley Corner/);
+
+    const enOntologyColdHtml = renderToStaticMarkup(
+      React.createElement(
+        LocaleProvider,
+        { locale: 'en', setLocale: noop },
+        React.createElement(OntologyStage, {
+          coldStart: true,
+          activeLens: 'balanced',
+          isCase04Seed: false,
+          activeSliceTheme: 'all',
+          focusedSliceCount: 0,
+          totalSliceCount: 0,
+          sources: [],
+          slices: [],
+          entityTypes: [],
+          relationTypes: [],
+          previewGraph: { nodes: [], edges: [] },
+          onApplyLens: noop,
+          onGotoCurate: noop,
+        }),
+      ),
+    );
+    assert.match(enOntologyColdHtml, /01 Data Curation/);
+
+    const enGraphHtml = renderToStaticMarkup(
+      React.createElement(
+        LocaleProvider,
+        { locale: 'en', setLocale: noop },
+        React.createElement(GraphStudioStage, {
+          projectId: CASE_04_PROJECT_ID,
+          graph: enGraph,
+          sources: enState.sources,
+          slices: enState.slices,
+          selectedItemId: enGraph.nodes[0]?.id ?? null,
+          canvasFilter: null,
+          exportTitle: enState.generatedArtifact?.title ?? 'Case #04 Dossier',
+          exportMarkdown: '# Export',
+          onSelectGraphItem: noop,
+          onChangeCanvasFilter: noop,
+        }),
+      ),
+    );
+    assert.match(enGraphHtml, /Knowledge Graph/);
+    assert.match(enGraphHtml, /Copy MD/);
+    const buttonTags = enGraphHtml.match(/<button\b[^>]*>[\s\S]*?<\/button>/gi) ?? [];
+    for (const btn of buttonTags) {
+      assert.equal(
+        /\b(approve|accept|reject|verify|dismiss|promote)\b|采信|批准|驳回|拒绝/i.test(
+          btn,
+        ),
+        false,
+      );
+    }
+
+    const enModalHtml = renderToStaticMarkup(
+      React.createElement(
+        LocaleProvider,
+        { locale: 'en', setLocale: noop },
+        React.createElement(PluginConnectModal, {
+          open: true,
+          onClose: noop,
+        }),
+      ),
+    );
+    assert.match(enModalHtml, /AI Engine &amp; Agent Setup/);
+    assert.match(enModalHtml, /One-Click Agent/);
+    assert.match(enModalHtml, /Model API/);
+
+    const enSetupCardHtml = renderToStaticMarkup(
+      React.createElement(
+        LocaleProvider,
+        { locale: 'en', setLocale: noop },
+        React.createElement(SidekickModelSetupCard, {
+          modelStatus: buildMockModelStatus(),
+          requiredSlot: 'multimodal_ingest',
+        }),
+      ),
+    );
+    assert.match(enSetupCardHtml, /Model Setup/);
+    assert.match(enSetupCardHtml, /Required slot:.*multimodal_ingest/);
+    assert.match(enSetupCardHtml, /Clause 6/);
+    assert.match(enSetupCardHtml, /account suspension/i);
+  });
+
+  it('16.2 projects Case #04 seed data into English non-mutatingly while preserving user edits and custom workspaces', () => {
+    const base = createInitialStudioState();
+    const userEdited: typeof base = {
+      ...base,
+      slices: base.slices.map((sl, idx) =>
+        idx === 0 ? { ...sl, headline: 'User Custom Note on Lamp 07' } : sl,
+      ),
+      sources: base.sources.map((src, idx) =>
+        idx === 0 ? { ...slOrSrcTitle(src), title: 'Custom Uploaded Survey PDF' } : src,
+      ),
+    };
+
+    function slOrSrcTitle<T>(item: T): T {
+      return item;
+    }
+
+    const projected = localizeStudioStateForLocale(userEdited, 'en');
+    // Unmodified base remains Chinese
+    assert.match(base.projectTitle ?? '', /东巷/);
+    // User-edited items are preserved verbatim
+    assert.equal(projected.slices[0]!.headline, 'User Custom Note on Lamp 07');
+    assert.equal(projected.sources[0]!.title, 'Custom Uploaded Survey PDF');
+    // Unmodified seed items are translated to English
+    assert.notEqual(projected.slices[1]!.headline, base.slices[1]!.headline);
+    assert.equal(
+      projected.projectTitle,
+      'Case #04 · East Alley Nighttime Mobility & Lighting Audit',
+    );
+
+    // Custom non-seed project is untouched
+    const customWorkspace = {
+      ...base,
+      projectId: 'proj-custom-user',
+      projectTitle: '胡同便民商业调研',
+      isCase04Seed: false,
+    };
+    const projectedCustom = localizeStudioStateForLocale(customWorkspace, 'en');
+    assert.equal(projectedCustom.projectTitle, '胡同便民商业调研');
+
+    // Canonical signal round-trip (both slugified IDs and raw labels)
+    assert.equal(toCanonicalCase04SignalId('Streetlamp #07'), '#07 号路灯');
+    assert.equal(toCanonicalCase04SignalId('sig-streetlamp-07'), 'sig-07-号路灯');
+    assert.equal(toCanonicalCase04SignalId('Work Order #WO-612'), '工单 #WO-612');
+  });
+});
+
+

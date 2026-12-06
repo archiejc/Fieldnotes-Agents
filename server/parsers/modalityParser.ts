@@ -8,6 +8,9 @@ import {
   ModelNotConfiguredError,
   type ModelRouterInterface,
 } from '../skills/types';
+import { PPStructureV3DocumentParser } from './ppStructureV3Parser';
+
+export { PPStructureV3DocumentParser };
 
 export interface ModalityParseInput {
   projectId: string;
@@ -1100,10 +1103,11 @@ export class ModalityParserRegistry implements ModalityParserAdapter {
 
 export function createDefaultModalityParser(): ModalityParserRegistry {
   const registry = new ModalityParserRegistry();
-  // Register built-ins in priority order (`append`): text notes first, binary media second.
-  // Any future plugin (e.g. `PP-Structure` PDF layout splitter) calling `registry.register(plugin)`
+  // Register built-ins in priority order (`append`): text notes first, PP-StructureV3 PDF pipeline second,
+  // native multimodal media parser third. Any custom plugin calling `registry.register(plugin)`
   // defaults to `prepend: true` and automatically overrides built-ins for matching descriptors.
   registry.register(new DeterministicTextParser(), { prepend: false });
+  registry.register(new PPStructureV3DocumentParser(), { prepend: false });
   registry.register(new GeminiNativeModalityParser(), { prepend: false });
   return registry;
 }

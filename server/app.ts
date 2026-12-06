@@ -47,6 +47,12 @@ import {
   createSkillRegistry,
   type SkillRegistry,
 } from './skills/registry';
+import {
+  createWorkspaceEventBus,
+  type WorkspaceEventBus,
+} from './events/workspaceBus';
+import { createMcpRouter } from './routes/mcp';
+import { createHostSetupService } from './mcp/hostSetupService';
 import { ModelNotConfiguredError } from './skills/types';
 import {
   BlobDeletionError,
@@ -86,6 +92,7 @@ export interface CreateAppOptions {
   secretKeyPath?: string;
   masterKey?: string | Buffer;
   codexPath?: string;
+  agyPath?: string;
   scratchDir?: string;
   enableEnvFallback?: boolean;
   seedOnBoot?: boolean;
@@ -103,6 +110,7 @@ export interface AppInstance {
   modelRouter: ManageableModelRouter;
   skillRegistry: SkillRegistry;
   sidekickOrchestrator: SidekickOrchestrator;
+  eventBus: WorkspaceEventBus;
   mode: AppServeMode;
   paths: {
     baseDataDir: string;
@@ -389,6 +397,7 @@ export async function createApp(
       secretKeyPath,
       masterKey: options.masterKey,
       codexPath: options.codexPath ?? env.FIELDNOTES_CODEX_PATH?.trim(),
+      agyPath: options.agyPath ?? env.FIELDNOTES_AGY_PATH?.trim(),
       scratchDir,
       env,
       enableEnvFallback: options.enableEnvFallback,
@@ -438,7 +447,7 @@ export async function createApp(
     );
     res.setHeader(
       'Access-Control-Allow-Headers',
-      'Content-Type, Authorization, Range, Accept',
+      'Content-Type, Authorization, Range, Accept, X-Requested-With',
     );
     res.setHeader(
       'Access-Control-Expose-Headers',
@@ -526,7 +535,26 @@ export async function createApp(
   apiRouter.use(createModelsRouter({ modelRouter }));
   apiRouter.use(createOntologyAndGraphRouter({ db: dbCtx.db }));
   apiRouter.use(createArtifactsRouter({ db: dbCtx.db }));
+  const eventBus = createWorkspaceEventBus();
+  const hostSetupService = createHostSetupService({
+    repoRoot: REPO_ROOT,
+    baseDataDir,
+    scratchDir,
+    env,
+    modelRouter,
+  });
   apiRouter.use(createSidekickRouter({ orchestrator: sidekickOrchestrator }));
+  apiRouter.use(
+    createMcpRouter({
+      db: dbCtx.db,
+      eventBus,
+      modelRouter,
+      baseDataDir,
+      scratchDir,
+      hostSetupService,
+      env,
+    }),
+  );
 
   app.use('/api', apiRouter);
 
@@ -768,6 +796,7 @@ export async function createApp(
   const close = async (): Promise<void> => {
     if (closed) return;
     closed = true;
+    hostSetupService.closeAllSessions();
     await closeFrontend().catch(() => {});
     await dbCtx.close();
   };
@@ -779,6 +808,7 @@ export async function createApp(
     modelRouter,
     skillRegistry,
     sidekickOrchestrator,
+    eventBus,
     mode: resolvedMode,
     paths: {
       baseDataDir,

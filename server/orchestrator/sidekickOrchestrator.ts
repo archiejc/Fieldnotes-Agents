@@ -1,4 +1,5 @@
 import { and, eq, isNotNull, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import type {
   AgentActionChip,
   AgentMessage,
@@ -50,6 +51,7 @@ import {
   type SkillExecutionContext,
 } from '../skills/types';
 import type { BlobStorageAdapter } from '../storage/blobStorage';
+import { runAutonomousAgentTurn } from './agentHarness';
 
 export class SidekickValidationError extends Error {
   public readonly statusCode: number;
@@ -3069,13 +3071,19 @@ function isExplicitCurateScoperPrompt(prompt: string): boolean {
     return true;
   }
 
+  const hasReadOnlySliceInquiry =
+    /(?:有(?:哪些|多少)|看看|查看|了解|总结|讨论)[^\n]{0,20}(?:聚焦|当前)?[^\n]{0,6}切片/.test(
+      head,
+    );
+
   if (
     /\b(?:in\s+curate|curate\s+to|filter\s+(?:curate|slices|sources)|focus\s+(?:only\s+|the\s+|on\s+)?[^\n]{0,30}\bslices?|scope\s+slices?|narrow\s+slices?|only\s+show\s+[^\n]{0,30}\bslices?|(?:show|keep|include)\s+only\s+[^\n]{0,40}\bslices?|(?:unfocus|hide)\s+[^\n]{0,30}\bslices?|(?:which|what)\s+slices\b)\b/i.test(
       head,
     ) ||
-    /(?:在)?筛选页|(?:筛选|聚焦|过滤|只看|恢复|只保留|保留|去掉)[^\n]{0,15}切片/.test(
-      head,
-    )
+    (!hasReadOnlySliceInquiry &&
+      /(?:在)?筛选页|(?:筛选|聚焦|过滤|只看|恢复|只保留|保留|去掉)[^\n]{0,15}切片/.test(
+        head,
+      ))
   ) {
     return true;
   }
@@ -3129,6 +3137,105 @@ function isCurationScoperPrompt(prompt: string): boolean {
     ) ||
     /(?:筛选|聚焦|过滤|切片|只看|排除|恢复|只保留|去掉)/i.test(head)
   );
+}
+
+const CO_INVESTIGATOR_DISCUSSION_SCHEMA = z.object({
+  replyText: z.string().min(1),
+});
+
+export function isCoInvestigatorDiscussionPrompt(prompt: string): boolean {
+  const head = sliceClassifierHead(prompt);
+  if (!head) return false;
+  if (isExplicitCurateScoperPrompt(head) || isPureRestoreAllPrompt(head)) {
+    return false;
+  }
+  return (
+    /(?:讨论|商量|聊聊|谈谈|探讨|研究方案|分析方案|方案设计|分析思路|研究思路|研究计划|工作流|方法论|怎么分析|如何分析|怎么设计|如何设计|接下来怎么|下一步怎么|你能做什么|你会什么|能做什么|可以做什么|只能执行|只会执行|什么意思|讲了什么|核心贡献|主要内容|对比这两篇|对比当前|这两篇论文)/i.test(
+      head,
+    ) ||
+    /\b(?:discuss|brainstorm|research\s+plan|analysis\s+plan|methodology|study\s+design|workflow|how\s+should\s+we|what\s+can\s+you\s+do|can\s+you\s+discuss|let'?s\s+plan|next\s+steps?|compare\s+(?:these|current)\s+(?:papers|sources))\b/i.test(
+      head,
+    )
+  );
+}
+
+function isStudioPlanDiscussionOverride(prompt: string): boolean {
+  const head = sliceClassifierHead(prompt);
+  if (!head) return false;
+  if (
+    isExplicitCurateScoperPrompt(head) ||
+    isEpistemicAuditPrompt(head) ||
+    isDiagnosticOrInterrogativeGraphPrompt(head)
+  ) {
+    return false;
+  }
+  return (
+    /(?:你能做什么|你会什么|可以讨论方案吗|能讨论方案吗|只会执行|只能执行|讨论(?:一下)?(?:研究|分析|整体|下一步)?方案|聊聊(?:研究|分析)?方案|探讨(?:一下)?(?:研究|分析)?方案)/i.test(
+      head,
+    ) ||
+    /\b(?:what\s+can\s+you\s+do|can\s+you\s+discuss\s+(?:a|our|the)?\s*plan|let'?s\s+discuss\s+(?:a|our|the)\s+(?:research\s+)?plan)\b/i.test(
+      head,
+    )
+  );
+}
+
+function isNonMutatingAckOrRefusalPrompt(prompt: string): boolean {
+  const trimmed = prompt.trim();
+  if (!trimmed) return false;
+  if (
+    /^(?:hi|hello|hey|good\s+(?:morning|afternoon|evening)|thanks|thank\s+you|thx|ok|okay|你好|您好|谢谢|多谢)[!.。！,\s]*$/i.test(
+      trimmed,
+    )
+  ) {
+    return true;
+  }
+  if (
+    /(?:\b(?:please\s+)?do\s+not\s+(?:generate|induce|create|add|evolve|run|build|modify)\b[^\n]{0,80}\byet\b|先不要(?:生成|归纳|创建|添加|演化|修改)|暂不要?(?:生成|归纳|创建|添加|演化|修改))/i.test(
+      trimmed,
+    )
+  ) {
+    return true;
+  }
+  if (
+    /\b(?:the\s+team|we|reviewers?|researchers?)\s+(?:may|might)\s+(?:add|create|generate|induce|propose|define)\s+[^\n]{0,60}\blater\b/i.test(
+      trimmed,
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function buildNonMutatingAckReply(prompt: string, workspace: StudioState): string {
+  const isZh = /[\u4e00-\u9fff]/.test(prompt);
+  const title = workspace.projectTitle ?? workspace.caseDossierTitle;
+  if (
+    /(?:do\s+not|先不要|暂不要?|later)/i.test(prompt)
+  ) {
+    return isZh
+      ? `好的，已确认——本轮不会写入或修改《${title}》的本体透镜、图谱或切片范围。当你准备好继续讨论方案或执行操作时再告诉我。`
+      : `Understood — no ontology lenses, schema versions, or graph writes were triggered for "${title}". Let me know whenever you are ready to discuss a plan or run an explicit step.`;
+  }
+  return isZh
+    ? `你好！当前课题为《${title}》（${workspace.sources.length} 份素材 · ${workspace.slices.length} 条切片）。你可以和我自由讨论研究方案，或指令我筛选切片、归纳本体透镜与审阅知识图谱。`
+    : `Ready to collaborate on "${title}" (${workspace.sources.length} sources · ${workspace.slices.length} slices). Feel free to discuss your research plan or ask me to scope slices, induce ontology lenses, or audit the knowledge graph.`;
+}
+
+function isCompoundMultiStagePrompt(prompt: string): boolean {
+  const head = sliceClassifierHead(prompt);
+  if (!head) return false;
+  const hasCurate = isExplicitCurateScoperPrompt(head);
+  const hasOntology =
+    isOntologyInductionPrompt(head) || isOntologyEvolutionPrompt(head);
+  const hasSynth = detectDeliverableIntent(head, null) !== null;
+  const hasAudit =
+    requestsGraphAudit(head) && /\b(?:and|then)\b|并且|然后|接着|顺便/i.test(head);
+  const stageHitCount =
+    (hasCurate ? 1 : 0) +
+    (hasOntology ? 1 : 0) +
+    (hasSynth ? 1 : 0) +
+    (hasAudit ? 1 : 0);
+  return stageHitCount >= 2;
 }
 
 function buildLensComparisonReply(workspace: StudioState, prompt: string): {
@@ -4303,6 +4410,116 @@ export function createSidekickOrchestrator(
         return parent ? parent.included : true;
       });
 
+      const manageableRouter =
+        'getSlotProviderKind' in modelRouter &&
+        typeof modelRouter.getSlotProviderKind === 'function' &&
+        'runAgentTurn' in modelRouter &&
+        typeof modelRouter.runAgentTurn === 'function'
+          ? (modelRouter as import('../providers/modelRouter').ManageableModelRouter)
+          : null;
+
+      const activeDeepKind = manageableRouter
+        ? await manageableRouter.getSlotProviderKind('deep_reasoning')
+        : null;
+      const activeFastKind =
+        activeDeepKind ??
+        (manageableRouter
+          ? await manageableRouter.getSlotProviderKind('fast_extract')
+          : null);
+      const isAntigravityActive = activeFastKind === 'antigravity_acp';
+
+      const tryRunAutonomousAgent = async (): Promise<boolean> => {
+        if (!manageableRouter) {
+          return false;
+        }
+        let streamedAgentTokens = false;
+        const agentOutcome = await runAutonomousAgentTurn({
+          db,
+          blobStorage,
+          modelRouter: manageableRouter,
+          skillRegistry: registry,
+          projectId,
+          userMsgId,
+          prompt: llmPrompt,
+          stage: request.stage,
+          selectedGraphItemId: effectiveSelectedGraphItemId,
+          initialWorkspace,
+          signal,
+          emitStepPlan: (steps, skillChain) =>
+            safeEmit('step_plan', { steps, skillChain }),
+          emitStepProgress: (stepLabel, skill) =>
+            emitStepProgress(stepLabel, skill),
+          emitStatePatch: (ws) => safeEmit('state_patch', { workspace: ws }),
+          emitPageUpdate: (pu) => safeEmit('page_update', pu),
+          emitTokenDelta: (delta) => {
+            if (!delta || signal?.aborted) return;
+            streamedAgentTokens = true;
+            safeEmit('token_delta', { delta });
+          },
+        });
+        if (!agentOutcome.handled) {
+          return false;
+        }
+        if (!streamedAgentTokens) {
+          emitReplyPreviewDelta(agentOutcome.replyText);
+        }
+        const finalStage = agentOutcome.latestPageUpdate?.stage ?? request.stage;
+        const finalized = await persistAssistantAndHydrate({
+          projectId,
+          turnStartMs,
+          stage: finalStage,
+          text: agentOutcome.replyText,
+          actions:
+            agentOutcome.actions.length > 0 ? agentOutcome.actions : null,
+          pageUpdate: agentOutcome.latestPageUpdate,
+          artifactId: agentOutcome.latestArtifact?.artifactId ?? null,
+          artifact: agentOutcome.latestArtifact?.artifact ?? null,
+          artifactMarkdown:
+            agentOutcome.latestArtifact?.artifactMarkdown ?? null,
+        });
+        safeEmit('message_final', {
+          message: finalized.message,
+          workspace: finalized.workspace,
+        });
+        return true;
+      };
+
+      // 1a. Non-mutating greeting / negative-consent / deferred-hypothetical guard
+      if (
+        !request.explicitAction &&
+        !isAntigravityActive &&
+        isNonMutatingAckOrRefusalPrompt(promptHead)
+      ) {
+        const replyText = buildNonMutatingAckReply(
+          request.prompt,
+          initialWorkspace,
+        );
+        emitReplyPreviewDelta(replyText);
+        const finalized = await persistAssistantAndHydrate({
+          projectId,
+          turnStartMs,
+          stage: request.stage,
+          text: replyText,
+        });
+        safeEmit('message_final', {
+          message: finalized.message,
+          workspace: finalized.workspace,
+        });
+        return;
+      }
+
+      // 1b. Autonomous Agent Mode:
+      // - Whenever Antigravity CLI ACP (`agy acp`) is the active reasoning runtime, delegate all NL turns cleanly to ACP + MCP Skills.
+      // - For other runtimes (`codex_cli`, `gemini_api`, `openai_compatible`), delegate explicit compound multi-stage prompts to the tool-calling agent harness.
+      if (
+        !request.explicitAction &&
+        (isAntigravityActive || isCompoundMultiStagePrompt(request.prompt))
+      ) {
+        if (await tryRunAutonomousAgent()) {
+          return;
+        }
+      }
+
       // 2. Staged Case #04 Preset Ingestion (idempotent across repeat NL clicks)
       const matchedPresetId =
         request.explicitAction?.kind === 'ingest_preset'
@@ -5320,6 +5537,259 @@ export function createSidekickOrchestrator(
         return;
       }
 
+      const runCoInvestigatorDiscussion = async (): Promise<void> => {
+        const isZhPrompt = /[\u4e00-\u9fff]/.test(request.prompt);
+        const focusedSlices = initialWorkspace.slices.filter((sl) => sl.focused);
+        const discussionActions: AgentActionChip[] = [];
+
+        if (initialWorkspace.sources.length === 0) {
+          discussionActions.push({
+            id: 'act-discuss-add-source',
+            label: isZhPrompt ? '添加研究素材' : 'Add Field Source',
+            actionType: 'open_add_source',
+            payload: 'modal',
+          });
+        } else if (initialWorkspace.ontologyColdStart && focusedSlices.length > 0) {
+          discussionActions.push({
+            id: 'act-discuss-induce-lenses',
+            label: isZhPrompt ? '归纳 3 个研究透镜' : 'Induce 3 Research Lenses',
+            actionType: 'induce_lenses',
+            payload: 'induce',
+          });
+          if (request.stage !== 'ontology') {
+            discussionActions.push({
+              id: 'act-discuss-goto-ontology',
+              label: isZhPrompt ? '前往 02 Ontology' : 'Open 02 Ontology',
+              actionType: 'goto_stage',
+              payload: 'ontology',
+            });
+          }
+        } else if (!initialWorkspace.ontologyColdStart) {
+          if (request.stage === 'sources') {
+            discussionActions.push({
+              id: 'act-discuss-goto-ontology',
+              label: isZhPrompt ? '查看 02 本体透镜' : 'Open 02 Ontology',
+              actionType: 'goto_stage',
+              payload: 'ontology',
+            });
+          }
+          if (request.stage !== 'studio' && activeGraphNodeCount > 0) {
+            discussionActions.push({
+              id: 'act-discuss-goto-studio',
+              label: isZhPrompt ? '查看 03 知识图谱' : 'Open 03 Graph',
+              actionType: 'goto_stage',
+              payload: 'studio',
+            });
+          }
+        }
+
+        if (
+          await modelRouter.isSlotConfigured('deep_reasoning') ||
+          await modelRouter.isSlotConfigured('fast_extract')
+        ) {
+          if (await tryRunAutonomousAgent()) {
+            return;
+          }
+        }
+
+        const hasDeep = await modelRouter.isSlotConfigured('deep_reasoning');
+        const hasFast = !hasDeep && (await modelRouter.isSlotConfigured('fast_extract'));
+        const chosenSlot: TaskModelSlot | null = hasDeep
+          ? 'deep_reasoning'
+          : hasFast
+            ? 'fast_extract'
+            : null;
+
+        if (!chosenSlot) {
+          const fallbackText = isZhPrompt
+            ? initialWorkspace.ontologyColdStart
+              ? `当然可以讨论研究方案！当前课题《${initialWorkspace.projectTitle ?? initialWorkspace.caseDossierTitle}》已载入 ${initialWorkspace.sources.length} 份素材、共 ${initialWorkspace.slices.length} 条切片（当前聚焦 ${focusedSlices.length} 条）。配置推理模型槽位后，我可以结合切片内容与你深入推敲研究问题、跨文献对比与本体透镜设计；你也可以在准备好后直接归纳研究透镜。`
+              : `当然可以讨论方案！当前课题《${initialWorkspace.projectTitle ?? initialWorkspace.caseDossierTitle}》包含 ${initialWorkspace.sources.length} 份素材、${focusedSlices.length}/${initialWorkspace.slices.length} 条聚焦切片，以及 ${initialWorkspace.entityTypes.length} 类实体与 ${initialWorkspace.relationTypes.length} 类关系。配置模型后我可以结合证据与你展开多轮方法论与本体方案讨论。`
+            : initialWorkspace.ontologyColdStart
+              ? `We can discuss your research plan anytime. This workspace currently holds ${initialWorkspace.sources.length} sources and ${focusedSlices.length}/${initialWorkspace.slices.length} focused slices. Configure a reasoning model slot for multi-turn methodological brainstorming, or induce research lenses when your focused slices are ready.`
+              : `We can discuss research plans, compare lenses, or refine entity and relation types together. Configure a reasoning model slot for open-ended methodological discussion, or ask me to switch/compare lenses anytime.`;
+
+          discussionActions.push({
+            id: 'act-discuss-model-setup',
+            label: isZhPrompt ? '配置模型槽位' : 'Configure Model Slots',
+            actionType: 'open_model_setup',
+            payload: 'card',
+          });
+
+          emitReplyPreviewDelta(fallbackText);
+          const finalized = await persistAssistantAndHydrate({
+            projectId,
+            turnStartMs,
+            stage: request.stage,
+            text: fallbackText,
+            actions: discussionActions,
+          });
+          safeEmit('message_final', finalized);
+          return;
+        }
+
+        safeEmit('step_plan', {
+          steps: isZhPrompt
+            ? [
+                '读取当前课题文献与证据切片上下文…',
+                '结合方法论与本体视角推演研究方案建议…',
+              ]
+            : [
+                'Reading current project sources, slices & ontology state…',
+                'Synthesizing Co-Investigator methodological & research plan response…',
+              ],
+          skillChain: ['co-investigator'],
+        });
+        emitStepProgress(
+          isZhPrompt
+            ? '结合当前证据切片组织研究方案讨论…'
+            : 'Synthesizing Co-Investigator research plan discussion…',
+          'co-investigator',
+        );
+
+        const sourceMap = new Map(
+          initialWorkspace.sources.map((s) => [s.id, s]),
+        );
+        const anchorStats = {
+          table: 0,
+          formula: 0,
+          figure: 0,
+          prose: 0,
+        };
+        for (const sl of initialWorkspace.slices) {
+          if (sl.anchorKind === 'table' || sl.structuredPayload?.markdownTable) {
+            anchorStats.table += 1;
+          } else if (sl.anchorKind === 'formula' || sl.structuredPayload?.latex) {
+            anchorStats.formula += 1;
+          } else if (sl.anchorKind === 'figure' || sl.structuredPayload?.figureCaption) {
+            anchorStats.figure += 1;
+          } else {
+            anchorStats.prose += 1;
+          }
+        }
+
+        // Sample diverse slices across all sources so multi-paper comparisons cover every source
+        const samplePool = focusedSlices.length > 0 ? focusedSlices : initialWorkspace.slices;
+        const perSourceBuckets = new Map<string, typeof samplePool>();
+        for (const sl of samplePool) {
+          const arr = perSourceBuckets.get(sl.sourceId) ?? [];
+          arr.push(sl);
+          perSourceBuckets.set(sl.sourceId, arr);
+        }
+        const sampledSlices: typeof samplePool = [];
+        let round = 0;
+        while (sampledSlices.length < 18 && perSourceBuckets.size > 0) {
+          let added = false;
+          for (const bucket of perSourceBuckets.values()) {
+            if (round < bucket.length && sampledSlices.length < 18) {
+              sampledSlices.push(bucket[round]!);
+              added = true;
+            }
+          }
+          if (!added) break;
+          round += 1;
+        }
+
+        const recentHistoryLines = initialWorkspace.agentMessages
+          .slice(-6)
+          .map(
+            (m) =>
+              `- [${m.role === 'user' ? 'Researcher' : 'Sidekick'}]: ${sliceWellFormedUtf16(m.text, 280)}`,
+          );
+
+        const discussionSystemPrompt = [
+          'You are FieldNotes Sidekick acting in **Read-Only Co-Investigator & Methodological Advisor** mode.',
+          'Your job is to think alongside the researcher: discuss research plans, compare uploaded papers/field sources, brainstorm analytical frameworks, propose candidate ontology entity/relation schemas, critique blind spots, and clarify what Sidekick can do across the 3 stages.',
+          '',
+          'Key Workspace Capabilities (for context when asked what you can do):',
+          '- **Open Discussion (Read-Only, Any Stage)**: Discuss research questions, compare sources/methods/tables/formulas, design qualitative + quantitative coding plans, and brainstorm ontology schemas WITHOUT altering workspace filters or graph state.',
+          '- **01 Curate**: PP-StructureV3 layout slicing (sections, Markdown tables, equations, figures) + conversational slice scoping ("只看表格切片", "聚焦某某主题切片", "恢复全部切片").',
+          '- **02 Ontology**: Induce 3 complementary research lenses over focused slices, switch/compare lenses, or evolve custom entity & relation types.',
+          '- **03 Graph**: Extract grounded canonical entities & triples, audit cross-source epistemic tensions & causal hypotheses, govern nodes/edges, and draft citation-verified Markdown deliverables.',
+          '',
+          'Response Guidelines:',
+          '1. Reply in the SAME language as the researcher (Chinese for Chinese prompts, English for English prompts).',
+          '2. Ground your discussion concretely in the actual sources and sample slices below (mention specific concepts, methods, metrics, or tables from their uploaded materials rather than generic platitudes).',
+          '3. Keep the response focused, structured, and conversational (roughly 150–320 words using clear bullets or numbered points where helpful), ending with 1–2 concrete next-step options or questions to continue the discussion.',
+          '4. Do NOT claim that you mutated slices, lenses, or graph edges in this turn.',
+        ].join('\n');
+
+        const discussionUserPrompt = [
+          `Project Title: ${initialWorkspace.projectTitle ?? initialWorkspace.caseDossierTitle}`,
+          `Active Stage: ${request.stage === 'sources' ? '01 Curate' : request.stage === 'ontology' ? '02 Ontology' : '03 Graph'}`,
+          `Sources (${initialWorkspace.sources.length}):`,
+          ...(initialWorkspace.sources.length > 0
+            ? initialWorkspace.sources.map(
+                (s) =>
+                  `- [${s.id}] "${s.title}" (${s.modality}${s.meta ? ` · ${s.meta}` : ''}) — ${sliceWellFormedUtf16(s.summary || '', 220)}`,
+              )
+            : ['- (No sources uploaded yet)']),
+          '',
+          `Curated Slices: ${focusedSlices.length} focused / ${initialWorkspace.slices.length} total (prose=${anchorStats.prose}, tables=${anchorStats.table}, formulas=${anchorStats.formula}, figures=${anchorStats.figure})`,
+          ...(sampledSlices.length > 0
+            ? [
+                'Representative Evidence Slices:',
+                ...sampledSlices.map((sl) => {
+                  const sTitle = sourceMap.get(sl.sourceId)?.title ?? sl.sourceId;
+                  const kindTag =
+                    sl.anchorKind === 'table' || sl.structuredPayload?.markdownTable
+                      ? 'TABLE'
+                      : sl.anchorKind === 'formula' || sl.structuredPayload?.latex
+                        ? 'FORMULA'
+                        : sl.anchorKind === 'figure' || sl.structuredPayload?.figureCaption
+                          ? 'FIGURE'
+                          : 'SECTION';
+                  const excerpt = sl.rawQuote || sl.summary;
+                  return `- [${sl.id} | ${kindTag} | ${sliceWellFormedUtf16(sTitle, 48)} | ${sl.locator}]: ${sl.headline} — ${sliceWellFormedUtf16(excerpt, 200)}`;
+                }),
+              ]
+            : []),
+          '',
+          `Ontology State: ${
+            initialWorkspace.ontologyColdStart
+              ? 'Cold-start (lenses not induced yet)'
+              : `${(initialWorkspace.lenses ?? []).length} lenses (${(initialWorkspace.lenses ?? []).map((l) => l.name).join(', ')}); ${initialWorkspace.entityTypes.length} entity types; ${initialWorkspace.relationTypes.length} relation types; ${activeGraphNodeCount} graph nodes`
+          }`,
+          ...(recentHistoryLines.length > 0
+            ? ['', 'Recent Conversation Context:', ...recentHistoryLines]
+            : []),
+          '',
+          `Researcher Message: ${llmPrompt}`,
+        ].join('\n');
+
+        const generated = await modelRouter.generateStructured({
+          slot: chosenSlot,
+          schemaName: 'co_investigator_discussion',
+          outputSchema: CO_INVESTIGATOR_DISCUSSION_SCHEMA,
+          systemInstruction: discussionSystemPrompt,
+          userPrompt: discussionUserPrompt,
+        });
+
+        const replyText = generated.data.replyText.trim();
+        emitReplyPreviewDelta(replyText);
+
+        const finalized = await persistAssistantAndHydrate({
+          projectId,
+          turnStartMs,
+          stage: request.stage,
+          text: replyText,
+          actions: discussionActions.length > 0 ? discussionActions : null,
+        });
+        safeEmit('message_final', {
+          message: finalized.message,
+          workspace: finalized.workspace,
+        });
+      };
+
+      if (
+        !request.explicitAction &&
+        request.stage === 'studio' &&
+        isStudioPlanDiscussionOverride(promptHead)
+      ) {
+        await runCoInvestigatorDiscussion();
+        return;
+      }
+
       // 10. Stage 03 Epistemic Audit (Skill 5: epistemic-auditor)
       const explicitlyTargetsGraph =
         /\b(?:knowledge\s+graph|subgraph|graph)\b|图谱/i.test(promptHead);
@@ -5392,17 +5862,18 @@ export function createSidekickOrchestrator(
       }
 
       if (request.stage === 'ontology' && !isCurationScoperPrompt(promptHead)) {
-        const text = initialWorkspace.ontologyColdStart
-          ? 'When your focused slices are ready, you can ask me to induce research lenses.'
-          : 'You can ask me to switch or compare research lenses, or describe a new entity or relation type to add.';
-        emitReplyPreviewDelta(text);
-        const finalized = await persistAssistantAndHydrate({
-          projectId,
-          turnStartMs,
-          stage: request.stage,
-          text,
-        });
-        safeEmit('message_final', finalized);
+        await runCoInvestigatorDiscussion();
+        return;
+      }
+
+      if (
+        request.stage === 'sources' &&
+        !request.explicitAction &&
+        !isPureRestoreAllPrompt(request.prompt) &&
+        !isExplicitCurateScoperPrompt(promptHead) &&
+        isCoInvestigatorDiscussionPrompt(promptHead)
+      ) {
+        await runCoInvestigatorDiscussion();
         return;
       }
 

@@ -21,7 +21,7 @@ Guides the researcher through zero-clutter conversational configuration of the 4
 4. `embedding` — Cross-provider L2-normalized `vector(768)` semantic indexing for `pgvector` HNSW cosine retrieval and entity co-reference resolution.
 
 ## Supported Provider Channels & Guardrails
-- **`gemini_api` (Google AI Studio API Key)**: Official free-tier and pay-as-you-go Gemini API channel supporting all 4 slots (`gemini-2.5-flash`, `gemini-2.5-pro`, `gemini-embedding-001`).
+- **`gemini_api` (Google AI Studio API Key)**: Official free-tier and pay-as-you-go Gemini API channel supporting all 4 slots (`gemini-3.5-flash-lite`, `gemini-embedding-001`).
 - **`vertex_adc` (Google Cloud Vertex AI ADC / Service Account)**: Official enterprise IAM, `gcloud auth application-default login`, and Google Cloud Credits channel (including Cloud Credits bundled with Google One AI Ultra or developer programs) supporting all 4 slots.
 - **`codex_cli` (Official Local OpenAI Codex CLI Session)**: Reuses an authenticated local `codex login` session (ChatGPT Plus/Pro or API key) via `codex exec --output-schema` strictly for text-only slots (`fast_extract` and `deep_reasoning`). **Hard Guardrail**: `codex_cli` MUST NEVER be bound to `multimodal_ingest` or `embedding`, and `~/.codex/auth.json` MUST NEVER be read directly.
 - **`openai_compatible` (Custom OpenAI-Compatible Endpoint)**: Any custom `baseURL` + `apiKey` + model ID (OpenAI, OpenRouter, vLLM, Ollama, DeepSeek, etc.) with automatic 3-tier structured JSON output fallback.

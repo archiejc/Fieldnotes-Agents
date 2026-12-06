@@ -1,16 +1,13 @@
 import React, { useRef, useState } from 'react';
 import { Check, Loader2, Plus, UploadCloud, X } from 'lucide-react';
-import {
-  STAGED_PRESET_SOURCES,
-  type ProjectSource,
-  type SourceModality,
-} from '../domain/data';
+import type { ProjectSource, SourceModality } from '../domain/data';
 import type {
   ModelOnboardingStatus,
   TaskModelSlot,
 } from '../domain/apiTypes';
+import { getStagedPresetSourcesForLocale } from '../domain/case04En';
+import { getModalitySingularLabel, useLocale } from '../domain/i18n';
 import { isModelNotConfiguredError } from '../api/client';
-import { MODALITY_SHORT } from './EvidenceLocker';
 import { ModalityVisualIcon } from './ModalityVisualIcon';
 
 export type AddSourceTabId = 'upload' | 'custom' | 'presets';
@@ -103,7 +100,10 @@ export function AddSourceModal({
   onAddCustom,
   onRequireModelSetup,
 }: AddSourceModalProps) {
+  const { locale } = useLocale();
+  const isEn = locale === 'en';
   const showPresets = isCase04Seed !== false;
+  const stagedPresets = getStagedPresetSourcesForLocale(locale);
   const [tab, setTab] = useState<AddSourceTabId>(initialTab ?? 'upload');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [uploadTitle, setUploadTitle] = useState('');
@@ -136,7 +136,9 @@ export function AddSourceModal({
     const mod = inferModalityFromFile(file);
     if (!mod) {
       setError(
-        'Unsupported file type. Upload PDF, MP3, WAV, M4A, JPG, PNG, WEBP, MP4, MOV, TXT, or MD.',
+        isEn
+          ? 'Unsupported file type. Upload PDF, MP3, WAV, M4A, JPG, PNG, WEBP, MP4, MOV, TXT, or MD.'
+          : '不支持的文件类型。请上传 PDF、MP3、WAV、M4A、JPG、PNG、WEBP、MP4、MOV、TXT 或 MD。',
       );
       return;
     }
@@ -151,11 +153,17 @@ export function AddSourceModal({
   const handleUploadSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedFile) {
-      setError('Select or drop a multimodal file first.');
+      setError(
+        isEn
+          ? 'Select or drop a multimodal file first.'
+          : '请先选择或拖拽一份多模态文件。',
+      );
       return;
     }
     if (!onUploadFile) {
-      setError('File upload handler is not connected.');
+      setError(
+        isEn ? 'Upload channel is not ready yet.' : '文件上传通道尚未就绪。',
+      );
       return;
     }
 
@@ -188,7 +196,9 @@ export function AddSourceModal({
         const message =
           (err instanceof Error && err.message) ||
           anyErr?.message ||
-          `Configure the "${requiredSlot}" model slot in Sidekick before slicing binary media.`;
+          (isEn
+            ? `Configure the "${requiredSlot}" model slot in Sidekick before slicing multimodal files.`
+            : `请先在 Sidekick 中配置 "${requiredSlot}" 模型槽位，再对多模态文件进行切片解析。`);
         const modelStatus = isModelNotConfiguredError(err)
           ? err.modelStatus
           : anyErr?.modelStatus;
@@ -204,7 +214,11 @@ export function AddSourceModal({
       }
 
       setError(
-        err instanceof Error ? err.message : 'Failed to upload and slice file.',
+        err instanceof Error
+          ? err.message
+          : isEn
+            ? 'Failed to upload and slice file.'
+            : '上传并切片解析文件失败。',
       );
     } finally {
       setUploading(false);
@@ -225,7 +239,13 @@ export function AddSourceModal({
       setContent('');
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create field note.');
+      setError(
+        err instanceof Error
+          ? err.message
+          : isEn
+            ? 'Failed to create field note.'
+            : '创建田野笔记失败。',
+      );
     } finally {
       setSubmittingNote(false);
     }
@@ -238,7 +258,13 @@ export function AddSourceModal({
     try {
       await onAddPreset(presetId);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to ingest preset.');
+      setError(
+        err instanceof Error
+          ? err.message
+          : isEn
+            ? 'Failed to add case preset source.'
+            : '导入预置案例素材失败。',
+      );
     } finally {
       setAddingPresetId(null);
     }
@@ -267,13 +293,13 @@ export function AddSourceModal({
             id="add-source-modal-title"
             className="text-[20px] font-semibold tracking-[-0.025em] text-[var(--ink)]"
           >
-            Add Source
+            {isEn ? 'Add Source' : '导入素材'}
           </h2>
           <button
             type="button"
             disabled={isSlicingActive}
             onClick={onClose}
-            aria-label="Close Add Source modal"
+            aria-label={isEn ? 'Close add source dialog' : '关闭导入素材弹窗'}
             className="h-8 w-8 rounded-full inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] disabled:opacity-40 cursor-pointer transition-colors"
           >
             <X className="w-4 h-4" aria-hidden="true" />
@@ -295,7 +321,7 @@ export function AddSourceModal({
                 : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
             }`}
           >
-            Upload File
+            {isEn ? 'Upload File' : '上传文件'}
           </button>
 
           <button
@@ -312,7 +338,7 @@ export function AddSourceModal({
                 : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
             }`}
           >
-            Paste Note
+            {isEn ? 'Paste Note' : '粘贴笔记'}
           </button>
 
           {showPresets && (
@@ -330,7 +356,7 @@ export function AddSourceModal({
                   : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
               }`}
             >
-              Case Files
+              {isEn ? 'Case Presets' : '案例预置素材'}
             </button>
           )}
         </div>
@@ -396,8 +422,12 @@ export function AddSourceModal({
                     {selectedFile.name}
                   </p>
                   <p className="text-[11.5px] font-mono text-[var(--ink-muted)]">
-                    {inferredModality ? MODALITY_SHORT[inferredModality] : 'File'} ·{' '}
-                    {formatFileSize(selectedFile.size)}
+                    {inferredModality
+                      ? getModalitySingularLabel(inferredModality, locale)
+                      : isEn
+                        ? 'File'
+                        : '文件'}{' '}
+                    · {formatFileSize(selectedFile.size)}
                   </p>
                 </div>
               ) : (
@@ -407,10 +437,16 @@ export function AddSourceModal({
                       className="w-4 h-4 text-[var(--accent)]"
                       aria-hidden="true"
                     />
-                    <span>Drop field file here or browse</span>
+                    <span>
+                      {isEn
+                        ? 'Drop research files here, or click to browse'
+                        : '拖拽研究文件到此处，或点击浏览'}
+                    </span>
                   </p>
                   <p className="text-[11.5px] text-[var(--ink-muted)]">
-                    PDF, MP3, WAV, M4A, JPG, PNG, WEBP, MP4, MOV, TXT, MD
+                    {isEn
+                      ? 'Supports PDF, MP3, WAV, M4A, JPG, PNG, WEBP, MP4, MOV, TXT, MD'
+                      : '支持 PDF、MP3、WAV、M4A、JPG、PNG、WEBP、MP4、MOV、TXT、MD'}
                   </p>
                 </div>
               )}
@@ -421,7 +457,7 @@ export function AddSourceModal({
                 htmlFor="upload-src-title"
                 className="block text-[11.5px] font-medium text-[var(--ink-muted)] mb-1"
               >
-                Optional Title Override
+                {isEn ? 'Custom Title (Optional)' : '自定义标题（可选）'}
               </label>
               <input
                 id="upload-src-title"
@@ -430,7 +466,10 @@ export function AddSourceModal({
                 disabled={isSlicingActive}
                 onChange={(e) => setUploadTitle(e.target.value)}
                 placeholder={
-                  suggestedTitleFromFile || 'e.g. Substation Acoustic Recording'
+                  suggestedTitleFromFile ||
+                  (isEn
+                    ? 'e.g. East Alley Junction Box Night Patrol Audio'
+                    : '例如：东巷配电箱夜间巡检录音')
                 }
                 className="w-full h-10 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-3 text-[13.5px] text-[var(--ink)]"
               />
@@ -449,12 +488,15 @@ export function AddSourceModal({
                     aria-hidden="true"
                   />
                   <span>
-                    Stage 01 · Parsing anchors, themes &amp; epistemic boundaries…
+                    {isEn
+                      ? 'Stage 01 · Extracting anchors, themes, and evidence boundaries…'
+                      : '阶段 01 · 正在解析锚点、主题聚类与证据边界…'}
                   </span>
                 </div>
                 <p className="text-[11.5px] text-[var(--ink-muted)] pl-6">
-                  Curate-First gate: extracting Stage 01 slices only — ontology &amp;
-                  graph wait for your review.
+                  {isEn
+                    ? 'Curate first, structure second: only Stage 01 slices are extracted now; Ontology and Graph await your review.'
+                    : '先整理后建构：当前仅抽取阶段 01 切片，本体框架与知识图谱将等待你审阅后生成。'}
                 </p>
               </div>
             )}
@@ -475,7 +517,7 @@ export function AddSourceModal({
                 onClick={onClose}
                 className="lg-btn min-h-[36px] px-4 rounded-full text-[13px] font-medium text-[var(--ink-muted)] disabled:opacity-40 cursor-pointer"
               >
-                Cancel
+                {isEn ? 'Cancel' : '取消'}
               </button>
               <button
                 type="submit"
@@ -486,13 +528,21 @@ export function AddSourceModal({
                 {isSlicingActive && (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
                 )}
-                <span>{isSlicingActive ? 'Slicing…' : 'Upload & Slice'}</span>
+                <span>
+                  {isSlicingActive
+                    ? isEn
+                      ? 'Slicing…'
+                      : '正在切片…'
+                    : isEn
+                      ? 'Upload & Slice'
+                      : '上传并切片'}
+                </span>
               </button>
             </div>
           </form>
         ) : effectiveTab === 'presets' ? (
           <div className="space-y-2.5">
-            {STAGED_PRESET_SOURCES.map((preset) => {
+            {stagedPresets.map((preset) => {
               const alreadyAdded = existingIds.has(preset.source.id);
               const isAdding = addingPresetId === preset.presetId;
               return (
@@ -508,7 +558,12 @@ export function AddSourceModal({
                     />
                     <div className="space-y-0.5 min-w-0">
                       <div className="flex items-center gap-1.5 text-[11px] font-mono text-[var(--ink-muted)]">
-                        <span>{MODALITY_SHORT[preset.source.modality]}</span>
+                        <span>
+                          {getModalitySingularLabel(
+                            preset.source.modality,
+                            locale,
+                          )}
+                        </span>
                         <span>·</span>
                         <span className="truncate">{preset.source.filename}</span>
                       </div>
@@ -536,17 +591,17 @@ export function AddSourceModal({
                           className="w-3.5 h-3.5 animate-spin"
                           aria-hidden="true"
                         />
-                        <span>Adding…</span>
+                        <span>{isEn ? 'Adding…' : '导入中…'}</span>
                       </>
                     ) : alreadyAdded ? (
                       <>
                         <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Added</span>
+                        <span>{isEn ? 'Added' : '已导入'}</span>
                       </>
                     ) : (
                       <>
                         <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Add</span>
+                        <span>{isEn ? 'Add' : '导入'}</span>
                       </>
                     )}
                   </button>
@@ -565,12 +620,16 @@ export function AddSourceModal({
                   htmlFor="custom-src-title"
                   className="block text-[11.5px] font-medium text-[var(--ink-muted)] mb-1"
                 >
-                  Title
+                  {isEn ? 'Source Title' : '素材标题'}
                 </label>
                 <input
                   id="custom-src-title"
                   type="text"
-                  placeholder="e.g. Shopkeeper Witness Memo"
+                  placeholder={
+                    isEn
+                      ? 'e.g. Storekeeper Night Witness Note'
+                      : '例如：沿街便利店店主目击备忘'
+                  }
                   value={title}
                   onChange={(e) => {
                     setTitle(e.target.value);
@@ -584,7 +643,7 @@ export function AddSourceModal({
                   htmlFor="custom-src-mod"
                   className="block text-[11.5px] font-medium text-[var(--ink-muted)] mb-1"
                 >
-                  Modality
+                  {isEn ? 'Modality' : '模态类型'}
                 </label>
                 <select
                   id="custom-src-mod"
@@ -594,10 +653,18 @@ export function AddSourceModal({
                   }
                   className="w-full h-10 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-2.5 text-[13px] text-[var(--ink)]"
                 >
-                  <option value="document">Document (.pdf / .txt)</option>
-                  <option value="audio">Audio (.mp3)</option>
-                  <option value="image">Photo (.jpg)</option>
-                  <option value="video">Video (.mp4)</option>
+                  <option value="document">
+                    {isEn ? 'Document (.pdf / .txt)' : '文档（.pdf / .txt）'}
+                  </option>
+                  <option value="audio">
+                    {isEn ? 'Audio (.mp3)' : '音频（.mp3）'}
+                  </option>
+                  <option value="image">
+                    {isEn ? 'Photo (.jpg)' : '照片（.jpg）'}
+                  </option>
+                  <option value="video">
+                    {isEn ? 'Video (.mp4)' : '视频（.mp4）'}
+                  </option>
                 </select>
               </div>
             </div>
@@ -607,12 +674,16 @@ export function AddSourceModal({
                 htmlFor="custom-src-body"
                 className="block text-[11.5px] font-medium text-[var(--ink-muted)] mb-1"
               >
-                Excerpt or Transcript
+                {isEn ? 'Excerpt or Interview Transcript' : '正文摘录或访谈转录'}
               </label>
               <textarea
                 id="custom-src-body"
                 rows={4}
-                placeholder="Paste interview lines, field note, or caption mentioning Lamp #07, East Alley, or South Street…"
+                placeholder={
+                  isEn
+                    ? 'Paste interview quotes, field observations, or scene notes (e.g. mentioning Streetlamp #07, East Alley Corner, or South Street)…'
+                    : '粘贴访谈记录、田野观察或画面说明（例如涉及 #07 号路灯、东巷路口或南街商业路段）…'
+                }
                 value={content}
                 onChange={(e) => {
                   setContent(e.target.value);
@@ -637,14 +708,20 @@ export function AddSourceModal({
                 onClick={onClose}
                 className="lg-btn min-h-[36px] px-4 rounded-full text-[13px] font-medium text-[var(--ink-muted)] cursor-pointer"
               >
-                Cancel
+                {isEn ? 'Cancel' : '取消'}
               </button>
               <button
                 type="submit"
                 disabled={submittingNote}
                 className="min-h-[36px] px-5 rounded-full bg-[var(--accent)] hover:opacity-90 disabled:opacity-45 text-white text-[13px] font-medium whitespace-nowrap cursor-pointer"
               >
-                {submittingNote ? 'Saving…' : 'Add Source'}
+                {submittingNote
+                  ? isEn
+                    ? 'Saving…'
+                    : '保存中…'
+                  : isEn
+                    ? 'Add Source'
+                    : '添加素材'}
               </button>
             </div>
           </form>

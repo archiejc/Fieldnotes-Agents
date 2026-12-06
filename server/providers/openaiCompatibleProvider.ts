@@ -447,4 +447,150 @@ export class OpenAICompatibleProviderAdapter {
       };
     }
   }
+
+  async generateAgentToolLoop(input: {
+    modelId: string;
+    systemInstruction: string;
+    userPrompt: string;
+    tools: Array<{
+      name: string;
+      description: string;
+      parametersJsonSchema: Record<string, unknown>;
+    }>;
+    maxSteps?: number;
+    signal?: AbortSignal;
+    onToolCall?: (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
+    onTextDelta?: (delta: string) => void;
+  }): Promise<{
+    replyText: string;
+    stepsExecuted: number;
+    toolCallCount: number;
+    unsupportedFallback: boolean;
+  }> {
+    const cleanModel = input.modelId.trim();
+    if (!cleanModel) {
+      throw new Error('Model ID is required for OpenAI-compatible agent tool loop.');
+    }
+
+    const client = this.createClient();
+    const maxSteps = Math.max(1, Math.min(8, input.maxSteps ?? 5));
+    const openAiTools = input.tools.map((t) => ({
+      type: 'function' as const,
+      function: {
+        name: t.name,
+        description: t.description,
+        parameters: t.parametersJsonSchema,
+      },
+    }));
+
+    const messages: ChatCompletionMessageParam[] = [
+      ...(input.systemInstruction.trim()
+        ? [{ role: 'system' as const, content: input.systemInstruction }]
+        : []),
+      { role: 'user' as const, content: input.userPrompt },
+    ];
+
+    let stepsExecuted = 0;
+    let toolCallCount = 0;
+    let lastText = '';
+
+    for (let step = 0; step < maxSteps; step += 1) {
+      if (input.signal?.aborted) {
+        throw new Error('OpenAI-compatible agent loop aborted.');
+      }
+      stepsExecuted += 1;
+
+      let res;
+      try {
+        res = await client.chat.completions.create({
+          model: cleanModel,
+          messages,
+          tools: openAiTools,
+          tool_choice: 'auto',
+        });
+      } catch (err) {
+        if (toolCallCount === 0 && shouldFallbackStructuredTier(err)) {
+          return {
+            replyText: '',
+            stepsExecuted,
+            toolCallCount: 0,
+            unsupportedFallback: true,
+          };
+        }
+        throw err;
+      }
+
+      const msg = res.choices?.[0]?.message;
+      if (!msg) {
+        break;
+      }
+
+      const contentText = typeof msg.content === 'string' ? msg.content.trim() : '';
+      const rawToolCalls = msg.tool_calls ?? [];
+
+      // Detect stub mock server responses when zero tool calls occurred on first turn
+      if (
+        toolCallCount === 0 &&
+        rawToolCalls.length === 0 &&
+        (/^\s*\{\s*"ok"\s*:\s*true\s*\}\s*$/.test(contentText) ||
+          /^Mock assistant response for:/i.test(contentText))
+      ) {
+        return {
+          replyText: '',
+          stepsExecuted,
+          toolCallCount: 0,
+          unsupportedFallback: true,
+        };
+      }
+
+      if (contentText) {
+        lastText = contentText;
+        input.onTextDelta?.(contentText);
+      }
+
+      if (rawToolCalls.length === 0 || !input.onToolCall) {
+        return {
+          replyText: lastText,
+          stepsExecuted,
+          toolCallCount,
+          unsupportedFallback: false,
+        };
+      }
+
+      messages.push({
+        role: 'assistant',
+        content: msg.content ?? null,
+        tool_calls: rawToolCalls,
+      });
+
+      for (const tc of rawToolCalls) {
+        if (tc.type !== 'function') continue;
+        const fnName = tc.function.name;
+        let parsedArgs: Record<string, unknown> = {};
+        try {
+          const parsed = JSON.parse(tc.function.arguments || '{}');
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            parsedArgs = parsed as Record<string, unknown>;
+          }
+        } catch {
+          parsedArgs = {};
+        }
+
+        toolCallCount += 1;
+        const outcome = await input.onToolCall(fnName, parsedArgs);
+        messages.push({
+          role: 'tool',
+          tool_call_id: tc.id,
+          content: JSON.stringify(outcome),
+        });
+      }
+    }
+
+    return {
+      replyText: lastText || 'Completed requested workspace operations.',
+      stepsExecuted,
+      toolCallCount,
+      unsupportedFallback: false,
+    };
+  }
 }

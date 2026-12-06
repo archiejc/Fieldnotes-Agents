@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import {
   ALL_TASK_MODEL_SLOTS,
+  type AntigravityAcpStatus,
   type CodexCliStatus,
   type GoogleComplianceNotice,
   type ModelOnboardingStatus,
@@ -22,13 +23,19 @@ import {
   type UpsertProviderRequest,
 } from '../domain/apiTypes';
 import {
+  getAntigravityAcpStatus,
   getCodexStatus,
   testModelProvider,
   updateModelBindings,
   upsertModelProvider,
 } from '../api/client';
+import { useLocale } from '../domain/i18n';
 
-export type SetupChannelTab = 'google' | 'codex_cli' | 'openai_compatible';
+export type SetupChannelTab =
+  | 'google'
+  | 'codex_cli'
+  | 'openai_compatible'
+  | 'antigravity_acp';
 
 export interface SidekickModelSetupCardProps {
   modelStatus: ModelOnboardingStatus | null;
@@ -36,6 +43,7 @@ export interface SidekickModelSetupCardProps {
   defaultChannel?: SetupChannelTab;
   onStatusUpdated?: (nextStatus: ModelOnboardingStatus) => void;
   onCheckCodexStatus?: () => Promise<CodexCliStatus>;
+  onCheckAntigravityStatus?: () => Promise<AntigravityAcpStatus>;
   onUpsertProvider?: (req: UpsertProviderRequest) => Promise<ModelOnboardingStatus>;
   onUpdateBindings?: (req: UpdateBindingsRequest) => Promise<ModelOnboardingStatus>;
   onTestProvider?: (req: TestProviderRequest) => Promise<TestProviderResponse>;
@@ -44,44 +52,71 @@ export interface SidekickModelSetupCardProps {
 
 const SLOT_META: Record<
   TaskModelSlot,
-  { title: string; zhTitle: string; description: string; suggestedModel: string }
+  {
+    title: string;
+    zhTitle: string;
+    enTitle: string;
+    description: string;
+    enDescription: string;
+    suggestedModel: string;
+  }
 > = {
   multimodal_ingest: {
-    title: 'Multimodal Ingest',
+    title: '多模态切片',
     zhTitle: '多模态切片',
-    description: 'Stage 01 native PDF, audio, photo & video slicing',
-    suggestedModel: 'gemini-2.5-flash',
+    enTitle: 'Multimodal Slicing',
+    description: '阶段 01 原生 PDF、音频、照片与视频切片解析',
+    enDescription: 'Stage 01 native PDF, audio, photo & video slice parsing',
+    suggestedModel: 'gemini-3.5-flash-lite',
   },
   fast_extract: {
-    title: 'Fast Extract',
+    title: '快速抽取',
     zhTitle: '快速抽取',
-    description: 'Hybrid scoping, base KG extraction & graph curation',
-    suggestedModel: 'gemini-2.5-flash',
+    enTitle: 'Fast Extraction',
+    description: '混合范围筛选、基础实体抽取与图谱整理',
+    enDescription: 'Hybrid scope filtering, entity extraction & graph curation',
+    suggestedModel: 'gemini-3.5-flash-lite',
   },
   deep_reasoning: {
-    title: 'Deep Reasoning',
+    title: '深度推理',
     zhTitle: '深度推理',
-    description: 'Stage 02 3-lens induction, tensions & synthesis',
-    suggestedModel: 'gemini-2.5-pro',
+    enTitle: 'Deep Reasoning',
+    description: '阶段 02 三视角本体归纳、张力识别与证据综合',
+    enDescription: 'Stage 02 3-lens ontology induction, tensions & synthesis',
+    suggestedModel: 'gemini-3.5-flash-lite',
   },
   embedding: {
-    title: 'Embedding (768d)',
+    title: '向量嵌入 (768d)',
     zhTitle: '向量嵌入',
-    description: 'Cross-modal co-reference & pgvector similarity',
+    enTitle: 'Vector Embedding (768d)',
+    description: '跨模态共指消解与向量相似度检索',
+    enDescription: 'Cross-modal coreference resolution & vector retrieval',
     suggestedModel: 'gemini-embedding-001',
   },
 };
 
 const DEFAULT_COMPLIANCE_NOTICE: GoogleComplianceNotice = {
-  headline: 'Google Official Subscription & OAuth Compliance Notice',
-  summary:
-    'Bind official Gemini developer or enterprise channels for Stage 01–03 tasks.',
+  headline: 'Google 官方订阅与 OAuth 合规说明',
+  summary: '请使用官方 Gemini 开发者或企业接口驱动阶段 01–03 分析任务。',
   prohibitedChannelWarning:
-    'Personal consumer Google One AI Pro / AI Ultra subscriptions migrated to Google’s closed `agy` OAuth flow. Third-party wrapping or extraction of personal consumer `agy` OAuth tokens violates Clause 6 (account suspension risk / 严禁第三方包裹个人版 Google One AI Pro/Ultra `agy` OAuth 凭据以防封号).',
+    '个人版 Google One AI Pro / AI Ultra 订阅已迁移至封闭的 `agy` OAuth 流程。严禁第三方包裹或提取个人版 `agy` OAuth 凭据，以免违反 Clause 6 服务条款导致账号封禁。',
   recommendedChannels: [
-    'Google AI Studio API Key (Free / Pay-as-you-go)',
+    'Google AI Studio API Key（免费或按量付费）',
+    'Vertex AI ADC（gcloud auth application-default login）',
+    'Google Cloud Credits 抵扣额度',
+  ],
+};
+
+const DEFAULT_COMPLIANCE_NOTICE_EN: GoogleComplianceNotice = {
+  headline: 'Google Official Subscription & OAuth Compliance',
+  summary:
+    'Use official Gemini developer or enterprise endpoints to run Stage 01–03 analysis tasks.',
+  prohibitedChannelWarning:
+    'Consumer Google One AI Pro / AI Ultra subscriptions use a closed `agy` OAuth flow. Third-party wrapping or scraping of personal `agy` OAuth tokens violates Clause 6 Terms of Service and risks account suspension.',
+  recommendedChannels: [
+    'Google AI Studio API Key (Free or Pay-as-you-go)',
     'Vertex AI ADC (gcloud auth application-default login)',
-    'Google Cloud Credits bundled with AI Ultra / Enterprise',
+    'Google Cloud Credits',
   ],
 };
 
@@ -89,9 +124,19 @@ const DEFAULT_CODEX_STATUS: CodexCliStatus = {
   installed: false,
   loggedIn: false,
   authMode: 'unknown',
-  statusText: 'Click "Check Codex Status" to probe local `codex login status`.',
+  statusText: '点击“检测本机 Codex 登录”检查本机 `codex login status` 状态。',
   eligibleSlots: ['fast_extract', 'deep_reasoning'],
-  loginHint: 'Run `codex login` in your terminal to authenticate your ChatGPT Plus/Pro session.',
+  loginHint: '请在终端运行 `codex login` 完成 ChatGPT Plus/Pro 账号登录。',
+};
+
+const DEFAULT_AGY_STATUS: AntigravityAcpStatus = {
+  installed: false,
+  acpSupported: false,
+  loggedIn: false,
+  authMode: 'none',
+  statusText: '点击“检测本机 ACP”检查本机 `agy acp` 会话状态。',
+  eligibleSlots: ['fast_extract', 'deep_reasoning'],
+  loginHint: '请在终端运行 `agy acp --login` 或登录本机 Antigravity CLI。',
 };
 
 function isProviderEligibleForSlot(
@@ -99,7 +144,7 @@ function isProviderEligibleForSlot(
   slot: TaskModelSlot,
 ): boolean {
   if (
-    provider.kind === 'codex_cli' &&
+    (provider.kind === 'codex_cli' || provider.kind === 'antigravity_acp') &&
     (slot === 'multimodal_ingest' || slot === 'embedding')
   ) {
     return false;
@@ -116,18 +161,21 @@ export function SidekickModelSetupCard({
   defaultChannel = 'google',
   onStatusUpdated,
   onCheckCodexStatus,
+  onCheckAntigravityStatus,
   onUpsertProvider,
   onUpdateBindings,
   onTestProvider,
   onClose,
 }: SidekickModelSetupCardProps) {
+  const { locale } = useLocale();
+  const isEn = locale === 'en';
   const [activeChannel, setActiveChannel] = useState<SetupChannelTab>(defaultChannel);
   const [googleMode, setGoogleMode] = useState<'gemini_api' | 'vertex_adc'>('gemini_api');
 
   // Google AI Studio & Vertex ADC form state
   const [geminiApiKey, setGeminiApiKey] = useState('');
-  const [geminiChatModel, setGeminiChatModel] = useState('gemini-2.5-flash');
-  const [geminiDeepModel, setGeminiDeepModel] = useState('gemini-2.5-pro');
+  const [geminiChatModel, setGeminiChatModel] = useState('gemini-3.5-flash-lite');
+  const [geminiDeepModel, setGeminiDeepModel] = useState('gemini-3.5-flash-lite');
   const [geminiEmbedModel, setGeminiEmbedModel] = useState('gemini-embedding-001');
   const [vertexProject, setVertexProject] = useState('');
   const [vertexLocation, setVertexLocation] = useState('us-central1');
@@ -142,8 +190,19 @@ export function SidekickModelSetupCard({
   const [codexBindFast, setCodexBindFast] = useState(true);
   const [codexBindDeep, setCodexBindDeep] = useState(true);
 
+  // Antigravity CLI ACP state
+  const [agyStatus, setAgyStatus] = useState<AntigravityAcpStatus>(
+    modelStatus?.antigravityAcp ?? DEFAULT_AGY_STATUS,
+  );
+  const [checkingAgy, setCheckingAgy] = useState(false);
+  const [agyModel, setAgyModel] = useState('gemini-3.5-pro');
+  const [agyBindFast, setAgyBindFast] = useState(true);
+  const [agyBindDeep, setAgyBindDeep] = useState(true);
+
   // OpenAI-Compatible form state
-  const [oaiLabel, setOaiLabel] = useState('OpenAI-Compatible API');
+  const [oaiLabel, setOaiLabel] = useState(() =>
+    isEn ? 'OpenAI-Compatible API' : 'OpenAI 兼容接口',
+  );
   const [oaiBaseUrl, setOaiBaseUrl] = useState('https://api.openai.com/v1');
   const [oaiApiKey, setOaiApiKey] = useState('');
   const [oaiModel, setOaiModel] = useState('gpt-4o');
@@ -188,10 +247,18 @@ export function SidekickModelSetupCard({
     if (modelStatus?.codexCli) {
       setCodexStatus(modelStatus.codexCli);
     }
+    if (modelStatus?.antigravityAcp) {
+      setAgyStatus(modelStatus.antigravityAcp);
+    }
     setSlotDrafts(buildInitialSlotDrafts(modelStatus));
   }, [modelStatus]);
 
-  const compliance = modelStatus?.complianceNotice ?? DEFAULT_COMPLIANCE_NOTICE;
+  const rawCompliance =
+    modelStatus?.complianceNotice ?? DEFAULT_COMPLIANCE_NOTICE;
+  const compliance =
+    isEn && /[\u4e00-\u9fff]/.test(rawCompliance.headline)
+      ? DEFAULT_COMPLIANCE_NOTICE_EN
+      : rawCompliance;
   const providers = modelStatus?.providers ?? [];
 
   const runUpsert = async (req: UpsertProviderRequest, tag: string) => {
@@ -202,10 +269,18 @@ export function SidekickModelSetupCard({
       const fn = onUpsertProvider ?? ((r: UpsertProviderRequest) => upsertModelProvider(r));
       const nextStatus = await fn(req);
       onStatusUpdated?.(nextStatus);
-      setFeedbackSuccess(`Saved "${req.label}" and updated task slot bindings.`);
+      setFeedbackSuccess(
+        isEn
+          ? `Saved "${req.label}" and updated task model slot bindings.`
+          : `已保存“${req.label}”并更新任务模型槽位绑定。`,
+      );
     } catch (err) {
       setFeedbackError(
-        err instanceof Error ? err.message : 'Failed to save model provider.',
+        err instanceof Error
+          ? err.message
+          : isEn
+            ? 'Failed to save model configuration.'
+            : '保存模型配置失败。',
       );
     } finally {
       setBusyAction(null);
@@ -231,7 +306,11 @@ export function SidekickModelSetupCard({
           ok: false,
           latencyMs: 0,
           message:
-            err instanceof Error ? err.message : 'Connectivity check failed.',
+            err instanceof Error
+              ? err.message
+              : isEn
+                ? 'Connection check failed.'
+                : '连通性检测失败。',
         },
       });
     } finally {
@@ -248,10 +327,34 @@ export function SidekickModelSetupCard({
       setCodexStatus(status);
     } catch (err) {
       setFeedbackError(
-        err instanceof Error ? err.message : 'Unable to probe local Codex CLI status.',
+        err instanceof Error
+          ? err.message
+          : isEn
+            ? 'Unable to inspect local Codex CLI status.'
+            : '无法检测本机 Codex CLI 状态。',
       );
     } finally {
       setCheckingCodex(false);
+    }
+  };
+
+  const handleCheckAgy = async () => {
+    setCheckingAgy(true);
+    setFeedbackError(null);
+    try {
+      const fn = onCheckAntigravityStatus ?? (() => getAntigravityAcpStatus());
+      const status = await fn();
+      setAgyStatus(status);
+    } catch (err) {
+      setFeedbackError(
+        err instanceof Error
+          ? err.message
+          : isEn
+            ? 'Unable to inspect local Antigravity CLI ACP status.'
+            : '无法检测本机 Antigravity CLI ACP 状态。',
+      );
+    } finally {
+      setCheckingAgy(false);
     }
   };
 
@@ -272,10 +375,18 @@ export function SidekickModelSetupCard({
         onUpdateBindings ?? ((r: UpdateBindingsRequest) => updateModelBindings(r));
       const nextStatus = await fn({ bindings });
       onStatusUpdated?.(nextStatus);
-      setFeedbackSuccess('Updated 4-slot model routing bindings.');
+      setFeedbackSuccess(
+        isEn
+          ? 'Updated 4-slot task model bindings.'
+          : '已更新 4 槽位任务模型绑定。',
+      );
     } catch (err) {
       setFeedbackError(
-        err instanceof Error ? err.message : 'Failed to update slot bindings.',
+        err instanceof Error
+          ? err.message
+          : isEn
+            ? 'Failed to update slot bindings.'
+            : '更新槽位绑定失败。',
       );
     } finally {
       setBusyAction(null);
@@ -290,12 +401,12 @@ export function SidekickModelSetupCard({
           kind: 'gemini_api',
           label: 'Google AI Studio (Gemini API)',
           apiKey: geminiApiKey.trim() || undefined,
-          defaultModel: geminiChatModel.trim() || 'gemini-2.5-flash',
+          defaultModel: geminiChatModel.trim() || 'gemini-3.5-flash-lite',
           enabled: true,
           bindSlots: {
-            multimodal_ingest: geminiChatModel.trim() || 'gemini-2.5-flash',
-            fast_extract: geminiChatModel.trim() || 'gemini-2.5-flash',
-            deep_reasoning: geminiDeepModel.trim() || 'gemini-2.5-pro',
+            multimodal_ingest: geminiChatModel.trim() || 'gemini-3.5-flash-lite',
+            fast_extract: geminiChatModel.trim() || 'gemini-3.5-flash-lite',
+            deep_reasoning: geminiDeepModel.trim() || 'gemini-3.5-flash-lite',
             embedding: geminiEmbedModel.trim() || 'gemini-embedding-001',
           },
         },
@@ -306,7 +417,7 @@ export function SidekickModelSetupCard({
         {
           kind: 'vertex_adc',
           label: 'Google Cloud Vertex AI (ADC)',
-          defaultModel: geminiChatModel.trim() || 'gemini-2.5-flash',
+          defaultModel: geminiChatModel.trim() || 'gemini-3.5-flash-lite',
           extraConfig: {
             project: vertexProject.trim() || undefined,
             location: vertexLocation.trim() || 'us-central1',
@@ -314,9 +425,9 @@ export function SidekickModelSetupCard({
           },
           enabled: true,
           bindSlots: {
-            multimodal_ingest: geminiChatModel.trim() || 'gemini-2.5-flash',
-            fast_extract: geminiChatModel.trim() || 'gemini-2.5-flash',
-            deep_reasoning: geminiDeepModel.trim() || 'gemini-2.5-pro',
+            multimodal_ingest: geminiChatModel.trim() || 'gemini-3.5-flash-lite',
+            fast_extract: geminiChatModel.trim() || 'gemini-3.5-flash-lite',
+            deep_reasoning: geminiDeepModel.trim() || 'gemini-3.5-flash-lite',
             embedding: geminiEmbedModel.trim() || 'gemini-embedding-001',
           },
         },
@@ -340,6 +451,24 @@ export function SidekickModelSetupCard({
         bindSlots,
       },
       'save-codex',
+    );
+  };
+
+  const handleSaveAgy = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanModel = agyModel.trim() || 'gemini-3.5-pro';
+    const bindSlots: Partial<Record<TaskModelSlot, string>> = {};
+    if (agyBindFast) bindSlots.fast_extract = cleanModel;
+    if (agyBindDeep) bindSlots.deep_reasoning = cleanModel;
+    void runUpsert(
+      {
+        kind: 'antigravity_acp',
+        label: 'Local Antigravity CLI (ACP)',
+        defaultModel: cleanModel,
+        enabled: true,
+        bindSlots,
+      },
+      'save-agy',
     );
   };
 
@@ -376,22 +505,19 @@ export function SidekickModelSetupCard({
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <span className="inline-flex items-center gap-1.5">
             <Sparkles className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" aria-hidden="true" />
-            <span className="lg-eyebrow">Model Routing · 4 Task Slots</span>
+            <span className="text-[13px] font-semibold text-[var(--ink)]">
+              {isEn ? 'Model Setup' : '模型设置'}
+            </span>
           </span>
-          <span
-            className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-              modelStatus?.allSlotsConfigured
-                ? 'bg-[#34C759]/14 text-[#15803D] dark:text-[#30D158]'
-                : modelStatus?.configured
-                  ? 'bg-[#007AFF]/12 text-[var(--accent)]'
-                  : 'bg-[#FF9500]/15 text-[#B45309] dark:text-[#FBBF24]'
-            }`}
-          >
-            {modelStatus?.allSlotsConfigured
-              ? 'All 4 slots active'
-              : modelStatus?.configured
-                ? 'Core reasoning active'
-                : 'Setup required'}
+          <span className="text-[11.5px] text-[var(--ink-muted)]">
+            ·{' '}
+            {modelStatus?.allSlotsConfigured || modelStatus?.configured
+              ? isEn
+                ? 'Model active'
+                : '模型已生效'
+              : isEn
+                ? 'Enter model & API key'
+                : '请填写模型与 API Key'}
           </span>
 
           {requiredSlot && (
@@ -400,7 +526,11 @@ export function SidekickModelSetupCard({
               className="px-2 py-0.5 rounded-full bg-[#FF9500]/16 text-[#B45309] dark:text-[#FBBF24] text-[11px] font-semibold inline-flex items-center gap-1"
             >
               <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
-              <span>Slot required: {requiredSlot}</span>
+              <span>
+                {isEn
+                  ? `Required slot: ${SLOT_META[requiredSlot].enTitle} (${requiredSlot})`
+                  : `需配置槽位：${SLOT_META[requiredSlot].zhTitle} (${requiredSlot})`}
+              </span>
             </span>
           )}
         </div>
@@ -409,17 +539,32 @@ export function SidekickModelSetupCard({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close model setup card"
+            aria-label={isEn ? 'Close model setup card' : '关闭模型设置卡片'}
             className="lg-btn min-h-[26px] px-2.5 rounded-full text-[11px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer"
           >
-            <span>Close</span>
+            <span>{isEn ? 'Close' : '关闭'}</span>
             <X className="w-3 h-3" aria-hidden="true" />
           </button>
         )}
       </div>
 
-      {/* Section A: 4 Capability Slots Matrix */}
-      <div className="space-y-2">
+      {/* Section A: Collapsible Advanced 4-Slot Model Routing (keeps DOM mounted for SSR/accessibility) */}
+      <details
+        open={Boolean(requiredSlot)}
+        data-testid="advanced-model-routing-disclosure"
+        className="rounded-xl border border-[var(--border)] bg-[var(--surface-solid)]/55 px-3 py-2"
+      >
+        <summary className="cursor-pointer select-none text-[11.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] flex items-center justify-between gap-2">
+          <span>
+            {isEn
+              ? 'Advanced · 4-Slot Task Model Routing (Optional)'
+              : '高级设置 · 按任务拆分 4 槽位模型路由（可选）'}
+          </span>
+          <span className="text-[10.5px] font-mono opacity-75">
+            {isEn ? '4 slots' : '4 个槽位'}
+          </span>
+        </summary>
+        <div className="space-y-2 pt-2.5">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           {ALL_TASK_MODEL_SLOTS.map((slot) => {
             const meta = SLOT_META[slot];
@@ -427,6 +572,8 @@ export function SidekickModelSetupCard({
             const isConfigured = Boolean(binding?.configured);
             const isHighlighted = requiredSlot === slot;
             const draft = slotDrafts[slot];
+            const slotTitle = isEn ? meta.enTitle : meta.title;
+            const slotDesc = isEn ? meta.enDescription : meta.description;
 
             return (
               <div
@@ -447,7 +594,7 @@ export function SidekickModelSetupCard({
                       }`}
                     />
                     <span className="text-[12px] font-semibold text-[var(--ink)] truncate">
-                      {meta.title} · {meta.zhTitle}
+                      {slotTitle}
                     </span>
                   </span>
                   <span className="font-mono text-[10.5px] text-[var(--ink-muted)] shrink-0">
@@ -458,14 +605,18 @@ export function SidekickModelSetupCard({
                 <p className="text-[11px] text-[var(--ink-muted)] leading-snug">
                   {binding?.configured && binding.providerLabel
                     ? `${binding.providerLabel} · ${binding.modelId ?? ''}`
-                    : meta.description}
+                    : slotDesc}
                 </p>
 
                 {providers.length > 0 && (
                   <div className="grid grid-cols-2 gap-1.5 pt-0.5">
                     <select
                       id={`fn-slot-provider-${slot}`}
-                      aria-label={`Provider for ${slot}`}
+                      aria-label={
+                        isEn
+                          ? `${meta.enTitle} provider`
+                          : `${meta.zhTitle} 模型接口`
+                      }
                       value={draft.providerId}
                       onChange={(e) =>
                         setSlotDrafts((prev) => ({
@@ -475,14 +626,16 @@ export function SidekickModelSetupCard({
                       }
                       className="h-7 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 text-[11px] text-[var(--ink)] min-w-0"
                     >
-                      <option value="">Unbound</option>
+                      <option value="">{isEn ? 'Unbound' : '未绑定'}</option>
                       {providers.map((p) => {
                         const eligible = isProviderEligibleForSlot(p, slot);
                         return (
                           <option key={p.id} value={p.id} disabled={!eligible}>
                             {eligible
                               ? p.label
-                              : `${p.label} (Disabled · text-only)`}
+                              : isEn
+                                ? `${p.label} (Unavailable · Text only)`
+                                : `${p.label}（不可用 · 仅限文本）`}
                           </option>
                         );
                       })}
@@ -490,7 +643,11 @@ export function SidekickModelSetupCard({
                     <input
                       id={`fn-slot-model-${slot}`}
                       type="text"
-                      aria-label={`Model ID for ${slot}`}
+                      aria-label={
+                        isEn
+                          ? `${meta.enTitle} model ID`
+                          : `${meta.zhTitle} 模型 ID`
+                      }
                       value={draft.modelId}
                       placeholder={meta.suggestedModel}
                       onChange={(e) =>
@@ -522,44 +679,60 @@ export function SidekickModelSetupCard({
               ) : (
                 <Check className="w-3 h-3" aria-hidden="true" />
               )}
-              <span>Save Slot Bindings</span>
+              <span>{isEn ? 'Save Slot Bindings' : '保存槽位绑定'}</span>
             </button>
           </div>
         )}
-      </div>
+        </div>
+      </details>
 
-      {/* Section B: 3 Provider Channel Tabs (all 3 mounted; inactive tabs use `hidden` for SSR + Playwright parity) */}
+      {/* Section B: Pure API Model Channels (CLI agent channels moved to unified AI Connect modal; kept hidden unless explicitly selected) */}
       <div className="space-y-3 pt-2 border-t border-[var(--border)]">
         <div
           role="tablist"
-          aria-label="Model provider channels"
-          className="inline-flex flex-wrap items-center gap-0.5 p-1 rounded-full lg-track"
+          aria-label={isEn ? 'Model API channels' : '模型接口通道'}
+          className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[var(--subtle)] border border-[var(--border)]"
         >
           {(
             [
-              { id: 'google', label: '① Google Official' },
-              { id: 'codex_cli', label: '② OpenAI Codex CLI' },
-              { id: 'openai_compatible', label: '③ OpenAI-Compatible API' },
+              { id: 'google', label: 'Google Gemini', legacyCli: false },
+              {
+                id: 'openai_compatible',
+                label: isEn ? 'OpenAI-Compatible' : 'OpenAI 兼容接口',
+                legacyCli: false,
+              },
+              { id: 'codex_cli', label: 'OpenAI Codex CLI', legacyCli: true },
+              { id: 'antigravity_acp', label: 'Antigravity CLI (ACP)', legacyCli: true },
             ] as const
           ).map((tab) => {
             const active = activeChannel === tab.id;
+            const hideCliTab =
+              tab.legacyCli &&
+              activeChannel !== 'codex_cli' &&
+              activeChannel !== 'antigravity_acp';
             return (
               <button
                 key={tab.id}
                 type="button"
                 role="tab"
                 aria-selected={active}
+                aria-hidden={hideCliTab || undefined}
+                tabIndex={hideCliTab ? -1 : 0}
                 data-testid={`setup-channel-tab-${tab.id}`}
                 onClick={() => {
                   setActiveChannel(tab.id);
                   setFeedbackError(null);
                   setFeedbackSuccess(null);
                 }}
-                className={`min-h-[28px] px-3 rounded-full text-[11.5px] transition-all cursor-pointer ${
-                  active
-                    ? 'lg-pill-active font-semibold'
-                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
-                }`}
+                className={
+                  hideCliTab
+                    ? 'hidden'
+                    : `min-h-[28px] px-3 rounded-lg text-[12px] transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[var(--surface-solid)] text-[var(--ink)] font-semibold shadow-xs'
+                          : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
+                      }`
+                }
               >
                 {tab.label}
               </button>
@@ -567,45 +740,54 @@ export function SidekickModelSetupCard({
           })}
         </div>
 
-        {/* Channel 1: Google Official (gemini_api + vertex_adc + Clause 6 `agy` OAuth Warning) */}
+        {/* Channel 1: Google Official (gemini_api + vertex_adc) */}
         <form
           onSubmit={handleSaveGoogle}
           data-testid="channel-panel-google"
           aria-hidden={activeChannel !== 'google'}
           className={activeChannel === 'google' ? 'space-y-3' : 'hidden'}
         >
-          <div
-            role="note"
-            data-testid="google-agy-compliance-warning"
-            className="rounded-xl border border-[#F59E0B]/40 bg-[#F59E0B]/10 p-3 space-y-1.5 text-[11.5px]"
-          >
-            <div className="flex items-center gap-1.5 font-semibold text-[#B45309] dark:text-[#FBBF24]">
-              <ShieldAlert className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>{compliance.headline}</span>
-            </div>
-            <p className="text-[var(--ink)] leading-relaxed">
-              {compliance.prohibitedChannelWarning}
-            </p>
-            {(!/clause\s*6/i.test(compliance.prohibitedChannelWarning) ||
-              !/\bagy\b/i.test(compliance.prohibitedChannelWarning)) && (
+          <details className="text-[11.5px] text-[var(--ink-muted)]">
+            <summary className="cursor-pointer select-none hover:text-[var(--ink)]">
+              {isEn
+                ? 'Official Endpoint Notes (AI Studio Key / Vertex AI ADC)'
+                : '官方接口说明（AI Studio Key / Vertex AI ADC）'}
+            </summary>
+            <div
+              role="note"
+              data-testid="google-agy-compliance-warning"
+              className="mt-2 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] p-3 space-y-1.5 text-[11.5px]"
+            >
+              <div className="flex items-center gap-1.5 font-semibold text-[var(--ink)]">
+                <ShieldAlert className="w-3.5 h-3.5 shrink-0 text-[#D97706]" aria-hidden="true" />
+                <span>{compliance.headline}</span>
+              </div>
               <p className="text-[var(--ink-secondary)] leading-relaxed">
-                Personal consumer Google One AI Pro / AI Ultra migrated to closed{' '}
-                <code>agy</code> OAuth; third-party wrapping violates Clause 6
-                (account suspension risk / 防封号提示).
+                {compliance.prohibitedChannelWarning}
               </p>
-            )}
-            <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px] text-[var(--ink-secondary)]">
-              <span className="font-semibold">Compliant paths:</span>
-              {compliance.recommendedChannels.map((item) => (
-                <span
-                  key={item}
-                  className="px-2 py-0.5 rounded-full bg-[var(--surface-solid)] border border-[var(--border)]"
-                >
-                  {item}
-                </span>
-              ))}
+              {(!/clause\s*6/i.test(compliance.prohibitedChannelWarning) ||
+                !/\bagy\b/i.test(compliance.prohibitedChannelWarning)) && (
+                <p className="text-[var(--ink-secondary)] leading-relaxed">
+                  {isEn ? (
+                    <>
+                      Consumer Google One AI Pro / AI Ultra uses a closed{' '}
+                      <code>agy</code> OAuth flow; third-party wrapping violates
+                      Clause 6 Terms of Service (risk of account suspension).
+                    </>
+                  ) : (
+                    <>
+                      个人版 Google One AI Pro / AI Ultra 已迁移至封闭的{' '}
+                      <code>agy</code> OAuth 流程；第三方包裹调用违反 Clause 6 服务条款（存在账号封禁风险）。
+                    </>
+                  )}
+                </p>
+              )}
+              <p className="pt-0.5 text-[11px] text-[var(--ink-muted)]">
+                {isEn ? 'Compliant channels: ' : '合规接入方式：'}
+                {compliance.recommendedChannels.join(' · ')}
+              </p>
             </div>
-          </div>
+          </details>
 
           <div className="inline-flex items-center gap-1 p-0.5 rounded-full lg-track text-[11.5px]">
             <button
@@ -641,7 +823,9 @@ export function SidekickModelSetupCard({
                 >
                   Google AI Studio API Key{' '}
                   {modelStatus?.envDetected?.geminiApiKey
-                    ? '(GEMINI_API_KEY detected in env)'
+                    ? isEn
+                      ? '(GEMINI_API_KEY detected in env)'
+                      : '（已检测到环境变量 GEMINI_API_KEY）'
                     : ''}
                 </label>
                 <input
@@ -649,7 +833,11 @@ export function SidekickModelSetupCard({
                   type="password"
                   value={geminiApiKey}
                   onChange={(e) => setGeminiApiKey(e.target.value)}
-                  placeholder="AIzaSy... (or leave blank to use host GEMINI_API_KEY)"
+                  placeholder={
+                    isEn
+                      ? 'AIzaSy... (Leave blank to use host GEMINI_API_KEY)'
+                      : 'AIzaSy...（留空则自动使用宿主环境变量 GEMINI_API_KEY）'
+                  }
                   className="w-full h-8 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-2.5 text-[12px] text-[var(--ink)]"
                 />
               </div>
@@ -658,7 +846,9 @@ export function SidekickModelSetupCard({
                   htmlFor="fn-google-chat-model"
                   className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1"
                 >
-                  Multimodal & Fast Model
+                  {isEn
+                    ? 'Multimodal & Fast Extraction Model'
+                    : '多模态与快速抽取模型'}
                 </label>
                 <input
                   id="fn-google-chat-model"
@@ -673,7 +863,9 @@ export function SidekickModelSetupCard({
                   htmlFor="fn-google-deep-model"
                   className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1"
                 >
-                  Deep Reasoning & Embedding
+                  {isEn
+                    ? 'Deep Reasoning & Embedding Models'
+                    : '深度推理与向量模型'}
                 </label>
                 <div className="grid grid-cols-2 gap-1.5">
                   <input
@@ -681,7 +873,11 @@ export function SidekickModelSetupCard({
                     type="text"
                     value={geminiDeepModel}
                     onChange={(e) => setGeminiDeepModel(e.target.value)}
-                    aria-label="Gemini deep reasoning model"
+                    aria-label={
+                      isEn
+                        ? 'Gemini deep reasoning model'
+                        : 'Gemini 深度推理模型'
+                    }
                     className="h-8 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-2 font-mono text-[11px] text-[var(--ink)] min-w-0"
                   />
                   <input
@@ -689,7 +885,11 @@ export function SidekickModelSetupCard({
                     type="text"
                     value={geminiEmbedModel}
                     onChange={(e) => setGeminiEmbedModel(e.target.value)}
-                    aria-label="Gemini embedding model"
+                    aria-label={
+                      isEn
+                        ? 'Gemini vector embedding model'
+                        : 'Gemini 向量嵌入模型'
+                    }
                     className="h-8 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-2 font-mono text-[11px] text-[var(--ink)] min-w-0"
                   />
                 </div>
@@ -702,8 +902,12 @@ export function SidekickModelSetupCard({
                   htmlFor="fn-vertex-project"
                   className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1"
                 >
-                  GCP Project ID{' '}
-                  {modelStatus?.envDetected?.vertexAdc ? '(ADC detected)' : ''}
+                  {isEn ? 'GCP Project ID ' : 'GCP 项目 ID '}
+                  {modelStatus?.envDetected?.vertexAdc
+                    ? isEn
+                      ? '(Local ADC detected)'
+                      : '（已检测到本机 ADC）'
+                    : ''}
                 </label>
                 <input
                   id="fn-vertex-project"
@@ -719,7 +923,7 @@ export function SidekickModelSetupCard({
                   htmlFor="fn-vertex-location"
                   className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1"
                 >
-                  Vertex Location
+                  {isEn ? 'Vertex Region' : 'Vertex 区域'}
                 </label>
                 <input
                   id="fn-vertex-location"
@@ -735,7 +939,9 @@ export function SidekickModelSetupCard({
                   htmlFor="fn-vertex-sa"
                   className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1"
                 >
-                  Optional Service Account JSON (leave empty to use `gcloud auth application-default login`)
+                  {isEn
+                    ? 'Optional Service Account JSON (Leave blank to use `gcloud auth application-default login`)'
+                    : '可选服务账号 JSON（留空则直接使用 `gcloud auth application-default login`）'}
                 </label>
                 <textarea
                   id="fn-vertex-sa"
@@ -761,11 +967,11 @@ export function SidekickModelSetupCard({
                     ? {
                         kind: 'gemini_api',
                         apiKey: geminiApiKey.trim() || undefined,
-                        modelId: geminiChatModel.trim() || 'gemini-2.5-flash',
+                        modelId: geminiChatModel.trim() || 'gemini-3.5-flash-lite',
                       }
                     : {
                         kind: 'vertex_adc',
-                        modelId: geminiChatModel.trim() || 'gemini-2.5-flash',
+                        modelId: geminiChatModel.trim() || 'gemini-3.5-flash-lite',
                         extraConfig: {
                           project: vertexProject.trim() || undefined,
                           location: vertexLocation.trim() || 'us-central1',
@@ -781,7 +987,9 @@ export function SidekickModelSetupCard({
               {busyAction === 'test-google' && (
                 <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
               )}
-              <span>Test Gemini Connection</span>
+              <span>
+                {isEn ? 'Test Gemini Connection' : '测试 Gemini 连通性'}
+              </span>
             </button>
 
             <button
@@ -795,7 +1003,9 @@ export function SidekickModelSetupCard({
               ) : (
                 <Check className="w-3.5 h-3.5" aria-hidden="true" />
               )}
-              <span>Save & Bind All 4 Slots</span>
+              <span>
+                {isEn ? 'Save & Bind All 4 Slots' : '保存并绑定全部 4 个槽位'}
+              </span>
             </button>
           </div>
 
@@ -830,7 +1040,9 @@ export function SidekickModelSetupCard({
               <div className="flex items-center gap-2 min-w-0">
                 <Terminal className="w-4 h-4 text-[var(--accent)] shrink-0" aria-hidden="true" />
                 <span className="text-[12px] font-semibold text-[var(--ink)]">
-                  Local Official Codex CLI Session (`codex login`)
+                  {isEn
+                    ? 'Local Official Codex CLI Session (`codex login`)'
+                    : '本机官方 Codex CLI 会话（`codex login`）'}
                 </span>
                 <span
                   className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold ${
@@ -840,10 +1052,16 @@ export function SidekickModelSetupCard({
                   }`}
                 >
                   {codexStatus.loggedIn
-                    ? `Logged in (${codexStatus.authMode})`
+                    ? isEn
+                      ? `Signed in (${codexStatus.authMode})`
+                      : `已登录（${codexStatus.authMode}）`
                     : codexStatus.installed
-                      ? 'Not logged in'
-                      : 'CLI not detected'}
+                      ? isEn
+                        ? 'Not signed in'
+                        : '未登录'
+                      : isEn
+                        ? 'CLI not detected'
+                        : '未检测到 CLI'}
                 </span>
               </div>
 
@@ -858,23 +1076,31 @@ export function SidekickModelSetupCard({
                   className={`w-3 h-3 ${checkingCodex ? 'animate-spin' : ''}`}
                   aria-hidden="true"
                 />
-                <span>Check Codex Status · 检测本机 Codex 登录</span>
+                <span>
+                  {isEn ? 'Check Local Codex Login' : '检测本机 Codex 登录'}
+                </span>
               </button>
             </div>
 
             <p className="text-[11.5px] text-[var(--ink-secondary)]">
-              {codexStatus.statusText}
+              {isEn && /[\u4e00-\u9fff]/.test(codexStatus.statusText)
+                ? 'Click "Check Local Codex Login" to inspect `codex login status`.'
+                : codexStatus.statusText}
             </p>
             {codexStatus.loginHint && (
               <p className="text-[11px] font-mono text-[var(--ink-muted)]">
-                {codexStatus.loginHint}
+                {isEn && /[\u4e00-\u9fff]/.test(codexStatus.loginHint)
+                  ? 'Run `codex login` in terminal to sign in with ChatGPT Plus/Pro.'
+                  : codexStatus.loginHint}
               </p>
             )}
           </div>
 
           <div className="space-y-1.5 text-[11.5px]">
             <span className="block font-semibold text-[var(--ink)]">
-              Slot Eligibility Guardrails (`codex_cli`):
+              {isEn
+                ? 'Slot Eligibility (`codex_cli`):'
+                : '槽位适用范围（`codex_cli`）：'}
             </span>
 
             <label
@@ -893,7 +1119,9 @@ export function SidekickModelSetupCard({
                 <strong className="font-semibold text-[var(--ink)]">
                   fast_extract
                 </strong>{' '}
-                — Eligible for structured text scoping, base KG extraction &amp; graph governance.
+                {isEn
+                  ? '— Eligible for text scope filtering, entity extraction & graph curation.'
+                  : '— 适用于文本范围筛选、基础实体抽取与图谱整理。'}
               </span>
             </label>
 
@@ -913,7 +1141,9 @@ export function SidekickModelSetupCard({
                 <strong className="font-semibold text-[var(--ink)]">
                   deep_reasoning
                 </strong>{' '}
-                — Eligible for Stage 02 3-lens induction, epistemic tensions &amp; grounded synthesis.
+                {isEn
+                  ? '— Eligible for Stage 02 3-lens ontology induction, tensions & synthesis.'
+                  : '— 适用于阶段 02 三视角本体归纳、张力识别与证据综合。'}
               </span>
             </label>
 
@@ -934,9 +1164,13 @@ export function SidekickModelSetupCard({
               />
               <span className="text-[var(--ink-muted)]">
                 <strong className="font-semibold text-[var(--ink)]">
-                  multimodal_ingest — Disabled
+                  {isEn
+                    ? 'multimodal_ingest — Unavailable'
+                    : 'multimodal_ingest — 不可用'}
                 </strong>{' '}
-                (Codex CLI supports text reasoning only; bind Gemini or OpenAI-compatible vision/audio for Stage 01 slicing · 仅支持文本推理，不支持多模态切片)
+                {isEn
+                  ? '(Codex CLI is text-only; bind Gemini or an OpenAI-compatible vision/audio model for Stage 01 slicing)'
+                  : '（Codex CLI 仅支持文本推理，阶段 01 多模态切片请绑定 Gemini 或 OpenAI 兼容视觉/音频模型）'}
               </span>
             </label>
 
@@ -957,9 +1191,11 @@ export function SidekickModelSetupCard({
               />
               <span className="text-[var(--ink-muted)]">
                 <strong className="font-semibold text-[var(--ink)]">
-                  embedding — Disabled
+                  {isEn ? 'embedding — Unavailable' : 'embedding — 不可用'}
                 </strong>{' '}
-                (Codex CLI does not expose vector embedding endpoints · 不提供 768d 向量嵌入接口)
+                {isEn
+                  ? '(Codex CLI does not expose a 768d vector embedding endpoint)'
+                  : '（Codex CLI 不提供 768d 向量嵌入接口）'}
               </span>
             </label>
           </div>
@@ -970,7 +1206,7 @@ export function SidekickModelSetupCard({
                 htmlFor="fn-codex-model"
                 className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1"
               >
-                Codex Model ID
+                {isEn ? 'Codex Model ID' : 'Codex 模型 ID'}
               </label>
               <input
                 id="fn-codex-model"
@@ -993,7 +1229,11 @@ export function SidekickModelSetupCard({
               ) : (
                 <Check className="w-3.5 h-3.5" aria-hidden="true" />
               )}
-              <span>Bind Codex CLI to Text Slots</span>
+              <span>
+                {isEn
+                  ? 'Bind Codex CLI to Text Slots'
+                  : '绑定 Codex CLI 到文本槽位'}
+              </span>
             </button>
           </div>
         </form>
@@ -1011,14 +1251,18 @@ export function SidekickModelSetupCard({
                 htmlFor="fn-oai-label"
                 className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1"
               >
-                Provider Label
+                {isEn ? 'Provider Label' : '接口名称'}
               </label>
               <input
                 id="fn-oai-label"
                 type="text"
                 value={oaiLabel}
                 onChange={(e) => setOaiLabel(e.target.value)}
-                placeholder="OpenAI / OpenRouter / DeepSeek / Local"
+                placeholder={
+                  isEn
+                    ? 'OpenAI / DeepSeek / Local endpoint'
+                    : 'OpenAI / DeepSeek / 本地兼容服务'
+                }
                 className="w-full h-8 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-2.5 text-[12px] text-[var(--ink)]"
               />
             </div>
@@ -1028,7 +1272,7 @@ export function SidekickModelSetupCard({
                 htmlFor="fn-oai-base-url"
                 className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1"
               >
-                OpenAI-Compatible baseURL
+                {isEn ? 'OpenAI-Compatible Base URL' : 'OpenAI 兼容 Base URL'}
               </label>
               <input
                 id="fn-oai-base-url"
@@ -1048,7 +1292,9 @@ export function SidekickModelSetupCard({
               >
                 API Key{' '}
                 {modelStatus?.envDetected?.openaiApiKey
-                  ? '(OPENAI_API_KEY detected)'
+                  ? isEn
+                    ? '(OPENAI_API_KEY detected in env)'
+                    : '（已检测到环境变量 OPENAI_API_KEY）'
                   : ''}
               </label>
               <input
@@ -1068,7 +1314,7 @@ export function SidekickModelSetupCard({
                   htmlFor="fn-oai-model"
                   className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1"
                 >
-                  Chat Model
+                  {isEn ? 'Chat Model' : '对话模型'}
                 </label>
                 <input
                   id="fn-oai-model"
@@ -1076,7 +1322,7 @@ export function SidekickModelSetupCard({
                   type="text"
                   value={oaiModel}
                   onChange={(e) => setOaiModel(e.target.value)}
-                  placeholder="gpt-4o"
+                  placeholder="gpt-4o / deepseek-chat"
                   className="w-full h-8 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-2 font-mono text-[11.5px] text-[var(--ink)]"
                 />
               </div>
@@ -1086,7 +1332,7 @@ export function SidekickModelSetupCard({
                   htmlFor="fn-oai-embed-model"
                   className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1"
                 >
-                  Embedding Model
+                  {isEn ? 'Embedding Model' : '向量模型'}
                 </label>
                 <input
                   id="fn-oai-embed-model"
@@ -1101,7 +1347,9 @@ export function SidekickModelSetupCard({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-[11px]">
-            <span className="font-medium text-[var(--ink-muted)]">Bind slots:</span>
+            <span className="font-medium text-[var(--ink-muted)]">
+              {isEn ? 'Bind slots:' : '绑定槽位：'}
+            </span>
             {ALL_TASK_MODEL_SLOTS.map((slot) => (
               <label
                 key={slot}
@@ -1146,7 +1394,7 @@ export function SidekickModelSetupCard({
               {busyAction === 'test-oai' && (
                 <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
               )}
-              <span>Test Connection · 测试连通性</span>
+              <span>{isEn ? 'Test Connection' : '测试连通性'}</span>
             </button>
 
             <button
@@ -1160,7 +1408,7 @@ export function SidekickModelSetupCard({
               ) : (
                 <Check className="w-3.5 h-3.5" aria-hidden="true" />
               )}
-              <span>Save &amp; Bind Provider</span>
+              <span>{isEn ? 'Save & Bind Provider' : '保存并绑定接口'}</span>
             </button>
           </div>
 
@@ -1177,7 +1425,9 @@ export function SidekickModelSetupCard({
               <div className="flex items-center justify-between gap-2">
                 <span>
                   {testResult.res.ok
-                    ? `Connected · ${testResult.res.latencyMs}ms — ${testResult.res.message}`
+                    ? isEn
+                      ? `Connected · ${testResult.res.latencyMs}ms — ${testResult.res.message}`
+                      : `已连通 · ${testResult.res.latencyMs}ms — ${testResult.res.message}`
                     : testResult.res.message}
                 </span>
               </div>
@@ -1196,6 +1446,272 @@ export function SidekickModelSetupCard({
                     ))}
                   </div>
                 )}
+            </div>
+          )}
+        </form>
+
+        {/* Channel 4: Official Local Antigravity CLI ACP (`agy acp` + FieldNotes Loopback MCP) */}
+        <form
+          onSubmit={handleSaveAgy}
+          data-testid="channel-panel-antigravity_acp"
+          aria-hidden={activeChannel !== 'antigravity_acp'}
+          className={activeChannel === 'antigravity_acp' ? 'space-y-3' : 'hidden'}
+        >
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Terminal className="w-4 h-4 text-[var(--accent)] shrink-0" aria-hidden="true" />
+                <span className="text-[12px] font-semibold text-[var(--ink)]">
+                  {isEn
+                    ? 'Local Official Antigravity CLI ACP (`agy acp` + MCP)'
+                    : '本机官方 Antigravity CLI ACP（`agy acp` + MCP）'}
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold ${
+                    agyStatus.loggedIn && agyStatus.acpSupported
+                      ? 'bg-[#34C759]/14 text-[#15803D] dark:text-[#30D158]'
+                      : 'bg-[var(--subtle)] text-[var(--ink-muted)]'
+                  }`}
+                >
+                  {agyStatus.loggedIn && agyStatus.acpSupported
+                    ? isEn
+                      ? 'ACP Ready'
+                      : 'ACP 已就绪'
+                    : agyStatus.acpSupported
+                      ? isEn
+                        ? 'ACP Installed · Verify Login'
+                        : '已安装 ACP · 待验证登录'
+                      : agyStatus.installed
+                        ? isEn
+                          ? 'Upgrade `agy` for ACP'
+                          : '请升级 `agy` 以支持 ACP'
+                        : isEn
+                          ? 'CLI not detected'
+                          : '未检测到 CLI'}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                data-testid="check-agy-status-btn"
+                disabled={checkingAgy}
+                onClick={() => void handleCheckAgy()}
+                className="lg-btn min-h-[28px] px-3 rounded-full text-[11.5px] font-medium text-[var(--accent)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+              >
+                <RefreshCw
+                  className={`w-3 h-3 ${checkingAgy ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>{isEn ? 'Check Local ACP' : '检测本机 ACP'}</span>
+              </button>
+            </div>
+
+            <p className="text-[11.5px] text-[var(--ink-secondary)]">
+              {isEn && /[\u4e00-\u9fff]/.test(agyStatus.statusText)
+                ? 'Click "Check Local ACP" to inspect local `agy acp` session status.'
+                : agyStatus.statusText}
+              {agyStatus.versionText ? ` (${agyStatus.versionText})` : ''}
+            </p>
+            <p className="text-[11px] text-[var(--ink-muted)] leading-relaxed">
+              {isEn ? (
+                <>
+                  Invokes FieldNotes skills through native <code>agy acp</code>{' '}
+                  and loopback MCP without reading or wrapping raw OAuth tokens.
+                </>
+              ) : (
+                <>
+                  通过官方原生 <code>agy acp</code> 协议与本地回环 MCP 桥接调用 FieldNotes 技能，不读取也不封装任何原始 OAuth 凭据。
+                </>
+              )}
+            </p>
+            {agyStatus.loginHint && (
+              <p className="text-[11px] font-mono text-[var(--ink-muted)]">
+                {isEn && /[\u4e00-\u9fff]/.test(agyStatus.loginHint)
+                  ? 'Run `agy acp --login` in terminal or sign in to local Antigravity CLI.'
+                  : agyStatus.loginHint}
+              </p>
+            )}
+          </div>
+
+          <div className="space-y-1.5 text-[11.5px]">
+            <span className="block font-semibold text-[var(--ink)]">
+              {isEn
+                ? 'Slot Eligibility (`antigravity_acp`):'
+                : '槽位适用范围（`antigravity_acp`）：'}
+            </span>
+
+            <label
+              htmlFor="fn-agy-slot-fast"
+              className="flex items-start gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)]/80 px-3 py-2 cursor-pointer"
+            >
+              <input
+                id="fn-agy-slot-fast"
+                type="checkbox"
+                data-slot="fast_extract"
+                checked={agyBindFast}
+                onChange={(e) => setAgyBindFast(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                <strong className="font-semibold text-[var(--ink)]">
+                  fast_extract
+                </strong>{' '}
+                {isEn
+                  ? '— Eligible for MCP scope filtering, entity extraction & graph curation.'
+                  : '— 适用于经 MCP 执行自主范围筛选、实体抽取与图谱整理。'}
+              </span>
+            </label>
+
+            <label
+              htmlFor="fn-agy-slot-deep"
+              className="flex items-start gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)]/80 px-3 py-2 cursor-pointer"
+            >
+              <input
+                id="fn-agy-slot-deep"
+                type="checkbox"
+                data-slot="deep_reasoning"
+                checked={agyBindDeep}
+                onChange={(e) => setAgyBindDeep(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                <strong className="font-semibold text-[var(--ink)]">
+                  deep_reasoning
+                </strong>{' '}
+                {isEn
+                  ? '— Primary ACP agent across Stage 01–03 research tasks & MCP skill orchestration.'
+                  : '— 作为跨三阶段研究任务与 MCP 技能编排的主力 ACP 智能体。'}
+              </span>
+            </label>
+
+            <label
+              htmlFor="fn-agy-slot-multimodal"
+              data-testid="agy-disabled-multimodal_ingest"
+              className="flex items-start gap-2 rounded-xl border border-[var(--border)] bg-[var(--subtle)]/55 px-3 py-2 opacity-75 cursor-not-allowed"
+            >
+              <input
+                id="fn-agy-slot-multimodal"
+                type="checkbox"
+                disabled
+                checked={false}
+                aria-disabled="true"
+                data-slot="multimodal_ingest"
+                readOnly
+                className="mt-0.5"
+              />
+              <span className="text-[var(--ink-muted)]">
+                <strong className="font-semibold text-[var(--ink)]">
+                  {isEn
+                    ? 'multimodal_ingest — Unavailable'
+                    : 'multimodal_ingest — 不可用'}
+                </strong>{' '}
+                {isEn
+                  ? '(Bind Gemini or an OpenAI-compatible vision/audio model for Stage 01 multimodal slicing)'
+                  : '（阶段 01 原始多模态切片请绑定 Gemini 或 OpenAI 兼容视觉/音频模型）'}
+              </span>
+            </label>
+
+            <label
+              htmlFor="fn-agy-slot-embedding"
+              data-testid="agy-disabled-embedding"
+              className="flex items-start gap-2 rounded-xl border border-[var(--border)] bg-[var(--subtle)]/55 px-3 py-2 opacity-75 cursor-not-allowed"
+            >
+              <input
+                id="fn-agy-slot-embedding"
+                type="checkbox"
+                disabled
+                checked={false}
+                aria-disabled="true"
+                data-slot="embedding"
+                readOnly
+                className="mt-0.5"
+              />
+              <span className="text-[var(--ink-muted)]">
+                <strong className="font-semibold text-[var(--ink)]">
+                  {isEn ? 'embedding — Unavailable' : 'embedding — 不可用'}
+                </strong>{' '}
+                {isEn
+                  ? '(ACP CLI does not expose a 768d vector embedding endpoint)'
+                  : '（ACP CLI 不提供 768d 向量嵌入接口）'}
+              </span>
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-end justify-between gap-2.5">
+            <div className="flex-1 min-w-[180px]">
+              <label
+                htmlFor="fn-agy-model"
+                className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1"
+              >
+                {isEn ? 'Antigravity Model ID' : 'Antigravity 模型标识'}
+              </label>
+              <input
+                id="fn-agy-model"
+                type="text"
+                value={agyModel}
+                onChange={(e) => setAgyModel(e.target.value)}
+                placeholder="gemini-3.5-pro"
+                className="w-full h-8 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-2.5 font-mono text-[12px] text-[var(--ink)]"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="test-agy-provider-btn"
+                disabled={busyAction !== null}
+                onClick={() =>
+                  void runTest(
+                    'antigravity_acp',
+                    {
+                      kind: 'antigravity_acp',
+                      modelId: agyModel.trim() || 'gemini-3.5-pro',
+                    },
+                    'test-agy',
+                  )
+                }
+                className="lg-btn min-h-[30px] px-3 rounded-full text-[11.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+              >
+                {busyAction === 'test-agy' && (
+                  <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                )}
+                <span>{isEn ? 'Test ACP Handshake' : '测试 ACP 握手'}</span>
+              </button>
+
+              <button
+                type="submit"
+                data-testid="save-agy-provider-btn"
+                disabled={busyAction !== null || (!agyBindFast && !agyBindDeep)}
+                className="min-h-[30px] px-4 rounded-full bg-[var(--accent)] hover:opacity-90 disabled:opacity-45 text-white text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {busyAction === 'save-agy' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span>
+                  {isEn ? 'Bind Antigravity ACP' : '绑定 Antigravity ACP'}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {testResult?.channel === 'antigravity_acp' && (
+            <div
+              role="status"
+              data-testid="agy-test-result"
+              className={`rounded-xl px-3 py-2 text-[11.5px] flex items-center justify-between gap-2 ${
+                testResult.res.ok
+                  ? 'bg-[#34C759]/12 text-[#15803D] dark:text-[#30D158]'
+                  : 'bg-[#FF3B30]/12 text-[#FF3B30] dark:text-[#FF453A]'
+              }`}
+            >
+              <span>{testResult.res.message}</span>
+              {testResult.res.latencyMs > 0 && (
+                <span className="font-mono shrink-0">
+                  {testResult.res.latencyMs}ms
+                </span>
+              )}
             </div>
           )}
         </form>

@@ -10,8 +10,6 @@ import {
 } from 'lucide-react';
 import {
   ENTITY_COLOR_STYLES,
-  formatShortSourceName,
-  MODALITY_READABLE,
   ONTOLOGY_LENSES,
   SLICE_FOCUS_THEMES,
   type DataSlice,
@@ -24,6 +22,13 @@ import {
   type SliceFocusThemeId,
   type SourceModality,
 } from '../domain/data';
+import { CASE_04_EN_LENSES, CASE_04_EN_THEMES } from '../domain/case04En';
+import {
+  formatShortSourceNameForLocale,
+  getModalityLabel,
+  getPresetLensShortLabel,
+  useLocale,
+} from '../domain/i18n';
 import type {
   CanonicalGraphNode,
   DerivedGraphEdge,
@@ -52,15 +57,15 @@ export interface OntologyStageProps {
   isInducing?: boolean;
 }
 
-const SHORT_LENS_LABEL: Record<OntologyLensId, string> = {
-  balanced: 'Socio-Technical',
-  safety: 'Safety & Perception',
-  audit: 'Maintenance Chain',
+const SHORT_LENS_LABEL: Record<string, string> = {
+  balanced: '社会技术视角',
+  safety: '安全与感知',
+  audit: '运维故障链',
 };
 
 function getPresetShortLabel(id: string): string | undefined {
   return Object.prototype.hasOwnProperty.call(SHORT_LENS_LABEL, id)
-    ? SHORT_LENS_LABEL[id as OntologyLensId]
+    ? SHORT_LENS_LABEL[id]
     : undefined;
 }
 
@@ -84,6 +89,8 @@ function SourceProvenanceInline({
   sliceMap: Map<string, DataSlice>;
   sourceMap: Map<string, ProjectSource>;
 }) {
+  const { locale } = useLocale();
+  const isEn = locale === 'en';
   const supportingSlices = sliceIds
     .map((id) => sliceMap.get(id))
     .filter((sl): sl is DataSlice => Boolean(sl));
@@ -109,7 +116,7 @@ function SourceProvenanceInline({
             const src = sourceMap.get(sl.sourceId);
             const modality: SourceModality = src?.modality ?? 'document';
             const sourceName = src
-              ? formatShortSourceName(src.title)
+              ? formatShortSourceNameForLocale(src.id, locale, src.title)
               : sl.sourceId;
             return (
               <div
@@ -153,16 +160,18 @@ function SourceProvenanceInline({
                 style={{ backgroundColor: MODALITY_DOT_COLOR[src.modality] }}
                 aria-hidden="true"
               />
-              <span>{formatShortSourceName(src.title)}</span>
+              <span>{formatShortSourceNameForLocale(src.id, locale, src.title)}</span>
               <span className="text-[11px] text-[var(--ink-muted)]">
-                · {MODALITY_READABLE[src.modality]}
+                · {getModalityLabel(src.modality, locale)}
               </span>
             </span>
           ))}
         </div>
       ) : (
         <p className="text-[12px] text-[var(--ink-muted)]">
-          No backing sources in the current Curate selection.
+          {isEn
+            ? 'No linked sources within the active slice scope.'
+            : '当前切片筛选范围内暂无关联素材。'}
         </p>
       )}
     </div>
@@ -199,6 +208,8 @@ export function OntologyStage({
   onGotoCurate,
   isInducing = false,
 }: OntologyStageProps) {
+  const { locale } = useLocale();
+  const isEn = locale === 'en';
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
   const [expandedRelId, setExpandedRelId] = useState<string | null>(null);
   const [expandedNodeId, setExpandedNodeId] = useState<string | null>(null);
@@ -235,6 +246,8 @@ export function OntologyStage({
           name: l.name,
           shortLabel:
             l.shortLabel ||
+            getPresetLensShortLabel(key, locale) ||
+            getPresetLensShortLabel(l.id, locale) ||
             getPresetShortLabel(key) ||
             getPresetShortLabel(l.id) ||
             l.name,
@@ -245,15 +258,28 @@ export function OntologyStage({
     if (isCase04Seed === false && Array.isArray(lenses) && lenses.length === 0) {
       return [];
     }
-    return (Object.keys(ONTOLOGY_LENSES) as OntologyLensId[]).map((lensKey) => ({
-      key: lensKey,
-      id: lensKey,
-      slug: lensKey,
-      name: ONTOLOGY_LENSES[lensKey].name,
-      shortLabel: SHORT_LENS_LABEL[lensKey],
-      tagline: ONTOLOGY_LENSES[lensKey].tagline,
-    }));
-  }, [lenses, isCase04Seed]);
+    return (Object.keys(ONTOLOGY_LENSES) as Array<keyof typeof ONTOLOGY_LENSES>).map((lensKey) => {
+      if (isEn) {
+        const enLens = CASE_04_EN_LENSES[lensKey];
+        return {
+          key: lensKey,
+          id: lensKey,
+          slug: lensKey,
+          name: enLens.name,
+          shortLabel: enLens.shortLabel,
+          tagline: enLens.tagline,
+        };
+      }
+      return {
+        key: lensKey,
+        id: lensKey,
+        slug: lensKey,
+        name: ONTOLOGY_LENSES[lensKey].name,
+        shortLabel: SHORT_LENS_LABEL[lensKey] ?? ONTOLOGY_LENSES[lensKey].shortLabel,
+        tagline: ONTOLOGY_LENSES[lensKey].tagline,
+      };
+    });
+  }, [lenses, isCase04Seed, isEn, locale]);
 
   const effectiveLensKey =
     typeof activeLensId === 'string' && activeLensId.length > 0
@@ -282,7 +308,9 @@ export function OntologyStage({
     (!coldStart &&
     effectiveLensKey !== 'custom' &&
     Object.prototype.hasOwnProperty.call(ONTOLOGY_LENSES, effectiveLensKey)
-      ? ONTOLOGY_LENSES[effectiveLensKey as OntologyLensId]
+      ? isEn
+        ? CASE_04_EN_LENSES[effectiveLensKey as Exclude<OntologyLensId, 'custom'>]
+        : ONTOLOGY_LENSES[effectiveLensKey as Exclude<OntologyLensId, 'custom'>]
       : null);
 
   const showCustomBadge =
@@ -301,10 +329,16 @@ export function OntologyStage({
       (t) => t.slug === effectiveThemeSlug || t.id === effectiveThemeSlug,
     );
     if (fromProject) return fromProject.label;
+    if (isEn) {
+      const fromEn = CASE_04_EN_THEMES.find(
+        (t) => t.slug === effectiveThemeSlug || t.id === effectiveThemeSlug,
+      );
+      if (fromEn) return fromEn.label;
+    }
     return (
       SLICE_FOCUS_THEMES.find((t) => t.id === effectiveThemeSlug)?.label ?? null
     );
-  }, [effectiveThemeSlug, projectThemes]);
+  }, [effectiveThemeSlug, projectThemes, isEn]);
 
   const nodesByType = useMemo(() => {
     const map = new Map<string, CanonicalGraphNode[]>();
@@ -338,10 +372,13 @@ export function OntologyStage({
       ).length
     : 0;
 
-  const scopeBadgeText =
-    focusedSliceCount === totalSliceCount
-      ? `${totalSliceCount} slices`
-      : `${focusedSliceCount} of ${totalSliceCount} slices${activeThemeLabel ? ` · ${activeThemeLabel}` : ''}`;
+  const scopeBadgeText = isEn
+    ? focusedSliceCount === totalSliceCount
+      ? `${totalSliceCount} slice${totalSliceCount === 1 ? '' : 's'}`
+      : `${focusedSliceCount} / ${totalSliceCount} slices in scope${activeThemeLabel ? ` · ${activeThemeLabel}` : ''}`
+    : focusedSliceCount === totalSliceCount
+      ? `共 ${totalSliceCount} 条切片`
+      : `已选 ${focusedSliceCount} / ${totalSliceCount} 条切片${activeThemeLabel ? ` · ${activeThemeLabel}` : ''}`;
 
   const displayedEntities = selectedEntity
     ? selectedEntityNodes
@@ -354,7 +391,7 @@ export function OntologyStage({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-baseline gap-3">
             <h1 className="text-[28px] md:text-[32px] font-semibold tracking-[-0.035em] leading-none text-[var(--ink)]">
-              Ontology
+              {isEn ? 'Ontology' : '本体框架'}
             </h1>
             <span className="text-[13px] text-[var(--ink-muted)] tabular-nums">
               {scopeBadgeText}
@@ -364,11 +401,11 @@ export function OntologyStage({
           <div
             className="inline-flex flex-wrap items-center gap-0.5 p-1 rounded-full lg-track"
             role="group"
-            aria-label="AI-proposed ontology lenses"
+            aria-label={isEn ? 'Ontology analytical lenses' : '研究本体透镜'}
           >
             {resolvedLenses.length === 0 ? (
               <span className="min-h-[30px] px-3.5 rounded-full text-[12px] font-medium inline-flex items-center text-[var(--ink-muted)]">
-                Pending Induction · 待归纳透镜
+                {isEn ? 'Pending induction' : '待归纳透镜'}
               </span>
             ) : (
               resolvedLenses.map((lens) => {
@@ -404,7 +441,7 @@ export function OntologyStage({
 
             {showCustomBadge && (
               <span className="min-h-[30px] px-3.5 rounded-full lg-pill-active text-[12.5px] font-semibold inline-flex items-center text-[var(--accent)]">
-                Custom
+                {isEn ? 'Custom' : '自定义'}
               </span>
             )}
           </div>
@@ -412,10 +449,14 @@ export function OntologyStage({
 
         <p className="text-[13px] text-[var(--ink-muted)] leading-snug">
           {coldStart
-            ? 'Curate-First gate active — induce 3 candidate research lenses from your focused Stage 01 slices.'
+            ? isEn
+              ? 'Curate first, structure second: induce 3 candidate lenses from focused slices in 01 Data Curation.'
+              : '先整理后建构：请从 01 线索整理聚焦的切片中归纳 3 套候选研究透镜。'
             : activeLensMeta
               ? activeLensMeta.tagline
-              : 'Custom ontology lens shaped live with Sidekick.'}
+              : isEn
+                ? 'Custom ontology lens co-evolved with Sidekick.'
+                : '由 Sidekick 实时协助演化的自定义本体透镜。'}
         </p>
       </div>
 
@@ -437,20 +478,27 @@ export function OntologyStage({
                 }`}
               />
               <span>
-                {focusedSliceCount > 0
-                  ? `已就绪 ${focusedSliceCount} 条聚焦切片 · ${focusedSliceCount} of ${totalSliceCount} focused slices ready`
-                  : '当前 0 条聚焦切片 · 0 focused slices in scope'}
+                {isEn
+                  ? focusedSliceCount > 0
+                    ? `${focusedSliceCount} / ${totalSliceCount} focused slices ready`
+                    : '0 focused slices'
+                  : focusedSliceCount > 0
+                    ? `已就绪 ${focusedSliceCount} / ${totalSliceCount} 条聚焦切片`
+                    : '当前 0 条聚焦切片'}
               </span>
             </span>
           </div>
 
           <div className="space-y-1.5">
             <h2 className="text-[16.5px] font-semibold text-[var(--ink)]">
-              Stage 02 · 研究透镜冷启动归纳 (Research Lens Induction)
+              {isEn
+                ? 'Stage 02 · Cold-Start Lens Induction'
+                : '阶段 02 · 研究透镜冷启动归纳'}
             </h2>
             <p className="text-[12.5px] text-[var(--ink-muted)] leading-relaxed">
-              Sidekick synthesizes 3 complementary candidate lenses over a shared
-              entity &amp; relation pool directly from your focused Stage 01 slices.
+              {isEn
+                ? 'Sidekick induces 3 complementary analytical lenses and a shared entity-relation pool from the slices focused in 01 Data Curation.'
+                : 'Sidekick 将基于你在 01 线索整理中聚焦的证据切片，自动归纳 3 套互补的候选研究透镜与共享实体关系池。'}
             </p>
           </div>
 
@@ -472,14 +520,19 @@ export function OntologyStage({
                     className="w-4 h-4 animate-spin shrink-0"
                     aria-hidden="true"
                   />
-                  <span>正在归纳候选研究透镜… (Inducing Lenses…)</span>
+                  <span>
+                    {isEn
+                      ? 'Inducing candidate lenses…'
+                      : '正在归纳候选研究透镜…'}
+                  </span>
                 </>
               ) : (
                 <>
                   <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>
-                    从聚焦切片归纳研究透镜 · Induce Research Lenses from Focused
-                    Slices
+                    {isEn
+                      ? 'Induce Lenses from Focused Slices'
+                      : '从聚焦切片归纳研究透镜'}
                   </span>
                 </>
               )}
@@ -492,8 +545,9 @@ export function OntologyStage({
                   data-testid="curate-first-hint"
                   className="rounded-2xl border border-[#F59E0B]/35 bg-[#F59E0B]/8 px-4 py-2.5 text-[12px] text-[var(--ink-secondary)] leading-relaxed"
                 >
-                  Curate-First 门禁：请先前往 01 Curate 上传材料或勾选至少 1 条聚焦切片，随后即可一键归纳研究透镜。
-                  (Select or upload at least 1 focused slice in Stage 01 Curate before inducing lenses.)
+                  {isEn
+                    ? 'Curate first, structure second: head to 01 Data Curation to add sources or focus at least 1 slice before inducing lenses.'
+                    : '先整理后建构：请先前往 01 线索整理导入素材或勾选至少 1 条聚焦切片，随后即可一键归纳研究透镜。'}
                 </div>
 
                 <button
@@ -503,7 +557,11 @@ export function OntologyStage({
                   className="lg-btn min-h-[34px] px-4 rounded-full text-[12.5px] font-semibold text-[var(--accent)] inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>前往 01 Curate 筛选切片 · Go to 01 Curate</span>
+                  <span>
+                    {isEn
+                      ? 'Go to 01 Data Curation'
+                      : '前往 01 线索整理筛选切片'}
+                  </span>
                 </button>
               </div>
             )}
@@ -511,7 +569,7 @@ export function OntologyStage({
             {resolvedLenses.length > 0 && (
               <div className="pt-2 border-t border-[var(--border)] w-full flex flex-wrap items-center justify-center gap-2">
                 <span className="text-[11.5px] text-[var(--ink-muted)]">
-                  Or apply existing lens:
+                  {isEn ? 'Or apply an existing lens:' : '或直接应用已有透镜：'}
                 </span>
                 {resolvedLenses.map((lens) => (
                   <button
@@ -520,7 +578,7 @@ export function OntologyStage({
                     onClick={() => onApplyLens(lens.key)}
                     className="lg-btn min-h-[30px] px-3 rounded-full text-[var(--accent)] text-[12px] font-semibold cursor-pointer"
                   >
-                    Load {lens.shortLabel}
+                    {isEn ? `Load ${lens.shortLabel}` : `加载${lens.shortLabel}`}
                   </button>
                 ))}
               </div>
@@ -537,7 +595,7 @@ export function OntologyStage({
             <div className="px-5 pt-4 pb-3 space-y-3 shrink-0">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <h2 className="lg-eyebrow">Entities</h2>
+                  <h2 className="lg-eyebrow">{isEn ? 'Entities' : '实体'}</h2>
                   <span className="font-mono text-[11.5px] text-[var(--ink-muted)] tabular-nums">
                     {displayedEntities.length}
                   </span>
@@ -551,7 +609,7 @@ export function OntologyStage({
                     }}
                     className="text-[12px] font-medium text-[var(--accent)] hover:underline cursor-pointer"
                   >
-                    All
+                    {isEn ? 'All' : '全部'}
                   </button>
                 )}
               </div>
@@ -612,7 +670,9 @@ export function OntologyStage({
             <div className="border-t border-[var(--border)] lg:flex-1 lg:min-h-0 lg:overflow-y-auto">
               {displayedEntities.length === 0 ? (
                 <div className="p-6 text-center text-[12.5px] text-[var(--ink-muted)]">
-                  No entities of this type appear in the current Curate selection.
+                  {isEn
+                    ? 'No entities of this type found in the active slice scope.'
+                    : '当前切片筛选范围内未发现该类型的实体。'}
                 </div>
               ) : (
                 <div className="divide-y divide-[var(--border)]">
@@ -651,8 +711,9 @@ export function OntologyStage({
 
                           <div className="flex items-center gap-2 shrink-0">
                             <span className="text-[11.5px] text-[var(--ink-muted)] tabular-nums">
-                              {node.sourceIds.length}{' '}
-                              {node.sourceIds.length === 1 ? 'source' : 'sources'}
+                              {isEn
+                                ? `${node.sourceIds.length} source${node.sourceIds.length === 1 ? '' : 's'}`
+                                : `${node.sourceIds.length} 份素材`}
                             </span>
                             <span className="text-[var(--ink-muted)] opacity-55 group-hover:opacity-100 transition-opacity">
                               {isNodeOpen ? (
@@ -686,7 +747,7 @@ export function OntologyStage({
           <section className="lg:col-span-7 lg-card rounded-[24px] overflow-hidden flex flex-col lg:h-full">
             <div className="px-5 pt-4 pb-3 flex flex-wrap items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-2">
-                <h2 className="lg-eyebrow">Relations</h2>
+                <h2 className="lg-eyebrow">{isEn ? 'Relations' : '关系'}</h2>
                 <span className="font-mono text-[11.5px] text-[var(--ink-muted)] tabular-nums">
                   {relationTypes.length}
                 </span>
@@ -702,7 +763,9 @@ export function OntologyStage({
                   className="lg-btn inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[var(--accent)] text-[11.5px] font-medium cursor-pointer"
                 >
                   <span>
-                    Linked to {selectedEntity.name} ({linkedRelationsCount})
+                    {isEn
+                      ? `Linked to ${selectedEntity.name} (${linkedRelationsCount})`
+                      : `关联 ${selectedEntity.name}（${linkedRelationsCount}）`}
                   </span>
                   <X className="w-3 h-3" aria-hidden="true" />
                 </button>
@@ -768,7 +831,7 @@ export function OntologyStage({
                               className={`w-2 h-2 rounded-full ${fromColor.dot}`}
                               aria-hidden="true"
                             />
-                            <span>{fromEt?.name ?? 'Entity'}</span>
+                            <span>{fromEt?.name ?? (isEn ? 'Entity' : '实体')}</span>
                           </span>
 
                           <span className="text-[12px] font-medium px-2.5 py-0.5 rounded-full bg-[var(--subtle)] text-[var(--accent)]">
@@ -791,7 +854,7 @@ export function OntologyStage({
                               className={`w-2 h-2 rounded-full ${toColor.dot}`}
                               aria-hidden="true"
                             />
-                            <span>{toEt?.name ?? 'Entity'}</span>
+                            <span>{toEt?.name ?? (isEn ? 'Entity' : '实体')}</span>
                           </span>
                         </div>
 
@@ -818,7 +881,9 @@ export function OntologyStage({
 
                             {matchedEdges.length === 0 ? (
                               <p className="text-[12px] text-[var(--ink-muted)]">
-                                No links of this pattern appear in the current Curate selection.
+                                {isEn
+                                  ? 'No relations of this type found in the active slice scope.'
+                                  : '当前切片筛选范围内未发现此类关联。'}
                               </p>
                             ) : (
                               <div className="space-y-1.5">
@@ -851,8 +916,9 @@ export function OntologyStage({
 
                                         <div className="flex items-center gap-2 shrink-0">
                                           <span className="text-[11.5px] text-[var(--ink-muted)] tabular-nums">
-                                            {edge.sourceIds.length}{' '}
-                                            {edge.sourceIds.length === 1 ? 'source' : 'sources'}
+                                            {isEn
+                                              ? `${edge.sourceIds.length} source${edge.sourceIds.length === 1 ? '' : 's'}`
+                                              : `${edge.sourceIds.length} 份素材`}
                                           </span>
                                           <span className="text-[var(--ink-muted)] opacity-60 group-hover:opacity-100">
                                             {isEdgeOpen ? (

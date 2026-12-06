@@ -13,6 +13,7 @@ import {
   MessageSquare,
   Plus,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
 } from 'lucide-react';
 import type {
@@ -32,6 +33,7 @@ import {
   downloadArtifactMarkdown,
   getArtifactMarkdownUrl,
 } from '../api/client';
+import { useLocale } from '../domain/i18n';
 import { SidekickModelSetupCard } from './SidekickModelSetupCard';
 
 export interface AgentWorkingState {
@@ -47,6 +49,7 @@ export interface AgentWorkingState {
 
 export interface AgentRailProps {
   projectId?: string;
+  isCase04Seed?: boolean;
   stage: StageId;
   contextLabel: string;
   messages: AgentMessage[];
@@ -58,6 +61,7 @@ export interface AgentRailProps {
   modelStatus?: ModelOnboardingStatus | null;
   modelSetupOpen?: boolean;
   setupRequiredSlot?: TaskModelSlot | null;
+  onOpenModelSetup?: () => void;
   onCloseModelSetup?: () => void;
   onModelStatusUpdated?: (next: ModelOnboardingStatus) => void;
   onRewriteArtifactSection?: (
@@ -79,16 +83,145 @@ const STAGE_PROMPTS: Record<
 > = {
   sources: [
     {
-      label: 'Focus #WO-612 tension',
-      prompt: 'Focus the #WO-612 repair tension slices',
+      label: '聚焦 #WO-612 矛盾',
+      prompt: '聚焦工单 #WO-612 报修与熄灯矛盾相关切片',
     },
-    { label: 'Only video', prompt: 'Filter Curate to video slices only' },
+    { label: '仅看视频', prompt: '仅保留视频模态切片' },
     {
-      label: 'Add R-04 photo',
-      prompt: 'Add R-04 inspection photo into this investigation',
+      label: '导入 R-04 照片',
+      prompt: '将 R-04 继电箱巡检照片加入本次调查',
     },
-    { label: 'Restore all', prompt: 'Restore all slices in Curate' },
-    { label: 'Model setup', prompt: '配置模型' },
+    { label: '恢复全部切片', prompt: '恢复全部切片' },
+    { label: '模型设置', prompt: '配置模型' },
+  ],
+  ontology: [
+    {
+      label: '安全与感知',
+      prompt: '切换到安全与感知透镜',
+    },
+    {
+      label: '运维故障链',
+      prompt: '切换到运维故障链透镜',
+    },
+    {
+      label: '新增社区信任维度',
+      prompt: '补充关注社区信任维度的新分析视角',
+    },
+    {
+      label: '对比透镜',
+      prompt: '对比安全与感知与运维故障链两套研究透镜',
+    },
+    { label: '模型设置', prompt: '配置模型' },
+  ],
+  studio: [
+    {
+      label: '高亮张力与假设',
+      prompt: '在知识图谱中高亮核心张力与待查假设',
+    },
+    {
+      label: '起草研究框架',
+      prompt: '基于当前知识图谱起草一份研究框架',
+    },
+    {
+      label: '生成时间线',
+      prompt: '基于当前知识图谱生成事件时间线',
+    },
+    {
+      label: '导入 R-04 照片',
+      prompt: '将 R-04 继电箱巡检照片纳入图谱',
+    },
+    {
+      label: '检查证据缺口',
+      prompt: '当前图谱还缺少哪些关键证据？',
+    },
+    { label: '模型设置', prompt: '配置模型' },
+  ],
+};
+
+const CUSTOM_PROJECT_STAGE_PROMPTS: Record<
+  StageId,
+  ReadonlyArray<{ label: string; prompt: string }>
+> = {
+  sources: [
+    {
+      label: '讨论研究方案',
+      prompt: '结合当前素材切片，帮我讨论接下来的研究方案与分析思路',
+    },
+    {
+      label: '对比文献观点',
+      prompt: '对比当前各份资料的核心方法、实验指标与潜在张力',
+    },
+    {
+      label: '仅看表格与指标',
+      prompt: '仅筛选包含表格与量化指标的切片',
+    },
+    { label: '恢复全部切片', prompt: '恢复全部切片' },
+    { label: '模型设置', prompt: '配置模型' },
+  ],
+  ontology: [
+    {
+      label: '讨论本体方案',
+      prompt: '结合当前聚焦切片，讨论适合本课题的本体实体与关系设计方案',
+    },
+    {
+      label: '归纳 3 套透镜',
+      prompt: '从聚焦切片归纳研究透镜',
+    },
+    {
+      label: '对比透镜',
+      prompt: '对比当前已有研究透镜的分析侧重与取舍',
+    },
+    { label: '模型设置', prompt: '配置模型' },
+  ],
+  studio: [
+    {
+      label: '讨论发现与方案',
+      prompt: '讨论当前图谱的核心发现、证据缺口与下一步研究方案',
+    },
+    {
+      label: '高亮张力与假设',
+      prompt: '在知识图谱中高亮核心张力与待查假设',
+    },
+    {
+      label: '起草研究框架',
+      prompt: '基于当前知识图谱起草一份研究框架',
+    },
+    {
+      label: '检查证据缺口',
+      prompt: '当前图谱还缺少哪些关键证据？',
+    },
+    { label: '模型设置', prompt: '配置模型' },
+  ],
+};
+
+const STAGE_PLACEHOLDER: Record<StageId, string> = {
+  sources: '讨论研究方案、对比原始素材，或筛选并聚焦证据切片…',
+  ontology: '讨论本体设计、归纳或切换研究透镜，或扩展实体类型…',
+  studio: '讨论研究发现、治理实体关系、高亮张力，或起草研究简报…',
+};
+
+const STAGE_COMPACT_HINT: Record<StageId, string> = {
+  sources: '向 Sidekick 提问…',
+  ontology: '向 Sidekick 提问…',
+  studio: '向 Sidekick 提问…',
+};
+
+const STAGE_PROMPTS_EN: Record<
+  StageId,
+  ReadonlyArray<{ label: string; prompt: string }>
+> = {
+  sources: [
+    {
+      label: 'Focus #WO-612 Contradiction',
+      prompt: 'Focus slices on the Work Order #WO-612 repair vs. blackout contradiction',
+    },
+    { label: 'Video Only', prompt: 'Keep video modality slices only' },
+    {
+      label: 'Add R-04 Photo',
+      prompt: 'Ingest the R-04 Relay Cabinet inspection photo into this study',
+    },
+    { label: 'Reset All Slices', prompt: 'Reset all slice filters' },
+    { label: 'Model Setup', prompt: 'Configure models' },
   ],
   ontology: [
     {
@@ -96,52 +229,107 @@ const STAGE_PROMPTS: Record<
       prompt: 'Switch to the Safety & Perception lens',
     },
     {
-      label: 'Maintenance Chain',
-      prompt: 'Switch to the Maintenance Chain lens',
+      label: 'Ops & Fault Chain',
+      prompt: 'Switch to the Ops & Fault Chain lens',
     },
     {
       label: 'Add Community Trust',
-      prompt: 'Explore another angle focusing on Community Trust',
+      prompt: 'Add a community trust entity dimension to the ontology',
     },
     {
-      label: 'Compare lenses',
-      prompt: 'Compare Safety & Perception vs. Maintenance Chain lenses',
+      label: 'Compare Lenses',
+      prompt: 'Compare the Safety & Perception and Ops & Fault Chain lenses',
     },
-    { label: 'Model setup', prompt: '配置模型' },
+    { label: 'Model Setup', prompt: 'Configure models' },
   ],
   studio: [
     {
-      label: 'Highlight tensions',
-      prompt: 'Highlight tensions and hypotheses on the graph',
+      label: 'Highlight Tensions',
+      prompt: 'Highlight core tensions and hypotheses in the knowledge graph',
     },
     {
-      label: 'Research Framework',
-      prompt: 'Draft a Research Framework from the current graph',
+      label: 'Draft Research Brief',
+      prompt: 'Draft a research framework brief from the knowledge graph',
     },
     {
-      label: 'Timeline',
-      prompt: 'Draft a chronological timeline from the current graph',
+      label: 'Generate Timeline',
+      prompt: 'Generate a chronological timeline from the knowledge graph',
     },
     {
-      label: 'Add R-04 photo',
-      prompt: 'Add R-04 inspection photo to the graph',
+      label: 'Add R-04 Photo',
+      prompt: 'Ingest the R-04 Relay Cabinet inspection photo into the graph',
     },
     {
-      label: 'Spot gaps',
-      prompt: 'What evidence is still missing from our graph?',
+      label: 'Check Evidence Gaps',
+      prompt: 'What key evidence gaps remain in the current graph?',
     },
-    { label: 'Model setup', prompt: '配置模型' },
+    { label: 'Model Setup', prompt: 'Configure models' },
   ],
 };
 
-const STAGE_PLACEHOLDER: Record<StageId, string> = {
-  sources: 'Filter slices, focus tensions, or ingest a new source…',
-  ontology: 'Switch lenses, add a dimension, or reframe this ontology…',
-  studio:
-    'Highlight links, govern entities via natural language, or draft a framework / brief / timeline…',
+const CUSTOM_PROJECT_STAGE_PROMPTS_EN: Record<
+  StageId,
+  ReadonlyArray<{ label: string; prompt: string }>
+> = {
+  sources: [
+    {
+      label: 'Discuss Study Plan',
+      prompt: 'Discuss next analytical steps based on the current evidence slices',
+    },
+    {
+      label: 'Compare Sources',
+      prompt: 'Compare methods, metrics, and tensions across uploaded sources',
+    },
+    {
+      label: 'Tables & Metrics Only',
+      prompt: 'Filter slices containing tables and quantitative metrics',
+    },
+    { label: 'Reset All Slices', prompt: 'Reset all slice filters' },
+    { label: 'Model Setup', prompt: 'Configure models' },
+  ],
+  ontology: [
+    {
+      label: 'Discuss Ontology Schema',
+      prompt: 'Discuss entity and relation schema design for the focused slices',
+    },
+    {
+      label: 'Induce 3 Lenses',
+      prompt: 'Induce candidate analytical lenses from focused slices',
+    },
+    {
+      label: 'Compare Lenses',
+      prompt: 'Compare trade-offs across the available analytical lenses',
+    },
+    { label: 'Model Setup', prompt: 'Configure models' },
+  ],
+  studio: [
+    {
+      label: 'Discuss Findings',
+      prompt: 'Discuss core graph findings, evidence gaps, and next steps',
+    },
+    {
+      label: 'Highlight Tensions',
+      prompt: 'Highlight core tensions and hypotheses in the knowledge graph',
+    },
+    {
+      label: 'Draft Research Brief',
+      prompt: 'Draft a research framework brief from the knowledge graph',
+    },
+    {
+      label: 'Check Evidence Gaps',
+      prompt: 'What key evidence gaps remain in the current graph?',
+    },
+    { label: 'Model Setup', prompt: 'Configure models' },
+  ],
 };
 
-const STAGE_COMPACT_HINT: Record<StageId, string> = {
+const STAGE_PLACEHOLDER_EN: Record<StageId, string> = {
+  sources: 'Discuss study plans, compare raw sources, or filter evidence slices…',
+  ontology: 'Discuss ontology schemas, induce or switch lenses, or add entity types…',
+  studio: 'Explore findings, govern relations, highlight tensions, or draft a brief…',
+};
+
+const STAGE_COMPACT_HINT_EN: Record<StageId, string> = {
   sources: 'Ask Sidekick…',
   ontology: 'Ask Sidekick…',
   studio: 'Ask Sidekick…',
@@ -188,6 +376,8 @@ function SidekickDeliverableCard({
   ) => void;
   onExportProjectJson?: () => void;
 }) {
+  const { locale } = useLocale();
+  const isEn = locale === 'en';
   const matchingVersions = useMemo(() => {
     const pool = (artifactHistory ?? []).filter((a) => a.kind === artifact.kind);
     const byKey = new Map<string, GeneratedArtifact>();
@@ -288,7 +478,7 @@ function SidekickDeliverableCard({
             {matchingVersions.length > 1 ? (
               <div
                 role="group"
-                aria-label="Deliverable versions"
+                aria-label={isEn ? 'Deliverable versions' : '研究产物版本'}
                 data-testid="deliverable-version-switcher"
                 className="inline-flex items-center gap-0.5 p-0.5 rounded-full lg-track"
               >
@@ -323,9 +513,9 @@ function SidekickDeliverableCard({
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#34C759]/12 text-[#248A3D] dark:text-[#30D158] text-[11px] font-medium">
             <ShieldCheck className="w-3 h-3 shrink-0" aria-hidden="true" />
             <span>
-              Grounded in {activeArtifact.groundedEdgeCount}{' '}
-              {activeArtifact.groundedEdgeCount === 1 ? 'link' : 'links'} ·{' '}
-              {activeArtifact.groundedNodeCount} entities
+              {isEn
+                ? `Grounded in ${activeArtifact.groundedEdgeCount} relations · ${activeArtifact.groundedNodeCount} entities`
+                : `基于 ${activeArtifact.groundedEdgeCount} 条关联 · ${activeArtifact.groundedNodeCount} 个实体溯源`}
             </span>
           </span>
         </div>
@@ -344,7 +534,15 @@ function SidekickDeliverableCard({
                 aria-hidden="true"
               />
             )}
-            <span>{copied ? 'Copied' : 'Copy MD'}</span>
+            <span>
+              {copied
+                ? isEn
+                  ? 'Copied'
+                  : '已复制'
+                : isEn
+                  ? 'Copy MD'
+                  : '复制 MD'}
+            </span>
           </button>
 
           {serverMarkdownUrl ? (
@@ -356,8 +554,12 @@ function SidekickDeliverableCard({
                 e.preventDefault();
                 void handleDownload();
               }}
-              aria-label="Download Markdown"
-              title="Download Traced Markdown"
+              aria-label={isEn ? 'Download Markdown' : '下载 Markdown'}
+              title={
+                isEn
+                  ? 'Download grounded Markdown'
+                  : '下载带溯源的 Markdown'
+              }
               className="lg-btn min-h-[26px] px-2 rounded-full text-[11px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer"
             >
               <Download className="w-3 h-3" aria-hidden="true" />
@@ -368,8 +570,8 @@ function SidekickDeliverableCard({
               type="button"
               data-testid="deliverable-download-md"
               onClick={() => void handleDownload()}
-              aria-label="Download Markdown"
-              title="Download Markdown"
+              aria-label={isEn ? 'Download Markdown' : '下载 Markdown'}
+              title={isEn ? 'Download Markdown' : '下载 Markdown'}
               className="lg-btn min-h-[26px] px-2 rounded-full text-[11px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer"
             >
               <Download className="w-3 h-3" aria-hidden="true" />
@@ -382,7 +584,11 @@ function SidekickDeliverableCard({
               type="button"
               data-testid="deliverable-export-json"
               onClick={onExportProjectJson}
-              title="Export full project JSON backup"
+              title={
+                isEn
+                  ? 'Export full project JSON backup'
+                  : '导出完整项目 JSON 备份'
+              }
               className="lg-btn min-h-[26px] px-2 rounded-full text-[11px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer"
             >
               <FileJson className="w-3 h-3" aria-hidden="true" />
@@ -434,11 +640,11 @@ function SidekickDeliverableCard({
                       setRewriteIdx(isRewriting ? null : idx);
                       setRewriteDraft('');
                     }}
-                    title="Rewrite this section inline"
+                    title={isEn ? 'Rewrite this section inline' : '行内改写此章节'}
                     className="lg-btn min-h-[22px] px-2 rounded-full text-[10.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--accent)] inline-flex items-center gap-1 shrink-0 cursor-pointer"
                   >
                     <Edit3 className="w-2.5 h-2.5" aria-hidden="true" />
-                    <span>Rewrite</span>
+                    <span>{isEn ? 'Rewrite' : '改写'}</span>
                   </button>
                 )}
               </div>
@@ -460,8 +666,16 @@ function SidekickDeliverableCard({
                     type="text"
                     value={rewriteDraft}
                     onChange={(e) => setRewriteDraft(e.target.value)}
-                    placeholder={`Instruction for "${sec.heading}" (e.g. emphasize hardware root cause)…`}
-                    aria-label={`Rewrite instruction for ${sec.heading}`}
+                    placeholder={
+                      isEn
+                        ? `Rewrite instruction for "${sec.heading}" (e.g. emphasize hardware fault root cause)…`
+                        : `针对「${sec.heading}」的改写要求（如：强化硬件故障根因分析）…`
+                    }
+                    aria-label={
+                      isEn
+                        ? `Rewrite instruction for ${sec.heading}`
+                        : `改写「${sec.heading}」的要求`
+                    }
                     className="flex-1 min-w-0 h-7 rounded-lg border border-[var(--border)] bg-[var(--surface-solid)] px-2.5 text-[11.5px] text-[var(--ink)]"
                   />
                   <button
@@ -469,7 +683,7 @@ function SidekickDeliverableCard({
                     disabled={!rewriteDraft.trim()}
                     className="min-h-[28px] px-2.5 rounded-full bg-[var(--accent)] hover:opacity-90 disabled:opacity-40 text-white text-[11px] font-semibold cursor-pointer"
                   >
-                    Apply
+                    {isEn ? 'Apply' : '应用'}
                   </button>
                 </form>
               )}
@@ -513,7 +727,7 @@ function SidekickDeliverableCard({
 
       {activeArtifact.evidenceGaps.length > 0 && (
         <div className="pt-0.5 flex flex-wrap items-center gap-1.5">
-          <span className="lg-eyebrow">Next</span>
+          <span className="lg-eyebrow">{isEn ? 'Next Steps' : '下一步'}</span>
           {activeArtifact.evidenceGaps.slice(0, 3).map((gap) => (
             <button
               key={gap.id}
@@ -543,6 +757,7 @@ function SidekickDeliverableCard({
  */
 export function AgentRail({
   projectId,
+  isCase04Seed,
   stage,
   contextLabel,
   messages,
@@ -554,6 +769,7 @@ export function AgentRail({
   modelStatus = null,
   modelSetupOpen,
   setupRequiredSlot = null,
+  onOpenModelSetup,
   onCloseModelSetup,
   onModelStatusUpdated,
   onRewriteArtifactSection,
@@ -564,6 +780,8 @@ export function AgentRail({
   onTraceGraphItem,
   onTriggerGapAction,
 }: AgentRailProps) {
+  const { locale } = useLocale();
+  const isEn = locale === 'en';
   const [draft, setDraft] = useState('');
   const [dockExpanded, setDockExpanded] = useState(false);
   const dockRef = useRef<HTMLDivElement>(null);
@@ -681,18 +899,31 @@ export function AgentRail({
       onRewriteArtifactSection(art, secIdx, instruction);
       return;
     }
-    const secTitle = art.sections[secIdx]?.heading ?? `Section ${secIdx + 1}`;
-    onSendMessage(`Rewrite section "${secTitle}" of ${art.title}: ${instruction}`);
+    const secTitle =
+      art.sections[secIdx]?.heading ??
+      (isEn ? `Section ${secIdx + 1}` : `第 ${secIdx + 1} 节`);
+    onSendMessage(
+      isEn
+        ? `Rewrite section "${secTitle}" of "${art.title}": ${instruction}`
+        : `改写「${art.title}」的「${secTitle}」章节：${instruction}`,
+    );
   };
 
   const userTurnCount = messages.filter((m) => m.role === 'user').length;
   const activeStepText = workingState
     ? (workingState.steps[workingState.activeStepIdx] ?? workingState.steps[0])
     : null;
+  const quickPrompts = isEn
+    ? isCase04Seed === false
+      ? CUSTOM_PROJECT_STAGE_PROMPTS_EN[stage]
+      : STAGE_PROMPTS_EN[stage]
+    : isCase04Seed === false
+      ? CUSTOM_PROJECT_STAGE_PROMPTS[stage]
+      : STAGE_PROMPTS[stage];
 
   return (
     <section
-      aria-label="Sidekick Command & Chat Dock"
+      aria-label={isEn ? 'Sidekick command and thread bar' : 'Sidekick 指令与对话栏'}
       className="fixed bottom-[64px] md:bottom-5 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-24px)] flex justify-center pointer-events-none"
     >
       <div
@@ -708,7 +939,7 @@ export function AgentRail({
           <button
             type="button"
             onClick={() => handleActivateDock(false)}
-            aria-label="Expand Sidekick input"
+            aria-label={isEn ? 'Expand Sidekick composer' : '展开 Sidekick 输入栏'}
             className="w-full px-4 py-2 flex items-center justify-between gap-2.5 text-left cursor-pointer group"
           >
             <div className="min-w-0 flex items-center gap-2 text-[12.5px]">
@@ -726,7 +957,7 @@ export function AgentRail({
                 </span>
               ) : (
                 <span className="text-[var(--ink-muted)] group-hover:text-[var(--ink)] transition-colors truncate">
-                  {STAGE_COMPACT_HINT[stage]}
+                  {(isEn ? STAGE_COMPACT_HINT_EN : STAGE_COMPACT_HINT)[stage]}
                 </span>
               )}
             </div>
@@ -768,16 +999,32 @@ export function AgentRail({
                       </span>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={handleMinimizeDock}
-                      aria-label="Minimize Sidekick"
-                      title="Minimize (Esc)"
-                      className="min-h-[26px] px-2.5 rounded-full text-[11.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] inline-flex items-center gap-1 cursor-pointer transition-colors shrink-0"
-                    >
-                      <span>Minimize</span>
-                      <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {onOpenModelSetup && !isSetupCardVisible && (
+                        <button
+                          type="button"
+                          onClick={onOpenModelSetup}
+                          aria-label={isEn ? 'Open model setup' : '打开模型设置'}
+                          className="min-h-[26px] px-2.5 rounded-full text-[11.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] inline-flex items-center gap-1 cursor-pointer transition-colors"
+                        >
+                          <SlidersHorizontal
+                            className="w-3 h-3 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>{isEn ? 'Models' : '模型'}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleMinimizeDock}
+                        aria-label={isEn ? 'Minimize Sidekick' : '收起 Sidekick'}
+                        title={isEn ? 'Minimize (Esc)' : '收起 (Esc)'}
+                        className="min-h-[26px] px-2.5 rounded-full text-[11.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] inline-flex items-center gap-1 cursor-pointer transition-colors shrink-0"
+                      >
+                        <span>{isEn ? 'Minimize' : '收起'}</span>
+                        <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
                   </div>
 
                   <div
@@ -805,11 +1052,15 @@ export function AgentRail({
                                 className="w-3 h-3 shrink-0"
                                 aria-hidden="true"
                               />
-                              <span>Updated · {msg.pageUpdate.summary}</span>
+                              <span>
+                                {isEn
+                                  ? `Updated · ${msg.pageUpdate.summary}`
+                                  : `已更新 · ${msg.pageUpdate.summary}`}
+                              </span>
                             </div>
                           )}
 
-                          <p>{msg.text}</p>
+                          <p className="whitespace-pre-wrap">{msg.text}</p>
 
                           {renderSetupHere && (
                             <SidekickModelSetupCard
@@ -827,7 +1078,7 @@ export function AgentRail({
                                 onClick={() =>
                                   onTriggerAction({
                                     id: `reopen-setup-${idx}-${msg.id}`,
-                                    label: 'Configure Model Slots',
+                                    label: isEn ? 'Configure Models' : '配置模型',
                                     actionType: 'open_model_setup',
                                     payload: 'card',
                                   })
@@ -838,7 +1089,7 @@ export function AgentRail({
                                   className="w-3 h-3 shrink-0"
                                   aria-hidden="true"
                                 />
-                                <span>Configure Model Slots · 配置模型</span>
+                                <span>{isEn ? 'Configure Models' : '配置模型'}</span>
                               </button>
                             </div>
                           )}
@@ -912,11 +1163,13 @@ export function AgentRail({
                                 className="w-3.5 h-3.5 animate-spin shrink-0"
                                 aria-hidden="true"
                               />
-                              <span>Updating workspace…</span>
+                              <span>
+                                {isEn ? 'Updating workspace…' : '正在更新工作台…'}
+                              </span>
                             </div>
 
                             {workingState.activeSkill && (
-                              <span className="px-2 py-0.5 rounded-full bg-[var(--subtle)] font-mono text-[10.5px] text-[var(--ink-muted)]">
+                              <span className="px-2 py-0.5 rounded-full bg-[var(--subtle)] font-mono text-[10.5px] text-[var(--ink-muted)] max-w-[200px] truncate">
                                 {workingState.activeSkill}
                               </span>
                             )}
@@ -929,7 +1182,9 @@ export function AgentRail({
                                 aria-hidden="true"
                               />
                               <span>
-                                Updated · {workingState.pageUpdate.summary}
+                                {isEn
+                                  ? `Updated · ${workingState.pageUpdate.summary}`
+                                  : `已更新 · ${workingState.pageUpdate.summary}`}
                               </span>
                             </div>
                           )}
@@ -1004,7 +1259,9 @@ export function AgentRail({
                         aria-hidden="true"
                       />
                       <span className="truncate">
-                        Updated · {recentPageUpdate.summary}
+                        {isEn
+                          ? `Updated · ${recentPageUpdate.summary}`
+                          : `已更新 · ${recentPageUpdate.summary}`}
                       </span>
                     </span>
                   ) : (
@@ -1025,7 +1282,9 @@ export function AgentRail({
                   <button
                     type="button"
                     onClick={() => onToggleOpen(true)}
-                    aria-label="Expand Sidekick conversation"
+                    aria-label={
+                      isEn ? 'Expand Sidekick thread' : '展开 Sidekick 对话记录'
+                    }
                     className="px-2 py-0.5 rounded-full hover:bg-[var(--subtle)] text-[11.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer transition-colors"
                   >
                     <MessageSquare
@@ -1033,15 +1292,23 @@ export function AgentRail({
                       aria-hidden="true"
                     />
                     <span>
-                      {userTurnCount > 0 ? `Thread (${messages.length})` : 'History'}
+                      {userTurnCount > 0
+                        ? isEn
+                          ? `Thread (${messages.length})`
+                          : `对话 (${messages.length})`
+                        : isEn
+                          ? 'History'
+                          : '历史记录'}
                     </span>
                     <ChevronUp className="w-3 h-3 shrink-0" aria-hidden="true" />
                   </button>
                   <button
                     type="button"
                     onClick={handleMinimizeDock}
-                    aria-label="Shrink Sidekick bar"
-                    title="Shrink (Esc)"
+                    aria-label={
+                      isEn ? 'Minimize Sidekick bar' : '收起 Sidekick 工具条'
+                    }
+                    title={isEn ? 'Minimize (Esc)' : '收起 (Esc)'}
                     className="px-1.5 py-0.5 rounded-full hover:bg-[var(--subtle)] text-[var(--ink-muted)] hover:text-[var(--ink)] inline-flex items-center cursor-pointer transition-colors"
                   >
                     <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1052,7 +1319,9 @@ export function AgentRail({
 
             <form onSubmit={handleSubmit} className="px-3.5 pt-1.5 pb-2">
               <label htmlFor="sidekick-floating-input" className="sr-only">
-                Ask Sidekick anything on this page
+                {isEn
+                  ? 'Ask Sidekick about the current view'
+                  : '向 Sidekick 提问当前页面内容'}
               </label>
               <div className="flex items-end gap-2 rounded-2xl lg-track focus-within:bg-[var(--surface-solid)] focus-within:ring-1 focus-within:ring-[var(--accent)]/45 px-3 py-1.5 transition-all">
                 <textarea
@@ -1063,14 +1332,18 @@ export function AgentRail({
                   disabled={Boolean(workingState)}
                   onChange={(e) => setDraft(e.target.value)}
                   onKeyDown={handleKeyDown}
-                  placeholder={STAGE_PLACEHOLDER[stage]}
+                  placeholder={
+                    (isEn ? STAGE_PLACEHOLDER_EN : STAGE_PLACEHOLDER)[stage]
+                  }
                   className="flex-1 min-w-0 max-h-[88px] bg-transparent border-0 resize-none text-[13px] leading-snug text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none py-1 disabled:opacity-60"
                 />
                 <button
                   type="submit"
                   disabled={!draft.trim() || Boolean(workingState)}
-                  aria-label="Send message to Sidekick"
-                  title="Send (Enter)"
+                  aria-label={
+                    isEn ? 'Send message to Sidekick' : '发送消息给 Sidekick'
+                  }
+                  title={isEn ? 'Send (Enter)' : '发送 (Enter)'}
                   className="h-8 w-8 rounded-full bg-[var(--accent)] hover:opacity-90 disabled:opacity-25 text-white inline-flex items-center justify-center shrink-0 cursor-pointer transition-opacity"
                 >
                   {workingState ? (
@@ -1086,12 +1359,17 @@ export function AgentRail({
             </form>
 
             <div className="px-3.5 pb-2.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-              {STAGE_PROMPTS[stage].map((item) => (
+              {quickPrompts.map((item) => (
                 <button
                   key={item.label}
                   type="button"
                   disabled={Boolean(workingState)}
-                  onClick={() => onSendMessage(item.prompt)}
+                  onClick={() =>
+                    (item.label === '模型设置' || item.label === 'Model Setup') &&
+                    onOpenModelSetup
+                      ? onOpenModelSetup()
+                      : onSendMessage(item.prompt)
+                  }
                   className="min-h-[25px] px-2.5 py-0.5 rounded-full bg-[var(--subtle)]/75 hover:bg-[var(--surface-solid)] hover:text-[var(--accent)] disabled:opacity-40 text-[11.5px] font-medium text-[var(--ink-muted)] whitespace-nowrap cursor-pointer transition-colors shrink-0"
                 >
                   {item.label}

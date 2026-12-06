@@ -12,14 +12,18 @@ import {
 } from 'lucide-react';
 import {
   ENTITY_COLOR_STYLES,
-  formatShortSourceName,
-  formatSliceSpot,
   type DataSlice,
   type EdgeNature,
   type GraphCanvasFilter,
   type ProjectSource,
   type SourceModality,
 } from '../domain/data';
+import {
+  formatShortSourceNameForLocale,
+  formatSliceSpotForLocale,
+  getModalityLabel,
+  useLocale,
+} from '../domain/i18n';
 import type {
   CanonicalGraphNode,
   DerivedGraphEdge,
@@ -209,6 +213,12 @@ export function edgeNatureTag(
   return 'Observed';
 }
 
+const EDGE_NATURE_LABEL_ZH: Record<'Observed' | 'Tension' | 'Hypothesis', string> = {
+  Observed: '已观测',
+  Tension: '张力',
+  Hypothesis: '假设',
+};
+
 const MODALITY_HEX: Record<SourceModality, string> = {
   document: '#007AFF',
   audio: '#FF9500',
@@ -245,6 +255,8 @@ export function GraphStudioStage({
   onSelectGraphItem,
   onChangeCanvasFilter,
 }: GraphStudioStageProps) {
+  const { locale } = useLocale();
+  const isEn = locale === 'en';
   const sourceMap = useMemo(
     () => new Map(sources.map((s) => [s.id, s])),
     [sources],
@@ -339,7 +351,25 @@ export function GraphStudioStage({
         return {
           highlightedNodeIds: nSet,
           highlightedEdgeIds: eSet,
-          activeHighlightLabel: MODALITY_BAR_STYLE[targetMod].label,
+          activeHighlightLabel: getModalityLabel(targetMod, locale),
+        };
+      }
+
+      if (canvasFilter.kind === 'entityType') {
+        const nSet = new Set(
+          graph.nodes
+            .filter((n) => n.entityTypeId === canvasFilter.entityTypeId)
+            .map((n) => n.id),
+        );
+        const eSet = new Set(
+          graph.edges
+            .filter((e) => nSet.has(e.fromNodeId) || nSet.has(e.toNodeId))
+            .map((e) => e.id),
+        );
+        return {
+          highlightedNodeIds: nSet,
+          highlightedEdgeIds: eSet,
+          activeHighlightLabel: isEn ? 'Entity Type' : '实体类型',
         };
       }
 
@@ -356,9 +386,15 @@ export function GraphStudioStage({
       return {
         highlightedNodeIds: nSet,
         highlightedEdgeIds: eSet,
-        activeHighlightLabel: wantHypothesis ? 'Tension' : 'Observed',
+        activeHighlightLabel: wantHypothesis
+          ? isEn
+            ? 'Tension / Hypothesis'
+            : '张力 / 假设'
+          : isEn
+            ? 'Observed'
+            : '已观测',
       };
-    }, [canvasFilter, graph.edges, graph.nodes, sourceMap]);
+    }, [canvasFilter, graph.edges, graph.nodes, sourceMap, locale, isEn]);
 
   useEffect(() => {
     setExpandedDossierSliceId(null);
@@ -492,7 +528,7 @@ export function GraphStudioStage({
               </p>
             </div>
             <p className="text-[11px] text-[var(--ink-muted)] pl-4 truncate">
-              {formatSliceSpot(sl, src)}
+              {formatSliceSpotForLocale(sl, src, locale)}
             </p>
           </div>
 
@@ -532,7 +568,7 @@ export function GraphStudioStage({
                       ) &&
                       (resolvedImageUrl || src.imageUrl) ? (
                       <img
-                        src={resolvedImageUrl || src.imageUrl}
+                        src={resolvedImageUrl || src.imageUrl || undefined}
                         alt={src.title}
                         referrerPolicy="no-referrer"
                         onError={() =>
@@ -591,7 +627,11 @@ export function GraphStudioStage({
                   <button
                     type="button"
                     onClick={() => player.toggleSlice(sl, src)}
-                    aria-label={`${isPlaying ? 'Pause' : 'Play'} audio clip`}
+                    aria-label={
+                      isEn
+                        ? `${isPlaying ? 'Pause' : 'Play'} audio clip`
+                        : `${isPlaying ? '暂停' : '播放'}音频片段`
+                    }
                     className="h-6 w-6 rounded-full bg-[var(--accent)] text-white inline-flex items-center justify-center shrink-0 cursor-pointer"
                   >
                     {isPlaying ? (
@@ -602,7 +642,7 @@ export function GraphStudioStage({
                   </button>
                   <div
                     role="slider"
-                    aria-label="Seek audio segment"
+                    aria-label={isEn ? 'Seek audio clip' : '拖动音频片段进度'}
                     aria-valuemin={clipRange[0]}
                     aria-valuemax={clipRange[1]}
                     aria-valuenow={Math.round(displaySec)}
@@ -650,7 +690,11 @@ export function GraphStudioStage({
                   <button
                     type="button"
                     onClick={() => player.toggleSlice(sl, src)}
-                    aria-label={`${isPlaying ? 'Pause' : 'Play'} video clip`}
+                    aria-label={
+                      isEn
+                        ? `${isPlaying ? 'Pause' : 'Play'} video clip`
+                        : `${isPlaying ? '暂停' : '播放'}视频片段`
+                    }
                     className="h-6 w-6 rounded-full bg-[var(--accent)] text-white inline-flex items-center justify-center shrink-0 cursor-pointer"
                   >
                     {isPlaying ? (
@@ -661,7 +705,7 @@ export function GraphStudioStage({
                   </button>
                   <div
                     role="slider"
-                    aria-label="Seek video segment"
+                    aria-label={isEn ? 'Seek video clip' : '拖动视频片段进度'}
                     aria-valuemin={clipRange[0]}
                     aria-valuemax={clipRange[1]}
                     aria-valuenow={Math.round(displaySec)}
@@ -722,15 +766,19 @@ export function GraphStudioStage({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-baseline gap-3">
           <h1 className="text-[28px] md:text-[32px] font-semibold tracking-[-0.035em] leading-none text-[var(--ink)]">
-            Graph
+            {isEn ? 'Knowledge Graph' : '知识图谱'}
           </h1>
           <span className="text-[13px] text-[var(--ink-muted)] tabular-nums">
-            {graph.nodes.length} entities · {graph.edges.length} links
+            {isEn
+              ? `${graph.nodes.length} ${graph.nodes.length === 1 ? 'entity' : 'entities'} · ${graph.edges.length} ${graph.edges.length === 1 ? 'relation' : 'relations'}`
+              : `${graph.nodes.length} 个实体 · ${graph.edges.length} 条关联`}
             {tensionEdges.length > 0 && (
               <span className="text-[#B45309] dark:text-[#FBBF24] font-medium">
                 {' '}
-                · {tensionEdges.length}{' '}
-                {tensionEdges.length === 1 ? 'tension' : 'tensions'}
+                ·{' '}
+                {isEn
+                  ? `${tensionEdges.length} ${tensionEdges.length === 1 ? 'tension' : 'tensions'}`
+                  : `${tensionEdges.length} 处张力`}
               </span>
             )}
           </span>
@@ -754,15 +802,15 @@ export function GraphStudioStage({
                 aria-hidden="true"
               />
             )}
-            <span>{copiedMd ? 'Copied' : 'Copy MD'}</span>
+            <span>{copiedMd ? (isEn ? 'Copied' : '已复制') : (isEn ? 'Copy MD' : '复制 MD')}</span>
           </button>
 
           <button
             type="button"
             onClick={handleDownloadMarkdown}
             disabled={graph.nodes.length === 0}
-            aria-label="Download Markdown summary"
-            title="Download Markdown"
+            aria-label={isEn ? 'Download Markdown brief' : '下载 Markdown 摘要'}
+            title={isEn ? 'Download Markdown' : '下载 Markdown'}
             className="lg-btn min-h-[32px] w-[32px] rounded-full text-[var(--ink-muted)] hover:text-[var(--ink)] disabled:opacity-40 inline-flex items-center justify-center cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
@@ -776,7 +824,9 @@ export function GraphStudioStage({
         <article className="lg:col-span-8 lg-card rounded-[24px] overflow-hidden flex flex-col lg:h-full">
           {graph.nodes.length === 0 ? (
             <div className="flex-1 flex items-center justify-center p-12 text-center text-[13.5px] text-[var(--ink-muted)]">
-              No entities in the current Curate selection and Lens.
+              {isEn
+                ? 'No entities match the current slice scope and ontology lens.'
+                : '当前切片筛选范围与透镜下暂无实体。'}
             </div>
           ) : (
             <>
@@ -794,7 +844,7 @@ export function GraphStudioStage({
 
                 <svg
                   role="group"
-                  aria-label="Interactive Knowledge Graph canvas"
+                  aria-label={isEn ? 'Interactive knowledge graph canvas' : '交互式知识图谱画布'}
                   viewBox="0 0 940 500"
                   preserveAspectRatio="xMidYMid meet"
                   className="block w-full h-full min-w-[600px] overflow-visible"
@@ -882,12 +932,17 @@ export function GraphStudioStage({
                     const mx = (sx + ex) / 2;
                     const my = (sy + ey) / 2;
                     const labelText =
-                      edge.relationLabel.length > 18
-                        ? `${edge.relationLabel.slice(0, 17)}…`
+                      edge.relationLabel.length > 16
+                        ? `${edge.relationLabel.slice(0, 15)}…`
                         : edge.relationLabel;
+                    const visualUnits = Array.from(labelText).reduce(
+                      (acc, ch) =>
+                        acc + (/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/.test(ch) ? 1.85 : 1),
+                      0,
+                    );
                     const pillW = Math.max(
-                      82,
-                      Math.round(labelText.length * 6.3 + 20),
+                      76,
+                      Math.round(visualUnits * 6.4 + 22),
                     );
                     const isSelected = effectiveSelectedId === edge.id;
                     const isConnectedToSelectedNode =
@@ -917,7 +972,11 @@ export function GraphStudioStage({
                         data-edge-nature={resolvedNature}
                         role="button"
                         tabIndex={0}
-                        aria-label={`Relation ${edge.fromName} ${edge.relationLabel} ${edge.toName}`}
+                        aria-label={
+                          isEn
+                            ? `Relation ${edge.fromName} ${edge.relationLabel} ${edge.toName}`
+                            : `关系 ${edge.fromName} ${edge.relationLabel} ${edge.toName}`
+                        }
                         onClick={() => onSelectGraphItem(edge.id)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
@@ -1029,7 +1088,11 @@ export function GraphStudioStage({
                         data-layout-y={pt.y}
                         role="button"
                         tabIndex={0}
-                        aria-label={`Entity ${node.name} (${node.entityTypeName})`}
+                        aria-label={
+                          isEn
+                            ? `Entity ${node.name} (${node.entityTypeName})`
+                            : `实体 ${node.name}（${node.entityTypeName}）`
+                        }
                         onClick={() => onSelectGraphItem(node.id)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
@@ -1091,7 +1154,7 @@ export function GraphStudioStage({
                               fill={MODALITY_HEX[mod]}
                               opacity={0.78}
                             >
-                              <title>{MODALITY_BAR_STYLE[mod].label}</title>
+                              <title>{getModalityLabel(mod, locale)}</title>
                             </circle>
                           );
                         })}
@@ -1117,7 +1180,7 @@ export function GraphStudioStage({
               {/* Whisper-Quiet Recessed Liquid Glass Legend */}
               <div
                 role="group"
-                aria-label="Graph visual highlight legend"
+                aria-label={isEn ? 'Graph visual highlight legend' : '图谱视觉高亮图例'}
                 className="px-4 py-2.5 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-[11.5px] shrink-0"
               >
                 <div className="inline-flex flex-wrap items-center gap-0.5 p-0.5 rounded-full lg-track">
@@ -1140,7 +1203,7 @@ export function GraphStudioStage({
                         <span
                           className={`w-1.5 h-1.5 rounded-full ${MODALITY_BAR_STYLE[m].fillClass}`}
                         />
-                        <span>{MODALITY_BAR_STYLE[m].label}</span>
+                        <span>{getModalityLabel(m, locale)}</span>
                       </button>
                     );
                   })}
@@ -1162,7 +1225,7 @@ export function GraphStudioStage({
                     }`}
                   >
                     <span className="w-3 h-[1.5px] rounded-full bg-[#64748B]" />
-                    <span>Observed</span>
+                    <span>{isEn ? 'Observed' : '已观测'}</span>
                   </button>
 
                   <button
@@ -1180,7 +1243,7 @@ export function GraphStudioStage({
                     }`}
                   >
                     <span className="w-3 border-t-2 border-dashed border-[#F59E0B]" />
-                    <span>Tension</span>
+                    <span>{isEn ? 'Tension / Hypothesis' : '张力 / 假设'}</span>
                   </button>
                 </div>
               </div>
@@ -1190,7 +1253,7 @@ export function GraphStudioStage({
 
         {/* Right: Self-Contained Liquid Glass Evidence Dossier (zero approval buttons) */}
         <aside
-          aria-label="Graph Evidence Dossier"
+          aria-label={isEn ? 'Graph evidence dossier' : '图谱证据档案'}
           className="lg:col-span-4 lg-card rounded-[24px] p-5 flex flex-col lg:h-full overflow-hidden"
         >
           {selectedEdge ? (
@@ -1204,11 +1267,14 @@ export function GraphStudioStage({
                         : 'px-2.5 py-0.5 rounded-full bg-[var(--subtle)] text-[var(--ink-secondary)] font-medium'
                     }
                   >
-                    {edgeNatureTag(selectedEdge)}
+                    {isEn
+                      ? edgeNatureTag(selectedEdge)
+                      : EDGE_NATURE_LABEL_ZH[edgeNatureTag(selectedEdge)]}
                   </span>
                   <span className="text-[var(--ink-muted)] tabular-nums">
-                    {selectedEdgeSlices.length}{' '}
-                    {selectedEdgeSlices.length === 1 ? 'slice' : 'slices'}
+                    {isEn
+                      ? `${selectedEdgeSlices.length} slice${selectedEdgeSlices.length === 1 ? '' : 's'}`
+                      : `${selectedEdgeSlices.length} 条切片`}
                   </span>
                 </div>
 
@@ -1247,7 +1313,9 @@ export function GraphStudioStage({
 
               <div className="space-y-2 pt-3.5 border-t border-[var(--border)] lg:flex-1 lg:min-h-0 lg:overflow-y-auto pr-0.5">
                 <div className="px-0.5 pb-0.5">
-                  <span className="lg-eyebrow">Supporting Evidence</span>
+                  <span className="lg-eyebrow">
+                    {isEn ? 'Supporting Evidence' : '支撑证据'}
+                  </span>
                 </div>
 
                 {selectedEdgeSlices.length > 0 ? (
@@ -1265,7 +1333,11 @@ export function GraphStudioStage({
                           <span
                             className={`w-1.5 h-1.5 rounded-full ${MODALITY_BAR_STYLE[mod].fillClass}`}
                           />
-                          <span>{s ? formatShortSourceName(s.title) : sid}</span>
+                          <span>
+                            {s
+                              ? formatShortSourceNameForLocale(s.id, locale, s.title)
+                              : sid}
+                          </span>
                         </span>
                       );
                     })}
@@ -1287,8 +1359,9 @@ export function GraphStudioStage({
                     </span>
                   </span>
                   <span className="text-[var(--ink-muted)] tabular-nums">
-                    {selectedNode.sourceIds.length}{' '}
-                    {selectedNode.sourceIds.length === 1 ? 'source' : 'sources'}
+                    {isEn
+                      ? `${selectedNode.sourceIds.length} source${selectedNode.sourceIds.length === 1 ? '' : 's'}`
+                      : `${selectedNode.sourceIds.length} 份素材`}
                   </span>
                 </div>
                 <h2 className="text-[18px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
@@ -1299,7 +1372,9 @@ export function GraphStudioStage({
                     data-testid="selected-node-aliases"
                     className="text-[11.5px] text-[var(--ink-muted)] leading-snug"
                   >
-                    Also referenced as: {selectedNode.aliases.join(', ')}
+                    {isEn
+                      ? `Aliases: ${selectedNode.aliases.join(', ')}`
+                      : `别名：${selectedNode.aliases.join('、')}`}
                   </p>
                 )}
               </div>
@@ -1308,7 +1383,9 @@ export function GraphStudioStage({
                 {connectedEdgesForSelectedNode.length > 0 && (
                   <div className="space-y-2">
                     <span className="lg-eyebrow block px-0.5">
-                      Connections · {connectedEdgesForSelectedNode.length}
+                      {isEn
+                        ? `Connected Relations · ${connectedEdgesForSelectedNode.length}`
+                        : `关联关系 · ${connectedEdgesForSelectedNode.length}`}
                     </span>
                     <div className="space-y-1.5">
                       {connectedEdgesForSelectedNode.map((edge) => {
@@ -1351,7 +1428,9 @@ export function GraphStudioStage({
                             </div>
                             {isTension && (
                               <span className="text-[11px] font-semibold text-[#B45309] dark:text-[#FBBF24] shrink-0">
-                                {edgeNatureTag(edge)}
+                                {isEn
+                                  ? edgeNatureTag(edge)
+                                  : EDGE_NATURE_LABEL_ZH[edgeNatureTag(edge)]}
                               </span>
                             )}
                           </button>
@@ -1363,7 +1442,9 @@ export function GraphStudioStage({
 
                 <div className="space-y-2">
                   <span className="lg-eyebrow block px-0.5">
-                    Supporting Evidence · {selectedNodeSlices.length}
+                    {isEn
+                      ? `Supporting Evidence · ${selectedNodeSlices.length}`
+                      : `支撑证据 · ${selectedNodeSlices.length}`}
                   </span>
                   {selectedNodeSlices.map((sl) => renderCompactSliceCard(sl))}
                 </div>
@@ -1371,7 +1452,9 @@ export function GraphStudioStage({
             </>
           ) : (
             <p className="text-[13px] text-[var(--ink-muted)]">
-              Select a node or link on the graph to inspect its evidence.
+              {isEn
+                ? 'Select an entity or relation on the graph to inspect its supporting evidence.'
+                : '点击图谱中的实体或连线以查看对应支撑证据。'}
             </p>
           )}
         </aside>

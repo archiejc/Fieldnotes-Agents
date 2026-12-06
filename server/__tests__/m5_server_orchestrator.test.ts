@@ -1495,11 +1495,14 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
       await devSrv.close();
     }
 
-    // 7b. Production mode (auto-builds into isolated scratch without creating repo ./dist!)
+    // 7b. Production mode (auto-builds into isolated scratch without mutating repo ./dist!)
+    const distExistedBefore = fs.existsSync(path.join(REPO_ROOT, 'dist'));
+    const scratchProdDistOverride = path.join(SUITE_SCRATCH_DIR, 'absent_dist_dir');
     const prodSrv = await bootTestServer({
       inMemory: true,
       enableFrontend: true,
       mode: 'production',
+      distDir: scratchProdDistOverride,
       env: { NODE_ENV: 'production' },
     });
     try {
@@ -1518,8 +1521,9 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
       );
       assert.equal(prodMissingAsset.status, 404);
 
-      // Verify repo root ./dist was NEVER created!
-      assert.equal(fs.existsSync(path.join(REPO_ROOT, 'dist')), false);
+      // Verify repo root ./dist was not created by test boot and isolated scratch did not leak!
+      assert.equal(fs.existsSync(path.join(REPO_ROOT, 'dist')), distExistedBefore);
+      assert.equal(fs.existsSync(scratchProdDistOverride), false);
     } finally {
       await prodSrv.close();
     }
@@ -8346,6 +8350,11 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
       // 19d. [C1-R12-F3] GET /api/health avoids unconditional codex login status subprocess while preserving exact modelConfigured semantics
       const codexShimDir = path.join(SUITE_SCRATCH_DIR, 'r13_codex_probe');
       fs.mkdirSync(codexShimDir, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(
+        path.join(codexShimDir, 'package.json'),
+        '{"type":"commonjs"}\n',
+        { mode: 0o600 },
+      );
       const codexCountLog = path.join(codexShimDir, 'invocations.log');
       const codexStateFile = path.join(codexShimDir, 'state.txt');
       const codexShimBin = path.join(codexShimDir, 'codex');

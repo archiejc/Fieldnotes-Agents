@@ -22,6 +22,7 @@ const VALID_PROVIDER_KINDS: ReadonlySet<ProviderKind> = new Set([
   'vertex_adc',
   'openai_compatible',
   'codex_cli',
+  'antigravity_acp',
 ]);
 
 const CONTROL_OR_DEL_ASCII_RE = /[\x00-\x08\x0A-\x1F\x7F]/;
@@ -147,6 +148,14 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
     asyncHandler(async (_req, res) => {
       const codexStatus = await modelRouter.getCodexCliStatus();
       res.status(200).json(codexStatus);
+    }),
+  );
+
+  router.get(
+    '/models/agy-status',
+    asyncHandler(async (_req, res) => {
+      const agyStatus = await modelRouter.getAntigravityAcpStatus();
+      res.status(200).json(agyStatus);
     }),
   );
 
