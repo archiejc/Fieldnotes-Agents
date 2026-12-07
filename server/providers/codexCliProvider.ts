@@ -7,6 +7,7 @@ import type {
   TaskModelSlot,
   TestProviderResponse,
 } from '../../src/domain/apiTypes';
+import { resolveDefaultRuntimeDataDir } from '../listenOptions';
 import { zodToStrictJsonSchema, type StructuredGenerateInput } from '../skills/types';
 import { extractJsonPayload } from './crypto';
 
@@ -34,6 +35,8 @@ function resolveCodexBinary(options?: CodexCliProviderOptions): string {
 
 function resolveSafeScratchDir(options?: CodexCliProviderOptions): string {
   const envSource = options?.env ?? process.env;
+  const defaultBaseDir = resolveDefaultRuntimeDataDir(process.cwd(), envSource);
+  const defaultScratchDir = path.join(defaultBaseDir, 'tmp', 'codex');
   const candidate =
     options?.scratchDir?.trim() ||
     envSource.FIELDNOTES_SCRATCH_DIR?.trim() ||
@@ -41,10 +44,13 @@ function resolveSafeScratchDir(options?: CodexCliProviderOptions): string {
     envSource.TMPDIR.trim() !== '/tmp' &&
     !envSource.TMPDIR.trim().startsWith('/tmp/')
       ? path.join(envSource.TMPDIR.trim(), 'codex_cli')
-      : path.resolve(process.cwd(), '.fieldnotes-data/tmp/codex'));
+      : defaultScratchDir);
   const resolved = path.resolve(candidate);
-  if (resolved === '/tmp' || resolved.startsWith('/tmp/')) {
-    return path.resolve(process.cwd(), '.fieldnotes-data/tmp/codex');
+  if (
+    (resolved === '/tmp' || resolved.startsWith('/tmp/')) &&
+    !defaultScratchDir.startsWith('/tmp/')
+  ) {
+    return defaultScratchDir;
   }
   return resolved;
 }
@@ -204,14 +210,67 @@ export class CodexCliProviderAdapter {
     return getCodexCliStatus(this.options);
   }
 
+  private normalizeRequestedModel(modelId?: string): string {
+    const clean = (modelId ?? '').trim();
+    if (!clean) return '';
+    if (/^(?:default|auto|codex-default)$/i.test(clean)) {
+      return '';
+    }
+    return clean;
+  }
+
+  private isUnsupportedCodexModelError(message: string): boolean {
+    return /not supported when using codex with a chatgpt account|model metadata for .* not found|unsupported model|model .* not found/i.test(
+      message,
+    );
+  }
+
+  private extractCodexErrorDetail(
+    stderr: string,
+    stdout: string,
+    turnFailureMessage?: string,
+  ): string {
+    if (turnFailureMessage?.trim()) {
+      return turnFailureMessage.trim().slice(0, 600);
+    }
+    const combined = `${stderr}\n${stdout}`.trim();
+    const errorLines = Array.from(
+      new Set(
+        combined
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => /^ERROR:/i.test(line)),
+      ),
+    );
+    if (errorLines.length > 0) {
+      return errorLines.join(' | ').slice(0, 600);
+    }
+    return combined.slice(-600);
+  }
+
   async runAgentTurn(input: CodexAgentTurnInput): Promise<CodexAgentTurnResult> {
+    const requestedModel = this.normalizeRequestedModel(input.modelId);
+    try {
+      return await this.runAgentTurnOnce(input, requestedModel);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (requestedModel && this.isUnsupportedCodexModelError(msg)) {
+        return this.runAgentTurnOnce(input, '');
+      }
+      throw err;
+    }
+  }
+
+  private async runAgentTurnOnce(
+    input: CodexAgentTurnInput,
+    cleanModel: string,
+  ): Promise<CodexAgentTurnResult> {
     const codexBin = resolveCodexBinary(this.options);
     const scratchDir = resolveSafeScratchDir(this.options);
     await fs.mkdir(scratchDir, { recursive: true, mode: 0o700 });
 
     const runToken = crypto.randomUUID();
     const outputPath = path.join(scratchDir, `codex-agent-out-${runToken}.txt`);
-    const cleanModel = (input.modelId ?? '').trim();
     const execTimeoutMs = this.options.execTimeoutMs ?? 120_000;
 
     const fullPrompt = [input.systemInstruction.trim(), input.userPrompt.trim()]
@@ -238,6 +297,7 @@ export class CodexCliProviderAdapter {
     try {
       let stdoutAccum = '';
       let lastAgentMessage = '';
+      let turnFailureMessage = '';
       let usedJsonEvents = false;
 
       await new Promise<void>((resolve, reject) => {
@@ -310,7 +370,9 @@ export class CodexCliProviderAdapter {
             try {
               const evt = JSON.parse(rawLine) as {
                 type?: string;
-                item?: { type?: string; text?: string };
+                message?: string;
+                error?: { message?: string };
+                item?: { type?: string; text?: string; message?: string };
                 delta?: string;
               };
               usedJsonEvents = true;
@@ -322,6 +384,10 @@ export class CodexCliProviderAdapter {
                 lastAgentMessage = evt.item.text;
                 input.onItemCompleted?.(evt.item.text);
                 input.onTextDelta?.(evt.item.text);
+              } else if (evt.type === 'turn.failed' && typeof evt.error?.message === 'string') {
+                turnFailureMessage = evt.error.message;
+              } else if (evt.type === 'error' && typeof evt.message === 'string') {
+                turnFailureMessage = evt.message;
               } else if (typeof evt.delta === 'string' && evt.delta) {
                 input.onTextDelta?.(evt.delta);
               }
@@ -354,11 +420,16 @@ export class CodexCliProviderAdapter {
           if (settled) return;
           settled = true;
           if (code !== 0) {
-            reject(
-              new Error(
-                `Codex CLI exited with code ${code}: ${(stderr || stdoutAccum).trim().slice(0, 400)}`,
-              ),
+            const detail = this.extractCodexErrorDetail(
+              stderr,
+              stdoutAccum,
+              turnFailureMessage,
             );
+            reject(new Error(`Codex CLI exited with code ${code}: ${detail}`));
+            return;
+          }
+          if (turnFailureMessage && !lastAgentMessage.trim()) {
+            reject(new Error(`Codex CLI turn failed: ${turnFailureMessage}`));
             return;
           }
           if (stdinError) {
@@ -404,6 +475,22 @@ export class CodexCliProviderAdapter {
       );
     }
 
+    const requestedModel = this.normalizeRequestedModel(modelId);
+    try {
+      return await this.generateStructuredOnce(requestedModel, input);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (requestedModel && this.isUnsupportedCodexModelError(msg)) {
+        return this.generateStructuredOnce('', input);
+      }
+      throw err;
+    }
+  }
+
+  private async generateStructuredOnce<T>(
+    cleanModel: string,
+    input: StructuredGenerateInput<T>,
+  ): Promise<T> {
     const codexBin = resolveCodexBinary(this.options);
     const scratchDir = resolveSafeScratchDir(this.options);
     await fs.mkdir(scratchDir, { recursive: true, mode: 0o700 });
@@ -413,7 +500,6 @@ export class CodexCliProviderAdapter {
     const outputPath = path.join(scratchDir, `codex-out-${runToken}.json`);
 
     const jsonSchema = zodToStrictJsonSchema(input.outputSchema);
-    const cleanModel = modelId.trim();
     const execTimeoutMs = this.options.execTimeoutMs ?? 120_000;
 
     const fullPrompt = [
@@ -500,11 +586,8 @@ export class CodexCliProviderAdapter {
           if (settled) return;
           settled = true;
           if (code !== 0) {
-            reject(
-              new Error(
-                `Codex CLI exited with code ${code}: ${(stderr || stdout).trim().slice(0, 400)}`,
-              ),
-            );
+            const detail = this.extractCodexErrorDetail(stderr, stdout);
+            reject(new Error(`Codex CLI exited with code ${code}: ${detail}`));
             return;
           }
           if (stdinError) {

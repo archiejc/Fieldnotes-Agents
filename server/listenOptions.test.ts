@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveServerListenOptions } from './listenOptions';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  resolveDefaultRuntimeDataDir,
+  resolveServerListenOptions,
+  validateEarlyDatabaseUrl,
+} from './listenOptions';
 
 test('falls back to DEFAULT_APP_PORT (3000) when PORT matches NGINX_PORT', () => {
   const resolved = resolveServerListenOptions(
@@ -58,3 +64,31 @@ test('rejects invalid port values', () => {
     /Invalid PORT/,
   );
 });
+
+test('isolates runtime data dir to os.tmpdir in cloud containers and uses .fieldnotes-data locally', () => {
+  assert.equal(
+    resolveDefaultRuntimeDataDir('/app/applet', { K_SERVICE: 'ais-dev-test' }),
+    path.join(os.tmpdir(), 'fieldnotes-runtime-data'),
+  );
+  assert.equal(
+    resolveDefaultRuntimeDataDir('/app/applet', { NGINX_PORT: '8080' }),
+    path.join(os.tmpdir(), 'fieldnotes-runtime-data'),
+  );
+  assert.equal(
+    resolveDefaultRuntimeDataDir('/Users/researcher/fieldnotes', {}),
+    path.join('/Users/researcher/fieldnotes', '.fieldnotes-data'),
+  );
+});
+
+test('validates early DATABASE_URL cleanly before socket bind', () => {
+  assert.doesNotThrow(() => validateEarlyDatabaseUrl(undefined));
+  assert.doesNotThrow(() => validateEarlyDatabaseUrl('   '));
+  assert.doesNotThrow(() =>
+    validateEarlyDatabaseUrl('postgresql://localhost:5432/fieldnotes'),
+  );
+  assert.throws(
+    () => validateEarlyDatabaseUrl('not-a-valid-postgres-url'),
+    /Invalid DATABASE_URL/,
+  );
+});
+

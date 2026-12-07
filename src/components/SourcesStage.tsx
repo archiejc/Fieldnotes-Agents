@@ -10,10 +10,13 @@ import {
   X,
 } from 'lucide-react';
 import {
+  SLICE_CONTENT_CATEGORY_ORDER,
   SLICE_FOCUS_THEMES,
+  getSliceContentCategory,
   type DataSlice,
   type ProjectSource,
   type ProjectThemeItem,
+  type SliceContentCategory,
   type SliceFocusThemeId,
   type SourceModality,
 } from '../domain/data';
@@ -24,9 +27,11 @@ import {
   formatShortSourceNameForLocale,
   formatSliceSpotForLocale,
   getModalityLabel,
+  getSliceContentCategoryLabel,
   useLocale,
 } from '../domain/i18n';
 import { useMediaSegmentPlayer } from '../hooks/useMediaSegmentPlayer';
+import { PdfAnchorPreview } from './PdfAnchorPreview';
 import { MODALITY_BAR_STYLE, SliceDistributionChart } from './SliceDistributionChart';
 
 export interface SourcesStageProps {
@@ -36,6 +41,7 @@ export interface SourcesStageProps {
   highlightedSliceId: string | null;
   sourceFilterId: string | null;
   modalityFilter: SourceModality | null;
+  contentCategoryFilter?: SliceContentCategory | null;
   signalFilterId: string | null;
   activeSliceTheme: SliceFocusThemeId;
   activeThemeSlug?: string;
@@ -47,13 +53,6 @@ export interface SourcesStageProps {
   onToggleSliceFocus?: (sliceId: string) => void;
   onToggleSourceInclusion?: (sourceId: string) => void;
 }
-
-const MODALITY_FILTER_ORDER: ReadonlyArray<SourceModality> = [
-  'document',
-  'audio',
-  'image',
-  'video',
-];
 
 function renderMarkdownTablePayload(
   markdownTable: string,
@@ -135,6 +134,7 @@ export function SourcesStage({
   highlightedSliceId,
   sourceFilterId,
   modalityFilter,
+  contentCategoryFilter = null,
   signalFilterId,
   activeSliceTheme,
   activeThemeSlug,
@@ -144,6 +144,7 @@ export function SourcesStage({
   onUpdateFilters,
   onResetFilters,
   onToggleSliceFocus,
+  onToggleSourceInclusion: _onToggleSourceInclusion,
 }: SourcesStageProps) {
   const { locale } = useLocale();
   const isEn = locale === 'en';
@@ -282,9 +283,36 @@ export function SourcesStage({
     return { id: effectiveThemeSlug, label: effectiveThemeSlug };
   }, [effectiveThemeSlug, effectiveProjectThemes, projectThemes, isEn]);
 
+  const categoryCounts = useMemo(() => {
+    const counts: Record<SliceContentCategory, number> = {
+      text: 0,
+      image: 0,
+      table: 0,
+      formula: 0,
+      audio: 0,
+      video: 0,
+    };
+    for (const sl of slices) {
+      const src = sourceMap.get(sl.sourceId);
+      const cat = getSliceContentCategory(sl, src);
+      counts[cat] += 1;
+    }
+    return counts;
+  }, [slices, sourceMap]);
+
+  const availableCategories = useMemo(() => {
+    const present = SLICE_CONTENT_CATEGORY_ORDER.filter(
+      (cat) => categoryCounts[cat] > 0 || contentCategoryFilter === cat,
+    );
+    return present.length > 0
+      ? present
+      : (['text', 'image'] as ReadonlyArray<SliceContentCategory>);
+  }, [categoryCounts, contentCategoryFilter]);
+
   const activeFilterCount =
     (selectedSource ? 1 : 0) +
     (modalityFilter ? 1 : 0) +
+    (contentCategoryFilter ? 1 : 0) +
     (selectedSignalCluster ? 1 : 0) +
     (selectedThemeMeta ? 1 : 0);
 
@@ -349,21 +377,26 @@ export function SourcesStage({
           </span>
         </div>
 
-        {/* Modality Segmented Track (doubles as subtle color key) */}
+        {/* Extracted Data Type Segmented Track (classifies by sliced content type: 文字 / 图片 / 表格 / 公式 / 音频 / 视频) */}
         <div
           role="group"
-          aria-label={isEn ? 'Filter by modality' : '按模态筛选'}
+          data-testid="slice-content-category-track"
+          aria-label={isEn ? 'Filter by data type' : '按数据类型筛选'}
           className="inline-flex flex-wrap items-center gap-0.5 p-1 rounded-full lg-track"
         >
           <button
             type="button"
-            aria-pressed={modalityFilter === null}
+            data-testid="slice-category-tab-all"
+            aria-pressed={contentCategoryFilter === null && modalityFilter === null}
             onClick={() => {
               setExpandedSliceId(null);
-              onUpdateFilters({ modalityFilter: null });
+              onUpdateFilters({
+                contentCategoryFilter: null,
+                modalityFilter: null,
+              });
             }}
-            className={`min-h-[28px] px-3 rounded-full text-[12px] transition-all cursor-pointer ${
-              modalityFilter === null
+            className={`min-h-[28px] px-3 rounded-full text-[12px] whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+              contentCategoryFilter === null && modalityFilter === null
                 ? 'lg-pill-active font-semibold'
                 : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
             }`}
@@ -371,29 +404,34 @@ export function SourcesStage({
             {isEn ? 'All' : '全部'}
           </button>
 
-          {MODALITY_FILTER_ORDER.map((mod) => {
-            const active = modalityFilter === mod;
-            const modLabel = getModalityLabel(mod, locale);
+          {availableCategories.map((cat) => {
+            const active = contentCategoryFilter === cat;
+            const catLabel = getSliceContentCategoryLabel(cat, locale);
+            const count = categoryCounts[cat];
             return (
               <button
-                key={mod}
+                key={cat}
                 type="button"
+                data-testid={`slice-category-tab-${cat}`}
                 aria-pressed={active}
                 onClick={() => {
                   setExpandedSliceId(null);
-                  onUpdateFilters({ modalityFilter: active ? null : mod });
+                  onUpdateFilters({
+                    contentCategoryFilter: active ? null : cat,
+                  });
                 }}
-                className={`min-h-[28px] px-2.5 rounded-full inline-flex items-center gap-1.5 text-[12px] whitespace-nowrap transition-all cursor-pointer ${
+                className={`min-h-[28px] px-2.5 rounded-full inline-flex items-center gap-1.5 text-[12px] whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                   active
                     ? 'lg-pill-active font-semibold'
                     : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
                 }`}
               >
-                <span
-                  aria-hidden="true"
-                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${MODALITY_BAR_STYLE[mod].fillClass}`}
-                />
-                <span>{modLabel}</span>
+                <span>{catLabel}</span>
+                {count > 0 && (
+                  <span className="tabular-nums opacity-65 text-[11px]">
+                    {count}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -455,6 +493,32 @@ export function SourcesStage({
                 </button>
               )}
 
+              {contentCategoryFilter && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateFilters({ contentCategoryFilter: null })
+                  }
+                  aria-label={
+                    isEn
+                      ? `Remove data type filter ${getSliceContentCategoryLabel(contentCategoryFilter, locale)}`
+                      : `移除数据类型筛选 ${getSliceContentCategoryLabel(contentCategoryFilter, locale)}`
+                  }
+                  className="lg-btn inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[var(--ink)] text-[11.5px] font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <span>
+                    {getSliceContentCategoryLabel(
+                      contentCategoryFilter,
+                      locale,
+                    )}
+                  </span>
+                  <X
+                    className="w-3 h-3 text-[var(--ink-muted)]"
+                    aria-hidden="true"
+                  />
+                </button>
+              )}
+
               {modalityFilter && (
                 <button
                   type="button"
@@ -466,10 +530,6 @@ export function SourcesStage({
                   }
                   className="lg-btn inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[var(--ink)] text-[11.5px] font-medium cursor-pointer"
                 >
-                  <span
-                    aria-hidden="true"
-                    className={`w-1.5 h-1.5 rounded-full ${MODALITY_BAR_STYLE[modalityFilter].fillClass}`}
-                  />
                   <span>{getModalityLabel(modalityFilter, locale)}</span>
                   <X
                     className="w-3 h-3 text-[var(--ink-muted)]"
@@ -620,18 +680,63 @@ export function SourcesStage({
                 typeof sl.structuredPayload?.latex === 'string'
                   ? sl.structuredPayload.latex
                   : null;
+              const figureCaption =
+                typeof sl.structuredPayload?.figureCaption === 'string'
+                  ? sl.structuredPayload.figureCaption
+                  : null;
+              const isPdfBlobBacked = Boolean(
+                mod === 'document' &&
+                  src &&
+                  projectId &&
+                  (src.hasBlob ||
+                    src.blobKey ||
+                    (src.mimeType ?? '').toLowerCase().includes('pdf') ||
+                    (src.filename ?? '').toLowerCase().endsWith('.pdf')) &&
+                  sl.pageNo &&
+                  sl.pageNo >= 1,
+              );
+              const sliceCategory = getSliceContentCategory(sl, src);
+              const sliceCategoryMetaLabel =
+                sl.anchorKind === 'footnote'
+                  ? isEn
+                    ? 'Footnote'
+                    : '脚注'
+                  : sliceCategory === 'image'
+                    ? isEn
+                      ? 'Image'
+                      : '图片'
+                    : sliceCategory === 'table'
+                      ? isEn
+                        ? 'Table'
+                        : '表格'
+                      : sliceCategory === 'formula'
+                        ? isEn
+                          ? 'Formula'
+                          : '公式'
+                        : sliceCategory === 'audio'
+                          ? isEn
+                            ? 'Audio'
+                            : '音频'
+                          : sliceCategory === 'video'
+                            ? isEn
+                              ? 'Video'
+                              : '视频'
+                            : isEn
+                              ? 'Text'
+                              : '文字';
 
               return (
                 <article
                   key={sl.id}
                   id={`curated-slice-${sl.id}`}
+                  data-slice-category={sliceCategory}
                   className={`px-5 py-3.5 transition-colors ${
                     isHighlighted
                       ? 'bg-[var(--accent)]/6'
                       : 'hover:bg-[var(--subtle)]/55'
                   }`}
                 >
-                  {/* Clean Vertical Reading Axis: Insight Headline FIRST on left, Source Spot muted on right */}
+                  {/* Clean Vertical Reading Axis: Insight Headline FIRST on left, Data Type + Source Spot muted on right */}
                   <button
                     type="button"
                     onClick={() => setExpandedSliceId(isExp ? null : sl.id)}
@@ -639,11 +744,6 @@ export function SourcesStage({
                     className="w-full flex items-center justify-between gap-4 text-left cursor-pointer group"
                   >
                     <div className="min-w-0 flex items-center gap-3">
-                      <span
-                        aria-hidden="true"
-                        title={getModalityLabel(mod, locale)}
-                        className={`w-2 h-2 rounded-full shrink-0 ${MODALITY_BAR_STYLE[mod].fillClass}`}
-                      />
                       <span className="text-[14px] font-medium text-[var(--ink)] group-hover:text-[var(--accent)] transition-colors truncate">
                         {sl.headline}
                       </span>
@@ -657,7 +757,7 @@ export function SourcesStage({
 
                     <div className="flex items-center gap-2.5 shrink-0">
                       <span className="hidden sm:inline text-[12px] text-[var(--ink-muted)] tabular-nums">
-                        {spotLabel}
+                        {`${sliceCategoryMetaLabel} · ${spotLabel}`}
                       </span>
                       <span className="text-[var(--ink-muted)] opacity-55 group-hover:opacity-100 transition-opacity">
                         {isExp ? (
@@ -671,8 +771,9 @@ export function SourcesStage({
 
                   {/* Smooth Accordion Native Multimodal Preview */}
                   <div
-                    className="fn-accordion"
+                    className={`fn-accordion ${isExp ? '' : 'invisible pointer-events-none'}`}
                     data-open={isExp ? 'true' : 'false'}
+                    aria-hidden={!isExp}
                   >
                     <div className="fn-accordion-inner">
                       <div className="mt-3 pt-3 pl-5 border-t border-[var(--border)] space-y-3 text-[13px]">
@@ -944,15 +1045,51 @@ export function SourcesStage({
                           </div>
                         )}
 
+                        {/* PDF Figure / Formula / Page Region Preview */}
+                        {isExp && isPdfBlobBacked && src && projectId && sl.pageNo && (
+                          <PdfAnchorPreview
+                            projectId={projectId}
+                            sourceId={src.id}
+                            sliceId={sl.id}
+                            sourceTitle={src.title}
+                            pageNo={sl.pageNo}
+                            locator={sl.locator}
+                            anchorKind={sl.anchorKind}
+                            bbox={sl.bbox}
+                            figureCaption={
+                              sl.anchorKind === 'figure' ? figureCaption : null
+                            }
+                            defaultCollapsed={
+                              sl.anchorKind !== 'figure' &&
+                              !(sl.anchorKind === 'formula' && sl.bbox)
+                            }
+                            isEn={isEn}
+                          />
+                        )}
+
+                        {!isPdfBlobBacked && figureCaption && (
+                          <div
+                            data-testid={`slice-figure-caption-${sl.id}`}
+                            className="rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-3.5 py-2.5 max-w-[68ch] text-[12.5px] text-[var(--ink-secondary)]"
+                          >
+                            {figureCaption}
+                          </div>
+                        )}
+
                         {markdownTable &&
                           renderMarkdownTablePayload(markdownTable, sl.id)}
 
                         {latexFormula && (
                           <div
                             data-testid={`slice-formula-${sl.id}`}
-                            className="rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-3.5 py-2 max-w-[68ch] font-mono text-[12.5px] text-[var(--ink)]"
+                            className="rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-3.5 py-2.5 max-w-[68ch] space-y-1"
                           >
-                            {latexFormula}
+                            <span className="block text-[11px] font-medium text-[var(--ink-muted)]">
+                              {isEn ? 'LaTeX Formula' : 'LaTeX 公式'}
+                            </span>
+                            <code className="block font-mono text-[13px] text-[var(--ink)] whitespace-pre-wrap break-words">
+                              {latexFormula}
+                            </code>
                           </div>
                         )}
 

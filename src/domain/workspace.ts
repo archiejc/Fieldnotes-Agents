@@ -12,6 +12,7 @@ import {
   ONTOLOGY_LENSES,
   SLICE_FOCUS_THEMES,
   STAGED_PRESET_SOURCES,
+  getSliceContentCategory,
   type AgentActionChip,
   type AgentMessage,
   type ArtifactKind,
@@ -30,6 +31,7 @@ import {
   type ProjectSource,
   type ProjectThemeItem,
   type RelationTriple,
+  type SliceContentCategory,
   type SliceFocusThemeId,
   type SourceModality,
   type SourcesSubPageId,
@@ -87,6 +89,7 @@ export interface StudioState {
   slices: DataSlice[];
   sourceFilterId: string | null;
   curateModalityFilter: SourceModality | null;
+  curateContentCategoryFilter?: SliceContentCategory | null;
   curateSignalFilterId: string | null;
   activeSliceTheme: SliceFocusThemeId;
   activeThemeSlug?: string;
@@ -162,6 +165,7 @@ export function createInitialStudioState(
     slices: [...INITIAL_SLICES],
     sourceFilterId: null,
     curateModalityFilter: null,
+    curateContentCategoryFilter: null,
     curateSignalFilterId: null,
     activeSliceTheme: 'all',
     activeThemeSlug: 'all',
@@ -227,13 +231,14 @@ export function toggleSourceInclusion(state: StudioState, sourceId: string): Stu
 export interface CurateFilterPatch {
   sourceFilterId?: string | null;
   modalityFilter?: SourceModality | null;
+  contentCategoryFilter?: SliceContentCategory | null;
   signalFilterId?: string | null;
   themeFilter?: SliceFocusThemeId | string;
 }
 
 /**
  * Unified Stage 01 filter-to-scope ("what you filter is what you analyze"):
- * Any combination of Source × Modality × Signal × Theme immediately scopes
+ * Any combination of Source × DataType/Modality × Signal × Theme immediately scopes
  * the active slices feeding Stage 02 (Ontology) and Stage 03 (Studio).
  */
 export function applyCurateFilters(
@@ -244,6 +249,10 @@ export function applyCurateFilters(
     patch.sourceFilterId !== undefined ? patch.sourceFilterId : state.sourceFilterId;
   let nextModality =
     patch.modalityFilter !== undefined ? patch.modalityFilter : state.curateModalityFilter;
+  let nextContentCategory =
+    patch.contentCategoryFilter !== undefined
+      ? patch.contentCategoryFilter
+      : (state.curateContentCategoryFilter ?? null);
   const nextSignalId =
     patch.signalFilterId !== undefined ? patch.signalFilterId : state.curateSignalFilterId;
   const fallbackThemeSlug =
@@ -266,12 +275,34 @@ export function applyCurateFilters(
 
   const sourceMap = new Map(state.sources.map((s) => [s.id, s]));
 
-  // Reconcile Source vs Modality so picking one never dead-ends against the other
+  // Reconcile Source vs Modality vs ContentCategory so picking one never dead-ends against another
+  if (patch.contentCategoryFilter !== undefined && patch.contentCategoryFilter !== null) {
+    nextModality = null;
+  } else if (patch.modalityFilter !== undefined && patch.modalityFilter !== null) {
+    nextContentCategory = null;
+  }
+
   if (patch.sourceFilterId !== undefined && patch.sourceFilterId !== null) {
     nextModality = null;
   } else if (patch.modalityFilter !== undefined && patch.modalityFilter !== null && nextSourceId) {
     const activeSrc = sourceMap.get(nextSourceId);
     if (!activeSrc || activeSrc.modality !== patch.modalityFilter) {
+      nextSourceId = null;
+    }
+  }
+
+  if (
+    patch.contentCategoryFilter !== undefined &&
+    patch.contentCategoryFilter !== null &&
+    nextSourceId
+  ) {
+    const hasMatchInSource = state.slices.some(
+      (sl) =>
+        sl.sourceId === nextSourceId &&
+        getSliceContentCategory(sl, sourceMap.get(sl.sourceId)) ===
+          patch.contentCategoryFilter,
+    );
+    if (!hasMatchInSource) {
       nextSourceId = null;
     }
   }
@@ -293,6 +324,9 @@ export function applyCurateFilters(
     const src = sourceMap.get(sl.sourceId);
     const matchesSource = !nextSourceId || sl.sourceId === nextSourceId;
     const matchesModality = !nextModality || src?.modality === nextModality;
+    const matchesContentCategory =
+      !nextContentCategory ||
+      getSliceContentCategory(sl, src) === nextContentCategory;
     const matchesSignal = !signalSliceIdSet || signalSliceIdSet.has(sl.id);
     const matchesTheme =
       nextThemeSlug === 'all' ||
@@ -303,7 +337,12 @@ export function applyCurateFilters(
         : false);
     return {
       ...sl,
-      focused: matchesSource && matchesModality && matchesSignal && matchesTheme,
+      focused:
+        matchesSource &&
+        matchesModality &&
+        matchesContentCategory &&
+        matchesSignal &&
+        matchesTheme,
     };
   });
 
@@ -312,6 +351,7 @@ export function applyCurateFilters(
   const hasAnyFilter =
     nextSourceId !== null ||
     nextModality !== null ||
+    nextContentCategory !== null ||
     nextSignalId !== null ||
     nextThemeSlug !== 'all';
 
@@ -319,6 +359,7 @@ export function applyCurateFilters(
     ...state,
     sourceFilterId: nextSourceId,
     curateModalityFilter: nextModality,
+    curateContentCategoryFilter: nextContentCategory,
     curateSignalFilterId: nextSignalId,
     activeSliceTheme: nextSliceTheme,
     activeThemeSlug: nextThemeSlug,
@@ -335,6 +376,7 @@ export function resetCurateFilters(state: StudioState): StudioState {
   return applyCurateFilters(state, {
     sourceFilterId: null,
     modalityFilter: null,
+    contentCategoryFilter: null,
     signalFilterId: null,
     themeFilter: 'all',
   });
@@ -349,6 +391,7 @@ export function focusAllSources(state: StudioState, focused: boolean): StudioSta
     slices,
     sourceFilterId: null,
     curateModalityFilter: null,
+    curateContentCategoryFilter: null,
     curateSignalFilterId: null,
     activeSliceTheme: 'all',
     activeThemeSlug: 'all',
@@ -402,6 +445,7 @@ export function applySliceFocusCluster(
     activeThemeSlug: resolvedSlug,
     sourceFilterId: null,
     curateModalityFilter: null,
+    curateContentCategoryFilter: null,
     curateSignalFilterId: null,
     slices,
     sources,
@@ -426,6 +470,7 @@ export function applySliceIdsFocus(
     activeSliceTheme: 'all',
     activeThemeSlug: 'all',
     curateModalityFilter: null,
+    curateContentCategoryFilter: null,
     curateSignalFilterId: null,
     slices,
     sources,
@@ -532,6 +577,7 @@ export function addPresetSource(
     sourcesSubPage: preset.source.modality,
     sourceFilterId: null,
     curateModalityFilter: null,
+    curateContentCategoryFilter: null,
     curateSignalFilterId: null,
     highlightedSliceId: preset.slices[0]?.id ?? null,
     selectedGraphItemId: stayInStudio
@@ -723,6 +769,7 @@ export function addCustomNoteSource(
       sourcesSubPage: modality,
       sourceFilterId: null,
       curateModalityFilter: null,
+      curateContentCategoryFilter: null,
       curateSignalFilterId: null,
       highlightedSliceId: newSlice.id,
       activeSliceTheme: 'all',

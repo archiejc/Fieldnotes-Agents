@@ -217,11 +217,17 @@ interface ResolvedSlotTarget {
 function defaultEnvModelForSlot(kind: 'gemini_api' | 'vertex_adc' | 'openai_compatible', slot: TaskModelSlot): string {
   if (kind === 'openai_compatible') {
     if (slot === 'embedding') return 'text-embedding-3-small';
-    if (slot === 'deep_reasoning') return 'gpt-4o';
+    if (slot === 'deep_reasoning' || slot === 'multimodal_ingest') return 'gpt-4o';
     return 'gpt-4o-mini';
   }
-  if (slot === 'embedding') return 'gemini-embedding-001';
-  return 'gemini-3.5-flash-lite';
+  if (kind === 'vertex_adc') {
+    if (slot === 'embedding') return 'gemini-embedding-001';
+    if (slot === 'deep_reasoning' || slot === 'multimodal_ingest') return 'gemini-4-hydrogen';
+    return 'gemini-3.1-flash-lite';
+  }
+  if (slot === 'embedding') return 'gemini-embedding-2';
+  if (slot === 'deep_reasoning' || slot === 'multimodal_ingest') return 'gemini-4-hydrogen';
+  return 'gemini-3.1-flash-lite';
 }
 
 export class ModelRouter implements ManageableModelRouter {
@@ -255,6 +261,17 @@ export class ModelRouter implements ManageableModelRouter {
       openaiApiKey: isRealEnvApiKey(this.envSource.OPENAI_API_KEY),
       vertexAdc: detectPassiveVertexAdc(this.envSource),
     };
+  }
+
+  private getEnvGeminiApiKey(): string | null {
+    if (!this.enableEnvFallback) return null;
+    if (isRealEnvApiKey(this.envSource.GEMINI_API_KEY)) {
+      return this.envSource.GEMINI_API_KEY.trim();
+    }
+    if (isRealEnvApiKey(this.envSource.GOOGLE_API_KEY)) {
+      return this.envSource.GOOGLE_API_KEY.trim();
+    }
+    return null;
   }
 
   private toProviderProfileDTO(row: typeof schema.providerProfiles.$inferSelect): ProviderProfileDTO {
@@ -370,9 +387,12 @@ export class ModelRouter implements ManageableModelRouter {
         }
       }
 
-      const apiKey = provider.apiKeyEncrypted
+      const storedApiKey = provider.apiKeyEncrypted
         ? decryptSecret(provider.apiKeyEncrypted, this.cryptoOptions)
         : null;
+      const apiKey =
+        storedApiKey ??
+        (provider.kind === 'gemini_api' ? this.getEnvGeminiApiKey() : null);
 
       if (provider.kind === 'gemini_api' && !apiKey) {
         return null;
@@ -465,7 +485,7 @@ export class ModelRouter implements ManageableModelRouter {
           : false;
         const hasRequiredCreds =
           provider?.kind === 'gemini_api'
-            ? Boolean(provider.apiKeyEncrypted)
+            ? Boolean(provider.apiKeyEncrypted || this.getEnvGeminiApiKey())
             : provider?.kind === 'codex_cli'
               ? codexCli.installed && codexCli.loggedIn
               : provider?.kind === 'antigravity_acp'
@@ -810,7 +830,8 @@ export class ModelRouter implements ManageableModelRouter {
       explicitApiKey ??
       (stored?.apiKeyEncrypted
         ? decryptSecret(stored.apiKeyEncrypted, this.cryptoOptions)
-        : null);
+        : null) ??
+      (kind === 'gemini_api' ? this.getEnvGeminiApiKey() : null);
 
     const storedExtra: ProviderExtraConfigJson =
       stored?.extraConfigJson && typeof stored.extraConfigJson === 'object'

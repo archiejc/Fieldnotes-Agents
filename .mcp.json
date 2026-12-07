@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "fieldnotes": {
+      "type": "stdio",
+      "command": "/usr/local/bin/node",
+      "args": [
+        "/app/applet/node_modules/tsx/dist/cli.mjs",
+        "/app/applet/server/mcp/fieldnotesMcpCli.ts"
+      ],
+      "env": {
+        "FIELDNOTES_URL": "http://127.0.0.1:3000",
+        "FIELDNOTES_PP_STRUCTURE_URL": "http://127.0.0.1:8080"
+      }
+    }
+  }
+}

@@ -12,6 +12,7 @@ import {
   type HostSetupService,
 } from '../mcp/hostSetupService';
 import type { ManageableModelRouter } from '../providers/modelRouter';
+import { resolveDefaultRuntimeDataDir } from '../listenOptions';
 
 const REPO_ROOT = path.resolve(
   fileURLToPath(new URL('../..', import.meta.url)),
@@ -63,7 +64,7 @@ export function createMcpRouter(deps: CreateMcpRouterDeps): Router {
   const router = Router();
   const envSource = deps.env ?? process.env;
   const fallbackDataDir =
-    deps.baseDataDir ?? path.join(REPO_ROOT, '.fieldnotes-data');
+    deps.baseDataDir ?? resolveDefaultRuntimeDataDir(REPO_ROOT, envSource);
   const fallbackScratchDir =
     deps.scratchDir ?? path.join(fallbackDataDir, 'tmp', 'mcp_hosts');
 
@@ -147,10 +148,15 @@ export function createMcpRouter(deps: CreateMcpRouterDeps): Router {
             ? (req.body as Record<string, unknown>)
             : {};
         const autoInstallCli = body.autoInstallCli === true;
+        const activateInRouter =
+          typeof body.activateInRouter === 'boolean'
+            ? body.activateInRouter
+            : undefined;
         const serverOrigin =
           envSource.FIELDNOTES_PUBLIC_URL?.trim() || resolveRequestOrigin(req);
         const result = await hostSetup.setupHost(rawHost, serverOrigin, {
           autoInstallCli,
+          activateInRouter,
         });
         res.json(result);
       } catch (err) {

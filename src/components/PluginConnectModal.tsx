@@ -25,6 +25,7 @@ import type {
   ModelOnboardingStatus,
   TestProviderResponse,
 } from '../domain/apiTypes';
+import type { StageId } from '../domain/data';
 import {
   getModelStatus,
   testModelProvider,
@@ -32,16 +33,48 @@ import {
 } from '../api/client';
 import { useLocale } from '../domain/i18n';
 
-export type UnifiedConnectMode = 'agent' | 'api';
+export type UnifiedConnectMode = 'builtin' | 'agent' | 'api';
 
 export interface PluginConnectModalProps {
   open: boolean;
   onClose: () => void;
+  activeStage?: StageId;
   initialGuide?: PluginInstallGuide | null;
   initialMode?: UnifiedConnectMode;
   modelStatus?: ModelOnboardingStatus | null;
   onModelStatusUpdated?: (next: ModelOnboardingStatus) => void;
 }
+
+const BUILTIN_PRESETS: ReadonlyArray<{
+  modelId: string;
+  zhTitle: string;
+  enTitle: string;
+  zhBadge: string;
+  enBadge: string;
+  zhDesc: string;
+  enDesc: string;
+}> = [
+  {
+    modelId: 'gemini-4-hydrogen',
+    zhTitle: '深度推理 · 多模态精析',
+    enTitle: 'Deep Reasoning & PDF Vision',
+    zhBadge: '默认推荐',
+    enBadge: 'Recommended',
+    zhDesc: '精准识别 PDF 段落、图片图表、LaTeX 公式与表格，并支持深度本体归纳。',
+    enDesc:
+      'High-precision PDF paragraph, figure/chart, LaTeX formula & table extraction plus deep synthesis.',
+  },
+  {
+    modelId: 'gemini-3.1-flash-lite',
+    zhTitle: '极速轻量',
+    enTitle: 'Fast & Lightweight',
+    zhBadge: '低延迟',
+    enBadge: 'Low Latency',
+    zhDesc: '高并发低延迟，适合纯文本快速抽取与高频对话验证。',
+    enDesc:
+      'Ultra-low latency engine for rapid text extraction and high-frequency interactive chat.',
+  },
+];
 
 const HOST_TABS: ReadonlyArray<{
   id: SupportedPluginHostId;
@@ -84,7 +117,7 @@ function buildFallbackHostsFromGuide(
       apiKeyLabel: 'OpenAI API Key（可选免终端直连）',
       apiKeyPlaceholder: 'sk-proj-...',
       apiKeyPortalUrl: 'https://platform.openai.com/api-keys',
-      defaultModel: 'gpt-5-codex',
+      defaultModel: 'default',
       fallbackInstallCommand: 'npm install -g @openai/codex && codex login',
     },
     {
@@ -92,14 +125,14 @@ function buildFallbackHostsFromGuide(
       name: 'Google Antigravity',
       shortName: 'Antigravity',
       accountProviderName: 'Google Antigravity',
-      tagline: '自动写入 Antigravity MCP 与研究技能，通过官方 ACP 协议安全连接账号',
+      tagline: '一键写入 Antigravity MCP 与研究技能，支持内置 Gemini、API Key 或官方 ACP 直连',
       supportsAutoCliInstall: false,
       supportsBrowserLogin: true,
-      supportsApiKeyLogin: false,
-      apiKeyLabel: '',
-      apiKeyPlaceholder: '',
-      apiKeyPortalUrl: 'https://idx.google.com/',
-      defaultModel: 'gemini-3.5-pro',
+      supportsApiKeyLogin: true,
+      apiKeyLabel: 'Google Gemini API Key（可选免客户端直连）',
+      apiKeyPlaceholder: 'AIzaSy...',
+      apiKeyPortalUrl: 'https://aistudio.google.com/apikey',
+      defaultModel: 'gemini-4-hydrogen',
       fallbackInstallCommand: 'agy acp --login',
     },
     {
@@ -177,8 +210,8 @@ function localizeHostForUi(
     antigravity: {
       accountProviderName: 'Google Antigravity',
       tagline:
-        'Automatically configures Antigravity MCP and research skills with secure official ACP account sign-in.',
-      apiKeyLabel: '',
+        'One-click Antigravity MCP & research skill setup with built-in Gemini, API key, or official ACP.',
+      apiKeyLabel: 'Google Gemini API Key (Optional clientless direct login)',
     },
     claude_code: {
       accountProviderName: 'Anthropic Claude',
@@ -198,7 +231,7 @@ function localizeHostForUi(
   const statusLabel = host.ready
     ? 'Ready'
     : host.pluginConfigured
-      ? 'Plugin ready · Sign in required'
+      ? 'Plugin ready · Optional in cloud'
       : 'Preparing';
   const hasCjkDetail = /[\u4e00-\u9fff]/.test(host.detailMessage || '');
   const detailMessage = hasCjkDetail
@@ -220,16 +253,78 @@ function localizeHostForUi(
 export function PluginConnectModal({
   open,
   onClose,
+  activeStage,
   initialGuide = null,
-  initialMode = 'agent',
+  initialMode,
   modelStatus = null,
   onModelStatusUpdated,
 }: PluginConnectModalProps) {
   const { locale } = useLocale();
   const isEn = locale === 'en';
-  const [mode, setMode] = useState<UnifiedConnectMode>(initialMode);
-  const [activeHostId, setActiveHostId] =
-    useState<SupportedPluginHostId>('codex');
+  const detectBoundHostFromStatus = (
+    status: ModelOnboardingStatus | null,
+  ): SupportedPluginHostId | null => {
+    const slot = status?.slots?.deep_reasoning?.configured
+      ? status.slots.deep_reasoning
+      : status?.slots?.fast_extract?.configured
+        ? status.slots.fast_extract
+        : null;
+    if (!slot) return null;
+    if (
+      slot.providerId === 'prov-host-codex' ||
+      slot.providerId === 'prov-host-codex-key'
+    ) {
+      return 'codex';
+    }
+    if (
+      slot.providerId === 'prov-host-agy' ||
+      slot.providerId === 'prov-host-agy-gemini'
+    ) {
+      return 'antigravity';
+    }
+    if (slot.providerId === 'prov-host-claude') {
+      return 'claude_code';
+    }
+    if (slot.providerId === 'prov-host-deepseek') {
+      return 'deepseek_harness';
+    }
+    return null;
+  };
+
+  const resolveDefaultMode = (
+    explicitMode: UnifiedConnectMode | undefined,
+    status: ModelOnboardingStatus | null,
+    hosts: HostsStatusResponse | null,
+  ): UnifiedConnectMode => {
+    if (explicitMode) return explicitMode;
+    if (detectBoundHostFromStatus(status)) {
+      return 'agent';
+    }
+    const primarySlot = status?.slots?.deep_reasoning?.configured
+      ? status.slots.deep_reasoning
+      : status?.slots?.fast_extract?.configured
+        ? status.slots.fast_extract
+        : null;
+    if (primarySlot?.providerKind === 'openai_compatible') {
+      return 'api';
+    }
+    if (
+      status?.envDetected?.geminiApiKey ||
+      hosts?.builtInGeminiReady ||
+      hosts?.runtimeEnvironment === 'cloud_aistudio'
+    ) {
+      return 'builtin';
+    }
+    return 'agent';
+  };
+
+  const [mode, setMode] = useState<UnifiedConnectMode>(() =>
+    resolveDefaultMode(initialMode, modelStatus, null),
+  );
+  const userPickedModeRef = useRef<boolean>(Boolean(initialMode));
+  const [activeHostId, setActiveHostId] = useState<SupportedPluginHostId>(
+    () => detectBoundHostFromStatus(modelStatus) ?? 'codex',
+  );
   const [hostsData, setHostsData] = useState<HostsStatusResponse | null>(() =>
     initialGuide
       ? {
@@ -238,6 +333,7 @@ export function PluginConnectModal({
           ppStructureUrl:
             initialGuide.ppStructureConfiguredUrl ??
             initialGuide.ppStructureDefaultUrl,
+          ppStructureConfigured: Boolean(initialGuide.ppStructureConfiguredUrl),
           hosts: buildFallbackHostsFromGuide(initialGuide),
         }
       : null,
@@ -248,6 +344,21 @@ export function PluginConnectModal({
     tone: 'success' | 'info' | 'warning';
     text: string;
   } | null>(null);
+
+  // Built-in AI Studio Gemini preset state
+  const currentActiveGeminiModel =
+    modelStatus?.slots?.deep_reasoning?.providerKind === 'gemini_api'
+      ? modelStatus.slots.deep_reasoning.modelId ?? 'gemini-4-hydrogen'
+      : modelStatus?.slots?.multimodal_ingest?.providerKind === 'gemini_api'
+        ? modelStatus.slots.multimodal_ingest.modelId ?? 'gemini-4-hydrogen'
+        : 'gemini-4-hydrogen';
+  const [builtinModel, setBuiltinModel] = useState<string>(() =>
+    BUILTIN_PRESETS.some((p) => p.modelId === currentActiveGeminiModel)
+      ? currentActiveGeminiModel
+      : 'gemini-4-hydrogen',
+  );
+  const [builtinTestRes, setBuiltinTestRes] =
+    useState<TestProviderResponse | null>(null);
 
   // Track which host encountered an install/CLI failure so fallback terminal shows ONLY on failure
   const [fallbackRevealedByHost, setFallbackRevealedByHost] = useState<
@@ -262,7 +373,7 @@ export function PluginConnectModal({
   const [showRelogin, setShowRelogin] = useState<boolean>(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  // Clean Direct Model API state (Mode 2 — zero CLI overlap, zero 4-slot clutter)
+  // Layer 1: Direct Conversation Model API state (backend auto-routes skills & multimodal slots)
   const [apiProvider, setApiProvider] = useState<'gemini_api' | 'openai_compatible'>(
     'gemini_api',
   );
@@ -271,7 +382,7 @@ export function PluginConnectModal({
     'https://api.openai.com/v1',
   );
   const [directModel, setDirectModel] = useState<string>(
-    'gemini-3.5-flash-lite',
+    'gemini-4-hydrogen',
   );
   const [directTestRes, setDirectTestRes] =
     useState<TestProviderResponse | null>(null);
@@ -279,8 +390,60 @@ export function PluginConnectModal({
   const autoDeployedRef = useRef<Set<SupportedPluginHostId>>(new Set());
 
   useEffect(() => {
-    setMode(initialMode);
+    if (!open) return;
+    userPickedModeRef.current = Boolean(initialMode);
+    const boundHost = detectBoundHostFromStatus(modelStatus);
+    if (boundHost) {
+      setActiveHostId(boundHost);
+    }
+    setMode(resolveDefaultMode(initialMode, modelStatus, hostsData));
+    setBuiltinTestRes(null);
+    setBannerMessage(null);
   }, [initialMode, open]);
+
+  useEffect(() => {
+    if (
+      open &&
+      !userPickedModeRef.current &&
+      !detectBoundHostFromStatus(modelStatus) &&
+      (modelStatus?.envDetected?.geminiApiKey ||
+        hostsData?.builtInGeminiReady ||
+        hostsData?.runtimeEnvironment === 'cloud_aistudio')
+    ) {
+      const primarySlot = modelStatus?.slots?.deep_reasoning?.configured
+        ? modelStatus.slots.deep_reasoning
+        : null;
+      if (
+        !primarySlot ||
+        primarySlot.providerId === 'prov-aistudio-builtin-gemini' ||
+        primarySlot.providerId === 'prov-env-gemini'
+      ) {
+        setMode('builtin');
+      }
+    }
+  }, [
+    open,
+    modelStatus,
+    hostsData?.builtInGeminiReady,
+    hostsData?.runtimeEnvironment,
+  ]);
+
+  useEffect(() => {
+    if (BUILTIN_PRESETS.some((p) => p.modelId === currentActiveGeminiModel)) {
+      setBuiltinModel(currentActiveGeminiModel);
+    }
+  }, [currentActiveGeminiModel]);
+
+  const refreshHostsStatusSilent = useCallback(async () => {
+    try {
+      const res = await fetch('/api/mcp/hosts/status');
+      if (!res.ok) return;
+      const data = (await res.json()) as HostsStatusResponse;
+      setHostsData(data);
+    } catch {
+      // Ignore silent refresh error
+    }
+  }, []);
 
   const refreshModelStatusSilent = useCallback(async () => {
     try {
@@ -366,7 +529,10 @@ export function PluginConnectModal({
         'Content-Type': 'application/json',
         'X-Requested-With': 'FieldNotes-UI',
       },
-      body: JSON.stringify({ autoInstallCli: false }),
+      body: JSON.stringify({
+        autoInstallCli: false,
+        activateInRouter: false,
+      }),
     })
       .then(async (res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -531,7 +697,10 @@ export function PluginConnectModal({
         });
         if (loginData.host.loggedIn) {
           setShowRelogin(false);
-          await refreshModelStatusSilent();
+          await Promise.all([
+            refreshModelStatusSilent(),
+            refreshHostsStatusSilent(),
+          ]);
         }
       }
     } catch (err) {
@@ -581,7 +750,10 @@ export function PluginConnectModal({
       if (data.ok) {
         setHostApiKeyDraft('');
         setShowRelogin(false);
-        await refreshModelStatusSilent();
+        await Promise.all([
+          refreshModelStatusSilent(),
+          refreshHostsStatusSilent(),
+        ]);
       }
     } catch (err) {
       setBannerMessage({
@@ -631,7 +803,7 @@ export function PluginConnectModal({
     }
   };
 
-  const handleRecheckHost = async () => {
+  const handleRecheckHost = async (activateEngine = false) => {
     const targetId = activeHost.id;
     setBusyAction(`recheck-${targetId}`);
     setBannerMessage(null);
@@ -642,7 +814,10 @@ export function PluginConnectModal({
           'Content-Type': 'application/json',
           'X-Requested-With': 'FieldNotes-UI',
         },
-        body: JSON.stringify({ autoInstallCli: false }),
+        body: JSON.stringify({
+          autoInstallCli: false,
+          activateInRouter: activateEngine,
+        }),
       });
       const data = (await res.json()) as HostSetupResponse;
       upsertSingleHostInState(data.host);
@@ -650,11 +825,18 @@ export function PluginConnectModal({
         setFallbackRevealedByHost((prev) => ({ ...prev, [targetId]: false }));
         setBannerMessage({
           tone: 'success',
-          text: isEn
-            ? `${data.host.shortName} is ready!`
-            : `${data.host.shortName} 已检测就绪！`,
+          text: data.host.boundInRouter
+            ? isEn
+              ? `${data.host.shortName} is now the active AI engine!`
+              : `已将 ${data.host.shortName} 设为当前引擎，Sidekick 已实时同步！`
+            : isEn
+              ? `${data.host.shortName} is ready!`
+              : `${data.host.shortName} 已检测就绪！`,
         });
-        await refreshModelStatusSilent();
+        await Promise.all([
+          refreshModelStatusSilent(),
+          refreshHostsStatusSilent(),
+        ]);
       } else {
         const localized = localizeHostForUi(data.host, isEn);
         setBannerMessage({
@@ -667,7 +849,75 @@ export function PluginConnectModal({
     }
   };
 
-  // Direct Model API handlers (Mode 2 — pure & simple)
+  // Built-in AI Studio Gemini Engine handlers (zero-config, server-side GEMINI_API_KEY)
+  const handleTestBuiltinGemini = async () => {
+    setBusyAction('test-builtin-gemini');
+    setBuiltinTestRes(null);
+    setBannerMessage(null);
+    try {
+      const res = await testModelProvider({
+        kind: 'gemini_api',
+        modelId: builtinModel,
+      });
+      setBuiltinTestRes(res);
+    } catch (err) {
+      setBuiltinTestRes({
+        ok: false,
+        latencyMs: 0,
+        message:
+          err instanceof Error
+            ? err.message
+            : isEn
+              ? 'Built-in Gemini engine check failed.'
+              : '内置 Gemini 引擎连通性检测失败。',
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleApplyBuiltinGemini = async () => {
+    setBusyAction('save-builtin-gemini');
+    setBannerMessage(null);
+    setBuiltinTestRes(null);
+    try {
+      const nextStatus = await upsertModelProvider({
+        id: 'prov-aistudio-builtin-gemini',
+        kind: 'gemini_api',
+        label: 'AI Studio Built-in Gemini',
+        defaultModel: builtinModel,
+        enabled: true,
+        bindSlots: {
+          multimodal_ingest: builtinModel,
+          fast_extract: builtinModel,
+          deep_reasoning: builtinModel,
+          embedding: 'gemini-embedding-2',
+        },
+      });
+      onModelStatusUpdated?.(nextStatus);
+      await refreshHostsStatusSilent();
+      setBannerMessage({
+        tone: 'success',
+        text: isEn
+          ? `AI Studio built-in engine switched to ${builtinModel} (PDF curation & Sidekick synced).`
+          : `已切换 AI Studio 内置引擎为 ${builtinModel}，PDF 多模态整理与 Sidekick 已同步更新。`,
+      });
+    } catch (err) {
+      setBannerMessage({
+        tone: 'warning',
+        text:
+          err instanceof Error
+            ? err.message
+            : isEn
+              ? 'Failed to update built-in engine.'
+              : '更新内置引擎配置失败。',
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  // Direct Model API handlers (Layer 1: user sets conversation model; backend auto-routes skill slots)
   const handleSwitchDirectProvider = (
     nextKind: 'gemini_api' | 'openai_compatible',
   ) => {
@@ -675,7 +925,7 @@ export function PluginConnectModal({
     setDirectTestRes(null);
     setBannerMessage(null);
     setDirectModel(
-      nextKind === 'gemini_api' ? 'gemini-3.5-flash-lite' : 'gpt-4o',
+      nextKind === 'gemini_api' ? 'gemini-4-hydrogen' : 'qwen2.5-27b-instruct',
     );
   };
 
@@ -687,43 +937,95 @@ export function PluginConnectModal({
     try {
       const cleanModel =
         directModel.trim() ||
-        (apiProvider === 'gemini_api' ? 'gemini-3.5-flash-lite' : 'gpt-4o');
+        (apiProvider === 'gemini_api'
+          ? 'gemini-4-hydrogen'
+          : 'qwen2.5-27b-instruct');
 
-      const nextStatus =
-        apiProvider === 'gemini_api'
-          ? await upsertModelProvider({
+      let nextStatus: ModelOnboardingStatus;
+      if (apiProvider === 'gemini_api') {
+        nextStatus = await upsertModelProvider({
+          kind: 'gemini_api',
+          label: 'Google Gemini API',
+          apiKey:
+            modelStatus?.envDetected?.geminiApiKey
+              ? undefined
+              : directApiKey.trim() || undefined,
+          defaultModel: cleanModel,
+          enabled: true,
+          bindSlots: {
+            multimodal_ingest: cleanModel,
+            fast_extract: cleanModel,
+            deep_reasoning: cleanModel,
+            embedding: 'gemini-embedding-2',
+          },
+        });
+      } else {
+        const isVisionCapable =
+          /vl|vision|gpt-4o|gpt-4\.1|claude-3|gemini|pixtral|qvq|omni/i.test(
+            cleanModel,
+          );
+        if (!isVisionCapable && builtInGeminiAvailable) {
+          // Text-only conversation model (e.g. Qwen 27B / DeepSeek): auto-delegate PDF vision & embeddings to built-in Gemini
+          await upsertModelProvider({
+            id: 'prov-aistudio-builtin-gemini',
+            kind: 'gemini_api',
+            label: 'AI Studio Built-in Gemini',
+            defaultModel: 'gemini-4-hydrogen',
+            enabled: true,
+            bindSlots: {
+              multimodal_ingest: 'gemini-4-hydrogen',
+              embedding: 'gemini-embedding-2',
+            },
+          });
+          nextStatus = await upsertModelProvider({
+            kind: 'openai_compatible',
+            label: 'Custom OpenAI / Qwen API',
+            baseUrl: directBaseUrl.trim() || 'https://api.openai.com/v1',
+            apiKey: directApiKey.trim() || undefined,
+            defaultModel: cleanModel,
+            enabled: true,
+            bindSlots: {
+              fast_extract: cleanModel,
+              deep_reasoning: cleanModel,
+            },
+          });
+        } else {
+          if (builtInGeminiAvailable) {
+            await upsertModelProvider({
+              id: 'prov-aistudio-builtin-gemini',
               kind: 'gemini_api',
-              label: 'Google Gemini API',
-              apiKey: directApiKey.trim() || undefined,
-              defaultModel: cleanModel,
+              label: 'AI Studio Built-in Gemini',
+              defaultModel: 'gemini-4-hydrogen',
               enabled: true,
               bindSlots: {
-                multimodal_ingest: cleanModel,
-                fast_extract: cleanModel,
-                deep_reasoning: cleanModel,
-                embedding: 'gemini-embedding-001',
-              },
-            })
-          : await upsertModelProvider({
-              kind: 'openai_compatible',
-              label: 'Custom OpenAI API',
-              baseUrl: directBaseUrl.trim() || 'https://api.openai.com/v1',
-              apiKey: directApiKey.trim() || undefined,
-              defaultModel: cleanModel,
-              enabled: true,
-              bindSlots: {
-                fast_extract: cleanModel,
-                deep_reasoning: cleanModel,
+                embedding: 'gemini-embedding-2',
               },
             });
+          }
+          nextStatus = await upsertModelProvider({
+            kind: 'openai_compatible',
+            label: 'Custom OpenAI / Qwen API',
+            baseUrl: directBaseUrl.trim() || 'https://api.openai.com/v1',
+            apiKey: directApiKey.trim() || undefined,
+            defaultModel: cleanModel,
+            enabled: true,
+            bindSlots: {
+              multimodal_ingest: cleanModel,
+              fast_extract: cleanModel,
+              deep_reasoning: cleanModel,
+            },
+          });
+        }
+      }
 
       onModelStatusUpdated?.(nextStatus);
+      await refreshHostsStatusSilent();
       setDirectApiKey('');
       setBannerMessage({
         tone: 'success',
         text: isEn
-          ? `Saved and enabled model ${cleanModel}.`
-          : `已保存并启用模型 ${cleanModel}。`,
+          ? `Conversation engine ${cleanModel} saved — Sidekick and stage skills synced automatically.`
+          : `对话引擎 ${cleanModel} 已启用，Sidekick 与各阶段 Skill 调度已由后端自动同步。`,
       });
     } catch (err) {
       setBannerMessage({
@@ -746,12 +1048,15 @@ export function PluginConnectModal({
     try {
       const cleanModel =
         directModel.trim() ||
-        (apiProvider === 'gemini_api' ? 'gemini-3.5-flash-lite' : 'gpt-4o');
+        (apiProvider === 'gemini_api' ? 'gemini-3.1-flash-lite' : 'gpt-4o');
       const res = await testModelProvider(
         apiProvider === 'gemini_api'
           ? {
               kind: 'gemini_api',
-              apiKey: directApiKey.trim() || undefined,
+              apiKey:
+                modelStatus?.envDetected?.geminiApiKey
+                  ? undefined
+                  : directApiKey.trim() || undefined,
               modelId: cleanModel,
             }
           : {
@@ -778,6 +1083,10 @@ export function PluginConnectModal({
     }
   };
 
+  const isCloudAiStudio = hostsData?.runtimeEnvironment === 'cloud_aistudio';
+  const builtInGeminiAvailable = Boolean(
+    modelStatus?.envDetected?.geminiApiKey || hostsData?.builtInGeminiReady,
+  );
   const isFallbackVisible = Boolean(fallbackRevealedByHost[activeHost.id]);
   const showLoginForm = !activeHost.ready || showRelogin;
 
@@ -794,44 +1103,93 @@ export function PluginConnectModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[620px] max-h-[88vh] overflow-y-auto lg-card rounded-[24px] p-5 md:p-6 space-y-5 shadow-2xl">
-        {/* Clean Header + Unified 2-Mode Switch */}
-        <div className="space-y-3.5">
-          <div className="flex items-start justify-between gap-3">
-            <div className="space-y-1">
-              <h2 className="text-[17px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
-                {isEn ? 'AI Engine & Agent Setup' : 'AI 引擎与 Agent 设置'}
-              </h2>
-              <p className="text-[12.5px] text-[var(--ink-muted)] leading-relaxed">
+      <div className="w-full max-w-[640px] max-h-[88vh] overflow-y-auto lg-card rounded-[24px] p-5 md:p-6 space-y-5 shadow-2xl">
+        {/* Modal Header */}
+        <div className="flex items-start justify-between gap-3">
+          <div className="space-y-1">
+            <h2 className="text-[17px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
+              {isEn ? 'AI Engine & Agent Setup' : 'AI 引擎与 Agent 设置'}
+            </h2>
+            <p className="text-[12.5px] text-[var(--ink-muted)] leading-relaxed">
+              {isEn
+                ? 'Configure only your interactive Sidekick engine below. Stage-specific research skills and multimodal parsers are dispatched automatically by the backend.'
+                : '只需配置与 Sidekick 对话的交互引擎；01 / 02 / 03 各阶段调用哪项研究 Skill 与多模态解析均由后端自动识别完成。'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={
+              isEn ? 'Close AI setup dialog' : '关闭 AI 接入设置弹窗'
+            }
+            data-testid="close-plugin-modal-btn"
+            className="lg-btn h-8 w-8 rounded-full inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink)] shrink-0 cursor-pointer"
+          >
+            <X className="w-4 h-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        {/* LAYER 1: Interactive Conversation Layer (Only layer user configures) */}
+        <section
+          data-testid="ai-layer-interactive-chat"
+          aria-label={
+            isEn
+              ? 'Layer 1: Interactive Conversation'
+              : '第一层：交互对话层'
+          }
+          className="space-y-4 pt-3.5 border-t border-[var(--border)]"
+        >
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[13.5px] font-semibold text-[var(--ink)]">
                 {isEn
-                  ? 'Select an agent for one-click workspace setup and in-page sign-in, or configure a direct model API.'
-                  : '选择一个常用 Agent 自动部署并在当前页面登录账号，或直接填写底层模型 API。'}
-              </p>
+                  ? '01. Interactive Conversation Layer'
+                  : '01. 交互对话层'}
+              </span>
+              <span className="text-[var(--ink-muted)]" aria-hidden="true">
+                ·
+              </span>
+              <span className="text-[12px] text-[var(--accent)] font-medium">
+                {isEn ? 'User-configured' : '仅需设置这一层'}
+              </span>
             </div>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label={
-                isEn ? 'Close AI setup dialog' : '关闭 AI 接入设置弹窗'
-              }
-              data-testid="close-plugin-modal-btn"
-              className="lg-btn h-8 w-8 rounded-full inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink)] shrink-0 cursor-pointer"
-            >
-              <X className="w-4 h-4" aria-hidden="true" />
-            </button>
+            <span className="text-[11.5px] text-[var(--ink-muted)]">
+              {isEn
+                ? 'Drives Sidekick chat & task execution'
+                : '驱动 Sidekick 对话理解与指令执行'}
+            </span>
           </div>
 
           <div
             role="tablist"
             aria-label={isEn ? 'AI connection mode' : 'AI 接入方式'}
-            className="inline-flex items-center gap-1 p-1 rounded-xl bg-[var(--subtle)] border border-[var(--border)]"
+            className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[var(--subtle)] border border-[var(--border)]"
           >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'builtin'}
+              data-testid="connect-mode-builtin"
+              onClick={() => {
+                userPickedModeRef.current = true;
+                setMode('builtin');
+                setBannerMessage(null);
+              }}
+              className={`min-h-[32px] px-3.5 rounded-lg text-[12.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                mode === 'builtin'
+                  ? 'bg-[var(--surface-solid)] text-[var(--ink)] font-semibold shadow-xs'
+                  : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
+              }`}
+            >
+              {isEn ? 'Built-in Gemini' : 'AI Studio 内置引擎'}
+            </button>
             <button
               type="button"
               role="tab"
               aria-selected={mode === 'agent'}
               data-testid="connect-mode-agent"
               onClick={() => {
+                userPickedModeRef.current = true;
                 setMode('agent');
                 setBannerMessage(null);
               }}
@@ -849,6 +1207,7 @@ export function PluginConnectModal({
               aria-selected={mode === 'api'}
               data-testid="connect-mode-api"
               onClick={() => {
+                userPickedModeRef.current = true;
                 setMode('api');
                 setBannerMessage(null);
               }}
@@ -861,11 +1220,187 @@ export function PluginConnectModal({
               {isEn ? 'Model API' : '基础模型 API'}
             </button>
           </div>
-        </div>
+
+        {/* MODE 0: Zero-Config AI Studio Built-in Gemini Engine */}
+        {mode === 'builtin' && (
+          <div
+            data-testid="builtin-gemini-panel"
+            className="space-y-4 pt-3 border-t border-[var(--border)]"
+          >
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-[15px] font-semibold text-[var(--ink)]">
+                  {isEn
+                    ? 'AI Studio Built-in Gemini Engine'
+                    : 'AI Studio 内置 Gemini 引擎'}
+                </h3>
+                <span className="text-[var(--ink-muted)]" aria-hidden="true">
+                  ·
+                </span>
+                <span
+                  data-testid="builtin-gemini-status"
+                  className={`text-[12px] font-medium inline-flex items-center gap-1 ${
+                    builtInGeminiAvailable
+                      ? 'text-[#16A34A]'
+                      : 'text-[var(--ink-muted)]'
+                  }`}
+                >
+                  {builtInGeminiAvailable ? (
+                    <>
+                      <CheckCircle2
+                        className="w-3.5 h-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {isEn
+                          ? 'Active · Zero-config ready'
+                          : '已就绪 · 开箱即用'}
+                      </span>
+                    </>
+                  ) : (
+                    <span>
+                      {isEn
+                        ? 'Not detected in this host'
+                        : '当前环境未注入内置密钥'}
+                    </span>
+                  )}
+                </span>
+              </div>
+              <p className="text-[12.5px] text-[var(--ink-muted)] leading-relaxed">
+                {builtInGeminiAvailable
+                  ? isEn
+                    ? 'Powered directly by the AI Studio server-side Gemini SDK. Real PDF/audio/image/video slicing, 3-lens ontology induction, knowledge graph extraction, and autonomous Sidekick tools work immediately without installing any CLI.'
+                    : '直接由 AI Studio 服务端 Gemini SDK 驱动。支持真实 PDF / 音视频 / 图片多模态切片、三视角本体归纳、知识图谱抽取与自主 Sidekick 工具调用，无需安装本机 CLI 或手动填写 API Key。'
+                  : isEn
+                    ? 'No server-side GEMINI_API_KEY was detected. Switch to One-Click Agent or Model API to connect your own model.'
+                    : '未检测到服务端 GEMINI_API_KEY，请切换到「Agent 一键接入」或「基础模型 API」连接你的模型。'}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {BUILTIN_PRESETS.map((preset) => {
+                const selected = builtinModel === preset.modelId;
+                return (
+                  <button
+                    key={preset.modelId}
+                    type="button"
+                    data-testid={`builtin-preset-${preset.modelId}`}
+                    aria-pressed={selected}
+                    onClick={() => {
+                      setBuiltinModel(preset.modelId);
+                      setBuiltinTestRes(null);
+                    }}
+                    className={`rounded-xl border px-3.5 py-3 text-left transition-colors cursor-pointer space-y-1 ${
+                      selected
+                        ? 'border-[var(--accent)] bg-[var(--accent)]/8'
+                        : 'border-[var(--border)] bg-[var(--surface-solid)]/65 hover:border-[var(--ink-muted)]/40'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[13px] font-semibold text-[var(--ink)]">
+                        {isEn ? preset.enTitle : preset.zhTitle}
+                      </span>
+                      <span className="text-[11px] font-medium text-[var(--accent)]">
+                        {isEn ? preset.enBadge : preset.zhBadge}
+                      </span>
+                    </div>
+                    <p className="font-mono text-[11.5px] text-[var(--ink-secondary)]">
+                      {preset.modelId}
+                    </p>
+                    <p className="text-[11.5px] text-[var(--ink-muted)] leading-snug">
+                      {isEn ? preset.enDesc : preset.zhDesc}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-[var(--ink-muted)]">
+              <span>
+                {isEn ? 'Conversation engine: ' : '当前对话引擎：'}
+                <span className="font-mono text-[var(--ink-secondary)]">
+                  {modelStatus?.slots?.deep_reasoning?.configured
+                    ? `${modelStatus.slots.deep_reasoning.providerLabel ?? 'Gemini'} · ${modelStatus.slots.deep_reasoning.modelId ?? currentActiveGeminiModel}`
+                    : currentActiveGeminiModel}
+                </span>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                {isEn
+                  ? 'Backend skill dispatch: Auto-routed across Stages 01–03'
+                  : '后端 Skill 调度：01–03 全阶段自动识别'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                data-testid="test-builtin-gemini-btn"
+                disabled={busyAction !== null || !builtInGeminiAvailable}
+                onClick={() => void handleTestBuiltinGemini()}
+                className="lg-btn min-h-[36px] px-3.5 rounded-xl text-[12.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap"
+              >
+                {busyAction === 'test-builtin-gemini' && (
+                  <Loader2
+                    className="w-3.5 h-3.5 animate-spin"
+                    aria-hidden="true"
+                  />
+                )}
+                <span>
+                  {isEn ? 'Test Engine Connection' : '测试引擎连通性'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="apply-builtin-gemini-btn"
+                disabled={busyAction !== null || !builtInGeminiAvailable}
+                onClick={() => void handleApplyBuiltinGemini()}
+                className="min-h-[36px] px-4 rounded-xl bg-[var(--accent)] hover:opacity-90 disabled:opacity-45 text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                {busyAction === 'save-builtin-gemini' ? (
+                  <Loader2
+                    className="w-3.5 h-3.5 animate-spin"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span>{isEn ? 'Apply Built-in Engine' : '应用内置引擎'}</span>
+              </button>
+            </div>
+
+            {builtinTestRes && (
+              <p
+                role="status"
+                data-testid="builtin-gemini-test-result"
+                className={`text-[12px] ${
+                  builtinTestRes.ok ? 'text-[#16A34A]' : 'text-[#DC2626]'
+                }`}
+              >
+                {builtinTestRes.ok
+                  ? isEn
+                    ? `Engine live (${builtinTestRes.latencyMs}ms) · ${builtinTestRes.message}`
+                    : `引擎连通正常 (${builtinTestRes.latencyMs}ms) · ${builtinTestRes.message}`
+                  : builtinTestRes.message}
+              </p>
+            )}
+          </div>
+        )}
 
         {/* MODE 1: One-Click Agent Deploy + In-Page Login */}
         {mode === 'agent' && (
           <div className="space-y-4">
+            {isCloudAiStudio && (
+              <p
+                data-testid="cloud-agent-optional-note"
+                className="text-[12px] text-[var(--ink-secondary)] leading-relaxed pt-1 border-t border-[var(--border)]"
+              >
+                {isEn
+                  ? 'Built-in Gemini is already running in AI Studio. Local CLI agents (Codex / Antigravity / Claude Code) are only needed for local machines; DeepSeek can be connected directly with an API key below.'
+                  : '当前云端 AI Studio 已直接启用内置 Gemini 引擎，可直接开展真实研究；外部本地 CLI（Codex / Antigravity / Claude Code）仅在本地部署时使用，DeepSeek 可在下方直接输入账号密钥连接。'}
+              </p>
+            )}
             {/* 4 Selectable Agent Host Buttons */}
             <div
               role="tablist"
@@ -876,6 +1411,7 @@ export function PluginConnectModal({
                 const selected = activeHostId === tab.id;
                 const hostItem = hostsList.find((h) => h.id === tab.id);
                 const isReady = Boolean(hostItem?.ready);
+                const isBound = Boolean(isReady && hostItem?.boundInRouter);
 
                 return (
                   <button
@@ -895,15 +1431,34 @@ export function PluginConnectModal({
                       <span className="text-[13px] font-semibold text-[var(--ink)] whitespace-nowrap truncate">
                         {tab.label}
                       </span>
-                      {isReady && (
+                      {isBound ? (
                         <CheckCircle2
                           className="w-3.5 h-3.5 text-[#16A34A] shrink-0"
-                          aria-label={isEn ? 'Connected' : '已连接'}
+                          aria-label={isEn ? 'Active engine' : '当前引擎'}
                         />
-                      )}
+                      ) : isReady ? (
+                        <Check
+                          className="w-3.5 h-3.5 text-[var(--accent)] shrink-0"
+                          aria-label={isEn ? 'Ready' : '已就绪'}
+                        />
+                      ) : null}
                     </div>
-                    <p className="text-[11px] text-[var(--ink-muted)] truncate mt-0.5">
-                      {isReady ? (isEn ? 'Connected' : '已连接') : tab.subtitle}
+                    <p
+                      className={`text-[11px] truncate mt-0.5 ${
+                        isBound
+                          ? 'text-[#16A34A] font-medium'
+                          : 'text-[var(--ink-muted)]'
+                      }`}
+                    >
+                      {isBound
+                        ? isEn
+                          ? 'Active Engine'
+                          : '当前引擎'
+                        : isReady
+                          ? isEn
+                            ? 'Ready · Standby'
+                            : '已就绪 · 可启用'
+                          : tab.subtitle}
                     </p>
                   </button>
                 );
@@ -976,13 +1531,34 @@ export function PluginConnectModal({
                 </div>
 
                 {activeHost.ready && !showRelogin && (
-                  <button
-                    type="button"
-                    onClick={() => setShowRelogin(true)}
-                    className="lg-btn min-h-[30px] px-3 rounded-lg text-[12px] font-medium text-[var(--ink)] cursor-pointer shrink-0 whitespace-nowrap"
-                  >
-                    {isEn ? 'Switch Account' : '切换账号'}
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {!activeHost.boundInRouter && (
+                      <button
+                        type="button"
+                        data-testid={`activate-host-${activeHost.id}`}
+                        disabled={busyAction !== null}
+                        onClick={() => void handleRecheckHost(true)}
+                        className="min-h-[30px] px-3 rounded-lg bg-[var(--accent)] hover:opacity-90 disabled:opacity-45 text-white text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      >
+                        {busyAction === `recheck-${activeHost.id}` && (
+                          <Loader2
+                            className="w-3.5 h-3.5 animate-spin"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span>
+                          {isEn ? 'Activate Engine' : '设为当前引擎'}
+                        </span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowRelogin(true)}
+                      className="lg-btn min-h-[30px] px-3 rounded-lg text-[12px] font-medium text-[var(--ink)] cursor-pointer shrink-0 whitespace-nowrap"
+                    >
+                      {isEn ? 'Switch Account' : '切换账号'}
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -1013,20 +1589,25 @@ export function PluginConnectModal({
                               ? isEn
                                 ? `Sign in with ${activeHost.accountProviderName}`
                                 : `在页面内登录 ${activeHost.accountProviderName} 账号`
-                              : activeHost.supportsAutoCliInstall
+                              : activeHost.id === 'antigravity' &&
+                                  builtInGeminiAvailable
                                 ? isEn
-                                  ? `One-Click Setup & Sign in to ${activeHost.shortName}`
-                                  : `一键自动部署并登录 ${activeHost.shortName}`
-                                : isEn
-                                  ? `Connect & Sign in to ${activeHost.shortName}`
-                                  : `连接并登录 ${activeHost.shortName} 账号`}
+                                  ? 'One-Click Setup & Enable Antigravity'
+                                  : '一键部署并启用 Antigravity'
+                                : activeHost.supportsAutoCliInstall
+                                  ? isEn
+                                    ? `One-Click Setup & Sign in to ${activeHost.shortName}`
+                                    : `一键自动部署并登录 ${activeHost.shortName}`
+                                  : isEn
+                                    ? `One-Click Connect ${activeHost.shortName}`
+                                    : `一键部署并连接 ${activeHost.shortName}`}
                           </span>
                         </button>
 
                         <button
                           type="button"
                           disabled={busyAction !== null}
-                          onClick={() => void handleRecheckHost()}
+                          onClick={() => void handleRecheckHost(false)}
                           className="lg-btn min-h-[38px] px-3.5 rounded-xl text-[12.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                         >
                           <RefreshCw
@@ -1342,7 +1923,7 @@ export function PluginConnectModal({
                   <div className="flex justify-end">
                     <button
                       type="button"
-                      onClick={() => void handleRecheckHost()}
+                      onClick={() => void handleRecheckHost(true)}
                       className="text-[12px] font-medium text-[var(--accent)] hover:underline cursor-pointer"
                     >
                       {isEn
@@ -1419,41 +2000,47 @@ export function PluginConnectModal({
                 </div>
               )}
 
-              <div>
-                <label
-                  htmlFor="direct-api-key"
-                  className="block text-[12px] font-medium text-[var(--ink-secondary)] mb-1"
-                >
-                  API Key{' '}
-                  {apiProvider === 'gemini_api' &&
-                  modelStatus?.envDetected?.geminiApiKey
-                    ? isEn
-                      ? '(Env detected, optional)'
-                      : '（已检测到环境变量，可留空）'
-                    : ''}
-                </label>
-                <input
-                  id="direct-api-key"
-                  type="password"
-                  value={directApiKey}
-                  onChange={(e) => setDirectApiKey(e.target.value)}
-                  placeholder={
-                    apiProvider === 'gemini_api'
-                      ? isEn
-                        ? 'AIzaSy... (Leave blank for default key)'
-                        : 'AIzaSy...（留空则使用默认密钥）'
-                      : 'sk-...'
-                  }
-                  className="w-full h-9 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-3 text-[12.5px] text-[var(--ink)]"
-                />
-              </div>
+              {apiProvider === 'gemini_api' && builtInGeminiAvailable ? (
+                <div className="flex flex-col justify-center">
+                  <span className="block text-[12px] font-medium text-[var(--ink-secondary)] mb-1">
+                    {isEn ? 'Credentials' : '鉴权状态'}
+                  </span>
+                  <div className="h-9 rounded-xl border border-[var(--border)] bg-[var(--subtle)] px-3 flex items-center gap-1.5 text-[12px] text-[#16A34A] font-medium">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">
+                      {isEn
+                        ? 'Managed by AI Studio server'
+                        : '已由 AI Studio 服务端自动托管'}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <label
+                    htmlFor="direct-api-key"
+                    className="block text-[12px] font-medium text-[var(--ink-secondary)] mb-1"
+                  >
+                    API Key
+                  </label>
+                  <input
+                    id="direct-api-key"
+                    type="password"
+                    value={directApiKey}
+                    onChange={(e) => setDirectApiKey(e.target.value)}
+                    placeholder={
+                      apiProvider === 'gemini_api' ? 'AIzaSy...' : 'sk-...'
+                    }
+                    className="w-full h-9 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-3 text-[12.5px] text-[var(--ink)]"
+                  />
+                </div>
+              )}
 
               <div>
                 <label
                   htmlFor="direct-model-id"
                   className="block text-[12px] font-medium text-[var(--ink-secondary)] mb-1"
                 >
-                  {isEn ? 'Model Name' : '模型名称'}
+                  {isEn ? 'Conversation Model' : '交互对话模型'}
                 </label>
                 <input
                   id="direct-model-id"
@@ -1462,13 +2049,19 @@ export function PluginConnectModal({
                   onChange={(e) => setDirectModel(e.target.value)}
                   placeholder={
                     apiProvider === 'gemini_api'
-                      ? 'gemini-3.5-flash-lite'
-                      : 'gpt-4o'
+                      ? 'gemini-4-hydrogen'
+                      : 'qwen2.5-27b-instruct / deepseek-chat / gpt-4o'
                   }
                   className="w-full h-9 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-3 font-mono text-[12px] text-[var(--ink)]"
                 />
               </div>
             </div>
+
+            <p className="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
+              {isEn
+                ? 'Only this conversation model needs to be set. PDF/multimodal slicing, vector search, and stage skills are automatically routed by the backend.'
+                : '只需填写此对话模型；PDF 图文公式切片、向量检索及各阶段 Skill 均由后端自动匹配调度。'}
+            </p>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <button
@@ -1520,6 +2113,111 @@ export function PluginConnectModal({
             )}
           </form>
         )}
+        </section>
+
+        {/* LAYER 2: Stage-Aware Automatic Skill Routing (Read-only backend transparency) */}
+        <section
+          data-testid="ai-layer-auto-skill-routing"
+          aria-label={
+            isEn
+              ? 'Layer 2: Stage-Aware Skill Dispatch'
+              : '第二层：Skill 阶段自动调度层'
+          }
+          className="space-y-3 pt-4 border-t border-[var(--border)]"
+        >
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[13.5px] font-semibold text-[var(--ink)]">
+                {isEn
+                  ? '02. Stage Skill Dispatch Layer'
+                  : '02. Skill 内容自动调度层'}
+              </span>
+              <span className="text-[var(--ink-muted)]" aria-hidden="true">
+                ·
+              </span>
+              <span className="text-[12px] text-[var(--ink-muted)]">
+                {isEn
+                  ? 'Auto-recognized by backend · Zero manual setup'
+                  : '后端按阶段与意图自动识别 · 无需手动配置'}
+              </span>
+            </div>
+          </div>
+
+          <div className="divide-y divide-[var(--border)] border-y border-[var(--border)] text-[12px]">
+            {(
+              [
+                {
+                  stage: 'sources' as StageId,
+                  step: '01',
+                  zhName: '线索整理',
+                  enName: 'Data Curation',
+                  skills: 'multimodal-slicer · curation-scoper',
+                  zhTask: '自动拆分图文/表格/公式切片，按对话意图筛选研究范围',
+                  enTask: 'Auto-slices text, figures, tables & formulas; scopes clues via chat',
+                },
+                {
+                  stage: 'ontology' as StageId,
+                  step: '02',
+                  zhName: '本体框架',
+                  enName: 'Ontology',
+                  skills: 'ontology-architect',
+                  zhTask: '从聚焦线索自动归纳三组研究透镜，演化实体与关系结构',
+                  enTask: 'Induces 3 analytical lenses and evolves custom entity/relation schemas',
+                },
+                {
+                  stage: 'studio' as StageId,
+                  step: '03',
+                  zhName: '知识图谱',
+                  enName: 'Knowledge Graph',
+                  skills:
+                    'kg-extractor · epistemic-auditor · graph-curator · grounded-synthesizer',
+                  zhTask: '抽取实体关系网络、审计跨源矛盾张力并生成可溯源研究成果',
+                  enTask: 'Extracts grounded graph, audits tensions, governs nodes & drafts briefs',
+                },
+              ] as const
+            ).map((row) => {
+              const isCurrent = activeStage === row.stage;
+              return (
+                <div
+                  key={row.stage}
+                  data-testid={`skill-routing-row-${row.stage}`}
+                  className="py-2.5 flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 sm:gap-4"
+                >
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="font-mono tabular-nums text-[11.5px] text-[var(--ink-muted)]">
+                      {row.step}
+                    </span>
+                    <span
+                      className={`font-medium whitespace-nowrap ${
+                        isCurrent ? 'text-[var(--accent)]' : 'text-[var(--ink)]'
+                      }`}
+                    >
+                      {isEn ? row.enName : row.zhName}
+                    </span>
+                    {isCurrent && (
+                      <>
+                        <span className="text-[var(--ink-muted)]" aria-hidden="true">
+                          ·
+                        </span>
+                        <span className="text-[11px] text-[var(--accent)] whitespace-nowrap">
+                          {isEn ? 'Current stage' : '当前阶段'}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  <div className="min-w-0 sm:text-right space-y-0.5">
+                    <p className="text-[var(--ink-secondary)] leading-snug">
+                      {isEn ? row.enTask : row.zhTask}
+                    </p>
+                    <p className="font-mono text-[11px] text-[var(--ink-muted)] truncate">
+                      {row.skills}
+                    </p>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
 
         {/* Feedback Banner */}
         {bannerMessage && (
@@ -1548,17 +2246,32 @@ export function PluginConnectModal({
           </div>
         )}
 
-        {/* Quiet Single-Line Local Service Metadata (Zero-Pill Discipline) */}
+        {/* Quiet Single-Line Service Metadata (Zero-Pill Discipline) */}
         <div className="pt-3 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[var(--ink-muted)]">
-          <span>
-            {isEn ? 'Local PP-Structure Service · ' : '本地 PP-Structure 服务 · '}
-            <span className="font-mono tabular-nums">{ppStructureUrl}</span>
-          </span>
-          <span>
-            {isEn
-              ? 'Local offline layout parser · Live canvas sync'
-              : '本机离线版面解析 · 实时画面自动同步'}
-          </span>
+          {isCloudAiStudio && !hostsData?.ppStructureConfigured ? (
+            <>
+              <span>
+                {isEn
+                  ? 'Built-in PDF Layout & Gemini Multimodal Engine'
+                  : '内置 PDF 版面解析与 Gemini 多模态引擎'}
+              </span>
+              <span>
+                {isEn ? 'Cloud ready · Live canvas sync' : '云端开箱即用 · 实时画面同步'}
+              </span>
+            </>
+          ) : (
+            <>
+              <span>
+                {isEn ? 'Local PP-Structure Service · ' : '本地 PP-Structure 服务 · '}
+                <span className="font-mono tabular-nums">{ppStructureUrl}</span>
+              </span>
+              <span>
+                {isEn
+                  ? 'Local offline layout parser · Live canvas sync'
+                  : '本机离线版面解析 · 实时画面自动同步'}
+              </span>
+            </>
+          )}
         </div>
       </div>
     </div>

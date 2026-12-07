@@ -1,4 +1,9 @@
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { crc32 } from 'node:zlib';
 import { and, eq, sql } from 'drizzle-orm';
 import {
@@ -11,6 +16,7 @@ import multer from 'multer';
 import type {
   CurationPatchRequest,
   ModelNotConfiguredHttpError,
+  SliceContentCategory,
   SourceModality,
   SourcesSubPageId,
   StudioState,
@@ -29,7 +35,6 @@ import {
 import { schema, type AppDatabase } from '../db/client';
 import type { ProjectUiStateJson } from '../db/schema';
 import {
-  hydrateWorkspaceState,
   ingestCase04Preset,
   ProjectNotFoundError,
 } from '../db/workspaceHydrator';
@@ -64,6 +69,44 @@ import {
 } from './projects';
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB
+const execFileAsync = promisify(execFile);
+const GHOSTSCRIPT_BIN = '/usr/bin/gs';
+const PDF_PAGE_PNG_CACHE_MAX = 48;
+const pdfPagePngCache = new Map<string, Buffer>();
+
+async function renderSinglePdfPagePng(pdfBuffer: Buffer, pageNo: number): Promise<Buffer | null> {
+  if (!fs.existsSync(GHOSTSCRIPT_BIN)) return null;
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'fn-pdf-preview-'));
+  try {
+    const inFile = path.join(tmpDir, 'doc.pdf');
+    const outFile = path.join(tmpDir, 'page.png');
+    await fsp.writeFile(inFile, pdfBuffer);
+    await execFileAsync(
+      GHOSTSCRIPT_BIN,
+      [
+        '-dSAFER',
+        '-dBATCH',
+        '-dNOPAUSE',
+        '-dQUIET',
+        '-sDEVICE=png16m',
+        '-dTextAlphaBits=4',
+        '-dGraphicsAlphaBits=4',
+        '-r160',
+        `-dFirstPage=${pageNo}`,
+        `-dLastPage=${pageNo}`,
+        `-sOutputFile=${outFile}`,
+        inFile,
+      ],
+      { timeout: 15_000 },
+    );
+    const pngBuf = await fsp.readFile(outFile);
+    return pngBuf.byteLength > 0 ? pngBuf : null;
+  } catch {
+    return null;
+  } finally {
+    await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
 
 const ALLOWED_UPLOAD_EXTENSIONS: ReadonlySet<string> = new Set([
   '.pdf',
@@ -179,6 +222,15 @@ const VALID_MODALITIES: ReadonlySet<SourceModality> = new Set([
   'video',
 ]);
 
+const VALID_CONTENT_CATEGORIES: ReadonlySet<SliceContentCategory> = new Set([
+  'text',
+  'image',
+  'table',
+  'formula',
+  'audio',
+  'video',
+]);
+
 const VALID_SUBPAGES: ReadonlySet<SourcesSubPageId> = new Set([
   'curation',
   'document',
@@ -217,6 +269,24 @@ function validateCurationPatchBody(body: Record<string, unknown>): CurationPatch
         400,
         'BAD_REQUEST',
         `Invalid modalityFilter "${formatSafePrimitive(body.modalityFilter)}". Expected "document", "audio", "image", "video", or null.`,
+      );
+    }
+  }
+
+  if (
+    body.contentCategoryFilter !== undefined &&
+    body.contentCategoryFilter !== null
+  ) {
+    if (
+      typeof body.contentCategoryFilter !== 'string' ||
+      !VALID_CONTENT_CATEGORIES.has(
+        body.contentCategoryFilter as SliceContentCategory,
+      )
+    ) {
+      throw new HttpRequestError(
+        400,
+        'BAD_REQUEST',
+        `Invalid contentCategoryFilter "${formatSafePrimitive(body.contentCategoryFilter)}". Expected "text", "image", "table", "formula", "audio", "video", or null.`,
       );
     }
   }
@@ -967,7 +1037,7 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
           .from(schema.projects)
           .where(eq(schema.projects.id, projectId));
         if (!project) throw new ProjectNotFoundError(projectId);
-        const previousState = await hydrateWorkspaceState(tx, projectId);
+        const previousState = await hydrateEnrichedWorkspace(tx, projectId);
         let nextState: StudioState = previousState;
         const sourceIdsInProject = new Set(nextState.sources.map((s) => s.id));
         const sliceIdsInProject = new Set(nextState.slices.map((s) => s.id));
@@ -1010,6 +1080,7 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
           !patch.resetFilters &&
           (patch.sourceFilterId !== undefined ||
             patch.modalityFilter !== undefined ||
+            patch.contentCategoryFilter !== undefined ||
             patch.signalFilterId !== undefined ||
             patch.themeFilter !== undefined);
 
@@ -1026,6 +1097,18 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
             );
           }
 
+          if (
+            patch.contentCategoryFilter !== undefined &&
+            patch.contentCategoryFilter !== null &&
+            !VALID_CONTENT_CATEGORIES.has(patch.contentCategoryFilter)
+          ) {
+            throw new HttpRequestError(
+              400,
+              'INVALID_CONTENT_CATEGORY_FILTER',
+              `Invalid contentCategoryFilter "${formatSafePrimitive(patch.contentCategoryFilter)}".`,
+            );
+          }
+
           const safeSourceFilterId =
             patch.sourceFilterId === undefined
               ? undefined
@@ -1038,6 +1121,7 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
           if (
             safeSourceFilterId !== undefined ||
             patch.modalityFilter !== undefined ||
+            patch.contentCategoryFilter !== undefined ||
             patch.signalFilterId !== undefined ||
             patch.themeFilter !== undefined
           ) {
@@ -1047,6 +1131,9 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
                 : {}),
               ...(patch.modalityFilter !== undefined
                 ? { modalityFilter: patch.modalityFilter }
+                : {}),
+              ...(patch.contentCategoryFilter !== undefined
+                ? { contentCategoryFilter: patch.contentCategoryFilter }
                 : {}),
               ...(patch.signalFilterId !== undefined
                 ? { signalFilterId: patch.signalFilterId }
@@ -1071,6 +1158,8 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
                 activeSliceTheme: nextState.activeSliceTheme,
                 activeThemeSlug: nextState.activeThemeSlug,
                 curateModalityFilter: nextState.curateModalityFilter,
+                curateContentCategoryFilter:
+                  nextState.curateContentCategoryFilter ?? null,
                 curateSignalFilterId: nextState.curateSignalFilterId,
               }
             : focusedState;
@@ -1153,6 +1242,8 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
           highlightedSliceId: nextState.highlightedSliceId,
           sourceFilterId: nextState.sourceFilterId,
           curateModalityFilter: nextState.curateModalityFilter,
+          curateContentCategoryFilter:
+            nextState.curateContentCategoryFilter ?? null,
           curateSignalFilterId: nextState.curateSignalFilterId,
           activeSliceTheme: nextState.activeSliceTheme,
           activeThemeSlug: nextState.activeThemeSlug ?? nextState.activeSliceTheme,
@@ -1224,6 +1315,87 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
     .route('/projects/:projectId/sources/:sourceId/media')
     .get(handleSourceMedia)
     .head(handleSourceMedia);
+
+  // GET /api/projects/:projectId/sources/:sourceId/pdf-page/:pageNo
+  router.get(
+    '/projects/:projectId/sources/:sourceId/pdf-page/:pageNo',
+    asyncHandler(async (req, res) => {
+      const { projectId, sourceId, pageNo: rawPage } = req.params;
+      assertSafeProjectId(projectId);
+      assertSafeSourceId(sourceId);
+      const pageNo = Number.parseInt(String(rawPage ?? ''), 10);
+      if (!Number.isInteger(pageNo) || pageNo < 1 || pageNo > 500) {
+        throw new HttpRequestError(
+          400,
+          'INVALID_PDF_PAGE',
+          'PDF page number must be an integer between 1 and 500.',
+        );
+      }
+      await assertProjectExists(db, projectId);
+
+      const sourceRows = await db
+        .select()
+        .from(schema.sources)
+        .where(
+          and(
+            eq(schema.sources.projectId, projectId),
+            eq(schema.sources.id, sourceId),
+          ),
+        )
+        .limit(1);
+
+      const sourceRow = sourceRows[0];
+      if (!sourceRow || (!sourceRow.hasBlob && !sourceRow.blobKey) || !sourceRow.blobKey) {
+        throw new HttpRequestError(
+          404,
+          'MEDIA_NOT_FOUND',
+          `No backing PDF blob exists for source "${sourceId}".`,
+        );
+      }
+
+      const cacheKey = `${projectId}::${sourceRow.blobKey}::p${pageNo}`;
+      const cached = pdfPagePngCache.get(cacheKey);
+      if (cached) {
+        res.setHeader('Content-Type', 'image/png');
+        res.setHeader('Cache-Control', 'private, max-age=3600');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.status(200).send(cached);
+        return;
+      }
+
+      const { buffer: pdfBuffer } = await blobStorage.readBlobBuffer(
+        projectId,
+        sourceRow.blobKey,
+      );
+      if (pdfBuffer.byteLength < 8 || pdfBuffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+        throw new HttpRequestError(
+          415,
+          'NOT_A_PDF',
+          `Source "${sourceId}" is not a binary PDF document.`,
+        );
+      }
+
+      const pngBuf = await renderSinglePdfPagePng(pdfBuffer, pageNo);
+      if (!pngBuf) {
+        throw new HttpRequestError(
+          501,
+          'PDF_RENDER_UNAVAILABLE',
+          'Server-side PDF page rasterizer is unavailable for this page.',
+        );
+      }
+
+      if (pdfPagePngCache.size >= PDF_PAGE_PNG_CACHE_MAX) {
+        const oldestKey = pdfPagePngCache.keys().next().value;
+        if (oldestKey) pdfPagePngCache.delete(oldestKey);
+      }
+      pdfPagePngCache.set(cacheKey, pngBuf);
+
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.status(200).send(pngBuf);
+    }),
+  );
 
   // Empty blobKey guard (/api/projects/:projectId/blobs or /blobs/)
   const handleMissingBlobKey = asyncHandler(async () => {

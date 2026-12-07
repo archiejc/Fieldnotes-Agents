@@ -6,6 +6,7 @@ import type {
   TaskModelSlot,
   TestProviderResponse,
 } from '../../src/domain/apiTypes';
+import { resolveDefaultRuntimeDataDir } from '../listenOptions';
 import { zodToStrictJsonSchema, type StructuredGenerateInput } from '../skills/types';
 import { extractJsonPayload } from './crypto';
 
@@ -66,6 +67,8 @@ function resolveAgyBinary(options?: AntigravityAcpProviderOptions): string {
 
 function resolveSafeScratchDir(options?: AntigravityAcpProviderOptions): string {
   const envSource = options?.env ?? process.env;
+  const defaultBaseDir = resolveDefaultRuntimeDataDir(process.cwd(), envSource);
+  const defaultScratchDir = path.join(defaultBaseDir, 'tmp', 'agy');
   const candidate =
     options?.scratchDir?.trim() ||
     envSource.FIELDNOTES_SCRATCH_DIR?.trim() ||
@@ -73,10 +76,13 @@ function resolveSafeScratchDir(options?: AntigravityAcpProviderOptions): string 
     envSource.TMPDIR.trim() !== '/tmp' &&
     !envSource.TMPDIR.trim().startsWith('/tmp/')
       ? path.join(envSource.TMPDIR.trim(), 'antigravity_acp')
-      : path.resolve(process.cwd(), '.fieldnotes-data/tmp/agy'));
+      : defaultScratchDir);
   const resolved = path.resolve(candidate);
-  if (resolved === '/tmp' || resolved.startsWith('/tmp/')) {
-    return path.resolve(process.cwd(), '.fieldnotes-data/tmp/agy');
+  if (
+    (resolved === '/tmp' || resolved.startsWith('/tmp/')) &&
+    !defaultScratchDir.startsWith('/tmp/')
+  ) {
+    return defaultScratchDir;
   }
   return resolved;
 }

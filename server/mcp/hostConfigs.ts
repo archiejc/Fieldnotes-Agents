@@ -60,6 +60,9 @@ export interface HostsStatusResponse {
   serverOrigin: string;
   mcpEndpointUrl: string;
   ppStructureUrl: string;
+  ppStructureConfigured?: boolean;
+  runtimeEnvironment?: 'cloud_aistudio' | 'local';
+  builtInGeminiReady?: boolean;
   hosts: HostAgentLiveState[];
 }
 
@@ -117,6 +120,10 @@ export function buildPluginInstallGuide(params: {
   includeTokenPlaceholder?: boolean;
 }): PluginInstallGuide {
   const cleanOrigin = params.serverOrigin.replace(/\/+$/, '');
+  const localLoopbackUrl = cleanOrigin.replace(
+    /^https:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i,
+    'http://$1$2',
+  );
   const repoRoot = path.resolve(params.repoRoot);
   const mcpEndpointUrl = `${cleanOrigin}/api/mcp`;
   const skillSourcePath = path.join(repoRoot, 'plugins', 'fieldnotes-skill', 'SKILL.md');
@@ -127,7 +134,7 @@ export function buildPluginInstallGuide(params: {
   const ppConfigured = params.ppStructureUrl?.trim() || null;
 
   const baseEnv: Record<string, string> = {
-    FIELDNOTES_URL: cleanOrigin,
+    FIELDNOTES_URL: localLoopbackUrl,
     FIELDNOTES_PP_STRUCTURE_URL: ppConfigured ?? ppDefault,
     ...(params.includeTokenPlaceholder
       ? { FIELDNOTES_MCP_TOKEN: '<your-optional-token>' }

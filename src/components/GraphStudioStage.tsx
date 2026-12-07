@@ -5,6 +5,7 @@ import {
   ChevronUp,
   Copy,
   Download,
+  FolderSync,
   Image as ImageIcon,
   Pause,
   Play,
@@ -45,6 +46,7 @@ export interface GraphStudioStageProps {
   exportMarkdown: string;
   onSelectGraphItem: (id: string) => void;
   onChangeCanvasFilter: (next: GraphCanvasFilter | null) => void;
+  onOpenGoogleDrive?: () => void;
 }
 
 export const FIXED_COORDS: Record<string, { x: number; y: number }> = {
@@ -254,6 +256,7 @@ export function GraphStudioStage({
   exportMarkdown,
   onSelectGraphItem,
   onChangeCanvasFilter,
+  onOpenGoogleDrive,
 }: GraphStudioStageProps) {
   const { locale } = useLocale();
   const isEn = locale === 'en';
@@ -804,6 +807,22 @@ export function GraphStudioStage({
             )}
             <span>{copiedMd ? (isEn ? 'Copied' : '已复制') : (isEn ? 'Copy MD' : '复制 MD')}</span>
           </button>
+
+          {onOpenGoogleDrive && (
+            <button
+              type="button"
+              data-testid="studio-save-drive-btn"
+              onClick={onOpenGoogleDrive}
+              disabled={graph.nodes.length === 0}
+              className="lg-btn min-h-[32px] px-3.5 rounded-full disabled:opacity-40 text-[var(--ink)] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <FolderSync
+                className="w-3.5 h-3.5 text-[var(--accent)]"
+                aria-hidden="true"
+              />
+              <span>{isEn ? 'Save to Drive' : '存入 Drive'}</span>
+            </button>
+          )}
 
           <button
             type="button"

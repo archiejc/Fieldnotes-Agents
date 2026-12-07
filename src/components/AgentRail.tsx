@@ -351,6 +351,123 @@ function buildArtifactFallbackMarkdown(artifact: GeneratedArtifact): string {
   return `${lines.join('\n').trim()}\n`;
 }
 
+export interface ActiveEngineSummary {
+  compactLabel: string;
+  shortLabel: string;
+  fullLabel: string;
+  configured: boolean;
+}
+
+export function formatActiveEngineSummary(
+  modelStatus: ModelOnboardingStatus | null | undefined,
+  locale: 'zh' | 'en',
+): ActiveEngineSummary {
+  const isEn = locale === 'en';
+  if (!modelStatus) {
+    return {
+      compactLabel: isEn ? 'Models' : '模型',
+      shortLabel: isEn ? 'Models' : '模型',
+      fullLabel: isEn ? 'AI Engine & Agent Setup' : 'AI 引擎与 Agent 设置',
+      configured: true,
+    };
+  }
+
+  const slot = modelStatus.slots?.deep_reasoning?.configured
+    ? modelStatus.slots.deep_reasoning
+    : modelStatus.slots?.fast_extract?.configured
+      ? modelStatus.slots.fast_extract
+      : null;
+
+  if (!modelStatus.configured || !slot) {
+    return {
+      compactLabel: isEn ? 'Setup AI' : '待配置',
+      shortLabel: isEn ? 'Configure AI' : '配置 AI 引擎',
+      fullLabel: isEn ? 'Click to configure AI engine' : '点击配置 AI 引擎',
+      configured: false,
+    };
+  }
+
+  const modelId = (slot.modelId ?? '').trim();
+  const providerId = slot.providerId ?? '';
+  const providerKind = slot.providerKind ?? '';
+  const providerLabel = slot.providerLabel ?? '';
+
+  if (providerKind === 'codex_cli' || providerId === 'prov-host-codex') {
+    const suffix = modelId && modelId !== 'default' ? ` · ${modelId}` : '';
+    return {
+      compactLabel: 'Codex CLI',
+      shortLabel: `Codex CLI${suffix}`,
+      fullLabel: `OpenAI Codex CLI${suffix}`,
+      configured: true,
+    };
+  }
+
+  if (providerId === 'prov-host-codex-key') {
+    return {
+      compactLabel: 'Codex',
+      shortLabel: `Codex · ${modelId || 'gpt-4o'}`,
+      fullLabel: `OpenAI Codex · ${modelId || 'gpt-4o'}`,
+      configured: true,
+    };
+  }
+
+  if (
+    providerKind === 'antigravity_acp' ||
+    providerId === 'prov-host-agy' ||
+    providerId === 'prov-host-agy-gemini'
+  ) {
+    return {
+      compactLabel: 'Antigravity',
+      shortLabel: `Antigravity · ${modelId || 'gemini-4-hydrogen'}`,
+      fullLabel: `Google Antigravity · ${modelId || 'gemini-4-hydrogen'}`,
+      configured: true,
+    };
+  }
+
+  if (
+    providerId === 'prov-host-claude' ||
+    /anthropic|claude/i.test(providerLabel)
+  ) {
+    const cleanClaude = (modelId || 'claude-sonnet-4').replace(/-\d{8}$/, '');
+    return {
+      compactLabel: 'Claude',
+      shortLabel: `Claude · ${cleanClaude}`,
+      fullLabel: `Claude Code · ${modelId || 'claude-sonnet-4'}`,
+      configured: true,
+    };
+  }
+
+  if (
+    providerId === 'prov-host-deepseek' ||
+    /deepseek/i.test(providerLabel)
+  ) {
+    return {
+      compactLabel: 'DeepSeek',
+      shortLabel: `DeepSeek · ${modelId || 'deepseek-chat'}`,
+      fullLabel: `DeepSeek · ${modelId || 'deepseek-chat'}`,
+      configured: true,
+    };
+  }
+
+  if (providerKind === 'gemini_api' || providerKind === 'vertex_adc') {
+    const tag = providerKind === 'vertex_adc' ? 'Vertex AI' : 'Gemini';
+    return {
+      compactLabel: tag,
+      shortLabel: `${tag} · ${modelId || 'gemini-3.1-flash-lite'}`,
+      fullLabel: `${providerLabel || tag} · ${modelId || 'gemini-3.1-flash-lite'}`,
+      configured: true,
+    };
+  }
+
+  const cleanProvider = providerLabel || (isEn ? 'Custom API' : '自定义模型');
+  return {
+    compactLabel: cleanProvider,
+    shortLabel: modelId ? `${cleanProvider} · ${modelId}` : cleanProvider,
+    fullLabel: modelId ? `${cleanProvider} · ${modelId}` : cleanProvider,
+    configured: true,
+  };
+}
+
 function SidekickDeliverableCard({
   projectId,
   artifact,
@@ -920,6 +1037,10 @@ export function AgentRail({
     : isCase04Seed === false
       ? CUSTOM_PROJECT_STAGE_PROMPTS[stage]
       : STAGE_PROMPTS[stage];
+  const engineSummary = useMemo(
+    () => formatActiveEngineSummary(modelStatus, locale),
+    [modelStatus, locale],
+  );
 
   return (
     <section
@@ -931,7 +1052,7 @@ export function AgentRail({
         className={`fn-dock-shell lg-dock pointer-events-auto w-full overflow-hidden ${
           isExpanded
             ? 'max-w-[680px] rounded-[26px] scale-100'
-            : 'max-w-[320px] rounded-full scale-[0.97] hover:scale-100'
+            : 'max-w-[390px] rounded-full scale-[0.97] hover:scale-100'
         }`}
       >
         {!isExpanded ? (
@@ -963,6 +1084,18 @@ export function AgentRail({
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              {modelStatus && (
+                <span
+                  data-testid="sidekick-pill-model-tag"
+                  className={`px-2 py-0.5 rounded-full text-[10.5px] font-mono font-medium max-w-[116px] truncate ${
+                    engineSummary.configured
+                      ? 'bg-[var(--subtle)] text-[var(--ink-secondary)]'
+                      : 'bg-[#D97706]/14 text-[#B45309] dark:text-[#FBBF24]'
+                  }`}
+                >
+                  {engineSummary.compactLabel}
+                </span>
+              )}
               {userTurnCount > 0 && (
                 <span className="px-1.5 py-0.5 rounded-full bg-[var(--subtle)] text-[10.5px] font-mono font-medium text-[var(--ink-muted)] tabular-nums">
                   {messages.length}
@@ -980,6 +1113,7 @@ export function AgentRail({
           /* Expanded Refractive Liquid Glass Sheet */
           <div className="fn-reveal">
             <div
+              inert={!threadOpen}
               className="fn-accordion"
               data-open={threadOpen ? 'true' : 'false'}
             >
@@ -1000,20 +1134,58 @@ export function AgentRail({
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
-                      {onOpenModelSetup && !isSetupCardVisible && (
+                      {threadOpen && onOpenModelSetup && !isSetupCardVisible ? (
                         <button
                           type="button"
+                          data-testid="sidekick-active-model-badge"
                           onClick={onOpenModelSetup}
-                          aria-label={isEn ? 'Open model setup' : '打开模型设置'}
-                          className="min-h-[26px] px-2.5 rounded-full text-[11.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] inline-flex items-center gap-1 cursor-pointer transition-colors"
+                          title={engineSummary.fullLabel}
+                          aria-label={
+                            isEn
+                              ? `Current AI engine: ${engineSummary.fullLabel} (Click to switch)`
+                              : `当前 AI 引擎：${engineSummary.fullLabel}（点击切换）`
+                          }
+                          className={`min-h-[26px] px-2.5 rounded-full text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors max-w-[230px] ${
+                            engineSummary.configured
+                              ? 'bg-[var(--subtle)]/80 text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--subtle)]'
+                              : 'bg-[#D97706]/14 text-[#B45309] dark:text-[#FBBF24]'
+                          }`}
                         >
+                          <span
+                            aria-hidden="true"
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                              engineSummary.configured
+                                ? 'bg-[#16A34A]'
+                                : 'bg-[#D97706]'
+                            }`}
+                          />
+                          <span className="font-mono text-[11px] truncate">
+                            {engineSummary.shortLabel}
+                          </span>
                           <SlidersHorizontal
-                            className="w-3 h-3 shrink-0"
+                            className="w-3 h-3 shrink-0 opacity-70"
                             aria-hidden="true"
                           />
-                          <span>{isEn ? 'Models' : '模型'}</span>
                         </button>
-                      )}
+                      ) : threadOpen && modelStatus && !isSetupCardVisible ? (
+                        <span
+                          data-testid="sidekick-active-model-badge"
+                          title={engineSummary.fullLabel}
+                          className="min-h-[24px] px-2.5 rounded-full bg-[var(--subtle)]/80 text-[11px] font-mono font-medium text-[var(--ink-secondary)] inline-flex items-center gap-1.5 max-w-[220px]"
+                        >
+                          <span
+                            aria-hidden="true"
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                              engineSummary.configured
+                                ? 'bg-[#16A34A]'
+                                : 'bg-[#D97706]'
+                            }`}
+                          />
+                          <span className="truncate">
+                            {engineSummary.shortLabel}
+                          </span>
+                        </span>
+                      ) : null}
                       <button
                         type="button"
                         onClick={handleMinimizeDock}
@@ -1078,7 +1250,13 @@ export function AgentRail({
                                 onClick={() =>
                                   onTriggerAction({
                                     id: `reopen-setup-${idx}-${msg.id}`,
-                                    label: isEn ? 'Configure Models' : '配置模型',
+                                    label: modelStatus?.configured
+                                      ? isEn
+                                        ? 'Switch AI Engine'
+                                        : '切换 AI 引擎'
+                                      : isEn
+                                        ? 'Configure Models'
+                                        : '配置模型',
                                     actionType: 'open_model_setup',
                                     payload: 'card',
                                   })
@@ -1089,7 +1267,15 @@ export function AgentRail({
                                   className="w-3 h-3 shrink-0"
                                   aria-hidden="true"
                                 />
-                                <span>{isEn ? 'Configure Models' : '配置模型'}</span>
+                                <span>
+                                  {modelStatus?.configured
+                                    ? isEn
+                                      ? `Active: ${engineSummary.shortLabel} · Switch`
+                                      : `当前引擎：${engineSummary.shortLabel} · 切换`
+                                    : isEn
+                                      ? 'Configure Models'
+                                      : '配置模型'}
+                                </span>
                               </button>
                             </div>
                           )}
@@ -1279,6 +1465,36 @@ export function AgentRail({
                 </div>
 
                 <div className="flex items-center gap-1 shrink-0">
+                  {onOpenModelSetup && (
+                    <button
+                      type="button"
+                      data-testid="sidekick-active-model-badge"
+                      onClick={onOpenModelSetup}
+                      title={engineSummary.fullLabel}
+                      aria-label={
+                        isEn
+                          ? `Current AI engine: ${engineSummary.fullLabel} (Click to switch)`
+                          : `当前 AI 引擎：${engineSummary.fullLabel}（点击切换）`
+                      }
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-mono font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors max-w-[210px] ${
+                        engineSummary.configured
+                          ? 'bg-[var(--subtle)]/80 text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--subtle)]'
+                          : 'bg-[#D97706]/14 text-[#B45309] dark:text-[#FBBF24]'
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                          engineSummary.configured
+                            ? 'bg-[#16A34A]'
+                            : 'bg-[#D97706]'
+                        }`}
+                      />
+                      <span className="truncate">
+                        {engineSummary.shortLabel}
+                      </span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => onToggleOpen(true)}

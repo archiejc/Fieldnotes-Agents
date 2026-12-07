@@ -6,9 +6,11 @@ import type {
 } from '../../src/domain/apiTypes';
 import { ModelNotConfiguredError } from '../skills/types';
 import {
+  GeminiModalityParseSchema,
   GeminiNativeModalityParser,
   inferSourceModality,
   normalizeBBox0To100,
+  type GeminiModalityParsePayload,
   type ModalityParseInput,
   type ModalityParseResult,
   type ModalityParserAdapter,
@@ -61,7 +63,7 @@ const TARGET_PROSE_MIN_CHARS = 480;
 const TARGET_PROSE_MAX_CHARS = 1120;
 
 const BOILERPLATE_HEADER_FOOTER_RE =
-  /^(?:contents\s+lists\s+available\s+at\s+sciencedirect|journal\s+homepage\s*:|preprint\s+submitted\s+to|https?:\/\/doi\.org\/|©\s*\d{4}|all\s+rights\s+reserved|received\s+\d+\s+[a-z]+|\d{1,3}$|page\s+\d+(?:\s+of\s+\d+)?$)/i;
+  /^(?:contents\s+lists\s+available\s+at\s+sciencedirect|journal\s+homepage\s*:|preprint\s+submitted\s+to|https?:\/\/doi\.org\/|©\s*\d{4}|all\s+rights\s+reserved|received\s+\d+\s+[a-z]+|revised\s+\d+\s+[a-z]+|accepted\s+\d+\s+[a-z]+|available\s+online\s+\d+|article\s+info\b|article\s+history\b|corresponding\s+authors?\b|e-?mail\s+address(?:es)?\s*:|\d{1,3}$|page\s+\d+(?:\s+of\s+\d+)?$)/i;
 
 const SECTION_HEADING_RE =
   /^(?:abstract|introduction|background|related\s+works?|methodology|methods?|materials?\s+and\s+methods?|preliminar(?:y|ies)|framework|model(?:ing)?|architecture|study\s+area(?:\s+and\s+data)?|datasets?|data(?:\s+collection|\s+preprocessing)?|experiments?(?:\s+and\s+results?)?|results?(?:\s+and\s+discussion)?|evaluation|ablation\s+stud(?:y|ies)|case\s+stud(?:y|ies)|discussion|limitations?|conclusions?(?:\s+and\s+future\s+work)?|appendix(?:\s+[a-z0-9]+)?|摘\s*要|引\s*言|研究方法|实验(?:结果|与分析)?|讨论|结论)$/i;
@@ -93,8 +95,8 @@ function matchAcademicCaptionLine(
   const num = m[1]!;
   const rawRest = (m[2] ?? '').trim();
 
-  // Case 1: Standalone "Table 1" / "Fig. 2." header line (ScienceDirect / Elsevier / Springer)
-  if (rawRest === '' || rawRest === '.' || rawRest === ':') {
+  // Case 1: Standalone "Table 1" / "Fig. 2." / "图1：" header line (ScienceDirect / Elsevier / Springer / CNKI)
+  if (rawRest === '' || rawRest === '.' || rawRest === ':' || rawRest === '：') {
     if (!nextLine) return null;
     const nxtText = nextLine.text.trim();
     const yGap = nextLine.y - (line.y + line.h);
@@ -103,7 +105,7 @@ function matchAcademicCaptionLine(
       nxtText.length < 6 ||
       TABLE_CAPTION_RE.test(nxtText) ||
       FIGURE_CAPTION_RE.test(nxtText) ||
-      !/^[A-Z0-9\u4E00-\u9FFF“"‘']/.test(nxtText) ||
+      !/^[A-Z0-9\u4E00-\u9FFF“"‘'（(]/.test(nxtText) ||
       PROSE_CAPTION_REF_VERB_RE.test(nxtText)
     ) {
       return null;
@@ -111,9 +113,9 @@ function matchAcademicCaptionLine(
     return { num, consumesNextLineAsTitle: true };
   }
 
-  // Case 2: Explicit punctuation separator ("Table 1: ...", "Table 1. ...", "Figure 2 - ...")
-  if (/^[:.\-–—]\s*\S+/.test(rawRest)) {
-    const afterSep = rawRest.replace(/^[:.\-–—]\s*/, '');
+  // Case 2: Explicit punctuation separator ("Table 1: ...", "图1：...", "Table 1. ...", "Figure 2 - ...")
+  if (/^[:：.。、\-–—]\s*\S+/.test(rawRest)) {
+    const afterSep = rawRest.replace(/^[:：.。、\-–—]\s*/, '');
     if (PROSE_CAPTION_REF_VERB_RE.test(afterSep)) return null;
     return { num, consumesNextLineAsTitle: false };
   }
@@ -282,7 +284,7 @@ export function assemblePositionedLines(
         const lastInBucket = [...bucket].sort((a, b) => a.x - b.x).at(-1)!;
         const rightEdge = lastInBucket.x + lastInBucket.w;
         const crossesColumnGutter =
-          rightEdge <= 49.5 && span.x >= 50.5 && span.x - rightEdge > 3.2;
+          rightEdge <= 49.8 && span.x >= 50.2 && span.x - rightEdge > 1.2;
         if (!crossesColumnGutter) {
           bucket.push(span);
           placed = true;
@@ -304,7 +306,12 @@ export function assemblePositionedLines(
       if (i > 0) {
         const prev = ordered[i - 1]!;
         const gap = cur.x - (prev.x + prev.w);
-        const spaceThreshold = Math.max(0.22, cur.h * 0.16);
+        const cjkBoundary =
+          /[\u2E80-\u9FFF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFFEF]$/.test(text) &&
+          /^[\u2E80-\u9FFF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFFEF]/.test(cur.text);
+        const spaceThreshold = cjkBoundary
+          ? Math.max(1.85, cur.h * 0.95)
+          : Math.max(0.22, cur.h * 0.16);
         if (gap > spaceThreshold && !text.endsWith(' ') && !cur.text.startsWith(' ')) {
           text += ' ';
         }
@@ -443,7 +450,7 @@ function reconstructMarkdownTableFromLines(
   }
   const effectiveCols = colAnchors.slice(0, 8);
   if (effectiveCols.length < 2) {
-    const rows = gridLines.slice(0, 12).map((l) => l.text.replace(/\|/g, '\\|'));
+    const rows = gridLines.slice(0, 32).map((l) => l.text.replace(/\|/g, '\\|'));
     return [
       `| ${captionLine.replace(/\|/g, '\\|').slice(0, 90)} |`,
       '| --- |',
@@ -452,7 +459,7 @@ function reconstructMarkdownTableFromLines(
   }
 
   const tableRows: string[][] = [];
-  for (const ln of gridLines.slice(0, 16)) {
+  for (const ln of gridLines.slice(0, 38)) {
     if (TABLE_CAPTION_RE.test(ln.text)) continue;
     const row = new Array<string>(effectiveCols.length).fill('');
     for (const sp of ln.spans) {
@@ -543,8 +550,216 @@ function isLikelyDisplayFormulaLine(ln: PositionedPdfLine): { eqNo: string | nul
  * - `footnote` (bottom-of-page footnote markers)
  * - `paragraph` (section-grouped analytical prose chunks, stopping before bibliography lists)
  */
+function joinPdfProseStrings(parts: ReadonlyArray<string>): string {
+  let acc = '';
+  for (const raw of parts) {
+    const seg = raw.trim();
+    if (!seg) continue;
+    if (!acc) {
+      acc = seg;
+      continue;
+    }
+    if (acc.endsWith('-') && /^[a-z]/.test(seg)) {
+      acc = `${acc.slice(0, -1)}${seg}`;
+      continue;
+    }
+    const cjkBoundary =
+      /[\u2E80-\u9FFF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFFEF]$/.test(acc) &&
+      /^[\u2E80-\u9FFF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFFEF]/.test(seg);
+    acc = cjkBoundary ? `${acc}${seg}` : `${acc} ${seg}`;
+  }
+  return acc.replace(/\s+/g, ' ').trim();
+}
+
+const ACADEMIC_NOISE_FRAGMENT_RE =
+  /^(?:(?:[A-Z]\.\s*){1,5}|©\s*\d{4}.*|\(c\)\s*\d{4}.*|all\s+rights\s+reserved\.?|corresponding\s+authors?\b.*|e-?mail\s+address(?:es)?\s*:.*|available\s+online\b.*|contents\s+lists\s+available\b.*|journal\s+homepage\b.*)$/i;
+
+function formatCoalescedProseLocator(
+  startPage: number,
+  endPage: number,
+  sectionTitle: string | null,
+  fallbackLocator: string,
+): string {
+  const cleanSection = sectionTitle?.trim() || '';
+  if (!cleanSection && startPage === endPage) {
+    return fallbackLocator;
+  }
+  const pagePart =
+    startPage === endPage ? `Page ${startPage}` : `Pages ${startPage}–${endPage}`;
+  return cleanSection ? `${pagePart} · ${cleanSection.slice(0, 52)}` : pagePart;
+}
+
+/**
+ * Coalesces fragmented academic PDF prose blocks into cohesive, section-level paragraphs
+ * and prunes isolated front-matter / header / initial fragments (e.g. "J.").
+ */
+export function coalesceAcademicProseBlocks(
+  blocks: ReadonlyArray<PPStructureLayoutBlock>,
+): PPStructureLayoutBlock[] {
+  if (blocks.length === 0) return [];
+
+  const cleaned: Array<PPStructureLayoutBlock & { endPageNo: number }> = [];
+  for (const b of blocks) {
+    if (b.kind !== 'paragraph') {
+      cleaned.push({ ...b, endPageNo: b.pageNo });
+      continue;
+    }
+    const text = b.rawText.replace(/\s+/g, ' ').trim();
+    if (!text) continue;
+    const hasCjk = /[\u4E00-\u9FFF]/.test(text);
+    if (ACADEMIC_NOISE_FRAGMENT_RE.test(text)) {
+      continue;
+    }
+    if (!hasCjk && blocks.length > 1 && text.length < 48 && !/[.!?]$/.test(text)) {
+      continue;
+    }
+    cleaned.push({
+      ...b,
+      rawText: text,
+      endPageNo: b.pageNo,
+    });
+  }
+
+  if (cleaned.length <= 1) {
+    return cleaned.map(({ endPageNo: _end, ...rest }) => rest);
+  }
+
+  // Pass 1: Merge mid-sentence continuations and adjacent same-section paragraphs up to ~1550 chars
+  const merged: Array<PPStructureLayoutBlock & { endPageNo: number }> = [];
+  for (const block of cleaned) {
+    const prev = merged.at(-1);
+    if (!prev || prev.kind !== 'paragraph' || block.kind !== 'paragraph') {
+      merged.push({ ...block });
+      continue;
+    }
+
+    const pageGap = Math.abs(block.pageNo - prev.endPageNo);
+    const combinedLen = prev.rawText.length + 1 + block.rawText.length;
+    const nextStartsContinuation = /^[a-z,;)\]]/.test(block.rawText);
+    const prevEndsIncomplete = !/[.!?。！？"”)\]]$/.test(prev.rawText);
+    const sameSection =
+      Boolean(prev.sectionTitle && block.sectionTitle) &&
+      prev.sectionTitle === block.sectionTitle;
+    const bothUnsectionedSamePage =
+      !prev.sectionTitle && !block.sectionTitle && prev.endPageNo === block.pageNo;
+
+    const shouldMergeContinuation =
+      pageGap <= 1 &&
+      (nextStartsContinuation || prevEndsIncomplete) &&
+      combinedLen <= 1780;
+
+    const shouldMergeSameSection =
+      pageGap <= 1 &&
+      (sameSection || bothUnsectionedSamePage) &&
+      combinedLen <= 1560 &&
+      (prev.rawText.length < 560 ||
+        block.rawText.length < 440 ||
+        combinedLen <= 1360);
+
+    if (shouldMergeContinuation || shouldMergeSameSection) {
+      const nextEndPage = Math.max(prev.endPageNo, block.pageNo);
+      const nextSection = prev.sectionTitle || block.sectionTitle;
+      prev.rawText = joinPdfProseStrings([prev.rawText, block.rawText]);
+      prev.bbox =
+        prev.pageNo === block.pageNo
+          ? unionBBox([prev.bbox, block.bbox])
+          : prev.bbox;
+      prev.endPageNo = nextEndPage;
+      prev.sectionTitle = nextSection;
+      prev.locator = formatCoalescedProseLocator(
+        prev.pageNo,
+        nextEndPage,
+        nextSection,
+        prev.locator,
+      );
+    } else {
+      merged.push({ ...block });
+    }
+  }
+
+  // Pass 2: Absorb any remaining short paragraph fragments (< 220 Latin / < 75 CJK chars) into an adjacent neighbor
+  const absorbed: Array<PPStructureLayoutBlock & { endPageNo: number }> = [];
+  for (let i = 0; i < merged.length; i++) {
+    const curr = merged[i]!;
+    if (curr.kind !== 'paragraph') {
+      absorbed.push(curr);
+      continue;
+    }
+    const hasCjk = /[\u4E00-\u9FFF]/.test(curr.rawText);
+    const isShortFragment = hasCjk
+      ? curr.rawText.length < 75
+      : curr.rawText.length < 220;
+
+    if (!isShortFragment) {
+      absorbed.push(curr);
+      continue;
+    }
+
+    const prev = absorbed.at(-1);
+    const next = merged[i + 1];
+    const canAttachPrev =
+      prev &&
+      prev.kind === 'paragraph' &&
+      Math.abs(curr.pageNo - prev.endPageNo) <= 1 &&
+      (prev.sectionTitle === curr.sectionTitle || prev.endPageNo === curr.pageNo) &&
+      prev.rawText.length + 1 + curr.rawText.length <= 1900;
+
+    const canAttachNext =
+      next &&
+      next.kind === 'paragraph' &&
+      Math.abs(next.pageNo - curr.endPageNo) <= 1 &&
+      (next.sectionTitle === curr.sectionTitle || next.pageNo === curr.endPageNo) &&
+      curr.rawText.length + 1 + next.rawText.length <= 1900;
+
+    if (canAttachPrev && prev) {
+      const nextEndPage = Math.max(prev.endPageNo, curr.endPageNo);
+      const nextSection = prev.sectionTitle || curr.sectionTitle;
+      prev.rawText = joinPdfProseStrings([prev.rawText, curr.rawText]);
+      if (prev.pageNo === curr.pageNo) {
+        prev.bbox = unionBBox([prev.bbox, curr.bbox]);
+      }
+      prev.endPageNo = nextEndPage;
+      prev.sectionTitle = nextSection;
+      prev.locator = formatCoalescedProseLocator(
+        prev.pageNo,
+        nextEndPage,
+        nextSection,
+        prev.locator,
+      );
+    } else if (canAttachNext && next) {
+      const nextEndPage = Math.max(curr.endPageNo, next.endPageNo);
+      const nextSection = curr.sectionTitle || next.sectionTitle;
+      merged[i + 1] = {
+        ...next,
+        pageNo: curr.pageNo,
+        endPageNo: nextEndPage,
+        sectionTitle: nextSection,
+        bbox:
+          curr.pageNo === next.pageNo
+            ? unionBBox([curr.bbox, next.bbox])
+            : curr.bbox,
+        rawText: joinPdfProseStrings([curr.rawText, next.rawText]),
+        locator: formatCoalescedProseLocator(
+          curr.pageNo,
+          nextEndPage,
+          nextSection,
+          curr.locator,
+        ),
+      };
+    } else if (!hasCjk && curr.rawText.length < 65 && (absorbed.length > 0 || i + 1 < merged.length)) {
+      // Drop isolated sub-65-char noise stub when other substantive blocks exist
+      continue;
+    } else {
+      absorbed.push(curr);
+    }
+  }
+
+  return absorbed.map(({ endPageNo: _end, ...rest }) => rest);
+}
+
 export function extractPPStructureBlocksFromPages(
   pagesLines: ReadonlyArray<ReadonlyArray<PositionedPdfLine>>,
+  pagesImageBoxes?: ReadonlyArray<ReadonlyArray<AnchorBBoxJson>>,
 ): PPStructureLayoutBlock[] {
   const allFontSizes = pagesLines.flatMap((pl) => pl.map((l) => l.fontSize)).filter((f) => f > 0);
   const bodyFontMedian = median(allFontSizes) || 9.5;
@@ -560,9 +775,46 @@ export function extractPPStructureBlocksFromPages(
   let footnoteSeq = 0;
   let sectionParaSeq = 0;
 
-  for (const rawPageLines of pagesLines) {
-    if (rawPageLines.length === 0) continue;
-    const pageNo = rawPageLines[0]!.pageNo;
+  for (let pageIdx = 0; pageIdx < pagesLines.length; pageIdx++) {
+    const rawPageLines = pagesLines[pageIdx]!;
+    const pageNo = rawPageLines[0]?.pageNo ?? pageIdx + 1;
+    const rawImgBoxes = pagesImageBoxes?.[pageIdx] ?? [];
+    const claimedImgIndices = new Set<number>();
+
+    const findMatchingImageBox = (captionBox: AnchorBBoxJson | null): AnchorBBoxJson | null => {
+      if (!captionBox || rawImgBoxes.length === 0) return null;
+      let bestIdx = -1;
+      let bestScore = Infinity;
+      for (let i = 0; i < rawImgBoxes.length; i++) {
+        if (claimedImgIndices.has(i)) continue;
+        const ib = rawImgBoxes[i]!;
+        const horizOverlap =
+          Math.min(captionBox.x + captionBox.w, ib.x + ib.w) -
+          Math.max(captionBox.x, ib.x);
+        const gapAbove = captionBox.y - (ib.y + ib.h);
+        const gapBelow = ib.y - (captionBox.y + captionBox.h);
+        const vDist =
+          gapAbove >= -4 && gapAbove <= 28
+            ? Math.max(0, gapAbove)
+            : gapBelow >= -4 && gapBelow <= 20
+              ? Math.max(0, gapBelow) + 3
+              : Infinity;
+        if (vDist === Infinity) continue;
+        const penalty = horizOverlap >= -6 ? 0 : 12;
+        const score = vDist + penalty;
+        if (score < bestScore) {
+          bestScore = score;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx >= 0) {
+        claimedImgIndices.add(bestIdx);
+        return rawImgBoxes[bestIdx]!;
+      }
+      return null;
+    };
+
+    if (rawPageLines.length === 0 && rawImgBoxes.length === 0) continue;
     const zones = orderPageLinesByXYCut(rawPageLines);
 
     for (const zone of zones) {
@@ -571,17 +823,14 @@ export function extractPPStructureBlocksFromPages(
 
       const flushProse = () => {
         if (proseBuf.length === 0) return;
-        const joined = proseBuf
-          .map((l) => l.text)
-          .join(' ')
-          .replace(/-\s+([a-z])/g, '$1')
-          .replace(/\s+/g, ' ')
-          .trim();
+        const joined = joinPdfProseStrings(proseBuf.map((l) => l.text));
         const box = unionBBox(
           proseBuf.map((l) => ({ x: l.x, y: l.y, w: l.w, h: l.h })),
         );
         proseBuf = [];
-        if (joined.length < 55 || reachedReferences) return;
+        const hasCjk = /[\u4E00-\u9FFF]/.test(joined);
+        const minLen = hasCjk ? 24 : 50;
+        if (joined.length < minLen || reachedReferences) return;
         sectionParaSeq += 1;
         const secLabel = activeSection ? ` · ${activeSection.slice(0, 48)}` : '';
         proseBlocks.push({
@@ -631,28 +880,48 @@ export function extractPPStructureBlocksFromPages(
             idx += 1;
           }
           const gridLines: PositionedPdfLine[] = [];
-          while (idx < zLines.length && gridLines.length < 18) {
+          while (idx < zLines.length && gridLines.length < 44) {
             const cand = zLines[idx]!;
             const prevY =
               gridLines.length > 0
                 ? gridLines.at(-1)!.y + gridLines.at(-1)!.h
                 : captionLines.at(-1)!.y + captionLines.at(-1)!.h;
             if (cand.y - prevY > 7.5) break;
+            const nextCand = zLines[idx + 1];
+            const isStackedNumeratorBeforeFormula =
+              cand.spans.length === 1 &&
+              Boolean(
+                nextCand &&
+                  isLikelyDisplayFormulaLine(nextCand) &&
+                  nextCand.y - (cand.y + cand.h) < 2.3,
+              );
             if (
-              matchAcademicCaptionLine('figure', cand, zLines[idx + 1]) ||
-              matchAcademicCaptionLine('table', cand, zLines[idx + 1]) ||
-              isLikelyHeadingLine(cand, bodyFontMedian)
+              matchAcademicCaptionLine('figure', cand, nextCand) ||
+              matchAcademicCaptionLine('table', cand, nextCand) ||
+              isLikelyHeadingLine(cand, bodyFontMedian) ||
+              Boolean(isLikelyDisplayFormulaLine(cand)) ||
+              isStackedNumeratorBeforeFormula
             ) {
               break;
             }
-            // Stop once regular long single-span prose sentences resume after grid rows
-            if (
-              gridLines.length >= 2 &&
+            // Stop once regular full-width body prose clearly resumes after grid rows
+            const isConsecutiveFullProse =
               cand.spans.length === 1 &&
               cand.w > 38 &&
-              cand.text.length > 85 &&
-              /[.!?]$/.test(cand.text)
-            ) {
+              cand.text.length > 78 &&
+              Boolean(
+                nextCand &&
+                  nextCand.spans.length === 1 &&
+                  nextCand.w > 36 &&
+                  nextCand.text.length > 65 &&
+                  nextCand.y - (cand.y + cand.h) < 2.2,
+              );
+            const isLongCompletedSentence =
+              cand.spans.length === 1 &&
+              cand.w > 44 &&
+              cand.text.length > 105 &&
+              /[.!?]$/.test(cand.text.trim());
+            if (gridLines.length >= 2 && (isConsecutiveFullProse || isLongCompletedSentence)) {
               break;
             }
             gridLines.push(cand);
@@ -707,16 +976,25 @@ export function extractPPStructureBlocksFromPages(
             }
             figLines.push(nxt);
             idx += 1;
-            if (/[.!?]$/.test(nxt.text.trim())) break;
+            if (/[.!?。！？]$/.test(nxt.text.trim())) break;
           }
-          const caption = figLines
-            .map((l) => l.text)
-            .join(' ')
-            .replace(/\s+/g, ' ')
-            .trim();
-          const box = unionBBox(
+          const caption = joinPdfProseStrings(figLines.map((l) => l.text));
+          const captionBox = unionBBox(
             figLines.map((l) => ({ x: l.x, y: l.y, w: l.w, h: l.h })),
           );
+          const pairedImgBox = findMatchingImageBox(captionBox);
+          let box = pairedImgBox ? unionBBox([pairedImgBox, captionBox]) : captionBox;
+          if (!pairedImgBox && captionBox && captionBox.h < 6 && captionBox.y >= 20) {
+            const estTop = Math.max(8, captionBox.y - 24);
+            const estLeft = captionBox.x > 18 && captionBox.x + captionBox.w < 82 ? 8 : captionBox.x;
+            const estWidth = captionBox.x > 18 && captionBox.x + captionBox.w < 82 ? 84 : Math.max(captionBox.w, 42);
+            box = normalizeBBox0To100({
+              x: estLeft,
+              y: estTop,
+              w: Math.min(100 - estLeft, estWidth),
+              h: captionBox.y + captionBox.h - estTop,
+            });
+          }
           structuralBlocks.push({
             pageNo,
             kind: 'figure',
@@ -731,20 +1009,61 @@ export function extractPPStructureBlocksFromPages(
           continue;
         }
 
-        // 3. `PP-FormulaNet_plus-L`: Display Equation Block
+        // 3. `PP-FormulaNet_plus-L`: Display Equation Block (absorbs stacked fraction numerators & denominators)
         const formulaHit = !reachedReferences ? isLikelyDisplayFormulaLine(ln) : null;
         if (formulaHit) {
+          const isStackedEquationPart = (
+            partLine: PositionedPdfLine,
+            yGap: number,
+          ): boolean => {
+            const partTrim = partLine.text.trim();
+            if (yGap < -0.9 || yGap >= 2.3) return false;
+            if (partTrim.length < 2 || partTrim.length > 48) return false;
+            if (/[.!?。！？:：]$/.test(partTrim)) return false;
+            if (
+              TABLE_CAPTION_RE.test(partTrim) ||
+              FIGURE_CAPTION_RE.test(partTrim) ||
+              Boolean(isLikelyHeadingLine(partLine, bodyFontMedian)) ||
+              /^(?:where|here|with|in\s+which|and\s+where|let|denotes?|is\s+the|are\s+the)\b/i.test(
+                partTrim,
+              )
+            ) {
+              return false;
+            }
+            return (
+              (partTrim.match(MATH_SYMBOL_RE) ?? []).length >= 1 ||
+              /[=+\-*/^_()]/.test(partTrim) ||
+              /^[A-Z0-9()+\-*/\s.,_]{2,36}$/.test(partTrim)
+            );
+          };
+
+          const preFormulaLines: PositionedPdfLine[] = [];
+          while (proseBuf.length > 0 && preFormulaLines.length < 2) {
+            const tail = proseBuf.at(-1)!;
+            const refTopY =
+              preFormulaLines.length > 0 ? preFormulaLines[0]!.y : ln.y;
+            const yGap = refTopY - (tail.y + tail.h);
+            if (!isStackedEquationPart(tail, yGap)) break;
+            preFormulaLines.unshift(proseBuf.pop()!);
+          }
+
           flushProse();
           formulaSeq += 1;
-          const eqLines: PositionedPdfLine[] = [ln];
+          const eqLines: PositionedPdfLine[] = [...preFormulaLines, ln];
           idx += 1;
-          while (
-            idx < zLines.length &&
-            eqLines.length < 3 &&
-            isLikelyDisplayFormulaLine(zLines[idx]!)
-          ) {
-            eqLines.push(zLines[idx]!);
-            idx += 1;
+          while (idx < zLines.length && eqLines.length < 5) {
+            const nextEqCand = zLines[idx]!;
+            const prevEqLine = eqLines.at(-1)!;
+            const yGapBelow = nextEqCand.y - (prevEqLine.y + prevEqLine.h);
+            if (
+              isLikelyDisplayFormulaLine(nextEqCand) ||
+              isStackedEquationPart(nextEqCand, yGapBelow)
+            ) {
+              eqLines.push(nextEqCand);
+              idx += 1;
+              continue;
+            }
+            break;
           }
           const latexRaw = eqLines
             .map((l) => l.text)
@@ -752,9 +1071,18 @@ export function extractPPStructureBlocksFromPages(
             .replace(/\s+/g, ' ')
             .trim();
           const eqLabel = formulaHit.eqNo ? `(${formulaHit.eqNo})` : `#${formulaSeq}`;
-          const box = unionBBox(
+          const rawEqBox = unionBBox(
             eqLines.map((l) => ({ x: l.x, y: l.y, w: l.w, h: l.h })),
           );
+          const box =
+            rawEqBox && rawEqBox.h < 3.6
+              ? normalizeBBox0To100({
+                  x: Math.max(0, rawEqBox.x - 1),
+                  y: Math.max(0, rawEqBox.y - 1.6),
+                  w: Math.min(100, rawEqBox.w + 2),
+                  h: rawEqBox.h + 3.2,
+                })
+              : rawEqBox;
           structuralBlocks.push({
             pageNo,
             kind: 'formula',
@@ -842,6 +1170,29 @@ export function extractPPStructureBlocksFromPages(
 
       flushProse();
     }
+
+    // Emit standalone embedded figure/diagram blocks on pages where an image XObject has no matched caption
+    if (!reachedReferences && rawImgBoxes.length > 0) {
+      for (let i = 0; i < rawImgBoxes.length; i++) {
+        if (claimedImgIndices.has(i)) continue;
+        const ib = rawImgBoxes[i]!;
+        if (ib.w < 12 || ib.h < 7) continue;
+        figureSeq += 1;
+        const secHint = activeSection ? ` (${activeSection})` : '';
+        const fallbackCaption = `Embedded Visual Figure #${figureSeq} on Page ${pageNo}${secHint}`;
+        structuralBlocks.push({
+          pageNo,
+          kind: 'figure',
+          sectionTitle: activeSection,
+          locator: `Page ${pageNo} · Figure #${figureSeq}`,
+          bbox: ib,
+          rawText: fallbackCaption,
+          structuredPayload: {
+            figureCaption: fallbackCaption,
+          },
+        });
+      }
+    }
   }
 
   // Budget total blocks so multi-page papers (e.g. 26 pages) emit a rich, balanced 24..42 anchor set
@@ -857,28 +1208,38 @@ export function extractPPStructureBlocksFromPages(
     MAX_PP_ANCHORS_PER_DOCUMENT - keptStructural.length,
   );
 
-  let keptProse = proseBlocks;
-  if (proseBlocks.length > remainingProseBudget) {
+  const coalescedProseBlocks = coalesceAcademicProseBlocks(proseBlocks);
+  let keptProse = coalescedProseBlocks;
+  if (coalescedProseBlocks.length > remainingProseBudget) {
     // Coalesce or stride-sample evenly across pages/sections so early, middle, and conclusion sections all stay represented
     keptProse = [];
     for (let i = 0; i < remainingProseBudget; i++) {
-      const startIdx = Math.floor((i * proseBlocks.length) / remainingProseBudget);
+      const startIdx = Math.floor(
+        (i * coalescedProseBlocks.length) / remainingProseBudget,
+      );
       const endIdx = Math.max(
         startIdx + 1,
-        Math.floor(((i + 1) * proseBlocks.length) / remainingProseBudget),
+        Math.floor(
+          ((i + 1) * coalescedProseBlocks.length) / remainingProseBudget,
+        ),
       );
-      const group = proseBlocks.slice(startIdx, endIdx);
+      const group = coalescedProseBlocks.slice(startIdx, endIdx);
       const primary = group[0]!;
-      const samePageSameSection = group.filter(
-        (g) => g.pageNo === primary.pageNo && g.sectionTitle === primary.sectionTitle,
+      const sameSectionOrPage = group.filter(
+        (g) =>
+          g.pageNo === primary.pageNo ||
+          (Boolean(primary.sectionTitle) &&
+            g.sectionTitle === primary.sectionTitle),
       );
-      const mergedText = samePageSameSection
-        .map((g) => g.rawText)
-        .join(' ')
-        .slice(0, 1350);
+      const mergedText = joinPdfProseStrings(
+        sameSectionOrPage.map((g) => g.rawText),
+      ).slice(0, 1550);
       keptProse.push({
         ...primary,
-        bbox: unionBBox(samePageSameSection.map((g) => g.bbox)),
+        bbox:
+          sameSectionOrPage.every((g) => g.pageNo === primary.pageNo)
+            ? unionBBox(sameSectionOrPage.map((g) => g.bbox))
+            : primary.bbox,
         rawText: mergedText,
       });
     }
@@ -904,13 +1265,118 @@ export function extractPPStructureBlocksFromPages(
   return combined;
 }
 
+type Matrix2D = [number, number, number, number, number, number];
+
+function multiplyMatrix2D(m1: Matrix2D, m2: Matrix2D): Matrix2D {
+  return [
+    m1[0] * m2[0] + m1[2] * m2[1],
+    m1[1] * m2[0] + m1[3] * m2[1],
+    m1[0] * m2[2] + m1[2] * m2[3],
+    m1[1] * m2[2] + m1[3] * m2[3],
+    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+    m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
+  ];
+}
+
+async function extractPageEmbeddedImageBoxes(
+  page: pdfjsLib.PDFPageProxy,
+  pageW: number,
+  pageH: number,
+): Promise<AnchorBBoxJson[]> {
+  try {
+    const opList = await page.getOperatorList();
+    const OPS = pdfjsLib.OPS;
+    const rawBoxes: AnchorBBoxJson[] = [];
+    const stack: Matrix2D[] = [];
+    let ctm: Matrix2D = [1, 0, 0, 1, 0, 0];
+
+    for (let i = 0; i < opList.fnArray.length; i++) {
+      const fn = opList.fnArray[i];
+      const args = opList.argsArray[i];
+      if (fn === OPS.save) {
+        stack.push([...ctm]);
+      } else if (fn === OPS.restore) {
+        ctm = stack.pop() ?? [1, 0, 0, 1, 0, 0];
+      } else if (fn === OPS.transform && Array.isArray(args) && args.length >= 6) {
+        const m: Matrix2D = [
+          Number(args[0] ?? 1),
+          Number(args[1] ?? 0),
+          Number(args[2] ?? 0),
+          Number(args[3] ?? 1),
+          Number(args[4] ?? 0),
+          Number(args[5] ?? 0),
+        ];
+        ctm = multiplyMatrix2D(ctm, m);
+      } else if (
+        fn === OPS.paintImageXObject ||
+        fn === OPS.paintInlineImageXObject ||
+        fn === OPS.paintImageMaskXObject ||
+        fn === OPS.paintImageXObjectRepeat
+      ) {
+        // Unit square [0,0]-[1,1] transformed by CTM in PDF bottom-left coordinates
+        const corners: Array<[number, number]> = [
+          [ctm[4], ctm[5]],
+          [ctm[0] + ctm[4], ctm[1] + ctm[5]],
+          [ctm[2] + ctm[4], ctm[3] + ctm[5]],
+          [ctm[0] + ctm[2] + ctm[4], ctm[1] + ctm[3] + ctm[5]],
+        ];
+        const xs = corners.map((c) => c[0]);
+        const ys = corners.map((c) => c[1]);
+        const minPdfX = Math.min(...xs);
+        const maxPdfX = Math.max(...xs);
+        const minPdfY = Math.min(...ys);
+        const maxPdfY = Math.max(...ys);
+
+        const xPct = (minPdfX / pageW) * 100;
+        const yTopPct = ((pageH - maxPdfY) / pageH) * 100;
+        const wPct = ((maxPdfX - minPdfX) / pageW) * 100;
+        const hPct = ((maxPdfY - minPdfY) / pageH) * 100;
+
+        const norm = normalizeBBox0To100({ x: xPct, y: yTopPct, w: wPct, h: hPct });
+        if (!norm) continue;
+        // Skip tiny icons/lines and full-page background scans
+        if (norm.w < 5 || norm.h < 4) continue;
+        if (norm.w >= 96 && norm.h >= 96) continue;
+        rawBoxes.push(norm);
+      }
+    }
+
+    // Merge overlapping or tightly adjacent sub-image tiles (common when PDFs slice figures into strips)
+    const sorted = rawBoxes.sort((a, b) => (Math.abs(a.y - b.y) <= 2 ? a.x - b.x : a.y - b.y));
+    const merged: AnchorBBoxJson[] = [];
+    for (const box of sorted) {
+      let absorbed = false;
+      for (let i = 0; i < merged.length; i++) {
+        const m = merged[i]!;
+        const xOverlap = Math.min(m.x + m.w, box.x + box.w) - Math.max(m.x, box.x);
+        const yOverlap = Math.min(m.y + m.h, box.y + box.h) - Math.max(m.y, box.y);
+        if (xOverlap >= -1.5 && yOverlap >= -1.5) {
+          const u = unionBBox([m, box]);
+          if (u && !(u.w >= 96 && u.h >= 96)) {
+            merged[i] = u;
+            absorbed = true;
+            break;
+          }
+        }
+      }
+      if (!absorbed) {
+        merged.push(box);
+      }
+    }
+    return merged.slice(0, 8);
+  } catch {
+    return [];
+  }
+}
+
 /**
- * Extracts positioned glyph spans from a PDF buffer using `pdfjs-dist`.
+ * Extracts positioned glyph spans and embedded image XObject bounding boxes from a PDF buffer using `pdfjs-dist`.
  */
 async function extractPdfPositionedPages(buffer: Buffer): Promise<{
   numPages: number;
   totalChars: number;
   pagesLines: PositionedPdfLine[][];
+  pagesImageBoxes: AnchorBBoxJson[][];
 } | null> {
   try {
     const loadingTask = pdfjsLib.getDocument({
@@ -922,6 +1388,7 @@ async function extractPdfPositionedPages(buffer: Buffer): Promise<{
     const pdfDoc = await loadingTask.promise;
     const numPages = pdfDoc.numPages;
     const pagesLines: PositionedPdfLine[][] = [];
+    const pagesImageBoxes: AnchorBBoxJson[][] = [];
     let totalChars = 0;
 
     try {
@@ -930,7 +1397,10 @@ async function extractPdfPositionedPages(buffer: Buffer): Promise<{
         const viewport = page.getViewport({ scale: 1.0 });
         const pageW = Math.max(1, viewport.width);
         const pageH = Math.max(1, viewport.height);
-        const textContent = await page.getTextContent();
+        const [textContent, imageBoxes] = await Promise.all([
+          page.getTextContent(),
+          extractPageEmbeddedImageBoxes(page, pageW, pageH),
+        ]);
 
         const spans: PositionedPdfSpan[] = [];
         for (const rawItem of textContent.items) {
@@ -968,13 +1438,14 @@ async function extractPdfPositionedPages(buffer: Buffer): Promise<{
         }
 
         pagesLines.push(assemblePositionedLines(p, spans));
+        pagesImageBoxes.push(imageBoxes);
       }
     } finally {
       await pdfDoc.cleanup().catch(() => undefined);
       await loadingTask.destroy().catch(() => undefined);
     }
 
-    return { numPages, totalChars, pagesLines };
+    return { numPages, totalChars, pagesLines, pagesImageBoxes };
   } catch {
     return null;
   }
@@ -1206,6 +1677,321 @@ async function tryRemotePaddleXPStructureV3(
  * 5. Section-grouped prose paragraphs (`paragraph`) & footnotes (`footnote`),
  *    falling back cleanly to `GeminiNativeModalityParser` for scanned image-only or synthetic 1-line PDFs.
  */
+function sortPPStructureBlocks(
+  blocks: ReadonlyArray<PPStructureLayoutBlock>,
+): PPStructureLayoutBlock[] {
+  return [...blocks].sort((a, b) => {
+    if (a.pageNo !== b.pageNo) return a.pageNo - b.pageNo;
+    const ay = a.bbox?.y ?? 50;
+    const by = b.bbox?.y ?? 50;
+    const ax = a.bbox?.x ?? 0;
+    const bx = b.bbox?.x ?? 0;
+    const aCol = ax >= 47 ? 1 : 0;
+    const bCol = bx >= 47 ? 1 : 0;
+    const aSpan = (a.bbox?.w ?? 0) >= 54;
+    const bSpan = (b.bbox?.w ?? 0) >= 54;
+    if (!aSpan && !bSpan && aCol !== bCol) {
+      return aCol - bCol;
+    }
+    return ay - by;
+  });
+}
+
+function buildLayoutScaffoldSummary(
+  extracted: {
+    numPages: number;
+    pagesLines: PositionedPdfLine[][];
+    pagesImageBoxes: AnchorBBoxJson[][];
+  },
+  heuristicBlocks: ReadonlyArray<PPStructureLayoutBlock>,
+): string {
+  const lines: string[] = [];
+  lines.push(`PDF Page Count: ${extracted.numPages}`);
+
+  const imgDescriptions: string[] = [];
+  extracted.pagesImageBoxes.forEach((boxes, idx) => {
+    const pageNo = idx + 1;
+    boxes.forEach((b, bIdx) => {
+      imgDescriptions.push(
+        `Page ${pageNo} ImageBox#${bIdx + 1}: bbox={x:${b.x}, y:${b.y}, w:${b.w}, h:${b.h}}`,
+      );
+    });
+  });
+  if (imgDescriptions.length > 0) {
+    lines.push(`Detected Embedded PDF Image Regions (${imgDescriptions.length}):`);
+    lines.push(...imgDescriptions.slice(0, 24));
+  }
+
+  const structHints = heuristicBlocks
+    .filter((b) => b.kind !== 'paragraph')
+    .slice(0, 20)
+    .map(
+      (b) =>
+        `- [${b.kind}] ${b.locator}${b.bbox ? ` bbox={x:${b.bbox.x},y:${b.bbox.y},w:${b.bbox.w},h:${b.bbox.h}}` : ''}: ${b.rawText.replace(/\s+/g, ' ').slice(0, 140)}`,
+    );
+  if (structHints.length > 0) {
+    lines.push('Coordinate-Detected Structural Candidates (refine with visual inspection):');
+    lines.push(...structHints);
+  }
+
+  // Provide clean XY-cut ordered page text scaffold (helpful especially for text/VL OpenAI-compatible models like Qwen)
+  let charBudget = 0;
+  const MAX_SCAFFOLD_TEXT = 18_000;
+  const pageSnippets: string[] = [];
+  for (let p = 0; p < extracted.pagesLines.length; p++) {
+    const pNo = p + 1;
+    const orderedZones = orderPageLinesByXYCut(extracted.pagesLines[p]!);
+    const zoneText = orderedZones
+      .flatMap((z) => z.lines.map((l) => l.text))
+      .join('\n')
+      .trim();
+    if (!zoneText) continue;
+    const perPageCap = Math.max(900, Math.floor(MAX_SCAFFOLD_TEXT / Math.max(1, extracted.numPages)));
+    const clipped = zoneText.slice(0, perPageCap);
+    pageSnippets.push(`[Page ${pNo} XY-Cut Text]:\n${clipped}`);
+    charBudget += clipped.length;
+    if (charBudget >= MAX_SCAFFOLD_TEXT) break;
+  }
+  if (pageSnippets.length > 0) {
+    lines.push('XY-Cut Reading-Order Text Scaffold:');
+    lines.push(...pageSnippets);
+  }
+
+  return lines.join('\n');
+}
+
+async function runHybridVlmPdfCuration(
+  input: ModalityParseInput,
+  ctx: ModalityParserContext,
+  extracted: {
+    numPages: number;
+    totalChars: number;
+    pagesLines: PositionedPdfLine[][];
+    pagesImageBoxes: AnchorBBoxJson[][];
+  },
+  heuristicBlocks: ReadonlyArray<PPStructureLayoutBlock>,
+): Promise<{
+  blocks: PPStructureLayoutBlock[];
+  providerId: string | null;
+  modelId: string | null;
+  summaryOverride: string | null;
+} | null> {
+  if (!input.buffer || input.buffer.byteLength > 50 * 1024 * 1024) {
+    return null;
+  }
+
+  ctx.emitStep?.(
+    `Running PP-StructureV3 + VLM multimodal layout & formula/figure curation on "${input.filename}"…`,
+  );
+
+  const systemInstruction = [
+    'You are the PP-StructureV3 + Vision-Language Document Curation Engine for qualitative & scientific research.',
+    'Inspect BOTH the attached PDF pages visually AND the XY-Cut layout coordinate scaffold to decompose the PDF into clean, high-precision structural anchors in natural reading order.',
+    'STRICT EXTRACTION RULES BY ANCHOR KIND:',
+    '1. `paragraph` (Section Prose / 段落文字): Group body text by logical section/argument into substantial, self-contained section blocks (typically 350–1100 characters each) in the document\'s ORIGINAL language (preserve Chinese without spaces between characters; preserve exact numbers and citations; exclude running headers/footers, author initials/affiliations, table rows, and bibliography lists). NEVER emit fragmented 1-line snippets, broken half-sentences, or isolated initials! Set `pageNo` (1-based), `locator` (e.g. "Page 2 · 3.1 Methodology" or "Page 1 · 研究背景"), and `[0..100]` `bbox`.',
+    '2. `figure` (Figures, Charts, Diagrams & Photos / 图片与图表): Identify EVERY visual figure, chart, architecture diagram, plot, or embedded image—even if uncaptioned! Set `bbox` (`[0..100]` percentages) covering the FULL visual graphic + caption on `pageNo`, set `figureCaption` to the figure number & title, and write `rawText` with the caption PLUS concrete visual findings (axes, legends, trends, structural components, key values).',
+    '3. `formula` (Mathematical Equations / 公式): Identify EVERY standalone display equation or key mathematical formula. Transcribe clean, standard LaTeX into `latex` (NO surrounding `$$` delimiters; repair broken PDF glyph fragments into proper `\\frac`, subscripts `_`, superscripts `^`, `\\sum`, Greek commands), set `pageNo` and `bbox`, and write `rawText` with the equation label + variable meanings.',
+    '4. `table` (Tables / 表格): Reconstruct EVERY data table into a complete Markdown pipe table in `markdownTable` (`| Col A | Col B |\\n| --- | --- |...`), set `pageNo` and `bbox`, and include the table title + key takeaways in `rawText`.',
+    '5. `footnote`: Capture substantive bottom-of-page explanatory footnotes (`footnoteMarker`, `pageNo`, `rawText`).',
+    'TOKEN BUDGET RULE: Emit at most 20 anchors total so JSON output never truncates. On multi-page papers (>4 pages), prioritize 100% of `figure`, `formula` (complete LaTeX), and `table` blocks across all pages FIRST, then use remaining slots for core `paragraph` blocks (uncovered pages automatically receive XY-Cut paragraphs). Never invent content absent from the PDF.',
+  ].join('\n');
+
+  const scaffold = buildLayoutScaffoldSummary(extracted, heuristicBlocks);
+  const userPrompt = [
+    `Document Title: ${input.title}`,
+    `Filename: ${input.filename}`,
+    scaffold,
+    '',
+    'Return structured JSON matching the schema with `summary`, `meta`, `dateRecorded`, `durationSec: null`, and `anchors`.',
+  ].join('\n');
+
+  const VLM_TIMEOUT_MS = extracted.numPages > 5 ? 75_000 : 50_000;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    const vlmPromise = ctx.modelRouter.generateStructured({
+      slot: 'multimodal_ingest',
+      schemaName: 'gemini_modality_parse',
+      outputSchema: GeminiModalityParseSchema,
+      systemInstruction,
+      userPrompt,
+      attachments: [
+        {
+          buffer: input.buffer,
+          mimeType: input.mimeType || 'application/pdf',
+          filename: input.filename,
+          ...(input.localPath ? { localPath: input.localPath } : {}),
+        },
+      ],
+    });
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new Error('Hybrid VLM PDF curation timed out')),
+        VLM_TIMEOUT_MS,
+      );
+    });
+
+    const generated = await Promise.race([vlmPromise, timeoutPromise]);
+    const payload: GeminiModalityParsePayload = generated.data;
+    const allowedKinds = new Set<SourceAnchorKind>([
+      'paragraph',
+      'speaker_turn',
+      'table',
+      'formula',
+      'figure',
+      'footnote',
+    ]);
+
+    const vlmBlocks: PPStructureLayoutBlock[] = [];
+    const usedImgBoxPerPage = new Map<number, Set<number>>();
+
+    for (const rawAnc of payload.anchors) {
+      if (!allowedKinds.has(rawAnc.anchorKind)) continue;
+      const pageNo =
+        rawAnc.pageNo !== null && rawAnc.pageNo >= 1 && rawAnc.pageNo <= extracted.numPages
+          ? rawAnc.pageNo
+          : 1;
+      let bbox = normalizeBBox0To100(rawAnc.bbox);
+      const kind = rawAnc.anchorKind;
+
+      // Backfill or expand `figure` bbox using pdfjs embedded image XObject coordinates on the same page
+      if (kind === 'figure') {
+        const pageImgs = extracted.pagesImageBoxes[pageNo - 1] ?? [];
+        const usedSet = usedImgBoxPerPage.get(pageNo) ?? new Set<number>();
+        if ((!bbox || bbox.h < 6) && pageImgs.length > 0) {
+          const nextUnusedIdx = pageImgs.findIndex((_, idx) => !usedSet.has(idx));
+          if (nextUnusedIdx >= 0) {
+            usedSet.add(nextUnusedIdx);
+            usedImgBoxPerPage.set(pageNo, usedSet);
+            bbox = bbox ? unionBBox([pageImgs[nextUnusedIdx]!, bbox]) : pageImgs[nextUnusedIdx]!;
+          }
+        } else if (bbox && pageImgs.length > 0) {
+          // If VLM bbox overlaps an embedded image box, mark that image box as covered
+          pageImgs.forEach((ib, idx) => {
+            const xOv = Math.min(bbox!.x + bbox!.w, ib.x + ib.w) - Math.max(bbox!.x, ib.x);
+            const yOv = Math.min(bbox!.y + bbox!.h, ib.y + ib.h) - Math.max(bbox!.y, ib.y);
+            if (xOv > 0 && yOv > 0) {
+              usedSet.add(idx);
+              usedImgBoxPerPage.set(pageNo, usedSet);
+            }
+          });
+        }
+      }
+
+      const structured: AnchorStructuredPayloadJson = {};
+      if (rawAnc.markdownTable?.trim()) {
+        structured.markdownTable = convertHtmlTableToMarkdown(rawAnc.markdownTable);
+      }
+      if (rawAnc.latex?.trim()) {
+        structured.latex = rawAnc.latex.replace(/^\$\$|\$\$$/g, '').trim();
+        structured.displayMode = true;
+      }
+      if (rawAnc.figureCaption?.trim()) {
+        structured.figureCaption = sanitizePdfTextSpan(rawAnc.figureCaption).trim();
+      }
+      if (rawAnc.footnoteMarker?.trim()) {
+        structured.footnoteMarker = sanitizePdfTextSpan(rawAnc.footnoteMarker).trim();
+      }
+
+      const cleanRawText = sanitizePdfTextSpan(
+        String(
+          rawAnc.rawText?.trim() ||
+            structured.figureCaption ||
+            structured.latex ||
+            structured.markdownTable ||
+            '',
+        ),
+      ).trim();
+      if (!cleanRawText) continue;
+
+      const idx1 = vlmBlocks.length + 1;
+      const defaultLocMap: Record<string, string> = {
+        paragraph: `Page ${pageNo} · Section ${idx1}`,
+        figure: `Page ${pageNo} · Figure ${idx1}`,
+        formula: `Page ${pageNo} · Formula ${idx1}`,
+        table: `Page ${pageNo} · Table ${idx1}`,
+        footnote: `Page ${pageNo} · Footnote ${idx1}`,
+        speaker_turn: `Page ${pageNo} · Turn ${idx1}`,
+      };
+      const locator = sanitizePdfTextSpan(rawAnc.locator ?? '').trim() || defaultLocMap[kind]!;
+
+      vlmBlocks.push({
+        pageNo,
+        kind,
+        sectionTitle: null,
+        locator,
+        bbox,
+        rawText: cleanRawText,
+        structuredPayload: Object.keys(structured).length > 0 ? structured : null,
+      });
+    }
+
+    const vlmNonProse = vlmBlocks.filter((b) => b.kind !== 'paragraph');
+    const rawVlmProse = vlmBlocks.filter((b) => {
+      if (b.kind !== 'paragraph') return false;
+      const hasCjk = /[\u4E00-\u9FFF]/.test(b.rawText);
+      if (ACADEMIC_NOISE_FRAGMENT_RE.test(b.rawText)) return false;
+      if (!hasCjk && b.rawText.length < 55 && heuristicBlocks.length > 0) {
+        return false;
+      }
+      return true;
+    });
+    const coalescedVlmBlocks = [
+      ...vlmNonProse,
+      ...coalesceAcademicProseBlocks(rawVlmProse),
+    ];
+
+    if (coalescedVlmBlocks.length === 0) {
+      return null;
+    }
+
+    // Hybrid Guarantee:
+    // 1) Backfill heuristic figures on pages where PDF has embedded image XObjects or figure captions that VLM missed
+    // 2) Backfill heuristic paragraphs/tables/formulas on pages completely uncovered by VLM prose (e.g. long multi-page papers)
+    const vlmFigurePages = new Set(
+      coalescedVlmBlocks.filter((b) => b.kind === 'figure').map((b) => b.pageNo),
+    );
+    const vlmTablePages = new Set(
+      coalescedVlmBlocks.filter((b) => b.kind === 'table').map((b) => b.pageNo),
+    );
+    const vlmFormulaPages = new Set(
+      coalescedVlmBlocks.filter((b) => b.kind === 'formula').map((b) => b.pageNo),
+    );
+    const vlmProsePages = new Set(
+      coalescedVlmBlocks
+        .filter((b) => b.kind === 'paragraph' || b.kind === 'speaker_turn')
+        .map((b) => b.pageNo),
+    );
+
+    const supplemented = [...coalescedVlmBlocks];
+    for (const hb of heuristicBlocks) {
+      if (supplemented.length >= MAX_PP_ANCHORS_PER_DOCUMENT) break;
+      if (hb.kind === 'figure' && !vlmFigurePages.has(hb.pageNo)) {
+        supplemented.push(hb);
+      } else if (hb.kind === 'table' && !vlmTablePages.has(hb.pageNo)) {
+        supplemented.push(hb);
+      } else if (hb.kind === 'formula' && !vlmFormulaPages.has(hb.pageNo)) {
+        supplemented.push(hb);
+      } else if (hb.kind === 'paragraph' && !vlmProsePages.has(hb.pageNo)) {
+        supplemented.push(hb);
+      }
+    }
+
+    return {
+      blocks: sortPPStructureBlocks(supplemented).slice(0, MAX_PP_ANCHORS_PER_DOCUMENT),
+      providerId: generated.providerId ?? null,
+      modelId: generated.modelId ?? null,
+      summaryOverride: sanitizePdfTextSpan(payload.summary ?? '').trim() || null,
+    };
+  } catch (err) {
+    if (err instanceof ModelNotConfiguredError) {
+      throw err;
+    }
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export class PPStructureV3DocumentParser implements ModalityParserAdapter {
   public readonly id = 'pp-structure-v3';
   private readonly fallbackMultimodalParser = new GeminiNativeModalityParser();
@@ -1242,7 +2028,7 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
       return this.buildParseResult(input, remoteBlocks, null);
     }
 
-    // Tier 2: Local multi-stage PP-StructureV3 PDF coordinate XY-Cut + Sub-pipeline engine
+    // Tier 2: Extract PDF glyph coordinates + embedded image XObject bounding boxes
     const extracted = await extractPdfPositionedPages(input.buffer);
     const totalLines = extracted
       ? extracted.pagesLines.reduce((acc, pl) => acc + pl.length, 0)
@@ -1264,18 +2050,37 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
       `Running PP-StructureV3 layout & XY-cut sub-pipelines across ${extracted.numPages} pages of "${input.filename}"…`,
     );
 
-    const blocks = extractPPStructureBlocksFromPages(extracted.pagesLines);
-    if (blocks.length < 2) {
+    const heuristicBlocks = extractPPStructureBlocksFromPages(
+      extracted.pagesLines,
+      extracted.pagesImageBoxes,
+    );
+
+    // Tier 2A: Hybrid VLM + PP-StructureV3 Curation (uses configured `multimodal_ingest` model — e.g. Gemini Vision or Qwen-VL / Qwen)
+    const hybrid = await runHybridVlmPdfCuration(input, ctx, extracted, heuristicBlocks);
+    if (hybrid && hybrid.blocks.length >= 1) {
+      return this.buildParseResult(input, hybrid.blocks, extracted.numPages, {
+        providerId: hybrid.providerId,
+        modelId: hybrid.modelId,
+        summaryOverride: hybrid.summaryOverride,
+      });
+    }
+
+    if (heuristicBlocks.length < 2) {
       return this.fallbackMultimodalParser.parse(input, ctx);
     }
 
-    return this.buildParseResult(input, blocks, extracted.numPages);
+    return this.buildParseResult(input, heuristicBlocks, extracted.numPages);
   }
 
   private buildParseResult(
     input: ModalityParseInput,
     blocks: ReadonlyArray<PPStructureLayoutBlock>,
     numPages: number | null,
+    vlmMeta?: {
+      providerId?: string | null;
+      modelId?: string | null;
+      summaryOverride?: string | null;
+    },
   ): ModalityParseResult {
     const anchors: ParsedAnchorDraft[] = blocks.map((blk, idx) => {
       const idx1 = idx + 1;
@@ -1300,10 +2105,11 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
     const paraCount = anchors.filter((a) => a.anchorKind === 'paragraph').length;
 
     const firstProse =
-      anchors.find((a) => a.anchorKind === 'paragraph')?.rawText ??
-      anchors[0]?.rawText ??
+      vlmMeta?.summaryOverride ||
+      anchors.find((a) => a.anchorKind === 'paragraph')?.rawText ||
+      anchors[0]?.rawText ||
       input.title;
-    const cleanPreview = firstProse.replace(/\s+/g, ' ').trim().slice(0, 240);
+    const cleanPreview = firstProse.replace(/\s+/g, ' ').trim().slice(0, 280);
 
     const breakdownParts: string[] = [`${paraCount} sections`];
     if (tableCount > 0) breakdownParts.push(`${tableCount} tables`);
@@ -1311,7 +2117,8 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
     if (figureCount > 0) breakdownParts.push(`${figureCount} figures`);
 
     const pageBadge = numPages ? `${numPages}p · ` : '';
-    const meta = `PP-StructureV3 · ${pageBadge}${anchors.length} anchors (${breakdownParts.join(', ')})`;
+    const modelTag = vlmMeta?.modelId ? ` + ${vlmMeta.modelId}` : '';
+    const meta = `PP-StructureV3${modelTag} · ${pageBadge}${anchors.length} anchors (${breakdownParts.join(', ')})`;
     const todayStr = input.dateRecorded?.trim() || new Date().toISOString().slice(0, 10);
 
     return {
@@ -1324,8 +2131,8 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
       waveform: null,
       anchors,
       parserId: this.id,
-      providerId: null,
-      modelId: null,
+      providerId: vlmMeta?.providerId ?? null,
+      modelId: vlmMeta?.modelId ?? null,
     };
   }
 }

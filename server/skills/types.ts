@@ -42,6 +42,7 @@ export interface StructuredGenerateInput<T> {
 
 export interface ModelRouterInterface {
   isSlotConfigured(slot: TaskModelSlot): Promise<boolean>;
+  getSlotProviderKind?(slot: TaskModelSlot): Promise<ProviderKind | null>;
   getOnboardingStatus(): Promise<ModelOnboardingStatus>;
   generateStructured<T>(
     input: StructuredGenerateInput<T>,

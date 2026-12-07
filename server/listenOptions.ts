@@ -1,3 +1,6 @@
+import os from 'node:os';
+import path from 'node:path';
+
 export interface ResolvedListenOptions {
   host: string;
   rawPort: string;
@@ -61,3 +64,44 @@ export function resolveServerListenOptions(
     port: parsedPort,
   };
 }
+
+/**
+ * In cloud preview containers (AI Studio / Cloud Run behind NGINX_PORT / CONTROL_PLANE_PORT),
+ * keep PGlite cluster files and WAL segments in OS tmpdir outside the synced source workspace
+ * so continuous binary DB writes never stall workspace file-watcher synchronization.
+ */
+export function resolveDefaultRuntimeDataDir(
+  repoRoot: string,
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const isCloudManagedContainer = Boolean(
+    env.K_SERVICE?.trim() ||
+      env.CONTROL_PLANE_PORT?.trim() ||
+      env.NGINX_PORT?.trim(),
+  );
+  if (isCloudManagedContainer) {
+    return path.join(os.tmpdir(), 'fieldnotes-runtime-data');
+  }
+  return path.join(repoRoot, '.fieldnotes-data');
+}
+
+export function validateEarlyDatabaseUrl(rawDbUrl: string | undefined): void {
+  const trimmed = (rawDbUrl ?? '').trim();
+  if (!trimmed) return;
+
+  if (!/^postgres(?:ql)?:\/\//i.test(trimmed)) {
+    throw new Error(
+      `Invalid DATABASE_URL scheme: expected "postgres://" or "postgresql://", received "${trimmed.slice(0, 48)}".`,
+    );
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('Malformed DATABASE_URL connection string.');
+  }
+  if (!parsed.hostname) {
+    throw new Error('Invalid DATABASE_URL: missing PostgreSQL hostname.');
+  }
+}
+

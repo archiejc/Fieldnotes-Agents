@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { resolveDefaultRuntimeDataDir } from '../listenOptions';
 
 export interface SecretCryptoOptions {
   masterKey?: string | Buffer;
@@ -8,7 +9,6 @@ export interface SecretCryptoOptions {
   env?: Record<string, string | undefined>;
 }
 
-const DEFAULT_SECRET_KEY_REL_PATH = './.fieldnotes-data/.secret.key';
 const AES_ALGORITHM = 'aes-256-gcm';
 const IV_BYTE_LENGTH = 12;
 const AUTH_TAG_BYTE_LENGTH = 16;
@@ -43,7 +43,7 @@ function deriveKeyBuffer(raw: string | Buffer): Buffer {
  * 1. Explicit `options.masterKey` (string or Buffer)
  * 2. `FIELDNOTES_MASTER_KEY` in `options.env ?? process.env`
  * 3. Auto-provisioned `0o600` local key file at `options.secretKeyPath`
- *    (or `FIELDNOTES_SECRET_KEY_PATH`, defaulting to `./.fieldnotes-data/.secret.key`).
+ *    (or `FIELDNOTES_SECRET_KEY_PATH`, defaulting to `<runtimeDataDir>/.secret.key`).
  */
 export function resolveMasterKey(options?: SecretCryptoOptions): Buffer {
   if (options?.masterKey !== undefined) {
@@ -56,10 +56,14 @@ export function resolveMasterKey(options?: SecretCryptoOptions): Buffer {
     return deriveKeyBuffer(envMaster);
   }
 
+  const defaultSecretKeyPath = path.join(
+    resolveDefaultRuntimeDataDir(process.cwd(), envSource),
+    '.secret.key',
+  );
   const configuredKeyPath =
     options?.secretKeyPath?.trim() ||
     envSource.FIELDNOTES_SECRET_KEY_PATH?.trim() ||
-    DEFAULT_SECRET_KEY_REL_PATH;
+    defaultSecretKeyPath;
   const resolvedPath = path.resolve(configuredKeyPath);
 
   fs.mkdirSync(path.dirname(resolvedPath), { recursive: true, mode: 0o700 });

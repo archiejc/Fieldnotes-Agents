@@ -23,6 +23,7 @@ import type {
   ProjectSource,
   ProjectThemeItem,
   RelationTriple,
+  SliceContentCategory,
   SourceAnchorKind,
   SourceModality,
   SourcesSubPageId,
@@ -410,6 +411,7 @@ export interface AddPresetSourceRequest {
 export interface CurationPatchRequest {
   sourceFilterId?: string | null;
   modalityFilter?: SourceModality | null;
+  contentCategoryFilter?: SliceContentCategory | null;
   signalFilterId?: string | null;
   themeFilter?: string | null; // 'all' | dynamic theme slug
   resetFilters?: boolean;
@@ -422,6 +424,8 @@ export interface CurationPatchRequest {
   sourcesSubPage?: SourcesSubPageId;
   highlightedSliceId?: string | null;
 }
+
+export type { SliceContentCategory };
 
 export interface SwitchLensRequest {
   lensId: string;

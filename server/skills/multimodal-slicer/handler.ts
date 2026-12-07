@@ -312,15 +312,32 @@ function buildDeterministicSliceSynthesis(params: {
     }
 
     const cleanText = anc.rawText.replace(/\s+/g, ' ').trim();
-    const firstSentence = cleanText.split(/(?<=[.!?。！？])\s+/)[0] ?? cleanText;
-    const headline =
+    const firstSentence = extractCleanLeadSentence(cleanText);
+    const latexStr =
+      typeof anc.structuredPayloadJson?.latex === 'string'
+        ? anc.structuredPayloadJson.latex
+        : cleanText;
+    const figCapStr =
+      typeof anc.structuredPayloadJson?.figureCaption === 'string'
+        ? anc.structuredPayloadJson.figureCaption
+        : firstSentence;
+    const rawCandidateHeadline =
       anc.anchorKind === 'table'
-        ? `${sourceTitle} · Structured Table (${anc.locator})`
+        ? firstSentence.slice(0, 84) || `${sourceTitle} · Structured Table (${anc.locator})`
         : anc.anchorKind === 'formula'
-          ? `${sourceTitle} · Quantitative Formula (${anc.locator})`
-          : anc.speaker
-            ? `${anc.speaker}: ${firstSentence.slice(0, 68)}`
-            : firstSentence.slice(0, 76) || `${sourceTitle} · Slice ${idx + 1}`;
+          ? `${anc.locator} · ${latexStr.slice(0, 64)}`
+          : anc.anchorKind === 'figure'
+            ? figCapStr.slice(0, 84) || `${sourceTitle} · Visual Figure (${anc.locator})`
+            : anc.speaker
+              ? `${anc.speaker}: ${firstSentence.slice(0, 68)}`
+              : firstSentence.slice(0, 78) || `${sourceTitle} · Slice ${idx + 1}`;
+    const headline = sanitizeSliceHeadline({
+      candidate: rawCandidateHeadline,
+      cleanText,
+      locator: anc.locator,
+      sourceTitle,
+      idx,
+    });
 
     const fields: Array<{ label: string; value: string }> = [
       { label: 'Anchor Kind', value: anc.anchorKind },
@@ -333,8 +350,19 @@ function buildDeterministicSliceSynthesis(params: {
       fields.push({ label: 'Page', value: String(anc.pageNo) });
     }
 
-    const rawQuote = cleanText.slice(0, 320) || null;
-    const highlightSpan = rawQuote ? rawQuote.slice(0, Math.min(rawQuote.length, 64)) : null;
+    const rawQuote = cleanText.slice(0, 1200) || null;
+    let highlightSpan: string | null = null;
+    if (rawQuote) {
+      if (firstSentence.length >= 16 && firstSentence.length <= 120 && rawQuote.startsWith(firstSentence)) {
+        highlightSpan = firstSentence;
+      } else if (rawQuote.length <= 84) {
+        highlightSpan = rawQuote;
+      } else {
+        const rough = rawQuote.slice(0, 84);
+        const lastSpace = rough.lastIndexOf(' ');
+        highlightSpan = lastSpace >= 36 ? rough.slice(0, lastSpace) : rough;
+      }
+    }
 
     return {
       anchorId: anc.id,
@@ -351,6 +379,78 @@ function buildDeterministicSliceSynthesis(params: {
   });
 
   return { newThemes, slices };
+}
+
+function extractCleanLeadSentence(cleanText: string): string {
+  if (!cleanText) return '';
+  const protectedText = cleanText
+    .replace(
+      /\b(Fig|Figs|Tab|Eq|Eqs|Sec|Secs|No|Nos|Vol|pp|Dr|Prof|Mr|Ms|Mrs|St|al|vs|etc|e\.g|i\.e)\.\s+/gi,
+      '$1.\u00A0',
+    )
+    .replace(/\b([A-Z])\.\s+/g, '$1.\u00A0');
+  const parts = protectedText
+    .split(/(?<=[.!?。！？])\s+/)
+    .map((p) => p.replace(/\u00A0/g, ' ').trim())
+    .filter(Boolean);
+  for (const part of parts) {
+    const hasCjk = /[\u4E00-\u9FFF]/.test(part);
+    if ((hasCjk && part.length >= 6) || part.length >= 16) {
+      return part;
+    }
+  }
+  return cleanText;
+}
+
+function sanitizeSliceHeadline(params: {
+  candidate: string;
+  cleanText: string;
+  locator: string;
+  sourceTitle: string;
+  idx: number;
+}): string {
+  const trimmed = params.candidate.replace(/\s+/g, ' ').trim();
+  const hasCjk = /[\u4E00-\u9FFF]/.test(trimmed);
+  const isInitialOrStub =
+    !trimmed ||
+    /^(?:[A-Z]\.\s*){1,4}$/.test(trimmed) ||
+    (!hasCjk && trimmed.length < 10) ||
+    (hasCjk && trimmed.length < 4);
+
+  let chosen = isInitialOrStub
+    ? extractCleanLeadSentence(params.cleanText).slice(0, 80).trim()
+    : trimmed;
+
+  const sectionFromLocator =
+    params.locator
+      .split('·')
+      .slice(1)
+      .join('·')
+      .replace(/\s*\(§\d+\)\s*$/, '')
+      .trim() || '';
+
+  if (/^[a-z,;)\]]/.test(chosen)) {
+    const cleanedTail = chosen.replace(/^[,;)\]\s]+/, '').trim();
+    const capTail = cleanedTail
+      ? `${cleanedTail[0]!.toUpperCase()}${cleanedTail.slice(1)}`
+      : '';
+    chosen =
+      sectionFromLocator && capTail
+        ? `${sectionFromLocator}: ${capTail}`.slice(0, 82)
+        : capTail || chosen;
+  }
+
+  if (
+    !chosen ||
+    /^(?:[A-Z]\.\s*){1,4}$/.test(chosen) ||
+    (!/[\u4E00-\u9FFF]/.test(chosen) && chosen.length < 10)
+  ) {
+    return sectionFromLocator
+      ? `${sectionFromLocator} (${params.locator.split('·')[0]!.trim()})`
+      : `${params.sourceTitle} · ${params.locator || `Slice ${params.idx + 1}`}`;
+  }
+
+  return chosen;
 }
 
 function maxNumericIdSuffix(ids: Iterable<string>, prefix: string): number {
@@ -673,14 +773,26 @@ export function createMultimodalSlicerSkill(
 
       // 4. Synthesize slices, dynamic project_themes, signals & epistemic_boundary (outside transaction)
       const isPPStructureDoc = parseResult.parserId === 'pp-structure-v3';
+      const fastExtractConfigured = await ctx.modelRouter.isSlotConfigured('fast_extract');
+      const multimodalConfigured = await ctx.modelRouter.isSlotConfigured('multimodal_ingest');
+      const fastExtractKind = fastExtractConfigured
+        ? await ctx.modelRouter.getSlotProviderKind?.('fast_extract').catch(() => null)
+        : null;
+      const isFastExtractSlowCli =
+        fastExtractKind === 'codex_cli' || fastExtractKind === 'antigravity_acp';
+
       let synthesisSlot: 'multimodal_ingest' | 'fast_extract' | null = null;
-      if (isPPStructureDoc && (await ctx.modelRouter.isSlotConfigured('fast_extract'))) {
-        synthesisSlot = 'fast_extract';
+      if (isPPStructureDoc) {
+        if (fastExtractConfigured && (!isFastExtractSlowCli || !multimodalConfigured)) {
+          synthesisSlot = 'fast_extract';
+        } else if (multimodalConfigured) {
+          synthesisSlot = 'multimodal_ingest';
+        }
       } else if (isBinary) {
         synthesisSlot = 'multimodal_ingest';
-      } else if (await ctx.modelRouter.isSlotConfigured('fast_extract')) {
+      } else if (fastExtractConfigured) {
         synthesisSlot = 'fast_extract';
-      } else if (await ctx.modelRouter.isSlotConfigured('multimodal_ingest')) {
+      } else if (multimodalConfigured) {
         synthesisSlot = 'multimodal_ingest';
       }
 
@@ -716,8 +828,14 @@ export function createMultimodalSlicerSkill(
 
         const mergedNewThemes: LlmSliceSynthesisPayload['newThemes'] = [];
         const mergedSlices: LlmSliceSynthesisPayload['slices'] = [];
-        const MAX_CONCURRENT_BATCHES = isPPStructureDoc ? 5 : 3;
-        const PP_BATCH_TIMEOUT_MS = 22_000;
+        const usingCliForSynthesis =
+          synthesisSlot === 'fast_extract' && isFastExtractSlowCli;
+        const MAX_CONCURRENT_BATCHES = usingCliForSynthesis
+          ? 2
+          : isPPStructureDoc
+            ? 5
+            : 3;
+        const PP_BATCH_TIMEOUT_MS = usingCliForSynthesis ? 45_000 : 28_000;
 
         let succeededBatchCount = 0;
         let firstBatchError: unknown = null;
@@ -796,8 +914,19 @@ export function createMultimodalSlicerSkill(
           }
         }
 
-        // If every single batch failed with an upstream provider/auth error (not merely schema truncation on 1 batch), surface it unless deterministic fallback applies
-        if (succeededBatchCount === 0 && firstBatchError && anchorBatches.length === 1) {
+        // If every single batch failed with an upstream auth/provider error (not a timeout), surface it;
+        // on PP-StructureV3 batch timeouts, fall through to deterministic 100%-anchor coverage below.
+        const firstErrMsg =
+          firstBatchError instanceof Error
+            ? firstBatchError.message
+            : String(firstBatchError ?? '');
+        const isTimeoutFallback = /timed out/i.test(firstErrMsg);
+        if (
+          succeededBatchCount === 0 &&
+          firstBatchError &&
+          anchorBatches.length === 1 &&
+          !isTimeoutFallback
+        ) {
           throw firstBatchError;
         }
 
@@ -943,7 +1072,7 @@ export function createMultimodalSlicerSkill(
         embeddingText: string;
       }
 
-      const preparedSlices: PreparedSliceRecord[] = synthesisPayload.slices.map((rawSl) => {
+      const preparedSlices: PreparedSliceRecord[] = synthesisPayload.slices.map((rawSl, sliceIdx) => {
         const backingAnchor = anchorMap.get(rawSl.anchorId)!;
         const sliceId = allocateNextSliceId(usedSliceIds, nextSliceCounter++);
 
@@ -1026,19 +1155,33 @@ export function createMultimodalSlicerSkill(
 
         const anchorText = sanitizePgText(backingAnchor.rawText).trim();
         const requestedQuote = rawSl.rawQuote ? sanitizePgText(rawSl.rawQuote).trim() : undefined;
-        const rawQuote = requestedQuote && anchorText.includes(requestedQuote)
-          ? requestedQuote
-          : anchorText.slice(0, 360).replace(/[\uD800-\uDBFF]$/, '') || null;
+        const preserveFullPdfAnchor =
+          isPPStructureDoc &&
+          (backingAnchor.anchorKind === 'paragraph' ||
+            backingAnchor.anchorKind === 'figure' ||
+            backingAnchor.anchorKind === 'footnote');
+        const rawQuote =
+          !preserveFullPdfAnchor && requestedQuote && anchorText.includes(requestedQuote)
+            ? requestedQuote
+            : anchorText.slice(0, 1200).replace(/[\uD800-\uDBFF]$/, '') || null;
         const requestedHighlight = rawSl.highlightSpan
           ? sanitizePgText(rawSl.highlightSpan).trim()
           : undefined;
-        const highlightSpan = requestedHighlight && rawQuote?.includes(requestedHighlight)
-          ? requestedHighlight
-          : null;
+        const highlightSpan =
+          requestedHighlight && rawQuote?.includes(requestedHighlight)
+            ? requestedHighlight
+            : preserveFullPdfAnchor && requestedQuote && rawQuote?.includes(requestedQuote)
+              ? requestedQuote
+              : null;
 
-        const headline =
-          sanitizePgText(rawSl.headline).trim() ||
-          `${rawTitle} · ${sanitizePgText(backingAnchor.locator)}`;
+        const rawHeadline = sanitizePgText(rawSl.headline).trim();
+        const headline = sanitizeSliceHeadline({
+          candidate: rawHeadline,
+          cleanText: anchorText,
+          locator: sanitizePgText(sliceLocator),
+          sourceTitle: rawTitle,
+          idx: sliceIdx,
+        });
         const summary =
           sanitizePgText(rawSl.summary).trim() ||
           anchorText.slice(0, 260) ||
@@ -1565,6 +1708,7 @@ export function createMultimodalSlicerSkill(
                 sourcesSubPage: modality,
                 sourceFilterId: null,
                 curateModalityFilter: null,
+                curateContentCategoryFilter: null,
                 curateSignalFilterId: null,
                 activeSliceTheme: 'all',
                 activeThemeSlug: 'all',

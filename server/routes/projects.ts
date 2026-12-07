@@ -118,6 +118,7 @@ export async function enrichWorkspaceNonSeedSlices(
       id: schema.sourceAnchors.id,
       anchorKind: schema.sourceAnchors.anchorKind,
       pageNo: schema.sourceAnchors.pageNo,
+      bboxJson: schema.sourceAnchors.bboxJson,
       structuredPayloadJson: schema.sourceAnchors.structuredPayloadJson,
     })
     .from(schema.sourceAnchors)
@@ -153,6 +154,7 @@ export async function enrichWorkspaceNonSeedSlices(
       ...(anchor.pageNo !== null && anchor.pageNo !== undefined
         ? { pageNo: anchor.pageNo }
         : {}),
+      ...(anchor.bboxJson ? { bbox: anchor.bboxJson } : {}),
       ...(hasStructured ? { structuredPayload: anchor.structuredPayloadJson } : {}),
     };
   });
@@ -204,6 +206,7 @@ export function enrichExportBundleNonSeedSlices(
       ...(anchor.pageNo !== null && anchor.pageNo !== undefined
         ? { pageNo: anchor.pageNo }
         : {}),
+      ...(anchor.bbox ? { bbox: anchor.bbox } : {}),
       ...(hasStructured ? { structuredPayload: anchor.structuredPayload } : {}),
     };
   };

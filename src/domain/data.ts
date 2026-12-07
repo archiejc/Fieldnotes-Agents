@@ -32,6 +32,32 @@ export type SourceAnchorKind =
   | 'video_keyframe'
   | 'raw_text';
 
+export type SliceContentCategory =
+  | 'text'
+  | 'image'
+  | 'table'
+  | 'formula'
+  | 'audio'
+  | 'video';
+
+export const SLICE_CONTENT_CATEGORY_ORDER: ReadonlyArray<SliceContentCategory> = [
+  'text',
+  'image',
+  'table',
+  'formula',
+  'audio',
+  'video',
+];
+
+export const SLICE_CONTENT_CATEGORY_LABELS_ZH: Record<SliceContentCategory, string> = {
+  text: '文字',
+  image: '图片',
+  table: '表格',
+  formula: '公式',
+  audio: '音频',
+  video: '视频',
+};
+
 export interface StageMeta {
   id: StageId;
   step: string;
@@ -278,7 +304,64 @@ export interface DataSlice {
   focused: boolean;
   anchorKind?: SourceAnchorKind;
   pageNo?: number;
+  bbox?: { x: number; y: number; w: number; h: number } | null;
   structuredPayload?: Record<string, unknown> | null;
+}
+
+export function getSliceContentCategory(
+  slice: Pick<
+    DataSlice,
+    | 'anchorKind'
+    | 'structuredPayload'
+    | 'audioRangeSec'
+    | 'videoRangeSec'
+    | 'regionId'
+    | 'keyframeId'
+  > & { modality?: SourceModality },
+  source?: Pick<ProjectSource, 'modality'> | null,
+): SliceContentCategory {
+  const effModality = source?.modality ?? slice.modality;
+  if (
+    slice.anchorKind === 'table' ||
+    (typeof slice.structuredPayload?.markdownTable === 'string' &&
+      slice.structuredPayload.markdownTable.trim().length > 0)
+  ) {
+    return 'table';
+  }
+  if (
+    slice.anchorKind === 'formula' ||
+    (typeof slice.structuredPayload?.latex === 'string' &&
+      slice.structuredPayload.latex.trim().length > 0)
+  ) {
+    return 'formula';
+  }
+  if (
+    slice.anchorKind === 'figure' ||
+    slice.anchorKind === 'image_region' ||
+    Boolean(slice.regionId) ||
+    (typeof slice.structuredPayload?.figureCaption === 'string' &&
+      slice.structuredPayload.figureCaption.trim().length > 0) ||
+    effModality === 'image'
+  ) {
+    return 'image';
+  }
+  if (
+    slice.anchorKind === 'audio_segment' ||
+    slice.anchorKind === 'audio_event' ||
+    Boolean(slice.audioRangeSec) ||
+    effModality === 'audio'
+  ) {
+    return 'audio';
+  }
+  if (
+    slice.anchorKind === 'video_keyframe' ||
+    Boolean(slice.keyframeId) ||
+    Boolean(slice.videoRangeSec) ||
+    effModality === 'video'
+  ) {
+    return 'video';
+  }
+  return 'text';
 }
 
 export type EntityColorKey =

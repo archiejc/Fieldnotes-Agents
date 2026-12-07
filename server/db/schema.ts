@@ -23,6 +23,7 @@ import type {
   GeneratedArtifact,
   GraphCanvasFilter,
   PageUpdateNotice,
+  SliceContentCategory,
   SliceFocusThemeId,
   SourceAnchorKind,
   SourceModality,
@@ -46,6 +47,7 @@ export interface ProjectUiStateJson {
   highlightedSliceId?: string | null;
   sourceFilterId?: string | null;
   curateModalityFilter?: SourceModality | null;
+  curateContentCategoryFilter?: SliceContentCategory | null;
   curateSignalFilterId?: string | null;
   activeSliceTheme?: SliceFocusThemeId;
   activeThemeSlug?: string;

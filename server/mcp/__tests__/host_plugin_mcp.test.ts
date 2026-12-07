@@ -3,12 +3,21 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import {
+  AgentRail,
+  formatActiveEngineSummary,
+} from '../../../src/components/AgentRail';
 import { PluginConnectModal } from '../../../src/components/PluginConnectModal';
+import {
+  createInitialStudioState,
+  deriveKnowledgeGraph,
+} from '../../../src/domain/workspace';
 import { createApp } from '../../app';
 import { buildPluginInstallGuide } from '../hostConfigs';
 import {
@@ -534,9 +543,8 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
 
   it('7. deploys host plugin files in one click, surfaces fallbackRequired only on failed CLI install, and binds DeepSeek in-page login', async () => {
     const isolatedRoot = path.join(
-      REPO_ROOT,
-      '.fieldnotes-data',
-      `test-host-setup-${Date.now()}`,
+      os.tmpdir(),
+      `fieldnotes-test-host-setup-${Date.now()}`,
     );
     const fakeHome = path.join(isolatedRoot, 'home');
     const fakeData = path.join(isolatedRoot, 'data');
@@ -624,4 +632,285 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
       await fs.rm(isolatedRoot, { recursive: true, force: true });
     }
   });
+
+  it('8. preserves server-side GEMINI_API_KEY when saving a keyless AI Studio built-in gemini_api profile', async () => {
+    const prevKey = process.env.GEMINI_API_KEY;
+    process.env.GEMINI_API_KEY = 'AIzaSy-test-server-managed-key-12345';
+
+    const appInstance = await createApp({
+      inMemory: true,
+      enableFrontend: false,
+      seedOnBoot: false,
+    });
+
+    try {
+      const saved = await appInstance.modelRouter.upsertProviderProfile({
+        id: 'prov-aistudio-builtin-gemini',
+        kind: 'gemini_api',
+        label: 'AI Studio Built-in Gemini',
+        defaultModel: 'gemini-3.1-flash-lite',
+        enabled: true,
+        bindSlots: {
+          multimodal_ingest: 'gemini-3.1-flash-lite',
+          fast_extract: 'gemini-3.1-flash-lite',
+          deep_reasoning: 'gemini-4-hydrogen',
+          embedding: 'gemini-embedding-2',
+        },
+      });
+
+      assert.equal(saved.configured, true);
+      assert.equal(saved.allSlotsConfigured, true);
+      assert.equal(saved.slots.fast_extract.configured, true);
+      assert.equal(saved.slots.deep_reasoning.modelId, 'gemini-4-hydrogen');
+      assert.equal(saved.slots.embedding.modelId, 'gemini-embedding-2');
+
+      const resolvedKind = await appInstance.modelRouter.getSlotProviderKind('fast_extract');
+      assert.equal(resolvedKind, 'gemini_api', 'fast_extract must resolve using server GEMINI_API_KEY');
+      assert.equal(await appInstance.modelRouter.isSlotConfigured('fast_extract'), true);
+      assert.equal(saved.slots.fast_extract.modelId, 'gemini-3.1-flash-lite');
+    } finally {
+      await appInstance.close();
+      if (prevKey === undefined) {
+        delete process.env.GEMINI_API_KEY;
+      } else {
+        process.env.GEMINI_API_KEY = prevKey;
+      }
+    }
+  });
+
+  it('9. supports one-click Antigravity setup without local agy CLI, parses Claude Code JSON auth status accurately, and switches active engine across all 4 hosts', async () => {
+    const prevKey = process.env.GEMINI_API_KEY;
+    process.env.GEMINI_API_KEY = 'AIzaSy-test-antigravity-oneclick-key';
+
+    const isolatedRoot = path.join(
+      os.tmpdir(),
+      `fieldnotes-test-all-hosts-${Date.now()}`,
+    );
+    const fakeHome = path.join(isolatedRoot, 'home');
+    const fakeData = path.join(isolatedRoot, 'data');
+    const fakeScratch = path.join(isolatedRoot, 'scratch');
+
+    const appInstance = await createApp({
+      inMemory: true,
+      enableFrontend: false,
+      seedOnBoot: false,
+      dataDir: fakeData,
+      scratchDir: fakeScratch,
+    });
+
+    const service = createHostSetupService({
+      repoRoot: REPO_ROOT,
+      baseDataDir: fakeData,
+      scratchDir: fakeScratch,
+      homeDir: fakeHome,
+      env: {
+        ...process.env,
+        GEMINI_API_KEY: 'AIzaSy-test-antigravity-oneclick-key',
+      },
+      modelRouter: appInstance.modelRouter,
+      execRunner: async (bin, args) => {
+        if (bin.includes('claude') && args[0] === '--version') {
+          return {
+            ok: true,
+            code: 0,
+            stdout: '2.1.337 (Claude Code)',
+            stderr: '',
+          };
+        }
+        if (bin.includes('claude') && args[0] === 'auth' && args[1] === 'status') {
+          // Real Claude CLI JSON output includes `"analyticsDisabled": false` alongside `"loggedIn": true`
+          return {
+            ok: true,
+            code: 0,
+            stdout: JSON.stringify({
+              loggedIn: true,
+              authMethod: 'claude.ai',
+              apiProvider: 'firstParty',
+              analyticsDisabled: false,
+            }),
+            stderr: '',
+          };
+        }
+        if (bin.includes('codex') && args[0] === 'login' && args[1] === 'status') {
+          return {
+            ok: true,
+            code: 0,
+            stdout: 'Logged in using ChatGPT',
+            stderr: '',
+          };
+        }
+        return {
+          ok: false,
+          code: 1,
+          errnoCode: 'ENOENT',
+          stdout: '',
+          stderr: 'not found',
+        };
+      },
+    });
+
+    try {
+      // 1. Antigravity one-click connect succeeds with zero terminal fallback when local `agy` is absent
+      const agyOneClick = await service.loginHost(
+        'antigravity',
+        'http://127.0.0.1:3000',
+        { mode: 'device' },
+      );
+      assert.equal(agyOneClick.ok, true);
+      assert.equal(agyOneClick.fallbackRequired, false);
+      assert.equal(agyOneClick.host.pluginConfigured, true);
+      assert.equal(agyOneClick.host.loggedIn, true);
+      assert.equal(agyOneClick.host.ready, true);
+      assert.equal(agyOneClick.host.boundInRouter, true);
+
+      const agyMcpRaw = await fs.readFile(
+        path.join(fakeHome, '.gemini', 'antigravity', 'mcp_config.json'),
+        'utf8',
+      );
+      assert.match(agyMcpRaw, /"fieldnotes"/);
+
+      // 2. Claude Code JSON `auth status` with `"analyticsDisabled": false` must report `loggedIn: true`
+      const claudeSetup = await service.setupHost(
+        'claude_code',
+        'http://127.0.0.1:3000',
+        { autoInstallCli: false, activateInRouter: false },
+      );
+      assert.equal(claudeSetup.ok, true);
+      assert.equal(claudeSetup.host.cliInstalled, true);
+      assert.equal(claudeSetup.host.loggedIn, true);
+      assert.equal(claudeSetup.host.ready, true);
+
+      // 3. Claude Code API key login binds normalized https://api.anthropic.com/v1
+      const claudeKeyLogin = await service.loginHost(
+        'claude_code',
+        'http://127.0.0.1:3000',
+        {
+          mode: 'api_key',
+          apiKey: 'sk-ant-test-token-12345',
+          modelId: 'claude-sonnet-4-20250514',
+        },
+      );
+      assert.equal(claudeKeyLogin.ok, true);
+      assert.equal(claudeKeyLogin.host.boundInRouter, true);
+
+      // 4. Switching active engine to Codex CLI via `activateInRouter: true` updates router & unbinds previous host
+      const codexActivate = await service.setupHost(
+        'codex',
+        'http://127.0.0.1:3000',
+        { autoInstallCli: false, activateInRouter: true },
+      );
+      assert.equal(codexActivate.ok, true);
+      assert.equal(codexActivate.host.boundInRouter, true);
+
+      const allStatus = await service.getHostsStatus('http://127.0.0.1:3000');
+      const codexHost = allStatus.hosts.find((h) => h.id === 'codex')!;
+      const agyHost = allStatus.hosts.find((h) => h.id === 'antigravity')!;
+      const claudeHost = allStatus.hosts.find((h) => h.id === 'claude_code')!;
+      assert.equal(codexHost.boundInRouter, true);
+      assert.equal(agyHost.ready, true);
+      assert.equal(agyHost.boundInRouter, false);
+      assert.equal(claudeHost.ready, true);
+      assert.equal(claudeHost.boundInRouter, false);
+    } finally {
+      service.closeAllSessions();
+      await appInstance.close();
+      await fs.rm(isolatedRoot, { recursive: true, force: true });
+      if (prevKey === undefined) {
+        delete process.env.GEMINI_API_KEY;
+      } else {
+        process.env.GEMINI_API_KEY = prevKey;
+      }
+    }
+  });
+
+  it('10. synchronizes Sidekick active model badge and PluginConnectModal active tab with modelStatus', async () => {
+    const prevKey = process.env.GEMINI_API_KEY;
+    process.env.GEMINI_API_KEY = 'AIzaSy-test-sync-key';
+
+    const appInstance = await createApp({
+      inMemory: true,
+      enableFrontend: false,
+      seedOnBoot: false,
+    });
+
+    try {
+      const studioState = createInitialStudioState();
+      const graph = deriveKnowledgeGraph(studioState, true);
+
+      // 1. Activate Antigravity engine -> Sidekick badge immediately reflects Antigravity · gemini-4-hydrogen
+      const agyStatus = await appInstance.modelRouter.upsertProviderProfile({
+        id: 'prov-host-agy-gemini',
+        kind: 'gemini_api',
+        label: 'Google Antigravity (Gemini)',
+        defaultModel: 'gemini-4-hydrogen',
+        enabled: true,
+        bindSlots: {
+          multimodal_ingest: 'gemini-3.1-flash-lite',
+          fast_extract: 'gemini-3.1-flash-lite',
+          deep_reasoning: 'gemini-4-hydrogen',
+          embedding: 'gemini-embedding-2',
+        },
+      });
+
+      const agySummary = formatActiveEngineSummary(agyStatus, 'zh');
+      assert.equal(agySummary.shortLabel, 'Antigravity · gemini-4-hydrogen');
+
+      const railAgyHtml = renderToStaticMarkup(
+        React.createElement(AgentRail, {
+          stage: 'sources',
+          contextLabel: '01 线索整理',
+          messages: studioState.agentMessages,
+          graph,
+          open: true,
+          workingState: null,
+          recentPageUpdate: null,
+          modelStatus: agyStatus,
+          modelSetupOpen: false,
+          onOpenModelSetup: () => {},
+          onToggleOpen: () => {},
+          onSendMessage: () => {},
+          onTriggerAction: () => {},
+          onTraceGraphItem: () => {},
+          onTriggerGapAction: () => {},
+        }),
+      );
+      assert.match(railAgyHtml, /data-testid="sidekick-active-model-badge"/);
+      assert.match(railAgyHtml, /Antigravity · gemini-4-hydrogen/);
+
+      // Re-opening PluginConnectModal with Antigravity bound pre-selects Agent mode & Antigravity tab
+      const modalAgyHtml = renderToStaticMarkup(
+        React.createElement(PluginConnectModal, {
+          open: true,
+          onClose: () => {},
+          modelStatus: agyStatus,
+        }),
+      );
+      assert.match(modalAgyHtml, /data-testid="plugin-host-panel-antigravity"/);
+
+      // 2. Switch to DeepSeek -> Sidekick badge immediately reflects DeepSeek · deepseek-reasoner
+      const dsStatus = await appInstance.modelRouter.upsertProviderProfile({
+        id: 'prov-host-deepseek',
+        kind: 'openai_compatible',
+        label: 'DeepSeek',
+        baseUrl: 'https://api.deepseek.com',
+        apiKey: 'sk-test-ds-key',
+        defaultModel: 'deepseek-reasoner',
+        enabled: true,
+        bindSlots: {
+          fast_extract: 'deepseek-reasoner',
+          deep_reasoning: 'deepseek-reasoner',
+        },
+      });
+      const dsSummary = formatActiveEngineSummary(dsStatus, 'zh');
+      assert.equal(dsSummary.shortLabel, 'DeepSeek · deepseek-reasoner');
+    } finally {
+      await appInstance.close();
+      if (prevKey === undefined) {
+        delete process.env.GEMINI_API_KEY;
+      } else {
+        process.env.GEMINI_API_KEY = prevKey;
+      }
+    }
+  });
 });
+

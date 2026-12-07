@@ -61,6 +61,7 @@ import {
   createBlobStorage,
   type BlobStorageAdapter,
 } from './storage/blobStorage';
+import { resolveDefaultRuntimeDataDir } from './listenOptions';
 
 const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 
@@ -297,7 +298,7 @@ export async function createApp(
   const baseDataDir = path.resolve(
     hasExplicitDataDir
       ? explicitDataDirRaw
-      : path.join(REPO_ROOT, '.fieldnotes-data'),
+      : resolveDefaultRuntimeDataDir(REPO_ROOT, env),
   );
 
   const rawPgDataDir =
@@ -392,6 +393,15 @@ export async function createApp(
         keyPrefix: env.S3_KEY_PREFIX?.trim() || 'blobs/',
       });
 
+    const managedCliBinDir = path.join(baseDataDir, 'cli-bin', 'node_modules', '.bin');
+    const baseEnvPath = env.PATH || process.env.PATH || '';
+    const routerEnv: Record<string, string | undefined> = {
+      ...env,
+      PATH: baseEnvPath
+        ? `${managedCliBinDir}${path.delimiter}${baseEnvPath}`
+        : managedCliBinDir,
+    };
+
     modelRouter = createModelRouter({
       db: dbCtx.db,
       secretKeyPath,
@@ -399,7 +409,7 @@ export async function createApp(
       codexPath: options.codexPath ?? env.FIELDNOTES_CODEX_PATH?.trim(),
       agyPath: options.agyPath ?? env.FIELDNOTES_AGY_PATH?.trim(),
       scratchDir,
-      env,
+      env: routerEnv,
       enableEnvFallback: options.enableEnvFallback,
     });
   } catch (err) {

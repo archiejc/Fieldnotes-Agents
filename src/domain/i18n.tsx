@@ -4,6 +4,7 @@ import {
   MODALITY_CURATION_META,
   MODALITY_READABLE,
   SHORT_SOURCE_NAMES,
+  SLICE_CONTENT_CATEGORY_LABELS_ZH,
   STAGES,
   formatShortSourceName,
   formatSliceSpot,
@@ -12,6 +13,7 @@ import {
   type EntityColorKey,
   type ModalityCurationMeta,
   type ProjectSource,
+  type SliceContentCategory,
   type SourceModality,
   type StageMeta,
 } from './data';
@@ -177,6 +179,24 @@ export function getModalitySingularLabel(modality: SourceModality, locale: AppLo
 
 export function getModalityMeta(modality: SourceModality, locale: AppLocale): ModalityCurationMeta {
   return locale === 'en' ? MODALITY_CURATION_META_EN[modality] : MODALITY_CURATION_META[modality];
+}
+
+export const SLICE_CONTENT_CATEGORY_LABELS_EN: Record<SliceContentCategory, string> = {
+  text: 'Text',
+  image: 'Images',
+  table: 'Tables',
+  formula: 'Formulas',
+  audio: 'Audio',
+  video: 'Video',
+};
+
+export function getSliceContentCategoryLabel(
+  category: SliceContentCategory,
+  locale: AppLocale,
+): string {
+  return locale === 'en'
+    ? SLICE_CONTENT_CATEGORY_LABELS_EN[category]
+    : SLICE_CONTENT_CATEGORY_LABELS_ZH[category];
 }
 
 export const ENTITY_COLOR_LABELS_EN: Record<EntityColorKey, string> = {

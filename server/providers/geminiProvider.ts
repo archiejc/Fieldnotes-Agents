@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import {
   FileState,
   GoogleGenAI,
+  ThinkingLevel,
   createPartFromBase64,
   createPartFromUri,
   type GoogleGenAIOptions,
@@ -45,6 +46,10 @@ function isVertexSingleItemEmbedModel(modelId: string): boolean {
   );
 }
 
+function isGemini4SeriesModel(modelId: string): boolean {
+  return /^gemini-4-(?:hydrogen|neon|argon|carbon)\b/i.test(modelId.trim());
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -63,12 +68,13 @@ export class GeminiProviderAdapter {
       'User-Agent': 'aistudio-build',
       ...(this.config.headers ?? {}),
     };
-    const timeout = this.config.timeoutMs;
+    const timeout = this.config.timeoutMs ?? 25_000;
 
     const httpOptions: HttpOptions = {
       ...(baseUrl ? { baseUrl } : {}),
       headers: mergedHeaders,
-      ...(timeout ? { timeout } : {}),
+      retryOptions: { attempts: 1 },
+      timeout,
     };
 
     if (this.config.kind === 'gemini_api') {
@@ -122,6 +128,75 @@ export class GeminiProviderAdapter {
       httpOptions,
     };
     return new GoogleGenAI(opts);
+  }
+
+  private async executeWithModelFallback<R>(
+    cleanModel: string,
+    isLiveEndpoint: boolean,
+    invoke: (targetModel: string) => Promise<R>,
+  ): Promise<R> {
+    try {
+      return await invoke(cleanModel);
+    } catch (err) {
+      const status = (err as { status?: number } | null)?.status;
+      const msg = err instanceof Error ? err.message : String(err);
+      const isFreeTierPaidModel429 =
+        (status === 429 || /RESOURCE_EXHAUSTED/i.test(msg)) &&
+        /limit:\s*0\b|FreeTier/i.test(msg) &&
+        cleanModel !== 'gemini-4-hydrogen' &&
+        cleanModel !== 'gemini-3.1-flash-lite';
+      if (isFreeTierPaidModel429) {
+        try {
+          return await invoke('gemini-4-hydrogen');
+        } catch {
+          return invoke('gemini-3.1-flash-lite');
+        }
+      }
+      if (!isLiveEndpoint) {
+        throw err;
+      }
+      const isRetiredModel404 =
+        (status === 404 || /NOT_FOUND/i.test(msg)) &&
+        /no longer available|not found|is not supported/i.test(msg);
+      const isTransientDemand503 =
+        status === 503 ||
+        status === 504 ||
+        status === 408 ||
+        /high demand|UNAVAILABLE|overloaded|DEADLINE_EXCEEDED|timed?\s*out|AbortError/i.test(msg);
+
+      if (isRetiredModel404) {
+        const candidates = ['gemini-3.1-flash-lite', 'gemini-flash-latest'].filter(
+          (m) => m !== cleanModel,
+        );
+        let last404Err: unknown = err;
+        for (const candidate of candidates) {
+          try {
+            return await invoke(candidate);
+          } catch (fallbackErr) {
+            last404Err = fallbackErr;
+            const fbStatus = (fallbackErr as { status?: number } | null)?.status;
+            const fbMsg = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
+            if (!(fbStatus === 404 || /not found|NOT_FOUND/i.test(fbMsg))) {
+              throw fallbackErr;
+            }
+          }
+        }
+        throw last404Err;
+      }
+      if (isTransientDemand503) {
+        const fallbackModel =
+          cleanModel === 'gemini-3.1-flash-lite'
+            ? 'gemini-4-hydrogen'
+            : 'gemini-3.1-flash-lite';
+        try {
+          return await invoke(fallbackModel);
+        } catch {
+          await sleep(400);
+          return invoke(fallbackModel);
+        }
+      }
+      throw err;
+    }
   }
 
   async generateStructured<T>(modelId: string, input: StructuredGenerateInput<T>): Promise<T> {
@@ -192,42 +267,20 @@ export class GeminiProviderAdapter {
             ...(input.systemInstruction.trim()
               ? { systemInstruction: input.systemInstruction }
               : {}),
+            ...(isGemini4SeriesModel(targetModel)
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+              : { maxOutputTokens: 16384 }),
             responseMimeType: 'application/json',
             responseJsonSchema: jsonSchema,
           },
         });
 
       const isLiveEndpoint = !this.config.baseUrl?.trim();
-      let response;
-      try {
-        response = await callGenerate(cleanModel);
-      } catch (err) {
-        if (!isLiveEndpoint) {
-          throw err;
-        }
-        const status = (err as { status?: number } | null)?.status;
-        const msg = err instanceof Error ? err.message : String(err);
-        const isRetiredModel404 =
-          status === 404 && /no longer available/i.test(msg) && cleanModel !== 'gemini-3.5-flash-lite';
-        const isTransientDemand503 = status === 503 || /high demand|UNAVAILABLE/i.test(msg);
-
-        if (isRetiredModel404) {
-          response = await callGenerate('gemini-3.5-flash-lite');
-        } else if (isTransientDemand503) {
-          await sleep(600);
-          try {
-            response = await callGenerate(cleanModel);
-          } catch {
-            const fallbackModel =
-              cleanModel === 'gemini-3.5-flash-lite'
-                ? 'gemini-3.1-flash-lite'
-                : 'gemini-3.5-flash-lite';
-            response = await callGenerate(fallbackModel);
-          }
-        } else {
-          throw err;
-        }
-      }
+      const response = await this.executeWithModelFallback(
+        cleanModel,
+        isLiveEndpoint,
+        callGenerate,
+      );
 
       const rawText = response.text ?? '';
       const parsedJson = extractJsonPayload(rawText);
@@ -260,43 +313,82 @@ export class GeminiProviderAdapter {
     const taskType = opts?.isQuery ? 'RETRIEVAL_QUERY' : 'RETRIEVAL_DOCUMENT';
     const vectors: number[][] = [];
 
+    const embedSingle = async (text: string): Promise<number[]> => {
+      const res = await ai.models.embedContent({
+        model: cleanModel,
+        contents: { parts: [{ text }] },
+        config: {
+          outputDimensionality: 768,
+          taskType,
+        },
+      });
+      const firstValues = res.embeddings?.[0]?.values ?? [];
+      return normalizeEmbeddingTo768(firstValues);
+    };
+
     if (this.config.kind === 'vertex_adc' && isVertexSingleItemEmbedModel(cleanModel)) {
       for (const text of texts) {
-        const res = await ai.models.embedContent({
-          model: cleanModel,
-          contents: text,
-          config: {
-            outputDimensionality: 768,
-            taskType,
-          },
-        });
-        const firstValues = res.embeddings?.[0]?.values ?? [];
-        vectors.push(normalizeEmbeddingTo768(firstValues));
+        vectors.push(await embedSingle(text));
       }
       return vectors;
     }
 
     for (let i = 0; i < texts.length; i += EMBED_BATCH_LIMIT) {
       const batch = texts.slice(i, i + EMBED_BATCH_LIMIT);
-      const res = await ai.models.embedContent({
-        model: cleanModel,
-        contents: batch,
-        config: {
-          outputDimensionality: 768,
-          taskType,
-        },
-      });
+      // Pass explicit Content[] ({ parts: [{ text }] }) so multimodal embedding models
+      // like `gemini-embedding-2` embed each text separately instead of fusing a string[]
+      // into a single multi-part Content vector.
+      const batchContents = batch.map((text) => ({ parts: [{ text }] }));
+      let res;
+      try {
+        res = await ai.models.embedContent({
+          model: cleanModel,
+          contents: batchContents,
+          config: {
+            outputDimensionality: 768,
+            taskType,
+          },
+        });
+      } catch (embErr) {
+        const embStatus = (embErr as { status?: number } | null)?.status;
+        const embMsg = embErr instanceof Error ? embErr.message : String(embErr);
+        const isEmbed404 =
+          (embStatus === 404 || /NOT_FOUND|not found/i.test(embMsg)) &&
+          cleanModel !== 'gemini-embedding-001' &&
+          !this.config.baseUrl?.trim();
+        if (!isEmbed404) throw embErr;
+        res = await ai.models.embedContent({
+          model: 'gemini-embedding-001',
+          contents: batchContents,
+          config: {
+            outputDimensionality: 768,
+            taskType,
+          },
+        });
+      }
 
       const returned = res.embeddings ?? [];
-      if (returned.length !== batch.length) {
-        throw new Error(
-          `Gemini embedContent returned ${returned.length} embeddings for batch of ${batch.length} texts.`,
-        );
+      if (returned.length === batch.length) {
+        for (const emb of returned) {
+          vectors.push(normalizeEmbeddingTo768(emb.values ?? []));
+        }
+        continue;
       }
 
-      for (const emb of returned) {
-        vectors.push(normalizeEmbeddingTo768(emb.values ?? []));
+      if (batch.length > 1) {
+        // Fallback to bounded-concurrency per-item embedding when an endpoint collapses batch input
+        const CONCURRENCY = 4;
+        for (let j = 0; j < batch.length; j += CONCURRENCY) {
+          const slice = batch.slice(j, j + CONCURRENCY);
+          const itemVecs = await Promise.all(slice.map((t) => embedSingle(t)));
+          vectors.push(...itemVecs);
+        }
+        continue;
       }
+
+      throw new Error(
+        `Gemini embedContent returned ${returned.length} embeddings for batch of ${batch.length} texts.`,
+      );
     }
 
     return vectors;
@@ -331,20 +423,26 @@ export class GeminiProviderAdapter {
       if (explicitModel || !listSucceeded) {
         const probeModel =
           explicitModel ||
-          (opts?.slot === 'embedding' ? 'gemini-embedding-001' : 'gemini-3.5-flash-lite');
+          (opts?.slot === 'embedding' ? 'gemini-embedding-2' : 'gemini-3.1-flash-lite');
         const isEmbeddingProbe =
           opts?.slot === 'embedding' || probeModel.toLowerCase().includes('embed');
 
         if (isEmbeddingProbe) {
           await this.embedTexts(probeModel, ['connectivity check'], { isQuery: true });
         } else {
-          await ai.models.generateContent({
-            model: probeModel,
-            contents: 'Reply with {"ok":true}',
-            config: {
-              maxOutputTokens: 16,
-            },
-          });
+          const isLiveEndpoint = !this.config.baseUrl?.trim();
+          await this.executeWithModelFallback(
+            probeModel,
+            isLiveEndpoint,
+            (targetModel) =>
+              ai.models.generateContent({
+                model: targetModel,
+                contents: 'Reply with {"ok":true}',
+                ...(isGemini4SeriesModel(targetModel)
+                  ? { config: { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } }
+                  : {}),
+              }),
+          );
         }
         if (!detectedModels.includes(probeModel)) {
           detectedModels.unshift(probeModel);
@@ -422,16 +520,25 @@ export class GeminiProviderAdapter {
       }
       stepsExecuted += 1;
 
-      const response = await ai.models.generateContent({
-        model: cleanModel,
-        contents,
-        config: {
-          ...(input.systemInstruction.trim()
-            ? { systemInstruction: input.systemInstruction }
-            : {}),
-          tools: [{ functionDeclarations }],
-        },
-      });
+      const isLiveEndpoint = !this.config.baseUrl?.trim();
+      const response = await this.executeWithModelFallback(
+        cleanModel,
+        isLiveEndpoint,
+        (targetModel) =>
+          ai.models.generateContent({
+            model: targetModel,
+            contents,
+            config: {
+              ...(input.systemInstruction.trim()
+                ? { systemInstruction: input.systemInstruction }
+                : {}),
+              ...(isGemini4SeriesModel(targetModel)
+                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                : {}),
+              tools: [{ functionDeclarations }],
+            },
+          }),
+      );
 
       const modelParts = response.candidates?.[0]?.content?.parts ?? [];
       if (modelParts.length > 0) {

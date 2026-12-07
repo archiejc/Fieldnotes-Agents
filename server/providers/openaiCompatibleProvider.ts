@@ -1,8 +1,15 @@
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
 import OpenAI, { APIError } from 'openai';
 import type {
   ChatCompletionContentPart,
   ChatCompletionMessageParam,
 } from 'openai/resources/chat/completions';
+import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import type { TaskModelSlot, TestProviderResponse } from '../../src/domain/apiTypes';
 import {
   normalizeEmbeddingTo768,
@@ -29,20 +36,174 @@ function sanitizeSchemaName(rawName: string): string {
   return cleaned || 'structured_output';
 }
 
+const execFileAsync = promisify(execFile);
+const GHOSTSCRIPT_BIN = '/usr/bin/gs';
+
+const VISION_CAPABLE_MODEL_RE =
+  /(?:^|[-_/])(vl|vision|omni|pixtral|gpt-4o|gpt-4\.1|o1|o3|o4|claude-3|claude-sonnet-4|claude-opus-4|gemini|internvl|minicpm-v|glm-4v|qvq|qwen2\.5-vl|qwen-vl|qwen3-vl)(?:$|[-_/.0-9])/i;
+
 function extractPrintableSnippet(buf: Buffer, maxChars = 1200): string {
+  // Never dump raw compressed %PDF FlateDecode binary bytes as pseudo-ASCII garbage
+  if (buf.byteLength >= 5 && buf.subarray(0, 5).toString('ascii') === '%PDF-') {
+    return '';
+  }
   const sample = buf.subarray(0, Math.min(buf.byteLength, 8192)).toString('utf8');
-  const printable = sample.replace(/[^\x09\x0A\x0D\x20-\x7E\u4E00-\u9FFF]/g, ' ').replace(/\s+/g, ' ').trim();
+  const printable = sample
+    .replace(/[^\x09\x0A\x0D\x20-\x7E\u4E00-\u9FFF]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   return printable.slice(0, maxChars);
 }
 
-function formatBinaryAttachmentDescriptor(
+async function extractPdfStructuredTextForLlm(
+  buf: Buffer,
+  maxChars = 28_000,
+): Promise<string | null> {
+  if (buf.byteLength < 8 || buf.subarray(0, 5).toString('ascii') !== '%PDF-') {
+    return null;
+  }
+  try {
+    const loadingTask = pdfjsLib.getDocument({
+      data: new Uint8Array(buf),
+      disableFontFace: true,
+      useSystemFonts: true,
+      verbosity: 0,
+    });
+    const pdfDoc = await loadingTask.promise;
+    const pageBlocks: string[] = [];
+    let charBudget = 0;
+
+    try {
+      for (let p = 1; p <= pdfDoc.numPages; p++) {
+        const page = await pdfDoc.getPage(p);
+        const viewport = page.getViewport({ scale: 1.0 });
+        const pageH = Math.max(1, viewport.height);
+        const textContent = await page.getTextContent();
+
+        const items: Array<{ y: number; x: number; str: string }> = [];
+        for (const raw of textContent.items) {
+          if (!raw || typeof raw !== 'object' || !('str' in raw)) continue;
+          const str = String(raw.str ?? '')
+            .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+            .trim();
+          if (!str) continue;
+          const tr = Array.isArray(raw.transform) ? (raw.transform as number[]) : [1, 0, 0, 1, 0, 0];
+          const x = Number(tr[4] ?? 0);
+          const yTop = pageH - Number(tr[5] ?? 0);
+          items.push({ y: yTop, x, str });
+        }
+
+        items.sort((a, b) => (Math.abs(a.y - b.y) <= 4 ? a.x - b.x : a.y - b.y));
+        const lines: string[] = [];
+        let curLine = '';
+        let lastY: number | null = null;
+        for (const it of items) {
+          if (lastY !== null && Math.abs(it.y - lastY) > 5) {
+            if (curLine.trim()) lines.push(curLine.trim());
+            curLine = it.str;
+          } else if (!curLine) {
+            curLine = it.str;
+          } else {
+            const cjkPair =
+              /[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]$/.test(curLine) &&
+              /^[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/.test(it.str);
+            curLine += cjkPair ? it.str : ` ${it.str}`;
+          }
+          lastY = it.y;
+        }
+        if (curLine.trim()) lines.push(curLine.trim());
+
+        if (lines.length > 0) {
+          const block = `--- [PDF Page ${p} of ${pdfDoc.numPages}] ---\n${lines.join('\n')}`;
+          pageBlocks.push(block);
+          charBudget += block.length;
+          if (charBudget >= maxChars) break;
+        }
+      }
+    } finally {
+      await pdfDoc.cleanup().catch(() => undefined);
+      await loadingTask.destroy().catch(() => undefined);
+    }
+
+    if (pageBlocks.length === 0) return null;
+    return pageBlocks.join('\n\n').slice(0, maxChars);
+  } catch {
+    return null;
+  }
+}
+
+async function renderPdfPagesToJpegDataUrls(
+  buf: Buffer,
+  maxPages = 6,
+): Promise<string[]> {
+  if (
+    buf.byteLength < 8 ||
+    buf.subarray(0, 5).toString('ascii') !== '%PDF-' ||
+    !fs.existsSync(GHOSTSCRIPT_BIN)
+  ) {
+    return [];
+  }
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'fn-oai-pdf-'));
+  try {
+    const inputPdf = path.join(tmpDir, 'input.pdf');
+    const outPattern = path.join(tmpDir, 'page-%03d.jpg');
+    await fsp.writeFile(inputPdf, buf);
+    await execFileAsync(
+      GHOSTSCRIPT_BIN,
+      [
+        '-dSAFER',
+        '-dBATCH',
+        '-dNOPAUSE',
+        '-dQUIET',
+        '-sDEVICE=jpeg',
+        '-dJPEGQ=82',
+        '-r125',
+        '-dFirstPage=1',
+        `-dLastPage=${maxPages}`,
+        `-sOutputFile=${outPattern}`,
+        inputPdf,
+      ],
+      { timeout: 15_000 },
+    );
+    const files = (await fsp.readdir(tmpDir))
+      .filter((f) => f.startsWith('page-') && f.endsWith('.jpg'))
+      .sort();
+    const urls: string[] = [];
+    for (const file of files.slice(0, maxPages)) {
+      const imgBuf = await fsp.readFile(path.join(tmpDir, file));
+      if (imgBuf.byteLength > 0) {
+        urls.push(`data:image/jpeg;base64,${imgBuf.toString('base64')}`);
+      }
+    }
+    return urls;
+  } catch {
+    return [];
+  } finally {
+    await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+async function formatBinaryAttachmentDescriptor(
   att: NonNullable<StructuredGenerateInput<unknown>['attachments']>[number],
   b64: string,
-): string {
+): Promise<string> {
   const filename = att.filename || 'attachment.bin';
+  const mime = (att.mimeType || '').toLowerCase();
+  const pdfText =
+    mime.includes('pdf') || filename.toLowerCase().endsWith('.pdf')
+      ? await extractPdfStructuredTextForLlm(att.buffer)
+      : null;
+
+  if (pdfText) {
+    return [
+      `[PDF Document Attachment: filename="${filename}", sizeBytes=${att.buffer.byteLength}]`,
+      `[Extracted Multi-Page PDF Text]:\n${pdfText}`,
+    ].join('\n');
+  }
+
   const snippet = extractPrintableSnippet(att.buffer);
   const parts = [
-    `[Binary Attachment: filename="${filename}", mimeType="${att.mimeType}", sizeBytes=${att.buffer.byteLength}, base64Preview="${b64.slice(0, 2048)}"]`,
+    `[Binary Attachment: filename="${filename}", mimeType="${att.mimeType}", sizeBytes=${att.buffer.byteLength}, base64Preview="${b64.slice(0, 1024)}"]`,
   ];
   if (snippet.length > 0) {
     parts.push(`[Extracted Text Preview: ${snippet}]`);
@@ -50,23 +211,35 @@ function formatBinaryAttachmentDescriptor(
   return parts.join('\n');
 }
 
-function buildUserContent(
+type BinaryDegradeMode = 'native' | 'vision_images_and_text' | 'text_only';
+
+async function buildUserContent(
   userPrompt: string,
   attachments: StructuredGenerateInput<unknown>['attachments'],
-  degradeBinaryToText: boolean,
-): { content: string | ChatCompletionContentPart[]; hasRichBinaryParts: boolean } {
+  degradeMode: BinaryDegradeMode,
+  modelId: string,
+): Promise<{
+  content: string | ChatCompletionContentPart[];
+  hasRichBinaryParts: boolean;
+  hasVisionImageParts: boolean;
+}> {
   if (!attachments || attachments.length === 0) {
-    return { content: userPrompt, hasRichBinaryParts: false };
+    return { content: userPrompt, hasRichBinaryParts: false, hasVisionImageParts: false };
   }
 
   const parts: ChatCompletionContentPart[] = [];
   let hasRichBinaryParts = false;
+  let hasVisionImageParts = false;
+  const allowVisionImages =
+    degradeMode !== 'text_only' &&
+    (degradeMode === 'native' || VISION_CAPABLE_MODEL_RE.test(modelId));
 
   for (const att of attachments) {
     const mime = (att.mimeType || 'application/octet-stream').toLowerCase();
     const b64 = att.buffer.toString('base64');
 
-    if (mime.startsWith('image/')) {
+    if (mime.startsWith('image/') && degradeMode !== 'text_only') {
+      hasVisionImageParts = true;
       parts.push({
         type: 'image_url',
         image_url: {
@@ -78,7 +251,7 @@ function buildUserContent(
     }
 
     if (
-      !degradeBinaryToText &&
+      degradeMode === 'native' &&
       (mime === 'audio/wav' ||
         mime === 'audio/x-wav' ||
         mime === 'audio/wave' ||
@@ -97,7 +270,7 @@ function buildUserContent(
       continue;
     }
 
-    if (!degradeBinaryToText && mime === 'application/pdf') {
+    if (degradeMode === 'native' && mime === 'application/pdf') {
       hasRichBinaryParts = true;
       parts.push({
         type: 'file',
@@ -109,9 +282,23 @@ function buildUserContent(
       continue;
     }
 
+    if (degradeMode === 'vision_images_and_text' && mime === 'application/pdf' && allowVisionImages) {
+      const pageUrls = await renderPdfPagesToJpegDataUrls(att.buffer, 6);
+      for (const url of pageUrls) {
+        hasVisionImageParts = true;
+        parts.push({
+          type: 'image_url',
+          image_url: {
+            url,
+            detail: 'high',
+          },
+        });
+      }
+    }
+
     parts.push({
       type: 'text',
-      text: formatBinaryAttachmentDescriptor(att, b64),
+      text: await formatBinaryAttachmentDescriptor(att, b64),
     });
   }
 
@@ -120,7 +307,15 @@ function buildUserContent(
     text: userPrompt,
   });
 
-  return { content: parts, hasRichBinaryParts };
+  if (degradeMode === 'text_only') {
+    const joined = parts
+      .filter((p): p is Extract<ChatCompletionContentPart, { type: 'text' }> => p.type === 'text')
+      .map((p) => p.text)
+      .join('\n\n');
+    return { content: joined, hasRichBinaryParts: false, hasVisionImageParts: false };
+  }
+
+  return { content: parts, hasRichBinaryParts, hasVisionImageParts };
 }
 
 function getErrorStatus(err: unknown): number | undefined {
@@ -152,9 +347,13 @@ function isUnsupportedBinaryPartError(err: unknown): boolean {
   return (
     msg.includes('input_audio') ||
     msg.includes('file_data') ||
+    msg.includes('image_url') ||
+    msg.includes('multimodal') ||
+    msg.includes('vision') ||
     msg.includes('invalid_value') ||
     msg.includes('unsupported content') ||
     msg.includes('unknown variant') ||
+    msg.includes('expected string') ||
     msg.includes('content part')
   );
 }
@@ -213,12 +412,26 @@ export class OpenAICompatibleProviderAdapter {
     const schemaName = sanitizeSchemaName(input.schemaName);
     const schemaInstructionSuffix = `\n\nRespond ONLY with a valid JSON object conforming strictly to this JSON Schema:\n${JSON.stringify(jsonSchema)}`;
 
-    const runThreeTier = async (degradeBinaryToText: boolean): Promise<T> => {
-      const { content: userContent, hasRichBinaryParts } = buildUserContent(
-        input.userPrompt,
-        input.attachments,
-        degradeBinaryToText,
-      );
+    const nextDegradeStep = (
+      mode: BinaryDegradeMode,
+      hasRichBinaryParts: boolean,
+      hasVisionImageParts: boolean,
+    ): BinaryDegradeMode | null => {
+      if (mode === 'native' && hasRichBinaryParts) {
+        return VISION_CAPABLE_MODEL_RE.test(cleanModel) ? 'vision_images_and_text' : 'text_only';
+      }
+      if (mode === 'vision_images_and_text' && hasVisionImageParts) {
+        return 'text_only';
+      }
+      if (mode === 'native' && hasVisionImageParts && !VISION_CAPABLE_MODEL_RE.test(cleanModel)) {
+        return 'text_only';
+      }
+      return null;
+    };
+
+    const runThreeTier = async (degradeMode: BinaryDegradeMode): Promise<T> => {
+      const { content: userContent, hasRichBinaryParts, hasVisionImageParts } =
+        await buildUserContent(input.userPrompt, input.attachments, degradeMode, cleanModel);
 
       const tier1Messages: ChatCompletionMessageParam[] = [
         ...(input.systemInstruction.trim()
@@ -261,8 +474,11 @@ export class OpenAICompatibleProviderAdapter {
         }
         lastErr = new Error('Tier 1 json_schema returned empty content.');
       } catch (err1) {
-        if (!degradeBinaryToText && hasRichBinaryParts && isUnsupportedBinaryPartError(err1)) {
-          return runThreeTier(true);
+        const fallbackMode = isUnsupportedBinaryPartError(err1)
+          ? nextDegradeStep(degradeMode, hasRichBinaryParts, hasVisionImageParts)
+          : null;
+        if (fallbackMode) {
+          return runThreeTier(fallbackMode);
         }
         if (!shouldFallbackStructuredTier(err1)) {
           throw err1;
@@ -289,8 +505,11 @@ export class OpenAICompatibleProviderAdapter {
         }
         lastErr = new Error('Tier 2 json_object returned empty content.');
       } catch (err2) {
-        if (!degradeBinaryToText && hasRichBinaryParts && isUnsupportedBinaryPartError(err2)) {
-          return runThreeTier(true);
+        const fallbackMode = isUnsupportedBinaryPartError(err2)
+          ? nextDegradeStep(degradeMode, hasRichBinaryParts, hasVisionImageParts)
+          : null;
+        if (fallbackMode) {
+          return runThreeTier(fallbackMode);
         }
         if (!shouldFallbackStructuredTier(err2)) {
           throw err2;
@@ -312,14 +531,17 @@ export class OpenAICompatibleProviderAdapter {
         const parsed3 = extractJsonPayload(raw3);
         return input.outputSchema.parse(parsed3);
       } catch (err3) {
-        if (!degradeBinaryToText && hasRichBinaryParts && shouldFallbackStructuredTier(err3)) {
-          return runThreeTier(true);
+        const fallbackMode = shouldFallbackStructuredTier(err3)
+          ? nextDegradeStep(degradeMode, hasRichBinaryParts, hasVisionImageParts)
+          : null;
+        if (fallbackMode) {
+          return runThreeTier(fallbackMode);
         }
         throw err3 ?? lastErr;
       }
     };
 
-    return runThreeTier(false);
+    return runThreeTier('native');
   }
 
   async embedTexts(modelId: string, texts: string[]): Promise<number[][]> {

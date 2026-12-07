@@ -156,7 +156,7 @@ export interface HostSetupService {
   setupHost(
     hostId: SupportedPluginHostId,
     serverOrigin: string,
-    opts?: { autoInstallCli?: boolean },
+    opts?: { autoInstallCli?: boolean; activateInRouter?: boolean },
   ): Promise<HostSetupResponse>;
   loginHost(
     hostId: SupportedPluginHostId,
@@ -296,6 +296,12 @@ export function createHostSetupService(
 
   const activeSessions = new Map<SupportedPluginHostId, ActiveLoginProcess>();
 
+  const isCloudAiStudio = Boolean(
+    envSource.K_SERVICE?.trim() ||
+      envSource.CLOUD_RUN_TIMEOUT_SECONDS?.trim() ||
+      envSource.NGINX_PORT?.trim(),
+  );
+
   function buildChildEnv(): NodeJS.ProcessEnv {
     const basePath = envSource.PATH || process.env.PATH || '';
     const childEnv: NodeJS.ProcessEnv = {
@@ -434,7 +440,9 @@ export function createHostSetupService(
       return {
         installed: false,
         loggedIn: false,
-        detail: '尚未检测到本机 Claude Code CLI，可一键自动安装或使用 Anthropic 密钥直接连接。',
+        detail: isCloudAiStudio
+          ? '云端 AI Studio 容器未预装本机 Claude Code CLI；你可以直接使用内置 Gemini 引擎，或输入 Anthropic 密钥直连。'
+          : '尚未检测到本机 Claude Code CLI，可一键自动安装或使用 Anthropic 密钥直接连接。',
       };
     }
 
@@ -442,25 +450,42 @@ export function createHostSetupService(
       timeoutMs: 4_000,
       env: childEnv,
     });
-    const combined = `${auth.stdout}\n${auth.stderr}`.toLowerCase();
-    const loggedIn =
-      auth.ok &&
-      !/not logged in|unauthenticated|logged out|login required|false/.test(
-        combined,
-      ) &&
-      (combined.includes('logged') ||
-        combined.includes('authenticated') ||
-        combined.includes('claude') ||
-        combined.includes('account') ||
-        combined.includes('active') ||
-        combined.includes('true'));
+    const trimmedStdout = auth.stdout.trim();
+    let loggedIn = false;
+    if (trimmedStdout.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmedStdout) as {
+          loggedIn?: unknown;
+          authenticated?: unknown;
+        };
+        if (typeof parsed.loggedIn === 'boolean') {
+          loggedIn = parsed.loggedIn;
+        } else if (typeof parsed.authenticated === 'boolean') {
+          loggedIn = parsed.authenticated;
+        }
+      } catch {
+        loggedIn = false;
+      }
+    } else {
+      const combined = `${auth.stdout}\n${auth.stderr}`.toLowerCase();
+      loggedIn =
+        auth.ok &&
+        !/not logged in|unauthenticated|logged out|login required|"loggedin"\s*:\s*false/.test(
+          combined,
+        ) &&
+        (combined.includes('logged') ||
+          combined.includes('authenticated') ||
+          combined.includes('claude') ||
+          combined.includes('account') ||
+          combined.includes('active'));
+    }
 
     return {
       installed: true,
       loggedIn,
       detail: loggedIn
         ? 'Claude Code 账号已登录，可直接协同调用工作区。'
-        : 'Claude Code 已安装，点击下方按钮即可在页面内登录账号。',
+        : 'Claude Code 已安装，点击下方按钮即可在页面内登录账号或使用密钥直连。',
     };
   }
 
@@ -476,7 +501,9 @@ export function createHostSetupService(
       return {
         installed: false,
         loggedIn: false,
-        detail: '尚未检测到本机 Codex CLI，可点击一键安装或直接粘贴 OpenAI 密钥登录。',
+        detail: isCloudAiStudio
+          ? '云端 AI Studio 容器未预装本机 Codex CLI；你可以直接使用内置 Gemini 引擎，或粘贴 OpenAI 密钥直连。'
+          : '尚未检测到本机 Codex CLI，可点击一键安装或直接粘贴 OpenAI 密钥登录。',
       };
     }
     const combined = `${res.stdout}\n${res.stderr}`.trim();
@@ -509,7 +536,9 @@ export function createHostSetupService(
             ? 'Google Antigravity 账号已通过官方 ACP 连接就绪。'
             : agyStatus.installed
               ? '已检测到 Antigravity CLI，点击下方按钮登录账号。'
-              : '尚未检测到本机 Antigravity (`agy`) 客户端。',
+              : isCloudAiStudio
+                ? '云端 AI Studio 容器未预装本机 Antigravity 客户端；当前已自动启用内置 Gemini 引擎。'
+                : '尚未检测到本机 Antigravity (`agy`) 客户端。',
         };
       }
     }
@@ -523,7 +552,9 @@ export function createHostSetupService(
       return {
         installed: false,
         loggedIn: false,
-        detail: '尚未检测到本机 Antigravity (`agy`) 客户端。',
+        detail: isCloudAiStudio
+          ? '云端 AI Studio 容器未预装本机 Antigravity 客户端；当前已自动启用内置 Gemini 引擎。'
+          : '尚未检测到本机 Antigravity (`agy`) 客户端。',
       };
     }
     const help = await execRunner(bin, ['acp', '--help'], {
@@ -544,30 +575,169 @@ export function createHostSetupService(
   ): Promise<void> {
     if (!options.modelRouter) return;
     try {
+      const childEnv = buildChildEnv();
+      const onboarding = await options.modelRouter
+        .getOnboardingStatus()
+        .catch(() => null);
+      const providers = onboarding?.providers ?? [];
+
+      const ensureCompanionGeminiSlots = async () => {
+        if (!options.modelRouter) return;
+        const latest = await options.modelRouter
+          .getOnboardingStatus()
+          .catch(() => null);
+        const hasServerGemini = Boolean(
+          latest?.envDetected?.geminiApiKey || envSource.GEMINI_API_KEY?.trim(),
+        );
+        if (!hasServerGemini) return;
+        const bindSlots: Partial<
+          Record<'multimodal_ingest' | 'embedding', string>
+        > = {};
+        if (!latest?.slots?.multimodal_ingest?.configured) {
+          bindSlots.multimodal_ingest = 'gemini-4-hydrogen';
+        }
+        if (!latest?.slots?.embedding?.configured) {
+          bindSlots.embedding = 'gemini-embedding-2';
+        }
+        if (Object.keys(bindSlots).length > 0) {
+          await options.modelRouter.upsertProviderProfile({
+            id: 'prov-aistudio-builtin-gemini',
+            kind: 'gemini_api',
+            label: 'AI Studio Built-in Gemini',
+            defaultModel: 'gemini-4-hydrogen',
+            enabled: true,
+            bindSlots,
+          });
+        }
+      };
+
       if (hostId === 'codex') {
-        await options.modelRouter.upsertProviderProfile({
-          id: 'prov-host-codex',
-          kind: 'codex_cli',
-          label: 'OpenAI Codex CLI',
-          defaultModel: 'gpt-5-codex',
-          enabled: true,
-          bindSlots: {
-            fast_extract: 'gpt-5-codex',
-            deep_reasoning: 'gpt-5-codex',
-          },
-        });
+        const cli = await probeCodexCli(childEnv);
+        if (cli.loggedIn) {
+          await options.modelRouter.upsertProviderProfile({
+            id: 'prov-host-codex',
+            kind: 'codex_cli',
+            label: 'OpenAI Codex CLI',
+            defaultModel: 'default',
+            enabled: true,
+            bindSlots: {
+              fast_extract: 'default',
+              deep_reasoning: 'default',
+            },
+          });
+          await ensureCompanionGeminiSlots();
+          return;
+        }
+        const codexKeyProv = providers.find(
+          (p) =>
+            p.enabled &&
+            (p.id === 'prov-host-codex-key' ||
+              (p.kind === 'openai_compatible' &&
+                Boolean(p.hasApiKey) &&
+                /openai\.com/i.test(p.baseUrl ?? ''))),
+        );
+        if (codexKeyProv) {
+          const modelId = codexKeyProv.defaultModel || 'gpt-4o';
+          await options.modelRouter.updateSlotBindings({
+            bindings: [
+              { slot: 'fast_extract', providerId: codexKeyProv.id, modelId },
+              { slot: 'deep_reasoning', providerId: codexKeyProv.id, modelId },
+            ],
+          });
+          await ensureCompanionGeminiSlots();
+        }
       } else if (hostId === 'antigravity') {
-        await options.modelRouter.upsertProviderProfile({
-          id: 'prov-host-agy',
-          kind: 'antigravity_acp',
-          label: 'Google Antigravity (ACP)',
-          defaultModel: 'gemini-3.5-pro',
-          enabled: true,
-          bindSlots: {
-            fast_extract: 'gemini-3.5-pro',
-            deep_reasoning: 'gemini-3.5-pro',
-          },
-        });
+        const cli = await probeAntigravityCli(childEnv);
+        if (cli.installed && cli.loggedIn) {
+          await options.modelRouter.upsertProviderProfile({
+            id: 'prov-host-agy',
+            kind: 'antigravity_acp',
+            label: 'Google Antigravity (ACP)',
+            defaultModel: 'gemini-4-hydrogen',
+            enabled: true,
+            bindSlots: {
+              fast_extract: 'gemini-4-hydrogen',
+              deep_reasoning: 'gemini-4-hydrogen',
+            },
+          });
+          await ensureCompanionGeminiSlots();
+          return;
+        }
+        const existingAgyGemini = providers.find(
+          (p) => p.enabled && p.id === 'prov-host-agy-gemini',
+        );
+        const hasGeminiKey = Boolean(
+          existingAgyGemini?.hasApiKey ||
+            onboarding?.envDetected?.geminiApiKey ||
+            envSource.GEMINI_API_KEY?.trim(),
+        );
+        if (hasGeminiKey) {
+          const deepModel = existingAgyGemini?.defaultModel || 'gemini-4-hydrogen';
+          await options.modelRouter.upsertProviderProfile({
+            id: 'prov-host-agy-gemini',
+            kind: 'gemini_api',
+            label: 'Google Antigravity (Gemini)',
+            defaultModel: deepModel,
+            enabled: true,
+            bindSlots: {
+              multimodal_ingest: deepModel,
+              fast_extract: 'gemini-3.1-flash-lite',
+              deep_reasoning: deepModel,
+              embedding: 'gemini-embedding-2',
+            },
+          });
+          return;
+        }
+        if (onboarding?.envDetected?.vertexAdc) {
+          await options.modelRouter.upsertProviderProfile({
+            id: 'prov-host-agy-gemini',
+            kind: 'vertex_adc',
+            label: 'Google Antigravity (Vertex AI)',
+            defaultModel: 'gemini-4-hydrogen',
+            enabled: true,
+            bindSlots: {
+              multimodal_ingest: 'gemini-4-hydrogen',
+              fast_extract: 'gemini-3.1-flash-lite',
+              deep_reasoning: 'gemini-4-hydrogen',
+              embedding: 'gemini-embedding-2',
+            },
+          });
+        }
+      } else if (hostId === 'claude_code') {
+        const claudeProv = providers.find(
+          (p) =>
+            p.enabled &&
+            (p.id === 'prov-host-claude' ||
+              (/anthropic|claude/i.test(p.label) && Boolean(p.hasApiKey))),
+        );
+        if (claudeProv) {
+          const modelId = claudeProv.defaultModel || 'claude-sonnet-4-20250514';
+          await options.modelRouter.updateSlotBindings({
+            bindings: [
+              { slot: 'fast_extract', providerId: claudeProv.id, modelId },
+              { slot: 'deep_reasoning', providerId: claudeProv.id, modelId },
+            ],
+          });
+          await ensureCompanionGeminiSlots();
+        }
+      } else if (hostId === 'deepseek_harness') {
+        const dsProv = providers.find(
+          (p) =>
+            p.enabled &&
+            (p.id === 'prov-host-deepseek' ||
+              /deepseek/i.test(p.label) ||
+              /deepseek\.com/i.test(p.baseUrl ?? '')),
+        );
+        if (dsProv && dsProv.hasApiKey) {
+          const modelId = dsProv.defaultModel || 'deepseek-chat';
+          await options.modelRouter.updateSlotBindings({
+            bindings: [
+              { slot: 'fast_extract', providerId: dsProv.id, modelId },
+              { slot: 'deep_reasoning', providerId: dsProv.id, modelId },
+            ],
+          });
+          await ensureCompanionGeminiSlots();
+        }
       }
     } catch {
       // Non-fatal if router slot validation skips
@@ -584,10 +754,16 @@ export function createHostSetupService(
       ? await options.modelRouter.getOnboardingStatus().catch(() => null)
       : null;
     const providers = onboarding?.providers ?? [];
+    const primarySlotProviderIds = [
+      onboarding?.slots?.deep_reasoning?.providerId,
+      onboarding?.slots?.fast_extract?.providerId,
+    ].filter((v): v is string => Boolean(v));
     const activeProviderIds = new Set(
-      Object.values(onboarding?.slots ?? {})
-        .map((s) => s?.providerId)
-        .filter((v): v is string => Boolean(v)),
+      primarySlotProviderIds.length > 0
+        ? primarySlotProviderIds
+        : Object.values(onboarding?.slots ?? {})
+            .map((s) => s?.providerId)
+            .filter((v): v is string => Boolean(v)),
     );
 
     const sessionSnap = getSessionSnapshot(spec.id);
@@ -606,18 +782,24 @@ export function createHostSetupService(
       const hasKeyFallback = Boolean(
         codexProvider && codexProvider.kind === 'openai_compatible' && codexProvider.hasApiKey,
       );
-      const boundInRouter = Boolean(
+      let boundInRouter = Boolean(
         codexProvider && activeProviderIds.has(codexProvider.id),
       );
       const loggedIn = cli.loggedIn || hasKeyFallback;
       const ready = pluginConfigured && loggedIn;
 
       if (cli.loggedIn && sessionSnap?.active) {
+        if (!boundInRouter) {
+          await autoBindInRouterIfEligible('codex');
+          boundInRouter = true;
+        }
         clearSession('codex');
       }
 
       const statusLabel = ready
-        ? '已就绪 · 账号已连接'
+        ? boundInRouter
+          ? '已就绪 · 当前引擎'
+          : '已就绪 · 账号已连接'
         : pluginConfigured
           ? '已部署 · 待登录账号'
           : '点击一键部署';
@@ -643,7 +825,7 @@ export function createHostSetupService(
         apiKeyLabel: 'OpenAI API Key（可选免终端直连）',
         apiKeyPlaceholder: 'sk-proj-...',
         apiKeyPortalUrl: 'https://platform.openai.com/api-keys',
-        defaultModel: 'gpt-5-codex',
+        defaultModel: 'default',
         fallbackInstallCommand: 'npm install -g @openai/codex && codex login',
         fallbackLoginCommand: 'codex login',
         configPath: spec.configPath,
@@ -654,13 +836,26 @@ export function createHostSetupService(
 
     if (spec.id === 'antigravity') {
       const cli = await probeAntigravityCli(childEnv);
+      const builtInGeminiAvailable = Boolean(
+        onboarding?.envDetected?.geminiApiKey ||
+          envSource.GEMINI_API_KEY?.trim() ||
+          onboarding?.envDetected?.vertexAdc,
+      );
       const agyProvider = providers.find(
         (p) => p.enabled && p.kind === 'antigravity_acp',
       );
-      const boundInRouter = Boolean(
-        agyProvider && activeProviderIds.has(agyProvider.id),
+      const agyGeminiProvider = providers.find(
+        (p) =>
+          p.enabled &&
+          p.id === 'prov-host-agy-gemini' &&
+          (p.hasApiKey || builtInGeminiAvailable),
       );
-      const loggedIn = cli.loggedIn;
+      const hasGeminiEngine = Boolean(agyGeminiProvider);
+      const boundInRouter = Boolean(
+        (agyProvider && activeProviderIds.has(agyProvider.id)) ||
+          (agyGeminiProvider && activeProviderIds.has(agyGeminiProvider.id)),
+      );
+      const loggedIn = cli.loggedIn || hasGeminiEngine;
       const ready = pluginConfigured && loggedIn;
 
       if (loggedIn && sessionSnap?.active) {
@@ -668,33 +863,46 @@ export function createHostSetupService(
       }
 
       const statusLabel = ready
-        ? '已就绪 · ACP 已连接'
+        ? boundInRouter
+          ? '已就绪 · 当前引擎'
+          : '已就绪 · Antigravity 已连接'
         : pluginConfigured
-          ? cli.installed
-            ? '已部署 · 待登录账号'
-            : '插件已就绪 · 待安装客户端'
+          ? builtInGeminiAvailable
+            ? '插件已就绪 · 可一键启用'
+            : cli.installed
+              ? '已部署 · 待登录账号'
+              : '插件已就绪 · 待连接密钥或客户端'
           : '点击一键部署';
+
+      const detailMessage =
+        hasGeminiEngine && !cli.loggedIn
+          ? agyGeminiProvider?.hasApiKey
+            ? '已通过 Google Gemini 密钥直连，并自动部署好 Antigravity MCP 与研究技能。'
+            : '已自动部署 Antigravity MCP 与研究技能，并启用内置 Gemini 深度推理引擎。'
+          : !cli.installed && builtInGeminiAvailable
+            ? '点击下方一键按钮即可自动部署 Antigravity 配置并启用 Google Gemini 引擎（无需安装本机客户端）。'
+            : cli.detail;
 
       return {
         id: 'antigravity',
         name: 'Google Antigravity',
         shortName: 'Antigravity',
         accountProviderName: 'Google Antigravity',
-        tagline: '自动写入 Antigravity MCP 与研究技能，通过官方 ACP 协议安全连接账号',
+        tagline: '一键写入 Antigravity MCP 与研究技能，支持内置 Gemini、API Key 或官方 ACP 直连',
         pluginConfigured,
         cliInstalled: cli.installed,
         loggedIn,
         boundInRouter,
         ready,
         statusLabel,
-        detailMessage: cli.detail,
+        detailMessage,
         supportsAutoCliInstall: false,
         supportsBrowserLogin: true,
-        supportsApiKeyLogin: false,
-        apiKeyLabel: '',
-        apiKeyPlaceholder: '',
-        apiKeyPortalUrl: 'https://idx.google.com/',
-        defaultModel: 'gemini-3.5-pro',
+        supportsApiKeyLogin: true,
+        apiKeyLabel: 'Google Gemini API Key（可选免客户端直连）',
+        apiKeyPlaceholder: 'AIzaSy...',
+        apiKeyPortalUrl: 'https://aistudio.google.com/apikey',
+        defaultModel: agyGeminiProvider?.defaultModel || 'gemini-4-hydrogen',
         fallbackInstallCommand: 'agy acp --login',
         fallbackLoginCommand: 'agy acp --login',
         configPath: spec.configPath,
@@ -723,7 +931,9 @@ export function createHostSetupService(
       }
 
       const statusLabel = ready
-        ? '已就绪 · Claude 已连接'
+        ? boundInRouter
+          ? '已就绪 · 当前引擎'
+          : '已就绪 · Claude 已连接'
         : pluginConfigured
           ? '已部署 · 待登录账号'
           : '点击一键部署';
@@ -749,7 +959,7 @@ export function createHostSetupService(
         apiKeyLabel: 'Anthropic API Key（可选直接登录）',
         apiKeyPlaceholder: 'sk-ant-...',
         apiKeyPortalUrl: 'https://console.anthropic.com/settings/keys',
-        defaultModel: 'claude-sonnet-4-20250514',
+        defaultModel: claudeProvider?.defaultModel || 'claude-sonnet-4-20250514',
         fallbackInstallCommand:
           'npm install -g @anthropic-ai/claude-code && claude auth login',
         fallbackLoginCommand: 'claude auth login',
@@ -785,7 +995,9 @@ export function createHostSetupService(
       boundInRouter,
       ready,
       statusLabel: ready
-        ? '已就绪 · DeepSeek 已连接'
+        ? boundInRouter
+          ? '已就绪 · 当前引擎'
+          : '已就绪 · DeepSeek 已连接'
         : pluginConfigured
           ? '已部署 · 待绑定账号'
           : '点击一键部署',
@@ -842,7 +1054,10 @@ export function createHostSetupService(
       let child: ChildProcess;
       try {
         child = spawnFn(bin, chosenArgs, {
-          env: childEnv,
+          env: {
+            ...childEnv,
+            BROWSER: 'true',
+          },
           stdio: ['pipe', 'pipe', 'pipe'],
         });
       } catch (err) {
@@ -917,22 +1132,29 @@ export function createHostSetupService(
     },
 
     async getHostsStatus(serverOrigin: string): Promise<HostsStatusResponse> {
+      const ppConfigured = envSource.FIELDNOTES_PP_STRUCTURE_URL?.trim() || null;
       const guide = buildPluginInstallGuide({
         serverOrigin,
         repoRoot,
         nodeExecPath: process.execPath,
-        ppStructureUrl: envSource.FIELDNOTES_PP_STRUCTURE_URL?.trim() || null,
+        ppStructureUrl: ppConfigured,
       });
 
-      const hosts = await Promise.all(
-        guide.hosts.map((spec) => buildHostState(spec)),
-      );
+      const [hosts, onboarding] = await Promise.all([
+        Promise.all(guide.hosts.map((spec) => buildHostState(spec))),
+        options.modelRouter
+          ? options.modelRouter.getOnboardingStatus().catch(() => null)
+          : Promise.resolve(null),
+      ]);
 
       return {
         serverOrigin: guide.serverOrigin,
         mcpEndpointUrl: guide.mcpEndpointUrl,
         ppStructureUrl:
           guide.ppStructureConfiguredUrl ?? guide.ppStructureDefaultUrl,
+        ppStructureConfigured: Boolean(ppConfigured),
+        runtimeEnvironment: isCloudAiStudio ? 'cloud_aistudio' : 'local',
+        builtInGeminiReady: Boolean(onboarding?.envDetected?.geminiApiKey),
         hosts,
       };
     },
@@ -957,7 +1179,7 @@ export function createHostSetupService(
     async setupHost(
       hostId: SupportedPluginHostId,
       serverOrigin: string,
-      opts?: { autoInstallCli?: boolean },
+      opts?: { autoInstallCli?: boolean; activateInRouter?: boolean },
     ): Promise<HostSetupResponse> {
       await fs.mkdir(scratchDir, { recursive: true, mode: 0o700 }).catch(() => undefined);
       const spec = await deployPluginFiles(hostId, serverOrigin);
@@ -990,7 +1212,18 @@ export function createHostSetupService(
       }
 
       const stateAfter = await buildHostState(spec);
-      if (stateAfter.loggedIn) {
+      if (opts?.activateInRouter === true) {
+        await autoBindInRouterIfEligible(hostId);
+      } else if (opts?.activateInRouter === false) {
+        if (stateAfter.loggedIn && options.modelRouter) {
+          const onboarding = await options.modelRouter
+            .getOnboardingStatus()
+            .catch(() => null);
+          if (!onboarding?.configured) {
+            await autoBindInRouterIfEligible(hostId);
+          }
+        }
+      } else if (stateAfter.loggedIn) {
         await autoBindInRouterIfEligible(hostId);
       }
       const finalState = await buildHostState(spec);
@@ -1018,7 +1251,9 @@ export function createHostSetupService(
         ok: true,
         fallbackRequired: false,
         message: finalState.ready
-          ? `${finalState.shortName} 已完成一键部署并连接账号。`
+          ? finalState.boundInRouter
+            ? `${finalState.shortName} 已完成一键部署并设为当前引擎。`
+            : `${finalState.shortName} 已完成一键部署并连接账号。`
           : `${finalState.shortName} 插件已自动部署完成，接下来在页面内登录账号即可使用。`,
         host: finalState,
       };
@@ -1120,6 +1355,7 @@ export function createHostSetupService(
               deep_reasoning: chosenModel,
             },
           });
+          await autoBindInRouterIfEligible('deepseek_harness');
 
           const hostState = await buildHostState(spec);
           return {
@@ -1129,6 +1365,53 @@ export function createHostSetupService(
               ? `DeepSeek 账号已连接并验证通过（${testRes.latencyMs}ms）。`
               : `已保存 DeepSeek 配置与插件（连通性提示：${testRes.message}）。`,
             host: hostState,
+          };
+        }
+
+        if (hostId === 'antigravity') {
+          const onboarding = await options.modelRouter
+            .getOnboardingStatus()
+            .catch(() => null);
+          const hasBuiltInGemini = Boolean(
+            onboarding?.envDetected?.geminiApiKey ||
+              envSource.GEMINI_API_KEY?.trim(),
+          );
+          if (!trimmedKey && !hasBuiltInGemini) {
+            return {
+              ok: false,
+              fallbackRequired: false,
+              message: '请输入 Google Gemini API Key (AIzaSy...)。',
+              host: await buildHostState(spec),
+            };
+          }
+          const chosenModel =
+            (req.modelId ?? '').trim() || 'gemini-4-hydrogen';
+          const testRes = await options.modelRouter.testProviderConnection({
+            kind: 'gemini_api',
+            apiKey: trimmedKey || undefined,
+            modelId: chosenModel,
+          });
+          await options.modelRouter.upsertProviderProfile({
+            id: 'prov-host-agy-gemini',
+            kind: 'gemini_api',
+            label: 'Google Antigravity (Gemini)',
+            apiKey: trimmedKey || undefined,
+            defaultModel: chosenModel,
+            enabled: true,
+            bindSlots: {
+              multimodal_ingest: chosenModel,
+              fast_extract: 'gemini-3.1-flash-lite',
+              deep_reasoning: chosenModel,
+              embedding: 'gemini-embedding-2',
+            },
+          });
+          return {
+            ok: true,
+            fallbackRequired: false,
+            message: testRes.ok
+              ? `Google Antigravity 已连接并设为当前引擎（${testRes.latencyMs}ms）。`
+              : 'Google Antigravity 插件与密钥配置已保存并启用。',
+            host: await buildHostState(spec),
           };
         }
 
@@ -1143,11 +1426,17 @@ export function createHostSetupService(
           }
           const chosenModel =
             (req.modelId ?? '').trim() || 'claude-sonnet-4-20250514';
+          const testRes = await options.modelRouter.testProviderConnection({
+            kind: 'openai_compatible',
+            baseUrl: 'https://api.anthropic.com/v1',
+            apiKey: trimmedKey,
+            modelId: chosenModel,
+          });
           await options.modelRouter.upsertProviderProfile({
             id: 'prov-host-claude',
             kind: 'openai_compatible',
             label: 'Anthropic Claude',
-            baseUrl: 'https://api.anthropic.com/v1/',
+            baseUrl: 'https://api.anthropic.com/v1',
             apiKey: trimmedKey,
             defaultModel: chosenModel,
             enabled: true,
@@ -1156,11 +1445,14 @@ export function createHostSetupService(
               deep_reasoning: chosenModel,
             },
           });
+          await autoBindInRouterIfEligible('claude_code');
 
           return {
             ok: true,
             fallbackRequired: false,
-            message: 'Claude 账号密钥已绑定，且 Claude Code 插件已自动部署就绪。',
+            message: testRes.ok
+              ? `Claude 账号密钥已验证并连接（${testRes.latencyMs}ms），Claude Code 插件已自动部署就绪。`
+              : 'Claude 账号密钥已绑定，且 Claude Code 插件已自动部署就绪。',
             host: await buildHostState(spec),
           };
         }
@@ -1195,10 +1487,12 @@ export function createHostSetupService(
             defaultModel: chosenModel,
             enabled: true,
             bindSlots: {
+              multimodal_ingest: chosenModel,
               fast_extract: chosenModel,
               deep_reasoning: chosenModel,
             },
           });
+          await autoBindInRouterIfEligible('codex');
 
           const afterCli = await probeCodexCli(childEnv);
           if (afterCli.loggedIn) {
@@ -1221,12 +1515,43 @@ export function createHostSetupService(
         return {
           ok: true,
           fallbackRequired: false,
-          message: `${preState.shortName} 账号已处于登录就绪状态。`,
+          message: `${preState.shortName} 已就绪并设为当前引擎。`,
           host: await buildHostState(spec),
         };
       }
 
       if (!preState.cliInstalled) {
+        if (hostId === 'antigravity' && options.modelRouter) {
+          const onboarding = await options.modelRouter
+            .getOnboardingStatus()
+            .catch(() => null);
+          const canUseBuiltInGemini = Boolean(
+            onboarding?.envDetected?.geminiApiKey ||
+              envSource.GEMINI_API_KEY?.trim() ||
+              onboarding?.envDetected?.vertexAdc,
+          );
+          if (canUseBuiltInGemini) {
+            await autoBindInRouterIfEligible('antigravity');
+            const boundState = await buildHostState(spec);
+            if (boundState.ready) {
+              return {
+                ok: true,
+                fallbackRequired: false,
+                message:
+                  'Google Antigravity 插件已一键部署，并已自动连接内置 Gemini 深度推理引擎！',
+                host: boundState,
+              };
+            }
+          }
+          return {
+            ok: false,
+            fallbackRequired: true,
+            message:
+              '尚未检测到本机 Antigravity 客户端；你可以直接在下方输入 Google Gemini API Key 一键直连，或在终端运行安装命令。',
+            host: preState,
+          };
+        }
+
         return {
           ok: false,
           fallbackRequired: true,

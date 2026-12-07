@@ -67,7 +67,7 @@ const SLOT_META: Record<
     enTitle: 'Multimodal Slicing',
     description: '阶段 01 原生 PDF、音频、照片与视频切片解析',
     enDescription: 'Stage 01 native PDF, audio, photo & video slice parsing',
-    suggestedModel: 'gemini-3.5-flash-lite',
+    suggestedModel: 'gemini-3.1-flash-lite',
   },
   fast_extract: {
     title: '快速抽取',
@@ -75,7 +75,7 @@ const SLOT_META: Record<
     enTitle: 'Fast Extraction',
     description: '混合范围筛选、基础实体抽取与图谱整理',
     enDescription: 'Hybrid scope filtering, entity extraction & graph curation',
-    suggestedModel: 'gemini-3.5-flash-lite',
+    suggestedModel: 'gemini-3.1-flash-lite',
   },
   deep_reasoning: {
     title: '深度推理',
@@ -83,7 +83,7 @@ const SLOT_META: Record<
     enTitle: 'Deep Reasoning',
     description: '阶段 02 三视角本体归纳、张力识别与证据综合',
     enDescription: 'Stage 02 3-lens ontology induction, tensions & synthesis',
-    suggestedModel: 'gemini-3.5-flash-lite',
+    suggestedModel: 'gemini-4-hydrogen',
   },
   embedding: {
     title: '向量嵌入 (768d)',
@@ -91,7 +91,7 @@ const SLOT_META: Record<
     enTitle: 'Vector Embedding (768d)',
     description: '跨模态共指消解与向量相似度检索',
     enDescription: 'Cross-modal coreference resolution & vector retrieval',
-    suggestedModel: 'gemini-embedding-001',
+    suggestedModel: 'gemini-embedding-2',
   },
 };
 
@@ -174,9 +174,9 @@ export function SidekickModelSetupCard({
 
   // Google AI Studio & Vertex ADC form state
   const [geminiApiKey, setGeminiApiKey] = useState('');
-  const [geminiChatModel, setGeminiChatModel] = useState('gemini-3.5-flash-lite');
-  const [geminiDeepModel, setGeminiDeepModel] = useState('gemini-3.5-flash-lite');
-  const [geminiEmbedModel, setGeminiEmbedModel] = useState('gemini-embedding-001');
+  const [geminiChatModel, setGeminiChatModel] = useState('gemini-3.1-flash-lite');
+  const [geminiDeepModel, setGeminiDeepModel] = useState('gemini-4-hydrogen');
+  const [geminiEmbedModel, setGeminiEmbedModel] = useState('gemini-embedding-2');
   const [vertexProject, setVertexProject] = useState('');
   const [vertexLocation, setVertexLocation] = useState('us-central1');
   const [vertexCredentialsJson, setVertexCredentialsJson] = useState('');
@@ -186,7 +186,7 @@ export function SidekickModelSetupCard({
     modelStatus?.codexCli ?? DEFAULT_CODEX_STATUS,
   );
   const [checkingCodex, setCheckingCodex] = useState(false);
-  const [codexModel, setCodexModel] = useState('gpt-5-codex');
+  const [codexModel, setCodexModel] = useState('default');
   const [codexBindFast, setCodexBindFast] = useState(true);
   const [codexBindDeep, setCodexBindDeep] = useState(true);
 
@@ -195,7 +195,7 @@ export function SidekickModelSetupCard({
     modelStatus?.antigravityAcp ?? DEFAULT_AGY_STATUS,
   );
   const [checkingAgy, setCheckingAgy] = useState(false);
-  const [agyModel, setAgyModel] = useState('gemini-3.5-pro');
+  const [agyModel, setAgyModel] = useState('gemini-4-hydrogen');
   const [agyBindFast, setAgyBindFast] = useState(true);
   const [agyBindDeep, setAgyBindDeep] = useState(true);
 
@@ -249,6 +249,14 @@ export function SidekickModelSetupCard({
     }
     if (modelStatus?.antigravityAcp) {
       setAgyStatus(modelStatus.antigravityAcp);
+    }
+    const fastSlot = modelStatus?.slots?.fast_extract;
+    const deepSlot = modelStatus?.slots?.deep_reasoning;
+    if (fastSlot?.providerKind === 'gemini_api' && fastSlot.modelId) {
+      setGeminiChatModel(fastSlot.modelId);
+    }
+    if (deepSlot?.providerKind === 'gemini_api' && deepSlot.modelId) {
+      setGeminiDeepModel(deepSlot.modelId);
     }
     setSlotDrafts(buildInitialSlotDrafts(modelStatus));
   }, [modelStatus]);
@@ -400,14 +408,17 @@ export function SidekickModelSetupCard({
         {
           kind: 'gemini_api',
           label: 'Google AI Studio (Gemini API)',
-          apiKey: geminiApiKey.trim() || undefined,
-          defaultModel: geminiChatModel.trim() || 'gemini-3.5-flash-lite',
+          apiKey:
+            modelStatus?.envDetected?.geminiApiKey
+              ? undefined
+              : geminiApiKey.trim() || undefined,
+          defaultModel: geminiChatModel.trim() || 'gemini-3.1-flash-lite',
           enabled: true,
           bindSlots: {
-            multimodal_ingest: geminiChatModel.trim() || 'gemini-3.5-flash-lite',
-            fast_extract: geminiChatModel.trim() || 'gemini-3.5-flash-lite',
-            deep_reasoning: geminiDeepModel.trim() || 'gemini-3.5-flash-lite',
-            embedding: geminiEmbedModel.trim() || 'gemini-embedding-001',
+            multimodal_ingest: geminiChatModel.trim() || 'gemini-3.1-flash-lite',
+            fast_extract: geminiChatModel.trim() || 'gemini-3.1-flash-lite',
+            deep_reasoning: geminiDeepModel.trim() || 'gemini-4-hydrogen',
+            embedding: geminiEmbedModel.trim() || 'gemini-embedding-2',
           },
         },
         'save-google',
@@ -417,7 +428,7 @@ export function SidekickModelSetupCard({
         {
           kind: 'vertex_adc',
           label: 'Google Cloud Vertex AI (ADC)',
-          defaultModel: geminiChatModel.trim() || 'gemini-3.5-flash-lite',
+          defaultModel: geminiChatModel.trim() || 'gemini-3.1-flash-lite',
           extraConfig: {
             project: vertexProject.trim() || undefined,
             location: vertexLocation.trim() || 'us-central1',
@@ -425,10 +436,10 @@ export function SidekickModelSetupCard({
           },
           enabled: true,
           bindSlots: {
-            multimodal_ingest: geminiChatModel.trim() || 'gemini-3.5-flash-lite',
-            fast_extract: geminiChatModel.trim() || 'gemini-3.5-flash-lite',
-            deep_reasoning: geminiDeepModel.trim() || 'gemini-3.5-flash-lite',
-            embedding: geminiEmbedModel.trim() || 'gemini-embedding-001',
+            multimodal_ingest: geminiChatModel.trim() || 'gemini-3.1-flash-lite',
+            fast_extract: geminiChatModel.trim() || 'gemini-3.1-flash-lite',
+            deep_reasoning: geminiDeepModel.trim() || 'gemini-4-hydrogen',
+            embedding: geminiEmbedModel.trim() || 'gemini-embedding-2',
           },
         },
         'save-vertex',
@@ -438,7 +449,7 @@ export function SidekickModelSetupCard({
 
   const handleSaveCodex = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanModel = codexModel.trim() || 'gpt-5-codex';
+    const cleanModel = codexModel.trim() || 'default';
     const bindSlots: Partial<Record<TaskModelSlot, string>> = {};
     if (codexBindFast) bindSlots.fast_extract = cleanModel;
     if (codexBindDeep) bindSlots.deep_reasoning = cleanModel;
@@ -456,7 +467,7 @@ export function SidekickModelSetupCard({
 
   const handleSaveAgy = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanModel = agyModel.trim() || 'gemini-3.5-pro';
+    const cleanModel = agyModel.trim() || 'gemini-4-hydrogen';
     const bindSlots: Partial<Record<TaskModelSlot, string>> = {};
     if (agyBindFast) bindSlots.fast_extract = cleanModel;
     if (agyBindDeep) bindSlots.deep_reasoning = cleanModel;
@@ -817,29 +828,33 @@ export function SidekickModelSetupCard({
           {googleMode === 'gemini_api' ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div className="sm:col-span-2">
-                <label
-                  htmlFor="fn-google-api-key"
-                  className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1"
-                >
-                  Google AI Studio API Key{' '}
-                  {modelStatus?.envDetected?.geminiApiKey
-                    ? isEn
-                      ? '(GEMINI_API_KEY detected in env)'
-                      : '（已检测到环境变量 GEMINI_API_KEY）'
-                    : ''}
-                </label>
-                <input
-                  id="fn-google-api-key"
-                  type="password"
-                  value={geminiApiKey}
-                  onChange={(e) => setGeminiApiKey(e.target.value)}
-                  placeholder={
-                    isEn
-                      ? 'AIzaSy... (Leave blank to use host GEMINI_API_KEY)'
-                      : 'AIzaSy...（留空则自动使用宿主环境变量 GEMINI_API_KEY）'
-                  }
-                  className="w-full h-8 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-2.5 text-[12px] text-[var(--ink)]"
-                />
+                {modelStatus?.envDetected?.geminiApiKey ? (
+                  <div className="h-8 rounded-xl border border-[var(--border)] bg-[var(--subtle)] px-2.5 flex items-center gap-1.5 text-[11.5px] text-[#16A34A] font-medium">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      {isEn
+                        ? 'Google AI Studio server key is active automatically (no key entry needed)'
+                        : 'Google AI Studio 服务端密钥已自动启用（无需手动填写 API Key）'}
+                    </span>
+                  </div>
+                ) : (
+                  <>
+                    <label
+                      htmlFor="fn-google-api-key"
+                      className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1"
+                    >
+                      Google AI Studio API Key
+                    </label>
+                    <input
+                      id="fn-google-api-key"
+                      type="password"
+                      value={geminiApiKey}
+                      onChange={(e) => setGeminiApiKey(e.target.value)}
+                      placeholder="AIzaSy..."
+                      className="w-full h-8 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-2.5 text-[12px] text-[var(--ink)]"
+                    />
+                  </>
+                )}
               </div>
               <div>
                 <label
@@ -966,12 +981,17 @@ export function SidekickModelSetupCard({
                   googleMode === 'gemini_api'
                     ? {
                         kind: 'gemini_api',
-                        apiKey: geminiApiKey.trim() || undefined,
-                        modelId: geminiChatModel.trim() || 'gemini-3.5-flash-lite',
+                        apiKey:
+                          modelStatus?.envDetected?.geminiApiKey
+                            ? undefined
+                            : geminiApiKey.trim() || undefined,
+                        modelId:
+                          geminiChatModel.trim() || 'gemini-3.1-flash-lite',
                       }
                     : {
                         kind: 'vertex_adc',
-                        modelId: geminiChatModel.trim() || 'gemini-3.5-flash-lite',
+                        modelId:
+                          geminiChatModel.trim() || 'gemini-3.1-flash-lite',
                         extraConfig: {
                           project: vertexProject.trim() || undefined,
                           location: vertexLocation.trim() || 'us-central1',

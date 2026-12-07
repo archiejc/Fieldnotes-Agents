@@ -43,6 +43,23 @@ async function ensureBackendReady(): Promise<string> {
     return activeMcpUrl;
   }
 
+  // If FIELDNOTES_URL was set to a proxied HTTPS URL (e.g., https://localhost:3000 or Cloud Run origin),
+  // probe the live local HTTP loopback server before ever spawning a duplicate embedded server.
+  let loopbackPort = 3000;
+  try {
+    const parsedUrl = new URL(DEFAULT_BASE_URL);
+    if (parsedUrl.port) {
+      loopbackPort = Number(parsedUrl.port);
+    }
+  } catch {
+    // keep 3000
+  }
+  const loopbackUrl = `http://127.0.0.1:${loopbackPort}`;
+  if (loopbackUrl !== DEFAULT_BASE_URL && (await isServerHealthy(loopbackUrl))) {
+    activeMcpUrl = `${loopbackUrl}/api/mcp`;
+    return activeMcpUrl;
+  }
+
   if (!AUTO_START) {
     throw new Error(
       `FieldNotes viewer is not reachable at ${DEFAULT_BASE_URL}. Start it with \`npm run dev\` or unset FIELDNOTES_AUTO_START=false.`,

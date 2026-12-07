@@ -507,6 +507,10 @@ export const StudioStateSchema = z.object({
   slices: z.array(DataSliceSchema),
   sourceFilterId: z.string().nullable(),
   curateModalityFilter: SourceModalitySchema.nullable(),
+  curateContentCategoryFilter: z
+    .enum(['text', 'image', 'table', 'formula', 'audio', 'video'])
+    .nullable()
+    .optional(),
   curateSignalFilterId: z.string().nullable(),
   activeSliceTheme: z.enum(['all', 'contradiction', 'mobility', 'hardware']),
   activeThemeSlug: z.string().optional(),

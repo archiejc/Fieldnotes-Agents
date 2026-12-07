@@ -10737,7 +10737,6 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
         [projectId, 'ontology', 'Hello', 0],
         [projectId, 'ontology', 'Please do not generate research lenses yet.', 0],
         [projectId, 'ontology', '先不要生成研究透镜。', 0],
-        [projectId, 'sources', 'Generate research lenses from focused slices', 0],
         [CASE_04_PROJECT_ID, 'ontology', 'Thanks', 1],
         [CASE_04_PROJECT_ID, 'ontology', 'The team may add a new category later.', 1],
       ] as const) {
@@ -10801,6 +10800,35 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
       for (const skill of ['ontology-architect', 'kg-extractor-resolver', 'epistemic-auditor']) {
         assert.ok(runs.some((run) => run.skill === skill && run.status === 'succeeded'), skill);
       }
+
+      // Cross-stage automatic skill dispatch: asking Sidekick from Stage 01 ('sources')
+      // to build ontology framework & knowledge graph runs SK3 -> SK4 -> SK5 and transitions stage
+      const crossCreated = await fetch(`${srv.origin}/api/projects`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Cross-stage auto skill routing' }),
+      });
+      assert.equal(crossCreated.status, 201);
+      const crossProjectId = ((await crossCreated.json()) as CreateProjectResponse).project.id;
+      const crossNote = await fetch(`${srv.origin}/api/projects/${crossProjectId}/sources/note`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Urban block morphology log',
+          content: 'Building footprint density and street network centrality govern hierarchical urban regionalization.',
+        }),
+      });
+      assert.equal(crossNote.status, 200);
+
+      const crossTurn = await collectSidekickSse(srv.origin, crossProjectId, {
+        stage: 'sources',
+        prompt: '帮我根据这些线索构建本体框架和知识图谱',
+      });
+      assert.equal(crossTurn.status, 200);
+      const crossFinal = crossTurn.events.find((event) => event.event === 'message_final');
+      assert.ok(crossFinal && crossFinal.event === 'message_final');
+      assert.ok(crossFinal.data.workspace.schemaVersion >= 1);
+      assert.equal(crossFinal.data.workspace.stage, 'studio');
     } finally {
       await srv.close();
     }

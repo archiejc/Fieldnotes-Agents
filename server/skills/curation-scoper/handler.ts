@@ -349,6 +349,7 @@ export const curationScoperSkill: SkillModule<CurationScoperInput, CurationScope
               sourcesSubPage: 'curation',
               sourceFilterId: null,
               curateModalityFilter: null,
+              curateContentCategoryFilter: null,
               curateSignalFilterId: null,
               activeSliceTheme: 'all',
               activeThemeSlug: 'all',
@@ -447,10 +448,35 @@ export const curationScoperSkill: SkillModule<CurationScoperInput, CurationScope
     const modalities = cleanNonEmptyStrings(compiledPlan.modalities) as
       | Array<'document' | 'audio' | 'image' | 'video'>
       | null;
+    let resolvedContentCategoryFilter:
+      | 'text'
+      | 'image'
+      | 'table'
+      | 'formula'
+      | 'audio'
+      | 'video'
+      | null = null;
+    const hasStandaloneImageSource = activeSources.some(
+      (s) => s.modality === 'image',
+    );
     if (modalities && modalities.length > 0) {
       hasStructuralOrKeywordPredicate = true;
       hasNarrowingFilterCondition = true;
-      conditions.push(inArray(schema.sources.modality, modalities));
+      if (
+        modalities.length === 1 &&
+        modalities[0] === 'image' &&
+        !hasStandaloneImageSource
+      ) {
+        resolvedContentCategoryFilter = 'image';
+        conditions.push(
+          or(
+            inArray(schema.sources.modality, modalities),
+            sql`EXISTS (SELECT 1 FROM ${schema.sourceAnchors} sa WHERE sa.id = ${schema.dataSlices.anchorId} AND sa.anchor_kind IN ('figure', 'image_region'))`,
+          )!,
+        );
+      } else {
+        conditions.push(inArray(schema.sources.modality, modalities));
+      }
     }
 
     const sourceIds = cleanNonEmptyStrings(compiledPlan.sourceIds);
@@ -932,7 +958,7 @@ export const curationScoperSkill: SkillModule<CurationScoperInput, CurationScope
               : null
           : null;
       const resolvedModalityFilter =
-        resolvedSourceFilterId !== null
+        resolvedSourceFilterId !== null || resolvedContentCategoryFilter !== null
           ? null
           : modalities && modalities.length === 1
             ? modalities[0]!
@@ -946,6 +972,10 @@ export const curationScoperSkill: SkillModule<CurationScoperInput, CurationScope
             sourcesSubPage: 'curation',
             sourceFilterId: resolvedSourceFilterId,
             curateModalityFilter: resolvedModalityFilter,
+            curateContentCategoryFilter:
+              resolvedSourceFilterId !== null
+                ? null
+                : resolvedContentCategoryFilter,
             curateSignalFilterId: singleResolvedSignalFilterId,
             activeThemeSlug,
             activeSliceTheme,

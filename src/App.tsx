@@ -73,7 +73,12 @@ import {
   AddSourceModal,
   type ModelSetupRedirectInfo,
 } from './components/AddSourceModal';
+import { GoogleDriveModal } from './components/GoogleDriveModal';
 import { PluginConnectModal } from './components/PluginConnectModal';
+import {
+  getDriveAuthSnapshot,
+  initDriveAuth,
+} from './lib/googleDriveAuth';
 import {
   LOCALE_STORAGE_KEY,
   LocaleProvider,
@@ -223,6 +228,7 @@ function mergeWorkspaceWithFinalMessage(
 
   return {
     ...base,
+    stage: enrichedFinal.pageUpdate?.stage ?? base.stage,
     seq: computeMonotonicSeq(prev.seq, base.seq, agentMessages),
     agentMessages,
     sourcesSidebarCollapsed: prev.sourcesSidebarCollapsed,
@@ -249,6 +255,10 @@ export default function App() {
     useState<ModelOnboardingStatus | null>(null);
   const [modelSetupOpen, setModelSetupOpen] = useState<boolean>(false);
   const [pluginModalOpen, setPluginModalOpen] = useState<boolean>(false);
+  const [driveModalOpen, setDriveModalOpen] = useState<boolean>(false);
+  const [driveConnected, setDriveConnected] = useState<boolean>(
+    () => !getDriveAuthSnapshot().needsAuth,
+  );
   const [setupRequiredSlot, setSetupRequiredSlot] =
     useState<TaskModelSlot | null>(null);
   const [backendConnected, setBackendConnected] = useState<boolean | null>(null);
@@ -307,16 +317,13 @@ export default function App() {
           typeof window !== 'undefined'
             ? new URLSearchParams(window.location.search)
             : null;
-        const latestMsgIsSetup = Boolean(
-          hydrated.agentMessages.at(-1)?.modelSetupCard,
-        );
         const shouldOpenSetup =
           !res.modelStatus.configured ||
-          latestMsgIsSetup ||
           searchParams?.get('setup') === '1';
         setModelStatus(res.modelStatus);
         if (shouldOpenSetup) {
-          setModelSetupOpen(true);
+          setModelSetupOpen(false);
+          setPluginModalOpen(true);
         }
         const rawStageParam = searchParams?.get('stage');
         const queryStage: StageId | undefined =
@@ -328,7 +335,6 @@ export default function App() {
         setState({
           ...hydrated,
           ...(queryStage ? { stage: queryStage } : {}),
-          agentDrawerOpen: shouldOpenSetup ? true : hydrated.agentDrawerOpen,
         });
       })
       .catch(() => {
@@ -347,6 +353,14 @@ export default function App() {
         window.clearTimeout(updateBannerTimerRef.current);
       }
     };
+  }, []);
+
+  // Initialize Google Drive in-memory Firebase Auth listener on mount
+  useEffect(() => {
+    return initDriveAuth(
+      () => setDriveConnected(true),
+      () => setDriveConnected(false),
+    );
   }, []);
 
   // Live SSE auto-sync for external host-agent MCP writes (Codex, Antigravity, Claude Code, DeepSeek Harness)
@@ -629,48 +643,13 @@ export default function App() {
       MODEL_SETUP_INTENT_RE.test(prompt);
 
     if (wantsModelSetup) {
-      setModelSetupOpen(true);
+      setModelSetupOpen(false);
       setSetupRequiredSlot(null);
-      setState((prev) => ({ ...prev, agentDrawerOpen: true }));
-
-      if (!backendConnected) {
-        setState((prev) => {
-          const ts = nowHHMM();
-          const first = mintUniqueMessageId(prev);
-          const userMsg: AgentMessage = {
-            id: first.id,
-            role: 'user',
-            timestamp: ts,
-            text: prompt,
-          };
-          const second = mintUniqueMessageId({
-            seq: first.nextSeq,
-            agentMessages: [...prev.agentMessages, userMsg],
-          });
-          const setupMsg: AgentMessage = {
-            id: second.id,
-            role: 'agent',
-            timestamp: ts,
-            text:
-              locale === 'en'
-                ? 'Configure your model below (supports Google Gemini / Vertex AI ADC or any OpenAI-compatible endpoint).'
-                : '请在下方配置模型（支持 Google Gemini / Vertex AI ADC，或任意 OpenAI 兼容接口）。',
-            modelSetupCard: true,
-          };
-          return {
-            ...prev,
-            seq: second.nextSeq,
-            agentDrawerOpen: true,
-            agentMessages: [...prev.agentMessages, userMsg, setupMsg],
-          };
-        });
-        return;
-      }
+      setPluginModalOpen(true);
+      return;
     }
 
-    const resolvedAction: SidekickExplicitAction | undefined =
-      explicitAction ??
-      (wantsModelSetup ? { kind: 'open_model_setup' } : undefined);
+    const resolvedAction: SidekickExplicitAction | undefined = explicitAction;
 
     if (!backendConnected) {
       setState((prev) => {
@@ -829,6 +808,13 @@ export default function App() {
               setWorkingState((prev) =>
                 prev ? { ...prev, pageUpdate: payload } : null,
               );
+              if (payload.stage) {
+                setState((prev) =>
+                  prev.stage === payload.stage
+                    ? prev
+                    : { ...prev, stage: payload.stage },
+                );
+              }
             },
             onMessageFinal: (payload) => {
               if (
@@ -845,8 +831,9 @@ export default function App() {
               if (payload.modelStatus) {
                 setModelStatus(payload.modelStatus);
               }
-              if (payload.message.modelSetupCard) {
-                setModelSetupOpen(true);
+              if (payload.message.modelSetupCard && !payload.modelStatus?.configured) {
+                setModelSetupOpen(false);
+                setPluginModalOpen(true);
               }
               if (payload.message.pageUpdate) {
                 showRecentPageUpdate(payload.message.pageUpdate);
@@ -878,7 +865,8 @@ export default function App() {
                 Boolean(payload.onboardingRequired) ||
                 payload.code === 'MODEL_NOT_CONFIGURED';
               if (needsSetup) {
-                setModelSetupOpen(true);
+                setModelSetupOpen(false);
+                setPluginModalOpen(true);
               }
               appendLocalError(payload.message, needsSetup);
             },
@@ -901,7 +889,8 @@ export default function App() {
           if (err.modelStatus) {
             setModelStatus(err.modelStatus);
           }
-          setModelSetupOpen(true);
+          setModelSetupOpen(false);
+          setPluginModalOpen(true);
         }
         if (errorHandled) {
           return;
@@ -1074,6 +1063,24 @@ export default function App() {
     }
   };
 
+  const handleBuildProjectBackupJson = async (): Promise<string> => {
+    const targetId = activeProjectIdRef.current;
+    if (backendConnected && typeof fetch !== 'undefined') {
+      try {
+        const res = await fetch(
+          `/api/projects/${encodeURIComponent(targetId)}/export`,
+          { method: 'GET' },
+        );
+        if (res.ok) {
+          return await res.text();
+        }
+      } catch {
+        // Fallback to local snapshot below
+      }
+    }
+    return JSON.stringify({ workspace: state }, null, 2);
+  };
+
   // --- Stage 01 Multimodal Upload, Presets & Curation Sync (F18) ---
   const handleUploadSourceFile = async (file: File, customTitle?: string) => {
     const reqEpoch = projectEpochRef.current;
@@ -1161,27 +1168,12 @@ export default function App() {
       setModelStatus(info.modelStatus);
     }
     setSetupRequiredSlot(info.requiredSlot);
-    setModelSetupOpen(true);
-    setState((prev) => {
-      const minted = mintUniqueMessageId(prev);
-      const setupMsg: AgentMessage = {
-        id: minted.id,
-        role: 'agent',
-        timestamp: nowHHMM(),
-        text:
-          locale === 'en'
-            ? `Model slot "${info.requiredSlot}" requires setup: ${info.message}`
-            : `需要配置模型槽位「${info.requiredSlot}」：${info.message}`,
-        modelSetupCard: true,
-      };
-      return {
-        ...prev,
-        seq: minted.nextSeq,
-        addSourceModalOpen: false,
-        agentDrawerOpen: true,
-        agentMessages: [...prev.agentMessages, setupMsg],
-      };
-    });
+    setModelSetupOpen(false);
+    setPluginModalOpen(true);
+    setState((prev) => ({
+      ...prev,
+      addSourceModalOpen: false,
+    }));
   };
 
   const handleAddPresetSource = async (presetId: string) => {
@@ -1303,6 +1295,9 @@ export default function App() {
         : {}),
       ...(normalizedPatch.modalityFilter !== undefined
         ? { modalityFilter: normalizedPatch.modalityFilter }
+        : {}),
+      ...(normalizedPatch.contentCategoryFilter !== undefined
+        ? { contentCategoryFilter: normalizedPatch.contentCategoryFilter }
         : {}),
       ...(normalizedPatch.signalFilterId !== undefined
         ? { signalFilterId: normalizedPatch.signalFilterId }
@@ -1433,9 +1428,9 @@ export default function App() {
   };
 
   const handleOpenModelSetup = () => {
-    setModelSetupOpen(true);
+    setModelSetupOpen(false);
     setSetupRequiredSlot(null);
-    setState((prev) => ({ ...prev, agentDrawerOpen: true }));
+    setPluginModalOpen(true);
   };
 
   const handleAgentAction = (act: AgentActionChip) => {
@@ -1664,6 +1659,8 @@ export default function App() {
         }
         onOpenModelSetup={handleOpenModelSetup}
         onOpenPluginConnect={() => setPluginModalOpen(true)}
+        driveConnected={driveConnected}
+        onOpenGoogleDrive={() => setDriveModalOpen(true)}
         onOpenAddSource={() =>
           setState((prev) => ({ ...prev, addSourceModalOpen: true }))
         }
@@ -1703,6 +1700,9 @@ export default function App() {
               highlightedSliceId={displayState.highlightedSliceId}
               sourceFilterId={displayState.sourceFilterId}
               modalityFilter={displayState.curateModalityFilter}
+              contentCategoryFilter={
+                displayState.curateContentCategoryFilter ?? null
+              }
               signalFilterId={displayState.curateSignalFilterId}
               activeSliceTheme={displayState.activeSliceTheme}
               activeThemeSlug={displayState.activeThemeSlug}
@@ -1768,6 +1768,7 @@ export default function App() {
                 onChangeCanvasFilter={(next) =>
                   setState((prev) => ({ ...prev, graphCanvasFilter: next }))
                 }
+                onOpenGoogleDrive={() => setDriveModalOpen(true)}
               />
             )}
           </main>
@@ -1796,7 +1797,7 @@ export default function App() {
         }}
         onModelStatusUpdated={(next) => {
           setModelStatus(next);
-          if (setupRequiredSlot && next.slots[setupRequiredSlot]?.configured) {
+          if (next.configured) {
             setSetupRequiredSlot(null);
             setModelSetupOpen(false);
           }
@@ -1837,14 +1838,31 @@ export default function App() {
       <PluginConnectModal
         open={pluginModalOpen}
         onClose={() => setPluginModalOpen(false)}
+        activeStage={displayState.stage}
         modelStatus={modelStatus}
         onModelStatusUpdated={(next) => {
           setModelStatus(next);
-          if (setupRequiredSlot && next.slots[setupRequiredSlot]?.configured) {
+          if (next.configured) {
             setSetupRequiredSlot(null);
             setModelSetupOpen(false);
           }
         }}
+      />
+
+      <GoogleDriveModal
+        open={driveModalOpen}
+        projectId={activeProjectId}
+        projectTitle={
+          displayState.projectTitle ??
+          displayState.caseDossierTitle ??
+          CASE_DOSSIER_TITLE
+        }
+        exportTitle={activeExportArtifact.title}
+        exportMarkdown={artifactMarkdown}
+        onClose={() => setDriveModalOpen(false)}
+        onUploadFile={handleUploadSourceFile}
+        onBuildProjectBackupJson={handleBuildProjectBackupJson}
+        onRequireModelSetup={handleRequireModelSetup}
       />
 
       <div className="sr-only" role="status" aria-live="polite">

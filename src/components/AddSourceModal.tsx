@@ -9,8 +9,9 @@ import { getStagedPresetSourcesForLocale } from '../domain/case04En';
 import { getModalitySingularLabel, useLocale } from '../domain/i18n';
 import { isModelNotConfiguredError } from '../api/client';
 import { ModalityVisualIcon } from './ModalityVisualIcon';
+import { GoogleDriveSourceTab } from './GoogleDriveSourceTab';
 
-export type AddSourceTabId = 'upload' | 'custom' | 'presets';
+export type AddSourceTabId = 'upload' | 'drive' | 'custom' | 'presets';
 
 export interface ModelSetupRedirectInfo {
   requiredSlot: TaskModelSlot;
@@ -109,6 +110,7 @@ export function AddSourceModal({
   const [uploadTitle, setUploadTitle] = useState('');
   const [dragOver, setDragOver] = useState(false);
   const [uploading, setUploading] = useState(defaultUploading);
+  const [driveImporting, setDriveImporting] = useState(false);
   const [submittingNote, setSubmittingNote] = useState(false);
   const [addingPresetId, setAddingPresetId] = useState<string | null>(null);
 
@@ -270,7 +272,7 @@ export function AddSourceModal({
     }
   };
 
-  const isSlicingActive = uploading || defaultUploading;
+  const isSlicingActive = uploading || driveImporting || defaultUploading;
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4">
@@ -322,6 +324,23 @@ export function AddSourceModal({
             }`}
           >
             {isEn ? 'Upload File' : '上传文件'}
+          </button>
+
+          <button
+            type="button"
+            data-testid="add-source-tab-drive"
+            disabled={isSlicingActive}
+            onClick={() => {
+              setTab('drive');
+              setError(null);
+            }}
+            className={`min-h-[32px] px-4 rounded-full text-[12.5px] transition-all cursor-pointer ${
+              effectiveTab === 'drive'
+                ? 'lg-pill-active font-semibold'
+                : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
+            }`}
+          >
+            Google Drive
           </button>
 
           <button
@@ -540,6 +559,14 @@ export function AddSourceModal({
               </button>
             </div>
           </form>
+        ) : effectiveTab === 'drive' ? (
+          <GoogleDriveSourceTab
+            disabled={uploading || defaultUploading}
+            onClose={onClose}
+            onUploadFile={onUploadFile}
+            onRequireModelSetup={onRequireModelSetup}
+            onBusyChange={setDriveImporting}
+          />
         ) : effectiveTab === 'presets' ? (
           <div className="space-y-2.5">
             {stagedPresets.map((preset) => {

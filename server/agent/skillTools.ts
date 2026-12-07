@@ -621,7 +621,7 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
             },
             makeSkillCtx('kg-extractor-resolver'),
           );
-          await publishWorkspace(out.workspace, out.pageUpdate);
+          await publishWorkspace(out.workspace, out.pageUpdate, 'studio');
           state.collectedActions.push(...out.actions);
           state.executedTools.push({
             toolName,
@@ -654,7 +654,11 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
             },
             makeSkillCtx('epistemic-auditor'),
           );
-          await publishWorkspace(out.workspace, out.pageUpdate);
+          await publishWorkspace(
+            out.workspace,
+            out.pageUpdate,
+            args.readOnly ? undefined : 'studio',
+          );
           state.collectedActions.push(...out.actions);
           state.executedTools.push({
             toolName,

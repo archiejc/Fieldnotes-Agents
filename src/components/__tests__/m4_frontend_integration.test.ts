@@ -3302,6 +3302,150 @@ describe('Suite 16 — Bilingual (zh / en) Switcher & Stage 01 线索整理 Loca
     assert.equal(toCanonicalCase04SignalId('sig-streetlamp-07'), 'sig-07-号路灯');
     assert.equal(toCanonicalCase04SignalId('Work Order #WO-612'), '工单 #WO-612');
   });
+
+  it('16.3 opens PluginConnectModal directly on AI Studio Built-in Gemini mode with zero API key input when server GEMINI_API_KEY is active', () => {
+    const cloudStatus = buildMockModelStatus({
+      configured: true,
+      allSlotsConfigured: true,
+      envDetected: {
+        geminiApiKey: true,
+        openaiApiKey: false,
+        vertexAdc: false,
+      },
+    });
+
+    const zhHtml = renderToStaticMarkup(
+      React.createElement(PluginConnectModal, {
+        open: true,
+        onClose: noop,
+        modelStatus: cloudStatus,
+      }),
+    );
+    assert.match(zhHtml, /data-testid="builtin-gemini-panel"/);
+    assert.match(zhHtml, /AI Studio 内置 Gemini 引擎/);
+    assert.match(zhHtml, /已就绪 · 开箱即用/);
+    assert.match(zhHtml, /gemini-3\.1-flash-lite/);
+    assert.match(zhHtml, /gemini-4-hydrogen/);
+    assert.match(zhHtml, /01–03 全阶段自动识别/);
+    assert.equal(/type="password"/.test(zhHtml), false);
+
+    // Direct API tab under AI Studio Gemini also hides password input
+    const apiHtml = renderToStaticMarkup(
+      React.createElement(PluginConnectModal, {
+        open: true,
+        onClose: noop,
+        initialMode: 'api',
+        modelStatus: cloudStatus,
+      }),
+    );
+    assert.match(apiHtml, /data-testid="direct-model-api-panel"/);
+    assert.match(apiHtml, /已由 AI Studio 服务端自动托管/);
+    assert.equal(/type="password"/.test(apiHtml), false);
+  });
+
+  it('16.4 renders PluginConnectModal two-layer hierarchy (interactive chat + auto skill routing) and SourcesStage extracted data-type tabs', () => {
+    const cloudStatus = buildMockModelStatus({
+      configured: true,
+      allSlotsConfigured: true,
+      envDetected: {
+        geminiApiKey: true,
+        openaiApiKey: false,
+        vertexAdc: false,
+      },
+    });
+
+    const modalHtml = renderToStaticMarkup(
+      React.createElement(PluginConnectModal, {
+        open: true,
+        onClose: noop,
+        initialMode: 'api',
+        activeStage: 'sources',
+        modelStatus: cloudStatus,
+      }),
+    );
+    assert.match(modalHtml, /data-testid="ai-layer-interactive-chat"/);
+    assert.match(modalHtml, /data-testid="ai-layer-auto-skill-routing"/);
+    assert.match(modalHtml, /01\. 交互对话层/);
+    assert.match(modalHtml, /02\. Skill 内容自动调度层/);
+    assert.equal(
+      /data-testid="pdf-multimodal-model-section"/.test(modalHtml),
+      false,
+      'Manual PDF multimodal model picker must be removed from user-facing interactive chat setup',
+    );
+
+    const pdfSource: ProjectSource = {
+      ...createInitialStudioState().sources[0]!,
+      id: 'SRC-PAPER-1',
+      title: 'Urban Morphology GNN Paper.pdf',
+      filename: 'Urban Morphology GNN Paper.pdf',
+      modality: 'document',
+      meta: '13p PDF',
+      dateRecorded: '2026-04-01',
+      summary: 'Academic PDF with text, figures, tables, and equations.',
+      included: true,
+    };
+
+    const baseSlice = createInitialStudioState().slices[0]!;
+    const pdfSlices: DataSlice[] = [
+      {
+        ...baseSlice,
+        id: 'SL-TEXT-1',
+        sourceId: 'SRC-PAPER-1',
+        anchorKind: 'paragraph',
+        pageNo: 1,
+        headline: 'Hierarchical regionalization of urban morphology across metropolitan blocks',
+      },
+      {
+        ...baseSlice,
+        id: 'SL-IMG-1',
+        sourceId: 'SRC-PAPER-1',
+        anchorKind: 'figure',
+        pageNo: 2,
+        bbox: { x: 10, y: 18, w: 80, h: 32 },
+        headline: 'Fig. 1. Overview of the relation-aware heterogeneous GNN framework.',
+      },
+      {
+        ...baseSlice,
+        id: 'SL-TAB-1',
+        sourceId: 'SRC-PAPER-1',
+        anchorKind: 'table',
+        pageNo: 4,
+        headline: 'Table 1: Morphological indicator definitions across spatial scales.',
+      },
+      {
+        ...baseSlice,
+        id: 'SL-EQ-1',
+        sourceId: 'SRC-PAPER-1',
+        anchorKind: 'formula',
+        pageNo: 5,
+        headline: 'Page 5 · Formula (2) · NDVI = (NIR - R) / (NIR + R)',
+      },
+    ];
+
+    const sourcesHtml = renderToStaticMarkup(
+      React.createElement(SourcesStage, {
+        projectId: 'proj-paper-test',
+        sources: [pdfSource],
+        slices: pdfSlices,
+        highlightedSliceId: null,
+        sourceFilterId: null,
+        modalityFilter: null,
+        contentCategoryFilter: null,
+        signalFilterId: null,
+        activeSliceTheme: 'all',
+        activeThemeSlug: 'all',
+        onUpdateFilters: noop,
+        onResetFilters: noop,
+      }),
+    );
+
+    assert.match(sourcesHtml, /data-testid="slice-content-category-track"/);
+    assert.match(sourcesHtml, /data-testid="slice-category-tab-all"/);
+    assert.match(sourcesHtml, /data-testid="slice-category-tab-text"/);
+    assert.match(sourcesHtml, /data-testid="slice-category-tab-image"/);
+    assert.match(sourcesHtml, /data-testid="slice-category-tab-table"/);
+    assert.match(sourcesHtml, /data-testid="slice-category-tab-formula"/);
+  });
 });
 
 

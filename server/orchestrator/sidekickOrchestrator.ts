@@ -2085,6 +2085,7 @@ function detectDeliverableIntent(
   if (
     isDiagnosticOrInterrogativeGraphPrompt(head) ||
     isOntologyInductionPrompt(head) ||
+    isKnowledgeGraphBuildPrompt(head) ||
     isOntologyEvolutionPrompt(head) ||
     isGraphGovernancePrompt(head)
   ) {
@@ -2219,15 +2220,51 @@ function inferDeliverableKindFromPrompt(prompt: string): DeliverableKind {
 function isOntologyInductionPrompt(prompt: string): boolean {
   const head = sliceClassifierHead(prompt);
   if (!head || /^请问/.test(head)) return false;
-  return collectCommandClauses(head).some(
-    (clause) =>
-      /^(?:induce|propose|discover|derive|generate)\b[^\n.!?]{0,40}\blenses\b/i.test(
-        stripEnglishCommandLead(clause),
+  if (
+    EN_NEGATED_GOVERNANCE_RE.test(head) ||
+    /\b(?:do\s{1,4}not|don['\u2019]?t|never|not\s{1,4}yet)\b|不要|不用|不必|先别|请勿|切勿|暂不/i.test(
+      head,
+    )
+  ) {
+    return false;
+  }
+  return collectCommandClauses(head).some((clause) => {
+    const en = stripEnglishCommandLead(clause);
+    const zh = stripChineseCommandLead(clause);
+    return (
+      /^(?:induce|propose|discover|derive|generate|build|construct)\b[^\n.!?]{0,48}\b(?:lenses|ontology(?:\s{1,4}(?:framework|schema|structure|model))?)\b/i.test(
+        en,
       ) ||
-      /^(?:从(?:当前|已)?(?:聚焦|选中|选定)(?:的)?切片\s{0,2})?(?:归纳|生成|冷启动|提取)[^\n。！？]{0,25}(?:透镜|视角)/.test(
-        stripChineseCommandLead(clause),
-      ),
-  );
+      /^(?:从(?:当前|已)?(?:聚焦|选中|选定)(?:的)?(?:切片|线索)\s{0,2}|(?:根据|基于|结合)(?:这些|当前|上述|已有)?(?:切片|线索|材料|文献)\s{0,2})?(?:归纳|生成|冷启动|提取|构建|建立|搭建)[^\n。！？]{0,28}(?:透镜|视角|本体框架|本体结构|本体模型)/.test(
+        zh,
+      )
+    );
+  });
+}
+
+function isKnowledgeGraphBuildPrompt(prompt: string): boolean {
+  const head = sliceClassifierHead(prompt);
+  if (!head || /^请问/.test(head)) return false;
+  if (
+    EN_NEGATED_GOVERNANCE_RE.test(head) ||
+    /\b(?:do\s{1,4}not|don['\u2019]?t|never|not\s{1,4}yet)\b|不要|不用|不必|先别|请勿|切勿|暂不/i.test(
+      head,
+    )
+  ) {
+    return false;
+  }
+  return collectCommandClauses(head).some((clause) => {
+    const en = stripEnglishCommandLead(clause);
+    const zh = stripChineseCommandLead(clause);
+    return (
+      /^(?:build|extract|generate|construct|populate)\b[^\n.!?]{0,48}\b(?:knowledge\s{1,4}graph|(?:entities|nodes)\s{1,4}and\s{1,4}(?:relations|edges))\b/i.test(
+        en,
+      ) ||
+      /^(?:从(?:当前|已)?(?:聚焦|选中|选定)(?:的)?(?:切片|线索)\s{0,2}|(?:根据|基于|结合)(?:这些|当前|上述|已有)?(?:切片|线索|材料|文献)\s{0,2})?(?:构建|提取|抽取|生成|建立|搭建)[^\n。！？]{0,28}(?:知识图谱|实体(?:与|和|及)关系)/.test(
+        zh,
+      )
+    );
+  });
 }
 
 function isOntologyEvolutionPrompt(prompt: string): boolean {
@@ -4079,6 +4116,7 @@ export function createSidekickOrchestrator(
     projectId: string;
     turnStartMs: number;
     stage: StageId;
+    activeStageOverride?: StageId;
     text: string;
     actions?: AgentActionChip[] | null;
     pageUpdate?: PageUpdateNotice | null;
@@ -4185,6 +4223,9 @@ export function createSidekickOrchestrator(
         await tx
           .update(schema.projects)
           .set({
+            ...(params.activeStageOverride
+              ? { activeStage: params.activeStageOverride }
+              : {}),
             uiStateJson: {
               ...latestUi,
               seq: Math.max(currentSeq + 1, cursor + 1),
@@ -4468,6 +4509,7 @@ export function createSidekickOrchestrator(
           projectId,
           turnStartMs,
           stage: finalStage,
+          activeStageOverride: agentOutcome.latestPageUpdate?.stage,
           text: agentOutcome.replyText,
           actions:
             agentOutcome.actions.length > 0 ? agentOutcome.actions : null,
@@ -5039,32 +5081,19 @@ export function createSidekickOrchestrator(
         return;
       }
 
-      // 7. Cold-Start Ontology Induction Chain: SK3 -> SK4 -> SK5
+      // 7. Cross-Stage Ontology Induction & Knowledge Graph Extraction Chain: SK3 -> SK4 -> SK5 (or SK4 -> SK5)
       const requestsOntologyInduction =
-        !request.explicitAction && isOntologyInductionPrompt(promptHead) &&
+        !request.explicitAction &&
+        isOntologyInductionPrompt(promptHead) &&
+        !isDiagnosticOrInterrogativeGraphPrompt(promptHead);
+      const requestsKgBuild =
+        !request.explicitAction &&
+        isKnowledgeGraphBuildPrompt(promptHead) &&
         !isDiagnosticOrInterrogativeGraphPrompt(promptHead);
       const shouldInduceLenses =
         request.explicitAction?.kind === 'induce_lenses' ||
-        (request.stage === 'ontology' && requestsOntologyInduction);
-
-      if (!shouldInduceLenses && requestsOntologyInduction) {
-        const text = 'Open **02 Ontology** to induce research lenses from your focused slices.';
-        emitReplyPreviewDelta(text);
-        const finalized = await persistAssistantAndHydrate({
-          projectId,
-          turnStartMs,
-          stage: request.stage,
-          text,
-          actions: [{
-            id: 'act-induce-goto-ontology',
-            label: 'Go to 02 Ontology',
-            actionType: 'goto_stage',
-            payload: 'ontology',
-          }],
-        });
-        safeEmit('message_final', finalized);
-        return;
-      }
+        requestsOntologyInduction ||
+        (requestsKgBuild && initialWorkspace.ontologyColdStart);
 
       if (shouldInduceLenses) {
         const sk3 = registry.getSkill('ontology-architect');
@@ -5146,12 +5175,24 @@ export function createSidekickOrchestrator(
           },
           makeSkillCtx('epistemic-auditor'),
         );
-        const wsAfterSk5 = await enrichWorkspaceNonSeedSlices(
+        const wantsStudioGraphView =
+          requestsKgBuild || /\bknowledge\s+graph\b|知识图谱/i.test(promptHead);
+        const finalPageUpdate: PageUpdateNotice = wantsStudioGraphView
+          ? {
+              stage: 'studio',
+              summary: `Built ontology framework (v${sk3Out.schemaVersion}) and extracted ${sk4Out.canonicalNodesCreated} entities & ${sk4Out.observedTriplesInserted} relations into 03 Knowledge Graph.`,
+            }
+          : sk3Out.pageUpdate;
+        const wsAfterSk5Raw = await enrichWorkspaceNonSeedSlices(
           db,
           sk5Out.workspace,
         );
+        const wsAfterSk5: StudioState = {
+          ...wsAfterSk5Raw,
+          stage: finalPageUpdate.stage,
+        };
         safeEmit('state_patch', { workspace: wsAfterSk5 });
-        safeEmit('page_update', sk3Out.pageUpdate);
+        safeEmit('page_update', finalPageUpdate);
 
         const lensNames = sk3Out.lenses.map((l) => `**${l.name}**`).join(', ');
         const combinedReply = [
@@ -5167,10 +5208,127 @@ export function createSidekickOrchestrator(
         const finalized = await persistAssistantAndHydrate({
           projectId,
           turnStartMs,
-          stage: sk3Out.pageUpdate.stage,
+          stage: finalPageUpdate.stage,
+          activeStageOverride: finalPageUpdate.stage,
           text: combinedReply,
           actions: sk3Out.actions,
-          pageUpdate: sk3Out.pageUpdate,
+          pageUpdate: finalPageUpdate,
+        });
+
+        safeEmit('message_final', {
+          message: finalized.message,
+          workspace: finalized.workspace,
+        });
+        return;
+      }
+
+      if (requestsKgBuild && !initialWorkspace.ontologyColdStart) {
+        if (focusedSlices.length === 0) {
+          await handleCurateFirstBlocked(
+            new CurateFirstGateError(
+              'Curate-First gate: focus at least 1 field slice in 01 Curate before extracting the knowledge graph.',
+            ),
+          );
+          return;
+        }
+        if (!(await modelRouter.isSlotConfigured('fast_extract'))) {
+          await runOnboardingFallback('fast_extract');
+          return;
+        }
+        if (!(await modelRouter.isSlotConfigured('deep_reasoning'))) {
+          await runOnboardingFallback('deep_reasoning');
+          return;
+        }
+        if (signal?.aborted) return;
+
+        const sk4 = registry.getSkill('kg-extractor-resolver');
+        const sk5 = registry.getSkill('epistemic-auditor');
+        safeEmit('step_plan', {
+          steps: [
+            'Extracting entities & observed relations across focused slices…',
+            'Auditing cross-source tensions, causal hypotheses & evidence gaps…',
+          ],
+          skillChain: ['kg-extractor-resolver', 'epistemic-auditor'],
+        });
+
+        const allEntityTypeIds = Array.from(
+          new Set([
+            ...initialWorkspace.entityTypes.map((e) => e.id),
+            ...(initialWorkspace.lenses ?? []).flatMap((l) =>
+              l.entityTypes.map((e) => e.id),
+            ),
+          ]),
+        );
+        const allRelationTypeIds = Array.from(
+          new Set([
+            ...initialWorkspace.relationTypes.map((r) => r.id),
+            ...(initialWorkspace.lenses ?? []).flatMap((l) =>
+              l.relationTypes.map((r) => r.id),
+            ),
+          ]),
+        );
+
+        const sk4Out = await sk4.run(
+          {
+            mode: 'full',
+            entityTypeIds: allEntityTypeIds,
+            relationTypeIds: allRelationTypeIds,
+            messageId: userMsgId,
+          },
+          makeSkillCtx('kg-extractor-resolver'),
+        );
+        const wsAfterSk4 = await enrichWorkspaceNonSeedSlices(
+          db,
+          sk4Out.workspace,
+        );
+        safeEmit('state_patch', { workspace: wsAfterSk4 });
+
+        const sk5Out = await sk5.run(
+          {
+            prompt: llmPrompt,
+            messageId: userMsgId,
+          },
+          makeSkillCtx('epistemic-auditor'),
+        );
+        const kgPageUpdate: PageUpdateNotice = {
+          stage: 'studio',
+          summary: `Extracted ${sk4Out.canonicalNodesCreated} canonical entities & ${sk4Out.observedTriplesInserted} observed relations into 03 Knowledge Graph.`,
+        };
+        const wsAfterSk5Raw = await enrichWorkspaceNonSeedSlices(
+          db,
+          sk5Out.workspace,
+        );
+        const wsAfterSk5: StudioState = {
+          ...wsAfterSk5Raw,
+          stage: 'studio',
+        };
+        safeEmit('state_patch', { workspace: wsAfterSk5 });
+        safeEmit('page_update', kgPageUpdate);
+
+        const isZh = /[\u4e00-\u9fff]/.test(request.prompt);
+        const kgReply = isZh
+          ? [
+              `已基于当前聚焦线索完成知识图谱实体抽取与证据审计，并同步至 **03 知识图谱**：`,
+              '',
+              `- **基础图谱实体与关系**：共对齐 **${sk4Out.canonicalNodesCreated}** 个规范实体节点、**${sk4Out.mentionsInserted}** 处切片提及与 **${sk4Out.observedTriplesInserted}** 条观测关系。`,
+              `- **认知审计**：识别 **${sk5Out.tensionsInferred}** 条跨源张力、**${sk5Out.hypothesesInferred}** 条因果假设线索与 **${sk5Out.evidenceGaps.length}** 项证据缺口。`,
+            ].join('\n')
+          : [
+              `Extracted and audited the knowledge graph from your focused slices and updated **03 Knowledge Graph**:`,
+              '',
+              `- **Shared Base KG**: **${sk4Out.canonicalNodesCreated}** canonical node(s), **${sk4Out.mentionsInserted}** grounded mention(s), and **${sk4Out.observedTriplesInserted}** observed relation(s).`,
+              `- **Epistemic Audit**: **${sk5Out.tensionsInferred}** cross-source tension(s), **${sk5Out.hypothesesInferred}** causal hypothesis lead(s), and **${sk5Out.evidenceGaps.length}** field evidence gap(s).`,
+            ].join('\n');
+
+        emitReplyPreviewDelta(kgReply);
+
+        const finalized = await persistAssistantAndHydrate({
+          projectId,
+          turnStartMs,
+          stage: 'studio',
+          activeStageOverride: 'studio',
+          text: kgReply,
+          pageUpdate: kgPageUpdate,
         });
 
         safeEmit('message_final', {

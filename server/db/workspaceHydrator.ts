@@ -1389,6 +1389,7 @@ function assembleStudioStateFromSnapshotRow(
     slices,
     sourceFilterId: ui.sourceFilterId ?? null,
     curateModalityFilter: ui.curateModalityFilter ?? null,
+    curateContentCategoryFilter: ui.curateContentCategoryFilter ?? null,
     curateSignalFilterId: ui.curateSignalFilterId ?? null,
     activeSliceTheme,
     activeThemeSlug,
@@ -1572,6 +1573,7 @@ export async function ingestCase04Preset(
       sourcesSubPage: presetDef.source.modality,
       sourceFilterId: null,
       curateModalityFilter: null,
+      curateContentCategoryFilter: null,
       curateSignalFilterId: null,
       highlightedSliceId: presetDef.slices[0]?.id ?? null,
       selectedGraphItemId: stayInStudio
@@ -1803,6 +1805,7 @@ export async function createBlankProject(
           highlightedSliceId: null,
           sourceFilterId: null,
           curateModalityFilter: null,
+          curateContentCategoryFilter: null,
           curateSignalFilterId: null,
           activeSliceTheme: 'all',
           activeThemeSlug: 'all',
