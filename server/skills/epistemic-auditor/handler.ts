@@ -27,6 +27,10 @@ import {
   type SkillModule,
 } from '../types';
 import {
+  orderGraphItemsBalancedAcrossSources,
+  sampleSlicesBalancedAcrossSources,
+} from '../balancedSampler';
+import {
   EpistemicAuditLlmSchema,
   EpistemicAuditorInputSchema,
   EpistemicAuditorOutputSchema,
@@ -37,10 +41,24 @@ import {
 const SKILL_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const SKILL_MD_PATH = path.join(SKILL_DIR, 'SKILL.md');
 
+const MAX_AUDIT_NODES = 60;
+const MAX_AUDIT_EDGES = 60;
+const MAX_AUDIT_ISOLATED_NODE_IDS = 30;
+const MAX_AUDIT_SLICES = 24;
+const MAX_AUDIT_PROMPT_CHARS = 34_000;
+
 let skillRunSeq = 0;
 
 function shortHash(value: string, len = 6): string {
   return crypto.createHash('sha1').update(value).digest('hex').slice(0, len);
+}
+
+function capPromptText(raw: string | null | undefined, maxLen: number): string {
+  const normalized = (raw ?? '').replace(/\s+/g, ' ').trim();
+  if (normalized.length <= maxLen) {
+    return normalized;
+  }
+  return `${normalized.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
 }
 
 function normalizeTextKey(raw: string): string {
@@ -293,6 +311,7 @@ export async function runEpistemicAuditor(
 
     const [
       allSources,
+      allAnchors,
       allSlices,
       poolEntityTypes,
       poolRelationTypes,
@@ -309,6 +328,14 @@ export async function runEpistemicAuditor(
         .from(schema.sources)
         .where(eq(schema.sources.projectId, ctx.projectId))
         .orderBy(asc(schema.sources.sortOrder), asc(schema.sources.id)),
+      ctx.db
+        .select({
+          id: schema.sourceAnchors.id,
+          anchorKind: schema.sourceAnchors.anchorKind,
+          structuredPayloadJson: schema.sourceAnchors.structuredPayloadJson,
+        })
+        .from(schema.sourceAnchors)
+        .where(eq(schema.sourceAnchors.projectId, ctx.projectId)),
       ctx.db
         .select()
         .from(schema.dataSlices)
@@ -363,6 +390,7 @@ export async function runEpistemicAuditor(
 
     const includedSources = allSources.filter((s) => !s.isStagedPreset && s.included);
     const includedSourceMap = new Map(includedSources.map((s) => [s.id, s]));
+    const anchorsById = new Map(allAnchors.map((a) => [a.id, a]));
     const stagedPresetSources = allSources.filter(
       (s) => s.isStagedPreset && Boolean(s.presetId || s.id),
     );
@@ -608,71 +636,216 @@ export async function runEpistemicAuditor(
     ctx.emitStep?.('Auditing cross-source contradictions, causal hypotheses & field blind spots…');
 
     const skillDoc = loadSkillMarkdown(SKILL_MD_PATH);
-    const firstSliceBySource = new Map<string, typeof focusedSlices[number]>();
-    for (const slice of focusedSlices) {
-      if (!firstSliceBySource.has(slice.sourceId)) firstSliceBySource.set(slice.sourceId, slice);
+    const promptNodes = orderGraphItemsBalancedAcrossSources(
+      governed.canonicalNodes.map((n) => ({
+        ...n,
+        sourceIds: Array.from(sourcesPerNode.get(n.id) ?? []),
+      })),
+      includedSources,
+      MAX_AUDIT_NODES,
+    );
+    const promptEdges = orderGraphItemsBalancedAcrossSources(
+      governed.relations.map((r) => ({
+        ...r,
+        sourceIds:
+          r.sourceIds.length > 0
+            ? r.sourceIds
+            : Array.from(
+                new Set(
+                  r.sliceIds
+                    .map((sid) => focusedSliceMap.get(sid)?.sourceId)
+                    .filter((sid): sid is string => Boolean(sid)),
+                ),
+              ),
+      })),
+      includedSources,
+      MAX_AUDIT_EDGES,
+    );
+    const structuralIsolatedSet = new Set(structuralIsolatedNodeIds);
+    const promptIsolatedSeen = new Set<string>();
+    const promptIsolatedNodeIds: string[] = [];
+    for (const pn of promptNodes) {
+      if (structuralIsolatedSet.has(pn.id) && !promptIsolatedSeen.has(pn.id)) {
+        promptIsolatedSeen.add(pn.id);
+        promptIsolatedNodeIds.push(pn.id);
+        if (promptIsolatedNodeIds.length >= MAX_AUDIT_ISOLATED_NODE_IDS) break;
+      }
     }
-    const promptSlices = [...firstSliceBySource.values(), ...focusedSlices.filter(
-      (slice) => firstSliceBySource.get(slice.sourceId)?.id !== slice.id,
-    )].slice(0, 28);
-    const auditPrompt = [
-      `Project: ${project.title} (${project.caseDossierTitle})`,
-      input.prompt ? `Researcher Audit Focus: ${input.prompt}` : null,
-      input.focusItemId ? `Focused Graph Item ID: ${input.focusItemId}` : null,
-      input.readOnly
-        ? 'Answer the researcher using the available evidence. Treat proposed inferences as unverified and do not claim any change to the graph.'
-        : null,
-      '',
-      `Governed Canonical Nodes (${governed.canonicalNodes.length}):`,
-      ...governed.canonicalNodes.map((n) => {
-        const srcs = Array.from(sourcesPerNode.get(n.id) ?? []);
-        return `- [${n.id}] "${n.canonicalName}" (type=${n.primaryTypeId}, sources=[${srcs.join(', ')}])`;
-      }),
-      '',
-      `Available Directed Relation Types (${poolRelationTypes.length}):`,
-      ...poolRelationTypes.map(
-        (rt) =>
-          `- [${rt.id}] ${rt.name} ("${rt.label}"): ${rt.fromTypeId} -> ${rt.toTypeId}${
-            activeLensRelIds.has(rt.id) ? ' [active-lens]' : ''
-          }`,
-      ),
-      '',
-      `Existing Governed Edges (${governed.relations.length}):`,
-      ...(governed.relations.length > 0
-        ? governed.relations.map(
-            (r) =>
-              `- [${r.id}] (${r.edgeNature ?? 'observed'}, ${r.status}): ${r.fromNodeId} -[${r.relationTypeId}]-> ${r.toNodeId} | slices=[${r.sliceIds.join(', ')}] | ${r.evidenceNote}`,
-          )
-        : ['- (none)']),
-      '',
-      `DISMISSED LEADS — FORBIDDEN TO RE-INFER (${preLocks.suppressedSemanticEdges.size}):`,
-      ...(preLocks.suppressedSemanticEdges.size > 0
-        ? Array.from(preLocks.suppressedSemanticEdges).map((k) => `- ${k}`)
-        : ['- (none)']),
-      '',
-      `Structural Single-Source Nodes (孤证): ${structuralIsolatedNodeIds.join(', ') || '(none)'}`,
-      `Structural Broken-Chain Cues (断链):`,
-      ...(structuralBrokenChains.length > 0
-        ? structuralBrokenChains.slice(0, 8).map((c) => `- ${c}`)
-        : ['- (none)']),
-      '',
-      `Available Staged Field Presets (${stagedPresetSources.length}):`,
-      ...(stagedPresetSources.length > 0
-        ? stagedPresetSources.map(
-            (s) => `- presetId="${s.presetId ?? s.id}": ${s.title} — ${s.summary}`,
-          )
-        : ['- (NONE — do NOT emit ingest_preset; use open_add_source or review_lead)']),
-      '',
-      `Focused Empirical Slices (${focusedSlices.length}):`,
-      ...promptSlices.map((sl) => {
-        const src = includedSourceMap.get(sl.sourceId);
-        return `- [${sl.id}] (source=${sl.sourceId} · ${src?.modality ?? 'document'} · ${src?.dateRecorded ?? ''} · ${sl.locator}): ${sl.headline} | ${sl.summary}${
-          sl.epistemicBoundary ? ` | Boundary: ${sl.epistemicBoundary}` : ''
-        }`;
-      }),
-    ]
-      .filter((line): line is string => line !== null)
-      .join('\n');
+    if (promptIsolatedNodeIds.length < MAX_AUDIT_ISOLATED_NODE_IDS) {
+      for (const id of structuralIsolatedNodeIds) {
+        if (!promptIsolatedSeen.has(id)) {
+          promptIsolatedSeen.add(id);
+          promptIsolatedNodeIds.push(id);
+          if (promptIsolatedNodeIds.length >= MAX_AUDIT_ISOLATED_NODE_IDS) break;
+        }
+      }
+    }
+    const promptSlices = sampleSlicesBalancedAcrossSources({
+      slices: focusedSlices,
+      sources: includedSources,
+      maxSlices: MAX_AUDIT_SLICES,
+      anchorsById,
+    });
+    interface AuditRenderTier {
+      maxSliceIds: number;
+      maxNodeSources: number;
+      nodeNameChars: number;
+      evidenceNoteChars: number;
+      sliceHeadlineChars: number;
+      sliceSummaryChars: number;
+      boundaryChars: number;
+      locatorChars: number;
+      nodeCount: number;
+      edgeCount: number;
+      sliceCount: number;
+    }
+
+    const renderAuditPrompt = (tier: AuditRenderTier): string => {
+      const nodesForTier = promptNodes.slice(0, tier.nodeCount);
+      const edgesForTier = promptEdges.slice(0, tier.edgeCount);
+      const slicesForTier = promptSlices.slice(0, tier.sliceCount);
+
+      return [
+        `Project: ${project.title} (${project.caseDossierTitle})`,
+        input.prompt ? `Researcher Audit Focus: ${capPromptText(input.prompt, 240)}` : null,
+        input.focusItemId ? `Focused Graph Item ID: ${input.focusItemId}` : null,
+        input.readOnly
+          ? 'Answer the researcher using the available evidence. Treat proposed inferences as unverified and do not claim any change to the graph.'
+          : null,
+        '',
+        `Governed Canonical Nodes (${nodesForTier.length}${
+          nodesForTier.length < governed.canonicalNodes.length
+            ? ` of ${governed.canonicalNodes.length}`
+            : ''
+        }):`,
+        ...nodesForTier.map(
+          (n) =>
+            `- [${n.id}] "${capPromptText(n.canonicalName, tier.nodeNameChars)}" (type=${n.primaryTypeId}, sources=[${n.sourceIds.slice(0, tier.maxNodeSources).join(', ')}])`,
+        ),
+        '',
+        `Available Directed Relation Types (${poolRelationTypes.length}):`,
+        ...poolRelationTypes.map(
+          (rt) =>
+            `- [${rt.id}] ${rt.name} ("${rt.label}"): ${rt.fromTypeId} -> ${rt.toTypeId}${
+              activeLensRelIds.has(rt.id) ? ' [active-lens]' : ''
+            }`,
+        ),
+        '',
+        `Existing Governed Edges (${edgesForTier.length}${
+          edgesForTier.length < governed.relations.length
+            ? ` of ${governed.relations.length}`
+            : ''
+        }):`,
+        ...(edgesForTier.length > 0
+          ? edgesForTier.map(
+              (r) =>
+                `- [${r.id}] (${r.edgeNature ?? 'observed'}, ${r.status}): ${r.fromNodeId} -[${r.relationTypeId}]-> ${r.toNodeId}${
+                  tier.maxSliceIds > 0
+                    ? ` | slices=[${r.sliceIds.slice(0, tier.maxSliceIds).join(', ')}]`
+                    : ''
+                } | ${capPromptText(r.evidenceNote, tier.evidenceNoteChars)}`,
+            )
+          : ['- (none)']),
+        '',
+        `DISMISSED LEADS — FORBIDDEN TO RE-INFER (${preLocks.suppressedSemanticEdges.size}):`,
+        ...(preLocks.suppressedSemanticEdges.size > 0
+          ? Array.from(preLocks.suppressedSemanticEdges).map((k) => `- ${k}`)
+          : ['- (none)']),
+        '',
+        `Structural Single-Source Nodes (孤证${
+          promptIsolatedNodeIds.length < structuralIsolatedNodeIds.length
+            ? `, ${promptIsolatedNodeIds.length} of ${structuralIsolatedNodeIds.length}`
+            : ''
+        }): ${promptIsolatedNodeIds.join(', ') || '(none)'}`,
+        `Structural Broken-Chain Cues (断链):`,
+        ...(structuralBrokenChains.length > 0
+          ? structuralBrokenChains.slice(0, 8).map((c) => `- ${capPromptText(c, 140)}`)
+          : ['- (none)']),
+        '',
+        `Available Staged Field Presets (${stagedPresetSources.length}):`,
+        ...(stagedPresetSources.length > 0
+          ? stagedPresetSources.map(
+              (s) => `- presetId="${s.presetId ?? s.id}": ${s.title} — ${s.summary}`,
+            )
+          : ['- (NONE — do NOT emit ingest_preset; use open_add_source or review_lead)']),
+        '',
+        `Focused Empirical Slices (stratified sample ${slicesForTier.length} of ${focusedSlices.length}):`,
+        ...slicesForTier.map((sl) => {
+          const src = includedSourceMap.get(sl.sourceId);
+          return `- [${sl.id}] (source=${sl.sourceId} · ${src?.modality ?? 'document'} · ${capPromptText(sl.locator, tier.locatorChars)}): ${capPromptText(sl.headline, tier.sliceHeadlineChars)} | ${capPromptText(sl.summary, tier.sliceSummaryChars)}${
+            tier.boundaryChars > 0 && sl.epistemicBoundary
+              ? ` | Boundary: ${capPromptText(sl.epistemicBoundary, tier.boundaryChars)}`
+              : ''
+          }`;
+        }),
+      ]
+        .filter((line): line is string => line !== null)
+        .join('\n');
+    };
+
+    const fullAuditCounts = {
+      nodeCount: promptNodes.length,
+      edgeCount: promptEdges.length,
+      sliceCount: promptSlices.length,
+    };
+    const auditTiers: AuditRenderTier[] = [
+      {
+        maxSliceIds: 3,
+        maxNodeSources: 3,
+        nodeNameChars: 64,
+        evidenceNoteChars: 110,
+        sliceHeadlineChars: 100,
+        sliceSummaryChars: 140,
+        boundaryChars: 80,
+        locatorChars: 36,
+        ...fullAuditCounts,
+      },
+      {
+        maxSliceIds: 1,
+        maxNodeSources: 1,
+        nodeNameChars: 48,
+        evidenceNoteChars: 85,
+        sliceHeadlineChars: 85,
+        sliceSummaryChars: 110,
+        boundaryChars: 50,
+        locatorChars: 24,
+        ...fullAuditCounts,
+      },
+      {
+        maxSliceIds: 0,
+        maxNodeSources: 1,
+        nodeNameChars: 40,
+        evidenceNoteChars: 65,
+        sliceHeadlineChars: 72,
+        sliceSummaryChars: 96,
+        boundaryChars: 0,
+        locatorChars: 18,
+        ...fullAuditCounts,
+      },
+    ];
+
+    let auditPrompt = renderAuditPrompt(auditTiers[0]!);
+    for (let tIdx = 1; tIdx < auditTiers.length && auditPrompt.length > MAX_AUDIT_PROMPT_CHARS; tIdx++) {
+      auditPrompt = renderAuditPrompt(auditTiers[tIdx]!);
+    }
+
+    if (auditPrompt.length > MAX_AUDIT_PROMPT_CHARS) {
+      const minFloor = (len: number) =>
+        len === 0 ? 0 : Math.min(len, Math.max(1, includedSources.length));
+      let safetyTier: AuditRenderTier = { ...auditTiers[auditTiers.length - 1]! };
+      for (let pass = 0; pass < 4 && auditPrompt.length > MAX_AUDIT_PROMPT_CHARS; pass++) {
+        safetyTier = {
+          ...safetyTier,
+          nodeCount: Math.max(minFloor(promptNodes.length), Math.floor(safetyTier.nodeCount * 0.8)),
+          edgeCount: Math.max(minFloor(promptEdges.length), Math.floor(safetyTier.edgeCount * 0.8)),
+          sliceCount: Math.max(
+            minFloor(promptSlices.length),
+            Math.floor(safetyTier.sliceCount * 0.8),
+          ),
+        };
+        auditPrompt = renderAuditPrompt(safetyTier);
+      }
+    }
 
     const llmRes = await ctx.modelRouter.generateStructured({
       slot: 'deep_reasoning',

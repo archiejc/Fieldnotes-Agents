@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import type {
   BuildKnowledgeGraphResponse,
   ModelNotConfiguredHttpError,
@@ -39,6 +39,7 @@ import {
   partitionBalancedKgBatches,
   sampleSlicesBalancedAcrossSources,
 } from '../balancedSampler';
+import { epistemicAuditorSkill } from '../epistemic-auditor/handler';
 import { groundedSynthesizerSkill } from '../grounded-synthesizer/handler';
 import { kgExtractorResolverSkill } from '../kg-extractor-resolver/handler';
 import { ontologyArchitectSkill } from '../ontology-architect/handler';
@@ -1454,6 +1455,396 @@ test('6. kg-extractor-resolver trims slice prompts, bounds Surviving Canonical N
     assert.equal(router.structuredCallLog.length, 0);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    await dbCtx.close();
+  }
+});
+
+test('7. epistemic-auditor and grounded-synthesizer bound prompts (<36000 chars) on a 280-node / 320-edge 6-paper graph while preserving 6-source coverage', async () => {
+  const dbCtx = await createDatabase({ inMemory: true });
+  const blobStorage = new InMemoryBlobStorage();
+  const router = new ProgrammableMockModelRouter();
+  registerStandardSixPaperMockHandlers(router);
+
+  try {
+    const { projectId, sourceIds } = await seedSixPaper243SliceProject(dbCtx.db);
+    const ctx: SkillExecutionContext = {
+      db: dbCtx.db,
+      blobStorage,
+      modelRouter: router,
+      projectId,
+    };
+
+    // Expand slice headlines (>220 chars) and summaries (>260 chars) to stress worst-case prompt budgets
+    const headlinePad = 'VerboseHeadlineSegment '.repeat(10);
+    const summaryPad = 'VerboseSummarySegment '.repeat(12);
+    await dbCtx.db
+      .update(schema.dataSlices)
+      .set({
+        headline: sql`${schema.dataSlices.id} || ${` ${headlinePad}VERBOSE_HEADLINE_TAIL`}`,
+        summary: sql`${schema.dataSlices.id} || ${` ${summaryPad}VERBOSE_SUMMARY_TAIL`}`,
+      })
+      .where(eq(schema.dataSlices.projectId, projectId));
+
+    await ontologyArchitectSkill.run({ mode: 'induce_lenses' }, ctx);
+    const hydrated = await hydrateWorkspaceState(dbCtx.db, projectId);
+
+    const methodEt = hydrated.entityTypes.find((et) => et.name === 'MethodSystem')!;
+    const benchEt = hydrated.entityTypes.find((et) => et.name === 'EvaluationBenchmark')!;
+    const evalRt = hydrated.relationTypes.find((rt) => rt.name === 'EVALUATED_ON')!;
+    const conflictRt = hydrated.relationTypes.find((rt) => rt.name === 'CONFLICTS_ON_BENCHMARK')!;
+    assert.ok(methodEt && benchEt && evalRt && conflictRt);
+
+    const slicesBySource = new Map<string, typeof hydrated.slices>();
+    for (const sid of sourceIds) {
+      slicesBySource.set(
+        sid,
+        hydrated.slices.filter((sl) => sl.sourceId === sid),
+      );
+    }
+
+    // Seed 280 canonicalNodes (odd=EvaluationBenchmark, even=MethodSystem) evenly across all 6 papers,
+    // with 36 multi-source nodes + 244 single-source nodes and multiple mentions per node (>=4 slices on subset).
+    const now = new Date();
+    const zeroEmb = computeDeterministicTextEmbedding768('scale-entity');
+    const canonicalNodeRows: Array<typeof schema.canonicalNodes.$inferInsert> = [];
+    const mentionRows: Array<typeof schema.entityMentions.$inferInsert> = [];
+    const methodNodeIds: string[] = [];
+    const benchNodeIds: string[] = [];
+
+    for (let i = 0; i < 280; i++) {
+      const pIdx = i % 6;
+      const primarySrcId = sourceIds[pIdx]!;
+      const secondarySrcId = sourceIds[(pIdx + 1) % 6]!;
+      const isMethod = i % 2 === 0;
+      const etId = isMethod ? methodEt.id : benchEt.id;
+      const nodeId = `node-scale-${String(i + 1).padStart(3, '0')}`;
+      const longSuffix = i % 3 === 0 ? ` ${'LongEntityDescriptor '.repeat(3)}VERBOSE_NODE_TAIL` : '';
+      const nodeName = `${isMethod ? 'Method' : 'Bench'}_P${pIdx + 1}_${i + 1}${longSuffix}`;
+
+      if (isMethod) methodNodeIds.push(nodeId);
+      else benchNodeIds.push(nodeId);
+
+      canonicalNodeRows.push({
+        id: nodeId,
+        projectId,
+        canonicalName: nodeName,
+        aliases: [`Alias_${i + 1}_a`, `Alias_${i + 1}_b`],
+        primaryTypeId: etId,
+        description: `Scale test node ${i + 1}`,
+        layoutX: 120 + (i % 10) * 60,
+        layoutY: 120 + Math.floor(i / 10) * 40,
+        mergedIntoId: null,
+        embedding: zeroEmb,
+        embeddingSpaceId: DETERMINISTIC_EMBEDDING_SPACE_ID,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      const pSlices = slicesBySource.get(primarySrcId)!;
+      const sSlices = slicesBySource.get(secondarySrcId)!;
+      const addMention = (
+        srcId: string,
+        sl: typeof hydrated.slices[number],
+        seq: number,
+      ) => {
+        mentionRows.push({
+          id: `M-SCALE-${i + 1}-${seq}`,
+          projectId,
+          canonicalNodeId: nodeId,
+          canonicalName: nodeName,
+          entityTypeId: etId,
+          sourceId: srcId,
+          sliceId: sl.id,
+          anchorId: sl.anchorId,
+          locator: sl.locator,
+          excerpt: `Excerpt for ${nodeId}`,
+          confidence: 0.92,
+          rationale: 'Scale fixture mention',
+          status: 'verified',
+          isStagedPreset: false,
+          createdAt: now,
+          updatedAt: now,
+        });
+      };
+
+      if (i < 36) {
+        // Multi-source node with 4 distinct slices across 2 papers
+        addMention(primarySrcId, pSlices[i % pSlices.length]!, 1);
+        addMention(primarySrcId, pSlices[(i + 1) % pSlices.length]!, 2);
+        addMention(secondarySrcId, sSlices[i % sSlices.length]!, 3);
+        addMention(secondarySrcId, sSlices[(i + 1) % sSlices.length]!, 4);
+      } else if (i < 96) {
+        // Single-source node with 4 distinct slices on primary paper
+        for (let k = 0; k < 4; k++) {
+          addMention(primarySrcId, pSlices[(i + k) % pSlices.length]!, k + 1);
+        }
+      } else {
+        // Single-source node with 1 slice
+        addMention(primarySrcId, pSlices[i % pSlices.length]!, 1);
+      }
+    }
+
+    const insertChunked = async <T extends Record<string, unknown>>(
+      table: any,
+      rows: T[],
+      chunkSize = 150,
+    ) => {
+      for (let off = 0; off < rows.length; off += chunkSize) {
+        await dbCtx.db.insert(table).values(rows.slice(off, off + chunkSize));
+      }
+    };
+
+    await insertChunked(schema.canonicalNodes, canonicalNodeRows, 140);
+    await insertChunked(schema.entityMentions, mentionRows, 150);
+
+    // Seed 320 relationTriples (260 observed, 30 tension, 30 hypothesis) + tripleSlices across all 6 papers
+    const verboseEvidence = `${'Detailed cross-paper empirical comparison evidence note '.repeat(5)}VERBOSE_EVIDENCE_TAIL`;
+    const verboseReason = `${'Audit justification summarizing cross-paper methodological divergence '.repeat(3)}VERBOSE_AUDIT_TAIL`;
+    const tripleRows: Array<typeof schema.relationTriples.$inferInsert> = [];
+    const tripleSliceRows: Array<typeof schema.tripleSlices.$inferInsert> = [];
+
+    for (let t = 0; t < 320; t++) {
+      const pIdx = t % 6;
+      const primarySrcId = sourceIds[pIdx]!;
+      const secondarySrcId = sourceIds[(pIdx + 1) % 6]!;
+      const pSlices = slicesBySource.get(primarySrcId)!;
+      const sSlices = slicesBySource.get(secondarySrcId)!;
+
+      const nature: 'observed' | 'tension' | 'hypothesis' =
+        t < 260 ? 'observed' : t < 290 ? 'tension' : 'hypothesis';
+      const status = nature === 'observed' ? 'verified' : 'suggested';
+      const relationTypeId = nature === 'tension' ? conflictRt.id : evalRt.id;
+      const tripleId = `REL-SCALE-${String(t + 1).padStart(3, '0')}`;
+      const fromNodeId = methodNodeIds[t % methodNodeIds.length]!;
+      const toNodeId = benchNodeIds[(t + Math.floor(t / methodNodeIds.length)) % benchNodeIds.length]!;
+      const edgeSources =
+        nature === 'observed' ? [primarySrcId] : [primarySrcId, secondarySrcId];
+
+      tripleRows.push({
+        id: tripleId,
+        projectId,
+        relationTypeId,
+        fromNodeId,
+        toNodeId,
+        edgeNature: nature,
+        status,
+        trustTier: 'routine',
+        evidenceNote: `Edge#${t + 1} ${verboseEvidence}`,
+        judgmentReason: nature === 'observed' ? null : `Audit#${t + 1} ${verboseReason}`,
+        confidence: 0.9,
+        sourceIds: edgeSources,
+        active: true,
+        origin: 'agent',
+        isStagedPreset: false,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      const attachedSlices: Array<{ slId: string; srcId: string }> = [
+        { slId: pSlices[t % pSlices.length]!.id, srcId: primarySrcId },
+        { slId: pSlices[(t + 3) % pSlices.length]!.id, srcId: primarySrcId },
+      ];
+      if (t % 2 === 0) {
+        attachedSlices.push(
+          { slId: pSlices[(t + 6) % pSlices.length]!.id, srcId: primarySrcId },
+          nature === 'observed'
+            ? { slId: pSlices[(t + 9) % pSlices.length]!.id, srcId: primarySrcId }
+            : { slId: sSlices[t % sSlices.length]!.id, srcId: secondarySrcId },
+        );
+      }
+
+      for (let sOrd = 0; sOrd < attachedSlices.length; sOrd++) {
+        const entry = attachedSlices[sOrd]!;
+        if (
+          attachedSlices.findIndex((x) => x.slId === entry.slId) === sOrd
+        ) {
+          tripleSliceRows.push({
+            id: `TS-SCALE-${t + 1}-${sOrd + 1}`,
+            projectId,
+            tripleId,
+            sliceId: entry.slId,
+            sourceId: entry.srcId,
+            sortOrder: sOrd,
+          });
+        }
+      }
+    }
+
+    await insertChunked(schema.relationTriples, tripleRows, 160);
+    await insertChunked(schema.tripleSlices, tripleSliceRows, 200);
+
+    // 7a. Run epistemicAuditorSkill and verify prompt budget (<36,000 chars) and bounds
+    router.resetCallCounts();
+    await epistemicAuditorSkill.run({}, ctx);
+    const auditCall = router.structuredCallLog.find((c) => c.schemaName === 'epistemic_audit');
+    assert.ok(auditCall);
+    assert.ok(
+      auditCall.userPrompt.length < 36_000,
+      `epistemic-auditor userPrompt must stay < 36,000 chars, got ${auditCall.userPrompt.length}`,
+    );
+
+    const auditNodesSection =
+      auditCall.userPrompt
+        .split('Governed Canonical Nodes')[1]
+        ?.split('Available Directed Relation Types')[0] ?? '';
+    const auditNodeLines = auditNodesSection
+      .split('\n')
+      .filter((l) => l.startsWith('- ['));
+    assert.equal(auditNodeLines.length, 60, `Expected 60 bounded audit node lines, got ${auditNodeLines.length}`);
+
+    const auditEdgesSection =
+      auditCall.userPrompt
+        .split('Existing Governed Edges')[1]
+        ?.split('DISMISSED LEADS')[0] ?? '';
+    const auditEdgeLines = auditEdgesSection
+      .split('\n')
+      .filter((l) => l.startsWith('- ['));
+    assert.equal(auditEdgeLines.length, 60, `Expected 60 bounded audit edge lines, got ${auditEdgeLines.length}`);
+    for (const el of auditEdgeLines) {
+      const slicesMatch = el.match(/slices=\[([^\]]*)\]/);
+      const sliceCount = slicesMatch?.[1]?.trim() ? slicesMatch[1].split(',').length : 0;
+      assert.ok(sliceCount <= 3, `Audit edge must include <= 3 sliceIds, got ${sliceCount}: ${el}`);
+      const notePart = el.split(' | ').pop() ?? '';
+      assert.ok(
+        notePart.length <= 110,
+        `Audit edge evidenceNote must be <= 110 chars, got ${notePart.length}`,
+      );
+      assert.equal(notePart.includes('VERBOSE_EVIDENCE_TAIL'), false);
+    }
+
+    const isolatedMatch = auditCall.userPrompt.match(
+      /^Structural Single-Source Nodes[^\n]*:\s*(.+)$/m,
+    );
+    assert.ok(isolatedMatch);
+    const isolatedList = isolatedMatch[1]!.split(',').map((s) => s.trim()).filter(Boolean);
+    assert.ok(
+      isolatedList.length > 0 && isolatedList.length <= 30,
+      `Expected 1..30 isolated node IDs, got ${isolatedList.length}`,
+    );
+
+    const auditSlicesSection =
+      auditCall.userPrompt.split('Focused Empirical Slices')[1] ?? '';
+    const auditSliceLines = auditSlicesSection
+      .split('\n')
+      .filter((l) => l.startsWith('- ['));
+    assert.equal(auditSliceLines.length, 24, `Expected 24 bounded audit slices, got ${auditSliceLines.length}`);
+    for (const slLine of auditSliceLines) {
+      const afterPrefix = slLine.slice(slLine.indexOf('): ') + 3);
+      const [headPart = '', restPart = ''] = afterPrefix.split(' | ');
+      assert.ok(headPart.length <= 100, `Audit slice headline <= 100 chars, got ${headPart.length}`);
+      assert.ok(restPart.length <= 140, `Audit slice summary <= 140 chars, got ${restPart.length}`);
+      assert.equal(slLine.includes('VERBOSE_HEADLINE_TAIL'), false);
+      assert.equal(slLine.includes('VERBOSE_SUMMARY_TAIL'), false);
+    }
+
+    for (const sid of sourceIds) {
+      assert.ok(auditNodesSection.includes(sid), `Audit nodes missing source ${sid}`);
+      assert.ok(auditSlicesSection.includes(sid), `Audit slices missing source ${sid}`);
+    }
+
+    // 7b. Run groundedSynthesizerSkill and verify prompt budget (<36,000 chars), section caps & 6-source coverage
+    router.resetCallCounts();
+    const synthOut = await groundedSynthesizerSkill.run(
+      { artifactKind: 'framework', prompt: 'Synthesize cross-paper empirical framework' },
+      ctx,
+    );
+    assert.ok(synthOut.artifact.groundedNodeCount > 0);
+    const synthCall = router.structuredCallLog.find(
+      (c) => c.schemaName === 'deliverable_synthesis',
+    );
+    assert.ok(synthCall);
+    assert.ok(
+      synthCall.userPrompt.length < 36_000,
+      `grounded-synthesizer userPrompt must stay < 36,000 chars, got ${synthCall.userPrompt.length}`,
+    );
+
+    const synthEntitiesSection =
+      synthCall.userPrompt
+        .split('ACTIVE SUBGRAPH ENTITIES')[1]
+        ?.split('[SOLID OBSERVED FACTS]')[0] ?? '';
+    const synthEntityLines = synthEntitiesSection
+      .split('\n')
+      .filter((l) => l.startsWith('- ['));
+    assert.equal(synthEntityLines.length, 60, `Expected 60 bounded entity lines, got ${synthEntityLines.length}`);
+    for (const nl of synthEntityLines) {
+      const slicesMatch = nl.match(/slices=\[([^\]]*)\]/);
+      const sliceCount = slicesMatch?.[1]?.trim() ? slicesMatch[1].split(',').length : 0;
+      assert.ok(sliceCount <= 3, `Synth entity must include <= 3 sliceIds, got ${sliceCount}`);
+    }
+
+    const synthObservedSection =
+      synthCall.userPrompt
+        .split('[SOLID OBSERVED FACTS]')[1]
+        ?.split('[DASHED TENSIONS')[0] ?? '';
+    const synthObservedLines = synthObservedSection
+      .split('\n')
+      .filter((l) => l.startsWith('- ['));
+    assert.equal(synthObservedLines.length, 60);
+
+    const synthTensionSection =
+      synthCall.userPrompt
+        .split('[DASHED TENSIONS')[1]
+        ?.split('[DASHED HYPOTHESES')[0] ?? '';
+    const synthTensionLines = synthTensionSection
+      .split('\n')
+      .filter((l) => l.startsWith('- ['));
+    assert.equal(synthTensionLines.length, 24);
+
+    const synthHypSection =
+      synthCall.userPrompt
+        .split('[DASHED HYPOTHESES')[1]
+        ?.split('Active Sources Coverage Manifest')[0] ?? '';
+    const synthHypLines = synthHypSection
+      .split('\n')
+      .filter((l) => l.startsWith('- ['));
+    assert.equal(synthHypLines.length, 24);
+
+    for (const el of [...synthObservedLines, ...synthTensionLines, ...synthHypLines]) {
+      const slicesMatch = el.match(/slices=\[([^\]]*)\]/);
+      const sliceCount = slicesMatch?.[1]?.trim() ? slicesMatch[1].split(',').length : 0;
+      assert.ok(sliceCount <= 3, `Synth edge must include <= 3 sliceIds, got ${sliceCount}`);
+      const noteBeforeAudit = (el.split(' | Audit:')[0] ?? el).split(' · ').pop() ?? '';
+      assert.ok(
+        noteBeforeAudit.length <= 110,
+        `Synth edge evidenceNote must be <= 110 chars, got ${noteBeforeAudit.length}`,
+      );
+      assert.equal(el.includes('VERBOSE_EVIDENCE_TAIL'), false);
+      assert.equal(el.includes('VERBOSE_AUDIT_TAIL'), false);
+    }
+
+    const synthSlicesSection =
+      synthCall.userPrompt
+        .split('Focused Empirical Slices')[1]
+        ?.split('Available Staged Presets')[0] ?? '';
+    const synthSliceLines = synthSlicesSection
+      .split('\n')
+      .filter((l) => l.startsWith('- ['));
+    assert.equal(synthSliceLines.length, 24);
+    for (const slLine of synthSliceLines) {
+      const afterPrefix = slLine.slice(slLine.indexOf('): ') + 3);
+      const [headPart = '', sumPart = ''] = afterPrefix.split(' — ');
+      assert.ok(headPart.length <= 100, `Synth slice headline <= 100 chars, got ${headPart.length}`);
+      assert.ok(sumPart.length <= 140, `Synth slice summary <= 140 chars, got ${sumPart.length}`);
+      assert.equal(slLine.includes('VERBOSE_HEADLINE_TAIL'), false);
+      assert.equal(slLine.includes('VERBOSE_SUMMARY_TAIL'), false);
+    }
+
+    const clusterLines = synthCall.userPrompt
+      .split('\n')
+      .filter((l) => l.startsWith('- Cluster ['));
+    for (let i = 0; i < sourceIds.length; i++) {
+      const sid = sourceIds[i]!;
+      assert.ok(synthCall.userPrompt.includes(SIX_PAPER_TITLES[i]!));
+      const clusterLine = clusterLines.find((l) => l.startsWith(`- Cluster [${sid}]`));
+      assert.ok(clusterLine, `Missing cluster for ${sid}`);
+      const nodesInCluster = clusterLine.match(/nodes=\[([^\]]*)\]/)?.[1]?.trim() ?? '';
+      const edgesInCluster = clusterLine.match(/edges=\[([^\]]*)\]/)?.[1]?.trim() ?? '';
+      assert.ok(nodesInCluster.length > 0, `Cluster [${sid}] must include non-empty nodes`);
+      assert.ok(edgesInCluster.length > 0, `Cluster [${sid}] must include non-empty edges`);
+      assert.ok(synthEntitiesSection.includes(sid), `Entities missing source ${sid}`);
+      assert.ok(synthSlicesSection.includes(`- [${sid}-SLC-`), `Slices missing source ${sid}`);
+    }
+  } finally {
     await dbCtx.close();
   }
 });

@@ -41,11 +41,26 @@ export { renderArtifactMarkdown, validateAndStripCitations };
 const SKILL_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const SKILL_MD_PATH = path.join(SKILL_DIR, 'SKILL.md');
 
+const MAX_SYNTH_NODES = 60;
+const MAX_SYNTH_OBSERVED_EDGES = 60;
+const MAX_SYNTH_TENSION_EDGES = 24;
+const MAX_SYNTH_HYPOTHESIS_EDGES = 24;
+const MAX_SYNTH_SLICES = 24;
+const MAX_SYNTH_CONTEXT_CHARS = 33_500;
+
 let skillRunSeq = 0;
 let lastArtifactEpochMs = 0;
 
 function shortHash(value: string, len = 6): string {
   return crypto.createHash('sha1').update(value).digest('hex').slice(0, len);
+}
+
+function capPromptText(raw: string | null | undefined, maxLen: number): string {
+  const normalized = (raw ?? '').replace(/\s+/g, ' ').trim();
+  if (normalized.length <= maxLen) {
+    return normalized;
+  }
+  return `${normalized.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
 }
 
 const CJK_ORDINALS: Record<string, number> = {
@@ -502,18 +517,22 @@ export async function runGroundedSynthesizer(
     const balancedNodes = orderGraphItemsBalancedAcrossSources(
       activeGraph.nodes,
       activeSources,
+      MAX_SYNTH_NODES,
     );
     const balancedObservedEdges = orderGraphItemsBalancedAcrossSources(
       observedEdges,
       activeSources,
+      MAX_SYNTH_OBSERVED_EDGES,
     );
     const balancedTensionEdges = orderGraphItemsBalancedAcrossSources(
       tensionEdges,
       activeSources,
+      MAX_SYNTH_TENSION_EDGES,
     );
     const balancedHypothesisEdges = orderGraphItemsBalancedAcrossSources(
       hypothesisEdges,
       activeSources,
+      MAX_SYNTH_HYPOTHESIS_EDGES,
     );
 
     const focusedSlices = hydrated.slices.filter(
@@ -522,7 +541,7 @@ export async function runGroundedSynthesizer(
     const sampledFocusedSlices = sampleSlicesBalancedAcrossSources({
       slices: focusedSlices,
       sources: activeSources,
-      maxSlices: 42,
+      maxSlices: MAX_SYNTH_SLICES,
       anchorsById,
     });
     const sourceCoverageManifest = buildSourceCoverageManifest(
@@ -531,74 +550,219 @@ export async function runGroundedSynthesizer(
       { anchorsById },
     );
 
-    const sourceClusterSummaryLines = activeSources.map((src) => {
-      const nodeClusterIds = balancedNodes
-        .filter((n) => n.sourceIds.includes(src.id))
-        .slice(0, 6)
-        .map((n) => n.id);
-      const edgeClusterIds = activeGraph.edges
-        .filter((e) => e.sourceIds.includes(src.id))
-        .slice(0, 6)
-        .map((e) => e.id);
-      return `- Cluster [${src.id}] "${src.title}": nodes=[${nodeClusterIds.join(', ')}] · edges=[${edgeClusterIds.join(', ')}]`;
-    });
+    interface SynthRenderTier {
+      maxSliceIds: number;
+      maxNodeSources: number;
+      nodeNameChars: number;
+      evidenceNoteChars: number;
+      auditReasonChars: number;
+      sliceHeadlineChars: number;
+      sliceSummaryChars: number;
+      srcTitleChars: number;
+      locatorChars: number;
+      clusterItems: number;
+      nodeCount: number;
+      obsCount: number;
+      tenCount: number;
+      hypCount: number;
+      sliceCount: number;
+    }
 
-    const subgraphContextBlock = [
-      `Project: ${hydrated.projectTitle ?? hydrated.caseDossierTitle} (Schema v${hydrated.schemaVersion}, Lens=${hydrated.activeLensId ?? hydrated.activeLens})`,
-      '',
-      `ACTIVE SUBGRAPH ENTITIES (ONLY cite IDs from this list; source-interleaved across ${activeSources.length} source(s); count=${balancedNodes.length}):`,
-      ...(balancedNodes.length > 0
-        ? balancedNodes.map(
-            (n) =>
-              `- [${n.id}] "${n.name}" (${n.entityTypeName}) · sources=[${n.sourceIds.join(', ')}] · slices=[${n.sliceIds.join(', ')}]`,
-          )
-        : ['- (none)']),
-      '',
-      `[SOLID OBSERVED FACTS] (edgeNature="observed"; source-interleaved; count=${balancedObservedEdges.length}):`,
-      ...(balancedObservedEdges.length > 0
-        ? balancedObservedEdges.map(
-            (e) =>
-              `- [${e.id}] ${e.fromName} (${e.fromNodeId}) -[${e.relationName}]-> ${e.toName} (${e.toNodeId}) · sources=[${e.sourceIds.join(', ')}] · slices=[${e.sliceIds.join(', ')}] · ${e.evidenceNote}`,
-          )
-        : ['- (none)']),
-      '',
-      `[DASHED TENSIONS — MUST frame as cross-source discrepancies/contradictions] (edgeNature="tension"; source-interleaved; count=${balancedTensionEdges.length}):`,
-      ...(balancedTensionEdges.length > 0
-        ? balancedTensionEdges.map(
-            (e) =>
-              `- [${e.id}] ${e.fromName} (${e.fromNodeId}) -[${e.relationName}]-> ${e.toName} (${e.toNodeId}) · sources=[${e.sourceIds.join(', ')}] · slices=[${e.sliceIds.join(', ')}] · ${e.evidenceNote}${
-                e.judgmentReason ? ` | Audit: ${e.judgmentReason}` : ''
-              }`,
-          )
-        : ['- (none)']),
-      '',
-      `[DASHED HYPOTHESES — MUST frame as provisional causal hypotheses/unconfirmed leads] (edgeNature="hypothesis"; source-interleaved; count=${balancedHypothesisEdges.length}):`,
-      ...(balancedHypothesisEdges.length > 0
-        ? balancedHypothesisEdges.map(
-            (e) =>
-              `- [${e.id}] ${e.fromName} (${e.fromNodeId}) -[${e.relationName}]-> ${e.toName} (${e.toNodeId}) · sources=[${e.sourceIds.join(', ')}] · slices=[${e.sliceIds.join(', ')}] · ${e.evidenceNote}${
-                e.judgmentReason ? ` | Audit: ${e.judgmentReason}` : ''
-              }`,
-          )
-        : ['- (none)']),
-      '',
-      `Active Sources Coverage Manifest (${activeSources.length} active source(s), ${focusedSlices.length} total focused slice(s)):`,
-      ...(sourceCoverageManifest ? [sourceCoverageManifest] : ['- (none)']),
-      '',
-      `KG Coverage by Source Cluster (ensure cross-source synthesis cites across all active sources):`,
-      ...(sourceClusterSummaryLines.length > 0 ? sourceClusterSummaryLines : ['- (none)']),
-      '',
-      `Focused Empirical Slices (stratified sample ${sampledFocusedSlices.length} of ${focusedSlices.length} across all active sources):`,
-      ...sampledFocusedSlices.map((sl) => {
-        const srcTitle = activeSourceMap.get(sl.sourceId)?.title ?? sl.sourceId;
-        return `- [${sl.id}] (${srcTitle} · ${sl.locator}): ${sl.headline} — ${sl.summary}`;
-      }),
-      '',
-      `Available Staged Presets (${stagedPresetSources.length}):`,
-      ...(stagedPresetSources.length > 0
-        ? stagedPresetSources.map((s) => `- "${s.presetId ?? s.id}": ${s.title}`)
-        : ['- (NONE — do not use ingest_preset; use open_add_source or review_lead)']),
-    ].join('\n');
+    const renderSubgraphContext = (tier: SynthRenderTier): string => {
+      const nodesForTier = balancedNodes.slice(0, tier.nodeCount);
+      const obsForTier = balancedObservedEdges.slice(0, tier.obsCount);
+      const tenForTier = balancedTensionEdges.slice(0, tier.tenCount);
+      const hypForTier = balancedHypothesisEdges.slice(0, tier.hypCount);
+      const slicesForTier = sampledFocusedSlices.slice(0, tier.sliceCount);
+
+      const balancedEdgePool = [...obsForTier, ...tenForTier, ...hypForTier];
+      const sourceClusterSummaryLines = activeSources.map((src) => {
+        const nodeClusterIds = nodesForTier
+          .filter((n) => n.sourceIds.includes(src.id))
+          .slice(0, tier.clusterItems)
+          .map((n) => n.id);
+        const boundedEdgeIds = balancedEdgePool
+          .filter((e) => e.sourceIds.includes(src.id))
+          .slice(0, tier.clusterItems)
+          .map((e) => e.id);
+        const edgeClusterIds =
+          boundedEdgeIds.length > 0
+            ? boundedEdgeIds
+            : activeGraph.edges
+                .filter((e) => e.sourceIds.includes(src.id))
+                .slice(0, tier.clusterItems)
+                .map((e) => e.id);
+        return `- Cluster [${src.id}] "${src.title}": nodes=[${nodeClusterIds.join(', ')}] · edges=[${edgeClusterIds.join(', ')}]`;
+      });
+
+      return [
+        `Project: ${hydrated.projectTitle ?? hydrated.caseDossierTitle} (Schema v${hydrated.schemaVersion}, Lens=${hydrated.activeLensId ?? hydrated.activeLens})`,
+        '',
+        `ACTIVE SUBGRAPH ENTITIES (ONLY cite IDs from this list; source-interleaved across ${activeSources.length} source(s); count=${nodesForTier.length}${
+          nodesForTier.length < activeGraph.nodes.length ? ` of ${activeGraph.nodes.length}` : ''
+        }):`,
+        ...(nodesForTier.length > 0
+          ? nodesForTier.map(
+              (n) =>
+                `- [${n.id}] "${capPromptText(n.name, tier.nodeNameChars)}" (${n.entityTypeName}) · src=[${n.sourceIds.slice(0, tier.maxNodeSources).join(',')}]${
+                  tier.maxSliceIds > 0
+                    ? ` · slices=[${n.sliceIds.slice(0, tier.maxSliceIds).join(', ')}]`
+                    : ''
+                }`,
+            )
+          : ['- (none)']),
+        '',
+        `[SOLID OBSERVED FACTS] (edgeNature="observed"; source-interleaved; count=${obsForTier.length}${
+          obsForTier.length < observedEdges.length ? ` of ${observedEdges.length}` : ''
+        }):`,
+        ...(obsForTier.length > 0
+          ? obsForTier.map(
+              (e) =>
+                `- [${e.id}] ${e.fromNodeId} -[${e.relationName}]-> ${e.toNodeId}${
+                  tier.maxSliceIds > 0
+                    ? ` · slices=[${e.sliceIds.slice(0, tier.maxSliceIds).join(', ')}]`
+                    : ''
+                } · ${capPromptText(e.evidenceNote, tier.evidenceNoteChars)}`,
+            )
+          : ['- (none)']),
+        '',
+        `[DASHED TENSIONS — MUST frame as cross-source discrepancies/contradictions] (edgeNature="tension"; source-interleaved; count=${tenForTier.length}${
+          tenForTier.length < tensionEdges.length ? ` of ${tensionEdges.length}` : ''
+        }):`,
+        ...(tenForTier.length > 0
+          ? tenForTier.map(
+              (e) =>
+                `- [${e.id}] ${e.fromNodeId} -[${e.relationName}]-> ${e.toNodeId}${
+                  tier.maxSliceIds > 0
+                    ? ` · slices=[${e.sliceIds.slice(0, tier.maxSliceIds).join(', ')}]`
+                    : ''
+                } · ${capPromptText(e.evidenceNote, tier.evidenceNoteChars)}${
+                  e.judgmentReason
+                    ? ` | Audit: ${capPromptText(e.judgmentReason, tier.auditReasonChars)}`
+                    : ''
+                }`,
+            )
+          : ['- (none)']),
+        '',
+        `[DASHED HYPOTHESES — MUST frame as provisional causal hypotheses/unconfirmed leads] (edgeNature="hypothesis"; source-interleaved; count=${hypForTier.length}${
+          hypForTier.length < hypothesisEdges.length ? ` of ${hypothesisEdges.length}` : ''
+        }):`,
+        ...(hypForTier.length > 0
+          ? hypForTier.map(
+              (e) =>
+                `- [${e.id}] ${e.fromNodeId} -[${e.relationName}]-> ${e.toNodeId}${
+                  tier.maxSliceIds > 0
+                    ? ` · slices=[${e.sliceIds.slice(0, tier.maxSliceIds).join(', ')}]`
+                    : ''
+                } · ${capPromptText(e.evidenceNote, tier.evidenceNoteChars)}${
+                  e.judgmentReason
+                    ? ` | Audit: ${capPromptText(e.judgmentReason, tier.auditReasonChars)}`
+                    : ''
+                }`,
+            )
+          : ['- (none)']),
+        '',
+        `Active Sources Coverage Manifest (${activeSources.length} active source(s), ${focusedSlices.length} total focused slice(s)):`,
+        ...(sourceCoverageManifest ? [sourceCoverageManifest] : ['- (none)']),
+        '',
+        `KG Coverage by Source Cluster (ensure cross-source synthesis cites across all active sources):`,
+        ...(sourceClusterSummaryLines.length > 0 ? sourceClusterSummaryLines : ['- (none)']),
+        '',
+        `Focused Empirical Slices (stratified sample ${slicesForTier.length} of ${focusedSlices.length} across all active sources):`,
+        ...slicesForTier.map((sl) => {
+          const srcTitle = activeSourceMap.get(sl.sourceId)?.title ?? sl.sourceId;
+          return `- [${sl.id}] (${capPromptText(srcTitle, tier.srcTitleChars)} · ${capPromptText(sl.locator, tier.locatorChars)}): ${capPromptText(sl.headline, tier.sliceHeadlineChars)} — ${capPromptText(sl.summary, tier.sliceSummaryChars)}`;
+        }),
+        '',
+        `Available Staged Presets (${stagedPresetSources.length}):`,
+        ...(stagedPresetSources.length > 0
+          ? stagedPresetSources.map((s) => `- "${s.presetId ?? s.id}": ${s.title}`)
+          : ['- (NONE — do not use ingest_preset; use open_add_source or review_lead)']),
+      ].join('\n');
+    };
+
+    const fullCounts = {
+      nodeCount: balancedNodes.length,
+      obsCount: balancedObservedEdges.length,
+      tenCount: balancedTensionEdges.length,
+      hypCount: balancedHypothesisEdges.length,
+      sliceCount: sampledFocusedSlices.length,
+    };
+    const synthTiers: SynthRenderTier[] = [
+      {
+        maxSliceIds: 3,
+        maxNodeSources: 3,
+        nodeNameChars: 64,
+        evidenceNoteChars: 110,
+        auditReasonChars: 70,
+        sliceHeadlineChars: 100,
+        sliceSummaryChars: 140,
+        srcTitleChars: 48,
+        locatorChars: 32,
+        clusterItems: 6,
+        ...fullCounts,
+      },
+      {
+        maxSliceIds: 1,
+        maxNodeSources: 1,
+        nodeNameChars: 48,
+        evidenceNoteChars: 85,
+        auditReasonChars: 50,
+        sliceHeadlineChars: 85,
+        sliceSummaryChars: 110,
+        srcTitleChars: 36,
+        locatorChars: 24,
+        clusterItems: 4,
+        ...fullCounts,
+      },
+      {
+        maxSliceIds: 0,
+        maxNodeSources: 1,
+        nodeNameChars: 36,
+        evidenceNoteChars: 48,
+        auditReasonChars: 28,
+        sliceHeadlineChars: 60,
+        sliceSummaryChars: 76,
+        srcTitleChars: 28,
+        locatorChars: 18,
+        clusterItems: 3,
+        ...fullCounts,
+      },
+    ];
+
+    let subgraphContextBlock = renderSubgraphContext(synthTiers[0]!);
+    for (let tIdx = 1; tIdx < synthTiers.length && subgraphContextBlock.length > MAX_SYNTH_CONTEXT_CHARS; tIdx++) {
+      subgraphContextBlock = renderSubgraphContext(synthTiers[tIdx]!);
+    }
+
+    if (subgraphContextBlock.length > MAX_SYNTH_CONTEXT_CHARS) {
+      const minFloor = (len: number) =>
+        len === 0 ? 0 : Math.min(len, Math.max(1, activeSources.length));
+      let safetyTier: SynthRenderTier = { ...synthTiers[synthTiers.length - 1]! };
+      for (let pass = 0; pass < 4 && subgraphContextBlock.length > MAX_SYNTH_CONTEXT_CHARS; pass++) {
+        safetyTier = {
+          ...safetyTier,
+          nodeCount: Math.max(minFloor(balancedNodes.length), Math.floor(safetyTier.nodeCount * 0.8)),
+          obsCount: Math.max(
+            minFloor(balancedObservedEdges.length),
+            Math.floor(safetyTier.obsCount * 0.8),
+          ),
+          tenCount: Math.max(
+            minFloor(balancedTensionEdges.length),
+            Math.floor(safetyTier.tenCount * 0.8),
+          ),
+          hypCount: Math.max(
+            minFloor(balancedHypothesisEdges.length),
+            Math.floor(safetyTier.hypCount * 0.8),
+          ),
+          sliceCount: Math.max(
+            minFloor(sampledFocusedSlices.length),
+            Math.floor(safetyTier.sliceCount * 0.8),
+          ),
+        };
+        subgraphContextBlock = renderSubgraphContext(safetyTier);
+      }
+    }
 
     const skillDoc = loadSkillMarkdown(SKILL_MD_PATH);
 
