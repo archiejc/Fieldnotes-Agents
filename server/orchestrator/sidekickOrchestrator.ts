@@ -51,7 +51,10 @@ import {
   type SkillExecutionContext,
 } from '../skills/types';
 import type { BlobStorageAdapter } from '../storage/blobStorage';
-import { runAutonomousAgentTurn } from './agentHarness';
+import {
+  detectStage03KgBuildIntent,
+  runAutonomousAgentTurn,
+} from './agentHarness';
 
 export class SidekickValidationError extends Error {
   public readonly statusCode: number;
@@ -1658,6 +1661,7 @@ function isBareSelfOrDeicticLensSwitchPrompt(
     PURE_SWITCH_INTERROGATIVE_RE.test(trimmed) ||
     hasPrepositionalLensScope(trimmed) ||
     isOntologyInductionPrompt(trimmed) ||
+    isKnowledgeGraphBuildPrompt(trimmed) ||
     isCoreDeliverableSynthesisPrompt(trimmed)
   ) {
     return false;
@@ -1702,6 +1706,7 @@ function hasNonSwitchLensTaskContext(
     isGraphGovernancePrompt(trimmed) ||
     isOntologyEvolutionPrompt(trimmed) ||
     isOntologyInductionPrompt(trimmed) ||
+    isKnowledgeGraphBuildPrompt(trimmed) ||
     isExplicitCurateScoperPrompt(trimmed) ||
     (!hasExplicitLensWord && isCurationScoperPrompt(trimmed))
   ) {
@@ -1914,7 +1919,8 @@ function matchCanvasHighlightFilter(
     detectDeliverableIntent(trimmed, undefined) !== null ||
     isGraphGovernancePrompt(trimmed) ||
     isOntologyEvolutionPrompt(trimmed) ||
-    isOntologyInductionPrompt(trimmed)
+    isOntologyInductionPrompt(trimmed) ||
+    isKnowledgeGraphBuildPrompt(trimmed)
   ) {
     return null;
   }
@@ -2253,14 +2259,26 @@ function isKnowledgeGraphBuildPrompt(prompt: string): boolean {
   ) {
     return false;
   }
+  // Never match single-edge governance ("build/create/add an edge between X and Y")
+  if (
+    matchesEnAddEdgeBetweenPattern(head) ||
+    /(?:之间|从[^\n，,。！？]{1,24}到)[^\n。！？]{0,20}(?:添加|新增|建立|创建)(?:关系|连线|边|三元组)/.test(
+      head,
+    )
+  ) {
+    return false;
+  }
+  if (detectStage03KgBuildIntent(head)) {
+    return true;
+  }
   return collectCommandClauses(head).some((clause) => {
     const en = stripEnglishCommandLead(clause);
     const zh = stripChineseCommandLead(clause);
     return (
-      /^(?:build|extract|generate|construct|populate)\b[^\n.!?]{0,48}\b(?:knowledge\s{1,4}graph|(?:entities|nodes)\s{1,4}and\s{1,4}(?:relations|edges))\b/i.test(
+      /^(?:one[-\s]?click\s{1,4})?(?:re[-\s]?build|re[-\s]?extract|re[-\s]?generate|build|extract|generate|construct|populate|refresh)\b[^\n.!?]{0,56}\b(?:knowledge\s{1,4}graph|kg\b|(?:(?:the|our|this|current|project|full|entire|stage\s{0,2}0?3)\s{1,4}){0,2}graph\b(?!\s{1,4}(?:filter|highlight|deliverable|report|brief|memo)\b)|(?:(?:all|the|canonical|grounded|observed)\s{1,4}){0,2}(?:entities|nodes)\s{0,4}(?:,|&|\band\b|\bwith\b|\bplus\b)\s{0,4}(?:(?:all|the|observed|directed|canonical)\s{1,4}){0,2}(?:relations|relationships|edges|triples|links))\b/i.test(
         en,
       ) ||
-      /^(?:从(?:当前|已)?(?:聚焦|选中|选定)(?:的)?(?:切片|线索)\s{0,2}|(?:根据|基于|结合)(?:这些|当前|上述|已有)?(?:切片|线索|材料|文献)\s{0,2})?(?:构建|提取|抽取|生成|建立|搭建)[^\n。！？]{0,28}(?:知识图谱|实体(?:与|和|及)关系)/.test(
+      /^(?:从[^\n，,。！？]{0,24}(?:切片|线索|文献|论文|材料)\s{0,2}[，,]?\s{0,2}|(?:根据|基于|结合|针对)[^\n，,。！？]{0,24}(?:切片|线索|材料|文献|论文|数据源)\s{0,2}[，,]?\s{0,2})?(?:一键\s{0,2})?(?:(?:开始|立即|直接|自动)\s{0,2})?(?:(?:重新|再次)\s{0,2})?(?:建图(?=$|[。！？.!?\s]|吗|吧)|(?:构建|提取|抽取|生成|建立|搭建|填充|重建|刷新)[^\n。！？]{0,30}(?:知识图谱|图谱|(?:规范)?(?:实体|节点)(?:与|和|及|以及|、)(?:观测)?(?:关系|连线|三元组)))/.test(
         zh,
       )
     );
@@ -2289,6 +2307,7 @@ function isOntologyEvolutionPrompt(prompt: string): boolean {
 
 function isCoreDeliverableSynthesisPrompt(head: string): boolean {
   if (!head) return false;
+  if (isKnowledgeGraphBuildPrompt(head)) return false;
   if (
     /\b(?:rewrite|revise|update|refine|expand)\s{1,4}section\s{1,4}(?:#?\d{1,3}|"[^"\n]{1,120}")/i.test(
       head,
@@ -2524,13 +2543,13 @@ const ZH_INTERROGATIVE_PATTERN_RE =
   /是什么关系|是什么原因|有哪些(?:问题|矛盾|张力|风险|隐患|盲区|缺口|证据|原因)|存在(?:什么|哪些)(?:问题|矛盾|张力|风险|隐患|盲区|缺口|关系)|为什么/;
 
 const ZH_POLITE_REQUEST_MODAL_RE =
-  /^(?:(?:在|从|基于|结合|根据|使用|利用|用|通过)[^\n，,。！？]{1,30}?(?:(?:视角|透镜|课题|项目|工作区|图谱|阶段)(?:下|中|里|内|上)?[，,\s]{0,4}|[，,]\s{0,4}))?(?:请(?:问)?\s{0,2})?(?:(?:现在|先)\s{0,2})?(?:能否|可以|能不能|可不可以|麻烦|劳驾|请帮我|请替我|请|能帮我|能够帮我|(?:能|能够)(?=把|将|删|改|合|重|采|转|设|切|高|筛|只|恢|添|导|归|新|起|生|进|开|完|做|编|写|制|梳|汇|总|整|撰|输|确))/;
+  /^(?:(?:在|从|基于|结合|根据|使用|利用|用|通过)[^\n，,。！？]{1,30}?(?:(?:视角|透镜|课题|项目|工作区|图谱|阶段)(?:下|中|里|内|上)?[，,\s]{0,4}|[，,]\s{0,4}))?(?:请(?:问)?\s{0,2})?(?:(?:现在|先)\s{0,2})?(?:能否|可以|能不能|可不可以|麻烦|劳驾|请帮我|请替我|请|能帮我|能够帮我|(?:能|能够)(?=把|将|删|改|合|重|采|转|设|切|高|筛|只|恢|添|导|归|新|起|生|进|开|完|做|编|写|制|梳|汇|总|整|撰|输|确|构|提|抽|建|搭|填|一))/;
 
 const WH_OR_DIAG_INTERROGATIVE_RE =
   /\b(?:what|why|how|where|which|who|when|whether)\b|\b(?:verify|confirm|see|determine|check)\s{1,4}if\b|\b(?:blind\s{0,4}spots?|evidence\s{1,4}gaps?|contradictions?|root\s{1,4}causes?)\b|什么|哪些|哪个|哪儿|哪里|谁|多少|为什么|怎么|如何|是否|有没有|有无|是不是|存不存在|了吗\s{0,4}[？?]$|孤证|断链|盲区|缺口/i;
 
 const POLITE_NON_ANALYTICAL_CMD_VERB_RE =
-  /\b(?:rename|relabel|retype|reclassify|delete|remove|drop|dismiss|reject|merge|combine|unify|promote|solidify|link|connect|highlight|clear|reset|restore|filter|focus|scope|narrow|show\s{1,4}only|exclude|unfocus|hide|add|ingest|import|load|pull\s{1,4}in|bring\s{1,4}in|activate|switch|change|set|mark|draft|generate|synthesize|write|compose|produce|create|build|evolve|extend|induce|configure|setup|bind)\b|重命名|改名|改类|修改|归类|删(?:掉|除|了)?|移除|剔除|忽略|驳回|合并|归并|采信|确认为(?!什么|何)|升格|转为|改为|设为|建立连线|新增连线|添加关系|高亮|清除|重置|恢复|筛选|聚焦|过滤|只看|只保留|去掉|排除|添加|导入|加入|补采|引入|加载|切换|切到|切至|换到|换至|换成|启用|新增|增加|创建|定义|扩展|演化|归纳|起草|生成|撰写|合成|编制|编写|制作|整理|输出|汇总|总结|梳理[^\n，,。！？]{0,20}?(?:事件时间线|时间线|时序梳理|研究框架|分析框架|框架|设计简报|干预简报|简报|矛盾报告|张力报告|研究报告|调查报告|分析报告|研究备忘录|备忘录|交付物|综述)(?!\s{0,2}(?:中|里|内)(?:的)?)|配置模型|绑定模型/i;
+  /\b(?:rename|relabel|retype|reclassify|delete|remove|drop|dismiss|reject|merge|combine|unify|promote|solidify|link|connect|highlight|clear|reset|restore|filter|focus|scope|narrow|show\s{1,4}only|exclude|unfocus|hide|add|ingest|import|load|pull\s{1,4}in|bring\s{1,4}in|activate|switch|change|set|mark|draft|generate|synthesize|write|compose|produce|create|build|rebuild|re-build|extract|re-extract|populate|construct|refresh|evolve|extend|induce|configure|setup|bind)\b|重命名|改名|改类|修改|归类|删(?:掉|除|了)?|移除|剔除|忽略|驳回|合并|归并|采信|确认为(?!什么|何)|升格|转为|改为|设为|建立连线|新增连线|添加关系|高亮|清除|重置|恢复|筛选|聚焦|过滤|只看|只保留|去掉|排除|添加|导入|加入|补采|引入|加载|切换|切到|切至|换到|换至|换成|启用|新增|增加|创建|定义|扩展|演化|归纳|构建|提取|抽取|重建|重新建图|建图|搭建|建立|填充|起草|生成|撰写|合成|编制|编写|制作|整理|输出|汇总|总结|梳理[^\n，,。！？]{0,20}?(?:事件时间线|时间线|时序梳理|研究框架|分析框架|框架|设计简报|干预简报|简报|矛盾报告|张力报告|研究报告|调查报告|分析报告|研究备忘录|备忘录|交付物|综述)(?!\s{0,2}(?:中|里|内)(?:的)?)|配置模型|绑定模型/i;
 
 function extractAfterEnglishPrepositionalScope(head: string): string[] {
   const prep = EN_PREPOSITIONAL_START_RE.exec(head);
@@ -2716,6 +2735,7 @@ function isOtherNonGovernanceCommand(head: string): boolean {
   return (
     isOntologyEvolutionPrompt(head) ||
     isOntologyInductionPrompt(head) ||
+    isKnowledgeGraphBuildPrompt(head) ||
     isExplicitCurateScoperPrompt(head) ||
     isCoreDeliverableSynthesisPrompt(head) ||
     isCorePresetIngestPrompt(head) ||
@@ -2863,6 +2883,7 @@ function isDiagnosticOrInterrogativeGraphPrompt(prompt: string): boolean {
   const isNonAnalyticalCommand =
     isOntologyEvolutionPrompt(head) ||
     isOntologyInductionPrompt(head) ||
+    isKnowledgeGraphBuildPrompt(head) ||
     isExplicitCurateScoperPrompt(head) ||
     isCoreDeliverableSynthesisPrompt(head) ||
     isCoreGraphGovernanceMutationPrompt(head) ||
@@ -2951,8 +2972,12 @@ function isGraphGovernancePrompt(prompt: string): boolean {
     return false;
   }
 
-  // Exclude ontology schema-level induction / additions so "add entity type X" goes to SK3
-  if (isOntologyInductionPrompt(head) || isOntologyEvolutionPrompt(head)) {
+  // Exclude ontology schema-level induction / additions & full KG builds so they route to SK3/SK4
+  if (
+    isOntologyInductionPrompt(head) ||
+    isOntologyEvolutionPrompt(head) ||
+    isKnowledgeGraphBuildPrompt(head)
+  ) {
     return false;
   }
 
@@ -3118,7 +3143,7 @@ function isExplicitCurateScoperPrompt(prompt: string): boolean {
       head,
     ) ||
     (!hasReadOnlySliceInquiry &&
-      /(?:在)?筛选页|(?:筛选|聚焦|过滤|只看|恢复|只保留|保留|去掉)[^\n]{0,15}切片/.test(
+      /(?:在)?筛选页|(?:筛选|(?<!从|基于|根据|结合|当前|已|已经|所有|全部)聚焦|过滤|只看|恢复|只保留|保留|去掉)[^\n]{0,15}切片/.test(
         head,
       ))
   ) {
@@ -3201,6 +3226,7 @@ function isStudioPlanDiscussionOverride(prompt: string): boolean {
   if (!head) return false;
   if (
     isExplicitCurateScoperPrompt(head) ||
+    isKnowledgeGraphBuildPrompt(head) ||
     isEpistemicAuditPrompt(head) ||
     isDiagnosticOrInterrogativeGraphPrompt(head)
   ) {
@@ -3262,14 +3288,16 @@ function isCompoundMultiStagePrompt(prompt: string): boolean {
   const head = sliceClassifierHead(prompt);
   if (!head) return false;
   const hasCurate = isExplicitCurateScoperPrompt(head);
-  const hasOntology =
-    isOntologyInductionPrompt(head) || isOntologyEvolutionPrompt(head);
+  const hasOntologyOrKg =
+    isOntologyInductionPrompt(head) ||
+    isOntologyEvolutionPrompt(head) ||
+    isKnowledgeGraphBuildPrompt(head);
   const hasSynth = detectDeliverableIntent(head, null) !== null;
   const hasAudit =
     requestsGraphAudit(head) && /\b(?:and|then)\b|并且|然后|接着|顺便/i.test(head);
   const stageHitCount =
     (hasCurate ? 1 : 0) +
-    (hasOntology ? 1 : 0) +
+    (hasOntologyOrKg ? 1 : 0) +
     (hasSynth ? 1 : 0) +
     (hasAudit ? 1 : 0);
   return stageHitCount >= 2;
@@ -4467,7 +4495,21 @@ export function createSidekickOrchestrator(
         (manageableRouter
           ? await manageableRouter.getSlotProviderKind('fast_extract')
           : null);
-      const isAntigravityActive = activeFastKind === 'antigravity_acp';
+      const isAutonomousCliHarnessActive =
+        activeFastKind === 'antigravity_acp' ||
+        activeFastKind === 'claude_cli' ||
+        activeFastKind === 'gemini_cli' ||
+        activeFastKind === 'pi_cli';
+      const isDirectStage03KgBuild =
+        !request.explicitAction &&
+        !isCompoundMultiStagePrompt(request.prompt) &&
+        (isKnowledgeGraphBuildPrompt(promptHead) ||
+          detectStage03KgBuildIntent(
+            request.prompt,
+            request.stage,
+            initialWorkspace,
+          )) &&
+        !isDiagnosticOrInterrogativeGraphPrompt(promptHead);
 
       const tryRunAutonomousAgent = async (): Promise<boolean> => {
         if (!manageableRouter) {
@@ -4529,7 +4571,7 @@ export function createSidekickOrchestrator(
       // 1a. Non-mutating greeting / negative-consent / deferred-hypothetical guard
       if (
         !request.explicitAction &&
-        !isAntigravityActive &&
+        !isAutonomousCliHarnessActive &&
         isNonMutatingAckOrRefusalPrompt(promptHead)
       ) {
         const replyText = buildNonMutatingAckReply(
@@ -4551,11 +4593,12 @@ export function createSidekickOrchestrator(
       }
 
       // 1b. Autonomous Agent Mode:
-      // - Whenever Antigravity CLI ACP (`agy acp`) is the active reasoning runtime, delegate all NL turns cleanly to ACP + MCP Skills.
-      // - For other runtimes (`codex_cli`, `gemini_api`, `openai_compatible`), delegate explicit compound multi-stage prompts to the tool-calling agent harness.
+      // - Whenever an MCP-first CLI harness (`antigravity_acp`, `claude_cli`, `gemini_cli`, `pi_cli`) is active, delegate general NL turns to MCP Skills (except direct deterministic KG builds).
+      // - For other runtimes (`codex_cli`, `gemini_api`, `vertex_adc`, `openai_compatible`), delegate explicit compound multi-stage prompts to the tool-calling agent harness.
       if (
         !request.explicitAction &&
-        (isAntigravityActive || isCompoundMultiStagePrompt(request.prompt))
+        !isDirectStage03KgBuild &&
+        (isAutonomousCliHarnessActive || isCompoundMultiStagePrompt(request.prompt))
       ) {
         if (await tryRunAutonomousAgent()) {
           return;
@@ -5088,12 +5131,20 @@ export function createSidekickOrchestrator(
         !isDiagnosticOrInterrogativeGraphPrompt(promptHead);
       const requestsKgBuild =
         !request.explicitAction &&
-        isKnowledgeGraphBuildPrompt(promptHead) &&
+        (isKnowledgeGraphBuildPrompt(promptHead) ||
+          detectStage03KgBuildIntent(
+            request.prompt,
+            request.stage,
+            initialWorkspace,
+          )) &&
         !isDiagnosticOrInterrogativeGraphPrompt(promptHead);
+      const hasZeroOntologyTypes =
+        initialWorkspace.entityTypes.length === 0 &&
+        (initialWorkspace.lenses ?? []).every((l) => l.entityTypes.length === 0);
       const shouldInduceLenses =
         request.explicitAction?.kind === 'induce_lenses' ||
         requestsOntologyInduction ||
-        (requestsKgBuild && initialWorkspace.ontologyColdStart);
+        (requestsKgBuild && (initialWorkspace.ontologyColdStart || hasZeroOntologyTypes));
 
       if (shouldInduceLenses) {
         const sk3 = registry.getSkill('ontology-architect');
@@ -5176,7 +5227,7 @@ export function createSidekickOrchestrator(
           makeSkillCtx('epistemic-auditor'),
         );
         const wantsStudioGraphView =
-          requestsKgBuild || /\bknowledge\s+graph\b|知识图谱/i.test(promptHead);
+          requestsKgBuild || /\bknowledge\s+graph\b|知识图谱|图谱|建图/i.test(promptHead);
         const finalPageUpdate: PageUpdateNotice = wantsStudioGraphView
           ? {
               stage: 'studio',
@@ -5222,7 +5273,7 @@ export function createSidekickOrchestrator(
         return;
       }
 
-      if (requestsKgBuild && !initialWorkspace.ontologyColdStart) {
+      if (requestsKgBuild && !initialWorkspace.ontologyColdStart && !hasZeroOntologyTypes) {
         if (focusedSlices.length === 0) {
           await handleCurateFirstBlocked(
             new CurateFirstGateError(

@@ -3,6 +3,7 @@ import type { SourceAnchorKind } from '../../src/domain/data';
 import type {
   AnchorBBoxJson,
   AnchorStructuredPayloadJson,
+  ParserServiceStatus,
 } from '../../src/domain/apiTypes';
 import { ModelNotConfiguredError } from '../skills/types';
 import {
@@ -419,23 +420,204 @@ export function orderPageLinesByXYCut(
   return segments;
 }
 
+const PAGE1_PUBLISHER_LOGO_RE =
+  /\b(?:elsevier|sciencedirect|springer|ieee|acm|wiley|nature\s+portfolio|taylor\s*&\s*francis|sage\s+publications|oxford\s+university\s+press|cambridge\s+university\s+press|mdpi|frontiers\s+in|crossmark|check\s+for\s+updates|open\s+access|creative\s+commons|cc\s+by|orcid|journal\s+cover|journal\s+logo|publisher\s+logo|contents\s+lists\s+available|journal\s+homepage)\b/i;
+
+const EXPLICIT_FIGURE_NUM_RE =
+  /^(?:fig(?:ure)?\.?|chart|scheme|plate|图)\s*[0-9IVX]+/i;
+
+/**
+ * Filters Page 1 journal cover thumbnails, publisher logos (Elsevier/ScienceDirect/Springer/IEEE/ACM),
+ * small header/footer badges, and tiny icons while preserving captioned figures and substantial
+ * mid-page diagrams (e.g. `{ x: 64, y: 60, w: 28, h: 18 }`).
+ */
+export function isPage1CoverOrLogoFigure(
+  pageNo: number,
+  bbox: AnchorBBoxJson | null | undefined,
+  captionText?: string | null,
+  hasExplicitCaption = false,
+): boolean {
+  if (pageNo !== 1) return false;
+
+  const caption = (captionText ?? '').trim();
+  const hasExplicitNum = EXPLICIT_FIGURE_NUM_RE.test(caption);
+  if (caption && PAGE1_PUBLISHER_LOGO_RE.test(caption) && !hasExplicitNum) {
+    return true;
+  }
+
+  if (hasExplicitCaption || hasExplicitNum) {
+    if (bbox && bbox.w * bbox.h < 150) {
+      return true;
+    }
+    return false;
+  }
+
+  if (!bbox) return false;
+
+  // Top-band header / cover thumbnail strip
+  if (bbox.y < 26) return true;
+  // Footer badge / open-access icon strip
+  if (bbox.y >= 88 && bbox.h < 12) return true;
+  // Narrow corner badge (publisher logo or journal cover thumbnail)
+  if (bbox.w < 24 && bbox.h < 24 && (bbox.x < 18 || bbox.x + bbox.w > 82)) {
+    return true;
+  }
+  // Tiny icon (< 3.2% of page area = 320 in 100x100 percentage space)
+  if (bbox.w * bbox.h < 320) return true;
+
+  return false;
+}
+
+const STRONG_LATEX_CMD_RE =
+  /\\(?:frac|dfrac|tfrac|sum|prod|int|iint|oint|sqrt|alpha|beta|gamma|delta|epsilon|varepsilon|theta|lambda|mu|nu|xi|pi|rho|sigma|tau|phi|varphi|psi|omega|Gamma|Delta|Theta|Lambda|Pi|Sigma|Phi|Psi|Omega|cdot|times|div|pm|mp|leq|geq|neq|approx|equiv|sim|propto|in|notin|subset|subseteq|cup|cap|partial|nabla|infty|lim|arg|min|max|mathbf|mathcal|mathbb|mathrm|boldsymbol|hat|bar|tilde|vec|overline|underline|left|right|begin|end|to|rightarrow|leftarrow|forall|exists)\b/;
+
+const MATH_IDENT_WORDS = new Set([
+  'sin', 'cos', 'tan', 'cot', 'sec', 'csc', 'arcsin', 'arccos', 'arctan',
+  'sinh', 'cosh', 'tanh', 'log', 'ln', 'exp', 'lim', 'min', 'max', 'arg',
+  'argmin', 'argmax', 'sup', 'inf', 'det', 'dim', 'mod', 'var', 'cov', 'std',
+  'sum', 'prod', 'erf', 'sgn', 'abs', 'ndvi', 'nir', 'rgb', 'iou', 'mse',
+  'mae', 'rmse', 'relu', 'softmax', 'sigmoid', 'theta', 'alpha', 'beta',
+  'gamma', 'delta', 'sigma', 'lambda', 'omega', 'phi', 'psi', 'eps',
+  'where', 'and', 'for', 'with', 'subject', 'otherwise', 'if', 'else', 'let',
+]);
+
+/**
+ * Validates whether a candidate string is a genuine mathematical / LaTeX formula
+ * rather than a regular English or Chinese prose sentence.
+ */
+export function isValidFormulaExpression(raw: string): boolean {
+  let cleaned = (raw ?? '').trim();
+  cleaned = cleaned
+    .replace(/^(?:\$\$|\$|\\\[|\\\()\s*/, '')
+    .replace(/\s*(?:\$\$|\$|\\\]|\\\))$/, '')
+    .replace(EQUATION_TRAILER_RE, '')
+    .trim();
+
+  if (cleaned.length < 2 || cleaned.length > 600) return false;
+  if (/(?:https?:\/\/|doi\.org|mailto:|\bdoi:)/i.test(cleaned)) return false;
+  if (TABLE_CAPTION_RE.test(cleaned) || FIGURE_CAPTION_RE.test(cleaned)) return false;
+
+  const hasStrongLatex = STRONG_LATEX_CMD_RE.test(cleaned);
+  const latexCmds = cleaned.match(/\\[a-zA-Z]{2,}/g) ?? [];
+  const hasAnyLatex = latexCmds.length > 0;
+  const unicodeMathHits = (cleaned.match(/[∑∏∫√±×÷∈∉⊂⊆∪∩≈≠≤≥∞∂∇⊕⊗⊤⊥⟨⟩α-ωΑ-Ω→←↔∀∃]/g) ?? []).length;
+  const hasRelation = /[=≈≠≤≥<>∈∉⊂⊆∝≡∼]/.test(cleaned);
+  const hasSubOrSup = /(?:[_^]\{|[A-Za-z0-9)][_^][A-Za-z0-9(])/.test(cleaned);
+  const hasMathArith =
+    /(?:[A-Za-z0-9)\]}]\s*[+*/÷×±]\s*[A-Za-z0-9(\[{])|(?:[A-Za-z0-9)\]}]\s+-\s+[A-Za-z0-9(\[{])/.test(
+      cleaned,
+    );
+
+  const withoutLatex = cleaned.replace(/\\[a-zA-Z]{2,}/g, ' ');
+  const rawWords = withoutLatex.match(/\b[A-Za-z]{3,}\b/g) ?? [];
+  const proseWords = rawWords.filter((w) => !MATH_IDENT_WORDS.has(w.toLowerCase()));
+  const cjkChars = (withoutLatex.match(/[\u4E00-\u9FFF]/g) ?? []).length;
+
+  // Reject Chinese prose sentences falsely tagged as formulas
+  if (cjkChars >= 6 && !hasStrongLatex && !hasRelation) return false;
+  if (cjkChars >= 12 && !hasStrongLatex) return false;
+
+  // Reject English prose sentences falsely tagged as formulas
+  const endsWithSentencePunct = /[.!?。！？]$/.test(cleaned);
+  if (endsWithSentencePunct && proseWords.length >= 4 && !hasStrongLatex) return false;
+  if (proseWords.length >= 6 && !hasStrongLatex) return false;
+  if (proseWords.length >= 4 && !(hasRelation || hasAnyLatex || unicodeMathHits >= 2)) {
+    return false;
+  }
+
+  if (hasStrongLatex || hasRelation || unicodeMathHits >= 1 || hasSubOrSup || hasMathArith) {
+    return true;
+  }
+  if (hasAnyLatex && proseWords.length <= 2) {
+    return true;
+  }
+
+  return false;
+}
+
 /**
  * Reconstructs a Markdown pipe table (`PP-TableMagic` coordinate column alignment)
- * from positioned lines inside a table region.
+ * from positioned lines inside a table region. Never emits `"Extracted Table Region"` stubs.
  */
 function reconstructMarkdownTableFromLines(
   captionLine: string,
   gridLines: ReadonlyArray<PositionedPdfLine>,
 ): string {
-  // Collect multi-span rows that represent tabular cells
-  const multiCellLines = gridLines.filter((ln) => ln.spans.length >= 2 || /\s{2,}|\t/.test(ln.text));
-  if (multiCellLines.length === 0) {
-    return `| Metric / Item | Value |\n| --- | --- |\n| ${captionLine.replace(/\|/g, '\\|').slice(0, 120)} | Extracted Table Region |`;
+  const nonCaptionLines = gridLines.filter(
+    (ln) => ln.text.trim().length > 0 && !TABLE_CAPTION_RE.test(ln.text.trim()),
+  );
+  if (nonCaptionLines.length === 0) {
+    return '';
+  }
+
+  // First try whitespace/tab-delimited rows when spans were merged into single runs
+  const multiSpanLines = nonCaptionLines.filter((ln) => ln.spans.length >= 2);
+  const delimitedRows = nonCaptionLines
+    .map((ln) =>
+      ln.text
+        .trim()
+        .split(/\t+|\s{2,}/)
+        .map((c) => c.trim().replace(/\|/g, '\\|'))
+        .filter(Boolean),
+    )
+    .filter((cells) => cells.length >= 2);
+
+  if (multiSpanLines.length === 0 && delimitedRows.length >= 1) {
+    const colCount = Math.min(8, Math.max(...delimitedRows.map((r) => r.length)));
+    const normalized = delimitedRows.slice(0, 38).map((r) => {
+      const padded = [...r.slice(0, colCount)];
+      while (padded.length < colCount) padded.push('—');
+      return padded;
+    });
+    const headerCells = normalized[0]!.map((c, i) => (c && c !== '—' ? c : `Col ${i + 1}`));
+    const headerLine = `| ${headerCells.join(' | ')} |`;
+    const sepLine = `| ${new Array<string>(colCount).fill('---').join(' | ')} |`;
+    const bodyLines = normalized.slice(1).map((r) => `| ${r.join(' | ')} |`);
+    return [headerLine, sepLine, ...bodyLines].join('\n');
+  }
+
+  if (multiSpanLines.length === 0) {
+    // Try key-value pairs (e.g. "Metric_Name 14.2" or "Key: Value")
+    const kvRows: Array<[string, string]> = [];
+    for (const ln of nonCaptionLines.slice(0, 32)) {
+      const txt = ln.text.trim();
+      const colonMatch = /^([^:：]{2,48})[:：]\s*(.+)$/.exec(txt);
+      if (colonMatch) {
+        kvRows.push([
+          colonMatch[1]!.trim().replace(/\|/g, '\\|'),
+          colonMatch[2]!.trim().replace(/\|/g, '\\|'),
+        ]);
+        continue;
+      }
+      const trailingNumMatch = /^(.{2,48}?)\s+([+-]?\d[\d.,%\s/]*)$/.exec(txt);
+      if (trailingNumMatch) {
+        kvRows.push([
+          trailingNumMatch[1]!.trim().replace(/\|/g, '\\|'),
+          trailingNumMatch[2]!.trim().replace(/\|/g, '\\|'),
+        ]);
+      }
+    }
+    if (kvRows.length >= 2) {
+      return [
+        '| Item | Value |',
+        '| --- | --- |',
+        ...kvRows.map(([k, v]) => `| ${k} | ${v} |`),
+      ].join('\n');
+    }
+    if (nonCaptionLines.length >= 2) {
+      const rows = nonCaptionLines.slice(0, 32).map((l) => l.text.trim().replace(/\|/g, '\\|'));
+      return [
+        `| ${captionLine.replace(/\|/g, '\\|').slice(0, 90) || 'Table Row'} |`,
+        '| --- |',
+        ...rows.map((r) => `| ${r} |`),
+      ].join('\n');
+    }
+    return '';
   }
 
   // Cluster span X-starts across rows to infer column boundaries
   const xStarts: number[] = [];
-  for (const ln of multiCellLines) {
+  for (const ln of multiSpanLines) {
     for (const sp of ln.spans) {
       if (sp.text.trim()) xStarts.push(sp.x);
     }
@@ -450,17 +632,31 @@ function reconstructMarkdownTableFromLines(
   }
   const effectiveCols = colAnchors.slice(0, 8);
   if (effectiveCols.length < 2) {
-    const rows = gridLines.slice(0, 32).map((l) => l.text.replace(/\|/g, '\\|'));
+    if (delimitedRows.length >= 1) {
+      const colCount = Math.min(8, Math.max(...delimitedRows.map((r) => r.length)));
+      const normalized = delimitedRows.slice(0, 38).map((r) => {
+        const padded = [...r.slice(0, colCount)];
+        while (padded.length < colCount) padded.push('—');
+        return padded;
+      });
+      const headerCells = normalized[0]!.map((c, i) => (c && c !== '—' ? c : `Col ${i + 1}`));
+      return [
+        `| ${headerCells.join(' | ')} |`,
+        `| ${new Array<string>(colCount).fill('---').join(' | ')} |`,
+        ...normalized.slice(1).map((r) => `| ${r.join(' | ')} |`),
+      ].join('\n');
+    }
+    const rows = nonCaptionLines.slice(0, 32).map((l) => l.text.trim().replace(/\|/g, '\\|'));
+    if (rows.length === 0) return '';
     return [
-      `| ${captionLine.replace(/\|/g, '\\|').slice(0, 90)} |`,
+      `| ${captionLine.replace(/\|/g, '\\|').slice(0, 90) || 'Table Row'} |`,
       '| --- |',
       ...rows.map((r) => `| ${r} |`),
     ].join('\n');
   }
 
   const tableRows: string[][] = [];
-  for (const ln of gridLines.slice(0, 38)) {
-    if (TABLE_CAPTION_RE.test(ln.text)) continue;
+  for (const ln of nonCaptionLines.slice(0, 38)) {
     const row = new Array<string>(effectiveCols.length).fill('');
     for (const sp of ln.spans) {
       const txt = sp.text.trim().replace(/\|/g, '\\|');
@@ -482,7 +678,7 @@ function reconstructMarkdownTableFromLines(
   }
 
   if (tableRows.length === 0) {
-    return `| Table | Summary |\n| --- | --- |\n| ${captionLine.replace(/\|/g, '\\|')} | Structured tabular evidence |`;
+    return '';
   }
 
   const colCount = effectiveCols.length;
@@ -529,11 +725,20 @@ function isLikelyDisplayFormulaLine(ln: PositionedPdfLine): { eqNo: string | nul
   if (t.length < 4 || t.length > 180) return null;
   if (TABLE_CAPTION_RE.test(t) || FIGURE_CAPTION_RE.test(t)) return null;
 
+  if (!isValidFormulaExpression(t)) return null;
+
   const eqMatch = EQUATION_TRAILER_RE.exec(t);
   const mathHits = (t.match(MATH_SYMBOL_RE) ?? []).length;
 
-  if (eqMatch && (mathHits >= 1 || /[=+\-*/^_()]/.test(t.slice(0, -eqMatch[0].length))) && t.length <= 150) {
-    return { eqNo: eqMatch[1]! };
+  if (eqMatch && t.length <= 150) {
+    const body = t.slice(0, -eqMatch[0].length).trim();
+    const hasFormulaOperator =
+      mathHits >= 1 ||
+      /[=≈≠≤≥^_]/.test(body) ||
+      /(?:[A-Za-z0-9)]\s*[+*/]\s*[A-Za-z0-9(])/.test(body);
+    if (hasFormulaOperator) {
+      return { eqNo: eqMatch[1]! };
+    }
   }
   if (mathHits >= 3 && t.split(/\s+/).length <= 24 && !/\b(?:https?:|doi:|fig\.|table)\b/i.test(t)) {
     return { eqNo: null };
@@ -943,10 +1148,8 @@ export function extractPPStructureBlocksFromPages(
             sectionTitle: activeSection,
             locator: `Page ${pageNo} · Table ${tableNum}`,
             bbox: box,
-            rawText: `${fullCaption}\n${mdTable}`,
-            structuredPayload: {
-              markdownTable: mdTable,
-            },
+            rawText: mdTable ? `${fullCaption}\n${mdTable}` : fullCaption,
+            structuredPayload: mdTable ? { markdownTable: mdTable } : null,
           });
           continue;
         }
@@ -995,17 +1198,19 @@ export function extractPPStructureBlocksFromPages(
               h: captionBox.y + captionBox.h - estTop,
             });
           }
-          structuralBlocks.push({
-            pageNo,
-            kind: 'figure',
-            sectionTitle: activeSection,
-            locator: `Page ${pageNo} · Figure ${figNum}`,
-            bbox: box,
-            rawText: caption,
-            structuredPayload: {
-              figureCaption: caption,
-            },
-          });
+          if (!isPage1CoverOrLogoFigure(pageNo, box, caption, true)) {
+            structuralBlocks.push({
+              pageNo,
+              kind: 'figure',
+              sectionTitle: activeSection,
+              locator: `Page ${pageNo} · Figure ${figNum}`,
+              bbox: box,
+              rawText: caption,
+              structuredPayload: {
+                figureCaption: caption,
+              },
+            });
+          }
           continue;
         }
 
@@ -1177,6 +1382,7 @@ export function extractPPStructureBlocksFromPages(
         if (claimedImgIndices.has(i)) continue;
         const ib = rawImgBoxes[i]!;
         if (ib.w < 12 || ib.h < 7) continue;
+        if (isPage1CoverOrLogoFigure(pageNo, ib, '', false)) continue;
         figureSeq += 1;
         const secHint = activeSection ? ` (${activeSection})` : '';
         const fallbackCaption = `Embedded Visual Figure #${figureSeq} on Page ${pageNo}${secHint}`;
@@ -1451,55 +1657,303 @@ async function extractPdfPositionedPages(buffer: Buffer): Promise<{
   }
 }
 
-/**
- * Optional Tier-1 Official PaddleX 3.0 `PP-StructureV3` Serving HTTP Client
- * (`process.env.PP_STRUCTURE_V3_URL`, e.g. self-hosted PaddleX `/layout-parsing` or AI Studio PaddleOCR endpoint).
- */
-async function tryRemotePaddleXPStructureV3(
-  input: ModalityParseInput,
-  ctx: ModalityParserContext,
-): Promise<PPStructureLayoutBlock[] | null> {
-  const rawEndpoint = (process.env.PP_STRUCTURE_V3_URL ?? '').trim();
-  if (!rawEndpoint || !input.buffer) return null;
+const DEFAULT_LOCAL_PP_STRUCTURE_URL = 'http://127.0.0.1:8080';
+const PP_STRUCTURE_HEALTH_TIMEOUT_MS = 2_500;
+const DEFAULT_PP_STRUCTURE_TIMEOUT_MS = 180_000;
+const DEFAULT_PP_STRUCTURE_BATCH_SIZE = 6;
+const DISABLED_ENDPOINT_VALUES = new Set(['disabled', 'off', 'false', 'none', '0']);
 
-  let parsedUrl: URL;
+function isSafeParserHttpUrl(rawUrl: string): URL | null {
   try {
-    parsedUrl = new URL(rawEndpoint);
-    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return null;
     }
-    const host = parsedUrl.hostname.toLowerCase();
+    const host = parsed.hostname.toLowerCase();
     if (host === '169.254.169.254' || host === 'metadata.google.internal') {
       return null;
     }
+    return parsed;
   } catch {
     return null;
   }
+}
 
-  ctx.emitStep?.(`Calling PaddlePaddle PP-StructureV3 layout-parsing endpoint for "${input.filename}"…`);
+function resolveConfiguredPPStructureUrls(
+  env: Record<string, string | undefined> = process.env,
+): { disabled: boolean; explicit: boolean; baseUrl: string; healthUrl: string; parseUrl: string } {
+  const rawPrimary = (env.FIELDNOTES_PP_STRUCTURE_URL ?? '').trim();
+  const rawLegacy = (env.PP_STRUCTURE_V3_URL ?? '').trim();
+  const raw = rawPrimary || rawLegacy;
+  const explicit = raw.length > 0;
+
+  if (explicit && DISABLED_ENDPOINT_VALUES.has(raw.toLowerCase())) {
+    return {
+      disabled: true,
+      explicit: true,
+      baseUrl: '',
+      healthUrl: '',
+      parseUrl: '',
+    };
+  }
+
+  const candidate = explicit ? raw : DEFAULT_LOCAL_PP_STRUCTURE_URL;
+  const parsed = isSafeParserHttpUrl(candidate);
+  if (!parsed) {
+    return {
+      disabled: true,
+      explicit,
+      baseUrl: '',
+      healthUrl: '',
+      parseUrl: '',
+    };
+  }
+
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  const hasParseSuffix = /\/(?:layout-parsing|parse)$/i.test(cleanPath);
+  const basePath = hasParseSuffix
+    ? cleanPath.replace(/\/(?:layout-parsing|parse)$/i, '')
+    : cleanPath;
+  const baseUrl = `${parsed.origin}${basePath}`;
+  const healthUrl = `${baseUrl}/health`;
+  const parseUrl = hasParseSuffix ? `${parsed.origin}${cleanPath}` : `${baseUrl}/layout-parsing`;
+
+  return {
+    disabled: false,
+    explicit,
+    baseUrl,
+    healthUrl,
+    parseUrl,
+  };
+}
+
+/**
+ * Probes the configured or local turnkey Docker `PP-StructureV3` service `/health` endpoint
+ * (2_500ms timeout; skips network probe when disabled via env).
+ */
+export async function getPPStructureServiceStatus(
+  env: Record<string, string | undefined> = process.env,
+): Promise<ParserServiceStatus> {
+  const urls = resolveConfiguredPPStructureUrls(env);
+  if (urls.disabled) {
+    return {
+      mode: 'builtin_local',
+      endpoint: null,
+      healthy: false,
+      reachable: false,
+      capabilities: {
+        layout: true,
+        tableMarkdown: true,
+        formulaLatex: true,
+        figureCrop: false,
+        page1CoverFilter: true,
+      },
+      statusText: 'Built-in local PDF parser active (Docker PP-StructureV3 disabled).',
+    };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), PP_STRUCTURE_HEALTH_TIMEOUT_MS);
+  try {
+    const res = await fetch(urls.healthUrl, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      return {
+        mode: 'builtin_local',
+        endpoint: urls.parseUrl,
+        healthy: false,
+        reachable: true,
+        capabilities: {
+          layout: true,
+          tableMarkdown: true,
+          formulaLatex: true,
+          figureCrop: false,
+          page1CoverFilter: true,
+        },
+        statusText: `Docker PP-StructureV3 responded HTTP ${res.status}; using built-in local parser.`,
+      };
+    }
+
+    interface HealthResponseBody {
+      ok?: boolean;
+      ready?: boolean;
+      status?: string;
+      version?: string;
+      serviceVersion?: string;
+      capabilities?: Partial<ParserServiceStatus['capabilities']>;
+    }
+    let body: HealthResponseBody | null = null;
+    try {
+      body = (await res.json()) as HealthResponseBody;
+    } catch {
+      body = null;
+    }
+
+    const isReady = body ? body.ok !== false && body.ready !== false : true;
+    if (!isReady) {
+      return {
+        mode: 'builtin_local',
+        endpoint: urls.parseUrl,
+        healthy: false,
+        reachable: true,
+        serviceVersion: body?.serviceVersion ?? body?.version,
+        capabilities: {
+          layout: true,
+          tableMarkdown: true,
+          formulaLatex: true,
+          figureCrop: false,
+          page1CoverFilter: true,
+        },
+        statusText: `Docker PP-StructureV3 at ${urls.baseUrl} is starting up; using built-in local parser.`,
+      };
+    }
+
+    return {
+      mode: 'pp_structure_v3_docker',
+      endpoint: urls.parseUrl,
+      healthy: true,
+      reachable: true,
+      serviceVersion: body?.serviceVersion ?? body?.version ?? '3.0.0-docker',
+      capabilities: {
+        layout: body?.capabilities?.layout ?? true,
+        tableMarkdown: body?.capabilities?.tableMarkdown ?? true,
+        formulaLatex: body?.capabilities?.formulaLatex ?? true,
+        figureCrop: body?.capabilities?.figureCrop ?? true,
+        page1CoverFilter: body?.capabilities?.page1CoverFilter ?? true,
+      },
+      statusText: `Docker PP-StructureV3 ready at ${urls.baseUrl}`,
+    };
+  } catch {
+    return {
+      mode: 'builtin_local',
+      endpoint: null,
+      healthy: false,
+      reachable: false,
+      capabilities: {
+        layout: true,
+        tableMarkdown: true,
+        formulaLatex: true,
+        figureCrop: false,
+        page1CoverFilter: true,
+      },
+      statusText: 'Built-in local PDF parser active (Docker PP-StructureV3 container not running).',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export interface RemotePPStructureResult {
+  blocks: PPStructureLayoutBlock[];
+  numPages: number | null;
+  provenance: 'pp_structure_v3_docker';
+}
+
+interface RemoteLayoutBlockItem {
+  block_label?: string;
+  block_content?: string;
+  block_bbox?: number[];
+  block_order?: number | null;
+  crop_uri?: string;
+  cropUri?: string;
+  markdown_table?: string;
+  markdownTable?: string;
+  latex?: string;
+  figure_caption?: string;
+  figureCaption?: string;
+}
+
+interface RemoteLayoutPageEntry {
+  pageNo?: number;
+  prunedResult?: {
+    width?: number;
+    height?: number;
+    parsing_res_list?: RemoteLayoutBlockItem[];
+  };
+}
+
+interface RemoteLayoutParsingResponse {
+  ok?: boolean;
+  totalPages?: number;
+  parsedPages?: number[];
+  provenance?: string;
+  result?: {
+    layoutParsingResults?: RemoteLayoutPageEntry[];
+  };
+}
+
+/**
+ * Tier-1 Local Docker or Remote PaddleX 3.0 `PP-StructureV3` HTTP Client.
+ * Auto-probes `FIELDNOTES_PP_STRUCTURE_URL` / `PP_STRUCTURE_V3_URL` / healthy local `http://127.0.0.1:8080`,
+ * supports page-batched calls for multi-page PDFs, maps figure crops, Markdown tables, and LaTeX formulas,
+ * filters Page 1 cover/logo thumbnails and prose formulas, and tags `parserProvenance: 'pp_structure_v3_docker'`.
+ */
+export async function tryRemotePaddleXPStructureV3(
+  input: ModalityParseInput,
+  ctx: ModalityParserContext,
+  env: Record<string, string | undefined> = process.env,
+): Promise<RemotePPStructureResult | null> {
+  if (!input.buffer || input.buffer.byteLength === 0) return null;
+
+  const urls = resolveConfiguredPPStructureUrls(env);
+  if (urls.disabled) return null;
+
+  let targetUrl = urls.parseUrl;
+  if (!urls.explicit) {
+    const status = await getPPStructureServiceStatus(env);
+    if (!status.healthy || !status.endpoint) return null;
+    targetUrl = status.endpoint;
+  }
+
+  const modality = inferSourceModality(input.mimeType, input.filename, input.modality);
+  const isImage = modality === 'image';
+  const fileType = isImage ? 1 : 0;
+
+  const timeoutRaw = Number(env.FIELDNOTES_PP_STRUCTURE_TIMEOUT_MS);
+  const timeoutMs =
+    Number.isFinite(timeoutRaw) && timeoutRaw >= 1_000
+      ? Math.floor(timeoutRaw)
+      : DEFAULT_PP_STRUCTURE_TIMEOUT_MS;
+
+  const batchSizeRaw = Number(env.FIELDNOTES_PP_STRUCTURE_BATCH_SIZE);
+  const batchSize =
+    Number.isFinite(batchSizeRaw) && batchSizeRaw >= 1
+      ? Math.min(24, Math.floor(batchSizeRaw))
+      : DEFAULT_PP_STRUCTURE_BATCH_SIZE;
+
+  ctx.emitStep?.(`Calling local PP-StructureV3 service for "${input.filename}"…`);
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Accept: 'application/json',
   };
-  const token = (process.env.PP_STRUCTURE_V3_TOKEN ?? '').trim();
+  const token = (env.PP_STRUCTURE_V3_TOKEN ?? env.FIELDNOTES_PP_STRUCTURE_TOKEN ?? '').trim();
   if (token) {
     headers.Authorization = /^(?:Bearer|token)\s+/i.test(token) ? token : `token ${token}`;
   }
 
-  try {
+  const fileBase64 = input.buffer.toString('base64');
+
+  const fetchBatch = async (
+    startPage?: number,
+    endPage?: number,
+  ): Promise<RemoteLayoutParsingResponse | null> => {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 45_000);
-    let res: Response;
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      res = await fetch(parsedUrl.toString(), {
+      const res = await fetch(targetUrl, {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          file: input.buffer.toString('base64'),
-          fileType: 0,
+          file: fileBase64,
+          fileType,
+          ...(startPage !== undefined ? { startPage } : {}),
+          ...(endPage !== undefined ? { endPage } : {}),
           useDocOrientationClassify: true,
-          useDocUnwarping: true,
+          useDocUnwarping: false,
           useTextlineOrientation: true,
           useTableRecognition: true,
           useFormulaRecognition: true,
@@ -1508,30 +1962,76 @@ async function tryRemotePaddleXPStructureV3(
         }),
         signal: controller.signal,
       });
+      if (!res.ok) return null;
+      return (await res.json()) as RemoteLayoutParsingResponse;
+    } catch {
+      return null;
     } finally {
       clearTimeout(timeout);
     }
+  };
 
-    if (!res.ok) return null;
-    const json = (await res.json()) as {
-      result?: {
-        layoutParsingResults?: Array<{
-          prunedResult?: {
-            width?: number;
-            height?: number;
-            parsing_res_list?: Array<{
-              block_label?: string;
-              block_content?: string;
-              block_bbox?: number[];
-              block_order?: number | null;
-            }>;
-          };
-        }>;
-      };
+  try {
+    const allPages: Array<{ pageNo: number; entry: RemoteLayoutPageEntry }> = [];
+    let reportedTotalPages: number | null = null;
+
+    const firstStart = isImage ? undefined : 1;
+    const firstEnd = isImage ? undefined : batchSize;
+    const firstJson = await fetchBatch(firstStart, firstEnd);
+    const firstResults = firstJson?.result?.layoutParsingResults;
+    if (!firstJson || !Array.isArray(firstResults) || firstResults.length === 0) {
+      return null;
+    }
+
+    const collectBatchPages = (
+      json: RemoteLayoutParsingResponse,
+      fallbackStartPage: number,
+    ): number => {
+      const entries = json.result?.layoutParsingResults ?? [];
+      const parsedPages = Array.isArray(json.parsedPages) ? json.parsedPages : null;
+      let maxPageNo = fallbackStartPage - 1;
+      entries.forEach((entry, idx) => {
+        const pageNo =
+          typeof entry.pageNo === 'number' && entry.pageNo >= 1
+            ? entry.pageNo
+            : parsedPages && typeof parsedPages[idx] === 'number' && parsedPages[idx]! >= 1
+              ? parsedPages[idx]!
+              : fallbackStartPage + idx;
+        allPages.push({ pageNo, entry });
+        if (pageNo > maxPageNo) maxPageNo = pageNo;
+      });
+      return maxPageNo;
     };
 
-    const pageResults = json?.result?.layoutParsingResults;
-    if (!Array.isArray(pageResults) || pageResults.length === 0) return null;
+    if (typeof firstJson.totalPages === 'number' && firstJson.totalPages >= 1) {
+      reportedTotalPages = firstJson.totalPages;
+    }
+    let lastPageCollected = collectBatchPages(firstJson, 1);
+
+    // Continue fetching page batches when the server reports remaining pages on long PDFs
+    if (!isImage && reportedTotalPages !== null && reportedTotalPages > lastPageCollected) {
+      const maxBatches = 40;
+      let batchCount = 1;
+      let nextStart = lastPageCollected + 1;
+
+      while (nextStart <= reportedTotalPages && batchCount < maxBatches) {
+        const nextEnd = Math.min(reportedTotalPages, nextStart + batchSize - 1);
+        ctx.emitStep?.(
+          `Parsing pages ${nextStart}–${nextEnd} of ${reportedTotalPages} via PP-StructureV3…`,
+        );
+        const batchJson = await fetchBatch(nextStart, nextEnd);
+        const batchResults = batchJson?.result?.layoutParsingResults;
+        if (!batchJson || !Array.isArray(batchResults) || batchResults.length === 0) {
+          break;
+        }
+        const batchMax = collectBatchPages(batchJson, nextStart);
+        batchCount += 1;
+        if (batchMax < nextStart) {
+          break;
+        }
+        nextStart = Math.max(nextStart + batchSize, batchMax + 1);
+      }
+    }
 
     const blocks: PPStructureLayoutBlock[] = [];
     let currentSection: string | null = 'Overview';
@@ -1544,7 +2044,7 @@ async function tryRemotePaddleXPStructureV3(
       proseAcc = '';
       const box = unionBBox(proseBoxes);
       proseBoxes = [];
-      if (clean.length < 40) return;
+      if (clean.length < 24) return;
       blocks.push({
         pageNo: prosePage,
         kind: 'paragraph',
@@ -1552,12 +2052,13 @@ async function tryRemotePaddleXPStructureV3(
         locator: `Page ${prosePage}${currentSection ? ` · ${currentSection.slice(0, 44)}` : ''}`,
         bbox: box,
         rawText: clean,
-        structuredPayload: null,
+        structuredPayload: {
+          parserProvenance: 'pp_structure_v3_docker',
+        },
       });
     };
 
-    pageResults.forEach((pageEntry, pageIdx) => {
-      const pageNo = pageIdx + 1;
+    for (const { pageNo, entry: pageEntry } of allPages) {
       const pruned = pageEntry.prunedResult;
       const pageW = Math.max(1, Number(pruned?.width ?? 1000));
       const pageH = Math.max(1, Number(pruned?.height ?? 1400));
@@ -1567,8 +2068,19 @@ async function tryRemotePaddleXPStructureV3(
       for (const blk of list) {
         const label = (blk.block_label ?? 'text').toLowerCase();
         const content = sanitizePdfTextSpan(blk.block_content ?? '').trim();
-        if (!content) continue;
-        if (label === 'header' || label === 'footer' || label === 'number') continue;
+        const cropUri = (blk.crop_uri ?? blk.cropUri ?? '').trim() || undefined;
+        const explicitMdTable = (blk.markdown_table ?? blk.markdownTable ?? '').trim();
+        const explicitLatex = (blk.latex ?? '').trim();
+        const explicitFigCaption = sanitizePdfTextSpan(
+          blk.figure_caption ?? blk.figureCaption ?? '',
+        ).trim();
+
+        if (!content && !explicitMdTable && !explicitLatex && !explicitFigCaption && !cropUri) {
+          continue;
+        }
+        if (label === 'header' || label === 'footer' || label === 'number' || label === 'page_number') {
+          continue;
+        }
 
         const rawBox = Array.isArray(blk.block_bbox) && blk.block_bbox.length >= 4 ? blk.block_bbox : null;
         const bbox = rawBox
@@ -1582,7 +2094,9 @@ async function tryRemotePaddleXPStructureV3(
 
         if (label === 'doc_title' || label === 'paragraph_title') {
           flushRemoteProse();
-          currentSection = content.replace(/^#+\s*/, '').slice(0, 80);
+          if (content) {
+            currentSection = content.replace(/^#+\s*/, '').slice(0, 80);
+          }
           continue;
         }
 
@@ -1591,9 +2105,14 @@ async function tryRemotePaddleXPStructureV3(
           continue;
         }
 
-        if (label === 'table' || (label === 'chart' && (content.includes('<table') || content.includes('|')))) {
+        if (
+          label === 'table' ||
+          Boolean(explicitMdTable) ||
+          (label === 'chart' && (content.includes('<table') || content.includes('|')))
+        ) {
           flushRemoteProse();
-          const mdTable = convertHtmlTableToMarkdown(content);
+          const mdTable = convertHtmlTableToMarkdown(explicitMdTable || content);
+          if (!mdTable || /Extracted Table Region/i.test(mdTable)) continue;
           blocks.push({
             pageNo,
             kind: 'table',
@@ -1601,14 +2120,29 @@ async function tryRemotePaddleXPStructureV3(
             locator: `Page ${pageNo} · ${label === 'chart' ? 'Chart Table' : 'Table'}`,
             bbox,
             rawText: mdTable,
-            structuredPayload: { markdownTable: mdTable },
+            structuredPayload: {
+              markdownTable: mdTable,
+              parserProvenance: 'pp_structure_v3_docker',
+            },
           });
           continue;
         }
 
         if (label.includes('formula')) {
+          const cleanLatex = (explicitLatex || content).replace(/^\$\$|\$\$$/g, '').trim();
+          if (!isValidFormulaExpression(cleanLatex)) {
+            // Downgrade false-positive prose sentences back to regular paragraph prose
+            if (content.length >= 24) {
+              if (prosePage !== pageNo || proseAcc.length + content.length > TARGET_PROSE_MAX_CHARS) {
+                flushRemoteProse();
+              }
+              prosePage = pageNo;
+              proseAcc = proseAcc ? `${proseAcc} ${content}` : content;
+              proseBoxes.push(bbox);
+            }
+            continue;
+          }
           flushRemoteProse();
-          const cleanLatex = content.replace(/^\$\$|\$\$$/g, '').trim();
           blocks.push({
             pageNo,
             kind: 'formula',
@@ -1616,21 +2150,44 @@ async function tryRemotePaddleXPStructureV3(
             locator: `Page ${pageNo} · Formula`,
             bbox,
             rawText: cleanLatex,
-            structuredPayload: { latex: cleanLatex, displayMode: true },
+            structuredPayload: {
+              latex: cleanLatex,
+              displayMode: true,
+              parserProvenance: 'pp_structure_v3_docker',
+            },
           });
           continue;
         }
 
-        if (label === 'image' || label === 'figure' || label === 'chart' || label === 'seal' || label.endsWith('_title')) {
+        if (
+          label === 'image' ||
+          label === 'figure' ||
+          label === 'chart' ||
+          label === 'seal' ||
+          label.endsWith('_title')
+        ) {
           flushRemoteProse();
+          const caption = explicitFigCaption || content || `Figure on Page ${pageNo}`;
+          const hasExplicitCaption =
+            EXPLICIT_FIGURE_NUM_RE.test(caption) || label.endsWith('_title');
+          if (!isImage && isPage1CoverOrLogoFigure(pageNo, bbox, caption, hasExplicitCaption)) {
+            continue;
+          }
+          const figPayload: AnchorStructuredPayloadJson = {
+            figureCaption: caption,
+            parserProvenance: 'pp_structure_v3_docker',
+          };
+          if (cropUri) {
+            figPayload.cropUri = cropUri;
+          }
           blocks.push({
             pageNo,
             kind: 'figure',
             sectionTitle: currentSection,
             locator: `Page ${pageNo} · ${label === 'seal' ? 'Seal' : 'Figure'}`,
             bbox,
-            rawText: content,
-            structuredPayload: { figureCaption: content },
+            rawText: caption,
+            structuredPayload: figPayload,
           });
           continue;
         }
@@ -1644,7 +2201,10 @@ async function tryRemotePaddleXPStructureV3(
             locator: `Page ${pageNo} · Footnote`,
             bbox,
             rawText: content,
-            structuredPayload: { footnoteMarker: '*' },
+            structuredPayload: {
+              footnoteMarker: '*',
+              parserProvenance: 'pp_structure_v3_docker',
+            },
           });
           continue;
         }
@@ -1657,9 +2217,15 @@ async function tryRemotePaddleXPStructureV3(
         proseBoxes.push(bbox);
       }
       flushRemoteProse();
-    });
+    }
 
-    return blocks.length > 0 ? blocks.slice(0, MAX_PP_ANCHORS_PER_DOCUMENT) : null;
+    if (blocks.length === 0) return null;
+
+    return {
+      blocks: blocks.slice(0, MAX_PP_ANCHORS_PER_DOCUMENT),
+      numPages: reportedTotalPages ?? allPages.length,
+      provenance: 'pp_structure_v3_docker',
+    };
   } catch {
     return null;
   }
@@ -1675,7 +2241,8 @@ async function tryRemotePaddleXPStructureV3(
  * 3. `PP-FormulaNet_plus-L` display equation isolation (`formula`)
  * 4. `PP-Chart2Table` / Figure / Seal caption & visual anchor extraction (`figure`)
  * 5. Section-grouped prose paragraphs (`paragraph`) & footnotes (`footnote`),
- *    falling back cleanly to `GeminiNativeModalityParser` for scanned image-only or synthetic 1-line PDFs.
+ *    running seamlessly with zero API keys via local Docker PP-StructureV3 or built-in local layout extraction,
+ *    and optionally enriching via Hybrid VLM when `multimodal_ingest` is configured.
  */
 function sortPPStructureBlocks(
   blocks: ReadonlyArray<PPStructureLayoutBlock>,
@@ -1903,6 +2470,16 @@ async function runHybridVlmPdfCuration(
       ).trim();
       if (!cleanRawText) continue;
 
+      if (kind === 'figure') {
+        const figCaptionForCheck = structured.figureCaption || cleanRawText;
+        const hasExplicitCap = Boolean(
+          structured.figureCaption && EXPLICIT_FIGURE_NUM_RE.test(structured.figureCaption),
+        );
+        if (isPage1CoverOrLogoFigure(pageNo, bbox, figCaptionForCheck, hasExplicitCap)) {
+          continue;
+        }
+      }
+
       const idx1 = vlmBlocks.length + 1;
       const defaultLocMap: Record<string, string> = {
         paragraph: `Page ${pageNo} · Section ${idx1}`,
@@ -1992,6 +2569,68 @@ async function runHybridVlmPdfCuration(
   }
 }
 
+function buildMinimalLocalPdfBlocks(
+  input: ModalityParseInput,
+  extracted: {
+    numPages: number;
+    pagesLines: PositionedPdfLine[][];
+    pagesImageBoxes: AnchorBBoxJson[][];
+  } | null,
+): PPStructureLayoutBlock[] {
+  const blocks: PPStructureLayoutBlock[] = [];
+  if (extracted) {
+    for (let i = 0; i < extracted.pagesLines.length; i++) {
+      const pageNo = i + 1;
+      const lines = extracted.pagesLines[i] ?? [];
+      const text = joinPdfProseStrings(lines.map((l) => l.text));
+      if (text) {
+        const box = unionBBox(lines.map((l) => ({ x: l.x, y: l.y, w: l.w, h: l.h })));
+        blocks.push({
+          pageNo,
+          kind: 'paragraph',
+          sectionTitle: 'Document Content',
+          locator: `Page ${pageNo} · Content`,
+          bbox: box ?? { x: 5, y: 5, w: 90, h: 90 },
+          rawText: text,
+          structuredPayload: { parserProvenance: 'builtin_local' },
+        });
+      }
+      const imgs = extracted.pagesImageBoxes[i] ?? [];
+      imgs.forEach((ib, idx) => {
+        if (isPage1CoverOrLogoFigure(pageNo, ib, '', false)) return;
+        const caption = `Embedded Visual Figure #${idx + 1} on Page ${pageNo}`;
+        blocks.push({
+          pageNo,
+          kind: 'figure',
+          sectionTitle: 'Visual Content',
+          locator: `Page ${pageNo} · Figure #${idx + 1}`,
+          bbox: ib,
+          rawText: caption,
+          structuredPayload: {
+            figureCaption: caption,
+            parserProvenance: 'builtin_local',
+          },
+        });
+      });
+    }
+  }
+
+  if (blocks.length === 0) {
+    const pageLabel = extracted?.numPages ? ` (${extracted.numPages} pages)` : '';
+    blocks.push({
+      pageNo: 1,
+      kind: 'paragraph',
+      sectionTitle: 'Document Overview',
+      locator: 'Page 1 · Document Overview',
+      bbox: { x: 5, y: 5, w: 90, h: 90 },
+      rawText: `Uploaded PDF "${input.title || input.filename}"${pageLabel}. Local layout parser found minimal embedded text; start the local Docker PP-StructureV3 service or connect a vision model for full OCR.`,
+      structuredPayload: { parserProvenance: 'builtin_local' },
+    });
+  }
+
+  return blocks.slice(0, MAX_PP_ANCHORS_PER_DOCUMENT);
+}
+
 export class PPStructureV3DocumentParser implements ModalityParserAdapter {
   public readonly id = 'pp-structure-v3';
   private readonly fallbackMultimodalParser = new GeminiNativeModalityParser();
@@ -2009,26 +2648,21 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
     input: ModalityParseInput,
     ctx: ModalityParserContext,
   ): Promise<ModalityParseResult> {
-    const modality = inferSourceModality(input.mimeType, input.filename, input.modality);
-    const configured = await ctx.modelRouter.isSlotConfigured('multimodal_ingest');
-    if (!configured) {
-      throw new ModelNotConfiguredError(
-        'multimodal_ingest',
-        `Capability slot "multimodal_ingest" must be configured before parsing binary ${modality} media ("${input.filename}").`,
-      );
-    }
-
     if (!input.buffer || input.buffer.byteLength === 0) {
       throw new Error(`Binary buffer is required to parse "${input.filename}".`);
     }
 
-    // Tier 1: Official PaddleX 3.0 PP-StructureV3 HTTP Serving endpoint (if configured via PP_STRUCTURE_V3_URL)
-    const remoteBlocks = await tryRemotePaddleXPStructureV3(input, ctx);
-    if (remoteBlocks && remoteBlocks.length >= 2) {
-      return this.buildParseResult(input, remoteBlocks, null);
+    const multimodalConfigured = await ctx.modelRouter.isSlotConfigured('multimodal_ingest');
+
+    // Tier 1: Local Docker or Remote PaddleX 3.0 PP-StructureV3 HTTP Service (zero API keys required)
+    const remote = await tryRemotePaddleXPStructureV3(input, ctx);
+    if (remote && remote.blocks.length >= 1) {
+      return this.buildParseResult(input, remote.blocks, remote.numPages, {
+        provenance: 'pp_structure_v3_docker',
+      });
     }
 
-    // Tier 2: Extract PDF glyph coordinates + embedded image XObject bounding boxes
+    // Tier 2: Built-in local `pdfjs-dist` glyph coordinates + embedded image XObject extractor
     const extracted = await extractPdfPositionedPages(input.buffer);
     const totalLines = extracted
       ? extracted.pagesLines.reduce((acc, pl) => acc + pl.length, 0)
@@ -2036,14 +2670,20 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
     const avgCharsPerPage =
       extracted && extracted.numPages > 0 ? extracted.totalChars / extracted.numPages : 0;
 
-    // Delegate minimal synthetic test PDFs (`m2` / `f09` 1-2 page stubs) or scanned image-only PDFs (<90 chars/page)
-    // to `GeminiNativeModalityParser` (`OCRv5` / native vision fallback).
+    // Minimal or scanned image-only PDFs (<90 chars/page):
+    // Use cloud multimodal VLM if configured; otherwise emit clean built-in local anchors without throwing!
     if (
       !extracted ||
       (extracted.numPages <= 2 && totalLines < 12) ||
       avgCharsPerPage < 90
     ) {
-      return this.fallbackMultimodalParser.parse(input, ctx);
+      if (multimodalConfigured) {
+        return this.fallbackMultimodalParser.parse(input, ctx);
+      }
+      const minimalBlocks = buildMinimalLocalPdfBlocks(input, extracted);
+      return this.buildParseResult(input, minimalBlocks, extracted?.numPages ?? 1, {
+        provenance: 'builtin_local',
+      });
     }
 
     ctx.emitStep?.(
@@ -2055,35 +2695,50 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
       extracted.pagesImageBoxes,
     );
 
-    // Tier 2A: Hybrid VLM + PP-StructureV3 Curation (uses configured `multimodal_ingest` model — e.g. Gemini Vision or Qwen-VL / Qwen)
-    const hybrid = await runHybridVlmPdfCuration(input, ctx, extracted, heuristicBlocks);
-    if (hybrid && hybrid.blocks.length >= 1) {
-      return this.buildParseResult(input, hybrid.blocks, extracted.numPages, {
-        providerId: hybrid.providerId,
-        modelId: hybrid.modelId,
-        summaryOverride: hybrid.summaryOverride,
-      });
+    // Tier 2A: Optional Hybrid VLM + PP-StructureV3 Curation when cloud `multimodal_ingest` IS configured
+    if (multimodalConfigured) {
+      const hybrid = await runHybridVlmPdfCuration(input, ctx, extracted, heuristicBlocks);
+      if (hybrid && hybrid.blocks.length >= 1) {
+        return this.buildParseResult(input, hybrid.blocks, extracted.numPages, {
+          providerId: hybrid.providerId,
+          modelId: hybrid.modelId,
+          summaryOverride: hybrid.summaryOverride,
+          provenance: 'hybrid_vlm',
+        });
+      }
+      if (heuristicBlocks.length < 2) {
+        return this.fallbackMultimodalParser.parse(input, ctx);
+      }
     }
 
-    if (heuristicBlocks.length < 2) {
-      return this.fallbackMultimodalParser.parse(input, ctx);
-    }
+    const finalBlocks =
+      heuristicBlocks.length > 0
+        ? heuristicBlocks
+        : buildMinimalLocalPdfBlocks(input, extracted);
 
-    return this.buildParseResult(input, heuristicBlocks, extracted.numPages);
+    return this.buildParseResult(input, finalBlocks, extracted.numPages, {
+      provenance: 'builtin_local',
+    });
   }
 
   private buildParseResult(
     input: ModalityParseInput,
     blocks: ReadonlyArray<PPStructureLayoutBlock>,
     numPages: number | null,
-    vlmMeta?: {
+    metaOpts?: {
       providerId?: string | null;
       modelId?: string | null;
       summaryOverride?: string | null;
+      provenance?: 'pp_structure_v3_docker' | 'builtin_local' | 'hybrid_vlm';
     },
   ): ModalityParseResult {
+    const provenance = metaOpts?.provenance ?? 'builtin_local';
     const anchors: ParsedAnchorDraft[] = blocks.map((blk, idx) => {
       const idx1 = idx + 1;
+      const structuredPayloadJson: AnchorStructuredPayloadJson = {
+        ...(blk.structuredPayload ?? {}),
+        parserProvenance: blk.structuredPayload?.parserProvenance ?? provenance,
+      };
       return {
         id: `${input.sourceId}-anc-${String(idx1).padStart(2, '0')}`,
         anchorKind: blk.kind,
@@ -2094,7 +2749,7 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
         bboxJson: blk.bbox,
         speaker: null,
         rawText: blk.rawText,
-        structuredPayloadJson: blk.structuredPayload,
+        structuredPayloadJson,
         sortOrder: idx,
       };
     });
@@ -2105,7 +2760,7 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
     const paraCount = anchors.filter((a) => a.anchorKind === 'paragraph').length;
 
     const firstProse =
-      vlmMeta?.summaryOverride ||
+      metaOpts?.summaryOverride ||
       anchors.find((a) => a.anchorKind === 'paragraph')?.rawText ||
       anchors[0]?.rawText ||
       input.title;
@@ -2117,7 +2772,11 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
     if (figureCount > 0) breakdownParts.push(`${figureCount} figures`);
 
     const pageBadge = numPages ? `${numPages}p · ` : '';
-    const modelTag = vlmMeta?.modelId ? ` + ${vlmMeta.modelId}` : '';
+    const modelTag = metaOpts?.modelId
+      ? ` + ${metaOpts.modelId}`
+      : provenance === 'pp_structure_v3_docker'
+        ? ' (Docker)'
+        : '';
     const meta = `PP-StructureV3${modelTag} · ${pageBadge}${anchors.length} anchors (${breakdownParts.join(', ')})`;
     const todayStr = input.dateRecorded?.trim() || new Date().toISOString().slice(0, 10);
 
@@ -2131,8 +2790,9 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
       waveform: null,
       anchors,
       parserId: this.id,
-      providerId: vlmMeta?.providerId ?? null,
-      modelId: vlmMeta?.modelId ?? null,
+      providerId: metaOpts?.providerId ?? null,
+      modelId: metaOpts?.modelId ?? null,
+      provenance,
     };
   }
 }

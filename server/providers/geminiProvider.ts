@@ -17,6 +17,9 @@ import {
 } from '../skills/types';
 import { extractJsonPayload } from './crypto';
 
+export const DEFAULT_GEMINI_TIMEOUT_MS = 180_000;
+const TRANSIENT_RETRY_BACKOFF_MS = 400;
+
 export interface GeminiProviderConfig {
   kind: 'gemini_api' | 'vertex_adc';
   apiKey?: string | null;
@@ -34,6 +37,17 @@ const FILE_POLL_INTERVAL_MS = 500;
 const FILE_POLL_MAX_ATTEMPTS = 60;
 const EMBED_BATCH_LIMIT = 100;
 
+function parsePositiveTimeoutEnv(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const parsed = Number(trimmed);
+  if (Number.isFinite(parsed) && parsed > 0) {
+    return Math.floor(parsed);
+  }
+  return undefined;
+}
+
 function normalizeGeminiEmbedModelId(modelId: string): string {
   return modelId.trim().replace(/^(?:publishers\/google\/)?models\//, '');
 }
@@ -50,8 +64,44 @@ function isGemini4SeriesModel(modelId: string): boolean {
   return /^gemini-4-(?:hydrogen|neon|argon|carbon)\b/i.test(modelId.trim());
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function isLightweightGeminiModel(modelId: string): boolean {
+  return /flash|lite/i.test(modelId.trim());
+}
+
+function isInternalAbortOrTimeoutError(err: unknown, status?: number): boolean {
+  if (status === 408 || status === 504) return true;
+  const errName = (err as { name?: string } | null)?.name ?? '';
+  if (errName === 'AbortError' || errName === 'TimeoutError') return true;
+  const msg = err instanceof Error ? err.message : String(err);
+  return /this operation was aborted|operation was aborted|aborterror|timeouterror|deadline_exceeded|timed?\s*out|etimedout|headers\s*timeout|body\s*timeout/i.test(
+    msg,
+  );
+}
+
+function makeCallerAbortError(signal?: AbortSignal): Error {
+  if (signal?.reason instanceof Error) {
+    return signal.reason;
+  }
+  const err = new Error('Gemini request cancelled by caller AbortSignal.');
+  err.name = 'AbortError';
+  return err;
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(makeCallerAbortError(signal));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(makeCallerAbortError(signal));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 export class GeminiProviderAdapter {
@@ -61,6 +111,21 @@ export class GeminiProviderAdapter {
     this.config = config;
   }
 
+  public resolveTimeoutMs(): number {
+    if (
+      typeof this.config.timeoutMs === 'number' &&
+      Number.isFinite(this.config.timeoutMs) &&
+      this.config.timeoutMs > 0
+    ) {
+      return Math.floor(this.config.timeoutMs);
+    }
+    const envSource = this.config.env ?? process.env;
+    const parsedEnvTimeout =
+      parsePositiveTimeoutEnv(envSource.FIELDNOTES_GEMINI_TIMEOUT_MS) ??
+      parsePositiveTimeoutEnv(envSource.GEMINI_TIMEOUT_MS);
+    return parsedEnvTimeout ?? DEFAULT_GEMINI_TIMEOUT_MS;
+  }
+
   private createClient(): GoogleGenAI {
     const envSource = this.config.env ?? process.env;
     const baseUrl = this.config.baseUrl?.trim() || undefined;
@@ -68,7 +133,7 @@ export class GeminiProviderAdapter {
       'User-Agent': 'aistudio-build',
       ...(this.config.headers ?? {}),
     };
-    const timeout = this.config.timeoutMs ?? 25_000;
+    const timeout = this.resolveTimeoutMs();
 
     const httpOptions: HttpOptions = {
       ...(baseUrl ? { baseUrl } : {}),
@@ -105,8 +170,9 @@ export class GeminiProviderAdapter {
 
     let googleAuthOptions: GoogleGenAIOptions['googleAuthOptions'];
     const rawCreds = this.config.credentialsJson?.trim();
-    const credentialsFile = envSource.GOOGLE_APPLICATION_CREDENTIALS?.trim()
-      || envSource.google_application_credentials?.trim();
+    const credentialsFile =
+      envSource.GOOGLE_APPLICATION_CREDENTIALS?.trim() ||
+      envSource.google_application_credentials?.trim();
     if (rawCreds) {
       let parsedCreds: Record<string, unknown>;
       try {
@@ -130,39 +196,100 @@ export class GeminiProviderAdapter {
     return new GoogleGenAI(opts);
   }
 
+  private normalizeFinalInternalAbortError(err: unknown, modelId: string): unknown {
+    const status = (err as { status?: number } | null)?.status;
+    if (!isInternalAbortOrTimeoutError(err, status)) {
+      return err;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/timed?\s*out/i.test(msg) && msg.includes(modelId)) {
+      return err;
+    }
+    const wrapped = new Error(
+      `Gemini request timed out or was aborted after ${this.resolveTimeoutMs()}ms (model: ${modelId}): ${msg}`,
+    );
+    wrapped.name = (err as { name?: string } | null)?.name || 'AbortError';
+    return wrapped;
+  }
+
   private async executeWithModelFallback<R>(
     cleanModel: string,
     isLiveEndpoint: boolean,
     invoke: (targetModel: string) => Promise<R>,
+    callerSignal?: AbortSignal,
   ): Promise<R> {
+    if (callerSignal?.aborted) {
+      throw makeCallerAbortError(callerSignal);
+    }
+
+    const isLightweight = isLightweightGeminiModel(cleanModel);
+
     try {
       return await invoke(cleanModel);
     } catch (err) {
+      // Distinguish caller AbortSignal cancellation from internal SDK/fetch request timeout abort
+      if (callerSignal?.aborted) {
+        throw err;
+      }
+
       const status = (err as { status?: number } | null)?.status;
       const msg = err instanceof Error ? err.message : String(err);
+
+      // 1. FreeTier limit: 0 429 on flagship model -> downgrade directly to gemini-3.1-flash-lite
+      //    (NEVER route onto gemini-4-hydrogen!)
       const isFreeTierPaidModel429 =
         (status === 429 || /RESOURCE_EXHAUSTED/i.test(msg)) &&
         /limit:\s*0\b|FreeTier/i.test(msg) &&
-        cleanModel !== 'gemini-4-hydrogen' &&
+        !isLightweight &&
         cleanModel !== 'gemini-3.1-flash-lite';
       if (isFreeTierPaidModel429) {
         try {
-          return await invoke('gemini-4-hydrogen');
-        } catch {
-          return invoke('gemini-3.1-flash-lite');
+          return await invoke('gemini-3.1-flash-lite');
+        } catch (fbErr) {
+          if (callerSignal?.aborted) throw fbErr;
+          throw this.normalizeFinalInternalAbortError(fbErr, 'gemini-3.1-flash-lite');
         }
       }
-      if (!isLiveEndpoint) {
-        throw err;
-      }
-      const isRetiredModel404 =
-        (status === 404 || /NOT_FOUND/i.test(msg)) &&
-        /no longer available|not found|is not supported/i.test(msg);
-      const isTransientDemand503 =
+
+      // 2. Transient 503 / 504 / 408 / internal request abort / timeout:
+      //    - Lightweight model (/flash|lite/i): retry cleanModel ONCE after bounded 400ms backoff;
+      //      NEVER reverse-fallback onto flagship models (gemini-4-hydrogen / gemini-4-neon)!
+      //    - Flagship model: fall back downward to gemini-3.1-flash-lite.
+      const isTransientDemandOrAbort =
         status === 503 ||
         status === 504 ||
         status === 408 ||
-        /high demand|UNAVAILABLE|overloaded|DEADLINE_EXCEEDED|timed?\s*out|AbortError/i.test(msg);
+        isInternalAbortOrTimeoutError(err, status) ||
+        /high demand|UNAVAILABLE|overloaded/i.test(msg);
+
+      if (isTransientDemandOrAbort) {
+        if (isLightweight) {
+          await sleep(TRANSIENT_RETRY_BACKOFF_MS, callerSignal);
+          try {
+            return await invoke(cleanModel);
+          } catch (retryErr) {
+            if (callerSignal?.aborted) throw retryErr;
+            throw this.normalizeFinalInternalAbortError(retryErr, cleanModel);
+          }
+        }
+
+        // Flagship model falls back downward to gemini-3.1-flash-lite
+        try {
+          return await invoke('gemini-3.1-flash-lite');
+        } catch (fbErr) {
+          if (callerSignal?.aborted) throw fbErr;
+          throw this.normalizeFinalInternalAbortError(fbErr, 'gemini-3.1-flash-lite');
+        }
+      }
+
+      if (!isLiveEndpoint) {
+        throw err;
+      }
+
+      // 3. Retired model 404 on live endpoint -> downward fallback to flash-lite / flash-latest
+      const isRetiredModel404 =
+        (status === 404 || /NOT_FOUND/i.test(msg)) &&
+        /no longer available|not found|is not supported/i.test(msg);
 
       if (isRetiredModel404) {
         const candidates = ['gemini-3.1-flash-lite', 'gemini-flash-latest'].filter(
@@ -173,9 +300,11 @@ export class GeminiProviderAdapter {
           try {
             return await invoke(candidate);
           } catch (fallbackErr) {
+            if (callerSignal?.aborted) throw fallbackErr;
             last404Err = fallbackErr;
             const fbStatus = (fallbackErr as { status?: number } | null)?.status;
-            const fbMsg = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
+            const fbMsg =
+              fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
             if (!(fbStatus === 404 || /not found|NOT_FOUND/i.test(fbMsg))) {
               throw fallbackErr;
             }
@@ -183,26 +312,24 @@ export class GeminiProviderAdapter {
         }
         throw last404Err;
       }
-      if (isTransientDemand503) {
-        const fallbackModel =
-          cleanModel === 'gemini-3.1-flash-lite'
-            ? 'gemini-4-hydrogen'
-            : 'gemini-3.1-flash-lite';
-        try {
-          return await invoke(fallbackModel);
-        } catch {
-          await sleep(400);
-          return invoke(fallbackModel);
-        }
-      }
+
       throw err;
     }
   }
 
-  async generateStructured<T>(modelId: string, input: StructuredGenerateInput<T>): Promise<T> {
+  async generateStructured<T>(
+    modelId: string,
+    input: StructuredGenerateInput<T> & { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal },
+  ): Promise<T> {
     const cleanModel = modelId.trim();
     if (!cleanModel) {
       throw new Error('Model ID is required for Gemini generateStructured.');
+    }
+
+    const callerSignal = opts?.signal ?? input.signal;
+    if (callerSignal?.aborted) {
+      throw makeCallerAbortError(callerSignal);
     }
 
     const ai = this.createClient();
@@ -227,6 +354,7 @@ export class GeminiProviderAdapter {
             config: {
               mimeType: att.mimeType,
               ...(att.filename ? { displayName: att.filename } : {}),
+              ...(callerSignal ? { abortSignal: callerSignal } : {}),
             },
           });
 
@@ -236,7 +364,7 @@ export class GeminiProviderAdapter {
 
           let attempts = 0;
           while (uploaded.state === FileState.PROCESSING && attempts < FILE_POLL_MAX_ATTEMPTS) {
-            await sleep(FILE_POLL_INTERVAL_MS);
+            await sleep(FILE_POLL_INTERVAL_MS, callerSignal);
             attempts += 1;
             if (!uploaded.name) break;
             uploaded = await ai.files.get({ name: uploaded.name });
@@ -272,6 +400,7 @@ export class GeminiProviderAdapter {
               : { maxOutputTokens: 16384 }),
             responseMimeType: 'application/json',
             responseJsonSchema: jsonSchema,
+            ...(callerSignal ? { abortSignal: callerSignal } : {}),
           },
         });
 
@@ -280,6 +409,7 @@ export class GeminiProviderAdapter {
         cleanModel,
         isLiveEndpoint,
         callGenerate,
+        callerSignal,
       );
 
       const rawText = response.text ?? '';
@@ -516,7 +646,7 @@ export class GeminiProviderAdapter {
 
     for (let step = 0; step < maxSteps; step += 1) {
       if (input.signal?.aborted) {
-        throw new Error('Gemini agent loop aborted.');
+        throw makeCallerAbortError(input.signal);
       }
       stepsExecuted += 1;
 
@@ -536,8 +666,10 @@ export class GeminiProviderAdapter {
                 ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
                 : {}),
               tools: [{ functionDeclarations }],
+              ...(input.signal ? { abortSignal: input.signal } : {}),
             },
           }),
+        input.signal,
       );
 
       const modelParts = response.candidates?.[0]?.content?.parts ?? [];
@@ -552,8 +684,27 @@ export class GeminiProviderAdapter {
         response.functionCalls && response.functionCalls.length > 0
           ? response.functionCalls
           : modelParts
-              .map((p) => (p as { functionCall?: { id?: string; name?: string; args?: Record<string, unknown> } }).functionCall)
-              .filter((fc): fc is { id?: string; name?: string; args?: Record<string, unknown> } => Boolean(fc?.name));
+              .map(
+                (p) =>
+                  (
+                    p as {
+                      functionCall?: {
+                        id?: string;
+                        name?: string;
+                        args?: Record<string, unknown>;
+                      };
+                    }
+                  ).functionCall,
+              )
+              .filter(
+                (
+                  fc,
+                ): fc is {
+                  id?: string;
+                  name?: string;
+                  args?: Record<string, unknown>;
+                } => Boolean(fc?.name),
+              );
 
       const responseText = typeof response.text === 'string' ? response.text.trim() : '';
       if (responseText) {

@@ -69,12 +69,32 @@ export const TaskModelSlotSchema = z.enum([
   'embedding',
 ]);
 
+export const CliHarnessIdSchema = z.enum([
+  'agy',
+  'codex',
+  'pi',
+  'gemini',
+  'claude',
+]);
+
+export const CliHarnessProviderKindSchema = z.enum([
+  'antigravity_acp',
+  'codex_cli',
+  'pi_cli',
+  'gemini_cli',
+  'claude_cli',
+]);
+
 export const ProviderKindSchema = z.enum([
   'gemini_api',
   'vertex_adc',
   'openai_compatible',
   'codex_cli',
   'antigravity_acp',
+  'claude_cli',
+  'gemini_cli',
+  'pi_cli',
+  'local_deterministic',
 ]);
 
 export const ModelOnboardingActionSchema = z.enum([
@@ -188,17 +208,59 @@ export const CodexCliStatusSchema = z.object({
   statusText: z.string(),
   eligibleSlots: z.array(TaskModelSlotSchema),
   loginHint: z.string(),
+  binaryPath: z.string().nullable().optional(),
+  versionText: z.string().optional(),
 });
 
 export const AntigravityAcpStatusSchema = z.object({
   installed: z.boolean(),
   acpSupported: z.boolean(),
   loggedIn: z.boolean(),
-  authMode: z.enum(['antigravity_acp', 'none', 'unknown']).optional(),
+  authMode: z.enum(['acp_oauth', 'antigravity_cli', 'antigravity_acp', 'none', 'unknown']).optional(),
   versionText: z.string().optional(),
   statusText: z.string(),
   eligibleSlots: z.array(TaskModelSlotSchema),
   loginHint: z.string().optional(),
+  binaryPath: z.string().nullable().optional(),
+});
+
+export const CliHarnessStatusSchema = z.object({
+  id: CliHarnessIdSchema,
+  providerKind: CliHarnessProviderKindSchema,
+  displayName: z.string(),
+  binaryName: z.string(),
+  binaryPath: z.string().nullable(),
+  installed: z.boolean(),
+  loggedIn: z.boolean(),
+  ready: z.boolean(),
+  authMode: z.string(),
+  versionText: z.string().optional(),
+  statusText: z.string(),
+  loginHint: z.string(),
+  eligibleSlots: z.array(TaskModelSlotSchema),
+});
+
+export const ParserServiceStatusSchema = z.object({
+  mode: z.enum(['pp_structure_v3_docker', 'builtin_local']),
+  endpoint: z.string().nullable(),
+  healthy: z.boolean(),
+  reachable: z.boolean(),
+  serviceVersion: z.string().optional(),
+  capabilities: z.object({
+    layout: z.boolean(),
+    tableMarkdown: z.boolean(),
+    formulaLatex: z.boolean(),
+    figureCrop: z.boolean(),
+    page1CoverFilter: z.boolean(),
+  }),
+  statusText: z.string(),
+});
+
+export const LocalEmbeddingFallbackSchema = z.object({
+  enabled: z.boolean(),
+  modelId: z.string(),
+  dimensions: z.number().int(),
+  spaceId: z.string(),
 });
 
 export const GoogleComplianceNoticeSchema = z.object({
@@ -220,6 +282,10 @@ export const ModelOnboardingStatusSchema = z.object({
   providers: z.array(ProviderProfileDTOSchema),
   codexCli: CodexCliStatusSchema,
   antigravityAcp: AntigravityAcpStatusSchema.optional(),
+  cliHarnesses: z.array(CliHarnessStatusSchema).optional(),
+  activeCliHarnessId: CliHarnessIdSchema.nullable().optional(),
+  parserService: ParserServiceStatusSchema.optional(),
+  localEmbeddingFallback: LocalEmbeddingFallbackSchema.optional(),
   envDetected: z.object({
     geminiApiKey: z.boolean(),
     openaiApiKey: z.boolean(),
@@ -321,6 +387,7 @@ export const AnchorStructuredPayloadSchema = z.object({
   scene: z.string().optional(),
   acousticEvent: z.string().optional(),
   waveformBars: z.array(z.number()).optional(),
+  parserProvenance: z.string().optional(),
 });
 
 export const DataSliceSchema = z.object({

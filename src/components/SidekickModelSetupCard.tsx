@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  Cpu,
+  FileText,
   Loader2,
   RefreshCw,
   ShieldAlert,
@@ -13,9 +15,12 @@ import {
 import {
   ALL_TASK_MODEL_SLOTS,
   type AntigravityAcpStatus,
+  type CliHarnessId,
+  type CliHarnessStatus,
   type CodexCliStatus,
   type GoogleComplianceNotice,
   type ModelOnboardingStatus,
+  type ParserServiceStatus,
   type TaskModelSlot,
   type TestProviderRequest,
   type TestProviderResponse,
@@ -24,10 +29,13 @@ import {
 } from '../domain/apiTypes';
 import {
   getAntigravityAcpStatus,
+  getCliHarnessesStatus,
   getCodexStatus,
+  getParserServiceStatus,
   testModelProvider,
   updateModelBindings,
   upsertModelProvider,
+  type CliHarnessesStatusResponse,
 } from '../api/client';
 import { useLocale } from '../domain/i18n';
 
@@ -44,6 +52,8 @@ export interface SidekickModelSetupCardProps {
   onStatusUpdated?: (nextStatus: ModelOnboardingStatus) => void;
   onCheckCodexStatus?: () => Promise<CodexCliStatus>;
   onCheckAntigravityStatus?: () => Promise<AntigravityAcpStatus>;
+  onCheckCliHarnessesStatus?: () => Promise<CliHarnessesStatusResponse>;
+  onCheckParserServiceStatus?: () => Promise<ParserServiceStatus>;
   onUpsertProvider?: (req: UpsertProviderRequest) => Promise<ModelOnboardingStatus>;
   onUpdateBindings?: (req: UpdateBindingsRequest) => Promise<ModelOnboardingStatus>;
   onTestProvider?: (req: TestProviderRequest) => Promise<TestProviderResponse>;
@@ -139,14 +149,94 @@ const DEFAULT_AGY_STATUS: AntigravityAcpStatus = {
   loginHint: '请在终端运行 `agy acp --login` 或登录本机 Antigravity CLI。',
 };
 
+const DEFAULT_CLI_HARNESSES: ReadonlyArray<CliHarnessStatus> = [
+  {
+    id: 'agy',
+    providerKind: 'antigravity_acp',
+    displayName: 'Antigravity CLI',
+    binaryName: 'agy',
+    binaryPath: null,
+    installed: false,
+    loggedIn: false,
+    ready: false,
+    authMode: 'none',
+    statusText: 'Not checked',
+    loginHint: 'Run `agy acp --login`',
+    eligibleSlots: ['fast_extract', 'deep_reasoning'],
+  },
+  {
+    id: 'codex',
+    providerKind: 'codex_cli',
+    displayName: 'OpenAI Codex CLI',
+    binaryName: 'codex',
+    binaryPath: null,
+    installed: false,
+    loggedIn: false,
+    ready: false,
+    authMode: 'none',
+    statusText: 'Not checked',
+    loginHint: 'Run `codex login`',
+    eligibleSlots: ['fast_extract', 'deep_reasoning'],
+  },
+  {
+    id: 'pi',
+    providerKind: 'pi_cli',
+    displayName: 'Pi Coding CLI',
+    binaryName: 'pi',
+    binaryPath: null,
+    installed: false,
+    loggedIn: false,
+    ready: false,
+    authMode: 'none',
+    statusText: 'Not checked',
+    loginHint: 'Install & sign in to `pi`',
+    eligibleSlots: ['fast_extract', 'deep_reasoning'],
+  },
+  {
+    id: 'gemini',
+    providerKind: 'gemini_cli',
+    displayName: 'Gemini CLI',
+    binaryName: 'gemini',
+    binaryPath: null,
+    installed: false,
+    loggedIn: false,
+    ready: false,
+    authMode: 'none',
+    statusText: 'Not checked',
+    loginHint: 'Run `gemini` to sign in',
+    eligibleSlots: ['fast_extract', 'deep_reasoning'],
+  },
+  {
+    id: 'claude',
+    providerKind: 'claude_cli',
+    displayName: 'Claude Code CLI',
+    binaryName: 'claude',
+    binaryPath: null,
+    installed: false,
+    loggedIn: false,
+    ready: false,
+    authMode: 'none',
+    statusText: 'Not checked',
+    loginHint: 'Run `claude auth login`',
+    eligibleSlots: ['fast_extract', 'deep_reasoning'],
+  },
+];
+
 function isProviderEligibleForSlot(
   provider: { kind: string; eligibleSlots?: ReadonlyArray<TaskModelSlot> },
   slot: TaskModelSlot,
 ): boolean {
   if (
-    (provider.kind === 'codex_cli' || provider.kind === 'antigravity_acp') &&
+    (provider.kind === 'codex_cli' ||
+      provider.kind === 'antigravity_acp' ||
+      provider.kind === 'pi_cli' ||
+      provider.kind === 'gemini_cli' ||
+      provider.kind === 'claude_cli') &&
     (slot === 'multimodal_ingest' || slot === 'embedding')
   ) {
+    return false;
+  }
+  if (provider.kind === 'local_deterministic' && slot !== 'embedding') {
     return false;
   }
   if (Array.isArray(provider.eligibleSlots) && provider.eligibleSlots.length > 0) {
@@ -162,6 +252,8 @@ export function SidekickModelSetupCard({
   onStatusUpdated,
   onCheckCodexStatus,
   onCheckAntigravityStatus,
+  onCheckCliHarnessesStatus,
+  onCheckParserServiceStatus,
   onUpsertProvider,
   onUpdateBindings,
   onTestProvider,
@@ -234,6 +326,21 @@ export function SidekickModelSetupCard({
     buildInitialSlotDrafts(modelStatus),
   );
 
+  // Host CLI harnesses & local parser runtime state
+  const [cliHarnesses, setCliHarnesses] = useState<ReadonlyArray<CliHarnessStatus>>(
+    () =>
+      modelStatus?.cliHarnesses && modelStatus.cliHarnesses.length > 0
+        ? modelStatus.cliHarnesses
+        : DEFAULT_CLI_HARNESSES,
+  );
+  const [activeCliHarnessId, setActiveCliHarnessId] = useState<CliHarnessId | null>(
+    modelStatus?.activeCliHarnessId ?? null,
+  );
+  const [parserStatus, setParserStatus] = useState<ParserServiceStatus | null>(
+    modelStatus?.parserService ?? null,
+  );
+  const [checkingRuntime, setCheckingRuntime] = useState(false);
+
   // Feedback / async state
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<{
@@ -249,6 +356,15 @@ export function SidekickModelSetupCard({
     }
     if (modelStatus?.antigravityAcp) {
       setAgyStatus(modelStatus.antigravityAcp);
+    }
+    if (modelStatus?.cliHarnesses && modelStatus.cliHarnesses.length > 0) {
+      setCliHarnesses(modelStatus.cliHarnesses);
+    }
+    if (modelStatus?.activeCliHarnessId !== undefined) {
+      setActiveCliHarnessId(modelStatus.activeCliHarnessId);
+    }
+    if (modelStatus?.parserService !== undefined) {
+      setParserStatus(modelStatus.parserService ?? null);
     }
     const fastSlot = modelStatus?.slots?.fast_extract;
     const deepSlot = modelStatus?.slots?.deep_reasoning;
@@ -268,6 +384,8 @@ export function SidekickModelSetupCard({
       ? DEFAULT_COMPLIANCE_NOTICE_EN
       : rawCompliance;
   const providers = modelStatus?.providers ?? [];
+  const localEmbeddingFallback = modelStatus?.localEmbeddingFallback;
+  const localEmbeddingEnabled = localEmbeddingFallback?.enabled !== false;
 
   const runUpsert = async (req: UpsertProviderRequest, tag: string) => {
     setBusyAction(tag);
@@ -363,6 +481,40 @@ export function SidekickModelSetupCard({
       );
     } finally {
       setCheckingAgy(false);
+    }
+  };
+
+  const handleRefreshLocalRuntime = async () => {
+    setCheckingRuntime(true);
+    setFeedbackError(null);
+    try {
+      const checkCli =
+        onCheckCliHarnessesStatus ?? (() => getCliHarnessesStatus());
+      const checkParser =
+        onCheckParserServiceStatus ?? (() => getParserServiceStatus());
+      const [cliRes, parserRes] = await Promise.allSettled([
+        checkCli(),
+        checkParser(),
+      ]);
+      if (cliRes.status === 'fulfilled') {
+        if (cliRes.value.harnesses.length > 0) {
+          setCliHarnesses(cliRes.value.harnesses);
+        }
+        setActiveCliHarnessId(cliRes.value.activeHarnessId);
+      }
+      if (parserRes.status === 'fulfilled') {
+        setParserStatus(parserRes.value);
+      }
+    } catch (err) {
+      setFeedbackError(
+        err instanceof Error
+          ? err.message
+          : isEn
+            ? 'Unable to inspect local CLI and parser status.'
+            : '无法检测本机 CLI 与本地解析服务状态。',
+      );
+    } finally {
+      setCheckingRuntime(false);
     }
   };
 
@@ -527,8 +679,8 @@ export function SidekickModelSetupCard({
                 ? 'Model active'
                 : '模型已生效'
               : isEn
-                ? 'Enter model & API key'
-                : '请填写模型与 API Key'}
+                ? 'Host CLI + Local Parser ready · Paid API keys optional'
+                : '本机 CLI + 本地解析开箱即用 · 付费 API Key 可选'}
           </span>
 
           {requiredSlot && (
@@ -557,6 +709,144 @@ export function SidekickModelSetupCard({
             <X className="w-3 h-3" aria-hidden="true" />
           </button>
         )}
+      </div>
+
+      {/* Zero-API-Key Local Runtime Panel: Host CLI Harnesses + Local Document Parser + Local 768-d Embeddings */}
+      <div
+        data-testid="host-cli-harnesses-panel"
+        className="rounded-xl border border-[var(--border)] bg-[var(--surface-solid)]/65 p-3 space-y-2.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Terminal className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" aria-hidden="true" />
+            <span className="text-[12px] font-semibold text-[var(--ink)]">
+              {isEn
+                ? 'Host CLI Harnesses (agy, codex, pi, gemini, claude)'
+                : '本机 CLI 代理（agy / codex / pi / gemini / claude）'}
+            </span>
+          </div>
+          <button
+            type="button"
+            data-testid="refresh-local-runtime-btn"
+            disabled={checkingRuntime}
+            onClick={() => void handleRefreshLocalRuntime()}
+            className="lg-btn min-h-[24px] px-2.5 rounded-full text-[11px] font-medium text-[var(--accent)] inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
+          >
+            <RefreshCw
+              className={`w-3 h-3 ${checkingRuntime ? 'animate-spin' : ''}`}
+              aria-hidden="true"
+            />
+            <span>{isEn ? 'Refresh' : '刷新检测'}</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+          {cliHarnesses.map((harness) => {
+            const isActive = activeCliHarnessId === harness.id;
+            const statusPillText = harness.ready
+              ? isEn
+                ? 'Ready'
+                : '已就绪'
+              : harness.loggedIn
+                ? isEn
+                  ? 'Logged in'
+                  : '已登录'
+                : harness.installed
+                  ? isEn
+                    ? 'Installed'
+                    : '已安装'
+                  : isEn
+                    ? 'Not installed'
+                    : '未安装';
+            return (
+              <div
+                key={harness.id}
+                data-testid={`cli-harness-row-${harness.id}`}
+                className="rounded-lg border border-[var(--border)] bg-[var(--bg)]/70 px-2.5 py-1.5 space-y-0.5"
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-[11.5px] font-semibold text-[var(--ink)] truncate">
+                    {harness.displayName}{' '}
+                    <code className="font-mono text-[10.5px] text-[var(--ink-muted)] font-normal">
+                      {harness.binaryName}
+                    </code>
+                  </span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {isActive && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-[var(--accent)]/14 text-[var(--accent)] text-[10px] font-semibold">
+                        {isEn ? 'Active' : '当前'}
+                      </span>
+                    )}
+                    <span
+                      className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${
+                        harness.ready || harness.loggedIn
+                          ? 'bg-[#34C759]/14 text-[#15803D] dark:text-[#30D158]'
+                          : harness.installed
+                            ? 'bg-[#FF9500]/16 text-[#B45309] dark:text-[#FBBF24]'
+                            : 'bg-[var(--subtle)] text-[var(--ink-muted)]'
+                      }`}
+                    >
+                      {statusPillText}
+                    </span>
+                  </div>
+                </div>
+                {(harness.binaryPath || harness.versionText) && (
+                  <p className="font-mono text-[10px] text-[var(--ink-muted)] truncate">
+                    {[harness.versionText, harness.binaryPath]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+          <div
+            data-testid="local-parser-status-badge"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--bg)]/80 text-[11px]"
+          >
+            <FileText className="w-3 h-3 text-[var(--accent)] shrink-0" aria-hidden="true" />
+            <span className="font-medium text-[var(--ink)]">
+              {isEn ? 'Local Document Parser:' : '本地文档解析：'}
+            </span>
+            <span
+              className={`font-semibold ${
+                parserStatus?.mode === 'pp_structure_v3_docker' &&
+                parserStatus.healthy
+                  ? 'text-[#15803D] dark:text-[#30D158]'
+                  : 'text-[var(--ink-secondary)]'
+              }`}
+            >
+              {parserStatus?.mode === 'pp_structure_v3_docker' &&
+              parserStatus.healthy
+                ? 'PP-StructureV3 Docker'
+                : isEn
+                  ? 'Built-in Local'
+                  : '内置本地解析（Built-in Local）'}
+            </span>
+          </div>
+
+          <div
+            data-testid="local-embedding-fallback-badge"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--bg)]/80 text-[11px]"
+          >
+            <Cpu className="w-3 h-3 text-[#34C759] shrink-0" aria-hidden="true" />
+            <span className="font-medium text-[var(--ink)]">
+              {isEn
+                ? 'Local Deterministic 768-d Embeddings'
+                : '本地确定性 768-d 向量嵌入'}
+            </span>
+            <span className="font-mono text-[10px] text-[var(--ink-muted)]">
+              {localEmbeddingEnabled
+                ? localEmbeddingFallback?.modelId ?? 'deterministic-hash-768'
+                : isEn
+                  ? 'Disabled'
+                  : '已停用'}
+            </span>
+          </div>
+        </div>
       </div>
 
       {/* Section A: Collapsible Advanced 4-Slot Model Routing (keeps DOM mounted for SSR/accessibility) */}
@@ -843,7 +1133,12 @@ export function SidekickModelSetupCard({
                       htmlFor="fn-google-api-key"
                       className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1"
                     >
-                      Google AI Studio API Key
+                      Google AI Studio API Key{' '}
+                      <span className="font-normal opacity-80">
+                        {isEn
+                          ? '(Optional · No API Key Required with Host CLI + Local Docker Parser)'
+                          : '（可选 · 本机 CLI + 本地 Docker 解析器无需付费 API Key）'}
+                      </span>
                     </label>
                     <input
                       id="fn-google-api-key"
@@ -1313,9 +1608,11 @@ export function SidekickModelSetupCard({
                 API Key{' '}
                 {modelStatus?.envDetected?.openaiApiKey
                   ? isEn
-                    ? '(OPENAI_API_KEY detected in env)'
-                    : '（已检测到环境变量 OPENAI_API_KEY）'
-                  : ''}
+                    ? '(OPENAI_API_KEY detected in env · Optional)'
+                    : '（已检测到环境变量 OPENAI_API_KEY · 可选）'
+                  : isEn
+                    ? '(Optional · No API Key Required with Host CLI + Local Docker Parser)'
+                    : '（可选 · 本机 CLI + 本地 Docker 解析器无需付费 API Key）'}
               </label>
               <input
                 id="fn-oai-api-key"

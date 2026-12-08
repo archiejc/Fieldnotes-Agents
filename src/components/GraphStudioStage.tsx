@@ -7,8 +7,11 @@ import {
   Download,
   FolderSync,
   Image as ImageIcon,
+  Loader2,
   Pause,
   Play,
+  RefreshCw,
+  Sparkles,
   X,
 } from 'lucide-react';
 import {
@@ -47,6 +50,10 @@ export interface GraphStudioStageProps {
   onSelectGraphItem: (id: string) => void;
   onChangeCanvasFilter: (next: GraphCanvasFilter | null) => void;
   onOpenGoogleDrive?: () => void;
+  onBuildKnowledgeGraph?: (mode?: 'full' | 'incremental') => void | Promise<void>;
+  buildingGraph?: boolean;
+  buildGraphError?: string | null;
+  buildGraphNotice?: string | null;
 }
 
 export const FIXED_COORDS: Record<string, { x: number; y: number }> = {
@@ -257,6 +264,10 @@ export function GraphStudioStage({
   onSelectGraphItem,
   onChangeCanvasFilter,
   onOpenGoogleDrive,
+  onBuildKnowledgeGraph,
+  buildingGraph = false,
+  buildGraphError = null,
+  buildGraphNotice = null,
 }: GraphStudioStageProps) {
   const { locale } = useLocale();
   const isEn = locale === 'en';
@@ -790,6 +801,35 @@ export function GraphStudioStage({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            data-testid="build-kg-toolbar-btn"
+            onClick={() => void onBuildKnowledgeGraph?.('full')}
+            disabled={buildingGraph}
+            className="lg-btn min-h-[32px] px-3.5 rounded-full disabled:opacity-50 text-[var(--accent)] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            {buildingGraph ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+            ) : graph.nodes.length === 0 ? (
+              <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+            ) : (
+              <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+            )}
+            <span>
+              {buildingGraph
+                ? isEn
+                  ? 'Building…'
+                  : '构建中…'
+                : graph.nodes.length === 0
+                  ? isEn
+                    ? 'Build Graph'
+                    : '构建知识图谱'
+                  : isEn
+                    ? 'Rebuild Graph'
+                    : '重建图谱'}
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => void handleCopyMarkdown()}
             disabled={graph.nodes.length === 0}
             className="lg-btn min-h-[32px] px-3.5 rounded-full disabled:opacity-40 text-[var(--ink)] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
@@ -837,15 +877,87 @@ export function GraphStudioStage({
         </div>
       </div>
 
+      {graph.nodes.length > 0 && buildGraphError && (
+        <div
+          role="alert"
+          data-testid="build-kg-error"
+          className="rounded-2xl border border-[#FF3B30]/30 bg-[#FF3B30]/10 px-4 py-2.5 text-[12.5px] text-[#FF3B30] dark:text-[#FF453A]"
+        >
+          {buildGraphError}
+        </div>
+      )}
+
+      {graph.nodes.length > 0 && buildGraphNotice && !buildGraphError && (
+        <div
+          role="status"
+          data-testid="build-kg-notice"
+          className="rounded-2xl border border-[var(--border)] bg-[var(--surface-solid)]/80 px-4 py-2.5 text-[12.5px] text-[var(--ink-secondary)]"
+        >
+          {buildGraphNotice}
+        </div>
+      )}
+
       {/* 2. Equal-Height Spatial Graph + Self-Contained Evidence Dossier */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:items-stretch lg:h-[clamp(560px,calc(100dvh-195px),740px)]">
         {/* Left: Panoramic Spatial Canvas (zero top header clutter) */}
         <article className="lg:col-span-8 lg-card rounded-[24px] overflow-hidden flex flex-col lg:h-full">
           {graph.nodes.length === 0 ? (
-            <div className="flex-1 flex items-center justify-center p-12 text-center text-[13.5px] text-[var(--ink-muted)]">
-              {isEn
-                ? 'No entities match the current slice scope and ontology lens.'
-                : '当前切片筛选范围与透镜下暂无实体。'}
+            <div className="flex-1 flex flex-col items-center justify-center p-10 sm:p-12 text-center space-y-4">
+              <div className="space-y-1.5 max-w-md">
+                <p className="text-[14px] font-medium text-[var(--ink)]">
+                  {isEn
+                    ? 'No entities match the current slice scope and ontology lens.'
+                    : '当前切片筛选范围与透镜下暂无实体。'}
+                </p>
+                <p className="text-[12.5px] text-[var(--ink-muted)] leading-relaxed">
+                  {isEn
+                    ? 'Extract canonical entities, relations, and cross-source tensions directly from your curated slices.'
+                    : '基于当前已整理的跨素材切片，一键抽取规范实体、关联关系与跨源张力。'}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                data-testid="build-kg-empty-btn"
+                disabled={buildingGraph}
+                onClick={() => void onBuildKnowledgeGraph?.('full')}
+                className="min-h-[40px] px-5 rounded-full bg-[var(--accent)] hover:opacity-90 disabled:opacity-55 text-white text-[13.5px] font-semibold shadow-sm inline-flex items-center gap-2 cursor-pointer transition-all"
+              >
+                {buildingGraph ? (
+                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Sparkles className="w-4 h-4" aria-hidden="true" />
+                )}
+                <span>
+                  {buildingGraph
+                    ? isEn
+                      ? 'Building Knowledge Graph…'
+                      : '正在构建知识图谱…'
+                    : isEn
+                      ? 'Build Knowledge Graph'
+                      : '一键构建知识图谱'}
+                </span>
+              </button>
+
+              {buildGraphError && (
+                <p
+                  role="alert"
+                  data-testid="build-kg-error"
+                  className="max-w-md rounded-xl border border-[#FF3B30]/30 bg-[#FF3B30]/10 px-3.5 py-2 text-[12px] text-[#FF3B30] dark:text-[#FF453A]"
+                >
+                  {buildGraphError}
+                </p>
+              )}
+
+              {buildGraphNotice && !buildGraphError && (
+                <p
+                  role="status"
+                  data-testid="build-kg-notice"
+                  className="max-w-md rounded-xl border border-[var(--border)] bg-[var(--surface-solid)]/80 px-3.5 py-2 text-[12px] text-[var(--ink-secondary)]"
+                >
+                  {buildGraphNotice}
+                </p>
+              )}
             </div>
           ) : (
             <>

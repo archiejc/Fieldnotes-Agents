@@ -30,6 +30,7 @@ import {
   type SkillExecutionContext,
   type SkillModule,
 } from '../types';
+import { partitionBalancedKgBatches } from '../balancedSampler';
 import { computeLayeredGraphLayout } from './layoutEngine';
 import {
   KgExtractionBatchLlmSchema,
@@ -38,13 +39,67 @@ import {
   type KgExtractorInput,
   type KgExtractorOutput,
   type LlmExtractedMention,
-  type LlmExtractedObservedTriple,
 } from './schema';
 
 export { computeLayeredGraphLayout };
 
 const SKILL_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const SKILL_MD_PATH = path.join(SKILL_DIR, 'SKILL.md');
+
+export const DEFAULT_KG_BATCH_TIMEOUT_MS = 240_000;
+
+export class KgBatchTimeoutError extends Error {
+  public readonly statusCode = 504;
+  public readonly isTransient = true;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'KgBatchTimeoutError';
+  }
+}
+
+function resolveKgBatchTimeoutMs(explicit?: number | null): number {
+  if (typeof explicit === 'number' && Number.isFinite(explicit) && explicit > 0) {
+    return Math.floor(explicit);
+  }
+  const envRaw = process.env.FIELDNOTES_KG_BATCH_TIMEOUT_MS?.trim();
+  if (envRaw) {
+    const parsed = Number.parseInt(envRaw, 10);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+  return DEFAULT_KG_BATCH_TIMEOUT_MS;
+}
+
+function isTransientKgBatchError(err: unknown): boolean {
+  if (err instanceof ModelNotConfiguredError) {
+    return false;
+  }
+  if (err instanceof KgBatchTimeoutError) {
+    return true;
+  }
+  if (err && typeof err === 'object') {
+    const status =
+      typeof (err as { status?: unknown }).status === 'number'
+        ? (err as { status: number }).status
+        : typeof (err as { statusCode?: unknown }).statusCode === 'number'
+          ? (err as { statusCode: number }).statusCode
+          : null;
+    if (status !== null && [408, 429, 500, 502, 503, 504].includes(status)) {
+      return true;
+    }
+  }
+  const name = err instanceof Error ? err.name : '';
+  const code =
+    err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : '';
+  const msg = err instanceof Error ? err.message : String(err);
+  return /(?:timeout|timed?\s*out|abort|503|502|504|429|unavailable|overloaded|econnreset|econnrefused|etimedout|epipe|fetch\s+failed|network|rate\s*limit|transient|temporary|bad\s+gateway|gateway\s+timeout)/i.test(
+    `${name} ${code} ${msg}`,
+  );
+}
 
 let skillRunSeq = 0;
 
@@ -852,6 +907,11 @@ export async function runKgExtractorResolver(
         canonicalNodeIds: [],
         upsertedNodeIds: [],
         observedTripleIds: [],
+        batchesTotal: 0,
+        batchesSucceeded: 0,
+        batchesFailed: 0,
+        partialSuccess: false,
+        warnings: [],
         replyText: 'No focused slices or incremental ontology types required extraction.',
         pageUpdate: {
           stage: 'studio',
@@ -876,9 +936,10 @@ export async function runKgExtractorResolver(
     const rawOriginalTypeById = new Map<string, string>(
       rawNodes.map((n) => [n.id, n.primaryTypeId]),
     );
+    const reservedDbNodeIds = new Set<string>(rawNodes.map((n) => n.id));
 
-    // Build surviving working nodes before LLM call
-    const workingNodes = new Map<string, WorkingCanonicalNode>();
+    // Build surviving working nodes before LLM calls
+    let workingNodes = new Map<string, WorkingCanonicalNode>();
     const nodesMissingEmbedding: WorkingCanonicalNode[] = [];
 
     for (const row of rawNodes) {
@@ -951,17 +1012,61 @@ export async function runKgExtractorResolver(
       }
     }
 
+    let surfaceToNodeId = new Map<string, string>();
+    for (const wNode of workingNodes.values()) {
+      for (const s of [wNode.canonicalName, ...wNode.aliases]) {
+        const ns = normalizeSurface(s);
+        if (ns) surfaceToNodeId.set(ns, wNode.id);
+      }
+    }
+
+    const sliceById = new Map(targetSlices.map((sl) => [sl.id, sl]));
+    const allowedEntityIds = new Set(targetEntityTypes.map((et) => et.id));
+    const allowedRelIds = new Set(targetRelationTypes.map((r) => r.id));
+
+    const sliceBatches = partitionBalancedKgBatches(targetSlices, {
+      sources: includedSources,
+      anchorsById: anchorById,
+      ...(input.targetBatchSize ? { targetBatchSize: input.targetBatchSize } : {}),
+    });
+
+    const batchesTotal = sliceBatches.length;
+    const batchTimeoutMs = resolveKgBatchTimeoutMs(input.batchTimeoutMs);
+    const maxBatchRetries =
+      typeof input.maxBatchRetries === 'number' && Number.isFinite(input.maxBatchRetries)
+        ? Math.max(0, Math.min(5, Math.floor(input.maxBatchRetries)))
+        : 2;
+    const retryBaseDelayMs =
+      typeof input.retryBaseDelayMs === 'number' && Number.isFinite(input.retryBaseDelayMs)
+        ? Math.max(0, Math.floor(input.retryBaseDelayMs))
+        : 300;
+
     const skillDoc = loadSkillMarkdown(SKILL_MD_PATH);
     ctx.emitStep?.(
-      `Extracting mentions & observed triples across ${targetSlices.length} focused slice(s)…`,
+      `Extracting mentions & observed triples across ${targetSlices.length} focused slice(s) in ${batchesTotal} cross-source batch(es)…`,
     );
 
-    const extractedMentions: LlmExtractedMention[] = [];
-    const extractedTriples: LlmExtractedObservedTriple[] = [];
+    let canonicalNodesCreated = 0;
+    let canonicalNodesMerged = 0;
+    let mentionsInserted = 0;
+    let observedTriplesInserted = 0;
+    let persistedNodeCount = rawNodes.length;
+    let mentionSeq = 0;
+    let tripleSeq = 0;
+    const upsertedNodeIds = new Set<string>();
+    const observedTripleIds: string[] = [];
 
-    const BATCH_SIZE = 12;
-    for (let offset = 0; offset < targetSlices.length; offset += BATCH_SIZE) {
-      const batchSlices = targetSlices.slice(offset, offset + BATCH_SIZE);
+    let batchesSucceeded = 0;
+    let batchesFailed = 0;
+    const warnings: string[] = [];
+    let lastBatchError: unknown = null;
+
+    for (let batchIdx = 0; batchIdx < sliceBatches.length; batchIdx++) {
+      const batchSlices = sliceBatches[batchIdx]!;
+      ctx.emitStep?.(
+        `Processing KG batch ${batchIdx + 1}/${batchesTotal} (${batchSlices.length} cross-source slices)…`,
+      );
+
       const slicePromptLines = batchSlices.map((sl) => {
         const src = includedSourceMap.get(sl.sourceId);
         return [
@@ -1007,156 +1112,333 @@ export async function runKgExtractorResolver(
         .filter((line): line is string => line !== null)
         .join('\n');
 
-      const batchRes = await ctx.modelRouter.generateStructured({
-        slot: 'fast_extract',
-        schemaName: 'kg_extraction_batch',
-        outputSchema: KgExtractionBatchLlmSchema,
-        systemInstruction: skillDoc.body,
-        userPrompt: batchPrompt,
-      });
+      try {
+        let batchRes: Awaited<
+          ReturnType<typeof ctx.modelRouter.generateStructured<typeof KgExtractionBatchLlmSchema._output>>
+        > | null = null;
 
-      rawProviderId = batchRes.providerId;
-      usedModelId = batchRes.modelId;
-      extractedMentions.push(...batchRes.data.mentions);
-      extractedTriples.push(...batchRes.data.observedTriples);
-    }
-
-    // Filter valid grounded mentions & compute 768-d embeddings OUTSIDE transaction
-    const sliceById = new Map(targetSlices.map((sl) => [sl.id, sl]));
-    const allowedEntityIds = new Set(targetEntityTypes.map((et) => et.id));
-
-    const validCandidateMentions: Array<{
-      raw: LlmExtractedMention;
-      resolvedEntityTypeId: string;
-      slice: typeof targetSlices[number];
-    }> = [];
-
-    for (const m of extractedMentions) {
-      const slice = sliceById.get(m.sliceId.trim());
-      if (!slice) continue;
-      const directEt =
-        entityTypeById.get(m.entityTypeId.trim()) ??
-        entityTypeByNormName.get(normalizeSurface(m.entityTypeId));
-      if (!directEt || !allowedEntityIds.has(directEt.id)) continue;
-      const cleanName = (m.canonicalName || m.surfaceName || '').trim();
-      if (!cleanName) continue;
-      validCandidateMentions.push({
-        raw: m,
-        resolvedEntityTypeId: directEt.id,
-        slice,
-      });
-    }
-
-    ctx.emitStep?.('Resolving cross-modal entity co-references via pgvector & identifier cues…');
-
-    const mentionEmbedTexts = validCandidateMentions.map(({ raw }) =>
-      `${raw.canonicalName} ${raw.surfaceName} ${raw.aliases.join(' ')} ${raw.description}`.trim(),
-    );
-    const mentionEmbeddings = await computeBatchEmbeddings768(ctx, mentionEmbedTexts);
-
-    // Pre-query pgvector cosine similarity against persisted canonical_nodes OUTSIDE transaction
-    const pgVectorMatchesByIdx = new Map<
-      number,
-      Array<{ id: string; similarity: number }>
-    >();
-
-    if (rawNodes.length > 0 && validCandidateMentions.length > 0) {
-      for (let idx = 0; idx < validCandidateMentions.length; idx++) {
-        const { vector, spaceId } = mentionEmbeddings[idx]!;
-        const simExpr = sql<number>`1 - (${cosineDistance(schema.canonicalNodes.embedding, vector)})`;
-        const nearest = await ctx.db
-          .select({
-            id: schema.canonicalNodes.id,
-            similarity: simExpr,
-          })
-          .from(schema.canonicalNodes)
-          .where(
-            and(
-              eq(schema.canonicalNodes.projectId, ctx.projectId),
-              eq(schema.canonicalNodes.embeddingSpaceId, spaceId),
-              isNotNull(schema.canonicalNodes.embedding),
-            ),
-          )
-          .orderBy(desc(simExpr))
-          .limit(8);
-
-        pgVectorMatchesByIdx.set(
-          idx,
-          nearest.map((r) => ({ id: r.id, similarity: Number(r.similarity) })),
-        );
-      }
-    }
-
-    // Execute 4-Tier Cross-Modal Co-Reference Cascade
-    const mentionTempIdToNodeId = new Map<string, string>();
-    const surfaceToNodeId = new Map<string, string>();
-    for (const wNode of workingNodes.values()) {
-      for (const s of [wNode.canonicalName, ...wNode.aliases]) {
-        const ns = normalizeSurface(s);
-        if (ns) surfaceToNodeId.set(ns, wNode.id);
-      }
-    }
-
-    let canonicalNodesCreated = 0;
-    let canonicalNodesMerged = 0;
-    const upsertedNodeIds = new Set<string>();
-
-    const resolvedMentionsToPersist: Array<{
-      canonicalNodeId: string;
-      slice: typeof targetSlices[number];
-      excerpt: string;
-      confidence: number;
-      rationale: string;
-    }> = [];
-
-    for (let idx = 0; idx < validCandidateMentions.length; idx++) {
-      const { raw, resolvedEntityTypeId, slice } = validCandidateMentions[idx]!;
-      const { vector, spaceId } = mentionEmbeddings[idx]!;
-      const candidateStrings = [
-        raw.canonicalName,
-        raw.surfaceName,
-        ...raw.aliases,
-      ].filter((s) => Boolean(s && s.trim()));
-      const candNormSurfaces = candidateStrings.map(normalizeSurface).filter(Boolean);
-      const candIds = extractAssetIdentifiers(candidateStrings);
-      const candCore = normalizeCoreConcept(raw.canonicalName || raw.surfaceName);
-
-      if (
-        isSuppressedByDeletedNode(preLocks, {
-          matchedExistingNodeId: raw.matchedExistingNodeId,
-          entityTypeId: resolvedEntityTypeId,
-          candidateStrings,
-          candNormSurfaces,
-          candIds,
-        })
-      ) {
-        continue;
-      }
-
-      const candHasExplicitId = candIds.codes.size > 0 || candIds.nums.size > 0;
-      let matchedNode: WorkingCanonicalNode | null = null;
-
-      // Tier 0: Explicit LLM matchedExistingNodeId redirected through merge overrides
-      // (strictly guarded against cross-type & unnumbered-vs-numbered hallucinated pointers!)
-      if (raw.matchedExistingNodeId?.trim()) {
-        const redirectedId = preLocks.resolveNodeId(raw.matchedExistingNodeId.trim());
-        if (!preLocks.deletedNodeIds.has(redirectedId)) {
-          const candidateNode = workingNodes.get(redirectedId);
-          if (candidateNode) {
-            const nodeStrings = [candidateNode.canonicalName, ...candidateNode.aliases];
-            const nodeIds = extractAssetIdentifiers(nodeStrings);
-            if (!hasDisjointIdentifierConflict(candIds, nodeIds)) {
-              const nodeHasExplicitId = nodeIds.codes.size > 0 || nodeIds.nums.size > 0;
-              const nodeSurfaces = nodeStrings.map(normalizeSurface).filter(Boolean);
-              const nodeCores = nodeStrings
-                .map(normalizeCoreConcept)
-                .filter((c) => c.length >= 3);
-
-              const exactSurfaceOverlap = candNormSurfaces.some((cs) =>
-                nodeSurfaces.includes(cs),
+        for (let attempt = 0; attempt <= maxBatchRetries; attempt++) {
+          const controller = new AbortController();
+          let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+          try {
+            const generatePromise = ctx.modelRouter.generateStructured({
+              slot: 'fast_extract',
+              schemaName: 'kg_extraction_batch',
+              outputSchema: KgExtractionBatchLlmSchema,
+              systemInstruction: skillDoc.body,
+              userPrompt: batchPrompt,
+              ...({ signal: controller.signal } as Record<string, unknown>),
+            });
+            const timeoutPromise = new Promise<never>((_resolve, reject) => {
+              timeoutHandle = setTimeout(() => {
+                controller.abort();
+                reject(
+                  new KgBatchTimeoutError(
+                    `KG extraction batch ${batchIdx + 1}/${batchesTotal} timed out after ${batchTimeoutMs}ms.`,
+                  ),
+                );
+              }, batchTimeoutMs);
+            });
+            batchRes = await Promise.race([generatePromise, timeoutPromise]);
+            break;
+          } catch (attemptErr) {
+            if (attemptErr instanceof ModelNotConfiguredError) {
+              throw attemptErr;
+            }
+            if (attempt < maxBatchRetries && isTransientKgBatchError(attemptErr)) {
+              const retryDelay = retryBaseDelayMs * Math.pow(2, attempt);
+              ctx.emitStep?.(
+                `Transient failure on KG batch ${batchIdx + 1}/${batchesTotal} (attempt ${attempt + 1}/${maxBatchRetries + 1}) — retrying in ${retryDelay}ms…`,
               );
+              if (retryDelay > 0) {
+                await new Promise<void>((resolve) => setTimeout(resolve, retryDelay));
+              }
+              continue;
+            }
+            throw attemptErr;
+          } finally {
+            if (timeoutHandle !== null) {
+              clearTimeout(timeoutHandle);
+            }
+          }
+        }
+
+        if (!batchRes) {
+          throw new Error(`KG extraction batch ${batchIdx + 1}/${batchesTotal} returned no result.`);
+        }
+
+        rawProviderId = batchRes.providerId;
+        usedModelId = batchRes.modelId;
+
+        const batchExtractedMentions = batchRes.data.mentions;
+        const batchExtractedTriples = batchRes.data.observedTriples;
+
+        // Stage candidate working node mutations on a batch clone so failed transactions never taint working state
+        const batchWorkingNodes = new Map<string, WorkingCanonicalNode>();
+        for (const [nid, wNode] of workingNodes.entries()) {
+          batchWorkingNodes.set(nid, {
+            ...wNode,
+            aliases: [...wNode.aliases],
+          });
+        }
+        const batchSurfaceToNodeId = new Map<string, string>(surfaceToNodeId);
+        const batchMentionTempIdToNodeId = new Map<string, string>();
+
+        // Filter valid grounded mentions & compute 768-d embeddings OUTSIDE transaction
+        const validCandidateMentions: Array<{
+          raw: LlmExtractedMention;
+          resolvedEntityTypeId: string;
+          slice: typeof targetSlices[number];
+        }> = [];
+
+        for (const m of batchExtractedMentions) {
+          const slice = sliceById.get(m.sliceId.trim());
+          if (!slice) continue;
+          const directEt =
+            entityTypeById.get(m.entityTypeId.trim()) ??
+            entityTypeByNormName.get(normalizeSurface(m.entityTypeId));
+          if (!directEt || !allowedEntityIds.has(directEt.id)) continue;
+          const cleanName = (m.canonicalName || m.surfaceName || '').trim();
+          if (!cleanName) continue;
+          validCandidateMentions.push({
+            raw: m,
+            resolvedEntityTypeId: directEt.id,
+            slice,
+          });
+        }
+
+        const mentionEmbedTexts = validCandidateMentions.map(({ raw }) =>
+          `${raw.canonicalName} ${raw.surfaceName} ${raw.aliases.join(' ')} ${raw.description}`.trim(),
+        );
+        const mentionEmbeddings = await computeBatchEmbeddings768(ctx, mentionEmbedTexts);
+
+        // Pre-query pgvector cosine similarity against persisted canonical_nodes OUTSIDE transaction
+        const pgVectorMatchesByIdx = new Map<
+          number,
+          Array<{ id: string; similarity: number }>
+        >();
+
+        if (persistedNodeCount > 0 && validCandidateMentions.length > 0) {
+          for (let idx = 0; idx < validCandidateMentions.length; idx++) {
+            const { vector, spaceId } = mentionEmbeddings[idx]!;
+            const simExpr = sql<number>`1 - (${cosineDistance(schema.canonicalNodes.embedding, vector)})`;
+            const nearest = await ctx.db
+              .select({
+                id: schema.canonicalNodes.id,
+                similarity: simExpr,
+              })
+              .from(schema.canonicalNodes)
+              .where(
+                and(
+                  eq(schema.canonicalNodes.projectId, ctx.projectId),
+                  eq(schema.canonicalNodes.embeddingSpaceId, spaceId),
+                  isNotNull(schema.canonicalNodes.embedding),
+                ),
+              )
+              .orderBy(desc(simExpr))
+              .limit(8);
+
+            pgVectorMatchesByIdx.set(
+              idx,
+              nearest.map((r) => ({ id: r.id, similarity: Number(r.similarity) })),
+            );
+          }
+        }
+
+        // Execute 4-Tier Cross-Modal Co-Reference Cascade for this batch
+        let batchNodesCreated = 0;
+        let batchNodesMerged = 0;
+        const batchUpsertedNodeIds = new Set<string>();
+
+        const resolvedMentionsToPersist: Array<{
+          canonicalNodeId: string;
+          slice: typeof targetSlices[number];
+          excerpt: string;
+          confidence: number;
+          rationale: string;
+        }> = [];
+
+        for (let idx = 0; idx < validCandidateMentions.length; idx++) {
+          const { raw, resolvedEntityTypeId, slice } = validCandidateMentions[idx]!;
+          const { vector, spaceId } = mentionEmbeddings[idx]!;
+          const candidateStrings = [
+            raw.canonicalName,
+            raw.surfaceName,
+            ...raw.aliases,
+          ].filter((s) => Boolean(s && s.trim()));
+          const candNormSurfaces = candidateStrings.map(normalizeSurface).filter(Boolean);
+          const candIds = extractAssetIdentifiers(candidateStrings);
+          const candCore = normalizeCoreConcept(raw.canonicalName || raw.surfaceName);
+
+          if (
+            isSuppressedByDeletedNode(preLocks, {
+              matchedExistingNodeId: raw.matchedExistingNodeId,
+              entityTypeId: resolvedEntityTypeId,
+              candidateStrings,
+              candNormSurfaces,
+              candIds,
+            })
+          ) {
+            continue;
+          }
+
+          const candHasExplicitId = candIds.codes.size > 0 || candIds.nums.size > 0;
+          let matchedNode: WorkingCanonicalNode | null = null;
+
+          // Tier 0: Explicit LLM matchedExistingNodeId redirected through merge overrides
+          if (raw.matchedExistingNodeId?.trim()) {
+            const redirectedId = preLocks.resolveNodeId(raw.matchedExistingNodeId.trim());
+            if (!preLocks.deletedNodeIds.has(redirectedId)) {
+              const candidateNode = batchWorkingNodes.get(redirectedId);
+              if (candidateNode) {
+                const nodeStrings = [candidateNode.canonicalName, ...candidateNode.aliases];
+                const nodeIds = extractAssetIdentifiers(nodeStrings);
+                if (!hasDisjointIdentifierConflict(candIds, nodeIds)) {
+                  const nodeHasExplicitId = nodeIds.codes.size > 0 || nodeIds.nums.size > 0;
+                  const nodeSurfaces = nodeStrings.map(normalizeSurface).filter(Boolean);
+                  const nodeCores = nodeStrings
+                    .map(normalizeCoreConcept)
+                    .filter((c) => c.length >= 3);
+
+                  const exactSurfaceOverlap = candNormSurfaces.some((cs) =>
+                    nodeSurfaces.includes(cs),
+                  );
+                  const hasLexicalOverlap =
+                    (candCore.length >= 3 && nodeCores.includes(candCore)) ||
+                    candNormSurfaces.some((cs) =>
+                      nodeSurfaces.some(
+                        (ns) =>
+                          cs.length >= 4 &&
+                          ns.length >= 4 &&
+                          (cs.includes(ns) || ns.includes(cs)),
+                      ),
+                    );
+
+                  const extractDistinctiveTokens = (norms: ReadonlyArray<string>): Set<string> => {
+                    const toks = new Set<string>();
+                    for (const s of norms) {
+                      for (const tk of s.split(' ')) {
+                        if (
+                          tk.length >= 5 &&
+                          !/\d/.test(tk) &&
+                          !GENERIC_CONTAINER_STOPWORDS.has(tk) &&
+                          !['north', 'south', 'east', 'west', 'central', 'night', 'nighttime', 'daytime'].includes(tk)
+                        ) {
+                          toks.add(tk);
+                        }
+                      }
+                    }
+                    return toks;
+                  };
+
+                  const retypedSameEntityOverlap =
+                    exactSurfaceOverlap ||
+                    hasLexicalOverlap ||
+                    (rawOriginalTypeById.get(candidateNode.id) === resolvedEntityTypeId &&
+                      candHasExplicitId === nodeHasExplicitId &&
+                      setsIntersect(
+                        extractDistinctiveTokens(candNormSurfaces),
+                        extractDistinctiveTokens(nodeSurfaces),
+                      ));
+
+                  const tier0TypeCompatible =
+                    candidateNode.primaryTypeId === resolvedEntityTypeId ||
+                    (preLocks.lockedNodeTypes.has(candidateNode.id) && retypedSameEntityOverlap);
+
+                  const parityMismatch =
+                    candHasExplicitId !== nodeHasExplicitId ||
+                    Boolean(candIds.subCategory) !== Boolean(nodeIds.subCategory);
+
+                  if (
+                    tier0TypeCompatible &&
+                    (!parityMismatch || exactSurfaceOverlap || hasLexicalOverlap)
+                  ) {
+                    matchedNode = candidateNode;
+                  }
+                }
+              }
+            }
+          }
+
+          // Tier 1: Exact normalized surface / alias match (honors retyped/renamed nodes too)
+          if (!matchedNode) {
+            for (const ns of candNormSurfaces) {
+              const hitId = batchSurfaceToNodeId.get(ns);
+              if (hitId) {
+                const redirectedId = preLocks.resolveNodeId(hitId);
+                const candidateNode = batchWorkingNodes.get(redirectedId);
+                if (candidateNode && !preLocks.deletedNodeIds.has(redirectedId)) {
+                  const nodeStrings = [candidateNode.canonicalName, ...candidateNode.aliases];
+                  const nodeIds = extractAssetIdentifiers(nodeStrings);
+                  if (!hasDisjointIdentifierConflict(candIds, nodeIds)) {
+                    matchedNode = candidateNode;
+                    break;
+                  }
+                }
+              }
+            }
+          }
+
+          // Tier 2: Cross-modal shared asset CODE / NUM identifier match
+          if (!matchedNode && (candIds.codes.size > 0 || candIds.nums.size > 0)) {
+            for (const wNode of batchWorkingNodes.values()) {
+              const typeCompatible = wNode.primaryTypeId === resolvedEntityTypeId;
+              if (!typeCompatible) continue;
+
+              const nodeStrings = [wNode.canonicalName, ...wNode.aliases];
+              const nodeIds = extractAssetIdentifiers(nodeStrings);
+              if (hasDisjointIdentifierConflict(candIds, nodeIds)) continue;
+
+              const sharesCode =
+                candIds.codes.size > 0 &&
+                nodeIds.codes.size > 0 &&
+                setsIntersect(candIds.codes, nodeIds.codes);
+              const sharesNum =
+                candIds.nums.size > 0 &&
+                nodeIds.nums.size > 0 &&
+                setsIntersect(candIds.nums, nodeIds.nums) &&
+                hasCompatibleNumCategory(candIds, nodeIds, candidateStrings, nodeStrings);
+
+              if (sharesCode || sharesNum) {
+                matchedNode = wNode;
+                break;
+              }
+            }
+          }
+
+          // Tier 3: 768-d cosine similarity
+          if (!matchedNode) {
+            const pgScores = new Map<string, number>();
+            for (const row of pgVectorMatchesByIdx.get(idx) ?? []) {
+              const redirected = preLocks.resolveNodeId(row.id);
+              const prev = pgScores.get(redirected) ?? -1;
+              if (row.similarity > prev) {
+                pgScores.set(redirected, row.similarity);
+              }
+            }
+
+            let bestSim = -1;
+            let bestCandidate: WorkingCanonicalNode | null = null;
+
+            for (const wNode of batchWorkingNodes.values()) {
+              const typeCompatible = wNode.primaryTypeId === resolvedEntityTypeId;
+              if (!typeCompatible) continue;
+
+              const nodeStrings = [wNode.canonicalName, ...wNode.aliases];
+              const nodeIds = extractAssetIdentifiers(nodeStrings);
+              if (hasDisjointIdentifierConflict(candIds, nodeIds)) continue;
+
+              const pgSim = pgScores.get(wNode.id);
+              const inMemSim =
+                wNode.embeddingSpaceId === spaceId && wNode.embedding.length === 768
+                  ? cosineSimilarity768(vector, wNode.embedding)
+                  : -1;
+              const cosine = Math.max(pgSim ?? -1, inMemSim);
+
+              const nodeCore = normalizeCoreConcept(wNode.canonicalName);
+              const nodeSurfaces = nodeStrings.map(normalizeSurface).filter(Boolean);
               const hasLexicalOverlap =
-                (candCore.length >= 3 && nodeCores.includes(candCore)) ||
+                (candCore.length >= 3 && nodeCore.length >= 3 && candCore === nodeCore) ||
                 candNormSurfaces.some((cs) =>
                   nodeSurfaces.some(
                     (ns) =>
@@ -1166,697 +1448,608 @@ export async function runKgExtractorResolver(
                   ),
                 );
 
-              const extractDistinctiveTokens = (norms: ReadonlyArray<string>): Set<string> => {
-                const toks = new Set<string>();
-                for (const s of norms) {
-                  for (const tk of s.split(' ')) {
-                    if (
-                      tk.length >= 5 &&
-                      !/\d/.test(tk) &&
-                      !GENERIC_CONTAINER_STOPWORDS.has(tk) &&
-                      !['north', 'south', 'east', 'west', 'central', 'night', 'nighttime', 'daytime'].includes(tk)
-                    ) {
-                      toks.add(tk);
-                    }
-                  }
-                }
-                return toks;
-              };
-
-              const retypedSameEntityOverlap =
-                exactSurfaceOverlap ||
-                hasLexicalOverlap ||
-                (rawOriginalTypeById.get(candidateNode.id) === resolvedEntityTypeId &&
-                  candHasExplicitId === nodeHasExplicitId &&
-                  setsIntersect(
-                    extractDistinctiveTokens(candNormSurfaces),
-                    extractDistinctiveTokens(nodeSurfaces),
-                  ));
-
-              const tier0TypeCompatible =
-                candidateNode.primaryTypeId === resolvedEntityTypeId ||
-                (preLocks.lockedNodeTypes.has(candidateNode.id) && retypedSameEntityOverlap);
-
-              const parityMismatch =
-                candHasExplicitId !== nodeHasExplicitId ||
-                Boolean(candIds.subCategory) !== Boolean(nodeIds.subCategory);
-
+              const nodeHasExplicitId = nodeIds.codes.size > 0 || nodeIds.nums.size > 0;
               if (
-                tier0TypeCompatible &&
-                (!parityMismatch || exactSurfaceOverlap || hasLexicalOverlap)
+                (candHasExplicitId !== nodeHasExplicitId ||
+                  Boolean(candIds.subCategory) !== Boolean(nodeIds.subCategory)) &&
+                !hasLexicalOverlap
               ) {
-                matchedNode = candidateNode;
+                continue;
+              }
+
+              const threshold = hasLexicalOverlap ? 0.72 : 0.86;
+              if (cosine >= threshold && cosine > bestSim) {
+                bestSim = cosine;
+                bestCandidate = wNode;
+              }
+            }
+
+            if (bestCandidate) {
+              matchedNode = bestCandidate;
+            }
+          }
+
+          // Tier 4: Mint new CanonicalNode in working pool (immediately reusable in current & subsequent batches)
+          if (!matchedNode) {
+            const cleanCanonical = raw.canonicalName.trim() || raw.surfaceName.trim();
+            let mintedId = `node-${projHash}-${deterministicSlug(cleanCanonical, 'ent')}`;
+            let seq = 2;
+            while (
+              batchWorkingNodes.has(mintedId) ||
+              preLocks.deletedNodeIds.has(mintedId) ||
+              reservedDbNodeIds.has(mintedId)
+            ) {
+              mintedId = `node-${projHash}-${deterministicSlug(cleanCanonical, 'ent')}-${seq++}`;
+            }
+
+            const aliasSet = new Set<string>();
+            for (const a of [raw.surfaceName, ...raw.aliases]) {
+              const trimmed = a.trim();
+              if (trimmed && trimmed !== cleanCanonical) {
+                aliasSet.add(trimmed);
+              }
+            }
+
+            matchedNode = {
+              id: mintedId,
+              canonicalName: cleanCanonical,
+              aliases: Array.from(aliasSet),
+              primaryTypeId: resolvedEntityTypeId,
+              description: raw.description.trim() || `${cleanCanonical} extracted from field slice.`,
+              existingLayoutX: null,
+              existingLayoutY: null,
+              embedding: vector,
+              embeddingSpaceId: spaceId,
+              isNew: true,
+              dirtyExisting: false,
+            };
+            batchWorkingNodes.set(matchedNode.id, matchedNode);
+            batchNodesCreated++;
+          } else {
+            batchNodesMerged++;
+            // Fold new cross-modal aliases without overwriting locked canonicalName
+            for (const a of [raw.canonicalName, raw.surfaceName, ...raw.aliases]) {
+              const trimmed = a.trim();
+              if (
+                trimmed &&
+                trimmed !== matchedNode.canonicalName &&
+                !matchedNode.aliases.some((ex) => normalizeSurface(ex) === normalizeSurface(trimmed))
+              ) {
+                matchedNode.aliases.push(trimmed);
+                if (!matchedNode.isNew) {
+                  matchedNode.dirtyExisting = true;
+                }
               }
             }
           }
-        }
-      }
 
-      // Tier 1: Exact normalized surface / alias match (honors retyped/renamed nodes too)
-      if (!matchedNode) {
-        for (const ns of candNormSurfaces) {
-          const hitId = surfaceToNodeId.get(ns);
-          if (hitId) {
-            const redirectedId = preLocks.resolveNodeId(hitId);
-            const candidateNode = workingNodes.get(redirectedId);
-            if (candidateNode && !preLocks.deletedNodeIds.has(redirectedId)) {
-              const nodeStrings = [candidateNode.canonicalName, ...candidateNode.aliases];
-              const nodeIds = extractAssetIdentifiers(nodeStrings);
-              if (!hasDisjointIdentifierConflict(candIds, nodeIds)) {
-                matchedNode = candidateNode;
-                break;
+          batchUpsertedNodeIds.add(matchedNode.id);
+          for (const s of [matchedNode.canonicalName, ...matchedNode.aliases, ...candidateStrings]) {
+            const ns = normalizeSurface(s);
+            if (ns) batchSurfaceToNodeId.set(ns, matchedNode.id);
+          }
+          if (raw.mentionTempId.trim()) {
+            batchMentionTempIdToNodeId.set(raw.mentionTempId.trim(), matchedNode.id);
+          }
+
+          resolvedMentionsToPersist.push({
+            canonicalNodeId: matchedNode.id,
+            slice,
+            excerpt: (raw.excerpt.trim() || slice.rawQuote || slice.summary).slice(0, 360),
+            confidence: Math.max(0.1, Math.min(1, Number.isFinite(raw.confidence) ? raw.confidence : 0.9)),
+            rationale: raw.rationale.trim() || `Grounded in ${slice.id} (${slice.locator}).`,
+          });
+        }
+
+        let batchMentionsInserted = 0;
+        let batchObservedTriplesInserted = 0;
+        const batchObservedTripleIds: string[] = [];
+
+        // Atomic per-batch persistence inside db.transaction, re-checking fresh user_graph_overrides!
+        await ctx.db.transaction(async (tx) => {
+          const [freshNodes, freshMentions, freshTriples, freshOverrides] = await Promise.all([
+            tx
+              .select()
+              .from(schema.canonicalNodes)
+              .where(eq(schema.canonicalNodes.projectId, ctx.projectId)),
+            tx
+              .select()
+              .from(schema.entityMentions)
+              .where(eq(schema.entityMentions.projectId, ctx.projectId)),
+            tx
+              .select()
+              .from(schema.relationTriples)
+              .where(eq(schema.relationTriples.projectId, ctx.projectId)),
+            tx
+              .select()
+              .from(schema.userGraphOverrides)
+              .where(eq(schema.userGraphOverrides.projectId, ctx.projectId))
+              .orderBy(asc(schema.userGraphOverrides.createdAt), asc(schema.userGraphOverrides.id)),
+          ]);
+
+          const txLocks = buildGovernanceLockIndex({
+            rawNodes: freshNodes,
+            rawTriples: freshTriples,
+            rawOverrides: freshOverrides,
+          });
+
+          // Reconcile batchWorkingNodes with fresh txLocks (including concurrent delete_node alias/ID suppression)
+          for (const [id, wNode] of Array.from(batchWorkingNodes.entries())) {
+            const redirected = txLocks.resolveNodeId(id);
+            if (
+              redirected !== id ||
+              txLocks.deletedNodeIds.has(id) ||
+              txLocks.deletedNodeIds.has(redirected)
+            ) {
+              batchWorkingNodes.delete(id);
+              batchUpsertedNodeIds.delete(id);
+              continue;
+            }
+            if (wNode.isNew) {
+              const wStrings = [wNode.canonicalName, ...wNode.aliases];
+              const wNorms = wStrings.map(normalizeSurface).filter(Boolean);
+              const wIds = extractAssetIdentifiers(wStrings);
+              if (
+                isSuppressedByDeletedNode(txLocks, {
+                  matchedExistingNodeId: null,
+                  entityTypeId: wNode.primaryTypeId,
+                  candidateStrings: wStrings,
+                  candNormSurfaces: wNorms,
+                  candIds: wIds,
+                })
+              ) {
+                batchWorkingNodes.delete(id);
+                batchUpsertedNodeIds.delete(id);
+                batchNodesCreated = Math.max(0, batchNodesCreated - 1);
+                continue;
               }
             }
-          }
-        }
-      }
-
-      // Tier 2: Cross-modal shared asset CODE / NUM identifier match (e.g. WO-612, R-04, #07 / Pole #07 / 7号路灯)
-      if (!matchedNode && (candIds.codes.size > 0 || candIds.nums.size > 0)) {
-        for (const wNode of workingNodes.values()) {
-          const typeCompatible = wNode.primaryTypeId === resolvedEntityTypeId;
-          if (!typeCompatible) continue;
-
-          const nodeStrings = [wNode.canonicalName, ...wNode.aliases];
-          const nodeIds = extractAssetIdentifiers(nodeStrings);
-          if (hasDisjointIdentifierConflict(candIds, nodeIds)) continue;
-
-          const sharesCode =
-            candIds.codes.size > 0 &&
-            nodeIds.codes.size > 0 &&
-            setsIntersect(candIds.codes, nodeIds.codes);
-          const sharesNum =
-            candIds.nums.size > 0 &&
-            nodeIds.nums.size > 0 &&
-            setsIntersect(candIds.nums, nodeIds.nums) &&
-            hasCompatibleNumCategory(candIds, nodeIds, candidateStrings, nodeStrings);
-
-          if (sharesCode || sharesNum) {
-            matchedNode = wNode;
-            break;
-          }
-        }
-      }
-
-      // Tier 3: 768-d cosine similarity (combining pgvector SQL scores + working-batch dot products)
-      if (!matchedNode) {
-        const pgScores = new Map<string, number>();
-        for (const row of pgVectorMatchesByIdx.get(idx) ?? []) {
-          const redirected = preLocks.resolveNodeId(row.id);
-          const prev = pgScores.get(redirected) ?? -1;
-          if (row.similarity > prev) {
-            pgScores.set(redirected, row.similarity);
-          }
-        }
-
-        let bestSim = -1;
-        let bestCandidate: WorkingCanonicalNode | null = null;
-
-        for (const wNode of workingNodes.values()) {
-          const typeCompatible = wNode.primaryTypeId === resolvedEntityTypeId;
-          if (!typeCompatible) continue;
-
-          const nodeStrings = [wNode.canonicalName, ...wNode.aliases];
-          const nodeIds = extractAssetIdentifiers(nodeStrings);
-          if (hasDisjointIdentifierConflict(candIds, nodeIds)) continue;
-
-          const pgSim = pgScores.get(wNode.id);
-          const inMemSim =
-            wNode.embeddingSpaceId === spaceId && wNode.embedding.length === 768
-              ? cosineSimilarity768(vector, wNode.embedding)
-              : -1;
-          const cosine = Math.max(pgSim ?? -1, inMemSim);
-
-          const nodeCore = normalizeCoreConcept(wNode.canonicalName);
-          const nodeSurfaces = nodeStrings.map(normalizeSurface).filter(Boolean);
-          const hasLexicalOverlap =
-            (candCore.length >= 3 && nodeCore.length >= 3 && candCore === nodeCore) ||
-            candNormSurfaces.some((cs) =>
-              nodeSurfaces.some(
-                (ns) =>
-                  cs.length >= 4 &&
-                  ns.length >= 4 &&
-                  (cs.includes(ns) || ns.includes(cs)),
-              ),
-            );
-
-          const nodeHasExplicitId = nodeIds.codes.size > 0 || nodeIds.nums.size > 0;
-          if (
-            (candHasExplicitId !== nodeHasExplicitId ||
-              Boolean(candIds.subCategory) !== Boolean(nodeIds.subCategory)) &&
-            !hasLexicalOverlap
-          ) {
-            continue;
-          }
-
-          const threshold = hasLexicalOverlap ? 0.72 : 0.86;
-          if (cosine >= threshold && cosine > bestSim) {
-            bestSim = cosine;
-            bestCandidate = wNode;
-          }
-        }
-
-        if (bestCandidate) {
-          matchedNode = bestCandidate;
-        }
-      }
-
-      // Tier 4: Mint new CanonicalNode in working pool (immediately reusable in current batch)
-      if (!matchedNode) {
-        const cleanCanonical = raw.canonicalName.trim() || raw.surfaceName.trim();
-        let mintedId = `node-${projHash}-${deterministicSlug(cleanCanonical, 'ent')}`;
-        let seq = 2;
-        while (workingNodes.has(mintedId) || preLocks.deletedNodeIds.has(mintedId)) {
-          mintedId = `node-${projHash}-${deterministicSlug(cleanCanonical, 'ent')}-${seq++}`;
-        }
-
-        const aliasSet = new Set<string>();
-        for (const a of [raw.surfaceName, ...raw.aliases]) {
-          const trimmed = a.trim();
-          if (trimmed && trimmed !== cleanCanonical) {
-            aliasSet.add(trimmed);
-          }
-        }
-
-        matchedNode = {
-          id: mintedId,
-          canonicalName: cleanCanonical,
-          aliases: Array.from(aliasSet),
-          primaryTypeId: resolvedEntityTypeId,
-          description: raw.description.trim() || `${cleanCanonical} extracted from field slice.`,
-          existingLayoutX: null,
-          existingLayoutY: null,
-          embedding: vector,
-          embeddingSpaceId: spaceId,
-          isNew: true,
-          dirtyExisting: false,
-        };
-        workingNodes.set(matchedNode.id, matchedNode);
-        canonicalNodesCreated++;
-      } else {
-        canonicalNodesMerged++;
-        // Fold new cross-modal aliases without overwriting locked canonicalName
-        for (const a of [raw.canonicalName, raw.surfaceName, ...raw.aliases]) {
-          const trimmed = a.trim();
-          if (
-            trimmed &&
-            trimmed !== matchedNode.canonicalName &&
-            !matchedNode.aliases.some((ex) => normalizeSurface(ex) === normalizeSurface(trimmed))
-          ) {
-            matchedNode.aliases.push(trimmed);
-            if (!matchedNode.isNew) {
-              matchedNode.dirtyExisting = true;
+            const lockedName = txLocks.lockedNodeNames.get(id);
+            if (lockedName) {
+              if (wNode.canonicalName !== lockedName && !wNode.aliases.includes(wNode.canonicalName)) {
+                wNode.aliases.push(wNode.canonicalName);
+              }
+              wNode.canonicalName = lockedName;
+            }
+            const lockedType = txLocks.lockedNodeTypes.get(id);
+            if (lockedType) {
+              wNode.primaryTypeId = lockedType;
             }
           }
-        }
-      }
 
-      upsertedNodeIds.add(matchedNode.id);
-      for (const s of [matchedNode.canonicalName, ...matchedNode.aliases, ...candidateStrings]) {
-        const ns = normalizeSurface(s);
-        if (ns) surfaceToNodeId.set(ns, matchedNode.id);
-      }
-      if (raw.mentionTempId.trim()) {
-        mentionTempIdToNodeId.set(raw.mentionTempId.trim(), matchedNode.id);
-      }
+          // Resolve candidate triples before layout so layout engine sees new edge topology
+          const resolveEndpointRef = (ref: string): string | null => {
+            const trimmed = (ref || '').trim();
+            if (!trimmed) return null;
+            const fromTemp = batchMentionTempIdToNodeId.get(trimmed);
+            if (fromTemp) {
+              const r = txLocks.resolveNodeId(fromTemp);
+              return batchWorkingNodes.has(r) && !txLocks.deletedNodeIds.has(r) ? r : null;
+            }
+            const directRedirect = txLocks.resolveNodeId(trimmed);
+            if (batchWorkingNodes.has(directRedirect) && !txLocks.deletedNodeIds.has(directRedirect)) {
+              return directRedirect;
+            }
+            const bySurf = batchSurfaceToNodeId.get(normalizeSurface(trimmed));
+            if (bySurf) {
+              const r = txLocks.resolveNodeId(bySurf);
+              return batchWorkingNodes.has(r) && !txLocks.deletedNodeIds.has(r) ? r : null;
+            }
+            return null;
+          };
 
-      resolvedMentionsToPersist.push({
-        canonicalNodeId: matchedNode.id,
-        slice,
-        excerpt: (raw.excerpt.trim() || slice.rawQuote || slice.summary).slice(0, 360),
-        confidence: Math.max(0.1, Math.min(1, Number.isFinite(raw.confidence) ? raw.confidence : 0.9)),
-        rationale: raw.rationale.trim() || `Grounded in ${slice.id} (${slice.locator}).`,
-      });
-    }
+          const txOriginalTypeById = new Map<string, string>(
+            freshNodes.map((n) => [n.id, n.primaryTypeId]),
+          );
 
-    ctx.emitStep?.('Computing collision-free 940×500 layout & persisting governed base graph…');
-
-    let mentionsInserted = 0;
-    let observedTriplesInserted = 0;
-    const observedTripleIds: string[] = [];
-
-    // Atomic persistence inside db.transaction, re-checking fresh user_graph_overrides!
-    await ctx.db.transaction(async (tx) => {
-      const [freshNodes, freshTriples, freshOverrides] = await Promise.all([
-        tx
-          .select()
-          .from(schema.canonicalNodes)
-          .where(eq(schema.canonicalNodes.projectId, ctx.projectId)),
-        tx
-          .select()
-          .from(schema.relationTriples)
-          .where(eq(schema.relationTriples.projectId, ctx.projectId)),
-        tx
-          .select()
-          .from(schema.userGraphOverrides)
-          .where(eq(schema.userGraphOverrides.projectId, ctx.projectId))
-          .orderBy(asc(schema.userGraphOverrides.createdAt), asc(schema.userGraphOverrides.id)),
-      ]);
-
-      const txLocks = buildGovernanceLockIndex({
-        rawNodes: freshNodes,
-        rawTriples: freshTriples,
-        rawOverrides: freshOverrides,
-      });
-
-      // Reconcile workingNodes with fresh txLocks (including concurrent delete_node alias/ID suppression)
-      for (const [id, wNode] of Array.from(workingNodes.entries())) {
-        const redirected = txLocks.resolveNodeId(id);
-        if (
-          redirected !== id ||
-          txLocks.deletedNodeIds.has(id) ||
-          txLocks.deletedNodeIds.has(redirected)
-        ) {
-          workingNodes.delete(id);
-          upsertedNodeIds.delete(id);
-          continue;
-        }
-        if (wNode.isNew) {
-          const wStrings = [wNode.canonicalName, ...wNode.aliases];
-          const wNorms = wStrings.map(normalizeSurface).filter(Boolean);
-          const wIds = extractAssetIdentifiers(wStrings);
-          if (
-            isSuppressedByDeletedNode(txLocks, {
-              matchedExistingNodeId: null,
-              entityTypeId: wNode.primaryTypeId,
-              candidateStrings: wStrings,
-              candNormSurfaces: wNorms,
-              candIds: wIds,
-            })
-          ) {
-            workingNodes.delete(id);
-            upsertedNodeIds.delete(id);
-            canonicalNodesCreated = Math.max(0, canonicalNodesCreated - 1);
-            continue;
+          const activeTripleBySemKey = new Map<string, typeof freshTriples[number]>();
+          for (const existing of freshTriples) {
+            if (!existing.active || existing.isStagedPreset) continue;
+            const rFrom = txLocks.resolveNodeId(existing.fromNodeId);
+            const rTo = txLocks.resolveNodeId(existing.toNodeId);
+            activeTripleBySemKey.set(`${rFrom}|${existing.relationTypeId}|${rTo}`, existing);
           }
-        }
-        const lockedName = txLocks.lockedNodeNames.get(id);
-        if (lockedName) {
-          if (wNode.canonicalName !== lockedName && !wNode.aliases.includes(wNode.canonicalName)) {
-            wNode.aliases.push(wNode.canonicalName);
-          }
-          wNode.canonicalName = lockedName;
-        }
-        const lockedType = txLocks.lockedNodeTypes.get(id);
-        if (lockedType) {
-          wNode.primaryTypeId = lockedType;
-        }
-      }
 
-      // Resolve candidate triples before layout so layout engine sees new edge topology
-      const resolveEndpointRef = (ref: string): string | null => {
-        const trimmed = (ref || '').trim();
-        if (!trimmed) return null;
-        const fromTemp = mentionTempIdToNodeId.get(trimmed);
-        if (fromTemp) {
-          const r = txLocks.resolveNodeId(fromTemp);
-          return workingNodes.has(r) && !txLocks.deletedNodeIds.has(r) ? r : null;
-        }
-        const directRedirect = txLocks.resolveNodeId(trimmed);
-        if (workingNodes.has(directRedirect) && !txLocks.deletedNodeIds.has(directRedirect)) {
-          return directRedirect;
-        }
-        const bySurf = surfaceToNodeId.get(normalizeSurface(trimmed));
-        if (bySurf) {
-          const r = txLocks.resolveNodeId(bySurf);
-          return workingNodes.has(r) && !txLocks.deletedNodeIds.has(r) ? r : null;
-        }
-        return null;
-      };
+          const validatedTriples: Array<{
+            fromNodeId: string;
+            toNodeId: string;
+            relationTypeId: string;
+            sliceIds: string[];
+            sourceIds: string[];
+            evidenceNote: string;
+            confidence: number;
+          }> = [];
 
-      const txOriginalTypeById = new Map<string, string>(
-        freshNodes.map((n) => [n.id, n.primaryTypeId]),
-      );
+          for (const rawTriple of batchExtractedTriples) {
+            let fromId = resolveEndpointRef(rawTriple.fromRef);
+            let toId = resolveEndpointRef(rawTriple.toRef);
+            if (!fromId || !toId || fromId === toId) continue;
 
-      const activeTripleBySemKey = new Map<string, typeof freshTriples[number]>();
-      for (const existing of freshTriples) {
-        if (!existing.active || existing.isStagedPreset) continue;
-        const rFrom = txLocks.resolveNodeId(existing.fromNodeId);
-        const rTo = txLocks.resolveNodeId(existing.toNodeId);
-        activeTripleBySemKey.set(`${rFrom}|${existing.relationTypeId}|${rTo}`, existing);
-      }
+            const fromNode = batchWorkingNodes.get(fromId);
+            const toNode = batchWorkingNodes.get(toId);
+            if (!fromNode || !toNode) continue;
 
-      const allowedRelIds = new Set(targetRelationTypes.map((r) => r.id));
-      const validatedTriples: Array<{
-        fromNodeId: string;
-        toNodeId: string;
-        relationTypeId: string;
-        sliceIds: string[];
-        sourceIds: string[];
-        evidenceNote: string;
-        confidence: number;
-      }> = [];
+            const rt =
+              relationTypeById.get(rawTriple.relationTypeId.trim()) ??
+              relationTypeByNormName.get(normalizeSurface(rawTriple.relationTypeId));
+            if (!rt || !allowedRelIds.has(rt.id)) continue;
 
-      for (const rawTriple of extractedTriples) {
-        let fromId = resolveEndpointRef(rawTriple.fromRef);
-        let toId = resolveEndpointRef(rawTriple.toRef);
-        if (!fromId || !toId || fromId === toId) continue;
+            // 1. Immediate bidirectional delete_edge suppression check BEFORE orientation
+            const preFwdKey = `${fromId}|${rt.id}|${toId}`;
+            const preRevKey = `${toId}|${rt.id}|${fromId}`;
+            if (
+              txLocks.suppressedSemanticEdges.has(preFwdKey) ||
+              txLocks.suppressedSemanticEdges.has(preRevKey)
+            ) {
+              continue;
+            }
 
-        const fromNode = workingNodes.get(fromId);
-        const toNode = workingNodes.get(toId);
-        if (!fromNode || !toNode) continue;
+            // 2. Anchored Domain -> Range validation & orientation across user-retyped endpoints
+            const matchesEndpoint = (
+              nodeId: string,
+              node: WorkingCanonicalNode,
+              expectedTypeId: string,
+            ): boolean =>
+              node.primaryTypeId === expectedTypeId ||
+              (txLocks.lockedNodeTypes.has(nodeId) &&
+                txOriginalTypeById.get(nodeId) === expectedTypeId);
 
-        const rt =
-          relationTypeById.get(rawTriple.relationTypeId.trim()) ??
-          relationTypeByNormName.get(normalizeSurface(rawTriple.relationTypeId));
-        if (!rt || !allowedRelIds.has(rt.id)) continue;
+            const fwdValid =
+              matchesEndpoint(fromId, fromNode, rt.fromTypeId) &&
+              matchesEndpoint(toId, toNode, rt.toTypeId);
+            const swapValid =
+              matchesEndpoint(toId, toNode, rt.fromTypeId) &&
+              matchesEndpoint(fromId, fromNode, rt.toTypeId);
 
-        // 1. Immediate bidirectional delete_edge suppression check BEFORE orientation
-        const preFwdKey = `${fromId}|${rt.id}|${toId}`;
-        const preRevKey = `${toId}|${rt.id}|${fromId}`;
-        if (
-          txLocks.suppressedSemanticEdges.has(preFwdKey) ||
-          txLocks.suppressedSemanticEdges.has(preRevKey)
-        ) {
-          continue;
-        }
+            if (!fwdValid && !swapValid) {
+              continue;
+            }
 
-        // 2. Anchored Domain -> Range validation & orientation across user-retyped endpoints
-        const matchesEndpoint = (
-          nodeId: string,
-          node: WorkingCanonicalNode,
-          expectedTypeId: string,
-        ): boolean =>
-          node.primaryTypeId === expectedTypeId ||
-          (txLocks.lockedNodeTypes.has(nodeId) &&
-            txOriginalTypeById.get(nodeId) === expectedTypeId);
-
-        const fwdValid =
-          matchesEndpoint(fromId, fromNode, rt.fromTypeId) &&
-          matchesEndpoint(toId, toNode, rt.toTypeId);
-        const swapValid =
-          matchesEndpoint(toId, toNode, rt.fromTypeId) &&
-          matchesEndpoint(fromId, fromNode, rt.toTypeId);
-
-        if (!fwdValid && !swapValid) {
-          continue;
-        }
-
-        if (!fwdValid && swapValid) {
-          const tmp = fromId;
-          fromId = toId;
-          toId = tmp;
-        } else if (fwdValid && swapValid && rt.fromTypeId !== rt.toTypeId) {
-          const fwdExisting =
-            activeTripleBySemKey.has(preFwdKey) || txLocks.lockedEdgeNatures.has(preFwdKey);
-          const swapExisting =
-            activeTripleBySemKey.has(preRevKey) || txLocks.lockedEdgeNatures.has(preRevKey);
-
-          if (!fwdExisting && swapExisting) {
-            const tmp = fromId;
-            fromId = toId;
-            toId = tmp;
-          } else if (fwdExisting === swapExisting) {
-            const anchoredFwd =
-              (!txLocks.lockedNodeTypes.has(fromId) && fromNode.primaryTypeId === rt.fromTypeId) ||
-              (!txLocks.lockedNodeTypes.has(toId) && toNode.primaryTypeId === rt.toTypeId);
-            const anchoredSwap =
-              (!txLocks.lockedNodeTypes.has(toId) && toNode.primaryTypeId === rt.fromTypeId) ||
-              (!txLocks.lockedNodeTypes.has(fromId) && fromNode.primaryTypeId === rt.toTypeId);
-            const exactFwd =
-              fromNode.primaryTypeId === rt.fromTypeId && toNode.primaryTypeId === rt.toTypeId;
-            const exactSwap =
-              toNode.primaryTypeId === rt.fromTypeId && fromNode.primaryTypeId === rt.toTypeId;
-
-            if ((!anchoredFwd && anchoredSwap) || (!exactFwd && exactSwap)) {
+            if (!fwdValid && swapValid) {
               const tmp = fromId;
               fromId = toId;
               toId = tmp;
+            } else if (fwdValid && swapValid && rt.fromTypeId !== rt.toTypeId) {
+              const fwdExisting =
+                activeTripleBySemKey.has(preFwdKey) || txLocks.lockedEdgeNatures.has(preFwdKey);
+              const swapExisting =
+                activeTripleBySemKey.has(preRevKey) || txLocks.lockedEdgeNatures.has(preRevKey);
+
+              if (!fwdExisting && swapExisting) {
+                const tmp = fromId;
+                fromId = toId;
+                toId = tmp;
+              } else if (fwdExisting === swapExisting) {
+                const anchoredFwd =
+                  (!txLocks.lockedNodeTypes.has(fromId) && fromNode.primaryTypeId === rt.fromTypeId) ||
+                  (!txLocks.lockedNodeTypes.has(toId) && toNode.primaryTypeId === rt.toTypeId);
+                const anchoredSwap =
+                  (!txLocks.lockedNodeTypes.has(toId) && toNode.primaryTypeId === rt.fromTypeId) ||
+                  (!txLocks.lockedNodeTypes.has(fromId) && fromNode.primaryTypeId === rt.toTypeId);
+                const exactFwd =
+                  fromNode.primaryTypeId === rt.fromTypeId && toNode.primaryTypeId === rt.toTypeId;
+                const exactSwap =
+                  toNode.primaryTypeId === rt.fromTypeId && fromNode.primaryTypeId === rt.toTypeId;
+
+                if ((!anchoredFwd && anchoredSwap) || (!exactFwd && exactSwap)) {
+                  const tmp = fromId;
+                  fromId = toId;
+                  toId = tmp;
+                }
+              }
+            }
+
+            const semKey = `${fromId}|${rt.id}|${toId}`;
+            const revSemKey = `${toId}|${rt.id}|${fromId}`;
+            if (
+              txLocks.suppressedSemanticEdges.has(semKey) ||
+              txLocks.suppressedSemanticEdges.has(revSemKey)
+            ) {
+              continue;
+            }
+
+            const validSliceIds = Array.from(
+              new Set(
+                rawTriple.sliceIds
+                  .map((sid) => sid.trim())
+                  .filter((sid) => sliceById.has(sid)),
+              ),
+            );
+            if (validSliceIds.length === 0) continue;
+
+            const validSourceIds = Array.from(
+              new Set(validSliceIds.map((sid) => sliceById.get(sid)!.sourceId)),
+            );
+
+            validatedTriples.push({
+              fromNodeId: fromId,
+              toNodeId: toId,
+              relationTypeId: rt.id,
+              sliceIds: validSliceIds,
+              sourceIds: validSourceIds,
+              evidenceNote:
+                rawTriple.evidenceNote.trim() ||
+                `Observed in ${validSliceIds.join(', ')}.`,
+              confidence: Math.max(
+                0.1,
+                Math.min(1, Number.isFinite(rawTriple.confidence) ? rawTriple.confidence : 0.9),
+              ),
+            });
+          }
+
+          // Compute deterministic layered layout (100% preserving existing coordinates)
+          const layoutInputs = Array.from(batchWorkingNodes.values()).map((n) => ({
+            id: n.id,
+            canonicalName: n.canonicalName,
+            primaryTypeId: n.primaryTypeId,
+            entityTypeName: entityTypeById.get(n.primaryTypeId)?.name,
+            existingLayoutX: n.existingLayoutX,
+            existingLayoutY: n.existingLayoutY,
+          }));
+
+          const layoutEdges = [
+            ...freshTriples
+              .filter((t) => t.active && !t.isStagedPreset)
+              .map((t) => ({
+                fromNodeId: txLocks.resolveNodeId(t.fromNodeId),
+                toNodeId: txLocks.resolveNodeId(t.toNodeId),
+                relationTypeId: t.relationTypeId,
+              })),
+            ...validatedTriples.map((t) => ({
+              fromNodeId: t.fromNodeId,
+              toNodeId: t.toNodeId,
+              relationTypeId: t.relationTypeId,
+            })),
+          ];
+
+          const computedPositions = computeLayeredGraphLayout(layoutInputs, layoutEdges);
+          const posById = new Map(computedPositions.map((p) => [p.id, p]));
+          const now = new Date();
+
+          // Persist new & updated CanonicalNodes
+          for (const wNode of batchWorkingNodes.values()) {
+            const pos = posById.get(wNode.id)!;
+            if (wNode.isNew) {
+              await tx.insert(schema.canonicalNodes).values({
+                id: wNode.id,
+                projectId: ctx.projectId,
+                canonicalName: wNode.canonicalName,
+                aliases: wNode.aliases,
+                primaryTypeId: wNode.primaryTypeId,
+                description: wNode.description,
+                layoutX: pos.layoutX,
+                layoutY: pos.layoutY,
+                mergedIntoId: null,
+                embedding: wNode.embedding,
+                embeddingSpaceId: wNode.embeddingSpaceId,
+                createdAt: now,
+                updatedAt: now,
+              });
+              wNode.existingLayoutX = pos.layoutX;
+              wNode.existingLayoutY = pos.layoutY;
+            } else if (wNode.dirtyExisting) {
+              // NEVER alter layoutX/layoutY, locked canonicalName, or locked primaryTypeId
+              await tx
+                .update(schema.canonicalNodes)
+                .set({
+                  aliases: wNode.aliases,
+                  updatedAt: now,
+                })
+                .where(eq(schema.canonicalNodes.id, wNode.id));
             }
           }
-        }
 
-        const semKey = `${fromId}|${rt.id}|${toId}`;
-        const revSemKey = `${toId}|${rt.id}|${fromId}`;
-        if (
-          txLocks.suppressedSemanticEdges.has(semKey) ||
-          txLocks.suppressedSemanticEdges.has(revSemKey)
-        ) {
-          continue;
-        }
-
-        const validSliceIds = Array.from(
-          new Set(
-            rawTriple.sliceIds
-              .map((sid) => sid.trim())
-              .filter((sid) => sliceById.has(sid)),
-          ),
-        );
-        if (validSliceIds.length === 0) continue;
-
-        const validSourceIds = Array.from(
-          new Set(validSliceIds.map((sid) => sliceById.get(sid)!.sourceId)),
-        );
-
-        validatedTriples.push({
-          fromNodeId: fromId,
-          toNodeId: toId,
-          relationTypeId: rt.id,
-          sliceIds: validSliceIds,
-          sourceIds: validSourceIds,
-          evidenceNote:
-            rawTriple.evidenceNote.trim() ||
-            `Observed in ${validSliceIds.join(', ')}.`,
-          confidence: Math.max(
-            0.1,
-            Math.min(1, Number.isFinite(rawTriple.confidence) ? rawTriple.confidence : 0.9),
-          ),
-        });
-      }
-
-      // Compute deterministic layered layout (100% preserving existing coordinates)
-      const layoutInputs = Array.from(workingNodes.values()).map((n) => ({
-        id: n.id,
-        canonicalName: n.canonicalName,
-        primaryTypeId: n.primaryTypeId,
-        entityTypeName: entityTypeById.get(n.primaryTypeId)?.name,
-        existingLayoutX: n.existingLayoutX,
-        existingLayoutY: n.existingLayoutY,
-      }));
-
-      const layoutEdges = [
-        ...freshTriples
-          .filter((t) => t.active && !t.isStagedPreset)
-          .map((t) => ({
-            fromNodeId: txLocks.resolveNodeId(t.fromNodeId),
-            toNodeId: txLocks.resolveNodeId(t.toNodeId),
-            relationTypeId: t.relationTypeId,
-          })),
-        ...validatedTriples.map((t) => ({
-          fromNodeId: t.fromNodeId,
-          toNodeId: t.toNodeId,
-          relationTypeId: t.relationTypeId,
-        })),
-      ];
-
-      const computedPositions = computeLayeredGraphLayout(layoutInputs, layoutEdges);
-      const posById = new Map(computedPositions.map((p) => [p.id, p]));
-      const now = new Date();
-
-      // Persist new & updated CanonicalNodes
-      for (const wNode of workingNodes.values()) {
-        const pos = posById.get(wNode.id)!;
-        if (wNode.isNew) {
-          await tx.insert(schema.canonicalNodes).values({
-            id: wNode.id,
-            projectId: ctx.projectId,
-            canonicalName: wNode.canonicalName,
-            aliases: wNode.aliases,
-            primaryTypeId: wNode.primaryTypeId,
-            description: wNode.description,
-            layoutX: pos.layoutX,
-            layoutY: pos.layoutY,
-            mergedIntoId: null,
-            embedding: wNode.embedding,
-            embeddingSpaceId: wNode.embeddingSpaceId,
-            createdAt: now,
-            updatedAt: now,
-          });
-        } else if (wNode.dirtyExisting) {
-          // NEVER alter layoutX/layoutY, locked canonicalName, or locked primaryTypeId
-          await tx
-            .update(schema.canonicalNodes)
-            .set({
-              aliases: wNode.aliases,
-              updatedAt: now,
-            })
-            .where(eq(schema.canonicalNodes.id, wNode.id));
-        }
-      }
-
-      // Persist EntityMentions (deduplicating on canonicalNodeId + sliceId + excerpt)
-      const existingMentionKeys = new Set(
-        rawMentions.map(
-          (m) => `${txLocks.resolveNodeId(m.canonicalNodeId)}|${m.sliceId ?? ''}|${normalizeSurface(m.excerpt)}`,
-        ),
-      );
-
-      let mentionSeq = 0;
-      for (const item of resolvedMentionsToPersist) {
-        const finalNodeId = txLocks.resolveNodeId(item.canonicalNodeId);
-        if (txLocks.deletedNodeIds.has(finalNodeId)) continue;
-        const finalNode = workingNodes.get(finalNodeId);
-        if (!finalNode) continue;
-
-        const dedupKey = `${finalNodeId}|${item.slice.id}|${normalizeSurface(item.excerpt)}`;
-        if (existingMentionKeys.has(dedupKey)) continue;
-        existingMentionKeys.add(dedupKey);
-
-        const anchor = anchorById.get(item.slice.anchorId);
-        const regionId =
-          item.slice.regionId ??
-          (anchor?.anchorKind === 'image_region' ? item.slice.anchorId : null);
-        const segmentId = regionId ? null : item.slice.anchorId;
-
-        const mentionId = `mnt-${projHash}-${shortHash(`${dedupKey}-${++mentionSeq}`, 8)}`;
-        await tx.insert(schema.entityMentions).values({
-          id: mentionId,
-          projectId: ctx.projectId,
-          canonicalNodeId: finalNodeId,
-          canonicalName: finalNode.canonicalName,
-          entityTypeId: finalNode.primaryTypeId,
-          sourceId: item.slice.sourceId,
-          sliceId: item.slice.id,
-          anchorId: item.slice.anchorId,
-          segmentId,
-          regionId,
-          locator: item.slice.locator || anchor?.locator || 'Slice',
-          excerpt: item.excerpt,
-          confidence: item.confidence,
-          rationale: item.rationale,
-          status: 'verified',
-          isStagedPreset: false,
-          presetId: null,
-          createdAt: new Date(now.getTime() + mentionSeq),
-          updatedAt: new Date(now.getTime() + mentionSeq),
-        });
-        mentionsInserted++;
-      }
-
-      // Persist Observed RelationTriples + TripleSlices (honoring delete_edge & set_edge_nature locks)
-      let tripleSeq = 0;
-      for (const vt of validatedTriples) {
-        const semKey = `${vt.fromNodeId}|${vt.relationTypeId}|${vt.toNodeId}`;
-        const revSemKey = `${vt.toNodeId}|${vt.relationTypeId}|${vt.fromNodeId}`;
-        if (
-          txLocks.suppressedSemanticEdges.has(semKey) ||
-          txLocks.suppressedSemanticEdges.has(revSemKey)
-        ) {
-          continue;
-        }
-
-        const rtDef = relationTypeById.get(vt.relationTypeId);
-        const existingTriple =
-          activeTripleBySemKey.get(semKey) ??
-          (!rtDef?.isSymmetric && txLocks.lockedEdgeNatures.has(revSemKey)
-            ? activeTripleBySemKey.get(revSemKey)
-            : undefined);
-
-        if (!existingTriple && !rtDef?.isSymmetric && txLocks.lockedEdgeNatures.has(revSemKey)) {
-          continue;
-        }
-
-        if (existingTriple) {
-          const mergedSources = Array.from(
-            new Set([...(existingTriple.sourceIds ?? []), ...vt.sourceIds]),
+          // Persist EntityMentions (deduplicating on canonicalNodeId + sliceId + excerpt across all committed batches)
+          const existingMentionKeys = new Set(
+            freshMentions.map(
+              (m) =>
+                `${txLocks.resolveNodeId(m.canonicalNodeId)}|${m.sliceId ?? ''}|${normalizeSurface(m.excerpt)}`,
+            ),
           );
-          if (mergedSources.length > (existingTriple.sourceIds ?? []).length) {
-            await tx
-              .update(schema.relationTriples)
-              .set({
-                sourceIds: mergedSources,
-                updatedAt: now,
-              })
-              .where(eq(schema.relationTriples.id, existingTriple.id));
-          }
 
-          for (let sIdx = 0; sIdx < vt.sliceIds.length; sIdx++) {
-            const sid = vt.sliceIds[sIdx]!;
-            const sl = sliceById.get(sid)!;
-            await tx
-              .insert(schema.tripleSlices)
-              .values({
-                id: `ts-${existingTriple.id}-${sid}`,
-                projectId: ctx.projectId,
-                tripleId: existingTriple.id,
-                sliceId: sid,
-                sourceId: sl.sourceId,
-                sortOrder: sIdx,
-              })
-              .onConflictDoNothing();
-          }
-          observedTripleIds.push(existingTriple.id);
-          continue;
-        }
+          for (const item of resolvedMentionsToPersist) {
+            const finalNodeId = txLocks.resolveNodeId(item.canonicalNodeId);
+            if (txLocks.deletedNodeIds.has(finalNodeId)) continue;
+            const finalNode = batchWorkingNodes.get(finalNodeId);
+            if (!finalNode) continue;
 
-        const lockedNature = txLocks.lockedEdgeNatures.get(semKey);
-        const finalNature: EdgeNature = lockedNature?.edgeNature ?? 'observed';
-        const finalStatus: VerificationStatus = lockedNature?.status ?? 'verified';
-        const finalTrust = finalNature === 'observed' ? 'routine' : 'high_stakes';
+            const dedupKey = `${finalNodeId}|${item.slice.id}|${normalizeSurface(item.excerpt)}`;
+            if (existingMentionKeys.has(dedupKey)) continue;
+            existingMentionKeys.add(dedupKey);
 
-        const tripleId = `rel-${projHash}-${shortHash(`${semKey}-${++tripleSeq}`, 8)}`;
-        await tx.insert(schema.relationTriples).values({
-          id: tripleId,
-          projectId: ctx.projectId,
-          relationTypeId: vt.relationTypeId,
-          fromNodeId: vt.fromNodeId,
-          toNodeId: vt.toNodeId,
-          edgeNature: finalNature,
-          status: finalStatus,
-          trustTier: finalTrust,
-          evidenceNote: vt.evidenceNote,
-          judgmentReason: null,
-          confidence: vt.confidence,
-          sourceIds: vt.sourceIds,
-          active: true,
-          origin: 'agent',
-          isStagedPreset: false,
-          presetId: null,
-          createdAt: new Date(now.getTime() + tripleSeq),
-          updatedAt: new Date(now.getTime() + tripleSeq),
-        });
+            const anchor = anchorById.get(item.slice.anchorId);
+            const regionId =
+              item.slice.regionId ??
+              (anchor?.anchorKind === 'image_region' ? item.slice.anchorId : null);
+            const segmentId = regionId ? null : item.slice.anchorId;
 
-        for (let sIdx = 0; sIdx < vt.sliceIds.length; sIdx++) {
-          const sid = vt.sliceIds[sIdx]!;
-          const sl = sliceById.get(sid)!;
-          await tx
-            .insert(schema.tripleSlices)
-            .values({
-              id: `ts-${tripleId}-${sid}`,
+            const mentionId = `mnt-${projHash}-${shortHash(`${dedupKey}-${++mentionSeq}`, 8)}`;
+            await tx.insert(schema.entityMentions).values({
+              id: mentionId,
               projectId: ctx.projectId,
-              tripleId,
-              sliceId: sid,
-              sourceId: sl.sourceId,
-              sortOrder: sIdx,
-            })
-            .onConflictDoNothing();
-        }
+              canonicalNodeId: finalNodeId,
+              canonicalName: finalNode.canonicalName,
+              entityTypeId: finalNode.primaryTypeId,
+              sourceId: item.slice.sourceId,
+              sliceId: item.slice.id,
+              anchorId: item.slice.anchorId,
+              segmentId,
+              regionId,
+              locator: item.slice.locator || anchor?.locator || 'Slice',
+              excerpt: item.excerpt,
+              confidence: item.confidence,
+              rationale: item.rationale,
+              status: 'verified',
+              isStagedPreset: false,
+              presetId: null,
+              createdAt: new Date(now.getTime() + mentionSeq),
+              updatedAt: new Date(now.getTime() + mentionSeq),
+            });
+            batchMentionsInserted++;
+          }
 
-        activeTripleBySemKey.set(semKey, {
-          id: tripleId,
-          projectId: ctx.projectId,
-          relationTypeId: vt.relationTypeId,
-          fromNodeId: vt.fromNodeId,
-          toNodeId: vt.toNodeId,
-          edgeNature: finalNature,
-          status: finalStatus,
-          trustTier: finalTrust,
-          evidenceNote: vt.evidenceNote,
-          judgmentReason: null,
-          confidence: vt.confidence,
-          sourceIds: vt.sourceIds,
-          active: true,
-          origin: 'agent',
-          isStagedPreset: false,
-          presetId: null,
-          createdAt: now,
-          updatedAt: now,
+          // Persist Observed RelationTriples + TripleSlices (honoring delete_edge & set_edge_nature locks)
+          for (const vt of validatedTriples) {
+            const semKey = `${vt.fromNodeId}|${vt.relationTypeId}|${vt.toNodeId}`;
+            const revSemKey = `${vt.toNodeId}|${vt.relationTypeId}|${vt.fromNodeId}`;
+            if (
+              txLocks.suppressedSemanticEdges.has(semKey) ||
+              txLocks.suppressedSemanticEdges.has(revSemKey)
+            ) {
+              continue;
+            }
+
+            const rtDef = relationTypeById.get(vt.relationTypeId);
+            const existingTriple =
+              activeTripleBySemKey.get(semKey) ??
+              (!rtDef?.isSymmetric && txLocks.lockedEdgeNatures.has(revSemKey)
+                ? activeTripleBySemKey.get(revSemKey)
+                : undefined);
+
+            if (!existingTriple && !rtDef?.isSymmetric && txLocks.lockedEdgeNatures.has(revSemKey)) {
+              continue;
+            }
+
+            if (existingTriple) {
+              const mergedSources = Array.from(
+                new Set([...(existingTriple.sourceIds ?? []), ...vt.sourceIds]),
+              );
+              if (mergedSources.length > (existingTriple.sourceIds ?? []).length) {
+                await tx
+                  .update(schema.relationTriples)
+                  .set({
+                    sourceIds: mergedSources,
+                    updatedAt: now,
+                  })
+                  .where(eq(schema.relationTriples.id, existingTriple.id));
+              }
+
+              for (let sIdx = 0; sIdx < vt.sliceIds.length; sIdx++) {
+                const sid = vt.sliceIds[sIdx]!;
+                const sl = sliceById.get(sid)!;
+                await tx
+                  .insert(schema.tripleSlices)
+                  .values({
+                    id: `ts-${existingTriple.id}-${sid}`,
+                    projectId: ctx.projectId,
+                    tripleId: existingTriple.id,
+                    sliceId: sid,
+                    sourceId: sl.sourceId,
+                    sortOrder: sIdx,
+                  })
+                  .onConflictDoNothing();
+              }
+              batchObservedTripleIds.push(existingTriple.id);
+              continue;
+            }
+
+            const lockedNature = txLocks.lockedEdgeNatures.get(semKey);
+            const finalNature: EdgeNature = lockedNature?.edgeNature ?? 'observed';
+            const finalStatus: VerificationStatus = lockedNature?.status ?? 'verified';
+            const finalTrust = finalNature === 'observed' ? 'routine' : 'high_stakes';
+
+            const tripleId = `rel-${projHash}-${shortHash(`${semKey}-${++tripleSeq}`, 8)}`;
+            await tx.insert(schema.relationTriples).values({
+              id: tripleId,
+              projectId: ctx.projectId,
+              relationTypeId: vt.relationTypeId,
+              fromNodeId: vt.fromNodeId,
+              toNodeId: vt.toNodeId,
+              edgeNature: finalNature,
+              status: finalStatus,
+              trustTier: finalTrust,
+              evidenceNote: vt.evidenceNote,
+              judgmentReason: null,
+              confidence: vt.confidence,
+              sourceIds: vt.sourceIds,
+              active: true,
+              origin: 'agent',
+              isStagedPreset: false,
+              presetId: null,
+              createdAt: new Date(now.getTime() + tripleSeq),
+              updatedAt: new Date(now.getTime() + tripleSeq),
+            });
+
+            for (let sIdx = 0; sIdx < vt.sliceIds.length; sIdx++) {
+              const sid = vt.sliceIds[sIdx]!;
+              const sl = sliceById.get(sid)!;
+              await tx
+                .insert(schema.tripleSlices)
+                .values({
+                  id: `ts-${tripleId}-${sid}`,
+                  projectId: ctx.projectId,
+                  tripleId,
+                  sliceId: sid,
+                  sourceId: sl.sourceId,
+                  sortOrder: sIdx,
+                })
+                .onConflictDoNothing();
+            }
+
+            activeTripleBySemKey.set(semKey, {
+              id: tripleId,
+              projectId: ctx.projectId,
+              relationTypeId: vt.relationTypeId,
+              fromNodeId: vt.fromNodeId,
+              toNodeId: vt.toNodeId,
+              edgeNature: finalNature,
+              status: finalStatus,
+              trustTier: finalTrust,
+              evidenceNote: vt.evidenceNote,
+              judgmentReason: null,
+              confidence: vt.confidence,
+              sourceIds: vt.sourceIds,
+              active: true,
+              origin: 'agent',
+              isStagedPreset: false,
+              presetId: null,
+              createdAt: now,
+              updatedAt: now,
+            });
+            batchObservedTriplesInserted++;
+            batchObservedTripleIds.push(tripleId);
+          }
         });
-        observedTriplesInserted++;
-        observedTripleIds.push(tripleId);
-      }
-    });
 
+        // Batch transaction succeeded: commit staged workingNodes & counters
+        for (const wNode of batchWorkingNodes.values()) {
+          wNode.isNew = false;
+          wNode.dirtyExisting = false;
+          reservedDbNodeIds.add(wNode.id);
+        }
+        workingNodes = batchWorkingNodes;
+        surfaceToNodeId = batchSurfaceToNodeId;
+        persistedNodeCount += batchNodesCreated;
+        canonicalNodesCreated += batchNodesCreated;
+        canonicalNodesMerged += batchNodesMerged;
+        mentionsInserted += batchMentionsInserted;
+        observedTriplesInserted += batchObservedTriplesInserted;
+        for (const nid of batchUpsertedNodeIds) {
+          upsertedNodeIds.add(nid);
+        }
+        observedTripleIds.push(...batchObservedTripleIds);
+        batchesSucceeded += 1;
+      } catch (batchErr) {
+        if (batchErr instanceof ModelNotConfiguredError) {
+          throw batchErr;
+        }
+        batchesFailed += 1;
+        lastBatchError = batchErr;
+        const errText = batchErr instanceof Error ? batchErr.message : String(batchErr);
+        warnings.push(
+          `Batch ${batchIdx + 1}/${batchesTotal} failed (${batchSlices.length} slices): ${errText}`,
+        );
+      }
+    }
+
+    if (batchesSucceeded === 0 && batchesTotal > 0) {
+      throw (
+        lastBatchError ??
+        new Error(`All ${batchesTotal} KG extraction batch(es) failed.`)
+      );
+    }
+
+    const partialSuccess = batchesFailed > 0;
     const nodeIdList = Array.from(upsertedNodeIds);
 
     await recordSkillRun(ctx.db, {
@@ -1872,18 +2065,27 @@ export async function runKgExtractorResolver(
         sliceCount: targetSlices.length,
         entityTypeCount: targetEntityTypes.length,
         relationTypeCount: targetRelationTypes.length,
+        batchesTotal,
       },
       outputSummary: {
         canonicalNodesCreated,
         canonicalNodesMerged,
         mentionsInserted,
         observedTriplesInserted,
+        batchesTotal,
+        batchesSucceeded,
+        batchesFailed,
+        partialSuccess,
+        ...(warnings.length > 0 ? { warnings } : {}),
       },
       startedAt,
     });
 
     const workspace = await hydrateWorkspaceState(ctx.db, ctx.projectId);
-    const pageSummary = `Extracted ${mentionsInserted} grounded mention(s), ${canonicalNodesCreated} new node(s) (${canonicalNodesMerged} co-referenced), and ${observedTriplesInserted} observed link(s).`;
+    const partialNote = partialSuccess
+      ? ` (${batchesSucceeded}/${batchesTotal} batches succeeded; ${batchesFailed} batch(es) skipped with warnings)`
+      : '';
+    const pageSummary = `Extracted ${mentionsInserted} grounded mention(s), ${canonicalNodesCreated} new node(s) (${canonicalNodesMerged} co-referenced), and ${observedTriplesInserted} observed link(s)${partialNote}.`;
     const actions: AgentActionChip[] = [
       {
         id: 'act-kg-goto-studio',
@@ -1904,6 +2106,11 @@ export async function runKgExtractorResolver(
       canonicalNodeIds: nodeIdList,
       upsertedNodeIds: nodeIdList,
       observedTripleIds: Array.from(new Set(observedTripleIds)),
+      batchesTotal,
+      batchesSucceeded,
+      batchesFailed,
+      partialSuccess,
+      warnings,
       replyText: pageSummary,
       pageUpdate: {
         stage: 'studio',

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import type {
+  ParserServiceStatus,
   ProviderKind,
   TaskModelSlot,
   TestProviderResponse,
@@ -23,6 +24,10 @@ const VALID_PROVIDER_KINDS: ReadonlySet<ProviderKind> = new Set([
   'openai_compatible',
   'codex_cli',
   'antigravity_acp',
+  'claude_cli',
+  'gemini_cli',
+  'pi_cli',
+  'local_deterministic',
 ]);
 
 const CONTROL_OR_DEL_ASCII_RE = /[\x00-\x08\x0A-\x1F\x7F]/;
@@ -129,17 +134,43 @@ function parseAndValidateExtraHeaders(
 
 export interface ModelsRouterDeps {
   modelRouter: ManageableModelRouter;
+  getParserStatus?: () => Promise<ParserServiceStatus>;
 }
 
 export function createModelsRouter(deps: ModelsRouterDeps): Router {
   const router = Router();
-  const { modelRouter } = deps;
+  const { modelRouter, getParserStatus } = deps;
 
   router.get(
     '/models/status',
     asyncHandler(async (_req, res) => {
+      const [status, parserService] = await Promise.all([
+        modelRouter.getOnboardingStatus(),
+        getParserStatus
+          ? getParserStatus().catch(() => undefined)
+          : Promise.resolve(undefined),
+      ]);
+      const enriched = parserService
+        ? { ...status, parserService }
+        : status;
+      res.status(200).json(enriched);
+    }),
+  );
+
+  router.get(
+    '/models/cli-status',
+    asyncHandler(async (_req, res) => {
       const status = await modelRouter.getOnboardingStatus();
-      res.status(200).json(status);
+      const harnesses =
+        status.cliHarnesses ??
+        (typeof modelRouter.getCliHarnessesStatus === 'function'
+          ? await modelRouter.getCliHarnessesStatus()
+          : []);
+      const activeHarnessId = status.activeCliHarnessId ?? null;
+      res.status(200).json({
+        harnesses,
+        activeHarnessId,
+      });
     }),
   );
 

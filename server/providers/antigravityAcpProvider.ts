@@ -1,12 +1,13 @@
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import type {
   AntigravityAcpStatus,
   TaskModelSlot,
   TestProviderResponse,
 } from '../../src/domain/apiTypes';
-import { resolveDefaultRuntimeDataDir } from '../listenOptions';
 import { zodToStrictJsonSchema, type StructuredGenerateInput } from '../skills/types';
 import { extractJsonPayload } from './crypto';
 
@@ -14,6 +15,12 @@ export const ANTIGRAVITY_ELIGIBLE_SLOTS: ReadonlyArray<TaskModelSlot> = [
   'fast_extract',
   'deep_reasoning',
 ];
+
+const DEFAULT_PROBE_TIMEOUT_MS = 5_000;
+const DEFAULT_EXEC_TIMEOUT_MS = 180_000;
+const KILL_GRACE_MS = 1_500;
+const MAX_STDOUT_BYTES = 4 * 1024 * 1024; // 4 MB
+const MAX_STDERR_BYTES = 1 * 1024 * 1024; // 1 MB
 
 export interface AntigravityAcpProviderOptions {
   agyPath?: string;
@@ -34,7 +41,7 @@ export interface AcpMcpServerLaunchSpec {
 export interface AcpAgentTurnInput {
   systemInstruction: string;
   userPrompt: string;
-  cwd: string;
+  cwd?: string;
   modelId?: string;
   mcpServers?: AcpMcpServerLaunchSpec[];
   signal?: AbortSignal;
@@ -56,7 +63,7 @@ export interface AcpAgentTurnResult {
 const DEFAULT_AGY_LOGIN_HINT =
   'Install the official Google Antigravity CLI (`agy`) and run `agy acp --login` locally to connect via Agent Client Protocol without extracting OAuth tokens.';
 
-function resolveAgyBinary(options?: AntigravityAcpProviderOptions): string {
+function resolveAgyBinarySpec(options?: AntigravityAcpProviderOptions): string {
   const envSource = options?.env ?? process.env;
   return (
     options?.agyPath?.trim() ||
@@ -65,47 +72,111 @@ function resolveAgyBinary(options?: AntigravityAcpProviderOptions): string {
   );
 }
 
-function resolveSafeScratchDir(options?: AntigravityAcpProviderOptions): string {
-  const envSource = options?.env ?? process.env;
-  const defaultBaseDir = resolveDefaultRuntimeDataDir(process.cwd(), envSource);
-  const defaultScratchDir = path.join(defaultBaseDir, 'tmp', 'agy');
-  const candidate =
-    options?.scratchDir?.trim() ||
-    envSource.FIELDNOTES_SCRATCH_DIR?.trim() ||
-    (envSource.TMPDIR?.trim() &&
-    envSource.TMPDIR.trim() !== '/tmp' &&
-    !envSource.TMPDIR.trim().startsWith('/tmp/')
-      ? path.join(envSource.TMPDIR.trim(), 'antigravity_acp')
-      : defaultScratchDir);
-  const resolved = path.resolve(candidate);
-  if (
-    (resolved === '/tmp' || resolved.startsWith('/tmp/')) &&
-    !defaultScratchDir.startsWith('/tmp/')
-  ) {
-    return defaultScratchDir;
+function resolveExecutablePath(
+  binarySpec: string,
+  env?: NodeJS.ProcessEnv,
+): string | null {
+  const trimmed = binarySpec.trim();
+  if (!trimmed) return null;
+
+  if (trimmed.includes('/') || trimmed.includes(path.sep)) {
+    const candidate = path.resolve(trimmed);
+    try {
+      const st = fsSync.statSync(candidate);
+      if (st.isFile()) {
+        fsSync.accessSync(candidate, fsSync.constants.X_OK);
+        return candidate;
+      }
+    } catch {
+      return null;
+    }
+    return null;
   }
-  return resolved;
+
+  const rawPath = env !== undefined ? (env.PATH ?? '') : (process.env.PATH ?? '');
+  if (!rawPath) return null;
+
+  for (const rawDir of rawPath.split(path.delimiter)) {
+    const dir = rawDir.trim();
+    if (!dir) continue;
+    const candidate = path.join(dir, trimmed);
+    try {
+      const st = fsSync.statSync(candidate);
+      if (st.isFile()) {
+        fsSync.accessSync(candidate, fsSync.constants.X_OK);
+        return candidate;
+      }
+    } catch {
+      // keep scanning PATH entries
+    }
+  }
+  return null;
+}
+
+async function createIsolatedTurnDir(
+  options?: AntigravityAcpProviderOptions,
+): Promise<string> {
+  const explicitScratch = options?.scratchDir?.trim();
+  if (explicitScratch) {
+    const baseDir = path.resolve(explicitScratch);
+    await fs.mkdir(baseDir, { recursive: true, mode: 0o700 });
+    return fs.mkdtemp(path.join(baseDir, 'fieldnotes-agy-'));
+  }
+  return fs.mkdtemp(path.join(os.tmpdir(), 'fieldnotes-agy-'));
 }
 
 function buildSafeChildEnv(
-  scratchDir: string,
+  tempDir: string,
   baseEnv?: NodeJS.ProcessEnv,
 ): NodeJS.ProcessEnv {
   const source = baseEnv ?? process.env;
   const childEnv: NodeJS.ProcessEnv = {
     ...source,
     PATH: source.PATH || process.env.PATH,
-    TMPDIR: scratchDir,
+    TMPDIR: tempDir,
   };
   delete childEnv.NODE_OPTIONS;
   return childEnv;
 }
 
-function execFileAsync(
-  bin: string,
+function terminateChildWithGrace(
+  child: ReturnType<typeof spawn>,
+  graceMs = KILL_GRACE_MS,
+): void {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return;
+  }
+  try {
+    child.kill('SIGTERM');
+  } catch {
+    // ignore
+  }
+  const forceTimer = setTimeout(() => {
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+    }
+  }, graceMs);
+  forceTimer.unref?.();
+}
+
+function appendCappedStderr(current: string, chunk: string): string {
+  const next = current + chunk;
+  if (Buffer.byteLength(next, 'utf8') <= MAX_STDERR_BYTES) {
+    return next;
+  }
+  const halfChars = Math.floor(MAX_STDERR_BYTES / 4);
+  return `${next.slice(0, halfChars)}\n...[truncated]...\n${next.slice(-halfChars)}`;
+}
+
+async function runProbeSubprocess(
+  resolvedBin: string,
   args: string[],
   timeoutMs: number,
-  env: NodeJS.ProcessEnv,
+  options?: AntigravityAcpProviderOptions,
 ): Promise<{
   ok: boolean;
   code: number | null;
@@ -113,27 +184,70 @@ function execFileAsync(
   stdout: string;
   stderr: string;
 }> {
-  return new Promise((resolve) => {
-    execFile(
-      bin,
-      args,
-      {
-        timeout: timeoutMs,
+  const tempDir = await createIsolatedTurnDir(options);
+  const env = buildSafeChildEnv(tempDir, options?.env);
+  try {
+    return await new Promise((resolve) => {
+      const child = spawn(resolvedBin, args, {
+        cwd: tempDir,
         env,
-        maxBuffer: 1024 * 512,
-      },
-      (err, stdout, stderr) => {
-        const errObj = err as (NodeJS.ErrnoException & { status?: number }) | null;
+        shell: false,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+
+      const stdoutChunks: Buffer[] = [];
+      let stdoutBytes = 0;
+      let stderrText = '';
+      let timedOut = false;
+      let settled = false;
+
+      const timer = setTimeout(() => {
+        timedOut = true;
+        terminateChildWithGrace(child, KILL_GRACE_MS);
+      }, timeoutMs);
+
+      child.stdout?.on('data', (chunk: Buffer) => {
+        if (stdoutBytes < MAX_STDOUT_BYTES) {
+          const remaining = MAX_STDOUT_BYTES - stdoutBytes;
+          const slice = chunk.byteLength > remaining ? chunk.subarray(0, remaining) : chunk;
+          stdoutChunks.push(slice);
+          stdoutBytes += slice.byteLength;
+        }
+      });
+
+      child.stderr?.setEncoding('utf8');
+      child.stderr?.on('data', (chunk: string) => {
+        stderrText = appendCappedStderr(stderrText, chunk);
+      });
+
+      child.on('error', (err: NodeJS.ErrnoException) => {
+        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
         resolve({
-          ok: !err,
-          code: err ? (typeof errObj?.code === 'number' ? errObj.code : 1) : 0,
-          errnoCode: typeof errObj?.code === 'string' ? errObj.code : undefined,
-          stdout: (stdout ?? '').trim(),
-          stderr: (stderr ?? '').trim(),
+          ok: false,
+          code: 1,
+          errnoCode: typeof err.code === 'string' ? err.code : undefined,
+          stdout: Buffer.concat(stdoutChunks).toString('utf8').trim(),
+          stderr: (stderrText || err.message).trim(),
         });
-      },
-    );
-  });
+      });
+
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        resolve({
+          ok: !timedOut && code === 0,
+          code: code ?? (timedOut ? 1 : 0),
+          stdout: Buffer.concat(stdoutChunks).toString('utf8').trim(),
+          stderr: stderrText.trim(),
+        });
+      });
+    });
+  } finally {
+    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+  }
 }
 
 function extractTextContentBlock(raw: unknown): string {
@@ -164,27 +278,38 @@ function isAuthErrorText(text: string): boolean {
 export async function getAntigravityAcpStatus(
   options?: AntigravityAcpProviderOptions,
 ): Promise<AntigravityAcpStatus> {
-  const agyBin = resolveAgyBinary(options);
-  const timeout = options?.statusTimeoutMs ?? 5_000;
-  const scratchDir = resolveSafeScratchDir(options);
-  await fs.mkdir(scratchDir, { recursive: true, mode: 0o700 }).catch(() => undefined);
-  const childEnv = buildSafeChildEnv(scratchDir, options?.env);
+  const agySpec = resolveAgyBinarySpec(options);
+  const resolvedBin = resolveExecutablePath(agySpec, options?.env);
+  if (!resolvedBin) {
+    return {
+      installed: false,
+      loggedIn: false,
+      authMode: 'none',
+      acpSupported: false,
+      binaryPath: null,
+      statusText: `Antigravity CLI binary not found (${agySpec}).`,
+      eligibleSlots: [...ANTIGRAVITY_ELIGIBLE_SLOTS],
+      loginHint: DEFAULT_AGY_LOGIN_HINT,
+    };
+  }
 
-  const versionProbe = await execFileAsync(agyBin, ['--version'], timeout, childEnv);
+  const timeout = options?.statusTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+  const versionProbe = await runProbeSubprocess(resolvedBin, ['--version'], timeout, options);
   if (versionProbe.errnoCode === 'ENOENT' || versionProbe.errnoCode === 'EACCES') {
     return {
       installed: false,
       loggedIn: false,
       authMode: 'none',
       acpSupported: false,
-      statusText: `Antigravity CLI binary not found (${agyBin}).`,
+      binaryPath: null,
+      statusText: `Antigravity CLI binary not found (${agySpec}).`,
       eligibleSlots: [...ANTIGRAVITY_ELIGIBLE_SLOTS],
       loginHint: DEFAULT_AGY_LOGIN_HINT,
     };
   }
 
   const versionText = (versionProbe.stdout || versionProbe.stderr).split('\n')[0]?.trim();
-  const acpProbe = await execFileAsync(agyBin, ['acp', '--help'], timeout, childEnv);
+  const acpProbe = await runProbeSubprocess(resolvedBin, ['acp', '--help'], timeout, options);
   const combinedHelp = `${acpProbe.stdout}\n${acpProbe.stderr}`.trim();
 
   if (!acpProbe.ok && /unknown command|unrecognized|not found|invalid/i.test(combinedHelp)) {
@@ -193,6 +318,7 @@ export async function getAntigravityAcpStatus(
       loggedIn: false,
       authMode: 'none',
       acpSupported: false,
+      binaryPath: resolvedBin,
       statusText:
         combinedHelp ||
         'Antigravity CLI is installed, but `agy acp` is unavailable in this version.',
@@ -208,6 +334,7 @@ export async function getAntigravityAcpStatus(
       loggedIn: false,
       authMode: 'none',
       acpSupported: true,
+      binaryPath: resolvedBin,
       statusText:
         combinedHelp ||
         'Antigravity CLI (`agy acp`) is installed, but no active ACP session login was detected.',
@@ -222,6 +349,7 @@ export async function getAntigravityAcpStatus(
     loggedIn: true,
     authMode: /oauth|--login/i.test(combinedHelp) ? 'acp_oauth' : 'antigravity_cli',
     acpSupported: true,
+    binaryPath: resolvedBin,
     statusText: versionText
       ? `Antigravity ACP ready (${versionText}).`
       : 'Antigravity CLI (`agy acp`) ready.',
@@ -243,6 +371,7 @@ interface PendingRpcRequest {
 class AcpStdioSession {
   private readonly child: ReturnType<typeof spawn>;
   private readonly pending = new Map<number, PendingRpcRequest>();
+  private readonly exitPromise: Promise<void>;
   private nextId = 1;
   private stdoutBuffer = '';
   private stderrText = '';
@@ -252,12 +381,13 @@ class AcpStdioSession {
   constructor(
     agyBin: string,
     extraArgs: string[],
-    scratchDir: string,
+    sessionTempDir: string,
     env: NodeJS.ProcessEnv,
     onNotification?: (method: string, params: Record<string, unknown>) => void,
   ) {
     this.onNotification = onNotification;
     this.child = spawn(agyBin, ['acp', ...extraArgs], {
+      cwd: sessionTempDir,
       stdio: ['pipe', 'pipe', 'pipe'],
       shell: false,
       env,
@@ -267,7 +397,15 @@ class AcpStdioSession {
     this.child.stderr?.setEncoding('utf8');
 
     this.child.stdout?.on('data', (chunk: string) => {
-      this.stdoutBuffer += chunk;
+      if (Buffer.byteLength(this.stdoutBuffer, 'utf8') + Buffer.byteLength(chunk, 'utf8') <= MAX_STDOUT_BYTES) {
+        this.stdoutBuffer += chunk;
+      } else {
+        const allowed = Math.max(0, MAX_STDOUT_BYTES - Buffer.byteLength(this.stdoutBuffer, 'utf8'));
+        if (allowed > 0) {
+          this.stdoutBuffer += chunk.slice(0, allowed);
+        }
+      }
+
       let newlineIdx = this.stdoutBuffer.indexOf('\n');
       while (newlineIdx >= 0) {
         const rawLine = this.stdoutBuffer.slice(0, newlineIdx).trim();
@@ -280,26 +418,30 @@ class AcpStdioSession {
     });
 
     this.child.stderr?.on('data', (chunk: string) => {
-      this.stderrText += chunk;
+      this.stderrText = appendCappedStderr(this.stderrText, chunk);
     });
 
-    this.child.on('error', (err) => {
-      this.rejectAll(
-        new Error(`Failed to launch Antigravity ACP (${agyBin} acp): ${err.message}`),
-      );
-    });
-
-    this.child.on('close', (code) => {
-      this.closed = true;
-      if (this.pending.size > 0) {
+    this.exitPromise = new Promise<void>((resolveExit) => {
+      this.child.on('error', (err) => {
         this.rejectAll(
-          new Error(
-            `Antigravity ACP process exited unexpectedly (code ${String(code)}): ${this.stderrText
-              .trim()
-              .slice(0, 400)}`,
-          ),
+          new Error(`Failed to launch Antigravity ACP (${agyBin} acp): ${err.message}`),
         );
-      }
+        resolveExit();
+      });
+
+      this.child.on('close', (code) => {
+        this.closed = true;
+        if (this.pending.size > 0) {
+          this.rejectAll(
+            new Error(
+              `Antigravity ACP process exited unexpectedly (code ${String(code)}): ${this.stderrText
+                .trim()
+                .slice(0, 400)}`,
+            ),
+          );
+        }
+        resolveExit();
+      });
     });
   }
 
@@ -358,8 +500,6 @@ class AcpStdioSession {
   }
 
   private respondToServerRequest(id: unknown, method: string): void {
-    // FieldNotes executes all mutating actions via FieldNotes MCP tools;
-    // reject arbitrary FS/terminal callbacks cleanly with JSON-RPC method_not_found or permission denied.
     const msg =
       method === 'session/request_permission'
         ? {
@@ -389,14 +529,20 @@ class AcpStdioSession {
     }
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
+      const makeAbortErr = () => {
+        const err = new Error('Antigravity ACP turn aborted.');
+        err.name = 'AbortError';
+        return err;
+      };
+
       const onAbort = () => {
         const entry = this.pending.get(id);
         if (entry) {
           clearTimeout(entry.timer);
           this.pending.delete(id);
-          entry.reject(new Error('Antigravity ACP turn aborted.'));
+          entry.reject(makeAbortErr());
         }
-        this.close();
+        this.close(true);
       };
 
       const timer = setTimeout(() => {
@@ -406,12 +552,14 @@ class AcpStdioSession {
           this.pending.delete(id);
           entry.reject(new Error(`Antigravity ACP "${method}" timed out after ${timeoutMs}ms.`));
         }
+        this.close(true);
       }, timeoutMs);
 
       if (signal) {
         if (signal.aborted) {
           clearTimeout(timer);
-          reject(new Error('Antigravity ACP turn aborted.'));
+          this.close(true);
+          reject(makeAbortErr());
           return;
         }
         signal.addEventListener('abort', onAbort, { once: true });
@@ -436,34 +584,33 @@ class AcpStdioSession {
     });
   }
 
-  close(): void {
-    if (this.closed) return;
+  close(immediateSignal = false): void {
+    if (this.closed && !immediateSignal) return;
     this.closed = true;
     try {
       this.child.stdin?.end();
     } catch {
       // ignore
     }
-    const killTimer = setTimeout(() => {
-      if (!this.child.killed) {
-        try {
-          this.child.kill('SIGTERM');
-        } catch {
-          // ignore
-        }
-      }
+    if (immediateSignal) {
+      terminateChildWithGrace(this.child, KILL_GRACE_MS);
+      return;
+    }
+    const termTimer = setTimeout(() => {
+      terminateChildWithGrace(this.child, KILL_GRACE_MS);
     }, 150);
-    killTimer.unref?.();
-    const forceKillTimer = setTimeout(() => {
-      if (!this.child.killed) {
-        try {
-          this.child.kill('SIGKILL');
-        } catch {
-          // ignore
-        }
-      }
-    }, 1000);
-    forceKillTimer.unref?.();
+    termTimer.unref?.();
+  }
+
+  async closeAndWait(): Promise<void> {
+    this.close(false);
+    await Promise.race([
+      this.exitPromise,
+      new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, KILL_GRACE_MS + 350);
+        t.unref?.();
+      }),
+    ]);
   }
 }
 
@@ -479,18 +626,25 @@ export class AntigravityAcpProviderAdapter {
   }
 
   async runAgentTurn(input: AcpAgentTurnInput): Promise<AcpAgentTurnResult> {
-    const agyBin = resolveAgyBinary(this.options);
-    const scratchDir = resolveSafeScratchDir(this.options);
-    await fs.mkdir(scratchDir, { recursive: true, mode: 0o700 });
-    const childEnv = buildSafeChildEnv(scratchDir, this.options.env);
-    const timeoutMs = this.options.execTimeoutMs ?? 120_000;
+    if (input.signal?.aborted) {
+      const abortErr = new Error('Antigravity ACP turn aborted.');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+
+    const agySpec = resolveAgyBinarySpec(this.options);
+    const agyBin = resolveExecutablePath(agySpec, this.options.env) ?? agySpec;
+    const turnTempDir = await createIsolatedTurnDir(this.options);
+    const childEnv = buildSafeChildEnv(turnTempDir, this.options.env);
+    const timeoutMs = this.options.execTimeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS;
 
     let accumulatedText = '';
+    let accumulatedBytes = 0;
 
     const session = new AcpStdioSession(
       agyBin,
       this.options.extraAcpArgs ?? [],
-      scratchDir,
+      turnTempDir,
       childEnv,
       (method, params) => {
         if (method !== 'session/update') return;
@@ -508,7 +662,13 @@ export class AntigravityAcpProviderAdapter {
         if (kind === 'agent_message_chunk' || kind === 'message_chunk' || kind === 'text_delta') {
           const text = extractTextContentBlock(update.content ?? update);
           if (text) {
-            accumulatedText += text;
+            const chunkBytes = Buffer.byteLength(text, 'utf8');
+            if (accumulatedBytes < MAX_STDOUT_BYTES) {
+              const remaining = MAX_STDOUT_BYTES - accumulatedBytes;
+              const slice = chunkBytes > remaining ? text.slice(0, remaining) : text;
+              accumulatedText += slice;
+              accumulatedBytes += Buffer.byteLength(slice, 'utf8');
+            }
             input.onTextDelta?.(text);
           }
           return;
@@ -563,12 +723,18 @@ export class AntigravityAcpProviderAdapter {
         input.signal,
       );
 
+      const cleanModel = (input.modelId ?? '').trim();
+      const effectiveModel =
+        cleanModel && !/^(?:default|auto|agy-default)$/i.test(cleanModel)
+          ? cleanModel
+          : undefined;
+
       const newSessionRes = (await session.request(
         'session/new',
         {
-          cwd: input.cwd,
+          cwd: input.cwd || turnTempDir,
           mcpServers: input.mcpServers ?? [],
-          ...(input.modelId?.trim() ? { model: input.modelId.trim() } : {}),
+          ...(effectiveModel ? { model: effectiveModel } : {}),
         },
         20_000,
         input.signal,
@@ -608,13 +774,15 @@ export class AntigravityAcpProviderAdapter {
         sessionId,
       };
     } finally {
-      session.close();
+      await session.closeAndWait();
+      await fs.rm(turnTempDir, { recursive: true, force: true }).catch(() => undefined);
     }
   }
 
   async generateStructured<T>(
     modelId: string,
-    input: StructuredGenerateInput<T>,
+    input: StructuredGenerateInput<T> & { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal },
   ): Promise<T> {
     const runtimeSlot = input.slot as TaskModelSlot;
     if (!ANTIGRAVITY_ELIGIBLE_SLOTS.includes(runtimeSlot)) {
@@ -629,10 +797,11 @@ export class AntigravityAcpProviderAdapter {
       );
     }
 
+    const signal = opts?.signal ?? input.signal;
     const jsonSchema = zodToStrictJsonSchema(input.outputSchema);
     const turnRes = await this.runAgentTurn({
-      cwd: process.cwd(),
       modelId: modelId.trim() || undefined,
+      signal,
       systemInstruction: input.systemInstruction.trim(),
       userPrompt: [
         input.userPrompt.trim(),
@@ -685,14 +854,13 @@ export class AntigravityAcpProviderAdapter {
     }
 
     if (opts?.verifyHandshake) {
-      const agyBin = resolveAgyBinary(this.options);
-      const scratchDir = resolveSafeScratchDir(this.options);
-      await fs.mkdir(scratchDir, { recursive: true, mode: 0o700 });
-      const childEnv = buildSafeChildEnv(scratchDir, this.options.env);
+      const agyBin = status.binaryPath ?? resolveAgyBinarySpec(this.options);
+      const turnTempDir = await createIsolatedTurnDir(this.options);
+      const childEnv = buildSafeChildEnv(turnTempDir, this.options.env);
       const session = new AcpStdioSession(
         agyBin,
         this.options.extraAcpArgs ?? [],
-        scratchDir,
+        turnTempDir,
         childEnv,
       );
       try {
@@ -703,7 +871,7 @@ export class AntigravityAcpProviderAdapter {
             clientInfo: { name: 'fieldnotes-probe', version: '1.0.0' },
             clientCapabilities: {},
           },
-          5_000,
+          DEFAULT_PROBE_TIMEOUT_MS,
         );
       } catch (err) {
         return {
@@ -714,7 +882,8 @@ export class AntigravityAcpProviderAdapter {
           }`,
         };
       } finally {
-        session.close();
+        await session.closeAndWait();
+        await fs.rm(turnTempDir, { recursive: true, force: true }).catch(() => undefined);
       }
     }
 

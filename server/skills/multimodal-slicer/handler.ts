@@ -699,18 +699,6 @@ export function createMultimodalSlicerSkill(
           inferDefaultMimeType(filenameForModalityHint ?? '', rawModality, isBinary);
       }
 
-      // HARD GUARDRAIL: Binary PDF/Audio/Image/Video MUST have `multimodal_ingest` configured
-      // BEFORE touching blobStorage or opening any DB transaction!
-      if (isBinary) {
-        const multimodalReady = await ctx.modelRouter.isSlotConfigured('multimodal_ingest');
-        if (!multimodalReady) {
-          throw new ModelNotConfiguredError(
-            'multimodal_ingest',
-            `Slot "multimodal_ingest" is not configured. Configure Gemini or a multimodal OpenAI-compatible model before uploading binary ${rawModality} files ("${rawFilename}").`,
-          );
-        }
-      }
-
       const globalSourceIds = new Set(allGlobalSources.map((s) => s.id));
       const sourceId =
         existingSource?.id ||
@@ -779,7 +767,11 @@ export function createMultimodalSlicerSkill(
         ? await ctx.modelRouter.getSlotProviderKind?.('fast_extract').catch(() => null)
         : null;
       const isFastExtractSlowCli =
-        fastExtractKind === 'codex_cli' || fastExtractKind === 'antigravity_acp';
+        fastExtractKind === 'codex_cli' ||
+        fastExtractKind === 'antigravity_acp' ||
+        fastExtractKind === 'claude_cli' ||
+        fastExtractKind === 'gemini_cli' ||
+        fastExtractKind === 'pi_cli';
 
       let synthesisSlot: 'multimodal_ingest' | 'fast_extract' | null = null;
       if (isPPStructureDoc) {
@@ -789,7 +781,11 @@ export function createMultimodalSlicerSkill(
           synthesisSlot = 'multimodal_ingest';
         }
       } else if (isBinary) {
-        synthesisSlot = 'multimodal_ingest';
+        if (multimodalConfigured) {
+          synthesisSlot = 'multimodal_ingest';
+        } else if (fastExtractConfigured) {
+          synthesisSlot = 'fast_extract';
+        }
       } else if (fastExtractConfigured) {
         synthesisSlot = 'fast_extract';
       } else if (multimodalConfigured) {
@@ -835,10 +831,7 @@ export function createMultimodalSlicerSkill(
           : isPPStructureDoc
             ? 5
             : 3;
-        const PP_BATCH_TIMEOUT_MS = usingCliForSynthesis ? 45_000 : 28_000;
-
-        let succeededBatchCount = 0;
-        let firstBatchError: unknown = null;
+        const PP_BATCH_TIMEOUT_MS = usingCliForSynthesis ? 120_000 : 28_000;
 
         for (let w = 0; w < anchorBatches.length; w += MAX_CONCURRENT_BATCHES) {
           const windowBatches = anchorBatches.slice(w, w + MAX_CONCURRENT_BATCHES);
@@ -878,21 +871,17 @@ export function createMultimodalSlicerSkill(
                   systemInstruction: skillDoc.body,
                   userPrompt,
                 });
-                if (!isPPStructureDoc) {
-                  return await llmPromise;
-                }
                 const timeoutPromise = new Promise<never>((_resolve, reject) => {
                   timer = setTimeout(
-                    () => reject(new Error(`PP-StructureV3 synthesis batch ${batchNum} timed out`)),
+                    () => reject(new Error(`Stage 01 slice synthesis batch ${batchNum} timed out`)),
                     PP_BATCH_TIMEOUT_MS,
                   );
                 });
                 return await Promise.race([llmPromise, timeoutPromise]);
               } catch (batchErr) {
-                if (batchErr instanceof ModelNotConfiguredError || !isPPStructureDoc) {
-                  throw batchErr;
+                if (batchErr instanceof ModelNotConfiguredError) {
+                  return null;
                 }
-                if (!firstBatchError) firstBatchError = batchErr;
                 return null;
               } finally {
                 if (timer) clearTimeout(timer);
@@ -902,7 +891,6 @@ export function createMultimodalSlicerSkill(
 
           for (const synthRes of batchOutputs) {
             if (!synthRes) continue;
-            succeededBatchCount += 1;
             if (!usedProviderId) usedProviderId = synthRes.providerId;
             if (!usedModelId) usedModelId = synthRes.modelId;
             for (const th of synthRes.data.newThemes ?? []) {
@@ -912,22 +900,6 @@ export function createMultimodalSlicerSkill(
             }
             mergedSlices.push(...(synthRes.data.slices ?? []));
           }
-        }
-
-        // If every single batch failed with an upstream auth/provider error (not a timeout), surface it;
-        // on PP-StructureV3 batch timeouts, fall through to deterministic 100%-anchor coverage below.
-        const firstErrMsg =
-          firstBatchError instanceof Error
-            ? firstBatchError.message
-            : String(firstBatchError ?? '');
-        const isTimeoutFallback = /timed out/i.test(firstErrMsg);
-        if (
-          succeededBatchCount === 0 &&
-          firstBatchError &&
-          anchorBatches.length === 1 &&
-          !isTimeoutFallback
-        ) {
-          throw firstBatchError;
         }
 
         synthesisPayload = {
@@ -1229,20 +1201,27 @@ export function createMultimodalSlicerSkill(
 
       if (await ctx.modelRouter.isSlotConfigured('embedding')) {
         ctx.emitStep?.('Computing 768-d semantic slice embeddings…');
-        const embRes = await ctx.modelRouter.embedTexts(
-          preparedSlices.map((s) => s.embeddingText),
-          { isQuery: false },
-        );
-        resolvedEmbeddingModelId = embRes.modelId;
-        embeddingSpaceId = embRes.embeddingSpaceId ?? embRes.modelId;
-        sliceEmbeddings = preparedSlices.map((_, idx) => {
-          const rawVec = embRes.vectors[idx];
-          if (!rawVec || rawVec.length === 0) return null;
-          const normalized = normalizeEmbeddingTo768(rawVec);
-          if (!normalized.some((value) => value !== 0)) return null;
-          embeddedSliceCount += 1;
-          return normalized;
-        });
+        try {
+          const embRes = await ctx.modelRouter.embedTexts(
+            preparedSlices.map((s) => s.embeddingText),
+            { isQuery: false },
+          );
+          resolvedEmbeddingModelId = embRes.modelId;
+          embeddingSpaceId = embRes.embeddingSpaceId ?? embRes.modelId;
+          sliceEmbeddings = preparedSlices.map((_, idx) => {
+            const rawVec = embRes.vectors[idx];
+            if (!rawVec || rawVec.length === 0) return null;
+            const normalized = normalizeEmbeddingTo768(rawVec);
+            if (!normalized.some((value) => value !== 0)) return null;
+            embeddedSliceCount += 1;
+            return normalized;
+          });
+        } catch {
+          sliceEmbeddings = preparedSlices.map(() => null);
+          resolvedEmbeddingModelId = null;
+          embeddingSpaceId = null;
+          embeddedSliceCount = 0;
+        }
       }
 
       // 7. Persist binary blob if needed (outside transaction)
@@ -1772,6 +1751,11 @@ export function createMultimodalSlicerSkill(
             outputSummaryJson: {
               sourceId: finalSourceId,
               parserId: parseResult.parserId,
+              parserProvenance:
+                parseResult.provenance ??
+                (typeof committedAnchors[0]?.structuredPayloadJson?.parserProvenance === 'string'
+                  ? committedAnchors[0].structuredPayloadJson.parserProvenance
+                  : null),
               rawProviderId: usedProviderId,
               anchorCount: committedAnchors.length,
               sliceCount: committedSlices.length,

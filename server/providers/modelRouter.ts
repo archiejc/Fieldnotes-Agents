@@ -6,9 +6,12 @@ import { and, asc, eq, inArray } from 'drizzle-orm';
 import {
   ALL_TASK_MODEL_SLOTS,
   type AntigravityAcpStatus,
+  type CliHarnessId,
+  type CliHarnessStatus,
   type CodexCliStatus,
   type GoogleComplianceNotice,
   type ModelOnboardingStatus,
+  type ParserServiceStatus,
   type ProviderExtraConfigJson,
   type ProviderKind,
   type ProviderProfileDTO,
@@ -22,18 +25,27 @@ import {
 import type { AppDatabase } from '../db/client';
 import * as schema from '../db/schema';
 import {
+  EMBEDDING_DIMENSIONS,
   ModelNotConfiguredError,
   type ModelRouterInterface,
   type StructuredGenerateInput,
 } from '../skills/types';
 import {
-  ANTIGRAVITY_ELIGIBLE_SLOTS,
   AntigravityAcpProviderAdapter,
   getAntigravityAcpStatus,
   type AcpMcpServerLaunchSpec,
 } from './antigravityAcpProvider';
 import {
-  CODEX_ELIGIBLE_SLOTS,
+  CLI_ELIGIBLE_SLOTS,
+  GenericCliHarnessAdapter,
+  detectAllCliHarnesses,
+  detectCliHarness,
+  harnessIdForProviderKind,
+  isCliProviderKind,
+  selectPreferredReadyHarness,
+  type CliHarnessOptions,
+} from './cliHarnessRegistry';
+import {
   CodexCliProviderAdapter,
   getCodexCliStatus,
   type CodexAgentMcpServerConfig,
@@ -45,6 +57,11 @@ import {
   type SecretCryptoOptions,
 } from './crypto';
 import { GeminiProviderAdapter } from './geminiProvider';
+import {
+  LOCAL_DETERMINISTIC_EMBEDDING_MODEL_ID,
+  LOCAL_DETERMINISTIC_EMBEDDING_SPACE_ID,
+  embedTextsLocally,
+} from './localEmbedding';
 import { OpenAICompatibleProviderAdapter } from './openaiCompatibleProvider';
 
 export class InvalidSlotBindingError extends Error {
@@ -63,6 +80,9 @@ export interface CreateModelRouterOptions {
   masterKey?: string | Buffer;
   codexPath?: string;
   agyPath?: string;
+  piPath?: string;
+  geminiCliPath?: string;
+  claudePath?: string;
   scratchDir?: string;
   env?: Record<string, string | undefined>;
   /**
@@ -70,6 +90,21 @@ export interface CreateModelRouterOptions {
    * when no DB provider profiles have been configured yet. Default: true.
    */
   enableEnvFallback?: boolean;
+  /**
+   * Auto-detect ready host CLI harnesses (`agy`, `codex`, `pi`, `gemini`, `claude`)
+   * for text reasoning slots when zero DB providers and zero cloud API keys are present.
+   * Defaults to `enableEnvFallback` (`true` on normal boot, `false` in isolated `enableEnvFallback: false` tests).
+   */
+  enableCliAutoDetect?: boolean;
+  /**
+   * Automatically fall back to deterministic 768-d local hash embeddings when no cloud embedding
+   * provider is configured. Default: true.
+   */
+  enableLocalEmbeddingFallback?: boolean;
+  /**
+   * Optional probe callback reporting local `PP-StructureV3` Docker / built-in parser status.
+   */
+  getParserStatus?: () => Promise<ParserServiceStatus>;
 }
 
 export type TestProviderConnectionInput = TestProviderRequest & {
@@ -114,6 +149,7 @@ export interface ManageableModelRouter extends ModelRouterInterface {
   testProviderConnection(req: TestProviderConnectionInput): Promise<TestProviderResponse>;
   getCodexCliStatus(): Promise<CodexCliStatus>;
   getAntigravityAcpStatus(): Promise<AntigravityAcpStatus>;
+  getCliHarnessesStatus(): Promise<CliHarnessStatus[]>;
   getSlotProviderKind(slot: TaskModelSlot): Promise<ProviderKind | null>;
   runAgentTurn(input: AgentTurnDispatchInput): Promise<AgentTurnDispatchResult>;
 }
@@ -144,8 +180,9 @@ function detectPassiveVertexAdc(envSource: Record<string, string | undefined>): 
     envSource.GOOGLE_CLOUD_PROJECT?.trim() || envSource.GCLOUD_PROJECT?.trim() || '';
   if (!project) return false;
 
-  const explicitAdc = envSource.GOOGLE_APPLICATION_CREDENTIALS?.trim()
-    || envSource.google_application_credentials?.trim();
+  const explicitAdc =
+    envSource.GOOGLE_APPLICATION_CREDENTIALS?.trim() ||
+    envSource.google_application_credentials?.trim();
   if (explicitAdc && fs.existsSync(explicitAdc)) {
     return true;
   }
@@ -156,26 +193,38 @@ function detectPassiveVertexAdc(envSource: Record<string, string | undefined>): 
   }
 
   const homeDir = envSource.HOME?.trim() || os.homedir();
-  const configDir = envSource.CLOUDSDK_CONFIG?.trim()
-    || (process.platform === 'win32'
-      ? (envSource.APPDATA && path.join(envSource.APPDATA, 'gcloud'))
-      : (homeDir && path.join(homeDir, '.config', 'gcloud')));
-  return Boolean(configDir && fs.existsSync(path.join(configDir, 'application_default_credentials.json')));
+  const configDir =
+    envSource.CLOUDSDK_CONFIG?.trim() ||
+    (process.platform === 'win32'
+      ? envSource.APPDATA && path.join(envSource.APPDATA, 'gcloud')
+      : homeDir && path.join(homeDir, '.config', 'gcloud'));
+  return Boolean(
+    configDir && fs.existsSync(path.join(configDir, 'application_default_credentials.json')),
+  );
 }
 
 export function eligibleSlotsForProviderKind(kind: ProviderKind): TaskModelSlot[] {
-  if (kind === 'codex_cli') {
-    return [...CODEX_ELIGIBLE_SLOTS];
+  if (isCliProviderKind(kind)) {
+    return [...CLI_ELIGIBLE_SLOTS];
   }
-  if (kind === 'antigravity_acp') {
-    return [...ANTIGRAVITY_ELIGIBLE_SLOTS];
+  if (kind === 'local_deterministic') {
+    return ['embedding'];
   }
   return [...ALL_TASK_MODEL_SLOTS];
 }
 
-function assertSlotCompatibleWithKind(slot: TaskModelSlot, kind: ProviderKind, label: string): void {
+function assertSlotCompatibleWithKind(
+  slot: TaskModelSlot,
+  kind: ProviderKind,
+  label: string,
+): void {
   const eligible = eligibleSlotsForProviderKind(kind);
   if (!eligible.includes(slot)) {
+    if (kind === 'local_deterministic') {
+      throw new InvalidSlotBindingError(
+        `Provider "${label}" (${kind}) cannot be bound to slot "${slot}". Local deterministic embeddings only support the "embedding" slot.`,
+      );
+    }
     throw new InvalidSlotBindingError(
       `Provider "${label}" (${kind}) cannot be bound to slot "${slot}". CLI providers (${kind}) support text-only reasoning slots (${eligible.join(', ')}); use Gemini or an OpenAI-compatible provider for "${slot}".`,
     );
@@ -186,11 +235,11 @@ export function buildGoogleComplianceNotice(): GoogleComplianceNotice {
   return {
     headline: 'Google Subscription & Antigravity (`agy acp`) Compliance Notice',
     summary:
-      'Use official Google Antigravity ACP (`agy acp` via unmodified `agy` CLI), Gemini API Key, or Vertex AI ADC. Extracting or proxying raw consumer `agy` OAuth tokens remains prohibited under Google Terms of Service Clause 6.',
+      'Use official host CLI harnesses (`agy acp`, `codex`, `claude`, `gemini`, `pi` via unmodified local CLIs), Gemini API Key, or Vertex AI ADC. Extracting or proxying raw consumer `agy` OAuth tokens remains prohibited under Google Terms of Service Clause 6.',
     prohibitedChannelWarning:
-      'STRICTLY PROHIBITED (Clause 6 Account Suspension Risk): Do NOT extract, proxy, or wrap raw personal Google consumer `agy` OAuth tokens directly. For subscription-backed integration, use unmodified `agy acp` / `agy -p` ACP mode, AI Studio API Key, Vertex AI ADC, or Google Cloud Credits.',
+      'STRICTLY PROHIBITED (Clause 6 Account Suspension Risk): Do NOT extract, proxy, or wrap raw personal Google consumer `agy` OAuth tokens directly. For subscription-backed integration, use unmodified `agy acp` / `agy -p` ACP mode, official host CLIs, AI Studio API Key, Vertex AI ADC, or Google Cloud Credits.',
     recommendedChannels: [
-      'Official Antigravity CLI via ACP (`agy acp` — compliant stdio Agent Client Protocol over local CLI session)',
+      'Official Host CLI Harnesses (`agy acp`, `codex`, `claude`, `gemini`, `pi` — zero-API-key local subprocess sessions)',
       'Google AI Studio API Key (`gemini_api` — official free & pay-as-you-go Gemini API channel)',
       'Vertex AI Application Default Credentials (`vertex_adc` — enterprise IAM or `gcloud auth application-default login`)',
       'Official Local OpenAI Codex CLI (`codex login` — compliant ChatGPT Plus/Pro reuse for `fast_extract` & `deep_reasoning`)',
@@ -214,7 +263,10 @@ interface ResolvedSlotTarget {
   };
 }
 
-function defaultEnvModelForSlot(kind: 'gemini_api' | 'vertex_adc' | 'openai_compatible', slot: TaskModelSlot): string {
+function defaultEnvModelForSlot(
+  kind: 'gemini_api' | 'vertex_adc' | 'openai_compatible',
+  slot: TaskModelSlot,
+): string {
   if (kind === 'openai_compatible') {
     if (slot === 'embedding') return 'text-embedding-3-small';
     if (slot === 'deep_reasoning' || slot === 'multimodal_ingest') return 'gpt-4o';
@@ -235,9 +287,15 @@ export class ModelRouter implements ManageableModelRouter {
   private readonly cryptoOptions: SecretCryptoOptions;
   private readonly codexPath?: string;
   private readonly agyPath?: string;
+  private readonly piPath?: string;
+  private readonly geminiCliPath?: string;
+  private readonly claudePath?: string;
   private readonly scratchDir?: string;
   private readonly envSource: Record<string, string | undefined>;
   private readonly enableEnvFallback: boolean;
+  private readonly enableCliAutoDetect: boolean;
+  private readonly enableLocalEmbeddingFallback: boolean;
+  private readonly getParserStatus?: () => Promise<ParserServiceStatus>;
 
   constructor(options: CreateModelRouterOptions) {
     this.db = options.db;
@@ -249,8 +307,26 @@ export class ModelRouter implements ManageableModelRouter {
     };
     this.codexPath = options.codexPath;
     this.agyPath = options.agyPath;
+    this.piPath = options.piPath;
+    this.geminiCliPath = options.geminiCliPath;
+    this.claudePath = options.claudePath;
     this.scratchDir = options.scratchDir;
     this.enableEnvFallback = options.enableEnvFallback ?? true;
+    this.enableCliAutoDetect = options.enableCliAutoDetect ?? this.enableEnvFallback;
+    this.enableLocalEmbeddingFallback = options.enableLocalEmbeddingFallback ?? true;
+    this.getParserStatus = options.getParserStatus;
+  }
+
+  private getCliOptions(): CliHarnessOptions {
+    return {
+      agyPath: this.agyPath,
+      codexPath: this.codexPath,
+      piPath: this.piPath,
+      geminiCliPath: this.geminiCliPath,
+      claudePath: this.claudePath,
+      scratchDir: this.scratchDir,
+      env: this.envSource,
+    };
   }
 
   private getEnvDetection(): ModelOnboardingStatus['envDetected'] {
@@ -274,7 +350,9 @@ export class ModelRouter implements ManageableModelRouter {
     return null;
   }
 
-  private toProviderProfileDTO(row: typeof schema.providerProfiles.$inferSelect): ProviderProfileDTO {
+  private toProviderProfileDTO(
+    row: typeof schema.providerProfiles.$inferSelect,
+  ): ProviderProfileDTO {
     const extra: ProviderExtraConfigJson =
       row.extraConfigJson && typeof row.extraConfigJson === 'object'
         ? row.extraConfigJson
@@ -378,13 +456,31 @@ export class ModelRouter implements ManageableModelRouter {
         if (!codexStatus.installed || !codexStatus.loggedIn) {
           return null;
         }
-      }
-
-      if (provider.kind === 'antigravity_acp') {
+      } else if (provider.kind === 'antigravity_acp') {
         const agyStatus = await this.getAntigravityAcpStatus();
         if (!agyStatus.installed || !agyStatus.acpSupported || !agyStatus.loggedIn) {
           return null;
         }
+      } else if (isCliProviderKind(provider.kind)) {
+        const harnessStatus = await detectCliHarness(
+          harnessIdForProviderKind(provider.kind),
+          this.getCliOptions(),
+        );
+        if (!harnessStatus.ready) {
+          return null;
+        }
+      }
+
+      if (provider.kind === 'local_deterministic') {
+        return {
+          providerId: provider.id,
+          providerKind: 'local_deterministic',
+          providerLabel: provider.label,
+          modelId: binding.modelId.trim() || LOCAL_DETERMINISTIC_EMBEDDING_MODEL_ID,
+          baseUrl: null,
+          apiKey: null,
+          extraConfig: {},
+        };
       }
 
       const storedApiKey = provider.apiKeyEncrypted
@@ -422,9 +518,46 @@ export class ModelRouter implements ManageableModelRouter {
       };
     }
 
-    // Only fall back to environment variables when zero DB provider profiles exist
+    // Only fall back to environment variables or auto-detected host CLI harnesses when zero DB profiles exist
     if (providerRows.length === 0) {
-      return this.resolveEnvFallbackTarget(slot);
+      const envTarget = this.resolveEnvFallbackTarget(slot);
+      if (envTarget) {
+        return envTarget;
+      }
+
+      if (
+        this.enableCliAutoDetect &&
+        (slot === 'fast_extract' || slot === 'deep_reasoning')
+      ) {
+        const harnesses = await this.getCliHarnessesStatus();
+        const preferred = selectPreferredReadyHarness(
+          harnesses,
+          this.envSource.FIELDNOTES_CLI_HARNESS,
+        );
+        if (preferred) {
+          return {
+            providerId: `cli:${preferred.id}`,
+            providerKind: preferred.providerKind,
+            providerLabel: preferred.displayName,
+            modelId: 'default',
+            baseUrl: null,
+            apiKey: null,
+            extraConfig: {},
+          };
+        }
+      }
+    }
+
+    if (slot === 'embedding' && this.enableLocalEmbeddingFallback) {
+      return {
+        providerId: 'local:deterministic',
+        providerKind: 'local_deterministic',
+        providerLabel: 'Local Deterministic Hash (768-d)',
+        modelId: LOCAL_DETERMINISTIC_EMBEDDING_MODEL_ID,
+        baseUrl: null,
+        apiKey: null,
+        extraConfig: {},
+      };
     }
 
     return null;
@@ -455,21 +588,44 @@ export class ModelRouter implements ManageableModelRouter {
     });
   }
 
+  async getCliHarnessesStatus(): Promise<CliHarnessStatus[]> {
+    return detectAllCliHarnesses(this.getCliOptions());
+  }
+
   async getSlotProviderKind(slot: TaskModelSlot): Promise<ProviderKind | null> {
     const target = await this.resolveSlotTarget(slot);
     return target?.providerKind ?? null;
   }
 
   async getOnboardingStatus(): Promise<ModelOnboardingStatus> {
-    const [providerRows, bindingRows, codexCli, antigravityAcp] = await Promise.all([
-      this.db
-        .select()
-        .from(schema.providerProfiles)
-        .orderBy(asc(schema.providerProfiles.createdAt), asc(schema.providerProfiles.id)),
-      this.db.select().from(schema.taskModelBindings),
-      this.getCodexCliStatus(),
-      this.getAntigravityAcpStatus(),
-    ]);
+    const [providerRows, bindingRows, codexCli, antigravityAcp, parserService] =
+      await Promise.all([
+        this.db
+          .select()
+          .from(schema.providerProfiles)
+          .orderBy(
+            asc(schema.providerProfiles.createdAt),
+            asc(schema.providerProfiles.id),
+          ),
+        this.db.select().from(schema.taskModelBindings),
+        this.getCodexCliStatus(),
+        this.getAntigravityAcpStatus(),
+        this.getParserStatus
+          ? this.getParserStatus().catch(() => undefined)
+          : Promise.resolve(undefined),
+      ]);
+
+    const cliHarnesses = await detectAllCliHarnesses({
+      ...this.getCliOptions(),
+      precomputedAgyStatus: antigravityAcp,
+      precomputedCodexStatus: codexCli,
+    });
+
+    const preferredReadyHarness = selectPreferredReadyHarness(
+      cliHarnesses,
+      this.envSource.FIELDNOTES_CLI_HARNESS,
+    );
+    const harnessByKind = new Map(cliHarnesses.map((h) => [h.providerKind, h]));
 
     const providerMap = new Map(providerRows.map((p) => [p.id, p]));
     const bindingMap = new Map(bindingRows.map((b) => [b.slot, b]));
@@ -489,8 +645,12 @@ export class ModelRouter implements ManageableModelRouter {
             : provider?.kind === 'codex_cli'
               ? codexCli.installed && codexCli.loggedIn
               : provider?.kind === 'antigravity_acp'
-                ? antigravityAcp.installed && antigravityAcp.acpSupported && antigravityAcp.loggedIn
-                : true;
+                ? antigravityAcp.installed &&
+                  antigravityAcp.acpSupported &&
+                  antigravityAcp.loggedIn
+                : provider && isCliProviderKind(provider.kind)
+                  ? Boolean(harnessByKind.get(provider.kind)?.ready)
+                  : true;
         const configured = Boolean(
           provider &&
             provider.enabled &&
@@ -523,6 +683,34 @@ export class ModelRouter implements ManageableModelRouter {
           };
           continue;
         }
+
+        if (
+          this.enableCliAutoDetect &&
+          preferredReadyHarness &&
+          (slot === 'fast_extract' || slot === 'deep_reasoning')
+        ) {
+          slots[slot] = {
+            slot,
+            providerId: `cli:${preferredReadyHarness.id}`,
+            providerKind: preferredReadyHarness.providerKind,
+            providerLabel: preferredReadyHarness.displayName,
+            modelId: 'default',
+            configured: true,
+          };
+          continue;
+        }
+      }
+
+      if (slot === 'embedding' && this.enableLocalEmbeddingFallback) {
+        slots[slot] = {
+          slot,
+          providerId: 'local:deterministic',
+          providerKind: 'local_deterministic',
+          providerLabel: 'Local Deterministic Hash (768-d)',
+          modelId: LOCAL_DETERMINISTIC_EMBEDDING_MODEL_ID,
+          configured: true,
+        };
+        continue;
       }
 
       slots[slot] = {
@@ -535,6 +723,21 @@ export class ModelRouter implements ManageableModelRouter {
       };
     }
 
+    let activeCliHarnessId: CliHarnessId | null = null;
+    if (
+      slots.deep_reasoning.configured &&
+      slots.deep_reasoning.providerKind &&
+      isCliProviderKind(slots.deep_reasoning.providerKind)
+    ) {
+      activeCliHarnessId = harnessIdForProviderKind(slots.deep_reasoning.providerKind);
+    } else if (
+      slots.fast_extract.configured &&
+      slots.fast_extract.providerKind &&
+      isCliProviderKind(slots.fast_extract.providerKind)
+    ) {
+      activeCliHarnessId = harnessIdForProviderKind(slots.fast_extract.providerKind);
+    }
+
     const configured = slots.fast_extract.configured && slots.deep_reasoning.configured;
     const allSlotsConfigured = ALL_TASK_MODEL_SLOTS.every((s) => slots[s].configured);
 
@@ -545,6 +748,15 @@ export class ModelRouter implements ManageableModelRouter {
       providers: providerRows.map((row) => this.toProviderProfileDTO(row)),
       codexCli,
       antigravityAcp,
+      cliHarnesses,
+      activeCliHarnessId,
+      ...(parserService ? { parserService } : {}),
+      localEmbeddingFallback: {
+        enabled: this.enableLocalEmbeddingFallback,
+        modelId: LOCAL_DETERMINISTIC_EMBEDDING_MODEL_ID,
+        dimensions: EMBEDDING_DIMENSIONS,
+        spaceId: LOCAL_DETERMINISTIC_EMBEDDING_SPACE_ID,
+      },
       envDetected,
       complianceNotice: buildGoogleComplianceNotice(),
     };
@@ -631,6 +843,9 @@ export class ModelRouter implements ManageableModelRouter {
     const enabled = req.enabled !== undefined ? req.enabled : (existing?.enabled ?? true);
     const now = new Date();
 
+    const allowedSlots = eligibleSlotsForProviderKind(req.kind);
+    const disallowedSlots = ALL_TASK_MODEL_SLOTS.filter((s) => !allowedSlots.includes(s));
+
     await this.db.transaction(async (tx) => {
       if (existing) {
         await tx
@@ -648,13 +863,13 @@ export class ModelRouter implements ManageableModelRouter {
           })
           .where(eq(schema.providerProfiles.id, providerId));
 
-        if (req.kind === 'codex_cli' || req.kind === 'antigravity_acp') {
+        if (disallowedSlots.length > 0) {
           await tx
             .delete(schema.taskModelBindings)
             .where(
               and(
                 eq(schema.taskModelBindings.providerId, providerId),
-                inArray(schema.taskModelBindings.slot, ['multimodal_ingest', 'embedding']),
+                inArray(schema.taskModelBindings.slot, disallowedSlots),
               ),
             );
         }
@@ -896,13 +1111,28 @@ export class ModelRouter implements ManageableModelRouter {
         env: this.envSource as NodeJS.ProcessEnv,
       });
       result = await adapter.testConnection({ slot: req.slot });
-    } else {
+    } else if (kind === 'codex_cli') {
       const adapter = new CodexCliProviderAdapter({
         codexPath: this.codexPath,
         scratchDir: this.scratchDir,
         env: this.envSource as NodeJS.ProcessEnv,
       });
       result = await adapter.testConnection({ slot: req.slot });
+    } else if (isCliProviderKind(kind)) {
+      const adapter = new GenericCliHarnessAdapter(kind, this.getCliOptions());
+      result = await adapter.testConnection({ modelId, slot: req.slot });
+    } else {
+      const started = Date.now();
+      const probe = embedTextsLocally(['connectivity check']);
+      const ok = probe.vectors.length === 1 && probe.vectors[0]?.length === EMBEDDING_DIMENSIONS;
+      result = {
+        ok,
+        latencyMs: Math.max(1, Date.now() - started),
+        message: ok
+          ? `Local deterministic 768-d hash embedding ready (${LOCAL_DETERMINISTIC_EMBEDDING_MODEL_ID}).`
+          : 'Local deterministic embedding probe failed.',
+        detectedModels: [LOCAL_DETERMINISTIC_EMBEDDING_MODEL_ID],
+      };
     }
 
     if (stored) {
@@ -922,7 +1152,20 @@ export class ModelRouter implements ManageableModelRouter {
   async generateStructured<T>(
     input: StructuredGenerateInput<T>,
   ): Promise<{ data: T; providerId: string; modelId: string }> {
-    const target = await this.resolveSlotTarget(input.slot);
+    let target = await this.resolveSlotTarget(input.slot);
+    let effectiveInput = input;
+
+    if (
+      !target &&
+      input.slot === 'multimodal_ingest' &&
+      (!input.attachments || input.attachments.length === 0)
+    ) {
+      target = await this.resolveSlotTarget('fast_extract');
+      if (target) {
+        effectiveInput = { ...input, slot: 'fast_extract' };
+      }
+    }
+
     if (!target) {
       throw new ModelNotConfiguredError(input.slot);
     }
@@ -938,7 +1181,7 @@ export class ModelRouter implements ManageableModelRouter {
         headers: target.extraConfig.headers,
         env: this.envSource,
       });
-      const data = await adapter.generateStructured(target.modelId, input);
+      const data = await adapter.generateStructured(target.modelId, effectiveInput);
       return {
         data,
         providerId: target.providerId,
@@ -952,7 +1195,7 @@ export class ModelRouter implements ManageableModelRouter {
         baseUrl: target.baseUrl,
         headers: target.extraConfig.headers,
       });
-      const data = await adapter.generateStructured(target.modelId, input);
+      const data = await adapter.generateStructured(target.modelId, effectiveInput);
       return {
         data,
         providerId: target.providerId,
@@ -966,7 +1209,7 @@ export class ModelRouter implements ManageableModelRouter {
         scratchDir: this.scratchDir,
         env: this.envSource as NodeJS.ProcessEnv,
       });
-      const data = await agyAdapter.generateStructured(target.modelId, input);
+      const data = await agyAdapter.generateStructured(target.modelId, effectiveInput);
       return {
         data,
         providerId: target.providerId,
@@ -974,17 +1217,37 @@ export class ModelRouter implements ManageableModelRouter {
       };
     }
 
-    const codexAdapter = new CodexCliProviderAdapter({
-      codexPath: this.codexPath,
-      scratchDir: this.scratchDir,
-      env: this.envSource as NodeJS.ProcessEnv,
-    });
-    const data = await codexAdapter.generateStructured(target.modelId, input);
-    return {
-      data,
-      providerId: target.providerId,
-      modelId: target.modelId,
-    };
+    if (target.providerKind === 'codex_cli') {
+      const codexAdapter = new CodexCliProviderAdapter({
+        codexPath: this.codexPath,
+        scratchDir: this.scratchDir,
+        env: this.envSource as NodeJS.ProcessEnv,
+      });
+      const data = await codexAdapter.generateStructured(target.modelId, effectiveInput);
+      return {
+        data,
+        providerId: target.providerId,
+        modelId: target.modelId,
+      };
+    }
+
+    if (isCliProviderKind(target.providerKind)) {
+      const cliAdapter = new GenericCliHarnessAdapter(
+        target.providerKind,
+        this.getCliOptions(),
+      );
+      const data = await cliAdapter.generateStructured(target.modelId, effectiveInput);
+      return {
+        data,
+        providerId: target.providerId,
+        modelId: target.modelId,
+      };
+    }
+
+    throw new ModelNotConfiguredError(
+      input.slot,
+      `Provider kind "${target.providerKind}" does not support structured text generation.`,
+    );
   }
 
   async runAgentTurn(input: AgentTurnDispatchInput): Promise<AgentTurnDispatchResult> {
@@ -1062,6 +1325,29 @@ export class ModelRouter implements ManageableModelRouter {
       };
     }
 
+    if (isCliProviderKind(target.providerKind)) {
+      const adapter = new GenericCliHarnessAdapter(
+        target.providerKind,
+        this.getCliOptions(),
+      );
+      const res = await adapter.runAgentTurn({
+        systemInstruction: input.systemInstruction,
+        userPrompt: input.userPrompt,
+        cwd: input.cwd,
+        modelId: target.modelId,
+        signal: input.signal,
+        onTextDelta: input.onTextDelta,
+      });
+      return {
+        handled: true,
+        providerKind: target.providerKind,
+        providerId: target.providerId,
+        modelId: target.modelId,
+        replyText: res.replyText,
+        toolCallCount: 0,
+      };
+    }
+
     if (target.providerKind === 'gemini_api' || target.providerKind === 'vertex_adc') {
       const adapter = new GeminiProviderAdapter({
         kind: target.providerKind,
@@ -1093,30 +1379,37 @@ export class ModelRouter implements ManageableModelRouter {
       };
     }
 
-    const openaiAdapter = new OpenAICompatibleProviderAdapter({
-      apiKey: target.apiKey,
-      baseUrl: target.baseUrl,
-      headers: target.extraConfig.headers,
-    });
-    const res = await openaiAdapter.generateAgentToolLoop({
-      modelId: target.modelId,
-      systemInstruction: input.systemInstruction,
-      userPrompt: input.userPrompt,
-      tools: input.tools,
-      maxSteps: input.maxSteps,
-      signal: input.signal,
-      onToolCall: input.onToolCall,
-      onTextDelta: input.onTextDelta,
-    });
-    return {
-      handled: !res.unsupportedFallback,
-      unsupportedFallback: res.unsupportedFallback,
-      providerKind: target.providerKind,
-      providerId: target.providerId,
-      modelId: target.modelId,
-      replyText: res.replyText,
-      toolCallCount: res.toolCallCount,
-    };
+    if (target.providerKind === 'openai_compatible') {
+      const openaiAdapter = new OpenAICompatibleProviderAdapter({
+        apiKey: target.apiKey,
+        baseUrl: target.baseUrl,
+        headers: target.extraConfig.headers,
+      });
+      const res = await openaiAdapter.generateAgentToolLoop({
+        modelId: target.modelId,
+        systemInstruction: input.systemInstruction,
+        userPrompt: input.userPrompt,
+        tools: input.tools,
+        maxSteps: input.maxSteps,
+        signal: input.signal,
+        onToolCall: input.onToolCall,
+        onTextDelta: input.onTextDelta,
+      });
+      return {
+        handled: !res.unsupportedFallback,
+        unsupportedFallback: res.unsupportedFallback,
+        providerKind: target.providerKind,
+        providerId: target.providerId,
+        modelId: target.modelId,
+        replyText: res.replyText,
+        toolCallCount: res.toolCallCount,
+      };
+    }
+
+    throw new ModelNotConfiguredError(
+      candidateSlots[0] ?? 'deep_reasoning',
+      `Provider kind "${target.providerKind}" does not support agent turns.`,
+    );
   }
 
   async embedTexts(
@@ -1124,32 +1417,49 @@ export class ModelRouter implements ManageableModelRouter {
     opts?: { isQuery?: boolean },
   ): Promise<{ vectors: number[][]; modelId: string; embeddingSpaceId: string }> {
     const target = await this.resolveSlotTarget('embedding');
-    if (!target) {
+    if (!target || target.providerKind === 'local_deterministic') {
+      if (target?.providerKind === 'local_deterministic' || this.enableLocalEmbeddingFallback) {
+        return embedTextsLocally(texts);
+      }
       throw new ModelNotConfiguredError('embedding');
     }
 
     const modelId = target.modelId;
-    const envEndpoint = {
-      gemini_api: process.env.GOOGLE_GEMINI_BASE_URL,
-      vertex_adc: process.env.GOOGLE_VERTEX_BASE_URL,
-      openai_compatible: process.env.OPENAI_BASE_URL,
-      codex_cli: undefined,
+    const envEndpointMap: Record<ProviderKind, string | undefined> = {
+      gemini_api: this.envSource.GOOGLE_GEMINI_BASE_URL ?? process.env.GOOGLE_GEMINI_BASE_URL,
+      vertex_adc: this.envSource.GOOGLE_VERTEX_BASE_URL ?? process.env.GOOGLE_VERTEX_BASE_URL,
+      openai_compatible: this.envSource.OPENAI_BASE_URL ?? process.env.OPENAI_BASE_URL,
       antigravity_acp: undefined,
-    }[target.providerKind]?.trim();
-    const vertexProject = target.providerKind === 'vertex_adc'
-      ? target.extraConfig.project || this.envSource.GOOGLE_CLOUD_PROJECT || this.envSource.GCLOUD_PROJECT
-      : undefined;
-    const vertexLocation = target.providerKind === 'vertex_adc'
-      ? target.extraConfig.location || this.envSource.GOOGLE_CLOUD_LOCATION || 'us-central1'
-      : undefined;
-    const embeddingSpaceId = crypto.createHash('sha256').update(JSON.stringify([
-      target.providerKind,
-      target.providerId,
-      target.baseUrl || envEndpoint,
-      vertexProject?.trim(),
-      vertexLocation?.trim(),
-      modelId,
-    ])).digest('hex');
+      codex_cli: undefined,
+      pi_cli: undefined,
+      gemini_cli: undefined,
+      claude_cli: undefined,
+      local_deterministic: undefined,
+    };
+    const envEndpoint = envEndpointMap[target.providerKind]?.trim();
+    const vertexProject =
+      target.providerKind === 'vertex_adc'
+        ? target.extraConfig.project ||
+          this.envSource.GOOGLE_CLOUD_PROJECT ||
+          this.envSource.GCLOUD_PROJECT
+        : undefined;
+    const vertexLocation =
+      target.providerKind === 'vertex_adc'
+        ? target.extraConfig.location || this.envSource.GOOGLE_CLOUD_LOCATION || 'us-central1'
+        : undefined;
+    const embeddingSpaceId = crypto
+      .createHash('sha256')
+      .update(
+        JSON.stringify([
+          target.providerKind,
+          target.providerId,
+          target.baseUrl || envEndpoint,
+          vertexProject?.trim(),
+          vertexLocation?.trim(),
+          modelId,
+        ]),
+      )
+      .digest('hex');
     if (texts.length === 0) return { vectors: [], modelId, embeddingSpaceId };
 
     if (target.providerKind === 'gemini_api' || target.providerKind === 'vertex_adc') {
@@ -1175,6 +1485,10 @@ export class ModelRouter implements ManageableModelRouter {
       });
       const vectors = await adapter.embedTexts(target.modelId, texts);
       return { vectors, modelId, embeddingSpaceId };
+    }
+
+    if (this.enableLocalEmbeddingFallback) {
+      return embedTextsLocally(texts);
     }
 
     throw new ModelNotConfiguredError(

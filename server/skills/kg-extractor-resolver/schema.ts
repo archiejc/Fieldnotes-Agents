@@ -9,6 +9,10 @@ export const KgExtractorInputSchema = z.object({
   relationTypeIds: z.array(z.string()).nullable().optional(),
   sliceIds: z.array(z.string()).nullable().optional(),
   messageId: z.string().nullable().optional(),
+  batchTimeoutMs: z.number().int().positive().nullable().optional(),
+  maxBatchRetries: z.number().int().min(0).max(5).nullable().optional(),
+  retryBaseDelayMs: z.number().int().min(0).nullable().optional(),
+  targetBatchSize: z.number().int().positive().nullable().optional(),
 });
 export type KgExtractorInput = z.infer<typeof KgExtractorInputSchema>;
 
@@ -46,6 +50,11 @@ export const KgExtractorOutputSchema = z.object({
   canonicalNodeIds: z.array(z.string()),
   upsertedNodeIds: z.array(z.string()),
   observedTripleIds: z.array(z.string()),
+  batchesTotal: z.number().int().nonnegative().optional(),
+  batchesSucceeded: z.number().int().nonnegative().optional(),
+  batchesFailed: z.number().int().nonnegative().optional(),
+  partialSuccess: z.boolean().optional(),
+  warnings: z.array(z.string()).optional(),
   replyText: z.string(),
   pageUpdate: PageUpdateNoticeSchema,
   actions: z.array(AgentActionChipSchema),

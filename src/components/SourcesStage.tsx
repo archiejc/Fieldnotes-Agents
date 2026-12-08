@@ -369,11 +369,11 @@ export function SourcesStage({
           <span className="text-[13px] text-[var(--ink-muted)] tabular-nums">
             {isScopedSubset
               ? isEn
-                ? `${inScopeCount} / ${slices.length} slices in scope`
-                : `已选 ${inScopeCount} / ${slices.length} 条切片`
+                ? `${sources.length} ${sources.length === 1 ? 'source' : 'sources'} · ${inScopeCount} / ${slices.length} slices in scope`
+                : `${sources.length} 份素材 · 已选 ${inScopeCount} / ${slices.length} 条切片`
               : isEn
-                ? `${slices.length} slices`
-                : `共 ${slices.length} 条切片`}
+                ? `${sources.length} ${sources.length === 1 ? 'source' : 'sources'} · ${slices.length} slices`
+                : `${sources.length} 份素材 · 共 ${slices.length} 条切片`}
           </span>
         </div>
 
@@ -684,6 +684,24 @@ export function SourcesStage({
                 typeof sl.structuredPayload?.figureCaption === 'string'
                   ? sl.structuredPayload.figureCaption
                   : null;
+              const rawParserProvenance =
+                typeof sl.structuredPayload?.parserProvenance === 'string'
+                  ? sl.structuredPayload.parserProvenance.trim()
+                  : '';
+              const parserProvenanceLabel =
+                rawParserProvenance === 'pp_structure_v3_docker'
+                  ? 'PP-StructureV3 Docker'
+                  : rawParserProvenance === 'builtin_local'
+                    ? isEn
+                      ? 'Local Parser'
+                      : '本地解析器'
+                    : rawParserProvenance === 'hybrid_vlm'
+                      ? isEn
+                        ? 'Hybrid VLM'
+                        : '混合视觉解析'
+                      : rawParserProvenance.length > 0
+                        ? rawParserProvenance
+                        : null;
               const isPdfBlobBacked = Boolean(
                 mod === 'document' &&
                   src &&
@@ -756,6 +774,18 @@ export function SourcesStage({
                     </div>
 
                     <div className="flex items-center gap-2.5 shrink-0">
+                      {parserProvenanceLabel && (
+                        <span
+                          data-testid={`slice-parser-provenance-${sl.id}`}
+                          className={`hidden md:inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium border ${
+                            rawParserProvenance === 'pp_structure_v3_docker'
+                              ? 'border-[#34C759]/30 bg-[#34C759]/10 text-[#15803D] dark:text-[#30D158]'
+                              : 'border-[var(--border)] bg-[var(--subtle)]/75 text-[var(--ink-muted)]'
+                          }`}
+                        >
+                          {parserProvenanceLabel}
+                        </span>
+                      )}
                       <span className="hidden sm:inline text-[12px] text-[var(--ink-muted)] tabular-nums">
                         {`${sliceCategoryMetaLabel} · ${spotLabel}`}
                       </span>

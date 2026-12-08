@@ -79,7 +79,7 @@ describe('PDF multi-slice embedding & Agent/Codex connection regressions', () =>
     }
   });
 
-  it('2. falls back from paid-only gemini-4-neon FreeTier 429 (limit: 0) to gemini-4-hydrogen', async () => {
+  it('2. falls back from paid-only gemini-4-neon FreeTier 429 (limit: 0) directly to gemini-3.1-flash-lite', async () => {
     const requestedUrls: string[] = [];
 
     const server = http.createServer((req, res) => {
@@ -109,7 +109,7 @@ describe('PDF multi-slice embedding & Agent/Codex connection regressions', () =>
             {
               content: {
                 role: 'model',
-                parts: [{ text: 'Grounded sidekick answer via hydrogen' }],
+                parts: [{ text: 'Grounded sidekick answer via flash-lite' }],
               },
             },
           ],
@@ -134,14 +134,19 @@ describe('PDF multi-slice embedding & Agent/Codex connection regressions', () =>
         tools: [],
       });
 
-      assert.equal(result.replyText, 'Grounded sidekick answer via hydrogen');
+      assert.equal(result.replyText, 'Grounded sidekick answer via flash-lite');
       assert.ok(
         requestedUrls.some((u) => u.includes('gemini-4-neon')),
         'initial call should attempt requested model',
       );
       assert.ok(
+        requestedUrls.some((u) => u.includes('gemini-3.1-flash-lite')),
+        'should fall back directly to gemini-3.1-flash-lite on FreeTier limit: 0 429',
+      );
+      assert.equal(
         requestedUrls.some((u) => u.includes('gemini-4-hydrogen')),
-        'should fall back to gemini-4-hydrogen on FreeTier limit: 0 429',
+        false,
+        'must NEVER route onto gemini-4-hydrogen',
       );
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));

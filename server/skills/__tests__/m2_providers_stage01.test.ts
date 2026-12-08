@@ -530,7 +530,9 @@ describe('Milestone M2 — Model Providers, Onboarding, Modality Parser & Stage 
     const afterDelete = await router.deleteProviderProfile('prov-gemini-local');
     assert.equal(afterDelete.providers.length, 0);
     assert.equal(afterDelete.slots.multimodal_ingest.configured, false);
-    assert.equal(afterDelete.slots.embedding.configured, false);
+    assert.equal(afterDelete.slots.embedding.configured, true);
+    assert.equal(afterDelete.slots.embedding.providerId, 'local:deterministic');
+    assert.equal(afterDelete.slots.embedding.providerKind, 'local_deterministic');
   });
 
   it('Test 3: openaiCompatibleProvider.ts 3-tier structured JSON fallback, multimodal parts & float embeddings', async (t) => {
@@ -1449,7 +1451,7 @@ process.exit(2);
     assert.equal(customPdfRes.parserId, 'pp-structure-v3-pdf');
   });
 
-  it('Test 7: Skill 1 (multimodal-slicer) throws ModelNotConfiguredError on unconfigured binary media (0 orphans) & succeeds offline on Markdown notes', async (t) => {
+  it('Test 7: Skill 1 (multimodal-slicer) ingests binary PDF/WAV/PNG/MP4 & Markdown notes cleanly under ZERO API keys (local parser + deterministic 768-d embeddings + Strict Curate-First 0-row proof)', async (t) => {
     const dbCtx = await createDatabase({ inMemory: true });
     t.after(async () => dbCtx.close());
 
@@ -1460,7 +1462,13 @@ process.exit(2);
       db: dbCtx.db,
       secretKeyPath: path.join(SUITE_SCRATCH_ROOT, 'sk1_offline_keys', '.secret.key'),
       codexPath: path.join(SUITE_SCRATCH_ROOT, 'missing-codex'),
+      agyPath: path.join(SUITE_SCRATCH_ROOT, 'missing-agy'),
+      piPath: path.join(SUITE_SCRATCH_ROOT, 'missing-pi'),
+      geminiCliPath: path.join(SUITE_SCRATCH_ROOT, 'missing-gemini'),
+      claudePath: path.join(SUITE_SCRATCH_ROOT, 'missing-claude'),
       scratchDir: path.join(SUITE_SCRATCH_ROOT, 'sk1_offline_scratch'),
+      enableEnvFallback: false,
+      enableCliAutoDetect: false,
       env: {},
     });
 
@@ -1471,7 +1479,7 @@ process.exit(2);
       projectId: project.id,
     };
 
-    // Binary PDF, WAV, PNG, MP4 must ALL reject immediately with ModelNotConfiguredError('multimodal_ingest')
+    // Binary PDF, WAV, PNG, MP4 must ALL ingest cleanly with zero API keys via local parser + deterministic embeddings
     const binaryFixtures = [
       { filename: 'audit.pdf', mimeType: 'application/pdf', buf: buildMinimalPdfBuffer() },
       { filename: 'walk.wav', mimeType: 'audio/wav', buf: buildAmplitudeBurstWavBuffer() },
@@ -1479,36 +1487,59 @@ process.exit(2);
       { filename: 'clip.mp4', mimeType: 'video/mp4', buf: buildMinimalMp4Buffer() },
     ];
 
+    let createdThemesTotal = 0;
     for (const fix of binaryFixtures) {
-      await assert.rejects(
-        () =>
-          multimodalSlicerSkill.run(
-            {
-              title: fix.filename,
-              filename: fix.filename,
-              mimeType: fix.mimeType,
-              fileBase64: fix.buf.toString('base64'),
-            },
-            ctx,
-          ),
-        (err: unknown) =>
-          err instanceof ModelNotConfiguredError && err.slot === 'multimodal_ingest',
+      const binRes = await multimodalSlicerSkill.run(
+        {
+          title: fix.filename,
+          filename: fix.filename,
+          mimeType: fix.mimeType,
+          fileBase64: fix.buf.toString('base64'),
+        },
+        ctx,
       );
+      assert.equal(binRes.source.hasBlob, true);
+      assert.ok(binRes.anchorCount >= 1, `${fix.filename} must produce >= 1 local anchor`);
+      assert.ok(binRes.slices.length >= 1, `${fix.filename} must produce >= 1 slice`);
+      assert.equal(binRes.embeddedSliceCount, binRes.slices.length);
+      createdThemesTotal += binRes.createdThemes.length;
     }
 
-    // Verify ZERO orphan sources, anchors, slices, or blobs were written
-    const [orphanSources, orphanAnchors, orphanSlices] = await Promise.all([
+    // Verify all 4 binary sources, anchors, slices, and blobs persisted with Strict Curate-First 0 Stage 02/03 rows
+    const [
+      persistedSources,
+      persistedAnchors,
+      persistedSlices,
+      ets,
+      rts,
+      nodes,
+      mentions,
+      triples,
+      lenses,
+    ] = await Promise.all([
       dbCtx.db.select().from(schema.sources).where(eq(schema.sources.projectId, project.id)),
       dbCtx.db.select().from(schema.sourceAnchors).where(eq(schema.sourceAnchors.projectId, project.id)),
       dbCtx.db.select().from(schema.dataSlices).where(eq(schema.dataSlices.projectId, project.id)),
+      dbCtx.db.select().from(schema.ontologyEntityTypes).where(eq(schema.ontologyEntityTypes.projectId, project.id)),
+      dbCtx.db.select().from(schema.ontologyRelationTypes).where(eq(schema.ontologyRelationTypes.projectId, project.id)),
+      dbCtx.db.select().from(schema.canonicalNodes).where(eq(schema.canonicalNodes.projectId, project.id)),
+      dbCtx.db.select().from(schema.entityMentions).where(eq(schema.entityMentions.projectId, project.id)),
+      dbCtx.db.select().from(schema.relationTriples).where(eq(schema.relationTriples.projectId, project.id)),
+      dbCtx.db.select().from(schema.ontologyLenses).where(eq(schema.ontologyLenses.projectId, project.id)),
     ]);
-    assert.equal(orphanSources.length, 0);
-    assert.equal(orphanAnchors.length, 0);
-    assert.equal(orphanSlices.length, 0);
+    assert.equal(persistedSources.length, 4);
+    assert.ok(persistedAnchors.length >= 4);
+    assert.ok(persistedSlices.length >= 4);
+    assert.equal(ets.length, 0);
+    assert.equal(rts.length, 0);
+    assert.equal(nodes.length, 0);
+    assert.equal(mentions.length, 0);
+    assert.equal(triples.length, 0);
+    assert.equal(lenses.length, 0);
     const projBlobDir = path.join(blobsDir, project.id);
-    assert.equal(fs.existsSync(projBlobDir), false, 'No blob directory/files should be written on rejected binary upload');
+    assert.equal(fs.existsSync(projBlobDir), true, 'Blobs should be written on local binary upload');
 
-    // Researcher Markdown note succeeds offline with 0 configured models!
+    // Researcher Markdown note succeeds offline with 0 API keys & receives deterministic 768-d embeddings!
     const noteRes = await multimodalSlicerSkill.run(
       {
         title: 'East Alley Dusk Walkthrough',
@@ -1520,8 +1551,10 @@ process.exit(2);
     assert.equal(noteRes.source.modality, 'document');
     assert.ok(noteRes.anchorCount >= 6);
     assert.ok(noteRes.slices.length >= 6);
-    assert.equal(noteRes.embeddedSliceCount, 0);
-    assert.ok(noteRes.createdThemes.length >= 1);
+    assert.equal(noteRes.embeddedSliceCount, noteRes.slices.length);
+    createdThemesTotal += noteRes.createdThemes.length;
+    assert.ok(createdThemesTotal >= 1);
+    assert.ok((noteRes.workspace.projectThemes?.length ?? 0) >= 1);
     for (const sl of noteRes.slices) {
       assert.ok(sl.boundary.length > 20, 'Every slice must synthesize a non-empty epistemic boundary');
       assert.ok(sl.signals.length >= 1);
@@ -2430,8 +2463,9 @@ process.exit(0);
     });
     assert.equal(morphedStatus.slots.multimodal_ingest.configured, false);
     assert.equal(morphedStatus.slots.multimodal_ingest.providerId, null);
-    assert.equal(morphedStatus.slots.embedding.configured, false);
-    assert.equal(morphedStatus.slots.embedding.providerId, null);
+    assert.equal(morphedStatus.slots.embedding.configured, true);
+    assert.equal(morphedStatus.slots.embedding.providerId, 'local:deterministic');
+    assert.equal(morphedStatus.slots.embedding.providerKind, 'local_deterministic');
     assert.equal(morphedStatus.slots.fast_extract.providerId, 'prov-morph');
     assert.equal(morphedStatus.slots.deep_reasoning.providerId, 'prov-morph');
 

@@ -13,6 +13,10 @@ import {
   type SkillModule,
 } from '../types';
 import {
+  buildSourceCoverageManifest,
+  sampleSlicesBalancedAcrossSources,
+} from '../balancedSampler';
+import {
   OntologyArchitectInputSchema,
   OntologyArchitectOutputSchema,
   OntologyEvolutionLlmSchema,
@@ -401,6 +405,7 @@ export async function runOntologyArchitect(
 
     const [
       includedSources,
+      projectAnchors,
       rawFocusedSlices,
       themes,
       existingEntityTypes,
@@ -417,6 +422,14 @@ export async function runOntologyArchitect(
         .from(schema.sources)
         .where(eq(schema.sources.projectId, ctx.projectId))
         .orderBy(asc(schema.sources.sortOrder), asc(schema.sources.id)),
+      ctx.db
+        .select({
+          id: schema.sourceAnchors.id,
+          anchorKind: schema.sourceAnchors.anchorKind,
+          structuredPayloadJson: schema.sourceAnchors.structuredPayloadJson,
+        })
+        .from(schema.sourceAnchors)
+        .where(eq(schema.sourceAnchors.projectId, ctx.projectId)),
       ctx.db
         .select()
         .from(schema.dataSlices)
@@ -478,6 +491,7 @@ export async function runOntologyArchitect(
 
     const activeSources = includedSources.filter((s) => !s.isStagedPreset && s.included);
     const activeSourceMap = new Map(activeSources.map((s) => [s.id, s]));
+    const anchorsById = new Map(projectAnchors.map((a) => [a.id, a]));
     const focusedSlices = rawFocusedSlices.filter(
       (sl) => !sl.isStagedPreset && sl.focused && activeSourceMap.has(sl.sourceId),
     );
@@ -533,7 +547,7 @@ export async function runOntologyArchitect(
 
     const skillDoc = loadSkillMarkdown(SKILL_MD_PATH);
 
-    const sliceContextLines = focusedSlices.slice(0, 32).map((sl) => {
+    const formatFocusedSliceLine = (sl: typeof focusedSlices[number]): string => {
       const src = activeSourceMap.get(sl.sourceId);
       return [
         `- [${sl.id}] (${src?.modality ?? 'document'} · ${src?.title ?? sl.sourceId} · ${sl.locator})`,
@@ -545,7 +559,21 @@ export async function runOntologyArchitect(
       ]
         .filter(Boolean)
         .join('\n');
+    };
+
+    const sourceCoverageManifest = buildSourceCoverageManifest(
+      activeSources,
+      focusedSlices,
+      { anchorsById },
+    );
+
+    const sampledInductionSlices = sampleSlicesBalancedAcrossSources({
+      slices: focusedSlices,
+      sources: activeSources,
+      maxSlices: 48,
+      anchorsById,
     });
+    const sliceContextLines = sampledInductionSlices.map(formatFocusedSliceLine);
 
     const themeContextLines = themes.map(
       (th) => `- [${th.slug}] ${th.label}: ${th.takeaway}`,
@@ -560,10 +588,13 @@ export async function runOntologyArchitect(
         `Curated Stage 01 Themes (${themes.length}):`,
         ...(themeContextLines.length > 0 ? themeContextLines : ['- (none)']),
         '',
-        `Focused Empirical Slices (${focusedSlices.length}):`,
+        `Active Sources Coverage Manifest (${activeSources.length} active source(s), ${focusedSlices.length} total focused slice(s)):`,
+        ...(sourceCoverageManifest ? [sourceCoverageManifest] : ['- (none)']),
+        '',
+        `Focused Empirical Slices (stratified sample ${sampledInductionSlices.length} of ${focusedSlices.length} across all active sources):`,
         ...sliceContextLines,
         '',
-        'Induce a project-shared pool of entity types (colors restricted to teal|lapis|amber|crimson|plum|forest) and directed Domain -> Range relation types, and project EXACTLY 3 complementary research lenses over that shared pool.',
+        'Induce a project-shared pool of entity types (colors restricted to teal|lapis|amber|crimson|plum|forest) and directed Domain -> Range relation types covering ALL active sources in the manifest, and project EXACTLY 3 complementary research lenses over that shared pool.',
       ]
         .filter((line): line is string => line !== null)
         .join('\n');
@@ -1441,6 +1472,13 @@ export async function runOntologyArchitect(
     const existingRelationLines = existingRelationTypes.map(
       (rt) => `- [${rt.id}] ${rt.name} ("${rt.label}"): ${rt.fromTypeId} -> ${rt.toTypeId}`,
     );
+    const sampledEvolutionSlices = sampleSlicesBalancedAcrossSources({
+      slices: focusedSlices,
+      sources: activeSources,
+      maxSlices: 24,
+      anchorsById,
+    });
+    const evolutionSliceLines = sampledEvolutionSlices.map(formatFocusedSliceLine);
 
     const evolutionPrompt = [
       `Project: ${project.title} (Current Schema v${project.schemaVersion}, activeLens=${project.activeLensId ?? 'none'})`,
@@ -1455,8 +1493,11 @@ export async function runOntologyArchitect(
         ? `Explicit Structured Hint: ${JSON.stringify(input.explicitEvolution)}`
         : null,
       '',
-      `Focused Empirical Slices (${focusedSlices.length}):`,
-      ...sliceContextLines.slice(0, 16),
+      `Active Sources Coverage Manifest (${activeSources.length} active source(s), ${focusedSlices.length} total focused slice(s)):`,
+      ...(sourceCoverageManifest ? [sourceCoverageManifest] : ['- (none)']),
+      '',
+      `Focused Empirical Slices (stratified sample ${sampledEvolutionSlices.length} of ${focusedSlices.length} across all active sources):`,
+      ...evolutionSliceLines,
       '',
       'Propose ONLY minimal new entity types and/or directed Domain -> Range relation types requested by the researcher. Reuse existing entity type IDs/names for existing concepts.',
     ]

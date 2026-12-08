@@ -4,6 +4,10 @@ import type {
   AddPresetSourceRequest,
   AntigravityAcpStatus,
   BootstrapResponse,
+  BuildKnowledgeGraphRequest,
+  BuildKnowledgeGraphResponse,
+  CliHarnessId,
+  CliHarnessStatus,
   CodexCliStatus,
   CreateProjectRequest,
   CreateProjectResponse,
@@ -14,6 +18,7 @@ import type {
   ListProjectsResponse,
   ModelNotConfiguredHttpError,
   ModelOnboardingStatus,
+  ParserServiceStatus,
   ProjectExportBundle,
   SidekickErrorPayload,
   SidekickMessageFinalPayload,
@@ -35,6 +40,11 @@ import type {
   UpsertProviderRequest,
   WorkspaceResponse,
 } from '../domain/apiTypes';
+
+export interface CliHarnessesStatusResponse {
+  harnesses: CliHarnessStatus[];
+  activeHarnessId: CliHarnessId | null;
+}
 
 let defaultApiBaseUrl = '';
 
@@ -62,6 +72,8 @@ export interface ApiClientOptions {
 
 export interface ApiRequestOptions extends ApiClientOptions {
   signal?: AbortSignal;
+  maxRetries?: number;
+  retryDelayMs?: number;
 }
 
 export interface UploadSourceFileInput {
@@ -87,6 +99,9 @@ export class ApiHttpError extends Error {
     this.body = opts?.body;
   }
 }
+
+export const ApiError = ApiHttpError;
+export type ApiError = ApiHttpError;
 
 export interface ModelNotConfiguredErrorPayload {
   errorCode: 'MODEL_NOT_CONFIGURED';
@@ -220,8 +235,136 @@ function buildModelNotConfiguredPayload(
   };
 }
 
-async function throwForNonOkResponse(res: Response): Promise<never> {
+const TRANSIENT_GATEWAY_STATUSES = new Set([502, 503, 504]);
+
+function isHtmlContentType(contentType: string | null): boolean {
+  if (!contentType) return false;
+  const mediaType = contentType.split(';')[0]?.trim().toLowerCase() ?? '';
+  return mediaType === 'text/html' || mediaType === 'application/xhtml+xml';
+}
+
+function looksLikeHtmlDocument(rawText: string): boolean {
+  if (!rawText) return false;
+  const head = rawText.slice(0, 512).trimStart();
+  if (!head.startsWith('<')) return false;
+  return /^(?:<!doctype\s+html\b|<html[\s>]|<head[\s>]|<title[\s>]|<body[\s>]|<h1[\s>]|<!--[\s\S]*?<html[\s>])/i.test(
+    head,
+  );
+}
+
+function extractHtmlSummary(rawText: string): string {
+  const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(rawText);
+  if (titleMatch?.[1]) {
+    const title = titleMatch[1]
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (title.length > 0) {
+      return title.slice(0, 140);
+    }
+  }
+  const headingMatch = /<h1[^>]*>([\s\S]*?)<\/h1>/i.exec(rawText);
+  if (headingMatch?.[1]) {
+    const heading = headingMatch[1]
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (heading.length > 0) {
+      return heading.slice(0, 140);
+    }
+  }
+  const stripped = rawText
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return stripped.slice(0, 140);
+}
+
+function buildHtmlApiError(
+  status: number,
+  rawText: string,
+  path?: string,
+): ApiHttpError {
+  const summary = extractHtmlSummary(rawText);
+  const target = path ? ` for ${path}` : '';
+  const detail = summary ? `: ${summary}` : '';
+  if (status >= 400) {
+    return new ApiHttpError(
+      status,
+      `Gateway or server returned an HTML error page (HTTP ${status}${detail})${target}. Please retry shortly.`,
+      {
+        errorCode: 'GATEWAY_HTML_ERROR',
+        body: rawText,
+      },
+    );
+  }
+  return new ApiHttpError(
+    status,
+    `Expected JSON${target} but received an HTML page (HTTP ${status}${detail}). The API server may be restarting or misrouted.`,
+    {
+      errorCode: 'UNEXPECTED_HTML_RESPONSE',
+      body: rawText,
+    },
+  );
+}
+
+function isAbortError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  return (err as { name?: unknown }).name === 'AbortError';
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError(signal.reason));
+  }
+  if (ms <= 0) {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError(signal?.reason));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function throwForNonOkResponse(
+  res: Response,
+  path?: string,
+): Promise<never> {
+  const contentType = res.headers.get('content-type');
   const rawText = await res.text();
+  const isHtml =
+    isHtmlContentType(contentType) || looksLikeHtmlDocument(rawText);
+
+  if (res.status === 428) {
+    let parsed428: unknown = undefined;
+    if (rawText && !isHtml) {
+      try {
+        parsed428 = JSON.parse(rawText);
+      } catch {
+        parsed428 = undefined;
+      }
+    }
+    const payload = buildModelNotConfiguredPayload(
+      parsed428,
+      isHtml ? extractHtmlSummary(rawText) : rawText,
+      'multimodal_ingest',
+    );
+    throw new ModelNotConfiguredApiError(payload, res.status);
+  }
+
+  if (isHtml) {
+    throw buildHtmlApiError(res.status, rawText, path);
+  }
+
   let parsed: unknown = undefined;
   if (rawText) {
     try {
@@ -231,10 +374,7 @@ async function throwForNonOkResponse(res: Response): Promise<never> {
     }
   }
 
-  if (
-    res.status === 428 ||
-    (isRecord(parsed) && parsed.errorCode === 'MODEL_NOT_CONFIGURED')
-  ) {
+  if (isRecord(parsed) && parsed.errorCode === 'MODEL_NOT_CONFIGURED') {
     const payload = buildModelNotConfiguredPayload(
       parsed,
       rawText,
@@ -528,18 +668,113 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
 
   const requestJson = async <T>(
     path: string,
-    init: RequestInit,
+    initOrFactory: RequestInit | (() => RequestInit),
     opts?: ApiRequestOptions,
+    retryPolicy?: {
+      defaultMaxRetries?: number;
+      retryNetworkErrors?: boolean;
+    },
   ): Promise<T> => {
     const fetchFn = resolveFetch(opts);
-    const res = await fetchFn(resolveUrl(path, opts), {
-      ...init,
-      signal: opts?.signal ?? init.signal,
-    });
-    if (!res.ok) {
-      await throwForNonOkResponse(res);
+    const url = resolveUrl(path, opts);
+    const firstInit =
+      typeof initOrFactory === 'function' ? initOrFactory() : initOrFactory;
+    const method = (firstInit.method ?? 'GET').toUpperCase();
+    const isSafeRead = method === 'GET' || method === 'HEAD';
+    const maxRetries =
+      opts?.maxRetries !== undefined
+        ? Math.max(0, Math.floor(opts.maxRetries))
+        : retryPolicy?.defaultMaxRetries !== undefined
+          ? Math.max(0, Math.floor(retryPolicy.defaultMaxRetries))
+          : isSafeRead
+            ? 2
+            : 0;
+    const retryDelayMs =
+      opts?.retryDelayMs !== undefined ? Math.max(0, opts.retryDelayMs) : 250;
+    const retryNetworkErrors = retryPolicy?.retryNetworkErrors ?? isSafeRead;
+
+    let attempt = 0;
+    while (true) {
+      const currentInit =
+        attempt === 0
+          ? firstInit
+          : typeof initOrFactory === 'function'
+            ? initOrFactory()
+            : initOrFactory;
+      const effectiveSignal = opts?.signal ?? currentInit.signal ?? undefined;
+
+      try {
+        if (effectiveSignal?.aborted) {
+          throw createAbortError(effectiveSignal.reason);
+        }
+
+        const res = await fetchFn(url, {
+          ...currentInit,
+          signal: effectiveSignal,
+        });
+
+        if (!res.ok) {
+          await throwForNonOkResponse(res, path);
+        }
+
+        const contentType = res.headers.get('content-type');
+        const rawText = await res.text();
+        if (
+          isHtmlContentType(contentType) ||
+          looksLikeHtmlDocument(rawText)
+        ) {
+          throw buildHtmlApiError(res.status, rawText, path);
+        }
+
+        if (rawText.trim().length === 0) {
+          return undefined as T;
+        }
+
+        try {
+          return JSON.parse(rawText) as T;
+        } catch {
+          throw new ApiHttpError(
+            res.status,
+            `Invalid JSON response from ${path} (HTTP ${res.status}).`,
+            {
+              errorCode: 'INVALID_JSON_RESPONSE',
+              body: rawText,
+            },
+          );
+        }
+      } catch (err: unknown) {
+        if (
+          effectiveSignal?.aborted ||
+          isAbortError(err) ||
+          err instanceof ModelNotConfiguredApiError
+        ) {
+          throw err;
+        }
+
+        const isTransientHtmlError =
+          err instanceof ApiHttpError &&
+          (err.errorCode === 'GATEWAY_HTML_ERROR' ||
+            err.errorCode === 'UNEXPECTED_HTML_RESPONSE');
+        const isTransientGatewayStatus =
+          err instanceof ApiHttpError &&
+          TRANSIENT_GATEWAY_STATUSES.has(err.status);
+        const isNetworkError = !(err instanceof ApiHttpError);
+
+        const canRetry =
+          attempt < maxRetries &&
+          (isTransientHtmlError ||
+            isTransientGatewayStatus ||
+            (retryNetworkErrors && isNetworkError));
+
+        if (!canRetry) {
+          throw err;
+        }
+
+        const backoffMs = retryDelayMs * Math.pow(2, attempt);
+        attempt += 1;
+        await sleepWithAbort(backoffMs, effectiveSignal);
+      }
     }
-    return (await res.json()) as T;
   };
 
   const getProjectExportUrl = (projectId: string, baseUrl?: string): string => {
@@ -664,20 +899,27 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
         ? file.name
         : 'upload.bin');
 
-    const formData = new FormData();
-    formData.append('file', file, inferredName);
-    if (title && title.trim().length > 0) {
-      formData.append('title', title.trim());
-    }
-
-    // Do NOT set Content-Type header manually so fetch attaches multipart boundary
-    return requestJson<UploadSourceResponse>(
-      `/api/projects/${enc(projectId)}/sources/upload`,
-      {
+    const buildUploadInit = (): RequestInit => {
+      const formData = new FormData();
+      formData.append('file', file, inferredName);
+      if (title && title.trim().length > 0) {
+        formData.append('title', title.trim());
+      }
+      // Do NOT set Content-Type header manually so fetch attaches multipart boundary
+      return {
         method: 'POST',
         body: formData,
-      },
+      };
+    };
+
+    return requestJson<UploadSourceResponse>(
+      `/api/projects/${enc(projectId)}/sources/upload`,
+      buildUploadInit,
       opts,
+      {
+        defaultMaxRetries: 2,
+        retryNetworkErrors: false,
+      },
     );
   };
 
@@ -757,9 +999,12 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
     );
 
     if (!res.ok) {
+      const errContentType = res.headers.get('content-type');
       const rawText = await res.text();
+      const isHtml =
+        isHtmlContentType(errContentType) || looksLikeHtmlDocument(rawText);
       let parsed: unknown = undefined;
-      if (rawText) {
+      if (rawText && !isHtml) {
         try {
           parsed = JSON.parse(rawText);
         } catch {
@@ -773,7 +1018,7 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
       ) {
         const payload = buildModelNotConfiguredPayload(
           parsed,
-          rawText,
+          isHtml ? extractHtmlSummary(rawText) : rawText,
           'deep_reasoning',
         );
         const errPayload: SidekickErrorPayload = {
@@ -785,6 +1030,21 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
         handlers.onError?.(errPayload);
         handlers.onEvent?.({ event: 'error', data: errPayload });
         throw new ModelNotConfiguredApiError(payload, res.status);
+      }
+
+      if (isHtml) {
+        const htmlErr = buildHtmlApiError(
+          res.status,
+          rawText,
+          `/api/projects/${enc(projectId)}/sidekick/stream`,
+        );
+        const errPayload: SidekickErrorPayload = {
+          code: htmlErr.errorCode ?? 'GATEWAY_HTML_ERROR',
+          message: htmlErr.message,
+        };
+        handlers.onError?.(errPayload);
+        handlers.onEvent?.({ event: 'error', data: errPayload });
+        throw htmlErr;
       }
 
       const code = isRecord(parsed)
@@ -962,6 +1222,23 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
         opts,
       );
     },
+    buildKnowledgeGraph: (
+      projectId: string,
+      req?: BuildKnowledgeGraphRequest,
+      opts?: ApiRequestOptions,
+    ) =>
+      requestJson<BuildKnowledgeGraphResponse>(
+        `/api/projects/${enc(projectId)}/graph/build`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify(req ?? { mode: 'full', runEpistemicAudit: true }),
+        },
+        opts,
+      ),
     getModelStatus: (opts?: ApiRequestOptions) =>
       requestJson<ModelOnboardingStatus>(
         '/api/models/status',
@@ -978,6 +1255,18 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
       requestJson<AntigravityAcpStatus>(
         '/api/models/agy-status',
         { method: 'GET' },
+        opts,
+      ),
+    getCliHarnessesStatus: (opts?: ApiRequestOptions) =>
+      requestJson<CliHarnessesStatusResponse>(
+        '/api/models/cli-status',
+        { method: 'GET', headers: { Accept: 'application/json' } },
+        opts,
+      ),
+    getParserServiceStatus: (opts?: ApiRequestOptions) =>
+      requestJson<ParserServiceStatus>(
+        '/api/parsers/status',
+        { method: 'GET', headers: { Accept: 'application/json' } },
         opts,
       ),
     upsertModelProvider: (
@@ -1049,9 +1338,12 @@ export const patchCuration = defaultClient.patchCuration;
 export const getSourceMediaUrl = defaultClient.getSourceMediaUrl;
 export const getBlobUrl = defaultClient.getBlobUrl;
 export const switchOntologyLens = defaultClient.switchOntologyLens;
+export const buildKnowledgeGraph = defaultClient.buildKnowledgeGraph;
 export const getModelStatus = defaultClient.getModelStatus;
 export const getCodexStatus = defaultClient.getCodexStatus;
 export const getAntigravityAcpStatus = defaultClient.getAntigravityAcpStatus;
+export const getCliHarnessesStatus = defaultClient.getCliHarnessesStatus;
+export const getParserServiceStatus = defaultClient.getParserServiceStatus;
 export const upsertModelProvider = defaultClient.upsertModelProvider;
 export const updateModelBindings = defaultClient.updateModelBindings;
 export const testModelProvider = defaultClient.testModelProvider;

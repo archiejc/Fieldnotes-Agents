@@ -20,6 +20,11 @@ import {
   type SkillExecutionContext,
   type SkillModule,
 } from '../types';
+import {
+  buildSourceCoverageManifest,
+  orderGraphItemsBalancedAcrossSources,
+  sampleSlicesBalancedAcrossSources,
+} from '../balancedSampler';
 import { renderArtifactMarkdown, validateAndStripCitations } from './citationValidator';
 import {
   DeliverableSynthesisLlmSchema,
@@ -378,6 +383,7 @@ export async function runGroundedSynthesizer(
 
     const [
       allSources,
+      projectAnchors,
       rawNodes,
       rawTriples,
       existingArtifactRows,
@@ -387,6 +393,14 @@ export async function runGroundedSynthesizer(
         .from(schema.sources)
         .where(eq(schema.sources.projectId, ctx.projectId))
         .orderBy(asc(schema.sources.sortOrder), asc(schema.sources.id)),
+      ctx.db
+        .select({
+          id: schema.sourceAnchors.id,
+          anchorKind: schema.sourceAnchors.anchorKind,
+          structuredPayloadJson: schema.sourceAnchors.structuredPayloadJson,
+        })
+        .from(schema.sourceAnchors)
+        .where(eq(schema.sourceAnchors.projectId, ctx.projectId)),
       ctx.db
         .select({
           id: schema.canonicalNodes.id,
@@ -415,6 +429,9 @@ export async function runGroundedSynthesizer(
       rawTriples.filter((t) => !t.active).map((t) => t.id),
     );
 
+    const activeSources = allSources.filter((s) => !s.isStagedPreset && s.included);
+    const activeSourceMap = new Map(activeSources.map((s) => [s.id, s]));
+    const anchorsById = new Map(projectAnchors.map((a) => [a.id, a]));
     const stagedPresetSources = allSources.filter((s) => s.isStagedPreset);
     const availablePresetIds = new Set(
       stagedPresetSources.map((s) => (s.presetId || s.id).trim()).filter(Boolean),
@@ -482,51 +499,100 @@ export async function runGroundedSynthesizer(
       activeGraph.edges.map((e) => [e.id, e.edgeNature ?? 'observed']),
     );
 
-    const focusedSlices = hydrated.slices.filter((sl) => sl.focused);
+    const balancedNodes = orderGraphItemsBalancedAcrossSources(
+      activeGraph.nodes,
+      activeSources,
+    );
+    const balancedObservedEdges = orderGraphItemsBalancedAcrossSources(
+      observedEdges,
+      activeSources,
+    );
+    const balancedTensionEdges = orderGraphItemsBalancedAcrossSources(
+      tensionEdges,
+      activeSources,
+    );
+    const balancedHypothesisEdges = orderGraphItemsBalancedAcrossSources(
+      hypothesisEdges,
+      activeSources,
+    );
+
+    const focusedSlices = hydrated.slices.filter(
+      (sl) => sl.focused && (activeSourceMap.size === 0 || activeSourceMap.has(sl.sourceId)),
+    );
+    const sampledFocusedSlices = sampleSlicesBalancedAcrossSources({
+      slices: focusedSlices,
+      sources: activeSources,
+      maxSlices: 42,
+      anchorsById,
+    });
+    const sourceCoverageManifest = buildSourceCoverageManifest(
+      activeSources,
+      focusedSlices,
+      { anchorsById },
+    );
+
+    const sourceClusterSummaryLines = activeSources.map((src) => {
+      const nodeClusterIds = balancedNodes
+        .filter((n) => n.sourceIds.includes(src.id))
+        .slice(0, 6)
+        .map((n) => n.id);
+      const edgeClusterIds = activeGraph.edges
+        .filter((e) => e.sourceIds.includes(src.id))
+        .slice(0, 6)
+        .map((e) => e.id);
+      return `- Cluster [${src.id}] "${src.title}": nodes=[${nodeClusterIds.join(', ')}] · edges=[${edgeClusterIds.join(', ')}]`;
+    });
 
     const subgraphContextBlock = [
       `Project: ${hydrated.projectTitle ?? hydrated.caseDossierTitle} (Schema v${hydrated.schemaVersion}, Lens=${hydrated.activeLensId ?? hydrated.activeLens})`,
       '',
-      `ACTIVE SUBGRAPH ENTITIES (ONLY cite IDs from this list; count=${activeGraph.nodes.length}):`,
-      ...(activeGraph.nodes.length > 0
-        ? activeGraph.nodes.map(
+      `ACTIVE SUBGRAPH ENTITIES (ONLY cite IDs from this list; source-interleaved across ${activeSources.length} source(s); count=${balancedNodes.length}):`,
+      ...(balancedNodes.length > 0
+        ? balancedNodes.map(
             (n) =>
-              `- [${n.id}] "${n.name}" (${n.entityTypeName}) · slices=[${n.sliceIds.join(', ')}]`,
+              `- [${n.id}] "${n.name}" (${n.entityTypeName}) · sources=[${n.sourceIds.join(', ')}] · slices=[${n.sliceIds.join(', ')}]`,
           )
         : ['- (none)']),
       '',
-      `[SOLID OBSERVED FACTS] (edgeNature="observed"; count=${observedEdges.length}):`,
-      ...(observedEdges.length > 0
-        ? observedEdges.map(
+      `[SOLID OBSERVED FACTS] (edgeNature="observed"; source-interleaved; count=${balancedObservedEdges.length}):`,
+      ...(balancedObservedEdges.length > 0
+        ? balancedObservedEdges.map(
             (e) =>
-              `- [${e.id}] ${e.fromName} (${e.fromNodeId}) -[${e.relationName}]-> ${e.toName} (${e.toNodeId}) · slices=[${e.sliceIds.join(', ')}] · ${e.evidenceNote}`,
+              `- [${e.id}] ${e.fromName} (${e.fromNodeId}) -[${e.relationName}]-> ${e.toName} (${e.toNodeId}) · sources=[${e.sourceIds.join(', ')}] · slices=[${e.sliceIds.join(', ')}] · ${e.evidenceNote}`,
           )
         : ['- (none)']),
       '',
-      `[DASHED TENSIONS — MUST frame as cross-source discrepancies/contradictions] (edgeNature="tension"; count=${tensionEdges.length}):`,
-      ...(tensionEdges.length > 0
-        ? tensionEdges.map(
+      `[DASHED TENSIONS — MUST frame as cross-source discrepancies/contradictions] (edgeNature="tension"; source-interleaved; count=${balancedTensionEdges.length}):`,
+      ...(balancedTensionEdges.length > 0
+        ? balancedTensionEdges.map(
             (e) =>
-              `- [${e.id}] ${e.fromName} (${e.fromNodeId}) -[${e.relationName}]-> ${e.toName} (${e.toNodeId}) · slices=[${e.sliceIds.join(', ')}] · ${e.evidenceNote}${
+              `- [${e.id}] ${e.fromName} (${e.fromNodeId}) -[${e.relationName}]-> ${e.toName} (${e.toNodeId}) · sources=[${e.sourceIds.join(', ')}] · slices=[${e.sliceIds.join(', ')}] · ${e.evidenceNote}${
                 e.judgmentReason ? ` | Audit: ${e.judgmentReason}` : ''
               }`,
           )
         : ['- (none)']),
       '',
-      `[DASHED HYPOTHESES — MUST frame as provisional causal hypotheses/unconfirmed leads] (edgeNature="hypothesis"; count=${hypothesisEdges.length}):`,
-      ...(hypothesisEdges.length > 0
-        ? hypothesisEdges.map(
+      `[DASHED HYPOTHESES — MUST frame as provisional causal hypotheses/unconfirmed leads] (edgeNature="hypothesis"; source-interleaved; count=${balancedHypothesisEdges.length}):`,
+      ...(balancedHypothesisEdges.length > 0
+        ? balancedHypothesisEdges.map(
             (e) =>
-              `- [${e.id}] ${e.fromName} (${e.fromNodeId}) -[${e.relationName}]-> ${e.toName} (${e.toNodeId}) · slices=[${e.sliceIds.join(', ')}] · ${e.evidenceNote}${
+              `- [${e.id}] ${e.fromName} (${e.fromNodeId}) -[${e.relationName}]-> ${e.toName} (${e.toNodeId}) · sources=[${e.sourceIds.join(', ')}] · slices=[${e.sliceIds.join(', ')}] · ${e.evidenceNote}${
                 e.judgmentReason ? ` | Audit: ${e.judgmentReason}` : ''
               }`,
           )
         : ['- (none)']),
       '',
-      `Focused Empirical Slices (${focusedSlices.length}):`,
-      ...focusedSlices.slice(0, 24).map(
-        (sl) => `- [${sl.id}] (${sl.locator}): ${sl.headline} — ${sl.summary}`,
-      ),
+      `Active Sources Coverage Manifest (${activeSources.length} active source(s), ${focusedSlices.length} total focused slice(s)):`,
+      ...(sourceCoverageManifest ? [sourceCoverageManifest] : ['- (none)']),
+      '',
+      `KG Coverage by Source Cluster (ensure cross-source synthesis cites across all active sources):`,
+      ...(sourceClusterSummaryLines.length > 0 ? sourceClusterSummaryLines : ['- (none)']),
+      '',
+      `Focused Empirical Slices (stratified sample ${sampledFocusedSlices.length} of ${focusedSlices.length} across all active sources):`,
+      ...sampledFocusedSlices.map((sl) => {
+        const srcTitle = activeSourceMap.get(sl.sourceId)?.title ?? sl.sourceId;
+        return `- [${sl.id}] (${srcTitle} · ${sl.locator}): ${sl.headline} — ${sl.summary}`;
+      }),
       '',
       `Available Staged Presets (${stagedPresetSources.length}):`,
       ...(stagedPresetSources.length > 0
@@ -645,7 +711,7 @@ export async function runGroundedSynthesizer(
           ? `Prior Deliverable Version [${parentRow.id}] (v${parentRow.versionNo}): "${parentRow.title}"`
           : null,
         '',
-        'Draft 3 to 4 structured sections strictly grounded in the active subgraph IDs, explicitly distinguishing solid observed facts from dashed tension contradictions and dashed causal hypotheses.',
+        'Draft 3 to 4 structured sections strictly grounded in the active subgraph IDs, citing entities and edges balanced across ALL active source clusters in the manifest (never anchoring solely on the earliest source), and explicitly distinguishing solid observed facts from dashed tension contradictions and dashed causal hypotheses.',
       ]
         .filter((line): line is string => line !== null)
         .join('\n');

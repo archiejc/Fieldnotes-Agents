@@ -1,0 +1,25 @@
+services:
+  pp-structure:
+    build:
+      context: ./services/pp-structure
+      dockerfile: Dockerfile
+    image: fieldnotes-pp-structure:v3-cpu
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - pp_structure_models:/models
+    environment:
+      PP_STRUCTURE_DEVICE: cpu
+      PADDLEX_HOME: /models/paddlex
+      HOME: /models
+      PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK: "True"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+volumes:
+  pp_structure_models:

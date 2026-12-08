@@ -96,12 +96,53 @@ export const ALL_TASK_MODEL_SLOTS: ReadonlyArray<TaskModelSlot> = [
   'embedding',
 ];
 
+export type CliHarnessId = 'agy' | 'codex' | 'pi' | 'gemini' | 'claude';
+
+export type CliHarnessProviderKind =
+  | 'antigravity_acp'
+  | 'codex_cli'
+  | 'pi_cli'
+  | 'gemini_cli'
+  | 'claude_cli';
+
 export type ProviderKind =
   | 'gemini_api'
   | 'vertex_adc'
   | 'openai_compatible'
-  | 'codex_cli'
-  | 'antigravity_acp';
+  | CliHarnessProviderKind
+  | 'local_deterministic';
+
+export interface CliHarnessStatus {
+  id: CliHarnessId;
+  providerKind: CliHarnessProviderKind;
+  displayName: string;
+  binaryName: string;
+  binaryPath: string | null;
+  installed: boolean;
+  loggedIn: boolean;
+  ready: boolean;
+  authMode: string;
+  versionText?: string;
+  statusText: string;
+  loginHint: string;
+  eligibleSlots: ReadonlyArray<TaskModelSlot>;
+}
+
+export interface ParserServiceStatus {
+  mode: 'pp_structure_v3_docker' | 'builtin_local';
+  endpoint: string | null;
+  healthy: boolean;
+  reachable: boolean;
+  serviceVersion?: string;
+  capabilities: {
+    layout: boolean;
+    tableMarkdown: boolean;
+    formulaLatex: boolean;
+    figureCrop: boolean;
+    page1CoverFilter: boolean;
+  };
+  statusText: string;
+}
 
 export interface ProviderExtraConfigJson {
   project?: string;
@@ -125,7 +166,7 @@ export interface ProviderProfileDTO {
     hasCredentialsJson?: boolean;
   };
   enabled: boolean;
-  /** codex_cli & antigravity_acp -> ['fast_extract', 'deep_reasoning']; others -> all 4 slots */
+  /** CLI harnesses -> ['fast_extract', 'deep_reasoning']; local_deterministic -> ['embedding']; others -> all 4 slots */
   eligibleSlots: TaskModelSlot[];
   lastTestedAt: string | null;
   lastTestOk: boolean | null;
@@ -149,6 +190,8 @@ export interface CodexCliStatus {
   statusText: string;
   eligibleSlots: ReadonlyArray<TaskModelSlot>;
   loginHint: string;
+  binaryPath?: string | null;
+  versionText?: string;
 }
 
 export interface AntigravityAcpStatus {
@@ -160,6 +203,7 @@ export interface AntigravityAcpStatus {
   eligibleSlots: ReadonlyArray<TaskModelSlot>;
   loginHint: string;
   versionText?: string;
+  binaryPath?: string | null;
 }
 
 export interface GoogleComplianceNotice {
@@ -171,7 +215,7 @@ export interface GoogleComplianceNotice {
 }
 
 export interface ModelOnboardingStatus {
-  /** True when core text reasoning slots (fast_extract & deep_reasoning) have active bindings/env */
+  /** True when core text reasoning slots (fast_extract & deep_reasoning) have active bindings/env/CLI harness */
   configured: boolean;
   /** True when all 4 slots (including multimodal_ingest & embedding) are bound */
   allSlotsConfigured: boolean;
@@ -179,6 +223,15 @@ export interface ModelOnboardingStatus {
   providers: ProviderProfileDTO[];
   codexCli: CodexCliStatus;
   antigravityAcp?: AntigravityAcpStatus;
+  cliHarnesses?: CliHarnessStatus[];
+  activeCliHarnessId?: CliHarnessId | null;
+  parserService?: ParserServiceStatus;
+  localEmbeddingFallback?: {
+    enabled: boolean;
+    modelId: string;
+    dimensions: number;
+    spaceId: string;
+  };
   envDetected: {
     geminiApiKey: boolean;
     openaiApiKey: boolean;
@@ -198,9 +251,13 @@ export interface AnchorBBoxJson {
 export interface AnchorStructuredPayloadJson {
   markdownTable?: string;
   latex?: string;
+  displayMode?: boolean;
+  figureCaption?: string;
+  footnoteMarker?: string;
   cropUri?: string;
   scene?: 'alley-approach' | 'pedestrian-detour' | string;
   acousticEvent?: string;
+  parserProvenance?: 'pp_structure_v3_docker' | 'builtin_local' | 'hybrid_vlm' | string;
   [key: string]: unknown;
 }
 
@@ -434,6 +491,27 @@ export interface SwitchLensRequest {
 export interface SwitchLensResponse {
   workspace: StudioState;
   elapsedMs: number;
+}
+
+export interface BuildKnowledgeGraphRequest {
+  mode?: 'full' | 'incremental';
+  runEpistemicAudit?: boolean;
+}
+
+export interface BuildKnowledgeGraphResponse {
+  mode: 'full' | 'incremental';
+  canonicalNodesCreated: number;
+  canonicalNodesMerged: number;
+  mentionsInserted: number;
+  observedTriplesInserted: number;
+  tensionsInferred?: number;
+  hypothesesInferred?: number;
+  batchesTotal?: number;
+  batchesSucceeded?: number;
+  batchesFailed?: number;
+  partialSuccess?: boolean;
+  warnings?: string[];
+  workspace: StudioState;
 }
 
 export interface UpsertProviderRequest {

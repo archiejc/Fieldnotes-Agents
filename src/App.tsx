@@ -49,6 +49,7 @@ import {
 } from './domain/workspace';
 import {
   activateProject,
+  buildKnowledgeGraph,
   createProject,
   createSourceNote,
   deleteProject,
@@ -271,6 +272,9 @@ export default function App() {
   const [reslicingSourceId, setReslicingSourceId] = useState<string | null>(
     null,
   );
+  const [buildingGraph, setBuildingGraph] = useState<boolean>(false);
+  const [buildGraphError, setBuildGraphError] = useState<string | null>(null);
+  const [buildGraphNotice, setBuildGraphNotice] = useState<string | null>(null);
 
   const streamAbortRef = useRef<AbortController | null>(null);
   const updateBannerTimerRef = useRef<number | null>(null);
@@ -285,6 +289,9 @@ export default function App() {
     lensReqSeqRef.current += 1;
     streamAbortRef.current?.abort();
     setWorkingState(null);
+    setBuildingGraph(false);
+    setBuildGraphError(null);
+    setBuildGraphNotice(null);
   };
 
   const transitionActiveProject = (nextProjectId: string) => {
@@ -317,9 +324,7 @@ export default function App() {
           typeof window !== 'undefined'
             ? new URLSearchParams(window.location.search)
             : null;
-        const shouldOpenSetup =
-          !res.modelStatus.configured ||
-          searchParams?.get('setup') === '1';
+        const shouldOpenSetup = searchParams?.get('setup') === '1';
         setModelStatus(res.modelStatus);
         if (shouldOpenSetup) {
           setModelSetupOpen(false);
@@ -1085,6 +1090,7 @@ export default function App() {
   const handleUploadSourceFile = async (file: File, customTitle?: string) => {
     const reqEpoch = projectEpochRef.current;
     const reqProjectId = activeProjectIdRef.current;
+    curationReqSeqRef.current += 1;
     let res;
     try {
       res = await uploadSourceFile(reqProjectId, file, customTitle);
@@ -1097,18 +1103,33 @@ export default function App() {
     if (isStaleProjectResponse(reqEpoch, reqProjectId, res.workspace)) {
       return;
     }
-    setState((prev) => {
-      const hydrated = normalizeWorkspaceMessages(res.workspace, prev.seq);
-      syncSummaryFromWorkspace(hydrated);
-      return {
-        ...hydrated,
-        sourcesSidebarCollapsed: prev.sourcesSidebarCollapsed,
-        addSourceModalOpen: false,
-        stage: 'sources',
-        highlightedSliceId:
-          res.slices[0]?.id ?? hydrated.highlightedSliceId ?? null,
-      };
-    });
+    curationReqSeqRef.current += 1;
+    const hydratedBase = normalizeWorkspaceMessages(res.workspace, state.seq);
+    const resetHydrated: StudioState = {
+      ...hydratedBase,
+      sourceFilterId: null,
+      curateModalityFilter: null,
+      curateContentCategoryFilter: null,
+      curateSignalFilterId: null,
+      activeSliceTheme: 'all',
+      activeThemeSlug: 'all',
+      sources: hydratedBase.sources.map((src) => ({ ...src, included: true })),
+      slices: hydratedBase.slices.map((sl) => ({ ...sl, focused: true })),
+      stage: 'sources',
+      highlightedSliceId:
+        res.slices[0]?.id ?? hydratedBase.highlightedSliceId ?? null,
+    };
+    setState((prev) => ({
+      ...resetHydrated,
+      seq: computeMonotonicSeq(
+        prev.seq,
+        resetHydrated.seq,
+        resetHydrated.agentMessages,
+      ),
+      sourcesSidebarCollapsed: prev.sourcesSidebarCollapsed,
+      addSourceModalOpen: false,
+    }));
+    syncSummaryFromWorkspace(resetHydrated);
     showRecentPageUpdate({
       stage: 'sources',
       summary:
@@ -1128,18 +1149,18 @@ export default function App() {
       if (isStaleProjectResponse(reqEpoch, reqProjectId, res.workspace)) {
         return;
       }
-      setState((prev) => {
-        const hydrated = normalizeWorkspaceMessages(res.workspace, prev.seq);
-        syncSummaryFromWorkspace(hydrated);
-        return {
-          ...hydrated,
-          sourcesSidebarCollapsed: prev.sourcesSidebarCollapsed,
-          sourceFilterId: prev.sourceFilterId,
-          stage: 'sources',
-          highlightedSliceId:
-            res.slices[0]?.id ?? hydrated.highlightedSliceId ?? null,
-        };
-      });
+      curationReqSeqRef.current += 1;
+      const hydrated = normalizeWorkspaceMessages(res.workspace, state.seq);
+      setState((prev) => ({
+        ...hydrated,
+        seq: computeMonotonicSeq(prev.seq, hydrated.seq, hydrated.agentMessages),
+        sourcesSidebarCollapsed: prev.sourcesSidebarCollapsed,
+        sourceFilterId: prev.sourceFilterId,
+        stage: 'sources',
+        highlightedSliceId:
+          res.slices[0]?.id ?? hydrated.highlightedSliceId ?? null,
+      }));
+      syncSummaryFromWorkspace(hydrated);
       showRecentPageUpdate({
         stage: 'sources',
         summary:
@@ -1178,31 +1199,30 @@ export default function App() {
 
   const handleAddPresetSource = async (presetId: string) => {
     if (!backendConnected) {
-      setState((prev) => {
-        const next = addPresetSource(prev, presetId, {
-          stayOnStage: prev.stage === 'studio',
-        });
-        syncSummaryFromWorkspace(next);
-        return next;
+      const next = addPresetSource(state, presetId, {
+        stayOnStage: state.stage === 'studio',
       });
+      setState(next);
+      syncSummaryFromWorkspace(next);
       return;
     }
 
     const reqEpoch = projectEpochRef.current;
     const reqProjectId = activeProjectIdRef.current;
+    curationReqSeqRef.current += 1;
     const res = await ingestSourcePreset(reqProjectId, presetId);
     if (isStaleProjectResponse(reqEpoch, reqProjectId, res.workspace)) {
       return;
     }
-    setState((prev) => {
-      const hydrated = normalizeWorkspaceMessages(res.workspace, prev.seq);
-      syncSummaryFromWorkspace(hydrated);
-      return {
-        ...hydrated,
-        sourcesSidebarCollapsed: prev.sourcesSidebarCollapsed,
-        addSourceModalOpen: false,
-      };
-    });
+    curationReqSeqRef.current += 1;
+    const hydrated = normalizeWorkspaceMessages(res.workspace, state.seq);
+    setState((prev) => ({
+      ...hydrated,
+      seq: computeMonotonicSeq(prev.seq, hydrated.seq, hydrated.agentMessages),
+      sourcesSidebarCollapsed: prev.sourcesSidebarCollapsed,
+      addSourceModalOpen: false,
+    }));
+    syncSummaryFromWorkspace(hydrated);
   };
 
   const handleAddCustomNoteSource = async (
@@ -1219,14 +1239,27 @@ export default function App() {
     if (!backendConnected) {
       const res = addCustomNoteSource(state, title, modality, content);
       if (!res.error) {
-        setState(res.state);
-        syncSummaryFromWorkspace(res.state);
+        const resetLocal: StudioState = {
+          ...res.state,
+          sourceFilterId: null,
+          curateModalityFilter: null,
+          curateContentCategoryFilter: null,
+          curateSignalFilterId: null,
+          activeSliceTheme: 'all',
+          activeThemeSlug: 'all',
+          sources: res.state.sources.map((src) => ({ ...src, included: true })),
+          slices: res.state.slices.map((sl) => ({ ...sl, focused: true })),
+          stage: 'sources',
+        };
+        setState(resetLocal);
+        syncSummaryFromWorkspace(resetLocal);
       }
       return res.error;
     }
 
     const reqEpoch = projectEpochRef.current;
     const reqProjectId = activeProjectIdRef.current;
+    curationReqSeqRef.current += 1;
     try {
       const res = await createSourceNote(reqProjectId, {
         title: title.trim(),
@@ -1236,18 +1269,33 @@ export default function App() {
       if (isStaleProjectResponse(reqEpoch, reqProjectId, res.workspace)) {
         return null;
       }
-      setState((prev) => {
-        const hydrated = normalizeWorkspaceMessages(res.workspace, prev.seq);
-        syncSummaryFromWorkspace(hydrated);
-        return {
-          ...hydrated,
-          sourcesSidebarCollapsed: prev.sourcesSidebarCollapsed,
-          addSourceModalOpen: false,
-          stage: 'sources',
-          highlightedSliceId:
-            res.slices[0]?.id ?? hydrated.highlightedSliceId ?? null,
-        };
-      });
+      curationReqSeqRef.current += 1;
+      const hydratedBase = normalizeWorkspaceMessages(res.workspace, state.seq);
+      const resetHydrated: StudioState = {
+        ...hydratedBase,
+        sourceFilterId: null,
+        curateModalityFilter: null,
+        curateContentCategoryFilter: null,
+        curateSignalFilterId: null,
+        activeSliceTheme: 'all',
+        activeThemeSlug: 'all',
+        sources: hydratedBase.sources.map((src) => ({ ...src, included: true })),
+        slices: hydratedBase.slices.map((sl) => ({ ...sl, focused: true })),
+        stage: 'sources',
+        highlightedSliceId:
+          res.slices[0]?.id ?? hydratedBase.highlightedSliceId ?? null,
+      };
+      setState((prev) => ({
+        ...resetHydrated,
+        seq: computeMonotonicSeq(
+          prev.seq,
+          resetHydrated.seq,
+          resetHydrated.agentMessages,
+        ),
+        sourcesSidebarCollapsed: prev.sourcesSidebarCollapsed,
+        addSourceModalOpen: false,
+      }));
+      syncSummaryFromWorkspace(resetHydrated);
       showRecentPageUpdate({
         stage: 'sources',
         summary:
@@ -1273,6 +1321,79 @@ export default function App() {
         : locale === 'en'
           ? 'Failed to save note source.'
           : '保存文本素材失败。';
+    }
+  };
+
+  // --- Stage 03 Deterministic One-Click Knowledge Graph Build ---
+  const handleBuildKnowledgeGraph = async (
+    mode: 'full' | 'incremental' = 'full',
+  ) => {
+    if (buildingGraph) return;
+    if (!backendConnected) {
+      setBuildGraphError(
+        locale === 'en'
+          ? 'Backend server is not connected. Start the local server to build the knowledge graph.'
+          : '后端服务尚未连接，请启动本地服务后再构建知识图谱。',
+      );
+      return;
+    }
+
+    const reqEpoch = projectEpochRef.current;
+    const reqProjectId = activeProjectIdRef.current;
+    setBuildingGraph(true);
+    setBuildGraphError(null);
+    setBuildGraphNotice(null);
+
+    try {
+      const res = await buildKnowledgeGraph(reqProjectId, {
+        mode,
+        runEpistemicAudit: true,
+      });
+      if (isStaleProjectResponse(reqEpoch, reqProjectId, res.workspace)) {
+        return;
+      }
+      curationReqSeqRef.current += 1;
+      lensReqSeqRef.current += 1;
+      const hydrated = normalizeWorkspaceMessages(res.workspace, state.seq);
+      const studioWorkspace: StudioState = { ...hydrated, stage: 'studio' };
+      setState((prev) =>
+        mergeWorkspacePreservingUi(prev, res.workspace, 'studio'),
+      );
+      syncSummaryFromWorkspace(studioWorkspace);
+
+      const builtGraph = deriveKnowledgeGraph(studioWorkspace, true);
+      const summary =
+        locale === 'en'
+          ? `Built knowledge graph (${builtGraph.nodes.length} ${builtGraph.nodes.length === 1 ? 'entity' : 'entities'} · ${builtGraph.edges.length} ${builtGraph.edges.length === 1 ? 'relation' : 'relations'})`
+          : `知识图谱构建完成（${builtGraph.nodes.length} 个实体 · ${builtGraph.edges.length} 条关联）`;
+      if (res.partialSuccess && res.warnings && res.warnings.length > 0) {
+        setBuildGraphNotice(`${summary} · ${res.warnings[0]}`);
+      } else {
+        setBuildGraphNotice(summary);
+      }
+      showRecentPageUpdate({ stage: 'studio', summary });
+    } catch (err) {
+      if (isStaleProjectResponse(reqEpoch, reqProjectId)) {
+        return;
+      }
+      if (isModelNotConfiguredError(err)) {
+        handleRequireModelSetup({
+          requiredSlot: err.requiredSlot,
+          message: err.message,
+          modelStatus: err.modelStatus,
+        });
+      }
+      setBuildGraphError(
+        err instanceof Error
+          ? err.message
+          : locale === 'en'
+            ? 'Failed to build knowledge graph.'
+            : '构建知识图谱失败。',
+      );
+    } finally {
+      if (projectEpochRef.current === reqEpoch) {
+        setBuildingGraph(false);
+      }
     }
   };
 
@@ -1769,6 +1890,12 @@ export default function App() {
                   setState((prev) => ({ ...prev, graphCanvasFilter: next }))
                 }
                 onOpenGoogleDrive={() => setDriveModalOpen(true)}
+                onBuildKnowledgeGraph={(mode) =>
+                  void handleBuildKnowledgeGraph(mode)
+                }
+                buildingGraph={buildingGraph}
+                buildGraphError={buildGraphError}
+                buildGraphNotice={buildGraphNotice}
               />
             )}
           </main>

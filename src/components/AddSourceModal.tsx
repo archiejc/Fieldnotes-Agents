@@ -199,8 +199,8 @@ export function AddSourceModal({
           (err instanceof Error && err.message) ||
           anyErr?.message ||
           (isEn
-            ? `Configure the "${requiredSlot}" model slot in Sidekick before slicing multimodal files.`
-            : `请先在 Sidekick 中配置 "${requiredSlot}" 模型槽位，再对多模态文件进行切片解析。`);
+            ? `Model slot "${requiredSlot}" needs an active host CLI or provider binding for this action.`
+            : `此操作需要为 "${requiredSlot}" 模型槽位绑定本机 CLI 或模型接口。`);
         const modelStatus = isModelNotConfiguredError(err)
           ? err.modelStatus
           : anyErr?.modelStatus;
@@ -469,6 +469,21 @@ export function AddSourceModal({
                   </p>
                 </div>
               )}
+            </div>
+
+            <div
+              data-testid="local-parser-zero-key-badge"
+              className="rounded-xl border border-[var(--border)] bg-[var(--subtle)]/60 px-3 py-2 flex items-center gap-2 text-[11.5px] text-[var(--ink-secondary)]"
+            >
+              <span
+                aria-hidden="true"
+                className="w-1.5 h-1.5 rounded-full bg-[#34C759] shrink-0"
+              />
+              <span>
+                {isEn
+                  ? 'Local parsing · Zero paid API keys required (PP-StructureV3 Docker or built-in local layout parser)'
+                  : '本地解析 · 无需付费 API Key（PP-StructureV3 Docker 或内置本地版面解析器）'}
+              </span>
             </div>
 
             <div>

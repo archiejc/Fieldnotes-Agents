@@ -1,5 +1,6 @@
 import type {
   AgentActionChip,
+  CliHarnessProviderKind,
   PageUpdateNotice,
   ProviderKind,
   StageId,
@@ -11,6 +12,157 @@ import { startLoopbackMcpBridge, type LoopbackMcpHandle } from '../mcp/mcpLoopba
 import type { ManageableModelRouter } from '../providers/modelRouter';
 import type { SkillRegistry } from '../skills/registry';
 import type { BlobStorageAdapter } from '../storage/blobStorage';
+
+export const CLI_HARNESS_RUNTIME_LABELS: Readonly<
+  Record<CliHarnessProviderKind, string>
+> = {
+  antigravity_acp: 'antigravity-acp',
+  codex_cli: 'codex-cli',
+  claude_cli: 'claude-cli',
+  gemini_cli: 'gemini-cli',
+  pi_cli: 'pi-cli',
+};
+
+export function isCliHarnessProviderKind(
+  kind: ProviderKind | null | undefined,
+): kind is CliHarnessProviderKind {
+  return (
+    kind === 'antigravity_acp' ||
+    kind === 'codex_cli' ||
+    kind === 'claude_cli' ||
+    kind === 'gemini_cli' ||
+    kind === 'pi_cli'
+  );
+}
+
+/**
+ * Detects English & Chinese Stage 03 (or cross-stage) Knowledge Graph build / extract /
+ * rebuild / populate requests so Sidekick deterministically invokes `kg-extractor-resolver`
+ * (preceded by `ontology-architect` if cold-start) instead of misrouting to `curation-scoper`
+ * or read-only `epistemic-auditor`.
+ */
+export function detectStage03KgBuildIntent(
+  prompt: string,
+  stage: StageId = 'studio',
+  workspace?: Pick<
+    StudioState,
+    | 'ontologyColdStart'
+    | 'entityTypes'
+    | 'relationTypes'
+    | 'canonicalNodes'
+    | 'relations'
+  > | null,
+): boolean {
+  const head = (prompt || '').trim().slice(0, 600);
+  if (!head || /^请问/.test(head)) {
+    return false;
+  }
+
+  // Reject negations ("do not build ... yet", "先不要构建知识图谱", "暂不建图")
+  if (
+    /\b(?:do\s+not|don['\u2019]?t|does\s+not|did\s+not|can\s*not|can['\u2019]t|should\s+not|shouldn['\u2019]?t|would\s+not|will\s+not|won['\u2019]t|must\s+not|never|not\s+yet|no\s+need\s+to)\b|不要|不用|不必|先别|请勿|切勿|暂不/i.test(
+      head,
+    )
+  ) {
+    return false;
+  }
+
+  // Reject wh-interrogative & analytical diagnostic questions
+  if (
+    /\b(?:what|why|how|where|which|who|when|whether)\b|\b(?:verify|confirm|see|determine|check)\s+if\b|什么|哪些|哪个|哪儿|哪里|谁|多少|为什么|怎么|如何|是否|有没有|是不是|存不存在/i.test(
+      head,
+    )
+  ) {
+    return false;
+  }
+
+  // Reject single-edge governance ("build/create/add an edge between X and Y", "在...之间添加关系")
+  if (
+    /\b(?:add|create|build|connect)\b[\s\S]{0,36}\b(?:edge|link|relation|triple)\b[\s\S]{0,40}\b(?:between|from|to)\b/i.test(
+      head,
+    ) ||
+    /(?:之间|从[^\n，,。！？]{1,24}到)[^\n。！？]{0,20}(?:添加|新增|建立|创建)(?:关系|连线|边|三元组)/.test(
+      head,
+    )
+  ) {
+    return false;
+  }
+
+  // Reject deliverable synthesis ("build research framework", "generate contradictions report", "生成研究框架")
+  if (
+    /\b(?:research\s+framework|analytical\s+framework|design\s+brief|intervention\s+brief|action\s+brief|contradictions?\s+(?:report|brief|summary)|tensions?\s+(?:report|brief|summary)|chronological\s+timeline|event\s+timeline|field\s+memo|synthesis\s+memo|deliverables?)\b|研究框架|分析框架|设计简报|干预简报|矛盾报告|张力报告|事件时间线|时序梳理|研究备忘录|交付物|综述/i.test(
+      head,
+    )
+  ) {
+    return false;
+  }
+
+  // Reject pure epistemic audit commands ("run epistemic audit on the graph", "对图谱进行认识论审计")
+  if (
+    /\b(?:epistemic\s+audit|evidence\s+audit|audit\s+(?:the\s+|our\s+|this\s+|current\s+)?(?:knowledge\s+)?graph)\b|认识论审计|证据审计|图谱审计/i.test(
+      head,
+    ) &&
+    !/\b(?:build|rebuild|extract|re-extract|populate|construct)\b|构建|重建|重新建图|提取|抽取|填充/i.test(
+      head,
+    )
+  ) {
+    return false;
+  }
+
+  // Strip leading English prepositional/lens scopes and polite command wrappers
+  const strippedEn = head
+    .replace(
+      /^(?:(?:under|in|on|within|using|with|from|across|based\s+on)\s+[^,\n.!?]{1,64},\s*)+/i,
+      '',
+    )
+    .replace(
+      /^(?:(?:please|kindly|now|just|ok|okay|so|go\s+ahead\s+and|let['\u2019]?s|let\s+us|(?:can|could|would|will)\s+you(?:\s+please)?|help\s+(?:me|us)(?:\s+to)?|i\s+(?:want|need|would\s+like)(?:\s+you)?\s+to)\s*,?\s*)+/i,
+      '',
+    )
+    .trim();
+
+  const matchesEn =
+    /^(?:one[-\s]?click\s+)?(?:re[-\s]?build|re[-\s]?extract|re[-\s]?generate|build|extract|generate|construct|populate|refresh)\b[^\n.!?]{0,64}\b(?:knowledge\s+graph|kg\b|(?:(?:the|our|this|current|project|full|entire|stage\s*0?3)\s+){0,2}graph\b(?!\s+(?:filter|highlight|deliverable|report|brief|memo)\b)|(?:(?:all|the|canonical|grounded|observed)\s+){0,2}(?:entities|nodes)\s*(?:,|&|\band\b|\bwith\b|\bplus\b)\s*(?:(?:all|the|observed|directed|canonical)\s+){0,2}(?:relations|relationships|edges|triples|links))\b/i.test(
+      strippedEn,
+    ) ||
+    /^(?:start|run|execute|trigger)\s+(?:(?:an?|the|one[-\s]?click|full)\s+){0,3}(?:knowledge\s+graph|kg|graph)\s+(?:build|building|extraction|generation|reconstruction)\b/i.test(
+      strippedEn,
+    ) ||
+    (stage === 'studio' &&
+      (workspace?.canonicalNodes?.length ?? 0) === 0 &&
+      /^(?:one[-\s]?click\s+)?(?:extract|populate)\s+(?:(?:all|the|canonical|grounded)\s+){0,2}(?:entities|nodes|triples)\b/i.test(
+        strippedEn,
+      ));
+
+  if (matchesEn) {
+    return true;
+  }
+
+  // Strip leading Chinese polite / scope / source-slice preambles
+  const strippedZh = head
+    .replace(
+      /^(?:(?:在|从|基于|根据|结合|使用|利用|用|通过|针对)[^\n，,。！？]{1,40}?(?:(?:视角|透镜|课题|项目|工作区|阶段|切片|线索|材料|文献|论文|数据源)(?:下|中|里|内|上)?\s*[，,]?\s*|[，,]\s*))+/,
+      '',
+    )
+    .replace(
+      /^(?:(?:请(?!问)(?:你|您)?|麻烦(?:你|您)?|劳驾|能否|可否|可以|能不能|可不可以|你能|您能|你可以|您可以|能够|能|帮忙|帮我们|帮我|替我们|替我|给我们|给我|现在|先|直接|马上|立即|立刻)\s*[，,]?\s*)+/,
+      '',
+    )
+    .trim();
+
+  const matchesZh =
+    /^(?:一键\s*)?(?:(?:开始|立即|直接|自动)\s*)?(?:重新|再次)?\s*(?:建图)(?=$|[。！？.!?\s]|吗|吧)/.test(
+      strippedZh,
+    ) ||
+    /^(?:一键\s*)?(?:(?:开始|立即|直接|自动)\s*)?(?:重新|再次)?\s*(?:构建|提取|抽取|生成|建立|搭建|填充|重建|刷新)[^\n。！？]{0,32}(?:知识图谱|图谱|(?:规范)?(?:实体|节点)(?:与|和|及|以及|、)(?:观测)?(?:关系|连线|三元组))/.test(
+      strippedZh,
+    ) ||
+    /^(?:把|将)[^\n。！？]{0,24}(?:知识图谱|图谱)\s*(?:一键\s*)?(?:重新\s*)?(?:构建|建立|搭建|提取|抽取|生成|填充|重建)/.test(
+      strippedZh,
+    );
+
+  return matchesZh;
+}
 
 export interface RunAutonomousAgentParams {
   db: AppDatabase;
@@ -48,11 +200,12 @@ export interface AutonomousAgentOutcome {
   toolCallCount: number;
 }
 
-function buildAgentSystemPrompt(
+export function buildAgentSystemPrompt(
   skillRegistry: SkillRegistry,
   initialWorkspace: StudioState,
   stage: StageId,
   selectedGraphItemId: string | null,
+  currentPrompt?: string,
 ): string {
   const skillDescriptions = skillRegistry
     .listSkillMetadata()
@@ -63,6 +216,13 @@ function buildAgentSystemPrompt(
   const lensNames = (initialWorkspace.lenses ?? [])
     .map((l) => `${l.name} (${l.slug ?? l.id})`)
     .join(', ');
+  const isKgBuildRequest = currentPrompt
+    ? detectStage03KgBuildIntent(currentPrompt, stage, initialWorkspace)
+    : false;
+  const needsColdStart =
+    initialWorkspace.ontologyColdStart ||
+    initialWorkspace.entityTypes.length === 0 ||
+    initialWorkspace.relationTypes.length === 0;
 
   return [
     'You are **FieldNotes Sidekick**, an autonomous multimodal qualitative-to-structured research agent.',
@@ -83,7 +243,16 @@ function buildAgentSystemPrompt(
     'Users never configure or name skills manually—they simply inspect 01 / 02 / 03 results and chat naturally with you. Automatically dispatch skills based on their active stage and intent:',
     `- Stage 01 (\`sources\`${stage === 'sources' ? ' — CURRENT' : ''}): Prefer \`run_curation_scoper\` for filtering/scoping clues (by data type: text, figures/images, tables, formulas, themes, signals, or semantic search). If the user asks from Stage 01 to build the ontology or extract the knowledge graph, execute \`run_ontology_architect\` -> \`run_kg_extractor_resolver\` -> \`run_epistemic_auditor\` directly—NEVER tell them to manually open Stage 02 or Stage 03 first.`,
     `- Stage 02 (\`ontology\`${stage === 'ontology' ? ' — CURRENT' : ''}): Prefer \`run_ontology_architect\` (cold-start 3-lens induction or incremental entity/relation dimension evolution) and automatically chain \`run_kg_extractor_resolver\` -> \`run_epistemic_auditor\` so downstream graph results stay synchronized.`,
-    `- Stage 03 (\`studio\`${stage === 'studio' ? ' — CURRENT' : ''}): Prefer \`run_kg_extractor_resolver\`, \`run_epistemic_auditor\`, \`run_graph_curator\`, and \`run_grounded_synthesizer\`. If the project is still in ontology cold-start (\`ontologyColdStart=true\`) when the user asks to build/analyze the graph, run \`run_ontology_architect\` -> \`run_kg_extractor_resolver\` -> \`run_epistemic_auditor\` automatically so they immediately see the populated graph.`,
+    `- Stage 03 (\`studio\`${stage === 'studio' ? ' — CURRENT' : ''}): Prefer \`run_kg_extractor_resolver\`, \`run_epistemic_auditor\`, \`run_graph_curator\`, and \`run_grounded_synthesizer\`. On ANY Knowledge Graph build / extract / rebuild / populate request (e.g., "build knowledge graph", "extract entities and relations", "rebuild graph", "构建知识图谱", "一键构建知识图谱", "生成知识图谱", "提取图谱", "重新建图"), MUST invoke \`run_kg_extractor_resolver\` (preceded by \`run_ontology_architect\` with \`mode="induce_lenses"\` when \`ontologyColdStart=true\` or 0 entity/relation types exist) and then chain \`run_epistemic_auditor\` — NEVER misroute KG build requests to \`run_curation_scoper\` or to read-only \`run_epistemic_auditor\`.`,
+    ...(isKgBuildRequest
+      ? [
+          '',
+          '### Active Turn Routing Override (KG Build Intent Detected)',
+          needsColdStart
+            ? '- The user explicitly requested building/extracting the Knowledge Graph while ontology is in cold-start. Execute `run_ontology_architect` (`mode="induce_lenses"`) -> `run_kg_extractor_resolver` (`mode="full"`) -> `run_epistemic_auditor` (`readOnly=false`). Do NOT call `run_curation_scoper`.'
+            : '- The user explicitly requested building/extracting the Knowledge Graph. Execute `run_kg_extractor_resolver` (`mode="full"`) -> `run_epistemic_auditor` (`readOnly=false`). Do NOT call `run_curation_scoper` or stop after read-only `run_epistemic_auditor`.',
+        ]
+      : []),
     '',
     '### Agent Operating Rules',
     '1. Read-Only Discussion vs Action Execution:',
@@ -147,7 +316,7 @@ export async function runAutonomousAgentTurn(
     },
   });
 
-  // Probe which provider will run this agent turn so CLI harnesses get an MCP bridge
+  // Probe which provider will run this agent turn so all 5 CLI harnesses get an MCP bridge
   const deepKind = await modelRouter.getSlotProviderKind('deep_reasoning');
   const activeKind =
     deepKind ?? (await modelRouter.getSlotProviderKind('fast_extract'));
@@ -165,12 +334,9 @@ export async function runAutonomousAgentTurn(
     };
   }
 
-  const runtimeLabel =
-    activeKind === 'antigravity_acp'
-      ? 'antigravity-acp'
-      : activeKind === 'codex_cli'
-        ? 'codex-cli'
-        : 'agent-harness';
+  const runtimeLabel = isCliHarnessProviderKind(activeKind)
+    ? CLI_HARNESS_RUNTIME_LABELS[activeKind]
+    : 'agent-harness';
 
   emitStepPlan(
     isZh
@@ -192,7 +358,7 @@ export async function runAutonomousAgentTurn(
   );
 
   let mcpBridge: LoopbackMcpHandle | null = null;
-  if (activeKind === 'antigravity_acp' || activeKind === 'codex_cli') {
+  if (isCliHarnessProviderKind(activeKind)) {
     mcpBridge = await startLoopbackMcpBridge(dispatcher);
   }
 
@@ -202,6 +368,7 @@ export async function runAutonomousAgentTurn(
       initialWorkspace,
       stage,
       selectedGraphItemId,
+      prompt,
     );
     const userPrompt = buildConversationContextPrompt(initialWorkspace, prompt);
 

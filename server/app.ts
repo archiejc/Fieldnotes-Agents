@@ -37,9 +37,11 @@ import {
   InvalidSlotBindingError,
   type ManageableModelRouter,
 } from './providers/modelRouter';
+import { getPPStructureServiceStatus } from './parsers/ppStructureV3Parser';
 import { createArtifactsRouter } from './routes/artifacts';
 import { createModelsRouter } from './routes/models';
 import { createOntologyAndGraphRouter } from './routes/ontologyAndGraph';
+import { createParsersRouter } from './routes/parsers';
 import { createProjectsRouter, HttpRequestError } from './routes/projects';
 import { createSidekickRouter } from './routes/sidekick';
 import { createSourcesRouter } from './routes/sources';
@@ -94,8 +96,13 @@ export interface CreateAppOptions {
   masterKey?: string | Buffer;
   codexPath?: string;
   agyPath?: string;
+  piPath?: string;
+  geminiCliPath?: string;
+  claudePath?: string;
   scratchDir?: string;
   enableEnvFallback?: boolean;
+  enableCliAutoDetect?: boolean;
+  enableLocalEmbeddingFallback?: boolean;
   seedOnBoot?: boolean;
   enableFrontend?: boolean;
   httpServer?: HttpServer;
@@ -358,6 +365,16 @@ export async function createApp(
   let modelRouter: ManageableModelRouter;
   let viteServer: ViteDevServer | null = null;
 
+  const managedCliBinDir = path.join(baseDataDir, 'cli-bin', 'node_modules', '.bin');
+  const baseEnvPath = env.PATH || process.env.PATH || '';
+  const routerEnv: Record<string, string | undefined> = {
+    ...env,
+    PATH: baseEnvPath
+      ? `${managedCliBinDir}${path.delimiter}${baseEnvPath}`
+      : managedCliBinDir,
+  };
+  const getParserStatus = () => getPPStructureServiceStatus(routerEnv);
+
   try {
     const seed = options.seedOnBoot === false ? null : await seedCase04IfEmpty(dbCtx.db);
 
@@ -393,24 +410,21 @@ export async function createApp(
         keyPrefix: env.S3_KEY_PREFIX?.trim() || 'blobs/',
       });
 
-    const managedCliBinDir = path.join(baseDataDir, 'cli-bin', 'node_modules', '.bin');
-    const baseEnvPath = env.PATH || process.env.PATH || '';
-    const routerEnv: Record<string, string | undefined> = {
-      ...env,
-      PATH: baseEnvPath
-        ? `${managedCliBinDir}${path.delimiter}${baseEnvPath}`
-        : managedCliBinDir,
-    };
-
     modelRouter = createModelRouter({
       db: dbCtx.db,
       secretKeyPath,
       masterKey: options.masterKey,
       codexPath: options.codexPath ?? env.FIELDNOTES_CODEX_PATH?.trim(),
       agyPath: options.agyPath ?? env.FIELDNOTES_AGY_PATH?.trim(),
+      piPath: options.piPath ?? env.FIELDNOTES_PI_PATH?.trim(),
+      geminiCliPath: options.geminiCliPath ?? env.FIELDNOTES_GEMINI_CLI_PATH?.trim(),
+      claudePath: options.claudePath ?? env.FIELDNOTES_CLAUDE_PATH?.trim(),
       scratchDir,
       env: routerEnv,
       enableEnvFallback: options.enableEnvFallback,
+      enableCliAutoDetect: options.enableCliAutoDetect,
+      enableLocalEmbeddingFallback: options.enableLocalEmbeddingFallback,
+      getParserStatus,
     });
   } catch (err) {
     await dbCtx.close().catch(() => {});
@@ -542,8 +556,16 @@ export async function createApp(
       skillRegistry,
     }),
   );
-  apiRouter.use(createModelsRouter({ modelRouter }));
-  apiRouter.use(createOntologyAndGraphRouter({ db: dbCtx.db }));
+  apiRouter.use(createModelsRouter({ modelRouter, getParserStatus }));
+  apiRouter.use(createParsersRouter({ env: routerEnv, getStatus: getParserStatus }));
+  apiRouter.use(
+    createOntologyAndGraphRouter({
+      db: dbCtx.db,
+      blobStorage,
+      modelRouter,
+      skillRegistry,
+    }),
+  );
   apiRouter.use(createArtifactsRouter({ db: dbCtx.db }));
   const eventBus = createWorkspaceEventBus();
   const hostSetupService = createHostSetupService({

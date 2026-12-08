@@ -435,33 +435,44 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
     }
   });
 
-  it('3. Sources upload (428 unconfigured, 400/413/415 validation, PDF/WAV/PNG/MP4 + UTF-8 CJK + zero-LLM note, presets, and deterministic curation patch)', async () => {
+  it('3. Sources upload (zero-key local binary PDF, 400/413/415 validation, PDF/WAV/PNG/MP4 + UTF-8 CJK + zero-LLM note, presets, and deterministic curation patch)', async () => {
     const srv = await bootTestServer();
     try {
-      // 3a. Binary PDF upload on unconfigured server returns HTTP 428 with 0 orphan blobs or DB sources
+      // 3a. Binary PDF upload with ZERO paid API keys succeeds locally via built-in/Docker parser & keeps Curate-First 0-row invariant!
+      const zeroKeyProjRes = await fetch(`${srv.origin}/api/projects`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Zero-Key Local Binary Study' }),
+      });
+      assert.equal(zeroKeyProjRes.status, 201);
+      const zeroKeyProjId = ((await zeroKeyProjRes.json()) as CreateProjectResponse)
+        .project.id;
+
       const pdfBuf = buildValidPdfBuffer();
-      const formUnconf = new FormData();
-      formUnconf.append(
+      const formZeroKey = new FormData();
+      formZeroKey.append(
         'file',
         toBlob(pdfBuf, 'application/pdf'),
         'audit.pdf',
       );
-      const res428 = await fetch(
-        `${srv.origin}/api/projects/${CASE_04_PROJECT_ID}/sources/upload`,
-        { method: 'POST', body: formUnconf },
+      const resZeroKey = await fetch(
+        `${srv.origin}/api/projects/${zeroKeyProjId}/sources/upload`,
+        { method: 'POST', body: formZeroKey },
       );
-      assert.equal(res428.status, 428);
-      const body428 = (await res428.json()) as ModelNotConfiguredHttpError;
-      assert.equal(body428.errorCode, 'MODEL_NOT_CONFIGURED');
-      assert.equal(body428.requiredSlot, 'multimodal_ingest');
-      assert.equal(body428.modelStatus.allSlotsConfigured, false);
+      assert.equal(resZeroKey.status, 200);
+      const bodyZeroKey = (await resZeroKey.json()) as UploadSourceResponse;
+      assert.equal(bodyZeroKey.source.modality, 'document');
+      assert.equal(bodyZeroKey.source.hasBlob, true);
+      assert.ok(bodyZeroKey.slices.length >= 1);
+      assert.equal(bodyZeroKey.workspace.ontologyColdStart, true);
+      assert.equal(bodyZeroKey.workspace.canonicalNodes?.length ?? 0, 0);
 
-      const wsAfter428Res = await fetch(
+      const wsCase04CheckRes = await fetch(
         `${srv.origin}/api/projects/${CASE_04_PROJECT_ID}/workspace`,
       );
-      const wsAfter428 = ((await wsAfter428Res.json()) as WorkspaceResponse)
+      const wsCase04Check = ((await wsCase04CheckRes.json()) as WorkspaceResponse)
         .workspace;
-      assert.equal(wsAfter428.sources.length, 5);
+      assert.equal(wsCase04Check.sources.length, 5);
 
       // 3b. Zero-LLM Note ingestion & .md upload succeed even with 0 configured LLM slots!
       const createProjRes = await fetch(`${srv.origin}/api/projects`, {

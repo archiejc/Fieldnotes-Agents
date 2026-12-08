@@ -4,11 +4,11 @@ import type {
   AnchorBBoxJson,
   AnchorStructuredPayloadJson,
 } from '../../src/domain/apiTypes';
+import { type ModelRouterInterface } from '../skills/types';
 import {
-  ModelNotConfiguredError,
-  type ModelRouterInterface,
-} from '../skills/types';
-import { PPStructureV3DocumentParser } from './ppStructureV3Parser';
+  PPStructureV3DocumentParser,
+  tryRemotePaddleXPStructureV3,
+} from './ppStructureV3Parser';
 
 export { PPStructureV3DocumentParser };
 
@@ -51,6 +51,7 @@ export interface ModalityParseResult {
   parserId: string;
   providerId: string | null;
   modelId: string | null;
+  provenance?: 'pp_structure_v3_docker' | 'builtin_local' | 'hybrid_vlm' | string;
 }
 
 export interface ModalityParserContext {
@@ -560,24 +561,223 @@ export class GeminiNativeModalityParser implements ModalityParserAdapter {
     ctx: ModalityParserContext,
   ): Promise<ModalityParseResult> {
     const modality = inferSourceModality(input.mimeType, input.filename, input.modality);
-    const configured = await ctx.modelRouter.isSlotConfigured('multimodal_ingest');
-    if (!configured) {
-      throw new ModelNotConfiguredError(
-        'multimodal_ingest',
-        `Capability slot "multimodal_ingest" must be configured before parsing binary ${modality} media ("${input.filename}").`,
-      );
-    }
-
     if (!input.buffer || input.buffer.byteLength === 0) {
       throw new Error(`Binary buffer is required to parse "${input.filename}".`);
     }
-
-    ctx.emitStep?.(`Running native multimodal parser on ${modality} "${input.filename}"…`);
 
     const audioMetrics =
       modality === 'audio' ? computeAudioWaveformBars(input.buffer, 24) : null;
     const measuredDuration =
       modality === 'video' ? readMp4Duration(input.buffer) : audioMetrics?.durationSec ?? null;
+    const todayStr = input.dateRecorded?.trim() || new Date().toISOString().slice(0, 10);
+
+    const configured = await ctx.modelRouter.isSlotConfigured('multimodal_ingest');
+    if (!configured) {
+      // Zero-API-key path: run local Docker PP-StructureV3 on images if healthy,
+      // or emit authentic local signal/frame anchors (`builtin_local`) without throwing.
+      if (modality === 'image') {
+        const remoteImg = await tryRemotePaddleXPStructureV3(
+          { ...input, modality: 'image' },
+          ctx,
+        );
+        if (remoteImg && remoteImg.blocks.length > 0) {
+          const anchors: ParsedAnchorDraft[] = remoteImg.blocks.map((blk, idx) => {
+            const idx1 = idx + 1;
+            const bboxJson = blk.bbox ?? { x: 0, y: 0, w: 100, h: 100 };
+            const structured: AnchorStructuredPayloadJson = {
+              ...(blk.structuredPayload ?? {}),
+              parserProvenance: 'pp_structure_v3_docker',
+            };
+            return {
+              id: `${input.sourceId}-anc-${String(idx1).padStart(2, '0')}`,
+              anchorKind: 'image_region',
+              pageNo: null,
+              locator: `Box #${idx1} · ${blk.locator || `Region ${idx1}`}`,
+              startSec: null,
+              endSec: null,
+              bboxJson,
+              speaker: null,
+              rawText: blk.rawText || input.title,
+              structuredPayloadJson: structured,
+              sortOrder: idx,
+            };
+          });
+          return {
+            modality: 'image',
+            mimeType: input.mimeType || 'image/png',
+            summary: anchors[0]?.rawText.slice(0, 220) || `${input.title} (${anchors.length} regions)`,
+            meta: `IMAGE · PP-StructureV3 (Docker) · ${anchors.length} regions`,
+            dateRecorded: todayStr,
+            durationSec: null,
+            waveform: null,
+            anchors,
+            parserId: 'pp-structure-v3',
+            providerId: null,
+            modelId: null,
+            provenance: 'pp_structure_v3_docker',
+          };
+        }
+
+        const rawText = `Image "${input.title || input.filename}" (${Math.max(1, Math.round(input.buffer.byteLength / 1024))} KB) — full-frame visual evidence anchor.`;
+        return {
+          modality: 'image',
+          mimeType: input.mimeType || 'image/png',
+          summary: rawText,
+          meta: 'IMAGE · Local Full-Frame Anchor',
+          dateRecorded: todayStr,
+          durationSec: null,
+          waveform: null,
+          anchors: [
+            {
+              id: `${input.sourceId}-anc-01`,
+              anchorKind: 'image_region',
+              pageNo: null,
+              locator: 'Box #1 · Full Frame',
+              startSec: null,
+              endSec: null,
+              bboxJson: { x: 0, y: 0, w: 100, h: 100 },
+              speaker: null,
+              rawText,
+              structuredPayloadJson: { parserProvenance: 'builtin_local' },
+              sortOrder: 0,
+            },
+          ],
+          parserId: this.id,
+          providerId: null,
+          modelId: null,
+          provenance: 'builtin_local',
+        };
+      }
+
+      if (modality === 'audio') {
+        const waveformBars = audioMetrics?.waveformBars ?? new Array<number>(24).fill(18);
+        const durationSec = measuredDuration;
+        const locator =
+          durationSec !== null && durationSec > 0
+            ? formatTimeRangeLocator(0, durationSec)
+            : 'Section 01';
+        const durLabel = durationSec !== null ? `${durationSec.toFixed(1)}s` : 'audio clip';
+        const rawText = `Audio recording "${input.title || input.filename}" (${durLabel}) — waveform extracted locally.`;
+        return {
+          modality: 'audio',
+          mimeType: input.mimeType || 'audio/wav',
+          summary: rawText,
+          meta: `AUDIO · ${durLabel} · Local Waveform`,
+          dateRecorded: todayStr,
+          durationSec,
+          waveform: waveformBars,
+          anchors: [
+            {
+              id: `${input.sourceId}-anc-01`,
+              anchorKind: 'audio_segment',
+              pageNo: null,
+              locator,
+              startSec: 0,
+              endSec: durationSec !== null && durationSec > 0 ? durationSec : null,
+              bboxJson: null,
+              speaker: null,
+              rawText,
+              structuredPayloadJson: {
+                waveformBars,
+                parserProvenance: 'builtin_local',
+              },
+              sortOrder: 0,
+            },
+          ],
+          parserId: this.id,
+          providerId: null,
+          modelId: null,
+          provenance: 'builtin_local',
+        };
+      }
+
+      if (modality === 'video') {
+        const durationSec = measuredDuration;
+        const durLabel = durationSec !== null ? `${durationSec.toFixed(1)}s` : 'video clip';
+        const rawText = `Video recording "${input.title || input.filename}" (${durLabel}) — opening keyframe indexed locally.`;
+        const anchors: ParsedAnchorDraft[] = [
+          {
+            id: `${input.sourceId}-anc-01`,
+            anchorKind: 'video_keyframe',
+            pageNo: null,
+            locator: '00:00 · Keyframe 1',
+            startSec: 0,
+            endSec: null,
+            bboxJson: null,
+            speaker: null,
+            rawText,
+            structuredPayloadJson: {
+              scene: 'opening-frame',
+              parserProvenance: 'builtin_local',
+            },
+            sortOrder: 0,
+          },
+        ];
+        if (durationSec !== null && durationSec > 0) {
+          anchors.push({
+            id: `${input.sourceId}-anc-02`,
+            anchorKind: 'audio_segment',
+            pageNo: null,
+            locator: formatTimeRangeLocator(0, durationSec),
+            startSec: 0,
+            endSec: durationSec,
+            bboxJson: null,
+            speaker: null,
+            rawText: `Full timeline segment (${formatTimeRangeLocator(0, durationSec)}) of "${input.title || input.filename}".`,
+            structuredPayloadJson: {
+              parserProvenance: 'builtin_local',
+            },
+            sortOrder: 1,
+          });
+        }
+        return {
+          modality: 'video',
+          mimeType: input.mimeType || 'video/mp4',
+          summary: rawText,
+          meta: `VIDEO · ${durLabel} · Local Keyframe`,
+          dateRecorded: todayStr,
+          durationSec,
+          waveform: null,
+          anchors,
+          parserId: this.id,
+          providerId: null,
+          modelId: null,
+          provenance: 'builtin_local',
+        };
+      }
+
+      const rawText = `Document "${input.title || input.filename}" (${Math.max(1, Math.round(input.buffer.byteLength / 1024))} KB) — local fallback anchor.`;
+      return {
+        modality: 'document',
+        mimeType: input.mimeType || 'application/pdf',
+        summary: rawText,
+        meta: 'DOCUMENT · Local Fallback Anchor',
+        dateRecorded: todayStr,
+        durationSec: null,
+        waveform: null,
+        anchors: [
+          {
+            id: `${input.sourceId}-anc-01`,
+            anchorKind: 'paragraph',
+            pageNo: 1,
+            locator: 'Page 1 · Document Overview',
+            startSec: null,
+            endSec: null,
+            bboxJson: { x: 5, y: 5, w: 90, h: 90 },
+            speaker: null,
+            rawText,
+            structuredPayloadJson: { parserProvenance: 'builtin_local' },
+            sortOrder: 0,
+          },
+        ],
+        parserId: this.id,
+        providerId: null,
+        modelId: null,
+        provenance: 'builtin_local',
+      };
+    }
+
+    ctx.emitStep?.(`Running native multimodal parser on ${modality} "${input.filename}"…`);
 
     const systemInstruction = [
       'You are the FieldNotes Native Multimodal Layout & Signal Parser (`PP-Structure`-compatible anchor extractor).',
@@ -734,7 +934,8 @@ export class GeminiNativeModalityParser implements ModalityParserAdapter {
       }
     }
 
-    const todayStr = input.dateRecorded?.trim() || payload.dateRecorded?.trim() || new Date().toISOString().slice(0, 10);
+    const resolvedDateStr =
+      input.dateRecorded?.trim() || payload.dateRecorded?.trim() || todayStr;
 
     return {
       modality,
@@ -743,13 +944,14 @@ export class GeminiNativeModalityParser implements ModalityParserAdapter {
       meta:
         payload.meta.trim() ||
         `${modality.toUpperCase()} · ${anchors.length} anchors`,
-      dateRecorded: todayStr,
+      dateRecorded: resolvedDateStr,
       durationSec: resolvedDurationSec,
       waveform: modality === 'audio' ? (audioMetrics?.waveformBars ?? null) : null,
       anchors,
       parserId: this.id,
       providerId: generated.providerId,
       modelId: generated.modelId,
+      provenance: 'hybrid_vlm',
     };
   }
 }
@@ -1043,6 +1245,7 @@ export class DeterministicTextParser implements ModalityParserAdapter {
       parserId: this.id,
       providerId: null,
       modelId: null,
+      provenance: 'builtin_local',
     };
   }
 }
