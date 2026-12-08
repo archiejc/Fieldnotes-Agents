@@ -657,9 +657,9 @@ test('1. Stratified round-robin sampling, modality rotation, manifest & adaptive
       assert.match(manifestLines[i]!, /text=\d+, table=\d+, formula=\d+, figure=\d+/);
     }
 
-    // 1e. partitionBalancedKgBatches builds <= 10 cross-source interleaved batches (~28-36 slices/batch) for 243 slices
+    // 1e. partitionBalancedKgBatches builds ~31 cross-source interleaved batches (7-8 slices/batch) for 243 slices
     const batches = partitionBalancedKgBatches(slices, { sources, anchorsById });
-    assert.ok(batches.length <= 10, `Expected <= 10 batches for 243 slices, got ${batches.length}`);
+    assert.equal(batches.length, 31, `Expected 31 batches (~8 slices/batch) for 243 slices, got ${batches.length}`);
     assert.equal(batches.reduce((acc, b) => acc + b.length, 0), 243);
     const allBatchedIds = new Set(batches.flatMap((b) => b.map((s) => s.id)));
     assert.equal(allBatchedIds.size, 243);
@@ -667,8 +667,8 @@ test('1. Stratified round-robin sampling, modality rotation, manifest & adaptive
     for (let bIdx = 0; bIdx < batches.length; bIdx++) {
       const b = batches[bIdx]!;
       assert.ok(
-        b.length >= 28 && b.length <= 36,
-        `Batch ${bIdx + 1} size ${b.length} should be in [28, 36]`,
+        b.length >= 6 && b.length <= 8,
+        `Batch ${bIdx + 1} size ${b.length} should be in [6, 8]`,
       );
       const distinctSourcesInBatch = new Set(b.map((s) => s.sourceId));
       assert.equal(
@@ -677,6 +677,16 @@ test('1. Stratified round-robin sampling, modality rotation, manifest & adaptive
         `Batch ${bIdx + 1} must interleave slices across all 6 papers`,
       );
     }
+
+    // Explicit maxBatches + maxBatchSize still works when caller opts in
+    const cappedBatches = partitionBalancedKgBatches(slices, {
+      sources,
+      anchorsById,
+      maxBatches: 10,
+      maxBatchSize: 36,
+    });
+    assert.ok(cappedBatches.length <= 10);
+    assert.equal(cappedBatches.reduce((acc, b) => acc + b.length, 0), 243);
   } finally {
     await dbCtx.close();
   }
@@ -882,7 +892,7 @@ test('3. POST /api/projects/:projectId/graph/build deterministically builds KG (
     assert.ok(payload.mentionsInserted >= 12);
     assert.ok(payload.observedTriplesInserted >= 6);
     assert.ok((payload.tensionsInferred ?? 0) >= 1);
-    assert.ok((payload.batchesTotal ?? 0) <= 10);
+    assert.equal(payload.batchesTotal, 31);
     assert.equal(payload.batchesFailed, 0);
     assert.equal(payload.partialSuccess, false);
 
@@ -895,7 +905,7 @@ test('3. POST /api/projects/:projectId/graph/build deterministically builds KG (
   }
 });
 
-test('4. kg-extractor-resolver <= 10 batches on 243 slices, transient timeout/503 retry recovery, and partial persistence survival', async () => {
+test('4. kg-extractor-resolver 31 local-CLI-safe batches on 243 slices, adaptive timeout split, 503 retry recovery & partial persistence survival', async () => {
   const dbCtx = await createDatabase({ inMemory: true });
   const blobStorage = new InMemoryBlobStorage();
   const router = new ProgrammableMockModelRouter();
@@ -913,36 +923,68 @@ test('4. kg-extractor-resolver <= 10 batches on 243 slices, transient timeout/50
     // Induce ontology first so project has entity & relation types
     await ontologyArchitectSkill.run({ mode: 'induce_lenses' }, ctx);
 
+    const [sources, anchors, slices] = await Promise.all([
+      dbCtx.db.select().from(schema.sources).where(eq(schema.sources.projectId, projectId)),
+      dbCtx.db.select().from(schema.sourceAnchors).where(eq(schema.sourceAnchors.projectId, projectId)),
+      dbCtx.db.select().from(schema.dataSlices).where(eq(schema.dataSlices.projectId, projectId)),
+    ]);
+    const includedSources = sources.filter((s) => !s.isStagedPreset && s.included);
+    const anchorsById = new Map(anchors.map((a) => [a.id, a]));
+    const focusedSlices = slices
+      .filter((sl) => !sl.isStagedPreset && sl.focused)
+      .sort((a, b) => a.sortOrder - b.sortOrder || a.id.localeCompare(b.id));
+    const expectedBatches = partitionBalancedKgBatches(focusedSlices, {
+      sources: includedSources,
+      anchorsById,
+    });
+    assert.equal(expectedBatches.length, 31);
+
+    const batch1FirstSliceId = expectedBatches[0]![0]!.id;
+    const batch2FirstSliceId = expectedBatches[1]![0]!.id;
+    const batch4FirstSliceId = expectedBatches[3]![0]!.id;
+
     // Override kg_extraction_batch handler to simulate:
-    // - Batch 1: first attempt hangs past batchTimeoutMs (60ms), retry #1 succeeds!
+    // - Batch 1 (8 slices): hangs past batchTimeoutMs (60ms) -> adaptive timeout recovery splits it immediately into 4 + 4 slices without retrying the 8-slice batch!
     // - Batch 2: first attempt throws transient 503 Service Unavailable, retry #1 succeeds!
     // - Batch 4: ALL attempts (initial + 2 retries = 3 attempts) fail permanently with 503!
-    // - Batches 3, 5..8: succeed immediately!
+    // - Remaining batches: succeed immediately!
     const baseHandler = new ProgrammableMockModelRouter();
     registerStandardSixPaperMockHandlers(baseHandler);
 
-    const attemptsByBatchMarker = new Map<string, number>();
-    let totalBatchInvocations = 0;
+    let batch1FullSizeAttempts = 0;
+    let batch1HalfAttempts = 0;
+    let batch2Attempts = 0;
+    let batch4Attempts = 0;
 
     router.onSchema('kg_extraction_batch', async (input) => {
-      totalBatchInvocations += 1;
-      const firstSliceId =
-        input.userPrompt.match(/^-\s+Slice\s+\[([^\]]+)\]/m)?.[1] ?? `unknown-${totalBatchInvocations}`;
-      const attempt = (attemptsByBatchMarker.get(firstSliceId) ?? 0) + 1;
-      attemptsByBatchMarker.set(firstSliceId, attempt);
-      const distinctBatchNumber = attemptsByBatchMarker.size;
+      const sliceIds = Array.from(
+        input.userPrompt.matchAll(/^-\s+Slice\s+\[([^\]]+)\]/gm),
+      ).map((m) => m[1]!);
+      const firstSliceId = sliceIds[0] ?? '';
 
-      if (distinctBatchNumber === 1 && attempt === 1) {
+      if (firstSliceId === batch1FirstSliceId && sliceIds.length === 8) {
+        batch1FullSizeAttempts += 1;
         // Simulate hang exceeding batchTimeoutMs (60ms)
         await new Promise<void>((resolve) => setTimeout(resolve, 140));
+      } else if (
+        (firstSliceId === batch1FirstSliceId ||
+          firstSliceId === expectedBatches[0]![4]!.id) &&
+        sliceIds.length === 4
+      ) {
+        batch1HalfAttempts += 1;
       }
-      if (distinctBatchNumber === 2 && attempt === 1) {
-        const err503 = Object.assign(new Error('503 Service Unavailable: upstream overloaded'), {
-          status: 503,
-        });
-        throw err503;
+
+      if (firstSliceId === batch2FirstSliceId) {
+        batch2Attempts += 1;
+        if (batch2Attempts === 1) {
+          throw Object.assign(new Error('503 Service Unavailable: upstream overloaded'), {
+            status: 503,
+          });
+        }
       }
-      if (distinctBatchNumber === 4) {
+
+      if (firstSliceId === batch4FirstSliceId) {
+        batch4Attempts += 1;
         throw Object.assign(new Error('503 Persistent batch 4 failure'), { status: 503 });
       }
 
@@ -960,19 +1002,21 @@ test('4. kg-extractor-resolver <= 10 batches on 243 slices, transient timeout/50
       ctx,
     );
 
-    assert.ok((out.batchesTotal ?? 0) <= 10, `Expected <= 10 batches, got ${out.batchesTotal}`);
-    assert.equal(out.batchesTotal, 8);
-    assert.equal(out.batchesSucceeded, 7);
+    assert.equal(out.batchesTotal, 32, 'Expected 31 initial batches + 1 split batch = 32');
+    assert.equal(out.batchesSucceeded, 31);
     assert.equal(out.batchesFailed, 1);
     assert.equal(out.partialSuccess, true);
     assert.equal(out.warnings?.length, 1);
-    assert.match(out.warnings![0]!, /Batch 4\/8 failed/);
+    assert.match(out.warnings![0]!, /Batch 4\/31 failed/);
 
-    // Verify retry counts: batch 1 took 2 attempts, batch 2 took 2 attempts, batch 4 took 3 attempts (initial + 2 retries)
-    const attemptValues = Array.from(attemptsByBatchMarker.values());
-    assert.equal(attemptValues[0], 2, 'Batch 1 should recover on retry #1 after timeout');
-    assert.equal(attemptValues[1], 2, 'Batch 2 should recover on retry #1 after 503');
-    assert.equal(attemptValues[3], 3, 'Batch 4 should exhaust initial + 2 retries');
+    assert.equal(
+      batch1FullSizeAttempts,
+      1,
+      'Timed-out 8-slice Batch 1 must split adaptively after 1 timeout instead of looping 3x',
+    );
+    assert.equal(batch1HalfAttempts, 2, 'Both 4-slice half-batches from Batch 1 should run and succeed');
+    assert.equal(batch2Attempts, 2, 'Batch 2 should recover on retry #1 after 503');
+    assert.equal(batch4Attempts, 3, 'Batch 4 should exhaust initial + 2 retries');
 
     // Verify earlier & subsequent succeeded batches ARE persisted in DB!
     const persistedNodes = await dbCtx.db
@@ -1133,3 +1177,284 @@ test('5. Stage 03 routing & CLI harness support invokes kg-extractor-resolver ra
     await dbCtx.close();
   }
 });
+
+test('6. kg-extractor-resolver trims slice prompts, bounds Surviving Canonical Nodes digest to <=80, splits on CLI timeout, and resumes cleanly', async () => {
+  const dbCtx = await createDatabase({ inMemory: true });
+  const blobStorage = new InMemoryBlobStorage();
+  const router = new ProgrammableMockModelRouter();
+  const skillRegistry = createSkillRegistry();
+  registerStandardSixPaperMockHandlers(router);
+
+  const app = express();
+  app.use('/api', express.json());
+  app.use(
+    '/api',
+    createOntologyAndGraphRouter({
+      db: dbCtx.db,
+      blobStorage,
+      modelRouter: router,
+      skillRegistry,
+    }),
+  );
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    const created = await createBlankProject(dbCtx.db, {
+      title: 'Prompt Budget & Resume Regression Project',
+      description: 'Tests prompt trimming, node digest bound, CLI timeout split, and resume=true.',
+    });
+    const projectId = created.project.id;
+    const ctx: SkillExecutionContext = {
+      db: dbCtx.db,
+      blobStorage,
+      modelRouter: router,
+      projectId,
+    };
+
+    const srcId = `${projectId}-SRC-1`;
+    await dbCtx.db.insert(schema.sources).values({
+      id: srcId,
+      projectId,
+      title: 'Verbose Paper 01',
+      filename: 'verbose.pdf',
+      modality: 'document',
+      included: true,
+      isStagedPreset: false,
+      meta: 'PDF · 12 slices',
+      summary: 'Verbose paper for prompt budget test.',
+      dateRecorded: '2026-03-01',
+      ingestStatus: 'ready',
+      sortOrder: 0,
+    });
+
+    const longHeadline = `${'HeadlineSegment '.repeat(14)}END_HEADLINE`;
+    const longSummary = `${'SummarySegment '.repeat(24)}END_SUMMARY`;
+    const longQuote = `${'QuoteSegment '.repeat(35)}END_QUOTE`;
+    const redundantQuote = 'Redundant exact quote inside summary';
+
+    const sliceIds: string[] = [];
+    for (let i = 0; i < 16; i++) {
+      const ancId = `${srcId}-ANC-${i + 1}`;
+      const slcId = `${srcId}-SLC-${i + 1}`;
+      sliceIds.push(slcId);
+      const isRedundant = i % 2 === 1;
+      await dbCtx.db.insert(schema.sourceAnchors).values({
+        id: ancId,
+        projectId,
+        sourceId: srcId,
+        anchorKind: 'paragraph',
+        pageNo: 1,
+        locator: `p.1 · para #${i + 1}`,
+        rawText: isRedundant ? redundantQuote : longQuote,
+        sortOrder: i,
+      });
+      await dbCtx.db.insert(schema.dataSlices).values({
+        id: slcId,
+        projectId,
+        sourceId: srcId,
+        anchorId: ancId,
+        method: 'text_span',
+        locator: `p.1 · para #${i + 1}`,
+        headline: `  ${longHeadline}\n\t  #${i + 1} `,
+        summary: isRedundant
+          ? `Report mentions: ${redundantQuote} with empirical evidence #${i + 1}.`
+          : `  ${longSummary}\n  #${i + 1} `,
+        rawQuote: isRedundant ? redundantQuote : `  ${longQuote}\n  #${i + 1} `,
+        focused: true,
+        isStagedPreset: false,
+        embedding: computeDeterministicTextEmbedding768(`slice ${i + 1}`),
+        embeddingSpaceId: DETERMINISTIC_EMBEDDING_SPACE_ID,
+        sortOrder: i,
+      });
+    }
+
+    await ontologyArchitectSkill.run({ mode: 'induce_lenses' }, ctx);
+    const etRows = await dbCtx.db
+      .select()
+      .from(schema.ontologyEntityTypes)
+      .where(eq(schema.ontologyEntityTypes.projectId, projectId));
+    const methodEtId = etRows[0]!.id;
+
+    // Seed 95 existing canonical nodes with 6 long aliases each to verify <= 80 node digest & <= 3 short aliases
+    const now = new Date();
+    const seededNodes: Array<typeof schema.canonicalNodes.$inferInsert> = [];
+    for (let nIdx = 0; nIdx < 95; nIdx++) {
+      seededNodes.push({
+        id: `node-seed-${String(nIdx + 1).padStart(3, '0')}`,
+        projectId,
+        canonicalName: `SeedEntity_${String(nIdx + 1).padStart(3, '0')}`,
+        aliases: [
+          `AliasA_${nIdx + 1}_${'x'.repeat(60)}`,
+          `AliasB_${nIdx + 1}`,
+          `AliasC_${nIdx + 1}`,
+          `AliasD_${nIdx + 1}`,
+          `AliasE_${nIdx + 1}`,
+        ],
+        primaryTypeId: methodEtId,
+        description: 'Seeded node for digest cap check.',
+        layoutX: 120,
+        layoutY: 120,
+        mergedIntoId: null,
+        embedding: computeDeterministicTextEmbedding768(`SeedEntity_${nIdx + 1}`),
+        embeddingSpaceId: DETERMINISTIC_EMBEDDING_SPACE_ID,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    await dbCtx.db.insert(schema.canonicalNodes).values(seededNodes);
+
+    // Phase A: Simulate CLI timeout message on batch 1 (8 slices -> splits to 4 + 4 and succeeds),
+    // while batch 2 (8 slices, odd indices starting at sliceIds[1]) fails with non-timeout 503 after retries!
+    router.resetCallCounts();
+    let batch1EightSliceCalls = 0;
+    const secondBatchFirstSlice = sliceIds[1]!;
+
+    router.onSchema('kg_extraction_batch', async (input) => {
+      const promptSliceIds = Array.from(
+        input.userPrompt.matchAll(/^-\s+Slice\s+\[([^\]]+)\]/gm),
+      ).map((m) => m[1]!);
+
+      // Verify prompt compaction on every batch prompt
+      const headlineLines = Array.from(
+        input.userPrompt.matchAll(/^\s+Headline:\s+(.+)$/gm),
+      ).map((m) => m[1]!);
+      for (const h of headlineLines) {
+        assert.ok(h.length <= 160, `Expected Headline <= 160 chars, got ${h.length}`);
+        assert.equal(/\n|\t|\s{2,}/.test(h), false, 'Headline whitespace must be normalized');
+      }
+      const summaryLines = Array.from(
+        input.userPrompt.matchAll(/^\s+Summary:\s+(.+)$/gm),
+      ).map((m) => m[1]!);
+      for (const s of summaryLines) {
+        assert.ok(s.length <= 260, `Expected Summary <= 260 chars, got ${s.length}`);
+      }
+      const quoteLines = Array.from(
+        input.userPrompt.matchAll(/^\s+Excerpt\/Quote:\s+"(.*)"$/gm),
+      ).map((m) => m[1]!);
+      for (const q of quoteLines) {
+        assert.ok(q.length <= 320, `Expected Excerpt/Quote <= 320 chars, got ${q.length}`);
+        assert.equal(q.includes(redundantQuote), false, 'Redundant Excerpt/Quote must be omitted');
+      }
+
+      const nodesSection =
+        input.userPrompt
+          .split(/Existing Surviving Canonical Nodes[^\n]*:\n/)[1]
+          ?.split('\n\nFocused Slices Batch')[0] ?? '';
+      const nodeDigestLines = nodesSection
+        .split('\n')
+        .filter((l) => l.startsWith('- [node-seed-'));
+      assert.ok(
+        nodeDigestLines.length <= 80 && nodeDigestLines.length > 0,
+        `Expected 1..80 canonical nodes in digest, got ${nodeDigestLines.length}`,
+      );
+      for (const nl of nodeDigestLines) {
+        assert.equal(nl.includes('AliasD_'), false, 'At most 3 short aliases should be included');
+      }
+
+      if (promptSliceIds.includes(secondBatchFirstSlice)) {
+        throw Object.assign(new Error('503 Transient end batch failure'), { status: 503 });
+      }
+
+      if (promptSliceIds.length === 8) {
+        batch1EightSliceCalls += 1;
+        throw new Error('Antigravity ACP "session/prompt" timed out after 180000ms.');
+      }
+
+      return {
+        mentions: promptSliceIds.map((sid, idx) => ({
+          mentionTempId: `m_${sid}_${idx}`,
+          sliceId: sid,
+          surfaceName: `Extracted_${sid}`,
+          canonicalName: `Extracted_${sid}`,
+          aliases: [],
+          entityTypeId: methodEtId,
+          matchedExistingNodeId: null,
+          description: `Extracted from ${sid}`,
+          excerpt: `Extracted_${sid}`,
+          confidence: 0.9,
+          rationale: 'Test mention',
+        })),
+        observedTriples: [],
+      };
+    });
+
+    const partialRun = await kgExtractorResolverSkill.run(
+      {
+        mode: 'full',
+        maxBatchRetries: 1,
+        retryBaseDelayMs: 5,
+      },
+      ctx,
+    );
+    assert.equal(batch1EightSliceCalls, 1, '8-slice batch must split immediately on CLI timeout message');
+    assert.equal(partialRun.batchesTotal, 3, '2 initial batches -> batch 1 split into 2 = 3 total batches');
+    assert.equal(partialRun.batchesSucceeded, 2);
+    assert.equal(partialRun.batchesFailed, 1);
+    assert.equal(partialRun.partialSuccess, true);
+    assert.equal(partialRun.mentionsInserted, 8, '8 slices from split batch 1 persisted');
+
+    // Phase B: resume: true via HTTP POST /api/projects/:projectId/graph/build
+    // skips the 8 already-extracted slices and processes ONLY the remaining 8 slices!
+    const seenSliceIdsOnResume: string[] = [];
+    router.onSchema('kg_extraction_batch', async (input) => {
+      const promptSliceIds = Array.from(
+        input.userPrompt.matchAll(/^-\s+Slice\s+\[([^\]]+)\]/gm),
+      ).map((m) => m[1]!);
+      seenSliceIdsOnResume.push(...promptSliceIds);
+      return {
+        mentions: promptSliceIds.map((sid, idx) => ({
+          mentionTempId: `m_res_${sid}_${idx}`,
+          sliceId: sid,
+          surfaceName: `Extracted_${sid}`,
+          canonicalName: `Extracted_${sid}`,
+          aliases: [],
+          entityTypeId: methodEtId,
+          matchedExistingNodeId: null,
+          description: `Resumed from ${sid}`,
+          excerpt: `Extracted_${sid}`,
+          confidence: 0.9,
+          rationale: 'Resumed mention',
+        })),
+        observedTriples: [],
+      };
+    });
+
+    const resumeRes = await fetch(`${origin}/api/projects/${projectId}/graph/build`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'full', resume: true, runEpistemicAudit: false }),
+    });
+    assert.equal(resumeRes.status, 200);
+    const resumeBody = (await resumeRes.json()) as BuildKnowledgeGraphResponse;
+    assert.equal(resumeBody.batchesTotal, 1);
+    assert.equal(resumeBody.batchesSucceeded, 1);
+    assert.equal(resumeBody.batchesFailed, 0);
+    assert.equal(resumeBody.mentionsInserted, 8);
+    assert.deepEqual(
+      seenSliceIdsOnResume.sort(),
+      sliceIds.filter((_, idx) => idx % 2 === 1).sort(),
+    );
+
+    const totalMentionsAfterResume = await dbCtx.db
+      .select()
+      .from(schema.entityMentions)
+      .where(eq(schema.entityMentions.projectId, projectId));
+    assert.equal(totalMentionsAfterResume.length, 16, 'All 16 slices now have persisted mentions');
+
+    // Phase C: Calling resume: true again short-circuits with 0 batches & 0 LLM calls
+    router.resetCallCounts();
+    const noopResume = await kgExtractorResolverSkill.run(
+      { mode: 'full', resume: true },
+      ctx,
+    );
+    assert.equal(noopResume.batchesTotal, 0);
+    assert.equal(noopResume.mentionsInserted, 0);
+    assert.equal(router.structuredCallLog.length, 0);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await dbCtx.close();
+  }
+});
+

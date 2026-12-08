@@ -43,6 +43,8 @@ export interface AcpAgentTurnInput {
   userPrompt: string;
   cwd?: string;
   modelId?: string;
+  slot?: TaskModelSlot;
+  disableDefaultCustomizations?: boolean;
   mcpServers?: AcpMcpServerLaunchSpec[];
   signal?: AbortSignal;
   onTextDelta?: (delta: string) => void;
@@ -395,6 +397,7 @@ class AcpStdioSession {
 
     this.child.stdout?.setEncoding('utf8');
     this.child.stderr?.setEncoding('utf8');
+    this.child.stdin?.on('error', () => undefined);
 
     this.child.stdout?.on('data', (chunk: string) => {
       if (Buffer.byteLength(this.stdoutBuffer, 'utf8') + Buffer.byteLength(chunk, 'utf8') <= MAX_STDOUT_BYTES) {
@@ -523,6 +526,7 @@ class AcpStdioSession {
     params: Record<string, unknown>,
     timeoutMs: number,
     signal?: AbortSignal,
+    closeOnTimeout = true,
   ): Promise<unknown> {
     if (this.closed) {
       return Promise.reject(new Error('Antigravity ACP stdio session is already closed.'));
@@ -552,7 +556,9 @@ class AcpStdioSession {
           this.pending.delete(id);
           entry.reject(new Error(`Antigravity ACP "${method}" timed out after ${timeoutMs}ms.`));
         }
-        this.close(true);
+        if (closeOnTimeout) {
+          this.close(true);
+        }
       }, timeoutMs);
 
       if (signal) {
@@ -614,6 +620,155 @@ class AcpStdioSession {
   }
 }
 
+interface AcpAvailableModelInfo {
+  modelId: string;
+  name?: string;
+}
+
+interface AcpConfigOptionInfo {
+  id: string;
+  currentValue?: string;
+  options: Array<{ value: string }>;
+}
+
+function parseAcpAvailableModels(newSessionRes: Record<string, unknown> | undefined): {
+  availableModels: AcpAvailableModelInfo[];
+  currentModelId: string | null;
+} {
+  const modelsObj =
+    newSessionRes?.models && typeof newSessionRes.models === 'object'
+      ? (newSessionRes.models as Record<string, unknown>)
+      : null;
+  const rawList = Array.isArray(modelsObj?.availableModels)
+    ? modelsObj.availableModels
+    : [];
+  const availableModels: AcpAvailableModelInfo[] = [];
+  for (const entry of rawList) {
+    if (entry && typeof entry === 'object') {
+      const modelId =
+        typeof (entry as { modelId?: unknown }).modelId === 'string'
+          ? (entry as { modelId: string }).modelId.trim()
+          : '';
+      if (modelId) {
+        availableModels.push({
+          modelId,
+          ...(typeof (entry as { name?: unknown }).name === 'string'
+            ? { name: (entry as { name: string }).name.trim() }
+            : {}),
+        });
+      }
+    }
+  }
+  const currentModelId =
+    typeof modelsObj?.currentModelId === 'string' && modelsObj.currentModelId.trim()
+      ? modelsObj.currentModelId.trim()
+      : null;
+  return { availableModels, currentModelId };
+}
+
+function parseAcpConfigOptions(
+  newSessionRes: Record<string, unknown> | undefined,
+): AcpConfigOptionInfo[] {
+  const rawOpts = Array.isArray(newSessionRes?.configOptions)
+    ? newSessionRes.configOptions
+    : [];
+  const parsed: AcpConfigOptionInfo[] = [];
+  for (const item of rawOpts) {
+    if (!item || typeof item !== 'object') continue;
+    const id =
+      typeof (item as { id?: unknown }).id === 'string'
+        ? (item as { id: string }).id.trim()
+        : '';
+    if (!id) continue;
+    const currentValue =
+      typeof (item as { currentValue?: unknown }).currentValue === 'string'
+        ? (item as { currentValue: string }).currentValue.trim()
+        : typeof (item as { value?: unknown }).value === 'string'
+          ? (item as { value: string }).value.trim()
+          : undefined;
+    const options: Array<{ value: string }> = [];
+    if (Array.isArray((item as { options?: unknown }).options)) {
+      for (const opt of (item as { options: unknown[] }).options) {
+        if (
+          opt &&
+          typeof opt === 'object' &&
+          typeof (opt as { value?: unknown }).value === 'string'
+        ) {
+          options.push({ value: (opt as { value: string }).value });
+        }
+      }
+    }
+    parsed.push({ id, currentValue, options });
+  }
+  return parsed;
+}
+
+function normalizeExplicitAcpModelRequest(raw: string | undefined): string | undefined {
+  const clean = (raw ?? '').trim();
+  if (!clean || /^(?:default|auto|agy-default)$/i.test(clean)) {
+    return undefined;
+  }
+  return clean;
+}
+
+function resolveAcpModelSelection(params: {
+  availableModels: ReadonlyArray<AcpAvailableModelInfo>;
+  currentModelId: string | null;
+  explicitRequested?: string;
+  slot?: TaskModelSlot;
+}): string | undefined {
+  const { availableModels, currentModelId, explicitRequested, slot } = params;
+  if (availableModels.length === 0) {
+    return undefined;
+  }
+
+  if (explicitRequested) {
+    const exact = availableModels.find((m) => m.modelId === explicitRequested);
+    if (exact) return exact.modelId;
+
+    const reqLower = explicitRequested.toLowerCase();
+    const caseInsensitive = availableModels.find(
+      (m) => m.modelId.toLowerCase() === reqLower,
+    );
+    if (caseInsensitive) return caseInsensitive.modelId;
+
+    const suffixOrder =
+      slot === 'deep_reasoning' ? [`${reqLower}-medium`, `${reqLower}-low`] : [`${reqLower}-low`, `${reqLower}-medium`];
+    for (const candidateLower of suffixOrder) {
+      const hit = availableModels.find((m) => m.modelId.toLowerCase() === candidateLower);
+      if (hit) return hit.modelId;
+    }
+
+    const prefixHit = availableModels.find((m) =>
+      m.modelId.toLowerCase().startsWith(`${reqLower}-`),
+    );
+    if (prefixHit) return prefixHit.modelId;
+    return undefined;
+  }
+
+  if (slot === 'fast_extract') {
+    const currentBase = (currentModelId ?? '').replace(
+      /-(?:low|medium|high|xhigh|max)$/i,
+      '',
+    );
+    const currentBaseLow = currentBase ? `${currentBase.toLowerCase()}-low` : '';
+    const matchers: Array<(m: AcpAvailableModelInfo) => boolean> = [
+      (m) => /(?:flash|lite)/i.test(m.modelId) && /-low$/i.test(m.modelId),
+      (m) => /(?:flash|lite)/i.test(m.modelId),
+      (m) => /carbon-low$/i.test(m.modelId),
+      (m) => Boolean(currentBaseLow) && m.modelId.toLowerCase() === currentBaseLow,
+      (m) => /^gemini-.*-low$/i.test(m.modelId),
+      (m) => /-low$/i.test(m.modelId),
+    ];
+    for (const matcher of matchers) {
+      const hit = availableModels.find(matcher);
+      if (hit) return hit.modelId;
+    }
+  }
+
+  return undefined;
+}
+
 export class AntigravityAcpProviderAdapter {
   private readonly options: AntigravityAcpProviderOptions;
 
@@ -626,12 +781,49 @@ export class AntigravityAcpProviderAdapter {
   }
 
   async runAgentTurn(input: AcpAgentTurnInput): Promise<AcpAgentTurnResult> {
+    const baseExtraArgs = this.options.extraAcpArgs ?? [];
+    const hasCustomizationFlag = baseExtraArgs.some(
+      (arg) =>
+        arg === '--include-default-customizations' ||
+        arg.startsWith('--include-default-customizations='),
+    );
+    const useDisableFlag =
+      input.disableDefaultCustomizations === true && !hasCustomizationFlag;
+
+    if (!useDisableFlag) {
+      return this.runAgentTurnOnce(input, baseExtraArgs);
+    }
+
+    try {
+      return await this.runAgentTurnOnce(input, [
+        ...baseExtraArgs,
+        '--include-default-customizations=false',
+      ]);
+    } catch (err) {
+      if (
+        input.signal?.aborted ||
+        (err as { name?: string } | null)?.name === 'AbortError'
+      ) {
+        throw err;
+      }
+      if ((err as { preInitializeExit?: boolean } | null)?.preInitializeExit === true) {
+        return this.runAgentTurnOnce(input, baseExtraArgs);
+      }
+      throw err;
+    }
+  }
+
+  private async runAgentTurnOnce(
+    input: AcpAgentTurnInput,
+    extraAcpArgs: string[],
+  ): Promise<AcpAgentTurnResult> {
     if (input.signal?.aborted) {
       const abortErr = new Error('Antigravity ACP turn aborted.');
       abortErr.name = 'AbortError';
       throw abortErr;
     }
 
+    const envSource = this.options.env ?? process.env;
     const agySpec = resolveAgyBinarySpec(this.options);
     const agyBin = resolveExecutablePath(agySpec, this.options.env) ?? agySpec;
     const turnTempDir = await createIsolatedTurnDir(this.options);
@@ -643,7 +835,7 @@ export class AntigravityAcpProviderAdapter {
 
     const session = new AcpStdioSession(
       agyBin,
-      this.options.extraAcpArgs ?? [],
+      extraAcpArgs,
       turnTempDir,
       childEnv,
       (method, params) => {
@@ -709,32 +901,46 @@ export class AntigravityAcpProviderAdapter {
     );
 
     try {
-      await session.request(
-        'initialize',
-        {
-          protocolVersion: 1,
-          clientInfo: {
-            name: 'fieldnotes-studio',
-            version: '1.0.0',
+      try {
+        await session.request(
+          'initialize',
+          {
+            protocolVersion: 1,
+            clientInfo: {
+              name: 'fieldnotes-studio',
+              version: '1.0.0',
+            },
+            clientCapabilities: {},
           },
-          clientCapabilities: {},
-        },
-        15_000,
-        input.signal,
-      );
+          15_000,
+          input.signal,
+        );
+      } catch (initErr) {
+        if (
+          initErr instanceof Error &&
+          initErr.name !== 'AbortError' &&
+          /exited unexpectedly/i.test(initErr.message)
+        ) {
+          (initErr as { preInitializeExit?: boolean }).preInitializeExit = true;
+        }
+        throw initErr;
+      }
 
-      const cleanModel = (input.modelId ?? '').trim();
-      const effectiveModel =
-        cleanModel && !/^(?:default|auto|agy-default)$/i.test(cleanModel)
-          ? cleanModel
-          : undefined;
+      const explicitInputModel = normalizeExplicitAcpModelRequest(input.modelId);
+      const envSlotModel =
+        input.slot === 'fast_extract'
+          ? normalizeExplicitAcpModelRequest(envSource.FIELDNOTES_AGY_FAST_MODEL)
+          : input.slot === 'deep_reasoning'
+            ? normalizeExplicitAcpModelRequest(envSource.FIELDNOTES_AGY_DEEP_MODEL)
+            : undefined;
+      const explicitRequested = explicitInputModel ?? envSlotModel;
 
       const newSessionRes = (await session.request(
         'session/new',
         {
           cwd: input.cwd || turnTempDir,
           mcpServers: input.mcpServers ?? [],
-          ...(effectiveModel ? { model: effectiveModel } : {}),
+          ...(explicitRequested ? { model: explicitRequested } : {}),
         },
         20_000,
         input.signal,
@@ -744,6 +950,84 @@ export class AntigravityAcpProviderAdapter {
         typeof newSessionRes?.sessionId === 'string'
           ? newSessionRes.sessionId
           : 'acp-session-1';
+
+      // Backward-compatible dynamic model & thinking negotiation:
+      // ONLY invoke session/set_model if session/new explicitly advertised availableModels,
+      // and ONLY invoke session/set_config_option if configOptions explicitly advertised thought_level.
+      const { availableModels, currentModelId } = parseAcpAvailableModels(newSessionRes);
+      if (availableModels.length > 0) {
+        const targetModelId = resolveAcpModelSelection({
+          availableModels,
+          currentModelId,
+          explicitRequested,
+          slot: input.slot,
+        });
+        if (targetModelId && targetModelId !== currentModelId) {
+          try {
+            await session.request(
+              'session/set_model',
+              { sessionId, modelId: targetModelId },
+              8_000,
+              input.signal,
+              false,
+            );
+          } catch (setModelErr) {
+            if (
+              input.signal?.aborted ||
+              (setModelErr as { name?: string } | null)?.name === 'AbortError'
+            ) {
+              throw setModelErr;
+            }
+          }
+        }
+      }
+
+      const configOptions = parseAcpConfigOptions(newSessionRes);
+      const thoughtOpt = configOptions.find((opt) => opt.id === 'thought_level');
+      if (thoughtOpt) {
+        const supportsValue = (val: string): boolean =>
+          thoughtOpt.options.length === 0 ||
+          thoughtOpt.options.some((opt) => opt.value === val);
+
+        let desiredThought: string | undefined;
+        if (input.slot === 'fast_extract') {
+          desiredThought = envSource.FIELDNOTES_AGY_FAST_THOUGHT_LEVEL?.trim() || 'low';
+        } else if (input.slot === 'deep_reasoning') {
+          const envDeepThought = envSource.FIELDNOTES_AGY_DEEP_THOUGHT_LEVEL?.trim();
+          if (envDeepThought) {
+            desiredThought = envDeepThought;
+          } else if (
+            !explicitRequested &&
+            thoughtOpt.currentValue &&
+            /^(?:xhigh|max)$/i.test(thoughtOpt.currentValue)
+          ) {
+            desiredThought = 'medium';
+          }
+        }
+
+        if (
+          desiredThought &&
+          supportsValue(desiredThought) &&
+          thoughtOpt.currentValue !== desiredThought
+        ) {
+          try {
+            await session.request(
+              'session/set_config_option',
+              { sessionId, configId: 'thought_level', value: desiredThought },
+              8_000,
+              input.signal,
+              false,
+            );
+          } catch (setConfigErr) {
+            if (
+              input.signal?.aborted ||
+              (setConfigErr as { name?: string } | null)?.name === 'AbortError'
+            ) {
+              throw setConfigErr;
+            }
+          }
+        }
+      }
 
       const composedPrompt = [
         input.systemInstruction.trim(),
@@ -801,6 +1085,8 @@ export class AntigravityAcpProviderAdapter {
     const jsonSchema = zodToStrictJsonSchema(input.outputSchema);
     const turnRes = await this.runAgentTurn({
       modelId: modelId.trim() || undefined,
+      slot: runtimeSlot,
+      disableDefaultCustomizations: true,
       signal,
       systemInstruction: input.systemInstruction.trim(),
       userPrompt: [

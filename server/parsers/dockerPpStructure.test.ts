@@ -10,11 +10,15 @@ import { createDatabase, schema } from '../db/client';
 import { createBlobStorage } from '../storage/blobStorage';
 import { createParsersRouter } from '../routes/parsers';
 import {
+  DEFAULT_PP_STRUCTURE_BATCH_SIZE,
+  DEFAULT_PP_STRUCTURE_TIMEOUT_MS,
   extractPPStructureBlocksFromPages,
   getPPStructureServiceStatus,
   isPage1CoverOrLogoFigure,
   isValidFormulaExpression,
+  postJsonWithNodeHttp,
   PPStructureV3DocumentParser,
+  tryRemotePaddleXPStructureV3,
   type PositionedPdfLine,
 } from './ppStructureV3Parser';
 import { GeminiNativeModalityParser } from './modalityParser';
@@ -684,3 +688,187 @@ test('4. Zero-API-key multimodalSlicerSkill.run() ingests binary PDF & PNG clean
   assert.equal(fastExtractCalled, 1, 'Expected claude_cli fast_extract to be attempted for binary image');
   assert.equal(cliFallbackOut.slices.length, 1, 'Expected clean deterministic fallback after batch failure');
 });
+
+test('5. Defaults FIELDNOTES_PP_STRUCTURE_BATCH_SIZE to 2, honors explicit batch size 4, and handles abort/timeout cleanly over node:http', async (t) => {
+  assert.equal(DEFAULT_PP_STRUCTURE_BATCH_SIZE, 2);
+  assert.equal(DEFAULT_PP_STRUCTURE_TIMEOUT_MS, 600_000);
+
+  const receivedBatches: Array<[number | undefined, number | undefined]> = [];
+  let hangMode = false;
+  const pendingSockets = new Set<import('node:net').Socket>();
+
+  const mockDocker = http.createServer((req, res) => {
+    if (req.method === 'GET' && req.url === '/health') {
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ ok: true, ready: true, version: '3.2.2-test' }));
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/layout-parsing') {
+      let raw = '';
+      req.on('data', (chunk) => {
+        raw += chunk;
+      });
+      req.on('end', () => {
+        if (hangMode) {
+          // Intentionally never respond so AbortController / socket timeout exercises cancellation
+          return;
+        }
+        const body = JSON.parse(raw) as { startPage?: number; endPage?: number };
+        receivedBatches.push([body.startPage, body.endPage]);
+
+        const totalPages = 5;
+        const start = Math.max(1, body.startPage ?? 1);
+        const end = Math.min(totalPages, body.endPage ?? totalPages);
+        const parsedPages: number[] = [];
+        const layoutParsingResults: Array<Record<string, unknown>> = [];
+
+        for (let p = start; p <= end; p++) {
+          parsedPages.push(p);
+          layoutParsingResults.push({
+            pageNo: p,
+            prunedResult: {
+              width: 1000,
+              height: 1400,
+              parsing_res_list: [
+                {
+                  block_label: 'text',
+                  block_content: `Verified analytical findings extracted from page ${p} of the 5-page corpus.`,
+                  block_bbox: [80, 120, 900, 320],
+                  block_order: 0,
+                },
+              ],
+            },
+          });
+        }
+
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(
+          JSON.stringify({
+            ok: true,
+            totalPages,
+            parsedPages,
+            provenance: 'pp_structure_v3_docker',
+            result: { layoutParsingResults },
+          }),
+        );
+      });
+      return;
+    }
+
+    res.statusCode = 404;
+    res.end();
+  });
+
+  mockDocker.on('connection', (sock) => {
+    pendingSockets.add(sock);
+    sock.on('close', () => pendingSockets.delete(sock));
+  });
+
+  await new Promise<void>((resolve) => mockDocker.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    for (const sock of pendingSockets) {
+      sock.destroy();
+    }
+    mockDocker.close();
+  });
+
+  const dockerUrl = `http://127.0.0.1:${(mockDocker.address() as { port: number }).port}`;
+  const pdfBuf = buildMinimalPdf(['Five page test document line.']);
+
+  // 5a. Default batch size = 2 on a 5-page PDF -> [1,2], [3,4], [5,5]
+  receivedBatches.length = 0;
+  const defaultRes = await tryRemotePaddleXPStructureV3(
+    {
+      projectId: 'proj-batch-default',
+      sourceId: 'src-5p',
+      title: 'Five Page Study',
+      filename: 'five_pages.pdf',
+      mimeType: 'application/pdf',
+      modality: 'document',
+      buffer: pdfBuf,
+    },
+    { modelRouter: createZeroKeyRouter() },
+    { FIELDNOTES_PP_STRUCTURE_URL: dockerUrl },
+  );
+  assert.ok(defaultRes);
+  assert.deepEqual(receivedBatches, [
+    [1, 2],
+    [3, 4],
+    [5, 5],
+  ]);
+
+  // 5b. Explicit FIELDNOTES_PP_STRUCTURE_BATCH_SIZE=4 -> [1,4], [5,5]
+  receivedBatches.length = 0;
+  const explicitRes = await tryRemotePaddleXPStructureV3(
+    {
+      projectId: 'proj-batch-4',
+      sourceId: 'src-5p',
+      title: 'Five Page Study',
+      filename: 'five_pages.pdf',
+      mimeType: 'application/pdf',
+      modality: 'document',
+      buffer: pdfBuf,
+    },
+    { modelRouter: createZeroKeyRouter() },
+    {
+      FIELDNOTES_PP_STRUCTURE_URL: dockerUrl,
+      FIELDNOTES_PP_STRUCTURE_BATCH_SIZE: '4',
+    },
+  );
+  assert.ok(explicitRes);
+  assert.deepEqual(receivedBatches, [
+    [1, 4],
+    [5, 5],
+  ]);
+
+  // 5c. Direct postJsonWithNodeHttp AbortSignal cancellation & timeout fallback in PPStructureV3DocumentParser
+  hangMode = true;
+  const abortCtrl = new AbortController();
+  setTimeout(() => abortCtrl.abort(), 80);
+  await assert.rejects(
+    () =>
+      postJsonWithNodeHttp({
+        url: `${dockerUrl}/layout-parsing`,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ file: 'Zm9v', fileType: 0 }),
+        timeoutMs: 10_000,
+        signal: abortCtrl.signal,
+      }),
+    (err: unknown) => err instanceof Error && err.name === 'AbortError',
+  );
+
+  const prevUrl = process.env.FIELDNOTES_PP_STRUCTURE_URL;
+  const prevTimeout = process.env.FIELDNOTES_PP_STRUCTURE_TIMEOUT_MS;
+  process.env.FIELDNOTES_PP_STRUCTURE_URL = dockerUrl;
+  process.env.FIELDNOTES_PP_STRUCTURE_TIMEOUT_MS = '1000';
+  t.after(() => {
+    if (prevUrl === undefined) delete process.env.FIELDNOTES_PP_STRUCTURE_URL;
+    else process.env.FIELDNOTES_PP_STRUCTURE_URL = prevUrl;
+    if (prevTimeout === undefined) delete process.env.FIELDNOTES_PP_STRUCTURE_TIMEOUT_MS;
+    else process.env.FIELDNOTES_PP_STRUCTURE_TIMEOUT_MS = prevTimeout;
+  });
+
+  const parser = new PPStructureV3DocumentParser();
+  const fallbackRes = await parser.parse(
+    {
+      projectId: 'proj-timeout-fallback',
+      sourceId: 'src-hang',
+      title: 'Timeout Fallback Study',
+      filename: 'hang_fallback.pdf',
+      mimeType: 'application/pdf',
+      modality: 'document',
+      buffer: pdfBuf,
+    },
+    { modelRouter: createZeroKeyRouter() },
+  );
+  assert.equal(
+    fallbackRes.provenance,
+    'builtin_local',
+    'Timeout over node:http transport must cleanly fall back to builtin_local',
+  );
+  assert.ok(fallbackRes.anchors.length >= 1);
+});
+

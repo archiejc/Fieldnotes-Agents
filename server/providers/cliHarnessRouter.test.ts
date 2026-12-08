@@ -950,4 +950,362 @@ setInterval(() => {}, 1000);
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it('6. negotiates agy acp model/thought_level via session/set_model & session/set_config_option, passes --include-default-customizations=false with fallback, and stays compatible with minimal mock ACP', async () => {
+    const richAgyLogPath = path.join(suiteRoot, 'rich-agy-calls.jsonl');
+    const richAgyBin = path.join(fakeBinDir, 'agy-rich');
+
+    await fs.writeFile(
+      richAgyBin,
+      `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const logPath = ${JSON.stringify(richAgyLogPath)};
+if (args[0] === '--version') {
+  console.log('agy 1.5.26');
+  process.exit(0);
+}
+if (args[0] === 'acp' && args[1] === '--help') {
+  console.log('Usage: agy acp [--include-default-customizations=false]');
+  process.exit(0);
+}
+if (args[0] !== 'acp') process.exit(2);
+
+if (process.env.MOCK_AGY_REJECT_CUSTOM_FLAG === '1' && args.includes('--include-default-customizations=false')) {
+  fs.appendFileSync(logPath, JSON.stringify({ event: 'rejected_flag', args }) + '\\n');
+  console.error('error: unknown option --include-default-customizations=false');
+  process.exit(2);
+}
+
+const sessionState = {
+  args,
+  selectedModel: 'gemini-4-neon-high',
+  thoughtLevel: process.env.MOCK_AGY_INIT_THOUGHT || 'high',
+  methodsCalled: [],
+};
+
+let buf = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  buf += chunk;
+  let idx = buf.indexOf('\\n');
+  while (idx >= 0) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    idx = buf.indexOf('\\n');
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    sessionState.methodsCalled.push(msg.method);
+    if (msg.method === 'initialize') {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } }) + '\\n');
+    } else if (msg.method === 'session/new') {
+      const modelsPayload =
+        process.env.MOCK_AGY_NO_FLASH === '1'
+          ? [
+              { modelId: 'gemini-4-neon-high', name: 'Neon High' },
+              { modelId: 'gemini-4-neon-low', name: 'Neon Low' },
+              { modelId: 'gemini-4-carbon-low', name: 'Carbon Low' },
+            ]
+          : [
+              { modelId: 'gemini-4-neon-high', name: 'Neon High' },
+              { modelId: 'gemini-4-neon-low', name: 'Neon Low' },
+              { modelId: 'gemini-4-carbon-low', name: 'Carbon Low' },
+              { modelId: 'gemini-3.5-flash-low', name: 'Flash Low' },
+            ];
+      process.stdout.write(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            sessionId: 'rich-sess-1',
+            models: {
+              currentModelId: 'gemini-4-neon-high',
+              availableModels: modelsPayload,
+            },
+            configOptions: [
+              { id: 'model', currentValue: 'gemini-4-neon-high', options: modelsPayload.map((m) => ({ value: m.modelId })) },
+              {
+                id: 'thought_level',
+                currentValue: sessionState.thoughtLevel,
+                options: [
+                  { value: 'low' },
+                  { value: 'medium' },
+                  { value: 'high' },
+                  { value: 'xhigh' },
+                ],
+              },
+            ],
+          },
+        }) + '\\n',
+      );
+    } else if (msg.method === 'session/set_model') {
+      sessionState.selectedModel = msg.params.modelId;
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }) + '\\n');
+    } else if (msg.method === 'session/set_config_option') {
+      if (msg.params.configId === 'thought_level') {
+        sessionState.thoughtLevel = msg.params.value;
+      }
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }) + '\\n');
+    } else if (msg.method === 'session/prompt') {
+      fs.appendFileSync(logPath, JSON.stringify({ event: 'prompt', ...sessionState }) + '\\n');
+      process.stdout.write(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            text: JSON.stringify({
+              selectedModel: sessionState.selectedModel,
+              thoughtLevel: sessionState.thoughtLevel,
+              methodsCalled: sessionState.methodsCalled,
+              hasNoCustomFlag: args.includes('--include-default-customizations=false'),
+            }),
+            stopReason: 'end_turn',
+          },
+        }) + '\\n',
+      );
+    }
+  }
+});
+`,
+      { mode: 0o755 },
+    );
+
+    const AgyProbeSchema = z.object({
+      selectedModel: z.string(),
+      thoughtLevel: z.string(),
+      methodsCalled: z.array(z.string()),
+      hasNoCustomFlag: z.boolean(),
+    });
+
+    // 6a. fast_extract selects flash-low (highest priority), sets thought_level="low", and passes --include-default-customizations=false
+    const richAdapter = new AntigravityAcpProviderAdapter({ agyPath: richAgyBin });
+    const fastFlash = await richAdapter.generateStructured('default', {
+      slot: 'fast_extract',
+      schemaName: 'AgyFastFlash',
+      systemInstruction: 'sys',
+      userPrompt: 'usr',
+      outputSchema: AgyProbeSchema,
+    });
+    assert.equal(fastFlash.selectedModel, 'gemini-3.5-flash-low');
+    assert.equal(fastFlash.thoughtLevel, 'low');
+    assert.equal(fastFlash.hasNoCustomFlag, true);
+    assert.ok(fastFlash.methodsCalled.includes('session/set_model'));
+    assert.ok(fastFlash.methodsCalled.includes('session/set_config_option'));
+
+    // 6b. fast_extract without flash/lite falls back to carbon-low
+    const noFlashAdapter = new AntigravityAcpProviderAdapter({
+      agyPath: richAgyBin,
+      env: { ...process.env, MOCK_AGY_NO_FLASH: '1' },
+    });
+    const fastCarbon = await noFlashAdapter.generateStructured('default', {
+      slot: 'fast_extract',
+      schemaName: 'AgyFastCarbon',
+      systemInstruction: 'sys',
+      userPrompt: 'usr',
+      outputSchema: AgyProbeSchema,
+    });
+    assert.equal(fastCarbon.selectedModel, 'gemini-4-carbon-low');
+    assert.equal(fastCarbon.thoughtLevel, 'low');
+
+    // 6c. Explicit model prefix match (`gemini-4-neon` -> `gemini-4-neon-low`) + env override (`FIELDNOTES_AGY_FAST_MODEL`)
+    const explicitPrefix = await richAdapter.generateStructured('gemini-4-neon', {
+      slot: 'fast_extract',
+      schemaName: 'AgyExplicitPrefix',
+      systemInstruction: 'sys',
+      userPrompt: 'usr',
+      outputSchema: AgyProbeSchema,
+    });
+    assert.equal(explicitPrefix.selectedModel, 'gemini-4-neon-low');
+
+    const envOverrideAdapter = new AntigravityAcpProviderAdapter({
+      agyPath: richAgyBin,
+      env: { ...process.env, FIELDNOTES_AGY_FAST_MODEL: 'gemini-4-carbon-low' },
+    });
+    const envModelRes = await envOverrideAdapter.generateStructured('default', {
+      slot: 'fast_extract',
+      schemaName: 'AgyEnvOverride',
+      systemInstruction: 'sys',
+      userPrompt: 'usr',
+      outputSchema: AgyProbeSchema,
+    });
+    assert.equal(envModelRes.selectedModel, 'gemini-4-carbon-low');
+
+    // 6d. deep_reasoning downgrades xhigh -> medium when no explicit model is pinned
+    const deepAdapter = new AntigravityAcpProviderAdapter({
+      agyPath: richAgyBin,
+      env: { ...process.env, MOCK_AGY_INIT_THOUGHT: 'xhigh' },
+    });
+    const deepRes = await deepAdapter.generateStructured('default', {
+      slot: 'deep_reasoning',
+      schemaName: 'AgyDeepThought',
+      systemInstruction: 'sys',
+      userPrompt: 'usr',
+      outputSchema: AgyProbeSchema,
+    });
+    assert.equal(deepRes.selectedModel, 'gemini-4-neon-high');
+    assert.equal(deepRes.thoughtLevel, 'medium');
+
+    // 6e. Older agy rejecting `--include-default-customizations=false` before initialize retries once without that flag
+    const fallbackFlagAdapter = new AntigravityAcpProviderAdapter({
+      agyPath: richAgyBin,
+      env: { ...process.env, MOCK_AGY_REJECT_CUSTOM_FLAG: '1' },
+    });
+    const fallbackRes = await fallbackFlagAdapter.generateStructured('default', {
+      slot: 'fast_extract',
+      schemaName: 'AgyFlagFallback',
+      systemInstruction: 'sys',
+      userPrompt: 'usr',
+      outputSchema: AgyProbeSchema,
+    });
+    assert.equal(fallbackRes.hasNoCustomFlag, false);
+    assert.equal(fallbackRes.selectedModel, 'gemini-3.5-flash-low');
+
+    // 6f. Minimal mock agy returning only `{ sessionId }` continues to work without hanging or sending set_model/set_config_option
+    const minimalAdapter = new AntigravityAcpProviderAdapter({
+      agyPath: path.join(fakeBinDir, 'agy'),
+      env: { PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH ?? ''}` },
+    });
+    const minimalRes = await minimalAdapter.generateStructured('default', {
+      slot: 'fast_extract',
+      schemaName: 'AgyMinimalCompat',
+      systemInstruction: 'sys',
+      userPrompt: 'usr',
+      outputSchema: z.object({ harness: z.string(), ok: z.boolean() }),
+    });
+    assert.equal(minimalRes.harness, 'agy');
+    assert.equal(minimalRes.ok, true);
+  });
+
+  it('7. passes low/medium model_reasoning_effort to codex exec, honors env/extraExecArgs overrides, and falls back if rejected', async () => {
+    const codexProbeBin = path.join(fakeBinDir, 'codex-reasoning-probe');
+    const codexLogPath = path.join(suiteRoot, 'codex-reasoning-probe.jsonl');
+
+    await fs.writeFile(
+      codexProbeBin,
+      `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(codexLogPath)}, JSON.stringify(args) + '\\n');
+if (args[0] !== 'exec') process.exit(2);
+
+const hasEffortArg = args.some((a) => /model_reasoning_effort=/.test(a));
+if (process.env.MOCK_CODEX_REJECT_EFFORT === '1' && hasEffortArg) {
+  console.error('ERROR: unsupported config override model_reasoning_effort');
+  process.exit(1);
+}
+
+const outIdx = args.indexOf('-o');
+const outPath = outIdx >= 0 ? args[outIdx + 1] : null;
+const isJsonEvents = args.includes('--json');
+
+let stdin = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (c) => { stdin += c; });
+process.stdin.on('end', () => {
+  if (isJsonEvents) {
+    console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify({ args }) } }));
+    process.exit(0);
+  }
+  const payload = JSON.stringify({ args });
+  if (outPath) fs.writeFileSync(outPath, payload, 'utf8');
+  console.log(payload);
+  process.exit(0);
+});
+`,
+      { mode: 0o755 },
+    );
+
+    const ArgsSchema = z.object({ args: z.array(z.string()) });
+
+    // 7a. fast_extract -> model_reasoning_effort="low"; deep_reasoning -> "medium"; runAgentTurn -> "medium"
+    const defaultCodex = new CodexCliProviderAdapter({ codexPath: codexProbeBin });
+    const fastOut = await defaultCodex.generateStructured('default', {
+      slot: 'fast_extract',
+      schemaName: 'CodexFast',
+      systemInstruction: 'sys',
+      userPrompt: 'usr',
+      outputSchema: ArgsSchema,
+    });
+    assert.ok(fastOut.args.includes('-c'));
+    assert.ok(fastOut.args.includes('model_reasoning_effort="low"'));
+
+    const deepOut = await defaultCodex.generateStructured('default', {
+      slot: 'deep_reasoning',
+      schemaName: 'CodexDeep',
+      systemInstruction: 'sys',
+      userPrompt: 'usr',
+      outputSchema: ArgsSchema,
+    });
+    assert.ok(deepOut.args.includes('model_reasoning_effort="medium"'));
+
+    const agentOut = await defaultCodex.runAgentTurn({
+      systemInstruction: 'sys',
+      userPrompt: 'usr',
+    });
+    const agentParsed = JSON.parse(agentOut.replyText) as { args: string[] };
+    assert.ok(agentParsed.args.includes('model_reasoning_effort="medium"'));
+
+    // 7b. Env overrides & explicit extraExecArgs non-duplication
+    const envCodex = new CodexCliProviderAdapter({
+      codexPath: codexProbeBin,
+      env: {
+        FIELDNOTES_CODEX_FAST_REASONING_EFFORT: 'minimal',
+        FIELDNOTES_CODEX_DEEP_REASONING_EFFORT: 'high',
+        FIELDNOTES_CODEX_AGENT_REASONING_EFFORT: 'low',
+      },
+    });
+    const envFast = await envCodex.generateStructured('default', {
+      slot: 'fast_extract',
+      schemaName: 'CodexEnvFast',
+      systemInstruction: 'sys',
+      userPrompt: 'usr',
+      outputSchema: ArgsSchema,
+    });
+    assert.ok(envFast.args.includes('model_reasoning_effort="minimal"'));
+
+    const extraArgCodex = new CodexCliProviderAdapter({
+      codexPath: codexProbeBin,
+      extraExecArgs: ['-c', 'model_reasoning_effort="high"'],
+    });
+    const extraOut = await extraArgCodex.generateStructured('default', {
+      slot: 'fast_extract',
+      schemaName: 'CodexExtraNoDup',
+      systemInstruction: 'sys',
+      userPrompt: 'usr',
+      outputSchema: ArgsSchema,
+    });
+    assert.equal(
+      extraOut.args.filter((a) => /model_reasoning_effort=/.test(a)).length,
+      1,
+      'Must not duplicate model_reasoning_effort when already configured in extraExecArgs',
+    );
+    assert.ok(extraOut.args.includes('model_reasoning_effort="high"'));
+
+    // 7c. Rejected model_reasoning_effort falls back cleanly once without the override
+    const rejectAdapter = new CodexCliProviderAdapter({
+      codexPath: codexProbeBin,
+      env: { MOCK_CODEX_REJECT_EFFORT: '1' },
+    });
+    const recoveredStruct = await rejectAdapter.generateStructured('default', {
+      slot: 'fast_extract',
+      schemaName: 'CodexRejectEffortStruct',
+      systemInstruction: 'sys',
+      userPrompt: 'usr',
+      outputSchema: ArgsSchema,
+    });
+    assert.equal(
+      recoveredStruct.args.some((a) => /model_reasoning_effort=/.test(a)),
+      false,
+    );
+
+    const recoveredAgent = await rejectAdapter.runAgentTurn({
+      systemInstruction: 'sys',
+      userPrompt: 'usr',
+    });
+    const recoveredAgentParsed = JSON.parse(recoveredAgent.replyText) as { args: string[] };
+    assert.equal(
+      recoveredAgentParsed.args.some((a) => /model_reasoning_effort=/.test(a)),
+      false,
+    );
+  });
 });

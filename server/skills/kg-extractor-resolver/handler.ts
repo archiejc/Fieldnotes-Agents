@@ -48,6 +48,25 @@ export const SKILL_MD_PATH = path.join(SKILL_DIR, 'SKILL.md');
 
 export const DEFAULT_KG_BATCH_TIMEOUT_MS = 240_000;
 
+const MAX_PROMPT_HEADLINE_CHARS = 160;
+const MAX_PROMPT_SUMMARY_CHARS = 260;
+const MAX_PROMPT_QUOTE_CHARS = 320;
+const MAX_PROMPT_BOUNDARY_CHARS = 180;
+const MAX_PROMPT_EXISTING_NODES = 80;
+const MAX_PROMPT_NODE_ALIASES = 3;
+const MAX_PROMPT_ALIAS_CHARS = 48;
+
+function normalizeAndCapPromptText(
+  raw: string | null | undefined,
+  maxLen: number,
+): string {
+  const normalized = (raw ?? '').replace(/\s+/g, ' ').trim();
+  if (normalized.length <= maxLen) {
+    return normalized;
+  }
+  return `${normalized.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+}
+
 export class KgBatchTimeoutError extends Error {
   public readonly statusCode = 504;
   public readonly isTransient = true;
@@ -70,6 +89,21 @@ function resolveKgBatchTimeoutMs(explicit?: number | null): number {
     }
   }
   return DEFAULT_KG_BATCH_TIMEOUT_MS;
+}
+
+function isKgBatchTimeoutError(err: unknown): boolean {
+  if (err instanceof KgBatchTimeoutError) {
+    return true;
+  }
+  const name = err instanceof Error ? err.name : '';
+  const code =
+    err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : '';
+  const msg = err instanceof Error ? err.message : String(err);
+  return /(?:timeout|timed?\s*out|etimedout|deadline[_\s-]*exceeded|gateway\s+timeout)/i.test(
+    `${name} ${code} ${msg}`,
+  );
 }
 
 function isTransientKgBatchError(err: unknown): boolean {
@@ -706,6 +740,7 @@ export async function runKgExtractorResolver(
   const skillRunId = `sr-kgx-${projHash}-${Date.now()}-${++skillRunSeq}`;
   const input = KgExtractorInputSchema.parse(rawInput);
   const mode = input.mode ?? 'full';
+  const resume = input.resume === true;
   const rawMessageId = input.messageId ?? null;
   let projectExists = false;
   let rawProviderId: string | null = null;
@@ -795,12 +830,25 @@ export async function runKgExtractorResolver(
 
     const requestedSliceFilter =
       input.sliceIds && input.sliceIds.length > 0 ? new Set(input.sliceIds) : null;
+    const extractedSliceIds = resume
+      ? new Set(
+          rawMentions
+            .filter(
+              (m) =>
+                !m.isStagedPreset &&
+                typeof m.sliceId === 'string' &&
+                m.sliceId.trim().length > 0,
+            )
+            .map((m) => m.sliceId!.trim()),
+        )
+      : null;
     const targetSlices = allSlices.filter(
       (sl) =>
         !sl.isStagedPreset &&
         sl.focused &&
         includedSourceMap.has(sl.sourceId) &&
-        (!requestedSliceFilter || requestedSliceFilter.has(sl.id)),
+        (!requestedSliceFilter || requestedSliceFilter.has(sl.id)) &&
+        (!extractedSliceIds || !extractedSliceIds.has(sl.id)),
     );
 
     const entityTypeById = new Map(poolEntityTypes.map((et) => [et.id, et]));
@@ -888,6 +936,7 @@ export async function runKgExtractorResolver(
         status: 'succeeded',
         inputSummary: {
           mode,
+          resume,
           sliceCount: targetSlices.length,
           entityTypeCount: targetEntityTypes.length,
           relationTypeCount: targetRelationTypes.length,
@@ -1030,7 +1079,17 @@ export async function runKgExtractorResolver(
       ...(input.targetBatchSize ? { targetBatchSize: input.targetBatchSize } : {}),
     });
 
-    const batchesTotal = sliceBatches.length;
+    const batchQueue: Array<{
+      slices: typeof targetSlices;
+      label: string;
+      splitDepth: number;
+    }> = sliceBatches.map((b, idx) => ({
+      slices: b,
+      label: `${idx + 1}/${sliceBatches.length}`,
+      splitDepth: 0,
+    }));
+
+    let batchesTotal = batchQueue.length;
     const batchTimeoutMs = resolveKgBatchTimeoutMs(input.batchTimeoutMs);
     const maxBatchRetries =
       typeof input.maxBatchRetries === 'number' && Number.isFinite(input.maxBatchRetries)
@@ -1061,31 +1120,81 @@ export async function runKgExtractorResolver(
     const warnings: string[] = [];
     let lastBatchError: unknown = null;
 
-    for (let batchIdx = 0; batchIdx < sliceBatches.length; batchIdx++) {
-      const batchSlices = sliceBatches[batchIdx]!;
+    while (batchQueue.length > 0) {
+      const currentBatch = batchQueue.shift()!;
+      const batchSlices = currentBatch.slices;
+      const batchLabel = currentBatch.label;
       ctx.emitStep?.(
-        `Processing KG batch ${batchIdx + 1}/${batchesTotal} (${batchSlices.length} cross-source slices)…`,
+        `Processing KG batch ${batchLabel} (${batchSlices.length} cross-source slices)…`,
       );
 
       const slicePromptLines = batchSlices.map((sl) => {
         const src = includedSourceMap.get(sl.sourceId);
+        const cleanLocator = normalizeAndCapPromptText(sl.locator, 120);
+        const cleanHeadline = normalizeAndCapPromptText(sl.headline, MAX_PROMPT_HEADLINE_CHARS);
+        const cleanSummary = normalizeAndCapPromptText(sl.summary, MAX_PROMPT_SUMMARY_CHARS);
+        const rawQuoteFull = (sl.rawQuote ?? '').replace(/\s+/g, ' ').trim();
+        const cappedQuote = normalizeAndCapPromptText(rawQuoteFull, MAX_PROMPT_QUOTE_CHARS);
+        const normSummary = normalizeSurface(cleanSummary);
+        const normQuoteFull = normalizeSurface(rawQuoteFull);
+        const normCappedQuote = normalizeSurface(cappedQuote);
+        const quoteRedundant =
+          !rawQuoteFull ||
+          (cleanSummary.length > 0 &&
+            ((normQuoteFull.length > 0 &&
+              (normSummary === normQuoteFull || normSummary.includes(normQuoteFull))) ||
+              (normCappedQuote.length > 0 &&
+                (normSummary === normCappedQuote || normSummary.includes(normCappedQuote))) ||
+              cleanSummary.toLowerCase().includes(rawQuoteFull.toLowerCase())));
+        const cleanBoundary = sl.epistemicBoundary
+          ? normalizeAndCapPromptText(sl.epistemicBoundary, MAX_PROMPT_BOUNDARY_CHARS)
+          : '';
+
         return [
-          `- Slice [${sl.id}] (sourceId=${sl.sourceId}, modality=${src?.modality ?? 'document'}, locator="${sl.locator}")`,
-          `  Headline: ${sl.headline}`,
-          `  Summary: ${sl.summary}`,
-          sl.rawQuote ? `  Excerpt/Quote: "${sl.rawQuote}"` : null,
-          sl.epistemicBoundary ? `  Epistemic Boundary: ${sl.epistemicBoundary}` : null,
+          `- Slice [${sl.id}] (sourceId=${sl.sourceId}, modality=${src?.modality ?? 'document'}, locator="${cleanLocator}")`,
+          `  Headline: ${cleanHeadline}`,
+          `  Summary: ${cleanSummary}`,
+          !quoteRedundant ? `  Excerpt/Quote: "${cappedQuote}"` : null,
+          cleanBoundary ? `  Epistemic Boundary: ${cleanBoundary}` : null,
         ]
           .filter(Boolean)
           .join('\n');
       });
 
-      const existingNodesLines = Array.from(workingNodes.values()).map(
-        (n) =>
-          `- [${n.id}] "${n.canonicalName}" (type=${n.primaryTypeId}${
-            n.aliases.length > 0 ? `, aliases=${JSON.stringify(n.aliases)}` : ''
-          })`,
-      );
+      const allSurvivingNodes = Array.from(workingNodes.values());
+      let selectedExistingNodes = allSurvivingNodes;
+      if (allSurvivingNodes.length > MAX_PROMPT_EXISTING_NODES) {
+        const batchTextSurface = normalizeSurface(
+          batchSlices.map((sl) => `${sl.headline} ${sl.summary} ${sl.rawQuote ?? ''}`).join(' '),
+        );
+        const matchedNodes: WorkingCanonicalNode[] = [];
+        const otherNodes: WorkingCanonicalNode[] = [];
+        for (const n of allSurvivingNodes) {
+          const surfaces = [n.canonicalName, ...n.aliases]
+            .map(normalizeSurface)
+            .filter((s) => s.length >= 3);
+          if (surfaces.some((s) => batchTextSurface.includes(s))) {
+            matchedNodes.push(n);
+          } else {
+            otherNodes.push(n);
+          }
+        }
+        selectedExistingNodes = [...matchedNodes, ...otherNodes.reverse()].slice(
+          0,
+          MAX_PROMPT_EXISTING_NODES,
+        );
+      }
+
+      const existingNodesLines = selectedExistingNodes.map((n) => {
+        const cleanName = normalizeAndCapPromptText(n.canonicalName, 80);
+        const shortAliases = n.aliases
+          .map((a) => normalizeAndCapPromptText(a, MAX_PROMPT_ALIAS_CHARS))
+          .filter((a) => a.length > 0 && normalizeSurface(a) !== normalizeSurface(cleanName))
+          .slice(0, MAX_PROMPT_NODE_ALIASES);
+        return shortAliases.length > 0
+          ? `- [${n.id}] "${cleanName}" (${n.primaryTypeId}; aka: ${shortAliases.join(', ')})`
+          : `- [${n.id}] "${cleanName}" (${n.primaryTypeId})`;
+      });
 
       const suppressedLines = Array.from(preLocks.suppressedSemanticEdges);
 
@@ -1099,7 +1208,9 @@ export async function runKgExtractorResolver(
           (rt) => `- [${rt.id}] ${rt.name} ("${rt.label}"): ${rt.fromTypeId} -> ${rt.toTypeId}`,
         ),
         '',
-        `Existing Surviving Canonical Nodes (${workingNodes.size}):`,
+        workingNodes.size > MAX_PROMPT_EXISTING_NODES
+          ? `Existing Surviving Canonical Nodes (${existingNodesLines.length} of ${workingNodes.size} shown):`
+          : `Existing Surviving Canonical Nodes (${workingNodes.size}):`,
         ...(existingNodesLines.length > 0 ? existingNodesLines : ['- (none yet)']),
         '',
         suppressedLines.length > 0
@@ -1116,6 +1227,7 @@ export async function runKgExtractorResolver(
         let batchRes: Awaited<
           ReturnType<typeof ctx.modelRouter.generateStructured<typeof KgExtractionBatchLlmSchema._output>>
         > | null = null;
+        let shouldAdaptiveSplit = false;
 
         for (let attempt = 0; attempt <= maxBatchRetries; attempt++) {
           const controller = new AbortController();
@@ -1129,12 +1241,13 @@ export async function runKgExtractorResolver(
               userPrompt: batchPrompt,
               ...({ signal: controller.signal } as Record<string, unknown>),
             });
+            void generatePromise.catch(() => undefined);
             const timeoutPromise = new Promise<never>((_resolve, reject) => {
               timeoutHandle = setTimeout(() => {
                 controller.abort();
                 reject(
                   new KgBatchTimeoutError(
-                    `KG extraction batch ${batchIdx + 1}/${batchesTotal} timed out after ${batchTimeoutMs}ms.`,
+                    `KG extraction batch ${batchLabel} timed out after ${batchTimeoutMs}ms.`,
                   ),
                 );
               }, batchTimeoutMs);
@@ -1145,10 +1258,14 @@ export async function runKgExtractorResolver(
             if (attemptErr instanceof ModelNotConfiguredError) {
               throw attemptErr;
             }
+            if (isKgBatchTimeoutError(attemptErr) && batchSlices.length > 3) {
+              shouldAdaptiveSplit = true;
+              break;
+            }
             if (attempt < maxBatchRetries && isTransientKgBatchError(attemptErr)) {
               const retryDelay = retryBaseDelayMs * Math.pow(2, attempt);
               ctx.emitStep?.(
-                `Transient failure on KG batch ${batchIdx + 1}/${batchesTotal} (attempt ${attempt + 1}/${maxBatchRetries + 1}) — retrying in ${retryDelay}ms…`,
+                `Transient failure on KG batch ${batchLabel} (attempt ${attempt + 1}/${maxBatchRetries + 1}) — retrying in ${retryDelay}ms…`,
               );
               if (retryDelay > 0) {
                 await new Promise<void>((resolve) => setTimeout(resolve, retryDelay));
@@ -1163,8 +1280,31 @@ export async function runKgExtractorResolver(
           }
         }
 
+        if (shouldAdaptiveSplit) {
+          const mid = Math.ceil(batchSlices.length / 2);
+          const firstHalf = batchSlices.slice(0, mid);
+          const secondHalf = batchSlices.slice(mid);
+          ctx.emitStep?.(
+            `KG batch ${batchLabel} (${batchSlices.length} slices) timed out — splitting adaptively into ${firstHalf.length} + ${secondHalf.length} slices…`,
+          );
+          batchQueue.unshift(
+            {
+              slices: firstHalf,
+              label: `${batchLabel}.1`,
+              splitDepth: currentBatch.splitDepth + 1,
+            },
+            {
+              slices: secondHalf,
+              label: `${batchLabel}.2`,
+              splitDepth: currentBatch.splitDepth + 1,
+            },
+          );
+          batchesTotal += 1;
+          continue;
+        }
+
         if (!batchRes) {
-          throw new Error(`KG extraction batch ${batchIdx + 1}/${batchesTotal} returned no result.`);
+          throw new Error(`KG extraction batch ${batchLabel} returned no result.`);
         }
 
         rawProviderId = batchRes.providerId;
@@ -2037,7 +2177,7 @@ export async function runKgExtractorResolver(
         lastBatchError = batchErr;
         const errText = batchErr instanceof Error ? batchErr.message : String(batchErr);
         warnings.push(
-          `Batch ${batchIdx + 1}/${batchesTotal} failed (${batchSlices.length} slices): ${errText}`,
+          `Batch ${batchLabel} failed (${batchSlices.length} slices): ${errText}`,
         );
       }
     }
@@ -2062,6 +2202,7 @@ export async function runKgExtractorResolver(
       status: 'succeeded',
       inputSummary: {
         mode,
+        resume,
         sliceCount: targetSlices.length,
         entityTypeCount: targetEntityTypes.length,
         relationTypeCount: targetRelationTypes.length,

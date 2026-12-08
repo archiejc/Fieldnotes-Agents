@@ -495,6 +495,7 @@ export interface SwitchLensResponse {
 
 export interface BuildKnowledgeGraphRequest {
   mode?: 'full' | 'incremental';
+  resume?: boolean;
   runEpistemicAudit?: boolean;
 }
 

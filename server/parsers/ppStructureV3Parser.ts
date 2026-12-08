@@ -1,3 +1,5 @@
+import http from 'node:http';
+import https from 'node:https';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import type { SourceAnchorKind } from '../../src/domain/data';
 import type {
@@ -1659,9 +1661,167 @@ async function extractPdfPositionedPages(buffer: Buffer): Promise<{
 
 const DEFAULT_LOCAL_PP_STRUCTURE_URL = 'http://127.0.0.1:8080';
 const PP_STRUCTURE_HEALTH_TIMEOUT_MS = 2_500;
-const DEFAULT_PP_STRUCTURE_TIMEOUT_MS = 600_000;
-const DEFAULT_PP_STRUCTURE_BATCH_SIZE = 4;
+export const DEFAULT_PP_STRUCTURE_TIMEOUT_MS = 600_000;
+export const DEFAULT_PP_STRUCTURE_BATCH_SIZE = 2;
 const DISABLED_ENDPOINT_VALUES = new Set(['disabled', 'off', 'false', 'none', '0']);
+
+export interface NodeHttpJsonPostOptions {
+  url: string;
+  headers?: Record<string, string>;
+  body: string;
+  timeoutMs: number;
+  socketTimeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+export interface NodeHttpJsonPostResponse {
+  ok: boolean;
+  status: number;
+  bodyText: string;
+}
+
+function createHttpAbortError(fallbackMessage: string, reason?: unknown): Error {
+  if (reason instanceof Error) {
+    const err = new Error(reason.message || fallbackMessage, {
+      cause: (reason as { cause?: unknown }).cause,
+    });
+    err.name = 'AbortError';
+    const code = (reason as NodeJS.ErrnoException).code;
+    if (typeof code === 'string' && code.length > 0) {
+      (err as NodeJS.ErrnoException).code = code;
+    }
+    return err;
+  }
+  const err = new Error(
+    typeof reason === 'string' && reason.trim().length > 0 ? reason : fallbackMessage,
+  );
+  err.name = 'AbortError';
+  return err;
+}
+
+function formatNetworkErrorDiagnostic(err: unknown): string {
+  const describe = (item: unknown): string => {
+    if (!(item instanceof Error)) {
+      return String(item);
+    }
+    const code =
+      typeof (item as NodeJS.ErrnoException).code === 'string'
+        ? (item as NodeJS.ErrnoException).code
+        : undefined;
+    return `${item.name}${code ? `[${code}]` : ''}: ${item.message}`;
+  };
+  const parts = [describe(err)];
+  const cause =
+    err && typeof err === 'object' ? (err as { cause?: unknown }).cause : undefined;
+  if (cause !== undefined) {
+    parts.push(`cause=${describe(cause)}`);
+  }
+  return parts.join(' | ').slice(0, 320);
+}
+
+/**
+ * Direct `node:http` / `node:https` JSON POST helper for long-running local Docker PP-StructureV3 batches.
+ * Bypasses `undici`'s 300s default `headersTimeout` ceiling cleanly while honoring `AbortSignal` and socket timeouts.
+ */
+export async function postJsonWithNodeHttp(
+  opts: NodeHttpJsonPostOptions,
+): Promise<NodeHttpJsonPostResponse> {
+  if (opts.signal?.aborted) {
+    throw createHttpAbortError('PP-StructureV3 HTTP request aborted.', opts.signal.reason);
+  }
+
+  const parsed = new URL(opts.url);
+  const transport = parsed.protocol === 'https:' ? https : http;
+  const bodyBuf = Buffer.from(opts.body, 'utf8');
+  const effectiveSocketTimeoutMs = Math.max(
+    opts.socketTimeoutMs ?? opts.timeoutMs,
+    opts.timeoutMs,
+    1_000,
+  );
+
+  return new Promise<NodeHttpJsonPostResponse>((resolve, reject) => {
+    let settled = false;
+    let req: http.ClientRequest | null = null;
+
+    const onAbort = () => {
+      const abortErr = createHttpAbortError(
+        'PP-StructureV3 HTTP request aborted.',
+        opts.signal?.reason,
+      );
+      req?.destroy(abortErr);
+      fail(abortErr);
+    };
+
+    const cleanup = () => {
+      opts.signal?.removeEventListener('abort', onAbort);
+    };
+
+    const succeed = (res: NodeHttpJsonPostResponse) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(res);
+    };
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    req = transport.request(
+      parsed,
+      {
+        method: 'POST',
+        agent: false,
+        timeout: effectiveSocketTimeoutMs,
+        headers: {
+          ...(opts.headers ?? {}),
+          'Content-Length': String(bodyBuf.byteLength),
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer | string) => {
+          chunks.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk);
+        });
+        res.on('error', (err) => {
+          fail(err instanceof Error ? err : new Error(String(err)));
+        });
+        res.on('aborted', () => {
+          fail(createHttpAbortError('PP-StructureV3 HTTP response stream aborted.'));
+        });
+        res.on('end', () => {
+          const status = res.statusCode ?? 0;
+          succeed({
+            ok: status >= 200 && status < 300,
+            status,
+            bodyText: Buffer.concat(chunks).toString('utf8'),
+          });
+        });
+      },
+    );
+
+    req.setTimeout(effectiveSocketTimeoutMs, () => {
+      const timeoutErr = Object.assign(
+        new Error(
+          `PP-StructureV3 HTTP request timed out after ${effectiveSocketTimeoutMs}ms.`,
+        ),
+        { code: 'ETIMEDOUT' },
+      );
+      req?.destroy(timeoutErr);
+      fail(timeoutErr);
+    });
+
+    req.on('error', (err) => {
+      fail(err instanceof Error ? err : new Error(String(err)));
+    });
+
+    opts.signal?.addEventListener('abort', onAbort, { once: true });
+    req.end(bodyBuf);
+  });
+}
 
 function isSafeParserHttpUrl(rawUrl: string): URL | null {
   try {
@@ -1942,7 +2102,14 @@ export async function tryRemotePaddleXPStructureV3(
     endPage?: number,
   ): Promise<RemoteLayoutParsingResponse | null> => {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    const timeout = setTimeout(() => {
+      controller.abort(
+        Object.assign(
+          new Error(`PP-StructureV3 batch timed out after ${timeoutMs}ms.`),
+          { name: 'AbortError', code: 'ETIMEDOUT' },
+        ),
+      );
+    }, timeoutMs);
     const pageRangeLabel =
       startPage !== undefined && endPage !== undefined
         ? `pages ${startPage}-${endPage}`
@@ -1950,8 +2117,8 @@ export async function tryRemotePaddleXPStructureV3(
           ? `page ${startPage}+`
           : 'full-document';
     try {
-      const res = await fetch(targetUrl, {
-        method: 'POST',
+      const res = await postJsonWithNodeHttp({
+        url: targetUrl,
         headers,
         body: JSON.stringify({
           file: fileBase64,
@@ -1966,11 +2133,12 @@ export async function tryRemotePaddleXPStructureV3(
           useChartRecognition: true,
           useSealRecognition: true,
         }),
+        timeoutMs,
+        socketTimeoutMs: Math.max(timeoutMs, DEFAULT_PP_STRUCTURE_TIMEOUT_MS),
         signal: controller.signal,
       });
       if (!res.ok) {
-        const rawErrBody = await res.text().catch(() => '');
-        const snippet = rawErrBody.replace(/\s+/g, ' ').trim().slice(0, 240);
+        const snippet = res.bodyText.replace(/\s+/g, ' ').trim().slice(0, 240);
         const detail = snippet ? ` (${snippet})` : '';
         console.warn(
           `[PP-StructureV3] HTTP ${res.status} from ${targetUrl} for "${input.filename}" [${pageRangeLabel}]${detail}`,
@@ -1980,9 +2148,9 @@ export async function tryRemotePaddleXPStructureV3(
         );
         return null;
       }
-      return (await res.json()) as RemoteLayoutParsingResponse;
+      return JSON.parse(res.bodyText) as RemoteLayoutParsingResponse;
     } catch (err) {
-      const errMsg = (err instanceof Error ? err.message : String(err)).slice(0, 240);
+      const errMsg = formatNetworkErrorDiagnostic(err);
       console.warn(
         `[PP-StructureV3] Request failed for ${targetUrl} on "${input.filename}" [${pageRangeLabel}]: ${errMsg}`,
       );
@@ -2034,7 +2202,7 @@ export async function tryRemotePaddleXPStructureV3(
 
     // Continue fetching page batches when the server reports remaining pages on long PDFs
     if (!isImage && reportedTotalPages !== null && reportedTotalPages > lastPageCollected) {
-      const maxBatches = 40;
+      const maxBatches = 80;
       let batchCount = 1;
       let nextStart = lastPageCollected + 1;
 

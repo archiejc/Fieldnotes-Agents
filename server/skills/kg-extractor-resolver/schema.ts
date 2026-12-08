@@ -5,6 +5,7 @@ import type { StudioState } from '../../../src/domain/workspace';
 
 export const KgExtractorInputSchema = z.object({
   mode: z.enum(['full', 'incremental']).optional(),
+  resume: z.boolean().optional(),
   entityTypeIds: z.array(z.string()).nullable().optional(),
   relationTypeIds: z.array(z.string()).nullable().optional(),
   sliceIds: z.array(z.string()).nullable().optional(),

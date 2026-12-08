@@ -49,6 +49,11 @@ async function main(): Promise<void> {
     );
   });
 
+  // Disable Node's default 300s requestTimeout so long Stage 01 PDF ingest
+  // and Stage 03 KG builds are never severed mid-flight; keep headersTimeout bounded.
+  httpServer.requestTimeout = 0;
+  httpServer.headersTimeout = 120_000;
+
   // Bind the listening socket immediately (<100ms) so container readiness probes
   // connect right away while PGlite WASM and Vite warm up asynchronously.
   await new Promise<void>((resolve, reject) => {

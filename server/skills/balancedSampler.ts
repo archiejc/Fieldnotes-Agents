@@ -76,11 +76,11 @@ export interface PartitionKgBatchesOptions<
 > {
   sources?: ReadonlyArray<TSource>;
   anchorsById?: ReadonlyMap<string, SamplableAnchor>;
-  /** Target slices per batch for large corpora (~28-36; default 32). */
+  /** Target slices per batch for local CLI stability (default 8). */
   targetBatchSize?: number;
-  /** Upper cap per batch unless maxBatches forces slightly higher; default 36. */
+  /** Upper cap per batch unless maxBatches forces slightly higher; default 8 (or targetBatchSize when provided). */
   maxBatchSize?: number;
-  /** Optional soft cap on batch count for ~250-slice corpora (default 10 for <= 360 slices). */
+  /** Optional explicit cap on batch count when paired with a sufficient maxBatchSize. */
   maxBatches?: number;
 }
 
@@ -379,8 +379,8 @@ export function buildSourceCoverageManifest(
 /**
  * Source-interleaved adaptive batching for `kg-extractor-resolver`:
  * - Interleaves 100% of target slices round-robin across sources (with modality rotation inside each source)
- *   so every batch spans multiple sources for immediate cross-source entity co-reference and relation extraction.
- * - Uses adaptive batch sizing (~28–36 slices/batch, <= 10 batches for ~250 slices) instead of fixed 12-slice chunks.
+ *   so every small batch spans active sources for immediate cross-source entity co-reference and relation extraction.
+ * - Defaults to 8 slices per batch (6-8 slices/batch on multi-paper corpora) to stay well under local CLI timeouts.
  */
 export function partitionBalancedKgBatches<
   TSlice extends SamplableSlice,
@@ -425,29 +425,38 @@ export function partitionBalancedKgBatches<
 
   // Group slices by source (modality-interleaved within each source) and deal across `numBatches`
   // via a continuous cursor so `gcd(numSources, numBatches) > 1` NEVER collapses source diversity
-  // AND every batch receives equal total size (~28-36) plus uniform representation of ALL sources!
+  // AND every batch receives equal total size (~7-8 by default) plus uniform representation of ALL sources!
+  const DEFAULT_KG_TARGET_BATCH_SIZE = 8;
   const total = slices.length;
-  const maxBatchSize =
-    opts?.maxBatchSize && opts.maxBatchSize > 0 ? Math.floor(opts.maxBatchSize) : 36;
+  const requestedTarget =
+    opts?.targetBatchSize && opts.targetBatchSize > 0
+      ? Math.floor(opts.targetBatchSize)
+      : null;
+  const hasExplicitMaxBatchSize =
+    typeof opts?.maxBatchSize === 'number' && opts.maxBatchSize > 0;
+  const maxBatchSize = hasExplicitMaxBatchSize
+    ? Math.floor(opts!.maxBatchSize!)
+    : requestedTarget !== null
+      ? requestedTarget
+      : DEFAULT_KG_TARGET_BATCH_SIZE;
 
   let targetSize: number;
-  if (opts?.targetBatchSize && opts.targetBatchSize > 0) {
-    targetSize = Math.min(Math.floor(opts.targetBatchSize), Math.max(opts.targetBatchSize, maxBatchSize));
-  } else if (total <= 32) {
+  if (requestedTarget !== null) {
+    targetSize = hasExplicitMaxBatchSize
+      ? Math.min(requestedTarget, maxBatchSize)
+      : requestedTarget;
+  } else if (total <= DEFAULT_KG_TARGET_BATCH_SIZE) {
     targetSize = total;
   } else {
-    targetSize = 32;
+    targetSize = Math.min(DEFAULT_KG_TARGET_BATCH_SIZE, maxBatchSize);
   }
 
   let numBatches = Math.max(1, Math.ceil(total / Math.max(1, targetSize)));
   if (opts?.maxBatches && opts.maxBatches > 0 && numBatches > opts.maxBatches) {
     const cappedCount = Math.floor(opts.maxBatches);
-    if (Math.ceil(total / cappedCount) <= maxBatchSize) {
+    if (!hasExplicitMaxBatchSize || Math.ceil(total / cappedCount) <= maxBatchSize) {
       numBatches = cappedCount;
     }
-  } else if (!opts?.targetBatchSize && total <= 360 && numBatches > 10) {
-    // Guarantee <= 10 batches for corpora up to 360 slices (at <= 36 slices/batch)
-    numBatches = Math.max(1, Math.ceil(total / maxBatchSize));
   }
 
   const rawBySource = new Map<string, TSlice[]>();

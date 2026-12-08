@@ -198,6 +198,18 @@ export function createOntologyAndGraphRouter(
         runEpistemicAudit = bodyObj.runEpistemicAudit;
       }
 
+      let resume = false;
+      if (bodyObj.resume !== undefined) {
+        if (typeof bodyObj.resume !== 'boolean') {
+          throw new HttpRequestError(
+            400,
+            'BAD_REQUEST',
+            'Field "resume" must be a boolean.',
+          );
+        }
+        resume = bodyObj.resume;
+      }
+
       const projectRows = await db
         .select()
         .from(schema.projects)
@@ -307,6 +319,7 @@ export function createOntologyAndGraphRouter(
         const kgOut = await kgSkill.run(
           {
             mode,
+            resume,
             entityTypeIds: targetEntityTypeIds,
             relationTypeIds: targetRelationTypeIds,
           },

@@ -388,6 +388,36 @@ export class CodexCliProviderAdapter {
     );
   }
 
+  private hasReasoningEffortConfigArg(args?: ReadonlyArray<string>): boolean {
+    if (!args || args.length === 0) return false;
+    return args.some((arg) => /\bmodel_reasoning_effort\s*=/i.test(arg));
+  }
+
+  private resolveReasoningEffort(
+    kind: 'fast_extract' | 'deep_reasoning' | 'agent',
+  ): string {
+    if (this.hasReasoningEffortConfigArg(this.options.extraExecArgs)) {
+      return '';
+    }
+    const envSource = this.options.env ?? process.env;
+    const raw =
+      kind === 'fast_extract'
+        ? envSource.FIELDNOTES_CODEX_FAST_REASONING_EFFORT?.trim() || 'low'
+        : kind === 'deep_reasoning'
+          ? envSource.FIELDNOTES_CODEX_DEEP_REASONING_EFFORT?.trim() || 'medium'
+          : envSource.FIELDNOTES_CODEX_AGENT_REASONING_EFFORT?.trim() || 'medium';
+    if (!raw || /^(?:none|off|inherit|default)$/i.test(raw)) {
+      return '';
+    }
+    return raw.replace(/[\r\n"']/g, '').trim();
+  }
+
+  private isUnsupportedReasoningEffortError(message: string): boolean {
+    return /model_reasoning_effort|reasoning[_\s-]*effort.*(?:unsupported|invalid|unknown|unrecognized|not\s+supported|not\s+allowed|expected)|(?:unsupported|invalid|unknown|unrecognized|unexpected)\s+(?:config|override|value|option|flag|argument).*(?:reasoning|effort|-c\b)/i.test(
+      message,
+    );
+  }
+
   private extractCodexErrorDetail(
     stderr: string,
     stdout: string,
@@ -412,24 +442,33 @@ export class CodexCliProviderAdapter {
   }
 
   async runAgentTurn(input: CodexAgentTurnInput): Promise<CodexAgentTurnResult> {
-    const requestedModel = this.normalizeRequestedModel(input.modelId);
-    try {
-      return await this.runAgentTurnOnce(input, requestedModel);
-    } catch (err) {
-      if (input.signal?.aborted || (err as { name?: string } | null)?.name === 'AbortError') {
+    let activeModel = this.normalizeRequestedModel(input.modelId);
+    let activeReasoningEffort = this.resolveReasoningEffort('agent');
+    while (true) {
+      try {
+        return await this.runAgentTurnOnce(input, activeModel, activeReasoningEffort);
+      } catch (err) {
+        if (input.signal?.aborted || (err as { name?: string } | null)?.name === 'AbortError') {
+          throw err;
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        if (activeReasoningEffort && this.isUnsupportedReasoningEffortError(msg)) {
+          activeReasoningEffort = '';
+          continue;
+        }
+        if (activeModel && this.isUnsupportedCodexModelError(msg)) {
+          activeModel = '';
+          continue;
+        }
         throw err;
       }
-      const msg = err instanceof Error ? err.message : String(err);
-      if (requestedModel && this.isUnsupportedCodexModelError(msg)) {
-        return this.runAgentTurnOnce(input, '');
-      }
-      throw err;
     }
   }
 
   private async runAgentTurnOnce(
     input: CodexAgentTurnInput,
     cleanModel: string,
+    reasoningEffort = '',
   ): Promise<CodexAgentTurnResult> {
     if (input.signal?.aborted) {
       throw makeAbortError('Codex CLI agent turn aborted.');
@@ -457,6 +496,9 @@ export class CodexCliProviderAdapter {
       'read-only',
       '--json',
       ...(cleanModel ? ['--model', cleanModel] : []),
+      ...(reasoningEffort
+        ? ['-c', `model_reasoning_effort=${JSON.stringify(reasoningEffort)}`]
+        : []),
       '-C',
       effectiveCwd,
       ...mcpConfigArgs,
@@ -681,18 +723,33 @@ export class CodexCliProviderAdapter {
     }
 
     const signal = opts?.signal ?? input.signal;
-    const requestedModel = this.normalizeRequestedModel(modelId);
-    try {
-      return await this.generateStructuredOnce(requestedModel, input, signal);
-    } catch (err) {
-      if (signal?.aborted || (err as { name?: string } | null)?.name === 'AbortError') {
+    let activeModel = this.normalizeRequestedModel(modelId);
+    let activeReasoningEffort = this.resolveReasoningEffort(
+      runtimeSlot === 'fast_extract' ? 'fast_extract' : 'deep_reasoning',
+    );
+    while (true) {
+      try {
+        return await this.generateStructuredOnce(
+          activeModel,
+          input,
+          signal,
+          activeReasoningEffort,
+        );
+      } catch (err) {
+        if (signal?.aborted || (err as { name?: string } | null)?.name === 'AbortError') {
+          throw err;
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        if (activeReasoningEffort && this.isUnsupportedReasoningEffortError(msg)) {
+          activeReasoningEffort = '';
+          continue;
+        }
+        if (activeModel && this.isUnsupportedCodexModelError(msg)) {
+          activeModel = '';
+          continue;
+        }
         throw err;
       }
-      const msg = err instanceof Error ? err.message : String(err);
-      if (requestedModel && this.isUnsupportedCodexModelError(msg)) {
-        return this.generateStructuredOnce('', input, signal);
-      }
-      throw err;
     }
   }
 
@@ -700,6 +757,7 @@ export class CodexCliProviderAdapter {
     cleanModel: string,
     input: StructuredGenerateInput<T>,
     signal?: AbortSignal,
+    reasoningEffort = '',
   ): Promise<T> {
     if (signal?.aborted) {
       throw makeAbortError('Codex CLI execution aborted.');
@@ -731,6 +789,9 @@ export class CodexCliProviderAdapter {
       '--sandbox',
       'read-only',
       ...(cleanModel ? ['--model', cleanModel] : []),
+      ...(reasoningEffort
+        ? ['-c', `model_reasoning_effort=${JSON.stringify(reasoningEffort)}`]
+        : []),
       ...(this.options.extraExecArgs ?? []),
       '--output-schema',
       schemaPath,
