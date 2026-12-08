@@ -18,6 +18,13 @@ import tempfile
 import threading
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+try:
+    from fastapi import FastAPI, HTTPException, Request  # type: ignore[import-not-found]
+except ImportError:
+    FastAPI = None  # type: ignore[assignment,misc]
+    HTTPException = None  # type: ignore[assignment,misc]
+    Request = Any  # type: ignore[assignment,misc]
+
 
 SERVICE_NAME = "fieldnotes-pp-structure-v3"
 SERVICE_VERSION = "3.0.0-docker"
@@ -546,6 +553,18 @@ _pipeline_instance: Any = None
 _pipeline_error: Optional[str] = None
 
 
+def _parse_bool_env(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    val = raw.strip().lower()
+    if val in ("1", "true", "yes", "on"):
+        return True
+    if val in ("0", "false", "no", "off"):
+        return False
+    return default
+
+
 def _get_pipeline() -> Any:
     global _pipeline_instance, _pipeline_error
     if _pipeline_instance is not None:
@@ -556,6 +575,7 @@ def _get_pipeline() -> Any:
         from paddleocr import PPStructureV3  # type: ignore[import-not-found]
 
         device = os.getenv("PP_STRUCTURE_DEVICE", "cpu").strip() or "cpu"
+        use_chart_recognition = _parse_bool_env("PP_STRUCTURE_USE_CHART_RECOGNITION", False)
         try:
             _pipeline_instance = PPStructureV3(
                 device=device,
@@ -564,7 +584,7 @@ def _get_pipeline() -> Any:
                 use_textline_orientation=True,
                 use_table_recognition=True,
                 use_formula_recognition=True,
-                use_chart_recognition=True,
+                use_chart_recognition=use_chart_recognition,
             )
         except TypeError:
             _pipeline_instance = PPStructureV3(device=device)
@@ -836,7 +856,10 @@ def _render_and_parse_bytes(
     parsed_pages: List[int] = []
 
     if is_pdf:
-        import fitz  # type: ignore[import-not-found]
+        try:
+            import pymupdf as fitz  # type: ignore[import-not-found]
+        except ImportError:
+            import fitz  # type: ignore[import-not-found]
 
         doc = fitz.open(stream=raw_bytes, filetype="pdf")
         try:
@@ -871,8 +894,9 @@ def _render_and_parse_bytes(
 
 
 def create_app() -> Any:
-    """Builds the FastAPI application with lazy dependency imports."""
-    from fastapi import FastAPI, HTTPException, Request  # type: ignore[import-not-found]
+    """Builds the FastAPI application using module-level FastAPI symbols."""
+    if FastAPI is None or HTTPException is None:
+        raise ImportError("fastapi is required to create the PP-StructureV3 HTTP app.")
 
     fastapi_app = FastAPI(title="FieldNotes PP-StructureV3 Service", version=SERVICE_VERSION)
 

@@ -101,7 +101,7 @@ See [`.env.example`](.env.example) for the complete annotated template:
 | :--- | :--- | :--- |
 | `FIELDNOTES_CLI_HARNESS` | *(auto-detect)* | Pin preferred host CLI (`agy`, `codex`, `pi`, `gemini`, `claude`) |
 | `FIELDNOTES_PP_STRUCTURE_URL` | `http://127.0.0.1:8080` | Local Docker `PP-StructureV3` service URL (`disabled` to force built-in local parser) |
-| `FIELDNOTES_PP_STRUCTURE_TIMEOUT_MS` | `180000` | Per-batch timeout for Docker `PP-StructureV3` PDF parsing |
+| `FIELDNOTES_PP_STRUCTURE_TIMEOUT_MS` | `600000` | Per-batch timeout for Docker `PP-StructureV3` PDF parsing |
 | `FIELDNOTES_GEMINI_TIMEOUT_MS` | `180000` | Timeout for optional Gemini API calls |
 | `FIELDNOTES_KG_BATCH_TIMEOUT_MS` | `240000` | Per-batch timeout for Stage 03 KG extraction |
 | `GEMINI_API_KEY` / `OPENAI_API_KEY` | *(optional)* | Optional paid cloud API keys (not needed for zero-key workflow) |

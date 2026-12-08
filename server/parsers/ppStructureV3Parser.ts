@@ -1659,8 +1659,8 @@ async function extractPdfPositionedPages(buffer: Buffer): Promise<{
 
 const DEFAULT_LOCAL_PP_STRUCTURE_URL = 'http://127.0.0.1:8080';
 const PP_STRUCTURE_HEALTH_TIMEOUT_MS = 2_500;
-const DEFAULT_PP_STRUCTURE_TIMEOUT_MS = 180_000;
-const DEFAULT_PP_STRUCTURE_BATCH_SIZE = 6;
+const DEFAULT_PP_STRUCTURE_TIMEOUT_MS = 600_000;
+const DEFAULT_PP_STRUCTURE_BATCH_SIZE = 4;
 const DISABLED_ENDPOINT_VALUES = new Set(['disabled', 'off', 'false', 'none', '0']);
 
 function isSafeParserHttpUrl(rawUrl: string): URL | null {
@@ -1943,6 +1943,12 @@ export async function tryRemotePaddleXPStructureV3(
   ): Promise<RemoteLayoutParsingResponse | null> => {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    const pageRangeLabel =
+      startPage !== undefined && endPage !== undefined
+        ? `pages ${startPage}-${endPage}`
+        : startPage !== undefined
+          ? `page ${startPage}+`
+          : 'full-document';
     try {
       const res = await fetch(targetUrl, {
         method: 'POST',
@@ -1962,9 +1968,27 @@ export async function tryRemotePaddleXPStructureV3(
         }),
         signal: controller.signal,
       });
-      if (!res.ok) return null;
+      if (!res.ok) {
+        const rawErrBody = await res.text().catch(() => '');
+        const snippet = rawErrBody.replace(/\s+/g, ' ').trim().slice(0, 240);
+        const detail = snippet ? ` (${snippet})` : '';
+        console.warn(
+          `[PP-StructureV3] HTTP ${res.status} from ${targetUrl} for "${input.filename}" [${pageRangeLabel}]${detail}`,
+        );
+        ctx.emitStep?.(
+          `PP-StructureV3 returned HTTP ${res.status} for "${input.filename}" (${pageRangeLabel})${detail}; falling back cleanly…`,
+        );
+        return null;
+      }
       return (await res.json()) as RemoteLayoutParsingResponse;
-    } catch {
+    } catch (err) {
+      const errMsg = (err instanceof Error ? err.message : String(err)).slice(0, 240);
+      console.warn(
+        `[PP-StructureV3] Request failed for ${targetUrl} on "${input.filename}" [${pageRangeLabel}]: ${errMsg}`,
+      );
+      ctx.emitStep?.(
+        `PP-StructureV3 request failed for "${input.filename}" (${pageRangeLabel}): ${errMsg}; falling back cleanly…`,
+      );
       return null;
     } finally {
       clearTimeout(timeout);

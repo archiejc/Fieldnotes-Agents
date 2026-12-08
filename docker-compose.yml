@@ -13,6 +13,7 @@ services:
       PADDLEX_HOME: /models/paddlex
       HOME: /models
       PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK: "True"
+      PP_STRUCTURE_USE_CHART_RECOGNITION: "false"
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]

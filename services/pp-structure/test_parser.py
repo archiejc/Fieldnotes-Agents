@@ -159,5 +159,126 @@ class TestParsePageRange(unittest.TestCase):
             pp_app.parse_page_range(10, 8, 3)
 
 
+class TestFastApiRequestResolution(unittest.TestCase):
+    def test_request_symbol_defined_at_module_scope_and_chart_flag_defaults_false(self) -> None:
+        import os
+        from unittest.mock import patch
+
+        self.assertIn("Request", vars(pp_app))
+        self.assertTrue(hasattr(pp_app, "Request"))
+
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PP_STRUCTURE_USE_CHART_RECOGNITION", None)
+            self.assertFalse(
+                pp_app._parse_bool_env("PP_STRUCTURE_USE_CHART_RECOGNITION", False)
+            )
+            os.environ["PP_STRUCTURE_USE_CHART_RECOGNITION"] = "false"
+            self.assertFalse(
+                pp_app._parse_bool_env("PP_STRUCTURE_USE_CHART_RECOGNITION", False)
+            )
+            os.environ["PP_STRUCTURE_USE_CHART_RECOGNITION"] = "true"
+            self.assertTrue(
+                pp_app._parse_bool_env("PP_STRUCTURE_USE_CHART_RECOGNITION", False)
+            )
+            os.environ["PP_STRUCTURE_USE_CHART_RECOGNITION"] = "1"
+            self.assertTrue(
+                pp_app._parse_bool_env("PP_STRUCTURE_USE_CHART_RECOGNITION", False)
+            )
+
+    def test_create_app_routes_resolve_request_body_not_query_param_and_return_200(self) -> None:
+        if pp_app.FastAPI is None:
+            self.skipTest("fastapi is not installed in this Python environment")
+
+        import asyncio
+        import base64
+        import json
+        from unittest.mock import patch
+        import fastapi
+
+        self.assertIs(pp_app.Request, fastapi.Request)
+        fastapi_app = pp_app.create_app()
+
+        target_paths = {"/layout-parsing", "/parse"}
+        matched_routes = {}
+        for route in fastapi_app.routes:
+            path = getattr(route, "path", None)
+            methods = getattr(route, "methods", set()) or set()
+            if path in target_paths and "POST" in methods:
+                matched_routes[path] = route
+                query_params = list(getattr(getattr(route, "dependant", None), "query_params", []))
+                self.assertEqual(
+                    query_params,
+                    [],
+                    f"Route {path} must not treat `request: Request` as query param: {query_params}",
+                )
+
+        self.assertEqual(set(matched_routes.keys()), target_paths)
+
+        mock_payload = {
+            "ok": True,
+            "totalPages": 1,
+            "parsedPages": [1],
+            "provenance": pp_app.PROVENANCE_TAG,
+            "result": {"layoutParsingResults": [{"pageNo": 1, "blocks": []}]},
+        }
+
+        async def call_asgi_post(route_path: str, payload_bytes: bytes) -> tuple[int, dict]:
+            sent = False
+            status_code = 0
+            body_chunks: list[bytes] = []
+
+            async def receive() -> dict:
+                nonlocal sent
+                if sent:
+                    return {"type": "http.disconnect"}
+                sent = True
+                return {"type": "http.request", "body": payload_bytes, "more_body": False}
+
+            async def send(message: dict) -> None:
+                nonlocal status_code
+                if message["type"] == "http.response.start":
+                    status_code = int(message["status"])
+                elif message["type"] == "http.response.body":
+                    chunk = message.get("body", b"")
+                    if chunk:
+                        body_chunks.append(chunk)
+
+            scope = {
+                "type": "http",
+                "asgi": {"version": "3.0"},
+                "http_version": "1.1",
+                "method": "POST",
+                "scheme": "http",
+                "path": route_path,
+                "raw_path": route_path.encode("ascii"),
+                "query_string": b"",
+                "headers": [
+                    (b"host", b"127.0.0.1:8080"),
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(payload_bytes)).encode("ascii")),
+                ],
+            }
+            await fastapi_app(scope, receive, send)
+            raw = b"".join(body_chunks).decode("utf-8")
+            return status_code, json.loads(raw)
+
+        req_body = json.dumps(
+            {
+                "file": base64.b64encode(b"%PDF-1.4\n%%EOF").decode("ascii"),
+                "fileType": 0,
+                "startPage": 1,
+                "endPage": 1,
+            }
+        ).encode("utf-8")
+
+        with patch.object(pp_app, "_render_and_parse_bytes", return_value=mock_payload) as mock_parse:
+            for endpoint in ("/layout-parsing", "/parse"):
+                status, data = asyncio.run(call_asgi_post(endpoint, req_body))
+                self.assertEqual(status, 200, f"Expected 200 (not 422) on {endpoint}, got {status}: {data}")
+                self.assertTrue(data.get("ok"))
+                self.assertEqual(data.get("totalPages"), 1)
+            self.assertEqual(mock_parse.call_count, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
