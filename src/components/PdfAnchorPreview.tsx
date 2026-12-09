@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Eye, FileText, Loader2, Maximize2, Minimize2 } from 'lucide-react';
 import type { SourceAnchorKind } from '../domain/data';
+import { InlineAcademicText } from './AcademicContent';
 
 export interface PdfAnchorPreviewProps {
   projectId: string;
@@ -94,9 +95,9 @@ export const PdfAnchorPreview: React.FC<PdfAnchorPreviewProps> = ({
       const rw = (bbox.w / 100) * natW;
       const rh = (bbox.h / 100) * natH;
 
-      ctx.fillStyle = 'rgba(10, 132, 255, 0.14)';
+      ctx.fillStyle = 'rgba(44, 88, 119, 0.14)';
       ctx.fillRect(rx, ry, rw, rh);
-      ctx.strokeStyle = '#0A84FF';
+      ctx.strokeStyle = '#2C5877';
       ctx.lineWidth = Math.max(2, Math.round(natW * 0.003));
       ctx.strokeRect(rx, ry, rw, rh);
     }
@@ -146,7 +147,7 @@ export const PdfAnchorPreview: React.FC<PdfAnchorPreviewProps> = ({
           type="button"
           data-testid={`slice-pdf-expand-${sliceId}`}
           onClick={() => setCollapsed(false)}
-          className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--accent)] hover:opacity-85 cursor-pointer whitespace-nowrap"
+          className="inline-flex items-center gap-1.5 h-[30px] px-3 rounded-[9px] bg-[#F6F5F1] hover:bg-[#EFECE5] text-[12.5px] font-medium text-[#2C5877] cursor-pointer whitespace-nowrap transition-colors"
         >
           <Eye className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
           <span>
@@ -162,23 +163,23 @@ export const PdfAnchorPreview: React.FC<PdfAnchorPreviewProps> = ({
   return (
     <div
       data-testid={`slice-pdf-preview-${sliceId}`}
-      className="rounded-2xl bg-[var(--surface-solid)] border border-[var(--border)] p-3 space-y-2.5 max-w-[600px]"
+      className="rounded-[16px] bg-[#F8F7F4] p-4 space-y-3 max-w-[680px]"
     >
-      <div className="flex items-center justify-between gap-3 text-[12px]">
-        <div className="flex items-center gap-1.5 min-w-0 flex-1 text-[var(--ink-secondary)]">
-          <FileText className="w-3.5 h-3.5 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
-          <span className="font-medium text-[var(--ink)] truncate">
+      <div className="flex items-center justify-between gap-3 text-[12.5px]">
+        <div className="flex items-center gap-1.5 min-w-0 flex-1 text-[#4E5663]">
+          <FileText className="w-3.5 h-3.5 shrink-0 text-[#525A66]" aria-hidden="true" />
+          <span className="font-medium text-[#1D2530] truncate">
             {sourceTitle}
           </span>
-          <span aria-hidden="true" className="text-[var(--ink-muted)]">
+          <span aria-hidden="true" className="text-[#525A66]">
             ·
           </span>
-          <span className="font-mono text-[11px] text-[var(--ink-muted)] tabular-nums shrink-0">
+          <span className="font-mono text-[11.5px] text-[#525A66] tabular-nums shrink-0">
             {isEn ? `Page ${pageNo}` : `第 ${pageNo} 页`}
           </span>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0">
           {hasValidBBox && loadState === 'ready' && (
             <button
               type="button"
@@ -186,7 +187,7 @@ export const PdfAnchorPreview: React.FC<PdfAnchorPreviewProps> = ({
               onClick={() =>
                 setViewMode((prev) => (prev === 'crop' ? 'page' : 'crop'))
               }
-              className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--accent)] hover:opacity-85 cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1 text-[12px] font-medium text-[#2C5877] hover:underline cursor-pointer whitespace-nowrap"
             >
               {viewMode === 'crop' ? (
                 <>
@@ -205,7 +206,7 @@ export const PdfAnchorPreview: React.FC<PdfAnchorPreviewProps> = ({
             <button
               type="button"
               onClick={() => setCollapsed(true)}
-              className="text-[11.5px] text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer whitespace-nowrap"
+              className="text-[12px] font-medium text-[#4E5663] hover:text-[#1D2530] cursor-pointer whitespace-nowrap"
             >
               {isEn ? 'Hide' : '收起'}
             </button>
@@ -214,7 +215,7 @@ export const PdfAnchorPreview: React.FC<PdfAnchorPreviewProps> = ({
       </div>
 
       {loadState === 'loading' && (
-        <div className="h-36 rounded-xl bg-[var(--subtle)] flex items-center justify-center gap-2 text-[12px] text-[var(--ink-muted)]">
+        <div className="h-36 rounded-[12px] bg-[#FFFFFF] flex items-center justify-center gap-2 text-[12.5px] text-[#525A66]">
           <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
           <span>
             {isEn
@@ -227,19 +228,18 @@ export const PdfAnchorPreview: React.FC<PdfAnchorPreviewProps> = ({
       <canvas
         ref={canvasRef}
         aria-label={`${sourceTitle} — ${locator}`}
-        className={`w-full max-h-[340px] object-contain rounded-xl border border-[var(--border)] bg-white ${
+        className={`w-full max-h-[360px] object-contain rounded-[12px] bg-[#FFFFFF] ${
           loadState === 'ready' ? 'block' : 'hidden'
         }`}
       />
 
       {loadState === 'error' && (
-        <div className="rounded-xl bg-[var(--subtle)] px-3.5 py-3 flex items-center gap-2 text-[12px] text-[var(--ink-secondary)]">
-          <FileText className="w-4 h-4 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
+        <div className="rounded-[12px] bg-[#FFFFFF] px-3.5 py-3 flex items-center gap-2 text-[12.5px] text-[#4E5663]">
+          <FileText className="w-4 h-4 shrink-0 text-[#525A66]" aria-hidden="true" />
           <span>
-            {figureCaption ||
-              (isEn
-                ? `${sourceTitle} · ${locator}`
-                : `${sourceTitle} · ${locator}`)}
+            {figureCaption
+              ? <InlineAcademicText text={figureCaption} />
+              : `${sourceTitle} · ${locator}`}
           </span>
         </div>
       )}
@@ -247,11 +247,12 @@ export const PdfAnchorPreview: React.FC<PdfAnchorPreviewProps> = ({
       {figureCaption && (
         <p
           data-testid={`slice-figure-caption-${sliceId}`}
-          className="text-[12.5px] text-[var(--ink-secondary)] leading-relaxed"
+          className="text-[14px] text-[#4E5663] leading-[1.68]"
         >
-          {figureCaption}
+          <InlineAcademicText text={figureCaption} />
         </p>
       )}
     </div>
   );
 };
+

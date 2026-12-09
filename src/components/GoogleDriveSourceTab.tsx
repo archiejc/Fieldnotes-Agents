@@ -370,7 +370,7 @@ export function GoogleDriveSourceTab({
         </div>
       )}
 
-      <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-solid)]/80 divide-y divide-[var(--border)] max-h-[260px] overflow-y-auto">
+      <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-solid)]/80 divide-y divide-[var(--border)] max-h-[260px] overflow-y-auto fn-scroll">
         {loadingFiles && files.length === 0 ? (
           <div className="p-6 text-center text-[12.5px] text-[var(--ink-muted)] flex items-center justify-center gap-2">
             <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />

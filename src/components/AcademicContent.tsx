@@ -247,7 +247,7 @@ function renderCitationOrGraphChip(
           onClick={() => onClickSliceCitation(rawId)}
           data-testid={`report-slice-citation-${rawId}`}
           title={`跳转到原文切片 ${rawId}`}
-          className="inline-flex items-center mx-0.5 px-1.5 py-0.5 rounded-[4px] border border-[#C5D5E0] bg-[#EBF1F5] text-[#2C5877] font-mono text-[12px] font-medium hover:bg-[#DCE7EF] transition-colors cursor-pointer align-baseline"
+          className="inline-flex items-center mx-0.5 px-1.5 py-0.5 rounded-[6px] border border-[rgba(29,37,48,0.12)] bg-[#F6F5F1] text-[#2C5877] font-mono text-[12px] font-medium hover:bg-[#EBF1F5] transition-colors cursor-pointer align-baseline"
         >
           {rawId}
         </button>
@@ -256,7 +256,7 @@ function renderCitationOrGraphChip(
     return (
       <span
         key={key}
-        className="inline-flex items-center mx-0.5 px-1.5 py-0.5 rounded-[4px] border border-[#D5CFC3] bg-[#E6E2D9] text-[#1D2530] font-mono text-[12px]"
+        className="inline-flex items-center mx-0.5 px-1.5 py-0.5 rounded-[6px] border border-[rgba(29,37,48,0.11)] bg-[#F6F5F1] text-[#1D2530] font-mono text-[12px]"
       >
         {rawId}
       </span>
@@ -274,10 +274,10 @@ function renderCitationOrGraphChip(
 
   const chipClasses =
     refItem.kind === 'edge' && refItem.isTension
-      ? 'border-[#E8CEA3] bg-[#FEF6E7] text-[#B45309] hover:bg-[#FCECC8]'
+      ? 'border-[#E8CEA3] bg-[#FEF6E7] text-[#804E0D] hover:bg-[#FCECC8]'
       : refItem.kind === 'edge'
-        ? 'border-[#D5CFC3] bg-[#F3F1EC] text-[#2C5877] hover:bg-[#EBF1F5] hover:border-[#2C5877]/50'
-        : 'border-[#C5D5E0] bg-[#F3F1EC] text-[#1D2530] hover:bg-[#EBF1F5] hover:border-[#2C5877]';
+        ? 'border-[rgba(29,37,48,0.11)] bg-[#F6F5F1] text-[#2C5877] hover:bg-[#EBF1F5]'
+        : 'border-[rgba(29,37,48,0.11)] bg-[#F6F5F1] text-[#1D2530] hover:bg-[#EFECE5] hover:border-[rgba(29,37,48,0.22)]';
 
   if (onClickGraphRef) {
     return (
@@ -287,7 +287,7 @@ function renderCitationOrGraphChip(
         onClick={() => onClickGraphRef(refItem.id)}
         data-testid={chipTestId}
         title={refItem.tooltip ?? `${refItem.label} (${refItem.id})`}
-        className={`inline-flex items-center gap-1 mx-0.5 px-1.5 py-0.5 rounded-[4px] border text-[12px] font-medium transition-colors cursor-pointer align-baseline ${chipClasses}`}
+        className={`inline-flex items-center gap-1 mx-0.5 px-1.5 py-0.5 rounded-[6px] border text-[12px] font-medium transition-colors cursor-pointer align-baseline ${chipClasses}`}
       >
         <span
           aria-hidden="true"
@@ -307,7 +307,7 @@ function renderCitationOrGraphChip(
       key={key}
       data-testid={chipTestId}
       title={refItem.tooltip ?? `${refItem.label} (${refItem.id})`}
-      className={`inline-flex items-center gap-1 mx-0.5 px-1.5 py-0.5 rounded-[4px] border text-[12px] font-medium align-baseline ${chipClasses}`}
+      className={`inline-flex items-center gap-1 mx-0.5 px-1.5 py-0.5 rounded-[6px] border text-[12px] font-medium align-baseline ${chipClasses}`}
     >
       <span
         aria-hidden="true"
@@ -366,7 +366,7 @@ function renderInlinePlainSegment(
       return (
         <code
           key={`${keyPrefix}-c-${pIdx}`}
-          className="px-1 py-0.5 rounded-[4px] bg-[#E6E2D9]/80 text-[#1D2530] font-mono text-[0.9em]"
+          className="px-1 py-0.5 rounded-[4px] bg-[#F4F3EF] text-[#1D2530] font-mono text-[0.9em]"
         >
           {part.slice(1, -1)}
         </code>
@@ -407,7 +407,7 @@ function renderInlinePlainSegment(
 
 /**
  * Renders inline text with KaTeX math (`$...$` / `$$...$$` / `\(...\)` / `\[...\]`),
- * bold (`**...**`), inline code (`` `...` ``), clickable `[SLC-*]` slice citations,
+ * bold (`**...**`), inline code (`` `...` ``), clickable `[SLC-*]` citations,
  * and human-readable clickable `node-*` / `rel-*` graph provenance chips.
  */
 export function InlineAcademicText({
@@ -429,7 +429,7 @@ export function InlineAcademicText({
           return (
             <span
               key={`dm-${idx}`}
-              className="block my-2 overflow-x-auto py-1"
+              className="block my-2 overflow-x-auto fn-scroll py-1"
               dangerouslySetInnerHTML={{ __html: renderLatexToHtml(seg.value, true) }}
             />
           );
@@ -462,73 +462,85 @@ export function InlineAcademicText({
 }
 
 /**
- * KaTeX Formula Card with one-click toggle between rendered math and raw LaTeX source.
+ * Pure borderless KaTeX Formula surface (`#F8F7F4`, 16px radius, 32px×28px padding)
+ * with optional controlled or inline LaTeX source toggle.
  */
 export function FormulaBlock({
   id,
   latex,
   displayMode = true,
   testId,
+  showSource: controlledShowSource,
+  onToggleSource,
+  hideInlineToggle = false,
 }: {
   id: string;
   latex: string;
   displayMode?: boolean;
   testId?: string;
+  showSource?: boolean;
+  onToggleSource?: () => void;
+  hideInlineToggle?: boolean;
 }) {
   const { locale } = useLocale();
   const isEn = locale === 'en';
-  const [showSource, setShowSource] = useState(false);
+  const [uncontrolledShowSource, setUncontrolledShowSource] = useState(false);
+
+  const effectiveShowSource =
+    controlledShowSource !== undefined ? controlledShowSource : uncontrolledShowSource;
+  const handleToggle = () => {
+    if (onToggleSource) {
+      onToggleSource();
+    } else {
+      setUncontrolledShowSource((v) => !v);
+    }
+  };
 
   const renderedHtml = renderLatexToHtml(latex, displayMode);
 
   return (
     <div
       data-testid={testId ?? `slice-formula-${id}`}
-      className="rounded-[6px] border border-[#D5CFC3] bg-[#FBFAF7] overflow-hidden"
+      className="relative rounded-[16px] bg-[#F8F7F4] py-[32px] px-[28px] overflow-x-auto fn-scroll"
     >
-      <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-[#E3DED4] bg-[#F3F1EC]">
-        <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#525A66]">
-          <Sigma className="w-3.5 h-3.5 text-[#2C5877]" aria-hidden="true" />
-          {isEn ? 'Formula (KaTeX)' : '数学公式 (KaTeX)'}
-        </span>
+      {!hideInlineToggle && (
         <button
           type="button"
-          onClick={() => setShowSource((v) => !v)}
+          onClick={handleToggle}
           data-testid={`toggle-latex-source-${id}`}
-          aria-pressed={showSource}
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] border border-[#D5CFC3] bg-[#FBFAF7] text-[12px] font-medium text-[#3D4654] hover:bg-[#E6E2D9] hover:text-[#1D2530] transition-colors cursor-pointer"
+          aria-pressed={effectiveShowSource}
+          className="absolute top-2.5 right-3 h-[26px] px-2.5 rounded-[7px] bg-[#FFFFFF] border border-[rgba(29,37,48,0.10)] text-[11.5px] font-medium text-[#4E5663] hover:text-[#1D2530] inline-flex items-center gap-1 cursor-pointer transition-colors"
         >
           <Code2 className="w-3 h-3" aria-hidden="true" />
-          {showSource
+          {effectiveShowSource
             ? isEn
               ? 'Rendered Math'
               : '查看渲染公式'
             : isEn
               ? 'Raw LaTeX'
-              : '查看 LaTeX 源码'}
+              : '查看 LaTeX'}
         </button>
-      </div>
-      <div className="px-3.5 py-2.5 overflow-x-auto">
-        {showSource ? (
-          <pre
-            data-testid={`latex-source-${id}`}
-            className="m-0 font-mono text-[13px] leading-[1.6] text-[#1D2530] whitespace-pre-wrap break-all"
-          >
-            {latex}
-          </pre>
-        ) : (
-          <div
-            className="text-[#1D2530] text-[15px] leading-relaxed"
-            dangerouslySetInnerHTML={{ __html: renderedHtml }}
-          />
-        )}
-      </div>
+      )}
+
+      {effectiveShowSource ? (
+        <pre
+          data-testid={`latex-source-${id}`}
+          className="m-0 font-mono text-[13.5px] leading-[1.65] text-[#1D2530] whitespace-pre-wrap break-all text-left"
+        >
+          {latex}
+        </pre>
+      ) : (
+        <div
+          className="w-full flex justify-center text-center text-[#1D2530] text-[16px] leading-relaxed"
+          dangerouslySetInnerHTML={{ __html: renderedHtml }}
+        />
+      )}
     </div>
   );
 }
 
 /**
- * Academic Three-Line Table (三线表) with horizontal scroll protection and KaTeX cell rendering.
+ * Academic Three-Line Table (三线表) rendered directly on the page without outer wrapper box.
  */
 export function AcademicMarkdownTable({
   markdown,
@@ -548,7 +560,7 @@ export function AcademicMarkdownTable({
     return (
       <pre
         data-testid={testId}
-        className="overflow-x-auto rounded-[6px] border border-[#D5CFC3] bg-[#FBFAF7] p-3 font-mono text-[12.5px] leading-[1.55] text-[#1D2530] whitespace-pre-wrap"
+        className="overflow-x-auto fn-scroll rounded-[12px] bg-[#F8F7F4] p-4 font-mono text-[13px] leading-[1.6] text-[#1D2530] whitespace-pre-wrap"
       >
         {markdown}
       </pre>
@@ -558,7 +570,7 @@ export function AcademicMarkdownTable({
   return (
     <div
       data-testid={testId}
-      className="w-full overflow-x-auto rounded-[6px] border border-[#E3DED4] bg-[#FBFAF7]"
+      className="w-full overflow-x-auto fn-scroll"
     >
       <table className="fn-academic-table">
         <thead>
@@ -731,7 +743,7 @@ export function AcademicProse({
 }) {
   const blocks = parseMarkdownBlocks(content);
   return (
-    <div className="space-y-3.5 text-[16px] leading-[1.72] text-[#1D2530]">
+    <div className="space-y-4 text-[16px] leading-[1.75] text-[#1D2530]">
       {blocks.map((block, idx) => {
         if (block.type === 'heading') {
           const HeadingTag = block.level && block.level <= 2 ? 'h3' : 'h4';
@@ -774,7 +786,7 @@ export function AcademicProse({
           return (
             <ul
               key={`${idPrefix}-l-${idx}`}
-              className="list-disc pl-5 space-y-1.5 text-[15.5px] leading-[1.68] text-[#1D2530]"
+              className="list-disc pl-5 space-y-1.5 text-[16px] leading-[1.75] text-[#1D2530]"
             >
               {block.items.map((item, iIdx) => (
                 <li key={`${idPrefix}-li-${idx}-${iIdx}`}>
@@ -793,7 +805,7 @@ export function AcademicProse({
           return (
             <blockquote
               key={`${idPrefix}-q-${idx}`}
-              className="border-l-2 border-[#2C5877] pl-3.5 py-0.5 text-[15px] leading-[1.68] text-[#3D4654] italic"
+              className="border-l-2 border-[#1D2530] pl-4 py-0.5 text-[15.5px] leading-[1.72] text-[#4E5663] italic"
             >
               <InlineAcademicText
                 text={block.content}

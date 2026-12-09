@@ -530,7 +530,7 @@ export function GoogleDriveModal({
         aria-modal="true"
         aria-labelledby="google-drive-modal-title"
         data-testid="google-drive-modal"
-        className="relative z-10 w-full sm:max-w-2xl max-h-[88dvh] overflow-y-auto lg-card rounded-t-3xl sm:rounded-[28px] p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-5"
+        className="relative z-10 w-full sm:max-w-2xl max-h-[88dvh] overflow-y-auto fn-scroll lg-card rounded-t-3xl sm:rounded-[28px] p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-5"
       >
         <div className="flex items-start justify-between gap-3">
           <div className="space-y-0.5 min-w-0">
@@ -824,7 +824,7 @@ export function GoogleDriveModal({
                 </div>
               )}
 
-              <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-solid)]/75 divide-y divide-[var(--border)] max-h-[290px] overflow-y-auto">
+              <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-solid)]/75 divide-y divide-[var(--border)] max-h-[290px] overflow-y-auto fn-scroll">
                 {loadingFiles && files.length === 0 ? (
                   <div className="p-8 text-center text-[13px] text-[var(--ink-muted)] flex items-center justify-center gap-2">
                     <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />

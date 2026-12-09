@@ -11,9 +11,10 @@ import {
   FileJson,
   FileText,
   Loader2,
-  MessageSquare,
   PanelRightClose,
   PanelRightOpen,
+  Pause,
+  Play,
   Plus,
   ShieldCheck,
   SlidersHorizontal,
@@ -439,29 +440,323 @@ const STAGE_COMPACT_HINT_EN: Record<StageId, string> = {
   synthesis: 'Ask Sidekick…',
 };
 
+export const MATRIX_CALM_HEX = '#5282D1';
+export const MATRIX_CREST_HEX = '#1871FF';
+export const MATRIX_CUTOUT_HEX = '#EEF7FF';
+
+const MATRIX_WAVE_COLS = 98;
+const MATRIX_WAVE_ROWS = 9;
+const MATRIX_WAVE_CELL = 10;
+const MATRIX_WAVE_T_MIN = 1.50;
+const MATRIX_WAVE_T_MAX = 5.60;
+const MATRIX_WAVE_INITIAL_CX = 32;
+const MATRIX_WAVE_MIN_CX = -16;
+const MATRIX_WAVE_MAX_CX = 114;
+const MATRIX_WAVE_SPEED_COLS_PER_SEC = 44;
+
+export function lerpMatrixWaveHex(u: number): string {
+  const uc = Math.max(0, Math.min(1, Number.isFinite(u) ? u : 0));
+  const t = Math.min(1, Math.pow(uc, 1.15));
+  const r = Math.round(0x52 + (0x18 - 0x52) * t);
+  const g = Math.round(0x82 + (0x71 - 0x82) * t);
+  const b = Math.round(0xd1 + (0xff - 0xd1) * t);
+  const toHex = (n: number) => n.toString(16).padStart(2, '0');
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+export function computeMatrixWaveCell(u: number): {
+  side: number;
+  offset: number;
+  rx: number;
+  color: string;
+} {
+  const uc = Math.max(0, Math.min(1, Number.isFinite(u) ? u : 0));
+  const thickness =
+    MATRIX_WAVE_T_MIN +
+    Math.pow(uc, 1.7) * (MATRIX_WAVE_T_MAX - MATRIX_WAVE_T_MIN);
+  const side = Number((MATRIX_WAVE_CELL - thickness).toFixed(3));
+  const offset = Number(((MATRIX_WAVE_CELL - side) / 2).toFixed(3));
+  const rx = Number(Math.min(1.05, side * 0.24).toFixed(3));
+  const color = lerpMatrixWaveHex(uc);
+  return { side, offset, rx, color };
+}
+
+function computeColumnWaveActivation(col: number, cx: number): number {
+  const dx = col - cx;
+  return Math.exp(-(dx * dx) / (2 * 9.5 * 9.5));
+}
+
+function computeCellWaveActivation(
+  col: number,
+  row: number,
+  cx: number,
+): number {
+  const dx = col - cx;
+  const crestRow = 4 + Math.sin(dx * 0.22) * 1.55;
+  const dy = row - crestRow;
+  return Math.exp(-((dx * dx) / (2 * 9.5 * 9.5) + (dy * dy) / (2 * 4.6 * 4.6)));
+}
+
+const MatrixWaveSvg = React.memo(
+  function MatrixWaveSvg({
+    colRefs,
+    cellRefs,
+  }: {
+    colRefs: React.MutableRefObject<Array<SVGRectElement | null>>;
+    cellRefs: React.MutableRefObject<Array<SVGRectElement | null>>;
+  }) {
+    const columns: React.ReactNode[] = [];
+    const cutouts: React.ReactNode[] = [];
+
+    for (let c = 0; c < MATRIX_WAVE_COLS; c += 1) {
+      const uCol = computeColumnWaveActivation(c, MATRIX_WAVE_INITIAL_CX);
+      columns.push(
+        <rect
+          key={`col-${c}`}
+          ref={(el) => {
+            colRefs.current[c] = el;
+          }}
+          x={c * MATRIX_WAVE_CELL}
+          y={0}
+          width={10.18}
+          height={MATRIX_WAVE_ROWS * MATRIX_WAVE_CELL}
+          fill={lerpMatrixWaveHex(uCol)}
+        />,
+      );
+
+      for (let r = 0; r < MATRIX_WAVE_ROWS; r += 1) {
+        const uCell = computeCellWaveActivation(c, r, MATRIX_WAVE_INITIAL_CX);
+        const cell = computeMatrixWaveCell(uCell);
+        const idx = c * MATRIX_WAVE_ROWS + r;
+        cutouts.push(
+          <rect
+            key={`cell-${c}-${r}`}
+            ref={(el) => {
+              cellRefs.current[idx] = el;
+            }}
+            x={Number((c * MATRIX_WAVE_CELL + cell.offset).toFixed(3))}
+            y={Number((r * MATRIX_WAVE_CELL + cell.offset).toFixed(3))}
+            width={cell.side}
+            height={cell.side}
+            rx={cell.rx}
+            fill={MATRIX_CUTOUT_HEX}
+          />,
+        );
+      }
+    }
+
+    return (
+      <svg
+        viewBox="6 6 960 72"
+        preserveAspectRatio="xMidYMid slice"
+        shapeRendering="geometricPrecision"
+        className="w-full h-full block"
+        aria-hidden="true"
+      >
+        <rect
+          x={0}
+          y={0}
+          width={MATRIX_WAVE_COLS * MATRIX_WAVE_CELL}
+          height={MATRIX_WAVE_ROWS * MATRIX_WAVE_CELL}
+          fill={MATRIX_CALM_HEX}
+        />
+        {columns}
+        {cutouts}
+      </svg>
+    );
+  },
+  () => true,
+);
+
 /**
- * Video 3 Right Card Miniature: Thinking-Only Warm-Paper Matrix Ripple.
- * Rendered ONLY when `workingState !== null`; never displayed during idle or empty states.
+ * Slender 18px Micro-Grid Wave Strip (98x9 lattice with rounded #EEF7FF cutouts).
+ * Rendered ONLY when `workingState !== null`; strictly 0 matrix DOM nodes during idle or empty states.
  */
-function SidekickMatrixRipple() {
+function SidekickMatrixRipple({ paused }: { paused: boolean }) {
+  const colRefs = useRef<Array<SVGRectElement | null>>(
+    new Array(MATRIX_WAVE_COLS).fill(null),
+  );
+  const cellRefs = useRef<Array<SVGRectElement | null>>(
+    new Array(MATRIX_WAVE_COLS * MATRIX_WAVE_ROWS).fill(null),
+  );
+  const cxRef = useRef<number>(MATRIX_WAVE_INITIAL_CX);
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
+
+  useEffect(() => {
+    if (
+      typeof window === 'undefined' ||
+      typeof window.matchMedia !== 'function'
+    ) {
+      return undefined;
+    }
+    const mql = window.matchMedia('(prefers-reduced-motion: reduce)');
+    setPrefersReducedMotion(mql.matches);
+    const onChange = (event: MediaQueryListEvent) => {
+      setPrefersReducedMotion(event.matches);
+    };
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', onChange);
+      return () => mql.removeEventListener('change', onChange);
+    }
+    return undefined;
+  }, []);
+
+  useEffect(() => {
+    if (paused || prefersReducedMotion) {
+      return undefined;
+    }
+    if (
+      typeof window === 'undefined' ||
+      typeof window.requestAnimationFrame !== 'function'
+    ) {
+      return undefined;
+    }
+
+    let rafId = 0;
+    let lastTime: number | null = null;
+
+    const applyFrame = (cx: number) => {
+      for (let c = 0; c < MATRIX_WAVE_COLS; c += 1) {
+        const colEl = colRefs.current[c];
+        if (colEl) {
+          const uCol = computeColumnWaveActivation(c, cx);
+          colEl.setAttribute('fill', lerpMatrixWaveHex(uCol));
+        }
+        for (let r = 0; r < MATRIX_WAVE_ROWS; r += 1) {
+          const cellEl = cellRefs.current[c * MATRIX_WAVE_ROWS + r];
+          if (!cellEl) continue;
+          const uCell = computeCellWaveActivation(c, r, cx);
+          const cell = computeMatrixWaveCell(uCell);
+          cellEl.setAttribute(
+            'x',
+            String(Number((c * MATRIX_WAVE_CELL + cell.offset).toFixed(3))),
+          );
+          cellEl.setAttribute(
+            'y',
+            String(Number((r * MATRIX_WAVE_CELL + cell.offset).toFixed(3))),
+          );
+          cellEl.setAttribute('width', String(cell.side));
+          cellEl.setAttribute('height', String(cell.side));
+          cellEl.setAttribute('rx', String(cell.rx));
+        }
+      }
+    };
+
+    const tick = (timestamp: number) => {
+      if (lastTime === null) {
+        lastTime = timestamp;
+      }
+      const dtSec = Math.min(0.1, Math.max(0, (timestamp - lastTime) / 1000));
+      lastTime = timestamp;
+
+      let nextCx = cxRef.current + dtSec * MATRIX_WAVE_SPEED_COLS_PER_SEC;
+      if (nextCx > MATRIX_WAVE_MAX_CX) {
+        nextCx = MATRIX_WAVE_MIN_CX + (nextCx - MATRIX_WAVE_MAX_CX);
+      }
+      cxRef.current = nextCx;
+      applyFrame(nextCx);
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+  }, [paused, prefersReducedMotion]);
+
   return (
     <div
       data-testid="sidekick-matrix-ripple"
-      aria-hidden="true"
-      className="fn-matrix-grid grid-cols-5 w-[64px] h-[38px] shrink-0"
+      style={{
+        height: '18px',
+        background: MATRIX_CUTOUT_HEX,
+        borderBottom: 'none',
+        overflow: 'hidden',
+      }}
+      className="w-full h-[18px] bg-[#EEF7FF] overflow-hidden shrink-0"
     >
-      {Array.from({ length: 15 }, (_, idx) => {
-        const row = Math.floor(idx / 5);
-        const col = idx % 5;
-        return (
-          <div key={idx} className="fn-matrix-cell">
-            <span
-              className="fn-matrix-dot w-[5px] h-[5px]"
-              style={{ animationDelay: `${(row + col) * 110}ms` }}
-            />
-          </div>
-        );
-      })}
+      <MatrixWaveSvg colRefs={colRefs} cellRefs={cellRefs} />
+    </div>
+  );
+}
+
+/**
+ * Exact 242x46px Sidekick Thinking Indicator Card:
+ * Top 18px micro-grid wave strip + Bottom 26px single-line caption with 16x16px circular pause/resume button.
+ */
+function SidekickThinkingWaveCard({
+  workingState,
+  engineCompactLabel,
+  isEn,
+}: {
+  workingState: AgentWorkingState;
+  engineCompactLabel: string;
+  isEn: boolean;
+}) {
+  const [paused, setPaused] = useState(false);
+  const statusTitle =
+    workingState.steps[workingState.activeStepIdx] ??
+    (isEn ? 'Thinking…' : '正在推理…');
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      data-testid="sidekick-working-card"
+      style={{ width: '242px', maxWidth: '78%', height: '46px' }}
+      className="self-start shrink-0 box-border rounded-[8px] border border-[rgba(29,37,48,0.10)] bg-[#FDFDFD] shadow-none overflow-hidden flex flex-col"
+    >
+      {workingState.activeSkill && (
+        <span className="sr-only">{workingState.activeSkill}</span>
+      )}
+      <SidekickMatrixRipple paused={paused} />
+      <div
+        style={{ height: '26px', padding: '0 7px 0 9px', background: '#FDFDFD' }}
+        className="w-full h-[26px] bg-[#FDFDFD] flex items-center justify-between gap-1.5 shrink-0"
+      >
+        <div className="flex items-center gap-1 min-w-0 flex-1">
+          <span className="text-[11.5px] font-semibold text-[#1D2530] truncate">
+            {statusTitle}
+          </span>
+          <span className="text-[10.5px] text-[#525A66] shrink-0 max-w-[82px] truncate">
+            · {engineCompactLabel}
+          </span>
+        </div>
+        <button
+          type="button"
+          data-testid="sidekick-matrix-pause-btn"
+          aria-pressed={paused}
+          aria-label={
+            paused
+              ? isEn
+                ? 'Resume wave animation'
+                : '恢复波形动画'
+              : isEn
+                ? 'Pause wave animation'
+                : '暂停波形动画'
+          }
+          title={
+            paused
+              ? isEn
+                ? 'Resume'
+                : '恢复'
+              : isEn
+                ? 'Pause'
+                : '暂停'
+          }
+          onClick={() => setPaused((p) => !p)}
+          style={{ width: '16px', height: '16px' }}
+          className="w-[16px] h-[16px] rounded-full bg-[#F4F3EF] hover:bg-[#EFECE5] border border-[rgba(29,37,48,0.11)] text-[#4E5663] inline-flex items-center justify-center shrink-0 cursor-pointer p-0 transition-colors"
+        >
+          {paused ? (
+            <Play className="w-2 h-2" aria-hidden="true" />
+          ) : (
+            <Pause className="w-2 h-2" aria-hidden="true" />
+          )}
+        </button>
+      </div>
     </div>
   );
 }
@@ -741,12 +1036,12 @@ function SidekickDeliverableCard({
   return (
     <div
       data-testid="sidekick-deliverable-card"
-      className="mt-2 rounded-2xl border border-[var(--border)] bg-[var(--surface-solid)] p-3.5 space-y-2.5 text-[var(--ink)]"
+      className="mt-2 rounded-[14px] border border-[rgba(29,37,48,0.11)] bg-[#FFFFFF] p-3.5 space-y-2.5 text-[#1D2530]"
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-[13px] font-semibold leading-snug text-[var(--ink)]">
+            <h3 className="text-[13px] font-semibold leading-snug text-[#1D2530]">
               {activeArtifact.title}
             </h3>
 
@@ -769,8 +1064,8 @@ function SidekickDeliverableCard({
                       onClick={() => setSelectedVerIdx(idx)}
                       className={`px-2 py-0.5 rounded-full font-mono text-[10.5px] cursor-pointer transition-all ${
                         active
-                          ? 'lg-pill-active font-semibold text-[var(--accent)]'
-                          : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                          ? 'bg-[#1D2530] font-semibold text-[#FFFFFF]'
+                          : 'text-[#4E5663] hover:text-[#1D2530]'
                       }`}
                     >
                       v{vNum}
@@ -779,13 +1074,13 @@ function SidekickDeliverableCard({
                 })}
               </div>
             ) : (
-              <span className="px-2 py-0.5 rounded-full bg-[var(--subtle)] font-mono text-[10.5px] font-medium text-[var(--ink-muted)]">
+              <span className="px-2 py-0.5 rounded-full bg-[#F6F5F1] font-mono text-[10.5px] font-medium text-[#525A66]">
                 v{versionNo}
               </span>
             )}
           </div>
 
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#34C759]/12 text-[#248A3D] dark:text-[#30D158] text-[11px] font-medium">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#EAF4EE] text-[#1F6A4A] text-[11px] font-medium">
             <ShieldCheck className="w-3 h-3 shrink-0" aria-hidden="true" />
             <span>
               {isEn
@@ -799,13 +1094,13 @@ function SidekickDeliverableCard({
           <button
             type="button"
             onClick={() => void handleCopy()}
-            className="lg-btn min-h-[26px] px-2.5 rounded-full text-[11px] font-medium text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer"
+            className="lg-btn min-h-[26px] px-2.5 rounded-full text-[11px] font-medium text-[#1D2530] inline-flex items-center gap-1 cursor-pointer"
           >
             {copied ? (
-              <Check className="w-3 h-3 text-[#34C759]" aria-hidden="true" />
+              <Check className="w-3 h-3 text-[#1F6A4A]" aria-hidden="true" />
             ) : (
               <Copy
-                className="w-3 h-3 text-[var(--ink-muted)]"
+                className="w-3 h-3 text-[#525A66]"
                 aria-hidden="true"
               />
             )}
@@ -835,7 +1130,7 @@ function SidekickDeliverableCard({
                   ? 'Download grounded Markdown'
                   : '下载带溯源的 Markdown'
               }
-              className="lg-btn min-h-[26px] px-2 rounded-full text-[11px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer"
+              className="lg-btn min-h-[26px] px-2 rounded-full text-[11px] font-medium text-[#4E5663] hover:text-[#1D2530] inline-flex items-center gap-1 cursor-pointer"
             >
               <Download className="w-3 h-3" aria-hidden="true" />
               <span>MD</span>
@@ -847,7 +1142,7 @@ function SidekickDeliverableCard({
               onClick={() => void handleDownload()}
               aria-label={isEn ? 'Download Markdown' : '下载 Markdown'}
               title={isEn ? 'Download Markdown' : '下载 Markdown'}
-              className="lg-btn min-h-[26px] px-2 rounded-full text-[11px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer"
+              className="lg-btn min-h-[26px] px-2 rounded-full text-[11px] font-medium text-[#4E5663] hover:text-[#1D2530] inline-flex items-center gap-1 cursor-pointer"
             >
               <Download className="w-3 h-3" aria-hidden="true" />
               <span>MD</span>
@@ -864,7 +1159,7 @@ function SidekickDeliverableCard({
                   ? 'Export full project JSON backup'
                   : '导出完整项目 JSON 备份'
               }
-              className="lg-btn min-h-[26px] px-2 rounded-full text-[11px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer"
+              className="lg-btn min-h-[26px] px-2 rounded-full text-[11px] font-medium text-[#4E5663] hover:text-[#1D2530] inline-flex items-center gap-1 cursor-pointer"
             >
               <FileJson className="w-3 h-3" aria-hidden="true" />
               <span>JSON</span>
@@ -873,7 +1168,7 @@ function SidekickDeliverableCard({
         </div>
       </div>
 
-      <div className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--bg)]/60 overflow-hidden">
+      <div className="divide-y divide-[rgba(29,37,48,0.08)] rounded-[12px] border border-[rgba(29,37,48,0.10)] bg-[#F8F7F4] overflow-hidden">
         {activeArtifact.sections.map((sec, idx) => {
           const isExp = expandedIdx === idx;
           const isRewriting = rewriteIdx === idx;
@@ -887,21 +1182,21 @@ function SidekickDeliverableCard({
                   className="flex-1 min-w-0 text-left flex items-start justify-between gap-2 cursor-pointer group"
                 >
                   <div className="min-w-0 space-y-0.5">
-                    <p className="text-[12px] font-semibold text-[var(--ink)] group-hover:text-[var(--accent)]">
+                    <p className="text-[12px] font-semibold text-[#1D2530] group-hover:text-[#2C5877]">
                       {sec.heading}
                     </p>
-                    <p className="text-[11.5px] text-[var(--ink-muted)] leading-snug">
+                    <p className="text-[11.5px] text-[#525A66] leading-snug">
                       {sec.takeaway}
                     </p>
                   </div>
                   {isExp ? (
                     <ChevronUp
-                      className="w-3.5 h-3.5 text-[var(--ink-muted)] shrink-0 mt-0.5"
+                      className="w-3.5 h-3.5 text-[#525A66] shrink-0 mt-0.5"
                       aria-hidden="true"
                     />
                   ) : (
                     <ChevronDown
-                      className="w-3.5 h-3.5 text-[var(--ink-muted)] shrink-0 mt-0.5"
+                      className="w-3.5 h-3.5 text-[#525A66] shrink-0 mt-0.5"
                       aria-hidden="true"
                     />
                   )}
@@ -916,7 +1211,7 @@ function SidekickDeliverableCard({
                       setRewriteDraft('');
                     }}
                     title={isEn ? 'Rewrite this section inline' : '行内改写此章节'}
-                    className="lg-btn min-h-[22px] px-2 rounded-full text-[10.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--accent)] inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                    className="lg-btn min-h-[22px] px-2 rounded-full text-[10.5px] font-medium text-[#4E5663] hover:text-[#1D2530] inline-flex items-center gap-1 shrink-0 cursor-pointer"
                   >
                     <Edit3 className="w-2.5 h-2.5" aria-hidden="true" />
                     <span>{isEn ? 'Rewrite' : '改写'}</span>
@@ -926,7 +1221,7 @@ function SidekickDeliverableCard({
 
               <div className="fn-accordion" data-open={isExp ? 'true' : 'false'}>
                 <div className="fn-accordion-inner">
-                  <p className="pt-1.5 border-t border-[var(--border)] text-[12px] leading-relaxed text-[var(--ink-secondary)]">
+                  <p className="pt-1.5 border-t border-[rgba(29,37,48,0.08)] text-[12px] leading-relaxed text-[#4E5663]">
                     {sec.body}
                   </p>
                 </div>
@@ -951,12 +1246,12 @@ function SidekickDeliverableCard({
                         ? `Rewrite instruction for ${sec.heading}`
                         : `改写「${sec.heading}」的要求`
                     }
-                    className="flex-1 min-w-0 h-7 rounded-lg border border-[var(--border)] bg-[var(--surface-solid)] px-2.5 text-[11.5px] text-[var(--ink)]"
+                    className="flex-1 min-w-0 h-7 rounded-lg border border-[rgba(29,37,48,0.11)] bg-[#FFFFFF] px-2.5 text-[11.5px] text-[#1D2530]"
                   />
                   <button
                     type="submit"
                     disabled={!rewriteDraft.trim()}
-                    className="min-h-[28px] px-2.5 rounded-full bg-[var(--accent)] hover:opacity-90 disabled:opacity-40 text-white text-[11px] font-semibold cursor-pointer"
+                    className="min-h-[28px] px-2.5 rounded-full bg-[#1D2530] hover:bg-[#2A3442] disabled:opacity-40 text-[#FFFFFF] text-[11px] font-semibold cursor-pointer transition-colors"
                   >
                     {isEn ? 'Apply' : '应用'}
                   </button>
@@ -973,7 +1268,7 @@ function SidekickDeliverableCard({
                         key={eid}
                         type="button"
                         onClick={() => onTraceGraphItem(eid)}
-                        className="px-2 py-0.5 rounded-full bg-[var(--surface-solid)] border border-[var(--border)] hover:border-[var(--accent)] text-[11px] font-medium text-[var(--accent)] cursor-pointer"
+                        className="px-2 py-0.5 rounded-full bg-[#FFFFFF] border border-[rgba(29,37,48,0.11)] hover:border-[#2C5877] text-[11px] font-medium text-[#2C5877] cursor-pointer"
                       >
                         {edge.relationLabel}
                       </button>
@@ -987,7 +1282,7 @@ function SidekickDeliverableCard({
                         key={nid}
                         type="button"
                         onClick={() => onTraceGraphItem(nid)}
-                        className="px-2 py-0.5 rounded-full bg-[var(--surface-solid)] border border-[var(--border)] hover:border-[var(--ink-muted)] text-[11px] font-medium text-[var(--ink)] cursor-pointer"
+                        className="px-2 py-0.5 rounded-full bg-[#FFFFFF] border border-[rgba(29,37,48,0.11)] hover:border-[rgba(29,37,48,0.22)] text-[11px] font-medium text-[#1D2530] cursor-pointer"
                       >
                         {node.name}
                       </button>
@@ -1009,10 +1304,10 @@ function SidekickDeliverableCard({
               type="button"
               title={gap.detail}
               onClick={() => onTriggerGapAction(gap)}
-              className="lg-btn min-h-[24px] px-2.5 rounded-full text-[11px] font-medium text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer"
+              className="lg-btn min-h-[24px] px-2.5 rounded-full text-[11px] font-medium text-[#1D2530] inline-flex items-center gap-1 cursor-pointer"
             >
               <Plus
-                className="w-2.5 h-2.5 text-[var(--accent)]"
+                className="w-2.5 h-2.5 text-[#2C5877]"
                 aria-hidden="true"
               />
               <span>{gap.label}</span>
@@ -1275,13 +1570,13 @@ export function AgentRail({
       data-testid="sidekick-right-dock"
       className={
         isExpanded
-          ? 'fixed inset-y-[56px] right-0 z-40 w-[min(360px,100vw)] lg:static lg:inset-auto lg:z-auto lg:w-[340px] xl:w-[376px] shrink-0 h-[calc(100dvh-56px)] lg:h-full flex flex-col'
+          ? 'fixed inset-y-[56px] right-0 z-40 w-[min(360px,100vw)] lg:static lg:inset-auto lg:z-auto lg:w-[308px] xl:w-[368px] shrink-0 h-[calc(100dvh-56px)] lg:h-full flex flex-col'
           : 'hidden lg:flex lg:w-[44px] shrink-0 h-full flex-col'
       }
     >
       <div
         ref={dockRef}
-        className="fn-dock-shell lg-dock w-full h-full flex flex-col bg-[#FBFAF7] border-l border-[#D5CFC3] overflow-hidden"
+        className="fn-dock-shell lg-dock w-full h-full flex flex-col bg-[#F8F7F4] border-l border-[rgba(29,37,48,0.11)] overflow-hidden"
       >
         {!isExpanded ? (
           /* Slim Collapsed Right Rail (zero bottom occlusion) */
@@ -1291,7 +1586,7 @@ export function AgentRail({
               onClick={handleExpandDock}
               aria-label={isEn ? 'Expand Sidekick composer' : '展开 Sidekick 输入栏'}
               title={isEn ? 'Expand Sidekick Dock' : '展开右侧 Sidekick 栏'}
-              className="lg-btn h-8 w-8 rounded-[6px] inline-flex items-center justify-center text-[#2C5877] cursor-pointer"
+              className="lg-btn h-8 w-8 rounded-[8px] inline-flex items-center justify-center text-[#1D2530] cursor-pointer"
             >
               <PanelRightOpen className="w-4 h-4" aria-hidden="true" />
             </button>
@@ -1300,14 +1595,14 @@ export function AgentRail({
               type="button"
               onClick={handleExpandDock}
               aria-label={isEn ? 'Expand Sidekick thread' : '展开 Sidekick 对话记录'}
-              className="flex flex-col items-center gap-1.5 py-2 px-1 rounded-[6px] hover:bg-[#E6E2D9] text-[#525A66] hover:text-[#1D2530] transition-colors cursor-pointer"
+              className="flex flex-col items-center gap-1.5 py-2 px-1 rounded-[8px] hover:bg-[#EFECE5] text-[#525A66] hover:text-[#1D2530] transition-colors cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5 text-[#2C5877]" aria-hidden="true" />
               <span className="[writing-mode:vertical-rl] text-[11.5px] font-medium tracking-wider">
                 Sidekick
               </span>
               {userTurnCount > 0 && (
-                <span className="px-1.5 py-0.5 rounded-[4px] bg-[#E6E2D9] text-[10.5px] font-mono font-medium text-[#1D2530] tabular-nums">
+                <span className="px-1.5 py-0.5 rounded-[4px] bg-[#EFECE5] text-[10.5px] font-mono font-medium text-[#1D2530] tabular-nums">
                   {messages.length}
                 </span>
               )}
@@ -1317,7 +1612,7 @@ export function AgentRail({
               <span
                 data-testid="sidekick-pill-model-tag"
                 title={engineSummary.fullLabel}
-                className="mt-auto [writing-mode:vertical-rl] px-1 py-1.5 rounded-[4px] bg-[#E6E2D9] text-[10px] font-mono text-[#525A66] max-h-[110px] truncate"
+                className="mt-auto [writing-mode:vertical-rl] px-1 py-1.5 rounded-[4px] bg-[#EFECE5] text-[10px] font-mono text-[#525A66] max-h-[110px] truncate"
               >
                 {engineSummary.compactLabel}
               </span>
@@ -1327,7 +1622,7 @@ export function AgentRail({
           /* Expanded Fixed Right Sidekick Dock */
           <div className="fn-reveal flex flex-col h-full min-h-0">
             {/* Dock Header */}
-            <div className="px-3.5 py-2.5 border-b border-[#D5CFC3] bg-[#F3F1EC] flex items-center justify-between gap-2 shrink-0">
+            <div className="px-3.5 py-2.5 border-b border-[rgba(29,37,48,0.08)] bg-[#F8F7F4] flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-2 min-w-0">
                 <Sparkles
                   className="w-3.5 h-3.5 text-[#2C5877] shrink-0"
@@ -1353,9 +1648,9 @@ export function AgentRail({
                         ? `Current AI engine: ${engineSummary.fullLabel} (Click to switch)`
                         : `当前 AI 引擎：${engineSummary.fullLabel}（点击切换）`
                     }
-                    className={`h-[26px] px-2 rounded-[4px] border text-[11px] font-mono font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors max-w-[140px] ${
+                    className={`h-[26px] px-2 rounded-[6px] border text-[11px] font-mono font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors max-w-[140px] ${
                       engineSummary.configured
-                        ? 'bg-[#FBFAF7] border-[#D5CFC3] text-[#1D2530] hover:bg-[#E6E2D9]'
+                        ? 'bg-[#FFFFFF] border-[rgba(29,37,48,0.11)] text-[#1D2530] hover:bg-[#F4F3EF]'
                         : 'bg-[#FEF6E7] border-[#E8CEA3] text-[#B45309]'
                     }`}
                   >
@@ -1367,7 +1662,7 @@ export function AgentRail({
                     />
                     <span className="truncate">{engineSummary.shortLabel}</span>
                     <SlidersHorizontal
-                      className="w-3 h-3 shrink-0 opacity-70"
+                      className="w-3 h-3 shrink-0 text-[#4E5663]"
                       aria-hidden="true"
                     />
                   </button>
@@ -1375,7 +1670,7 @@ export function AgentRail({
                   <span
                     data-testid="sidekick-active-model-badge"
                     title={engineSummary.fullLabel}
-                    className="h-[24px] px-2 rounded-[4px] border border-[#D5CFC3] bg-[#FBFAF7] text-[11px] font-mono font-medium text-[#3D4654] inline-flex items-center gap-1.5 max-w-[140px]"
+                    className="h-[24px] px-2 rounded-[6px] border border-[rgba(29,37,48,0.11)] bg-[#FFFFFF] text-[11px] font-mono font-medium text-[#4E5663] inline-flex items-center gap-1.5 max-w-[140px]"
                   >
                     <span
                       aria-hidden="true"
@@ -1392,7 +1687,7 @@ export function AgentRail({
                   onClick={handleMinimizeDock}
                   aria-label={isEn ? 'Minimize Sidekick' : '收起 Sidekick'}
                   title={isEn ? 'Collapse Sidekick Dock' : '收起右侧 Sidekick 栏'}
-                  className="lg-btn h-[26px] w-[26px] rounded-[4px] text-[#525A66] hover:text-[#1D2530] inline-flex items-center justify-center cursor-pointer shrink-0"
+                  className="lg-btn h-[26px] w-[26px] rounded-[6px] text-[#525A66] hover:text-[#1D2530] inline-flex items-center justify-center cursor-pointer shrink-0"
                 >
                   <PanelRightClose className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
@@ -1400,7 +1695,7 @@ export function AgentRail({
             </div>
 
             {recentPageUpdate && (
-              <div className="px-3.5 py-1.5 border-b border-[#E3DED4] bg-[#EAF4EE] text-[#1F6A4A] text-[12px] font-medium flex items-center gap-1.5 shrink-0">
+              <div className="px-3.5 py-1.5 border-b border-[rgba(29,37,48,0.08)] bg-[#EAF4EE] text-[#1F6A4A] text-[12px] font-medium flex items-center gap-1.5 shrink-0">
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span className="truncate">{recentPageUpdate.summary}</span>
               </div>
@@ -1414,7 +1709,7 @@ export function AgentRail({
               <div className="fn-accordion-inner flex-1 min-h-0 flex flex-col">
                 <div
                   ref={scrollRef}
-                  className="flex-1 min-h-0 overflow-y-auto fn-scroll px-3.5 py-3 space-y-2.5"
+                  className="flex-1 min-h-0 overflow-y-auto fn-scroll px-[12px] py-[10px] flex flex-col gap-[6px]"
                 >
                   {messages.map((msg, idx) => {
                     const renderSetupHere =
@@ -1425,11 +1720,11 @@ export function AgentRail({
                     return (
                       <div
                         key={`${idx}-${msg.id}`}
-                        className={`rounded-[8px] px-3 py-2.5 space-y-2 text-[13px] leading-[1.6] ${
+                        className={
                           msg.role === 'user'
-                            ? 'bg-[#2C5877] text-white ml-8'
-                            : 'bg-[#F3F1EC] text-[#1D2530] border border-[#D5CFC3]'
-                        }`}
+                            ? 'self-end max-w-[88%] rounded-[13px_13px_4px_13px] bg-[#EFECE5] text-[#1D2530] px-3 py-2 space-y-2 text-[13px] leading-[1.55]'
+                            : 'self-start w-full bg-[#FFFFFF] text-[#1D2530] border border-[rgba(29,37,48,0.09)] rounded-[13px_13px_13px_4px] px-3 py-2.5 space-y-2 text-[13px] leading-[1.58]'
+                        }
                       >
                         {msg.pageUpdate && (
                           <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] bg-[#EAF4EE] border border-[#BBDAD7] text-[#1F6A4A] text-[11.5px] font-semibold">
@@ -1475,7 +1770,7 @@ export function AgentRail({
                                   payload: 'card',
                                 })
                               }
-                              className="lg-btn h-[28px] px-2.5 rounded-[4px] text-[12px] font-medium text-[#2C5877] inline-flex items-center gap-1.5 cursor-pointer"
+                              className="lg-btn h-[28px] px-2.5 rounded-[6px] text-[12px] font-medium text-[#2C5877] inline-flex items-center gap-1.5 cursor-pointer"
                             >
                               <Sparkles
                                 className="w-3 h-3 shrink-0"
@@ -1500,7 +1795,7 @@ export function AgentRail({
                               <button
                                 type="button"
                                 onClick={onOpenReportWorkbench}
-                                className="w-full lg-btn h-[30px] px-2.5 rounded-[6px] text-[12px] font-medium text-[#2C5877] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                                className="w-full lg-btn h-[30px] px-2.5 rounded-[8px] text-[12px] font-medium text-[#2C5877] inline-flex items-center justify-center gap-1.5 cursor-pointer"
                               >
                                 <FileText className="w-3.5 h-3.5" aria-hidden="true" />
                                 <span>
@@ -1534,7 +1829,7 @@ export function AgentRail({
                                 key={act.id}
                                 type="button"
                                 onClick={() => onTriggerAction(act)}
-                                className="lg-btn h-[26px] px-2.5 rounded-[4px] text-[11.5px] font-medium text-[#2C5877] cursor-pointer inline-flex items-center gap-1"
+                                className="lg-btn h-[26px] px-2.5 rounded-[6px] text-[11.5px] font-medium text-[#2C5877] cursor-pointer inline-flex items-center gap-1"
                               >
                                 <Sparkles
                                   className="w-3 h-3 shrink-0"
@@ -1563,101 +1858,43 @@ export function AgentRail({
                   {workingState && (
                     <>
                       {!workingState.promptPersisted && (
-                        <div className="rounded-[8px] px-3 py-2.5 text-[13px] leading-relaxed bg-[#2C5877] text-white ml-8">
-                          <p>{workingState.prompt}</p>
+                        <div className="self-end max-w-[88%] rounded-[13px_13px_4px_13px] bg-[#EFECE5] text-[#1D2530] px-3 py-2 text-[13px] leading-[1.55]">
+                          <p className="whitespace-pre-wrap break-words">{workingState.prompt}</p>
                         </div>
                       )}
 
-                      <div
-                        role="status"
-                        aria-live="polite"
-                        data-testid="sidekick-working-card"
-                        className="rounded-[12px] px-3 py-2.5 bg-[#FBFAF7] border border-[#E5DFD3] space-y-2.5"
-                      >
-                        <div className="flex items-center justify-between gap-2.5">
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <SidekickMatrixRipple />
-                            <div className="min-w-0 space-y-0.5">
-                              <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[#2C5877]">
-                                <span>
-                                  {isEn
-                                    ? 'Sidekick reasoning…'
-                                    : '正在推理与更新工作台…'}
-                                </span>
-                              </div>
-                              <p className="text-[11.5px] text-[#6B665E] truncate">
-                                {workingState.steps[workingState.activeStepIdx] ??
-                                  (isEn ? 'Analyzing context…' : '正在解析上下文…')}
-                              </p>
-                            </div>
-                          </div>
+                      <SidekickThinkingWaveCard
+                        workingState={workingState}
+                        engineCompactLabel={engineSummary.compactLabel}
+                        isEn={isEn}
+                      />
 
-                          {workingState.activeSkill && (
-                            <span className="px-2 py-0.5 rounded-[5px] bg-[#F3F1EC] border border-[#E5DFD3] font-mono text-[10.5px] text-[#525A66] max-w-[130px] truncate shrink-0">
-                              {workingState.activeSkill}
-                            </span>
+                      {(workingState.streamingText || workingState.pageUpdate) && (
+                        <div className="self-start w-full bg-[#FFFFFF] text-[#1D2530] border border-[rgba(29,37,48,0.09)] rounded-[13px_13px_13px_4px] px-3 py-2.5 space-y-2 text-[13px] leading-[1.58]">
+                          {workingState.pageUpdate && (
+                            <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] bg-[#EAF4EE] border border-[#BBDAD7] text-[#1F6A4A] text-[11.5px] font-semibold">
+                              <CheckCircle2
+                                className="w-3 h-3 shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span>
+                                {isEn
+                                  ? `Updated · ${workingState.pageUpdate.summary}`
+                                  : `已更新 · ${workingState.pageUpdate.summary}`}
+                              </span>
+                            </div>
+                          )}
+
+                          {workingState.streamingText && (
+                            <p
+                              data-testid="sidekick-streaming-text"
+                              className="text-[13px] leading-[1.58] text-[#1D2530] whitespace-pre-wrap break-words"
+                            >
+                              {workingState.streamingText}
+                            </p>
                           )}
                         </div>
-
-                        {workingState.pageUpdate && (
-                          <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] bg-[#EAF4EE] text-[#1F6A4A] text-[11.5px] font-semibold">
-                            <CheckCircle2
-                              className="w-3 h-3 shrink-0"
-                              aria-hidden="true"
-                            />
-                            <span>
-                              {isEn
-                                ? `Updated · ${workingState.pageUpdate.summary}`
-                                : `已更新 · ${workingState.pageUpdate.summary}`}
-                            </span>
-                          </div>
-                        )}
-
-                        <div className="space-y-1 pl-1">
-                          {workingState.steps.map((step, idx) => {
-                            const done = idx < workingState.activeStepIdx;
-                            const active = idx === workingState.activeStepIdx;
-                            return (
-                              <div
-                                key={`${idx}-${step}`}
-                                className={`flex items-center gap-1.5 text-[12px] ${
-                                  done
-                                    ? 'text-[#1F6A4A]'
-                                    : active
-                                      ? 'text-[#1D2530] font-medium'
-                                      : 'text-[#525A66]/65'
-                                }`}
-                              >
-                                {done ? (
-                                  <Check
-                                    className="w-3 h-3 shrink-0"
-                                    aria-hidden="true"
-                                  />
-                                ) : (
-                                  <span
-                                    aria-hidden="true"
-                                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                      active
-                                        ? 'bg-[#2C5877] animate-pulse'
-                                        : 'bg-[#525A66]/45'
-                                    }`}
-                                  />
-                                )}
-                                <span>{step}</span>
-                              </div>
-                            );
-                          })}
-                        </div>
-
-                        {workingState.streamingText && (
-                          <p
-                            data-testid="sidekick-streaming-text"
-                            className="pt-2 border-t border-[#E3DED4] text-[12.5px] leading-relaxed text-[#1D2530] whitespace-pre-wrap"
-                          >
-                            {workingState.streamingText}
-                          </p>
-                        )}
-                      </div>
+                      )}
                     </>
                   )}
                 </div>
@@ -1665,7 +1902,7 @@ export function AgentRail({
             </div>
 
             {/* Bottom Composer: Stage Contextual Quick Actions + Host CLI Harness Hot-Switcher + Input */}
-            <div className="border-t border-[#D5CFC3] bg-[#F3F1EC] px-3 py-2.5 space-y-2 shrink-0">
+            <div className="border-t border-[rgba(29,37,48,0.08)] bg-[#F8F7F4] px-3 py-2.5 space-y-2 shrink-0">
               {/* Stage Contextual Quick Actions */}
               <div
                 data-testid="sidekick-quick-actions"
@@ -1682,7 +1919,7 @@ export function AgentRail({
                         ? onOpenModelSetup()
                         : onSendMessage(item.prompt)
                     }
-                    className="h-[26px] px-2 rounded-[4px] border border-[#D5CFC3] bg-[#FBFAF7] hover:bg-[#E6E2D9] hover:text-[#2C5877] disabled:opacity-40 text-[11.5px] font-medium text-[#3D4654] whitespace-nowrap cursor-pointer transition-colors shrink-0"
+                    className="h-[26px] px-2 rounded-[6px] border border-[rgba(29,37,48,0.11)] bg-[#FFFFFF] hover:bg-[#F4F3EF] hover:text-[#1D2530] disabled:opacity-40 text-[11.5px] font-medium text-[#4E5663] whitespace-nowrap cursor-pointer transition-colors shrink-0"
                   >
                     {item.label}
                   </button>
@@ -1696,7 +1933,7 @@ export function AgentRail({
                     ? 'Ask Sidekick about the current view'
                     : '向 Sidekick 提问当前页面内容'}
                 </label>
-                <div className="flex items-end gap-2 rounded-[6px] border border-[#D5CFC3] bg-[#FBFAF7] focus-within:border-[#2C5877] px-2.5 py-1.5 transition-colors">
+                <div className="flex items-end gap-2 rounded-[10px] border border-[rgba(29,37,48,0.11)] bg-[#FFFFFF] focus-within:border-[#1D2530] px-2.5 py-1.5 transition-colors">
                   <textarea
                     ref={textareaRef}
                     id="sidekick-floating-input"
@@ -1717,7 +1954,7 @@ export function AgentRail({
                       isEn ? 'Send message to Sidekick' : '发送消息给 Sidekick'
                     }
                     title={isEn ? 'Send (Enter)' : '发送 (Enter)'}
-                    className="lg-btn-primary h-8 w-8 rounded-[6px] disabled:opacity-30 inline-flex items-center justify-center shrink-0 cursor-pointer"
+                    className="h-8 w-8 rounded-[8px] bg-[#1D2530] hover:bg-[#2A3442] text-[#FFFFFF] disabled:opacity-30 inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
                   >
                     {workingState ? (
                       <Loader2
@@ -1767,19 +2004,19 @@ export function AgentRail({
                             : `${h.displayName}${localServiceHint} (${isEn ? 'Click to switch / configure' : '点击切换或配置'})`
                         }
                         onClick={() => void handleHotSwitchCliHarness(h.id)}
-                        className={`h-[22px] px-1.5 rounded-[4px] border text-[11px] inline-flex items-center gap-1 cursor-pointer transition-colors shrink-0 whitespace-nowrap ${
+                        className={`h-[22px] px-1.5 rounded-[5px] border text-[11px] inline-flex items-center gap-1 cursor-pointer transition-colors shrink-0 whitespace-nowrap ${
                           isActive
-                            ? 'bg-[#2C5877] border-[#2C5877] text-white font-semibold'
+                            ? 'bg-[#1D2530] border-[#1D2530] text-[#FFFFFF] font-semibold'
                             : isReady
-                              ? 'bg-[#FBFAF7] border-[#D5CFC3] text-[#1D2530] hover:bg-[#E6E2D9]'
-                              : 'bg-transparent border-[#E3DED4] text-[#525A66] hover:bg-[#E6E2D9]'
+                              ? 'bg-[#FFFFFF] border-[rgba(29,37,48,0.11)] text-[#1D2530] hover:bg-[#F4F3EF]'
+                              : 'bg-transparent border-[rgba(29,37,48,0.08)] text-[#525A66] hover:bg-[#F4F3EF] hover:text-[#1D2530]'
                         }`}
                       >
                         <span
                           aria-hidden="true"
                           className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                             isActive
-                              ? 'bg-white'
+                              ? 'bg-[#FFFFFF]'
                               : isReady
                                 ? 'bg-[#1F6A4A]'
                                 : 'bg-[#BFB8AA]'

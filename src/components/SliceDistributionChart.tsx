@@ -183,7 +183,7 @@ export function SliceDistributionChart({
         </div>
 
         <div
-          className="flex flex-col justify-start gap-1.5 max-h-[276px] overflow-y-auto pr-0.5"
+          className="flex flex-col justify-start gap-1.5 max-h-[276px] overflow-y-auto fn-scroll pr-0.5"
           role="list"
           aria-label={isEn ? 'Theme filter list' : '主题筛选列表'}
         >
@@ -308,7 +308,7 @@ export function SliceDistributionChart({
         </div>
 
         <div
-          className="flex flex-col justify-start gap-0.5 max-h-[276px] overflow-y-auto pr-0.5"
+          className="flex flex-col justify-start gap-0.5 max-h-[276px] overflow-y-auto fn-scroll pr-0.5"
           role="list"
           aria-label={isEn ? 'Cue filter list' : '线索筛选列表'}
         >

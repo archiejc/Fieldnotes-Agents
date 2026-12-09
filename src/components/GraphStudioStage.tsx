@@ -260,6 +260,13 @@ function truncateLabel(text: string, maxChars: number): string {
   return `${clean.slice(0, Math.max(1, maxChars - 1))}…`;
 }
 
+const FACET_ORDER: ReadonlyArray<NodeFacetId> = [
+  'aliases',
+  'overview',
+  'relations',
+  'evidence',
+];
+
 export function GraphStudioStage({
   projectId,
   activeArtifactId,
@@ -311,6 +318,7 @@ export function GraphStudioStage({
     origX: 0,
     origY: 0,
   });
+  const lastWheelAtRef = useRef<number>(0);
 
   const player = useMediaSegmentPlayer({ projectId });
 
@@ -409,6 +417,17 @@ export function GraphStudioStage({
     () => graph.edges.find((e) => e.id === effectiveSelectedId) ?? null,
     [graph.edges, effectiveSelectedId],
   );
+
+  const focalNode = useMemo(() => {
+    if (selectedNode) return selectedNode;
+    if (selectedEdge) {
+      const fromNode = graph.nodes.find((n) => n.id === selectedEdge.fromNodeId);
+      if (fromNode) return fromNode;
+      const toNode = graph.nodes.find((n) => n.id === selectedEdge.toNodeId);
+      if (toNode) return toNode;
+    }
+    return visibleNodes[0] ?? graph.nodes[0] ?? null;
+  }, [selectedNode, selectedEdge, graph.nodes, visibleNodes]);
 
   const activeNeighborIds = useMemo(() => {
     const ids = new Set<string>();
@@ -557,6 +576,38 @@ export function GraphStudioStage({
     dragRef.current.active = false;
   };
 
+  const handleFacetStackWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (Math.abs(e.deltaY) < 12) return;
+    const target = e.target as HTMLElement | null;
+    const openCard = target?.closest('[data-focused="true"]');
+    const scrollEl = openCard
+      ? (target?.closest('.fn-scroll') as HTMLElement | null)
+      : null;
+    if (scrollEl) {
+      const { scrollTop, scrollHeight, clientHeight } = scrollEl;
+      const canScrollDown =
+        e.deltaY > 0 && scrollTop + clientHeight < scrollHeight - 1;
+      const canScrollUp = e.deltaY < 0 && scrollTop > 1;
+      if (canScrollDown || canScrollUp) {
+        return;
+      }
+    }
+    const now = Date.now();
+    if (now - lastWheelAtRef.current < 200) return;
+    lastWheelAtRef.current = now;
+
+    const currentIdx = FACET_ORDER.indexOf(activeFacet);
+    const safeIdx = currentIdx === -1 ? 1 : currentIdx;
+    const nextIdx = Math.max(
+      0,
+      Math.min(FACET_ORDER.length - 1, safeIdx + (e.deltaY > 0 ? 1 : -1)),
+    );
+    if (nextIdx !== safeIdx) {
+      e.preventDefault();
+      setActiveFacet(FACET_ORDER[nextIdx]!);
+    }
+  };
+
   // Cross-page provenance focus from Stage 04 Synthesis: automatically focus 1-hop neighborhood
   useEffect(() => {
     if (!focusRequest?.nodeId) return;
@@ -571,7 +622,7 @@ export function GraphStudioStage({
   useEffect(() => {
     setAliasesExpanded(false);
     setActiveFacet('overview');
-  }, [selectedNode?.id]);
+  }, [focalNode?.id]);
 
   // Computed viewBox incorporating zoom and pan cleanly (zero NaN!)
   const viewBoxW = Math.max(240, bounds.width / zoom);
@@ -590,7 +641,7 @@ export function GraphStudioStage({
     return (
       <div
         key={sl.id}
-        className="rounded-[6px] border border-[#D5CFC3] bg-[#FBFAF7] px-3 py-2 space-y-1.5"
+        className="rounded-[12px] border border-[rgba(29,37,48,0.10)] bg-[#F6F5F1] px-3 py-2 space-y-1.5"
       >
         <div className="flex items-start justify-between gap-2">
           <button
@@ -612,7 +663,7 @@ export function GraphStudioStage({
                 type="button"
                 onClick={() => onInspectSlice(sl.id)}
                 title={isEn ? 'Open original slice in Stage 01' : '在 01 线索整理查看原文锚点'}
-                className="h-6 px-1.5 rounded-[4px] border border-[#C5D5E0] bg-[#EBF1F5] text-[#2C5877] text-[10.5px] font-medium inline-flex items-center gap-1 cursor-pointer hover:bg-[#DCE7EF]"
+                className="h-6 px-1.5 rounded-[6px] border border-[#C5D5E0] bg-[#EBF1F5] text-[#2C5877] text-[10.5px] font-medium inline-flex items-center gap-1 cursor-pointer hover:bg-[#DCE7EF]"
               >
                 <span>{isEn ? 'Source' : '原文'}</span>
                 <ExternalLink className="w-2.5 h-2.5" aria-hidden="true" />
@@ -622,7 +673,7 @@ export function GraphStudioStage({
               type="button"
               onClick={() => setExpandedEvidenceId(isExp ? null : sl.id)}
               aria-label={isExp ? 'Collapse evidence' : 'Expand evidence'}
-              className="h-6 w-6 rounded-[4px] inline-flex items-center justify-center text-[#525A66] hover:bg-[#E6E2D9] cursor-pointer"
+              className="h-6 w-6 rounded-[6px] inline-flex items-center justify-center text-[#525A66] hover:bg-[#E6E2D9] cursor-pointer"
             >
               {isExp ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
             </button>
@@ -634,9 +685,9 @@ export function GraphStudioStage({
           data-open={isExp ? 'true' : 'false'}
         >
           <div className="fn-accordion-inner">
-            <div className="pt-1.5 border-t border-[#E3DED4] space-y-2 text-[12px]">
+            <div className="pt-1.5 border-t border-[rgba(29,37,48,0.08)] space-y-2 text-[12px]">
               {mod === 'image' && src?.imageUrl && (
-                <div className="relative rounded-[4px] overflow-hidden bg-[#1D2530] max-h-[150px]">
+                <div className="relative rounded-[8px] overflow-hidden bg-[#1D2530] max-h-[150px]">
                   <img
                     src={src.imageUrl}
                     alt={src.title}
@@ -648,8 +699,17 @@ export function GraphStudioStage({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
+                    aria-label={
+                      isPlaying
+                        ? isEn
+                          ? 'Pause video clip'
+                          : '暂停视频片段'
+                        : isEn
+                          ? 'Play video clip'
+                          : '播放视频片段'
+                    }
                     onClick={() => player.toggleSlice(sl, src)}
-                    className="lg-btn-primary h-6 w-6 rounded-[4px] inline-flex items-center justify-center cursor-pointer"
+                    className="lg-btn-primary h-6 w-6 rounded-[6px] inline-flex items-center justify-center cursor-pointer"
                   >
                     {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
                   </button>
@@ -662,8 +722,17 @@ export function GraphStudioStage({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
+                    aria-label={
+                      isPlaying
+                        ? isEn
+                          ? 'Pause audio clip'
+                          : '暂停音频片段'
+                        : isEn
+                          ? 'Play audio clip'
+                          : '播放音频片段'
+                    }
                     onClick={() => player.toggleSlice(sl, src)}
-                    className="lg-btn-primary h-6 w-6 rounded-[4px] inline-flex items-center justify-center cursor-pointer"
+                    className="lg-btn-primary h-6 w-6 rounded-[6px] inline-flex items-center justify-center cursor-pointer"
                   >
                     {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
                   </button>
@@ -689,66 +758,156 @@ export function GraphStudioStage({
     );
   };
 
+  const renderToolbarActions = () => (
+    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+      <span className="text-[12px] font-semibold tracking-[-0.01em] text-[#4E5663] whitespace-nowrap mr-0.5">
+        {isEn ? 'Knowledge Graph' : '知识图谱'}
+      </span>
+
+      {onBuildKnowledgeGraph && (
+        <button
+          type="button"
+          data-testid="build-kg-toolbar-btn"
+          disabled={buildingGraph}
+          onClick={() => void onBuildKnowledgeGraph('full')}
+          className="h-[28px] px-2.5 rounded-[8px] border border-[rgba(29,37,48,0.11)] bg-[#FFFFFF] hover:bg-[#F6F5F1] text-[12px] font-medium text-[#1D2530] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
+        >
+          {buildingGraph ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2C5877]" aria-hidden="true" />
+          ) : (
+            <RefreshCw className="w-3.5 h-3.5 text-[#2C5877]" aria-hidden="true" />
+          )}
+          <span>
+            {graph.nodes.length > 0
+              ? isEn
+                ? 'Rebuild Graph'
+                : '重建图谱'
+              : isEn
+                ? 'Build Graph'
+                : '构建知识图谱'}
+          </span>
+        </button>
+      )}
+
+      <button
+        type="button"
+        aria-label={
+          copied
+            ? isEn
+              ? 'Copied'
+              : '已复制'
+            : isEn
+              ? 'Copy MD'
+              : '复制 MD'
+        }
+        onClick={() => void handleCopyMarkdown()}
+        className="h-[28px] px-2.5 rounded-[8px] border border-[rgba(29,37,48,0.11)] bg-[#FFFFFF] hover:bg-[#F6F5F1] text-[12px] font-medium text-[#1D2530] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+      >
+        {copied ? (
+          <Check className="w-3.5 h-3.5 text-[#1F6A4A]" aria-hidden="true" />
+        ) : (
+          <Copy className="w-3.5 h-3.5 text-[#525A66]" aria-hidden="true" />
+        )}
+        <span className="hidden sm:inline">
+          {copied
+            ? isEn
+              ? 'Copied'
+              : '已复制'
+            : isEn
+              ? 'Copy MD'
+              : '复制 MD'}
+        </span>
+      </button>
+
+      {onOpenGoogleDrive && (
+        <button
+          type="button"
+          data-testid="studio-save-drive-btn"
+          aria-label={isEn ? 'Save to Google Drive' : '保存到 Google Drive'}
+          onClick={onOpenGoogleDrive}
+          className="h-[28px] px-2.5 rounded-[8px] border border-[rgba(29,37,48,0.11)] bg-[#FFFFFF] hover:bg-[#F6F5F1] text-[12px] font-medium text-[#1D2530] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+        >
+          <FolderSync className="w-3.5 h-3.5 text-[#2C5877]" aria-hidden="true" />
+          <span className="hidden sm:inline">Drive</span>
+        </button>
+      )}
+
+      <button
+        type="button"
+        aria-label={isEn ? 'Download Markdown' : '下载 Markdown'}
+        onClick={handleDownloadMarkdown}
+        className="h-[28px] px-2.5 rounded-[8px] border border-[rgba(29,37,48,0.11)] bg-[#FFFFFF] hover:bg-[#F6F5F1] text-[12px] font-medium text-[#1D2530] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+      >
+        <Download className="w-3.5 h-3.5 text-[#525A66]" aria-hidden="true" />
+        <span className="hidden sm:inline">{isEn ? 'Download' : '下载'}</span>
+      </button>
+    </div>
+  );
+
   const renderGraphWorkspace = () => {
     if (graph.nodes.length === 0) {
       return (
-        <div className="flex-1 fn-paper-card rounded-[16px] bg-[#FBFAF7] border border-[#E5DFD3] p-10 flex flex-col items-center justify-center text-center space-y-4">
-          <div className="w-10 h-10 mx-auto rounded-[10px] bg-[#EBF1F5] border border-[#C5D5E0] text-[#2C5877] inline-flex items-center justify-center">
-            <Network className="w-5 h-5" aria-hidden="true" />
+        <div className="flex-1 lg:h-full min-h-0 fn-paper-card rounded-[20px] bg-[#FFFFFF] border border-[rgba(29,37,48,0.11)] shadow-none overflow-hidden flex flex-col">
+          <div className="px-4 py-2.5 border-b border-[rgba(29,37,48,0.08)] bg-[#FFFFFF] flex flex-wrap items-center justify-end gap-2 shrink-0">
+            {renderToolbarActions()}
           </div>
-          <div className="space-y-1.5 max-w-[44ch] mx-auto">
-            <h2 className="text-[18px] font-semibold text-[#1C1B18]">
-              {isEn ? 'Knowledge Graph Not Built Yet' : '尚未构建知识图谱'}
-            </h2>
-            <p className="text-[13.5px] text-[#6B665E] leading-relaxed">
-              {isEn
-                ? 'Extract cross-paper entities, relations, and epistemic tensions from your curated slices.'
-                : '从已整理切片中抽取跨文献实体、关系三元组与张力假设，自动构建交互知识图谱。'}
-            </p>
+          <div className="flex-1 p-10 flex flex-col items-center justify-center text-center space-y-4">
+            <div className="w-10 h-10 mx-auto rounded-[10px] bg-[#EBF1F5] border border-[#C5D5E0] text-[#2C5877] inline-flex items-center justify-center">
+              <Network className="w-5 h-5" aria-hidden="true" />
+            </div>
+            <div className="space-y-1.5 max-w-[44ch] mx-auto">
+              <h2 className="text-[18px] font-semibold text-[#1D2530]">
+                {isEn ? 'Knowledge Graph Not Built Yet' : '尚未构建知识图谱'}
+              </h2>
+              <p className="text-[13.5px] text-[#525A66] leading-relaxed">
+                {isEn
+                  ? 'Extract cross-paper entities, relations, and epistemic tensions from your curated slices.'
+                  : '从已整理切片中抽取跨文献实体、关系三元组与张力假设，自动构建交互知识图谱。'}
+              </p>
+            </div>
+            {onBuildKnowledgeGraph && (
+              <button
+                type="button"
+                data-testid="build-kg-empty-btn"
+                disabled={buildingGraph}
+                onClick={() => void onBuildKnowledgeGraph('full')}
+                className="lg-btn-primary h-[36px] px-4 rounded-[10px] text-[13.5px] font-medium inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                {buildingGraph ? (
+                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Sparkles className="w-4 h-4" aria-hidden="true" />
+                )}
+                <span>
+                  {buildingGraph
+                    ? isEn
+                      ? 'Building Knowledge Graph…'
+                      : '正在构建知识图谱…'
+                    : isEn
+                      ? 'Build Knowledge Graph'
+                      : '一键构建知识图谱'}
+                </span>
+              </button>
+            )}
           </div>
-          {onBuildKnowledgeGraph && (
-            <button
-              type="button"
-              data-testid="build-kg-empty-btn"
-              disabled={buildingGraph}
-              onClick={() => void onBuildKnowledgeGraph('full')}
-              className="lg-btn-primary h-[36px] px-4 rounded-[8px] text-[13.5px] font-medium inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
-            >
-              {buildingGraph ? (
-                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-              ) : (
-                <Sparkles className="w-4 h-4" aria-hidden="true" />
-              )}
-              <span>
-                {buildingGraph
-                  ? isEn
-                    ? 'Building Knowledge Graph…'
-                    : '正在构建知识图谱…'
-                  : isEn
-                    ? 'Build Knowledge Graph'
-                    : '一键构建知识图谱'}
-              </span>
-            </button>
-          )}
         </div>
       );
     }
 
-    const activeNodeForInspector = selectedNode;
-    const activeEdgeForInspector = selectedEdge;
+    const activeIdx = Math.max(0, FACET_ORDER.indexOf(activeFacet));
 
     return (
-      <div className="flex-1 lg:min-h-0 flex flex-col lg:flex-row gap-4 items-stretch min-w-0">
-        {/* Left/Center: Interactive Graph Canvas Panel */}
-        <section className="flex-1 min-w-0 min-h-0 fn-paper-card rounded-[16px] bg-[#FBFAF7] border border-[#E5DFD3] overflow-hidden flex flex-col">
+      <div className="flex-1 lg:h-full min-h-0 flex flex-col lg:flex-row gap-4 xl:gap-5 items-stretch min-w-0">
+        {/* Left/Center: Full-Height Pure White Graph Canvas Panel */}
+        <section className="flex-1 min-w-0 min-h-0 lg:h-full fn-paper-card rounded-[20px] bg-[#FFFFFF] border border-[rgba(29,37,48,0.11)] shadow-none overflow-hidden flex flex-col">
           {/* Interactive Controls Toolbar */}
-          <div className="px-3.5 py-2.5 border-b border-[#ECE7DC] bg-[#FBFAF7] flex flex-wrap items-center justify-between gap-2 shrink-0">
-            <div className="flex flex-wrap items-center gap-2">
-              {/* Core Skeleton vs Full Graph Toggle */}
+          <div className="px-4 py-2.5 border-b border-[rgba(29,37,48,0.08)] bg-[#FFFFFF] flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              {/* Core Skeleton vs Full Graph Segmented Pill */}
               <div
                 role="group"
                 aria-label={isEn ? 'Graph scope mode' : '图谱视图范围'}
-                className="inline-flex items-center p-0.5 rounded-[6px] bg-[#E6E2D9] border border-[#D5CFC3]"
+                className="inline-flex items-center p-0.5 rounded-[10px] bg-[#F6F5F1] border border-[rgba(29,37,48,0.08)]"
               >
                 <button
                   type="button"
@@ -759,15 +918,15 @@ export function GraphStudioStage({
                     setFocusNodeId(null);
                     handleResetView();
                   }}
-                  className={`h-[26px] px-2.5 rounded-[4px] text-[12px] font-medium cursor-pointer transition-colors ${
+                  className={`h-[26px] px-2.5 rounded-[8px] text-[12px] cursor-pointer transition-colors whitespace-nowrap ${
                     scopeMode === 'core'
-                      ? 'bg-[#FBFAF7] text-[#1D2530] font-semibold shadow-xs'
-                      : 'text-[#525A66] hover:text-[#1D2530]'
+                      ? 'bg-[#1D2530] text-[#FFFFFF] font-semibold'
+                      : 'text-[#4E5663] hover:text-[#1D2530] font-medium'
                   }`}
                 >
                   {isEn
                     ? `Core Skeleton (${subgraph.coreHubCount})`
-                    : `核心骨架 (${subgraph.coreHubCount})`}
+                    : `核心骨架 ${subgraph.coreHubCount}`}
                 </button>
                 <button
                   type="button"
@@ -778,15 +937,15 @@ export function GraphStudioStage({
                     setFocusNodeId(null);
                     handleResetView();
                   }}
-                  className={`h-[26px] px-2.5 rounded-[4px] text-[12px] font-medium cursor-pointer transition-colors ${
+                  className={`h-[26px] px-2.5 rounded-[8px] text-[12px] cursor-pointer transition-colors whitespace-nowrap ${
                     scopeMode === 'full'
-                      ? 'bg-[#FBFAF7] text-[#1D2530] font-semibold shadow-xs'
-                      : 'text-[#525A66] hover:text-[#1D2530]'
+                      ? 'bg-[#1D2530] text-[#FFFFFF] font-semibold'
+                      : 'text-[#4E5663] hover:text-[#1D2530] font-medium'
                   }`}
                 >
                   {isEn
                     ? `Full Graph (${graph.nodes.length})`
-                    : `全量图谱 (${graph.nodes.length})`}
+                    : `全量图谱 ${graph.nodes.length}`}
                 </button>
               </div>
 
@@ -799,7 +958,7 @@ export function GraphStudioStage({
                   setSourceFilterId(e.target.value || null);
                   handleResetView();
                 }}
-                className="h-[28px] max-w-[168px] rounded-[4px] border border-[#D5CFC3] bg-[#FBFAF7] px-2 text-[12px] text-[#1D2530]"
+                className="h-[28px] max-w-[144px] rounded-[8px] border border-[rgba(29,37,48,0.11)] bg-[#FFFFFF] px-2 text-[12px] text-[#1D2530]"
               >
                 <option value="">{isEn ? 'All Papers' : '全部论文'}</option>
                 {sources.map((s) => (
@@ -818,7 +977,7 @@ export function GraphStudioStage({
                   setEntityTypeFilterId(e.target.value || null);
                   handleResetView();
                 }}
-                className="h-[28px] max-w-[144px] rounded-[4px] border border-[#D5CFC3] bg-[#FBFAF7] px-2 text-[12px] text-[#1D2530]"
+                className="h-[28px] max-w-[136px] rounded-[8px] border border-[rgba(29,37,48,0.11)] bg-[#FFFFFF] px-2 text-[12px] text-[#1D2530]"
               >
                 <option value="">{isEn ? 'All Types' : '全部实体类'}</option>
                 {graphEntityTypes.map((et) => (
@@ -832,26 +991,30 @@ export function GraphStudioStage({
               {focusNodeId && (
                 <div
                   data-testid="graph-hop-focus-banner"
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[#EBF1F5] border border-[#2C5877]/45 text-[11.5px] text-[#2C5877]"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[8px] bg-[#F6F5F1] border border-[rgba(29,37,48,0.11)] text-[11.5px] text-[#1D2530]"
                 >
-                  <Crosshair className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <Crosshair className="w-3 h-3 shrink-0 text-[#4E5663]" aria-hidden="true" />
                   <button
                     type="button"
                     onClick={() => setFocusHops(1)}
-                    className={`px-1 rounded-[3px] cursor-pointer ${
-                      focusHops === 1 ? 'bg-[#2C5877] text-white font-semibold' : ''
+                    className={`px-1.5 py-0.5 rounded-[6px] cursor-pointer transition-colors ${
+                      focusHops === 1
+                        ? 'bg-[#1D2530] text-[#FFFFFF] font-semibold'
+                        : 'text-[#4E5663] hover:text-[#1D2530] font-medium'
                     }`}
                   >
-                    1跳
+                    {isEn ? '1-Hop' : '1跳'}
                   </button>
                   <button
                     type="button"
                     onClick={() => setFocusHops(2)}
-                    className={`px-1 rounded-[3px] cursor-pointer ${
-                      focusHops === 2 ? 'bg-[#2C5877] text-white font-semibold' : ''
+                    className={`px-1.5 py-0.5 rounded-[6px] cursor-pointer transition-colors ${
+                      focusHops === 2
+                        ? 'bg-[#1D2530] text-[#FFFFFF] font-semibold'
+                        : 'text-[#4E5663] hover:text-[#1D2530] font-medium'
                     }`}
                   >
-                    2跳
+                    {isEn ? '2-Hop' : '2跳'}
                   </button>
                   <button
                     type="button"
@@ -861,7 +1024,7 @@ export function GraphStudioStage({
                       handleResetView();
                     }}
                     aria-label={isEn ? 'Clear neighborhood focus' : '取消邻域聚焦'}
-                    className="ml-0.5 hover:text-[#1D2530] cursor-pointer"
+                    className="ml-0.5 text-[#525A66] hover:text-[#1D2530] cursor-pointer"
                   >
                     <X className="w-3 h-3" aria-hidden="true" />
                   </button>
@@ -869,37 +1032,46 @@ export function GraphStudioStage({
               )}
             </div>
 
-            {/* Zoom / Pan / Fit Controls */}
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={() => handleZoomBy(-0.2)}
-                aria-label={isEn ? 'Zoom out' : '缩小画布'}
-                className="lg-btn h-[28px] w-[28px] rounded-[4px] inline-flex items-center justify-center text-[#3D4654] cursor-pointer"
-              >
-                <ZoomOut className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-              <span className="font-mono text-[11px] text-[#525A66] w-[42px] text-center tabular-nums">
-                {Math.round(zoom * 100)}%
-              </span>
-              <button
-                type="button"
-                onClick={() => handleZoomBy(0.2)}
-                aria-label={isEn ? 'Zoom in' : '放大画布'}
-                className="lg-btn h-[28px] w-[28px] rounded-[4px] inline-flex items-center justify-center text-[#3D4654] cursor-pointer"
-              >
-                <ZoomIn className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                onClick={handleResetView}
-                aria-label={isEn ? 'Fit and reset graph canvas' : '适配并重置画布'}
-                title={isEn ? 'Fit to canvas' : '一键适配画布'}
-                className="lg-btn h-[28px] px-2 rounded-[4px] inline-flex items-center gap-1 text-[11.5px] text-[#3D4654] cursor-pointer"
-              >
-                <Maximize2 className="w-3 h-3" aria-hidden="true" />
-                <span className="hidden sm:inline">{isEn ? 'Fit' : '适配'}</span>
-              </button>
+            {/* Right: Zoom / Fit + Compact Title + Stage Actions */}
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => handleZoomBy(-0.2)}
+                  aria-label={isEn ? 'Zoom out' : '缩小画布'}
+                  className="h-[28px] w-[28px] rounded-[8px] border border-[rgba(29,37,48,0.11)] bg-[#FFFFFF] hover:bg-[#F6F5F1] inline-flex items-center justify-center text-[#4E5663] hover:text-[#1D2530] cursor-pointer transition-colors"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+                <span className="font-mono text-[11px] text-[#525A66] w-[40px] text-center tabular-nums">
+                  {Math.round(zoom * 100)}%
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleZoomBy(0.2)}
+                  aria-label={isEn ? 'Zoom in' : '放大画布'}
+                  className="h-[28px] w-[28px] rounded-[8px] border border-[rgba(29,37,48,0.11)] bg-[#FFFFFF] hover:bg-[#F6F5F1] inline-flex items-center justify-center text-[#4E5663] hover:text-[#1D2530] cursor-pointer transition-colors"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetView}
+                  aria-label={isEn ? 'Fit and reset graph canvas' : '适配并重置画布'}
+                  title={isEn ? 'Fit to canvas' : '一键适配画布'}
+                  className="h-[28px] px-2 rounded-[8px] border border-[rgba(29,37,48,0.11)] bg-[#FFFFFF] hover:bg-[#F6F5F1] inline-flex items-center gap-1 text-[11.5px] text-[#4E5663] hover:text-[#1D2530] cursor-pointer transition-colors"
+                >
+                  <Maximize2 className="w-3 h-3" aria-hidden="true" />
+                  <span className="hidden sm:inline">{isEn ? 'Fit' : '适配'}</span>
+                </button>
+              </div>
+
+              <span
+                className="h-3.5 w-px bg-[rgba(29,37,48,0.10)] hidden md:inline-block"
+                aria-hidden="true"
+              />
+
+              {renderToolbarActions()}
             </div>
           </div>
 
@@ -907,7 +1079,7 @@ export function GraphStudioStage({
           <div className="relative flex-1 min-h-[420px] lg:min-h-0 studio-dot-grid overflow-hidden select-none">
             {/* Active filter chip overlay */}
             {canvasFilter && (
-              <div className="absolute top-3 right-3 z-10 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[4px] bg-[#FBFAF7] border border-[#D5CFC3] text-[12px] text-[#1D2530]">
+              <div className="absolute top-3 right-3 z-10 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[10px] bg-[#FFFFFF] border border-[rgba(29,37,48,0.11)] text-[12px] text-[#1D2530]">
                 <span>
                   {canvasFilter.kind === 'modality'
                     ? getModalityLabel(canvasFilter.modality, locale)
@@ -1011,7 +1183,7 @@ export function GraphStudioStage({
                   const midY = (y1 + y2) / 2;
 
                   const edgeOpacity = !passesFilter
-                    ? 0.12
+                    ? 0.14
                     : isSelected || touchesActive
                       ? 1
                       : visibleEdges.length > 80
@@ -1090,7 +1262,7 @@ export function GraphStudioStage({
                                   : '#2C5877'
                                 : isTensionOrHyp
                                   ? '#FEF6E7'
-                                  : '#FBFAF7'
+                                  : '#FFFFFF'
                             }
                             stroke={
                               isSelected
@@ -1229,7 +1401,7 @@ export function GraphStudioStage({
                           fontWeight={isSelected || metric.isHub ? 600 : 500}
                           fill="#1D2530"
                           paintOrder="stroke"
-                          stroke="#FBFAF7"
+                          stroke="#FFFFFF"
                           strokeWidth={3.5}
                           strokeLinejoin="round"
                         >
@@ -1242,624 +1414,589 @@ export function GraphStudioStage({
               </g>
             </svg>
 
-            {/* Bottom Legend Bar */}
+            {/* Bottom-Left Compact Legend Pill */}
             <div
               role="group"
               aria-label={isEn ? 'Graph visual highlight legend' : '图谱视觉高亮图例'}
-              className="absolute bottom-3 inset-x-3 flex flex-wrap items-center justify-between gap-2 pointer-events-none"
+              className="absolute bottom-3 left-3 max-w-[calc(100%-24px)] inline-flex flex-wrap items-center gap-1 rounded-[12px] bg-[#FFFFFF] border border-[rgba(29,37,48,0.11)] px-2.5 py-1"
             >
-              <div className="pointer-events-auto inline-flex flex-wrap items-center gap-1 px-2 py-1 rounded-[6px] bg-[#FBFAF7] border border-[#D5CFC3]">
-                {(['document', 'audio', 'image', 'video'] as SourceModality[]).map((mod) => {
-                  const active =
-                    canvasFilter?.kind === 'modality' && canvasFilter.modality === mod;
-                  return (
-                    <button
-                      key={mod}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() =>
-                        onChangeCanvasFilter(
-                          active ? null : { kind: 'modality', modality: mod },
-                        )
-                      }
-                      className={`h-[24px] px-2 rounded-[4px] inline-flex items-center gap-1.5 text-[11.5px] cursor-pointer transition-colors ${
-                        active
-                          ? 'bg-[#EBF1F5] text-[#2C5877] font-semibold'
-                          : 'text-[#3D4654] hover:bg-[#E6E2D9]'
-                      }`}
-                    >
-                      <span
-                        className="w-2 h-2 rounded-full"
-                        style={{ backgroundColor: MODALITY_HEX[mod] }}
-                        aria-hidden="true"
-                      />
-                      <span>{getModalityLabel(mod, locale)}</span>
-                    </button>
-                  );
-                })}
-              </div>
+              {(['document', 'audio', 'image', 'video'] as SourceModality[]).map((mod) => {
+                const active =
+                  canvasFilter?.kind === 'modality' && canvasFilter.modality === mod;
+                return (
+                  <button
+                    key={mod}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() =>
+                      onChangeCanvasFilter(
+                        active ? null : { kind: 'modality', modality: mod },
+                      )
+                    }
+                    className={`h-[24px] px-2 rounded-[8px] inline-flex items-center gap-1.5 text-[11.5px] cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-[#EBF1F5] text-[#2C5877] font-semibold'
+                        : 'text-[#4E5663] hover:bg-[#F6F5F1] hover:text-[#1D2530]'
+                    }`}
+                  >
+                    <span
+                      className="w-2 h-2 rounded-full"
+                      style={{ backgroundColor: MODALITY_HEX[mod] }}
+                      aria-hidden="true"
+                    />
+                    <span>{getModalityLabel(mod, locale)}</span>
+                  </button>
+                );
+              })}
 
-              <div className="pointer-events-auto inline-flex items-center gap-1 px-2 py-1 rounded-[6px] bg-[#FBFAF7] border border-[#D5CFC3]">
-                <button
-                  type="button"
-                  aria-pressed={
+              <span
+                className="h-3.5 w-px bg-[rgba(29,37,48,0.10)] mx-0.5"
+                aria-hidden="true"
+              />
+
+              <button
+                type="button"
+                aria-pressed={
+                  canvasFilter?.kind === 'edgeNature' &&
+                  canvasFilter.nature === 'observed'
+                }
+                onClick={() =>
+                  onChangeCanvasFilter(
                     canvasFilter?.kind === 'edgeNature' &&
-                    canvasFilter.nature === 'observed'
-                  }
-                  onClick={() =>
-                    onChangeCanvasFilter(
-                      canvasFilter?.kind === 'edgeNature' &&
-                        canvasFilter.nature === 'observed'
-                        ? null
-                        : { kind: 'edgeNature', nature: 'observed' },
-                    )
-                  }
-                  className={`h-[24px] px-2 rounded-[4px] inline-flex items-center gap-1.5 text-[11.5px] cursor-pointer ${
+                      canvasFilter.nature === 'observed'
+                      ? null
+                      : { kind: 'edgeNature', nature: 'observed' },
+                  )
+                }
+                className={`h-[24px] px-2 rounded-[8px] inline-flex items-center gap-1.5 text-[11.5px] cursor-pointer transition-colors ${
+                  canvasFilter?.kind === 'edgeNature' &&
+                  canvasFilter.nature === 'observed'
+                    ? 'bg-[#EBF1F5] text-[#2C5877] font-semibold'
+                    : 'text-[#4E5663] hover:bg-[#F6F5F1] hover:text-[#1D2530]'
+                }`}
+              >
+                <span className="w-4 h-0.5 bg-[#525A66]" aria-hidden="true" />
+                <span>{isEn ? 'Observed' : '观测边'}</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={
+                  canvasFilter?.kind === 'edgeNature' &&
+                  canvasFilter.nature === 'hypothesis'
+                }
+                onClick={() =>
+                  onChangeCanvasFilter(
                     canvasFilter?.kind === 'edgeNature' &&
-                    canvasFilter.nature === 'observed'
-                      ? 'bg-[#EBF1F5] text-[#2C5877] font-semibold'
-                      : 'text-[#3D4654] hover:bg-[#E6E2D9]'
-                  }`}
-                >
-                  <span className="w-4 h-0.5 bg-[#525A66]" aria-hidden="true" />
-                  <span>{isEn ? 'Observed' : '观测边'}</span>
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={
-                    canvasFilter?.kind === 'edgeNature' &&
-                    canvasFilter.nature === 'hypothesis'
-                  }
-                  onClick={() =>
-                    onChangeCanvasFilter(
-                      canvasFilter?.kind === 'edgeNature' &&
-                        canvasFilter.nature === 'hypothesis'
-                        ? null
-                        : { kind: 'edgeNature', nature: 'hypothesis' },
-                    )
-                  }
-                  className={`h-[24px] px-2 rounded-[4px] inline-flex items-center gap-1.5 text-[11.5px] cursor-pointer ${
-                    canvasFilter?.kind === 'edgeNature' &&
-                    canvasFilter.nature === 'hypothesis'
-                      ? 'bg-[#FEF6E7] text-[#B45309] font-semibold'
-                      : 'text-[#3D4654] hover:bg-[#E6E2D9]'
-                  }`}
-                >
-                  <span
-                    className="w-4 border-t-2 border-dashed border-[#F59E0B]"
-                    aria-hidden="true"
-                  />
-                  <span>{isEn ? 'Tension / Hypothesis' : '张力 / 假设'}</span>
-                </button>
-              </div>
+                      canvasFilter.nature === 'hypothesis'
+                      ? null
+                      : { kind: 'edgeNature', nature: 'hypothesis' },
+                  )
+                }
+                className={`h-[24px] px-2 rounded-[8px] inline-flex items-center gap-1.5 text-[11.5px] cursor-pointer transition-colors ${
+                  canvasFilter?.kind === 'edgeNature' &&
+                  canvasFilter.nature === 'hypothesis'
+                    ? 'bg-[#FEF6E7] text-[#B45309] font-semibold'
+                    : 'text-[#4E5663] hover:bg-[#F6F5F1] hover:text-[#1D2530]'
+                }`}
+              >
+                <span
+                  className="w-4 border-t-2 border-dashed border-[#F59E0B]"
+                  aria-hidden="true"
+                />
+                <span>{isEn ? 'Tension / Hypothesis' : '张力 / 假设'}</span>
+              </button>
             </div>
           </div>
         </section>
 
-        {/* Right Node Inspector: Video 2 Focused Facet Stack (Strictly 1 Focused Card Open + 3 Compact Summary Bars) */}
+        {/* Right Rolodex Column: Frameless Floating 4-Card Single-Focus Stack */}
         <aside
           role="complementary"
           aria-label={isEn ? 'Graph Evidence Dossier' : '图谱证据详情面板'}
           data-testid="graph-right-inspector"
-          className="w-full lg:w-[348px] xl:w-[372px] shrink-0 fn-paper-card rounded-[16px] bg-[#FBFAF7] border border-[#E5DFD3] flex flex-col lg:h-full min-h-0 overflow-hidden"
+          className="w-full lg:w-[308px] xl:w-[380px] shrink-0 bg-transparent border-0 shadow-none p-0 flex flex-col justify-center lg:h-full min-h-0"
         >
-          <div className="px-4 py-3 border-b border-[#ECE7DC] bg-[#FBFAF7] flex items-center justify-between gap-2 shrink-0">
-            <span className="lg-eyebrow text-[#1C1B18]">
-              {isEn ? 'Node Inspector' : '图谱节点检视'}
-            </span>
-            <span className="font-mono text-[11.5px] text-[#6B665E] tabular-nums">
-              {visibleNodes.length}/{graph.nodes.length} · {visibleEdges.length}/{graph.edges.length}
-            </span>
-          </div>
+          {focalNode ? (() => {
+            const style =
+              ENTITY_COLOR_STYLES[focalNode.color] ?? ENTITY_COLOR_STYLES.teal;
+            const connectedEdges = graph.edges.filter(
+              (e) =>
+                e.fromNodeId === focalNode.id || e.toNodeId === focalNode.id,
+            );
+            const tensionCount = connectedEdges.filter((e) => {
+              const n = resolveCanonicalEdgeNature(e);
+              return n === 'tension' || n === 'hypothesis';
+            }).length;
+            const nodeSlices = focalNode.sliceIds
+              .map((id) => sliceMap.get(id))
+              .filter((s): s is DataSlice => Boolean(s));
+            const evidenceSliceIds = selectedEdge
+              ? Array.from(
+                  new Set([...selectedEdge.sliceIds, ...focalNode.sliceIds]),
+                )
+              : focalNode.sliceIds;
+            const evidenceSlices = evidenceSliceIds
+              .map((id) => sliceMap.get(id))
+              .filter((s): s is DataSlice => Boolean(s));
+            const metric = subgraph.metricsByNodeId.get(focalNode.id);
+            const crossPaperCount =
+              metric?.crossSourceCount ?? focalNode.sourceIds.length;
+            const totalPaperCount = Math.max(crossPaperCount, sources.length);
+            const allAliases = focalNode.aliases ?? [];
+            const ALIAS_PREVIEW_LIMIT = 5;
+            const hiddenAliasCount = Math.max(
+              0,
+              allAliases.length - ALIAS_PREVIEW_LIMIT,
+            );
+            const shownAliases =
+              aliasesExpanded || hiddenAliasCount === 0
+                ? allAliases
+                : allAliases.slice(0, ALIAS_PREVIEW_LIMIT);
 
-          <div className="flex-1 min-h-0 overflow-y-auto fn-scroll p-3">
-            {activeEdgeForInspector ? (() => {
-              const nature = resolveCanonicalEdgeNature(activeEdgeForInspector);
-              const isTension = nature === 'tension' || nature === 'hypothesis';
-              const edgeSlices = activeEdgeForInspector.sliceIds
-                .map((id) => sliceMap.get(id))
-                .filter((s): s is DataSlice => Boolean(s));
-
-              return (
-                <div className="space-y-3">
-                  <div className="rounded-[15px] border border-[#E5DFD3] bg-[#FBFAF7] p-3.5 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span
-                        className={`px-2 py-0.5 rounded-[6px] text-[11.5px] font-semibold border ${
-                          isTension
-                            ? 'bg-[#FEF6E7] border-[#E8CEA3] text-[#B45309]'
-                            : 'bg-[#EBF1F5] border-[#C5D5E0] text-[#2C5877]'
-                        }`}
-                      >
-                        {nature === 'tension'
-                          ? isEn
-                            ? 'Epistemic Tension'
-                            : '认知张力'
-                          : nature === 'hypothesis'
-                            ? isEn
-                              ? 'Hypothesis'
-                              : '待证假设'
-                            : isEn
-                              ? 'Observed Relation'
-                              : '观测关系'}
-                      </span>
-                      <span className="font-mono text-[11.5px] text-[#6B665E] tabular-nums">
-                        {isEn
-                          ? `${activeEdgeForInspector.sourceIds.length} papers · ${edgeSlices.length} slices`
-                          : `${activeEdgeForInspector.sourceIds.length} 篇 · ${edgeSlices.length} 切片`}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5 text-[13.5px]">
-                      <button
-                        type="button"
-                        onClick={() => onSelectGraphItem(activeEdgeForInspector.fromNodeId)}
-                        className="font-semibold text-[#1C1B18] hover:text-[#2C5877] underline decoration-[#D5CFC3] cursor-pointer"
-                      >
-                        {activeEdgeForInspector.fromName}
-                      </button>
-                      <span className="px-2 py-0.5 rounded-[6px] bg-[#F3F1EC] text-[#2C5877] text-[12px] font-medium">
-                        {activeEdgeForInspector.relationLabel}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => onSelectGraphItem(activeEdgeForInspector.toNodeId)}
-                        className="font-semibold text-[#1C1B18] hover:text-[#2C5877] underline decoration-[#D5CFC3] cursor-pointer"
-                      >
-                        {activeEdgeForInspector.toName}
-                      </button>
-                    </div>
-
-                    {(activeEdgeForInspector.evidenceNote ||
-                      activeEdgeForInspector.judgmentReason) && (
-                      <p className="text-[13px] text-[#3D4654] leading-relaxed">
-                        {activeEdgeForInspector.evidenceNote ||
-                          activeEdgeForInspector.judgmentReason}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="rounded-[15px] border border-[#E5DFD3] bg-[#FBFAF7] p-3.5 space-y-2">
-                    <h3 className="lg-eyebrow text-[#1C1B18]">
-                      {isEn ? 'Supporting Evidence' : '支撑原文切片'}
-                    </h3>
-                    {edgeSlices.length === 0 ? (
-                      <p className="text-[12.5px] text-[#6B665E]">
-                        {isEn ? 'No linked slices.' : '暂无关联切片。'}
-                      </p>
-                    ) : (
-                      <div className="space-y-2">
-                        {edgeSlices.map(renderCompactSliceCard)}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              );
-            })() : activeNodeForInspector ? (() => {
-              const style =
-                ENTITY_COLOR_STYLES[activeNodeForInspector.color] ??
-                ENTITY_COLOR_STYLES.teal;
-              const connectedEdges = graph.edges.filter(
-                (e) =>
-                  e.fromNodeId === activeNodeForInspector.id ||
-                  e.toNodeId === activeNodeForInspector.id,
-              );
-              const tensionCount = connectedEdges.filter((e) => {
-                const n = resolveCanonicalEdgeNature(e);
-                return n === 'tension' || n === 'hypothesis';
-              }).length;
-              const nodeSlices = activeNodeForInspector.sliceIds
-                .map((id) => sliceMap.get(id))
-                .filter((s): s is DataSlice => Boolean(s));
-              const metric = subgraph.metricsByNodeId.get(activeNodeForInspector.id);
-              const crossPaperCount =
-                metric?.crossSourceCount ?? activeNodeForInspector.sourceIds.length;
-              const allAliases = activeNodeForInspector.aliases ?? [];
-              const ALIAS_PREVIEW_LIMIT = 5;
-              const hiddenAliasCount = Math.max(0, allAliases.length - ALIAS_PREVIEW_LIMIT);
-              const shownAliases =
-                aliasesExpanded || hiddenAliasCount === 0
-                  ? allAliases
-                  : allAliases.slice(0, ALIAS_PREVIEW_LIMIT);
-
-              const facets: ReadonlyArray<{
-                id: NodeFacetId;
+            const facetMeta: Record<
+              NodeFacetId,
+              {
                 title: string;
                 summary: string;
                 icon: React.ComponentType<{ className?: string }>;
-              }> = [
-                {
-                  id: 'overview',
-                  title: isEn ? 'Overview & Coverage' : '实体概览与跨篇覆盖',
-                  summary: isEn
-                    ? `${crossPaperCount} papers`
-                    : `${crossPaperCount} 篇文献`,
-                  icon: Layers,
-                },
-                {
-                  id: 'relations',
-                  title: isEn ? 'Relations & Tensions' : '关联关系与张力/假设',
-                  summary: isEn
-                    ? `${connectedEdges.length} rels${tensionCount > 0 ? ` (${tensionCount} tensions)` : ''}`
-                    : `关联关系 · ${connectedEdges.length} 条${tensionCount > 0 ? `（含 ${tensionCount} 张力）` : ''}`,
-                  icon: GitBranch,
-                },
-                {
-                  id: 'aliases',
-                  title: isEn ? 'Aliases' : '别名清单',
-                  summary: isEn
-                    ? `Aliases · ${allAliases.length}`
-                    : `别名 · ${allAliases.length} 个`,
-                  icon: Tag,
-                },
-                {
-                  id: 'evidence',
-                  title: isEn ? 'Original Evidence' : '原始证据切片',
-                  summary: isEn
-                    ? `Evidence · ${nodeSlices.length}`
-                    : `原文证据 · ${nodeSlices.length} 条`,
-                  icon: FileText,
-                },
-              ];
+              }
+            > = {
+              aliases: {
+                title: isEn ? 'Aliases' : '别名清单',
+                summary: isEn
+                  ? `${allAliases.length} aliases`
+                  : `${allAliases.length} 个`,
+                icon: Tag,
+              },
+              overview: {
+                title: isEn ? 'Overview & Coverage' : '实体概览与跨篇覆盖',
+                summary: isEn
+                  ? `${crossPaperCount} / ${totalPaperCount} papers`
+                  : `${crossPaperCount} / ${totalPaperCount} 篇文献`,
+                icon: Layers,
+              },
+              relations: {
+                title: isEn ? 'Relations & Tensions' : '关联关系与张力/假设',
+                summary: isEn
+                  ? `${connectedEdges.length} rels${tensionCount > 0 ? ` (${tensionCount} tensions)` : ''}`
+                  : `${connectedEdges.length} 条${tensionCount > 0 ? ` · ${tensionCount} 张力` : ''}`,
+                icon: GitBranch,
+              },
+              evidence: {
+                title: isEn ? 'Original Evidence' : '原始证据切片',
+                summary: isEn
+                  ? `${evidenceSlices.length} slices`
+                  : `${evidenceSlices.length} 条`,
+                icon: FileText,
+              },
+            };
 
-              return (
-                <div
-                  data-testid="focused-facet-stack"
-                  className="flex flex-col gap-2"
-                >
-                  {facets.map((facet) => {
-                    const isFocused = activeFacet === facet.id;
-                    const FacetIcon = facet.icon;
+            return (
+              <div
+                data-testid="focused-facet-stack"
+                onWheel={handleFacetStackWheel}
+                className="flex flex-col justify-center gap-3 w-full"
+              >
+                {FACET_ORDER.map((facetId, idx) => {
+                  const facet = facetMeta[facetId];
+                  const FacetIcon = facet.icon;
+                  const distance = Math.abs(idx - activeIdx);
+                  const isFocused = distance === 0;
+                  const isRecessed = !isFocused && distance >= 2;
 
-                    return (
-                      <section
-                        key={facet.id}
-                        data-testid={`facet-card-${facet.id}`}
-                        data-focused={isFocused ? 'true' : 'false'}
-                        className={`rounded-[15px] border bg-[#FBFAF7] overflow-hidden transition-colors ${
+                  const collapsedClass = isRecessed
+                    ? 'h-[50px] opacity-[0.84] scale-[0.965] rounded-[18px] px-[18px] border border-[rgba(29,37,48,0.11)] bg-[#FFFFFF] shadow-none overflow-hidden'
+                    : 'h-[54px] rounded-[18px] px-[18px] border border-[rgba(29,37,48,0.11)] bg-[#FFFFFF] shadow-none overflow-hidden';
+
+                  const focusedClass =
+                    'rounded-[22px] border border-[rgba(29,37,48,0.18)] bg-[#FFFFFF] shadow-none px-[24px] py-[22px]';
+
+                  return (
+                    <section
+                      key={facetId}
+                      data-testid={`facet-card-${facetId}`}
+                      data-focused={isFocused ? 'true' : 'false'}
+                      style={
+                        !isFocused
+                          ? {
+                              height: isRecessed ? '50px' : '54px',
+                              opacity: isRecessed ? 0.84 : 1,
+                              transform: isRecessed ? 'scale(0.965)' : undefined,
+                            }
+                          : undefined
+                      }
+                      className={`fn-rolodex-card ${isFocused ? focusedClass : collapsedClass}`}
+                    >
+                      <button
+                        type="button"
+                        data-testid={`facet-trigger-${facetId}`}
+                        aria-expanded={isFocused}
+                        onClick={() => setActiveFacet(facetId)}
+                        className={
                           isFocused
-                            ? 'border-[#2C5877]/45 shadow-[0_4px_16px_rgba(28,27,24,0.05)]'
-                            : 'border-[#E5DFD3]'
-                        }`}
+                            ? 'w-full flex items-center justify-between gap-2 text-left cursor-pointer pb-2.5 mb-3 border-b border-[rgba(29,37,48,0.08)]'
+                            : 'w-full h-full flex items-center justify-between gap-2 text-left cursor-pointer'
+                        }
                       >
-                        <button
-                          type="button"
-                          data-testid={`facet-trigger-${facet.id}`}
-                          aria-expanded={isFocused}
-                          onClick={() => setActiveFacet(facet.id)}
-                          className={`w-full h-[44px] px-3 flex items-center justify-between gap-2 text-left cursor-pointer transition-colors ${
-                            isFocused
-                              ? 'bg-[#FBFAF7]'
-                              : 'hover:bg-[#F3F1EC]/75'
-                          }`}
-                        >
-                          <div className="min-w-0 flex items-center gap-2">
-                            <span
-                              className={`w-6 h-6 rounded-[7px] inline-flex items-center justify-center shrink-0 ${
-                                isFocused
-                                  ? 'bg-[#EBF1F5] text-[#2C5877]'
-                                  : 'bg-[#F3F1EC] text-[#6B665E]'
-                              }`}
-                            >
-                              <FacetIcon className="w-3.5 h-3.5" aria-hidden="true" />
-                            </span>
-                            <span
-                              className={`text-[13px] truncate ${
-                                isFocused
-                                  ? 'font-semibold text-[#1C1B18]'
-                                  : 'font-medium text-[#1C1B18]'
-                              }`}
-                            >
-                              {facet.title}
-                            </span>
-                          </div>
+                        <span className="min-w-0 flex items-center gap-2">
+                          <FacetIcon
+                            className={`w-4 h-4 shrink-0 ${
+                              isFocused ? 'text-[#2C5877]' : 'text-[#525A66]'
+                            }`}
+                            aria-hidden="true"
+                          />
+                          <span
+                            className={`text-[13px] truncate ${
+                              isFocused
+                                ? 'font-semibold text-[#1D2530]'
+                                : 'font-medium text-[#1D2530]'
+                            }`}
+                          >
+                            {facet.title}
+                          </span>
+                        </span>
 
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <span className="font-mono text-[11px] text-[#6B665E] tabular-nums truncate max-w-[146px]">
-                              {facet.summary}
-                            </span>
-                            {isFocused ? (
-                              <ChevronUp
-                                className="w-3.5 h-3.5 text-[#2C5877]"
-                                aria-hidden="true"
-                              />
-                            ) : (
-                              <ChevronRight
-                                className="w-3.5 h-3.5 text-[#6B665E]/65"
-                                aria-hidden="true"
-                              />
-                            )}
-                          </div>
-                        </button>
+                        <span className="flex items-center gap-1.5 shrink-0">
+                          <span
+                            className={`font-mono text-[11.5px] tabular-nums truncate max-w-[146px] ${
+                              isFocused && facetId === 'overview'
+                                ? 'font-semibold text-[#2C5877]'
+                                : 'text-[#525A66]'
+                            }`}
+                          >
+                            {facet.summary}
+                          </span>
+                          {!isFocused && (
+                            <ChevronRight
+                              className="w-3.5 h-3.5 text-[#525A66]"
+                              aria-hidden="true"
+                            />
+                          )}
+                          {isFocused && facetId !== 'overview' && (
+                            <ChevronUp
+                              className="w-3.5 h-3.5 text-[#4E5663]"
+                              aria-hidden="true"
+                            />
+                          )}
+                        </span>
+                      </button>
 
-                        <div
-                          className="fn-facet-body"
-                          data-open={isFocused ? 'true' : 'false'}
-                          aria-hidden={!isFocused}
-                        >
-                          <div className="fn-facet-body-inner">
-                            <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[#ECE7DC] space-y-2.5">
-                              {facet.id === 'overview' && (
-                                <>
-                                  <div className="flex items-center justify-between gap-2">
-                                    <span
-                                      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[6px] border text-[11.5px] font-medium ${style.chip}`}
-                                    >
-                                      <span className={`w-2 h-2 rounded-full ${style.dot}`} />
-                                      <span>{activeNodeForInspector.entityTypeName}</span>
-                                    </span>
-                                    <span className="font-mono text-[11.5px] text-[#6B665E] tabular-nums">
-                                      {isEn
-                                        ? `${crossPaperCount} papers · ${nodeSlices.length} slices`
-                                        : `${crossPaperCount} 篇文献 · ${nodeSlices.length} 切片`}
-                                    </span>
-                                  </div>
-
-                                  <h3 className="text-[16.5px] font-semibold text-[#1C1B18] leading-snug">
-                                    {activeNodeForInspector.name}
-                                  </h3>
-
-                                  <div className="flex flex-wrap gap-1">
-                                    {activeNodeForInspector.modalities.map((mod) => (
+                      <div
+                        className={`fn-facet-body ${isFocused ? '' : 'h-0 overflow-hidden'}`}
+                        data-open={isFocused ? 'true' : 'false'}
+                        aria-hidden={!isFocused}
+                      >
+                        <div className="fn-facet-body-inner">
+                          {facetId === 'overview' && (
+                            <div className="space-y-3.5">
+                              {selectedEdge && (() => {
+                                const edgeNature =
+                                  resolveCanonicalEdgeNature(selectedEdge);
+                                const isEdgeTension =
+                                  edgeNature === 'tension' ||
+                                  edgeNature === 'hypothesis';
+                                const natureLabel =
+                                  edgeNature === 'tension'
+                                    ? isEn
+                                      ? 'Epistemic Tension'
+                                      : '认知张力'
+                                    : edgeNature === 'hypothesis'
+                                      ? isEn
+                                        ? 'Hypothesis'
+                                        : '待证假设'
+                                      : isEn
+                                        ? 'Observed Relation'
+                                        : '观测关系';
+                                return (
+                                  <div
+                                    data-testid="overview-active-edge-badge"
+                                    className={`rounded-[12px] px-3 py-2 border space-y-1 ${
+                                      isEdgeTension
+                                        ? 'bg-[#FEF6E7] border-[#E8CEA3]'
+                                        : 'bg-[#F6F5F1] border-[rgba(29,37,48,0.08)]'
+                                    }`}
+                                  >
+                                    <div className="flex items-center justify-between gap-2 text-[11px]">
                                       <span
-                                        key={mod}
-                                        className="px-2 py-0.5 rounded-[5px] bg-[#F3F1EC] text-[11px] font-medium text-[#3D4654] inline-flex items-center gap-1"
+                                        className={`font-semibold ${
+                                          isEdgeTension
+                                            ? 'text-[#B45309]'
+                                            : 'text-[#2C5877]'
+                                        }`}
                                       >
-                                        <span
-                                          className="w-1.5 h-1.5 rounded-full"
-                                          style={{ backgroundColor: MODALITY_HEX[mod] }}
-                                          aria-hidden="true"
-                                        />
-                                        <span>{getModalityLabel(mod, locale)}</span>
+                                        {natureLabel}
                                       </span>
-                                    ))}
-                                  </div>
-
-                                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                                    <button
-                                      type="button"
-                                      data-testid="inspector-focus-1hop"
-                                      onClick={() => {
-                                        setFocusNodeId(activeNodeForInspector.id);
-                                        setFocusHops(1);
-                                        handleResetView();
-                                      }}
-                                      className={`h-[27px] px-2.5 rounded-[6px] border text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer ${
-                                        focusNodeId === activeNodeForInspector.id && focusHops === 1
-                                          ? 'bg-[#2C5877] border-[#2C5877] text-white'
-                                          : 'lg-btn text-[#2C5877]'
-                                      }`}
-                                    >
-                                      <Crosshair className="w-3 h-3" aria-hidden="true" />
-                                      <span>{isEn ? '1-Hop Focus' : '聚焦 1 跳邻域'}</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      data-testid="inspector-focus-2hop"
-                                      onClick={() => {
-                                        setFocusNodeId(activeNodeForInspector.id);
-                                        setFocusHops(2);
-                                        handleResetView();
-                                      }}
-                                      className={`h-[27px] px-2.5 rounded-[6px] border text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer ${
-                                        focusNodeId === activeNodeForInspector.id && focusHops === 2
-                                          ? 'bg-[#2C5877] border-[#2C5877] text-white'
-                                          : 'lg-btn text-[#2C5877]'
-                                      }`}
-                                    >
-                                      <span>{isEn ? '2-Hop' : '2 跳'}</span>
-                                    </button>
-                                    {focusNodeId && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setFocusNodeId(null);
-                                          handleResetView();
-                                        }}
-                                        className="h-[27px] px-2 rounded-[6px] text-[11.5px] text-[#6B665E] hover:text-[#1C1B18] cursor-pointer"
-                                      >
-                                        <RotateCcw className="w-3 h-3 inline mr-0.5" />
-                                        {isEn ? 'Clear' : '重置'}
-                                      </button>
+                                      <span className="font-mono text-[#525A66] tabular-nums">
+                                        {isEn
+                                          ? `${selectedEdge.sourceIds.length} papers · ${selectedEdge.sliceIds.length} slices`
+                                          : `${selectedEdge.sourceIds.length} 篇 · ${selectedEdge.sliceIds.length} 切片`}
+                                      </span>
+                                    </div>
+                                    <p className="text-[12px] font-medium text-[#1D2530] leading-snug">
+                                      {selectedEdge.fromName} →{' '}
+                                      {selectedEdge.relationLabel} →{' '}
+                                      {selectedEdge.toName}
+                                    </p>
+                                    {(selectedEdge.evidenceNote ||
+                                      selectedEdge.judgmentReason) && (
+                                      <p className="text-[11.5px] text-[#4E5663] leading-snug line-clamp-2">
+                                        {selectedEdge.evidenceNote ||
+                                          selectedEdge.judgmentReason}
+                                      </p>
                                     )}
                                   </div>
-                                </>
-                              )}
+                                );
+                              })()}
 
-                              {facet.id === 'relations' && (
-                                <div className="space-y-1.5 max-h-[260px] overflow-y-auto fn-scroll pr-0.5">
-                                  {connectedEdges.length === 0 ? (
-                                    <p className="text-[12.5px] text-[#6B665E]">
-                                      {isEn
-                                        ? 'No connected relations in scope.'
-                                        : '暂无关联三元组。'}
-                                    </p>
-                                  ) : (
-                                    connectedEdges.map((e) => {
-                                      const n = resolveCanonicalEdgeNature(e);
-                                      const isT = n === 'tension' || n === 'hypothesis';
-                                      return (
-                                        <button
-                                          key={e.id}
-                                          type="button"
-                                          onClick={() => onSelectGraphItem(e.id)}
-                                          className={`w-full text-left px-2.5 py-2 rounded-[8px] border text-[12px] leading-snug cursor-pointer transition-colors ${
-                                            isT
-                                              ? 'bg-[#FEF6E7] border-[#E8CEA3] text-[#B45309] hover:bg-[#FCECC8]'
-                                              : 'bg-[#F3F1EC] border-[#E5DFD3] text-[#1C1B18] hover:bg-[#EBF1F5]'
-                                          }`}
-                                        >
-                                          <span className="font-medium">{e.fromName}</span>{' '}
-                                          <span className="opacity-75">→ {e.relationLabel} →</span>{' '}
-                                          <span className="font-medium">{e.toName}</span>
-                                        </button>
-                                      );
-                                    })
+                              <h3 className="text-[20px] font-bold tracking-[-0.02em] text-[#1D2530] leading-snug">
+                                {focalNode.name}
+                              </h3>
+
+                              <div className="grid grid-cols-2 gap-2.5">
+                                <div className="rounded-[12px] bg-[#F6F5F1] px-3 py-2 space-y-0.5">
+                                  <div className="text-[11px] font-medium text-[#525A66]">
+                                    {isEn ? 'Cross-Paper' : '跨篇提及'}
+                                  </div>
+                                  <div className="text-[12.5px] font-semibold text-[#1D2530] tabular-nums truncate">
+                                    {isEn
+                                      ? `${crossPaperCount} papers · ${nodeSlices.length} slices`
+                                      : `${crossPaperCount} 篇 · ${nodeSlices.length} 切片`}
+                                  </div>
+                                </div>
+
+                                <div className="rounded-[12px] bg-[#F6F5F1] px-3 py-2 space-y-0.5">
+                                  <div className="text-[11px] font-medium text-[#525A66]">
+                                    {isEn ? 'Relations' : '图谱关系'}
+                                  </div>
+                                  <div className="text-[12.5px] font-semibold text-[#1D2530] tabular-nums truncate">
+                                    {isEn
+                                      ? `${connectedEdges.length} rels${tensionCount > 0 ? ` · ${tensionCount} tensions` : ''}`
+                                      : `${connectedEdges.length} 条${tensionCount > 0 ? ` · ${tensionCount} 张力` : ''}`}
+                                  </div>
+                                </div>
+
+                                <div className="rounded-[12px] bg-[#F6F5F1] px-3 py-2 space-y-0.5">
+                                  <div className="text-[11px] font-medium text-[#525A66]">
+                                    {isEn ? 'Type' : '主导透镜'}
+                                  </div>
+                                  <div className="text-[12.5px] font-semibold text-[#1D2530] flex items-center gap-1.5 min-w-0">
+                                    <span
+                                      className={`w-2 h-2 rounded-full shrink-0 ${style.dot}`}
+                                      aria-hidden="true"
+                                    />
+                                    <span className="truncate">
+                                      {focalNode.entityTypeName}
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <div className="rounded-[12px] bg-[#F6F5F1] px-3 py-2 space-y-0.5">
+                                  <div className="text-[11px] font-medium text-[#525A66]">
+                                    {isEn ? 'Modalities' : '证据模态'}
+                                  </div>
+                                  <div className="text-[12.5px] font-semibold text-[#1D2530] truncate">
+                                    {focalNode.modalities
+                                      .map((m) => getModalityLabel(m, locale))
+                                      .join(' · ')}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="rounded-[12px] bg-[#F6F5F1] px-3 py-2 flex items-center justify-between gap-2">
+                                <span className="text-[12px] font-medium text-[#4E5663] whitespace-nowrap">
+                                  {isEn ? 'Neighborhood' : '邻域聚焦范围'}
+                                </span>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    data-testid="inspector-focus-1hop"
+                                    onClick={() => {
+                                      setFocusNodeId(focalNode.id);
+                                      setFocusHops(1);
+                                      handleResetView();
+                                    }}
+                                    className={`h-[26px] px-2.5 rounded-[8px] border text-[11.5px] inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                                      focusNodeId === focalNode.id &&
+                                      focusHops === 1
+                                        ? 'bg-[#1D2530] border-[#1D2530] text-[#FFFFFF] font-semibold'
+                                        : 'bg-[#FFFFFF] border-[rgba(29,37,48,0.11)] text-[#4E5663] hover:text-[#1D2530] font-medium'
+                                    }`}
+                                  >
+                                    <Crosshair
+                                      className="w-3 h-3"
+                                      aria-hidden="true"
+                                    />
+                                    <span>{isEn ? '1-Hop' : '1 跳邻域'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-testid="inspector-focus-2hop"
+                                    onClick={() => {
+                                      setFocusNodeId(focalNode.id);
+                                      setFocusHops(2);
+                                      handleResetView();
+                                    }}
+                                    className={`h-[26px] px-2.5 rounded-[8px] border text-[11.5px] inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                                      focusNodeId === focalNode.id &&
+                                      focusHops === 2
+                                        ? 'bg-[#1D2530] border-[#1D2530] text-[#FFFFFF] font-semibold'
+                                        : 'bg-[#FFFFFF] border-[rgba(29,37,48,0.11)] text-[#4E5663] hover:text-[#1D2530] font-medium'
+                                    }`}
+                                  >
+                                    <span>{isEn ? '2-Hop' : '2 跳扩展'}</span>
+                                  </button>
+                                  {focusNodeId && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setFocusNodeId(null);
+                                        handleResetView();
+                                      }}
+                                      aria-label={
+                                        isEn
+                                          ? 'Clear neighborhood focus'
+                                          : '取消邻域聚焦'
+                                      }
+                                      className="h-[26px] w-[26px] rounded-[8px] text-[#525A66] hover:text-[#1D2530] hover:bg-[#FFFFFF] inline-flex items-center justify-center cursor-pointer transition-colors"
+                                    >
+                                      <RotateCcw
+                                        className="w-3 h-3"
+                                        aria-hidden="true"
+                                      />
+                                    </button>
                                   )}
                                 </div>
-                              )}
+                              </div>
+                            </div>
+                          )}
 
-                              {facet.id === 'aliases' && (
-                                <div className="space-y-1.5 text-[12.5px] text-[#525A66]">
-                                  {allAliases.length > 0 ? (
-                                    <>
-                                      <p className="leading-snug break-words text-[#1C1B18]">
-                                        {isEn
-                                          ? `Aliases: ${shownAliases.join(', ')}`
-                                          : `别名：${shownAliases.join('、')}`}
-                                      </p>
-                                      {hiddenAliasCount > 0 && (
-                                        <button
-                                          type="button"
-                                          data-testid="inspector-aliases-toggle"
-                                          aria-expanded={aliasesExpanded}
-                                          onClick={() => setAliasesExpanded((v) => !v)}
-                                          className="inline-flex items-center px-2 py-0.5 rounded-[6px] border border-[#E5DFD3] bg-[#F3F1EC] hover:bg-[#E6E2D9] text-[11px] font-medium text-[#2C5877] cursor-pointer transition-colors"
-                                        >
-                                          {aliasesExpanded
-                                            ? isEn
-                                              ? 'Collapse aliases'
-                                              : '收起别名'
-                                            : isEn
-                                              ? `+${hiddenAliasCount} more aliases`
-                                              : `+${hiddenAliasCount} 更多别名`}
-                                        </button>
-                                      )}
-                                    </>
-                                  ) : (
-                                    <p className="text-[12.5px] text-[#6B665E]">
-                                      {isEn ? 'No recorded aliases.' : '暂无登记别名。'}
-                                    </p>
-                                  )}
-                                </div>
-                              )}
-
-                              {facet.id === 'evidence' && (
-                                <div className="space-y-2 max-h-[280px] overflow-y-auto fn-scroll pr-0.5">
-                                  {nodeSlices.length === 0 ? (
-                                    <p className="text-[12.5px] text-[#6B665E]">
-                                      {isEn ? 'No linked slices.' : '暂无关联证据切片。'}
-                                    </p>
-                                  ) : (
-                                    nodeSlices.map(renderCompactSliceCard)
-                                  )}
-                                </div>
+                          {facetId === 'relations' && (
+                            <div className="space-y-1.5 max-h-[210px] xl:max-h-[240px] overflow-y-auto fn-scroll pr-0.5">
+                              {connectedEdges.length === 0 ? (
+                                <p className="text-[12.5px] text-[#525A66]">
+                                  {isEn
+                                    ? 'No connected relations in scope.'
+                                    : '暂无关联三元组。'}
+                                </p>
+                              ) : (
+                                connectedEdges.map((e) => {
+                                  const n = resolveCanonicalEdgeNature(e);
+                                  const isT =
+                                    n === 'tension' || n === 'hypothesis';
+                                  const isCurrentEdge = selectedEdge?.id === e.id;
+                                  return (
+                                    <button
+                                      key={e.id}
+                                      type="button"
+                                      onClick={() => onSelectGraphItem(e.id)}
+                                      className={`w-full text-left px-2.5 py-2 rounded-[10px] border text-[12px] leading-snug cursor-pointer transition-colors ${
+                                        isT
+                                          ? isCurrentEdge
+                                            ? 'bg-[#FEF6E7] border-[#B45309] ring-1 ring-[#B45309] text-[#B45309]'
+                                            : 'bg-[#FEF6E7] border-[#E8CEA3] text-[#B45309] hover:bg-[#FCECC8]'
+                                          : isCurrentEdge
+                                            ? 'bg-[#F6F5F1] border-[#1D2530] ring-1 ring-[#1D2530] text-[#1D2530]'
+                                            : 'bg-[#F6F5F1] border-[rgba(29,37,48,0.08)] text-[#1D2530] hover:border-[rgba(29,37,48,0.20)]'
+                                      }`}
+                                    >
+                                      <span className="font-medium">
+                                        {e.fromName}
+                                      </span>{' '}
+                                      <span className={isT ? 'text-[#804E0D]' : 'text-[#4E5663]'}>
+                                        → {e.relationLabel} →
+                                      </span>{' '}
+                                      <span className="font-medium">
+                                        {e.toName}
+                                      </span>
+                                    </button>
+                                  );
+                                })
                               )}
                             </div>
-                          </div>
+                          )}
+
+                          {facetId === 'aliases' && (
+                            <div className="space-y-2 max-h-[210px] xl:max-h-[240px] overflow-y-auto fn-scroll pr-0.5 text-[12.5px] text-[#525A66]">
+                              {allAliases.length > 0 ? (
+                                <>
+                                  <p className="leading-snug break-words text-[#1D2530]">
+                                    {isEn
+                                      ? `Aliases: ${shownAliases.join(', ')}`
+                                      : `别名：${shownAliases.join('、')}`}
+                                  </p>
+                                  {hiddenAliasCount > 0 && (
+                                    <button
+                                      type="button"
+                                      data-testid="inspector-aliases-toggle"
+                                      aria-expanded={aliasesExpanded}
+                                      onClick={() =>
+                                        setAliasesExpanded((v) => !v)
+                                      }
+                                      className="inline-flex items-center px-2.5 py-1 rounded-[8px] border border-[rgba(29,37,48,0.11)] bg-[#F6F5F1] hover:bg-[#ECE9E1] text-[11px] font-medium text-[#2C5877] cursor-pointer transition-colors"
+                                    >
+                                      {aliasesExpanded
+                                        ? isEn
+                                          ? 'Collapse aliases'
+                                          : '收起别名'
+                                        : isEn
+                                          ? `+${hiddenAliasCount} more aliases`
+                                          : `+${hiddenAliasCount} 更多别名`}
+                                    </button>
+                                  )}
+                                </>
+                              ) : (
+                                <p className="text-[12.5px] text-[#525A66]">
+                                  {isEn
+                                    ? 'No recorded aliases.'
+                                    : '暂无登记别名。'}
+                                </p>
+                              )}
+                            </div>
+                          )}
+
+                          {facetId === 'evidence' && (
+                            <div className="space-y-2 max-h-[210px] xl:max-h-[240px] overflow-y-auto fn-scroll pr-0.5">
+                              {evidenceSlices.length === 0 ? (
+                                <p className="text-[12.5px] text-[#525A66]">
+                                  {isEn
+                                    ? 'No linked slices.'
+                                    : '暂无关联证据切片。'}
+                                </p>
+                              ) : (
+                                evidenceSlices.map(renderCompactSliceCard)
+                              )}
+                            </div>
+                          )}
                         </div>
-                      </section>
-                    );
-                  })}
-                </div>
-              );
-            })() : (
-              <p className="text-[13px] text-[#6B665E] p-2">
+                      </div>
+                    </section>
+                  );
+                })}
+              </div>
+            );
+          })() : (
+            <div className="rounded-[20px] border border-[rgba(29,37,48,0.11)] bg-[#FFFFFF] p-5">
+              <p className="text-[13px] text-[#525A66]">
                 {isEn
                   ? 'Select a node or edge on the graph to inspect cross-paper evidence.'
                   : '点击图谱中的实体节点或关系连线，查看跨文献证据与原文切片。'}
               </p>
-            )}
-          </div>
+            </div>
+          )}
         </aside>
       </div>
     );
   };
 
   return (
-    <div className="flex-1 lg:h-full min-h-0 flex flex-col gap-3" data-testid="graph-studio-stage">
-      {/* Stage 03 Header (Pure Large-Graph Interactive Exploration) */}
-      <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
-        <div className="flex flex-wrap items-baseline gap-3">
-          <h1 className="text-[22px] md:text-[26px] font-semibold tracking-[-0.03em] leading-none text-[#1C1B18]">
-            {isEn ? 'Knowledge Graph' : '知识图谱'}
-          </h1>
-          <span className="text-[13px] text-[#6B665E] tabular-nums">
-            {isEn
-              ? `${graph.nodes.length} entities · ${graph.edges.length} relations`
-              : `${graph.nodes.length} 实体 · ${graph.edges.length} 关系`}
-            {tensionEdges.length > 0 && (
-              <span className="ml-2 font-medium text-[#B45309]">
-                · {isEn ? `${tensionEdges.length} tensions` : `${tensionEdges.length} 张力/假设`}
-              </span>
-            )}
-          </span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {onBuildKnowledgeGraph && (
-            <button
-              type="button"
-              data-testid="build-kg-toolbar-btn"
-              disabled={buildingGraph}
-              onClick={() => void onBuildKnowledgeGraph('full')}
-              className="lg-btn h-[32px] px-3 rounded-[8px] text-[12.5px] font-medium text-[#1C1B18] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-            >
-              {buildingGraph ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2C5877]" aria-hidden="true" />
-              ) : (
-                <RefreshCw className="w-3.5 h-3.5 text-[#2C5877]" aria-hidden="true" />
-              )}
-              <span>
-                {graph.nodes.length > 0
-                  ? isEn
-                    ? 'Rebuild Graph'
-                    : '重建图谱'
-                  : isEn
-                    ? 'Build Graph'
-                    : '构建知识图谱'}
-              </span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => void handleCopyMarkdown()}
-            className="lg-btn h-[32px] px-2.5 rounded-[8px] text-[12px] font-medium text-[#1C1B18] inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            {copied ? (
-              <Check className="w-3.5 h-3.5 text-[#1F6A4A]" aria-hidden="true" />
-            ) : (
-              <Copy className="w-3.5 h-3.5 text-[#525A66]" aria-hidden="true" />
-            )}
-            <span className="hidden sm:inline">
-              {copied
-                ? isEn
-                  ? 'Copied'
-                  : '已复制'
-                : isEn
-                  ? 'Copy MD'
-                  : '复制 MD'}
-            </span>
-          </button>
-
-          {onOpenGoogleDrive && (
-            <button
-              type="button"
-              data-testid="studio-save-drive-btn"
-              onClick={onOpenGoogleDrive}
-              className="lg-btn h-[32px] px-2.5 rounded-[8px] text-[12px] font-medium text-[#1C1B18] inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <FolderSync className="w-3.5 h-3.5 text-[#2C5877]" aria-hidden="true" />
-              <span className="hidden sm:inline">Drive</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={handleDownloadMarkdown}
-            className="lg-btn h-[32px] px-2.5 rounded-[8px] text-[12px] font-medium text-[#1C1B18] inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5 text-[#525A66]" aria-hidden="true" />
-            <span className="hidden sm:inline">{isEn ? 'Download' : '下载'}</span>
-          </button>
-        </div>
-      </div>
-
+    <div
+      className="flex-1 lg:h-full min-h-0 flex flex-col gap-3"
+      data-testid="graph-studio-stage"
+    >
       {buildGraphError && (
         <div
           role="alert"
-          className="rounded-[10px] border border-[#E4BEC5] bg-[#FAECEE] px-3.5 py-2.5 text-[13px] text-[#A63446] shrink-0"
+          className="rounded-[12px] border border-[#E4BEC5] bg-[#FAECEE] px-3.5 py-2.5 text-[13px] text-[#A63446] shrink-0"
         >
           {buildGraphError}
         </div>
@@ -1868,14 +2005,15 @@ export function GraphStudioStage({
       {buildGraphNotice && !buildGraphError && (
         <div
           role="status"
-          className="rounded-[10px] border border-[#BBDAD7] bg-[#EAF4EE] px-3.5 py-2.5 text-[13px] text-[#1F6A4A] shrink-0"
+          className="rounded-[12px] border border-[#BBDAD7] bg-[#EAF4EE] px-3.5 py-2.5 text-[13px] text-[#1F6A4A] shrink-0"
         >
           {buildGraphNotice}
         </div>
       )}
 
-      {/* Main Pure Large-Graph Interactive Exploration Canvas + Focused Facet Stack Inspector */}
+      {/* Main Pure Large-Graph Interactive Exploration Canvas + Frameless Floating Rolodex Stack */}
       {renderGraphWorkspace()}
     </div>
   );
 }
+

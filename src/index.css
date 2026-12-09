@@ -8,8 +8,8 @@
 
 :root {
   /* Taste-Skill linen-harbour warm-paper academic workbench tokens (zero purple/violet/lavender) */
-  --p-bg: #f3f1ec;
-  --p-paper: #fbfaf7;
+  --p-bg: #f2f0eb;
+  --p-paper: #ffffff;
   --p-surface: #e6e2d9;
   --p-ink: #1d2530;
   --p-muted: #525a66;
@@ -19,15 +19,15 @@
   --p-action-ink: #ffffff;
 
   /* Application aliases */
-  --bg: #f3f1ec;
+  --bg: #f2f0eb;
   --ink: #1d2530;
-  --ink-secondary: #3d4654;
+  --ink-secondary: #4e5663;
   --ink-muted: #525a66;
   --accent: #2c5877;
   --accent-hover: #22455e;
   --accent-tint: #ebf1f5;
-  --surface: #fbfaf7;
-  --surface-solid: #fbfaf7;
+  --surface: #ffffff;
+  --surface-solid: #ffffff;
   --subtle: #e6e2d9;
   --subtle-hover: #ddd8ce;
   --border: #d5cfc3;
@@ -143,7 +143,7 @@
 
 /* Subtle paper drafting grid for Stage 03 Graph canvas (no colored gradients) */
 .studio-dot-grid {
-  background-color: #fbfaf7;
+  background-color: #ffffff;
   background-image: radial-gradient(circle, rgba(29, 37, 48, 0.12) 1px, transparent 1px);
   background-size: 24px 24px;
 }
@@ -153,51 +153,77 @@
    ============================================================================ */
 
 .lg-header {
-  background-color: var(--surface-solid);
-  border-bottom: 1px solid var(--border);
+  background-color: #f8f7f4;
+  border-bottom: 1px solid rgba(29, 37, 48, 0.11);
 }
 
 .lg-card {
-  background-color: var(--surface-solid);
-  border: 1px solid var(--border);
-  border-radius: var(--r-lg);
+  background-color: #ffffff;
+  border: 1px solid rgba(29, 37, 48, 0.11);
+  border-radius: 20px;
+  box-shadow: none;
 }
 
 .fn-paper-card {
-  background-color: #fbfaf7;
-  border: 1px solid #e5dfd3;
-  border-radius: 16px;
-  box-shadow: 0 6px 24px rgba(29, 37, 48, 0.04);
+  background-color: #ffffff;
+  border: 1px solid rgba(29, 37, 48, 0.11);
+  border-radius: 20px;
+  box-shadow: none;
+}
+
+.fn-drill-row {
+  background-color: transparent;
+  border: 1px solid transparent;
+  box-shadow: none;
+  transition:
+    background-color 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.fn-drill-row:hover {
+  background-color: #f6f5f1;
+  border-color: rgba(29, 37, 48, 0.08);
+  transform: translateY(-2px);
+  box-shadow: 0 6px 18px rgba(29, 37, 48, 0.06);
+}
+
+.fn-rolodex-card {
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 220ms ease,
+    border-color 180ms ease;
 }
 
 .lg-track {
-  background-color: var(--subtle);
-  border: 1px solid var(--border);
+  background-color: #f6f5f1;
+  border: 1px solid rgba(29, 37, 48, 0.08);
   border-radius: var(--r-md);
 }
 
 .lg-pill-active {
-  background-color: var(--surface-solid);
-  border: 1px solid var(--border);
+  background-color: #ffffff;
+  border: 1px solid rgba(29, 37, 48, 0.14);
   color: var(--ink);
   box-shadow: 0 1px 2px rgba(29, 37, 48, 0.06);
 }
 
 .lg-btn {
-  background-color: var(--surface-solid);
-  border: 1px solid var(--border);
+  background-color: #ffffff;
+  border: 1px solid rgba(29, 37, 48, 0.11);
   border-radius: var(--r-btn);
   color: var(--ink);
   transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
 .lg-btn:hover {
-  background-color: var(--subtle);
-  border-color: #bfb8aa;
+  background-color: #f6f5f1;
+  border-color: rgba(29, 37, 48, 0.22);
 }
 
 .lg-btn:active {
-  background-color: var(--subtle-hover);
+  background-color: #efece5;
 }
 
 .lg-btn-primary {
@@ -214,8 +240,8 @@
 }
 
 .lg-dock {
-  background-color: var(--surface-solid);
-  border-left: 1px solid var(--border);
+  background-color: #f8f7f4;
+  border-left: 1px solid rgba(29, 37, 48, 0.11);
 }
 
 .lg-eyebrow {
@@ -372,7 +398,7 @@
 }
 
 .fn-matrix-cell {
-  background-color: #fbfaf7;
+  background-color: #fdfdfd;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -390,7 +416,7 @@
 }
 
 .fn-matrix-dot {
-  background-color: #2c5877;
+  background-color: #5282d1;
   border-radius: 1.5px;
   animation: fnMatrixRipple 1.45s cubic-bezier(0.37, 0, 0.63, 1) infinite;
 }
@@ -402,26 +428,26 @@
   font-variant-numeric: tabular-nums;
   border-top: 2px solid #1d2530;
   border-bottom: 2px solid #1d2530;
-  background-color: #fbfaf7;
+  background-color: transparent;
 }
 
 .fn-academic-table thead th {
   border-bottom: 1px solid #1d2530;
-  background-color: #f3f1ec;
+  background-color: #f8f7f4;
   color: #1d2530;
   font-weight: 600;
   text-align: left;
-  padding: 8px 12px;
+  padding: 9px 12px;
   font-size: 13px;
   white-space: nowrap;
 }
 
 .fn-academic-table tbody td {
-  border-bottom: 1px solid #e3ded4;
+  border-bottom: 1px solid rgba(29, 37, 48, 0.09);
   color: #1d2530;
-  padding: 7px 12px;
-  font-size: 13px;
-  line-height: 1.5;
+  padding: 8px 12px;
+  font-size: 13.5px;
+  line-height: 1.55;
   vertical-align: top;
 }
 
@@ -430,7 +456,7 @@
 }
 
 .fn-academic-table tbody tr:hover td {
-  background-color: #f6f4ef;
+  background-color: #f8f7f4;
 }
 
 /* KaTeX paper-clean integration */
@@ -448,10 +474,13 @@
   .fn-drill-stage,
   .fn-breadcrumb-leaf,
   .fn-facet-body,
+  .fn-drill-row,
+  .fn-rolodex-card,
   .fn-matrix-dot {
     transition: none !important;
     animation: none !important;
     filter: none !important;
+    transform: none !important;
   }
   .fn-matrix-dot {
     transform: scale(0.66);

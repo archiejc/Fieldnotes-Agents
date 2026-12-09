@@ -1103,7 +1103,7 @@ export function PluginConnectModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[640px] max-h-[88vh] overflow-y-auto lg-card rounded-[24px] p-5 md:p-6 space-y-5 shadow-2xl">
+      <div className="w-full max-w-[640px] max-h-[88vh] overflow-y-auto fn-scroll lg-card rounded-[24px] p-5 md:p-6 space-y-5 shadow-2xl">
         {/* Modal Header */}
         <div className="flex items-start justify-between gap-3">
           <div className="space-y-1">
@@ -1916,7 +1916,7 @@ export function PluginConnectModal({
                     </button>
                   </div>
 
-                  <pre className="rounded-xl bg-[var(--subtle)] border border-[var(--border)] px-3 py-2 text-[11.5px] font-mono text-[var(--ink)] overflow-x-auto">
+                  <pre className="rounded-xl bg-[var(--subtle)] border border-[var(--border)] px-3 py-2 text-[11.5px] font-mono text-[var(--ink)] overflow-x-auto fn-scroll">
                     {activeHost.fallbackInstallCommand}
                   </pre>
 

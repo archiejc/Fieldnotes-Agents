@@ -47,6 +47,7 @@ import {
 } from '../../domain/workspace';
 import { LocaleProvider } from '../../domain/i18n';
 import {
+  WORKBENCH_TOKENS,
   getAllDesignSystemHexTokens,
   hexToOklch,
   isForbiddenPurpleOklch,
@@ -67,7 +68,14 @@ import {
   SidekickModelSetupCard,
   formatLocalDeployTestDiagnostic,
 } from '../SidekickModelSetupCard';
-import { AgentRail } from '../AgentRail';
+import {
+  AgentRail,
+  MATRIX_CALM_HEX,
+  MATRIX_CREST_HEX,
+  MATRIX_CUTOUT_HEX,
+  computeMatrixWaveCell,
+  lerpMatrixWaveHex,
+} from '../AgentRail';
 import { BreadcrumbDrillBar } from '../BreadcrumbDrillBar';
 import { EvidenceLocker } from '../EvidenceLocker';
 import { GraphStudioStage } from '../GraphStudioStage';
@@ -128,6 +136,17 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
       const cssPath = path.resolve(process.cwd(), 'src/index.css');
       const css = fs.readFileSync(cssPath, 'utf8');
 
+      assert.equal(WORKBENCH_TOKENS.bg, '#F2F0EB');
+      assert.equal(WORKBENCH_TOKENS.paper, '#FFFFFF');
+      assert.equal(WORKBENCH_TOKENS.topNavBg, '#F8F7F4');
+      assert.equal(WORKBENCH_TOKENS.matrixCalm, '#5282D1');
+      assert.equal(WORKBENCH_TOKENS.matrixCrest, '#1871FF');
+      assert.equal(WORKBENCH_TOKENS.matrixCutout, '#EEF7FF');
+      assert.match(
+        css,
+        /\.fn-paper-card\s*\{[^}]*background-color:\s*#ffffff;[^}]*border-radius:\s*20px;[^}]*box-shadow:\s*none;/s,
+      );
+
       assert.equal(/backdrop-filter\s*:/i.test(css), false, 'src/index.css must not use backdrop-filter');
       assert.equal(/linear-gradient\(/i.test(css), false, 'src/index.css must not use linear-gradient');
 
@@ -144,11 +163,12 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
       const indexHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
       assert.match(indexHtml, /rel="icon"[\s\S]*data:image\/svg\+xml/);
       assert.match(indexHtml, /rel="shortcut icon"[\s\S]*data:image\/svg\+xml/);
+      assert.match(indexHtml, /bg-\[#F2F0EB\]/);
     });
   });
 
   describe('Suite B — Solid TopNav & Collapsible Fixed Right Sidekick Dock', () => {
-    it('renders solid TopNav with non-overlapping 1024px/1440px responsive constraints, exact 4 peer stage tabs, Dock toggle, and zero settings gear clutter', () => {
+    it('renders solid TopNav with non-overlapping 1024px/1440px responsive constraints, exact 4 peer stage tabs, charcoal CTA & underline, Dock toggle, and zero settings gear clutter', () => {
       for (const render of [renderZh, renderEn]) {
         const html = render(
           React.createElement(TopNav, {
@@ -160,13 +180,20 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
             sidekickDockOpen: true,
           }),
         );
-        assert.match(html, /class="[^"]*lg-header[^"]*"/);
+        assert.match(html, /class="[^"]*lg-header bg-\[#F8F7F4\][^"]*"/);
         assert.match(html, /flex-nowrap items-center justify-between/);
         assert.match(html, /data-testid="project-switcher-trigger"/);
         assert.match(html, /flex-1 min-w-0 overflow-hidden/);
         assert.match(html, /max-w-\[116px\] lg:max-w-\[132px\] xl:max-w-\[220px\] min-w-0/);
         assert.match(html, /role="tablist"[^>]*class="[^"]*shrink-0[^"]*"/);
         assert.match(html, /px-2 lg:px-2\.5 xl:px-3\.5/);
+        assert.match(html, /id="desktop-stage-sources"[^>]*border-\[#1D2530\] text-\[#1D2530\] font-semibold/);
+        assert.match(html, /data-testid="topnav-add-source-btn"[^>]*bg-\[#1D2530\][^>]*text-\[#FFFFFF\]/);
+        assert.equal(
+          /data-testid="topnav-add-source-btn"[^>]*lg-btn-primary/.test(html),
+          false,
+          'Primary + Add Source CTA must use #1D2530 charcoal, never #2C5877',
+        );
         assert.match(html, /max-w-\[96px\] xl:max-w-\[164px\]/);
         assert.match(html, /data-testid="sidekick-dock-toggle"/);
         assert.equal((html.match(/id="desktop-stage-/g) ?? []).length, 4);
@@ -193,11 +220,30 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
           projectId: CASE_04_PROJECT_ID,
           stage: 'studio',
           contextLabel: '知识图谱',
-          messages: baseState.agentMessages,
+          messages: [
+            ...baseState.agentMessages,
+            {
+              ...(baseState.agentMessages[0] ?? { timestamp: '09:00' }),
+              id: 'usr-test-bubble',
+              role: 'user' as const,
+              text: '梳理核心证据关系',
+              actions: undefined,
+            },
+          ],
           graph,
           open: true,
           workingState: null,
           recentPageUpdate: null,
+          modelStatus: {
+            configured: true,
+            allSlotsConfigured: true,
+            activeCliHarnessId: 'codex',
+            slots: {} as never,
+            providers: [],
+            codexCli: { installed: true, loggedIn: true, authMode: 'chatgpt', statusText: 'ok', eligibleSlots: ['fast_extract', 'deep_reasoning'], loginHint: '' },
+            envDetected: { geminiApiKey: false, openaiApiKey: false, vertexAdc: false },
+            complianceNotice: { headline: '', summary: '', prohibitedChannelWarning: '', recommendedChannels: [] },
+          },
           onToggleOpen: noop,
           onSendMessage: noop,
           onTriggerAction: noop,
@@ -219,6 +265,8 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
       );
       assert.deepEqual(switchIds, ['codex', 'agy', 'pi', 'claude', 'dsh']);
       assert.equal(expandedHtml.includes('dock-cli-switch-gemini'), false);
+      assert.match(expandedHtml, /data-testid="dock-cli-switch-codex"[^>]*bg-\[#1D2530\]/);
+      assert.match(expandedHtml, /rounded-\[13px_13px_4px_13px\][^"]*bg-\[#EFECE5\]/);
       assert.match(expandedHtml, />Codex<\/span>/);
       assert.match(expandedHtml, />Antigravity<\/span>/);
       assert.match(expandedHtml, />本地部署<\/span>/);
@@ -868,7 +916,7 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
       assert.match(proseHtml, /node-unknown-999/);
       assert.equal(proseHtml.includes('data-testid="report-node-citation-node-unknown-999"'), false);
 
-      // EvidenceLocker shows full long non-preset paper title with line-clamp-2 instead of 24-char pre-truncation
+      // EvidenceLocker renders full multi-line wrapping paper title without line-clamp or repeated parser badges
       const longTitle =
         'Scaling Laws for Autoregressive Long-Context Multimodal Reasoning Across Heterogeneous Scientific Corpora';
       const lockerHtml = renderZh(
@@ -880,19 +928,29 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
               title: longTitle,
             },
           ],
-          slices: [],
+          slices: [
+            {
+              ...INITIAL_SLICES[0]!,
+              sourceId: 'SRC-LONG-ARXIV-01',
+              structuredPayload: { parserMode: 'pp_structure_v3_docker' },
+            },
+          ],
           sourceFilterId: null,
           collapsed: false,
           onSelectSourceFilter: noop,
           onToggleCollapsed: noop,
         }),
       );
-      assert.match(lockerHtml, /line-clamp-2/);
-      assert.ok(lockerHtml.includes(longTitle), 'Non-preset long title must not be pre-truncated before line-clamp-2');
+      assert.match(lockerHtml, /whitespace-normal/);
+      assert.equal(/line-clamp/.test(lockerHtml), false, 'EvidenceLocker must NEVER line-clamp source titles');
+      assert.equal(/source-parser-status-/.test(lockerHtml), false, 'EvidenceLocker must NOT show repeated parser badges');
+      assert.equal(/PP-Structure/.test(lockerHtml), false);
+      assert.match(lockerHtml, />1 篇</);
+      assert.ok(lockerHtml.includes(longTitle), 'Non-preset long title must render in full');
 
       // Stage 03 Knowledge Graph: pure graph exploration (NO stage03-mode-{graph,report,split} switcher),
-      // Video 2 Focused Facet Stack (strictly 1 focused card open + 3 collapsed summary bars),
-      // 1-hop neighborhood focusRequest from Stage 04, and >5 aliases collapse.
+      // Frameless Floating Rolodex Stack in exact order ['aliases', 'overview', 'relations', 'evidence'],
+      // 2x2 metrics grid + #F6F5F1 neighborhood focus controls, and >5 aliases collapse.
       const stage03Html = renderZh(
         React.createElement(GraphStudioStage, {
           projectId: CASE_04_PROJECT_ID,
@@ -915,13 +973,29 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
       assert.equal(stage03Html.includes('stage03-mode-report'), false);
       assert.equal(stage03Html.includes('stage03-mode-split'), false);
       assert.match(stage03Html, /data-testid="graph-hop-focus-banner"/);
+      assert.match(stage03Html, /data-testid="graph-right-inspector"[^>]*bg-transparent border-0 shadow-none/);
       assert.match(stage03Html, /data-testid="focused-facet-stack"/);
       assert.equal((stage03Html.match(/data-focused="true"/g) ?? []).length, 1);
       assert.equal((stage03Html.match(/data-focused="false"/g) ?? []).length, 3);
+      const facetOrder = [...stage03Html.matchAll(/data-testid="facet-card-([a-z]+)"/g)].map(
+        (m) => m[1],
+      );
+      assert.deepEqual(facetOrder, ['aliases', 'overview', 'relations', 'evidence']);
       assert.match(stage03Html, /data-testid="facet-card-overview"[^>]*data-focused="true"/);
-      assert.match(stage03Html, /data-testid="facet-card-relations"[^>]*data-focused="false"/);
       assert.match(stage03Html, /data-testid="facet-card-aliases"[^>]*data-focused="false"/);
+      assert.match(stage03Html, /data-testid="facet-card-relations"[^>]*data-focused="false"/);
       assert.match(stage03Html, /data-testid="facet-card-evidence"[^>]*data-focused="false"/);
+      // Distance >= 2 (evidence when overview is focused) receives Rolodex recession (50px / 0.84 / scale(0.965))
+      assert.match(
+        stage03Html,
+        /data-testid="facet-card-evidence"[^>]*style="height:50px;opacity:0\.84;transform:scale\(0\.965\)"/,
+      );
+      assert.match(stage03Html, /跨篇提及/);
+      assert.match(stage03Html, /图谱关系/);
+      assert.match(stage03Html, /主导透镜/);
+      assert.match(stage03Html, /证据模态/);
+      assert.match(stage03Html, /data-testid="inspector-focus-1hop"/);
+      assert.match(stage03Html, /data-testid="inspector-focus-2hop"/);
       // Alias facet shows first 5 aliases + "+2 更多别名" toggle
       assert.match(stage03Html, /A1、A2、A3、A4、A5/);
       assert.equal(stage03Html.includes('A5、A6'), false);
@@ -980,7 +1054,7 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
     });
   });
 
-  describe('Suite F — #6 Workbench Motion, Breadcrumb Drill-Down, Thinking Matrix Ripple & Full-Height Rails', () => {
+  describe('Suite F — R2 v7 2-Layer Cards, Rolodex, Slender 242x46 Wave Bar & Full-Height Rails', () => {
     it('supports 4 primary stages in STAGES and 100% backward-compatible legacy activeStage normalization + Case #04 counts', () => {
       assert.deepEqual(
         STAGES.map((s) => s.id),
@@ -1029,7 +1103,7 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
       assert.equal(graph.edges.length, 6);
     });
 
-    it('renders BreadcrumbDrillBar shallow paths without ellipsis and collapses deep paths (>=4 levels) into ··· trigger', () => {
+    it('renders BreadcrumbDrillBar strictly 2 levels with #1D2530 stage badge and ZERO ··· ellipsis popover', () => {
       const shallowHtml = renderZh(
         React.createElement(BreadcrumbDrillBar, {
           stageStep: '01',
@@ -1039,11 +1113,14 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
           ],
         }),
       );
+      assert.match(shallowHtml, /w-\[28px\] h-\[28px\] rounded-\[8px\] bg-\[#1D2530\] text-\[#FFFFFF\][^>]*>01</);
       assert.equal(shallowHtml.includes('data-testid="breadcrumb-ellipsis-trigger"'), false);
+      assert.equal(shallowHtml.includes('data-testid="breadcrumb-tree-popover"'), false);
       assert.match(shallowHtml, /fn-breadcrumb-leaf/);
       assert.match(shallowHtml, /市政报修台账/);
 
-      const deepHtml = renderZh(
+      // Even if a caller passes >=4 items, BreadcrumbDrillBar caps strictly to 2 levels with ZERO ··· trigger
+      const cappedHtml = renderZh(
         React.createElement(BreadcrumbDrillBar, {
           stageStep: '01',
           items: [
@@ -1054,14 +1131,14 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
           ],
         }),
       );
-      assert.match(deepHtml, /data-testid="breadcrumb-ellipsis-trigger"/);
-      assert.match(deepHtml, />···<\/button>/);
-      assert.match(deepHtml, /#WO-612 结单记录/);
-      // Collapsed middle ancestors do not inline-clutter the top path
-      assert.equal(deepHtml.includes('市政报修台账'), false);
+      assert.equal(cappedHtml.includes('data-testid="breadcrumb-ellipsis-trigger"'), false);
+      assert.equal(cappedHtml.includes('data-testid="breadcrumb-tree-popover"'), false);
+      assert.equal(cappedHtml.includes('···'), false);
+      assert.match(cappedHtml, /线索整理/);
+      assert.match(cappedHtml, /#WO-612 结单记录/);
     });
 
-    it('renders Video 1 single-layer fn-paper-card drill-down views in Stage 01 & Stage 02 with full-height fixed-header rails', () => {
+    it('renders v7 pure-white 20px shadow-none 2-layer direct cards in Stage 01 & Stage 02 with full-height rails and blob-only PDF preview', () => {
       const base = createInitialStudioState();
       const graph = deriveKnowledgeGraph(base, true);
 
@@ -1077,11 +1154,12 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
         }),
       );
       assert.match(lockerHtml, /data-testid="sources-left-rail"[^>]*lg:h-full/);
+      assert.match(lockerHtml, /rounded-\[20px\][^"]*bg-\[#FFFFFF\][^"]*shadow-none/);
       assert.match(lockerHtml, /data-testid="sources-left-rail-header"[^>]*shrink-0/);
       assert.match(lockerHtml, /data-testid="sources-left-rail-list"[^>]*flex-1 min-h-0 overflow-y-auto fn-scroll/);
       assert.equal(lockerHtml.includes('self-start'), false);
 
-      // Stage 01 Right Drill Card (list mode & slice detail mode)
+      // Stage 01 Right 2-Layer Card (Layer 1 list mode & Layer 2 slice detail mode)
       const listHtml = renderZh(
         React.createElement(SourcesStage, {
           projectId: CASE_04_PROJECT_ID,
@@ -1097,9 +1175,10 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
           onResetFilters: noop,
         }),
       );
-      assert.match(listHtml, /fn-paper-card rounded-\[16px\]/);
+      assert.match(listHtml, /fn-paper-card rounded-\[20px\][^"]*bg-\[#FFFFFF\][^"]*shadow-none/);
       assert.match(listHtml, /data-testid="sources-breadcrumb-bar"/);
-      assert.match(listHtml, /data-testid="slice-drill-row-SLC-01"/);
+      assert.match(listHtml, /data-testid="slice-category-tab-all"[^>]*bg-\[#1D2530\]/);
+      assert.match(listHtml, /data-testid="slice-drill-row-SLC-01"[^>]*fn-drill-row/);
       assert.match(listHtml, /data-testid="sources-card-footer"/);
       assert.equal(listHtml.includes('data-testid="slice-distribution-chart"'), false);
 
@@ -1119,9 +1198,47 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
         }),
       );
       assert.match(detailHtml, /data-testid="slice-detail-back-btn"/);
-      assert.match(detailHtml, /data-testid="breadcrumb-ellipsis-trigger"/);
+      assert.equal(detailHtml.includes('data-testid="breadcrumb-ellipsis-trigger"'), false);
+      assert.equal(detailHtml.includes('data-testid="breadcrumb-tree-popover"'), false);
 
-      // Stage 02 Left Rail + Right Breadcrumb Drill Card
+      // Guardrail: PDF preview must NEVER fire /pdf-page/ when hasBlob === false and no blobKey
+      const bloblessPdfSource: ProjectSource = {
+        ...INITIAL_SOURCES[0]!,
+        id: 'SRC-NO-BLOB-PDF',
+        title: 'Blobless ArXiv PDF',
+        filename: 'paper.pdf',
+        modality: 'document',
+        mimeType: 'application/pdf',
+        hasBlob: false,
+        blobKey: null,
+      };
+      const bloblessPdfSlice: DataSlice = {
+        ...INITIAL_SLICES[0]!,
+        id: 'SLC-BLOBLESS-FIG',
+        sourceId: 'SRC-NO-BLOB-PDF',
+        anchorKind: 'figure',
+        pageNo: 2,
+        structuredPayload: { figureCaption: 'Figure 2: Attention profile' },
+      };
+      const bloblessHtml = renderZh(
+        React.createElement(SourcesStage, {
+          projectId: CASE_04_PROJECT_ID,
+          sources: [bloblessPdfSource],
+          slices: [bloblessPdfSlice],
+          highlightedSliceId: 'SLC-BLOBLESS-FIG',
+          sourceFilterId: null,
+          modalityFilter: null,
+          contentCategoryFilter: null,
+          signalFilterId: null,
+          activeSliceTheme: 'all',
+          onUpdateFilters: noop,
+          onResetFilters: noop,
+        }),
+      );
+      assert.equal(bloblessHtml.includes('slice-pdf-preview-'), false);
+      assert.match(bloblessHtml, /data-testid="slice-figure-caption-SLC-BLOBLESS-FIG"/);
+
+      // Stage 02 Left Rail + Right 2-Layer Direct Card
       const ontoHtml = renderZh(
         React.createElement(OntologyStage, {
           coldStart: false,
@@ -1141,16 +1258,34 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
       );
       assert.match(ontoHtml, /data-testid="ontology-left-rail"[^>]*lg:h-full/);
       assert.match(ontoHtml, /data-testid="ontology-left-rail-header"[^>]*shrink-0/);
-      assert.match(ontoHtml, /data-testid="ontology-drill-card"[^>]*fn-paper-card rounded-\[16px\]/);
+      assert.match(ontoHtml, /data-testid="ontology-drill-card"[^>]*fn-paper-card rounded-\[20px\][^"]*bg-\[#FFFFFF\][^"]*shadow-none/);
       assert.match(ontoHtml, /data-testid="ontology-breadcrumb-bar"/);
+      assert.equal(ontoHtml.includes('data-testid="breadcrumb-ellipsis-trigger"'), false);
       assert.match(ontoHtml, /data-testid="ontology-card-footer"/);
     });
 
-    it('renders Video 3 thinking-only SidekickMatrixRipple ONLY during workingState and adapts prompts for 04 Synthesis', () => {
+    it('renders slender 242x46px Sidekick micro-grid wave bar ONLY during workingState with exact Video 3 lattice math', () => {
       const base = createInitialStudioState();
       const graph = deriveKnowledgeGraph(base, true);
 
-      // Idle / reading state -> ZERO matrix ripple
+      // Verify exact Video 3 lattice color & geometry helper math
+      assert.equal(MATRIX_CALM_HEX, '#5282D1');
+      assert.equal(MATRIX_CREST_HEX, '#1871FF');
+      assert.equal(MATRIX_CUTOUT_HEX, '#EEF7FF');
+      assert.equal(lerpMatrixWaveHex(0), '#5282d1');
+      assert.equal(lerpMatrixWaveHex(1), '#1871ff');
+      const calmCell = computeMatrixWaveCell(0);
+      assert.equal(calmCell.side, 8.5);
+      assert.equal(calmCell.offset, 0.75);
+      assert.equal(calmCell.rx, 1.05);
+      assert.equal(calmCell.color, '#5282d1');
+      const crestCell = computeMatrixWaveCell(1);
+      assert.equal(crestCell.side, 4.4);
+      assert.equal(crestCell.offset, 2.8);
+      assert.equal(crestCell.rx, 1.05);
+      assert.equal(crestCell.color, '#1871ff');
+
+      // Idle / reading state -> strictly ZERO matrix ripple DOM nodes
       const idleHtml = renderZh(
         React.createElement(AgentRail, {
           projectId: CASE_04_PROJECT_ID,
@@ -1168,12 +1303,14 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
           onTriggerGapAction: noop,
         }),
       );
+      assert.equal(idleHtml.includes('data-testid="sidekick-working-card"'), false);
       assert.equal(idleHtml.includes('data-testid="sidekick-matrix-ripple"'), false);
-      assert.equal(idleHtml.includes('fn-matrix-grid'), false);
+      assert.equal(idleHtml.includes('data-testid="sidekick-matrix-pause-btn"'), false);
+      assert.equal(idleHtml.includes('viewBox="6 6 960 72"'), false);
       assert.match(idleHtml, /精修核心结论/);
       assert.match(idleHtml, /审计引用溯源/);
 
-      // Thinking / streaming state -> shows warm-paper SidekickMatrixRipple inside working card
+      // Thinking / streaming state -> renders 242x46px SVG lattice wave bar + 16x16px pause toggle
       const thinkingHtml = renderZh(
         React.createElement(AgentRail, {
           projectId: CASE_04_PROJECT_ID,
@@ -1197,9 +1334,17 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
         }),
       );
       assert.match(thinkingHtml, /data-testid="sidekick-working-card"/);
-      assert.match(thinkingHtml, /data-testid="sidekick-matrix-ripple"/);
-      assert.match(thinkingHtml, /fn-matrix-grid/);
-      assert.equal((thinkingHtml.match(/fn-matrix-dot/g) ?? []).length, 15);
+      assert.match(thinkingHtml, /width:242px;max-width:78%;height:46px/);
+      assert.match(thinkingHtml, /bg-\[#FDFDFD\]/);
+      assert.match(thinkingHtml, /data-testid="sidekick-matrix-ripple"[^>]*style="height:18px;background:#EEF7FF/);
+      assert.match(thinkingHtml, /viewBox="6 6 960 72"/);
+      assert.match(thinkingHtml, /preserveAspectRatio="xMidYMid slice"/);
+      assert.match(thinkingHtml, /shape-rendering="geometricPrecision"/);
+      const waveSvgMatch = thinkingHtml.match(/data-testid="sidekick-matrix-ripple"[\s\S]*?(<svg[\s\S]*?<\/svg>)/);
+      assert.ok(waveSvgMatch, 'Expected sidekick-matrix-ripple SVG markup');
+      assert.equal((waveSvgMatch[1].match(/<rect\b/g) ?? []).length, 1 + 98 + 98 * 9);
+      assert.match(thinkingHtml, /height:26px;padding:0 7px 0 9px;background:#FDFDFD/);
+      assert.match(thinkingHtml, /data-testid="sidekick-matrix-pause-btn"[^>]*aria-pressed="false"[^>]*style="width:16px;height:16px"/);
     });
 
     it('defines unified warm-paper scrollbar CSS tokens and reduced-motion rules across all new motion classes', () => {
@@ -1208,9 +1353,11 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
       assert.match(css, /--sb-thumb:\s*#cfc8ba;/);
       assert.match(css, /scrollbar-width:\s*thin;/);
       assert.match(css, /\.fn-drill-stage/);
+      assert.match(css, /\.fn-drill-row/);
+      assert.match(css, /\.fn-rolodex-card/);
       assert.match(css, /\.fn-facet-body\[data-open="true"\]/);
       assert.match(css, /\.fn-matrix-grid/);
-      assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*?\.fn-drill-stage[\s\S]*?\.fn-facet-body[\s\S]*?\.fn-matrix-dot/);
+      assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*?\.fn-drill-stage[\s\S]*?\.fn-facet-body[\s\S]*?\.fn-drill-row[\s\S]*?\.fn-rolodex-card/);
     });
   });
 });
