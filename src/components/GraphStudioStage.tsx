@@ -304,6 +304,7 @@ export function GraphStudioStage({
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [expandedEvidenceId, setExpandedEvidenceId] = useState<string | null>(null);
+  const [aliasesExpanded, setAliasesExpanded] = useState(false);
 
   // Interactive Zoom & Pan state
   const [zoom, setZoom] = useState(1);
@@ -559,14 +560,35 @@ export function GraphStudioStage({
     if (activeViewMode === 'report') {
       setViewMode('split');
     }
-    if (graph.nodes.some((n) => n.id === itemId)) {
-      const inVisible = visibleNodes.some((n) => n.id === itemId);
+    const matchedNode = graph.nodes.find((n) => n.id === itemId);
+    const matchedEdge = matchedNode
+      ? null
+      : graph.edges.find((e) => e.id === itemId) ?? null;
+
+    if (matchedNode) {
+      const inVisible = visibleNodes.some((n) => n.id === matchedNode.id);
       if (!inVisible) {
-        setFocusNodeId(itemId);
+        setSourceFilterId(null);
+        setEntityTypeFilterId(null);
+        setFocusNodeId(matchedNode.id);
         setFocusHops(1);
+        handleResetView();
+      }
+    } else if (matchedEdge) {
+      const inVisible = visibleEdges.some((e) => e.id === matchedEdge.id);
+      if (!inVisible) {
+        setSourceFilterId(null);
+        setEntityTypeFilterId(null);
+        setFocusNodeId(matchedEdge.fromNodeId);
+        setFocusHops(1);
+        handleResetView();
       }
     }
   };
+
+  useEffect(() => {
+    setAliasesExpanded(false);
+  }, [selectedNode?.id]);
 
   // Computed viewBox incorporating zoom and pan cleanly (zero NaN!)
   const viewBoxW = Math.max(240, bounds.width / zoom);
@@ -1466,13 +1488,41 @@ export function GraphStudioStage({
                       </h3>
 
                       {activeNodeForInspector.aliases &&
-                        activeNodeForInspector.aliases.length > 0 && (
-                          <p className="text-[12.5px] text-[#525A66]">
-                            {isEn
-                              ? `Aliases: ${activeNodeForInspector.aliases.join(', ')}`
-                              : `别名：${activeNodeForInspector.aliases.join('、')}`}
-                          </p>
-                        )}
+                        activeNodeForInspector.aliases.length > 0 && (() => {
+                          const ALIAS_PREVIEW_LIMIT = 5;
+                          const allAliases = activeNodeForInspector.aliases;
+                          const hiddenCount = Math.max(0, allAliases.length - ALIAS_PREVIEW_LIMIT);
+                          const shownAliases =
+                            aliasesExpanded || hiddenCount === 0
+                              ? allAliases
+                              : allAliases.slice(0, ALIAS_PREVIEW_LIMIT);
+                          return (
+                            <div className="space-y-1 text-[12.5px] text-[#525A66]">
+                              <p className="leading-snug break-words">
+                                {isEn
+                                  ? `Aliases: ${shownAliases.join(', ')}`
+                                  : `别名：${shownAliases.join('、')}`}
+                              </p>
+                              {hiddenCount > 0 && (
+                                <button
+                                  type="button"
+                                  data-testid="inspector-aliases-toggle"
+                                  aria-expanded={aliasesExpanded}
+                                  onClick={() => setAliasesExpanded((v) => !v)}
+                                  className="inline-flex items-center px-1.5 py-0.5 rounded-[4px] border border-[#D5CFC3] bg-[#F3F1EC] hover:bg-[#E6E2D9] text-[11px] font-medium text-[#2C5877] cursor-pointer transition-colors"
+                                >
+                                  {aliasesExpanded
+                                    ? isEn
+                                      ? 'Collapse aliases'
+                                      : '收起别名'
+                                    : isEn
+                                      ? `+${hiddenCount} more aliases`
+                                      : `+${hiddenCount} 更多别名`}
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })()}
 
                       {/* 1-Hop / 2-Hop Neighborhood Focus Action */}
                       <div className="flex items-center gap-1.5 pt-1">

@@ -1961,7 +1961,12 @@ export default function App() {
                   <GraphStudioStage
                     projectId={activeProjectId}
                     activeArtifactId={activeExportArtifact.id ?? null}
-                    artifact={studioArtifact ?? displayState.latestArtifact ?? null}
+                    artifact={
+                      displayState.latestArtifact ??
+                      displayState.generatedArtifact ??
+                      studioArtifact ??
+                      null
+                    }
                     artifactHistory={displayState.artifactHistory}
                     graph={previewGraph}
                     sources={displayState.sources}

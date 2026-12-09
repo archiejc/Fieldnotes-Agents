@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -16,12 +16,18 @@ import type {
 import {
   extractSliceCitationIds,
   getAvailableArtifactVersions,
+  getReportVersionKey,
   parseReportOutline,
 } from '../domain/reportHelpers';
 import { resolveCanonicalEdgeNature } from '../domain/graphLayout';
 import type { DerivedKnowledgeGraph } from '../domain/workspace';
 import { useLocale } from '../domain/i18n';
-import { AcademicProse, InlineAcademicText } from './AcademicContent';
+import {
+  AcademicProse,
+  InlineAcademicText,
+  extractInlineGraphRefIds,
+  type GraphRefLookupItem,
+} from './AcademicContent';
 
 export interface SynthesisReportWorkbenchProps {
   projectId?: string;
@@ -39,6 +45,12 @@ export interface SynthesisReportWorkbenchProps {
     sectionHeading: string,
   ) => void;
   onGenerateReport?: () => void;
+}
+
+function truncateCompactLabel(text: string, maxChars: number): string {
+  const clean = text.trim();
+  if (clean.length <= maxChars) return clean;
+  return `${clean.slice(0, Math.max(1, maxChars - 1))}…`;
 }
 
 export function SynthesisReportWorkbench({
@@ -65,19 +77,30 @@ export function SynthesisReportWorkbench({
     null,
   );
   const [activeSectionId, setActiveSectionId] = useState<string | null>(null);
+  const prevLatestKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (versions.length === 0) {
       setSelectedVersionKey(null);
+      prevLatestKeyRef.current = null;
       return;
     }
     const latest = versions[versions.length - 1]!;
-    const latestKey = latest.id || `v${latest.versionNo ?? versions.length}`;
+    const latestKey = getReportVersionKey(latest, versions.length - 1);
+    const prevLatestKey = prevLatestKeyRef.current;
+    prevLatestKeyRef.current = latestKey;
+
     setSelectedVersionKey((prev) => {
-      if (prev && versions.some((v, idx) => (v.id || `v${v.versionNo ?? idx + 1}`) === prev)) {
-        return prev;
+      if (!prev) return latestKey;
+      const stillExists = versions.some(
+        (v, idx) => getReportVersionKey(v, idx) === prev,
+      );
+      if (!stillExists) return latestKey;
+      // Auto-advance only if user was previously viewing latest and a newer version just arrived
+      if (prevLatestKey && prev === prevLatestKey && latestKey !== prevLatestKey) {
+        return latestKey;
       }
-      return latestKey;
+      return prev;
     });
   }, [versions]);
 
@@ -85,12 +108,16 @@ export function SynthesisReportWorkbench({
     if (versions.length === 0) return artifact;
     if (selectedVersionKey) {
       const found = versions.find(
-        (v, idx) => (v.id || `v${v.versionNo ?? idx + 1}`) === selectedVersionKey,
+        (v, idx) => getReportVersionKey(v, idx) === selectedVersionKey,
       );
       if (found) return found;
     }
     return versions[versions.length - 1] ?? artifact;
   }, [versions, selectedVersionKey, artifact]);
+
+  const activeVersionKey = activeArtifact
+    ? getReportVersionKey(activeArtifact, Math.max(0, versions.length - 1))
+    : 'none';
 
   const outline = useMemo(
     () => parseReportOutline(activeArtifact),
@@ -109,6 +136,41 @@ export function SynthesisReportWorkbench({
     () => new Map(slices.map((s) => [s.id, s])),
     [slices],
   );
+
+  const graphRefs = useMemo(() => {
+    const map = new Map<string, GraphRefLookupItem>();
+    for (const node of graph.nodes) {
+      const item: GraphRefLookupItem = {
+        id: node.id,
+        kind: 'node',
+        label: node.name,
+        shortLabel: truncateCompactLabel(node.name, 30),
+        tooltip: `${node.name} (${node.entityTypeName} · ${node.id})`,
+      };
+      map.set(node.id, item);
+      map.set(node.id.toLowerCase(), item);
+    }
+    for (const edge of graph.edges) {
+      const nature = resolveCanonicalEdgeNature(edge);
+      const isTension = nature === 'tension' || nature === 'hypothesis';
+      const fullTriple = `${edge.fromName} → ${edge.relationLabel} → ${edge.toName}`;
+      const shortLabel =
+        fullTriple.length <= 42
+          ? fullTriple
+          : `${truncateCompactLabel(edge.fromName, 14)} → ${edge.relationLabel} → ${truncateCompactLabel(edge.toName, 14)}`;
+      const item: GraphRefLookupItem = {
+        id: edge.id,
+        kind: 'edge',
+        label: fullTriple,
+        shortLabel,
+        isTension,
+        tooltip: `${fullTriple} (${edge.id})`,
+      };
+      map.set(edge.id, item);
+      map.set(edge.id.toLowerCase(), item);
+    }
+    return map;
+  }, [graph.nodes, graph.edges]);
 
   const scrollToSection = (sectionId: string) => {
     setActiveSectionId(sectionId);
@@ -185,17 +247,18 @@ export function SynthesisReportWorkbench({
           >
             {versions.map((ver, idx) => {
               const vNum = ver.versionNo ?? idx + 1;
-              const vKey = ver.id || `v${vNum}`;
-              const isSelected =
-                (activeArtifact.id && activeArtifact.id === ver.id) ||
-                selectedVersionKey === vKey;
+              const vKey = getReportVersionKey(ver, idx);
+              const isSelected = activeVersionKey === vKey;
               return (
                 <button
                   key={vKey}
                   type="button"
                   data-testid={`report-version-v${vNum}`}
                   aria-pressed={isSelected}
-                  onClick={() => setSelectedVersionKey(vKey)}
+                  onClick={() => {
+                    setSelectedVersionKey(vKey);
+                    setActiveSectionId(null);
+                  }}
                   className={`h-[26px] px-2.5 rounded-[4px] border font-mono text-[11.5px] font-medium cursor-pointer transition-colors ${
                     isSelected
                       ? 'bg-[#2C5877] border-[#2C5877] text-white'
@@ -275,7 +338,10 @@ export function SynthesisReportWorkbench({
       </aside>
 
       {/* Main Reading Sheet (16px comfortable measure 62-72ch, leading 1.72) */}
-      <article className="flex-1 min-w-0 overflow-y-auto px-6 md:px-10 py-7 bg-[#FBFAF7]">
+      <article
+        key={activeVersionKey}
+        className="flex-1 min-w-0 overflow-y-auto px-6 md:px-10 py-7 bg-[#FBFAF7]"
+      >
         <div className="max-w-[68ch] mx-auto space-y-7">
           {/* Report Title Header */}
           <header className="pb-5 border-b border-[#D5CFC3] space-y-2">
@@ -304,12 +370,25 @@ export function SynthesisReportWorkbench({
             <div className="space-y-8">
               {activeArtifact.sections.map((sec, idx) => {
                 const sectionDomId = `report-section-${idx}`;
-                const citedNodes = sec.citedNodeIds
+                const inlineRefs = extractInlineGraphRefIds(
+                  `${sec.heading}\n${sec.takeaway}\n${sec.body}`,
+                  graphRefs,
+                );
+                const mergedNodeIds = Array.from(
+                  new Set([...sec.citedNodeIds, ...inlineRefs.nodeIds]),
+                );
+                const mergedEdgeIds = Array.from(
+                  new Set([...sec.citedEdgeIds, ...inlineRefs.edgeIds]),
+                );
+
+                const citedNodes = mergedNodeIds
                   .map((id) => nodeMap.get(id))
-                  .filter((n): n is NonNullable<typeof n> => Boolean(n));
-                const citedEdges = sec.citedEdgeIds
+                  .filter((n): n is NonNullable<typeof n> => Boolean(n))
+                  .slice(0, 8);
+                const citedEdges = mergedEdgeIds
                   .map((id) => edgeMap.get(id))
-                  .filter((e): e is NonNullable<typeof e> => Boolean(e));
+                  .filter((e): e is NonNullable<typeof e> => Boolean(e))
+                  .slice(0, 8);
                 const citedSliceIds = Array.from(
                   new Set([
                     ...extractSliceCitationIds(`${sec.takeaway}\n${sec.body}`),
@@ -319,7 +398,7 @@ export function SynthesisReportWorkbench({
 
                 return (
                   <section
-                    key={sectionDomId}
+                    key={`${activeVersionKey}-${sectionDomId}`}
                     id={sectionDomId}
                     data-testid={`report-section-${idx}`}
                     className="space-y-3.5 pb-6 border-b border-[#E3DED4] last:border-b-0"
@@ -329,7 +408,12 @@ export function SynthesisReportWorkbench({
                         <span className="font-mono text-[13px] text-[#2C5877] mr-2">
                           {String(idx + 1).padStart(2, '0')}
                         </span>
-                        {sec.heading}
+                        <InlineAcademicText
+                          text={sec.heading}
+                          onClickSliceCitation={onInspectSlice}
+                          graphRefs={graphRefs}
+                          onClickGraphRef={onTraceGraphItem}
+                        />
                       </h3>
 
                       {onRequestSectionRefinement && (
@@ -356,14 +440,18 @@ export function SynthesisReportWorkbench({
                         <InlineAcademicText
                           text={sec.takeaway}
                           onClickSliceCitation={onInspectSlice}
+                          graphRefs={graphRefs}
+                          onClickGraphRef={onTraceGraphItem}
                         />
                       </div>
                     )}
 
                     <AcademicProse
                       content={sec.body}
-                      idPrefix={`sec-${idx}`}
+                      idPrefix={`${activeVersionKey}-sec-${idx}`}
                       onClickSliceCitation={onInspectSlice}
+                      graphRefs={graphRefs}
+                      onClickGraphRef={onTraceGraphItem}
                     />
 
                     {/* Traceable Evidence Linkage Bar: Entities, Tensions & [SLC-*] Citations */}
@@ -436,8 +524,10 @@ export function SynthesisReportWorkbench({
           ) : activeArtifact.markdownContent ? (
             <AcademicProse
               content={activeArtifact.markdownContent}
-              idPrefix="full-md"
+              idPrefix={`${activeVersionKey}-full-md`}
               onClickSliceCitation={onInspectSlice}
+              graphRefs={graphRefs}
+              onClickGraphRef={onTraceGraphItem}
             />
           ) : null}
         </div>

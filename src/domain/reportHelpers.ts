@@ -44,24 +44,69 @@ export function parseReportOutline(
   return items;
 }
 
+function pickPreferredArtifact(
+  existing: GeneratedArtifact | undefined,
+  candidate: GeneratedArtifact,
+): GeneratedArtifact {
+  if (!existing) return candidate;
+  const existingHasId = Boolean(existing.id && existing.id.trim().length > 0);
+  const candidateHasId = Boolean(candidate.id && candidate.id.trim().length > 0);
+  if (candidateHasId && !existingHasId) return candidate;
+  if (existingHasId && !candidateHasId) return existing;
+
+  const existingCreated = existing.createdAt ?? '';
+  const candidateCreated = candidate.createdAt ?? '';
+  if (candidateCreated && existingCreated && candidateCreated !== existingCreated) {
+    return candidateCreated > existingCreated ? candidate : existing;
+  }
+
+  const score = (art: GeneratedArtifact) =>
+    (art.sections?.length ?? 0) * 10 +
+    (art.markdownContent && art.markdownContent.trim().length > 0 ? 1 : 0);
+  const sCand = score(candidate);
+  const sExist = score(existing);
+  if (sCand !== sExist) return sCand > sExist ? candidate : existing;
+
+  return candidate;
+}
+
+export function getReportVersionKey(art: GeneratedArtifact, fallbackIdx = 0): string {
+  const cleanId = art.id?.trim();
+  if (cleanId) return cleanId;
+  return `${art.kind}::v${art.versionNo ?? fallbackIdx + 1}`;
+}
+
 /**
  * Deduplicates and orders available report versions (`v1`, `v2`, ...) from `artifactHistory` + `latestArtifact`.
+ * Deduplicates by both `id` and `(kind, versionNo)`, preferring persisted DB artifacts over ephemeral stubs.
  */
 export function getAvailableArtifactVersions(
   latestArtifact: GeneratedArtifact | null | undefined,
   artifactHistory: ReadonlyArray<GeneratedArtifact> = [],
 ): GeneratedArtifact[] {
-  const byKey = new Map<string, GeneratedArtifact>();
+  const bySemanticVersion = new Map<string, GeneratedArtifact>();
+  const idToSemanticKey = new Map<string, string>();
+
   const push = (art: GeneratedArtifact | null | undefined) => {
     if (!art) return;
-    const key = art.id || `v${art.versionNo ?? 1}-${art.kind}-${art.title}`;
-    byKey.set(key, art);
+    const cleanId = art.id?.trim();
+    const semanticKey = `${art.kind}::v${art.versionNo ?? 1}`;
+    const targetKey = (cleanId && idToSemanticKey.get(cleanId)) || semanticKey;
+
+    const chosen = pickPreferredArtifact(bySemanticVersion.get(targetKey), art);
+    bySemanticVersion.set(targetKey, chosen);
+    if (cleanId) {
+      idToSemanticKey.set(cleanId, targetKey);
+    }
+    if (chosen.id?.trim()) {
+      idToSemanticKey.set(chosen.id.trim(), targetKey);
+    }
   };
 
   for (const art of artifactHistory) push(art);
   push(latestArtifact);
 
-  return Array.from(byKey.values()).sort((a, b) => {
+  return Array.from(bySemanticVersion.values()).sort((a, b) => {
     const va = a.versionNo ?? 1;
     const vb = b.versionNo ?? 1;
     if (va !== vb) return va - vb;

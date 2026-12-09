@@ -35,8 +35,17 @@ export function renderLatexToHtml(latex: string, displayMode = false): string {
   }
 }
 
+export interface GraphRefLookupItem {
+  id: string;
+  kind: 'node' | 'edge';
+  label: string;
+  shortLabel?: string;
+  isTension?: boolean;
+  tooltip?: string;
+}
+
 /**
- * Splits prose containing `$$...$$` display math and `$...$` inline math into structured segments.
+ * Splits prose containing `$$...$$` / `\[...\]` display math and `$...$` / `\(...\)` inline math.
  * Escaped `\$` and unmatched currency signs (e.g. `$100`) remain plain text.
  */
 export function splitMathSegments(input: string): MathSegment[] {
@@ -58,6 +67,34 @@ export function splitMathSegments(input: string): MathSegment[] {
       textBuf += '$';
       cursor += 2;
       continue;
+    }
+
+    // LaTeX display math \[...\]
+    if (input[cursor] === '\\' && input[cursor + 1] === '[') {
+      const closeIdx = input.indexOf('\\]', cursor + 2);
+      if (closeIdx !== -1) {
+        const inner = input.slice(cursor + 2, closeIdx).trim();
+        if (inner.length > 0) {
+          flushText();
+          segments.push({ type: 'display_math', value: inner });
+          cursor = closeIdx + 2;
+          continue;
+        }
+      }
+    }
+
+    // LaTeX inline math \(...\)
+    if (input[cursor] === '\\' && input[cursor + 1] === '(') {
+      const closeIdx = input.indexOf('\\)', cursor + 2);
+      if (closeIdx !== -1 && !input.slice(cursor + 2, closeIdx).includes('\n')) {
+        const inner = input.slice(cursor + 2, closeIdx).trim();
+        if (inner.length > 0) {
+          flushText();
+          segments.push({ type: 'inline_math', value: inner });
+          cursor = closeIdx + 2;
+          continue;
+        }
+      }
     }
 
     // Display math $$...$$
@@ -151,16 +188,238 @@ export function parseMarkdownTable(markdown: string): ParsedMarkdownTable | null
   return { headers, rows };
 }
 
+function resolveGraphRef(
+  graphRefs: ReadonlyMap<string, GraphRefLookupItem> | undefined,
+  rawId: string,
+): GraphRefLookupItem | undefined {
+  if (!graphRefs || graphRefs.size === 0) return undefined;
+  return graphRefs.get(rawId) ?? graphRefs.get(rawId.toLowerCase());
+}
+
 /**
- * Renders inline text with KaTeX math (`$...$` / `$$...$$`), bold (`**...**`),
- * inline code (`` `...` ``), and clickable `[SLC-...]` slice citations.
+ * Extracts recognized inline `node-*` / `rel-*` / `REL-*` IDs present in prose text.
+ */
+export function extractInlineGraphRefIds(
+  text: string,
+  graphRefs: ReadonlyMap<string, GraphRefLookupItem> | undefined,
+): { nodeIds: string[]; edgeIds: string[] } {
+  const nodeIds: string[] = [];
+  const edgeIds: string[] = [];
+  if (!text || !graphRefs || graphRefs.size === 0) {
+    return { nodeIds, edgeIds };
+  }
+  const seenNodes = new Set<string>();
+  const seenEdges = new Set<string>();
+  const matches = text.matchAll(/(?<![A-Za-z0-9_/-])((?:node|rel|REL)-[A-Za-z0-9_-]+)(?![A-Za-z0-9_-])/g);
+  for (const m of matches) {
+    const token = m[1];
+    if (!token) continue;
+    const item = resolveGraphRef(graphRefs, token);
+    if (!item) continue;
+    if (item.kind === 'node') {
+      if (!seenNodes.has(item.id)) {
+        seenNodes.add(item.id);
+        nodeIds.push(item.id);
+      }
+    } else {
+      if (!seenEdges.has(item.id)) {
+        seenEdges.add(item.id);
+        edgeIds.push(item.id);
+      }
+    }
+  }
+  return { nodeIds, edgeIds };
+}
+
+function renderCitationOrGraphChip(
+  rawId: string,
+  key: string,
+  onClickSliceCitation?: (sliceId: string) => void,
+  graphRefs?: ReadonlyMap<string, GraphRefLookupItem>,
+  onClickGraphRef?: (itemId: string) => void,
+): React.ReactNode | null {
+  if (/^(?:SLC|SL)-[A-Za-z0-9_-]+$/.test(rawId)) {
+    if (onClickSliceCitation) {
+      return (
+        <button
+          key={key}
+          type="button"
+          onClick={() => onClickSliceCitation(rawId)}
+          data-testid={`report-slice-citation-${rawId}`}
+          title={`跳转到原文切片 ${rawId}`}
+          className="inline-flex items-center mx-0.5 px-1.5 py-0.5 rounded-[4px] border border-[#C5D5E0] bg-[#EBF1F5] text-[#2C5877] font-mono text-[12px] font-medium hover:bg-[#DCE7EF] transition-colors cursor-pointer align-baseline"
+        >
+          {rawId}
+        </button>
+      );
+    }
+    return (
+      <span
+        key={key}
+        className="inline-flex items-center mx-0.5 px-1.5 py-0.5 rounded-[4px] border border-[#D5CFC3] bg-[#E6E2D9] text-[#1D2530] font-mono text-[12px]"
+      >
+        {rawId}
+      </span>
+    );
+  }
+
+  const refItem = resolveGraphRef(graphRefs, rawId);
+  if (!refItem) return null;
+
+  const displayLabel = refItem.shortLabel ?? refItem.label;
+  const chipTestId =
+    refItem.kind === 'node'
+      ? `report-node-citation-${refItem.id}`
+      : `report-edge-citation-${refItem.id}`;
+
+  const chipClasses =
+    refItem.kind === 'edge' && refItem.isTension
+      ? 'border-[#E8CEA3] bg-[#FEF6E7] text-[#B45309] hover:bg-[#FCECC8]'
+      : refItem.kind === 'edge'
+        ? 'border-[#D5CFC3] bg-[#F3F1EC] text-[#2C5877] hover:bg-[#EBF1F5] hover:border-[#2C5877]/50'
+        : 'border-[#C5D5E0] bg-[#F3F1EC] text-[#1D2530] hover:bg-[#EBF1F5] hover:border-[#2C5877]';
+
+  if (onClickGraphRef) {
+    return (
+      <button
+        key={key}
+        type="button"
+        onClick={() => onClickGraphRef(refItem.id)}
+        data-testid={chipTestId}
+        title={refItem.tooltip ?? `${refItem.label} (${refItem.id})`}
+        className={`inline-flex items-center gap-1 mx-0.5 px-1.5 py-0.5 rounded-[4px] border text-[12px] font-medium transition-colors cursor-pointer align-baseline ${chipClasses}`}
+      >
+        <span
+          aria-hidden="true"
+          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+            refItem.kind === 'edge' && refItem.isTension
+              ? 'bg-[#B45309]'
+              : 'bg-[#2C5877]'
+          }`}
+        />
+        <span>{displayLabel}</span>
+      </button>
+    );
+  }
+
+  return (
+    <span
+      key={key}
+      data-testid={chipTestId}
+      title={refItem.tooltip ?? `${refItem.label} (${refItem.id})`}
+      className={`inline-flex items-center gap-1 mx-0.5 px-1.5 py-0.5 rounded-[4px] border text-[12px] font-medium align-baseline ${chipClasses}`}
+    >
+      <span
+        aria-hidden="true"
+        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+          refItem.kind === 'edge' && refItem.isTension
+            ? 'bg-[#B45309]'
+            : 'bg-[#2C5877]'
+        }`}
+      />
+      <span>{displayLabel}</span>
+    </span>
+  );
+}
+
+function renderInlinePlainSegment(
+  value: string,
+  keyPrefix: string,
+  onClickSliceCitation?: (sliceId: string) => void,
+  graphRefs?: ReadonlyMap<string, GraphRefLookupItem>,
+  onClickGraphRef?: (itemId: string) => void,
+  allowBold = true,
+): React.ReactNode {
+  const tokenRe = allowBold
+    ? /(\[(?:SLC|SL|node|rel|REL)-[A-Za-z0-9_-]+\]|`[^`]+`|\*\*[^*]+\*\*|(?<![A-Za-z0-9_/-])(?:node|rel|REL)-[A-Za-z0-9_-]+(?![A-Za-z0-9_-]))/g
+    : /(\[(?:SLC|SL|node|rel|REL)-[A-Za-z0-9_-]+\]|`[^`]+`|(?<![A-Za-z0-9_/-])(?:node|rel|REL)-[A-Za-z0-9_-]+(?![A-Za-z0-9_-]))/g;
+
+  const parts = value.split(tokenRe);
+  return parts.map((part, pIdx) => {
+    if (!part) return null;
+
+    // Bracketed citation: [SLC-*], [node-*], [rel-*], [REL-*]
+    const bracketMatch = part.match(/^\[((?:SLC|SL|node|rel|REL)-[A-Za-z0-9_-]+)\]$/);
+    if (bracketMatch) {
+      const rendered = renderCitationOrGraphChip(
+        bracketMatch[1]!,
+        `${keyPrefix}-bc-${pIdx}`,
+        onClickSliceCitation,
+        graphRefs,
+        onClickGraphRef,
+      );
+      if (rendered) return rendered;
+      return <React.Fragment key={`${keyPrefix}-p-${pIdx}`}>{part}</React.Fragment>;
+    }
+
+    // Inline code `...`: promote recognized slice/graph IDs into human-readable chips
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      const inner = part.slice(1, -1).trim();
+      const rendered = renderCitationOrGraphChip(
+        inner,
+        `${keyPrefix}-cc-${pIdx}`,
+        onClickSliceCitation,
+        graphRefs,
+        onClickGraphRef,
+      );
+      if (rendered) return rendered;
+      return (
+        <code
+          key={`${keyPrefix}-c-${pIdx}`}
+          className="px-1 py-0.5 rounded-[4px] bg-[#E6E2D9]/80 text-[#1D2530] font-mono text-[0.9em]"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+
+    // Bold **...** (recursively formats citations inside bold text)
+    if (allowBold && part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={`${keyPrefix}-b-${pIdx}`} className="font-semibold text-[#1D2530]">
+          {renderInlinePlainSegment(
+            part.slice(2, -2),
+            `${keyPrefix}-bi-${pIdx}`,
+            onClickSliceCitation,
+            graphRefs,
+            onClickGraphRef,
+            false,
+          )}
+        </strong>
+      );
+    }
+
+    // Bare node-* / rel-* / REL-* token
+    if (/^(?:node|rel|REL)-[A-Za-z0-9_-]+$/.test(part)) {
+      const rendered = renderCitationOrGraphChip(
+        part,
+        `${keyPrefix}-gc-${pIdx}`,
+        onClickSliceCitation,
+        graphRefs,
+        onClickGraphRef,
+      );
+      if (rendered) return rendered;
+    }
+
+    return <React.Fragment key={`${keyPrefix}-p-${pIdx}`}>{part}</React.Fragment>;
+  });
+}
+
+/**
+ * Renders inline text with KaTeX math (`$...$` / `$$...$$` / `\(...\)` / `\[...\]`),
+ * bold (`**...**`), inline code (`` `...` ``), clickable `[SLC-*]` slice citations,
+ * and human-readable clickable `node-*` / `rel-*` graph provenance chips.
  */
 export function InlineAcademicText({
   text,
   onClickSliceCitation,
+  graphRefs,
+  onClickGraphRef,
 }: {
   text: string;
   onClickSliceCitation?: (sliceId: string) => void;
+  graphRefs?: ReadonlyMap<string, GraphRefLookupItem>;
+  onClickGraphRef?: (itemId: string) => void;
 }) {
   const segments = splitMathSegments(text);
   return (
@@ -185,57 +444,16 @@ export function InlineAcademicText({
           );
         }
 
-        // Plain text segment: render [SLC-*] citations, **bold**, and `code`
-        const tokenRe = /(\[(?:SLC|SL)-[A-Za-z0-9_-]+\]|\*\*[^*]+\*\*|`[^`]+`)/g;
-        const parts = seg.value.split(tokenRe);
         return (
           <React.Fragment key={`txt-${idx}`}>
-            {parts.map((part, pIdx) => {
-              if (!part) return null;
-              const citeMatch = part.match(/^\[((?:SLC|SL)-[A-Za-z0-9_-]+)\]$/);
-              if (citeMatch) {
-                const sliceId = citeMatch[1]!;
-                if (onClickSliceCitation) {
-                  return (
-                    <button
-                      key={`cite-${pIdx}`}
-                      type="button"
-                      onClick={() => onClickSliceCitation(sliceId)}
-                      data-testid={`report-slice-citation-${sliceId}`}
-                      className="inline-flex items-center mx-0.5 px-1.5 py-0.5 rounded-[4px] border border-[#C5D5E0] bg-[#EBF1F5] text-[#2C5877] font-mono text-[12px] font-medium hover:bg-[#DCE7EF] transition-colors cursor-pointer align-baseline"
-                    >
-                      {sliceId}
-                    </button>
-                  );
-                }
-                return (
-                  <span
-                    key={`cite-${pIdx}`}
-                    className="inline-flex items-center mx-0.5 px-1.5 py-0.5 rounded-[4px] border border-[#D5CFC3] bg-[#E6E2D9] text-[#1D2530] font-mono text-[12px]"
-                  >
-                    {sliceId}
-                  </span>
-                );
-              }
-              if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-                return (
-                  <strong key={`b-${pIdx}`} className="font-semibold text-[#1D2530]">
-                    {part.slice(2, -2)}
-                  </strong>
-                );
-              }
-              if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
-                return (
-                  <code
-                    key={`c-${pIdx}`}
-                    className="px-1 py-0.5 rounded-[4px] bg-[#E6E2D9]/80 text-[#1D2530] font-mono text-[0.9em]"
-                  >
-                    {part.slice(1, -1)}
-                  </code>
-                );
-              }
-              return <React.Fragment key={`p-${pIdx}`}>{part}</React.Fragment>;
-            })}
+            {renderInlinePlainSegment(
+              seg.value,
+              `seg-${idx}`,
+              onClickSliceCitation,
+              graphRefs,
+              onClickGraphRef,
+              true,
+            )}
           </React.Fragment>
         );
       })}
@@ -316,10 +534,14 @@ export function AcademicMarkdownTable({
   markdown,
   testId,
   onClickSliceCitation,
+  graphRefs,
+  onClickGraphRef,
 }: {
   markdown: string;
   testId?: string;
   onClickSliceCitation?: (sliceId: string) => void;
+  graphRefs?: ReadonlyMap<string, GraphRefLookupItem>;
+  onClickGraphRef?: (itemId: string) => void;
 }) {
   const parsed = parseMarkdownTable(markdown);
   if (!parsed) {
@@ -346,6 +568,8 @@ export function AcademicMarkdownTable({
                 <InlineAcademicText
                   text={head}
                   onClickSliceCitation={onClickSliceCitation}
+                  graphRefs={graphRefs}
+                  onClickGraphRef={onClickGraphRef}
                 />
               </th>
             ))}
@@ -359,6 +583,8 @@ export function AcademicMarkdownTable({
                   <InlineAcademicText
                     text={cell}
                     onClickSliceCitation={onClickSliceCitation}
+                    graphRefs={graphRefs}
+                    onClickGraphRef={onClickGraphRef}
                   />
                 </td>
               ))}
@@ -390,19 +616,22 @@ function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       continue;
     }
 
-    // Display math block $$...$$
-    if (trimmed.startsWith('$$')) {
-      if (trimmed.length > 4 && trimmed.endsWith('$$')) {
-        blocks.push({ type: 'formula', content: trimmed.slice(2, -2).trim() });
+    // Display math block $$...$$ or \[...\]
+    if (trimmed.startsWith('$$') || trimmed.startsWith('\\[')) {
+      const isBracket = trimmed.startsWith('\\[');
+      const openLen = 2;
+      const closeMarker = isBracket ? '\\]' : '$$';
+      if (trimmed.length > openLen * 2 && trimmed.endsWith(closeMarker)) {
+        blocks.push({ type: 'formula', content: trimmed.slice(openLen, -openLen).trim() });
         i += 1;
         continue;
       }
-      const mathLines: string[] = [trimmed.slice(2)];
+      const mathLines: string[] = [trimmed.slice(openLen)];
       i += 1;
       while (i < lines.length) {
         const l = lines[i]!;
-        if (l.trim().endsWith('$$')) {
-          mathLines.push(l.trim().slice(0, -2));
+        if (l.trim().endsWith(closeMarker)) {
+          mathLines.push(l.trim().slice(0, -openLen));
           i += 1;
           break;
         }
@@ -470,7 +699,7 @@ function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
     while (
       i < lines.length &&
       lines[i]!.trim() !== '' &&
-      !/^(#{1,4}\s+|$$|>|[-*+]\s+|\d+\.\s+)/.test(lines[i]!.trim()) &&
+      !/^(#{1,4}\s+|\$\$|\\\[|>|[-*+]\s+|\d+\.\s+)/.test(lines[i]!.trim()) &&
       !(lines[i]!.includes('|') && i + 1 < lines.length && /^\|?[\s:|-]+\|?$/.test(lines[i + 1]!.trim()))
     ) {
       paraLines.push(lines[i]!.trim());
@@ -484,16 +713,21 @@ function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
 
 /**
  * Full academic Markdown prose renderer supporting KaTeX display/inline math,
- * three-line tables, blockquotes, lists, and clickable `[SLC-*]` citations.
+ * three-line tables, blockquotes, lists, clickable `[SLC-*]` citations,
+ * and clickable human-readable `node-*` / `rel-*` graph provenance chips.
  */
 export function AcademicProse({
   content,
   idPrefix = 'prose',
   onClickSliceCitation,
+  graphRefs,
+  onClickGraphRef,
 }: {
   content: string;
   idPrefix?: string;
   onClickSliceCitation?: (sliceId: string) => void;
+  graphRefs?: ReadonlyMap<string, GraphRefLookupItem>;
+  onClickGraphRef?: (itemId: string) => void;
 }) {
   const blocks = parseMarkdownBlocks(content);
   return (
@@ -509,6 +743,8 @@ export function AcademicProse({
               <InlineAcademicText
                 text={block.content}
                 onClickSliceCitation={onClickSliceCitation}
+                graphRefs={graphRefs}
+                onClickGraphRef={onClickGraphRef}
               />
             </HeadingTag>
           );
@@ -529,6 +765,8 @@ export function AcademicProse({
               key={`${idPrefix}-t-${idx}`}
               markdown={block.content}
               onClickSliceCitation={onClickSliceCitation}
+              graphRefs={graphRefs}
+              onClickGraphRef={onClickGraphRef}
             />
           );
         }
@@ -543,6 +781,8 @@ export function AcademicProse({
                   <InlineAcademicText
                     text={item}
                     onClickSliceCitation={onClickSliceCitation}
+                    graphRefs={graphRefs}
+                    onClickGraphRef={onClickGraphRef}
                   />
                 </li>
               ))}
@@ -558,6 +798,8 @@ export function AcademicProse({
               <InlineAcademicText
                 text={block.content}
                 onClickSliceCitation={onClickSliceCitation}
+                graphRefs={graphRefs}
+                onClickGraphRef={onClickGraphRef}
               />
             </blockquote>
           );
@@ -567,6 +809,8 @@ export function AcademicProse({
             <InlineAcademicText
               text={block.content}
               onClickSliceCitation={onClickSliceCitation}
+              graphRefs={graphRefs}
+              onClickGraphRef={onClickGraphRef}
             />
           </p>
         );

@@ -1474,7 +1474,10 @@ export function AgentRail({
             {/* Bottom Composer: Stage Contextual Quick Actions + Host CLI Harness Hot-Switcher + Input */}
             <div className="border-t border-[#D5CFC3] bg-[#F3F1EC] px-3 py-2.5 space-y-2 shrink-0">
               {/* Stage Contextual Quick Actions */}
-              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+              <div
+                data-testid="sidekick-quick-actions"
+                className="flex flex-wrap items-center gap-1.5"
+              >
                 {quickPrompts.map((item) => (
                   <button
                     key={item.label}
@@ -1538,9 +1541,9 @@ export function AgentRail({
               {/* Host CLI Harness Hot-Switcher Strip */}
               <div
                 data-testid="sidekick-cli-harness-switcher"
-                className="flex items-center justify-between gap-2 pt-0.5"
+                className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5"
               >
-                <div className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
+                <div className="flex flex-wrap items-center gap-1 min-w-0">
                   <Terminal
                     className="w-3 h-3 text-[#525A66] shrink-0"
                     aria-hidden="true"

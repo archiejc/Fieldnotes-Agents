@@ -269,26 +269,26 @@ export function TopNav({
   return (
     <>
       <header className="sticky top-0 z-30 lg-header bg-[#FBFAF7] border-b border-[#D5CFC3]">
-        <div className="w-full px-4 md:px-6 h-[56px] flex items-center justify-between gap-3 md:gap-6">
+        <div className="w-full px-3.5 md:px-4 xl:px-6 h-[56px] flex items-center justify-between gap-2 lg:gap-3 xl:gap-6">
           {/* Left: Wordmark + Project Switcher */}
-          <div className="flex items-center gap-2.5 min-w-0">
-            <a
-              href="#main-stage"
-              onClick={(e) => {
-                e.preventDefault();
-                onSelectStage('sources');
-              }}
-              className="text-[17px] font-semibold tracking-[-0.03em] text-[#1D2530] whitespace-nowrap shrink-0"
-            >
-              FieldNotes
-            </a>
+          <div ref={menuContainerRef} className="relative flex items-center flex-1 min-w-0">
+            <div className="flex items-center gap-2 xl:gap-2.5 flex-1 min-w-0 overflow-hidden">
+              <a
+                href="#main-stage"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onSelectStage('sources');
+                }}
+                className="text-[17px] font-semibold tracking-[-0.03em] text-[#1D2530] whitespace-nowrap shrink-0"
+              >
+                FieldNotes
+              </a>
 
-            <span
-              aria-hidden="true"
-              className="h-4 w-px bg-[#D5CFC3] shrink-0"
-            />
+              <span
+                aria-hidden="true"
+                className="h-4 w-px bg-[#D5CFC3] shrink-0"
+              />
 
-            <div ref={menuContainerRef} className="relative min-w-0">
               <button
                 type="button"
                 data-testid="project-switcher-trigger"
@@ -301,7 +301,7 @@ export function TopNav({
                 }
                 title={resolvedProjectTitle}
                 onClick={() => setMenuOpen((prev) => !prev)}
-                className="lg-btn h-[32px] px-2.5 rounded-[6px] inline-flex items-center gap-1.5 text-[13px] font-medium text-[#1D2530] max-w-[148px] sm:max-w-[200px] lg:max-w-[240px] cursor-pointer"
+                className="lg-btn h-[32px] px-2.5 rounded-[6px] inline-flex items-center gap-1.5 text-[13px] font-medium text-[#1D2530] max-w-[136px] lg:max-w-[156px] xl:max-w-[230px] min-w-0 cursor-pointer"
               >
                 <span
                   aria-hidden="true"
@@ -315,169 +315,169 @@ export function TopNav({
                   aria-hidden="true"
                 />
               </button>
+            </div>
 
-              {menuOpen && (
-                <div
-                  role="dialog"
-                  aria-label={isEn ? 'Project switcher' : '研究项目切换'}
-                  data-testid="project-switcher-menu"
-                  className="absolute left-0 top-[calc(100%+6px)] z-50 w-[min(352px,calc(100vw-2rem))] lg-card bg-[#FBFAF7] border border-[#D5CFC3] rounded-[8px] shadow-md p-3 space-y-2.5 fn-reveal"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="lg-eyebrow">
-                      {isEn ? 'Projects' : '项目列表'}
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      {onOpenGoogleDrive && (
-                        <button
-                          type="button"
-                          data-testid="project-drive-btn"
-                          onClick={() => {
-                            setMenuOpen(false);
-                            onOpenGoogleDrive();
-                          }}
-                          className="lg-btn h-[26px] px-2 rounded-[4px] text-[12px] font-medium text-[#1D2530] inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <FolderSync
-                            className={`w-3 h-3 ${
-                              driveConnected ? 'text-[#1F6A4A]' : 'text-[#2C5877]'
-                            }`}
-                            aria-hidden="true"
-                          />
-                          <span>Drive</span>
-                        </button>
-                      )}
+            {menuOpen && (
+              <div
+                role="dialog"
+                aria-label={isEn ? 'Project switcher' : '研究项目切换'}
+                data-testid="project-switcher-menu"
+                className="absolute left-0 top-[calc(100%+8px)] z-50 w-[min(352px,calc(100vw-2rem))] lg-card bg-[#FBFAF7] border border-[#D5CFC3] rounded-[8px] shadow-md p-3 space-y-2.5 fn-reveal"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="lg-eyebrow">
+                    {isEn ? 'Projects' : '项目列表'}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {onOpenGoogleDrive && (
                       <button
                         type="button"
-                        data-testid="project-export-btn"
-                        aria-label={
-                          isEn
-                            ? 'Export project JSON backup'
-                            : '导出项目 JSON 备份'
-                        }
-                        onClick={() => void handleExportActiveProject()}
+                        data-testid="project-drive-btn"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onOpenGoogleDrive();
+                        }}
                         className="lg-btn h-[26px] px-2 rounded-[4px] text-[12px] font-medium text-[#1D2530] inline-flex items-center gap-1 cursor-pointer"
                       >
-                        <Download
-                          className="w-3 h-3 text-[#2C5877]"
+                        <FolderSync
+                          className={`w-3 h-3 ${
+                            driveConnected ? 'text-[#1F6A4A]' : 'text-[#2C5877]'
+                          }`}
                           aria-hidden="true"
                         />
-                        <span>{isEn ? 'Export JSON' : '导出 JSON'}</span>
+                        <span>Drive</span>
                       </button>
-                    </div>
+                    )}
+                    <button
+                      type="button"
+                      data-testid="project-export-btn"
+                      aria-label={
+                        isEn
+                          ? 'Export project JSON backup'
+                          : '导出项目 JSON 备份'
+                      }
+                      onClick={() => void handleExportActiveProject()}
+                      className="lg-btn h-[26px] px-2 rounded-[4px] text-[12px] font-medium text-[#1D2530] inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Download
+                        className="w-3 h-3 text-[#2C5877]"
+                        aria-hidden="true"
+                      />
+                      <span>{isEn ? 'Export JSON' : '导出 JSON'}</span>
+                    </button>
                   </div>
+                </div>
 
-                  <div
-                    role="listbox"
-                    aria-label={isEn ? 'Available projects' : '可用研究项目'}
-                    className="max-h-[220px] overflow-y-auto space-y-1"
-                  >
-                    {projectItems.map((proj) => {
-                      const isCurrent = proj.id === resolvedProjectId;
-                      const countsLabel =
-                        typeof proj.sliceCount === 'number'
-                          ? isEn
-                            ? `${proj.sourceCount ?? 0} sources · ${proj.sliceCount} slices`
-                            : `${proj.sourceCount ?? 0} 份素材 · ${proj.sliceCount} 条切片`
-                          : null;
+                <div
+                  role="listbox"
+                  aria-label={isEn ? 'Available projects' : '可用研究项目'}
+                  className="max-h-[220px] overflow-y-auto space-y-1"
+                >
+                  {projectItems.map((proj) => {
+                    const isCurrent = proj.id === resolvedProjectId;
+                    const countsLabel =
+                      typeof proj.sliceCount === 'number'
+                        ? isEn
+                          ? `${proj.sourceCount ?? 0} sources · ${proj.sliceCount} slices`
+                          : `${proj.sourceCount ?? 0} 份素材 · ${proj.sliceCount} 条切片`
+                        : null;
 
-                      return (
-                        <div
-                          key={proj.id}
-                          className="flex items-center gap-1 min-w-0"
+                    return (
+                      <div
+                        key={proj.id}
+                        className="flex items-center gap-1 min-w-0"
+                      >
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={isCurrent}
+                          data-testid={`project-item-${proj.id}`}
+                          disabled={projectBusy}
+                          onClick={() => {
+                            void onSelectProject?.(proj.id);
+                            setMenuOpen(false);
+                          }}
+                          className={`flex-1 min-w-0 rounded-[6px] px-2.5 py-2 text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                            isCurrent
+                              ? 'bg-[#EBF1F5] border border-[#C5D5E0] text-[#1D2530]'
+                              : 'border border-transparent hover:bg-[#E6E2D9]/65'
+                          }`}
                         >
+                          <div className="min-w-0">
+                            <p
+                              className={`text-[13px] truncate ${
+                                isCurrent ? 'font-semibold' : 'font-medium'
+                              } text-[#1D2530]`}
+                            >
+                              {proj.title}
+                            </p>
+                            {countsLabel && (
+                              <p className="text-[11.5px] font-mono text-[#525A66] tabular-nums">
+                                {countsLabel}
+                              </p>
+                            )}
+                          </div>
+                          {isCurrent && (
+                            <Check
+                              className="w-3.5 h-3.5 text-[#2C5877] shrink-0"
+                              aria-hidden="true"
+                            />
+                          )}
+                        </button>
+
+                        {canDeleteProjects && (
                           <button
                             type="button"
-                            role="option"
-                            aria-selected={isCurrent}
-                            data-testid={`project-item-${proj.id}`}
+                            data-testid={`project-delete-${proj.id}`}
+                            aria-label={
+                              isEn
+                                ? `Delete project ${proj.title}`
+                                : `删除项目 ${proj.title}`
+                            }
                             disabled={projectBusy}
-                            onClick={() => {
-                              void onSelectProject?.(proj.id);
-                              setMenuOpen(false);
-                            }}
-                            className={`flex-1 min-w-0 rounded-[6px] px-2.5 py-2 text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                              isCurrent
-                                ? 'bg-[#EBF1F5] border border-[#C5D5E0] text-[#1D2530]'
-                                : 'border border-transparent hover:bg-[#E6E2D9]/65'
-                            }`}
+                            onClick={() => void onDeleteProject?.(proj.id)}
+                            className="h-8 w-8 rounded-[6px] inline-flex items-center justify-center text-[#525A66] hover:text-[#A63446] hover:bg-[#FAECEE] transition-colors shrink-0 cursor-pointer"
                           >
-                            <div className="min-w-0">
-                              <p
-                                className={`text-[13px] truncate ${
-                                  isCurrent ? 'font-semibold' : 'font-medium'
-                                } text-[#1D2530]`}
-                              >
-                                {proj.title}
-                              </p>
-                              {countsLabel && (
-                                <p className="text-[11.5px] font-mono text-[#525A66] tabular-nums">
-                                  {countsLabel}
-                                </p>
-                              )}
-                            </div>
-                            {isCurrent && (
-                              <Check
-                                className="w-3.5 h-3.5 text-[#2C5877] shrink-0"
-                                aria-hidden="true"
-                              />
-                            )}
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
-
-                          {canDeleteProjects && (
-                            <button
-                              type="button"
-                              data-testid={`project-delete-${proj.id}`}
-                              aria-label={
-                                isEn
-                                  ? `Delete project ${proj.title}`
-                                  : `删除项目 ${proj.title}`
-                              }
-                              disabled={projectBusy}
-                              onClick={() => void onDeleteProject?.(proj.id)}
-                              className="h-8 w-8 rounded-[6px] inline-flex items-center justify-center text-[#525A66] hover:text-[#A63446] hover:bg-[#FAECEE] transition-colors shrink-0 cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  <form
-                    onSubmit={(e) => void handleCreateProjectSubmit(e)}
-                    className="pt-2 border-t border-[#E3DED4] flex items-center gap-1.5"
-                  >
-                    <input
-                      type="text"
-                      value={newTitle}
-                      onChange={(e) => setNewTitle(e.target.value)}
-                      placeholder={isEn ? 'New blank project…' : '新建空白项目…'}
-                      aria-label={isEn ? 'New project title' : '新建项目标题'}
-                      data-testid="new-project-input"
-                      className="flex-1 min-w-0 h-8 rounded-[6px] border border-[#D5CFC3] bg-[#FBFAF7] px-2.5 text-[13px] text-[#1D2530]"
-                    />
-                    <button
-                      type="submit"
-                      disabled={!newTitle.trim() || projectBusy}
-                      data-testid="create-project-btn"
-                      className="lg-btn-primary h-8 px-3 rounded-[6px] disabled:opacity-40 text-[12.5px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>{isEn ? 'Create' : '新建'}</span>
-                    </button>
-                  </form>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
-              )}
-            </div>
+
+                <form
+                  onSubmit={(e) => void handleCreateProjectSubmit(e)}
+                  className="pt-2 border-t border-[#E3DED4] flex items-center gap-1.5"
+                >
+                  <input
+                    type="text"
+                    value={newTitle}
+                    onChange={(e) => setNewTitle(e.target.value)}
+                    placeholder={isEn ? 'New blank project…' : '新建空白项目…'}
+                    aria-label={isEn ? 'New project title' : '新建项目标题'}
+                    data-testid="new-project-input"
+                    className="flex-1 min-w-0 h-8 rounded-[6px] border border-[#D5CFC3] bg-[#FBFAF7] px-2.5 text-[13px] text-[#1D2530]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!newTitle.trim() || projectBusy}
+                    data-testid="create-project-btn"
+                    className="lg-btn-primary h-8 px-3 rounded-[6px] disabled:opacity-40 text-[12.5px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{isEn ? 'Create' : '新建'}</span>
+                  </button>
+                </form>
+              </div>
+            )}
           </div>
 
           {/* Center: Exact 3 Investigation Stage Tabs with solid bottom active underline */}
           <nav
             role="tablist"
             aria-label={isEn ? 'Investigation stages' : '研究阶段导航'}
-            className="hidden md:inline-flex items-stretch h-full gap-1"
+            className="hidden md:inline-flex items-stretch h-full gap-0.5 xl:gap-1 shrink-0"
           >
             {stages.map((item, idx) => {
               const active = stage === item.id;
@@ -492,7 +492,7 @@ export function TopNav({
                   tabIndex={active ? 0 : -1}
                   onClick={() => onSelectStage(item.id)}
                   onKeyDown={(e) => handleKeyDown(e, idx)}
-                  className={`relative px-3.5 h-full inline-flex items-center gap-1.5 text-[13.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
+                  className={`relative px-2.5 xl:px-3.5 h-full inline-flex items-center gap-1.5 text-[13px] xl:text-[13.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
                     active
                       ? 'border-[#2C5877] text-[#1D2530] font-semibold'
                       : 'border-transparent text-[#525A66] hover:text-[#1D2530] font-medium'
@@ -512,7 +512,7 @@ export function TopNav({
           </nav>
 
           {/* Right: Host CLI Harness & Parser Status + Import / Export + Language + Sidekick Dock Toggle */}
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 xl:gap-2 shrink-0">
             {(onOpenPluginConnect || onOpenModelSetup) && (
               <button
                 type="button"
@@ -520,7 +520,7 @@ export function TopNav({
                 aria-label={engineBadge.title}
                 title={engineBadge.title}
                 onClick={onOpenPluginConnect ?? onOpenModelSetup}
-                className="lg-btn h-[32px] px-2.5 rounded-[6px] text-[#1D2530] text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer max-w-[168px]"
+                className="lg-btn h-[32px] px-2 xl:px-2.5 rounded-[6px] text-[#1D2530] text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer max-w-[120px] xl:max-w-[168px]"
               >
                 <span
                   aria-hidden="true"
@@ -541,7 +541,7 @@ export function TopNav({
             <button
               type="button"
               onClick={onOpenAddSource}
-              className="lg-btn-primary h-[32px] px-3 rounded-[6px] text-[12.5px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              className="lg-btn-primary h-[32px] px-2.5 xl:px-3 rounded-[6px] text-[12.5px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" aria-hidden="true" />
               <span>{isEn ? 'Add Source' : '导入素材'}</span>
@@ -553,7 +553,7 @@ export function TopNav({
               aria-label={isEn ? 'Export project' : '导出项目'}
               title={isEn ? 'Export project backup JSON' : '导出项目数据 JSON'}
               onClick={() => void handleExportActiveProject()}
-              className="lg-btn h-[32px] px-2.5 rounded-[6px] text-[#1D2530] text-[12.5px] font-medium hidden lg:inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              className="lg-btn h-[32px] px-2 xl:px-2.5 rounded-[6px] text-[#1D2530] text-[12.5px] font-medium hidden lg:inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5 text-[#525A66]" aria-hidden="true" />
               <span>{isEn ? 'Export' : '导出'}</span>

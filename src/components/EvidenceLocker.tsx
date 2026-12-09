@@ -1,11 +1,16 @@
 import { PanelLeftClose, PanelLeftOpen, RefreshCw } from 'lucide-react';
 import {
+  SHORT_SOURCE_NAMES,
   type DataSlice,
   type ProjectSource,
   type SourceModality,
 } from '../domain/data';
 import { resolveSourceParserProvenance } from '../domain/curationHelpers';
-import { formatShortSourceNameForLocale, useLocale } from '../domain/i18n';
+import {
+  SHORT_SOURCE_NAMES_EN,
+  formatShortSourceNameForLocale,
+  useLocale,
+} from '../domain/i18n';
 import { ModalityVisualIcon } from './ModalityVisualIcon';
 
 interface EvidenceLockerProps {
@@ -140,11 +145,10 @@ export function EvidenceLocker({
                 resolveSourceParserProvenance(src.id, slices),
                 isEn,
               );
-              const displayTitle = formatShortSourceNameForLocale(
-                src.id,
-                locale,
-                src.title,
-              );
+              const presetShortName = isEn
+                ? SHORT_SOURCE_NAMES_EN[src.id]
+                : SHORT_SOURCE_NAMES[src.id];
+              const displayTitle = presetShortName ?? src.title;
 
               return (
                 <li key={src.id} className="group flex items-start gap-1">

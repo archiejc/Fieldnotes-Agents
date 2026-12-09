@@ -51,12 +51,15 @@ import {
 } from '../../lib/designTokens';
 import {
   AcademicMarkdownTable,
+  AcademicProse,
   FormulaBlock,
   parseMarkdownTable,
   renderLatexToHtml,
   splitMathSegments,
+  type GraphRefLookupItem,
 } from '../AcademicContent';
 import { AgentRail } from '../AgentRail';
+import { EvidenceLocker } from '../EvidenceLocker';
 import { GraphStudioStage } from '../GraphStudioStage';
 import { OntologyStage } from '../OntologyStage';
 import { SourcesStage } from '../SourcesStage';
@@ -110,7 +113,7 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
       assert.equal(isForbiddenPurpleOklch('#5e5ce6'), true);
     });
 
-    it('enforces zero backdrop-filter blur, zero colored gradients, and zero purple hexes in src/index.css', () => {
+    it('enforces zero backdrop-filter blur, zero colored gradients, zero purple hexes in src/index.css, and inline SVG favicon in index.html', () => {
       const cssPath = path.resolve(process.cwd(), 'src/index.css');
       const css = fs.readFileSync(cssPath, 'utf8');
 
@@ -126,11 +129,15 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
           `Purple hex ${hex} found in src/index.css`,
         );
       }
+
+      const indexHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+      assert.match(indexHtml, /rel="icon"[\s\S]*data:image\/svg\+xml/);
+      assert.match(indexHtml, /rel="shortcut icon"[\s\S]*data:image\/svg\+xml/);
     });
   });
 
   describe('Suite B — Solid TopNav & Collapsible Fixed Right Sidekick Dock', () => {
-    it('renders solid TopNav with exact 3 tabs, CLI/parser badge, Dock toggle, and zero settings gear clutter', () => {
+    it('renders solid TopNav with non-overlapping 1024px/1440px responsive constraints, exact 3 tabs, Dock toggle, and zero settings gear clutter', () => {
       for (const render of [renderZh, renderEn]) {
         const html = render(
           React.createElement(TopNav, {
@@ -144,6 +151,11 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
         );
         assert.match(html, /class="[^"]*lg-header[^"]*"/);
         assert.match(html, /data-testid="project-switcher-trigger"/);
+        assert.match(html, /flex-1 min-w-0 overflow-hidden/);
+        assert.match(html, /max-w-\[136px\] lg:max-w-\[156px\] xl:max-w-\[230px\] min-w-0/);
+        assert.match(html, /role="tablist"[^>]*class="[^"]*shrink-0[^"]*"/);
+        assert.match(html, /px-2\.5 xl:px-3\.5/);
+        assert.match(html, /max-w-\[120px\] xl:max-w-\[168px\]/);
         assert.match(html, /data-testid="sidekick-dock-toggle"/);
         assert.equal((html.match(/id="desktop-stage-/g) ?? []).length, 3);
         assert.equal(
@@ -155,7 +167,7 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
       }
     });
 
-    it('renders AgentRail as collapsible right Dock with CLI Harness hot-switcher and zero bottom-floating bar', () => {
+    it('renders AgentRail as collapsible right Dock with wrapped quick actions & CLI hot-switcher (no overflow-x-auto clipping)', () => {
       const baseState = createInitialStudioState();
       const graph = deriveKnowledgeGraph(baseState, true);
 
@@ -177,7 +189,13 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
         }),
       );
       assert.match(expandedHtml, /data-testid="sidekick-right-dock"/);
-      assert.match(expandedHtml, /data-testid="sidekick-cli-harness-switcher"/);
+      assert.match(expandedHtml, /data-testid="sidekick-quick-actions"[^>]*class="[^"]*flex-wrap[^"]*"/);
+      assert.match(expandedHtml, /data-testid="sidekick-cli-harness-switcher"[^>]*class="[^"]*flex-wrap[^"]*"/);
+      assert.equal(
+        expandedHtml.includes('data-testid="sidekick-quick-actions" class="flex items-center gap-1.5 overflow-x-auto'),
+        false,
+      );
+      assert.equal(/no-scrollbar">.*dock-cli-switch-/s.test(expandedHtml), false);
       assert.match(expandedHtml, /data-testid="dock-cli-switch-agy"/);
       assert.match(expandedHtml, /data-testid="dock-cli-switch-codex"/);
       assert.match(expandedHtml, /id="sidekick-floating-input"/);
@@ -602,9 +620,45 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
       );
     });
 
-    it('parses report outline, versions, [SLC-*] citations, and renders Graph / Report / Split modes with zero approval buttons', () => {
+    it('parses report outline, deduplicates [v1][v2] versions, renders inline node/rel chips + LaTeX, collapses >5 aliases, and shows full non-preset paper titles', () => {
       const baseState = createInitialStudioState();
       const graph = deriveKnowledgeGraph(baseState, true);
+      const uuidNodeId = 'node-faeeb9-01a2-4b3c-8d9e-001122334455';
+      const uuidEdgeId = 'rel-faeeb9-9988-4777-a666-554433221100';
+      const richGraph: DerivedKnowledgeGraph = {
+        nodes: [
+          ...graph.nodes.map((n) =>
+            n.id === 'node-lamp-07'
+              ? {
+                  ...n,
+                  aliases: ['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7'],
+                }
+              : n,
+          ),
+          {
+            ...graph.nodes[0]!,
+            id: uuidNodeId,
+            name: 'Attention Bottleneck',
+            entityTypeName: 'Mechanism',
+          },
+        ],
+        edges: [
+          ...graph.edges,
+          {
+            ...graph.edges[0]!,
+            id: uuidEdgeId,
+            fromNodeId: uuidNodeId,
+            toNodeId: 'node-lamp-07',
+            fromName: 'Attention Bottleneck',
+            toName: '7号路灯',
+            relationLabel: 'constrains',
+            edgeNature: 'tension',
+            trustTier: 'high_stakes',
+            status: 'suggested',
+          },
+        ],
+      };
+
       const v1: GeneratedArtifact = {
         id: 'art-1',
         versionNo: 1,
@@ -616,9 +670,11 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
         groundedEdgeCount: 6,
         sections: [
           {
-            heading: 'Core Mechanism',
-            takeaway: 'Key finding with $E=mc^2$ and [SLC-01].',
-            body: 'Detailed evidence referencing [SLC-01] and [SLC-02].\n\n| Metric | Value |\n| --- | --- |\n| Precision | 0.92 |',
+            heading: `Core Mechanism (${uuidNodeId})`,
+            takeaway: 'Key finding with \\(E=mc^2\\), [SLC-01], and **node-faeeb9-01a2-4b3c-8d9e-001122334455**.',
+            body:
+              `Detailed evidence linking ${uuidNodeId} and \`${uuidEdgeId}\` plus unresolved node-unknown-999 and [SLC-02].\n` +
+              `\\[\nL = \\sum_{i=1}^n x_i\n\\]\n\n| Metric | Value |\n| --- | --- |\n| Precision | 0.92 |`,
             citedNodeIds: ['node-lamp-07'],
             citedEdgeIds: ['REL-05'],
           },
@@ -631,27 +687,95 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
         versionNo: 2,
         title: 'Cross-Paper Urban Synthesis (v2)',
       };
+      // Simulate synthetic fallback stub lacking id alongside real persisted v1 & v2
+      const syntheticV1Stub: GeneratedArtifact = {
+        ...v1,
+        id: undefined,
+        versionNo: 1,
+        title: 'Synthetic Local Framework (should be deduplicated)',
+      };
 
       const outline = parseReportOutline(v2);
       assert.equal(outline.length, 1);
-      assert.equal(outline[0]!.title, 'Core Mechanism');
 
-      const versions = getAvailableArtifactVersions(v2, [v1, v2]);
+      const versions = getAvailableArtifactVersions(syntheticV1Stub, [v1, v2]);
       assert.deepEqual(
-        versions.map((v) => v.versionNo),
-        [1, 2],
+        versions.map((v) => ({ id: v.id, versionNo: v.versionNo })),
+        [
+          { id: 'art-1', versionNo: 1 },
+          { id: 'art-2', versionNo: 2 },
+        ],
       );
 
-      assert.deepEqual(extractSliceCitationIds(v1.sections[0]!.body), ['SLC-01', 'SLC-02']);
+      assert.deepEqual(extractSliceCitationIds(v1.sections[0]!.body), ['SLC-02']);
       assert.match(buildSectionRefinementPrompt(v2.title, 0, 'Core Mechanism', 'zh'), /定向精修/);
+
+      // Direct AcademicProse verification: node-*/rel-* chips display human names & hide raw UUIDs while leaving unrecognized tokens untouched
+      const refsMap = new Map<string, GraphRefLookupItem>([
+        [
+          uuidNodeId,
+          {
+            id: uuidNodeId,
+            kind: 'node',
+            label: 'Attention Bottleneck',
+            tooltip: `Attention Bottleneck (Mechanism · ${uuidNodeId})`,
+          },
+        ],
+        [
+          uuidEdgeId,
+          {
+            id: uuidEdgeId,
+            kind: 'edge',
+            label: 'Attention Bottleneck → constrains → 7号路灯',
+            isTension: true,
+            tooltip: `Attention Bottleneck → constrains → 7号路灯 (${uuidEdgeId})`,
+          },
+        ],
+      ]);
+      const proseHtml = renderZh(
+        React.createElement(AcademicProse, {
+          content: v1.sections[0]!.body,
+          graphRefs: refsMap,
+          onClickGraphRef: noop,
+          onClickSliceCitation: noop,
+        }),
+      );
+      assert.match(proseHtml, new RegExp(`data-testid="report-node-citation-${uuidNodeId}"`));
+      assert.match(proseHtml, new RegExp(`data-testid="report-edge-citation-${uuidEdgeId}"`));
+      assert.match(proseHtml, />Attention Bottleneck</);
+      assert.match(proseHtml, />Attention Bottleneck → constrains → 7号路灯</);
+      assert.match(proseHtml, /node-unknown-999/);
+      assert.equal(proseHtml.includes('data-testid="report-node-citation-node-unknown-999"'), false);
+
+      // EvidenceLocker shows full long non-preset paper title with line-clamp-2 instead of 24-char pre-truncation
+      const longTitle =
+        'Scaling Laws for Autoregressive Long-Context Multimodal Reasoning Across Heterogeneous Scientific Corpora';
+      const lockerHtml = renderZh(
+        React.createElement(EvidenceLocker, {
+          sources: [
+            {
+              ...INITIAL_SOURCES[0]!,
+              id: 'SRC-LONG-ARXIV-01',
+              title: longTitle,
+            },
+          ],
+          slices: [],
+          sourceFilterId: null,
+          collapsed: false,
+          onSelectSourceFilter: noop,
+          onToggleCollapsed: noop,
+        }),
+      );
+      assert.match(lockerHtml, /line-clamp-2/);
+      assert.ok(lockerHtml.includes(longTitle), 'Non-preset long title must not be pre-truncated before line-clamp-2');
 
       for (const mode of ['graph', 'report', 'split'] as const) {
         const html = renderZh(
           React.createElement(GraphStudioStage, {
             projectId: CASE_04_PROJECT_ID,
-            artifact: v2,
+            artifact: syntheticV1Stub,
             artifactHistory: [v1, v2],
-            graph,
+            graph: richGraph,
             sources: baseState.sources,
             slices: baseState.slices,
             selectedItemId: 'node-lamp-07',
@@ -668,12 +792,20 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
         assert.match(html, /data-testid="stage03-mode-graph"/);
         assert.match(html, /data-testid="stage03-mode-report"/);
         assert.match(html, /data-testid="stage03-mode-split"/);
+        if (mode === 'graph') {
+          // Alias inspector shows first 5 aliases + "+2 更多别名" toggle
+          assert.match(html, /A1、A2、A3、A4、A5/);
+          assert.equal(html.includes('A5、A6'), false);
+          assert.match(html, /data-testid="inspector-aliases-toggle"[^>]*>\+2 更多别名</);
+        }
         if (mode !== 'graph') {
           assert.match(html, /data-testid="synthesis-report-workbench"/);
-          assert.match(html, /data-testid="report-version-v1"/);
-          assert.match(html, /data-testid="report-version-v2"/);
+          assert.equal((html.match(/data-testid="report-version-v1"/g) ?? []).length, 1);
+          assert.equal((html.match(/data-testid="report-version-v2"/g) ?? []).length, 1);
           assert.match(html, /data-testid="report-refine-section-0"/);
           assert.match(html, /data-testid="report-slice-citation-SLC-01"/);
+          assert.match(html, new RegExp(`data-testid="report-node-citation-${uuidNodeId}"`));
+          assert.match(html, new RegExp(`data-testid="report-edge-citation-${uuidEdgeId}"`));
           assert.match(html, /fn-academic-table/);
           assert.match(html, /katex/);
         }

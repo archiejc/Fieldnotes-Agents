@@ -758,6 +758,15 @@ export async function createApp(
     },
   );
 
+  // Lightweight favicon handler to prevent browser /favicon.ico 404 noise
+  const FAVICON_SVG =
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48" rx="8" fill="#2c5877"/><path d="M12 16L24 10L36 16L24 22Z" fill="#fbfaf7"/><path d="M12 24L24 30L36 24" fill="none" stroke="#e6e2d9" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 31L24 37L36 31" fill="none" stroke="#c5d5e0" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  app.get('/favicon.ico', (_req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.status(200).send(FAVICON_SVG);
+  });
+
   // 6. Frontend SPA serving (production static dist vs development Vite middlewareMode)
   try {
     if (resolvedMode === 'production') {
