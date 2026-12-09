@@ -85,6 +85,7 @@ export interface AgentRailProps {
   prefillDraft?: { id: number; text: string } | null;
   onOpenReportWorkbench?: () => void;
   onOpenModelSetup?: () => void;
+  onOpenPluginConnect?: () => void;
   onCloseModelSetup?: () => void;
   onModelStatusUpdated?: (next: ModelOnboardingStatus) => void;
   onRewriteArtifactSection?: (
@@ -939,6 +940,7 @@ export function AgentRail({
   prefillDraft = null,
   onOpenReportWorkbench,
   onOpenModelSetup,
+  onOpenPluginConnect,
   onCloseModelSetup,
   onModelStatusUpdated,
   onRewriteArtifactSection,
@@ -1343,6 +1345,7 @@ export function AgentRail({
                             modelStatus={modelStatus}
                             requiredSlot={setupRequiredSlot}
                             onStatusUpdated={onModelStatusUpdated}
+                            onOpenPluginConnect={onOpenPluginConnect}
                             onClose={onCloseModelSetup}
                           />
                         )}
@@ -1445,6 +1448,7 @@ export function AgentRail({
                       modelStatus={modelStatus}
                       requiredSlot={setupRequiredSlot}
                       onStatusUpdated={onModelStatusUpdated}
+                      onOpenPluginConnect={onOpenPluginConnect}
                       onClose={onCloseModelSetup}
                     />
                   )}

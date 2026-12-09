@@ -675,9 +675,10 @@ export default function App() {
       MODEL_SETUP_INTENT_RE.test(prompt);
 
     if (wantsModelSetup) {
-      setModelSetupOpen(false);
+      setPluginModalOpen(false);
       setSetupRequiredSlot(null);
-      setPluginModalOpen(true);
+      setModelSetupOpen(true);
+      setState((prev) => ({ ...prev, agentDrawerOpen: true }));
       return;
     }
 
@@ -1576,9 +1577,10 @@ export default function App() {
   };
 
   const handleOpenModelSetup = () => {
-    setModelSetupOpen(false);
+    setPluginModalOpen(false);
     setSetupRequiredSlot(null);
-    setPluginModalOpen(true);
+    setModelSetupOpen(true);
+    setState((prev) => ({ ...prev, agentDrawerOpen: true }));
   };
 
   const handleAgentAction = (act: AgentActionChip) => {
@@ -1850,7 +1852,7 @@ export default function App() {
         }
         modelStatus={modelStatus}
         onOpenModelSetup={handleOpenModelSetup}
-        onOpenPluginConnect={() => setPluginModalOpen(true)}
+        onOpenPluginConnect={handleOpenModelSetup}
         driveConnected={driveConnected}
         onOpenGoogleDrive={() => setDriveModalOpen(true)}
         onOpenAddSource={() =>
@@ -2027,6 +2029,7 @@ export default function App() {
             setState((prev) => ({ ...prev, stage: 'studio' }));
           }}
           onOpenModelSetup={handleOpenModelSetup}
+          onOpenPluginConnect={() => setPluginModalOpen(true)}
           onCloseModelSetup={() => {
             setModelSetupOpen(false);
             setSetupRequiredSlot(null);
@@ -2035,7 +2038,6 @@ export default function App() {
             setModelStatus(next);
             if (next.configured) {
               setSetupRequiredSlot(null);
-              setModelSetupOpen(false);
             }
           }}
           onRewriteArtifactSection={handleRewriteArtifactSection}

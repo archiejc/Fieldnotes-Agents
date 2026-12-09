@@ -170,6 +170,7 @@ export interface SidekickModelSetupCardProps {
   onUpsertProvider?: (req: UpsertProviderRequest) => Promise<ModelOnboardingStatus>;
   onUpdateBindings?: (req: UpdateBindingsRequest) => Promise<ModelOnboardingStatus>;
   onTestProvider?: (req: TestProviderRequest) => Promise<TestProviderResponse>;
+  onOpenPluginConnect?: () => void;
   onClose?: () => void;
 }
 
@@ -370,6 +371,7 @@ export function SidekickModelSetupCard({
   onUpsertProvider,
   onUpdateBindings,
   onTestProvider,
+  onOpenPluginConnect,
   onClose,
 }: SidekickModelSetupCardProps) {
   const { locale } = useLocale();
@@ -1010,23 +1012,35 @@ export function SidekickModelSetupCard({
           )}
         </div>
 
-        {onClose && (
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={isEn ? 'Close model setup card' : '关闭模型设置卡片'}
-            className="lg-btn min-h-[26px] px-2.5 rounded-full text-[11px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer"
-          >
-            <span>{isEn ? 'Close' : '关闭'}</span>
-            <X className="w-3 h-3" aria-hidden="true" />
-          </button>
-        )}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onOpenPluginConnect && (
+            <button
+              type="button"
+              data-testid="open-plugin-connect-link"
+              onClick={onOpenPluginConnect}
+              className="lg-btn min-h-[26px] px-2 rounded-full text-[10.5px] font-medium text-[var(--accent)] hover:underline inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <span>{isEn ? 'MCP / Plugins' : 'MCP / 插件'}</span>
+            </button>
+          )}
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={isEn ? 'Close model setup card' : '关闭模型设置卡片'}
+              className="lg-btn min-h-[26px] px-2.5 rounded-full text-[11px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer"
+            >
+              <span>{isEn ? 'Close' : '关闭'}</span>
+              <X className="w-3 h-3" aria-hidden="true" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Zero-API-Key Local Runtime Panel: Host CLI Harnesses + Local Document Parser + Local 768-d Embeddings */}
       <div
         data-testid="host-cli-harnesses-panel"
-        className="rounded-xl border border-[var(--border)] bg-[var(--surface-solid)]/65 p-3 space-y-2.5"
+        className="rounded-xl border border-[var(--border)] bg-[var(--surface-solid)]/65 p-3 space-y-2.5 min-w-0"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 min-w-0">
@@ -1052,7 +1066,7 @@ export function SidekickModelSetupCard({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+        <div className="grid grid-cols-1 gap-1.5">
           {cliHarnesses.map((harness) => {
             const isActive = activeCliHarnessId === harness.id;
             const isLocalDeploy = harness.id === 'pi';
@@ -1482,21 +1496,21 @@ export function SidekickModelSetupCard({
           </div>
         </div>
 
-        {/* API Key (Optional) + Timeout (s) */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          <div className="sm:col-span-2 space-y-1 min-w-0">
-            <div className="flex items-center justify-between gap-1.5">
+        {/* API Key (Optional) + Timeout (s) — stacked cleanly for 1024px narrow Sidekick Dock */}
+        <div className="space-y-2 min-w-0">
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
               <label
                 htmlFor="fn-local-deploy-api-key"
-                className="text-[11px] font-medium text-[var(--ink)]"
+                className="text-[11px] font-medium text-[var(--ink)] whitespace-nowrap"
               >
                 {isEn ? 'API Key (Optional)' : 'API Key（可选）'}
               </label>
               {localHasApiKey && (
-                <div className="inline-flex items-center gap-1.5">
+                <div className="inline-flex items-center gap-1.5 shrink-0">
                   <span
                     data-testid="local-deploy-key-saved-badge"
-                    className="text-[10px] font-medium text-[#15803D]"
+                    className="text-[10px] font-medium text-[#15803D] whitespace-nowrap"
                   >
                     {isEn ? 'Saved' : '已安全保存'}
                   </span>
@@ -1505,7 +1519,7 @@ export function SidekickModelSetupCard({
                     data-testid="local-deploy-clear-key-btn"
                     disabled={busyAction !== null}
                     onClick={() => void handleClearLocalApiKey()}
-                    className="text-[10px] text-[#A63446] hover:underline cursor-pointer disabled:opacity-45"
+                    className="text-[10px] text-[#A63446] hover:underline cursor-pointer disabled:opacity-45 whitespace-nowrap"
                   >
                     {isEn ? 'Clear' : '清空密钥'}
                   </button>
@@ -1532,24 +1546,29 @@ export function SidekickModelSetupCard({
             />
           </div>
 
-          <div className="space-y-1 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
             <label
               htmlFor="fn-local-deploy-timeout"
-              className="text-[11px] font-medium text-[var(--ink)] block"
+              className="text-[11px] font-medium text-[var(--ink)] whitespace-nowrap"
             >
               {isEn ? 'Timeout (s)' : '超时时间（秒）'}
             </label>
-            <input
-              id="fn-local-deploy-timeout"
-              data-testid="local-deploy-timeout-input"
-              type="number"
-              min={5}
-              max={600}
-              step={1}
-              value={localTimeoutSec}
-              onChange={(e) => setLocalTimeoutSec(e.target.value)}
-              className="w-full h-8 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 font-mono text-[11.5px] text-[var(--ink)] min-w-0 focus:outline-none focus:border-[var(--accent)]"
-            />
+            <div className="inline-flex items-center gap-1.5 shrink-0">
+              <input
+                id="fn-local-deploy-timeout"
+                data-testid="local-deploy-timeout-input"
+                type="number"
+                min={5}
+                max={600}
+                step={1}
+                value={localTimeoutSec}
+                onChange={(e) => setLocalTimeoutSec(e.target.value)}
+                className="w-24 h-8 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 font-mono text-[11.5px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+              />
+              <span className="text-[10.5px] text-[var(--ink-muted)] whitespace-nowrap">
+                {isEn ? 'sec (5–600)' : '秒（5–600）'}
+              </span>
+            </div>
           </div>
         </div>
 

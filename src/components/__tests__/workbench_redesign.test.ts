@@ -270,6 +270,47 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
       assert.match(okDiag.title, /Kapitsa · 已连通/);
       assert.match(okDiag.title, /2 个模型/);
 
+      // App.tsx entry points (handleOpenModelSetup, wantsModelSetup, TopNav onOpenPluginConnect) MUST open SidekickModelSetupCard
+      const appSource = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+      assert.match(
+        appSource,
+        /if\s*\(wantsModelSetup\)\s*\{[\s\S]*?setModelSetupOpen\(true\);[\s\S]*?agentDrawerOpen:\s*true/,
+        'wantsModelSetup must open SidekickModelSetupCard and expand Sidekick Dock',
+      );
+      assert.match(
+        appSource,
+        /const\s+handleOpenModelSetup\s*=\s*\(\)\s*=>\s*\{[\s\S]*?setModelSetupOpen\(true\);[\s\S]*?agentDrawerOpen:\s*true/,
+        'handleOpenModelSetup must open SidekickModelSetupCard and expand Sidekick Dock',
+      );
+      assert.match(
+        appSource,
+        /onOpenPluginConnect=\{handleOpenModelSetup\}/,
+        'TopNav engine badge must open SidekickModelSetupCard via handleOpenModelSetup',
+      );
+      // Saving inside SidekickModelSetupCard must NOT auto-close the card so user can immediately click Test Connection
+      const agentRailOnUpdateMatch = appSource.match(
+        /<AgentRail[\s\S]*?onModelStatusUpdated=\{\(next\)\s*=>\s*\{([\s\S]*?)\}\}/,
+      );
+      assert.ok(agentRailOnUpdateMatch, 'AgentRail onModelStatusUpdated handler must exist');
+      assert.equal(
+        /setModelSetupOpen\(false\)/.test(agentRailOnUpdateMatch[1] ?? ''),
+        false,
+        'AgentRail onModelStatusUpdated must NOT auto-close SidekickModelSetupCard after save',
+      );
+      // Narrow Sidekick Dock layout (1024px) must not crush API Key + Timeout into sm:grid-cols-3
+      assert.equal(
+        setupHtml.includes('grid-cols-1 sm:grid-cols-3 gap-2'),
+        false,
+        'Local Deploy API Key + Timeout must use non-cramped stack/row layout for 1024px narrow dock',
+      );
+      const setupWithPluginLinkHtml = renderZh(
+        React.createElement(SidekickModelSetupCard, {
+          modelStatus: null,
+          onOpenPluginConnect: noop,
+        }),
+      );
+      assert.match(setupWithPluginLinkHtml, /data-testid="open-plugin-connect-link"/);
+
       const collapsedHtml = renderZh(
         React.createElement(AgentRail, {
           projectId: CASE_04_PROJECT_ID,
