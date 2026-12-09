@@ -436,14 +436,17 @@ function normalizeStageInput(raw: unknown): StageId {
   if (raw === undefined || raw === null || raw === '') {
     return 'sources';
   }
-  if (raw === 'sources' || raw === 'ontology' || raw === 'studio') {
+  if (raw === 'sources' || raw === 'ontology' || raw === 'studio' || raw === 'synthesis') {
     return raw;
   }
   if (raw === 'graph') {
     return 'studio';
   }
+  if (raw === 'report') {
+    return 'synthesis';
+  }
   throw new SidekickValidationError(
-    `Invalid stage "${formatSafePrimitive(raw)}". Expected "sources", "ontology", or "studio".`,
+    `Invalid stage "${formatSafePrimitive(raw)}". Expected "sources", "ontology", "studio", or "synthesis".`,
   );
 }
 
@@ -4322,6 +4325,7 @@ export function createSidekickOrchestrator(
       blobStorage,
       modelRouter,
       projectId,
+      stage: request.stage,
       emitStep: (stepLabel: string) => emitStepProgress(stepLabel, skillName),
       emitTokenDelta: (delta: string) => safeEmit('token_delta', { delta }),
     });
@@ -5925,7 +5929,7 @@ export function createSidekickOrchestrator(
 
         const discussionUserPrompt = [
           `Project Title: ${initialWorkspace.projectTitle ?? initialWorkspace.caseDossierTitle}`,
-          `Active Stage: ${request.stage === 'sources' ? '01 Curate' : request.stage === 'ontology' ? '02 Ontology' : '03 Graph'}`,
+          `Active Stage: ${request.stage === 'sources' ? '01 Curate' : request.stage === 'ontology' ? '02 Ontology' : request.stage === 'synthesis' ? '04 Synthesis' : '03 Graph'}`,
           `Sources (${initialWorkspace.sources.length}):`,
           ...(initialWorkspace.sources.length > 0
             ? initialWorkspace.sources.map(
@@ -5992,7 +5996,7 @@ export function createSidekickOrchestrator(
 
       if (
         !request.explicitAction &&
-        request.stage === 'studio' &&
+        (request.stage === 'studio' || request.stage === 'synthesis') &&
         isStudioPlanDiscussionOverride(promptHead)
       ) {
         await runCoInvestigatorDiscussion();
@@ -6007,7 +6011,7 @@ export function createSidekickOrchestrator(
         (!request.explicitAction &&
           ((request.stage === 'studio' &&
             !isExplicitCurateScoperPrompt(promptHead)) ||
-            (request.stage === 'ontology' &&
+            ((request.stage === 'ontology' || request.stage === 'synthesis') &&
               (isEpistemicAuditPrompt(promptHead) ||
                 isDiagnosticOrInterrogativeGraphPrompt(promptHead)) &&
               !isExplicitCurateScoperPrompt(promptHead)) ||
@@ -6070,7 +6074,10 @@ export function createSidekickOrchestrator(
         return;
       }
 
-      if (request.stage === 'ontology' && !isCurationScoperPrompt(promptHead)) {
+      if (
+        (request.stage === 'ontology' || request.stage === 'synthesis') &&
+        !isCurationScoperPrompt(promptHead)
+      ) {
         await runCoInvestigatorDiscussion();
         return;
       }

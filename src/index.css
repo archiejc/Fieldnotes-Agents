@@ -54,6 +54,12 @@
   --s-5: 24px;
   --s-6: 32px;
   --s-7: 48px;
+
+  /* Unified Warm-Paper Scrollbar Tokens */
+  --sb-size: 6px;
+  --sb-track: transparent;
+  --sb-thumb: #cfc8ba;
+  --sb-thumb-hover: #b5ad9d;
 }
 
 @layer base {
@@ -98,6 +104,36 @@
   }
 }
 
+/* Unified Warm-Paper Scrollbar System across 01/02/03/04 & Sidekick Dock */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--sb-thumb) var(--sb-track);
+}
+
+*::-webkit-scrollbar {
+  width: var(--sb-size);
+  height: var(--sb-size);
+}
+
+*::-webkit-scrollbar-track {
+  background: var(--sb-track);
+  border-radius: 9999px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: var(--sb-thumb);
+  border-radius: 9999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: var(--sb-thumb-hover);
+}
+
+.fn-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--sb-thumb) var(--sb-track);
+}
+
 .no-scrollbar {
   scrollbar-width: none;
 }
@@ -125,6 +161,13 @@
   background-color: var(--surface-solid);
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
+}
+
+.fn-paper-card {
+  background-color: #fbfaf7;
+  border: 1px solid #e5dfd3;
+  border-radius: 16px;
+  box-shadow: 0 6px 24px rgba(29, 37, 48, 0.04);
 }
 
 .lg-track {
@@ -217,7 +260,7 @@
 }
 
 /* ============================================================================
-   Smooth Expand / Accordion Motion Primitives
+   Smooth Expand / Drill-Down / Facet Stack / Thinking Matrix Motion Primitives
    ============================================================================ */
 
 .fn-dock-shell {
@@ -256,6 +299,100 @@
 
 .fn-reveal {
   animation: fnReveal 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Video 1: Breadcrumb Drill-Down Blur/Opacity & Shared Title Arrival */
+@keyframes fnDrillTransition {
+  from {
+    opacity: 0;
+    filter: blur(4px);
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateY(0);
+  }
+}
+
+.fn-drill-stage {
+  animation: fnDrillTransition 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes fnBreadcrumbLeaf {
+  from {
+    opacity: 0;
+    filter: blur(3px);
+    transform: translateX(6px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateX(0);
+  }
+}
+
+.fn-breadcrumb-leaf {
+  animation: fnBreadcrumbLeaf 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Video 2: Focused Facet Stack Expand/Collapse */
+.fn-facet-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  filter: blur(3px);
+  pointer-events: none;
+  transition:
+    grid-template-rows 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.fn-facet-body[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  filter: blur(0);
+  pointer-events: auto;
+}
+
+.fn-facet-body-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* Video 3: Sidekick Thinking-Only Micro Matrix Ripple */
+.fn-matrix-grid {
+  display: grid;
+  background-color: #ddd7cb;
+  gap: 1px;
+  border: 1px solid #ddd7cb;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.fn-matrix-cell {
+  background-color: #fbfaf7;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+@keyframes fnMatrixRipple {
+  0%, 100% {
+    transform: scale(0.32);
+    opacity: 0.22;
+  }
+  50% {
+    transform: scale(1);
+    opacity: 0.94;
+  }
+}
+
+.fn-matrix-dot {
+  background-color: #2c5877;
+  border-radius: 1.5px;
+  animation: fnMatrixRipple 1.45s cubic-bezier(0.37, 0, 0.63, 1) infinite;
 }
 
 /* Academic Three-Line Table Styling (三线表) */
@@ -307,8 +444,17 @@
 @media (prefers-reduced-motion: reduce) {
   .fn-dock-shell,
   .fn-accordion,
-  .fn-reveal {
+  .fn-reveal,
+  .fn-drill-stage,
+  .fn-breadcrumb-leaf,
+  .fn-facet-body,
+  .fn-matrix-dot {
     transition: none !important;
     animation: none !important;
+    filter: none !important;
+  }
+  .fn-matrix-dot {
+    transform: scale(0.66);
+    opacity: 0.58;
   }
 }

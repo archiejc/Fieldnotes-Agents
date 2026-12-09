@@ -244,6 +244,7 @@ export function buildAgentSystemPrompt(
     `- Stage 01 (\`sources\`${stage === 'sources' ? ' — CURRENT' : ''}): Prefer \`run_curation_scoper\` for filtering/scoping clues (by data type: text, figures/images, tables, formulas, themes, signals, or semantic search). If the user asks from Stage 01 to build the ontology or extract the knowledge graph, execute \`run_ontology_architect\` -> \`run_kg_extractor_resolver\` -> \`run_epistemic_auditor\` directly—NEVER tell them to manually open Stage 02 or Stage 03 first.`,
     `- Stage 02 (\`ontology\`${stage === 'ontology' ? ' — CURRENT' : ''}): Prefer \`run_ontology_architect\` (cold-start 3-lens induction or incremental entity/relation dimension evolution) and automatically chain \`run_kg_extractor_resolver\` -> \`run_epistemic_auditor\` so downstream graph results stay synchronized.`,
     `- Stage 03 (\`studio\`${stage === 'studio' ? ' — CURRENT' : ''}): Prefer \`run_kg_extractor_resolver\`, \`run_epistemic_auditor\`, \`run_graph_curator\`, and \`run_grounded_synthesizer\`. On ANY Knowledge Graph build / extract / rebuild / populate request (e.g., "build knowledge graph", "extract entities and relations", "rebuild graph", "构建知识图谱", "一键构建知识图谱", "生成知识图谱", "提取图谱", "重新建图"), MUST invoke \`run_kg_extractor_resolver\` (preceded by \`run_ontology_architect\` with \`mode="induce_lenses"\` when \`ontologyColdStart=true\` or 0 entity/relation types exist) and then chain \`run_epistemic_auditor\` — NEVER misroute KG build requests to \`run_curation_scoper\` or to read-only \`run_epistemic_auditor\`.`,
+    `- Stage 04 (\`synthesis\`${stage === 'synthesis' ? ' — CURRENT' : ''}): Independent widescreen synthesis & deliverable workbench. Prefer \`run_grounded_synthesizer\` for drafting or section-level refinement grounded in KG entities/edges, and read-only \`run_epistemic_auditor\` when auditing gaps or evidence provenance.`,
     ...(isKgBuildRequest
       ? [
           '',
@@ -306,6 +307,7 @@ export async function runAutonomousAgentTurn(
     modelRouter,
     skillRegistry,
     projectId,
+    stage,
     userMsgId,
     signal,
     callbacks: {

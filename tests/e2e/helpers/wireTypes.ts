@@ -6,7 +6,7 @@
 
 export type SourceModality = 'document' | 'audio' | 'image' | 'video';
 export type SourcesSubPageId = 'curation' | SourceModality;
-export type StageId = 'sources' | 'ontology' | 'studio';
+export type StageId = 'sources' | 'ontology' | 'studio' | 'synthesis';
 export type VerificationStatus = 'verified' | 'suggested' | 'rejected';
 export type TrustTier = 'routine' | 'high_stakes';
 export type EdgeNature = 'observed' | 'tension' | 'hypothesis';
@@ -89,7 +89,7 @@ export const ALL_SOURCE_ANCHOR_KINDS: readonly SourceAnchorKind[] = [
   'video_keyframe',
 ] as const;
 
-export const ALL_STAGE_IDS: readonly StageId[] = ['sources', 'ontology', 'studio'] as const;
+export const ALL_STAGE_IDS: readonly StageId[] = ['sources', 'ontology', 'studio', 'synthesis'] as const;
 
 export const ALL_DELIVERABLE_KINDS: readonly DeliverableKind[] = [
   'framework',

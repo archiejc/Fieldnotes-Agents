@@ -27,7 +27,9 @@ export function getStageTab(page: Page, stage: StageId): Locator {
     case 'ontology':
       return header.getByRole('tab', { name: /02\s*Ontology|Ontology/i });
     case 'studio':
-      return header.getByRole('tab', { name: /03\s*Graph|Graph/i });
+      return header.getByRole('tab', { name: /03\s*Graph|Graph|知识图谱/i });
+    case 'synthesis':
+      return header.getByRole('tab', { name: /04\s*Synthesis|Synthesis|综合成果/i });
   }
 }
 

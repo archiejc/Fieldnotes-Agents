@@ -9,6 +9,9 @@ import {
   ENTITY_COLOR_STYLES,
   INITIAL_SLICES,
   INITIAL_SOURCES,
+  STAGES,
+  normalizeWorkspaceStage,
+  resolveLegacySynthesisViewState,
   type DataSlice,
   type GeneratedArtifact,
   type ProjectSource,
@@ -65,10 +68,12 @@ import {
   formatLocalDeployTestDiagnostic,
 } from '../SidekickModelSetupCard';
 import { AgentRail } from '../AgentRail';
+import { BreadcrumbDrillBar } from '../BreadcrumbDrillBar';
 import { EvidenceLocker } from '../EvidenceLocker';
 import { GraphStudioStage } from '../GraphStudioStage';
 import { OntologyStage } from '../OntologyStage';
 import { SourcesStage } from '../SourcesStage';
+import { SynthesisReportWorkbench } from '../SynthesisReportWorkbench';
 import { TopNav } from '../TopNav';
 
 const noop = () => {};
@@ -143,7 +148,7 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
   });
 
   describe('Suite B — Solid TopNav & Collapsible Fixed Right Sidekick Dock', () => {
-    it('renders solid TopNav with non-overlapping 1024px/1440px responsive constraints, exact 3 tabs, Dock toggle, and zero settings gear clutter', () => {
+    it('renders solid TopNav with non-overlapping 1024px/1440px responsive constraints, exact 4 peer stage tabs, Dock toggle, and zero settings gear clutter', () => {
       for (const render of [renderZh, renderEn]) {
         const html = render(
           React.createElement(TopNav, {
@@ -156,14 +161,20 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
           }),
         );
         assert.match(html, /class="[^"]*lg-header[^"]*"/);
+        assert.match(html, /flex-nowrap items-center justify-between/);
         assert.match(html, /data-testid="project-switcher-trigger"/);
         assert.match(html, /flex-1 min-w-0 overflow-hidden/);
-        assert.match(html, /max-w-\[136px\] lg:max-w-\[156px\] xl:max-w-\[230px\] min-w-0/);
+        assert.match(html, /max-w-\[116px\] lg:max-w-\[132px\] xl:max-w-\[220px\] min-w-0/);
         assert.match(html, /role="tablist"[^>]*class="[^"]*shrink-0[^"]*"/);
-        assert.match(html, /px-2\.5 xl:px-3\.5/);
-        assert.match(html, /max-w-\[120px\] xl:max-w-\[168px\]/);
+        assert.match(html, /px-2 lg:px-2\.5 xl:px-3\.5/);
+        assert.match(html, /max-w-\[96px\] xl:max-w-\[164px\]/);
         assert.match(html, /data-testid="sidekick-dock-toggle"/);
-        assert.equal((html.match(/id="desktop-stage-/g) ?? []).length, 3);
+        assert.equal((html.match(/id="desktop-stage-/g) ?? []).length, 4);
+        assert.match(html, /id="desktop-stage-sources"/);
+        assert.match(html, /id="desktop-stage-ontology"/);
+        assert.match(html, /id="desktop-stage-studio"/);
+        assert.match(html, /id="desktop-stage-synthesis"/);
+        assert.match(html, /grid-cols-4/);
         assert.equal(
           /settings|gear|lucide-settings|lucide-cog|lucide-sliders|设置齿轮|全局设置/i.test(
             html,
@@ -879,60 +890,328 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
       assert.match(lockerHtml, /line-clamp-2/);
       assert.ok(lockerHtml.includes(longTitle), 'Non-preset long title must not be pre-truncated before line-clamp-2');
 
-      for (const mode of ['graph', 'report', 'split'] as const) {
+      // Stage 03 Knowledge Graph: pure graph exploration (NO stage03-mode-{graph,report,split} switcher),
+      // Video 2 Focused Facet Stack (strictly 1 focused card open + 3 collapsed summary bars),
+      // 1-hop neighborhood focusRequest from Stage 04, and >5 aliases collapse.
+      const stage03Html = renderZh(
+        React.createElement(GraphStudioStage, {
+          projectId: CASE_04_PROJECT_ID,
+          artifact: syntheticV1Stub,
+          artifactHistory: [v1, v2],
+          graph: richGraph,
+          sources: baseState.sources,
+          slices: baseState.slices,
+          selectedItemId: 'node-lamp-07',
+          canvasFilter: null,
+          exportTitle: v2.title,
+          exportMarkdown: '# Report',
+          focusRequest: { seq: 1, nodeId: 'node-lamp-07', hops: 1 },
+          onSelectGraphItem: noop,
+          onChangeCanvasFilter: noop,
+          onInspectSlice: noop,
+        }),
+      );
+      assert.equal(stage03Html.includes('stage03-mode-graph'), false);
+      assert.equal(stage03Html.includes('stage03-mode-report'), false);
+      assert.equal(stage03Html.includes('stage03-mode-split'), false);
+      assert.match(stage03Html, /data-testid="graph-hop-focus-banner"/);
+      assert.match(stage03Html, /data-testid="focused-facet-stack"/);
+      assert.equal((stage03Html.match(/data-focused="true"/g) ?? []).length, 1);
+      assert.equal((stage03Html.match(/data-focused="false"/g) ?? []).length, 3);
+      assert.match(stage03Html, /data-testid="facet-card-overview"[^>]*data-focused="true"/);
+      assert.match(stage03Html, /data-testid="facet-card-relations"[^>]*data-focused="false"/);
+      assert.match(stage03Html, /data-testid="facet-card-aliases"[^>]*data-focused="false"/);
+      assert.match(stage03Html, /data-testid="facet-card-evidence"[^>]*data-focused="false"/);
+      // Alias facet shows first 5 aliases + "+2 更多别名" toggle
+      assert.match(stage03Html, /A1、A2、A3、A4、A5/);
+      assert.equal(stage03Html.includes('A5、A6'), false);
+      assert.match(stage03Html, /data-testid="inspector-aliases-toggle"[^>]*>\+2 更多别名</);
+
+      const graphBtnTexts = Array.from(stage03Html.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)).map(
+        (m) => m[1]!.replace(/<[^>]+>/g, ' ').trim(),
+      );
+      for (const text of graphBtnTexts) {
+        assert.equal(
+          /\b(approve|accept|reject|verify|dismiss|promote)\b|审批|批准|驳回|拒绝|采信/i.test(text),
+          false,
+          `Forbidden approval button label "${text}" found in Stage 03`,
+        );
+      }
+
+      // Stage 04 SynthesisReportWorkbench: deduplicated [v1][v2], fixed header left outline, 16px AcademicProse,
+      // inline node-*/rel-*/[SLC-*] provenance chips, optional sidebar graph preview, and Export Report CTA.
+      for (const graphPreviewOpen of [false, true]) {
         const html = renderZh(
-          React.createElement(GraphStudioStage, {
+          React.createElement(SynthesisReportWorkbench, {
             projectId: CASE_04_PROJECT_ID,
             artifact: syntheticV1Stub,
             artifactHistory: [v1, v2],
             graph: richGraph,
             sources: baseState.sources,
             slices: baseState.slices,
-            selectedItemId: 'node-lamp-07',
-            canvasFilter: null,
             exportTitle: v2.title,
             exportMarkdown: '# Report',
-            viewMode: mode,
-            onSelectGraphItem: noop,
-            onChangeCanvasFilter: noop,
+            defaultGraphPreviewOpen: graphPreviewOpen,
+            onTraceGraphItem: noop,
             onInspectSlice: noop,
             onRequestSectionRefinement: noop,
           }),
         );
-        assert.match(html, /data-testid="stage03-mode-graph"/);
-        assert.match(html, /data-testid="stage03-mode-report"/);
-        assert.match(html, /data-testid="stage03-mode-split"/);
-        if (mode === 'graph') {
-          // Alias inspector shows first 5 aliases + "+2 更多别名" toggle
-          assert.match(html, /A1、A2、A3、A4、A5/);
-          assert.equal(html.includes('A5、A6'), false);
-          assert.match(html, /data-testid="inspector-aliases-toggle"[^>]*>\+2 更多别名</);
-        }
-        if (mode !== 'graph') {
-          assert.match(html, /data-testid="synthesis-report-workbench"/);
-          assert.equal((html.match(/data-testid="report-version-v1"/g) ?? []).length, 1);
-          assert.equal((html.match(/data-testid="report-version-v2"/g) ?? []).length, 1);
-          assert.match(html, /data-testid="report-refine-section-0"/);
-          assert.match(html, /data-testid="report-slice-citation-SLC-01"/);
-          assert.match(html, new RegExp(`data-testid="report-node-citation-${uuidNodeId}"`));
-          assert.match(html, new RegExp(`data-testid="report-edge-citation-${uuidEdgeId}"`));
-          assert.match(html, /fn-academic-table/);
-          assert.match(html, /katex/);
-        }
-        // Zero approval buttons invariant across all 3 modes
-        const buttonTexts = Array.from(html.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)).map(
-          (m) => m[1]!.replace(/<[^>]+>/g, ' ').trim(),
+        assert.match(html, /data-testid="synthesis-report-workbench"/);
+        assert.match(html, /data-testid="synthesis-left-rail"/);
+        assert.match(html, /data-testid="synthesis-left-rail-header"/);
+        assert.match(html, /data-testid="synthesis-breadcrumb-bar"/);
+        assert.match(html, /data-testid="synthesis-graph-preview-toggle"/);
+        assert.match(html, /data-testid="synthesis-export-report-btn"/);
+        assert.equal((html.match(/data-testid="report-version-v1"/g) ?? []).length, 1);
+        assert.equal((html.match(/data-testid="report-version-v2"/g) ?? []).length, 1);
+        assert.match(html, /data-testid="report-refine-section-0"/);
+        assert.match(html, /data-testid="report-slice-citation-SLC-01"/);
+        assert.match(html, new RegExp(`data-testid="report-node-citation-${uuidNodeId}"`));
+        assert.match(html, new RegExp(`data-testid="report-edge-citation-${uuidEdgeId}"`));
+        assert.match(html, /text-\[16px\]/);
+        assert.match(html, /fn-academic-table/);
+        assert.match(html, /katex/);
+        assert.equal(
+          html.includes('data-testid="synthesis-graph-preview-panel"'),
+          graphPreviewOpen,
         );
-        for (const text of buttonTexts) {
-          assert.equal(
-            /\b(approve|accept|reject|verify|dismiss|promote)\b|审批|批准|驳回|拒绝|采信/i.test(
-              text,
-            ),
-            false,
-            `Forbidden approval button label "${text}" found in Stage 03 (${mode})`,
-          );
-        }
       }
     });
   });
+
+  describe('Suite F — #6 Workbench Motion, Breadcrumb Drill-Down, Thinking Matrix Ripple & Full-Height Rails', () => {
+    it('supports 4 primary stages in STAGES and 100% backward-compatible legacy activeStage normalization + Case #04 counts', () => {
+      assert.deepEqual(
+        STAGES.map((s) => s.id),
+        ['sources', 'ontology', 'studio', 'synthesis'],
+      );
+      assert.deepEqual(resolveLegacySynthesisViewState('sources'), {
+        stage: 'sources',
+        graphPreviewOpen: false,
+      });
+      assert.deepEqual(resolveLegacySynthesisViewState('ontology'), {
+        stage: 'ontology',
+        graphPreviewOpen: false,
+      });
+      assert.deepEqual(resolveLegacySynthesisViewState('studio'), {
+        stage: 'studio',
+        graphPreviewOpen: false,
+      });
+      assert.deepEqual(resolveLegacySynthesisViewState('synthesis'), {
+        stage: 'synthesis',
+        graphPreviewOpen: false,
+      });
+      assert.deepEqual(resolveLegacySynthesisViewState('report'), {
+        stage: 'synthesis',
+        graphPreviewOpen: false,
+      });
+      assert.deepEqual(resolveLegacySynthesisViewState('studio:split'), {
+        stage: 'synthesis',
+        graphPreviewOpen: true,
+      });
+      assert.deepEqual(
+        resolveLegacySynthesisViewState('studio', { stage03ViewMode: 'report' }),
+        { stage: 'synthesis', graphPreviewOpen: false },
+      );
+      assert.deepEqual(
+        resolveLegacySynthesisViewState('studio', { stage03ViewMode: 'split' }),
+        { stage: 'synthesis', graphPreviewOpen: true },
+      );
+      assert.equal(normalizeWorkspaceStage('unknown_legacy_stage'), 'sources');
+
+      // Case #04 Baseline Integrity: 5 sources / 11 slices / 7 nodes / 6 edges
+      const base = createInitialStudioState();
+      const graph = deriveKnowledgeGraph(base, true);
+      assert.equal(base.sources.length, 5);
+      assert.equal(base.slices.length, 11);
+      assert.equal(graph.nodes.length, 7);
+      assert.equal(graph.edges.length, 6);
+    });
+
+    it('renders BreadcrumbDrillBar shallow paths without ellipsis and collapses deep paths (>=4 levels) into ··· trigger', () => {
+      const shallowHtml = renderZh(
+        React.createElement(BreadcrumbDrillBar, {
+          stageStep: '01',
+          items: [
+            { id: 'root', label: '线索整理', onSelect: noop },
+            { id: 'src-01', label: '市政报修台账' },
+          ],
+        }),
+      );
+      assert.equal(shallowHtml.includes('data-testid="breadcrumb-ellipsis-trigger"'), false);
+      assert.match(shallowHtml, /fn-breadcrumb-leaf/);
+      assert.match(shallowHtml, /市政报修台账/);
+
+      const deepHtml = renderZh(
+        React.createElement(BreadcrumbDrillBar, {
+          stageStep: '01',
+          items: [
+            { id: 'root', label: '线索整理', onSelect: noop },
+            { id: 'src-01', label: '市政报修台账', onSelect: noop },
+            { id: 'cat-table', label: '表格', onSelect: noop },
+            { id: 'slc-01', label: '#WO-612 结单记录' },
+          ],
+        }),
+      );
+      assert.match(deepHtml, /data-testid="breadcrumb-ellipsis-trigger"/);
+      assert.match(deepHtml, />···<\/button>/);
+      assert.match(deepHtml, /#WO-612 结单记录/);
+      // Collapsed middle ancestors do not inline-clutter the top path
+      assert.equal(deepHtml.includes('市政报修台账'), false);
+    });
+
+    it('renders Video 1 single-layer fn-paper-card drill-down views in Stage 01 & Stage 02 with full-height fixed-header rails', () => {
+      const base = createInitialStudioState();
+      const graph = deriveKnowledgeGraph(base, true);
+
+      // Stage 01 Left Rail (lg:h-full, fixed shrink-0 header, scrollable flex-1 list)
+      const lockerHtml = renderZh(
+        React.createElement(EvidenceLocker, {
+          sources: base.sources,
+          slices: base.slices,
+          sourceFilterId: null,
+          collapsed: false,
+          onSelectSourceFilter: noop,
+          onToggleCollapsed: noop,
+        }),
+      );
+      assert.match(lockerHtml, /data-testid="sources-left-rail"[^>]*lg:h-full/);
+      assert.match(lockerHtml, /data-testid="sources-left-rail-header"[^>]*shrink-0/);
+      assert.match(lockerHtml, /data-testid="sources-left-rail-list"[^>]*flex-1 min-h-0 overflow-y-auto fn-scroll/);
+      assert.equal(lockerHtml.includes('self-start'), false);
+
+      // Stage 01 Right Drill Card (list mode & slice detail mode)
+      const listHtml = renderZh(
+        React.createElement(SourcesStage, {
+          projectId: CASE_04_PROJECT_ID,
+          sources: base.sources,
+          slices: base.slices,
+          highlightedSliceId: null,
+          sourceFilterId: null,
+          modalityFilter: null,
+          contentCategoryFilter: null,
+          signalFilterId: null,
+          activeSliceTheme: 'all',
+          onUpdateFilters: noop,
+          onResetFilters: noop,
+        }),
+      );
+      assert.match(listHtml, /fn-paper-card rounded-\[16px\]/);
+      assert.match(listHtml, /data-testid="sources-breadcrumb-bar"/);
+      assert.match(listHtml, /data-testid="slice-drill-row-SLC-01"/);
+      assert.match(listHtml, /data-testid="sources-card-footer"/);
+      assert.equal(listHtml.includes('data-testid="slice-distribution-chart"'), false);
+
+      const detailHtml = renderZh(
+        React.createElement(SourcesStage, {
+          projectId: CASE_04_PROJECT_ID,
+          sources: base.sources,
+          slices: base.slices,
+          highlightedSliceId: 'SLC-01',
+          sourceFilterId: 'SRC-01',
+          modalityFilter: null,
+          contentCategoryFilter: 'table',
+          signalFilterId: null,
+          activeSliceTheme: 'all',
+          onUpdateFilters: noop,
+          onResetFilters: noop,
+        }),
+      );
+      assert.match(detailHtml, /data-testid="slice-detail-back-btn"/);
+      assert.match(detailHtml, /data-testid="breadcrumb-ellipsis-trigger"/);
+
+      // Stage 02 Left Rail + Right Breadcrumb Drill Card
+      const ontoHtml = renderZh(
+        React.createElement(OntologyStage, {
+          coldStart: false,
+          activeLens: 'balanced',
+          activeSliceTheme: 'all',
+          focusedSliceCount: 11,
+          totalSliceCount: 11,
+          sources: base.sources,
+          slices: base.slices,
+          entityTypes: base.entityTypes,
+          relationTypes: base.relationTypes,
+          previewGraph: graph,
+          mentions: base.mentions,
+          relations: base.relations,
+          onApplyLens: noop,
+        }),
+      );
+      assert.match(ontoHtml, /data-testid="ontology-left-rail"[^>]*lg:h-full/);
+      assert.match(ontoHtml, /data-testid="ontology-left-rail-header"[^>]*shrink-0/);
+      assert.match(ontoHtml, /data-testid="ontology-drill-card"[^>]*fn-paper-card rounded-\[16px\]/);
+      assert.match(ontoHtml, /data-testid="ontology-breadcrumb-bar"/);
+      assert.match(ontoHtml, /data-testid="ontology-card-footer"/);
+    });
+
+    it('renders Video 3 thinking-only SidekickMatrixRipple ONLY during workingState and adapts prompts for 04 Synthesis', () => {
+      const base = createInitialStudioState();
+      const graph = deriveKnowledgeGraph(base, true);
+
+      // Idle / reading state -> ZERO matrix ripple
+      const idleHtml = renderZh(
+        React.createElement(AgentRail, {
+          projectId: CASE_04_PROJECT_ID,
+          stage: 'synthesis',
+          contextLabel: '04 综合成果 · v1',
+          messages: base.agentMessages,
+          graph,
+          open: true,
+          workingState: null,
+          recentPageUpdate: null,
+          onToggleOpen: noop,
+          onSendMessage: noop,
+          onTriggerAction: noop,
+          onTraceGraphItem: noop,
+          onTriggerGapAction: noop,
+        }),
+      );
+      assert.equal(idleHtml.includes('data-testid="sidekick-matrix-ripple"'), false);
+      assert.equal(idleHtml.includes('fn-matrix-grid'), false);
+      assert.match(idleHtml, /精修核心结论/);
+      assert.match(idleHtml, /审计引用溯源/);
+
+      // Thinking / streaming state -> shows warm-paper SidekickMatrixRipple inside working card
+      const thinkingHtml = renderZh(
+        React.createElement(AgentRail, {
+          projectId: CASE_04_PROJECT_ID,
+          stage: 'synthesis',
+          contextLabel: '04 综合成果 · v1',
+          messages: base.agentMessages,
+          graph,
+          open: true,
+          workingState: {
+            prompt: '请精修核心结论',
+            steps: ['读取图谱张力边', '对齐 [SLC-*] 原始切片'],
+            activeStepIdx: 1,
+            activeSkill: 'grounded-synthesizer',
+          },
+          recentPageUpdate: null,
+          onToggleOpen: noop,
+          onSendMessage: noop,
+          onTriggerAction: noop,
+          onTraceGraphItem: noop,
+          onTriggerGapAction: noop,
+        }),
+      );
+      assert.match(thinkingHtml, /data-testid="sidekick-working-card"/);
+      assert.match(thinkingHtml, /data-testid="sidekick-matrix-ripple"/);
+      assert.match(thinkingHtml, /fn-matrix-grid/);
+      assert.equal((thinkingHtml.match(/fn-matrix-dot/g) ?? []).length, 15);
+    });
+
+    it('defines unified warm-paper scrollbar CSS tokens and reduced-motion rules across all new motion classes', () => {
+      const css = fs.readFileSync(path.resolve(process.cwd(), 'src/index.css'), 'utf8');
+      assert.match(css, /--sb-size:\s*6px;/);
+      assert.match(css, /--sb-thumb:\s*#cfc8ba;/);
+      assert.match(css, /scrollbar-width:\s*thin;/);
+      assert.match(css, /\.fn-drill-stage/);
+      assert.match(css, /\.fn-facet-body\[data-open="true"\]/);
+      assert.match(css, /\.fn-matrix-grid/);
+      assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*?\.fn-drill-stage[\s\S]*?\.fn-facet-body[\s\S]*?\.fn-matrix-dot/);
+    });
+  });
 });
+

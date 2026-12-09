@@ -12,7 +12,7 @@ export const EvidenceGapActionSchema = z.object({
 });
 
 export const PageUpdateNoticeSchema = z.object({
-  stage: z.enum(['sources', 'ontology', 'studio']),
+  stage: z.enum(['sources', 'ontology', 'studio', 'synthesis']),
   summary: z.string(),
 });
 

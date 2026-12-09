@@ -38,7 +38,7 @@ export const OntologyArchitectInputSchema = z.object({
 export type OntologyArchitectInput = z.infer<typeof OntologyArchitectInputSchema>;
 
 export const PageUpdateNoticeSchema = z.object({
-  stage: z.enum(['sources', 'ontology', 'studio']),
+  stage: z.enum(['sources', 'ontology', 'studio', 'synthesis']),
   summary: z.string(),
 });
 

@@ -25,7 +25,7 @@ export const GroundedSynthesizerInputSchema = z.object({
 export type GroundedSynthesizerInput = z.infer<typeof GroundedSynthesizerInputSchema>;
 
 export const PageUpdateNoticeSchema = z.object({
-  stage: z.enum(['sources', 'ontology', 'studio']),
+  stage: z.enum(['sources', 'ontology', 'studio', 'synthesis']),
   summary: z.string(),
 });
 

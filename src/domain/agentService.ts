@@ -316,6 +316,27 @@ export const simulatedAgentService: FieldnotesAgentService = {
       };
     }
 
+    if (ctx.stage === 'synthesis') {
+      return {
+        id: 'nudge-synthesis-ready',
+        stage: 'synthesis',
+        tone: 'settled',
+        summary: `当前综合成果基于 ${ctx.verifiedGraph.nodes.length} 个实体与 ${ctx.fullGraph.edges.length} 条关联溯源。`,
+        primaryAction: {
+          id: 'nudge-act-draft-framework',
+          label: '更新研究框架',
+          actionType: 'generate_artifact',
+          payload: 'framework',
+        },
+        secondaryAction: {
+          id: 'nudge-act-back-graph',
+          label: '回到知识图谱 →',
+          actionType: 'goto_stage',
+          payload: 'studio',
+        },
+      };
+    }
+
     // stage === 'studio'
     if (pendingLeads.length > 0) {
       return {

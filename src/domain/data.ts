@@ -1,4 +1,4 @@
-export type StageId = 'sources' | 'ontology' | 'studio';
+export type StageId = 'sources' | 'ontology' | 'studio' | 'synthesis';
 export type SourcesSubPage = 'curation' | 'document' | 'audio' | 'image' | 'video';
 export type SourcesSubPageId = SourcesSubPage;
 export type SourceModality = 'document' | 'audio' | 'image' | 'video';
@@ -84,7 +84,92 @@ export const STAGES: ReadonlyArray<StageMeta> = [
     label: '知识图谱',
     tagline: '基于证据溯源探索实体关系网络与核心张力',
   },
+  {
+    id: 'synthesis',
+    step: '04',
+    label: '综合成果',
+    tagline: '撰写可逐句溯源的跨文献综合研究报告与研究框架',
+  },
 ];
+
+/**
+ * Backward-compatible stage & Stage-04 synthesis preview normalizer for legacy 3-stage
+ * archives, exported 6-paper JSON snapshots, and historical subview fields.
+ */
+export function resolveLegacySynthesisViewState(
+  rawStage: unknown,
+  uiState?: Record<string, unknown> | object | null,
+): { stage: StageId; graphPreviewOpen: boolean } {
+  const token =
+    typeof rawStage === 'string' ? rawStage.trim().toLowerCase() : '';
+
+  if (
+    token === 'sources' ||
+    token === 'curate' ||
+    token === 'curation' ||
+    token === '01'
+  ) {
+    return { stage: 'sources', graphPreviewOpen: false };
+  }
+  if (token === 'ontology' || token === 'lenses' || token === '02') {
+    return { stage: 'ontology', graphPreviewOpen: false };
+  }
+  if (
+    token === 'synthesis' ||
+    token === 'report' ||
+    token === 'deliverables' ||
+    token === 'deliverable' ||
+    token === 'artifacts' ||
+    token === 'artifact' ||
+    token === '04' ||
+    token === 'studio:report' ||
+    token === 'studio/report'
+  ) {
+    return { stage: 'synthesis', graphPreviewOpen: false };
+  }
+  if (
+    token === 'studio:split' ||
+    token === 'studio/split' ||
+    token === 'split'
+  ) {
+    return { stage: 'synthesis', graphPreviewOpen: true };
+  }
+  if (
+    token === 'studio' ||
+    token === 'graph' ||
+    token === 'kg' ||
+    token === '03'
+  ) {
+    const rec =
+      uiState && typeof uiState === 'object'
+        ? (uiState as Record<string, unknown>)
+        : null;
+    const legacySubviewRaw =
+      rec?.stage03ViewMode ??
+      rec?.studioViewMode ??
+      rec?.viewMode ??
+      rec?.studioSubView;
+    const legacySubview =
+      typeof legacySubviewRaw === 'string'
+        ? legacySubviewRaw.trim().toLowerCase()
+        : '';
+    if (legacySubview === 'report') {
+      return { stage: 'synthesis', graphPreviewOpen: false };
+    }
+    if (legacySubview === 'split') {
+      return { stage: 'synthesis', graphPreviewOpen: true };
+    }
+    return { stage: 'studio', graphPreviewOpen: false };
+  }
+  return { stage: 'sources', graphPreviewOpen: false };
+}
+
+export function normalizeWorkspaceStage(
+  rawStage: unknown,
+  uiState?: Record<string, unknown> | object | null,
+): StageId {
+  return resolveLegacySynthesisViewState(rawStage, uiState).stage;
+}
 
 export const CASE_DOSSIER_TITLE = '案例 #04 · 东巷夜间出行与照明审计';
 export const CASE_04_PROJECT_ID = 'case-04-east-alley';

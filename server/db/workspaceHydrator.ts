@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { and, asc, desc, eq, or, sql } from 'drizzle-orm';
 import {
   STAGED_PRESET_SOURCES,
+  normalizeWorkspaceStage,
   type AgentMessage,
   type ArtifactKind,
   type CanonicalNodeMeta,
@@ -982,6 +983,13 @@ function assembleStudioStateFromSnapshotRow(
     throw new ProjectNotFoundError(projectId);
   }
 
+  const rawUiState =
+    rawProject.ui_state_json &&
+    typeof rawProject.ui_state_json === 'object' &&
+    !Array.isArray(rawProject.ui_state_json)
+      ? rawProject.ui_state_json
+      : {};
+
   const project: RawProjectJson = {
     id: rawProject.id,
     title: rawProject.title,
@@ -989,17 +997,12 @@ function assembleStudioStateFromSnapshotRow(
     caseDossierTitle: rawProject.case_dossier_title,
     isCase04Seed: Boolean(rawProject.is_case04_seed),
     isActive: Boolean(rawProject.is_active),
-    activeStage: rawProject.active_stage,
+    activeStage: normalizeWorkspaceStage(rawProject.active_stage, rawUiState),
     activeLensId: rawProject.active_lens_id ?? null,
     ontologyColdStart: Boolean(rawProject.ontology_cold_start),
     schemaVersion: Number(rawProject.schema_version ?? 0),
     embeddingModelId: rawProject.embedding_model_id ?? null,
-    uiStateJson:
-      rawProject.ui_state_json &&
-      typeof rawProject.ui_state_json === 'object' &&
-      !Array.isArray(rawProject.ui_state_json)
-        ? rawProject.ui_state_json
-        : {},
+    uiStateJson: rawUiState,
   };
 
   const sourceRows = parseJsonValue<any[]>(snap.sources, []).map((s) => ({
@@ -1717,7 +1720,7 @@ async function buildProjectSummary(
     caseDossierTitle: project.caseDossierTitle,
     isCase04Seed: project.isCase04Seed,
     isActive: project.isActive,
-    activeStage: project.activeStage,
+    activeStage: normalizeWorkspaceStage(project.activeStage, project.uiStateJson),
     sourceCount: srcRows.length,
     sliceCount: slRows.length,
     nodeCount,
@@ -2031,7 +2034,7 @@ export async function exportProjectBundle(
       description: project.description,
       caseDossierTitle: project.caseDossierTitle,
       isCase04Seed: project.isCase04Seed,
-      activeStage: project.activeStage,
+      activeStage: normalizeWorkspaceStage(project.activeStage, project.uiStateJson),
       activeLensId: project.activeLensId,
       ontologyColdStart: project.ontologyColdStart,
       schemaVersion: project.schemaVersion,

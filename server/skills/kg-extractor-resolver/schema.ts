@@ -18,7 +18,7 @@ export const KgExtractorInputSchema = z.object({
 export type KgExtractorInput = z.infer<typeof KgExtractorInputSchema>;
 
 export const PageUpdateNoticeSchema = z.object({
-  stage: z.enum(['sources', 'ontology', 'studio']),
+  stage: z.enum(['sources', 'ontology', 'studio', 'synthesis']),
   summary: z.string(),
 });
 

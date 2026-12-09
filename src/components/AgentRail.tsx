@@ -160,6 +160,25 @@ const STAGE_PROMPTS: Record<
     },
     { label: '模型设置', prompt: '配置模型' },
   ],
+  synthesis: [
+    {
+      label: '精修核心结论',
+      prompt: '结合知识图谱张力与原文切片，精修综合报告的核心结论章节',
+    },
+    {
+      label: '审计引用溯源',
+      prompt: '审计当前综合报告每段论点是否具备充分的 [SLC-*] 证据切片支撑',
+    },
+    {
+      label: '生成时间线版本',
+      prompt: '基于当前知识图谱生成按时间顺序排列的事件时间线报告',
+    },
+    {
+      label: '检查证据缺口',
+      prompt: '当前综合报告还存在哪些未闭环的证据缺口？',
+    },
+    { label: '模型设置', prompt: '配置模型' },
+  ],
 };
 
 const CUSTOM_PROJECT_STAGE_PROMPTS: Record<
@@ -216,18 +235,39 @@ const CUSTOM_PROJECT_STAGE_PROMPTS: Record<
     },
     { label: '模型设置', prompt: '配置模型' },
   ],
+  synthesis: [
+    {
+      label: '精修核心结论',
+      prompt: '结合知识图谱张力与原文切片，精修综合报告的核心结论章节',
+    },
+    {
+      label: '审计引用溯源',
+      prompt: '审计当前综合报告每段论点是否具备充分的 [SLC-*] 证据切片支撑',
+    },
+    {
+      label: '生成时间线版本',
+      prompt: '基于当前知识图谱生成按时间顺序排列的事件时间线报告',
+    },
+    {
+      label: '检查证据缺口',
+      prompt: '当前综合报告还存在哪些未闭环的证据缺口？',
+    },
+    { label: '模型设置', prompt: '配置模型' },
+  ],
 };
 
 const STAGE_PLACEHOLDER: Record<StageId, string> = {
   sources: '讨论研究方案、对比原始素材，或筛选并聚焦证据切片…',
   ontology: '讨论本体设计、归纳或切换研究透镜，或扩展实体类型…',
   studio: '讨论研究发现、治理实体关系、高亮张力，或起草研究简报…',
+  synthesis: '定向精修报告章节、核查 [SLC-*] 引用溯源，或改写研究框架…',
 };
 
 const STAGE_COMPACT_HINT: Record<StageId, string> = {
   sources: '向 Sidekick 提问…',
   ontology: '向 Sidekick 提问…',
   studio: '向 Sidekick 提问…',
+  synthesis: '向 Sidekick 提问…',
 };
 
 const STAGE_PROMPTS_EN: Record<
@@ -289,6 +329,25 @@ const STAGE_PROMPTS_EN: Record<
     },
     { label: 'Model Setup', prompt: 'Configure models' },
   ],
+  synthesis: [
+    {
+      label: 'Refine Core Findings',
+      prompt: 'Refine the core findings section with explicit graph tension and slice citations',
+    },
+    {
+      label: 'Audit Citations',
+      prompt: 'Audit every claim in the synthesis report for [SLC-*] evidence slice provenance',
+    },
+    {
+      label: 'Generate Timeline',
+      prompt: 'Generate a chronological synthesis timeline version from the graph',
+    },
+    {
+      label: 'Check Evidence Gaps',
+      prompt: 'What unclosed evidence gaps remain in the synthesis report?',
+    },
+    { label: 'Model Setup', prompt: 'Configure models' },
+  ],
 };
 
 const CUSTOM_PROJECT_STAGE_PROMPTS_EN: Record<
@@ -345,19 +404,67 @@ const CUSTOM_PROJECT_STAGE_PROMPTS_EN: Record<
     },
     { label: 'Model Setup', prompt: 'Configure models' },
   ],
+  synthesis: [
+    {
+      label: 'Refine Core Findings',
+      prompt: 'Refine the core findings section with explicit graph tension and slice citations',
+    },
+    {
+      label: 'Audit Citations',
+      prompt: 'Audit every claim in the synthesis report for [SLC-*] evidence slice provenance',
+    },
+    {
+      label: 'Generate Timeline',
+      prompt: 'Generate a chronological synthesis timeline version from the graph',
+    },
+    {
+      label: 'Check Evidence Gaps',
+      prompt: 'What unclosed evidence gaps remain in the synthesis report?',
+    },
+    { label: 'Model Setup', prompt: 'Configure models' },
+  ],
 };
 
 const STAGE_PLACEHOLDER_EN: Record<StageId, string> = {
   sources: 'Discuss study plans, compare raw sources, or filter evidence slices…',
   ontology: 'Discuss ontology schemas, induce or switch lenses, or add entity types…',
   studio: 'Explore findings, govern relations, highlight tensions, or draft a brief…',
+  synthesis: 'Refine report sections, audit [SLC-*] citations, or rewrite the synthesis…',
 };
 
 const STAGE_COMPACT_HINT_EN: Record<StageId, string> = {
   sources: 'Ask Sidekick…',
   ontology: 'Ask Sidekick…',
   studio: 'Ask Sidekick…',
+  synthesis: 'Ask Sidekick…',
 };
+
+/**
+ * Video 3 Right Card Miniature: Thinking-Only Warm-Paper Matrix Ripple.
+ * Rendered ONLY when `workingState !== null`; never displayed during idle or empty states.
+ */
+function SidekickMatrixRipple() {
+  return (
+    <div
+      data-testid="sidekick-matrix-ripple"
+      aria-hidden="true"
+      className="fn-matrix-grid grid-cols-5 w-[64px] h-[38px] shrink-0"
+    >
+      {Array.from({ length: 15 }, (_, idx) => {
+        const row = Math.floor(idx / 5);
+        const col = idx % 5;
+        return (
+          <div key={idx} className="fn-matrix-cell">
+            <span
+              className="fn-matrix-dot w-[5px] h-[5px]"
+              style={{ animationDelay: `${(row + col) * 110}ms` }}
+            />
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 function buildArtifactFallbackMarkdown(artifact: GeneratedArtifact): string {
   if (artifact.markdownContent && artifact.markdownContent.trim().length > 0) {
@@ -1307,7 +1414,7 @@ export function AgentRail({
               <div className="fn-accordion-inner flex-1 min-h-0 flex flex-col">
                 <div
                   ref={scrollRef}
-                  className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3 space-y-2.5"
+                  className="flex-1 min-h-0 overflow-y-auto fn-scroll px-3.5 py-3 space-y-2.5"
                 >
                   {messages.map((msg, idx) => {
                     const renderSetupHere =
@@ -1465,21 +1572,28 @@ export function AgentRail({
                         role="status"
                         aria-live="polite"
                         data-testid="sidekick-working-card"
-                        className="rounded-[8px] px-3 py-2.5 bg-[#FBFAF7] border border-[#D5CFC3] space-y-2"
+                        className="rounded-[12px] px-3 py-2.5 bg-[#FBFAF7] border border-[#E5DFD3] space-y-2.5"
                       >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 text-[12px] font-semibold text-[#2C5877]">
-                            <Loader2
-                              className="w-3.5 h-3.5 animate-spin shrink-0"
-                              aria-hidden="true"
-                            />
-                            <span>
-                              {isEn ? 'Updating workspace…' : '正在更新工作台…'}
-                            </span>
+                        <div className="flex items-center justify-between gap-2.5">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <SidekickMatrixRipple />
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[#2C5877]">
+                                <span>
+                                  {isEn
+                                    ? 'Sidekick reasoning…'
+                                    : '正在推理与更新工作台…'}
+                                </span>
+                              </div>
+                              <p className="text-[11.5px] text-[#6B665E] truncate">
+                                {workingState.steps[workingState.activeStepIdx] ??
+                                  (isEn ? 'Analyzing context…' : '正在解析上下文…')}
+                              </p>
+                            </div>
                           </div>
 
                           {workingState.activeSkill && (
-                            <span className="px-2 py-0.5 rounded-[4px] bg-[#E6E2D9] font-mono text-[11px] text-[#525A66] max-w-[180px] truncate">
+                            <span className="px-2 py-0.5 rounded-[5px] bg-[#F3F1EC] border border-[#E5DFD3] font-mono text-[10.5px] text-[#525A66] max-w-[130px] truncate shrink-0">
                               {workingState.activeSkill}
                             </span>
                           )}
@@ -1499,7 +1613,7 @@ export function AgentRail({
                           </div>
                         )}
 
-                        <div className="space-y-1 pl-4">
+                        <div className="space-y-1 pl-1">
                           {workingState.steps.map((step, idx) => {
                             const done = idx < workingState.activeStepIdx;
                             const active = idx === workingState.activeStepIdx;

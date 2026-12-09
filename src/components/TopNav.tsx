@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  BookOpen,
   Check,
   ChevronDown,
   Download,
@@ -52,6 +53,7 @@ const STAGE_ICONS: Record<StageId, React.ComponentType<{ className?: string }>> 
   sources: FolderOpen,
   ontology: Shapes,
   studio: Network,
+  synthesis: BookOpen,
 };
 
 function formatTopNavEngineBadge(
@@ -275,7 +277,7 @@ export function TopNav({
   return (
     <>
       <header className="sticky top-0 z-30 lg-header bg-[#FBFAF7] border-b border-[#D5CFC3]">
-        <div className="w-full px-3.5 md:px-4 xl:px-6 h-[56px] flex items-center justify-between gap-2 lg:gap-3 xl:gap-6">
+        <div className="w-full px-3 lg:px-3.5 xl:px-6 h-[56px] flex flex-nowrap items-center justify-between gap-2 xl:gap-5">
           {/* Left: Wordmark + Project Switcher */}
           <div ref={menuContainerRef} className="relative flex items-center flex-1 min-w-0">
             <div className="flex items-center gap-2 xl:gap-2.5 flex-1 min-w-0 overflow-hidden">
@@ -285,7 +287,7 @@ export function TopNav({
                   e.preventDefault();
                   onSelectStage('sources');
                 }}
-                className="text-[17px] font-semibold tracking-[-0.03em] text-[#1D2530] whitespace-nowrap shrink-0"
+                className="text-[16.5px] xl:text-[17px] font-semibold tracking-[-0.03em] text-[#1D2530] whitespace-nowrap shrink-0"
               >
                 FieldNotes
               </a>
@@ -307,7 +309,7 @@ export function TopNav({
                 }
                 title={resolvedProjectTitle}
                 onClick={() => setMenuOpen((prev) => !prev)}
-                className="lg-btn h-[32px] px-2.5 rounded-[6px] inline-flex items-center gap-1.5 text-[13px] font-medium text-[#1D2530] max-w-[136px] lg:max-w-[156px] xl:max-w-[230px] min-w-0 cursor-pointer"
+                className="lg-btn h-[32px] px-2 xl:px-2.5 rounded-[6px] inline-flex items-center gap-1.5 text-[12.5px] xl:text-[13px] font-medium text-[#1D2530] max-w-[116px] lg:max-w-[132px] xl:max-w-[220px] min-w-0 cursor-pointer"
               >
                 <span
                   aria-hidden="true"
@@ -328,7 +330,7 @@ export function TopNav({
                 role="dialog"
                 aria-label={isEn ? 'Project switcher' : '研究项目切换'}
                 data-testid="project-switcher-menu"
-                className="absolute left-0 top-[calc(100%+8px)] z-50 w-[min(352px,calc(100vw-2rem))] lg-card bg-[#FBFAF7] border border-[#D5CFC3] rounded-[8px] shadow-md p-3 space-y-2.5 fn-reveal"
+                className="absolute left-0 top-[calc(100%+8px)] z-50 w-[min(352px,calc(100vw-2rem))] lg-card bg-[#FBFAF7] border border-[#D5CFC3] rounded-[12px] shadow-md p-3 space-y-2.5 fn-reveal"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="lg-eyebrow">
@@ -377,7 +379,7 @@ export function TopNav({
                 <div
                   role="listbox"
                   aria-label={isEn ? 'Available projects' : '可用研究项目'}
-                  className="max-h-[220px] overflow-y-auto space-y-1"
+                  className="max-h-[220px] overflow-y-auto fn-scroll space-y-1"
                 >
                   {projectItems.map((proj) => {
                     const isCurrent = proj.id === resolvedProjectId;
@@ -403,10 +405,10 @@ export function TopNav({
                             void onSelectProject?.(proj.id);
                             setMenuOpen(false);
                           }}
-                          className={`flex-1 min-w-0 rounded-[6px] px-2.5 py-2 text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                          className={`flex-1 min-w-0 rounded-[8px] px-2.5 py-2 text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                             isCurrent
                               ? 'bg-[#EBF1F5] border border-[#C5D5E0] text-[#1D2530]'
-                              : 'border border-transparent hover:bg-[#E6E2D9]/65'
+                              : 'border border-transparent hover:bg-[#F3F1EC]'
                           }`}
                         >
                           <div className="min-w-0">
@@ -479,7 +481,7 @@ export function TopNav({
             )}
           </div>
 
-          {/* Center: Exact 3 Investigation Stage Tabs with solid bottom active underline */}
+          {/* Center: 4 Peer Primary Investigation Stage Tabs (single row across 1024px & 1440px) */}
           <nav
             role="tablist"
             aria-label={isEn ? 'Investigation stages' : '研究阶段导航'}
@@ -498,14 +500,14 @@ export function TopNav({
                   tabIndex={active ? 0 : -1}
                   onClick={() => onSelectStage(item.id)}
                   onKeyDown={(e) => handleKeyDown(e, idx)}
-                  className={`relative px-2.5 xl:px-3.5 h-full inline-flex items-center gap-1.5 text-[13px] xl:text-[13.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
+                  className={`relative px-2 lg:px-2.5 xl:px-3.5 h-full inline-flex items-center gap-1 xl:gap-1.5 text-[12.5px] xl:text-[13.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
                     active
                       ? 'border-[#2C5877] text-[#1D2530] font-semibold'
                       : 'border-transparent text-[#525A66] hover:text-[#1D2530] font-medium'
                   }`}
                 >
                   <span
-                    className={`font-mono text-[11.5px] tabular-nums ${
+                    className={`font-mono text-[11px] xl:text-[11.5px] tabular-nums ${
                       active ? 'text-[#2C5877] font-semibold' : 'text-[#525A66]/75'
                     }`}
                   >
@@ -518,7 +520,7 @@ export function TopNav({
           </nav>
 
           {/* Right: Host CLI Harness & Parser Status + Import / Export + Language + Sidekick Dock Toggle */}
-          <div className="flex items-center gap-1.5 xl:gap-2 shrink-0">
+          <div className="flex items-center gap-1 xl:gap-2 shrink-0">
             {(onOpenPluginConnect || onOpenModelSetup) && (
               <button
                 type="button"
@@ -526,7 +528,7 @@ export function TopNav({
                 aria-label={engineBadge.title}
                 title={engineBadge.title}
                 onClick={onOpenPluginConnect ?? onOpenModelSetup}
-                className="lg-btn h-[32px] px-2 xl:px-2.5 rounded-[6px] text-[#1D2530] text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer max-w-[120px] xl:max-w-[168px]"
+                className="lg-btn h-[32px] px-2 xl:px-2.5 rounded-[6px] text-[#1D2530] text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer max-w-[96px] xl:max-w-[164px]"
               >
                 <span
                   aria-hidden="true"
@@ -547,9 +549,9 @@ export function TopNav({
             <button
               type="button"
               onClick={onOpenAddSource}
-              className="lg-btn-primary h-[32px] px-2.5 xl:px-3 rounded-[6px] text-[12.5px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              className="lg-btn-primary h-[32px] px-2 lg:px-2.5 xl:px-3 rounded-[6px] text-[12px] xl:text-[12.5px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>{isEn ? 'Add Source' : '导入素材'}</span>
             </button>
 
@@ -562,7 +564,7 @@ export function TopNav({
               className="lg-btn h-[32px] px-2 xl:px-2.5 rounded-[6px] text-[#1D2530] text-[12.5px] font-medium hidden lg:inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5 text-[#525A66]" aria-hidden="true" />
-              <span>{isEn ? 'Export' : '导出'}</span>
+              <span className="hidden xl:inline">{isEn ? 'Export' : '导出'}</span>
             </button>
 
             <button
@@ -610,7 +612,7 @@ export function TopNav({
                       : '展开 Sidekick'
                 }
                 onClick={onToggleSidekickDock}
-                className={`h-[32px] px-2.5 rounded-[6px] border text-[12.5px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                className={`h-[32px] px-2 xl:px-2.5 rounded-[6px] border text-[12.5px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                   sidekickDockOpen
                     ? 'bg-[#EBF1F5] border-[#C5D5E0] text-[#2C5877]'
                     : 'lg-btn text-[#1D2530]'
@@ -628,7 +630,7 @@ export function TopNav({
         </div>
       </header>
 
-      {/* Mobile Bottom Solid Tab Bar */}
+      {/* Mobile Bottom Solid Tab Bar (4 Stages) */}
       <nav
         aria-label={isEn ? 'Mobile investigation stages' : '移动端研究阶段导航'}
         className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[#FBFAF7] border-t border-[#D5CFC3] pb-[env(safe-area-inset-bottom)]"
@@ -636,7 +638,7 @@ export function TopNav({
         <div
           role="tablist"
           aria-label={isEn ? 'Investigation stages' : '研究阶段导航'}
-          className="grid grid-cols-3 h-[54px]"
+          className="grid grid-cols-4 h-[54px]"
         >
           {stages.map((item) => {
             const Icon = STAGE_ICONS[item.id];

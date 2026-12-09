@@ -1127,7 +1127,7 @@ export async function runGroundedSynthesizer(
       strippedCitationCount,
       replyText: replyText.trim() || pageSummary,
       pageUpdate: {
-        stage: 'studio',
+        stage: ctx.stage === 'synthesis' ? 'synthesis' : 'studio',
         summary: pageSummary,
       },
       actions,

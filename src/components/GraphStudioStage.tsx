@@ -1,16 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BookOpen,
   Check,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
-  Columns2,
   Copy,
   Crosshair,
   Download,
   ExternalLink,
+  FileText,
   FolderSync,
-  Image as ImageIcon,
+  GitBranch,
+  Layers,
   Loader2,
   Maximize2,
   Network,
@@ -19,6 +20,7 @@ import {
   RefreshCw,
   RotateCcw,
   Sparkles,
+  Tag,
   X,
   ZoomIn,
   ZoomOut,
@@ -55,10 +57,16 @@ import type {
 import { downloadArtifactMarkdown } from '../api/client';
 import { useMediaSegmentPlayer } from '../hooks/useMediaSegmentPlayer';
 import { MODALITY_SEMANTIC_COLORS } from '../lib/designTokens';
-import { MODALITY_BAR_STYLE } from './SliceDistributionChart';
-import { SynthesisReportWorkbench } from './SynthesisReportWorkbench';
 
+/** Deprecated alias kept solely for external type compatibility; Stage 03 renders pure graph exploration. */
 export type Stage03ViewMode = 'graph' | 'report' | 'split';
+export type NodeFacetId = 'overview' | 'relations' | 'aliases' | 'evidence';
+
+export interface GraphFocusRequest {
+  seq: number;
+  nodeId: string;
+  hops: 1 | 2;
+}
 
 export interface GraphStudioStageProps {
   projectId?: string;
@@ -72,17 +80,10 @@ export interface GraphStudioStageProps {
   canvasFilter: GraphCanvasFilter | null;
   exportTitle: string;
   exportMarkdown: string;
-  viewMode?: Stage03ViewMode;
-  onChangeViewMode?: (mode: Stage03ViewMode) => void;
+  focusRequest?: GraphFocusRequest | null;
   onSelectGraphItem: (id: string) => void;
   onChangeCanvasFilter: (next: GraphCanvasFilter | null) => void;
   onInspectSlice?: (sliceId: string) => void;
-  onRequestSectionRefinement?: (
-    artifact: GeneratedArtifact,
-    sectionIndex: number,
-    sectionHeading: string,
-  ) => void;
-  onGenerateReport?: () => void;
   onOpenGoogleDrive?: () => void;
   onBuildKnowledgeGraph?: (mode?: 'full' | 'incremental') => void | Promise<void>;
   buildingGraph?: boolean;
@@ -262,8 +263,6 @@ function truncateLabel(text: string, maxChars: number): string {
 export function GraphStudioStage({
   projectId,
   activeArtifactId,
-  artifact = null,
-  artifactHistory = [],
   graph,
   sources,
   slices,
@@ -271,13 +270,10 @@ export function GraphStudioStage({
   canvasFilter,
   exportTitle,
   exportMarkdown,
-  viewMode,
-  onChangeViewMode,
+  focusRequest = null,
   onSelectGraphItem,
   onChangeCanvasFilter,
   onInspectSlice,
-  onRequestSectionRefinement,
-  onGenerateReport,
   onOpenGoogleDrive,
   onBuildKnowledgeGraph,
   buildingGraph = false,
@@ -286,12 +282,6 @@ export function GraphStudioStage({
 }: GraphStudioStageProps) {
   const { locale } = useLocale();
   const isEn = locale === 'en';
-  const [internalViewMode, setInternalViewMode] = useState<Stage03ViewMode>('graph');
-  const activeViewMode = viewMode ?? internalViewMode;
-  const setViewMode = (next: Stage03ViewMode) => {
-    setInternalViewMode(next);
-    onChangeViewMode?.(next);
-  };
 
   // Large-graph scope: >30 nodes defaults to 'core' (hubs >=2 papers + tensions/hypotheses); <=30 defaults to 'full'
   const [scopeMode, setScopeMode] = useState<GraphScopeMode>(() =>
@@ -299,12 +289,17 @@ export function GraphStudioStage({
   );
   const [sourceFilterId, setSourceFilterId] = useState<string | null>(null);
   const [entityTypeFilterId, setEntityTypeFilterId] = useState<string | null>(null);
-  const [focusNodeId, setFocusNodeId] = useState<string | null>(null);
-  const [focusHops, setFocusHops] = useState<1 | 2>(1);
+  const [focusNodeId, setFocusNodeId] = useState<string | null>(
+    () => focusRequest?.nodeId ?? null,
+  );
+  const [focusHops, setFocusHops] = useState<1 | 2>(
+    () => focusRequest?.hops ?? 1,
+  );
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [expandedEvidenceId, setExpandedEvidenceId] = useState<string | null>(null);
   const [aliasesExpanded, setAliasesExpanded] = useState(false);
+  const [activeFacet, setActiveFacet] = useState<NodeFacetId>('overview');
 
   // Interactive Zoom & Pan state
   const [zoom, setZoom] = useState(1);
@@ -323,7 +318,9 @@ export function GraphStudioStage({
     setScopeMode(getDefaultGraphScopeMode(graph.nodes.length));
     setZoom(1);
     setPan({ x: 0, y: 0 });
-    setFocusNodeId(null);
+    if (!focusRequest?.nodeId) {
+      setFocusNodeId(null);
+    }
   }, [projectId, graph.nodes.length > 30]);
 
   const sourceMap = useMemo(
@@ -501,7 +498,12 @@ export function GraphStudioStage({
       .slice(0, 48);
     const filename = `${slug || 'fieldnotes-synthesis'}.md`;
     if (projectId && activeArtifactId) {
-      void downloadArtifactMarkdown(projectId, activeArtifactId, filename);
+      void downloadArtifactMarkdown(
+        projectId,
+        activeArtifactId,
+        exportMarkdown,
+        filename,
+      );
       return;
     }
     if (typeof document !== 'undefined' && typeof Blob !== 'undefined') {
@@ -555,39 +557,20 @@ export function GraphStudioStage({
     dragRef.current.active = false;
   };
 
-  const handleReportTraceItem = (itemId: string) => {
-    onSelectGraphItem(itemId);
-    if (activeViewMode === 'report') {
-      setViewMode('split');
-    }
-    const matchedNode = graph.nodes.find((n) => n.id === itemId);
-    const matchedEdge = matchedNode
-      ? null
-      : graph.edges.find((e) => e.id === itemId) ?? null;
-
-    if (matchedNode) {
-      const inVisible = visibleNodes.some((n) => n.id === matchedNode.id);
-      if (!inVisible) {
-        setSourceFilterId(null);
-        setEntityTypeFilterId(null);
-        setFocusNodeId(matchedNode.id);
-        setFocusHops(1);
-        handleResetView();
-      }
-    } else if (matchedEdge) {
-      const inVisible = visibleEdges.some((e) => e.id === matchedEdge.id);
-      if (!inVisible) {
-        setSourceFilterId(null);
-        setEntityTypeFilterId(null);
-        setFocusNodeId(matchedEdge.fromNodeId);
-        setFocusHops(1);
-        handleResetView();
-      }
-    }
-  };
+  // Cross-page provenance focus from Stage 04 Synthesis: automatically focus 1-hop neighborhood
+  useEffect(() => {
+    if (!focusRequest?.nodeId) return;
+    setSourceFilterId(null);
+    setEntityTypeFilterId(null);
+    setFocusNodeId(focusRequest.nodeId);
+    setFocusHops(focusRequest.hops);
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }, [focusRequest?.seq, focusRequest?.nodeId, focusRequest?.hops]);
 
   useEffect(() => {
     setAliasesExpanded(false);
+    setActiveFacet('overview');
   }, [selectedNode?.id]);
 
   // Computed viewBox incorporating zoom and pan cleanly (zero NaN!)
@@ -706,18 +689,18 @@ export function GraphStudioStage({
     );
   };
 
-  const renderGraphWorkspace = (inSplitMode: boolean) => {
+  const renderGraphWorkspace = () => {
     if (graph.nodes.length === 0) {
       return (
-        <div className="lg-card rounded-[8px] bg-[#FBFAF7] border border-[#D5CFC3] p-10 text-center space-y-4">
-          <div className="w-10 h-10 mx-auto rounded-[8px] bg-[#EBF1F5] border border-[#C5D5E0] text-[#2C5877] inline-flex items-center justify-center">
+        <div className="flex-1 fn-paper-card rounded-[16px] bg-[#FBFAF7] border border-[#E5DFD3] p-10 flex flex-col items-center justify-center text-center space-y-4">
+          <div className="w-10 h-10 mx-auto rounded-[10px] bg-[#EBF1F5] border border-[#C5D5E0] text-[#2C5877] inline-flex items-center justify-center">
             <Network className="w-5 h-5" aria-hidden="true" />
           </div>
           <div className="space-y-1.5 max-w-[44ch] mx-auto">
-            <h2 className="text-[18px] font-semibold text-[#1D2530]">
+            <h2 className="text-[18px] font-semibold text-[#1C1B18]">
               {isEn ? 'Knowledge Graph Not Built Yet' : '尚未构建知识图谱'}
             </h2>
-            <p className="text-[13.5px] text-[#525A66] leading-relaxed">
+            <p className="text-[13.5px] text-[#6B665E] leading-relaxed">
               {isEn
                 ? 'Extract cross-paper entities, relations, and epistemic tensions from your curated slices.'
                 : '从已整理切片中抽取跨文献实体、关系三元组与张力假设，自动构建交互知识图谱。'}
@@ -729,7 +712,7 @@ export function GraphStudioStage({
               data-testid="build-kg-empty-btn"
               disabled={buildingGraph}
               onClick={() => void onBuildKnowledgeGraph('full')}
-              className="lg-btn-primary h-[36px] px-4 rounded-[6px] text-[13.5px] font-medium inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+              className="lg-btn-primary h-[36px] px-4 rounded-[8px] text-[13.5px] font-medium inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
             >
               {buildingGraph ? (
                 <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
@@ -755,11 +738,11 @@ export function GraphStudioStage({
     const activeEdgeForInspector = selectedEdge;
 
     return (
-      <div className="flex flex-col lg:flex-row gap-4 items-stretch min-w-0">
+      <div className="flex-1 lg:min-h-0 flex flex-col lg:flex-row gap-4 items-stretch min-w-0">
         {/* Left/Center: Interactive Graph Canvas Panel */}
-        <section className="flex-1 min-w-0 lg-card rounded-[8px] bg-[#FBFAF7] border border-[#D5CFC3] overflow-hidden flex flex-col">
+        <section className="flex-1 min-w-0 min-h-0 fn-paper-card rounded-[16px] bg-[#FBFAF7] border border-[#E5DFD3] overflow-hidden flex flex-col">
           {/* Interactive Controls Toolbar */}
-          <div className="px-3.5 py-2.5 border-b border-[#D5CFC3] bg-[#F3F1EC] flex flex-wrap items-center justify-between gap-2">
+          <div className="px-3.5 py-2.5 border-b border-[#ECE7DC] bg-[#FBFAF7] flex flex-wrap items-center justify-between gap-2 shrink-0">
             <div className="flex flex-wrap items-center gap-2">
               {/* Core Skeleton vs Full Graph Toggle */}
               <div
@@ -921,7 +904,7 @@ export function GraphStudioStage({
           </div>
 
           {/* Interactive SVG Canvas */}
-          <div className="relative flex-1 min-h-[460px] lg:min-h-[540px] studio-dot-grid overflow-hidden select-none">
+          <div className="relative flex-1 min-h-[420px] lg:min-h-0 studio-dot-grid overflow-hidden select-none">
             {/* Active filter chip overlay */}
             {canvasFilter && (
               <div className="absolute top-3 right-3 z-10 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[4px] bg-[#FBFAF7] border border-[#D5CFC3] text-[12px] text-[#1D2530]">
@@ -960,7 +943,7 @@ export function GraphStudioStage({
               onPointerMove={handleSvgPointerMove}
               onPointerUp={handleSvgPointerUp}
               onPointerLeave={handleSvgPointerUp}
-              className="w-full h-full min-h-[460px] lg:min-h-[540px] block cursor-grab active:cursor-grabbing"
+              className="w-full h-full min-h-[420px] lg:min-h-0 block cursor-grab active:cursor-grabbing"
             >
               <defs>
                 <marker
@@ -1353,295 +1336,445 @@ export function GraphStudioStage({
           </div>
         </section>
 
-        {/* Fixed Side-by-Side Detail Inspector (shown in Graph mode; compact & never overlaps canvas or Sidekick Dock) */}
-        {!inSplitMode && (
-          <aside
-            role="complementary"
-            aria-label={isEn ? 'Graph Evidence Dossier' : '图谱证据详情面板'}
-            className="w-full lg:w-[324px] xl:w-[348px] shrink-0 lg-card rounded-[8px] bg-[#FBFAF7] border border-[#D5CFC3] flex flex-col max-h-[620px] overflow-hidden"
-          >
-            <div className="px-4 py-3 border-b border-[#D5CFC3] bg-[#F3F1EC] flex items-center justify-between gap-2 shrink-0">
-              <span className="lg-eyebrow">
-                {isEn ? 'Evidence Dossier' : '图谱证据详情'}
-              </span>
-              <span className="font-mono text-[11px] text-[#525A66] tabular-nums">
-                {visibleNodes.length}/{graph.nodes.length} · {visibleEdges.length}/{graph.edges.length}
-              </span>
-            </div>
+        {/* Right Node Inspector: Video 2 Focused Facet Stack (Strictly 1 Focused Card Open + 3 Compact Summary Bars) */}
+        <aside
+          role="complementary"
+          aria-label={isEn ? 'Graph Evidence Dossier' : '图谱证据详情面板'}
+          data-testid="graph-right-inspector"
+          className="w-full lg:w-[348px] xl:w-[372px] shrink-0 fn-paper-card rounded-[16px] bg-[#FBFAF7] border border-[#E5DFD3] flex flex-col lg:h-full min-h-0 overflow-hidden"
+        >
+          <div className="px-4 py-3 border-b border-[#ECE7DC] bg-[#FBFAF7] flex items-center justify-between gap-2 shrink-0">
+            <span className="lg-eyebrow text-[#1C1B18]">
+              {isEn ? 'Node Inspector' : '图谱节点检视'}
+            </span>
+            <span className="font-mono text-[11.5px] text-[#6B665E] tabular-nums">
+              {visibleNodes.length}/{graph.nodes.length} · {visibleEdges.length}/{graph.edges.length}
+            </span>
+          </div>
 
-            <div className="p-4 overflow-y-auto space-y-4 flex-1 min-h-0">
-              {activeEdgeForInspector ? (() => {
-                const nature = resolveCanonicalEdgeNature(activeEdgeForInspector);
-                const isTension = nature === 'tension' || nature === 'hypothesis';
-                const edgeSlices = activeEdgeForInspector.sliceIds
-                  .map((id) => sliceMap.get(id))
-                  .filter((s): s is DataSlice => Boolean(s));
+          <div className="flex-1 min-h-0 overflow-y-auto fn-scroll p-3">
+            {activeEdgeForInspector ? (() => {
+              const nature = resolveCanonicalEdgeNature(activeEdgeForInspector);
+              const isTension = nature === 'tension' || nature === 'hypothesis';
+              const edgeSlices = activeEdgeForInspector.sliceIds
+                .map((id) => sliceMap.get(id))
+                .filter((s): s is DataSlice => Boolean(s));
 
-                return (
-                  <>
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span
-                          className={`px-2 py-0.5 rounded-[4px] text-[11.5px] font-semibold border ${
-                            isTension
-                              ? 'bg-[#FEF6E7] border-[#E8CEA3] text-[#B45309]'
-                              : 'bg-[#EBF1F5] border-[#C5D5E0] text-[#2C5877]'
-                          }`}
-                        >
-                          {nature === 'tension'
+              return (
+                <div className="space-y-3">
+                  <div className="rounded-[15px] border border-[#E5DFD3] bg-[#FBFAF7] p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`px-2 py-0.5 rounded-[6px] text-[11.5px] font-semibold border ${
+                          isTension
+                            ? 'bg-[#FEF6E7] border-[#E8CEA3] text-[#B45309]'
+                            : 'bg-[#EBF1F5] border-[#C5D5E0] text-[#2C5877]'
+                        }`}
+                      >
+                        {nature === 'tension'
+                          ? isEn
+                            ? 'Epistemic Tension'
+                            : '认知张力'
+                          : nature === 'hypothesis'
                             ? isEn
-                              ? 'Epistemic Tension'
-                              : '认知张力'
-                            : nature === 'hypothesis'
-                              ? isEn
-                                ? 'Hypothesis'
-                                : '待证假设'
-                              : isEn
-                                ? 'Observed Relation'
-                                : '观测关系'}
-                        </span>
-                        <span className="font-mono text-[11.5px] text-[#525A66] tabular-nums">
-                          {isEn
-                            ? `${activeEdgeForInspector.sourceIds.length} papers · ${edgeSlices.length} slices`
-                            : `${activeEdgeForInspector.sourceIds.length} 篇 · ${edgeSlices.length} 切片`}
-                        </span>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5 text-[13.5px]">
-                        <button
-                          type="button"
-                          onClick={() => onSelectGraphItem(activeEdgeForInspector.fromNodeId)}
-                          className="font-semibold text-[#1D2530] hover:text-[#2C5877] underline decoration-[#D5CFC3] cursor-pointer"
-                        >
-                          {activeEdgeForInspector.fromName}
-                        </button>
-                        <span className="px-2 py-0.5 rounded-[4px] bg-[#E6E2D9] text-[#2C5877] text-[12px] font-medium">
-                          {activeEdgeForInspector.relationLabel}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => onSelectGraphItem(activeEdgeForInspector.toNodeId)}
-                          className="font-semibold text-[#1D2530] hover:text-[#2C5877] underline decoration-[#D5CFC3] cursor-pointer"
-                        >
-                          {activeEdgeForInspector.toName}
-                        </button>
-                      </div>
-
-                      {(activeEdgeForInspector.evidenceNote ||
-                        activeEdgeForInspector.judgmentReason) && (
-                        <p className="text-[13px] text-[#3D4654] leading-relaxed">
-                          {activeEdgeForInspector.evidenceNote ||
-                            activeEdgeForInspector.judgmentReason}
-                        </p>
-                      )}
-                    </div>
-
-                    <div className="space-y-2">
-                      <h3 className="lg-eyebrow">
-                        {isEn ? 'Supporting Evidence' : '支撑原文切片'}
-                      </h3>
-                      {edgeSlices.length === 0 ? (
-                        <p className="text-[12.5px] text-[#525A66]">
-                          {isEn ? 'No linked slices.' : '暂无关联切片。'}
-                        </p>
-                      ) : (
-                        <div className="space-y-2">
-                          {edgeSlices.map(renderCompactSliceCard)}
-                        </div>
-                      )}
-                    </div>
-                  </>
-                );
-              })() : activeNodeForInspector ? (() => {
-                const style =
-                  ENTITY_COLOR_STYLES[activeNodeForInspector.color] ??
-                  ENTITY_COLOR_STYLES.teal;
-                const connectedEdges = graph.edges.filter(
-                  (e) =>
-                    e.fromNodeId === activeNodeForInspector.id ||
-                    e.toNodeId === activeNodeForInspector.id,
-                );
-                const nodeSlices = activeNodeForInspector.sliceIds
-                  .map((id) => sliceMap.get(id))
-                  .filter((s): s is DataSlice => Boolean(s));
-                const metric = subgraph.metricsByNodeId.get(activeNodeForInspector.id);
-
-                return (
-                  <>
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span
-                          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] border text-[11.5px] font-medium ${style.chip}`}
-                        >
-                          <span className={`w-2 h-2 rounded-full ${style.dot}`} />
-                          <span>{activeNodeForInspector.entityTypeName}</span>
-                        </span>
-                        <span className="font-mono text-[11.5px] text-[#525A66] tabular-nums">
-                          {isEn
-                            ? `${metric?.crossSourceCount ?? activeNodeForInspector.sourceIds.length} papers`
-                            : `${metric?.crossSourceCount ?? activeNodeForInspector.sourceIds.length} 篇文献`}
-                        </span>
-                      </div>
-
-                      <h3 className="text-[17px] font-semibold text-[#1D2530] leading-snug">
-                        {activeNodeForInspector.name}
-                      </h3>
-
-                      {activeNodeForInspector.aliases &&
-                        activeNodeForInspector.aliases.length > 0 && (() => {
-                          const ALIAS_PREVIEW_LIMIT = 5;
-                          const allAliases = activeNodeForInspector.aliases;
-                          const hiddenCount = Math.max(0, allAliases.length - ALIAS_PREVIEW_LIMIT);
-                          const shownAliases =
-                            aliasesExpanded || hiddenCount === 0
-                              ? allAliases
-                              : allAliases.slice(0, ALIAS_PREVIEW_LIMIT);
-                          return (
-                            <div className="space-y-1 text-[12.5px] text-[#525A66]">
-                              <p className="leading-snug break-words">
-                                {isEn
-                                  ? `Aliases: ${shownAliases.join(', ')}`
-                                  : `别名：${shownAliases.join('、')}`}
-                              </p>
-                              {hiddenCount > 0 && (
-                                <button
-                                  type="button"
-                                  data-testid="inspector-aliases-toggle"
-                                  aria-expanded={aliasesExpanded}
-                                  onClick={() => setAliasesExpanded((v) => !v)}
-                                  className="inline-flex items-center px-1.5 py-0.5 rounded-[4px] border border-[#D5CFC3] bg-[#F3F1EC] hover:bg-[#E6E2D9] text-[11px] font-medium text-[#2C5877] cursor-pointer transition-colors"
-                                >
-                                  {aliasesExpanded
-                                    ? isEn
-                                      ? 'Collapse aliases'
-                                      : '收起别名'
-                                    : isEn
-                                      ? `+${hiddenCount} more aliases`
-                                      : `+${hiddenCount} 更多别名`}
-                                </button>
-                              )}
-                            </div>
-                          );
-                        })()}
-
-                      {/* 1-Hop / 2-Hop Neighborhood Focus Action */}
-                      <div className="flex items-center gap-1.5 pt-1">
-                        <button
-                          type="button"
-                          data-testid="inspector-focus-1hop"
-                          onClick={() => {
-                            setFocusNodeId(activeNodeForInspector.id);
-                            setFocusHops(1);
-                            handleResetView();
-                          }}
-                          className={`h-[26px] px-2.5 rounded-[4px] border text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer ${
-                            focusNodeId === activeNodeForInspector.id && focusHops === 1
-                              ? 'bg-[#2C5877] border-[#2C5877] text-white'
-                              : 'lg-btn text-[#2C5877]'
-                          }`}
-                        >
-                          <Crosshair className="w-3 h-3" aria-hidden="true" />
-                          <span>{isEn ? '1-Hop Focus' : '聚焦 1 跳邻域'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          data-testid="inspector-focus-2hop"
-                          onClick={() => {
-                            setFocusNodeId(activeNodeForInspector.id);
-                            setFocusHops(2);
-                            handleResetView();
-                          }}
-                          className={`h-[26px] px-2.5 rounded-[4px] border text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer ${
-                            focusNodeId === activeNodeForInspector.id && focusHops === 2
-                              ? 'bg-[#2C5877] border-[#2C5877] text-white'
-                              : 'lg-btn text-[#2C5877]'
-                          }`}
-                        >
-                          <span>{isEn ? '2-Hop' : '2 跳'}</span>
-                        </button>
-                        {focusNodeId && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setFocusNodeId(null);
-                              handleResetView();
-                            }}
-                            className="h-[26px] px-2 rounded-[4px] text-[11.5px] text-[#525A66] hover:text-[#1D2530] cursor-pointer"
-                          >
-                            <RotateCcw className="w-3 h-3 inline mr-0.5" />
-                            {isEn ? 'Clear' : '重置'}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Connected Relations */}
-                    <div className="space-y-1.5">
-                      <h4 className="lg-eyebrow">
+                              ? 'Hypothesis'
+                              : '待证假设'
+                            : isEn
+                              ? 'Observed Relation'
+                              : '观测关系'}
+                      </span>
+                      <span className="font-mono text-[11.5px] text-[#6B665E] tabular-nums">
                         {isEn
-                          ? `Connected Relations (${connectedEdges.length})`
-                          : `关联三元组 (${connectedEdges.length})`}
-                      </h4>
-                      <div className="space-y-1.5 max-h-[200px] overflow-y-auto">
-                        {connectedEdges.map((e) => {
-                          const n = resolveCanonicalEdgeNature(e);
-                          const isT = n === 'tension' || n === 'hypothesis';
-                          return (
-                            <button
-                              key={e.id}
-                              type="button"
-                              onClick={() => onSelectGraphItem(e.id)}
-                              className={`w-full text-left px-2.5 py-2 rounded-[6px] border text-[12px] leading-snug cursor-pointer transition-colors ${
-                                isT
-                                  ? 'bg-[#FEF6E7] border-[#E8CEA3] text-[#B45309] hover:bg-[#FCECC8]'
-                                  : 'bg-[#F3F1EC] border-[#E3DED4] text-[#1D2530] hover:bg-[#EBF1F5]'
+                          ? `${activeEdgeForInspector.sourceIds.length} papers · ${edgeSlices.length} slices`
+                          : `${activeEdgeForInspector.sourceIds.length} 篇 · ${edgeSlices.length} 切片`}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 text-[13.5px]">
+                      <button
+                        type="button"
+                        onClick={() => onSelectGraphItem(activeEdgeForInspector.fromNodeId)}
+                        className="font-semibold text-[#1C1B18] hover:text-[#2C5877] underline decoration-[#D5CFC3] cursor-pointer"
+                      >
+                        {activeEdgeForInspector.fromName}
+                      </button>
+                      <span className="px-2 py-0.5 rounded-[6px] bg-[#F3F1EC] text-[#2C5877] text-[12px] font-medium">
+                        {activeEdgeForInspector.relationLabel}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onSelectGraphItem(activeEdgeForInspector.toNodeId)}
+                        className="font-semibold text-[#1C1B18] hover:text-[#2C5877] underline decoration-[#D5CFC3] cursor-pointer"
+                      >
+                        {activeEdgeForInspector.toName}
+                      </button>
+                    </div>
+
+                    {(activeEdgeForInspector.evidenceNote ||
+                      activeEdgeForInspector.judgmentReason) && (
+                      <p className="text-[13px] text-[#3D4654] leading-relaxed">
+                        {activeEdgeForInspector.evidenceNote ||
+                          activeEdgeForInspector.judgmentReason}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="rounded-[15px] border border-[#E5DFD3] bg-[#FBFAF7] p-3.5 space-y-2">
+                    <h3 className="lg-eyebrow text-[#1C1B18]">
+                      {isEn ? 'Supporting Evidence' : '支撑原文切片'}
+                    </h3>
+                    {edgeSlices.length === 0 ? (
+                      <p className="text-[12.5px] text-[#6B665E]">
+                        {isEn ? 'No linked slices.' : '暂无关联切片。'}
+                      </p>
+                    ) : (
+                      <div className="space-y-2">
+                        {edgeSlices.map(renderCompactSliceCard)}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })() : activeNodeForInspector ? (() => {
+              const style =
+                ENTITY_COLOR_STYLES[activeNodeForInspector.color] ??
+                ENTITY_COLOR_STYLES.teal;
+              const connectedEdges = graph.edges.filter(
+                (e) =>
+                  e.fromNodeId === activeNodeForInspector.id ||
+                  e.toNodeId === activeNodeForInspector.id,
+              );
+              const tensionCount = connectedEdges.filter((e) => {
+                const n = resolveCanonicalEdgeNature(e);
+                return n === 'tension' || n === 'hypothesis';
+              }).length;
+              const nodeSlices = activeNodeForInspector.sliceIds
+                .map((id) => sliceMap.get(id))
+                .filter((s): s is DataSlice => Boolean(s));
+              const metric = subgraph.metricsByNodeId.get(activeNodeForInspector.id);
+              const crossPaperCount =
+                metric?.crossSourceCount ?? activeNodeForInspector.sourceIds.length;
+              const allAliases = activeNodeForInspector.aliases ?? [];
+              const ALIAS_PREVIEW_LIMIT = 5;
+              const hiddenAliasCount = Math.max(0, allAliases.length - ALIAS_PREVIEW_LIMIT);
+              const shownAliases =
+                aliasesExpanded || hiddenAliasCount === 0
+                  ? allAliases
+                  : allAliases.slice(0, ALIAS_PREVIEW_LIMIT);
+
+              const facets: ReadonlyArray<{
+                id: NodeFacetId;
+                title: string;
+                summary: string;
+                icon: React.ComponentType<{ className?: string }>;
+              }> = [
+                {
+                  id: 'overview',
+                  title: isEn ? 'Overview & Coverage' : '实体概览与跨篇覆盖',
+                  summary: isEn
+                    ? `${crossPaperCount} papers`
+                    : `${crossPaperCount} 篇文献`,
+                  icon: Layers,
+                },
+                {
+                  id: 'relations',
+                  title: isEn ? 'Relations & Tensions' : '关联关系与张力/假设',
+                  summary: isEn
+                    ? `${connectedEdges.length} rels${tensionCount > 0 ? ` (${tensionCount} tensions)` : ''}`
+                    : `关联关系 · ${connectedEdges.length} 条${tensionCount > 0 ? `（含 ${tensionCount} 张力）` : ''}`,
+                  icon: GitBranch,
+                },
+                {
+                  id: 'aliases',
+                  title: isEn ? 'Aliases' : '别名清单',
+                  summary: isEn
+                    ? `Aliases · ${allAliases.length}`
+                    : `别名 · ${allAliases.length} 个`,
+                  icon: Tag,
+                },
+                {
+                  id: 'evidence',
+                  title: isEn ? 'Original Evidence' : '原始证据切片',
+                  summary: isEn
+                    ? `Evidence · ${nodeSlices.length}`
+                    : `原文证据 · ${nodeSlices.length} 条`,
+                  icon: FileText,
+                },
+              ];
+
+              return (
+                <div
+                  data-testid="focused-facet-stack"
+                  className="flex flex-col gap-2"
+                >
+                  {facets.map((facet) => {
+                    const isFocused = activeFacet === facet.id;
+                    const FacetIcon = facet.icon;
+
+                    return (
+                      <section
+                        key={facet.id}
+                        data-testid={`facet-card-${facet.id}`}
+                        data-focused={isFocused ? 'true' : 'false'}
+                        className={`rounded-[15px] border bg-[#FBFAF7] overflow-hidden transition-colors ${
+                          isFocused
+                            ? 'border-[#2C5877]/45 shadow-[0_4px_16px_rgba(28,27,24,0.05)]'
+                            : 'border-[#E5DFD3]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          data-testid={`facet-trigger-${facet.id}`}
+                          aria-expanded={isFocused}
+                          onClick={() => setActiveFacet(facet.id)}
+                          className={`w-full h-[44px] px-3 flex items-center justify-between gap-2 text-left cursor-pointer transition-colors ${
+                            isFocused
+                              ? 'bg-[#FBFAF7]'
+                              : 'hover:bg-[#F3F1EC]/75'
+                          }`}
+                        >
+                          <div className="min-w-0 flex items-center gap-2">
+                            <span
+                              className={`w-6 h-6 rounded-[7px] inline-flex items-center justify-center shrink-0 ${
+                                isFocused
+                                  ? 'bg-[#EBF1F5] text-[#2C5877]'
+                                  : 'bg-[#F3F1EC] text-[#6B665E]'
                               }`}
                             >
-                              <span className="font-medium">{e.fromName}</span>{' '}
-                              <span className="opacity-75">→ {e.relationLabel} →</span>{' '}
-                              <span className="font-medium">{e.toName}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
+                              <FacetIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                            </span>
+                            <span
+                              className={`text-[13px] truncate ${
+                                isFocused
+                                  ? 'font-semibold text-[#1C1B18]'
+                                  : 'font-medium text-[#1C1B18]'
+                              }`}
+                            >
+                              {facet.title}
+                            </span>
+                          </div>
 
-                    {/* Supporting Slices */}
-                    <div className="space-y-2">
-                      <h4 className="lg-eyebrow">
-                        {isEn
-                          ? `Supporting Evidence (${nodeSlices.length})`
-                          : `支撑原文切片 (${nodeSlices.length})`}
-                      </h4>
-                      <div className="space-y-2">
-                        {nodeSlices.map(renderCompactSliceCard)}
-                      </div>
-                    </div>
-                  </>
-                );
-              })() : (
-                <p className="text-[13px] text-[#525A66]">
-                  {isEn
-                    ? 'Select a node or edge on the graph to inspect cross-paper evidence.'
-                    : '点击图谱中的实体节点或关系连线，查看跨文献证据与原文切片。'}
-                </p>
-              )}
-            </div>
-          </aside>
-        )}
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="font-mono text-[11px] text-[#6B665E] tabular-nums truncate max-w-[146px]">
+                              {facet.summary}
+                            </span>
+                            {isFocused ? (
+                              <ChevronUp
+                                className="w-3.5 h-3.5 text-[#2C5877]"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <ChevronRight
+                                className="w-3.5 h-3.5 text-[#6B665E]/65"
+                                aria-hidden="true"
+                              />
+                            )}
+                          </div>
+                        </button>
+
+                        <div
+                          className="fn-facet-body"
+                          data-open={isFocused ? 'true' : 'false'}
+                          aria-hidden={!isFocused}
+                        >
+                          <div className="fn-facet-body-inner">
+                            <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[#ECE7DC] space-y-2.5">
+                              {facet.id === 'overview' && (
+                                <>
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span
+                                      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[6px] border text-[11.5px] font-medium ${style.chip}`}
+                                    >
+                                      <span className={`w-2 h-2 rounded-full ${style.dot}`} />
+                                      <span>{activeNodeForInspector.entityTypeName}</span>
+                                    </span>
+                                    <span className="font-mono text-[11.5px] text-[#6B665E] tabular-nums">
+                                      {isEn
+                                        ? `${crossPaperCount} papers · ${nodeSlices.length} slices`
+                                        : `${crossPaperCount} 篇文献 · ${nodeSlices.length} 切片`}
+                                    </span>
+                                  </div>
+
+                                  <h3 className="text-[16.5px] font-semibold text-[#1C1B18] leading-snug">
+                                    {activeNodeForInspector.name}
+                                  </h3>
+
+                                  <div className="flex flex-wrap gap-1">
+                                    {activeNodeForInspector.modalities.map((mod) => (
+                                      <span
+                                        key={mod}
+                                        className="px-2 py-0.5 rounded-[5px] bg-[#F3F1EC] text-[11px] font-medium text-[#3D4654] inline-flex items-center gap-1"
+                                      >
+                                        <span
+                                          className="w-1.5 h-1.5 rounded-full"
+                                          style={{ backgroundColor: MODALITY_HEX[mod] }}
+                                          aria-hidden="true"
+                                        />
+                                        <span>{getModalityLabel(mod, locale)}</span>
+                                      </span>
+                                    ))}
+                                  </div>
+
+                                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                                    <button
+                                      type="button"
+                                      data-testid="inspector-focus-1hop"
+                                      onClick={() => {
+                                        setFocusNodeId(activeNodeForInspector.id);
+                                        setFocusHops(1);
+                                        handleResetView();
+                                      }}
+                                      className={`h-[27px] px-2.5 rounded-[6px] border text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                                        focusNodeId === activeNodeForInspector.id && focusHops === 1
+                                          ? 'bg-[#2C5877] border-[#2C5877] text-white'
+                                          : 'lg-btn text-[#2C5877]'
+                                      }`}
+                                    >
+                                      <Crosshair className="w-3 h-3" aria-hidden="true" />
+                                      <span>{isEn ? '1-Hop Focus' : '聚焦 1 跳邻域'}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      data-testid="inspector-focus-2hop"
+                                      onClick={() => {
+                                        setFocusNodeId(activeNodeForInspector.id);
+                                        setFocusHops(2);
+                                        handleResetView();
+                                      }}
+                                      className={`h-[27px] px-2.5 rounded-[6px] border text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                                        focusNodeId === activeNodeForInspector.id && focusHops === 2
+                                          ? 'bg-[#2C5877] border-[#2C5877] text-white'
+                                          : 'lg-btn text-[#2C5877]'
+                                      }`}
+                                    >
+                                      <span>{isEn ? '2-Hop' : '2 跳'}</span>
+                                    </button>
+                                    {focusNodeId && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setFocusNodeId(null);
+                                          handleResetView();
+                                        }}
+                                        className="h-[27px] px-2 rounded-[6px] text-[11.5px] text-[#6B665E] hover:text-[#1C1B18] cursor-pointer"
+                                      >
+                                        <RotateCcw className="w-3 h-3 inline mr-0.5" />
+                                        {isEn ? 'Clear' : '重置'}
+                                      </button>
+                                    )}
+                                  </div>
+                                </>
+                              )}
+
+                              {facet.id === 'relations' && (
+                                <div className="space-y-1.5 max-h-[260px] overflow-y-auto fn-scroll pr-0.5">
+                                  {connectedEdges.length === 0 ? (
+                                    <p className="text-[12.5px] text-[#6B665E]">
+                                      {isEn
+                                        ? 'No connected relations in scope.'
+                                        : '暂无关联三元组。'}
+                                    </p>
+                                  ) : (
+                                    connectedEdges.map((e) => {
+                                      const n = resolveCanonicalEdgeNature(e);
+                                      const isT = n === 'tension' || n === 'hypothesis';
+                                      return (
+                                        <button
+                                          key={e.id}
+                                          type="button"
+                                          onClick={() => onSelectGraphItem(e.id)}
+                                          className={`w-full text-left px-2.5 py-2 rounded-[8px] border text-[12px] leading-snug cursor-pointer transition-colors ${
+                                            isT
+                                              ? 'bg-[#FEF6E7] border-[#E8CEA3] text-[#B45309] hover:bg-[#FCECC8]'
+                                              : 'bg-[#F3F1EC] border-[#E5DFD3] text-[#1C1B18] hover:bg-[#EBF1F5]'
+                                          }`}
+                                        >
+                                          <span className="font-medium">{e.fromName}</span>{' '}
+                                          <span className="opacity-75">→ {e.relationLabel} →</span>{' '}
+                                          <span className="font-medium">{e.toName}</span>
+                                        </button>
+                                      );
+                                    })
+                                  )}
+                                </div>
+                              )}
+
+                              {facet.id === 'aliases' && (
+                                <div className="space-y-1.5 text-[12.5px] text-[#525A66]">
+                                  {allAliases.length > 0 ? (
+                                    <>
+                                      <p className="leading-snug break-words text-[#1C1B18]">
+                                        {isEn
+                                          ? `Aliases: ${shownAliases.join(', ')}`
+                                          : `别名：${shownAliases.join('、')}`}
+                                      </p>
+                                      {hiddenAliasCount > 0 && (
+                                        <button
+                                          type="button"
+                                          data-testid="inspector-aliases-toggle"
+                                          aria-expanded={aliasesExpanded}
+                                          onClick={() => setAliasesExpanded((v) => !v)}
+                                          className="inline-flex items-center px-2 py-0.5 rounded-[6px] border border-[#E5DFD3] bg-[#F3F1EC] hover:bg-[#E6E2D9] text-[11px] font-medium text-[#2C5877] cursor-pointer transition-colors"
+                                        >
+                                          {aliasesExpanded
+                                            ? isEn
+                                              ? 'Collapse aliases'
+                                              : '收起别名'
+                                            : isEn
+                                              ? `+${hiddenAliasCount} more aliases`
+                                              : `+${hiddenAliasCount} 更多别名`}
+                                        </button>
+                                      )}
+                                    </>
+                                  ) : (
+                                    <p className="text-[12.5px] text-[#6B665E]">
+                                      {isEn ? 'No recorded aliases.' : '暂无登记别名。'}
+                                    </p>
+                                  )}
+                                </div>
+                              )}
+
+                              {facet.id === 'evidence' && (
+                                <div className="space-y-2 max-h-[280px] overflow-y-auto fn-scroll pr-0.5">
+                                  {nodeSlices.length === 0 ? (
+                                    <p className="text-[12.5px] text-[#6B665E]">
+                                      {isEn ? 'No linked slices.' : '暂无关联证据切片。'}
+                                    </p>
+                                  ) : (
+                                    nodeSlices.map(renderCompactSliceCard)
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      </section>
+                    );
+                  })}
+                </div>
+              );
+            })() : (
+              <p className="text-[13px] text-[#6B665E] p-2">
+                {isEn
+                  ? 'Select a node or edge on the graph to inspect cross-paper evidence.'
+                  : '点击图谱中的实体节点或关系连线，查看跨文献证据与原文切片。'}
+              </p>
+            )}
+          </div>
+        </aside>
       </div>
     );
   };
 
   return (
-    <div className="space-y-4 pb-8" data-testid="graph-studio-stage">
-      {/* Stage 03 Header + 3-Mode View Switcher (Graph | Report | Split) + Actions */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="flex-1 lg:h-full min-h-0 flex flex-col gap-3" data-testid="graph-studio-stage">
+      {/* Stage 03 Header (Pure Large-Graph Interactive Exploration) */}
+      <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex flex-wrap items-baseline gap-3">
-          <h1 className="text-[24px] md:text-[28px] font-semibold tracking-[-0.03em] leading-none text-[#1D2530]">
-            {isEn ? 'Knowledge Graph & Synthesis' : '知识图谱与综合成果'}
+          <h1 className="text-[22px] md:text-[26px] font-semibold tracking-[-0.03em] leading-none text-[#1C1B18]">
+            {isEn ? 'Knowledge Graph' : '知识图谱'}
           </h1>
-          <span className="text-[13px] text-[#525A66] tabular-nums">
+          <span className="text-[13px] text-[#6B665E] tabular-nums">
             {isEn
               ? `${graph.nodes.length} entities · ${graph.edges.length} relations`
               : `${graph.nodes.length} 实体 · ${graph.edges.length} 关系`}
@@ -1654,63 +1787,13 @@ export function GraphStudioStage({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* 3-State Switcher: Graph | Report | Split */}
-          <div
-            role="group"
-            aria-label={isEn ? 'Stage 03 view mode' : '阶段 03 视图模式切换'}
-            className="inline-flex items-center p-1 rounded-[6px] lg-track"
-          >
-            <button
-              type="button"
-              data-testid="stage03-mode-graph"
-              aria-pressed={activeViewMode === 'graph'}
-              onClick={() => setViewMode('graph')}
-              className={`h-[28px] px-2.5 rounded-[4px] inline-flex items-center gap-1.5 text-[12.5px] cursor-pointer transition-colors ${
-                activeViewMode === 'graph'
-                  ? 'lg-pill-active font-semibold'
-                  : 'text-[#525A66] hover:text-[#1D2530] font-medium'
-              }`}
-            >
-              <Network className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>{isEn ? 'Graph' : '知识图谱'}</span>
-            </button>
-            <button
-              type="button"
-              data-testid="stage03-mode-report"
-              aria-pressed={activeViewMode === 'report'}
-              onClick={() => setViewMode('report')}
-              className={`h-[28px] px-2.5 rounded-[4px] inline-flex items-center gap-1.5 text-[12.5px] cursor-pointer transition-colors ${
-                activeViewMode === 'report'
-                  ? 'lg-pill-active font-semibold'
-                  : 'text-[#525A66] hover:text-[#1D2530] font-medium'
-              }`}
-            >
-              <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>{isEn ? 'Report' : '综合报告'}</span>
-            </button>
-            <button
-              type="button"
-              data-testid="stage03-mode-split"
-              aria-pressed={activeViewMode === 'split'}
-              onClick={() => setViewMode('split')}
-              className={`h-[28px] px-2.5 rounded-[4px] inline-flex items-center gap-1.5 text-[12.5px] cursor-pointer transition-colors ${
-                activeViewMode === 'split'
-                  ? 'lg-pill-active font-semibold'
-                  : 'text-[#525A66] hover:text-[#1D2530] font-medium'
-              }`}
-            >
-              <Columns2 className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>{isEn ? 'Split' : '分屏对照'}</span>
-            </button>
-          </div>
-
           {onBuildKnowledgeGraph && (
             <button
               type="button"
               data-testid="build-kg-toolbar-btn"
               disabled={buildingGraph}
               onClick={() => void onBuildKnowledgeGraph('full')}
-              className="lg-btn h-[32px] px-3 rounded-[6px] text-[12.5px] font-medium text-[#1D2530] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="lg-btn h-[32px] px-3 rounded-[8px] text-[12.5px] font-medium text-[#1C1B18] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               {buildingGraph ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2C5877]" aria-hidden="true" />
@@ -1732,7 +1815,7 @@ export function GraphStudioStage({
           <button
             type="button"
             onClick={() => void handleCopyMarkdown()}
-            className="lg-btn h-[32px] px-2.5 rounded-[6px] text-[12px] font-medium text-[#1D2530] inline-flex items-center gap-1.5 cursor-pointer"
+            className="lg-btn h-[32px] px-2.5 rounded-[8px] text-[12px] font-medium text-[#1C1B18] inline-flex items-center gap-1.5 cursor-pointer"
           >
             {copied ? (
               <Check className="w-3.5 h-3.5 text-[#1F6A4A]" aria-hidden="true" />
@@ -1755,7 +1838,7 @@ export function GraphStudioStage({
               type="button"
               data-testid="studio-save-drive-btn"
               onClick={onOpenGoogleDrive}
-              className="lg-btn h-[32px] px-2.5 rounded-[6px] text-[12px] font-medium text-[#1D2530] inline-flex items-center gap-1.5 cursor-pointer"
+              className="lg-btn h-[32px] px-2.5 rounded-[8px] text-[12px] font-medium text-[#1C1B18] inline-flex items-center gap-1.5 cursor-pointer"
             >
               <FolderSync className="w-3.5 h-3.5 text-[#2C5877]" aria-hidden="true" />
               <span className="hidden sm:inline">Drive</span>
@@ -1765,7 +1848,7 @@ export function GraphStudioStage({
           <button
             type="button"
             onClick={handleDownloadMarkdown}
-            className="lg-btn h-[32px] px-2.5 rounded-[6px] text-[12px] font-medium text-[#1D2530] inline-flex items-center gap-1.5 cursor-pointer"
+            className="lg-btn h-[32px] px-2.5 rounded-[8px] text-[12px] font-medium text-[#1C1B18] inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5 text-[#525A66]" aria-hidden="true" />
             <span className="hidden sm:inline">{isEn ? 'Download' : '下载'}</span>
@@ -1776,7 +1859,7 @@ export function GraphStudioStage({
       {buildGraphError && (
         <div
           role="alert"
-          className="rounded-[6px] border border-[#E4BEC5] bg-[#FAECEE] px-3.5 py-2.5 text-[13px] text-[#A63446]"
+          className="rounded-[10px] border border-[#E4BEC5] bg-[#FAECEE] px-3.5 py-2.5 text-[13px] text-[#A63446] shrink-0"
         >
           {buildGraphError}
         </div>
@@ -1785,50 +1868,14 @@ export function GraphStudioStage({
       {buildGraphNotice && !buildGraphError && (
         <div
           role="status"
-          className="rounded-[6px] border border-[#BBDAD7] bg-[#EAF4EE] px-3.5 py-2.5 text-[13px] text-[#1F6A4A]"
+          className="rounded-[10px] border border-[#BBDAD7] bg-[#EAF4EE] px-3.5 py-2.5 text-[13px] text-[#1F6A4A] shrink-0"
         >
           {buildGraphNotice}
         </div>
       )}
 
-      {/* Main Stage 03 View Content */}
-      {activeViewMode === 'graph' && renderGraphWorkspace(false)}
-
-      {activeViewMode === 'report' && (
-        <SynthesisReportWorkbench
-          projectId={projectId}
-          artifact={artifact}
-          artifactHistory={artifactHistory}
-          graph={graph}
-          slices={slices}
-          sources={sources}
-          onTraceGraphItem={handleReportTraceItem}
-          onInspectSlice={onInspectSlice}
-          onRequestSectionRefinement={onRequestSectionRefinement}
-          onGenerateReport={onGenerateReport}
-        />
-      )}
-
-      {activeViewMode === 'split' && (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch min-w-0">
-          <div className="xl:col-span-6 min-w-0">{renderGraphWorkspace(true)}</div>
-          <div className="xl:col-span-6 min-w-0">
-            <SynthesisReportWorkbench
-              projectId={projectId}
-              artifact={artifact}
-              artifactHistory={artifactHistory}
-              graph={graph}
-              slices={slices}
-              sources={sources}
-              compactSplit
-              onTraceGraphItem={handleReportTraceItem}
-              onInspectSlice={onInspectSlice}
-              onRequestSectionRefinement={onRequestSectionRefinement}
-              onGenerateReport={onGenerateReport}
-            />
-          </div>
-        </div>
-      )}
+      {/* Main Pure Large-Graph Interactive Exploration Canvas + Focused Facet Stack Inspector */}
+      {renderGraphWorkspace()}
     </div>
   );
 }

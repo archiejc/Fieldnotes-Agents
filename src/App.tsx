@@ -8,6 +8,8 @@ import {
   CASE_04_PROJECT_ID,
   CASE_DOSSIER_TITLE,
   STAGES,
+  normalizeWorkspaceStage,
+  resolveLegacySynthesisViewState,
   type AgentActionChip,
   type AgentMessage,
   type DeliverableKind,
@@ -70,8 +72,9 @@ import { SourcesStage } from './components/SourcesStage';
 import { OntologyStage } from './components/OntologyStage';
 import {
   GraphStudioStage,
-  type Stage03ViewMode,
+  type GraphFocusRequest,
 } from './components/GraphStudioStage';
+import { SynthesisReportWorkbench } from './components/SynthesisReportWorkbench';
 import { AgentRail, type AgentWorkingState } from './components/AgentRail';
 import { reconcileSlicesAfterLiveUpdate } from './domain/curationHelpers';
 import { buildSectionRefinementPrompt } from './domain/reportHelpers';
@@ -183,6 +186,10 @@ function normalizeWorkspaceMessages(
   });
   return {
     ...ws,
+    stage: normalizeWorkspaceStage(
+      ws.stage,
+      ws as unknown as Record<string, unknown>,
+    ),
     seq: computeMonotonicSeq(prevSeq, ws.seq, agentMessages),
     agentMessages,
   };
@@ -212,7 +219,10 @@ function mergeWorkspacePreservingUi(
   return {
     ...normalized,
     slices: reconciled,
-    stage,
+    stage: normalizeWorkspaceStage(
+      stage,
+      incoming as unknown as Record<string, unknown>,
+    ),
     sourcesSidebarCollapsed: prev.sourcesSidebarCollapsed,
     agentDrawerOpen: prev.agentDrawerOpen,
     addSourceModalOpen: prev.addSourceModalOpen,
@@ -250,7 +260,10 @@ function mergeWorkspaceWithFinalMessage(
 
   return {
     ...base,
-    stage: enrichedFinal.pageUpdate?.stage ?? base.stage,
+    stage: normalizeWorkspaceStage(
+      enrichedFinal.pageUpdate?.stage ?? base.stage,
+      incoming as unknown as Record<string, unknown>,
+    ),
     seq: computeMonotonicSeq(prev.seq, base.seq, agentMessages),
     agentMessages,
     sourcesSidebarCollapsed: prev.sourcesSidebarCollapsed,
@@ -296,8 +309,10 @@ export default function App() {
   const [buildingGraph, setBuildingGraph] = useState<boolean>(false);
   const [buildGraphError, setBuildGraphError] = useState<string | null>(null);
   const [buildGraphNotice, setBuildGraphNotice] = useState<string | null>(null);
-  const [stage03ViewMode, setStage03ViewMode] =
-    useState<Stage03ViewMode>('graph');
+  const [synthesisGraphPreviewDefault, setSynthesisGraphPreviewDefault] =
+    useState<boolean>(false);
+  const [graphFocusRequest, setGraphFocusRequest] =
+    useState<GraphFocusRequest | null>(null);
   const [sidekickPrefill, setSidekickPrefill] = useState<{
     id: number;
     text: string;
@@ -346,6 +361,10 @@ export default function App() {
         setBackendConnected(true);
         setProjects(res.projects);
         transitionActiveProject(res.activeProjectId);
+        const legacyView = resolveLegacySynthesisViewState(
+          res.workspace.stage,
+          res.workspace as unknown as Record<string, unknown>,
+        );
         const hydrated = normalizeWorkspaceMessages(res.workspace, 0);
         const searchParams =
           typeof window !== 'undefined'
@@ -358,15 +377,15 @@ export default function App() {
           setPluginModalOpen(true);
         }
         const rawStageParam = searchParams?.get('stage');
-        const queryStage: StageId | undefined =
-          rawStageParam === 'sources' ||
-          rawStageParam === 'ontology' ||
-          rawStageParam === 'studio'
-            ? rawStageParam
-            : undefined;
+        const queryView = rawStageParam
+          ? resolveLegacySynthesisViewState(rawStageParam)
+          : null;
+        setSynthesisGraphPreviewDefault(
+          Boolean(queryView?.graphPreviewOpen || legacyView.graphPreviewOpen),
+        );
         setState({
           ...hydrated,
-          ...(queryStage ? { stage: queryStage } : {}),
+          ...(queryView ? { stage: queryView.stage } : {}),
         });
       })
       .catch(() => {
@@ -411,7 +430,7 @@ export default function App() {
       try {
         const payload = JSON.parse(ev.data) as {
           projectId?: string;
-          stage?: StageId;
+          stage?: string;
           summary?: string;
           workspace?: StudioState;
           pageUpdate?: PageUpdateNotice;
@@ -421,15 +440,26 @@ export default function App() {
         }
         if (payload.workspace) {
           const incomingWs = payload.workspace;
+          const legacySyncView = resolveLegacySynthesisViewState(
+            payload.stage ?? incomingWs.stage,
+            incomingWs as unknown as Record<string, unknown>,
+          );
+          if (legacySyncView.graphPreviewOpen) {
+            setSynthesisGraphPreviewDefault(true);
+          }
           setState((prev) =>
             mergeWorkspacePreservingUi(
               prev,
               incomingWs,
-              payload.stage ?? incomingWs.stage,
+              legacySyncView.stage,
             ),
           );
         } else if (payload.stage) {
-          setState((prev) => ({ ...prev, stage: payload.stage! }));
+          const legacyStageView = resolveLegacySynthesisViewState(payload.stage);
+          if (legacyStageView.graphPreviewOpen) {
+            setSynthesisGraphPreviewDefault(true);
+          }
+          setState((prev) => ({ ...prev, stage: legacyStageView.stage }));
         }
         if (payload.pageUpdate) {
           setRecentPageUpdate(payload.pageUpdate);
@@ -590,6 +620,12 @@ export default function App() {
         ? `02 Ontology · ${lensName} (${displayState.entityTypes.length} entity types)`
         : `02 本体框架 · ${lensName}（${displayState.entityTypes.length} 类实体）`;
     }
+    if (displayState.stage === 'synthesis') {
+      const ver = activeExportArtifact.versionNo ?? 1;
+      return locale === 'en'
+        ? `04 Synthesis · v${ver} (${activeExportArtifact.groundedNodeCount} entities · ${activeExportArtifact.groundedEdgeCount} relations)`
+        : `04 综合成果 · v${ver}（${activeExportArtifact.groundedNodeCount} 实体 · ${activeExportArtifact.groundedEdgeCount} 关系）`;
+    }
     const selEdge = previewGraph.edges.find(
       (e) => e.id === displayState.selectedGraphItemId,
     );
@@ -618,6 +654,9 @@ export default function App() {
     displayState.lenses,
     displayState.entityTypes.length,
     displayState.selectedGraphItemId,
+    activeExportArtifact.versionNo,
+    activeExportArtifact.groundedNodeCount,
+    activeExportArtifact.groundedEdgeCount,
     focusedSliceCount,
     previewGraph.nodes,
     previewGraph.edges,
@@ -951,9 +990,11 @@ export default function App() {
   const handleSelectProject = async (projectId: string) => {
     if (projectId === activeProjectIdRef.current || projectBusy) return;
     invalidateInFlightProjectRequests();
+    setGraphFocusRequest(null);
 
     if (!backendConnected) {
       transitionActiveProject(projectId);
+      setSynthesisGraphPreviewDefault(false);
       setProjects((prev) =>
         prev.map((p) => ({ ...p, isActive: p.id === projectId })),
       );
@@ -964,6 +1005,11 @@ export default function App() {
     try {
       const res = await activateProject(projectId);
       transitionActiveProject(res.activeProjectId);
+      const legacyView = resolveLegacySynthesisViewState(
+        res.workspace.stage,
+        res.workspace as unknown as Record<string, unknown>,
+      );
+      setSynthesisGraphPreviewDefault(legacyView.graphPreviewOpen);
       setProjects((prev) =>
         prev.map((p) => ({ ...p, isActive: p.id === res.activeProjectId })),
       );
@@ -979,6 +1025,8 @@ export default function App() {
     const cleanTitle = title.trim();
     if (!cleanTitle || projectBusy) return;
     invalidateInFlightProjectRequests();
+    setGraphFocusRequest(null);
+    setSynthesisGraphPreviewDefault(false);
 
     if (!backendConnected) {
       const newId = `proj-${Date.now()}`;
@@ -1037,12 +1085,14 @@ export default function App() {
   const handleDeleteProject = async (projectId: string) => {
     if (projects.length <= 1 || projectBusy) return;
     invalidateInFlightProjectRequests();
+    setGraphFocusRequest(null);
 
     if (!backendConnected) {
       const remaining = projects.filter((p) => p.id !== projectId);
       const nextActive = remaining[0];
       if (!nextActive) return;
       transitionActiveProject(nextActive.id);
+      setSynthesisGraphPreviewDefault(false);
       setProjects(
         remaining.map((p, idx) => ({ ...p, isActive: idx === 0 })),
       );
@@ -1053,6 +1103,11 @@ export default function App() {
     try {
       const res = await deleteProject(projectId);
       transitionActiveProject(res.activeProjectId);
+      const legacyView = resolveLegacySynthesisViewState(
+        res.workspace.stage,
+        res.workspace as unknown as Record<string, unknown>,
+      );
+      setSynthesisGraphPreviewDefault(legacyView.graphPreviewOpen);
       const deleteEpoch = projectEpochRef.current;
       setState(normalizeWorkspaceMessages(res.workspace, 0));
       try {
@@ -1700,12 +1755,12 @@ export default function App() {
 
     setState((prev) => {
       if (act.actionType === 'goto_stage') {
-        const targetStage = act.payload as StageId;
+        const targetStage = normalizeWorkspaceStage(act.payload);
         return {
           ...prev,
           stage: targetStage,
           generatedArtifact:
-            targetStage === 'studio'
+            targetStage === 'studio' || targetStage === 'synthesis'
               ? generateArtifactFromKG(prev, prev.activeArtifactKind)
               : prev.generatedArtifact,
         };
@@ -1824,6 +1879,31 @@ export default function App() {
     setState((prev) => ({ ...prev, agentDrawerOpen: true }));
   };
 
+  const handleTraceGraphItemFromSynthesis = (itemId: string) => {
+    const matchedNode = previewGraph.nodes.find((n) => n.id === itemId);
+    const matchedEdge = matchedNode
+      ? null
+      : (previewGraph.edges.find((e) => e.id === itemId) ?? null);
+    const focusNodeId = matchedNode
+      ? matchedNode.id
+      : matchedEdge
+        ? matchedEdge.fromNodeId
+        : null;
+    if (focusNodeId) {
+      setGraphFocusRequest({
+        seq: Date.now(),
+        nodeId: focusNodeId,
+        hops: 1,
+      });
+    }
+    setState((prev) => ({
+      ...prev,
+      stage: 'studio',
+      selectedGraphItemId: itemId,
+      graphCanvasFilter: null,
+    }));
+  };
+
   const workspace = (
     <div
       inert={backendConnected === null}
@@ -1871,8 +1951,8 @@ export default function App() {
       <div className="flex flex-1 min-h-0 min-w-0 overflow-hidden pb-[54px] md:pb-0">
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
           {displayState.stage === 'sources' ? (
-            /* Stage 01: Unified Single-View Curate Shell */
-            <div className="w-full min-w-0 max-w-[1440px] mx-auto px-4 md:px-6 py-5 lg:min-h-0 lg:flex-1 lg:overflow-hidden flex flex-col lg:grid lg:grid-cols-[auto_minmax(0,1fr)] lg:gap-5 gap-4">
+            /* Stage 01: Equal-Height Left Rail + Video 1 Breadcrumb Drill-Down Card */
+            <div className="w-full min-w-0 max-w-[1480px] mx-auto px-4 md:px-6 py-4 lg:h-full lg:min-h-0 lg:flex-1 lg:overflow-hidden flex flex-col lg:grid lg:grid-cols-[auto_minmax(0,1fr)] lg:items-stretch lg:gap-5 gap-4">
               <EvidenceLocker
                 sources={displayState.sources}
                 slices={displayState.slices}
@@ -1895,7 +1975,7 @@ export default function App() {
                 id="main-stage"
                 role="tabpanel"
                 tabIndex={-1}
-                className="min-w-0 lg:min-h-0 lg:overflow-y-auto lg:pr-1 focus:outline-none"
+                className="min-w-0 flex-1 lg:h-full lg:min-h-0 flex flex-col lg:overflow-hidden focus:outline-none"
               >
                 <SourcesStage
                   projectId={activeProjectId}
@@ -1921,13 +2001,13 @@ export default function App() {
               </main>
             </div>
           ) : (
-            /* Stages 02 & 03: Adaptive Full-Width Workspace */
-            <div className="w-full min-w-0 max-w-[1440px] mx-auto px-4 md:px-6 py-5 flex-1 min-h-0 overflow-y-auto">
+            /* Stages 02, 03 & 04: Unified Full-Height Warm-Paper Workspace */
+            <div className="w-full min-w-0 max-w-[1480px] mx-auto px-4 md:px-6 py-4 flex-1 lg:h-full min-h-0 overflow-y-auto lg:overflow-hidden fn-scroll flex flex-col">
               <main
                 id="main-stage"
                 role="tabpanel"
                 tabIndex={-1}
-                className="min-w-0 focus:outline-none"
+                className="min-w-0 flex-1 lg:h-full min-h-0 flex flex-col focus:outline-none"
               >
                 {displayState.stage === 'ontology' && (
                   <OntologyStage
@@ -1977,8 +2057,7 @@ export default function App() {
                     canvasFilter={displayState.graphCanvasFilter}
                     exportTitle={activeExportArtifact.title}
                     exportMarkdown={artifactMarkdown}
-                    viewMode={stage03ViewMode}
-                    onChangeViewMode={setStage03ViewMode}
+                    focusRequest={graphFocusRequest}
                     onSelectGraphItem={(id) =>
                       setState((prev) => ({ ...prev, selectedGraphItemId: id }))
                     }
@@ -1986,14 +2065,6 @@ export default function App() {
                       setState((prev) => ({ ...prev, graphCanvasFilter: next }))
                     }
                     onInspectSlice={handleInspectSlice}
-                    onRequestSectionRefinement={handleRequestSectionRefinement}
-                    onGenerateReport={() =>
-                      handleSendSidekickMessage(
-                        locale === 'en'
-                          ? 'Generate a traceable cross-paper synthesis report grounded in the current knowledge graph and [SLC-*] evidence slices.'
-                          : '请基于当前知识图谱与 [SLC-*] 证据切片，生成可逐句溯源的跨文献综合研究报告。',
-                      )
-                    }
                     onOpenGoogleDrive={() => setDriveModalOpen(true)}
                     onBuildKnowledgeGraph={(mode) =>
                       void handleBuildKnowledgeGraph(mode)
@@ -2003,12 +2074,42 @@ export default function App() {
                     buildGraphNotice={buildGraphNotice}
                   />
                 )}
+
+                {displayState.stage === 'synthesis' && (
+                  <SynthesisReportWorkbench
+                    projectId={activeProjectId}
+                    artifact={
+                      displayState.latestArtifact ??
+                      displayState.generatedArtifact ??
+                      studioArtifact ??
+                      null
+                    }
+                    artifactHistory={displayState.artifactHistory}
+                    graph={previewGraph}
+                    slices={displayState.slices}
+                    sources={displayState.sources}
+                    exportTitle={activeExportArtifact.title}
+                    exportMarkdown={artifactMarkdown}
+                    defaultGraphPreviewOpen={synthesisGraphPreviewDefault}
+                    onTraceGraphItem={handleTraceGraphItemFromSynthesis}
+                    onInspectSlice={handleInspectSlice}
+                    onRequestSectionRefinement={handleRequestSectionRefinement}
+                    onOpenGoogleDrive={() => setDriveModalOpen(true)}
+                    onGenerateReport={() =>
+                      handleSendSidekickMessage(
+                        locale === 'en'
+                          ? 'Generate a traceable cross-paper synthesis report grounded in the current knowledge graph and [SLC-*] evidence slices.'
+                          : '请基于当前知识图谱与 [SLC-*] 证据切片，生成可逐句溯源的跨文献综合研究报告。',
+                      )
+                    }
+                  />
+                )}
               </main>
             </div>
           )}
         </div>
 
-        {/* Collapsible Fixed Right Sidekick Dock Across All 3 Stages */}
+        {/* Collapsible Fixed Right Sidekick Dock Across All 4 Stages */}
         <AgentRail
           projectId={activeProjectId}
           isCase04Seed={displayState.isCase04Seed}
@@ -2024,10 +2125,9 @@ export default function App() {
           modelSetupOpen={modelSetupOpen}
           setupRequiredSlot={setupRequiredSlot}
           prefillDraft={sidekickPrefill}
-          onOpenReportWorkbench={() => {
-            setStage03ViewMode('report');
-            setState((prev) => ({ ...prev, stage: 'studio' }));
-          }}
+          onOpenReportWorkbench={() =>
+            setState((prev) => ({ ...prev, stage: 'synthesis' }))
+          }
           onOpenModelSetup={handleOpenModelSetup}
           onOpenPluginConnect={() => setPluginModalOpen(true)}
           onCloseModelSetup={() => {
@@ -2047,14 +2147,7 @@ export default function App() {
           }
           onSendMessage={(text) => handleSendSidekickMessage(text)}
           onTriggerAction={handleAgentAction}
-          onTraceGraphItem={(itemId) =>
-            setState((prev) => ({
-              ...prev,
-              stage: 'studio',
-              selectedGraphItemId: itemId,
-              graphCanvasFilter: null,
-            }))
-          }
+          onTraceGraphItem={handleTraceGraphItemFromSynthesis}
           onTriggerGapAction={handleGapAction}
         />
       </div>

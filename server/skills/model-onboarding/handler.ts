@@ -74,6 +74,8 @@ function normalizeRawOnboardingInput(raw: unknown): unknown {
   const clone: Record<string, unknown> = { ...(raw as Record<string, unknown>) };
   if (clone.stage === 'graph') {
     clone.stage = 'studio';
+  } else if (clone.stage === 'report') {
+    clone.stage = 'synthesis';
   }
   if (clone.upsertProvider && typeof clone.upsertProvider === 'object' && !Array.isArray(clone.upsertProvider)) {
     const up = { ...(clone.upsertProvider as Record<string, unknown>) };

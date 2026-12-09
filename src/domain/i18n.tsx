@@ -106,6 +106,12 @@ export const STAGES_EN: ReadonlyArray<StageMeta> = [
     label: 'Knowledge Graph',
     tagline: 'Explore grounded entity-relation networks and core tensions with provenance',
   },
+  {
+    id: 'synthesis',
+    step: '04',
+    label: 'Synthesis',
+    tagline: 'Author traceable cross-paper synthesis reports and research deliverables',
+  },
 ];
 
 export function getStagesForLocale(locale: AppLocale): ReadonlyArray<StageMeta> {

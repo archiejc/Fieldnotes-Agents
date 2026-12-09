@@ -2170,9 +2170,18 @@ export function PluginConnectModal({
                   zhName: '知识图谱',
                   enName: 'Knowledge Graph',
                   skills:
-                    'kg-extractor · epistemic-auditor · graph-curator · grounded-synthesizer',
-                  zhTask: '抽取实体关系网络、审计跨源矛盾张力并生成可溯源研究成果',
-                  enTask: 'Extracts grounded graph, audits tensions, governs nodes & drafts briefs',
+                    'kg-extractor · epistemic-auditor · graph-curator',
+                  zhTask: '抽取实体关系网络、审计跨源矛盾张力并治理节点与三元组',
+                  enTask: 'Extracts grounded graph, audits tensions & governs entities/triples',
+                },
+                {
+                  stage: 'synthesis' as StageId,
+                  step: '04',
+                  zhName: '综合成果',
+                  enName: 'Synthesis',
+                  skills: 'grounded-synthesizer',
+                  zhTask: '基于图谱与 [SLC-*] 切片生成可逐句溯源的研究框架与报告',
+                  enTask: 'Drafts traceable research frameworks and reports grounded in KG & slices',
                 },
               ] as const
             ).map((row) => {

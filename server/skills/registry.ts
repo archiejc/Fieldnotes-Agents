@@ -121,7 +121,13 @@ function isSkillName(value: string): value is SkillName {
 }
 
 function normalizeStage(value: unknown, fallback: StageId | 'all'): StageId | 'all' {
-  if (value === 'sources' || value === 'ontology' || value === 'studio' || value === 'all') {
+  if (
+    value === 'sources' ||
+    value === 'ontology' ||
+    value === 'studio' ||
+    value === 'synthesis' ||
+    value === 'all'
+  ) {
     return value;
   }
   return fallback;

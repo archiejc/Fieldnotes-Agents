@@ -7,7 +7,7 @@ import type {
 } from '../../../src/domain/apiTypes';
 import type { StudioState } from '../../../src/domain/workspace';
 
-export const StageIdSchema = z.enum(['sources', 'ontology', 'studio']);
+export const StageIdSchema = z.enum(['sources', 'ontology', 'studio', 'synthesis']);
 
 export const SourceModalitySchema = z.enum(['document', 'audio', 'image', 'video']);
 

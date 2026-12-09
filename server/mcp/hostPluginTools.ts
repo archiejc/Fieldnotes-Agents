@@ -318,7 +318,7 @@ const SaveArtifactArgsSchema = z.object({
 
 const NavigateViewerArgsSchema = z.object({
   projectId: z.string().nullable().optional(),
-  stage: z.enum(['sources', 'ontology', 'studio']),
+  stage: z.enum(['sources', 'ontology', 'studio', 'synthesis']),
   selectedGraphItemId: z.string().nullable().optional(),
   highlightedSliceId: z.string().nullable().optional(),
   graphFilter: z.enum(['all', 'observed', 'hypothesis']).nullable().optional(),

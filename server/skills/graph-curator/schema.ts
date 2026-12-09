@@ -44,7 +44,7 @@ export const GraphCuratorInputSchema = z.object({
 export type GraphCuratorInput = z.infer<typeof GraphCuratorInputSchema>;
 
 export const PageUpdateNoticeSchema = z.object({
-  stage: z.enum(['sources', 'ontology', 'studio']),
+  stage: z.enum(['sources', 'ontology', 'studio', 'synthesis']),
   summary: z.string(),
 });
 

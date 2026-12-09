@@ -58,6 +58,7 @@ export interface SkillExecutionContext {
   blobStorage: BlobStorageAdapter;
   modelRouter: ModelRouterInterface;
   projectId: string;
+  stage?: StageId;
   emitStep?: (stepLabel: string) => void;
   emitTokenDelta?: (delta: string) => void;
 }

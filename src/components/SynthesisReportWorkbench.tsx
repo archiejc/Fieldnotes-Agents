@@ -2,24 +2,36 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
+  Check,
+  Copy,
+  Download,
   ExternalLink,
   FileText,
+  FolderSync,
   Network,
+  PanelRight,
   Sparkles,
   Wand2,
+  X,
 } from 'lucide-react';
-import type {
-  DataSlice,
-  GeneratedArtifact,
-  ProjectSource,
+import {
+  ENTITY_COLOR_STYLES,
+  type DataSlice,
+  type GeneratedArtifact,
+  type ProjectSource,
 } from '../domain/data';
+import { downloadArtifactMarkdown } from '../api/client';
 import {
   extractSliceCitationIds,
   getAvailableArtifactVersions,
   getReportVersionKey,
   parseReportOutline,
 } from '../domain/reportHelpers';
-import { resolveCanonicalEdgeNature } from '../domain/graphLayout';
+import {
+  computeAntiOverlapLayout,
+  computeGraphBounds,
+  resolveCanonicalEdgeNature,
+} from '../domain/graphLayout';
 import type { DerivedKnowledgeGraph } from '../domain/workspace';
 import { useLocale } from '../domain/i18n';
 import {
@@ -28,6 +40,7 @@ import {
   extractInlineGraphRefIds,
   type GraphRefLookupItem,
 } from './AcademicContent';
+import { BreadcrumbDrillBar, type BreadcrumbNode } from './BreadcrumbDrillBar';
 
 export interface SynthesisReportWorkbenchProps {
   projectId?: string;
@@ -37,6 +50,9 @@ export interface SynthesisReportWorkbenchProps {
   slices: DataSlice[];
   sources: ProjectSource[];
   compactSplit?: boolean;
+  exportTitle?: string;
+  exportMarkdown?: string;
+  defaultGraphPreviewOpen?: boolean;
   onTraceGraphItem: (itemId: string) => void;
   onInspectSlice?: (sliceId: string) => void;
   onRequestSectionRefinement?: (
@@ -45,6 +61,7 @@ export interface SynthesisReportWorkbenchProps {
     sectionHeading: string,
   ) => void;
   onGenerateReport?: () => void;
+  onOpenGoogleDrive?: () => void;
 }
 
 function truncateCompactLabel(text: string, maxChars: number): string {
@@ -53,17 +70,40 @@ function truncateCompactLabel(text: string, maxChars: number): string {
   return `${clean.slice(0, Math.max(1, maxChars - 1))}…`;
 }
 
+function buildFallbackMarkdown(artifact: GeneratedArtifact): string {
+  if (artifact.markdownContent && artifact.markdownContent.trim().length > 0) {
+    return artifact.markdownContent;
+  }
+  const lines: string[] = [
+    `# ${artifact.title}`,
+    '',
+    artifact.subtitle ? `> ${artifact.subtitle}` : '',
+    '',
+  ].filter(Boolean);
+  for (const sec of artifact.sections) {
+    lines.push(`## ${sec.heading}`, '');
+    if (sec.takeaway) lines.push(`> ${sec.takeaway}`, '');
+    lines.push(sec.body, '');
+  }
+  return `${lines.join('\n').trim()}\n`;
+}
+
 export function SynthesisReportWorkbench({
+  projectId,
   artifact,
   artifactHistory = [],
   graph,
   slices,
   sources,
   compactSplit = false,
+  exportTitle,
+  exportMarkdown,
+  defaultGraphPreviewOpen = false,
   onTraceGraphItem,
   onInspectSlice,
   onRequestSectionRefinement,
   onGenerateReport,
+  onOpenGoogleDrive,
 }: SynthesisReportWorkbenchProps) {
   const { locale } = useLocale();
   const isEn = locale === 'en';
@@ -77,7 +117,20 @@ export function SynthesisReportWorkbench({
     null,
   );
   const [activeSectionId, setActiveSectionId] = useState<string | null>(null);
+  const [graphPreviewOpen, setGraphPreviewOpen] = useState<boolean>(
+    defaultGraphPreviewOpen,
+  );
+  const [previewSelectedNodeId, setPreviewSelectedNodeId] = useState<string | null>(
+    null,
+  );
+  const [copied, setCopied] = useState(false);
   const prevLatestKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (defaultGraphPreviewOpen) {
+      setGraphPreviewOpen(true);
+    }
+  }, [defaultGraphPreviewOpen]);
 
   useEffect(() => {
     if (versions.length === 0) {
@@ -96,7 +149,6 @@ export function SynthesisReportWorkbench({
         (v, idx) => getReportVersionKey(v, idx) === prev,
       );
       if (!stillExists) return latestKey;
-      // Auto-advance only if user was previously viewing latest and a newer version just arrived
       if (prevLatestKey && prev === prevLatestKey && latestKey !== prevLatestKey) {
         return latestKey;
       }
@@ -172,6 +224,18 @@ export function SynthesisReportWorkbench({
     return map;
   }, [graph.nodes, graph.edges]);
 
+  const previewGraphLayout = useMemo(() => {
+    if (!graphPreviewOpen || graph.nodes.length === 0) return null;
+    const previewNodes = graph.nodes.slice(0, 32);
+    const allowedIds = new Set(previewNodes.map((n) => n.id));
+    const previewEdges = graph.edges.filter(
+      (e) => allowedIds.has(e.fromNodeId) && allowedIds.has(e.toNodeId),
+    );
+    const coords = computeAntiOverlapLayout(previewNodes, previewEdges);
+    const bounds = computeGraphBounds(coords);
+    return { nodes: previewNodes, edges: previewEdges, coords, bounds };
+  }, [graphPreviewOpen, graph.nodes, graph.edges]);
+
   const scrollToSection = (sectionId: string) => {
     setActiveSectionId(sectionId);
     if (typeof document !== 'undefined') {
@@ -182,20 +246,93 @@ export function SynthesisReportWorkbench({
     }
   };
 
+  const resolvedExportMarkdown = useMemo(() => {
+    if (!activeArtifact) return exportMarkdown ?? '';
+    if (
+      activeArtifact === artifact &&
+      exportMarkdown &&
+      exportMarkdown.trim().length > 0
+    ) {
+      return exportMarkdown;
+    }
+    return buildFallbackMarkdown(activeArtifact);
+  }, [activeArtifact, artifact, exportMarkdown]);
+
+  const handleCopyMarkdown = async () => {
+    try {
+      await navigator.clipboard?.writeText(resolvedExportMarkdown);
+      setCopied(true);
+      if (typeof window !== 'undefined') {
+        window.setTimeout(() => setCopied(false), 1800);
+      }
+    } catch {
+      // ignore clipboard errors in headless environments
+    }
+  };
+
+  const handleExportReport = () => {
+    if (!activeArtifact) return;
+    const baseTitle = exportTitle || activeArtifact.title || 'fieldnotes-synthesis';
+    const slug = baseTitle
+      .toLowerCase()
+      .replace(/[^a-z0-9\u4e00-\u9fa5]+/gi, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48);
+    const filename = `${slug || 'fieldnotes-synthesis'}-v${activeArtifact.versionNo ?? 1}.md`;
+    void downloadArtifactMarkdown(
+      projectId ?? '',
+      activeArtifact.id,
+      resolvedExportMarkdown,
+      filename,
+    );
+  };
+
+  const activeOutlineItem = useMemo(
+    () =>
+      activeSectionId
+        ? (outline.find((item) => item.id === activeSectionId) ?? null)
+        : null,
+    [outline, activeSectionId],
+  );
+
+  const breadcrumbItems = useMemo<BreadcrumbNode[]>(() => {
+    const items: BreadcrumbNode[] = [
+      {
+        id: 'synthesis-root',
+        label: isEn ? 'Synthesis' : '综合成果',
+        onSelect: () => setActiveSectionId(null),
+      },
+    ];
+    if (activeArtifact) {
+      items.push({
+        id: `artifact-${activeVersionKey}`,
+        label: `v${activeArtifact.versionNo ?? 1} · ${truncateCompactLabel(activeArtifact.title, 28)}`,
+        onSelect: activeOutlineItem ? () => setActiveSectionId(null) : undefined,
+      });
+    }
+    if (activeOutlineItem) {
+      items.push({
+        id: activeOutlineItem.id,
+        label: truncateCompactLabel(activeOutlineItem.title, 28),
+      });
+    }
+    return items;
+  }, [isEn, activeArtifact, activeVersionKey, activeOutlineItem]);
+
   if (!activeArtifact) {
     return (
       <div
         data-testid="synthesis-report-empty"
-        className="lg-card rounded-[8px] bg-[#FBFAF7] border border-[#D5CFC3] p-10 text-center space-y-4"
+        className="flex-1 lg:h-full min-h-0 fn-paper-card rounded-[16px] bg-[#FBFAF7] border border-[#E5DFD3] p-10 flex flex-col items-center justify-center text-center space-y-4"
       >
-        <div className="w-10 h-10 mx-auto rounded-[8px] bg-[#EBF1F5] border border-[#C5D5E0] text-[#2C5877] inline-flex items-center justify-center">
+        <div className="w-10 h-10 mx-auto rounded-[10px] bg-[#EBF1F5] border border-[#C5D5E0] text-[#2C5877] inline-flex items-center justify-center">
           <BookOpen className="w-5 h-5" aria-hidden="true" />
         </div>
         <div className="space-y-1.5 max-w-[46ch] mx-auto">
-          <h2 className="text-[18px] font-semibold text-[#1D2530]">
+          <h2 className="text-[18px] font-semibold text-[#1C1B18]">
             {isEn ? 'No Synthesis Report Yet' : '尚未生成综合研究报告'}
           </h2>
-          <p className="text-[14px] text-[#525A66] leading-relaxed">
+          <p className="text-[14px] text-[#6B665E] leading-relaxed">
             {isEn
               ? 'Generate a traceable cross-paper synthesis report grounded in your knowledge graph entities, tensions, and [SLC-*] evidence slices.'
               : '基于当前知识图谱的跨文献实体、张力假设与 [SLC-*] 证据切片，生成可逐句溯源的学术综合研究报告。'}
@@ -206,7 +343,7 @@ export function SynthesisReportWorkbench({
             type="button"
             data-testid="report-generate-btn"
             onClick={onGenerateReport}
-            className="lg-btn-primary h-[36px] px-4 rounded-[6px] text-[13.5px] font-medium inline-flex items-center gap-2 cursor-pointer"
+            className="lg-btn-primary h-[36px] px-4 rounded-[8px] text-[13.5px] font-medium inline-flex items-center gap-2 cursor-pointer"
           >
             <Sparkles className="w-4 h-4" aria-hidden="true" />
             <span>{isEn ? 'Generate Synthesis Report' : '生成综合研究报告'}</span>
@@ -216,30 +353,42 @@ export function SynthesisReportWorkbench({
     );
   }
 
+  const previewNode =
+    graph.nodes.find((n) => n.id === previewSelectedNodeId) ??
+    graph.nodes[0] ??
+    null;
+
   return (
     <div
       data-testid="synthesis-report-workbench"
-      className="lg-card rounded-[8px] bg-[#FBFAF7] border border-[#D5CFC3] overflow-hidden flex flex-col lg:flex-row min-h-[560px]"
+      className={`flex-1 lg:h-full min-h-0 flex flex-col lg:grid lg:items-stretch gap-4 lg:gap-5 ${
+        graphPreviewOpen
+          ? 'lg:grid-cols-[248px_minmax(0,1fr)_336px]'
+          : compactSplit
+            ? 'lg:grid-cols-[212px_minmax(0,1fr)]'
+            : 'lg:grid-cols-[276px_minmax(0,1fr)]'
+      }`}
     >
-      {/* Left Rail: Version Switcher + Chapter Outline */}
+      {/* Left Rail: Full-Height Aligned, Fixed Non-Scrolling Version + Title Header + Inner Scroll Outline */}
       <aside
         aria-label={isEn ? 'Report outline and versions' : '报告大纲与版本导航'}
-        className={`${
-          compactSplit
-            ? 'lg:w-[196px]'
-            : 'lg:w-[236px]'
-        } shrink-0 bg-[#F3F1EC] border-b lg:border-b-0 lg:border-r border-[#D5CFC3] p-3.5 flex flex-col gap-4`}
+        data-testid="synthesis-left-rail"
+        className="lg:h-full min-h-0 fn-paper-card rounded-[16px] bg-[#FBFAF7] border border-[#E5DFD3] overflow-hidden flex flex-col shrink-0"
       >
-        {/* Version Switcher */}
-        <div className="space-y-1.5">
+        {/* Fixed Non-Scrolling Left Rail Header */}
+        <div
+          data-testid="synthesis-left-rail-header"
+          className="px-4 py-3.5 border-b border-[#ECE7DC] space-y-3 shrink-0 bg-[#FBFAF7]"
+        >
           <div className="flex items-center justify-between gap-2">
-            <span className="lg-eyebrow">
-              {isEn ? 'Versions' : '报告版本'}
-            </span>
-            <span className="font-mono text-[11px] text-[#525A66] tabular-nums">
-              {versions.length}
+            <h1 className="text-[16px] font-semibold tracking-[-0.02em] text-[#1C1B18]">
+              {isEn ? 'Synthesis' : '综合成果'}
+            </h1>
+            <span className="font-mono text-[11px] text-[#6B665E] tabular-nums">
+              {versions.length} {isEn ? 'ver' : '版'}
             </span>
           </div>
+
           <div
             role="group"
             aria-label={isEn ? 'Artifact versions' : '报告版本切换'}
@@ -259,10 +408,10 @@ export function SynthesisReportWorkbench({
                     setSelectedVersionKey(vKey);
                     setActiveSectionId(null);
                   }}
-                  className={`h-[26px] px-2.5 rounded-[4px] border font-mono text-[11.5px] font-medium cursor-pointer transition-colors ${
+                  className={`h-[26px] px-2.5 rounded-[7px] font-mono text-[11.5px] font-medium cursor-pointer transition-colors ${
                     isSelected
-                      ? 'bg-[#2C5877] border-[#2C5877] text-white'
-                      : 'bg-[#FBFAF7] border-[#D5CFC3] text-[#3D4654] hover:bg-[#E6E2D9]'
+                      ? 'bg-[#2C5877] text-white'
+                      : 'bg-[#F3F1EC] text-[#6B665E] hover:text-[#1C1B18]'
                   }`}
                 >
                   v{vNum}
@@ -270,22 +419,24 @@ export function SynthesisReportWorkbench({
               );
             })}
           </div>
+
+          <div className="pt-1 flex items-center justify-between text-[12px] font-semibold text-[#6B665E]">
+            <span>{isEn ? 'Chapter Outline' : '章节大纲'}</span>
+            <span className="font-mono tabular-nums">{outline.length}</span>
+          </div>
         </div>
 
-        {/* Chapter Outline */}
+        {/* Independently Scrollable Chapter Outline */}
         <nav
           aria-label={isEn ? 'Report sections outline' : '报告章节大纲'}
-          className="space-y-1 flex-1 min-h-0 overflow-y-auto"
+          className="flex-1 min-h-0 overflow-y-auto fn-scroll px-3 py-2.5"
         >
-          <span className="lg-eyebrow block mb-2">
-            {isEn ? 'Outline' : '章节大纲'}
-          </span>
           {outline.length === 0 ? (
-            <p className="text-[12px] text-[#525A66]">
+            <p className="px-2 py-3 text-[12px] text-[#6B665E]">
               {isEn ? 'Single-section report' : '单章节综合正文'}
             </p>
           ) : (
-            <ul className="space-y-1">
+            <ul className="space-y-0.5">
               {outline.map((item, idx) => {
                 const isActive = activeSectionId === item.id;
                 return (
@@ -294,15 +445,15 @@ export function SynthesisReportWorkbench({
                       type="button"
                       data-testid={`report-outline-item-${idx}`}
                       onClick={() => scrollToSection(item.id)}
-                      className={`w-full text-left px-2.5 py-1.5 rounded-[4px] text-[12.5px] leading-snug transition-colors cursor-pointer ${
+                      className={`w-full text-left px-2.5 py-2 rounded-[9px] text-[13px] leading-snug transition-colors cursor-pointer ${
                         item.level === 3 ? 'pl-5' : ''
                       } ${
                         isActive
                           ? 'bg-[#EBF1F5] text-[#2C5877] font-semibold'
-                          : 'text-[#3D4654] hover:bg-[#E6E2D9]/80 hover:text-[#1D2530]'
+                          : 'text-[#3D4654] hover:bg-[#F3F1EC] hover:text-[#1C1B18]'
                       }`}
                     >
-                      <span className="font-mono text-[11px] text-[#525A66] mr-1.5">
+                      <span className="font-mono text-[11px] text-[#6B665E] mr-1.5 tabular-nums">
                         {String(idx + 1).padStart(2, '0')}
                       </span>
                       <span>{item.title}</span>
@@ -314,224 +465,482 @@ export function SynthesisReportWorkbench({
           )}
         </nav>
 
-        {/* Grounding Stats */}
-        <div className="pt-3 border-t border-[#D5CFC3] text-[12px] text-[#525A66] space-y-1">
+        {/* Grounding Stats Footer */}
+        <div
+          data-testid="synthesis-left-rail-footer"
+          className="px-4 py-3 border-t border-[#ECE7DC] text-[12px] text-[#6B665E] space-y-1 shrink-0 bg-[#FBFAF7]"
+        >
           <div className="flex items-center justify-between">
             <span>{isEn ? 'Grounded entities' : '溯源实体'}</span>
-            <span className="font-mono font-medium text-[#1D2530] tabular-nums">
+            <span className="font-mono font-medium text-[#1C1B18] tabular-nums">
               {activeArtifact.groundedNodeCount}
             </span>
           </div>
           <div className="flex items-center justify-between">
             <span>{isEn ? 'Grounded relations' : '溯源关系'}</span>
-            <span className="font-mono font-medium text-[#1D2530] tabular-nums">
+            <span className="font-mono font-medium text-[#1C1B18] tabular-nums">
               {activeArtifact.groundedEdgeCount}
             </span>
           </div>
           <div className="flex items-center justify-between">
             <span>{isEn ? 'Corpus sources' : '文献来源'}</span>
-            <span className="font-mono font-medium text-[#1D2530] tabular-nums">
+            <span className="font-mono font-medium text-[#1C1B18] tabular-nums">
               {sources.length}
             </span>
           </div>
         </div>
       </aside>
 
-      {/* Main Reading Sheet (16px comfortable measure 62-72ch, leading 1.72) */}
-      <article
-        key={activeVersionKey}
-        className="flex-1 min-w-0 overflow-y-auto px-6 md:px-10 py-7 bg-[#FBFAF7]"
+      {/* Main Widescreen Reading Card (16px Body Prose, Inline Provenance, Refinement & Export) */}
+      <section
+        aria-label={isEn ? 'Synthesis report reader' : '综合成果报告阅读区'}
+        data-testid="synthesis-reading-card"
+        className="flex-1 lg:h-full min-h-0 min-w-0 fn-paper-card rounded-[16px] bg-[#FBFAF7] border border-[#E5DFD3] overflow-hidden flex flex-col"
       >
-        <div className="max-w-[68ch] mx-auto space-y-7">
-          {/* Report Title Header */}
-          <header className="pb-5 border-b border-[#D5CFC3] space-y-2">
-            <div className="flex flex-wrap items-center gap-2 text-[12px] font-mono text-[#525A66]">
-              <span className="px-2 py-0.5 rounded-[4px] bg-[#EBF1F5] border border-[#C5D5E0] text-[#2C5877] font-semibold">
-                v{activeArtifact.versionNo ?? 1}
-              </span>
-              <span>
-                {isEn
-                  ? `Grounded in ${activeArtifact.groundedNodeCount} entities · ${activeArtifact.groundedEdgeCount} relations`
-                  : `基于 ${activeArtifact.groundedNodeCount} 个实体 · ${activeArtifact.groundedEdgeCount} 条关系溯源`}
-              </span>
+        <BreadcrumbDrillBar
+          stageStep="04"
+          testId="synthesis-breadcrumb-bar"
+          items={breadcrumbItems}
+          rightSlot={
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={graphPreviewOpen}
+                data-testid="synthesis-graph-preview-toggle"
+                onClick={() => setGraphPreviewOpen((v) => !v)}
+                className={`h-[30px] px-2.5 rounded-[8px] border text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                  graphPreviewOpen
+                    ? 'bg-[#EBF1F5] border-[#2C5877]/45 text-[#2C5877]'
+                    : 'bg-[#FBFAF7] border-[#E5DFD3] text-[#3D4654] hover:bg-[#F3F1EC]'
+                }`}
+              >
+                <PanelRight className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{isEn ? 'Graph Preview' : '图谱侧栏预览'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleCopyMarkdown()}
+                className="h-[30px] px-2.5 rounded-[8px] border border-[#E5DFD3] bg-[#FBFAF7] hover:bg-[#F3F1EC] text-[12px] font-medium text-[#1C1B18] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              >
+                {copied ? (
+                  <Check className="w-3.5 h-3.5 text-[#1F6A4A]" aria-hidden="true" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5 text-[#6B665E]" aria-hidden="true" />
+                )}
+                <span className="hidden sm:inline">
+                  {copied
+                    ? isEn
+                      ? 'Copied'
+                      : '已复制'
+                    : isEn
+                      ? 'Copy MD'
+                      : '复制 MD'}
+                </span>
+              </button>
+
+              {onOpenGoogleDrive && (
+                <button
+                  type="button"
+                  data-testid="synthesis-save-drive-btn"
+                  onClick={onOpenGoogleDrive}
+                  className="h-[30px] px-2.5 rounded-[8px] border border-[#E5DFD3] bg-[#FBFAF7] hover:bg-[#F3F1EC] text-[12px] font-medium text-[#1C1B18] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <FolderSync className="w-3.5 h-3.5 text-[#2C5877]" aria-hidden="true" />
+                  <span className="hidden sm:inline">Drive</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                data-testid="synthesis-export-report-btn"
+                onClick={handleExportReport}
+                className="lg-btn-primary h-[30px] px-3 rounded-[8px] text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{isEn ? 'Export Report' : '导出报告'}</span>
+              </button>
             </div>
-            <h2 className="text-[24px] md:text-[26px] font-semibold tracking-[-0.025em] text-[#1D2530] leading-[1.25]">
-              {activeArtifact.title}
-            </h2>
-            {activeArtifact.subtitle && (
-              <p className="text-[15px] text-[#525A66] leading-[1.6]">
-                {activeArtifact.subtitle}
-              </p>
-            )}
-          </header>
+          }
+        />
 
-          {/* Structured Sections OR Markdown Fallback */}
-          {activeArtifact.sections && activeArtifact.sections.length > 0 ? (
-            <div className="space-y-8">
-              {activeArtifact.sections.map((sec, idx) => {
-                const sectionDomId = `report-section-${idx}`;
-                const inlineRefs = extractInlineGraphRefIds(
-                  `${sec.heading}\n${sec.takeaway}\n${sec.body}`,
-                  graphRefs,
-                );
-                const mergedNodeIds = Array.from(
-                  new Set([...sec.citedNodeIds, ...inlineRefs.nodeIds]),
-                );
-                const mergedEdgeIds = Array.from(
-                  new Set([...sec.citedEdgeIds, ...inlineRefs.edgeIds]),
-                );
+        <article
+          key={activeVersionKey}
+          className="flex-1 min-h-0 overflow-y-auto fn-scroll px-6 md:px-10 py-7 bg-[#FBFAF7] text-[16px]"
+        >
+          <div className="max-w-[70ch] mx-auto space-y-7">
+            {/* Report Title Header */}
+            <header className="pb-5 border-b border-[#ECE7DC] space-y-2">
+              <div className="flex flex-wrap items-center gap-2 text-[12px] font-mono text-[#6B665E]">
+                <span className="px-2 py-0.5 rounded-[6px] bg-[#EBF1F5] border border-[#C5D5E0] text-[#2C5877] font-semibold">
+                  v{activeArtifact.versionNo ?? 1}
+                </span>
+                <span>
+                  {isEn
+                    ? `Grounded in ${activeArtifact.groundedNodeCount} entities · ${activeArtifact.groundedEdgeCount} relations`
+                    : `基于 ${activeArtifact.groundedNodeCount} 个实体 · ${activeArtifact.groundedEdgeCount} 条关系溯源`}
+                </span>
+              </div>
+              <h2 className="text-[24px] md:text-[26px] font-semibold tracking-[-0.025em] text-[#1C1B18] leading-[1.25]">
+                {activeArtifact.title}
+              </h2>
+              {activeArtifact.subtitle && (
+                <p className="text-[15.5px] text-[#6B665E] leading-[1.6]">
+                  {activeArtifact.subtitle}
+                </p>
+              )}
+            </header>
 
-                const citedNodes = mergedNodeIds
-                  .map((id) => nodeMap.get(id))
-                  .filter((n): n is NonNullable<typeof n> => Boolean(n))
-                  .slice(0, 8);
-                const citedEdges = mergedEdgeIds
-                  .map((id) => edgeMap.get(id))
-                  .filter((e): e is NonNullable<typeof e> => Boolean(e))
-                  .slice(0, 8);
-                const citedSliceIds = Array.from(
-                  new Set([
-                    ...extractSliceCitationIds(`${sec.takeaway}\n${sec.body}`),
-                    ...citedEdges.flatMap((e) => e.sliceIds).slice(0, 4),
-                  ]),
-                ).filter((sid) => sliceMap.has(sid) || /^(?:SLC|SL)-/.test(sid));
+            {/* Structured Sections OR Markdown Fallback */}
+            {activeArtifact.sections && activeArtifact.sections.length > 0 ? (
+              <div className="space-y-8 text-[16px]">
+                {activeArtifact.sections.map((sec, idx) => {
+                  const sectionDomId = `report-section-${idx}`;
+                  const inlineRefs = extractInlineGraphRefIds(
+                    `${sec.heading}\n${sec.takeaway}\n${sec.body}`,
+                    graphRefs,
+                  );
+                  const mergedNodeIds = Array.from(
+                    new Set([...sec.citedNodeIds, ...inlineRefs.nodeIds]),
+                  );
+                  const mergedEdgeIds = Array.from(
+                    new Set([...sec.citedEdgeIds, ...inlineRefs.edgeIds]),
+                  );
 
-                return (
-                  <section
-                    key={`${activeVersionKey}-${sectionDomId}`}
-                    id={sectionDomId}
-                    data-testid={`report-section-${idx}`}
-                    className="space-y-3.5 pb-6 border-b border-[#E3DED4] last:border-b-0"
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <h3 className="text-[19px] font-semibold text-[#1D2530] leading-[1.35]">
-                        <span className="font-mono text-[13px] text-[#2C5877] mr-2">
-                          {String(idx + 1).padStart(2, '0')}
-                        </span>
-                        <InlineAcademicText
-                          text={sec.heading}
-                          onClickSliceCitation={onInspectSlice}
-                          graphRefs={graphRefs}
-                          onClickGraphRef={onTraceGraphItem}
-                        />
-                      </h3>
+                  const citedNodes = mergedNodeIds
+                    .map((id) => nodeMap.get(id))
+                    .filter((n): n is NonNullable<typeof n> => Boolean(n))
+                    .slice(0, 8);
+                  const citedEdges = mergedEdgeIds
+                    .map((id) => edgeMap.get(id))
+                    .filter((e): e is NonNullable<typeof e> => Boolean(e))
+                    .slice(0, 8);
+                  const citedSliceIds = Array.from(
+                    new Set([
+                      ...extractSliceCitationIds(`${sec.takeaway}\n${sec.body}`),
+                      ...citedEdges.flatMap((e) => e.sliceIds).slice(0, 4),
+                    ]),
+                  ).filter((sid) => sliceMap.has(sid) || /^(?:SLC|SL)-/.test(sid));
 
-                      {onRequestSectionRefinement && (
-                        <button
-                          type="button"
-                          data-testid={`report-refine-section-${idx}`}
-                          onClick={() =>
-                            onRequestSectionRefinement(
-                              activeArtifact,
-                              idx,
-                              sec.heading,
-                            )
-                          }
-                          className="lg-btn h-[28px] px-2.5 rounded-[4px] text-[12px] font-medium text-[#2C5877] inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-                        >
-                          <Wand2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>{isEn ? 'Refine Section' : '定向精修'}</span>
-                        </button>
-                      )}
-                    </div>
+                  return (
+                    <section
+                      key={`${activeVersionKey}-${sectionDomId}`}
+                      id={sectionDomId}
+                      data-testid={`report-section-${idx}`}
+                      className="space-y-3.5 pb-6 border-b border-[#ECE7DC] last:border-b-0"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <h3 className="text-[19px] font-semibold text-[#1C1B18] leading-[1.35]">
+                          <span className="font-mono text-[13px] text-[#2C5877] mr-2">
+                            {String(idx + 1).padStart(2, '0')}
+                          </span>
+                          <InlineAcademicText
+                            text={sec.heading}
+                            onClickSliceCitation={onInspectSlice}
+                            graphRefs={graphRefs}
+                            onClickGraphRef={onTraceGraphItem}
+                          />
+                        </h3>
 
-                    {sec.takeaway && (
-                      <div className="border-l-2 border-[#2C5877] bg-[#F3F1EC] px-3.5 py-2.5 rounded-r-[4px] text-[15px] font-medium text-[#1D2530] leading-[1.6]">
-                        <InlineAcademicText
-                          text={sec.takeaway}
-                          onClickSliceCitation={onInspectSlice}
-                          graphRefs={graphRefs}
-                          onClickGraphRef={onTraceGraphItem}
-                        />
-                      </div>
-                    )}
-
-                    <AcademicProse
-                      content={sec.body}
-                      idPrefix={`${activeVersionKey}-sec-${idx}`}
-                      onClickSliceCitation={onInspectSlice}
-                      graphRefs={graphRefs}
-                      onClickGraphRef={onTraceGraphItem}
-                    />
-
-                    {/* Traceable Evidence Linkage Bar: Entities, Tensions & [SLC-*] Citations */}
-                    {(citedNodes.length > 0 ||
-                      citedEdges.length > 0 ||
-                      citedSliceIds.length > 0) && (
-                      <div className="pt-2.5 flex flex-wrap items-center gap-1.5">
-                        {citedNodes.map((node) => (
+                        {onRequestSectionRefinement && (
                           <button
-                            key={node.id}
                             type="button"
-                            onClick={() => onTraceGraphItem(node.id)}
-                            className="h-[26px] px-2 rounded-[4px] border border-[#D5CFC3] bg-[#F3F1EC] hover:bg-[#EBF1F5] hover:border-[#2C5877] text-[12px] text-[#1D2530] inline-flex items-center gap-1 cursor-pointer transition-colors"
+                            data-testid={`report-refine-section-${idx}`}
+                            onClick={() =>
+                              onRequestSectionRefinement(
+                                activeArtifact,
+                                idx,
+                                sec.heading,
+                              )
+                            }
+                            className="lg-btn h-[28px] px-2.5 rounded-[7px] text-[12px] font-medium text-[#2C5877] inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
                           >
-                            <Network
-                              className="w-3 h-3 text-[#2C5877]"
-                              aria-hidden="true"
-                            />
-                            <span>{node.name}</span>
+                            <Wand2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>{isEn ? 'Refine Section' : '定向精修'}</span>
                           </button>
-                        ))}
+                        )}
+                      </div>
 
-                        {citedEdges.map((edge) => {
-                          const nature = resolveCanonicalEdgeNature(edge);
-                          const isTension =
-                            nature === 'tension' || nature === 'hypothesis';
-                          return (
-                            <button
-                              key={edge.id}
-                              type="button"
-                              onClick={() => onTraceGraphItem(edge.id)}
-                              className={`h-[26px] px-2 rounded-[4px] border text-[12px] inline-flex items-center gap-1 cursor-pointer transition-colors ${
-                                isTension
-                                  ? 'border-[#E8CEA3] bg-[#FEF6E7] text-[#B45309] hover:bg-[#FCECC8]'
-                                  : 'border-[#D5CFC3] bg-[#F3F1EC] text-[#3D4654] hover:bg-[#EBF1F5]'
-                              }`}
-                            >
-                              {isTension && (
-                                <AlertTriangle
-                                  className="w-3 h-3 shrink-0"
-                                  aria-hidden="true"
-                                />
-                              )}
-                              <span>
-                                {edge.fromName} → {edge.relationLabel} → {edge.toName}
-                              </span>
-                            </button>
-                          );
-                        })}
+                      {sec.takeaway && (
+                        <div className="border-l-2 border-[#2C5877] bg-[#F3F1EC] px-3.5 py-2.5 rounded-r-[8px] text-[15.5px] font-medium text-[#1C1B18] leading-[1.6]">
+                          <InlineAcademicText
+                            text={sec.takeaway}
+                            onClickSliceCitation={onInspectSlice}
+                            graphRefs={graphRefs}
+                            onClickGraphRef={onTraceGraphItem}
+                          />
+                        </div>
+                      )}
 
-                        {onInspectSlice &&
-                          citedSliceIds.slice(0, 6).map((sid) => (
+                      <AcademicProse
+                        content={sec.body}
+                        idPrefix={`${activeVersionKey}-sec-${idx}`}
+                        onClickSliceCitation={onInspectSlice}
+                        graphRefs={graphRefs}
+                        onClickGraphRef={onTraceGraphItem}
+                      />
+
+                      {/* Traceable Evidence Linkage Bar: Entities, Tensions & [SLC-*] Citations */}
+                      {(citedNodes.length > 0 ||
+                        citedEdges.length > 0 ||
+                        citedSliceIds.length > 0) && (
+                        <div className="pt-2.5 flex flex-wrap items-center gap-1.5">
+                          {citedNodes.map((node) => (
                             <button
-                              key={sid}
+                              key={node.id}
                               type="button"
-                              onClick={() => onInspectSlice(sid)}
-                              className="h-[26px] px-2 rounded-[4px] border border-[#C5D5E0] bg-[#EBF1F5] hover:bg-[#DCE7EF] text-[#2C5877] font-mono text-[11.5px] inline-flex items-center gap-1 cursor-pointer transition-colors"
+                              onClick={() => onTraceGraphItem(node.id)}
+                              className="h-[27px] px-2 rounded-[7px] border border-[#E5DFD3] bg-[#F3F1EC] hover:bg-[#EBF1F5] hover:border-[#2C5877] text-[12px] text-[#1C1B18] inline-flex items-center gap-1 cursor-pointer transition-colors"
                             >
-                              <FileText className="w-3 h-3" aria-hidden="true" />
-                              <span>{sid}</span>
-                              <ExternalLink className="w-2.5 h-2.5 opacity-75" aria-hidden="true" />
+                              <Network
+                                className="w-3 h-3 text-[#2C5877]"
+                                aria-hidden="true"
+                              />
+                              <span>{node.name}</span>
                             </button>
                           ))}
-                      </div>
-                    )}
-                  </section>
+
+                          {citedEdges.map((edge) => {
+                            const nature = resolveCanonicalEdgeNature(edge);
+                            const isTension =
+                              nature === 'tension' || nature === 'hypothesis';
+                            return (
+                              <button
+                                key={edge.id}
+                                type="button"
+                                onClick={() => onTraceGraphItem(edge.id)}
+                                className={`h-[27px] px-2 rounded-[7px] border text-[12px] inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                                  isTension
+                                    ? 'border-[#E8CEA3] bg-[#FEF6E7] text-[#B45309] hover:bg-[#FCECC8]'
+                                    : 'border-[#E5DFD3] bg-[#F3F1EC] text-[#3D4654] hover:bg-[#EBF1F5]'
+                                }`}
+                              >
+                                {isTension && (
+                                  <AlertTriangle
+                                    className="w-3 h-3 shrink-0"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                <span>
+                                  {edge.fromName} → {edge.relationLabel} → {edge.toName}
+                                </span>
+                              </button>
+                            );
+                          })}
+
+                          {onInspectSlice &&
+                            citedSliceIds.slice(0, 6).map((sid) => (
+                              <button
+                                key={sid}
+                                type="button"
+                                onClick={() => onInspectSlice(sid)}
+                                className="h-[27px] px-2 rounded-[7px] border border-[#C5D5E0] bg-[#EBF1F5] hover:bg-[#DCE7EF] text-[#2C5877] font-mono text-[11.5px] inline-flex items-center gap-1 cursor-pointer transition-colors"
+                              >
+                                <FileText className="w-3 h-3" aria-hidden="true" />
+                                <span>{sid}</span>
+                                <ExternalLink className="w-2.5 h-2.5 opacity-75" aria-hidden="true" />
+                              </button>
+                            ))}
+                        </div>
+                      )}
+                    </section>
+                  );
+                })}
+              </div>
+            ) : activeArtifact.markdownContent ? (
+              <AcademicProse
+                content={activeArtifact.markdownContent}
+                idPrefix={`${activeVersionKey}-full-md`}
+                onClickSliceCitation={onInspectSlice}
+                graphRefs={graphRefs}
+                onClickGraphRef={onTraceGraphItem}
+              />
+            ) : null}
+          </div>
+        </article>
+
+        {/* Quiet Footer */}
+        <div
+          data-testid="synthesis-card-footer"
+          className="px-4 py-2.5 border-t border-[#ECE7DC] bg-[#FBFAF7] flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#6B665E] shrink-0"
+        >
+          <span className="font-mono tabular-nums">
+            {isEn
+              ? `${outline.length} sections · v${activeArtifact.versionNo ?? 1}`
+              : `${outline.length} 个章节 · 第 v${activeArtifact.versionNo ?? 1} 版`}
+          </span>
+          <span className="font-mono tabular-nums">
+            {isEn
+              ? `16px academic prose · Click entity chips to trace 1-hop neighborhood`
+              : `16px 宽屏正文 · 点击图谱溯源芯片可跳回 03 并聚焦 1 跳邻域`}
+          </span>
+        </div>
+      </section>
+
+      {/* Optional Sidebar Graph Preview Drawer (stays within 04 Synthesis without switching tab) */}
+      {graphPreviewOpen && (
+        <aside
+          aria-label={isEn ? 'Associated Graph Sidebar Preview' : '关联知识图谱侧栏预览'}
+          data-testid="synthesis-graph-preview-panel"
+          className="lg:h-full min-h-0 fn-paper-card rounded-[16px] bg-[#FBFAF7] border border-[#E5DFD3] overflow-hidden flex flex-col shrink-0 fn-reveal"
+        >
+          <div className="px-3.5 py-3 border-b border-[#ECE7DC] flex items-center justify-between gap-2 shrink-0 bg-[#FBFAF7]">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Network className="w-3.5 h-3.5 text-[#2C5877] shrink-0" aria-hidden="true" />
+              <span className="text-[13px] font-semibold text-[#1C1B18] truncate">
+                {isEn ? 'Graph Preview' : '关联图谱预览'}
+              </span>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                data-testid="synthesis-preview-open-stage03"
+                onClick={() =>
+                  onTraceGraphItem(previewNode?.id ?? graph.nodes[0]?.id ?? '')
+                }
+                className="h-[24px] px-2 rounded-[6px] bg-[#EBF1F5] text-[#2C5877] text-[11px] font-medium hover:bg-[#DCE7EF] cursor-pointer transition-colors"
+              >
+                {isEn ? 'Open 03' : '在 03 探索'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setGraphPreviewOpen(false)}
+                aria-label={isEn ? 'Close graph preview' : '关闭图谱预览'}
+                className="h-6 w-6 rounded-[6px] inline-flex items-center justify-center text-[#6B665E] hover:text-[#1C1B18] hover:bg-[#F3F1EC] cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+
+          <div className="p-3 border-b border-[#ECE7DC] shrink-0">
+            {previewGraphLayout ? (
+              <div className="rounded-[10px] border border-[#E5DFD3] studio-dot-grid overflow-hidden h-[200px]">
+                <svg
+                  role="img"
+                  aria-label={isEn ? 'Compact knowledge graph preview' : '关联知识图谱缩略预览'}
+                  viewBox={`${previewGraphLayout.bounds.minX} ${previewGraphLayout.bounds.minY} ${previewGraphLayout.bounds.width} ${previewGraphLayout.bounds.height}`}
+                  className="w-full h-full block"
+                >
+                  {previewGraphLayout.edges.map((edge) => {
+                    const p1 = previewGraphLayout.coords.get(edge.fromNodeId);
+                    const p2 = previewGraphLayout.coords.get(edge.toNodeId);
+                    if (!p1 || !p2) return null;
+                    const nature = resolveCanonicalEdgeNature(edge);
+                    const isTension = nature === 'tension' || nature === 'hypothesis';
+                    return (
+                      <line
+                        key={edge.id}
+                        x1={p1.x}
+                        y1={p1.y}
+                        x2={p2.x}
+                        y2={p2.y}
+                        stroke={isTension ? '#F59E0B' : '#8A94A3'}
+                        strokeWidth={isTension ? 2 : 1.5}
+                        strokeDasharray={isTension ? '5 4' : undefined}
+                      />
+                    );
+                  })}
+                  {previewGraphLayout.nodes.map((node) => {
+                    const pt = previewGraphLayout.coords.get(node.id);
+                    if (!pt) return null;
+                    const style =
+                      ENTITY_COLOR_STYLES[node.color] ?? ENTITY_COLOR_STYLES.teal;
+                    const active = previewNode?.id === node.id;
+                    return (
+                      <g
+                        key={node.id}
+                        onClick={() => setPreviewSelectedNodeId(node.id)}
+                        className="cursor-pointer"
+                      >
+                        <circle
+                          cx={pt.x}
+                          cy={pt.y}
+                          r={active ? 16 : 12}
+                          fill={active ? style.strokeHex : style.fill}
+                          stroke={style.strokeHex}
+                          strokeWidth={2}
+                        />
+                        <text
+                          x={pt.x}
+                          y={pt.y + 24}
+                          textAnchor="middle"
+                          fontSize={12}
+                          fontWeight={600}
+                          fill="#1C1B18"
+                        >
+                          {truncateCompactLabel(node.name, 10)}
+                        </text>
+                      </g>
+                    );
+                  })}
+                </svg>
+              </div>
+            ) : (
+              <p className="text-[12.5px] text-[#6B665E] py-4 text-center">
+                {isEn ? 'No graph entities yet.' : '暂无关联图谱实体。'}
+              </p>
+            )}
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-y-auto fn-scroll p-3 space-y-2">
+            {previewNode && (
+              <div className="rounded-[12px] border border-[#E5DFD3] bg-[#F3F1EC]/55 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[13px] font-semibold text-[#1C1B18] truncate">
+                    {previewNode.name}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onTraceGraphItem(previewNode.id)}
+                    className="text-[11.5px] font-medium text-[#2C5877] hover:underline shrink-0 cursor-pointer"
+                  >
+                    {isEn ? 'Focus 1-Hop →' : '聚焦 1 跳 →'}
+                  </button>
+                </div>
+                {onInspectSlice && previewNode.sliceIds.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {previewNode.sliceIds.slice(0, 4).map((sid) => (
+                      <button
+                        key={sid}
+                        type="button"
+                        onClick={() => onInspectSlice(sid)}
+                        className="px-2 py-0.5 rounded-[5px] border border-[#C5D5E0] bg-[#EBF1F5] text-[#2C5877] font-mono text-[11px] hover:bg-[#DCE7EF] cursor-pointer"
+                      >
+                        {sid}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="space-y-1">
+              {graph.nodes.slice(0, 12).map((node) => {
+                const selected = previewNode?.id === node.id;
+                return (
+                  <button
+                    key={node.id}
+                    type="button"
+                    onClick={() => setPreviewSelectedNodeId(node.id)}
+                    className={`w-full px-2.5 py-1.5 rounded-[8px] flex items-center justify-between gap-2 text-left text-[12.5px] transition-colors cursor-pointer ${
+                      selected
+                        ? 'bg-[#EBF1F5] text-[#2C5877] font-semibold'
+                        : 'hover:bg-[#F3F1EC] text-[#1C1B18]'
+                    }`}
+                  >
+                    <span className="truncate">{node.name}</span>
+                    <span className="font-mono text-[11px] text-[#6B665E] shrink-0">
+                      {node.sourceIds.length}p
+                    </span>
+                  </button>
                 );
               })}
             </div>
-          ) : activeArtifact.markdownContent ? (
-            <AcademicProse
-              content={activeArtifact.markdownContent}
-              idPrefix={`${activeVersionKey}-full-md`}
-              onClickSliceCitation={onInspectSlice}
-              graphRefs={graphRefs}
-              onClickGraphRef={onTraceGraphItem}
-            />
-          ) : null}
-        </div>
-      </article>
+          </div>
+        </aside>
+      )}
     </div>
   );
 }

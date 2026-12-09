@@ -1510,6 +1510,13 @@ export function planSidekickThinkingSteps(
     ];
   }
 
+  if (state.stage === 'synthesis') {
+    return [
+      `正在校验 ${fullGraph.nodes.length} 个实体与 ${fullGraph.edges.length} 条关系溯源…`,
+      '正在整理可溯源综合成果章节与交付物…',
+    ];
+  }
+
   return [
     `正在检索图谱中的 ${fullGraph.nodes.length} 个实体与 ${fullGraph.edges.length} 条关联…`,
     '正在更新知识图谱焦点与证据档案…',

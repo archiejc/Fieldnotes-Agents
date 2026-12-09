@@ -53,6 +53,7 @@ export interface CreateToolDispatcherParams {
   modelRouter: ModelRouterInterface;
   skillRegistry: SkillRegistry;
   projectId: string;
+  stage?: StageId;
   userMsgId?: string | null;
   signal?: AbortSignal;
   callbacks?: SkillToolDispatcherCallbacks;
@@ -117,7 +118,7 @@ const IngestPresetSourceArgsSchema = z.object({
 });
 
 const NavigateStageArgsSchema = z.object({
-  stage: z.enum(['sources', 'ontology', 'studio']),
+  stage: z.enum(['sources', 'ontology', 'studio', 'synthesis']),
   graphFilter: z.enum(['all', 'tension_hypothesis', 'confirmed']).nullable().optional(),
 });
 
@@ -263,6 +264,7 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
     modelRouter,
     skillRegistry,
     projectId,
+    stage,
     userMsgId,
     signal,
     callbacks,
@@ -291,6 +293,7 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
     blobStorage,
     modelRouter,
     projectId,
+    stage,
     emitStep: (stepLabel: string) => callbacks?.onStepProgress?.(stepLabel, skillName),
     emitTokenDelta: (delta: string) => callbacks?.onTokenDelta?.(delta),
   });
@@ -731,7 +734,11 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
             artifact: out.artifact,
             artifactMarkdown: out.artifactMarkdown,
           };
-          await publishWorkspace(out.workspace, out.pageUpdate, 'studio');
+          await publishWorkspace(
+            out.workspace,
+            out.pageUpdate,
+            stage === 'synthesis' ? 'synthesis' : 'studio',
+          );
           state.collectedActions.push(...out.actions);
           state.executedTools.push({
             toolName,
