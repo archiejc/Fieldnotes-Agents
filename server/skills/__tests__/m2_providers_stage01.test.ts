@@ -2037,6 +2037,10 @@ process.exit(2);
     assert.deepEqual(filteredSpace.matchedSliceIds, ['SLC-06']);
 
     // 2. Multi-dimensional SQL filter: modalities + themeSlugs + sig-... signal slug + excludeSourceIds
+    assert.equal(curationScoperSchemas.slugifySignalFilterId('#07 号路灯'), 'sig-07-号路灯');
+    assert.equal(curationScoperSchemas.slugifySignalFilterId('东巷路口'), 'sig-东巷路口');
+    assert.equal(curationScoperSchemas.slugifySignalFilterId('南街'), 'sig-南街');
+
     nextCompiledPlan = {
       mode: 'filter',
       modalities: ['document', 'image'],
@@ -2044,7 +2048,7 @@ process.exit(2);
       excludeSourceIds: ['SRC-02'],
       includeSourceIds: null,
       themeSlugs: ['contradiction'],
-      signals: ['sig-07'],
+      signals: ['sig-07-号路灯'],
       keywords: ['#07 号路灯'],
       semanticQuery: null,
       minSimilarity: null,
@@ -2514,6 +2518,112 @@ process.exit(0);
       modelOnboardingSkill.outputSchema.parse(sk0OutLegacyHeaders),
       sk0OutLegacyHeaders,
     );
+
+    // Verify ParserServiceStatusSchema supports all 6 parser accelerator modes + channels telemetry,
+    // and AnchorStructuredPayloadSchema preserves accelerator & fallback trace fields.
+    const allModes = [
+      'pp_structure_v3_docker',
+      'pp_structure_v3_gpu',
+      'pp_structure_v3_remote',
+      'local_vlm_openai',
+      'host_cli_vision',
+      'builtin_local',
+    ] as const;
+    for (const mode of allModes) {
+      const parsedStatus = modelOnboardingSchemas.ParserServiceStatusSchema.parse({
+        mode,
+        endpoint: mode === 'builtin_local' ? null : 'http://127.0.0.1:8080/layout-parsing',
+        healthy: mode !== 'builtin_local',
+        reachable: mode !== 'builtin_local',
+        serviceVersion: '3.1.0-docker',
+        capabilities: {
+          layout: true,
+          tableMarkdown: true,
+          formulaLatex: true,
+          figureCrop: mode !== 'builtin_local',
+          page1CoverFilter: true,
+        },
+        statusText: `Mode ${mode}`,
+        requestedAccelerator: 'auto',
+        activeAccelerator:
+          mode === 'pp_structure_v3_gpu'
+            ? 'pp_structure_gpu'
+            : mode === 'pp_structure_v3_remote'
+              ? 'pp_structure_remote'
+              : mode === 'local_vlm_openai'
+                ? 'local_vlm'
+                : mode === 'host_cli_vision'
+                  ? 'host_cli_vision'
+                  : mode === 'pp_structure_v3_docker'
+                    ? 'pp_structure_cpu'
+                    : 'builtin',
+        device:
+          mode === 'pp_structure_v3_gpu' || mode === 'pp_structure_v3_remote'
+            ? 'gpu'
+            : mode === 'local_vlm_openai'
+              ? 'vlm'
+              : mode === 'host_cli_vision'
+                ? 'cli_vision'
+                : mode === 'pp_structure_v3_docker'
+                  ? 'cpu'
+                  : 'builtin',
+        gpuAvailable: mode === 'pp_structure_v3_gpu' || mode === 'pp_structure_v3_remote',
+        gpuName: mode === 'pp_structure_v3_gpu' ? 'NVIDIA RTX 4090' : null,
+        recommendedBatchSize: mode === 'pp_structure_v3_gpu' ? 8 : 2,
+        maxConcurrency: mode === 'pp_structure_v3_gpu' ? 2 : 1,
+        authRequired: mode === 'pp_structure_v3_remote',
+        channels: {
+          ppStructure: {
+            configured: true,
+            healthy: true,
+            reachable: true,
+            endpoint: 'http://127.0.0.1:8080/layout-parsing',
+            isRemote: mode === 'pp_structure_v3_remote',
+            device: mode === 'pp_structure_v3_gpu' ? 'gpu' : 'cpu',
+            gpuAvailable: mode === 'pp_structure_v3_gpu',
+            gpuName: mode === 'pp_structure_v3_gpu' ? 'NVIDIA RTX 4090' : null,
+            recommendedBatchSize: 8,
+            maxConcurrency: 2,
+            authRequired: mode === 'pp_structure_v3_remote',
+            statusText: 'ready',
+          },
+          localVlm: {
+            configured: false,
+            healthy: false,
+            reachable: false,
+            endpoint: null,
+            model: null,
+            availableModels: [],
+            statusText: 'not configured',
+          },
+          hostCliVision: {
+            ready: true,
+            selectedHarness: 'agy',
+            protocol: 'acp_image_block',
+            rasterizerBackend: 'pdftoppm',
+            availableHarnesses: ['agy', 'codex', 'gemini', 'pi'],
+            statusText: 'ready',
+          },
+          builtin: {
+            ready: true,
+            statusText: 'always ready',
+          },
+        },
+      });
+      assert.equal(parsedStatus.mode, mode);
+    }
+
+    const parsedPayload = modelOnboardingSchemas.AnchorStructuredPayloadSchema.parse({
+      parserProvenance: 'pp_structure_v3_docker',
+      parserMode: 'pp_structure_cpu',
+      accelerator: 'pp_structure_cpu',
+      elapsedMs: 142,
+      fallbackUsed: true,
+      fallbackReason: 'local_vlm timed out',
+      attemptedChain: ['local_vlm', 'pp_structure_cpu'],
+    });
+    assert.equal(parsedPayload.fallbackUsed, true);
+    assert.deepEqual(parsedPayload.attemptedChain, ['local_vlm', 'pp_structure_cpu']);
   });
 
   it('Test 12: Round 2 Regression — Multi-Project Global PK Isolation (Case #04 + projA + projB), Cross-Project sourceId Guard, Fresh fileBase64 Re-Slicing Blob Update, Orphan Blob Cleanup & Filter Pill Reset', async (t) => {

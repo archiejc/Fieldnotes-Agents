@@ -13,6 +13,7 @@ import {
   getBootstrap,
   getCliHarnessesStatus,
   getParserServiceStatus,
+  getProvidersStatus,
   isModelNotConfiguredError,
   setApiBaseUrl,
   uploadSourceFile,
@@ -400,6 +401,61 @@ describe('Suite R3 — Stage 03 buildKnowledgeGraph & Local Runtime Client Endpo
             return;
           }
 
+          if (url === '/api/providers/status') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                configured: true,
+                allSlotsConfigured: false,
+                slots: {
+                  multimodal_ingest: { slot: 'multimodal_ingest', providerId: null, providerKind: null, providerLabel: null, modelId: null, configured: false },
+                  fast_extract: { slot: 'fast_extract', providerId: 'cli:agy', providerKind: 'antigravity_acp', providerLabel: 'Google Antigravity CLI (ACP)', modelId: 'default', configured: true },
+                  deep_reasoning: { slot: 'deep_reasoning', providerId: 'cli:agy', providerKind: 'antigravity_acp', providerLabel: 'Google Antigravity CLI (ACP)', modelId: 'default', configured: true },
+                  embedding: { slot: 'embedding', providerId: 'local:deterministic', providerKind: 'local_deterministic', providerLabel: 'Local Deterministic Hash (768-d)', modelId: 'deterministic-hash-768', configured: true },
+                },
+                providers: [],
+                codexCli: {
+                  installed: false,
+                  loggedIn: false,
+                  authMode: 'none',
+                  statusText: 'not installed',
+                  eligibleSlots: ['fast_extract', 'deep_reasoning'],
+                  loginHint: 'codex login',
+                },
+                activeCliHarnessId: 'agy',
+                parserService: {
+                  mode: 'host_cli_vision',
+                  endpoint: null,
+                  healthy: true,
+                  reachable: true,
+                  requestedAccelerator: 'auto',
+                  activeAccelerator: 'host_cli_vision',
+                  device: 'cli_vision',
+                  capabilities: {
+                    layout: true,
+                    tableMarkdown: true,
+                    formulaLatex: true,
+                    figureCrop: false,
+                    page1CoverFilter: true,
+                  },
+                  statusText: 'Host CLI Vision ready (agy)',
+                },
+                envDetected: {
+                  geminiApiKey: false,
+                  openaiApiKey: false,
+                  vertexAdc: false,
+                },
+                complianceNotice: {
+                  headline: 'Compliance',
+                  summary: 'Use official channels.',
+                  prohibitedChannelWarning: 'Do not scrape Clause 6 agy OAuth.',
+                  recommendedChannels: ['AI Studio'],
+                },
+              }),
+            );
+            return;
+          }
+
           res.writeHead(404, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ message: 'Not Found' }));
         });
@@ -426,6 +482,11 @@ describe('Suite R3 — Stage 03 buildKnowledgeGraph & Local Runtime Client Endpo
         assert.equal(cliStatus.activeHarnessId, 'codex');
         assert.equal(cliStatus.harnesses[0]?.binaryPath, '/usr/local/bin/codex');
         assert.equal(cliStatus.harnesses[0]?.ready, true);
+
+        const providersStatus = await getProvidersStatus({ retryDelayMs: 0 });
+        assert.equal(providersStatus.activeCliHarnessId, 'agy');
+        assert.equal(providersStatus.parserService?.mode, 'host_cli_vision');
+        assert.equal(providersStatus.parserService?.activeAccelerator, 'host_cli_vision');
       },
     );
   });

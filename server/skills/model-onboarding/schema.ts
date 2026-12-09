@@ -240,8 +240,71 @@ export const CliHarnessStatusSchema = z.object({
   eligibleSlots: z.array(TaskModelSlotSchema),
 });
 
+export const ParserAcceleratorModeSchema = z.enum([
+  'auto',
+  'pp_structure_gpu',
+  'pp_structure_remote',
+  'local_vlm',
+  'host_cli_vision',
+  'pp_structure_cpu',
+  'builtin',
+]);
+
+export const ParserServiceChannelsSchema = z.object({
+  ppStructure: z
+    .object({
+      configured: z.boolean(),
+      healthy: z.boolean(),
+      reachable: z.boolean(),
+      endpoint: z.string().nullable(),
+      isRemote: z.boolean(),
+      device: z.enum(['gpu', 'cpu']),
+      gpuAvailable: z.boolean(),
+      gpuName: z.string().nullable(),
+      recommendedBatchSize: z.number().int(),
+      maxConcurrency: z.number().int(),
+      authRequired: z.boolean(),
+      statusText: z.string(),
+    })
+    .optional(),
+  localVlm: z
+    .object({
+      configured: z.boolean(),
+      healthy: z.boolean(),
+      reachable: z.boolean(),
+      endpoint: z.string().nullable(),
+      model: z.string().nullable(),
+      availableModels: z.array(z.string()).optional(),
+      statusText: z.string(),
+    })
+    .optional(),
+  hostCliVision: z
+    .object({
+      ready: z.boolean(),
+      selectedHarness: CliHarnessIdSchema.nullable(),
+      protocol: z.string().nullable(),
+      rasterizerBackend: z.string(),
+      availableHarnesses: z.array(CliHarnessIdSchema),
+      statusText: z.string(),
+    })
+    .optional(),
+  builtin: z
+    .object({
+      ready: z.boolean(),
+      statusText: z.string(),
+    })
+    .optional(),
+});
+
 export const ParserServiceStatusSchema = z.object({
-  mode: z.enum(['pp_structure_v3_docker', 'builtin_local']),
+  mode: z.enum([
+    'pp_structure_v3_docker',
+    'pp_structure_v3_gpu',
+    'pp_structure_v3_remote',
+    'local_vlm_openai',
+    'host_cli_vision',
+    'builtin_local',
+  ]),
   endpoint: z.string().nullable(),
   healthy: z.boolean(),
   reachable: z.boolean(),
@@ -254,6 +317,24 @@ export const ParserServiceStatusSchema = z.object({
     page1CoverFilter: z.boolean(),
   }),
   statusText: z.string(),
+  requestedAccelerator: ParserAcceleratorModeSchema.optional(),
+  activeAccelerator: z
+    .enum([
+      'pp_structure_gpu',
+      'pp_structure_remote',
+      'local_vlm',
+      'host_cli_vision',
+      'pp_structure_cpu',
+      'builtin',
+    ])
+    .optional(),
+  device: z.enum(['gpu', 'cpu', 'vlm', 'cli_vision', 'builtin']).optional(),
+  gpuAvailable: z.boolean().optional(),
+  gpuName: z.string().nullable().optional(),
+  recommendedBatchSize: z.number().int().optional(),
+  maxConcurrency: z.number().int().optional(),
+  authRequired: z.boolean().optional(),
+  channels: ParserServiceChannelsSchema.optional(),
 });
 
 export const LocalEmbeddingFallbackSchema = z.object({
@@ -388,6 +469,12 @@ export const AnchorStructuredPayloadSchema = z.object({
   acousticEvent: z.string().optional(),
   waveformBars: z.array(z.number()).optional(),
   parserProvenance: z.string().optional(),
+  parserMode: z.string().optional(),
+  accelerator: z.string().optional(),
+  elapsedMs: z.number().optional(),
+  fallbackUsed: z.boolean().optional(),
+  fallbackReason: z.string().nullable().optional(),
+  attemptedChain: z.array(z.string()).optional(),
 });
 
 export const DataSliceSchema = z.object({

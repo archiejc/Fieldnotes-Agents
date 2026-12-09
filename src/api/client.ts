@@ -1269,6 +1269,12 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
         { method: 'GET', headers: { Accept: 'application/json' } },
         opts,
       ),
+    getProvidersStatus: (opts?: ApiRequestOptions) =>
+      requestJson<ModelOnboardingStatus>(
+        '/api/providers/status',
+        { method: 'GET', headers: { Accept: 'application/json' } },
+        opts,
+      ),
     upsertModelProvider: (
       req: UpsertProviderRequest,
       opts?: ApiRequestOptions,
@@ -1344,6 +1350,7 @@ export const getCodexStatus = defaultClient.getCodexStatus;
 export const getAntigravityAcpStatus = defaultClient.getAntigravityAcpStatus;
 export const getCliHarnessesStatus = defaultClient.getCliHarnessesStatus;
 export const getParserServiceStatus = defaultClient.getParserServiceStatus;
+export const getProvidersStatus = defaultClient.getProvidersStatus;
 export const upsertModelProvider = defaultClient.upsertModelProvider;
 export const updateModelBindings = defaultClient.updateModelBindings;
 export const testModelProvider = defaultClient.testModelProvider;
