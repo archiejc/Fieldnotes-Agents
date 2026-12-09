@@ -5,9 +5,24 @@ import type { SourceAnchorKind } from '../../src/domain/data';
 import type {
   AnchorBBoxJson,
   AnchorStructuredPayloadJson,
+  HealthResponse,
+  ParserAcceleratorMode,
+  ParserServiceChannels,
   ParserServiceStatus,
 } from '../../src/domain/apiTypes';
+import type { CliHarnessOptions } from '../providers/cliHarnessRegistry';
 import { ModelNotConfiguredError } from '../skills/types';
+import {
+  getHostCliVisionStatus,
+  parsePdfWithHostCliVision,
+  type HostCliVisionParseOptions,
+  type HostCliVisionStatus,
+} from './hostCliVisionParser';
+import {
+  getLocalVlmStatus,
+  parsePdfWithLocalVlm,
+  type LocalVlmParseOptions,
+} from './localVlmParser';
 import {
   GeminiModalityParseSchema,
   GeminiNativeModalityParser,
@@ -1887,29 +1902,217 @@ function resolveConfiguredPPStructureUrls(
   };
 }
 
-/**
- * Probes the configured or local turnkey Docker `PP-StructureV3` service `/health` endpoint
- * (2_500ms timeout; skips network probe when disabled via env).
- */
-export async function getPPStructureServiceStatus(
+const LOCAL_PP_HOSTNAMES = new Set([
+  '127.0.0.1',
+  'localhost',
+  '::1',
+  '[::1]',
+  '0.0.0.0',
+  'pp-structure',
+  'host.docker.internal',
+]);
+
+const DEFAULT_BUILTIN_CAPABILITIES: ParserServiceStatus['capabilities'] = {
+  layout: true,
+  tableMarkdown: true,
+  formulaLatex: true,
+  figureCrop: false,
+  page1CoverFilter: true,
+};
+
+function isRemotePPStructureUrl(baseUrl: string): boolean {
+  if (!baseUrl) return false;
+  try {
+    const parsed = new URL(baseUrl);
+    return !LOCAL_PP_HOSTNAMES.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function resolvePPStructureAuth(
   env: Record<string, string | undefined> = process.env,
-): Promise<ParserServiceStatus> {
+): { hasToken: boolean; authHeader: string | null } {
+  const raw = (env.PP_STRUCTURE_V3_TOKEN ?? env.FIELDNOTES_PP_STRUCTURE_TOKEN ?? '').trim();
+  if (!raw) {
+    return { hasToken: false, authHeader: null };
+  }
+  const authHeader = /^(?:Bearer|token)\s+/i.test(raw) ? raw : `Bearer ${raw}`;
+  return { hasToken: true, authHeader };
+}
+
+/**
+ * Redacts configured parser authentication tokens (`PP_STRUCTURE_V3_TOKEN`,
+ * `FIELDNOTES_PP_STRUCTURE_TOKEN`, `FIELDNOTES_LOCAL_VLM_API_KEY`) from logs,
+ * error diagnostics, status texts, and fallback reasons.
+ */
+export function redactParserSecrets(
+  text: string,
+  env: Record<string, string | undefined> = process.env,
+): string {
+  if (!text) return text;
+  const candidates = new Set<string>();
+  const addSecret = (raw: string | undefined) => {
+    const trimmed = (raw ?? '').trim();
+    if (!trimmed) return;
+    if (trimmed.length >= 3) candidates.add(trimmed);
+    const stripped = trimmed.replace(/^(?:Bearer|token)\s+/i, '').trim();
+    if (stripped.length >= 3) {
+      candidates.add(stripped);
+      try {
+        const encoded = encodeURIComponent(stripped);
+        if (encoded.length >= 3) candidates.add(encoded);
+      } catch {
+        // ignore URI encoding errors
+      }
+    }
+  };
+
+  addSecret(env.PP_STRUCTURE_V3_TOKEN);
+  addSecret(env.FIELDNOTES_PP_STRUCTURE_TOKEN);
+  addSecret(env.FIELDNOTES_LOCAL_VLM_API_KEY);
+  if (env !== process.env) {
+    addSecret(process.env.PP_STRUCTURE_V3_TOKEN);
+    addSecret(process.env.FIELDNOTES_PP_STRUCTURE_TOKEN);
+    addSecret(process.env.FIELDNOTES_LOCAL_VLM_API_KEY);
+  }
+
+  let safe = text;
+  const ordered = Array.from(candidates).sort((a, b) => b.length - a.length);
+  for (const secret of ordered) {
+    if (safe.includes(secret)) {
+      safe = safe.split(secret).join('[REDACTED]');
+    }
+  }
+  return safe;
+}
+
+/**
+ * Resolves `FIELDNOTES_PARSER_ACCELERATOR` into a canonical `ParserAcceleratorMode` (defaults to `'auto'`).
+ */
+export function resolveParserAcceleratorMode(
+  env: Record<string, string | undefined> = process.env,
+): ParserAcceleratorMode {
+  const raw = (env.FIELDNOTES_PARSER_ACCELERATOR ?? '').trim().toLowerCase();
+  switch (raw) {
+    case '':
+    case 'auto':
+      return 'auto';
+    case 'pp_structure_gpu':
+    case 'gpu':
+    case 'docker_gpu':
+      return 'pp_structure_gpu';
+    case 'pp_structure_remote':
+    case 'remote':
+    case 'colab':
+      return 'pp_structure_remote';
+    case 'local_vlm':
+    case 'local_vlm_openai':
+    case 'vlm':
+    case 'mlx_vlm':
+      return 'local_vlm';
+    case 'host_cli_vision':
+    case 'cli_vision':
+    case 'cli':
+      return 'host_cli_vision';
+    case 'pp_structure_cpu':
+    case 'pp_structure_docker':
+    case 'pp_structure_v3_docker':
+    case 'cpu':
+    case 'docker':
+      return 'pp_structure_cpu';
+    case 'builtin':
+    case 'builtin_local':
+    case 'local':
+      return 'builtin';
+    default:
+      return 'auto';
+  }
+}
+
+/**
+ * Synchronous, zero-subprocess, zero-network summary of parser accelerator configuration for `GET /api/health`.
+ */
+export function getParserAcceleratorHealthSummary(
+  env: Record<string, string | undefined> = process.env,
+): NonNullable<HealthResponse['parserAccelerator']> {
+  const requestedMode = resolveParserAcceleratorMode(env);
+  const ppUrls = resolveConfiguredPPStructureUrls(env);
+  const rawLocalVlm = (env.FIELDNOTES_LOCAL_VLM_URL ?? '').trim();
+  const localVlmConfigured =
+    rawLocalVlm.length > 0 && !DISABLED_ENDPOINT_VALUES.has(rawLocalVlm.toLowerCase());
+  const rawVisionCli = (
+    env.FIELDNOTES_VISION_CLI_HARNESS ??
+    env.FIELDNOTES_CLI_HARNESS ??
+    ''
+  ).trim();
+  const visionCliHint =
+    rawVisionCli.length > 0 && !DISABLED_ENDPOINT_VALUES.has(rawVisionCli.toLowerCase())
+      ? rawVisionCli
+      : null;
+
+  return {
+    requestedMode,
+    ppStructureConfigured: !ppUrls.disabled,
+    ppStructureEndpoint: ppUrls.disabled ? null : ppUrls.parseUrl,
+    localVlmConfigured,
+    visionCliHint,
+  };
+}
+
+export interface PPStructureProbeResult {
+  configured: boolean;
+  explicit: boolean;
+  healthy: boolean;
+  reachable: boolean;
+  httpStatus: number | null;
+  authError: boolean;
+  endpoint: string | null;
+  baseUrl: string | null;
+  isRemote: boolean;
+  device: 'gpu' | 'cpu';
+  gpuAvailable: boolean;
+  gpuName: string | null;
+  recommendedBatchSize: number;
+  maxConcurrency: number;
+  authRequired: boolean;
+  serviceVersion?: string;
+  capabilities: ParserServiceStatus['capabilities'];
+  statusText: string;
+}
+
+export async function probePPStructureHealth(
+  env: Record<string, string | undefined> = process.env,
+): Promise<PPStructureProbeResult> {
   const urls = resolveConfiguredPPStructureUrls(env);
+  const auth = resolvePPStructureAuth(env);
+
   if (urls.disabled) {
     return {
-      mode: 'builtin_local',
-      endpoint: null,
+      configured: false,
+      explicit: urls.explicit,
       healthy: false,
       reachable: false,
-      capabilities: {
-        layout: true,
-        tableMarkdown: true,
-        formulaLatex: true,
-        figureCrop: false,
-        page1CoverFilter: true,
-      },
+      httpStatus: null,
+      authError: false,
+      endpoint: null,
+      baseUrl: null,
+      isRemote: false,
+      device: 'cpu',
+      gpuAvailable: false,
+      gpuName: null,
+      recommendedBatchSize: DEFAULT_PP_STRUCTURE_BATCH_SIZE,
+      maxConcurrency: 1,
+      authRequired: auth.hasToken,
+      capabilities: { ...DEFAULT_BUILTIN_CAPABILITIES },
       statusText: 'Built-in local PDF parser active (Docker PP-StructureV3 disabled).',
     };
+  }
+
+  const isRemote = isRemotePPStructureUrl(urls.baseUrl);
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (auth.authHeader) {
+    headers.Authorization = auth.authHeader;
   }
 
   const controller = new AbortController();
@@ -1917,22 +2120,50 @@ export async function getPPStructureServiceStatus(
   try {
     const res = await fetch(urls.healthUrl, {
       method: 'GET',
-      headers: { Accept: 'application/json' },
+      headers,
       signal: controller.signal,
     });
-    if (!res.ok) {
+
+    if (res.status === 401 || res.status === 403) {
       return {
-        mode: 'builtin_local',
-        endpoint: urls.parseUrl,
+        configured: true,
+        explicit: urls.explicit,
         healthy: false,
         reachable: true,
-        capabilities: {
-          layout: true,
-          tableMarkdown: true,
-          formulaLatex: true,
-          figureCrop: false,
-          page1CoverFilter: true,
-        },
+        httpStatus: res.status,
+        authError: true,
+        endpoint: urls.parseUrl,
+        baseUrl: urls.baseUrl,
+        isRemote,
+        device: 'cpu',
+        gpuAvailable: false,
+        gpuName: null,
+        recommendedBatchSize: DEFAULT_PP_STRUCTURE_BATCH_SIZE,
+        maxConcurrency: 1,
+        authRequired: true,
+        capabilities: { ...DEFAULT_BUILTIN_CAPABILITIES },
+        statusText: `PP-StructureV3 at ${urls.baseUrl} rejected authentication (HTTP ${res.status}); verify PP_STRUCTURE_V3_TOKEN.`,
+      };
+    }
+
+    if (!res.ok) {
+      return {
+        configured: true,
+        explicit: urls.explicit,
+        healthy: false,
+        reachable: true,
+        httpStatus: res.status,
+        authError: false,
+        endpoint: urls.parseUrl,
+        baseUrl: urls.baseUrl,
+        isRemote,
+        device: 'cpu',
+        gpuAvailable: false,
+        gpuName: null,
+        recommendedBatchSize: DEFAULT_PP_STRUCTURE_BATCH_SIZE,
+        maxConcurrency: 1,
+        authRequired: auth.hasToken,
+        capabilities: { ...DEFAULT_BUILTIN_CAPABILITIES },
         statusText: `Docker PP-StructureV3 responded HTTP ${res.status}; using built-in local parser.`,
       };
     }
@@ -1943,6 +2174,12 @@ export async function getPPStructureServiceStatus(
       status?: string;
       version?: string;
       serviceVersion?: string;
+      device?: string;
+      gpuAvailable?: boolean;
+      gpuName?: string | null;
+      recommendedBatchSize?: number;
+      maxConcurrency?: number;
+      authRequired?: boolean;
       capabilities?: Partial<ParserServiceStatus['capabilities']>;
     }
     let body: HealthResponseBody | null = null;
@@ -1952,31 +2189,85 @@ export async function getPPStructureServiceStatus(
       body = null;
     }
 
+    const rawDevice = typeof body?.device === 'string' ? body.device.trim().toLowerCase() : '';
+    const isGpuDevice = rawDevice
+      ? rawDevice.startsWith('gpu') || rawDevice.startsWith('cuda')
+      : body?.gpuAvailable === true;
+    const effectiveDevice: 'gpu' | 'cpu' = isGpuDevice ? 'gpu' : 'cpu';
+    const gpuAvailable =
+      typeof body?.gpuAvailable === 'boolean' ? body.gpuAvailable : isGpuDevice;
+    const gpuName =
+      typeof body?.gpuName === 'string' && body.gpuName.trim().length > 0
+        ? redactParserSecrets(body.gpuName.trim(), env)
+        : null;
+    const recommendedBatchSize =
+      typeof body?.recommendedBatchSize === 'number' &&
+      Number.isFinite(body.recommendedBatchSize) &&
+      body.recommendedBatchSize >= 1
+        ? Math.min(24, Math.floor(body.recommendedBatchSize))
+        : effectiveDevice === 'gpu'
+          ? 6
+          : DEFAULT_PP_STRUCTURE_BATCH_SIZE;
+    const maxConcurrency =
+      typeof body?.maxConcurrency === 'number' &&
+      Number.isFinite(body.maxConcurrency) &&
+      body.maxConcurrency >= 1
+        ? Math.min(16, Math.floor(body.maxConcurrency))
+        : effectiveDevice === 'gpu'
+          ? 2
+          : 1;
+    const authRequired =
+      typeof body?.authRequired === 'boolean' ? body.authRequired : auth.hasToken;
+    const serviceVersion = body?.serviceVersion ?? body?.version;
+
     const isReady = body ? body.ok !== false && body.ready !== false : true;
     if (!isReady) {
       return {
-        mode: 'builtin_local',
-        endpoint: urls.parseUrl,
+        configured: true,
+        explicit: urls.explicit,
         healthy: false,
         reachable: true,
-        serviceVersion: body?.serviceVersion ?? body?.version,
-        capabilities: {
-          layout: true,
-          tableMarkdown: true,
-          formulaLatex: true,
-          figureCrop: false,
-          page1CoverFilter: true,
-        },
+        httpStatus: res.status,
+        authError: false,
+        endpoint: urls.parseUrl,
+        baseUrl: urls.baseUrl,
+        isRemote,
+        device: effectiveDevice,
+        gpuAvailable,
+        gpuName,
+        recommendedBatchSize,
+        maxConcurrency,
+        authRequired,
+        serviceVersion,
+        capabilities: { ...DEFAULT_BUILTIN_CAPABILITIES },
         statusText: `Docker PP-StructureV3 at ${urls.baseUrl} is starting up; using built-in local parser.`,
       };
     }
 
+    const gpuSuffix = gpuName ? ` (${gpuName})` : effectiveDevice === 'gpu' ? ' (GPU)' : '';
+    const statusText = isRemote
+      ? `Remote PP-StructureV3 ready at ${urls.baseUrl}${gpuSuffix}`
+      : effectiveDevice === 'gpu'
+        ? `Docker PP-StructureV3 GPU ready at ${urls.baseUrl}${gpuSuffix}`
+        : `Docker PP-StructureV3 ready at ${urls.baseUrl}`;
+
     return {
-      mode: 'pp_structure_v3_docker',
-      endpoint: urls.parseUrl,
+      configured: true,
+      explicit: urls.explicit,
       healthy: true,
       reachable: true,
-      serviceVersion: body?.serviceVersion ?? body?.version ?? '3.0.0-docker',
+      httpStatus: res.status,
+      authError: false,
+      endpoint: urls.parseUrl,
+      baseUrl: urls.baseUrl,
+      isRemote,
+      device: effectiveDevice,
+      gpuAvailable,
+      gpuName,
+      recommendedBatchSize,
+      maxConcurrency,
+      authRequired,
+      serviceVersion: serviceVersion ?? '3.0.0-docker',
       capabilities: {
         layout: body?.capabilities?.layout ?? true,
         tableMarkdown: body?.capabilities?.tableMarkdown ?? true,
@@ -1984,21 +2275,26 @@ export async function getPPStructureServiceStatus(
         figureCrop: body?.capabilities?.figureCrop ?? true,
         page1CoverFilter: body?.capabilities?.page1CoverFilter ?? true,
       },
-      statusText: `Docker PP-StructureV3 ready at ${urls.baseUrl}`,
+      statusText,
     };
   } catch {
     return {
-      mode: 'builtin_local',
-      endpoint: null,
+      configured: true,
+      explicit: urls.explicit,
       healthy: false,
       reachable: false,
-      capabilities: {
-        layout: true,
-        tableMarkdown: true,
-        formulaLatex: true,
-        figureCrop: false,
-        page1CoverFilter: true,
-      },
+      httpStatus: null,
+      authError: false,
+      endpoint: null,
+      baseUrl: urls.baseUrl,
+      isRemote,
+      device: 'cpu',
+      gpuAvailable: false,
+      gpuName: null,
+      recommendedBatchSize: DEFAULT_PP_STRUCTURE_BATCH_SIZE,
+      maxConcurrency: 1,
+      authRequired: auth.hasToken,
+      capabilities: { ...DEFAULT_BUILTIN_CAPABILITIES },
       statusText: 'Built-in local PDF parser active (Docker PP-StructureV3 container not running).',
     };
   } finally {
@@ -2006,10 +2302,328 @@ export async function getPPStructureServiceStatus(
   }
 }
 
+function isHostCliVisionDisabled(env: Record<string, string | undefined>): boolean {
+  const hostVisionFlag = (env.FIELDNOTES_HOST_CLI_VISION ?? '').trim().toLowerCase();
+  if (DISABLED_ENDPOINT_VALUES.has(hostVisionFlag)) return true;
+  const visionHarnessFlag = (env.FIELDNOTES_VISION_CLI_HARNESS ?? '').trim().toLowerCase();
+  if (DISABLED_ENDPOINT_VALUES.has(visionHarnessFlag)) return true;
+  return false;
+}
+
+function buildEffectiveEnvForHostCliProbe(
+  env: Record<string, string | undefined>,
+  cliOpts?: CliHarnessOptions,
+): Record<string, string | undefined> {
+  const hasExplicitPath = Object.prototype.hasOwnProperty.call(env, 'PATH');
+  const hasExplicitCliPaths = Boolean(
+    cliOpts?.codexPath ||
+      cliOpts?.agyPath ||
+      cliOpts?.geminiCliPath ||
+      cliOpts?.piPath ||
+      cliOpts?.claudePath ||
+      env.FIELDNOTES_VISION_CLI_HARNESS ||
+      env.FIELDNOTES_CLI_HARNESS,
+  );
+  if (env !== process.env && !hasExplicitPath && !hasExplicitCliPaths) {
+    return { ...env, PATH: '' };
+  }
+  return env;
+}
+
+const HOST_CLI_VISION_CACHE_TTL_MS = 10_000;
+const hostCliVisionStatusCache = new Map<
+  string,
+  { expiresAt: number; value?: HostCliVisionStatus; inflight?: Promise<HostCliVisionStatus> }
+>();
+
+async function getCachedHostCliVisionStatus(
+  env: Record<string, string | undefined>,
+  cliOpts?: CliHarnessOptions,
+): Promise<HostCliVisionStatus> {
+  if (isHostCliVisionDisabled(env)) {
+    return {
+      available: false,
+      ready: false,
+      disabled: true,
+      selectedHarness: null,
+      selectedProtocol: null,
+      pinnedHarness: null,
+      harnesses: [],
+      renderers: {
+        pdftoppm: null,
+        pymupdf: false,
+        gs: null,
+        preferredBackend: 'pure_js_fallback',
+      },
+      statusText: 'Host CLI vision disabled.',
+    };
+  }
+
+  const effectiveEnv = buildEffectiveEnvForHostCliProbe(env, cliOpts);
+  const cacheKey = [
+    effectiveEnv.PATH ?? '',
+    effectiveEnv.HOME ?? '',
+    effectiveEnv.FIELDNOTES_CLI_HARNESS ?? '',
+    effectiveEnv.FIELDNOTES_VISION_CLI_HARNESS ?? '',
+    effectiveEnv.FIELDNOTES_HOST_CLI_VISION ?? '',
+    cliOpts?.agyPath ?? '',
+    cliOpts?.codexPath ?? '',
+    cliOpts?.geminiCliPath ?? '',
+    cliOpts?.piPath ?? '',
+    cliOpts?.claudePath ?? '',
+  ].join('||');
+
+  const now = Date.now();
+  const cached = hostCliVisionStatusCache.get(cacheKey);
+  if (cached && cached.value && cached.expiresAt > now) {
+    return cached.value;
+  }
+  if (cached?.inflight) {
+    return cached.inflight;
+  }
+
+  const inflight = getHostCliVisionStatus(effectiveEnv, cliOpts)
+    .then((res) => {
+      hostCliVisionStatusCache.set(cacheKey, {
+        expiresAt: Date.now() + HOST_CLI_VISION_CACHE_TTL_MS,
+        value: res,
+      });
+      return res;
+    })
+    .catch((err) => {
+      hostCliVisionStatusCache.delete(cacheKey);
+      throw err;
+    });
+
+  hostCliVisionStatusCache.set(cacheKey, {
+    expiresAt: now + HOST_CLI_VISION_CACHE_TTL_MS,
+    inflight,
+  });
+  return inflight;
+}
+
+export interface UnifiedParserStatusOptions {
+  cliHarnessOptions?: CliHarnessOptions;
+  localVlmFetchFn?: typeof fetch;
+}
+
+/**
+ * Returns the unified `ParserServiceStatus` across all 4 acceleration channels
+ * (`PP-StructureV3` CPU/GPU/Remote, `Local VLM`, `Host CLI Vision`, and `Built-in Local`)
+ * while preserving 100% backward compatibility with existing `mode` assertions.
+ */
+export async function getUnifiedParserServiceStatus(
+  env: Record<string, string | undefined> = process.env,
+  opts?: UnifiedParserStatusOptions,
+): Promise<ParserServiceStatus> {
+  const requestedAccelerator = resolveParserAcceleratorMode(env);
+
+  const [ppProbe, localVlm, hostCli] = await Promise.all([
+    probePPStructureHealth(env),
+    getLocalVlmStatus(env, opts?.localVlmFetchFn),
+    getCachedHostCliVisionStatus(env, opts?.cliHarnessOptions),
+  ]);
+
+  const hostCliDisabled = isHostCliVisionDisabled(env);
+  const hostCliReady = !hostCliDisabled && hostCli.ready;
+
+  const channels: ParserServiceChannels = {
+    ppStructure: {
+      configured: ppProbe.configured,
+      healthy: ppProbe.healthy,
+      reachable: ppProbe.reachable,
+      endpoint: ppProbe.endpoint,
+      isRemote: ppProbe.isRemote,
+      device: ppProbe.device,
+      gpuAvailable: ppProbe.gpuAvailable,
+      gpuName: ppProbe.gpuName,
+      recommendedBatchSize: ppProbe.recommendedBatchSize,
+      maxConcurrency: ppProbe.maxConcurrency,
+      authRequired: ppProbe.authRequired,
+      statusText: ppProbe.statusText,
+    },
+    localVlm: {
+      configured: localVlm.configured,
+      healthy: localVlm.healthy,
+      reachable: localVlm.reachable,
+      endpoint: localVlm.endpoint,
+      model: localVlm.model,
+      availableModels: localVlm.availableModels,
+      statusText: localVlm.statusText,
+    },
+    hostCliVision: {
+      ready: hostCliReady,
+      selectedHarness: hostCliDisabled ? null : hostCli.selectedHarness,
+      protocol: hostCliDisabled ? null : hostCli.selectedProtocol,
+      rasterizerBackend: hostCli.renderers.preferredBackend,
+      availableHarnesses: hostCliDisabled
+        ? []
+        : hostCli.harnesses.filter((h) => h.ready).map((h) => h.id),
+      statusText: hostCliDisabled ? 'Host CLI vision disabled.' : hostCli.statusText,
+    },
+    builtin: {
+      ready: true,
+      statusText: 'Built-in local pdfjs-dist XY-cut layout parser ready.',
+    },
+  };
+
+  const ppActiveKind: Exclude<ParserAcceleratorMode, 'auto'> = ppProbe.isRemote
+    ? 'pp_structure_remote'
+    : ppProbe.device === 'gpu' || ppProbe.gpuAvailable
+      ? 'pp_structure_gpu'
+      : 'pp_structure_cpu';
+
+  let activeAccelerator: Exclude<ParserAcceleratorMode, 'auto'> = 'builtin';
+  switch (requestedAccelerator) {
+    case 'builtin':
+      activeAccelerator = 'builtin';
+      break;
+    case 'pp_structure_gpu':
+      activeAccelerator = ppProbe.healthy ? ppActiveKind : 'builtin';
+      break;
+    case 'pp_structure_remote':
+      activeAccelerator = ppProbe.healthy ? 'pp_structure_remote' : 'builtin';
+      break;
+    case 'pp_structure_cpu':
+      activeAccelerator = ppProbe.healthy ? ppActiveKind : 'builtin';
+      break;
+    case 'local_vlm':
+      activeAccelerator =
+        localVlm.configured && localVlm.healthy
+          ? 'local_vlm'
+          : ppProbe.healthy
+            ? ppActiveKind
+            : 'builtin';
+      break;
+    case 'host_cli_vision':
+      activeAccelerator = hostCliReady
+        ? 'host_cli_vision'
+        : ppProbe.healthy
+          ? ppActiveKind
+          : 'builtin';
+      break;
+    case 'auto':
+    default:
+      if (ppProbe.healthy && (ppProbe.device === 'gpu' || ppProbe.gpuAvailable)) {
+        activeAccelerator = ppActiveKind;
+      } else if (localVlm.configured && localVlm.healthy) {
+        activeAccelerator = 'local_vlm';
+      } else if (ppProbe.healthy) {
+        activeAccelerator = ppActiveKind;
+      } else if (hostCliReady) {
+        activeAccelerator = 'host_cli_vision';
+      } else {
+        activeAccelerator = 'builtin';
+      }
+      break;
+  }
+
+  if (
+    activeAccelerator === 'pp_structure_gpu' ||
+    activeAccelerator === 'pp_structure_remote' ||
+    activeAccelerator === 'pp_structure_cpu'
+  ) {
+    return {
+      mode: 'pp_structure_v3_docker',
+      endpoint: ppProbe.endpoint,
+      healthy: true,
+      reachable: true,
+      serviceVersion: ppProbe.serviceVersion,
+      capabilities: ppProbe.capabilities,
+      statusText: ppProbe.statusText,
+      requestedAccelerator,
+      activeAccelerator,
+      device: ppProbe.device,
+      gpuAvailable: ppProbe.gpuAvailable,
+      gpuName: ppProbe.gpuName,
+      recommendedBatchSize: ppProbe.recommendedBatchSize,
+      maxConcurrency: ppProbe.maxConcurrency,
+      authRequired: ppProbe.authRequired,
+      channels,
+    };
+  }
+
+  if (activeAccelerator === 'local_vlm') {
+    return {
+      mode: 'local_vlm_openai',
+      endpoint: localVlm.endpoint,
+      healthy: true,
+      reachable: true,
+      capabilities: { ...DEFAULT_BUILTIN_CAPABILITIES },
+      statusText: localVlm.statusText,
+      requestedAccelerator,
+      activeAccelerator: 'local_vlm',
+      device: 'vlm',
+      gpuAvailable: false,
+      gpuName: null,
+      authRequired: Boolean((env.FIELDNOTES_LOCAL_VLM_API_KEY ?? '').trim()),
+      channels,
+    };
+  }
+
+  if (activeAccelerator === 'host_cli_vision') {
+    return {
+      mode: 'host_cli_vision',
+      endpoint: null,
+      healthy: true,
+      reachable: true,
+      capabilities: { ...DEFAULT_BUILTIN_CAPABILITIES },
+      statusText: channels.hostCliVision!.statusText,
+      requestedAccelerator,
+      activeAccelerator: 'host_cli_vision',
+      device: 'cli_vision',
+      gpuAvailable: false,
+      gpuName: null,
+      authRequired: false,
+      channels,
+    };
+  }
+
+  return {
+    mode: 'builtin_local',
+    endpoint: ppProbe.reachable ? ppProbe.endpoint : null,
+    healthy: false,
+    reachable: ppProbe.reachable,
+    ...(ppProbe.serviceVersion ? { serviceVersion: ppProbe.serviceVersion } : {}),
+    capabilities: { ...DEFAULT_BUILTIN_CAPABILITIES },
+    statusText: ppProbe.statusText,
+    requestedAccelerator,
+    activeAccelerator: 'builtin',
+    device: 'builtin',
+    gpuAvailable: ppProbe.gpuAvailable,
+    gpuName: ppProbe.gpuName,
+    recommendedBatchSize: ppProbe.recommendedBatchSize,
+    maxConcurrency: ppProbe.maxConcurrency,
+    authRequired: ppProbe.authRequired,
+    channels,
+  };
+}
+
+/**
+ * Probes the configured or local turnkey Docker `PP-StructureV3` service `/health` endpoint
+ * and returns the enriched unified `ParserServiceStatus` (2_500ms timeout; skips network probe when disabled via env).
+ */
+export async function getPPStructureServiceStatus(
+  env: Record<string, string | undefined> = process.env,
+  opts?: UnifiedParserStatusOptions,
+): Promise<ParserServiceStatus> {
+  return getUnifiedParserServiceStatus(env, opts);
+}
+
 export interface RemotePPStructureResult {
   blocks: PPStructureLayoutBlock[];
   numPages: number | null;
   provenance: 'pp_structure_v3_docker';
+  device: 'gpu' | 'cpu';
+  isRemote: boolean;
+  batchSizeUsed: number;
+  concurrencyUsed: number;
+  elapsedMs: number;
+}
+
+export interface RemotePPStructureCallOptions {
+  preProbedHealth?: PPStructureProbeResult;
+  onFailure?: (reason: string) => void;
 }
 
 interface RemoteLayoutBlockItem {
@@ -2045,27 +2659,55 @@ interface RemoteLayoutParsingResponse {
   };
 }
 
+function parseOptionalPositiveInt(raw: string | undefined): number | null {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return null;
+  const num = Number(trimmed);
+  if (!Number.isFinite(num) || num < 1) return null;
+  return Math.floor(num);
+}
+
 /**
  * Tier-1 Local Docker or Remote PaddleX 3.0 `PP-StructureV3` HTTP Client.
- * Auto-probes `FIELDNOTES_PP_STRUCTURE_URL` / `PP_STRUCTURE_V3_URL` / healthy local `http://127.0.0.1:8080`,
- * supports page-batched calls for multi-page PDFs, maps figure crops, Markdown tables, and LaTeX formulas,
- * filters Page 1 cover/logo thumbnails and prose formulas, and tags `parserProvenance: 'pp_structure_v3_docker'`.
+ * Auto-probes `/health` (with optional Bearer Token authentication), upgrades batch size & bounded
+ * worker-pool concurrency when GPU telemetry is detected, preserves exact ascending page order,
+ * maps figure crops, Markdown tables, and LaTeX formulas, filters Page 1 cover/logo thumbnails
+ * and prose formulas, and redacts authentication tokens from all logs and diagnostics.
  */
 export async function tryRemotePaddleXPStructureV3(
   input: ModalityParseInput,
   ctx: ModalityParserContext,
   env: Record<string, string | undefined> = process.env,
+  opts?: RemotePPStructureCallOptions,
 ): Promise<RemotePPStructureResult | null> {
+  const startedAt = Date.now();
   if (!input.buffer || input.buffer.byteLength === 0) return null;
 
   const urls = resolveConfiguredPPStructureUrls(env);
-  if (urls.disabled) return null;
+  if (urls.disabled) {
+    opts?.onFailure?.('PP-StructureV3 endpoint disabled.');
+    return null;
+  }
 
-  let targetUrl = urls.parseUrl;
-  if (!urls.explicit) {
-    const status = await getPPStructureServiceStatus(env);
-    if (!status.healthy || !status.endpoint) return null;
-    targetUrl = status.endpoint;
+  const health = opts?.preProbedHealth ?? (await probePPStructureHealth(env));
+  if (health.authError) {
+    opts?.onFailure?.(redactParserSecrets(health.statusText, env));
+    return null;
+  }
+  if (!health.reachable) {
+    opts?.onFailure?.(redactParserSecrets(health.statusText, env));
+    return null;
+  }
+  const allowExplicitLegacyNoHealth = urls.explicit && health.httpStatus === 404;
+  if (!health.healthy && !allowExplicitLegacyNoHealth) {
+    opts?.onFailure?.(redactParserSecrets(health.statusText, env));
+    return null;
+  }
+
+  const targetUrl = health.endpoint ?? urls.parseUrl;
+  if (!targetUrl) {
+    opts?.onFailure?.('PP-StructureV3 endpoint unavailable.');
+    return null;
   }
 
   const modality = inferSourceModality(input.mimeType, input.filename, input.modality);
@@ -2078,24 +2720,42 @@ export async function tryRemotePaddleXPStructureV3(
       ? Math.floor(timeoutRaw)
       : DEFAULT_PP_STRUCTURE_TIMEOUT_MS;
 
-  const batchSizeRaw = Number(env.FIELDNOTES_PP_STRUCTURE_BATCH_SIZE);
-  const batchSize =
-    Number.isFinite(batchSizeRaw) && batchSizeRaw >= 1
-      ? Math.min(24, Math.floor(batchSizeRaw))
-      : DEFAULT_PP_STRUCTURE_BATCH_SIZE;
+  const isGpu = health.healthy && (health.device === 'gpu' || health.gpuAvailable === true);
 
-  ctx.emitStep?.(`Calling local PP-StructureV3 service for "${input.filename}"…`);
+  const explicitBatchSize = parseOptionalPositiveInt(env.FIELDNOTES_PP_STRUCTURE_BATCH_SIZE);
+  const batchSize =
+    explicitBatchSize !== null
+      ? Math.min(24, explicitBatchSize)
+      : isGpu
+        ? Math.min(24, Math.max(6, health.recommendedBatchSize ?? 6))
+        : DEFAULT_PP_STRUCTURE_BATCH_SIZE;
+
+  const explicitConcurrency = parseOptionalPositiveInt(env.FIELDNOTES_PP_STRUCTURE_CONCURRENCY);
+  const concurrency =
+    explicitConcurrency !== null
+      ? Math.min(6, Math.max(1, explicitConcurrency))
+      : isGpu
+        ? Math.min(4, Math.max(2, health.maxConcurrency ?? 2))
+        : 1;
+
+  const serviceLabel = health.isRemote
+    ? 'remote PP-StructureV3'
+    : isGpu
+      ? 'GPU PP-StructureV3'
+      : 'local PP-StructureV3';
+  ctx.emitStep?.(`Calling ${serviceLabel} service for "${input.filename}"…`);
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Accept: 'application/json',
   };
-  const token = (env.PP_STRUCTURE_V3_TOKEN ?? env.FIELDNOTES_PP_STRUCTURE_TOKEN ?? '').trim();
-  if (token) {
-    headers.Authorization = /^(?:Bearer|token)\s+/i.test(token) ? token : `token ${token}`;
+  const auth = resolvePPStructureAuth(env);
+  if (auth.authHeader) {
+    headers.Authorization = auth.authHeader;
   }
 
   const fileBase64 = input.buffer.toString('base64');
+  let lastBatchFailureReason: string | null = null;
 
   const fetchBatch = async (
     startPage?: number,
@@ -2138,8 +2798,11 @@ export async function tryRemotePaddleXPStructureV3(
         signal: controller.signal,
       });
       if (!res.ok) {
-        const snippet = res.bodyText.replace(/\s+/g, ' ').trim().slice(0, 240);
-        const detail = snippet ? ` (${snippet})` : '';
+        const rawSnippet = res.bodyText.replace(/\s+/g, ' ').trim().slice(0, 240);
+        const safeSnippet = redactParserSecrets(rawSnippet, env);
+        const detail = safeSnippet ? ` (${safeSnippet})` : '';
+        const safeMsg = `PP-StructureV3 HTTP ${res.status} on ${pageRangeLabel}${detail}`;
+        lastBatchFailureReason = safeMsg;
         console.warn(
           `[PP-StructureV3] HTTP ${res.status} from ${targetUrl} for "${input.filename}" [${pageRangeLabel}]${detail}`,
         );
@@ -2150,7 +2813,8 @@ export async function tryRemotePaddleXPStructureV3(
       }
       return JSON.parse(res.bodyText) as RemoteLayoutParsingResponse;
     } catch (err) {
-      const errMsg = formatNetworkErrorDiagnostic(err);
+      const errMsg = redactParserSecrets(formatNetworkErrorDiagnostic(err), env);
+      lastBatchFailureReason = `PP-StructureV3 request failed on ${pageRangeLabel}: ${errMsg}`;
       console.warn(
         `[PP-StructureV3] Request failed for ${targetUrl} on "${input.filename}" [${pageRangeLabel}]: ${errMsg}`,
       );
@@ -2164,7 +2828,8 @@ export async function tryRemotePaddleXPStructureV3(
   };
 
   try {
-    const allPages: Array<{ pageNo: number; entry: RemoteLayoutPageEntry }> = [];
+    const allPages: Array<{ pageNo: number; entry: RemoteLayoutPageEntry; seq: number }> = [];
+    let pageSeq = 0;
     let reportedTotalPages: number | null = null;
 
     const firstStart = isImage ? undefined : 1;
@@ -2172,16 +2837,20 @@ export async function tryRemotePaddleXPStructureV3(
     const firstJson = await fetchBatch(firstStart, firstEnd);
     const firstResults = firstJson?.result?.layoutParsingResults;
     if (!firstJson || !Array.isArray(firstResults) || firstResults.length === 0) {
+      opts?.onFailure?.(
+        lastBatchFailureReason ?? 'PP-StructureV3 returned empty layoutParsingResults.',
+      );
       return null;
     }
 
-    const collectBatchPages = (
+    const extractBatchPageEntries = (
       json: RemoteLayoutParsingResponse,
       fallbackStartPage: number,
-    ): number => {
+    ): { entries: Array<{ pageNo: number; entry: RemoteLayoutPageEntry }>; maxPageNo: number } => {
       const entries = json.result?.layoutParsingResults ?? [];
       const parsedPages = Array.isArray(json.parsedPages) ? json.parsedPages : null;
       let maxPageNo = fallbackStartPage - 1;
+      const mapped: Array<{ pageNo: number; entry: RemoteLayoutPageEntry }> = [];
       entries.forEach((entry, idx) => {
         const pageNo =
           typeof entry.pageNo === 'number' && entry.pageNo >= 1
@@ -2189,41 +2858,92 @@ export async function tryRemotePaddleXPStructureV3(
             : parsedPages && typeof parsedPages[idx] === 'number' && parsedPages[idx]! >= 1
               ? parsedPages[idx]!
               : fallbackStartPage + idx;
-        allPages.push({ pageNo, entry });
+        mapped.push({ pageNo, entry });
         if (pageNo > maxPageNo) maxPageNo = pageNo;
       });
-      return maxPageNo;
+      return { entries: mapped, maxPageNo };
     };
 
     if (typeof firstJson.totalPages === 'number' && firstJson.totalPages >= 1) {
       reportedTotalPages = firstJson.totalPages;
     }
-    let lastPageCollected = collectBatchPages(firstJson, 1);
+    const firstExtracted = extractBatchPageEntries(firstJson, 1);
+    for (const item of firstExtracted.entries) {
+      allPages.push({ ...item, seq: pageSeq++ });
+    }
+    const lastPageCollected = firstExtracted.maxPageNo;
 
-    // Continue fetching page batches when the server reports remaining pages on long PDFs
+    // Continue fetching remaining page batches (with bounded worker-pool concurrency when concurrency >= 2)
     if (!isImage && reportedTotalPages !== null && reportedTotalPages > lastPageCollected) {
       const maxBatches = 80;
-      let batchCount = 1;
-      let nextStart = lastPageCollected + 1;
+      const remainingRanges: Array<{ start: number; end: number }> = [];
+      for (
+        let s = lastPageCollected + 1;
+        s <= reportedTotalPages && remainingRanges.length < maxBatches - 1;
+        s += batchSize
+      ) {
+        remainingRanges.push({
+          start: s,
+          end: Math.min(reportedTotalPages, s + batchSize - 1),
+        });
+      }
 
-      while (nextStart <= reportedTotalPages && batchCount < maxBatches) {
-        const nextEnd = Math.min(reportedTotalPages, nextStart + batchSize - 1);
-        ctx.emitStep?.(
-          `Parsing pages ${nextStart}–${nextEnd} of ${reportedTotalPages} via PP-StructureV3…`,
-        );
-        const batchJson = await fetchBatch(nextStart, nextEnd);
-        const batchResults = batchJson?.result?.layoutParsingResults;
-        if (!batchJson || !Array.isArray(batchResults) || batchResults.length === 0) {
-          break;
+      if (concurrency <= 1 || remainingRanges.length <= 1) {
+        for (const range of remainingRanges) {
+          ctx.emitStep?.(
+            `Parsing pages ${range.start}–${range.end} of ${reportedTotalPages} via PP-StructureV3…`,
+          );
+          const batchJson = await fetchBatch(range.start, range.end);
+          const batchResults = batchJson?.result?.layoutParsingResults;
+          if (!batchJson || !Array.isArray(batchResults) || batchResults.length === 0) {
+            break;
+          }
+          const batchExtracted = extractBatchPageEntries(batchJson, range.start);
+          for (const item of batchExtracted.entries) {
+            allPages.push({ ...item, seq: pageSeq++ });
+          }
+          if (batchExtracted.maxPageNo < range.start) {
+            break;
+          }
         }
-        const batchMax = collectBatchPages(batchJson, nextStart);
-        batchCount += 1;
-        if (batchMax < nextStart) {
-          break;
+      } else {
+        const rangeOutputs = new Array<
+          Array<{ pageNo: number; entry: RemoteLayoutPageEntry }> | null
+        >(remainingRanges.length).fill(null);
+        let nextRangeIdx = 0;
+        const workerCount = Math.min(concurrency, remainingRanges.length);
+
+        const runWorker = async () => {
+          while (true) {
+            const idx = nextRangeIdx;
+            nextRangeIdx += 1;
+            if (idx >= remainingRanges.length) break;
+            const range = remainingRanges[idx]!;
+            ctx.emitStep?.(
+              `Parsing pages ${range.start}–${range.end} of ${reportedTotalPages} via PP-StructureV3…`,
+            );
+            const batchJson = await fetchBatch(range.start, range.end);
+            const batchResults = batchJson?.result?.layoutParsingResults;
+            if (!batchJson || !Array.isArray(batchResults) || batchResults.length === 0) {
+              continue;
+            }
+            const batchExtracted = extractBatchPageEntries(batchJson, range.start);
+            rangeOutputs[idx] = batchExtracted.entries;
+          }
+        };
+
+        await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+        for (const entries of rangeOutputs) {
+          if (!entries) continue;
+          for (const item of entries) {
+            allPages.push({ ...item, seq: pageSeq++ });
+          }
         }
-        nextStart = Math.max(nextStart + batchSize, batchMax + 1);
       }
     }
+
+    // Guarantee strict ascending page order across parallel batches
+    allPages.sort((a, b) => a.pageNo - b.pageNo || a.seq - b.seq);
 
     const blocks: PPStructureLayoutBlock[] = [];
     let currentSection: string | null = 'Overview';
@@ -2411,14 +3131,23 @@ export async function tryRemotePaddleXPStructureV3(
       flushRemoteProse();
     }
 
-    if (blocks.length === 0) return null;
+    if (blocks.length === 0) {
+      opts?.onFailure?.('PP-StructureV3 returned 0 extractable document blocks.');
+      return null;
+    }
 
     return {
       blocks: blocks.slice(0, MAX_PP_ANCHORS_PER_DOCUMENT),
       numPages: reportedTotalPages ?? allPages.length,
       provenance: 'pp_structure_v3_docker',
+      device: isGpu ? 'gpu' : 'cpu',
+      isRemote: health.isRemote,
+      batchSizeUsed: batchSize,
+      concurrencyUsed: concurrency,
+      elapsedMs: Math.max(1, Date.now() - startedAt),
     };
-  } catch {
+  } catch (err) {
+    opts?.onFailure?.(redactParserSecrets(formatNetworkErrorDiagnostic(err), env));
     return null;
   }
 }
@@ -2823,9 +3552,20 @@ function buildMinimalLocalPdfBlocks(
   return blocks.slice(0, MAX_PP_ANCHORS_PER_DOCUMENT);
 }
 
+export interface PPStructureV3ParserOptions {
+  env?: Record<string, string | undefined>;
+  localVlmOptions?: LocalVlmParseOptions;
+  hostCliVisionOptions?: HostCliVisionParseOptions;
+}
+
 export class PPStructureV3DocumentParser implements ModalityParserAdapter {
   public readonly id = 'pp-structure-v3';
   private readonly fallbackMultimodalParser = new GeminiNativeModalityParser();
+  private readonly options?: PPStructureV3ParserOptions;
+
+  constructor(options?: PPStructureV3ParserOptions) {
+    this.options = options;
+  }
 
   canParse(desc: ModalityParserDescriptor): boolean {
     if (!desc.hasBinaryBuffer || desc.modality !== 'document') {
@@ -2844,23 +3584,305 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
       throw new Error(`Binary buffer is required to parse "${input.filename}".`);
     }
 
+    const startedAt = Date.now();
+    const env = this.options?.env ?? process.env;
+    const requestedMode = resolveParserAcceleratorMode(env);
     const multimodalConfigured = await ctx.modelRouter.isSlotConfigured('multimodal_ingest');
 
-    // Tier 1: Local Docker or Remote PaddleX 3.0 PP-StructureV3 HTTP Service (zero API keys required)
-    const remote = await tryRemotePaddleXPStructureV3(input, ctx);
-    if (remote && remote.blocks.length >= 1) {
-      return this.buildParseResult(input, remote.blocks, remote.numPages, {
-        provenance: 'pp_structure_v3_docker',
+    const attemptedChain: string[] = [];
+    const failureReasons: string[] = [];
+    let fallbackUsed = false;
+
+    const recordFailure = (reason: string) => {
+      const clean = redactParserSecrets(reason.trim(), env);
+      if (clean && !failureReasons.includes(clean)) {
+        failureReasons.push(clean);
+      }
+      fallbackUsed = true;
+    };
+
+    const currentFallbackReason = (): string | null =>
+      fallbackUsed && failureReasons.length > 0 ? failureReasons.join(' -> ') : null;
+
+    const tryPPStructureChannel = async (
+      preProbed?: PPStructureProbeResult,
+      forceModeHint?: 'pp_structure_gpu' | 'pp_structure_remote' | 'pp_structure_cpu',
+    ): Promise<ModalityParseResult | null> => {
+      const health = preProbed ?? (await probePPStructureHealth(env));
+      const urls = resolveConfiguredPPStructureUrls(env);
+      const isRemote = health.isRemote || forceModeHint === 'pp_structure_remote';
+      const isGpu = health.healthy && (health.device === 'gpu' || health.gpuAvailable === true);
+      const effectiveAcc: Exclude<ParserAcceleratorMode, 'auto'> = isRemote
+        ? 'pp_structure_remote'
+        : isGpu
+          ? 'pp_structure_gpu'
+          : 'pp_structure_cpu';
+
+      const chainTag = forceModeHint ?? effectiveAcc;
+      if (!attemptedChain.includes(chainTag)) {
+        attemptedChain.push(chainTag);
+      }
+
+      const allowLegacyNoHealth = urls.explicit && health.httpStatus === 404;
+      if (!health.healthy && !allowLegacyNoHealth) {
+        recordFailure(health.statusText);
+        return null;
+      }
+
+      if (forceModeHint === 'pp_structure_gpu' && !isGpu && health.healthy) {
+        recordFailure('Requested PP-StructureV3 GPU, but endpoint is running on CPU.');
+        if (!attemptedChain.includes(effectiveAcc)) {
+          attemptedChain.push(effectiveAcc);
+        }
+      }
+
+      let remoteFailure = '';
+      const remote = await tryRemotePaddleXPStructureV3(input, ctx, env, {
+        preProbedHealth: health,
+        onFailure: (reason) => {
+          remoteFailure = reason;
+        },
+      });
+      if (!remote || remote.blocks.length === 0) {
+        recordFailure(remoteFailure || 'PP-StructureV3 returned no extractable blocks.');
+        return null;
+      }
+
+      const ppProvenance = isRemote
+        ? 'pp_structure_v3_remote'
+        : remote.device === 'gpu'
+          ? 'pp_structure_v3_gpu'
+          : 'pp_structure_v3_docker';
+
+      return this.buildParseResult(
+        input,
+        remote.blocks.slice(0, MAX_PP_ANCHORS_PER_DOCUMENT),
+        remote.numPages,
+        {
+          provenance: ppProvenance,
+          parserMode: ppProvenance,
+          accelerator: effectiveAcc,
+          elapsedMs: Math.max(1, Date.now() - startedAt),
+          fallbackUsed,
+          fallbackReason: currentFallbackReason(),
+          attemptedChain,
+        },
+      );
+    };
+
+    const tryLocalVlmChannel = async (): Promise<ModalityParseResult | null> => {
+      if (!attemptedChain.includes('local_vlm')) {
+        attemptedChain.push('local_vlm');
+      }
+      const vlmRes = await parsePdfWithLocalVlm(input, ctx, {
+        ...this.options?.localVlmOptions,
+        env,
+      });
+      if (!vlmRes.ok || vlmRes.blocks.length === 0) {
+        recordFailure(
+          vlmRes.ok ? 'Local VLM returned 0 extractable blocks.' : vlmRes.reason,
+        );
+        return null;
+      }
+      return this.buildParseResult(
+        input,
+        vlmRes.blocks.slice(0, MAX_PP_ANCHORS_PER_DOCUMENT),
+        vlmRes.numPages,
+        {
+          modelId: vlmRes.modelId,
+          provenance: 'local_vlm_openai',
+          parserMode: 'local_vlm_openai',
+          accelerator: 'local_vlm',
+          elapsedMs: Math.max(1, Date.now() - startedAt),
+          fallbackUsed,
+          fallbackReason: currentFallbackReason(),
+          attemptedChain,
+        },
+      );
+    };
+
+    const tryHostCliVisionChannel = async (): Promise<ModalityParseResult | null> => {
+      if (!attemptedChain.includes('host_cli_vision')) {
+        attemptedChain.push('host_cli_vision');
+      }
+      if (isHostCliVisionDisabled(env)) {
+        recordFailure('Host CLI vision disabled via environment configuration.');
+        return null;
+      }
+      const hostProbeEnv = buildEffectiveEnvForHostCliProbe(
+        env,
+        this.options?.hostCliVisionOptions?.harnessOptions,
+      );
+      const cliRes = await parsePdfWithHostCliVision(input, ctx, {
+        ...this.options?.hostCliVisionOptions,
+        env: hostProbeEnv,
+      });
+      if (!cliRes.ok || cliRes.blocks.length === 0) {
+        recordFailure(
+          cliRes.ok ? 'Host CLI vision returned 0 extractable blocks.' : cliRes.reason,
+        );
+        return null;
+      }
+      return this.buildParseResult(
+        input,
+        cliRes.blocks.slice(0, MAX_PP_ANCHORS_PER_DOCUMENT),
+        cliRes.numPages,
+        {
+          modelId: cliRes.harnessId,
+          provenance: 'host_cli_vision',
+          parserMode: 'host_cli_vision',
+          accelerator: 'host_cli_vision',
+          elapsedMs: Math.max(1, Date.now() - startedAt),
+          fallbackUsed,
+          fallbackReason: currentFallbackReason(),
+          attemptedChain,
+        },
+      );
+    };
+
+    // --- Dispatch according to FIELDNOTES_PARSER_ACCELERATOR ---
+    if (requestedMode === 'builtin') {
+      return this.runBuiltinLocalPipeline(input, ctx, false, {
+        startedAt,
+        attemptedChain,
+        fallbackUsed: false,
+        fallbackReason: null,
       });
     }
 
-    // Tier 2: Built-in local `pdfjs-dist` glyph coordinates + embedded image XObject extractor
-    const extracted = await extractPdfPositionedPages(input.buffer);
+    if (requestedMode === 'local_vlm') {
+      const vlmParsed = await tryLocalVlmChannel();
+      if (vlmParsed) return vlmParsed;
+
+      const ppHealth = await probePPStructureHealth(env);
+      if (ppHealth.healthy) {
+        const ppParsed = await tryPPStructureChannel(ppHealth);
+        if (ppParsed) return ppParsed;
+      }
+    } else if (requestedMode === 'host_cli_vision') {
+      const cliParsed = await tryHostCliVisionChannel();
+      if (cliParsed) return cliParsed;
+
+      const ppHealth = await probePPStructureHealth(env);
+      if (ppHealth.healthy) {
+        const ppParsed = await tryPPStructureChannel(ppHealth);
+        if (ppParsed) return ppParsed;
+      }
+    } else if (
+      requestedMode === 'pp_structure_gpu' ||
+      requestedMode === 'pp_structure_remote' ||
+      requestedMode === 'pp_structure_cpu'
+    ) {
+      const ppHealth = await probePPStructureHealth(env);
+      const ppParsed = await tryPPStructureChannel(ppHealth, requestedMode);
+      if (ppParsed) return ppParsed;
+    } else {
+      // 'auto' mode:
+      // 1. Healthy PP-StructureV3 GPU / Remote GPU
+      // 2. Configured & healthy Local VLM (`FIELDNOTES_LOCAL_VLM_URL`)
+      // 3. Healthy PP-StructureV3 CPU Docker / Remote CPU
+      // 4. Ready Host CLI Vision (when zero cloud VLM slot is configured and Docker PP-Structure is offline)
+      // 5. Built-in Local (`pdfjs-dist` + optional `hybrid_vlm`)
+      const ppUrls = resolveConfiguredPPStructureUrls(env);
+      const ppHealth = await probePPStructureHealth(env);
+      const ppIsGpu =
+        ppHealth.healthy && (ppHealth.device === 'gpu' || ppHealth.gpuAvailable === true);
+      const allowLegacyNoHealth = ppUrls.explicit && ppHealth.httpStatus === 404;
+
+      if (ppHealth.authError) {
+        const failedTag = ppHealth.isRemote ? 'pp_structure_remote' : 'pp_structure_cpu';
+        attemptedChain.push(failedTag);
+        recordFailure(ppHealth.statusText);
+      }
+
+      if (ppIsGpu) {
+        const gpuParsed = await tryPPStructureChannel(ppHealth);
+        if (gpuParsed) return gpuParsed;
+      } else {
+        const vlmStatus = await getLocalVlmStatus(
+          env,
+          this.options?.localVlmOptions?.fetchFn,
+        );
+        if (vlmStatus.configured && vlmStatus.healthy) {
+          const vlmParsed = await tryLocalVlmChannel();
+          if (vlmParsed) return vlmParsed;
+          // Fallback from local_vlm -> PP-StructureV3 (if healthy) -> builtin_local
+          if (ppHealth.healthy || allowLegacyNoHealth) {
+            const ppFallback = await tryPPStructureChannel(ppHealth);
+            if (ppFallback) return ppFallback;
+          }
+        } else if (ppHealth.healthy || allowLegacyNoHealth) {
+          const cpuParsed = await tryPPStructureChannel(ppHealth);
+          if (cpuParsed) return cpuParsed;
+        } else if (!multimodalConfigured && !isHostCliVisionDisabled(env)) {
+          const hostStatus = await getCachedHostCliVisionStatus(
+            env,
+            this.options?.hostCliVisionOptions?.harnessOptions,
+          );
+          if (hostStatus.ready) {
+            const cliParsed = await tryHostCliVisionChannel();
+            if (cliParsed) return cliParsed;
+          }
+        }
+      }
+    }
+
+    // Final guaranteed fallback: Tier-2 Built-in Local (`pdfjs-dist` + optional `hybrid_vlm`)
+    return this.runBuiltinLocalPipeline(input, ctx, multimodalConfigured, {
+      startedAt,
+      attemptedChain,
+      fallbackUsed,
+      fallbackReason: currentFallbackReason(),
+    });
+  }
+
+  private async runBuiltinLocalPipeline(
+    input: ModalityParseInput,
+    ctx: ModalityParserContext,
+    multimodalConfigured: boolean,
+    telemetry: {
+      startedAt: number;
+      attemptedChain: string[];
+      fallbackUsed: boolean;
+      fallbackReason: string | null;
+    },
+  ): Promise<ModalityParseResult> {
+    const extracted = await extractPdfPositionedPages(input.buffer!);
     const totalLines = extracted
       ? extracted.pagesLines.reduce((acc, pl) => acc + pl.length, 0)
       : 0;
     const avgCharsPerPage =
       extracted && extracted.numPages > 0 ? extracted.totalChars / extracted.numPages : 0;
+
+    const stampExternalResult = (res: ModalityParseResult): ModalityParseResult => {
+      const elapsedMs = Math.max(1, Date.now() - telemetry.startedAt);
+      const chain = telemetry.attemptedChain.includes('hybrid_vlm')
+        ? [...telemetry.attemptedChain]
+        : [...telemetry.attemptedChain, 'hybrid_vlm'];
+      const parserMode = res.provenance ?? 'hybrid_vlm';
+      return {
+        ...res,
+        parserMode,
+        accelerator: 'builtin',
+        elapsedMs,
+        fallbackUsed: telemetry.fallbackUsed,
+        fallbackReason: telemetry.fallbackReason,
+        attemptedChain: chain,
+        anchors: res.anchors.map((anc) => ({
+          ...anc,
+          structuredPayloadJson: {
+            ...(anc.structuredPayloadJson ?? {}),
+            parserProvenance: anc.structuredPayloadJson?.parserProvenance ?? parserMode,
+            parserMode,
+            accelerator: 'builtin',
+            elapsedMs,
+            fallbackUsed: telemetry.fallbackUsed,
+            fallbackReason: telemetry.fallbackReason,
+            attemptedChain: [...chain],
+          },
+        })),
+      };
+    };
 
     // Minimal or scanned image-only PDFs (<90 chars/page):
     // Use cloud multimodal VLM if configured; otherwise emit clean built-in local anchors without throwing!
@@ -2870,11 +3892,21 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
       avgCharsPerPage < 90
     ) {
       if (multimodalConfigured) {
-        return this.fallbackMultimodalParser.parse(input, ctx);
+        const extRes = await this.fallbackMultimodalParser.parse(input, ctx);
+        return stampExternalResult(extRes);
+      }
+      if (!telemetry.attemptedChain.includes('builtin_local')) {
+        telemetry.attemptedChain.push('builtin_local');
       }
       const minimalBlocks = buildMinimalLocalPdfBlocks(input, extracted);
       return this.buildParseResult(input, minimalBlocks, extracted?.numPages ?? 1, {
         provenance: 'builtin_local',
+        parserMode: 'builtin_local',
+        accelerator: 'builtin',
+        elapsedMs: Math.max(1, Date.now() - telemetry.startedAt),
+        fallbackUsed: telemetry.fallbackUsed,
+        fallbackReason: telemetry.fallbackReason,
+        attemptedChain: telemetry.attemptedChain,
       });
     }
 
@@ -2891,16 +3923,30 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
     if (multimodalConfigured) {
       const hybrid = await runHybridVlmPdfCuration(input, ctx, extracted, heuristicBlocks);
       if (hybrid && hybrid.blocks.length >= 1) {
+        if (!telemetry.attemptedChain.includes('hybrid_vlm')) {
+          telemetry.attemptedChain.push('hybrid_vlm');
+        }
         return this.buildParseResult(input, hybrid.blocks, extracted.numPages, {
           providerId: hybrid.providerId,
           modelId: hybrid.modelId,
           summaryOverride: hybrid.summaryOverride,
           provenance: 'hybrid_vlm',
+          parserMode: 'hybrid_vlm',
+          accelerator: 'builtin',
+          elapsedMs: Math.max(1, Date.now() - telemetry.startedAt),
+          fallbackUsed: telemetry.fallbackUsed,
+          fallbackReason: telemetry.fallbackReason,
+          attemptedChain: telemetry.attemptedChain,
         });
       }
       if (heuristicBlocks.length < 2) {
-        return this.fallbackMultimodalParser.parse(input, ctx);
+        const extRes = await this.fallbackMultimodalParser.parse(input, ctx);
+        return stampExternalResult(extRes);
       }
+    }
+
+    if (!telemetry.attemptedChain.includes('builtin_local')) {
+      telemetry.attemptedChain.push('builtin_local');
     }
 
     const finalBlocks =
@@ -2910,6 +3956,12 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
 
     return this.buildParseResult(input, finalBlocks, extracted.numPages, {
       provenance: 'builtin_local',
+      parserMode: 'builtin_local',
+      accelerator: 'builtin',
+      elapsedMs: Math.max(1, Date.now() - telemetry.startedAt),
+      fallbackUsed: telemetry.fallbackUsed,
+      fallbackReason: telemetry.fallbackReason,
+      attemptedChain: telemetry.attemptedChain,
     });
   }
 
@@ -2921,15 +3973,44 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
       providerId?: string | null;
       modelId?: string | null;
       summaryOverride?: string | null;
-      provenance?: 'pp_structure_v3_docker' | 'builtin_local' | 'hybrid_vlm';
+      provenance?:
+        | 'pp_structure_v3_docker'
+        | 'pp_structure_v3_gpu'
+        | 'pp_structure_v3_remote'
+        | 'local_vlm_openai'
+        | 'host_cli_vision'
+        | 'builtin_local'
+        | 'hybrid_vlm';
+      parserMode?: string;
+      accelerator?: Exclude<ParserAcceleratorMode, 'auto'>;
+      elapsedMs?: number;
+      fallbackUsed?: boolean;
+      fallbackReason?: string | null;
+      attemptedChain?: ReadonlyArray<string>;
     },
   ): ModalityParseResult {
     const provenance = metaOpts?.provenance ?? 'builtin_local';
+    const parserMode = metaOpts?.parserMode ?? provenance;
+    const accelerator = metaOpts?.accelerator ?? 'builtin';
+    const elapsedMs = Math.max(1, metaOpts?.elapsedMs ?? 1);
+    const fallbackUsed = metaOpts?.fallbackUsed ?? false;
+    const fallbackReason = metaOpts?.fallbackReason ?? null;
+    const attemptedChain = metaOpts?.attemptedChain
+      ? [...metaOpts.attemptedChain]
+      : [parserMode];
+
     const anchors: ParsedAnchorDraft[] = blocks.map((blk, idx) => {
       const idx1 = idx + 1;
       const structuredPayloadJson: AnchorStructuredPayloadJson = {
         ...(blk.structuredPayload ?? {}),
-        parserProvenance: blk.structuredPayload?.parserProvenance ?? provenance,
+        parserProvenance:
+          metaOpts?.provenance ?? blk.structuredPayload?.parserProvenance ?? provenance,
+        parserMode,
+        accelerator,
+        elapsedMs,
+        fallbackUsed,
+        fallbackReason,
+        attemptedChain: [...attemptedChain],
       };
       return {
         id: `${input.sourceId}-anc-${String(idx1).padStart(2, '0')}`,
@@ -2964,12 +4045,24 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
     if (figureCount > 0) breakdownParts.push(`${figureCount} figures`);
 
     const pageBadge = numPages ? `${numPages}p · ` : '';
-    const modelTag = metaOpts?.modelId
-      ? ` + ${metaOpts.modelId}`
-      : provenance === 'pp_structure_v3_docker'
-        ? ' (Docker)'
-        : '';
-    const meta = `PP-StructureV3${modelTag} · ${pageBadge}${anchors.length} anchors (${breakdownParts.join(', ')})`;
+    let engineLabel: string;
+    if (provenance === 'local_vlm_openai') {
+      engineLabel = `Local VLM${metaOpts?.modelId ? ` (${metaOpts.modelId})` : ''}`;
+    } else if (provenance === 'host_cli_vision') {
+      engineLabel = `Host CLI Vision${metaOpts?.modelId ? ` (${metaOpts.modelId})` : ''}`;
+    } else {
+      const modelTag = metaOpts?.modelId
+        ? ` + ${metaOpts.modelId}`
+        : provenance === 'pp_structure_v3_gpu'
+          ? ' (GPU)'
+          : provenance === 'pp_structure_v3_remote'
+            ? ' (Remote)'
+            : provenance === 'pp_structure_v3_docker'
+              ? ' (Docker)'
+              : '';
+      engineLabel = `PP-StructureV3${modelTag}`;
+    }
+    const meta = `${engineLabel} · ${pageBadge}${anchors.length} anchors (${breakdownParts.join(', ')})`;
     const todayStr = input.dateRecorded?.trim() || new Date().toISOString().slice(0, 10);
 
     return {
@@ -2985,6 +4078,12 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
       providerId: metaOpts?.providerId ?? null,
       modelId: metaOpts?.modelId ?? null,
       provenance,
+      parserMode,
+      accelerator,
+      elapsedMs,
+      fallbackUsed,
+      fallbackReason,
+      attemptedChain,
     };
   }
 }

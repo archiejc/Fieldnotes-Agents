@@ -1,0 +1,56 @@
+# NVIDIA CUDA GPU turnkey PaddleOCR PP-StructureV3 microservice for FieldNotes (Channel A)
+FROM nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04
+
+ARG PADDLE_GPU_VERSION=3.2.2
+ARG PADDLE_CUDA_INDEX=https://www.paddlepaddle.org.cn/packages/stable/cu126/
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PATH="/opt/venv/bin:${PATH}" \
+    PP_STRUCTURE_DEVICE=gpu \
+    PP_STRUCTURE_RECOMMENDED_BATCH_SIZE=6 \
+    PP_STRUCTURE_MAX_CONCURRENCY=2 \
+    PADDLEX_HOME=/models/paddlex \
+    HOME=/models \
+    PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True \
+    NVIDIA_VISIBLE_DEVICES=all \
+    NVIDIA_DRIVER_CAPABILITIES=compute,utility
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3.11 \
+    python3.11-venv \
+    python3.11-dev \
+    libgl1 \
+    libglib2.0-0 \
+    libgomp1 \
+    libsm6 \
+    libxext6 \
+    libxrender1 \
+    poppler-utils \
+    curl \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python3.11 -m venv /opt/venv \
+    && /opt/venv/bin/pip install --no-cache-dir --upgrade pip setuptools wheel
+
+WORKDIR /app
+RUN mkdir -p /models /models/paddlex
+
+# Install official GPU PaddlePaddle 3.x wheel from PaddlePaddle CUDA index
+RUN /opt/venv/bin/pip install --no-cache-dir \
+    "paddlepaddle-gpu==${PADDLE_GPU_VERSION}" \
+    -i "${PADDLE_CUDA_INDEX}"
+
+COPY requirements.txt /app/requirements.txt
+RUN /opt/venv/bin/pip install --no-cache-dir -r /app/requirements.txt
+
+COPY app.py /app/app.py
+
+EXPOSE 8080
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=60s --retries=5 \
+    CMD sh -c 'TOK="${PP_STRUCTURE_V3_TOKEN:-${FIELDNOTES_PP_STRUCTURE_TOKEN:-}}"; if [ -n "$TOK" ]; then curl -fsS -H "Authorization: Bearer $TOK" http://127.0.0.1:8080/health >/dev/null; else curl -fsS http://127.0.0.1:8080/health >/dev/null; fi' || exit 1
+
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8080"]

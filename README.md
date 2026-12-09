@@ -28,19 +28,46 @@ cp .env.example .env
 
 > You do **not** need to set `GEMINI_API_KEY` or `OPENAI_API_KEY`. If any supported host CLI (`agy`, `codex`, `pi`, `gemini`, `claude`) is installed and signed in on your machine, FieldNotes detects and binds it automatically.
 
-### 2. Start the Local `PP-StructureV3` Docker Parser (Recommended for PDFs & Figures)
+### 2. Start or Connect a PDF Layout & Vision Accelerator (Optional — Automatic Fallback Included)
 
+FieldNotes features a **Unified Parser Accelerator Scheduler** (`FIELDNOTES_PARSER_ACCELERATOR=auto`) supporting **3 high-throughput acceleration channels** plus a zero-dependency **Built-in Local** (`pdfjs-dist` XY-cut) fallback:
+
+#### Baseline — Local CPU Docker (`PP-StructureV3`)
 ```bash
-docker compose up -d pp-structure
-# or using npm scripts:
 npm run parser:up
 npm run parser:health
 ```
+- Runs on CPU (`linux/arm64` Apple Silicon & `linux/amd64`) bound strictly to loopback `127.0.0.1:8080`, caching weights in `pp_structure_models`.
 
-- Runs on CPU (`linux/arm64` Apple Silicon & `linux/amd64`) bound strictly to loopback `127.0.0.1:8080`.
-- Models are cached in the named Docker volume `pp_structure_models`.
-- Extracts true **GFM Markdown tables**, **LaTeX display formulas**, **cropped figure regions**, multi-column reading order, and filters out Page-1 journal covers/publisher logos.
-- If Docker is not running, FieldNotes falls back seamlessly to its **Built-in Local** layout parser (`builtin_local`) with zero errors.
+#### Channel A — Local NVIDIA GPU Docker (`PP-StructureV3` CUDA)
+```bash
+npm run parser:up:gpu
+npm run parser:health
+# Stop GPU container when finished:
+npm run parser:down:gpu
+```
+- Uses [`docker-compose.gpu.yml`](docker-compose.gpu.yml) (`services/pp-structure/Dockerfile.gpu`) with NVIDIA Container Toolkit (`PP_STRUCTURE_DEVICE=gpu`).
+- `/health` advertises live GPU telemetry (`device: "gpu"`, `gpuAvailable: true`, `gpuName`, `recommendedBatchSize: 6`, `maxConcurrency: 2`), and the TypeScript client automatically upgrades from 2 pages/batch sequential to **6+ pages/batch with parallel batch workers** while preserving exact ascending page order.
+
+#### Channel B — Remote / Google Colab GPU (`PP-StructureV3` + Bearer Token)
+1. Open [`docs/colab/pp_structure_v3_gpu_server.ipynb`](docs/colab/pp_structure_v3_gpu_server.ipynb) in Google Colab (T4 / L4 / A100 runtime) or run `services/pp-structure/app.py` on any remote CUDA server with `PP_STRUCTURE_V3_TOKEN` set.
+2. Point FieldNotes at your tunnel URL in `.env`:
+   ```bash
+   FIELDNOTES_PP_STRUCTURE_URL=https://<your-colab-tunnel-url>
+   PP_STRUCTURE_V3_TOKEN=<your-generated-bearer-token>
+   ```
+- Constant-time `Authorization: Bearer <token>` authentication protects both `/health` and `/layout-parsing`; tokens are strictly redacted from all logs, status payloads, and fallback diagnostics.
+
+#### Channel C — Mac Studio / Apple Silicon Local VLM & Host CLI Vision (No Docker Needed)
+- **Channel C1 · Local OpenAI-Compatible VLM (`mlx_vlm`, Ollama, LM Studio)**:
+  ```bash
+  # Example: Apple Silicon MLX-VLM server, Ollama (/v1), or LM Studio (/v1)
+  FIELDNOTES_LOCAL_VLM_URL=http://127.0.0.1:8000/v1
+  FIELDNOTES_LOCAL_VLM_MODEL=mlx-community/Qwen2.5-VL-7B-Instruct-4bit
+  ```
+- **Channel C2 · Zero-API-Key Host CLI Vision (`agy`, `codex`, `gemini`, `pi`, `claude`)**:
+  - When a native PDF rasterizer (`pdftoppm` via `brew install poppler`, `pymupdf`, or `gs`) and a signed-in vision-capable Host CLI (`agy` ACP, `codex`, `gemini` ACP, `pi`, or `claude`) are present on your host, FieldNotes rasterizes pages in isolated temp directories (always cleaned up in `finally`) and extracts GFM Markdown tables, validated LaTeX equations, and high-fidelity chart/figure captions with zero cloud API keys.
+- **Seamless Automatic Fallback**: In `auto` (and explicit) modes, if any accelerator times out or is offline, FieldNotes automatically falls back through `Selected Accelerator → PP-StructureV3 (if healthy) → Built-in Local` without dropping uploads, recording exact `parserMode`, `accelerator`, `elapsedMs`, `fallbackUsed`, `fallbackReason`, and `attemptedChain` provenance on every anchor.
 
 ### 3. Launch FieldNotes
 
@@ -100,9 +127,18 @@ See [`.env.example`](.env.example) for the complete annotated template:
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
 | `FIELDNOTES_CLI_HARNESS` | *(auto-detect)* | Pin preferred host CLI (`agy`, `codex`, `pi`, `gemini`, `claude`) |
-| `FIELDNOTES_PP_STRUCTURE_URL` | `http://127.0.0.1:8080` | Local Docker `PP-StructureV3` service URL (`disabled` to force built-in local parser) |
-| `FIELDNOTES_PP_STRUCTURE_BATCH_SIZE` | `2` | Pages per batch sent to Docker `PP-StructureV3` (keeps CPU hosts fast on dense PDFs) |
-| `FIELDNOTES_PP_STRUCTURE_TIMEOUT_MS` | `600000` | Per-batch socket & headers timeout (>= 600s) for Docker `PP-StructureV3` PDF parsing |
+| `FIELDNOTES_PARSER_ACCELERATOR` | `auto` | Unified PDF accelerator mode (`auto`, `pp_structure_gpu`, `pp_structure_remote`, `local_vlm`, `host_cli_vision`, `pp_structure_cpu`, `builtin`) |
+| `FIELDNOTES_PP_STRUCTURE_URL` | `http://127.0.0.1:8080` | Local CPU/GPU Docker or Remote/Colab `PP-StructureV3` service URL (`disabled` to turn off) |
+| `PP_STRUCTURE_V3_TOKEN` | *(optional)* | Bearer token sent on `/health` and `/layout-parsing` for remote/Colab GPU servers (strictly redacted) |
+| `FIELDNOTES_PP_STRUCTURE_BATCH_SIZE` | *(adaptive: `2` CPU / `6`+ GPU)* | Pages per batch sent to `PP-StructureV3` |
+| `FIELDNOTES_PP_STRUCTURE_CONCURRENCY` | *(adaptive: `1` CPU / `2`+ GPU)* | Parallel worker concurrency (`1..6`) for remaining `PP-StructureV3` page batches |
+| `FIELDNOTES_PP_STRUCTURE_TIMEOUT_MS` | `600000` | Per-batch socket & headers timeout (>= 600s) for `PP-StructureV3` PDF parsing |
+| `FIELDNOTES_LOCAL_VLM_URL` | *(optional)* | Local OpenAI-compatible VLM URL (`mlx_vlm.server`, Ollama `/v1`, LM Studio `/v1`) |
+| `FIELDNOTES_LOCAL_VLM_MODEL` | *(auto-first)* | Model ID for local OpenAI-compatible VLM extraction |
+| `FIELDNOTES_VISION_CLI_HARNESS` | *(auto-detect)* | Pin or `disabled` zero-key Host CLI Vision harness (`agy`, `codex`, `gemini`, `pi`, `claude`) |
+| `FIELDNOTES_VISION_RENDER_DPI` | `150` | Host PDF-to-PNG rasterization DPI (`96..300`) for Local VLM & Host CLI Vision |
+| `FIELDNOTES_VISION_CONCURRENCY` | `2` | Bounded parallel batch concurrency (`1..6`) for Local VLM & Host CLI Vision |
+| `FIELDNOTES_VISION_TIMEOUT_MS` | `90000` | Per-batch timeout (ms) for Local VLM & Host CLI Vision |
 | `FIELDNOTES_GEMINI_TIMEOUT_MS` | `180000` | Timeout for optional Gemini API calls |
 | `FIELDNOTES_KG_BATCH_TIMEOUT_MS` | `240000` | Per-batch timeout for Stage 03 KG extraction |
 | `GEMINI_API_KEY` / `OPENAI_API_KEY` | *(optional)* | Optional paid cloud API keys (not needed for zero-key workflow) |

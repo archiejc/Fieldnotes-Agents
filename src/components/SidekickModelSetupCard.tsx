@@ -802,51 +802,246 @@ export function SidekickModelSetupCard({
           })}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 pt-0.5">
-          <div
-            data-testid="local-parser-status-badge"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--bg)]/80 text-[11px]"
-          >
-            <FileText className="w-3 h-3 text-[var(--accent)] shrink-0" aria-hidden="true" />
-            <span className="font-medium text-[var(--ink)]">
-              {isEn ? 'Local Document Parser:' : '本地文档解析：'}
-            </span>
-            <span
-              className={`font-semibold ${
-                parserStatus?.mode === 'pp_structure_v3_docker' &&
-                parserStatus.healthy
-                  ? 'text-[#15803D] dark:text-[#30D158]'
-                  : 'text-[var(--ink-secondary)]'
-              }`}
-            >
-              {parserStatus?.mode === 'pp_structure_v3_docker' &&
-              parserStatus.healthy
-                ? 'PP-StructureV3 Docker'
-                : isEn
-                  ? 'Built-in Local'
-                  : '内置本地解析（Built-in Local）'}
-            </span>
-          </div>
+        {(() => {
+          const activeAcc = parserStatus?.activeAccelerator;
+          const isHealthyAccelerator = Boolean(
+            parserStatus?.healthy &&
+              (parserStatus.mode === 'pp_structure_v3_docker' ||
+                parserStatus.mode === 'pp_structure_v3_gpu' ||
+                parserStatus.mode === 'pp_structure_v3_remote' ||
+                parserStatus.mode === 'local_vlm_openai' ||
+                parserStatus.mode === 'host_cli_vision'),
+          );
 
-          <div
-            data-testid="local-embedding-fallback-badge"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--bg)]/80 text-[11px]"
-          >
-            <Cpu className="w-3 h-3 text-[#34C759] shrink-0" aria-hidden="true" />
-            <span className="font-medium text-[var(--ink)]">
-              {isEn
-                ? 'Local Deterministic 768-d Embeddings'
-                : '本地确定性 768-d 向量嵌入'}
-            </span>
-            <span className="font-mono text-[10px] text-[var(--ink-muted)]">
-              {localEmbeddingEnabled
-                ? localEmbeddingFallback?.modelId ?? 'deterministic-hash-768'
-                : isEn
-                  ? 'Disabled'
-                  : '已停用'}
-            </span>
-          </div>
-        </div>
+          let activeParserLabel: string;
+          if (
+            isHealthyAccelerator &&
+            (activeAcc === 'pp_structure_gpu' ||
+              parserStatus?.mode === 'pp_structure_v3_gpu' ||
+              (parserStatus?.mode === 'pp_structure_v3_docker' &&
+                parserStatus?.device === 'gpu'))
+          ) {
+            activeParserLabel = 'PP-StructureV3 GPU';
+          } else if (
+            isHealthyAccelerator &&
+            (activeAcc === 'pp_structure_remote' ||
+              parserStatus?.mode === 'pp_structure_v3_remote')
+          ) {
+            activeParserLabel = 'PP-StructureV3 Remote';
+          } else if (
+            isHealthyAccelerator &&
+            (activeAcc === 'local_vlm' ||
+              parserStatus?.mode === 'local_vlm_openai')
+          ) {
+            activeParserLabel = isEn
+              ? 'Local VLM'
+              : '本机视觉模型 (Local VLM)';
+          } else if (
+            isHealthyAccelerator &&
+            (activeAcc === 'host_cli_vision' ||
+              parserStatus?.mode === 'host_cli_vision')
+          ) {
+            activeParserLabel = isEn
+              ? 'Host CLI Vision'
+              : '宿主机 CLI 视觉 (Host CLI Vision)';
+          } else if (
+            parserStatus?.mode === 'pp_structure_v3_docker' &&
+            parserStatus.healthy
+          ) {
+            activeParserLabel = 'PP-StructureV3 Docker';
+          } else {
+            activeParserLabel = isEn
+              ? 'Built-in Local'
+              : '内置本地解析（Built-in Local）';
+          }
+
+          const hwDetailParts: string[] = [];
+          if (parserStatus?.gpuName) {
+            hwDetailParts.push(parserStatus.gpuName);
+          } else if (parserStatus?.device === 'gpu') {
+            hwDetailParts.push('GPU');
+          }
+          if (isHealthyAccelerator && parserStatus?.recommendedBatchSize) {
+            const concSuffix =
+              parserStatus.maxConcurrency && parserStatus.maxConcurrency > 1
+                ? `×${parserStatus.maxConcurrency}`
+                : '';
+            hwDetailParts.push(
+              `batch ${parserStatus.recommendedBatchSize}${concSuffix}`,
+            );
+          }
+          const hwDetail = hwDetailParts.join(' · ');
+          const channels = parserStatus?.channels;
+
+          return (
+            <>
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <div
+                  data-testid="local-parser-status-badge"
+                  className="inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--bg)]/80 text-[11px]"
+                >
+                  <FileText
+                    className="w-3 h-3 text-[var(--accent)] shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="font-medium text-[var(--ink)]">
+                    {isEn ? 'Local Document Parser:' : '本地文档解析：'}
+                  </span>
+                  <span
+                    className={`font-semibold ${
+                      isHealthyAccelerator
+                        ? 'text-[#15803D] dark:text-[#30D158]'
+                        : 'text-[var(--ink-secondary)]'
+                    }`}
+                  >
+                    {activeParserLabel}
+                  </span>
+                  {hwDetail && (
+                    <span
+                      data-testid="local-parser-hardware-pill"
+                      className="font-mono text-[10px] text-[var(--ink-muted)]"
+                    >
+                      ({hwDetail})
+                    </span>
+                  )}
+                </div>
+
+                <div
+                  data-testid="local-embedding-fallback-badge"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--bg)]/80 text-[11px]"
+                >
+                  <Cpu
+                    className="w-3 h-3 text-[#34C759] shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="font-medium text-[var(--ink)]">
+                    {isEn
+                      ? 'Local Deterministic 768-d Embeddings'
+                      : '本地确定性 768-d 向量嵌入'}
+                  </span>
+                  <span className="font-mono text-[10px] text-[var(--ink-muted)]">
+                    {localEmbeddingEnabled
+                      ? (localEmbeddingFallback?.modelId ??
+                        'deterministic-hash-768')
+                      : isEn
+                        ? 'Disabled'
+                        : '已停用'}
+                  </span>
+                </div>
+              </div>
+
+              {channels && (
+                <div
+                  data-testid="parser-acceleration-channels"
+                  className="flex flex-wrap items-center gap-1.5 pt-1 text-[10.5px]"
+                >
+                  <span className="text-[var(--ink-muted)] font-medium">
+                    {isEn ? 'Acceleration Channels:' : '加速通道：'}
+                  </span>
+
+                  {channels.ppStructure && (
+                    <span
+                      data-testid="parser-channel-pp-structure"
+                      title={channels.ppStructure.statusText}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border ${
+                        channels.ppStructure.healthy
+                          ? 'border-[#34C759]/35 bg-[#34C759]/10 text-[#15803D] dark:text-[#30D158]'
+                          : 'border-[var(--border)] bg-[var(--bg)]/70 text-[var(--ink-muted)]'
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          channels.ppStructure.healthy
+                            ? 'bg-[#34C759]'
+                            : channels.ppStructure.reachable
+                              ? 'bg-[#FF9500]'
+                              : 'bg-[var(--ink-muted)]/45'
+                        }`}
+                      />
+                      <span>
+                        {channels.ppStructure.isRemote
+                          ? 'PP-Structure Remote'
+                          : channels.ppStructure.device === 'gpu'
+                            ? 'PP-Structure GPU'
+                            : 'PP-Structure Docker'}
+                      </span>
+                    </span>
+                  )}
+
+                  {channels.localVlm && (
+                    <span
+                      data-testid="parser-channel-local-vlm"
+                      title={channels.localVlm.statusText}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border ${
+                        channels.localVlm.healthy
+                          ? 'border-[#34C759]/35 bg-[#34C759]/10 text-[#15803D] dark:text-[#30D158]'
+                          : 'border-[var(--border)] bg-[var(--bg)]/70 text-[var(--ink-muted)]'
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          channels.localVlm.healthy
+                            ? 'bg-[#34C759]'
+                            : channels.localVlm.configured
+                              ? 'bg-[#FF9500]'
+                              : 'bg-[var(--ink-muted)]/45'
+                        }`}
+                      />
+                      <span>
+                        {channels.localVlm.healthy && channels.localVlm.model
+                          ? `Local VLM (${channels.localVlm.model})`
+                          : 'Local VLM'}
+                      </span>
+                    </span>
+                  )}
+
+                  {channels.hostCliVision && (
+                    <span
+                      data-testid="parser-channel-host-cli-vision"
+                      title={channels.hostCliVision.statusText}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border ${
+                        channels.hostCliVision.ready
+                          ? 'border-[#34C759]/35 bg-[#34C759]/10 text-[#15803D] dark:text-[#30D158]'
+                          : 'border-[var(--border)] bg-[var(--bg)]/70 text-[var(--ink-muted)]'
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          channels.hostCliVision.ready
+                            ? 'bg-[#34C759]'
+                            : 'bg-[var(--ink-muted)]/45'
+                        }`}
+                      />
+                      <span>
+                        {channels.hostCliVision.ready &&
+                        channels.hostCliVision.selectedHarness
+                          ? `CLI Vision (${channels.hostCliVision.selectedHarness})`
+                          : 'CLI Vision'}
+                      </span>
+                    </span>
+                  )}
+
+                  {channels.builtin && (
+                    <span
+                      data-testid="parser-channel-builtin"
+                      title={channels.builtin.statusText}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-[var(--border)] bg-[var(--bg)]/70 text-[var(--ink-muted)]"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="w-1.5 h-1.5 rounded-full bg-[#34C759]"
+                      />
+                      <span>{isEn ? 'Built-in Fallback' : '内置保底'}</span>
+                    </span>
+                  )}
+                </div>
+              )}
+            </>
+          );
+        })()}
       </div>
 
       {/* Section A: Collapsible Advanced 4-Slot Model Routing (keeps DOM mounted for SSR/accessibility) */}

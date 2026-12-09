@@ -690,6 +690,9 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
     const fakeData = path.join(isolatedRoot, 'data');
     const fakeScratch = path.join(isolatedRoot, 'scratch');
 
+    const mcpJsonPath = path.join(REPO_ROOT, '.mcp.json');
+    const prevMcpJson = await fs.readFile(mcpJsonPath, 'utf8').catch(() => null);
+
     const appInstance = await createApp({
       inMemory: true,
       enableFrontend: false,
@@ -815,6 +818,11 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
       service.closeAllSessions();
       await appInstance.close();
       await fs.rm(isolatedRoot, { recursive: true, force: true });
+      if (prevMcpJson === null) {
+        await fs.rm(mcpJsonPath, { force: true }).catch(() => undefined);
+      } else {
+        await fs.writeFile(mcpJsonPath, prevMcpJson, 'utf8');
+      }
       if (prevKey === undefined) {
         delete process.env.GEMINI_API_KEY;
       } else {

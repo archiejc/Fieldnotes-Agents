@@ -2044,23 +2044,23 @@ process.exit(2);
       excludeSourceIds: ['SRC-02'],
       includeSourceIds: null,
       themeSlugs: ['contradiction'],
-      signals: ['sig-lamp-07'],
-      keywords: ['Lamp #07'],
+      signals: ['sig-07'],
+      keywords: ['#07 号路灯'],
       semanticQuery: null,
       minSimilarity: null,
       topK: null,
-      rationale: 'Document & photo contradiction slices mentioning Lamp #07 excluding SRC-02.',
+      rationale: 'Document & photo contradiction slices mentioning #07 号路灯 excluding SRC-02.',
     };
 
     const multiRes = await curationScoperSkill.run(
-      { prompt: '筛选提及 Lamp #07 的文档和照片矛盾切片，排除访谈 SRC-02' },
+      { prompt: '筛选提及 #07 号路灯的文档和照片矛盾切片，排除访谈 SRC-02' },
       ctx,
     );
     assert.ok(multiRes.matchedSliceIds.length >= 1);
     for (const sl of multiRes.workspace.slices.filter((s) => s.focused)) {
       assert.notEqual(sl.sourceId, 'SRC-02');
       assert.ok(sl.themes.includes('contradiction'));
-      assert.ok(sl.signals.some((sig) => sig.toLowerCase().includes('lamp #07')));
+      assert.ok(sl.signals.some((sig) => sig.includes('#07 号路灯')));
     }
     assert.equal(
       multiRes.workspace.sources.find((s) => s.id === 'SRC-02')?.included,
@@ -2132,7 +2132,7 @@ process.exit(2);
       projectId,
     };
 
-    // First narrow to a known 2-slice scope via explicitFilters
+    // First narrow to a known 3-slice scope via explicitFilters (SRC-03 has SLC-05, SLC-06, SLC-07)
     const narrowRes = await curationScoperSkill.run(
       {
         explicitFilters: {
@@ -2142,14 +2142,14 @@ process.exit(2);
       },
       ctx,
     );
-    assert.equal(narrowRes.focusedSliceCount, 2);
+    assert.equal(narrowRes.focusedSliceCount, 3);
     const priorFocusedIds = narrowRes.workspace.slices
       .filter((s) => s.focused)
       .map((s) => s.id)
       .sort();
-    assert.deepEqual(priorFocusedIds, ['SLC-05', 'SLC-06']);
+    assert.deepEqual(priorFocusedIds, ['SLC-05', 'SLC-06', 'SLC-07']);
 
-    // 1. Impossible filter -> 0-match safeguard preserves ['SLC-05', 'SLC-06'] untouched!
+    // 1. Impossible filter -> 0-match safeguard preserves ['SLC-05', 'SLC-06', 'SLC-07'] untouched!
     modeToReturn = 'impossible';
     const zeroRes = await curationScoperSkill.run(
       { prompt: '查找火星基地量子信标切片' },
@@ -2157,16 +2157,16 @@ process.exit(2);
     );
     assert.equal(zeroRes.zeroMatchSafeguard, true);
     assert.deepEqual(zeroRes.matchedSliceIds, []);
-    assert.equal(zeroRes.focusedSliceCount, 2);
+    assert.equal(zeroRes.focusedSliceCount, 3);
     assert.deepEqual(
       zeroRes.workspace.slices
         .filter((s) => s.focused)
         .map((s) => s.id)
         .sort(),
-      ['SLC-05', 'SLC-06'],
+      ['SLC-05', 'SLC-06', 'SLC-07'],
       '0-match safeguard MUST preserve prior focused slices',
     );
-    assert.match(zeroRes.pageUpdate.summary, /preserved 2 focused slices/i);
+    assert.match(zeroRes.pageUpdate.summary, /preserved 3 focused slices/i);
 
     // 2. reset_all -> restores all 11 Case #04 slices and 5 active sources
     modeToReturn = 'reset';

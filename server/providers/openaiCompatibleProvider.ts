@@ -16,6 +16,7 @@ import {
   zodToStrictJsonSchema,
   type StructuredGenerateInput,
 } from '../skills/types';
+import { renderPdfPagesToPng } from '../parsers/pdfPageRenderer';
 import { extractJsonPayload } from './crypto';
 
 export interface OpenAICompatibleProviderConfig {
@@ -138,48 +139,71 @@ async function renderPdfPagesToJpegDataUrls(
 ): Promise<string[]> {
   if (
     buf.byteLength < 8 ||
-    buf.subarray(0, 5).toString('ascii') !== '%PDF-' ||
-    !fs.existsSync(GHOSTSCRIPT_BIN)
+    buf.subarray(0, 5).toString('ascii') !== '%PDF-'
   ) {
     return [];
   }
-  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'fn-oai-pdf-'));
-  try {
-    const inputPdf = path.join(tmpDir, 'input.pdf');
-    const outPattern = path.join(tmpDir, 'page-%03d.jpg');
-    await fsp.writeFile(inputPdf, buf);
-    await execFileAsync(
-      GHOSTSCRIPT_BIN,
-      [
-        '-dSAFER',
-        '-dBATCH',
-        '-dNOPAUSE',
-        '-dQUIET',
-        '-sDEVICE=jpeg',
-        '-dJPEGQ=82',
-        '-r125',
-        '-dFirstPage=1',
-        `-dLastPage=${maxPages}`,
-        `-sOutputFile=${outPattern}`,
-        inputPdf,
-      ],
-      { timeout: 15_000 },
-    );
-    const files = (await fsp.readdir(tmpDir))
-      .filter((f) => f.startsWith('page-') && f.endsWith('.jpg'))
-      .sort();
-    const urls: string[] = [];
-    for (const file of files.slice(0, maxPages)) {
-      const imgBuf = await fsp.readFile(path.join(tmpDir, file));
-      if (imgBuf.byteLength > 0) {
-        urls.push(`data:image/jpeg;base64,${imgBuf.toString('base64')}`);
+
+  if (fs.existsSync(GHOSTSCRIPT_BIN)) {
+    const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'fn-oai-pdf-'));
+    try {
+      const inputPdf = path.join(tmpDir, 'input.pdf');
+      const outPattern = path.join(tmpDir, 'page-%03d.jpg');
+      await fsp.writeFile(inputPdf, buf);
+      const safeChildEnv: NodeJS.ProcessEnv = { ...process.env };
+      delete safeChildEnv.NODE_OPTIONS;
+      await execFileAsync(
+        GHOSTSCRIPT_BIN,
+        [
+          '-dSAFER',
+          '-dBATCH',
+          '-dNOPAUSE',
+          '-dQUIET',
+          '-sDEVICE=jpeg',
+          '-dJPEGQ=82',
+          '-r125',
+          '-dFirstPage=1',
+          `-dLastPage=${maxPages}`,
+          `-sOutputFile=${outPattern}`,
+          inputPdf,
+        ],
+        { timeout: 15_000, shell: false, env: safeChildEnv },
+      );
+      const files = (await fsp.readdir(tmpDir))
+        .filter((f) => f.startsWith('page-') && f.endsWith('.jpg'))
+        .sort();
+      const urls: string[] = [];
+      for (const file of files.slice(0, maxPages)) {
+        const imgBuf = await fsp.readFile(path.join(tmpDir, file));
+        if (imgBuf.byteLength > 0) {
+          urls.push(`data:image/jpeg;base64,${imgBuf.toString('base64')}`);
+        }
       }
+      if (urls.length > 0) {
+        return urls;
+      }
+    } catch {
+      // Fall through to multi-backend PNG renderer below
+    } finally {
+      await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
     }
-    return urls;
+  }
+
+  try {
+    const rendered = await renderPdfPagesToPng(buf, {
+      startPage: 1,
+      endPage: maxPages,
+      maxPages,
+      dpi: 130,
+      keepFiles: false,
+      timeoutMs: 15_000,
+    });
+    return rendered.pages
+      .slice(0, maxPages)
+      .filter((p) => p.pngBuffer.byteLength > 0)
+      .map((p) => `data:image/png;base64,${p.pngBuffer.toString('base64')}`);
   } catch {
     return [];
-  } finally {
-    await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 

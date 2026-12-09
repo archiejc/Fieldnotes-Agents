@@ -29,6 +29,7 @@ import {
   hydrateWorkspaceState,
   listProjects,
 } from '../db/workspaceHydrator';
+import { getParserAcceleratorHealthSummary } from '../parsers/ppStructureV3Parser';
 import type { ManageableModelRouter } from '../providers/modelRouter';
 import type { BlobStorageAdapter } from '../storage/blobStorage';
 
@@ -247,6 +248,7 @@ export interface ProjectsRouterDeps {
   dbCtx: DatabaseContext;
   blobStorage: BlobStorageAdapter;
   modelRouter: ManageableModelRouter;
+  env?: Record<string, string | undefined>;
 }
 
 export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
@@ -269,6 +271,9 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
         blobMode: blobStorage.mode,
         activeProjectId,
         modelConfigured: fastConfigured && deepConfigured,
+        parserAccelerator: getParserAcceleratorHealthSummary(
+          deps.env ?? process.env,
+        ),
       };
       res.status(200).json(payload);
     }),

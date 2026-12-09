@@ -1,0 +1,528 @@
+import fs from 'node:fs/promises';
+import type { CliHarnessId } from '../../src/domain/apiTypes';
+import { AntigravityAcpProviderAdapter } from '../providers/antigravityAcpProvider';
+import {
+  VISION_CLI_HARNESS_PRIORITY,
+  detectVisionCliHarnesses,
+  normalizeHarnessId,
+  runClaudeVisionTurn,
+  runGeminiAcpVisionTurn,
+  runPiVisionTurn,
+  type CliHarnessOptions,
+  type VisionCliHarnessInfo,
+  type VisionCliProtocol,
+} from '../providers/cliHarnessRegistry';
+import { CodexCliProviderAdapter } from '../providers/codexCliProvider';
+import type { ModalityParseInput, ModalityParserContext } from './modalityParser';
+import {
+  detectAvailablePdfRenderers,
+  renderPdfPagesToPng,
+  type PdfRenderBackend,
+  type PdfRendererAvailability,
+  type RenderedPdfPage,
+} from './pdfPageRenderer';
+import type { PPStructureLayoutBlock } from './ppStructureV3Parser';
+import {
+  VISION_EXTRACTION_SYSTEM_INSTRUCTION,
+  buildVisionPageExtractionPrompt,
+  parseVisionExtractionToBlocks,
+} from './visionExtractionContract';
+
+export const DEFAULT_HOST_CLI_VISION_CONCURRENCY = 2;
+export const MAX_HOST_CLI_VISION_CONCURRENCY = 6;
+export const MAX_HOST_CLI_VISION_BATCH_PAGES = 4;
+export const DEFAULT_HOST_CLI_VISION_TIMEOUT_MS = 90_000;
+
+export interface HostCliVisionStatus {
+  available: boolean;
+  ready: boolean;
+  disabled: boolean;
+  selectedHarness: CliHarnessId | null;
+  selectedProtocol: VisionCliProtocol | null;
+  pinnedHarness: CliHarnessId | null;
+  harnesses: VisionCliHarnessInfo[];
+  renderers: PdfRendererAvailability;
+  statusText: string;
+}
+
+export interface HostCliVisionParseOptions {
+  env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
+  harnessOptions?: CliHarnessOptions;
+  harnessId?: CliHarnessId;
+  allowPureJsFallback?: boolean;
+  maxPages?: number;
+  dpi?: number;
+  concurrency?: number;
+  batchPages?: number;
+  timeoutMs?: number;
+  modelId?: string;
+  signal?: AbortSignal;
+  forceRenderBackend?: PdfRenderBackend;
+}
+
+export type HostCliVisionParseResult =
+  | {
+      ok: true;
+      blocks: PPStructureLayoutBlock[];
+      numPages: number;
+      harnessId: CliHarnessId;
+      protocol: VisionCliProtocol;
+      elapsedMs: number;
+      provenance: 'host_cli_vision';
+      renderBackend: PdfRenderBackend;
+    }
+  | {
+      ok: false;
+      reason: string;
+      harnessId: CliHarnessId | null;
+      elapsedMs: number;
+    };
+
+function isDisabledHarnessValue(raw: string | undefined): boolean {
+  const clean = (raw ?? '').trim().toLowerCase();
+  return clean === 'disabled' || clean === 'none' || clean === 'false' || clean === 'off';
+}
+
+function clampInt(
+  raw: string | number | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  const num =
+    typeof raw === 'number'
+      ? raw
+      : raw !== undefined && raw.trim() !== ''
+        ? Number(raw.trim())
+        : NaN;
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(num)));
+}
+
+function selectVisionHarness(
+  harnesses: ReadonlyArray<VisionCliHarnessInfo>,
+  env: NodeJS.ProcessEnv | Record<string, string | undefined>,
+  explicitHarnessId?: CliHarnessId,
+): {
+  disabled: boolean;
+  pinnedHarness: CliHarnessId | null;
+  selected: VisionCliHarnessInfo | null;
+  reason?: string;
+} {
+  const rawVisionPin = env.FIELDNOTES_VISION_CLI_HARNESS;
+  if (!explicitHarnessId && isDisabledHarnessValue(rawVisionPin)) {
+    return {
+      disabled: true,
+      pinnedHarness: null,
+      selected: null,
+      reason: 'Host CLI vision disabled via FIELDNOTES_VISION_CLI_HARNESS.',
+    };
+  }
+
+  const pinned = explicitHarnessId ?? normalizeHarnessId(rawVisionPin);
+  if (pinned) {
+    const match = harnesses.find((h) => h.id === pinned);
+    if (match && match.ready) {
+      return { disabled: false, pinnedHarness: pinned, selected: match };
+    }
+    return {
+      disabled: false,
+      pinnedHarness: pinned,
+      selected: null,
+      reason: `Pinned vision CLI harness "${pinned}" is not ready (${match?.statusText || 'not installed'}).`,
+    };
+  }
+
+  const readyList = harnesses.filter((h) => h.ready);
+  if (readyList.length === 0) {
+    return {
+      disabled: false,
+      pinnedHarness: null,
+      selected: null,
+      reason: 'No ready host CLI vision harness (agy/codex/gemini/pi/claude) detected.',
+    };
+  }
+
+  const preferredGeneral = normalizeHarnessId(env.FIELDNOTES_CLI_HARNESS);
+  if (preferredGeneral) {
+    const prefMatch = readyList.find((h) => h.id === preferredGeneral);
+    if (prefMatch) {
+      return { disabled: false, pinnedHarness: null, selected: prefMatch };
+    }
+  }
+
+  for (const id of VISION_CLI_HARNESS_PRIORITY) {
+    const match = readyList.find((h) => h.id === id);
+    if (match) {
+      return { disabled: false, pinnedHarness: null, selected: match };
+    }
+  }
+
+  return { disabled: false, pinnedHarness: null, selected: readyList[0] ?? null };
+}
+
+function defaultBatchSizeForHarness(harnessId: CliHarnessId): number {
+  return harnessId === 'agy' || harnessId === 'gemini' ? 2 : 1;
+}
+
+async function runWithConcurrency<T, R>(
+  items: ReadonlyArray<T>,
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+
+  const runWorker = async () => {
+    while (true) {
+      const current = nextIndex;
+      nextIndex += 1;
+      if (current >= items.length) break;
+      results[current] = await worker(items[current]!, current);
+    }
+  };
+
+  const workerCount = Math.max(1, Math.min(concurrency, items.length));
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  return results;
+}
+
+/**
+ * Probes host CLI harnesses (`agy`, `codex`, `gemini`, `pi`, `claude`) and PDF renderers
+ * to determine whether host CLI vision acceleration is ready.
+ */
+export async function getHostCliVisionStatus(
+  env?: NodeJS.ProcessEnv | Record<string, string | undefined>,
+  opts?: CliHarnessOptions,
+): Promise<HostCliVisionStatus> {
+  const sourceEnv = env ?? opts?.env ?? process.env;
+  const mergedCliOpts: CliHarnessOptions = {
+    ...opts,
+    env: sourceEnv,
+  };
+
+  const [harnesses, renderers] = await Promise.all([
+    detectVisionCliHarnesses(mergedCliOpts),
+    detectAvailablePdfRenderers(sourceEnv),
+  ]);
+
+  const selection = selectVisionHarness(harnesses, sourceEnv);
+  const hasNativeRenderer = renderers.preferredBackend !== 'pure_js_fallback';
+  const available = Boolean(selection.selected);
+  const ready = Boolean(selection.selected && hasNativeRenderer);
+
+  let statusText: string;
+  if (selection.disabled) {
+    statusText = selection.reason || 'Host CLI vision disabled.';
+  } else if (!selection.selected) {
+    statusText = selection.reason || 'No ready host CLI vision harness detected.';
+  } else if (!hasNativeRenderer) {
+    statusText = `Host CLI vision harness "${selection.selected.id}" (${selection.selected.protocol}) is ready, but no native PDF rasterizer (pdftoppm/pymupdf/gs) was found.`;
+  } else {
+    statusText = `Host CLI vision ready via ${selection.selected.id} (${selection.selected.protocol}) + ${renderers.preferredBackend}.`;
+  }
+
+  return {
+    available,
+    ready,
+    disabled: selection.disabled,
+    selectedHarness: selection.selected?.id ?? null,
+    selectedProtocol: selection.selected?.protocol ?? null,
+    pinnedHarness: selection.pinnedHarness,
+    harnesses,
+    renderers,
+    statusText,
+  };
+}
+
+/**
+ * Parses a PDF document by rasterizing pages into isolated temporary PNG files (`keepFiles: true`),
+ * dispatching batched vision requests to the selected host CLI harness (`agy`, `codex`, `gemini`, `pi`, `claude`),
+ * and ALWAYS cleaning up all temporary PNG files in `finally`.
+ */
+export async function parsePdfWithHostCliVision(
+  input: Pick<ModalityParseInput, 'buffer' | 'filename' | 'title' | 'localPath'>,
+  ctx?: Partial<ModalityParserContext>,
+  opts?: HostCliVisionParseOptions,
+): Promise<HostCliVisionParseResult> {
+  const startedAt = Date.now();
+  const sourceEnv = opts?.env ?? opts?.harnessOptions?.env ?? process.env;
+
+  let pdfBuffer = input.buffer;
+  if ((!pdfBuffer || pdfBuffer.byteLength === 0) && input.localPath) {
+    try {
+      pdfBuffer = await fs.readFile(input.localPath);
+    } catch (err) {
+      return {
+        ok: false,
+        reason: `Failed to read PDF file: ${err instanceof Error ? err.message : String(err)}`,
+        harnessId: null,
+        elapsedMs: Math.max(1, Date.now() - startedAt),
+      };
+    }
+  }
+
+  if (!pdfBuffer || pdfBuffer.byteLength === 0) {
+    return {
+      ok: false,
+      reason: 'Missing PDF buffer for host CLI vision parsing.',
+      harnessId: null,
+      elapsedMs: Math.max(1, Date.now() - startedAt),
+    };
+  }
+
+  const timeoutMs = clampInt(
+    opts?.timeoutMs ?? sourceEnv.FIELDNOTES_VISION_TIMEOUT_MS,
+    DEFAULT_HOST_CLI_VISION_TIMEOUT_MS,
+    100,
+    600_000,
+  );
+  const cliOpts: CliHarnessOptions = {
+    ...opts?.harnessOptions,
+    execTimeoutMs: timeoutMs,
+    env: sourceEnv,
+  };
+
+  const harnesses = await detectVisionCliHarnesses(cliOpts);
+  const selection = selectVisionHarness(harnesses, sourceEnv, opts?.harnessId);
+  if (!selection.selected) {
+    return {
+      ok: false,
+      reason: selection.reason || 'No ready host CLI vision harness available.',
+      harnessId: selection.pinnedHarness,
+      elapsedMs: Math.max(1, Date.now() - startedAt),
+    };
+  }
+
+  const chosen = selection.selected;
+  const concurrency = clampInt(
+    opts?.concurrency ?? sourceEnv.FIELDNOTES_VISION_CONCURRENCY,
+    DEFAULT_HOST_CLI_VISION_CONCURRENCY,
+    1,
+    MAX_HOST_CLI_VISION_CONCURRENCY,
+  );
+  const batchPages = clampInt(
+    opts?.batchPages ?? sourceEnv.FIELDNOTES_VISION_BATCH_PAGES,
+    defaultBatchSizeForHarness(chosen.id),
+    1,
+    MAX_HOST_CLI_VISION_BATCH_PAGES,
+  );
+
+  ctx?.emitStep?.(`Rasterizing PDF pages for ${chosen.id} (${chosen.protocol}) vision`);
+
+  let rendered: Awaited<ReturnType<typeof renderPdfPagesToPng>>;
+  try {
+    rendered = await renderPdfPagesToPng(pdfBuffer, {
+      maxPages: opts?.maxPages,
+      dpi: opts?.dpi,
+      env: sourceEnv,
+      keepFiles: true,
+      forceBackend: opts?.forceRenderBackend,
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      reason: `PDF rasterization failed: ${err instanceof Error ? err.message : String(err)}`,
+      harnessId: chosen.id,
+      elapsedMs: Math.max(1, Date.now() - startedAt),
+    };
+  }
+
+  try {
+    if (rendered.backend === 'pure_js_fallback' && !opts?.allowPureJsFallback) {
+      return {
+        ok: false,
+        reason:
+          'No native PDF rasterizer (pdftoppm/pymupdf/gs) available for host CLI vision.',
+        harnessId: chosen.id,
+        elapsedMs: Math.max(1, Date.now() - startedAt),
+      };
+    }
+
+    const batches: RenderedPdfPage[][] = [];
+    for (let i = 0; i < rendered.pages.length; i += batchPages) {
+      batches.push(rendered.pages.slice(i, i + batchPages));
+    }
+
+    const filename = input.filename || input.title || 'document.pdf';
+
+    const dispatchBatch = async (
+      batch: ReadonlyArray<RenderedPdfPage>,
+    ): Promise<string> => {
+      const pageNumbers = batch.map((p) => p.pageNo);
+      const userPrompt = buildVisionPageExtractionPrompt({
+        filename,
+        pageNumbers,
+        totalPages: rendered.totalPages,
+      });
+
+      switch (chosen.id) {
+        case 'agy': {
+          const adapter = new AntigravityAcpProviderAdapter({
+            agyPath: cliOpts.agyPath,
+            scratchDir: cliOpts.scratchDir,
+            execTimeoutMs: timeoutMs,
+            env: sourceEnv as NodeJS.ProcessEnv,
+          });
+          const res = await adapter.runVisionPrompt({
+            systemInstruction: VISION_EXTRACTION_SYSTEM_INSTRUCTION,
+            userPrompt,
+            images: batch.map((p) => ({
+              data: p.pngBuffer.toString('base64'),
+              mimeType: 'image/png',
+            })),
+            modelId: opts?.modelId,
+            preferFastVision: true,
+            signal: opts?.signal,
+          });
+          return res.replyText;
+        }
+        case 'codex': {
+          const adapter = new CodexCliProviderAdapter({
+            codexPath: cliOpts.codexPath,
+            scratchDir: cliOpts.scratchDir,
+            execTimeoutMs: timeoutMs,
+            env: sourceEnv as NodeJS.ProcessEnv,
+          });
+          const res = await adapter.runVisionExec({
+            systemInstruction: VISION_EXTRACTION_SYSTEM_INSTRUCTION,
+            userPrompt,
+            imagePaths: batch.map((p) => p.pngPath),
+            modelId: opts?.modelId,
+            timeoutMs,
+            signal: opts?.signal,
+          });
+          return res.replyText;
+        }
+        case 'gemini': {
+          const res = await runGeminiAcpVisionTurn(
+            {
+              systemInstruction: VISION_EXTRACTION_SYSTEM_INSTRUCTION,
+              userPrompt,
+              images: batch.map((p) => ({
+                data: p.pngBuffer.toString('base64'),
+                mimeType: 'image/png',
+              })),
+              modelId: opts?.modelId,
+              timeoutMs,
+              signal: opts?.signal,
+            },
+            cliOpts,
+          );
+          return res.replyText;
+        }
+        case 'pi': {
+          const res = await runPiVisionTurn(
+            {
+              systemInstruction: VISION_EXTRACTION_SYSTEM_INSTRUCTION,
+              userPrompt,
+              imagePaths: batch.map((p) => p.pngPath),
+              modelId: opts?.modelId,
+              timeoutMs,
+              signal: opts?.signal,
+            },
+            cliOpts,
+          );
+          return res.replyText;
+        }
+        case 'claude': {
+          const res = await runClaudeVisionTurn(
+            {
+              systemInstruction: VISION_EXTRACTION_SYSTEM_INSTRUCTION,
+              userPrompt,
+              imagePaths: batch.map((p) => p.pngPath),
+              modelId: opts?.modelId,
+              timeoutMs,
+              signal: opts?.signal,
+            },
+            cliOpts,
+          );
+          return res.replyText;
+        }
+      }
+    };
+
+    const batchOutcomes = await runWithConcurrency(
+      batches,
+      concurrency,
+      async (
+        batch,
+      ): Promise<{ ok: true; blocks: PPStructureLayoutBlock[] } | { ok: false; error: string }> => {
+        const pageNumbers = batch.map((p) => p.pageNo);
+        try {
+          const replyText = await dispatchBatch(batch);
+          if (!replyText.trim()) {
+            return {
+              ok: false,
+              error: `Host CLI "${chosen.id}" returned empty vision output on pages [${pageNumbers.join(',')}].`,
+            };
+          }
+          const blocks = parseVisionExtractionToBlocks(replyText, pageNumbers, {
+            provenance: 'host_cli_vision',
+            parserMode: 'host_cli_vision',
+            accelerator: `host_cli_vision:${chosen.id}`,
+          });
+          if (blocks.length === 0) {
+            return {
+              ok: false,
+              error: `Host CLI "${chosen.id}" returned unparseable or empty JSON blocks on pages [${pageNumbers.join(',')}].`,
+            };
+          }
+          return { ok: true, blocks };
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          };
+        }
+      },
+    );
+
+    const elapsedMs = Math.max(1, Date.now() - startedAt);
+    const allBlocks: PPStructureLayoutBlock[] = [];
+    const errors: string[] = [];
+
+    for (const outcome of batchOutcomes) {
+      if (outcome.ok) {
+        for (const blk of outcome.blocks) {
+          allBlocks.push({
+            ...blk,
+            structuredPayload: {
+              ...(blk.structuredPayload ?? {}),
+              parserProvenance: 'host_cli_vision',
+              parserMode: 'host_cli_vision',
+              accelerator: `host_cli_vision:${chosen.id}`,
+              elapsedMs,
+            },
+          });
+        }
+      } else {
+        errors.push(outcome.error);
+      }
+    }
+
+    if (allBlocks.length === 0) {
+      return {
+        ok: false,
+        reason:
+          errors[0] ||
+          `Host CLI vision (${chosen.id}) returned no extractable document blocks.`,
+        harnessId: chosen.id,
+        elapsedMs,
+      };
+    }
+
+    return {
+      ok: true,
+      blocks: allBlocks,
+      numPages: rendered.totalPages,
+      harnessId: chosen.id,
+      protocol: chosen.protocol,
+      elapsedMs,
+      provenance: 'host_cli_vision',
+      renderBackend: rendered.backend,
+    };
+  } finally {
+    await rendered.cleanup();
+  }
+}

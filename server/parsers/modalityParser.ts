@@ -51,7 +51,21 @@ export interface ModalityParseResult {
   parserId: string;
   providerId: string | null;
   modelId: string | null;
-  provenance?: 'pp_structure_v3_docker' | 'builtin_local' | 'hybrid_vlm' | string;
+  provenance?:
+    | 'pp_structure_v3_docker'
+    | 'pp_structure_v3_gpu'
+    | 'pp_structure_v3_remote'
+    | 'local_vlm_openai'
+    | 'host_cli_vision'
+    | 'builtin_local'
+    | 'hybrid_vlm'
+    | string;
+  parserMode?: string;
+  accelerator?: string;
+  elapsedMs?: number;
+  fallbackUsed?: boolean;
+  fallbackReason?: string | null;
+  attemptedChain?: string[];
 }
 
 export interface ModalityParserContext {

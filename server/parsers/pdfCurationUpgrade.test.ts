@@ -389,12 +389,24 @@ test('3. OpenAICompatibleProviderAdapter degrades PDF for both Qwen-VL (JPEG pag
     attachments: [{ buffer: pdfBuf, mimeType: 'application/pdf', filename: 'study.pdf' }],
   });
   assert.equal(vlRes.extractedTitle, 'East Alley Study');
-  const vlAcceptedContent = receivedPayloads.at(-1)!.content as Array<{ type: string; text?: string }>;
+  const vlAcceptedContent = receivedPayloads.at(-1)!.content as Array<{
+    type: string;
+    text?: string;
+    image_url?: { url?: string };
+  }>;
   assert.ok(Array.isArray(vlAcceptedContent));
+  const vlImageParts = vlAcceptedContent.filter((p) => p.type === 'image_url');
   assert.ok(
-    vlAcceptedContent.some((p) => p.type === 'image_url'),
+    vlImageParts.length >= 1,
     'qwen-vl-max must receive rendered PDF page image_url parts when file_data is unsupported',
   );
+  for (const imgPart of vlImageParts) {
+    assert.match(
+      imgPart.image_url?.url ?? '',
+      /^data:image\/(?:jpeg|png);base64,/,
+      'Rendered PDF page image_url must be a base64 JPEG (gs) or PNG (pdftoppm/pymupdf/pure-JS fallback) data URL',
+    );
+  }
   assert.ok(
     vlAcceptedContent.some((p) => p.type === 'text' && p.text?.includes('Urban alley lighting reliability')),
     'qwen-vl-max must also receive clean pdfjs extracted page text',

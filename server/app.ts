@@ -37,7 +37,7 @@ import {
   InvalidSlotBindingError,
   type ManageableModelRouter,
 } from './providers/modelRouter';
-import { getPPStructureServiceStatus } from './parsers/ppStructureV3Parser';
+import { getUnifiedParserServiceStatus } from './parsers/ppStructureV3Parser';
 import { createArtifactsRouter } from './routes/artifacts';
 import { createModelsRouter } from './routes/models';
 import { createOntologyAndGraphRouter } from './routes/ontologyAndGraph';
@@ -367,13 +367,30 @@ export async function createApp(
 
   const managedCliBinDir = path.join(baseDataDir, 'cli-bin', 'node_modules', '.bin');
   const baseEnvPath = env.PATH || process.env.PATH || '';
+  const cliAutoDetectEnabled =
+    options.enableCliAutoDetect ?? options.enableEnvFallback ?? true;
   const routerEnv: Record<string, string | undefined> = {
     ...env,
     PATH: baseEnvPath
       ? `${managedCliBinDir}${path.delimiter}${baseEnvPath}`
       : managedCliBinDir,
+    ...(!cliAutoDetectEnabled && !env.FIELDNOTES_HOST_CLI_VISION
+      ? { FIELDNOTES_HOST_CLI_VISION: 'disabled' }
+      : {}),
   };
-  const getParserStatus = () => getPPStructureServiceStatus(routerEnv);
+  const getParserStatus = () =>
+    getUnifiedParserServiceStatus(routerEnv, {
+      cliHarnessOptions: {
+        codexPath: options.codexPath ?? env.FIELDNOTES_CODEX_PATH?.trim(),
+        agyPath: options.agyPath ?? env.FIELDNOTES_AGY_PATH?.trim(),
+        piPath: options.piPath ?? env.FIELDNOTES_PI_PATH?.trim(),
+        geminiCliPath:
+          options.geminiCliPath ?? env.FIELDNOTES_GEMINI_CLI_PATH?.trim(),
+        claudePath: options.claudePath ?? env.FIELDNOTES_CLAUDE_PATH?.trim(),
+        scratchDir,
+        env: routerEnv,
+      },
+    });
 
   try {
     const seed = options.seedOnBoot === false ? null : await seedCase04IfEmpty(dbCtx.db);
@@ -546,6 +563,7 @@ export async function createApp(
       dbCtx,
       blobStorage,
       modelRouter,
+      env: routerEnv,
     }),
   );
   apiRouter.use(

@@ -734,6 +734,13 @@ export function createMultimodalSlicerSkill(
           .filter((a) => !(a.projectId === ctx.projectId && a.sourceId === sourceId))
           .map((a) => a.id),
       );
+      const hasParseAcceleratorMeta =
+        parseResult.parserMode !== undefined ||
+        parseResult.accelerator !== undefined ||
+        parseResult.elapsedMs !== undefined ||
+        parseResult.fallbackUsed !== undefined ||
+        parseResult.fallbackReason !== undefined ||
+        parseResult.attemptedChain !== undefined;
       const anchors: ParsedAnchorDraft[] = parseResult.anchors.map((anc, idx) => {
         let candidateId =
           anc.id?.trim() || `${sourceId}-anc-${String(idx + 1).padStart(2, '0')}`;
@@ -745,9 +752,45 @@ export function createMultimodalSlicerSkill(
           candidateId = `${sourceId}-anc-${String(suffix).padStart(2, '0')}`;
         }
         usedGlobalAnchorIds.add(candidateId);
+
+        let structuredPayloadJson = anc.structuredPayloadJson;
+        if (hasParseAcceleratorMeta) {
+          structuredPayloadJson = {
+            ...(anc.structuredPayloadJson ?? {}),
+            ...(parseResult.provenance && !anc.structuredPayloadJson?.parserProvenance
+              ? { parserProvenance: parseResult.provenance }
+              : {}),
+            ...(parseResult.parserMode !== undefined &&
+            anc.structuredPayloadJson?.parserMode === undefined
+              ? { parserMode: parseResult.parserMode }
+              : {}),
+            ...(parseResult.accelerator !== undefined &&
+            anc.structuredPayloadJson?.accelerator === undefined
+              ? { accelerator: parseResult.accelerator }
+              : {}),
+            ...(parseResult.elapsedMs !== undefined &&
+            anc.structuredPayloadJson?.elapsedMs === undefined
+              ? { elapsedMs: parseResult.elapsedMs }
+              : {}),
+            ...(parseResult.fallbackUsed !== undefined &&
+            anc.structuredPayloadJson?.fallbackUsed === undefined
+              ? { fallbackUsed: parseResult.fallbackUsed }
+              : {}),
+            ...(parseResult.fallbackReason !== undefined &&
+            anc.structuredPayloadJson?.fallbackReason === undefined
+              ? { fallbackReason: parseResult.fallbackReason }
+              : {}),
+            ...(parseResult.attemptedChain !== undefined &&
+            anc.structuredPayloadJson?.attemptedChain === undefined
+              ? { attemptedChain: [...parseResult.attemptedChain] }
+              : {}),
+          };
+        }
+
         return {
           ...anc,
           id: candidateId,
+          structuredPayloadJson,
         };
       });
       if (anchors.length === 0) {
@@ -1756,6 +1799,24 @@ export function createMultimodalSlicerSkill(
                 (typeof committedAnchors[0]?.structuredPayloadJson?.parserProvenance === 'string'
                   ? committedAnchors[0].structuredPayloadJson.parserProvenance
                   : null),
+              ...(parseResult.parserMode !== undefined
+                ? { parserMode: parseResult.parserMode }
+                : {}),
+              ...(parseResult.accelerator !== undefined
+                ? { accelerator: parseResult.accelerator }
+                : {}),
+              ...(parseResult.elapsedMs !== undefined
+                ? { parserElapsedMs: parseResult.elapsedMs }
+                : {}),
+              ...(parseResult.fallbackUsed !== undefined
+                ? { fallbackUsed: parseResult.fallbackUsed }
+                : {}),
+              ...(parseResult.fallbackReason !== undefined
+                ? { fallbackReason: parseResult.fallbackReason }
+                : {}),
+              ...(parseResult.attemptedChain !== undefined
+                ? { attemptedChain: parseResult.attemptedChain }
+                : {}),
               rawProviderId: usedProviderId,
               anchorCount: committedAnchors.length,
               sliceCount: committedSlices.length,

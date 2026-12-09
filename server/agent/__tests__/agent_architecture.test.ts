@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { eq } from 'drizzle-orm';
@@ -13,6 +14,7 @@ import type {
   SidekickSseEventName,
 } from '../../../src/domain/apiTypes';
 import { SidekickModelSetupCard } from '../../../src/components/SidekickModelSetupCard';
+import { LocaleProvider } from '../../../src/domain/i18n';
 import { createApp } from '../../app';
 import { createDatabase } from '../../db/client';
 import { CASE_04_PROJECT_ID, seedCase04IfEmpty } from '../../db/seedCase04';
@@ -25,9 +27,9 @@ import { createSkillRegistry } from '../../skills/registry';
 import { createBlobStorage } from '../../storage/blobStorage';
 import { createSkillToolDispatcher } from '../skillTools';
 
-const SCRATCH_ROOT = path.resolve(
-  process.cwd(),
-  `.fieldnotes-data/test-agy-${process.pid}`,
+const SCRATCH_ROOT = path.join(
+  os.tmpdir(),
+  `fieldnotes-test-agy-${process.pid}`,
 );
 
 async function writeExecutableMock(
@@ -808,78 +810,101 @@ process.exit(2);
   });
 
   it('5. renders Channel 4 Antigravity CLI (ACP) tab, status pill, and slot guardrails in SidekickModelSetupCard', () => {
-    const html = renderToStaticMarkup(
-      React.createElement(SidekickModelSetupCard, {
-        defaultChannel: 'antigravity_acp',
-        modelStatus: {
-          configured: true,
-          allSlotsConfigured: false,
-          providers: [
-            {
-              id: 'prov-agy',
-              kind: 'antigravity_acp',
-              label: 'Local Antigravity CLI (ACP)',
-              baseUrl: null,
-              defaultModel: 'gemini-3.5-pro',
-              hasApiKey: false,
-              maskedApiKey: null,
-              extraConfig: {},
-              enabled: true,
-              eligibleSlots: ['fast_extract', 'deep_reasoning'],
-              lastTestedAt: null,
-              lastTestOk: null,
-            },
-          ],
-          slots: {
-            multimodal_ingest: { slot: 'multimodal_ingest', configured: false, providerId: null, providerKind: null, providerLabel: null, modelId: null },
-            fast_extract: { slot: 'fast_extract', configured: true, providerId: 'prov-agy', providerKind: 'antigravity_acp', providerLabel: 'Local Antigravity CLI (ACP)', modelId: 'gemini-3.5-pro' },
-            deep_reasoning: { slot: 'deep_reasoning', configured: true, providerId: 'prov-agy', providerKind: 'antigravity_acp', providerLabel: 'Local Antigravity CLI (ACP)', modelId: 'gemini-3.5-pro' },
-            embedding: { slot: 'embedding', configured: false, providerId: null, providerKind: null, providerLabel: null, modelId: null },
+    const setupProps = {
+      defaultChannel: 'antigravity_acp' as const,
+      modelStatus: {
+        configured: true,
+        allSlotsConfigured: false,
+        providers: [
+          {
+            id: 'prov-agy',
+            kind: 'antigravity_acp' as const,
+            label: 'Local Antigravity CLI (ACP)',
+            baseUrl: null,
+            defaultModel: 'gemini-3.5-pro',
+            hasApiKey: false,
+            maskedApiKey: null,
+            extraConfig: {},
+            enabled: true,
+            eligibleSlots: ['fast_extract', 'deep_reasoning'] as Array<'fast_extract' | 'deep_reasoning'>,
+            lastTestedAt: null,
+            lastTestOk: null,
           },
-          codexCli: {
-            installed: false,
-            loggedIn: false,
-            authMode: 'unknown',
-            statusText: 'not installed',
-            eligibleSlots: ['fast_extract', 'deep_reasoning'],
-            loginHint: 'Run `codex login` in your terminal.',
-          },
-          antigravityAcp: {
-            installed: true,
-            acpSupported: true,
-            loggedIn: true,
-            authMode: 'acp_oauth',
-            versionText: 'antigravity-cli 1.9.0',
-            statusText: 'Official Antigravity CLI (`agy acp`) is installed and ready.',
-            eligibleSlots: ['fast_extract', 'deep_reasoning'],
-            loginHint: 'Run `agy acp --login` locally.',
-          },
-          envDetected: {
-            geminiApiKey: false,
-            vertexAdc: false,
-            openaiApiKey: false,
-          },
-          complianceNotice: {
-            headline: 'Compliance',
-            summary: 'Use official channels',
-            prohibitedChannelWarning: 'Avoid raw agy OAuth token wrapping under Clause 6.',
-            recommendedChannels: ['Google AI Studio API Key'],
-          },
+        ],
+        slots: {
+          multimodal_ingest: { slot: 'multimodal_ingest' as const, configured: false, providerId: null, providerKind: null, providerLabel: null, modelId: null },
+          fast_extract: { slot: 'fast_extract' as const, configured: true, providerId: 'prov-agy', providerKind: 'antigravity_acp' as const, providerLabel: 'Local Antigravity CLI (ACP)', modelId: 'gemini-3.5-pro' },
+          deep_reasoning: { slot: 'deep_reasoning' as const, configured: true, providerId: 'prov-agy', providerKind: 'antigravity_acp' as const, providerLabel: 'Local Antigravity CLI (ACP)', modelId: 'gemini-3.5-pro' },
+          embedding: { slot: 'embedding' as const, configured: false, providerId: null, providerKind: null, providerLabel: null, modelId: null },
         },
-      }),
+        codexCli: {
+          installed: false,
+          loggedIn: false,
+          authMode: 'unknown' as const,
+          statusText: 'not installed',
+          eligibleSlots: ['fast_extract', 'deep_reasoning'] as Array<'fast_extract' | 'deep_reasoning'>,
+          loginHint: 'Run `codex login` in your terminal.',
+        },
+        antigravityAcp: {
+          installed: true,
+          acpSupported: true,
+          loggedIn: true,
+          authMode: 'acp_oauth' as const,
+          versionText: 'antigravity-cli 1.9.0',
+          statusText: 'Official Antigravity CLI (`agy acp`) is installed and ready.',
+          eligibleSlots: ['fast_extract', 'deep_reasoning'] as Array<'fast_extract' | 'deep_reasoning'>,
+          loginHint: 'Run `agy acp --login` locally.',
+        },
+        envDetected: {
+          geminiApiKey: false,
+          vertexAdc: false,
+          openaiApiKey: false,
+        },
+        complianceNotice: {
+          headline: 'Compliance',
+          summary: 'Use official channels',
+          prohibitedChannelWarning: 'Avoid raw agy OAuth token wrapping under Clause 6.',
+          recommendedChannels: ['Google AI Studio API Key'],
+        },
+      },
+    };
+
+    // Default zh-CN locale rendering
+    const zhHtml = renderToStaticMarkup(
+      React.createElement(SidekickModelSetupCard, setupProps),
+    );
+    assert.match(zhHtml, /data-testid="setup-channel-tab-antigravity_acp"/);
+    assert.match(zhHtml, /data-testid="channel-panel-antigravity_acp"/);
+    assert.match(zhHtml, /ACP 已就绪/);
+    assert.match(zhHtml, /data-testid="check-agy-status-btn"/);
+    assert.match(zhHtml, /data-testid="test-agy-provider-btn"/);
+    assert.match(zhHtml, /data-testid="save-agy-provider-btn"/);
+    assert.equal(/<input[^>]*id="fn-agy-slot-multimodal"[^>]*disabled/.test(zhHtml), true);
+    assert.equal(/<input[^>]*id="fn-agy-slot-embedding"[^>]*disabled/.test(zhHtml), true);
+    assert.match(
+      zhHtml,
+      /<option value="prov-agy" disabled="">Local Antigravity CLI \(ACP\)（不可用 · 仅限文本）<\/option>/,
     );
 
-    assert.match(html, /data-testid="setup-channel-tab-antigravity_acp"/);
-    assert.match(html, /data-testid="channel-panel-antigravity_acp"/);
-    assert.match(html, /ACP Ready/);
-    assert.match(html, /data-testid="check-agy-status-btn"/);
-    assert.match(html, /data-testid="test-agy-provider-btn"/);
-    assert.match(html, /data-testid="save-agy-provider-btn"/);
-    assert.equal(/<input[^>]*id="fn-agy-slot-multimodal"[^>]*disabled/.test(html), true);
-    assert.equal(/<input[^>]*id="fn-agy-slot-embedding"[^>]*disabled/.test(html), true);
+    // Explicit English locale rendering
+    const enHtml = renderToStaticMarkup(
+      React.createElement(
+        LocaleProvider,
+        { locale: 'en' },
+        React.createElement(SidekickModelSetupCard, setupProps),
+      ),
+    );
+    assert.match(enHtml, /data-testid="setup-channel-tab-antigravity_acp"/);
+    assert.match(enHtml, /data-testid="channel-panel-antigravity_acp"/);
+    assert.match(enHtml, /ACP Ready/);
+    assert.match(enHtml, /data-testid="check-agy-status-btn"/);
+    assert.match(enHtml, /data-testid="test-agy-provider-btn"/);
+    assert.match(enHtml, /data-testid="save-agy-provider-btn"/);
+    assert.equal(/<input[^>]*id="fn-agy-slot-multimodal"[^>]*disabled/.test(enHtml), true);
+    assert.equal(/<input[^>]*id="fn-agy-slot-embedding"[^>]*disabled/.test(enHtml), true);
     assert.match(
-      html,
-      /<option value="prov-agy" disabled="">Local Antigravity CLI \(ACP\) \(Disabled · text-only\)<\/option>/,
+      enHtml,
+      /<option value="prov-agy" disabled="">Local Antigravity CLI \(ACP\) \(Unavailable · Text only\)<\/option>/,
     );
   });
 });

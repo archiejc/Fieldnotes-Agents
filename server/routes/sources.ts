@@ -1,9 +1,4 @@
-import { execFile } from 'node:child_process';
-import fs from 'node:fs';
-import fsp from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { crc32 } from 'node:zlib';
 import { and, eq, sql } from 'drizzle-orm';
 import {
@@ -39,6 +34,7 @@ import {
   ProjectNotFoundError,
 } from '../db/workspaceHydrator';
 import { isBinaryMediaInput } from '../parsers/modalityParser';
+import { renderSinglePdfPagePng as renderPdfPagePngViaRenderer } from '../parsers/pdfPageRenderer';
 import {
   containsNullByte,
   formatSafePrimitive,
@@ -69,42 +65,19 @@ import {
 } from './projects';
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB
-const execFileAsync = promisify(execFile);
-const GHOSTSCRIPT_BIN = '/usr/bin/gs';
 const PDF_PAGE_PNG_CACHE_MAX = 48;
 const pdfPagePngCache = new Map<string, Buffer>();
 
 async function renderSinglePdfPagePng(pdfBuffer: Buffer, pageNo: number): Promise<Buffer | null> {
-  if (!fs.existsSync(GHOSTSCRIPT_BIN)) return null;
-  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'fn-pdf-preview-'));
   try {
-    const inFile = path.join(tmpDir, 'doc.pdf');
-    const outFile = path.join(tmpDir, 'page.png');
-    await fsp.writeFile(inFile, pdfBuffer);
-    await execFileAsync(
-      GHOSTSCRIPT_BIN,
-      [
-        '-dSAFER',
-        '-dBATCH',
-        '-dNOPAUSE',
-        '-dQUIET',
-        '-sDEVICE=png16m',
-        '-dTextAlphaBits=4',
-        '-dGraphicsAlphaBits=4',
-        '-r160',
-        `-dFirstPage=${pageNo}`,
-        `-dLastPage=${pageNo}`,
-        `-sOutputFile=${outFile}`,
-        inFile,
-      ],
-      { timeout: 15_000 },
-    );
-    const pngBuf = await fsp.readFile(outFile);
-    return pngBuf.byteLength > 0 ? pngBuf : null;
+    const rendered = await renderPdfPagePngViaRenderer(pdfBuffer, pageNo, {
+      dpi: 160,
+      allowPureJsFallback: true,
+      timeoutMs: 15_000,
+    });
+    return rendered && rendered.buffer.byteLength > 0 ? rendered.buffer : null;
   } catch {
     return null;
-  } finally {
-    await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 

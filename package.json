@@ -14,6 +14,8 @@
     "plugin:install": "tsx scripts/install-plugin.ts",
     "parser:up": "docker compose up -d --build pp-structure",
     "parser:down": "docker compose stop pp-structure",
+    "parser:up:gpu": "docker compose -f docker-compose.gpu.yml up -d --build pp-structure",
+    "parser:down:gpu": "docker compose -f docker-compose.gpu.yml stop pp-structure",
     "parser:health": "curl -fsS http://127.0.0.1:8080/health",
     "preview": "vite preview",
     "test": "tsx --test 'src/**/*.test.ts' 'src/**/*.test.tsx' 'server/**/*.test.ts'",

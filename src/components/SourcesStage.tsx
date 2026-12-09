@@ -685,23 +685,48 @@ export function SourcesStage({
                   ? sl.structuredPayload.figureCaption
                   : null;
               const rawParserProvenance =
-                typeof sl.structuredPayload?.parserProvenance === 'string'
-                  ? sl.structuredPayload.parserProvenance.trim()
-                  : '';
+                typeof sl.structuredPayload?.parserMode === 'string' &&
+                sl.structuredPayload.parserMode.trim().length > 0
+                  ? sl.structuredPayload.parserMode.trim()
+                  : typeof sl.structuredPayload?.parserProvenance === 'string'
+                    ? sl.structuredPayload.parserProvenance.trim()
+                    : '';
               const parserProvenanceLabel =
                 rawParserProvenance === 'pp_structure_v3_docker'
                   ? 'PP-StructureV3 Docker'
-                  : rawParserProvenance === 'builtin_local'
+                  : rawParserProvenance === 'pp_structure_v3_gpu'
                     ? isEn
-                      ? 'Local Parser'
-                      : '本地解析器'
-                    : rawParserProvenance === 'hybrid_vlm'
+                      ? 'PP-StructureV3 GPU'
+                      : 'PP-StructureV3 GPU 加速'
+                    : rawParserProvenance === 'pp_structure_v3_remote'
                       ? isEn
-                        ? 'Hybrid VLM'
-                        : '混合视觉解析'
-                      : rawParserProvenance.length > 0
-                        ? rawParserProvenance
-                        : null;
+                        ? 'PP-StructureV3 Remote'
+                        : 'PP-StructureV3 远程 GPU'
+                      : rawParserProvenance === 'local_vlm_openai'
+                        ? isEn
+                          ? 'Local VLM'
+                          : '本机视觉模型'
+                        : rawParserProvenance === 'host_cli_vision'
+                          ? isEn
+                            ? 'Host CLI Vision'
+                            : '宿主机 CLI 视觉'
+                          : rawParserProvenance === 'builtin_local'
+                            ? isEn
+                              ? 'Local Parser'
+                              : '本地解析器'
+                            : rawParserProvenance === 'hybrid_vlm'
+                              ? isEn
+                                ? 'Hybrid VLM'
+                                : '混合视觉解析'
+                              : rawParserProvenance.length > 0
+                                ? rawParserProvenance
+                                : null;
+              const isAcceleratedProvenance =
+                rawParserProvenance === 'pp_structure_v3_docker' ||
+                rawParserProvenance === 'pp_structure_v3_gpu' ||
+                rawParserProvenance === 'pp_structure_v3_remote' ||
+                rawParserProvenance === 'local_vlm_openai' ||
+                rawParserProvenance === 'host_cli_vision';
               const isPdfBlobBacked = Boolean(
                 mod === 'document' &&
                   src &&
@@ -778,7 +803,7 @@ export function SourcesStage({
                         <span
                           data-testid={`slice-parser-provenance-${sl.id}`}
                           className={`hidden md:inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium border ${
-                            rawParserProvenance === 'pp_structure_v3_docker'
+                            isAcceleratedProvenance
                               ? 'border-[#34C759]/30 bg-[#34C759]/10 text-[#15803D] dark:text-[#30D158]'
                               : 'border-[var(--border)] bg-[var(--subtle)]/75 text-[var(--ink-muted)]'
                           }`}

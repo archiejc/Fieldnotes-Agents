@@ -141,21 +141,21 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
   const router = Router();
   const { modelRouter, getParserStatus } = deps;
 
-  router.get(
-    '/models/status',
-    asyncHandler(async (_req, res) => {
-      const [status, parserService] = await Promise.all([
-        modelRouter.getOnboardingStatus(),
-        getParserStatus
-          ? getParserStatus().catch(() => undefined)
-          : Promise.resolve(undefined),
-      ]);
-      const enriched = parserService
-        ? { ...status, parserService }
-        : status;
-      res.status(200).json(enriched);
-    }),
-  );
+  const handleGetModelAndProviderStatus = asyncHandler(async (_req, res) => {
+    const [status, parserService] = await Promise.all([
+      modelRouter.getOnboardingStatus(),
+      getParserStatus
+        ? getParserStatus().catch(() => undefined)
+        : Promise.resolve(undefined),
+    ]);
+    const enriched = parserService
+      ? { ...status, parserService }
+      : status;
+    res.status(200).json(enriched);
+  });
+
+  router.get('/models/status', handleGetModelAndProviderStatus);
+  router.get('/providers/status', handleGetModelAndProviderStatus);
 
   router.get(
     '/models/cli-status',

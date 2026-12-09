@@ -10,3 +10,7 @@ coverage/
 .fieldnotes-data/
 playwright-report/
 test-results/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+

@@ -335,6 +335,15 @@ export interface CodexAgentTurnResult {
   usedJsonEvents: boolean;
 }
 
+export interface CodexVisionExecInput {
+  systemInstruction: string;
+  userPrompt: string;
+  imagePaths: string[];
+  modelId?: string;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
 function encodeTomlStringArray(items: string[]): string {
   return `[${items.map((item) => JSON.stringify(item)).join(',')}]`;
 }
@@ -699,6 +708,217 @@ export class CodexCliProviderAdapter {
         replyText,
         usedJsonEvents,
       };
+    } finally {
+      await fs.rm(turnDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+
+  async runVisionExec(input: CodexVisionExecInput): Promise<{ replyText: string }> {
+    if (!input.imagePaths || input.imagePaths.length === 0) {
+      throw new Error('Codex CLI runVisionExec requires at least one image path.');
+    }
+    let activeModel = this.normalizeRequestedModel(input.modelId);
+    let activeReasoningEffort = this.hasReasoningEffortConfigArg(this.options.extraExecArgs)
+      ? ''
+      : 'low';
+
+    while (true) {
+      try {
+        return await this.runVisionExecOnce(input, activeModel, activeReasoningEffort);
+      } catch (err) {
+        if (input.signal?.aborted || (err as { name?: string } | null)?.name === 'AbortError') {
+          throw err;
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        if (activeReasoningEffort && this.isUnsupportedReasoningEffortError(msg)) {
+          activeReasoningEffort = '';
+          continue;
+        }
+        if (activeModel && this.isUnsupportedCodexModelError(msg)) {
+          activeModel = '';
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
+
+  private async runVisionExecOnce(
+    input: CodexVisionExecInput,
+    cleanModel: string,
+    reasoningEffort = 'low',
+  ): Promise<{ replyText: string }> {
+    if (input.signal?.aborted) {
+      throw makeAbortError('Codex CLI vision execution aborted.');
+    }
+
+    const codexSpec = resolveCodexBinarySpec(this.options);
+    const codexBin = resolveExecutablePath(codexSpec, this.options.env) ?? codexSpec;
+    const turnDir = await createIsolatedTurnDir(this.options);
+
+    const runToken = crypto.randomUUID();
+    const outputPath = path.join(turnDir, `codex-vision-out-${runToken}.txt`);
+    const execTimeoutMs =
+      input.timeoutMs ?? this.options.execTimeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS;
+
+    const fullPrompt = [input.systemInstruction.trim(), input.userPrompt.trim()]
+      .filter(Boolean)
+      .join('\n\n---\n\n');
+
+    const imageArgs: string[] = [];
+    for (const imgPath of input.imagePaths) {
+      imageArgs.push('-i', imgPath);
+    }
+
+    const args: string[] = [
+      'exec',
+      ...imageArgs,
+      ...(cleanModel ? ['--model', cleanModel] : []),
+      ...(reasoningEffort
+        ? ['-c', `model_reasoning_effort=${JSON.stringify(reasoningEffort)}`]
+        : []),
+      '--output-last-message',
+      outputPath,
+      '--skip-git-repo-check',
+      ...(this.options.extraExecArgs ?? []),
+      '-',
+    ];
+
+    try {
+      const stdoutText = await new Promise<string>((resolve, reject) => {
+        const execChildEnv = buildSafeChildEnv(turnDir, this.options.env);
+        const child = spawn(codexBin, args, {
+          cwd: turnDir,
+          stdio: ['pipe', 'pipe', 'pipe'],
+          shell: false,
+          env: execChildEnv,
+        });
+
+        let stdout = '';
+        let stdoutBytes = 0;
+        let stderr = '';
+        let stdinError: Error | undefined;
+        let settled = false;
+        let pendingOutcome: (() => void) | null = null;
+
+        const waitChildCloseOrFallback = (finish: () => void) => {
+          if (child.exitCode !== null || child.signalCode !== null) {
+            finish();
+            return;
+          }
+          pendingOutcome = finish;
+          const postKillSafety = setTimeout(() => {
+            if (pendingOutcome) {
+              const fn = pendingOutcome;
+              pendingOutcome = null;
+              fn();
+            }
+          }, KILL_GRACE_MS + 350);
+          postKillSafety.unref?.();
+        };
+
+        const onAbort = () => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            terminateChildWithGrace(child, KILL_GRACE_MS);
+            waitChildCloseOrFallback(() =>
+              reject(makeAbortError('Codex CLI vision execution aborted.')),
+            );
+          }
+        };
+
+        const timer = setTimeout(() => {
+          input.signal?.removeEventListener('abort', onAbort);
+          if (!settled) {
+            settled = true;
+            terminateChildWithGrace(child, KILL_GRACE_MS);
+            waitChildCloseOrFallback(() =>
+              reject(
+                new Error(`Codex CLI vision execution timed out after ${execTimeoutMs}ms.`),
+              ),
+            );
+          }
+        }, execTimeoutMs);
+
+        if (input.signal) {
+          if (input.signal.aborted) {
+            clearTimeout(timer);
+            settled = true;
+            terminateChildWithGrace(child, KILL_GRACE_MS);
+            waitChildCloseOrFallback(() =>
+              reject(makeAbortError('Codex CLI vision execution aborted.')),
+            );
+            return;
+          }
+          input.signal.addEventListener('abort', onAbort, { once: true });
+        }
+
+        child.stdout.setEncoding('utf8');
+        child.stderr.setEncoding('utf8');
+
+        child.stdout.on('data', (chunk: string) => {
+          const next = appendCappedStdout(stdout, stdoutBytes, chunk);
+          stdout = next.text;
+          stdoutBytes = next.bytes;
+        });
+        child.stderr.on('data', (chunk: string) => {
+          stderr = appendCappedStderr(stderr, chunk);
+        });
+        child.stdin.on('error', (err) => {
+          stdinError = err;
+        });
+
+        child.on('error', (err) => {
+          input.signal?.removeEventListener('abort', onAbort);
+          clearTimeout(timer);
+          if (pendingOutcome) {
+            const fn = pendingOutcome;
+            pendingOutcome = null;
+            fn();
+            return;
+          }
+          if (!settled) {
+            settled = true;
+            reject(new Error(`Failed to launch Codex CLI (${codexBin}): ${err.message}`));
+          }
+        });
+
+        child.on('close', (code) => {
+          input.signal?.removeEventListener('abort', onAbort);
+          clearTimeout(timer);
+          if (pendingOutcome) {
+            const fn = pendingOutcome;
+            pendingOutcome = null;
+            fn();
+            return;
+          }
+          if (settled) return;
+          settled = true;
+          if (code !== 0) {
+            const detail = this.extractCodexErrorDetail(stderr, stdout);
+            reject(new Error(`Codex CLI vision exited with code ${code}: ${detail}`));
+            return;
+          }
+          if (stdinError) {
+            reject(new Error(`Failed to send vision prompt to Codex CLI: ${stdinError.message}`));
+            return;
+          }
+          resolve(stdout);
+        });
+
+        child.stdin.end(fullPrompt, 'utf8');
+      });
+
+      let fileOutput = '';
+      try {
+        fileOutput = await fs.readFile(outputPath, 'utf8');
+      } catch {
+        fileOutput = '';
+      }
+
+      const replyText = fileOutput.trim() || stdoutText.trim();
+      return { replyText };
     } finally {
       await fs.rm(turnDir, { recursive: true, force: true }).catch(() => undefined);
     }

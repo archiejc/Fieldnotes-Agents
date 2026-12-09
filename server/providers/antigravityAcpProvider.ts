@@ -38,9 +38,16 @@ export interface AcpMcpServerLaunchSpec {
   env?: Array<{ name: string; value: string }>;
 }
 
+export interface AcpVisionImageInput {
+  data: string;
+  mimeType: string;
+}
+
 export interface AcpAgentTurnInput {
   systemInstruction: string;
   userPrompt: string;
+  images?: ReadonlyArray<AcpVisionImageInput>;
+  preferFastVision?: boolean;
   cwd?: string;
   modelId?: string;
   slot?: TaskModelSlot;
@@ -54,6 +61,18 @@ export interface AcpAgentTurnInput {
     title?: string;
   }) => void;
   onPlanUpdate?: (steps: string[]) => void;
+}
+
+export interface AcpVisionPromptInput {
+  systemInstruction: string;
+  userPrompt: string;
+  images: ReadonlyArray<AcpVisionImageInput>;
+  modelId?: string;
+  preferFastVision?: boolean;
+  cwd?: string;
+  disableDefaultCustomizations?: boolean;
+  signal?: AbortSignal;
+  onTextDelta?: (delta: string) => void;
 }
 
 export interface AcpAgentTurnResult {
@@ -813,6 +832,24 @@ export class AntigravityAcpProviderAdapter {
     }
   }
 
+  async runVisionPrompt(input: AcpVisionPromptInput): Promise<AcpAgentTurnResult> {
+    if (!input.images || input.images.length === 0) {
+      throw new Error('Antigravity ACP runVisionPrompt requires at least one image.');
+    }
+    return this.runAgentTurn({
+      systemInstruction: input.systemInstruction,
+      userPrompt: input.userPrompt,
+      images: input.images,
+      preferFastVision: input.preferFastVision ?? true,
+      modelId: input.modelId,
+      cwd: input.cwd,
+      disableDefaultCustomizations: input.disableDefaultCustomizations ?? true,
+      mcpServers: [],
+      signal: input.signal,
+      onTextDelta: input.onTextDelta,
+    });
+  }
+
   private async runAgentTurnOnce(
     input: AcpAgentTurnInput,
     extraAcpArgs: string[],
@@ -901,8 +938,9 @@ export class AntigravityAcpProviderAdapter {
     );
 
     try {
+      let initRes: Record<string, unknown> | undefined;
       try {
-        await session.request(
+        initRes = (await session.request(
           'initialize',
           {
             protocolVersion: 1,
@@ -914,7 +952,7 @@ export class AntigravityAcpProviderAdapter {
           },
           15_000,
           input.signal,
-        );
+        )) as Record<string, unknown> | undefined;
       } catch (initErr) {
         if (
           initErr instanceof Error &&
@@ -926,11 +964,36 @@ export class AntigravityAcpProviderAdapter {
         throw initErr;
       }
 
+      const agentCapabilities =
+        initRes?.agentCapabilities && typeof initRes.agentCapabilities === 'object'
+          ? (initRes.agentCapabilities as Record<string, unknown>)
+          : undefined;
+      const promptCapabilities =
+        agentCapabilities?.promptCapabilities &&
+        typeof agentCapabilities.promptCapabilities === 'object'
+          ? (agentCapabilities.promptCapabilities as Record<string, unknown>)
+          : initRes?.promptCapabilities && typeof initRes.promptCapabilities === 'object'
+            ? (initRes.promptCapabilities as Record<string, unknown>)
+            : undefined;
+
+      if (
+        input.images &&
+        input.images.length > 0 &&
+        promptCapabilities?.image === false
+      ) {
+        throw new Error(
+          'Antigravity ACP server reported promptCapabilities.image = false; image vision prompts are unsupported.',
+        );
+      }
+
+      const effectiveSlot: TaskModelSlot | undefined =
+        input.preferFastVision === true ? 'fast_extract' : input.slot;
+
       const explicitInputModel = normalizeExplicitAcpModelRequest(input.modelId);
       const envSlotModel =
-        input.slot === 'fast_extract'
+        effectiveSlot === 'fast_extract'
           ? normalizeExplicitAcpModelRequest(envSource.FIELDNOTES_AGY_FAST_MODEL)
-          : input.slot === 'deep_reasoning'
+          : effectiveSlot === 'deep_reasoning'
             ? normalizeExplicitAcpModelRequest(envSource.FIELDNOTES_AGY_DEEP_MODEL)
             : undefined;
       const explicitRequested = explicitInputModel ?? envSlotModel;
@@ -960,7 +1023,7 @@ export class AntigravityAcpProviderAdapter {
           availableModels,
           currentModelId,
           explicitRequested,
-          slot: input.slot,
+          slot: effectiveSlot,
         });
         if (targetModelId && targetModelId !== currentModelId) {
           try {
@@ -990,9 +1053,9 @@ export class AntigravityAcpProviderAdapter {
           thoughtOpt.options.some((opt) => opt.value === val);
 
         let desiredThought: string | undefined;
-        if (input.slot === 'fast_extract') {
+        if (input.preferFastVision === true || effectiveSlot === 'fast_extract') {
           desiredThought = envSource.FIELDNOTES_AGY_FAST_THOUGHT_LEVEL?.trim() || 'low';
-        } else if (input.slot === 'deep_reasoning') {
+        } else if (effectiveSlot === 'deep_reasoning') {
           const envDeepThought = envSource.FIELDNOTES_AGY_DEEP_THOUGHT_LEVEL?.trim();
           if (envDeepThought) {
             desiredThought = envDeepThought;
@@ -1036,11 +1099,20 @@ export class AntigravityAcpProviderAdapter {
         .filter(Boolean)
         .join('\n\n---\n\n');
 
+      const promptContent: Array<Record<string, unknown>> = [
+        { type: 'text', text: composedPrompt },
+        ...(input.images ?? []).map((img) => ({
+          type: 'image',
+          data: img.data,
+          mimeType: img.mimeType,
+        })),
+      ];
+
       const promptRes = (await session.request(
         'session/prompt',
         {
           sessionId,
-          prompt: [{ type: 'text', text: composedPrompt }],
+          prompt: promptContent,
         },
         timeoutMs,
         input.signal,

@@ -1299,3 +1299,633 @@ export class GenericCliHarnessAdapter {
     };
   }
 }
+
+// --- Channel C: Vision CLI Harness Extensions (additive; text-only slot guardrails preserved) ---
+
+export type VisionCliProtocol =
+  | 'acp_image'
+  | 'codex_exec_image'
+  | 'pi_at_file'
+  | 'claude_cli';
+
+export const VISION_CLI_HARNESS_PRIORITY: ReadonlyArray<CliHarnessId> = [
+  'agy',
+  'codex',
+  'gemini',
+  'pi',
+  'claude',
+];
+
+const HARNESS_VISION_PROTOCOL: Record<CliHarnessId, VisionCliProtocol> = {
+  agy: 'acp_image',
+  codex: 'codex_exec_image',
+  gemini: 'acp_image',
+  pi: 'pi_at_file',
+  claude: 'claude_cli',
+};
+
+export interface VisionCliHarnessInfo {
+  id: CliHarnessId;
+  providerKind: CliHarnessProviderKind;
+  displayName: string;
+  binaryPath: string | null;
+  installed: boolean;
+  loggedIn: boolean;
+  ready: boolean;
+  protocol: VisionCliProtocol;
+  statusText: string;
+}
+
+export async function detectVisionCliHarnesses(
+  options?: CliHarnessOptions & {
+    precomputedAgyStatus?: AntigravityAcpStatus;
+    precomputedCodexStatus?: CodexCliStatus;
+  },
+): Promise<VisionCliHarnessInfo[]> {
+  const all = await detectAllCliHarnesses(options);
+  const byId = new Map<CliHarnessId, CliHarnessStatus>(all.map((h) => [h.id, h]));
+
+  const out: VisionCliHarnessInfo[] = [];
+  for (const id of VISION_CLI_HARNESS_PRIORITY) {
+    const status = byId.get(id);
+    if (!status) continue;
+    out.push({
+      id: status.id,
+      providerKind: status.providerKind,
+      displayName: status.displayName,
+      binaryPath: status.binaryPath,
+      installed: status.installed,
+      loggedIn: status.loggedIn,
+      ready: status.ready,
+      protocol: HARNESS_VISION_PROTOCOL[status.id],
+      statusText: status.statusText,
+    });
+  }
+  return out;
+}
+
+export interface GeminiAcpVisionImage {
+  data: string;
+  mimeType: string;
+}
+
+export interface GeminiAcpVisionTurnInput {
+  systemInstruction: string;
+  userPrompt: string;
+  images: ReadonlyArray<GeminiAcpVisionImage>;
+  modelId?: string;
+  cwd?: string;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  onTextDelta?: (delta: string) => void;
+}
+
+export interface GeminiAcpVisionTurnResult {
+  replyText: string;
+  stopReason: string;
+  sessionId: string;
+}
+
+function extractAcpTextBlock(raw: unknown): string {
+  if (!raw || typeof raw !== 'object') return '';
+  const obj = raw as Record<string, unknown>;
+  if (obj.type === 'text' && typeof obj.text === 'string') {
+    return obj.text;
+  }
+  if (typeof obj.text === 'string') {
+    return obj.text;
+  }
+  if (obj.content && typeof obj.content === 'object') {
+    return extractAcpTextBlock(obj.content);
+  }
+  return '';
+}
+
+/**
+ * Runs a single multimodal vision turn over official `gemini --acp` JSON-RPC stdio,
+ * checking `promptCapabilities.image`, sending `{ type: 'image', data, mimeType }`
+ * content blocks in `session/prompt`, and cleaning up isolated temp state in `finally`.
+ */
+export async function runGeminiAcpVisionTurn(
+  input: GeminiAcpVisionTurnInput,
+  options?: CliHarnessOptions,
+): Promise<GeminiAcpVisionTurnResult> {
+  if (!input.images || input.images.length === 0) {
+    throw new Error('Gemini ACP vision turn requires at least one image.');
+  }
+  if (input.signal?.aborted) {
+    const abortErr = new Error('Gemini ACP vision turn aborted.');
+    abortErr.name = 'AbortError';
+    throw abortErr;
+  }
+
+  const binSpec = resolveBinarySpecForHarness('gemini', options);
+  const binaryPath = resolveExecutableInPath(binSpec, options?.env);
+  if (!binaryPath) {
+    throw new Error(`Google Gemini CLI binary not found (${binSpec}).`);
+  }
+
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fieldnotes-gemini-acp-'));
+  const childEnv = buildIsolatedChildEnv(tempDir, options?.env);
+  const timeoutMs =
+    input.timeoutMs ?? options?.execTimeoutMs ?? DEFAULT_CLI_EXEC_TIMEOUT_MS;
+  const graceMs = options?.killGraceMs ?? CLI_KILL_GRACE_MS;
+
+  const child = spawn(binaryPath, ['--acp'], {
+    cwd: tempDir,
+    env: childEnv,
+    shell: false,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+
+  type PendingEntry = {
+    resolve: (v: unknown) => void;
+    reject: (e: Error) => void;
+    timer: NodeJS.Timeout;
+  };
+  const pending = new Map<number, PendingEntry>();
+  let nextId = 1;
+  let stdoutBuf = '';
+  let stderrText = '';
+  let closed = false;
+  let accumulatedText = '';
+  let accumulatedBytes = 0;
+
+  child.stdout?.setEncoding('utf8');
+  child.stderr?.setEncoding('utf8');
+  child.stdin?.on('error', () => undefined);
+
+  const rejectAll = (err: Error) => {
+    for (const [id, entry] of pending.entries()) {
+      clearTimeout(entry.timer);
+      entry.reject(err);
+      pending.delete(id);
+    }
+  };
+
+  const closeSession = (immediate = false) => {
+    if (closed && !immediate) return;
+    closed = true;
+    try {
+      child.stdin?.end();
+    } catch {
+      // ignore
+    }
+    if (immediate) {
+      terminateChildGracefully(child, graceMs);
+      return;
+    }
+    const t = setTimeout(() => {
+      terminateChildGracefully(child, graceMs);
+    }, 150);
+    t.unref?.();
+  };
+
+  child.stdout?.on('data', (chunk: string) => {
+    if (Buffer.byteLength(stdoutBuf, 'utf8') + Buffer.byteLength(chunk, 'utf8') <= MAX_CLI_STDOUT_BYTES) {
+      stdoutBuf += chunk;
+    }
+    let nl = stdoutBuf.indexOf('\n');
+    while (nl >= 0) {
+      const rawLine = stdoutBuf.slice(0, nl).trim();
+      stdoutBuf = stdoutBuf.slice(nl + 1);
+      nl = stdoutBuf.indexOf('\n');
+      if (!rawLine) continue;
+
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(rawLine) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+
+      if (typeof parsed.method === 'string' && parsed.id === undefined) {
+        if (parsed.method === 'session/update' && parsed.params && typeof parsed.params === 'object') {
+          const params = parsed.params as Record<string, unknown>;
+          const update =
+            params.update && typeof params.update === 'object'
+              ? (params.update as Record<string, unknown>)
+              : params;
+          const kind =
+            typeof update.sessionUpdate === 'string'
+              ? update.sessionUpdate
+              : typeof update.type === 'string'
+                ? update.type
+                : '';
+          if (
+            kind === 'agent_message_chunk' ||
+            kind === 'message_chunk' ||
+            kind === 'text_delta'
+          ) {
+            const text = extractAcpTextBlock(update.content ?? update);
+            if (text) {
+              const bytes = Buffer.byteLength(text, 'utf8');
+              if (accumulatedBytes < MAX_CLI_STDOUT_BYTES) {
+                const rem = MAX_CLI_STDOUT_BYTES - accumulatedBytes;
+                const slice = bytes > rem ? text.slice(0, rem) : text;
+                accumulatedText += slice;
+                accumulatedBytes += Buffer.byteLength(slice, 'utf8');
+              }
+              input.onTextDelta?.(text);
+            }
+          }
+        }
+        continue;
+      }
+
+      if (typeof parsed.method === 'string' && parsed.id !== undefined) {
+        const reply =
+          parsed.method === 'session/request_permission'
+            ? { jsonrpc: '2.0', id: parsed.id, result: { outcome: { outcome: 'cancelled' } } }
+            : {
+                jsonrpc: '2.0',
+                id: parsed.id,
+                error: { code: -32601, message: `Unsupported client method "${parsed.method}"` },
+              };
+        child.stdin?.write(`${JSON.stringify(reply)}\n`, 'utf8');
+        continue;
+      }
+
+      if (typeof parsed.id === 'number') {
+        const entry = pending.get(parsed.id);
+        if (!entry) continue;
+        clearTimeout(entry.timer);
+        pending.delete(parsed.id);
+        if (parsed.error && typeof parsed.error === 'object') {
+          const errObj = parsed.error as { message?: string; code?: number };
+          entry.reject(
+            new Error(
+              `Gemini ACP RPC error${errObj.code !== undefined ? ` (${errObj.code})` : ''}: ${
+                errObj.message || 'Unknown error'
+              }`,
+            ),
+          );
+        } else {
+          entry.resolve(parsed.result);
+        }
+      }
+    }
+  });
+
+  child.stderr?.on('data', (chunk: string) => {
+    if (Buffer.byteLength(stderrText, 'utf8') < MAX_CLI_STDERR_BYTES) {
+      stderrText += chunk;
+    }
+  });
+
+  const exitPromise = new Promise<void>((resolveExit) => {
+    child.on('error', (err) => {
+      rejectAll(new Error(`Failed to launch Gemini ACP (${binaryPath} --acp): ${err.message}`));
+      resolveExit();
+    });
+    child.on('close', (code) => {
+      closed = true;
+      if (pending.size > 0) {
+        rejectAll(
+          new Error(
+            `Gemini ACP exited unexpectedly (code ${String(code)}): ${stderrText.trim().slice(0, 400)}`,
+          ),
+        );
+      }
+      resolveExit();
+    });
+  });
+
+  const rpcRequest = (
+    method: string,
+    params: Record<string, unknown>,
+    reqTimeoutMs: number,
+  ): Promise<unknown> => {
+    if (closed) {
+      return Promise.reject(new Error('Gemini ACP stdio session is already closed.'));
+    }
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+      const makeAbortErr = () => {
+        const err = new Error('Gemini ACP vision turn aborted.');
+        err.name = 'AbortError';
+        return err;
+      };
+
+      const onAbort = () => {
+        const entry = pending.get(id);
+        if (entry) {
+          clearTimeout(entry.timer);
+          pending.delete(id);
+          entry.reject(makeAbortErr());
+        }
+        closeSession(true);
+      };
+
+      const timer = setTimeout(() => {
+        input.signal?.removeEventListener('abort', onAbort);
+        const entry = pending.get(id);
+        if (entry) {
+          pending.delete(id);
+          entry.reject(new Error(`Gemini ACP "${method}" timed out after ${reqTimeoutMs}ms.`));
+        }
+        closeSession(true);
+      }, reqTimeoutMs);
+
+      if (input.signal) {
+        if (input.signal.aborted) {
+          clearTimeout(timer);
+          closeSession(true);
+          reject(makeAbortErr());
+          return;
+        }
+        input.signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      pending.set(id, {
+        resolve: (val) => {
+          input.signal?.removeEventListener('abort', onAbort);
+          resolve(val);
+        },
+        reject: (err) => {
+          input.signal?.removeEventListener('abort', onAbort);
+          reject(err);
+        },
+        timer,
+      });
+
+      child.stdin?.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`,
+        'utf8',
+      );
+    });
+  };
+
+  try {
+    const initRes = (await rpcRequest(
+      'initialize',
+      {
+        protocolVersion: 1,
+        clientInfo: { name: 'fieldnotes-studio', version: '1.0.0' },
+        clientCapabilities: {},
+      },
+      Math.min(15_000, timeoutMs),
+    )) as Record<string, unknown> | undefined;
+
+    const agentCaps =
+      initRes?.agentCapabilities && typeof initRes.agentCapabilities === 'object'
+        ? (initRes.agentCapabilities as Record<string, unknown>)
+        : undefined;
+    const promptCaps =
+      agentCaps?.promptCapabilities && typeof agentCaps.promptCapabilities === 'object'
+        ? (agentCaps.promptCapabilities as Record<string, unknown>)
+        : initRes?.promptCapabilities && typeof initRes.promptCapabilities === 'object'
+          ? (initRes.promptCapabilities as Record<string, unknown>)
+          : undefined;
+
+    if (promptCaps?.image === false) {
+      throw new Error(
+        'Gemini CLI ACP server reported promptCapabilities.image = false; image vision prompts are unsupported.',
+      );
+    }
+
+    const cleanModel = normalizeCliRequestedModel(input.modelId);
+    const newSessionRes = (await rpcRequest(
+      'session/new',
+      {
+        cwd: input.cwd || tempDir,
+        mcpServers: [],
+        ...(cleanModel ? { model: cleanModel } : {}),
+      },
+      Math.min(20_000, timeoutMs),
+    )) as Record<string, unknown> | undefined;
+
+    const sessionId =
+      typeof newSessionRes?.sessionId === 'string'
+        ? newSessionRes.sessionId
+        : 'gemini-acp-session-1';
+
+    const composedPrompt = [
+      input.systemInstruction.trim(),
+      input.userPrompt.trim(),
+    ]
+      .filter(Boolean)
+      .join('\n\n---\n\n');
+
+    const promptRes = (await rpcRequest(
+      'session/prompt',
+      {
+        sessionId,
+        prompt: [
+          { type: 'text', text: composedPrompt },
+          ...input.images.map((img) => ({
+            type: 'image',
+            data: img.data,
+            mimeType: img.mimeType,
+          })),
+        ],
+      },
+      timeoutMs,
+    )) as Record<string, unknown> | undefined;
+
+    const resultText =
+      typeof promptRes?.text === 'string' && promptRes.text.trim()
+        ? promptRes.text
+        : extractAcpTextBlock(promptRes?.message) || accumulatedText;
+
+    return {
+      replyText: resultText.trim() || accumulatedText.trim(),
+      stopReason:
+        typeof promptRes?.stopReason === 'string' ? promptRes.stopReason : 'end_turn',
+      sessionId,
+    };
+  } finally {
+    closeSession(false);
+    await Promise.race([
+      exitPromise,
+      new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, graceMs + 350);
+        t.unref?.();
+      }),
+    ]);
+    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+export interface PiVisionTurnInput {
+  systemInstruction: string;
+  userPrompt: string;
+  imagePaths: string[];
+  modelId?: string;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+/**
+ * Runs a vision turn via Pi CLI:
+ * `pi -p --no-session --no-tools @<imagePath>... <prompt>`
+ * using `shell: false`, stripped `NODE_OPTIONS`, and isolated temp cwd cleaned in `finally`.
+ */
+export async function runPiVisionTurn(
+  input: PiVisionTurnInput,
+  options?: CliHarnessOptions,
+): Promise<{ replyText: string }> {
+  if (!input.imagePaths || input.imagePaths.length === 0) {
+    throw new Error('Pi CLI vision turn requires at least one image path.');
+  }
+  if (input.signal?.aborted) {
+    const abortErr = new Error('Pi CLI vision turn aborted.');
+    abortErr.name = 'AbortError';
+    throw abortErr;
+  }
+
+  const binSpec = resolveBinarySpecForHarness('pi', options);
+  const binaryPath = resolveExecutableInPath(binSpec, options?.env);
+  if (!binaryPath) {
+    throw new Error(`Pi Coding Agent CLI binary not found (${binSpec}).`);
+  }
+
+  const cleanModel = normalizeCliRequestedModel(input.modelId);
+  const timeoutMs =
+    input.timeoutMs ?? options?.execTimeoutMs ?? DEFAULT_CLI_EXEC_TIMEOUT_MS;
+  const composedPrompt = [
+    input.systemInstruction.trim(),
+    input.userPrompt.trim(),
+  ]
+    .filter(Boolean)
+    .join('\n\n---\n\n');
+
+  const invokeOnce = async (modelArg: string): Promise<string> => {
+    const args: string[] = [
+      '-p',
+      '--no-session',
+      '--no-tools',
+      ...(modelArg ? ['--model', modelArg] : []),
+      ...input.imagePaths.map((p) => `@${p}`),
+      composedPrompt,
+    ];
+    const res = await runSafeCliCommand({
+      executablePath: binaryPath,
+      args,
+      timeoutMs,
+      killGraceMs: options?.killGraceMs,
+      signal: input.signal,
+      env: options?.env,
+    });
+
+    if (res.aborted || input.signal?.aborted) {
+      const abortErr = new Error('Pi CLI vision turn aborted.');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+    if (res.timedOut) {
+      throw new Error(`Pi CLI vision turn timed out after ${timeoutMs}ms.`);
+    }
+    if (!res.ok) {
+      const detail = `${res.stderr}\n${res.stdout}`.trim().slice(-600);
+      throw new Error(`Pi CLI vision exited with code ${String(res.code)}: ${detail}`);
+    }
+    return res.stdout.trim();
+  };
+
+  try {
+    return { replyText: await invokeOnce(cleanModel) };
+  } catch (err) {
+    if (input.signal?.aborted || (err as { name?: string } | null)?.name === 'AbortError') {
+      throw err;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    if (cleanModel && isUnsupportedModelFailure(msg)) {
+      return { replyText: await invokeOnce('') };
+    }
+    throw err;
+  }
+}
+
+export interface ClaudeVisionTurnInput {
+  systemInstruction: string;
+  userPrompt: string;
+  imagePaths: string[];
+  modelId?: string;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+/**
+ * Runs a vision turn via Claude Code CLI (`claude -p --output-format text`),
+ * referencing attached temporary image path(s) cleanly over stdin with `shell: false`.
+ */
+export async function runClaudeVisionTurn(
+  input: ClaudeVisionTurnInput,
+  options?: CliHarnessOptions,
+): Promise<{ replyText: string }> {
+  if (!input.imagePaths || input.imagePaths.length === 0) {
+    throw new Error('Claude CLI vision turn requires at least one image path.');
+  }
+  if (input.signal?.aborted) {
+    const abortErr = new Error('Claude CLI vision turn aborted.');
+    abortErr.name = 'AbortError';
+    throw abortErr;
+  }
+
+  const binSpec = resolveBinarySpecForHarness('claude', options);
+  const binaryPath = resolveExecutableInPath(binSpec, options?.env);
+  if (!binaryPath) {
+    throw new Error(`Anthropic Claude Code CLI binary not found (${binSpec}).`);
+  }
+
+  const cleanModel = normalizeCliRequestedModel(input.modelId);
+  const timeoutMs =
+    input.timeoutMs ?? options?.execTimeoutMs ?? DEFAULT_CLI_EXEC_TIMEOUT_MS;
+  const imageRefLines = input.imagePaths.map((p, idx) => `${idx + 1}. ${p}`).join('\n');
+  const fullPrompt = [
+    input.systemInstruction.trim(),
+    `Inspect the following attached local page PNG image file(s):\n${imageRefLines}`,
+    input.userPrompt.trim(),
+  ]
+    .filter(Boolean)
+    .join('\n\n---\n\n');
+
+  const invokeOnce = async (modelArg: string, omitOutputFormat = false): Promise<string> => {
+    const args: string[] = [
+      '-p',
+      ...(omitOutputFormat ? [] : ['--output-format', 'text']),
+      ...(modelArg ? ['--model', modelArg] : []),
+    ];
+    const res = await runSafeCliCommand({
+      executablePath: binaryPath,
+      args,
+      stdinText: fullPrompt,
+      timeoutMs,
+      killGraceMs: options?.killGraceMs,
+      signal: input.signal,
+      env: options?.env,
+    });
+
+    if (res.aborted || input.signal?.aborted) {
+      const abortErr = new Error('Claude CLI vision turn aborted.');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+    if (res.timedOut) {
+      throw new Error(`Claude CLI vision turn timed out after ${timeoutMs}ms.`);
+    }
+    if (!res.ok) {
+      const detail = `${res.stderr}\n${res.stdout}`.trim().slice(-600);
+      throw new Error(`Claude CLI vision exited with code ${String(res.code)}: ${detail}`);
+    }
+    return res.stdout.trim();
+  };
+
+  try {
+    return { replyText: await invokeOnce(cleanModel, false) };
+  } catch (err) {
+    if (input.signal?.aborted || (err as { name?: string } | null)?.name === 'AbortError') {
+      throw err;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    if (cleanModel && isUnsupportedModelFailure(msg)) {
+      return { replyText: await invokeOnce('', false) };
+    }
+    if (/output-format|unknown option/i.test(msg)) {
+      return { replyText: await invokeOnce('', true) };
+    }
+    throw err;
+  }
+}
+

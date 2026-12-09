@@ -1,15 +1,19 @@
 import { Router } from 'express';
 import type { ParserServiceStatus } from '../../src/domain/apiTypes';
-import { getPPStructureServiceStatus } from '../parsers/ppStructureV3Parser';
+import {
+  getUnifiedParserServiceStatus,
+  type UnifiedParserStatusOptions,
+} from '../parsers/ppStructureV3Parser';
 import { asyncHandler } from './projects';
 
 export interface ParsersRouterDeps {
   env?: Record<string, string | undefined>;
+  statusOptions?: UnifiedParserStatusOptions;
   getStatus?: () => Promise<ParserServiceStatus>;
 }
 
 /**
- * Exposes turnkey local Docker PP-StructureV3 parser status (`GET /parsers/status`).
+ * Exposes unified PDF & multimodal parser acceleration status (`GET /parsers/status`).
  */
 export function createParsersRouter(deps: ParsersRouterDeps = {}): Router {
   const router = Router();
@@ -19,7 +23,10 @@ export function createParsersRouter(deps: ParsersRouterDeps = {}): Router {
     asyncHandler(async (_req, res) => {
       const status = deps.getStatus
         ? await deps.getStatus()
-        : await getPPStructureServiceStatus(deps.env ?? process.env);
+        : await getUnifiedParserServiceStatus(
+            deps.env ?? process.env,
+            deps.statusOptions,
+          );
       res.status(200).json(status);
     }),
   );

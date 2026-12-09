@@ -368,7 +368,7 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
       const bundle = (await exportRes.json()) as ProjectExportBundle;
       assert.equal(bundle.formatVersion, 'fieldnotes-project-export-v1');
       assert.equal(bundle.sources.length, 5);
-      assert.equal(bundle.sourceAnchors.length, 14);
+      assert.equal(bundle.sourceAnchors.length, 15);
       assert.equal(bundle.knowledgeGraph.canonicalNodes.length, 7);
       assert.equal(bundle.artifacts.length, 1);
 
@@ -992,7 +992,9 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
         /attachment;\s*filename=".*-v1\.md"/,
       );
       const mdText = await mdRes.text();
-      assert.ok(mdText.includes('Verified KG Trace'));
+      assert.ok(
+        mdText.includes('图谱证据溯源') || mdText.includes('Verified KG Trace'),
+      );
 
       const missingMdRes = await fetch(
         `${srv.origin}/api/projects/${CASE_04_PROJECT_ID}/artifacts/ART-MISSING/markdown`,
@@ -3316,7 +3318,7 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
         cleanSrv.origin,
         CASE_04_PROJECT_ID,
         {
-          prompt: 'Merge into Relay Cabinet R-04',
+          prompt: 'Merge into R-04 壁挂继电箱',
           stage: 'studio',
           selectedGraphItemId: 'REL-01',
           explicitAction: {
@@ -3343,7 +3345,7 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
         (n) => n.id === 'node-relay-r04',
       );
       assert.ok(mergedRelay);
-      assert.ok(mergedRelay.aliases?.includes('Lamp #07'));
+      assert.ok(mergedRelay.aliases?.includes('#07 号路灯'));
       assert.ok(
         mergedRelay.canonicalName === 'Lamp #07C' ||
           mergedRelay.aliases?.includes('Lamp #07C'),
@@ -3665,12 +3667,12 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
         'Lamp #07Z',
       );
 
-      // Chinese VO merge ("合并节点 Lamp #07 到 Relay Cabinet R-04") merges node-lamp-07 into node-relay-r04
+      // Chinese VO merge ("合并节点 #07 号路灯 到 R-04 壁挂继电箱") merges node-lamp-07 into node-relay-r04
       const zhVoMergeTurn = await collectSidekickSse(
         govSrv.origin,
         CASE_04_PROJECT_ID,
         {
-          prompt: '合并节点 Lamp #07 到 Relay Cabinet R-04',
+          prompt: '合并节点 #07 号路灯 到 R-04 壁挂继电箱',
           stage: 'studio',
         },
       );
@@ -3751,7 +3753,7 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
         govSrv.origin,
         CASE_04_PROJECT_ID,
         {
-          prompt: '合并这个节点到 Relay Cabinet R-04',
+          prompt: '合并这个节点到 R-04 壁挂继电箱',
           stage: 'studio',
           explicitAction: {
             kind: 'curate_graph',
@@ -4082,7 +4084,7 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
         f2Srv.origin,
         CASE_04_PROJECT_ID,
         {
-          prompt: '把 Lamp #07 合并到 Relay Cabinet R-04',
+          prompt: '把 #07 号路灯 合并到 R-04 壁挂继电箱',
           stage: 'studio',
         },
       );
@@ -4108,7 +4110,7 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
         f2Srv.origin,
         CASE_04_PROJECT_ID,
         {
-          prompt: '合并 Work Order #WO-612 到 Relay Cabinet R-04',
+          prompt: '合并 工单 #WO-612 到 R-04 壁挂继电箱',
           stage: 'studio',
         },
       );
@@ -4291,12 +4293,12 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
     try {
       await bindMockOpenAiAllSlots(f3SrvB.origin, mockLlm.baseUrl);
 
-      // 5. Explicit named node deletion ("Delete node Resident Lin")
+      // 5. Explicit named node deletion ("Delete node 居民林女士")
       const delNamedNode = await collectSidekickSse(
         f3SrvB.origin,
         CASE_04_PROJECT_ID,
         {
-          prompt: 'Delete node Resident Lin',
+          prompt: 'Delete node 居民林女士',
           stage: 'studio',
         },
       );
@@ -4665,7 +4667,7 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
         assert.equal(unFin.data.workspace.entityTypes.length, 5);
         assert.match(
           unFin.data.message.text,
-          /Socio-Technical|Safety & Perception|Maintenance Chain/,
+          /社会技术视角|安全与感知|运维故障链|Socio-Technical|Safety & Perception|Maintenance Chain/,
         );
       }
       assert.equal(
@@ -5858,7 +5860,7 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
           ),
         );
 
-      const longGovernancePrompt = `${'Field context note: '}${'x'.repeat(390)}. Rename node "Lamp #07" to "Lamp #07 Restored" under the current lens`;
+      const longGovernancePrompt = `${'Field context note: '}${'x'.repeat(390)}. Rename node "#07 号路灯" to "Lamp #07 Restored" under the current lens`;
       assert.ok(longGovernancePrompt.length >= 460);
       const longGovTurn = await collectSidekickSse(
         r10Srv.origin,
@@ -5890,7 +5892,7 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
         'Lamp #07 Restored',
       );
 
-      // Reset Lamp #07 rename override before subsequent sub-checks
+      // Reset #07 号路灯 rename override before subsequent sub-checks
       await r10Srv.appInstance.dbCtx.db
         .delete(schema.userGraphOverrides)
         .where(
@@ -5901,7 +5903,7 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
         );
       await r10Srv.appInstance.dbCtx.db
         .update(schema.canonicalNodes)
-        .set({ canonicalName: 'Lamp #07' })
+        .set({ canonicalName: '#07 号路灯' })
         .where(
           and(
             eq(schema.canonicalNodes.projectId, CASE_04_PROJECT_ID),
@@ -7109,7 +7111,7 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
         r11Srv.origin,
         CASE_04_PROJECT_ID,
         {
-          prompt: 'Can you highlight Lamp #07?',
+          prompt: 'Can you highlight #07 号路灯?',
           stage: 'ontology',
         },
       );
@@ -7586,7 +7588,7 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
         r12Srv.origin,
         CASE_04_PROJECT_ID,
         {
-          prompt: 'Please help highlight Lamp #07',
+          prompt: 'Please help highlight #07 号路灯',
           stage: 'ontology',
         },
       );
@@ -8400,6 +8402,7 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
       const healthProbeSrv = await bootTestServer({
         inMemory: true,
         codexPath: codexShimBin,
+        enableCliAutoDetect: false,
       });
       try {
         // (i) 0-slot unconfigured server -> modelConfigured: false, 0 codex spawns
@@ -8812,7 +8815,7 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
         r14Srv.origin,
         CASE_04_PROJECT_ID,
         {
-          prompt: 'Merge that into Relay Cabinet R-04',
+          prompt: 'Merge that into R-04 壁挂继电箱',
           stage: 'studio',
           selectedGraphItemId: 'node-lin',
           explicitAction: { kind: 'curate_graph', operation: 'merge_node' },

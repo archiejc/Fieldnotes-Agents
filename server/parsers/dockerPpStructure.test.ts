@@ -6,6 +6,12 @@ import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import { eq } from 'drizzle-orm';
+import type {
+  HealthResponse,
+  ModelOnboardingStatus,
+  ParserServiceStatus,
+} from '../../src/domain/apiTypes';
+import { createApp } from '../app';
 import { createDatabase, schema } from '../db/client';
 import { createBlobStorage } from '../storage/blobStorage';
 import { createParsersRouter } from '../routes/parsers';
@@ -14,10 +20,12 @@ import {
   DEFAULT_PP_STRUCTURE_TIMEOUT_MS,
   extractPPStructureBlocksFromPages,
   getPPStructureServiceStatus,
+  getUnifiedParserServiceStatus,
   isPage1CoverOrLogoFigure,
   isValidFormulaExpression,
   postJsonWithNodeHttp,
   PPStructureV3DocumentParser,
+  resolveParserAcceleratorMode,
   tryRemotePaddleXPStructureV3,
   type PositionedPdfLine,
 } from './ppStructureV3Parser';
@@ -460,10 +468,14 @@ test('2. Page 1 cover/logo filter, formula validation & zero "Extracted Table Re
 
 test('3. Graceful builtin_local fallback when Docker is offline & zero API keys across PDF, PNG, WAV, MP4', async (t) => {
   const prevUrl = process.env.FIELDNOTES_PP_STRUCTURE_URL;
+  const prevHostVision = process.env.FIELDNOTES_HOST_CLI_VISION;
   process.env.FIELDNOTES_PP_STRUCTURE_URL = 'disabled';
+  process.env.FIELDNOTES_HOST_CLI_VISION = 'disabled';
   t.after(() => {
     if (prevUrl === undefined) delete process.env.FIELDNOTES_PP_STRUCTURE_URL;
     else process.env.FIELDNOTES_PP_STRUCTURE_URL = prevUrl;
+    if (prevHostVision === undefined) delete process.env.FIELDNOTES_HOST_CLI_VISION;
+    else process.env.FIELDNOTES_HOST_CLI_VISION = prevHostVision;
   });
 
   const zeroRouter = createZeroKeyRouter();
@@ -541,10 +553,14 @@ test('3. Graceful builtin_local fallback when Docker is offline & zero API keys 
 
 test('4. Zero-API-key multimodalSlicerSkill.run() ingests binary PDF & PNG cleanly and records parserProvenance', async (t) => {
   const prevUrl = process.env.FIELDNOTES_PP_STRUCTURE_URL;
+  const prevHostVision = process.env.FIELDNOTES_HOST_CLI_VISION;
   process.env.FIELDNOTES_PP_STRUCTURE_URL = 'disabled';
+  process.env.FIELDNOTES_HOST_CLI_VISION = 'disabled';
   t.after(() => {
     if (prevUrl === undefined) delete process.env.FIELDNOTES_PP_STRUCTURE_URL;
     else process.env.FIELDNOTES_PP_STRUCTURE_URL = prevUrl;
+    if (prevHostVision === undefined) delete process.env.FIELDNOTES_HOST_CLI_VISION;
+    else process.env.FIELDNOTES_HOST_CLI_VISION = prevHostVision;
   });
 
   const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'fn-zero-key-slicer-'));
@@ -871,4 +887,1011 @@ test('5. Defaults FIELDNOTES_PP_STRUCTURE_BATCH_SIZE to 2, honors explicit batch
   );
   assert.ok(fallbackRes.anchors.length >= 1);
 });
+
+test('6. GPU /health telemetry parsing upgrades adaptive batch size (2 -> 6) and runs remaining batches concurrently (concurrency=2) while preserving ascending page order', async (t) => {
+  const receivedBatches: Array<{ startPage?: number; endPage?: number }> = [];
+  let activeInflightBatches = 0;
+  let maxObservedConcurrentBatches = 0;
+
+  const mockGpuServer = http.createServer((req, res) => {
+    if (req.method === 'GET' && req.url === '/health') {
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(
+        JSON.stringify({
+          ok: true,
+          ready: true,
+          status: 'ready',
+          version: '3.0.0-gpu',
+          serviceVersion: '3.0.0-gpu',
+          device: 'gpu',
+          gpuAvailable: true,
+          gpuName: 'NVIDIA A100-SXM4-40GB',
+          recommendedBatchSize: 6,
+          maxConcurrency: 2,
+          authRequired: false,
+          capabilities: {
+            layout: true,
+            tableMarkdown: true,
+            formulaLatex: true,
+            figureCrop: true,
+            page1CoverFilter: true,
+          },
+        }),
+      );
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/layout-parsing') {
+      let raw = '';
+      req.on('data', (chunk) => {
+        raw += chunk;
+      });
+      req.on('end', () => {
+        const body = JSON.parse(raw) as { startPage?: number; endPage?: number };
+        receivedBatches.push({ startPage: body.startPage, endPage: body.endPage });
+
+        activeInflightBatches += 1;
+        if (activeInflightBatches > maxObservedConcurrentBatches) {
+          maxObservedConcurrentBatches = activeInflightBatches;
+        }
+
+        const totalPages = 18;
+        const start = Math.max(1, body.startPage ?? 1);
+        const end = Math.min(totalPages, body.endPage ?? totalPages);
+        // Intentionally delay middle batch [7..12] longer than [13..18] to prove strict ascending page ordering!
+        const delayMs = start === 7 ? 75 : start === 13 ? 15 : 5;
+
+        setTimeout(() => {
+          activeInflightBatches -= 1;
+          const parsedPages: number[] = [];
+          const layoutParsingResults: Array<Record<string, unknown>> = [];
+
+          for (let p = start; p <= end; p++) {
+            parsedPages.push(p);
+            layoutParsingResults.push({
+              pageNo: p,
+              prunedResult: {
+                width: 1000,
+                height: 1400,
+                parsing_res_list: [
+                  {
+                    block_label: 'text',
+                    block_content: `GPU accelerated photometric observation on page ${String(p).padStart(2, '0')} verifying spatial order integrity.`,
+                    block_bbox: [80, 140, 900, 320],
+                    block_order: 0,
+                  },
+                ],
+              },
+            });
+          }
+
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(
+            JSON.stringify({
+              ok: true,
+              totalPages,
+              parsedPages,
+              provenance: 'pp_structure_v3_docker',
+              result: { layoutParsingResults },
+            }),
+          );
+        }, delayMs);
+      });
+      return;
+    }
+
+    res.statusCode = 404;
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => mockGpuServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => mockGpuServer.close());
+  const gpuUrl = `http://127.0.0.1:${(mockGpuServer.address() as { port: number }).port}`;
+
+  const gpuEnv = {
+    FIELDNOTES_PP_STRUCTURE_URL: gpuUrl,
+  };
+
+  // 6a. Verify GPU /health telemetry fields in getPPStructureServiceStatus & getUnifiedParserServiceStatus
+  const status = await getPPStructureServiceStatus(gpuEnv);
+  assert.equal(status.mode, 'pp_structure_v3_docker');
+  assert.equal(status.healthy, true);
+  assert.equal(status.device, 'gpu');
+  assert.equal(status.gpuAvailable, true);
+  assert.equal(status.gpuName, 'NVIDIA A100-SXM4-40GB');
+  assert.equal(status.recommendedBatchSize, 6);
+  assert.equal(status.maxConcurrency, 2);
+  assert.equal(status.activeAccelerator, 'pp_structure_gpu');
+  assert.equal(status.channels?.ppStructure?.device, 'gpu');
+  assert.equal(status.channels?.ppStructure?.gpuName, 'NVIDIA A100-SXM4-40GB');
+
+  // 6b. Verify adaptive batch size (6) + concurrent batch execution (concurrency 2) + exact ascending page order
+  const pdfBuf = buildMinimalPdf(['Eighteen page GPU study']);
+  const directGpu = await tryRemotePaddleXPStructureV3(
+    {
+      projectId: 'proj-gpu',
+      sourceId: 'src-gpu-18p',
+      title: '18-Page GPU Study',
+      filename: 'gpu_18p.pdf',
+      mimeType: 'application/pdf',
+      modality: 'document',
+      buffer: pdfBuf,
+    },
+    { modelRouter: createZeroKeyRouter() },
+    gpuEnv,
+  );
+  assert.ok(directGpu);
+  assert.equal(directGpu.device, 'gpu');
+  assert.equal(directGpu.batchSizeUsed, 6);
+  assert.equal(directGpu.concurrencyUsed, 2);
+  assert.ok(directGpu.elapsedMs >= 1);
+  assert.equal(receivedBatches.length, 3, 'Expected 3 batches of 6 pages across 18 pages');
+  assert.deepEqual(
+    receivedBatches.map((b) => [b.startPage, b.endPage]),
+    [
+      [1, 6],
+      [7, 12],
+      [13, 18],
+    ],
+  );
+  assert.equal(
+    maxObservedConcurrentBatches,
+    2,
+    'Remaining batches [7..12] and [13..18] must execute concurrently (concurrency=2)',
+  );
+
+  const pageOrder = directGpu.blocks.map((b) => b.pageNo);
+  assert.deepEqual(
+    pageOrder,
+    Array.from({ length: 18 }, (_, i) => i + 1),
+    'Concurrent out-of-order batch completions must be reassembled in strict ascending page order 1..18',
+  );
+
+  // 6c. Verify PPStructureV3DocumentParser stamps GPU provenance & telemetry onto result and anchors
+  const gpuParser = new PPStructureV3DocumentParser({ env: gpuEnv });
+  const parsedRes = await gpuParser.parse(
+    {
+      projectId: 'proj-gpu',
+      sourceId: 'src-gpu-doc',
+      title: 'GPU Scheduled Study',
+      filename: 'gpu_scheduled.pdf',
+      mimeType: 'application/pdf',
+      modality: 'document',
+      buffer: pdfBuf,
+    },
+    { modelRouter: createZeroKeyRouter() },
+  );
+  assert.equal(parsedRes.parserMode, 'pp_structure_v3_gpu');
+  assert.equal(parsedRes.accelerator, 'pp_structure_gpu');
+  assert.equal(parsedRes.fallbackUsed, false);
+  assert.equal(parsedRes.fallbackReason, null);
+  assert.deepEqual(parsedRes.attemptedChain, ['pp_structure_gpu']);
+  assert.ok((parsedRes.elapsedMs ?? 0) >= 1);
+  assert.equal(parsedRes.anchors.length, 18);
+  assert.ok(
+    parsedRes.anchors.every(
+      (a) =>
+        a.structuredPayloadJson?.parserMode === 'pp_structure_v3_gpu' &&
+        a.structuredPayloadJson?.accelerator === 'pp_structure_gpu' &&
+        a.structuredPayloadJson?.fallbackUsed === false &&
+        Array.isArray(a.structuredPayloadJson?.attemptedChain),
+    ),
+  );
+});
+
+test('7. Bearer Token authentication on /health and /layout-parsing, 401 rejection, and zero secret token leakage', async (t) => {
+  const EXPECTED_SECRET = 'fn_colab_super_secret_token_998877';
+  const WRONG_SECRET = 'fn_colab_wrong_secret_token_112233';
+  const seenAuthHeaders: Array<{ url: string; auth: string | undefined }> = [];
+  let rejectLayoutOnly = false;
+
+  const mockColabServer = http.createServer((req, res) => {
+    const authHeader = req.headers.authorization;
+    seenAuthHeaders.push({ url: req.url ?? '', auth: authHeader });
+
+    const isAuthorized = authHeader === `Bearer ${EXPECTED_SECRET}`;
+    if (req.method === 'GET' && req.url === '/health') {
+      if (!isAuthorized && !rejectLayoutOnly) {
+        res.statusCode = 401;
+        res.setHeader('Content-Type', 'application/json');
+        // Deliberately echo the incoming header back in 401 detail to verify client redaction!
+        res.end(
+          JSON.stringify({
+            detail: `Unauthorized header "${authHeader ?? 'none'}" (expected ${EXPECTED_SECRET})`,
+          }),
+        );
+        return;
+      }
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(
+        JSON.stringify({
+          ok: true,
+          ready: true,
+          device: 'gpu',
+          gpuAvailable: true,
+          gpuName: 'Tesla T4',
+          recommendedBatchSize: 6,
+          maxConcurrency: 2,
+          authRequired: true,
+        }),
+      );
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/layout-parsing') {
+      let raw = '';
+      req.on('data', (c) => {
+        raw += c;
+      });
+      req.on('end', () => {
+        if (!isAuthorized || rejectLayoutOnly) {
+          res.statusCode = 401;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(
+            JSON.stringify({
+              detail: `Rejected Bearer token ${authHeader ?? 'missing'} against ${EXPECTED_SECRET}`,
+            }),
+          );
+          return;
+        }
+        const _parsed = raw.length;
+        void _parsed;
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(
+          JSON.stringify({
+            ok: true,
+            totalPages: 1,
+            parsedPages: [1],
+            result: {
+              layoutParsingResults: [
+                {
+                  pageNo: 1,
+                  prunedResult: {
+                    width: 1000,
+                    height: 1400,
+                    parsing_res_list: [
+                      {
+                        block_label: 'text',
+                        block_content:
+                          'Authenticated Colab GPU PP-StructureV3 extraction succeeded with Bearer token.',
+                        block_bbox: [80, 150, 900, 320],
+                        block_order: 0,
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          }),
+        );
+      });
+      return;
+    }
+
+    res.statusCode = 404;
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => mockColabServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => mockColabServer.close());
+  const colabUrl = `http://127.0.0.1:${(mockColabServer.address() as { port: number }).port}`;
+
+  const capturedWarnings: string[] = [];
+  const origWarn = console.warn;
+  console.warn = (...args: unknown[]) => {
+    capturedWarnings.push(args.map((a) => String(a)).join(' '));
+  };
+  t.after(() => {
+    console.warn = origWarn;
+  });
+
+  const pdfBuf = buildMinimalPdf([
+    '1. Introduction',
+    'Authenticated remote GPU test document with sufficient lines and characters for deterministic fallback verification.',
+    'Nighttime illuminance dropped to 1.8 lux near Lamp #07 across East Alley checkpoints.',
+  ]);
+
+  // 7a. Missing token -> 401 on /health -> status healthy=false, authRequired=true, zero secret leak
+  const missingTokStatus = await getUnifiedParserServiceStatus({
+    FIELDNOTES_PP_STRUCTURE_URL: colabUrl,
+  });
+  assert.equal(missingTokStatus.healthy, false);
+  assert.equal(missingTokStatus.reachable, true);
+  assert.equal(missingTokStatus.authRequired, true);
+  assert.equal(JSON.stringify(missingTokStatus).includes(EXPECTED_SECRET), false);
+
+  // 7b. Wrong token on /health AND on /layout-parsing (even when upstream 401 echoes token!) -> falls back cleanly with ZERO token leak
+  const wrongHealthParser = new PPStructureV3DocumentParser({
+    env: {
+      FIELDNOTES_PP_STRUCTURE_URL: colabUrl,
+      PP_STRUCTURE_V3_TOKEN: WRONG_SECRET,
+      FIELDNOTES_HOST_CLI_VISION: 'disabled',
+    },
+  });
+  const wrongHealthRes = await wrongHealthParser.parse(
+    {
+      projectId: 'proj-auth',
+      sourceId: 'src-auth-401-health',
+      title: 'Wrong Token Health',
+      filename: 'wrong_health.pdf',
+      mimeType: 'application/pdf',
+      modality: 'document',
+      buffer: pdfBuf,
+    },
+    { modelRouter: createZeroKeyRouter() },
+  );
+  assert.equal(wrongHealthRes.parserMode, 'builtin_local');
+  assert.equal(wrongHealthRes.fallbackUsed, true);
+  assert.ok(wrongHealthRes.fallbackReason && /401/.test(wrongHealthRes.fallbackReason));
+  assert.equal(JSON.stringify(wrongHealthRes).includes(WRONG_SECRET), false);
+  assert.equal(JSON.stringify(wrongHealthRes).includes(EXPECTED_SECRET), false);
+
+  // Also test 401 on /layout-parsing where upstream body echoes the configured token back
+  rejectLayoutOnly = true;
+  const wrongLayoutParser = new PPStructureV3DocumentParser({
+    env: {
+      FIELDNOTES_PP_STRUCTURE_URL: colabUrl,
+      PP_STRUCTURE_V3_TOKEN: EXPECTED_SECRET,
+      FIELDNOTES_HOST_CLI_VISION: 'disabled',
+    },
+  });
+  const wrongLayoutRes = await wrongLayoutParser.parse(
+    {
+      projectId: 'proj-auth',
+      sourceId: 'src-auth-401-layout',
+      title: 'Echoed Token 401 Layout',
+      filename: 'wrong_layout.pdf',
+      mimeType: 'application/pdf',
+      modality: 'document',
+      buffer: pdfBuf,
+    },
+    { modelRouter: createZeroKeyRouter() },
+  );
+  rejectLayoutOnly = false;
+  assert.equal(wrongLayoutRes.parserMode, 'builtin_local');
+  assert.equal(wrongLayoutRes.fallbackUsed, true);
+  assert.equal(
+    JSON.stringify(wrongLayoutRes).includes(EXPECTED_SECRET),
+    false,
+    'Configured token must NEVER leak into fallbackReason or result even if upstream 401 echoes it',
+  );
+  assert.equal(
+    capturedWarnings.some((w) => w.includes(EXPECTED_SECRET) || w.includes(WRONG_SECRET)),
+    false,
+    'Configured token must NEVER leak into console.warn logs',
+  );
+
+  // 7c. Valid PP_STRUCTURE_V3_TOKEN -> sends Authorization: Bearer <token> on BOTH /health and /layout-parsing & succeeds
+  seenAuthHeaders.length = 0;
+  const validAuthEnv = {
+    FIELDNOTES_PP_STRUCTURE_URL: colabUrl,
+    PP_STRUCTURE_V3_TOKEN: EXPECTED_SECRET,
+    FIELDNOTES_PARSER_ACCELERATOR: 'pp_structure_remote',
+  };
+  const validStatus = await getUnifiedParserServiceStatus(validAuthEnv);
+  assert.equal(validStatus.healthy, true);
+  assert.equal(validStatus.authRequired, true);
+  assert.equal(validStatus.activeAccelerator, 'pp_structure_remote');
+  assert.equal(JSON.stringify(validStatus).includes(EXPECTED_SECRET), false);
+
+  const validParser = new PPStructureV3DocumentParser({ env: validAuthEnv });
+  const validRes = await validParser.parse(
+    {
+      projectId: 'proj-auth',
+      sourceId: 'src-auth-ok',
+      title: 'Valid Colab Auth',
+      filename: 'colab_ok.pdf',
+      mimeType: 'application/pdf',
+      modality: 'document',
+      buffer: pdfBuf,
+    },
+    { modelRouter: createZeroKeyRouter() },
+  );
+  assert.equal(validRes.parserMode, 'pp_structure_v3_remote');
+  assert.equal(validRes.accelerator, 'pp_structure_remote');
+  assert.equal(validRes.fallbackUsed, false);
+  assert.equal(validRes.fallbackReason, null);
+  assert.deepEqual(validRes.attemptedChain, ['pp_structure_remote']);
+  assert.match(validRes.anchors[0]!.rawText, /Authenticated Colab GPU/);
+  assert.ok(
+    seenAuthHeaders.some((h) => h.url === '/health' && h.auth === `Bearer ${EXPECTED_SECRET}`),
+    'Expected Authorization: Bearer <token> on /health',
+  );
+  assert.ok(
+    seenAuthHeaders.some(
+      (h) => h.url === '/layout-parsing' && h.auth === `Bearer ${EXPECTED_SECRET}`,
+    ),
+    'Expected Authorization: Bearer <token> on /layout-parsing',
+  );
+  assert.equal(JSON.stringify(validRes).includes(EXPECTED_SECRET), false);
+});
+
+test('8. Unified FIELDNOTES_PARSER_ACCELERATOR scheduling (auto, local_vlm, host_cli_vision, pp_structure_gpu, builtin) & seamless multi-hop fallback chains', async (t) => {
+  assert.equal(resolveParserAcceleratorMode({}), 'auto');
+  assert.equal(
+    resolveParserAcceleratorMode({ FIELDNOTES_PARSER_ACCELERATOR: 'local_vlm' }),
+    'local_vlm',
+  );
+  assert.equal(
+    resolveParserAcceleratorMode({ FIELDNOTES_PARSER_ACCELERATOR: 'host_cli_vision' }),
+    'host_cli_vision',
+  );
+  assert.equal(
+    resolveParserAcceleratorMode({ FIELDNOTES_PARSER_ACCELERATOR: 'pp_structure_gpu' }),
+    'pp_structure_gpu',
+  );
+  assert.equal(
+    resolveParserAcceleratorMode({ FIELDNOTES_PARSER_ACCELERATOR: 'builtin' }),
+    'builtin',
+  );
+
+  const tmpRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'fn-unified-scheduler-'));
+  t.after(async () => {
+    await fsp.rm(tmpRoot, { recursive: true, force: true }).catch(() => undefined);
+  });
+
+  const mockBinDir = path.join(tmpRoot, 'bin');
+  await fsp.mkdir(mockBinDir, { recursive: true });
+
+  const tinyPngB64 = TINY_PNG_BUF.toString('base64');
+
+  // Mock native pdftoppm executable
+  const pdftoppmPath = path.join(mockBinDir, 'pdftoppm');
+  await fsp.writeFile(
+    pdftoppmPath,
+    `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const fIdx = args.indexOf('-f');
+const lIdx = args.indexOf('-l');
+const start = fIdx >= 0 ? Number(args[fIdx + 1]) : 1;
+const end = lIdx >= 0 ? Number(args[lIdx + 1]) : start;
+const prefix = args[args.length - 1];
+const png = Buffer.from(${JSON.stringify(tinyPngB64)}, 'base64');
+for (let p = start; p <= end; p++) {
+  fs.writeFileSync(prefix + '-' + p + '.png', png);
+}
+`,
+    { mode: 0o755 },
+  );
+
+  // Mock codex CLI executable (supports login status + vision exec + failure flag)
+  const codexPath = path.join(mockBinDir, 'codex');
+  await fsp.writeFile(
+    codexPath,
+    `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+if (args[0] === '--version' || args[0] === '-V') {
+  console.log('codex 0.45.0');
+  process.exit(0);
+}
+if (args[0] === 'login' && args[1] === 'status') {
+  console.log('Logged in using ChatGPT Pro');
+  process.exit(0);
+}
+if (args[0] === 'exec') {
+  if (process.env.MOCK_CODEX_VISION_FAIL === '1') {
+    console.error('Simulated codex vision CLI failure');
+    process.exit(1);
+  }
+  const outIdx = args.indexOf('--output-last-message');
+  const outPath = outIdx >= 0 ? args[outIdx + 1] : null;
+  let prompt = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (c) => { prompt += c; });
+  process.stdin.on('end', () => {
+    const payload = JSON.stringify({
+      pages: [
+        {
+          pageNo: 1,
+          blocks: [
+            {
+              type: 'table',
+              content: 'Table 1: Host CLI Vision Photometric Grid',
+              markdownTable: '| Station | Lux |\\n| --- | --- |\\n| Lamp #07 | 1.8 |',
+              bbox: { x: 10, y: 25, w: 80, h: 20 },
+            },
+          ],
+        },
+      ],
+    });
+    if (outPath) fs.writeFileSync(outPath, payload, 'utf8');
+    console.log(payload);
+  });
+  return;
+}
+process.exit(0);
+`,
+    { mode: 0o755 },
+  );
+
+  // Mock OpenAI-compatible Local VLM server
+  let vlmMode: 'ok' | 'error500' = 'ok';
+  let vlmRequests = 0;
+  const mockVlm = http.createServer((req, res) => {
+    vlmRequests += 1;
+    if (req.method === 'GET' && req.url?.endsWith('/models')) {
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(
+        JSON.stringify({
+          data: [{ id: 'mlx-community/Qwen2.5-VL-7B-Instruct-4bit' }],
+        }),
+      );
+      return;
+    }
+    if (req.method === 'POST' && req.url?.endsWith('/chat/completions')) {
+      let body = '';
+      req.on('data', (c) => {
+        body += c;
+      });
+      req.on('end', () => {
+        void body;
+        if (vlmMode === 'error500') {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ error: { message: 'Simulated MLX-VLM OOM failure' } }));
+          return;
+        }
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    pages: [
+                      {
+                        pageNo: 1,
+                        blocks: [
+                          {
+                            type: 'formula',
+                            content: 'Inverse square law extracted by MLX Local VLM',
+                            latex: 'E(d) = \\frac{I_0 \\cos(\\theta)}{d^2}',
+                            bbox: { x: 12, y: 30, w: 72, h: 12 },
+                          },
+                        ],
+                      },
+                    ],
+                  }),
+                },
+              },
+            ],
+          }),
+        );
+      });
+      return;
+    }
+    res.statusCode = 404;
+    res.end();
+  });
+  await new Promise<void>((resolve) => mockVlm.listen(0, '127.0.0.1', resolve));
+  t.after(() => mockVlm.close());
+  const vlmUrl = `http://127.0.0.1:${(mockVlm.address() as { port: number }).port}/v1`;
+
+  // Mock PP-StructureV3 server (CPU or GPU toggle + layout-parsing fail toggle)
+  let ppDevice: 'cpu' | 'gpu' = 'cpu';
+  let ppFailLayout = false;
+  let ppRequests = 0;
+  const mockPp = http.createServer((req, res) => {
+    ppRequests += 1;
+    if (req.method === 'GET' && req.url === '/health') {
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(
+        JSON.stringify({
+          ok: true,
+          ready: true,
+          device: ppDevice,
+          gpuAvailable: ppDevice === 'gpu',
+          gpuName: ppDevice === 'gpu' ? 'NVIDIA RTX 4090' : null,
+          recommendedBatchSize: ppDevice === 'gpu' ? 6 : 2,
+          maxConcurrency: ppDevice === 'gpu' ? 2 : 1,
+        }),
+      );
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/layout-parsing') {
+      let body = '';
+      req.on('data', (c) => {
+        body += c;
+      });
+      req.on('end', () => {
+        void body;
+        if (ppFailLayout) {
+          res.statusCode = 502;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ detail: 'Simulated PP-StructureV3 worker crash' }));
+          return;
+        }
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(
+          JSON.stringify({
+            ok: true,
+            totalPages: 1,
+            parsedPages: [1],
+            result: {
+              layoutParsingResults: [
+                {
+                  pageNo: 1,
+                  prunedResult: {
+                    width: 1000,
+                    height: 1400,
+                    parsing_res_list: [
+                      {
+                        block_label: 'text',
+                        block_content:
+                          'Recovered document layout block extracted cleanly by PP-StructureV3 fallback service.',
+                        block_bbox: [80, 140, 900, 320],
+                        block_order: 0,
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          }),
+        );
+      });
+      return;
+    }
+    res.statusCode = 404;
+    res.end();
+  });
+  await new Promise<void>((resolve) => mockPp.listen(0, '127.0.0.1', resolve));
+  t.after(() => mockPp.close());
+  const ppUrl = `http://127.0.0.1:${(mockPp.address() as { port: number }).port}`;
+
+  const samplePdf = buildMinimalPdf([
+    '1. Introduction',
+    'Unified scheduler verification PDF containing sufficient prose lines to exercise built-in local XY-cut extraction when needed.',
+    'Measurements at Lamp #07 recorded 1.8 lux after 21:00 across East Alley.',
+  ]);
+  const parseInput = {
+    projectId: 'proj-sched',
+    sourceId: 'src-sched',
+    title: 'Scheduler Test PDF',
+    filename: 'scheduler.pdf',
+    mimeType: 'application/pdf',
+    modality: 'document' as const,
+    buffer: samplePdf,
+  };
+
+  // 8a. auto mode prioritization: when PP-Structure is CPU and Local VLM is healthy, auto prefers local_vlm; when PP-Structure is GPU, auto prefers pp_structure_gpu!
+  ppDevice = 'cpu';
+  vlmMode = 'ok';
+  const autoPrefersVlmOverCpu = new PPStructureV3DocumentParser({
+    env: {
+      PATH: mockBinDir,
+      FIELDNOTES_PARSER_ACCELERATOR: 'auto',
+      FIELDNOTES_PP_STRUCTURE_URL: ppUrl,
+      FIELDNOTES_LOCAL_VLM_URL: vlmUrl,
+    },
+  });
+  const autoVlmRes = await autoPrefersVlmOverCpu.parse(parseInput, {
+    modelRouter: createZeroKeyRouter(),
+  });
+  assert.equal(autoVlmRes.parserMode, 'local_vlm_openai');
+  assert.equal(autoVlmRes.accelerator, 'local_vlm');
+  assert.equal(autoVlmRes.fallbackUsed, false);
+  assert.deepEqual(autoVlmRes.attemptedChain, ['local_vlm']);
+
+  ppDevice = 'gpu';
+  const autoPrefersGpuRes = await autoPrefersVlmOverCpu.parse(parseInput, {
+    modelRouter: createZeroKeyRouter(),
+  });
+  assert.equal(autoPrefersGpuRes.parserMode, 'pp_structure_v3_gpu');
+  assert.equal(autoPrefersGpuRes.accelerator, 'pp_structure_gpu');
+  assert.equal(autoPrefersGpuRes.fallbackUsed, false);
+  assert.deepEqual(autoPrefersGpuRes.attemptedChain, ['pp_structure_gpu']);
+
+  // 8b. auto mode on Mac-Studio-like zero-Docker setup: Docker offline + no Local VLM -> auto-selects ready host_cli_vision!
+  const autoHostCliParser = new PPStructureV3DocumentParser({
+    env: {
+      PATH: mockBinDir,
+      FIELDNOTES_PARSER_ACCELERATOR: 'auto',
+      FIELDNOTES_PP_STRUCTURE_URL: 'disabled',
+      FIELDNOTES_VISION_CLI_HARNESS: 'codex',
+    },
+  });
+  const autoHostCliRes = await autoHostCliParser.parse(parseInput, {
+    modelRouter: createZeroKeyRouter(),
+  });
+  assert.equal(autoHostCliRes.parserMode, 'host_cli_vision');
+  assert.equal(autoHostCliRes.accelerator, 'host_cli_vision');
+  assert.equal(autoHostCliRes.fallbackUsed, false);
+  assert.deepEqual(autoHostCliRes.attemptedChain, ['host_cli_vision']);
+  assert.equal(autoHostCliRes.anchors[0]?.anchorKind, 'table');
+
+  // 8c. Explicit local_vlm failure -> fallback to healthy PP-StructureV3 -> and 3-hop fallback local_vlm -> PP-StructureV3 -> builtin_local
+  ppDevice = 'cpu';
+  ppFailLayout = false;
+  vlmMode = 'error500';
+  const vlmToPpParser = new PPStructureV3DocumentParser({
+    env: {
+      PATH: mockBinDir,
+      FIELDNOTES_PARSER_ACCELERATOR: 'local_vlm',
+      FIELDNOTES_LOCAL_VLM_URL: vlmUrl,
+      FIELDNOTES_PP_STRUCTURE_URL: ppUrl,
+    },
+  });
+  const vlmToPpRes = await vlmToPpParser.parse(parseInput, {
+    modelRouter: createZeroKeyRouter(),
+  });
+  assert.equal(vlmToPpRes.parserMode, 'pp_structure_v3_docker');
+  assert.equal(vlmToPpRes.accelerator, 'pp_structure_cpu');
+  assert.equal(vlmToPpRes.fallbackUsed, true);
+  assert.match(vlmToPpRes.fallbackReason ?? '', /500|MLX-VLM/i);
+  assert.deepEqual(vlmToPpRes.attemptedChain, ['local_vlm', 'pp_structure_cpu']);
+
+  // Now fail PP-StructureV3 layout-parsing too -> full 3-hop chain ['local_vlm', 'pp_structure_cpu', 'builtin_local']!
+  ppFailLayout = true;
+  const vlmToBuiltinRes = await vlmToPpParser.parse(parseInput, {
+    modelRouter: createZeroKeyRouter(),
+  });
+  assert.equal(vlmToBuiltinRes.parserMode, 'builtin_local');
+  assert.equal(vlmToBuiltinRes.accelerator, 'builtin');
+  assert.equal(vlmToBuiltinRes.fallbackUsed, true);
+  assert.deepEqual(vlmToBuiltinRes.attemptedChain, [
+    'local_vlm',
+    'pp_structure_cpu',
+    'builtin_local',
+  ]);
+  assert.ok(
+    vlmToBuiltinRes.anchors.every(
+      (a) =>
+        a.structuredPayloadJson?.parserMode === 'builtin_local' &&
+        a.structuredPayloadJson?.accelerator === 'builtin' &&
+        a.structuredPayloadJson?.fallbackUsed === true &&
+        typeof a.structuredPayloadJson?.fallbackReason === 'string' &&
+        typeof a.structuredPayloadJson?.elapsedMs === 'number' &&
+        a.structuredPayloadJson.elapsedMs >= 1 &&
+        Array.isArray(a.structuredPayloadJson?.attemptedChain) &&
+        a.structuredPayloadJson.attemptedChain.length === 3,
+    ),
+  );
+
+  // 8d. Explicit host_cli_vision failure -> fallback to PP-StructureV3 -> fallback to builtin_local
+  ppFailLayout = false;
+  const cliFailToPpParser = new PPStructureV3DocumentParser({
+    env: {
+      PATH: mockBinDir,
+      FIELDNOTES_PARSER_ACCELERATOR: 'host_cli_vision',
+      FIELDNOTES_VISION_CLI_HARNESS: 'codex',
+      MOCK_CODEX_VISION_FAIL: '1',
+      FIELDNOTES_PP_STRUCTURE_URL: ppUrl,
+    },
+  });
+  const cliToPpRes = await cliFailToPpParser.parse(parseInput, {
+    modelRouter: createZeroKeyRouter(),
+  });
+  assert.equal(cliToPpRes.parserMode, 'pp_structure_v3_docker');
+  assert.equal(cliToPpRes.accelerator, 'pp_structure_cpu');
+  assert.equal(cliToPpRes.fallbackUsed, true);
+  assert.deepEqual(cliToPpRes.attemptedChain, ['host_cli_vision', 'pp_structure_cpu']);
+
+  ppFailLayout = true;
+  const cliToBuiltinRes = await cliFailToPpParser.parse(parseInput, {
+    modelRouter: createZeroKeyRouter(),
+  });
+  assert.equal(cliToBuiltinRes.parserMode, 'builtin_local');
+  assert.equal(cliToBuiltinRes.accelerator, 'builtin');
+  assert.equal(cliToBuiltinRes.fallbackUsed, true);
+  assert.deepEqual(cliToBuiltinRes.attemptedChain, [
+    'host_cli_vision',
+    'pp_structure_cpu',
+    'builtin_local',
+  ]);
+
+  // 8e. Explicit builtin mode makes ZERO external HTTP calls to VLM or PP-StructureV3
+  const prevVlmReq = vlmRequests;
+  const prevPpReq = ppRequests;
+  const builtinOnlyParser = new PPStructureV3DocumentParser({
+    env: {
+      PATH: mockBinDir,
+      FIELDNOTES_PARSER_ACCELERATOR: 'builtin',
+      FIELDNOTES_LOCAL_VLM_URL: vlmUrl,
+      FIELDNOTES_PP_STRUCTURE_URL: ppUrl,
+    },
+  });
+  const builtinRes = await builtinOnlyParser.parse(parseInput, {
+    modelRouter: createZeroKeyRouter(),
+  });
+  assert.equal(builtinRes.parserMode, 'builtin_local');
+  assert.equal(builtinRes.accelerator, 'builtin');
+  assert.equal(builtinRes.fallbackUsed, false);
+  assert.equal(builtinRes.fallbackReason, null);
+  assert.deepEqual(builtinRes.attemptedChain, ['builtin_local']);
+  assert.equal(vlmRequests, prevVlmReq, 'builtin mode must not probe Local VLM');
+  assert.equal(ppRequests, prevPpReq, 'builtin mode must not probe PP-StructureV3');
+});
+
+test('9. GET /api/parsers/status, GET /api/providers/status, GET /api/models/status, and zero-subprocess GET /api/health', async (t) => {
+  const mockGpu = http.createServer((req, res) => {
+    if (req.method === 'GET' && req.url === '/health') {
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(
+        JSON.stringify({
+          ok: true,
+          ready: true,
+          version: '3.0.0-gpu',
+          device: 'gpu',
+          gpuAvailable: true,
+          gpuName: 'NVIDIA L4',
+          recommendedBatchSize: 8,
+          maxConcurrency: 2,
+          authRequired: false,
+        }),
+      );
+      return;
+    }
+    res.statusCode = 404;
+    res.end();
+  });
+  await new Promise<void>((resolve) => mockGpu.listen(0, '127.0.0.1', resolve));
+  t.after(() => mockGpu.close());
+  const gpuUrl = `http://127.0.0.1:${(mockGpu.address() as { port: number }).port}`;
+
+  const tmpDataDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'fn-accel-routes-'));
+  const appInstance = await createApp({
+    inMemory: true,
+    dataDir: tmpDataDir,
+    mode: 'api_only',
+    enableEnvFallback: false,
+    enableCliAutoDetect: false,
+    env: {
+      FIELDNOTES_PARSER_ACCELERATOR: 'auto',
+      FIELDNOTES_PP_STRUCTURE_URL: gpuUrl,
+      FIELDNOTES_LOCAL_VLM_URL: '',
+      FIELDNOTES_VISION_CLI_HARNESS: 'agy',
+    },
+  });
+  t.after(async () => {
+    await appInstance.close();
+    await fsp.rm(tmpDataDir, { recursive: true, force: true }).catch(() => undefined);
+  });
+
+  const srv = http.createServer(appInstance.app);
+  await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  t.after(() => srv.close());
+  const baseUrl = `http://127.0.0.1:${(srv.address() as { port: number }).port}`;
+
+  // 9a. GET /api/health includes lightweight synchronous parserAccelerator summary
+  const healthRes = await fetch(`${baseUrl}/api/health`);
+  assert.equal(healthRes.status, 200);
+  const healthJson = (await healthRes.json()) as HealthResponse;
+  assert.equal(healthJson.ok, true);
+  assert.deepEqual(healthJson.parserAccelerator, {
+    requestedMode: 'auto',
+    ppStructureConfigured: true,
+    ppStructureEndpoint: `${gpuUrl}/layout-parsing`,
+    localVlmConfigured: false,
+    visionCliHint: 'agy',
+  });
+
+  // 9b. GET /api/parsers/status returns full enriched ParserServiceStatus + channels
+  const parsersRes = await fetch(`${baseUrl}/api/parsers/status`);
+  assert.equal(parsersRes.status, 200);
+  const parsersJson = (await parsersRes.json()) as ParserServiceStatus;
+  assert.equal(parsersJson.mode, 'pp_structure_v3_docker');
+  assert.equal(parsersJson.healthy, true);
+  assert.equal(parsersJson.requestedAccelerator, 'auto');
+  assert.equal(parsersJson.activeAccelerator, 'pp_structure_gpu');
+  assert.equal(parsersJson.device, 'gpu');
+  assert.equal(parsersJson.gpuAvailable, true);
+  assert.equal(parsersJson.gpuName, 'NVIDIA L4');
+  assert.equal(parsersJson.recommendedBatchSize, 8);
+  assert.equal(parsersJson.maxConcurrency, 2);
+  assert.equal(parsersJson.channels?.ppStructure?.healthy, true);
+  assert.equal(parsersJson.channels?.ppStructure?.gpuName, 'NVIDIA L4');
+  assert.equal(parsersJson.channels?.localVlm?.configured, false);
+  assert.equal(parsersJson.channels?.builtin?.ready, true);
+
+  // 9c. GET /api/providers/status and GET /api/models/status return matching enriched parserService
+  const [providersRes, modelsRes] = await Promise.all([
+    fetch(`${baseUrl}/api/providers/status`),
+    fetch(`${baseUrl}/api/models/status`),
+  ]);
+  assert.equal(providersRes.status, 200);
+  assert.equal(modelsRes.status, 200);
+  const providersJson = (await providersRes.json()) as ModelOnboardingStatus;
+  const modelsJson = (await modelsRes.json()) as ModelOnboardingStatus;
+  assert.equal(providersJson.parserService?.activeAccelerator, 'pp_structure_gpu');
+  assert.equal(providersJson.parserService?.gpuName, 'NVIDIA L4');
+  assert.deepEqual(providersJson.parserService, modelsJson.parserService);
+
+  // 9d. SSR verification of SidekickModelSetupCard & SourcesStage accelerator provenance badges
+  const React = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { LocaleProvider } = await import('../../src/domain/i18n');
+  const { SidekickModelSetupCard } = await import('../../src/components/SidekickModelSetupCard');
+  const { SourcesStage } = await import('../../src/components/SourcesStage');
+  const { INITIAL_SOURCES, INITIAL_SLICES, CASE_04_PROJECT_ID } = await import(
+    '../../src/domain/data'
+  );
+
+  const setupGpuHtml = renderToStaticMarkup(
+    React.createElement(
+      LocaleProvider,
+      { locale: 'en', setLocale: () => {} },
+      React.createElement(SidekickModelSetupCard, { modelStatus: providersJson }),
+    ),
+  );
+  assert.match(setupGpuHtml, /data-testid="local-parser-status-badge"/);
+  assert.match(setupGpuHtml, /PP-StructureV3 GPU/);
+  assert.match(setupGpuHtml, /NVIDIA L4 · batch 8×2/);
+  assert.match(setupGpuHtml, /data-testid="parser-acceleration-channels"/);
+
+  const accelSlices = [
+    {
+      ...INITIAL_SLICES[0]!,
+      id: 'SLC-VLM-1',
+      structuredPayload: { parserMode: 'local_vlm_openai' },
+    },
+    {
+      ...INITIAL_SLICES[1]!,
+      id: 'SLC-CLI-2',
+      structuredPayload: { parserMode: 'host_cli_vision' },
+    },
+    {
+      ...INITIAL_SLICES[2]!,
+      id: 'SLC-GPU-3',
+      structuredPayload: { parserMode: 'pp_structure_v3_gpu' },
+    },
+    {
+      ...INITIAL_SLICES[3]!,
+      id: 'SLC-REM-4',
+      structuredPayload: { parserMode: 'pp_structure_v3_remote' },
+    },
+  ];
+  const sourcesEnHtml = renderToStaticMarkup(
+    React.createElement(
+      LocaleProvider,
+      { locale: 'en', setLocale: () => {} },
+      React.createElement(SourcesStage, {
+        projectId: CASE_04_PROJECT_ID,
+        sources: INITIAL_SOURCES,
+        slices: accelSlices,
+        highlightedSliceId: null,
+        sourceFilterId: null,
+        modalityFilter: null,
+        signalFilterId: null,
+        activeSliceTheme: 'all',
+        onUpdateFilters: () => {},
+        onResetFilters: () => {},
+      }),
+    ),
+  );
+  assert.match(sourcesEnHtml, /Local VLM/);
+  assert.match(sourcesEnHtml, /Host CLI Vision/);
+  assert.match(sourcesEnHtml, /PP-StructureV3 GPU/);
+  assert.match(sourcesEnHtml, /PP-StructureV3 Remote/);
+
+  const sourcesZhHtml = renderToStaticMarkup(
+    React.createElement(SourcesStage, {
+      projectId: CASE_04_PROJECT_ID,
+      sources: INITIAL_SOURCES,
+      slices: accelSlices,
+      highlightedSliceId: null,
+      sourceFilterId: null,
+      modalityFilter: null,
+      signalFilterId: null,
+      activeSliceTheme: 'all',
+      onUpdateFilters: () => {},
+      onResetFilters: () => {},
+    }),
+  );
+  assert.match(sourcesZhHtml, /本机视觉模型/);
+  assert.match(sourcesZhHtml, /宿主机 CLI 视觉/);
+});
+
+
 

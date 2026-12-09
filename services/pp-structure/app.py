@@ -1,4 +1,4 @@
-"""Turnkey local CPU PaddleOCR PP-StructureV3 HTTP microservice for FieldNotes.
+"""Turnkey CPU/GPU PaddleOCR PP-StructureV3 HTTP microservice for FieldNotes.
 
 Pure helper functions use ONLY Python standard library modules so unit tests can
 import and verify them cleanly without requiring PaddlePaddle, PyMuPDF, Pillow,
@@ -9,14 +9,16 @@ loader functions and FastAPI endpoint handlers.
 from __future__ import annotations
 
 import base64
+import hmac
 import html
 from html.parser import HTMLParser
 import io
+import logging
 import os
 import re
 import tempfile
 import threading
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 try:
     from fastapi import FastAPI, HTTPException, Request  # type: ignore[import-not-found]
@@ -545,8 +547,12 @@ def parse_page_range(
 
 
 # ---------------------------------------------------------------------------
-# Lazy Runtime Loaders & FastAPI Service (imported ONLY at runtime)
+# Runtime Device Telemetry, Bearer Auth & Lazy Pipeline Loaders
 # ---------------------------------------------------------------------------
+
+_GPU_DEVICE_RE = re.compile(r"^(?:gpu|cuda)(?::(\d+))?$", re.IGNORECASE)
+_SAFE_DEVICE_LABEL_RE = re.compile(r"^[a-zA-Z0-9_.:-]{1,24}$")
+UNAUTHORIZED_DETAIL = "Unauthorized: valid Bearer token required."
 
 _pipeline_lock = threading.Lock()
 _pipeline_instance: Any = None
@@ -565,6 +571,210 @@ def _parse_bool_env(name: str, default: bool = False) -> bool:
     return default
 
 
+def _parse_int_env(
+    env_map: Mapping[str, str],
+    name: str,
+    default: int,
+    min_val: int = 1,
+    max_val: int = 64,
+) -> int:
+    raw = env_map.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        parsed = int(str(raw).strip())
+        return max(min_val, min(max_val, parsed))
+    except (TypeError, ValueError):
+        return default
+
+
+def get_configured_auth_token(env: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """Resolves optional Bearer auth token from PP_STRUCTURE_V3_TOKEN or FIELDNOTES_PP_STRUCTURE_TOKEN."""
+    env_map: Mapping[str, str] = os.environ if env is None else env
+    primary = (env_map.get("PP_STRUCTURE_V3_TOKEN") or "").strip()
+    if primary:
+        return primary
+    fallback = (env_map.get("FIELDNOTES_PP_STRUCTURE_TOKEN") or "").strip()
+    if fallback:
+        return fallback
+    return None
+
+
+def verify_bearer_token(auth_header: Optional[str], expected_token: Optional[str]) -> bool:
+    """Verifies optional Bearer/token Authorization header in constant time.
+
+    When expected_token is None or empty, authentication is disabled (zero-config local Docker).
+    NEVER logs or exposes token contents.
+    """
+    expected = (expected_token or "").strip()
+    if not expected:
+        return True
+    if not auth_header or not isinstance(auth_header, str):
+        return False
+
+    parts = auth_header.strip().split(None, 1)
+    if len(parts) != 2:
+        return False
+    scheme, candidate = parts[0].lower(), parts[1].strip()
+    if scheme not in ("bearer", "token") or not candidate:
+        return False
+
+    return hmac.compare_digest(candidate.encode("utf-8"), expected.encode("utf-8"))
+
+
+def detect_runtime_device(
+    env: Optional[Mapping[str, str]] = None,
+    paddle_module: Any = None,
+) -> Dict[str, Any]:
+    """Detects effective GPU/CPU runtime device and throughput recommendations safely.
+
+    If PP_STRUCTURE_DEVICE requests GPU ('gpu', 'gpu:0', 'cuda', 'cuda:0') when CUDA is not
+    available, logs a warning and gracefully downgrades effective device to 'cpu' without crashing.
+    """
+    env_map: Mapping[str, str] = os.environ if env is None else env
+    raw_requested = str(env_map.get("PP_STRUCTURE_DEVICE") or "cpu").strip() or "cpu"
+    gpu_match = _GPU_DEVICE_RE.match(raw_requested)
+    wants_gpu = gpu_match is not None
+    gpu_index = int(gpu_match.group(1)) if (gpu_match and gpu_match.group(1) is not None) else 0
+    safe_requested = (
+        raw_requested
+        if _SAFE_DEVICE_LABEL_RE.match(raw_requested)
+        else ("gpu" if wants_gpu else "cpu")
+    )
+
+    paddle_mod = paddle_module
+    if paddle_mod is None:
+        try:
+            import paddle as _imported_paddle  # type: ignore[import-not-found]
+
+            paddle_mod = _imported_paddle
+        except Exception:
+            paddle_mod = None
+    elif paddle_mod is False:
+        paddle_mod = None
+
+    cuda_available = False
+    gpu_name: Optional[str] = None
+    device_count = 0
+
+    if paddle_mod is not None:
+        try:
+            compiled_cuda = False
+            device_ns = getattr(paddle_mod, "device", None)
+            if device_ns is not None and callable(getattr(device_ns, "is_compiled_with_cuda", None)):
+                compiled_cuda = bool(device_ns.is_compiled_with_cuda())
+            elif callable(getattr(paddle_mod, "is_compiled_with_cuda", None)):
+                compiled_cuda = bool(paddle_mod.is_compiled_with_cuda())
+
+            cuda_ns = getattr(device_ns, "cuda", None) if device_ns is not None else None
+            if compiled_cuda:
+                if cuda_ns is not None and callable(getattr(cuda_ns, "device_count", None)):
+                    device_count = int(cuda_ns.device_count())
+                    cuda_available = device_count > 0
+                else:
+                    device_count = 1
+                    cuda_available = True
+
+            if cuda_available and cuda_ns is not None and callable(getattr(cuda_ns, "get_device_name", None)):
+                query_idx = gpu_index if (device_count <= 0 or gpu_index < device_count) else 0
+                raw_name = cuda_ns.get_device_name(query_idx)
+                if isinstance(raw_name, str) and raw_name.strip():
+                    gpu_name = raw_name.strip()
+        except Exception:
+            cuda_available = False
+            gpu_name = None
+            device_count = 0
+
+    if wants_gpu and cuda_available:
+        effective_device = "gpu"
+        target_idx = gpu_index if (device_count <= 0 or gpu_index < device_count) else 0
+        paddle_device = f"gpu:{target_idx}"
+        resolved_gpu_name: Optional[str] = gpu_name or "CUDA GPU"
+        recommended_batch_size = _parse_int_env(env_map, "PP_STRUCTURE_RECOMMENDED_BATCH_SIZE", 6)
+        max_concurrency = _parse_int_env(env_map, "PP_STRUCTURE_MAX_CONCURRENCY", 2, max_val=32)
+        fallback_warning: Optional[str] = None
+    elif wants_gpu and not cuda_available:
+        effective_device = "cpu"
+        paddle_device = "cpu"
+        resolved_gpu_name = None
+        recommended_batch_size = 2
+        max_concurrency = 1
+        fallback_warning = (
+            f"PP_STRUCTURE_DEVICE='{safe_requested}' requested GPU acceleration, "
+            "but CUDA is unavailable; falling back to CPU."
+        )
+        logging.warning("%s", fallback_warning)
+    else:
+        effective_device = "cpu"
+        paddle_device = "cpu"
+        resolved_gpu_name = (gpu_name or "CUDA GPU") if cuda_available else None
+        recommended_batch_size = _parse_int_env(env_map, "PP_STRUCTURE_RECOMMENDED_BATCH_SIZE", 2)
+        max_concurrency = _parse_int_env(env_map, "PP_STRUCTURE_MAX_CONCURRENCY", 1, max_val=32)
+        fallback_warning = None
+
+    return {
+        "device": effective_device,
+        "paddleDevice": paddle_device,
+        "requestedDevice": safe_requested,
+        "gpuAvailable": cuda_available,
+        "gpuName": resolved_gpu_name,
+        "recommendedBatchSize": recommended_batch_size,
+        "maxConcurrency": max_concurrency,
+        "fallbackWarning": fallback_warning,
+    }
+
+
+def build_health_payload(
+    env: Optional[Mapping[str, str]] = None,
+    paddle_module: Any = None,
+    pipeline_loaded: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """Builds the /health JSON telemetry payload without leaking authentication tokens."""
+    telemetry = detect_runtime_device(env=env, paddle_module=paddle_module)
+    auth_required = get_configured_auth_token(env=env) is not None
+    loaded = (_pipeline_instance is not None) if pipeline_loaded is None else bool(pipeline_loaded)
+    return {
+        "ok": True,
+        "status": "ready",
+        "ready": True,
+        "pipelineLoaded": loaded,
+        "service": SERVICE_NAME,
+        "version": SERVICE_VERSION,
+        "serviceVersion": SERVICE_VERSION,
+        "device": telemetry["device"],
+        "requestedDevice": telemetry["requestedDevice"],
+        "gpuAvailable": telemetry["gpuAvailable"],
+        "gpuName": telemetry["gpuName"],
+        "recommendedBatchSize": telemetry["recommendedBatchSize"],
+        "maxConcurrency": telemetry["maxConcurrency"],
+        "authRequired": auth_required,
+        "fallbackWarning": telemetry["fallbackWarning"],
+        "provenance": PROVENANCE_TAG,
+        "capabilities": {
+            "layout": True,
+            "tableMarkdown": True,
+            "formulaLatex": True,
+            "figureCrop": True,
+            "page1CoverFilter": True,
+        },
+    }
+
+
+def _init_pp_structure_pipeline(pp_cls: Any, target_device: str, use_chart_recognition: bool) -> Any:
+    try:
+        return pp_cls(
+            device=target_device,
+            use_doc_orientation_classify=True,
+            use_doc_unwarping=False,
+            use_textline_orientation=True,
+            use_table_recognition=True,
+            use_formula_recognition=True,
+            use_chart_recognition=use_chart_recognition,
+        )
+    except TypeError:
+        return pp_cls(device=target_device)
+
+
 def _get_pipeline() -> Any:
     global _pipeline_instance, _pipeline_error
     if _pipeline_instance is not None:
@@ -574,20 +784,29 @@ def _get_pipeline() -> Any:
             return _pipeline_instance
         from paddleocr import PPStructureV3  # type: ignore[import-not-found]
 
-        device = os.getenv("PP_STRUCTURE_DEVICE", "cpu").strip() or "cpu"
+        runtime_info = detect_runtime_device()
+        target_device = runtime_info["paddleDevice"]
         use_chart_recognition = _parse_bool_env("PP_STRUCTURE_USE_CHART_RECOGNITION", False)
         try:
-            _pipeline_instance = PPStructureV3(
-                device=device,
-                use_doc_orientation_classify=True,
-                use_doc_unwarping=False,
-                use_textline_orientation=True,
-                use_table_recognition=True,
-                use_formula_recognition=True,
-                use_chart_recognition=use_chart_recognition,
+            _pipeline_instance = _init_pp_structure_pipeline(
+                PPStructureV3,
+                target_device,
+                use_chart_recognition,
             )
-        except TypeError:
-            _pipeline_instance = PPStructureV3(device=device)
+        except Exception as exc:
+            if target_device != "cpu":
+                logging.warning(
+                    "PPStructureV3 initialization failed on %s (%s); falling back to CPU.",
+                    target_device,
+                    exc.__class__.__name__,
+                )
+                _pipeline_instance = _init_pp_structure_pipeline(
+                    PPStructureV3,
+                    "cpu",
+                    use_chart_recognition,
+                )
+            else:
+                raise
         _pipeline_error = None
         return _pipeline_instance
 
@@ -900,27 +1119,23 @@ def create_app() -> Any:
 
     fastapi_app = FastAPI(title="FieldNotes PP-StructureV3 Service", version=SERVICE_VERSION)
 
+    def _enforce_request_auth(request: Request) -> None:
+        expected_token = get_configured_auth_token()
+        auth_header = request.headers.get("authorization")
+        if not verify_bearer_token(auth_header, expected_token):
+            raise HTTPException(
+                status_code=401,
+                detail=UNAUTHORIZED_DETAIL,
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
     @fastapi_app.get("/health")
-    async def health() -> Dict[str, Any]:
-        return {
-            "ok": True,
-            "status": "ready",
-            "ready": True,
-            "pipelineLoaded": _pipeline_instance is not None,
-            "service": SERVICE_NAME,
-            "version": SERVICE_VERSION,
-            "device": os.getenv("PP_STRUCTURE_DEVICE", "cpu"),
-            "provenance": PROVENANCE_TAG,
-            "capabilities": {
-                "layout": True,
-                "tableMarkdown": True,
-                "formulaLatex": True,
-                "figureCrop": True,
-                "page1CoverFilter": True,
-            },
-        }
+    async def health(request: Request) -> Dict[str, Any]:
+        _enforce_request_auth(request)
+        return build_health_payload()
 
     async def _handle_parse_request(request: Request) -> Dict[str, Any]:
+        _enforce_request_auth(request)
         content_type = (request.headers.get("content-type") or "").lower()
         raw_bytes: bytes
         file_type: Optional[int] = None

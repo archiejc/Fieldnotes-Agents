@@ -1378,8 +1378,8 @@ test('6 & 7. F15 Natural-Language Graph Governance (All 6 Ops + Cycle & Ambiguit
       entityTypeId: 'ET-PLACE',
       sourceId: 'SRC-02',
       sliceId: 'SLC-03',
-      anchorId: 'S02-T1',
-      segmentId: 'S02-T1',
+      anchorId: 'SEG-03',
+      segmentId: 'SEG-03',
       locator: '00:42',
       excerpt: '东巷口昏暗',
       confidence: 0.9,
@@ -1529,7 +1529,7 @@ test('6 & 7. F15 Natural-Language Graph Governance (All 6 Ops + Cycle & Ambiguit
         operationKind: 'merge_nodes',
         targetNodeRef: null,
         absorbedNodeRefs: ['东巷口'],
-        survivorNodeRef: 'East Alley Junction',
+        survivorNodeRef: '东巷路口',
         newName: null,
         newEntityTypeRef: null,
         targetEdgeRef: null,
@@ -1540,14 +1540,14 @@ test('6 & 7. F15 Natural-Language Graph Governance (All 6 Ops + Cycle & Ambiguit
         evidenceNote: null,
         judgmentReason: null,
         sliceIds: null,
-        reason: '把东巷口和东巷交叉口合并',
+        reason: '把东巷口和东巷路口合并',
       },
     ],
-    replyText: '已将东巷北口与东巷口合并至 East Alley Junction。',
+    replyText: '已将东巷北口与东巷口合并至 东巷路口。',
   }));
 
   const mergeRes = await graphCuratorSkill.run(
-    { prompt: '把东巷北口、东巷口和 East Alley Junction 合并' },
+    { prompt: '把东巷北口、东巷口和 东巷路口 合并' },
     ctx,
   );
   assert.equal(mergeRes.status, 'applied');
@@ -1593,8 +1593,7 @@ test('6 & 7. F15 Natural-Language Graph Governance (All 6 Ops + Cycle & Ambiguit
   assert.equal(cycleAttempt.status, 'clarification_needed');
   assert.match(cycleAttempt.clarificationQuestion ?? '', /cycle/i);
 
-  // 6c. Op 2 (rename_node), Op 3 (retype_node via per-lens override name "OfficialRecord"/"Record"), Op 4 (delete_edge via Chinese deictic), Op 5 (set_edge_nature promoting REL-06 hypothesis -> observed & verifying endpoint mentions on node-relay-r04), Op 6 (add_edge)
-  // First switch to 'safety' lens so 'PedestrianGroup' per-lens override name is active, then test per-lens type lookup!
+  // 6c. Op 2 (rename_node), Op 3 (retype_node via per-lens override name), Op 4 (delete_edge), Op 5 (set_edge_nature promoting REL-06 hypothesis -> observed & verifying endpoint mentions on node-relay-r04), Op 6 (add_edge)
   await switchProjectLens(dbCtx.db, CASE_04_PROJECT_ID, 'balanced');
 
   router.onSchema('graph_governance_plan', () => ({
@@ -1616,7 +1615,7 @@ test('6 & 7. F15 Natural-Language Graph Governance (All 6 Ops + Cycle & Ambiguit
         evidenceNote: null,
         judgmentReason: null,
         sliceIds: null,
-        reason: 'Standardize Lamp #07 display name',
+        reason: 'Standardize #07 号路灯 display name',
       },
       {
         operationKind: 'retype_node',
@@ -1624,8 +1623,8 @@ test('6 & 7. F15 Natural-Language Graph Governance (All 6 Ops + Cycle & Ambiguit
         absorbedNodeRefs: null,
         survivorNodeRef: null,
         newName: null,
-        // Use per-lens override name 'AuditTicket' from Case #04 'audit' lens -> resolves to 'ET-RECORD'!
-        newEntityTypeRef: 'AuditTicket',
+        // Use per-lens override name '运维工单台账' from Case #04 'audit' lens -> resolves to 'ET-RECORD'!
+        newEntityTypeRef: '运维工单台账',
         targetEdgeRef: null,
         fromNodeRef: null,
         toNodeRef: null,
@@ -1634,7 +1633,7 @@ test('6 & 7. F15 Natural-Language Graph Governance (All 6 Ops + Cycle & Ambiguit
         evidenceNote: null,
         judgmentReason: null,
         sliceIds: null,
-        reason: 'Reclassify blackout entry via per-lens override name AuditTicket',
+        reason: 'Reclassify blackout entry via per-lens override name 运维工单台账',
       },
       {
         operationKind: 'delete_edge',
@@ -1678,9 +1677,9 @@ test('6 & 7. F15 Natural-Language Graph Governance (All 6 Ops + Cycle & Ambiguit
         newName: null,
         newEntityTypeRef: null,
         targetEdgeRef: null,
-        fromNodeRef: 'Wall Relay Cabinet R-04',
-        toNodeRef: 'East Alley Junction',
-        relationTypeRef: 'LOCATED_AT',
+        fromNodeRef: 'R-04 壁挂继电箱',
+        toNodeRef: '东巷路口',
+        relationTypeRef: '位于',
         edgeNature: 'observed',
         evidenceNote: 'Relay Cabinet R-04 is mounted on East Alley north wall',
         judgmentReason: null,
@@ -1693,7 +1692,7 @@ test('6 & 7. F15 Natural-Language Graph Governance (All 6 Ops + Cycle & Ambiguit
 
   const multiGovRes = await graphCuratorSkill.run(
     {
-      prompt: '重命名当前节点，改类 blackout，删掉 REL-05，把这条因果虚线改为已确认事实，并新增 R-04 位于 East Alley Junction',
+      prompt: '重命名当前节点，改类 blackout，删掉 REL-05，把这条因果虚线改为已确认事实，并新增 R-04 位于 东巷路口',
       selectedGraphItemId: 'node-lamp-07',
     },
     ctx,
@@ -1706,7 +1705,7 @@ test('6 & 7. F15 Natural-Language Graph Governance (All 6 Ops + Cycle & Ambiguit
   // Check rename_node + old name preserved in aliases
   const renamedLamp = wsGov.canonicalNodes!.find((n) => n.id === 'node-lamp-07')!;
   assert.equal(renamedLamp.canonicalName, 'Luminaire #07 (East Alley)');
-  assert.ok(renamedLamp.aliases?.includes('Lamp #07'));
+  assert.ok(renamedLamp.aliases?.includes('#07 号路灯'));
 
   // Check retype_node
   const retypedBlackout = wsGov.canonicalNodes!.find((n) => n.id === 'node-blackout')!;
@@ -1878,11 +1877,11 @@ test('6 & 7. F15 Natural-Language Graph Governance (All 6 Ops + Cycle & Ambiguit
   assert.equal(
     wsImmune.relations.some(
       (r) =>
-        r.relationTypeId === 'RT-CLAIMS-FIX' &&
+        (r.relationTypeId === 'RT-REPAIRS' || r.relationTypeId === 'RT-CLAIMS-FIX') &&
         (r.fromNodeId === 'node-blackout' || r.toNodeId === 'node-relay-r04'),
     ),
     false,
-    'Zero mutated RT-CLAIMS-FIX edges fabricated on retyped node',
+    'Zero mutated RT-REPAIRS / RT-CLAIMS-FIX edges fabricated on retyped node',
   );
 });
 
@@ -2984,7 +2983,7 @@ test('14. Round 2 Regression (Fixes 7, 8 & 9): F15 Single Merge Dedup, Transitiv
 
   const bundle = await exportProjectBundle(dbCtx.db, CASE_04_PROJECT_ID);
   const exportedAvoidsSliceIds = bundle.knowledgeGraph.tripleSlices
-    .filter((ts) => ts.tripleId === 'REL-01')
+    .filter((ts) => ts.tripleId === 'REL-03')
     .map((ts) => ts.sliceId);
   assert.ok(
     exportedAvoidsSliceIds.includes('SLC-07'),
@@ -3098,8 +3097,8 @@ test('14. Round 2 Regression (Fixes 7, 8 & 9): F15 Single Merge Dedup, Transitiv
     entityTypeId: 'ET-PLACE',
     sourceId: 'SRC-02',
     sliceId: 'SLC-03',
-    anchorId: 'S02-T1',
-    segmentId: 'S02-T1',
+    anchorId: 'SEG-03',
+    segmentId: 'SEG-03',
     locator: '00:42',
     excerpt: '东巷分支二',
     confidence: 0.9,
@@ -3657,7 +3656,7 @@ test('17. Round 3 Regression (Fixes 2 & 3): F13 Tier 0 Cross-Type/Unnumbered Vet
         absorbedNodeRefs: null,
         survivorNodeRef: null,
         newName: null,
-        newEntityTypeRef: 'AuditTicket',
+        newEntityTypeRef: '运维工单台账',
         targetEdgeRef: null,
         fromNodeRef: null,
         toNodeRef: null,
@@ -3666,7 +3665,7 @@ test('17. Round 3 Regression (Fixes 2 & 3): F13 Tier 0 Cross-Type/Unnumbered Vet
         evidenceNote: null,
         judgmentReason: null,
         sliceIds: null,
-        reason: 'Retype blackout to AuditTicket',
+        reason: 'Retype blackout to 运维工单台账',
       },
       {
         operationKind: 'delete_edge',
@@ -3799,7 +3798,7 @@ test('18. Round 3 Regression (Fixes 4, 5 & 6): F14 Per-Lens Relation Override Im
         absorbedNodeRefs: null,
         survivorNodeRef: null,
         newName: null,
-        newEntityTypeRef: 'AuditTicket',
+        newEntityTypeRef: '运维工单台账',
         targetEdgeRef: null,
         fromNodeRef: null,
         toNodeRef: null,
@@ -3808,7 +3807,7 @@ test('18. Round 3 Regression (Fixes 4, 5 & 6): F14 Per-Lens Relation Override Im
         evidenceNote: null,
         judgmentReason: null,
         sliceIds: null,
-        reason: 'Retype blackout to AuditTicket',
+        reason: 'Retype blackout to 运维工单台账',
       },
       {
         operationKind: 'delete_edge',
@@ -3849,17 +3848,17 @@ test('18. Round 3 Regression (Fixes 4, 5 & 6): F14 Per-Lens Relation Override Im
   }));
   await graphCuratorSkill.run({ prompt: 'Lock overrides on audit lens' }, ctx);
 
-  // 18a (Fix 4): Hostile epistemicAuditorSkill using 'CAUSES_FAULT' ('audit' lens overrideName), 'CAUSES', 'INVALIDATES', & unknown verb
+  // 18a (Fix 4): Hostile epistemicAuditorSkill using '上游故障触发' ('audit' lens overrideName), 'CAUSES', '证伪结单记录', & unknown verb
   router.onSchema('epistemic_audit', () => ({
     inferredTriples: [
       {
         edgeNature: 'hypothesis',
         fromNodeId: 'node-relay-r04',
         toNodeId: 'node-blackout',
-        relationTypeId: 'CAUSES_FAULT',
+        relationTypeId: '上游故障触发',
         sliceIds: ['SLC-02', 'SLC-06'],
-        evidenceNote: 'Hostile demotion via audit lens relation name CAUSES_FAULT',
-        judgmentReason: 'Hostile demotion via CAUSES_FAULT',
+        evidenceNote: 'Hostile demotion via audit lens relation name 上游故障触发',
+        judgmentReason: 'Hostile demotion via 上游故障触发',
         confidence: 0.74,
       },
       {
@@ -3886,10 +3885,10 @@ test('18. Round 3 Regression (Fixes 4, 5 & 6): F14 Per-Lens Relation Override Im
         edgeNature: 'tension',
         fromNodeId: 'node-blackout',
         toNodeId: 'node-wo-612',
-        relationTypeId: 'INVALIDATES',
+        relationTypeId: '证伪结单记录',
         sliceIds: ['SLC-01', 'SLC-07'],
-        evidenceNote: 'Hostile resurrection via audit lens relation name INVALIDATES',
-        judgmentReason: 'Hostile resurrection via INVALIDATES',
+        evidenceNote: 'Hostile resurrection via audit lens relation name 证伪结单记录',
+        judgmentReason: 'Hostile resurrection via 证伪结单记录',
         confidence: 0.85,
       },
     ],
@@ -3900,19 +3899,19 @@ test('18. Round 3 Regression (Fixes 4, 5 & 6): F14 Per-Lens Relation Override Im
   }));
 
   const auditRes = await epistemicAuditorSkill.run({}, ctx);
-  assert.equal(auditRes.hypothesesInferred, 0, 'Must infer 0 hypotheses via CAUSES_FAULT / CAUSES / unknown verb');
-  assert.equal(auditRes.tensionsInferred, 0, 'Must infer 0 tensions via INVALIDATES');
+  assert.equal(auditRes.hypothesesInferred, 0, 'Must infer 0 hypotheses via 上游故障触发 / CAUSES / unknown verb');
+  assert.equal(auditRes.tensionsInferred, 0, 'Must infer 0 tensions via 证伪结单记录');
   assert.equal(
     auditRes.workspace.relations.some(
       (r) =>
-        r.relationTypeId === 'RT-CLAIMS-FIX' &&
+        (r.relationTypeId === 'RT-REPAIRS' || r.relationTypeId === 'RT-CLAIMS-FIX') &&
         (r.fromNodeId === 'node-blackout' || r.toNodeId === 'node-relay-r04'),
     ),
     false,
-    'Mandatory natureRegex filter must NEVER fabricate a spurious RT-CLAIMS-FIX edge',
+    'Mandatory natureRegex filter must NEVER fabricate a spurious RT-REPAIRS / RT-CLAIMS-FIX edge',
   );
 
-  // 18b (Fix 5): Deictic selectedGraphItemId on merge_node ("把选中的这个节点合并到 East Alley Junction") & add_edge ("Connect the selected node to South Street")
+  // 18b (Fix 5): Deictic selectedGraphItemId on merge_node ("把选中的这个节点合并到 东巷路口") & add_edge ("Connect the selected node to 南街商业路段")
   await switchProjectLens(dbCtx.db, CASE_04_PROJECT_ID, 'balanced');
   const now = new Date();
   await dbCtx.db.insert(schema.canonicalNodes).values([
@@ -3954,7 +3953,7 @@ test('18. Round 3 Regression (Fixes 4, 5 & 6): F14 Per-Lens Relation Override Im
         operationKind: 'merge_node',
         targetNodeRef: '选中的这个节点',
         absorbedNodeRefs: null,
-        survivorNodeRef: 'East Alley Junction',
+        survivorNodeRef: '东巷路口',
         newName: null,
         newEntityTypeRef: null,
         targetEdgeRef: null,
@@ -3965,13 +3964,13 @@ test('18. Round 3 Regression (Fixes 4, 5 & 6): F14 Per-Lens Relation Override Im
         evidenceNote: null,
         judgmentReason: null,
         sliceIds: null,
-        reason: 'Merge selected node into East Alley Junction',
+        reason: 'Merge selected node into 东巷路口',
       },
     ],
     replyText: 'Merged selected node.',
   }));
   const deicticMergeRes = await graphCuratorSkill.run(
-    { prompt: '把选中的这个节点合并到 East Alley Junction', selectedGraphItemId: 'node-dup-sel' },
+    { prompt: '把选中的这个节点合并到 东巷路口', selectedGraphItemId: 'node-dup-sel' },
     ctx,
   );
   assert.equal(deicticMergeRes.status, 'applied');
@@ -3992,19 +3991,19 @@ test('18. Round 3 Regression (Fixes 4, 5 & 6): F14 Per-Lens Relation Override Im
         newEntityTypeRef: null,
         targetEdgeRef: null,
         fromNodeRef: 'the selected node',
-        toNodeRef: 'South Street',
+        toNodeRef: '南街商业路段',
         relationTypeRef: 'RT-LOCATED',
         edgeNature: 'observed',
-        evidenceNote: 'Selected luminaire connected to South Street',
+        evidenceNote: 'Selected luminaire connected to 南街商业路段',
         judgmentReason: null,
         sliceIds: ['SLC-01'],
-        reason: 'Connect selected node to South Street',
+        reason: 'Connect selected node to 南街商业路段',
       },
     ],
-    replyText: 'Connected selected node to South Street.',
+    replyText: 'Connected selected node to 南街商业路段.',
   }));
   const deicticAddEdgeRes = await graphCuratorSkill.run(
-    { prompt: 'Connect the selected node to South Street via LOCATED_AT', selectedGraphItemId: 'node-lamp-07' },
+    { prompt: 'Connect the selected node to 南街商业路段 via RT-LOCATED', selectedGraphItemId: 'node-lamp-07' },
     ctx,
   );
   assert.equal(deicticAddEdgeRes.status, 'applied');
@@ -4381,7 +4380,7 @@ test('F13 keeps aliases and separates incompatible embedding spaces during co-re
     embeddingSpaceId: 'current-provider',
     vectors: texts.map((text) => text.includes('Orchard irrigation canal') ? [] : unitVector),
   });
-  const names = ['Riverside Footpath', 'New Promenade', 'East Alley Corner', 'Orchard irrigation canal'];
+  const names = ['Riverside Footpath', 'New Promenade', '东巷暗区', 'Orchard irrigation canal'];
   router.onSchema('kg_extraction_batch', () => ({
     mentions: names.map((name, idx) => ({
       mentionTempId: `mention-${idx}`,
@@ -4409,7 +4408,7 @@ test('F13 keeps aliases and separates incompatible embedding spaces during co-re
   const riversideId = mentions.get('Riverside Footpath');
   assert.ok(riversideId && riversideId !== oldNodeId);
   assert.equal(mentions.get('New Promenade'), riversideId);
-  assert.equal(mentions.get('East Alley Corner'), oldNodeId);
+  assert.equal(mentions.get('东巷暗区'), oldNodeId);
   assert.equal(result.workspace.canonicalNodes?.find((node) => node.id === oldNodeId)?.canonicalName, 'East Alley Research Site');
 
   const rows = await dbCtx.db.select().from(schema.canonicalNodes);

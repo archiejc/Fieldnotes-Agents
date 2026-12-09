@@ -128,8 +128,61 @@ export interface CliHarnessStatus {
   eligibleSlots: ReadonlyArray<TaskModelSlot>;
 }
 
+export type ParserAcceleratorMode =
+  | 'auto'
+  | 'pp_structure_gpu'
+  | 'pp_structure_remote'
+  | 'local_vlm'
+  | 'host_cli_vision'
+  | 'pp_structure_cpu'
+  | 'builtin';
+
+export interface ParserServiceChannels {
+  ppStructure?: {
+    configured: boolean;
+    healthy: boolean;
+    reachable: boolean;
+    endpoint: string | null;
+    isRemote: boolean;
+    device: 'gpu' | 'cpu';
+    gpuAvailable: boolean;
+    gpuName: string | null;
+    recommendedBatchSize: number;
+    maxConcurrency: number;
+    authRequired: boolean;
+    statusText: string;
+  };
+  localVlm?: {
+    configured: boolean;
+    healthy: boolean;
+    reachable: boolean;
+    endpoint: string | null;
+    model: string | null;
+    availableModels?: string[];
+    statusText: string;
+  };
+  hostCliVision?: {
+    ready: boolean;
+    selectedHarness: CliHarnessId | null;
+    protocol: string | null;
+    rasterizerBackend: string;
+    availableHarnesses: CliHarnessId[];
+    statusText: string;
+  };
+  builtin?: {
+    ready: true;
+    statusText: string;
+  };
+}
+
 export interface ParserServiceStatus {
-  mode: 'pp_structure_v3_docker' | 'builtin_local';
+  mode:
+    | 'pp_structure_v3_docker'
+    | 'pp_structure_v3_gpu'
+    | 'pp_structure_v3_remote'
+    | 'local_vlm_openai'
+    | 'host_cli_vision'
+    | 'builtin_local';
   endpoint: string | null;
   healthy: boolean;
   reachable: boolean;
@@ -142,6 +195,15 @@ export interface ParserServiceStatus {
     page1CoverFilter: boolean;
   };
   statusText: string;
+  requestedAccelerator?: ParserAcceleratorMode;
+  activeAccelerator?: Exclude<ParserAcceleratorMode, 'auto'>;
+  device?: 'gpu' | 'cpu' | 'vlm' | 'cli_vision' | 'builtin';
+  gpuAvailable?: boolean;
+  gpuName?: string | null;
+  recommendedBatchSize?: number;
+  maxConcurrency?: number;
+  authRequired?: boolean;
+  channels?: ParserServiceChannels;
 }
 
 export interface ProviderExtraConfigJson {
@@ -257,7 +319,21 @@ export interface AnchorStructuredPayloadJson {
   cropUri?: string;
   scene?: 'alley-approach' | 'pedestrian-detour' | string;
   acousticEvent?: string;
-  parserProvenance?: 'pp_structure_v3_docker' | 'builtin_local' | 'hybrid_vlm' | string;
+  parserProvenance?:
+    | 'pp_structure_v3_docker'
+    | 'pp_structure_v3_gpu'
+    | 'pp_structure_v3_remote'
+    | 'local_vlm_openai'
+    | 'host_cli_vision'
+    | 'builtin_local'
+    | 'hybrid_vlm'
+    | string;
+  parserMode?: string;
+  accelerator?: string;
+  elapsedMs?: number;
+  fallbackUsed?: boolean;
+  fallbackReason?: string | null;
+  attemptedChain?: string[];
   [key: string]: unknown;
 }
 
@@ -403,6 +479,13 @@ export interface HealthResponse {
   blobMode: 'local' | 's3';
   activeProjectId: string;
   modelConfigured: boolean;
+  parserAccelerator?: {
+    requestedMode: ParserAcceleratorMode;
+    ppStructureConfigured: boolean;
+    ppStructureEndpoint: string | null;
+    localVlmConfigured: boolean;
+    visionCliHint: string | null;
+  };
 }
 
 export interface BootstrapResponse {

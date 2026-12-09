@@ -161,7 +161,7 @@ test('1. PGlite + pgvector boot, exact 19 tables, idempotent BOOTSTRAP_SQL, pers
   // Seed Case #04 and run pgvector cosineDistance similarity search over data_slices
   await seedCase04IfEmpty(ctx.db);
   const queryVec = computeDeterministicTextEmbedding768(
-    'Standing next to Wall Relay Cabinet R-04 dusk timer clicking every ten seconds failing to latch',
+    '靠近墙侧 R-04 壁挂继电箱能听到规律的咔嗒声 每十秒一次 光控触点反复尝试吸合但始终失败',
   );
   const distExpr = cosineDistance(schema.dataSlices.embedding, queryVec);
   const rankedSlices = await ctx.db
@@ -412,17 +412,17 @@ test('4. Case #04 idempotent seeding, 100% parity with createInitialStudioState(
   ]);
 
   assert.equal(allSources.length, 7);
-  assert.equal(allAnchors.length, 17);
+  assert.equal(allAnchors.length, 18);
   assert.equal(allThemes.length, 3);
   assert.equal(allSlices.length, 14);
   assert.equal(allEntities.length, 5);
-  assert.equal(allRelations.length, 6);
+  assert.equal(allRelations.length, 7);
   assert.equal(allLenses.length, 3);
-  assert.equal(allMemberships.length, 25);
+  assert.equal(allMemberships.length, 29);
   assert.equal(allNodes.length, 7);
   assert.equal(allMentions.length, 17);
   assert.equal(allTriples.length, 8);
-  assert.equal(allTripleSlices.length, 18);
+  assert.equal(allTripleSlices.length, 21);
   assert.equal(allArtifacts.length, 1);
   assert.equal(allMessages.length, 1);
 
@@ -435,7 +435,7 @@ test('4. Case #04 idempotent seeding, 100% parity with createInitialStudioState(
   assert.equal(hydrated.ontologyColdStart, false);
   assert.equal(hydrated.selectedGraphItemId, 'REL-05');
   assert.deepEqual(hydrated.sources, reference.sources);
-  assert.equal(hydrated.sources[4]?.keyframes?.length, 2);
+  assert.equal(hydrated.sources[4]?.keyframes?.length, 3);
   assert.equal(hydrated.sources[4]?.segments?.length, 2);
   assert.deepEqual(hydrated.slices, reference.slices);
   assert.deepEqual(hydrated.projectThemes, reference.projectThemes);
@@ -443,15 +443,32 @@ test('4. Case #04 idempotent seeding, 100% parity with createInitialStudioState(
   assert.deepEqual(hydrated.entityTypes, reference.entityTypes);
   assert.deepEqual(hydrated.relationTypes, reference.relationTypes);
   assert.deepEqual(hydrated.canonicalNodes, reference.canonicalNodes);
-  assert.deepEqual(hydrated.mentions, reference.mentions);
+  const stripHydratedMentionAnchor = (
+    items: typeof hydrated.mentions,
+    expected: typeof reference.mentions,
+  ) => {
+    assert.equal(items.length, expected.length);
+    return items.map((m, i) => {
+      const ref = expected[i]!;
+      if (ref.anchorId === undefined) {
+        assert.equal(m.anchorId, ref.segmentId ?? ref.regionId ?? undefined);
+        const { anchorId: _omit, ...rest } = m;
+        return rest;
+      }
+      return m;
+    });
+  };
+  const normalizedHydratedMentions = stripHydratedMentionAnchor(hydrated.mentions, reference.mentions);
+  assert.deepEqual(normalizedHydratedMentions, reference.mentions);
   assert.deepEqual(hydrated.relations, reference.relations);
   assert.deepEqual(hydrated.agentMessages, reference.agentMessages);
 
   // Verify exact FIXED_COORDS & edgeNature on derived KG
-  const hydratedFullKg = deriveKnowledgeGraph(hydrated, true);
+  const hydratedForKgParity = { ...hydrated, mentions: normalizedHydratedMentions };
+  const hydratedFullKg = deriveKnowledgeGraph(hydratedForKgParity, true);
   const refFullKg = deriveKnowledgeGraph(reference, true);
   assert.deepEqual(hydratedFullKg, refFullKg);
-  assert.deepEqual(deriveKnowledgeGraph(hydrated, false), deriveKnowledgeGraph(reference, false));
+  assert.deepEqual(deriveKnowledgeGraph(hydratedForKgParity, false), deriveKnowledgeGraph(reference, false));
 
   for (const expectedNode of CASE_04_INITIAL_NODES) {
     const kgNode = hydratedFullKg.nodes.find((n) => n.id === expectedNode.id);
@@ -474,7 +491,7 @@ test('4. Case #04 idempotent seeding, 100% parity with createInitialStudioState(
 
   const timelineArtifact = generateArtifactFromKG(hydrated, 'timeline');
   assert.equal(timelineArtifact.kind, 'timeline');
-  assert.equal(timelineArtifact.title, 'Verified Evidence Timeline');
+  assert.equal(timelineArtifact.title, '已核验证据时间线');
 
   // Verify computeSliceDistribution with hydrated projectThemes
   const themeDist = computeSliceDistribution({
@@ -487,7 +504,7 @@ test('4. Case #04 idempotent seeding, 100% parity with createInitialStudioState(
   assert.equal(themeDist.items.length, 3);
   assert.equal(
     themeDist.items.find((i) => i.id === 'contradiction')?.takeaway,
-    'June 12 fix claim vs. June 16–18 night outage',
+    '工单 #WO-612 记录 6 月 12 日已修复结单；6 月 16–18 日现场实测仍持续漆黑。',
   );
 
   // Verify staged preset ingestion: PRESET-IMG-RELAY & PRESET-PDF-SENSOR
@@ -516,8 +533,14 @@ test('4. Case #04 idempotent seeding, 100% parity with createInitialStudioState(
   clientWithPresets = addPresetSource(clientWithPresets, 'PRESET-PDF-SENSOR');
   assert.deepEqual(sensorIngest.workspace.sources, clientWithPresets.sources);
   assert.deepEqual(sensorIngest.workspace.slices, clientWithPresets.slices);
-  assert.deepEqual(sensorIngest.workspace.mentions, clientWithPresets.mentions);
-  assert.deepEqual(sensorIngest.workspace.relations, clientWithPresets.relations);
+  assert.deepEqual(
+    stripHydratedMentionAnchor(sensorIngest.workspace.mentions, clientWithPresets.mentions),
+    clientWithPresets.mentions,
+  );
+  assert.deepEqual(
+    sensorIngest.workspace.relations,
+    clientWithPresets.relations.map((r) => ({ ...r, edgeNature: r.edgeNature ?? 'observed' })),
+  );
 });
 
 test('5. <10ms zero-LLM switchProjectLens across balanced, safety, and audit with exact override parity', async (t) => {
@@ -609,13 +632,13 @@ test('6. Multi-project isolation, blank project cold-start, JSON export bundle, 
   assert.equal(roundTripped.formatVersion, 'fieldnotes-project-export-v1');
   assert.equal(roundTripped.project.id, CASE_04_PROJECT_ID);
   assert.equal(roundTripped.sources.length, 5); // Staged presets excluded
-  assert.equal(roundTripped.sourceAnchors.length, 14);
+  assert.equal(roundTripped.sourceAnchors.length, 15);
   assert.equal(roundTripped.slices.length, 11);
   assert.equal(roundTripped.themes.length, 3);
   assert.equal(roundTripped.ontologyPool.entityTypes.length, 5);
-  assert.equal(roundTripped.ontologyPool.relationTypes.length, 6);
+  assert.equal(roundTripped.ontologyPool.relationTypes.length, 7);
   assert.equal(roundTripped.ontologyPool.lenses.length, 3);
-  assert.equal(roundTripped.ontologyPool.memberships.length, 25);
+  assert.equal(roundTripped.ontologyPool.memberships.length, 29);
   assert.equal(roundTripped.knowledgeGraph.canonicalNodes.length, 7);
   assert.equal(roundTripped.knowledgeGraph.mentions.length, 14);
   assert.equal(roundTripped.knowledgeGraph.relations.length, 6);
@@ -710,7 +733,7 @@ test('7. Deterministic 7-step user_graph_overrides: transitive & cyclic merges, 
   });
   await seedCase04IfEmpty(ctx.db);
 
-  // The photo preset contributes a higher-confidence duplicate of REL-06.
+  // The photo preset contributes REL-07 (node-relay-r04 RT-LOCATED node-east-alley), distinct from REL-06 (RT-CAUSES).
   const { workspace: afterPreset } = await ingestCase04Preset(ctx.db, CASE_04_PROJECT_ID, 'PRESET-IMG-RELAY');
   assert.ok(afterPreset.relations.some((r) => r.id === 'REL-07'));
 
@@ -728,9 +751,9 @@ test('7. Deterministic 7-step user_graph_overrides: transitive & cyclic merges, 
   assert.equal(rel06AfterPromote.edgeNature, 'observed');
   assert.equal(rel06AfterPromote.status, 'verified');
   assert.equal(rel06AfterPromote.trustTier, 'routine');
-  assert.deepEqual(new Set(rel06AfterPromote.sliceIds), new Set(['SLC-02', 'SLC-06', 'SLC-13']));
-  assert.deepEqual(new Set(rel06AfterPromote.sourceIds), new Set(['SRC-01', 'SRC-03', 'SRC-06']));
-  assert.equal(ws.relations.some((r) => r.id === 'REL-07'), false);
+  assert.deepEqual(new Set(rel06AfterPromote.sliceIds), new Set(['SLC-02', 'SLC-06']));
+  assert.deepEqual(new Set(rel06AfterPromote.sourceIds), new Set(['SRC-01', 'SRC-03']));
+  assert.equal(ws.relations.some((r) => r.id === 'REL-07'), true);
   // Verified-only KG now includes node-relay-r04 and REL-06!
   const verifiedKg = deriveKnowledgeGraph(ws, false);
   assert.equal(verifiedKg.nodes.some((n) => n.id === 'node-relay-r04'), true);
@@ -791,13 +814,13 @@ test('7. Deterministic 7-step user_graph_overrides: transitive & cyclic merges, 
     overrideKind: 'add_edge',
     targetEdgeId: 'REL-MANUAL-1',
     fromNodeId: 'node-relay-r04',
-    relationTypeId: 'RT-LOCATED',
-    toNodeId: 'node-east-alley',
+    relationTypeId: 'RT-TARGETS',
+    toNodeId: 'node-lamp-07',
     payload: {
       edgeNature: 'observed',
-      evidenceNote: 'Brick corner cabinet at East Alley Junction.',
-      sliceIds: ['SLC-08'],
-      sourceIds: ['SRC-04'],
+      evidenceNote: 'Branch #4 terminal strip directly supplies Lamp #07.',
+      sliceIds: ['SLC-13'],
+      sourceIds: ['SRC-06'],
     },
   });
   await recordUserGraphOverride(ctx.db, {
@@ -1414,7 +1437,7 @@ test('10. Round 2 Regression: apiTypes.ts 5-kind ArtifactKind + core DTO re-expo
 
   // Verify applyCurateFilters matches projectThemes by id as well as slug (both seed & dynamic themes)
   const byThemeId = applyCurateFilters(createInitialStudioState(), {
-    themeFilter: 'case04-theme-contradiction',
+    themeFilter: 'theme-contradiction',
   });
   assert.equal(byThemeId.activeThemeSlug, 'contradiction');
   assert.equal(byThemeId.activeSliceTheme, 'contradiction');
@@ -1469,8 +1492,8 @@ test('10. Round 2 Regression: apiTypes.ts 5-kind ArtifactKind + core DTO re-expo
       };
     },
   });
-  assert.equal(capturedLensName, 'Custom Ontology');
-  assert.equal(customNudge?.summary, 'Active lens: Custom Ontology');
+  assert.equal(capturedLensName, '自定义本体');
+  assert.equal(customNudge?.summary, 'Active lens: 自定义本体');
 
   ontoState = removeEntityType(ontoState, ontoState.entityTypes.at(-1)!.id);
   assert.equal(ontoState.activeLensId, 'custom');
@@ -1497,14 +1520,14 @@ test('10. Round 2 Regression: apiTypes.ts 5-kind ArtifactKind + core DTO re-expo
       sl.id === unfocusedSliceId ? { ...sl, focused: false } : sl,
     ),
     mentions: baseForApprove.mentions.map((m) =>
-      m.id === 'M-08'
+      m.id === 'M-14'
         ? { ...m, sliceId: unfocusedSliceId, anchorId: undefined, segmentId: undefined }
         : m,
     ),
   };
   const approvedWithUnfocused = approveGraphLead(stateWithUnfocusedSlice, 'REL-06');
   assert.equal(
-    approvedWithUnfocused.mentions.find((m) => m.id === 'M-08')?.status,
+    approvedWithUnfocused.mentions.find((m) => m.id === 'M-14')?.status,
     'suggested',
   );
 });
@@ -1675,7 +1698,7 @@ test('11. Round 2 Regression: recordUserGraphOverride endpoint snapshotting on d
 
   const switchedFromScalarNull = await switchProjectLens(ctx.db, CASE_04_PROJECT_ID, 'safety');
   assert.equal(switchedFromScalarNull.workspace.activeLens, 'safety');
-  assert.match(switchedFromScalarNull.workspace.notice, /Safety & Perception/);
+  assert.match(switchedFromScalarNull.workspace.notice, /安全与感知视角|Safety & Perception/);
 
   const exportedAfterNull = await exportProjectBundle(ctx.db, CASE_04_PROJECT_ID);
   assert.equal(typeof exportedAfterNull.project.uiState, 'object');

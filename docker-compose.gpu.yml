@@ -1,0 +1,40 @@
+services:
+  pp-structure:
+    build:
+      context: ./services/pp-structure
+      dockerfile: Dockerfile.gpu
+    image: fieldnotes-pp-structure:v3-gpu
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - pp_structure_models:/models
+    environment:
+      PP_STRUCTURE_DEVICE: gpu
+      PP_STRUCTURE_V3_TOKEN: ${PP_STRUCTURE_V3_TOKEN:-}
+      PP_STRUCTURE_RECOMMENDED_BATCH_SIZE: ${PP_STRUCTURE_RECOMMENDED_BATCH_SIZE:-6}
+      PP_STRUCTURE_MAX_CONCURRENCY: ${PP_STRUCTURE_MAX_CONCURRENCY:-2}
+      PADDLEX_HOME: /models/paddlex
+      HOME: /models
+      PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK: "True"
+      PP_STRUCTURE_USE_CHART_RECOGNITION: "false"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "TOK=\"$${PP_STRUCTURE_V3_TOKEN:-$${FIELDNOTES_PP_STRUCTURE_TOKEN:-}}\"; if [ -n \"$$TOK\" ]; then curl -fsS -H \"Authorization: Bearer $$TOK\" http://127.0.0.1:8080/health >/dev/null; else curl -fsS http://127.0.0.1:8080/health >/dev/null; fi",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+volumes:
+  pp_structure_models:
