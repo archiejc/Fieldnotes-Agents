@@ -6,13 +6,12 @@ import {
   Pause,
   Play,
   RefreshCw,
+  Search,
   Volume2,
   X,
 } from 'lucide-react';
 import {
-  SLICE_CONTENT_CATEGORY_ORDER,
   SLICE_FOCUS_THEMES,
-  getSliceContentCategory,
   type DataSlice,
   type ProjectSource,
   type ProjectThemeItem,
@@ -20,6 +19,11 @@ import {
   type SliceFocusThemeId,
   type SourceModality,
 } from '../domain/data';
+import {
+  classifySliceForStage01,
+  computeStage01CategoryCounts,
+  filterStage01Slices,
+} from '../domain/curationHelpers';
 import { computeSliceDistribution } from '../domain/distribution';
 import type { CurateFilterPatch } from '../domain/workspace';
 import { CASE_04_EN_THEMES } from '../domain/case04En';
@@ -31,6 +35,11 @@ import {
   useLocale,
 } from '../domain/i18n';
 import { useMediaSegmentPlayer } from '../hooks/useMediaSegmentPlayer';
+import {
+  AcademicMarkdownTable,
+  FormulaBlock,
+  InlineAcademicText,
+} from './AcademicContent';
 import { PdfAnchorPreview } from './PdfAnchorPreview';
 import { MODALITY_BAR_STYLE, SliceDistributionChart } from './SliceDistributionChart';
 
@@ -54,78 +63,12 @@ export interface SourcesStageProps {
   onToggleSourceInclusion?: (sourceId: string) => void;
 }
 
-function renderMarkdownTablePayload(
-  markdownTable: string,
-  sliceId: string,
-): React.ReactNode {
-  const lines = markdownTable
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0);
-  const hasUnescapedPipe = (line: string) => /(?<!\\)\|/.test(line);
-  const pipeRows = lines.filter(hasUnescapedPipe);
-  if (pipeRows.length < 2) {
-    return (
-      <pre
-        data-testid={`slice-table-${sliceId}`}
-        className="rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] p-3 overflow-x-auto max-w-[68ch] font-mono text-[11.5px] text-[var(--ink)]"
-      >
-        {markdownTable}
-      </pre>
-    );
-  }
-
-  const parseCells = (row: string) =>
-    row
-      .replace(/^\|/, '')
-      .replace(/(?<!\\)\|$/, '')
-      .split(/(?<!\\)\|/)
-      .map((c) => c.replace(/\\\|/g, '|').trim());
-
-  const headerCells = parseCells(pipeRows[0]!);
-  const isSeparator = (row: string) =>
-    parseCells(row).every((cell) => /^:?-{2,}:?$/.test(cell));
-  const bodyRows = pipeRows
-    .slice(1)
-    .filter((row) => !isSeparator(row))
-    .map(parseCells);
-
-  return (
-    <div
-      data-testid={`slice-table-${sliceId}`}
-      className="rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] overflow-x-auto max-w-[68ch]"
-    >
-      <table className="w-full text-left text-[12px] border-collapse">
-        <thead>
-          <tr className="border-b border-[var(--border)] bg-[var(--subtle)]/55">
-            {headerCells.map((cell, idx) => (
-              <th
-                key={idx}
-                className="px-3 py-1.5 font-semibold text-[var(--ink)] whitespace-nowrap"
-              >
-                {cell}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-[var(--border)]">
-          {bodyRows.map((row, rIdx) => (
-            <tr key={rIdx}>
-              {row.map((cell, cIdx) => (
-                <td
-                  key={cIdx}
-                  className="px-3 py-1.5 text-[var(--ink-secondary)] tabular-nums"
-                >
-                  {cell}
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
+const CORE_ACADEMIC_CATEGORIES: ReadonlyArray<SliceContentCategory> = [
+  'text',
+  'table',
+  'formula',
+  'image',
+];
 
 export function SourcesStage({
   projectId,
@@ -151,6 +94,7 @@ export function SourcesStage({
   const [expandedSliceId, setExpandedSliceId] = useState<string | null>(
     highlightedSliceId,
   );
+  const [searchQuery, setSearchQuery] = useState('');
   const [failedImageIds, setFailedImageIds] = useState<Record<string, boolean>>(
     () => Object.create(null) as Record<string, boolean>,
   );
@@ -283,42 +227,54 @@ export function SourcesStage({
     return { id: effectiveThemeSlug, label: effectiveThemeSlug };
   }, [effectiveThemeSlug, effectiveProjectThemes, projectThemes, isEn]);
 
-  const categoryCounts = useMemo(() => {
-    const counts: Record<SliceContentCategory, number> = {
-      text: 0,
-      image: 0,
-      table: 0,
-      formula: 0,
-      audio: 0,
-      video: 0,
-    };
-    for (const sl of slices) {
-      const src = sourceMap.get(sl.sourceId);
-      const cat = getSliceContentCategory(sl, src);
-      counts[cat] += 1;
-    }
-    return counts;
-  }, [slices, sourceMap]);
+  // Live 5-category counts (immediately synced on upload or SSE hydration — P2-3)
+  const categoryCounts = useMemo(
+    () => computeStage01CategoryCounts(slices, sources, sourceFilterId),
+    [slices, sources, sourceFilterId],
+  );
 
-  const availableCategories = useMemo(() => {
-    const present = SLICE_CONTENT_CATEGORY_ORDER.filter(
-      (cat) => categoryCounts[cat] > 0 || contentCategoryFilter === cat,
-    );
-    return present.length > 0
-      ? present
-      : (['text', 'image'] as ReadonlyArray<SliceContentCategory>);
-  }, [categoryCounts, contentCategoryFilter]);
+  // Always show explicit 全部 / 文字 / 表格 / 公式 / 图片 plus audio/video when present
+  const visibleCategoryTabs = useMemo(() => {
+    const tabs: SliceContentCategory[] = [...CORE_ACADEMIC_CATEGORIES];
+    if (categoryCounts.audio > 0 || contentCategoryFilter === 'audio') {
+      tabs.push('audio');
+    }
+    if (categoryCounts.video > 0 || contentCategoryFilter === 'video') {
+      tabs.push('video');
+    }
+    return tabs;
+  }, [categoryCounts.audio, categoryCounts.video, contentCategoryFilter]);
 
   const activeFilterCount =
     (selectedSource ? 1 : 0) +
     (modalityFilter ? 1 : 0) +
     (contentCategoryFilter ? 1 : 0) +
     (selectedSignalCluster ? 1 : 0) +
-    (selectedThemeMeta ? 1 : 0);
+    (selectedThemeMeta ? 1 : 0) +
+    (searchQuery.trim().length > 0 ? 1 : 0);
 
+  // Live P2-3 safe filtering: computes directly against live slice attributes + search query
   const visibleSlices = useMemo(
-    () => slices.filter((sl) => sl.focused),
-    [slices],
+    () =>
+      filterStage01Slices(slices, sources, {
+        sourceFilterId,
+        modalityFilter,
+        contentCategoryFilter,
+        signalFilterId,
+        activeThemeSlug: selectedThemeMeta?.id ?? effectiveThemeSlug,
+        searchQuery,
+      }),
+    [
+      slices,
+      sources,
+      sourceFilterId,
+      modalityFilter,
+      contentCategoryFilter,
+      signalFilterId,
+      selectedThemeMeta?.id,
+      effectiveThemeSlug,
+      searchQuery,
+    ],
   );
 
   const inScopeCount = visibleSlices.length;
@@ -331,16 +287,28 @@ export function SourcesStage({
   };
 
   const renderHighlightedQuote = (quote: string, span?: string) => {
-    if (!span) return <>“{quote}”</>;
+    if (!span) {
+      return (
+        <>
+          “<InlineAcademicText text={quote} />”
+        </>
+      );
+    }
     const idx = quote.indexOf(span);
-    if (idx < 0) return <>“{quote}”</>;
+    if (idx < 0) {
+      return (
+        <>
+          “<InlineAcademicText text={quote} />”
+        </>
+      );
+    }
     return (
       <>
-        “{quote.slice(0, idx)}
-        <mark className="bg-[var(--accent)]/15 text-[var(--ink)] px-1 rounded-xs">
-          {span}
+        “<InlineAcademicText text={quote.slice(0, idx)} />
+        <mark className="bg-[#EBF1F5] text-[#1D2530] border-b border-[#2C5877] px-1 rounded-[2px]">
+          <InlineAcademicText text={span} />
         </mark>
-        {quote.slice(idx + span.length)}”
+        <InlineAcademicText text={quote.slice(idx + span.length)} />”
       </>
     );
   };
@@ -359,86 +327,119 @@ export function SourcesStage({
   };
 
   return (
-    <div className="space-y-5 pb-28 md:pb-24" data-testid="data-curation-tab">
-      {/* 1. Calm Header + Recessed Modality Capsule */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-baseline gap-3">
-          <h1 className="text-[28px] md:text-[32px] font-semibold tracking-[-0.035em] leading-none text-[var(--ink)]">
-            {isEn ? 'Data Curation' : '线索整理'}
-          </h1>
-          <span className="text-[13px] text-[var(--ink-muted)] tabular-nums">
-            {isScopedSubset
-              ? isEn
-                ? `${sources.length} ${sources.length === 1 ? 'source' : 'sources'} · ${inScopeCount} / ${slices.length} slices in scope`
-                : `${sources.length} 份素材 · 已选 ${inScopeCount} / ${slices.length} 条切片`
-              : isEn
-                ? `${sources.length} ${sources.length === 1 ? 'source' : 'sources'} · ${slices.length} slices`
-                : `${sources.length} 份素材 · 共 ${slices.length} 条切片`}
-          </span>
+    <div className="space-y-4 pb-8" data-testid="data-curation-tab">
+      {/* 1. Header + Explicit 5-Category Count Strip + Keyword Search */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-3">
+          <div className="flex items-baseline gap-3">
+            <h1 className="text-[24px] md:text-[28px] font-semibold tracking-[-0.03em] leading-none text-[#1D2530]">
+              {isEn ? 'Data Curation' : '线索整理'}
+            </h1>
+            <span className="text-[13px] text-[#525A66] tabular-nums">
+              {isScopedSubset
+                ? isEn
+                  ? `${sources.length} ${sources.length === 1 ? 'source' : 'sources'} · ${inScopeCount} / ${slices.length} slices`
+                  : `${sources.length} 份文献 · 显示 ${inScopeCount} / ${slices.length} 条切片`
+                : isEn
+                  ? `${sources.length} ${sources.length === 1 ? 'source' : 'sources'} · ${slices.length} slices`
+                  : `${sources.length} 份文献 · 共 ${slices.length} 条切片`}
+            </span>
+          </div>
         </div>
 
-        {/* Extracted Data Type Segmented Track (classifies by sliced content type: 文字 / 图片 / 表格 / 公式 / 音频 / 视频) */}
-        <div
-          role="group"
-          data-testid="slice-content-category-track"
-          aria-label={isEn ? 'Filter by data type' : '按数据类型筛选'}
-          className="inline-flex flex-wrap items-center gap-0.5 p-1 rounded-full lg-track"
-        >
-          <button
-            type="button"
-            data-testid="slice-category-tab-all"
-            aria-pressed={contentCategoryFilter === null && modalityFilter === null}
-            onClick={() => {
-              setExpandedSliceId(null);
-              onUpdateFilters({
-                contentCategoryFilter: null,
-                modalityFilter: null,
-              });
-            }}
-            className={`min-h-[28px] px-3 rounded-full text-[12px] whitespace-nowrap shrink-0 transition-all cursor-pointer ${
-              contentCategoryFilter === null && modalityFilter === null
-                ? 'lg-pill-active font-semibold'
-                : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
-            }`}
+        {/* Explicit 5-Category Count Tabs (全部 / 文字 / 表格 / 公式 / 图片) + Keyword Search */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div
+            role="group"
+            data-testid="slice-content-category-track"
+            aria-label={isEn ? 'Filter by data type' : '按数据类型筛选'}
+            className="inline-flex flex-wrap items-center gap-1 p-1 rounded-[6px] lg-track"
           >
-            {isEn ? 'All' : '全部'}
-          </button>
+            <button
+              type="button"
+              data-testid="slice-category-tab-all"
+              aria-pressed={contentCategoryFilter === null && modalityFilter === null}
+              onClick={() => {
+                setExpandedSliceId(null);
+                onUpdateFilters({
+                  contentCategoryFilter: null,
+                  modalityFilter: null,
+                });
+              }}
+              className={`h-[30px] px-2.5 rounded-[4px] inline-flex items-center gap-1.5 text-[12.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                contentCategoryFilter === null && modalityFilter === null
+                  ? 'lg-pill-active font-semibold'
+                  : 'text-[#525A66] hover:text-[#1D2530] font-medium'
+              }`}
+            >
+              <span>{isEn ? 'All' : '全部'}</span>
+              <span className="font-mono text-[11px] tabular-nums opacity-75">
+                {categoryCounts.all}
+              </span>
+            </button>
 
-          {availableCategories.map((cat) => {
-            const active = contentCategoryFilter === cat;
-            const catLabel = getSliceContentCategoryLabel(cat, locale);
-            const count = categoryCounts[cat];
-            return (
-              <button
-                key={cat}
-                type="button"
-                data-testid={`slice-category-tab-${cat}`}
-                aria-pressed={active}
-                onClick={() => {
-                  setExpandedSliceId(null);
-                  onUpdateFilters({
-                    contentCategoryFilter: active ? null : cat,
-                  });
-                }}
-                className={`min-h-[28px] px-2.5 rounded-full inline-flex items-center gap-1.5 text-[12px] whitespace-nowrap shrink-0 transition-all cursor-pointer ${
-                  active
-                    ? 'lg-pill-active font-semibold'
-                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
-                }`}
-              >
-                <span>{catLabel}</span>
-                {count > 0 && (
-                  <span className="tabular-nums opacity-65 text-[11px]">
+            {visibleCategoryTabs.map((cat) => {
+              const active = contentCategoryFilter === cat;
+              const catLabel = getSliceContentCategoryLabel(cat, locale);
+              const count = categoryCounts[cat];
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  data-testid={`slice-category-tab-${cat}`}
+                  aria-pressed={active}
+                  onClick={() => {
+                    setExpandedSliceId(null);
+                    onUpdateFilters({
+                      contentCategoryFilter: active ? null : cat,
+                    });
+                  }}
+                  className={`h-[30px] px-2.5 rounded-[4px] inline-flex items-center gap-1.5 text-[12.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    active
+                      ? 'lg-pill-active font-semibold'
+                      : 'text-[#525A66] hover:text-[#1D2530] font-medium'
+                  }`}
+                >
+                  <span>{catLabel}</span>
+                  <span className="font-mono text-[11px] tabular-nums opacity-75">
                     {count}
                   </span>
-                )}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="relative flex-1 min-w-[200px] max-w-[300px]">
+            <Search
+              className="w-3.5 h-3.5 text-[#525A66] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              data-testid="slice-keyword-search"
+              placeholder={
+                isEn ? 'Search slices, formulas, tables…' : '搜索切片标题、正文、公式、表格…'
+              }
+              aria-label={isEn ? 'Search slices' : '关键词搜索切片'}
+              className="w-full h-[34px] pl-8 pr-7 rounded-[6px] border border-[#D5CFC3] bg-[#FBFAF7] text-[13px] text-[#1D2530] placeholder:text-[#525A66] focus:border-[#2C5877] focus:outline-none"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label={isEn ? 'Clear search' : '清空搜索'}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-[#525A66] hover:text-[#1D2530] cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
-            );
-          })}
+            )}
+          </div>
         </div>
       </div>
 
-      {/* 2. Themes + Cues Liquid Glass Filter Deck */}
+      {/* 2. Themes + Cues Filter Deck */}
       <SliceDistributionChart
         signalDistribution={signalDistribution}
         themeDistribution={themeDistribution}
@@ -457,12 +458,12 @@ export function SourcesStage({
 
       {/* 3. Core Attention Zone: Evidence Slices Sheet */}
       <section
-        aria-label={isEn ? 'Curated slices' : '已整理切片'}
-        className="lg-card rounded-[24px] overflow-hidden"
+        aria-label={isEn ? 'Curated Slices' : '已整理切片'}
+        className="lg-card rounded-[8px] overflow-hidden"
       >
-        {/* Active Filter Strip ONLY appears when filtered or custom-scoped (zero clutter in resting state) */}
+        {/* Active Filter Strip ONLY appears when filtered or custom-scoped */}
         {isScopedSubset && (
-          <div className="px-5 py-2.5 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+          <div className="px-4 py-2.5 border-b border-[#D5CFC3] bg-[#F3F1EC] flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="lg-eyebrow mr-1">
                 {isEn ? 'Filtered' : '已筛选'}
@@ -612,9 +613,10 @@ export function SourcesStage({
                 type="button"
                 onClick={() => {
                   player.stop();
+                  setSearchQuery('');
                   onResetFilters();
                 }}
-                className="text-[12px] font-medium text-[var(--accent)] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                className="text-[12px] font-medium text-[#2C5877] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {isEn ? 'Reset' : '重置'}
               </button>
@@ -623,25 +625,38 @@ export function SourcesStage({
         )}
 
         {visibleSlices.length === 0 ? (
-          <div className="px-5 py-10 text-center space-y-3">
-            <p className="text-[13.5px] text-[var(--ink-muted)]">
-              {isEn
-                ? 'No evidence slices match the active filters.'
-                : '没有符合当前筛选条件的切片。'}
+          <div
+            data-testid="slices-empty-filter-state"
+            className="px-5 py-10 text-center space-y-3"
+          >
+            <p className="text-[14px] text-[#3D4654]">
+              {slices.length > 0
+                ? isEn
+                  ? `No slices match the current filter combination (${slices.length} total slices in project).`
+                  : `当前筛选组合下暂无匹配切片（项目内共有 ${slices.length} 条可用切片）。`
+                : isEn
+                  ? 'No evidence slices yet. Import a paper or source material to begin.'
+                  : '当前项目暂无切片，请先导入文献或研究素材。'}
             </p>
-            <button
-              type="button"
-              onClick={() => {
-                player.stop();
-                onResetFilters();
-              }}
-              className="lg-btn px-4 py-1.5 rounded-full text-[12.5px] font-medium text-[var(--accent)] cursor-pointer"
-            >
-              {isEn ? 'Reset Filters' : '重置筛选'}
-            </button>
+            {slices.length > 0 && (
+              <button
+                type="button"
+                data-testid="reset-empty-filter-btn"
+                onClick={() => {
+                  player.stop();
+                  setSearchQuery('');
+                  onResetFilters();
+                }}
+                className="lg-btn-primary h-[34px] px-4 rounded-[6px] text-[13px] font-medium cursor-pointer"
+              >
+                {isEn
+                  ? `Reset Filters & View All (${slices.length})`
+                  : `一键重置筛选并查看全部（${slices.length} 条）`}
+              </button>
+            )}
           </div>
         ) : (
-          <div className="divide-y divide-[var(--border)]">
+          <div className="divide-y divide-[#E3DED4]">
             {visibleSlices.map((sl) => {
               const src = sourceMap.get(sl.sourceId);
               const mod: SourceModality = src?.modality ?? 'document';
@@ -721,12 +736,6 @@ export function SourcesStage({
                               : rawParserProvenance.length > 0
                                 ? rawParserProvenance
                                 : null;
-              const isAcceleratedProvenance =
-                rawParserProvenance === 'pp_structure_v3_docker' ||
-                rawParserProvenance === 'pp_structure_v3_gpu' ||
-                rawParserProvenance === 'pp_structure_v3_remote' ||
-                rawParserProvenance === 'local_vlm_openai' ||
-                rawParserProvenance === 'host_cli_vision';
               const isPdfBlobBacked = Boolean(
                 mod === 'document' &&
                   src &&
@@ -738,7 +747,7 @@ export function SourcesStage({
                   sl.pageNo &&
                   sl.pageNo >= 1,
               );
-              const sliceCategory = getSliceContentCategory(sl, src);
+              const sliceCategory = classifySliceForStage01(sl, src);
               const sliceCategoryMetaLabel =
                 sl.anchorKind === 'footnote'
                   ? isEn
@@ -773,25 +782,25 @@ export function SourcesStage({
                   key={sl.id}
                   id={`curated-slice-${sl.id}`}
                   data-slice-category={sliceCategory}
-                  className={`px-5 py-3.5 transition-colors ${
+                  className={`px-4 py-3 transition-colors ${
                     isHighlighted
-                      ? 'bg-[var(--accent)]/6'
-                      : 'hover:bg-[var(--subtle)]/55'
+                      ? 'bg-[#EBF1F5]/75'
+                      : 'hover:bg-[#F3F1EC]/75'
                   }`}
                 >
-                  {/* Clean Vertical Reading Axis: Insight Headline FIRST on left, Data Type + Source Spot muted on right */}
+                  {/* Clean De-noised Slice Row: Headline on left, quiet category + locator on right (ZERO repeated green parser pills) */}
                   <button
                     type="button"
                     onClick={() => setExpandedSliceId(isExp ? null : sl.id)}
                     aria-expanded={isExp}
                     className="w-full flex items-center justify-between gap-4 text-left cursor-pointer group"
                   >
-                    <div className="min-w-0 flex items-center gap-3">
-                      <span className="text-[14px] font-medium text-[var(--ink)] group-hover:text-[var(--accent)] transition-colors truncate">
+                    <div className="min-w-0 flex items-center gap-2.5">
+                      <span className="text-[14.5px] font-medium text-[#1D2530] group-hover:text-[#2C5877] transition-colors truncate">
                         {sl.headline}
                       </span>
                       {clipRange && isPlaying && (
-                        <span className="font-mono text-[11px] text-[var(--accent)] inline-flex items-center gap-1 shrink-0 tabular-nums">
+                        <span className="font-mono text-[11px] text-[#2C5877] inline-flex items-center gap-1 shrink-0 tabular-nums">
                           <Volume2 className="w-3 h-3" aria-hidden="true" />
                           {formatTime(displaySec)}/{formatTime(clipRange[1])}
                         </span>
@@ -799,22 +808,10 @@ export function SourcesStage({
                     </div>
 
                     <div className="flex items-center gap-2.5 shrink-0">
-                      {parserProvenanceLabel && (
-                        <span
-                          data-testid={`slice-parser-provenance-${sl.id}`}
-                          className={`hidden md:inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium border ${
-                            isAcceleratedProvenance
-                              ? 'border-[#34C759]/30 bg-[#34C759]/10 text-[#15803D] dark:text-[#30D158]'
-                              : 'border-[var(--border)] bg-[var(--subtle)]/75 text-[var(--ink-muted)]'
-                          }`}
-                        >
-                          {parserProvenanceLabel}
-                        </span>
-                      )}
-                      <span className="hidden sm:inline text-[12px] text-[var(--ink-muted)] tabular-nums">
+                      <span className="hidden sm:inline text-[12px] text-[#525A66] tabular-nums">
                         {`${sliceCategoryMetaLabel} · ${spotLabel}`}
                       </span>
-                      <span className="text-[var(--ink-muted)] opacity-55 group-hover:opacity-100 transition-opacity">
+                      <span className="text-[#525A66] opacity-70 group-hover:opacity-100 transition-opacity">
                         {isExp ? (
                           <ChevronUp className="w-4 h-4" aria-hidden="true" />
                         ) : (
@@ -824,40 +821,40 @@ export function SourcesStage({
                     </div>
                   </button>
 
-                  {/* Smooth Accordion Native Multimodal Preview */}
+                  {/* Smooth Accordion Native Multimodal + Academic Preview */}
                   <div
                     className={`fn-accordion ${isExp ? '' : 'invisible pointer-events-none'}`}
                     data-open={isExp ? 'true' : 'false'}
                     aria-hidden={!isExp}
                   >
                     <div className="fn-accordion-inner">
-                      <div className="mt-3 pt-3 pl-5 border-t border-[var(--border)] space-y-3 text-[13px]">
-                        <p className="sm:hidden text-[11.5px] text-[var(--ink-muted)]">
+                      <div className="mt-3 pt-3 pl-3 border-t border-[#E3DED4] space-y-3 text-[13.5px]">
+                        <p className="sm:hidden text-[12px] text-[#525A66]">
                           {spotLabel}
                         </p>
 
                         {/* Photo Inline Bounding Box Preview */}
                         {mod === 'image' && src && (
-                          <div className="rounded-2xl bg-[var(--surface-solid)] border border-[var(--border)] p-3 space-y-2 max-w-[540px]">
-                            <div className="flex items-center justify-between gap-2 text-[12px]">
-                              <span className="font-medium text-[var(--ink)] truncate">
+                          <div className="rounded-[6px] bg-[#FBFAF7] border border-[#D5CFC3] p-3 space-y-2 max-w-[560px]">
+                            <div className="flex items-center justify-between gap-2 text-[12.5px]">
+                              <span className="font-medium text-[#1D2530] truncate">
                                 {src.title}
                               </span>
-                              <span className="font-mono text-[11px] text-[var(--ink-muted)] shrink-0">
+                              <span className="font-mono text-[11.5px] text-[#525A66] shrink-0">
                                 {src.dateRecorded}
                               </span>
                             </div>
-                            <div className="relative w-full max-h-[228px] rounded-xl overflow-hidden bg-[#1D1D1F]">
+                            <div className="relative w-full max-h-[240px] rounded-[6px] overflow-hidden bg-[#1D2530]">
                               {!hasFailedImage(src.id) && resolvedImgUrl ? (
                                 <img
                                   src={resolvedImgUrl}
                                   alt={src.title}
                                   referrerPolicy="no-referrer"
                                   onError={() => markFailedImage(src.id)}
-                                  className="w-full max-h-[228px] object-cover block"
+                                  className="w-full max-h-[240px] object-cover block"
                                 />
                               ) : (
-                                <div className="aspect-video flex items-center justify-center gap-2 text-white/80 bg-[#1D1D1F] p-6">
+                                <div className="aspect-video flex items-center justify-center gap-2 text-white/80 bg-[#1D2530] p-6">
                                   <ImageIcon
                                     className="w-5 h-5"
                                     aria-hidden="true"
@@ -877,13 +874,13 @@ export function SourcesStage({
                                       width: `${reg.w}%`,
                                       height: `${reg.h}%`,
                                     }}
-                                    className={`absolute rounded-lg border-2 flex items-start justify-start p-1 ${
+                                    className={`absolute rounded-[4px] border-2 flex items-start justify-start p-1 ${
                                       isThisRegion
-                                        ? 'border-[#0A84FF] bg-[#0A84FF]/20'
-                                        : 'border-white/55 bg-black/15'
+                                        ? 'border-[#2C5877] bg-[#2C5877]/20'
+                                        : 'border-white/60 bg-black/15'
                                     }`}
                                   >
-                                    <span className="font-mono text-[10px] font-semibold leading-none px-1.5 py-0.5 rounded-md bg-black/75 backdrop-blur-xs text-white">
+                                    <span className="font-mono text-[10px] font-semibold leading-none px-1.5 py-0.5 rounded-[4px] bg-[#1D2530]/90 text-white">
                                       #{idx + 1}
                                     </span>
                                   </div>
@@ -891,8 +888,8 @@ export function SourcesStage({
                               })}
                             </div>
                             {activeRegion && (
-                              <p className="text-[12.5px] text-[var(--ink-secondary)]">
-                                <span className="font-medium text-[var(--ink)]">
+                              <p className="text-[13px] text-[#3D4654]">
+                                <span className="font-medium text-[#1D2530]">
                                   {activeRegion.label}:
                                 </span>{' '}
                                 {activeRegion.caption}
@@ -903,8 +900,8 @@ export function SourcesStage({
 
                         {/* Video Inline Keyframe + HTTP 206 Range Scrubber Preview */}
                         {mod === 'video' && src && (
-                          <div className="rounded-2xl bg-[var(--surface-solid)] border border-[var(--border)] p-3 space-y-2.5 max-w-[540px]">
-                            <div className="relative aspect-[16/8] rounded-xl bg-[#141923] overflow-hidden">
+                          <div className="rounded-[6px] bg-[#FBFAF7] border border-[#D5CFC3] p-3 space-y-2.5 max-w-[560px]">
+                            <div className="relative aspect-[16/8] rounded-[6px] bg-[#1D2530] overflow-hidden">
                               {sliceMediaUrl ? (
                                 <video
                                   ref={player.getMediaRefCallback(sl.id)}
@@ -933,13 +930,12 @@ export function SourcesStage({
                                   }`}
                                 />
                               ) : null}
-                              <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent pointer-events-none" />
-                              <span className="absolute top-2.5 left-2.5 font-mono text-[11px] font-medium px-2 py-0.5 rounded-full bg-black/65 backdrop-blur-xs text-white tabular-nums pointer-events-none">
+                              <span className="absolute top-2.5 left-2.5 font-mono text-[11px] font-medium px-2 py-0.5 rounded-[4px] bg-[#1D2530]/85 text-white tabular-nums pointer-events-none">
                                 {isPlaying && clipRange
                                   ? `${formatTime(displaySec)} / ${formatTime(clipRange[1])}`
                                   : (activeKeyframe?.locator ?? sl.locator)}
                               </span>
-                              <span className="absolute bottom-2.5 inset-x-3 text-[12px] font-medium text-white truncate pointer-events-none">
+                              <span className="absolute bottom-2 inset-x-2.5 px-2 py-1 rounded-[4px] bg-[#1D2530]/80 text-[12px] font-medium text-white truncate pointer-events-none">
                                 {activeKeyframe?.caption ?? sl.headline}
                               </span>
                             </div>
@@ -954,7 +950,7 @@ export function SourcesStage({
                                       ? `${isPlaying ? 'Pause' : 'Play'} video clip`
                                       : `${isPlaying ? '暂停' : '播放'}视频片段`
                                   }
-                                  className="h-7 w-7 rounded-full bg-[var(--accent)] text-white inline-flex items-center justify-center shrink-0 cursor-pointer"
+                                  className="lg-btn-primary h-7 w-7 rounded-[6px] inline-flex items-center justify-center shrink-0 cursor-pointer"
                                 >
                                   {isPlaying ? (
                                     <Pause
@@ -989,14 +985,14 @@ export function SourcesStage({
                                       player.seekSlice(sl, src, displaySec - 1);
                                     }
                                   }}
-                                  className="flex-1 h-1.5 rounded-full bg-[var(--subtle)] overflow-hidden cursor-pointer"
+                                  className="flex-1 h-1.5 rounded-[4px] bg-[#E6E2D9] overflow-hidden cursor-pointer"
                                 >
                                   <div
                                     style={{ width: `${progressPct}%` }}
-                                    className="h-full rounded-full bg-[var(--accent)] transition-all duration-150"
+                                    className="h-full bg-[#2C5877] transition-all duration-150"
                                   />
                                 </div>
-                                <span className="font-mono text-[11px] text-[var(--ink-muted)] tabular-nums shrink-0">
+                                <span className="font-mono text-[11px] text-[#525A66] tabular-nums shrink-0">
                                   {formatTime(displaySec)} /{' '}
                                   {formatTime(clipRange[1])}
                                 </span>
@@ -1007,7 +1003,7 @@ export function SourcesStage({
 
                         {/* Audio Inline Waveform + HTTP 206 Range Player */}
                         {mod === 'audio' && clipRange && (
-                          <div className="rounded-2xl bg-[var(--surface-solid)] border border-[var(--border)] px-3.5 py-2.5 flex items-center gap-3 max-w-[540px]">
+                          <div className="rounded-[6px] bg-[#FBFAF7] border border-[#D5CFC3] px-3.5 py-2.5 flex items-center gap-3 max-w-[560px]">
                             {sliceMediaUrl && (
                               <audio
                                 ref={player.getMediaRefCallback(sl.id)}
@@ -1032,7 +1028,7 @@ export function SourcesStage({
                                   ? `${isPlaying ? 'Pause' : 'Play'} audio clip`
                                   : `${isPlaying ? '暂停' : '播放'}音频片段`
                               }
-                              className="h-8 w-8 rounded-full bg-[var(--accent)] text-white inline-flex items-center justify-center shrink-0 cursor-pointer"
+                              className="lg-btn-primary h-8 w-8 rounded-[6px] inline-flex items-center justify-center shrink-0 cursor-pointer"
                             >
                               {isPlaying ? (
                                 <Pause
@@ -1083,24 +1079,22 @@ export function SourcesStage({
                                   <span
                                     key={idx}
                                     style={{ height: `${Math.max(20, amp)}%` }}
-                                    className={`flex-1 rounded-full transition-colors ${
-                                      lit
-                                        ? 'bg-[var(--accent)]'
-                                        : 'bg-[var(--ink-muted)]/30'
+                                    className={`flex-1 rounded-[2px] transition-colors ${
+                                      lit ? 'bg-[#2C5877]' : 'bg-[#D5CFC3]'
                                     }`}
                                   />
                                 );
                               })}
                             </div>
 
-                            <span className="font-mono text-[11.5px] text-[var(--ink-muted)] tabular-nums shrink-0">
+                            <span className="font-mono text-[11.5px] text-[#525A66] tabular-nums shrink-0">
                               {formatTime(displaySec)} /{' '}
                               {formatTime(clipRange[1])}
                             </span>
                           </div>
                         )}
 
-                        {/* PDF Figure / Formula / Page Region Preview */}
+                        {/* PDF Figure / Formula / Page Region Blue-Box Anchor Preview */}
                         {isExp && isPdfBlobBacked && src && projectId && sl.pageNo && (
                           <PdfAnchorPreview
                             projectId={projectId}
@@ -1125,31 +1119,36 @@ export function SourcesStage({
                         {!isPdfBlobBacked && figureCaption && (
                           <div
                             data-testid={`slice-figure-caption-${sl.id}`}
-                            className="rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-3.5 py-2.5 max-w-[68ch] text-[12.5px] text-[var(--ink-secondary)]"
+                            className="rounded-[6px] border border-[#D5CFC3] bg-[#F3F1EC] px-3.5 py-2.5 max-w-[68ch] text-[13px] text-[#3D4654]"
                           >
-                            {figureCaption}
+                            <InlineAcademicText text={figureCaption} />
                           </div>
                         )}
 
-                        {markdownTable &&
-                          renderMarkdownTablePayload(markdownTable, sl.id)}
+                        {/* Academic Three-Line Markdown Table */}
+                        {markdownTable && (
+                          <div className="max-w-full">
+                            <AcademicMarkdownTable
+                              markdown={markdownTable}
+                              testId={`slice-table-${sl.id}`}
+                            />
+                          </div>
+                        )}
 
+                        {/* KaTeX Rendered Formula with 1-click Raw LaTeX Source Toggle */}
                         {latexFormula && (
-                          <div
-                            data-testid={`slice-formula-${sl.id}`}
-                            className="rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-3.5 py-2.5 max-w-[68ch] space-y-1"
-                          >
-                            <span className="block text-[11px] font-medium text-[var(--ink-muted)]">
-                              {isEn ? 'LaTeX Formula' : 'LaTeX 公式'}
-                            </span>
-                            <code className="block font-mono text-[13px] text-[var(--ink)] whitespace-pre-wrap break-words">
-                              {latexFormula}
-                            </code>
+                          <div className="max-w-[68ch]">
+                            <FormulaBlock
+                              id={sl.id}
+                              latex={latexFormula}
+                              displayMode={sl.structuredPayload?.displayMode !== false}
+                              testId={`slice-formula-${sl.id}`}
+                            />
                           </div>
                         )}
 
                         {sl.rawQuote && (
-                          <p className="text-[13.5px] text-[var(--ink)] leading-relaxed max-w-[68ch]">
+                          <p className="text-[14.5px] text-[#1D2530] leading-[1.68] max-w-[68ch]">
                             {renderHighlightedQuote(
                               sl.rawQuote,
                               sl.highlightSpan,
@@ -1157,16 +1156,31 @@ export function SourcesStage({
                           </p>
                         )}
 
-                        <p className="text-[12px] text-[var(--ink-muted)] leading-relaxed max-w-[68ch]">
-                          {sl.boundary}
+                        <p className="text-[13px] text-[#525A66] leading-[1.6] max-w-[68ch]">
+                          <InlineAcademicText text={sl.boundary} />
                         </p>
 
-                        {onToggleSliceFocus && (
-                          <div>
+                        {/* Expanded Slice Metadata Footer (parser provenance moved cleanly here instead of spamming collapsed rows) */}
+                        <div className="pt-2 border-t border-[#E3DED4] flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#525A66]">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-[11.5px] text-[#525A66]">
+                              {sl.id}
+                            </span>
+                            {parserProvenanceLabel && (
+                              <span
+                                data-testid={`slice-parser-provenance-${sl.id}`}
+                                className="inline-flex items-center px-2 py-0.5 rounded-[4px] border border-[#D5CFC3] bg-[#F3F1EC] text-[11px] font-mono text-[#3D4654]"
+                              >
+                                {parserProvenanceLabel}
+                              </span>
+                            )}
+                          </div>
+
+                          {onToggleSliceFocus && (
                             <button
                               type="button"
                               onClick={() => onToggleSliceFocus(sl.id)}
-                              className="text-[11.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--accent)] cursor-pointer"
+                              className="text-[12px] font-medium text-[#525A66] hover:text-[#2C5877] cursor-pointer"
                             >
                               {sl.focused
                                 ? isEn
@@ -1176,8 +1190,8 @@ export function SourcesStage({
                                   ? 'Include slice in current scope'
                                   : '将此切片纳入当前范围'}
                             </button>
-                          </div>
-                        )}
+                          )}
+                        </div>
                       </div>
                     </div>
                   </div>

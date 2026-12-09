@@ -9,12 +9,16 @@ import {
   Download,
   Edit3,
   FileJson,
+  FileText,
   Loader2,
   MessageSquare,
+  PanelRightClose,
+  PanelRightOpen,
   Plus,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Terminal,
 } from 'lucide-react';
 import type {
   AgentActionChip,
@@ -25,6 +29,8 @@ import type {
   StageId,
 } from '../domain/data';
 import type {
+  CliHarnessId,
+  CliHarnessProviderKind,
   ModelOnboardingStatus,
   TaskModelSlot,
 } from '../domain/apiTypes';
@@ -32,9 +38,26 @@ import type { DerivedKnowledgeGraph } from '../domain/workspace';
 import {
   downloadArtifactMarkdown,
   getArtifactMarkdownUrl,
+  upsertModelProvider,
 } from '../api/client';
 import { useLocale } from '../domain/i18n';
 import { SidekickModelSetupCard } from './SidekickModelSetupCard';
+
+const HARNESS_TO_PROVIDER_KIND: Record<CliHarnessId, CliHarnessProviderKind> = {
+  agy: 'antigravity_acp',
+  codex: 'codex_cli',
+  pi: 'pi_cli',
+  gemini: 'gemini_cli',
+  claude: 'claude_cli',
+};
+
+const HARNESS_LABELS: Record<CliHarnessId, string> = {
+  agy: 'agy',
+  codex: 'codex',
+  gemini: 'gemini',
+  pi: 'pi',
+  claude: 'claude',
+};
 
 export interface AgentWorkingState {
   prompt: string;
@@ -61,6 +84,8 @@ export interface AgentRailProps {
   modelStatus?: ModelOnboardingStatus | null;
   modelSetupOpen?: boolean;
   setupRequiredSlot?: TaskModelSlot | null;
+  prefillDraft?: { id: number; text: string } | null;
+  onOpenReportWorkbench?: () => void;
   onOpenModelSetup?: () => void;
   onCloseModelSetup?: () => void;
   onModelStatusUpdated?: (next: ModelOnboardingStatus) => void;
@@ -867,10 +892,10 @@ function SidekickDeliverableCard({
 }
 
 /**
- * Refractive Apple Liquid Glass Sidekick Capsule:
- * Rests weightlessly as a compact pill at bottom center so core research content commands 100% attention.
- * Clicking zooms open a frosted composer + upward thread; outside click or Esc shrinks it back down
- * (strictly guarded when `SidekickModelSetupCard` is open or SSE streaming is active).
+ * Collapsible Fixed Right Sidekick Dock:
+ * Occupies a clean right-hand Flex rail beside the main workspace (`flex-1 min-w-0`),
+ * never floating over or occluding lists, tables, synthesis prose, or graph canvas.
+ * Includes bottom Host CLI Harness hot-switching and stage-aware contextual quick actions.
  */
 export function AgentRail({
   projectId,
@@ -886,6 +911,8 @@ export function AgentRail({
   modelStatus = null,
   modelSetupOpen,
   setupRequiredSlot = null,
+  prefillDraft = null,
+  onOpenReportWorkbench,
   onOpenModelSetup,
   onCloseModelSetup,
   onModelStatusUpdated,
@@ -900,7 +927,8 @@ export function AgentRail({
   const { locale } = useLocale();
   const isEn = locale === 'en';
   const [draft, setDraft] = useState('');
-  const [dockExpanded, setDockExpanded] = useState(false);
+  const [switchingHarness, setSwitchingHarness] = useState<CliHarnessId | null>(null);
+  const [switchNotice, setSwitchNotice] = useState<string | null>(null);
   const dockRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -917,7 +945,18 @@ export function AgentRail({
   const isSetupCardVisible =
     modelSetupOpen !== undefined ? modelSetupOpen : latestSetupMsgIdx !== -1;
   const threadOpen = open || isSetupCardVisible || Boolean(workingState);
-  const isExpanded = dockExpanded || threadOpen;
+  const isExpanded = threadOpen;
+
+  useEffect(() => {
+    if (!prefillDraft?.text) return;
+    setDraft(prefillDraft.text);
+    if (!open) onToggleOpen(true);
+    if (typeof window !== 'undefined') {
+      window.setTimeout(() => {
+        textareaRef.current?.focus();
+      }, 60);
+    }
+  }, [prefillDraft?.id, prefillDraft?.text]);
 
   useEffect(() => {
     if (threadOpen && scrollRef.current) {
@@ -932,45 +971,8 @@ export function AgentRail({
     isSetupCardVisible,
   ]);
 
-  useEffect(() => {
-    if (!isExpanded || typeof document === 'undefined') return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (workingState || isSetupCardVisible || draft.trim()) return;
-      const target = e.target as Node | null;
-      if (dockRef.current && target && !dockRef.current.contains(target)) {
-        setDockExpanded(false);
-        if (open) onToggleOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (workingState) return;
-        if (isSetupCardVisible) {
-          onCloseModelSetup?.();
-        }
-        setDockExpanded(false);
-        if (open) onToggleOpen(false);
-      }
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [
-    isExpanded,
-    open,
-    workingState,
-    isSetupCardVisible,
-    draft,
-    onToggleOpen,
-    onCloseModelSetup,
-  ]);
-
-  const handleActivateDock = (alsoOpenThread = false) => {
-    setDockExpanded(true);
-    if (alsoOpenThread) onToggleOpen(true);
+  const handleExpandDock = () => {
+    onToggleOpen(true);
     if (typeof window !== 'undefined') {
       window.setTimeout(() => {
         textareaRef.current?.focus();
@@ -982,14 +984,13 @@ export function AgentRail({
     if (isSetupCardVisible) {
       onCloseModelSetup?.();
     }
-    setDockExpanded(false);
     if (open) onToggleOpen(false);
   };
 
   const submitDraft = () => {
     const clean = draft.trim();
     if (!clean || workingState) return;
-    setDockExpanded(true);
+    if (!open) onToggleOpen(true);
     onSendMessage(clean);
     setDraft('');
   };
@@ -1026,10 +1027,30 @@ export function AgentRail({
     );
   };
 
+  const handleHotSwitchCliHarness = async (harnessId: CliHarnessId) => {
+    if (switchingHarness || workingState) return;
+    setSwitchingHarness(harnessId);
+    setSwitchNotice(null);
+    try {
+      const providerKind = HARNESS_TO_PROVIDER_KIND[harnessId];
+      const next = await upsertModelProvider({
+        kind: providerKind,
+        label: `Host CLI (${harnessId})`,
+        enabled: true,
+        bindSlots: { fast_extract: '', deep_reasoning: '' },
+      });
+      onModelStatusUpdated?.(next);
+      setSwitchNotice(
+        isEn ? `Switched CLI to ${harnessId}` : `已切换宿主机 CLI：${harnessId}`,
+      );
+    } catch {
+      onOpenModelSetup?.();
+    } finally {
+      setSwitchingHarness(null);
+    }
+  };
+
   const userTurnCount = messages.filter((m) => m.role === 'user').length;
-  const activeStepText = workingState
-    ? (workingState.steps[workingState.activeStepIdx] ?? workingState.steps[0])
-    : null;
   const quickPrompts = isEn
     ? isCase04Seed === false
       ? CUSTOM_PROJECT_STAGE_PROMPTS_EN[stage]
@@ -1042,245 +1063,268 @@ export function AgentRail({
     [modelStatus, locale],
   );
 
+  const cliHarnesses = useMemo(() => {
+    if (modelStatus?.cliHarnesses && modelStatus.cliHarnesses.length > 0) {
+      return modelStatus.cliHarnesses;
+    }
+    return (['agy', 'codex', 'gemini', 'pi', 'claude'] as CliHarnessId[]).map((id) => ({
+      id,
+      providerKind: HARNESS_TO_PROVIDER_KIND[id],
+      displayName: HARNESS_LABELS[id],
+      binaryName: id,
+      binaryPath: null,
+      installed: false,
+      loggedIn: false,
+      ready: false,
+      authMode: 'cli',
+      statusText: '',
+      loginHint: '',
+      eligibleSlots: ['fast_extract', 'deep_reasoning'] as const,
+    }));
+  }, [modelStatus?.cliHarnesses]);
+
+  const activeCliHarnessId = modelStatus?.activeCliHarnessId ?? null;
+
   return (
-    <section
+    <aside
       aria-label={isEn ? 'Sidekick command and thread bar' : 'Sidekick 指令与对话栏'}
-      className="fixed bottom-[64px] md:bottom-5 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-24px)] flex justify-center pointer-events-none"
+      data-testid="sidekick-right-dock"
+      className={
+        isExpanded
+          ? 'fixed inset-y-[56px] right-0 z-40 w-[min(360px,100vw)] lg:static lg:inset-auto lg:z-auto lg:w-[340px] xl:w-[376px] shrink-0 h-[calc(100dvh-56px)] lg:h-full flex flex-col'
+          : 'hidden lg:flex lg:w-[44px] shrink-0 h-full flex-col'
+      }
     >
       <div
         ref={dockRef}
-        className={`fn-dock-shell lg-dock pointer-events-auto w-full overflow-hidden ${
-          isExpanded
-            ? 'max-w-[680px] rounded-[26px] scale-100'
-            : 'max-w-[390px] rounded-full scale-[0.97] hover:scale-100'
-        }`}
+        className="fn-dock-shell lg-dock w-full h-full flex flex-col bg-[#FBFAF7] border-l border-[#D5CFC3] overflow-hidden"
       >
         {!isExpanded ? (
-          /* Quiet Weightless Resting Pill */
-          <button
-            type="button"
-            onClick={() => handleActivateDock(false)}
-            aria-label={isEn ? 'Expand Sidekick composer' : '展开 Sidekick 输入栏'}
-            className="w-full px-4 py-2 flex items-center justify-between gap-2.5 text-left cursor-pointer group"
-          >
-            <div className="min-w-0 flex items-center gap-2 text-[12.5px]">
-              <Sparkles
-                className="w-3.5 h-3.5 text-[var(--accent)] shrink-0 transition-transform duration-200 group-hover:scale-110"
-                aria-hidden="true"
-              />
-              {recentPageUpdate ? (
-                <span className="inline-flex items-center gap-1.5 font-medium text-[#15803D] dark:text-[#30D158] truncate">
-                  <CheckCircle2
-                    className="w-3.5 h-3.5 shrink-0"
-                    aria-hidden="true"
-                  />
-                  <span className="truncate">{recentPageUpdate.summary}</span>
-                </span>
-              ) : (
-                <span className="text-[var(--ink-muted)] group-hover:text-[var(--ink)] transition-colors truncate">
-                  {(isEn ? STAGE_COMPACT_HINT_EN : STAGE_COMPACT_HINT)[stage]}
-                </span>
-              )}
-            </div>
+          /* Slim Collapsed Right Rail (zero bottom occlusion) */
+          <div className="flex flex-col items-center py-3 px-1.5 gap-3 h-full">
+            <button
+              type="button"
+              onClick={handleExpandDock}
+              aria-label={isEn ? 'Expand Sidekick composer' : '展开 Sidekick 输入栏'}
+              title={isEn ? 'Expand Sidekick Dock' : '展开右侧 Sidekick 栏'}
+              className="lg-btn h-8 w-8 rounded-[6px] inline-flex items-center justify-center text-[#2C5877] cursor-pointer"
+            >
+              <PanelRightOpen className="w-4 h-4" aria-hidden="true" />
+            </button>
 
-            <div className="flex items-center gap-1.5 shrink-0">
-              {modelStatus && (
-                <span
-                  data-testid="sidekick-pill-model-tag"
-                  className={`px-2 py-0.5 rounded-full text-[10.5px] font-mono font-medium max-w-[116px] truncate ${
-                    engineSummary.configured
-                      ? 'bg-[var(--subtle)] text-[var(--ink-secondary)]'
-                      : 'bg-[#D97706]/14 text-[#B45309] dark:text-[#FBBF24]'
-                  }`}
-                >
-                  {engineSummary.compactLabel}
-                </span>
-              )}
+            <button
+              type="button"
+              onClick={handleExpandDock}
+              aria-label={isEn ? 'Expand Sidekick thread' : '展开 Sidekick 对话记录'}
+              className="flex flex-col items-center gap-1.5 py-2 px-1 rounded-[6px] hover:bg-[#E6E2D9] text-[#525A66] hover:text-[#1D2530] transition-colors cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#2C5877]" aria-hidden="true" />
+              <span className="[writing-mode:vertical-rl] text-[11.5px] font-medium tracking-wider">
+                Sidekick
+              </span>
               {userTurnCount > 0 && (
-                <span className="px-1.5 py-0.5 rounded-full bg-[var(--subtle)] text-[10.5px] font-mono font-medium text-[var(--ink-muted)] tabular-nums">
+                <span className="px-1.5 py-0.5 rounded-[4px] bg-[#E6E2D9] text-[10.5px] font-mono font-medium text-[#1D2530] tabular-nums">
                   {messages.length}
                 </span>
               )}
+            </button>
+
+            {modelStatus && (
               <span
-                aria-hidden="true"
-                className="h-6 w-6 rounded-full bg-[var(--accent)]/12 text-[var(--accent)] group-hover:bg-[var(--accent)] group-hover:text-white inline-flex items-center justify-center transition-all duration-200"
+                data-testid="sidekick-pill-model-tag"
+                title={engineSummary.fullLabel}
+                className="mt-auto [writing-mode:vertical-rl] px-1 py-1.5 rounded-[4px] bg-[#E6E2D9] text-[10px] font-mono text-[#525A66] max-h-[110px] truncate"
               >
-                <ArrowUp className="w-3.5 h-3.5" />
+                {engineSummary.compactLabel}
               </span>
-            </div>
-          </button>
+            )}
+          </div>
         ) : (
-          /* Expanded Refractive Liquid Glass Sheet */
-          <div className="fn-reveal">
+          /* Expanded Fixed Right Sidekick Dock */
+          <div className="fn-reveal flex flex-col h-full min-h-0">
+            {/* Dock Header */}
+            <div className="px-3.5 py-2.5 border-b border-[#D5CFC3] bg-[#F3F1EC] flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <Sparkles
+                  className="w-3.5 h-3.5 text-[#2C5877] shrink-0"
+                  aria-hidden="true"
+                />
+                <span className="text-[13px] font-semibold text-[#1D2530] shrink-0">
+                  Sidekick
+                </span>
+                <span className="text-[12px] text-[#525A66] truncate">
+                  · {contextLabel}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {onOpenModelSetup && !isSetupCardVisible ? (
+                  <button
+                    type="button"
+                    data-testid="sidekick-active-model-badge"
+                    onClick={onOpenModelSetup}
+                    title={engineSummary.fullLabel}
+                    aria-label={
+                      isEn
+                        ? `Current AI engine: ${engineSummary.fullLabel} (Click to switch)`
+                        : `当前 AI 引擎：${engineSummary.fullLabel}（点击切换）`
+                    }
+                    className={`h-[26px] px-2 rounded-[4px] border text-[11px] font-mono font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors max-w-[140px] ${
+                      engineSummary.configured
+                        ? 'bg-[#FBFAF7] border-[#D5CFC3] text-[#1D2530] hover:bg-[#E6E2D9]'
+                        : 'bg-[#FEF6E7] border-[#E8CEA3] text-[#B45309]'
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        engineSummary.configured ? 'bg-[#1F6A4A]' : 'bg-[#B45309]'
+                      }`}
+                    />
+                    <span className="truncate">{engineSummary.shortLabel}</span>
+                    <SlidersHorizontal
+                      className="w-3 h-3 shrink-0 opacity-70"
+                      aria-hidden="true"
+                    />
+                  </button>
+                ) : modelStatus && !isSetupCardVisible ? (
+                  <span
+                    data-testid="sidekick-active-model-badge"
+                    title={engineSummary.fullLabel}
+                    className="h-[24px] px-2 rounded-[4px] border border-[#D5CFC3] bg-[#FBFAF7] text-[11px] font-mono font-medium text-[#3D4654] inline-flex items-center gap-1.5 max-w-[140px]"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        engineSummary.configured ? 'bg-[#1F6A4A]' : 'bg-[#B45309]'
+                      }`}
+                    />
+                    <span className="truncate">{engineSummary.shortLabel}</span>
+                  </span>
+                ) : null}
+
+                <button
+                  type="button"
+                  onClick={handleMinimizeDock}
+                  aria-label={isEn ? 'Minimize Sidekick' : '收起 Sidekick'}
+                  title={isEn ? 'Collapse Sidekick Dock' : '收起右侧 Sidekick 栏'}
+                  className="lg-btn h-[26px] w-[26px] rounded-[4px] text-[#525A66] hover:text-[#1D2530] inline-flex items-center justify-center cursor-pointer shrink-0"
+                >
+                  <PanelRightClose className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+
+            {recentPageUpdate && (
+              <div className="px-3.5 py-1.5 border-b border-[#E3DED4] bg-[#EAF4EE] text-[#1F6A4A] text-[12px] font-medium flex items-center gap-1.5 shrink-0">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">{recentPageUpdate.summary}</span>
+              </div>
+            )}
+
+            {/* Thread Accordion (retains .fn-dock-shell > .fn-reveal > .fn-accordion[data-open="true"] contract) */}
             <div
-              inert={!threadOpen}
-              className="fn-accordion"
+              className="fn-accordion flex-1 min-h-0 flex flex-col"
               data-open={threadOpen ? 'true' : 'false'}
             >
-              <div className="fn-accordion-inner">
-                <div className="border-b border-[var(--border)]">
-                  <div className="px-4 py-2.5 border-b border-[var(--border)] flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Sparkles
-                        className="w-3.5 h-3.5 text-[var(--accent)] shrink-0"
-                        aria-hidden="true"
-                      />
-                      <span className="text-[12.5px] font-semibold text-[var(--ink)] shrink-0">
-                        Sidekick
-                      </span>
-                      <span className="text-[11.5px] text-[var(--ink-muted)] truncate">
-                        · {contextLabel}
-                      </span>
-                    </div>
+              <div className="fn-accordion-inner flex-1 min-h-0 flex flex-col">
+                <div
+                  ref={scrollRef}
+                  className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3 space-y-2.5"
+                >
+                  {messages.map((msg, idx) => {
+                    const renderSetupHere =
+                      isSetupCardVisible && idx === latestSetupMsgIdx;
+                    const showReopenSetupBtn =
+                      Boolean(msg.modelSetupCard) && !renderSetupHere;
 
-                    <div className="flex items-center gap-1 shrink-0">
-                      {threadOpen && onOpenModelSetup && !isSetupCardVisible ? (
-                        <button
-                          type="button"
-                          data-testid="sidekick-active-model-badge"
-                          onClick={onOpenModelSetup}
-                          title={engineSummary.fullLabel}
-                          aria-label={
-                            isEn
-                              ? `Current AI engine: ${engineSummary.fullLabel} (Click to switch)`
-                              : `当前 AI 引擎：${engineSummary.fullLabel}（点击切换）`
-                          }
-                          className={`min-h-[26px] px-2.5 rounded-full text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors max-w-[230px] ${
-                            engineSummary.configured
-                              ? 'bg-[var(--subtle)]/80 text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--subtle)]'
-                              : 'bg-[#D97706]/14 text-[#B45309] dark:text-[#FBBF24]'
-                          }`}
-                        >
-                          <span
-                            aria-hidden="true"
-                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                              engineSummary.configured
-                                ? 'bg-[#16A34A]'
-                                : 'bg-[#D97706]'
-                            }`}
-                          />
-                          <span className="font-mono text-[11px] truncate">
-                            {engineSummary.shortLabel}
-                          </span>
-                          <SlidersHorizontal
-                            className="w-3 h-3 shrink-0 opacity-70"
-                            aria-hidden="true"
-                          />
-                        </button>
-                      ) : threadOpen && modelStatus && !isSetupCardVisible ? (
-                        <span
-                          data-testid="sidekick-active-model-badge"
-                          title={engineSummary.fullLabel}
-                          className="min-h-[24px] px-2.5 rounded-full bg-[var(--subtle)]/80 text-[11px] font-mono font-medium text-[var(--ink-secondary)] inline-flex items-center gap-1.5 max-w-[220px]"
-                        >
-                          <span
-                            aria-hidden="true"
-                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                              engineSummary.configured
-                                ? 'bg-[#16A34A]'
-                                : 'bg-[#D97706]'
-                            }`}
-                          />
-                          <span className="truncate">
-                            {engineSummary.shortLabel}
-                          </span>
-                        </span>
-                      ) : null}
-                      <button
-                        type="button"
-                        onClick={handleMinimizeDock}
-                        aria-label={isEn ? 'Minimize Sidekick' : '收起 Sidekick'}
-                        title={isEn ? 'Minimize (Esc)' : '收起 (Esc)'}
-                        className="min-h-[26px] px-2.5 rounded-full text-[11.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] inline-flex items-center gap-1 cursor-pointer transition-colors shrink-0"
+                    return (
+                      <div
+                        key={`${idx}-${msg.id}`}
+                        className={`rounded-[8px] px-3 py-2.5 space-y-2 text-[13px] leading-[1.6] ${
+                          msg.role === 'user'
+                            ? 'bg-[#2C5877] text-white ml-8'
+                            : 'bg-[#F3F1EC] text-[#1D2530] border border-[#D5CFC3]'
+                        }`}
                       >
-                        <span>{isEn ? 'Minimize' : '收起'}</span>
-                        <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
-                      </button>
-                    </div>
-                  </div>
+                        {msg.pageUpdate && (
+                          <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] bg-[#EAF4EE] border border-[#BBDAD7] text-[#1F6A4A] text-[11.5px] font-semibold">
+                            <CheckCircle2
+                              className="w-3 h-3 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span>
+                              {isEn
+                                ? `Updated · ${msg.pageUpdate.summary}`
+                                : `已更新 · ${msg.pageUpdate.summary}`}
+                            </span>
+                          </div>
+                        )}
 
-                  <div
-                    ref={scrollRef}
-                    className="max-h-[44dvh] overflow-y-auto px-4 py-3 space-y-2.5"
-                  >
-                    {messages.map((msg, idx) => {
-                      const renderSetupHere =
-                        isSetupCardVisible && idx === latestSetupMsgIdx;
-                      const showReopenSetupBtn =
-                        Boolean(msg.modelSetupCard) && !renderSetupHere;
+                        <p className="whitespace-pre-wrap break-words">{msg.text}</p>
 
-                      return (
-                        <div
-                          key={`${idx}-${msg.id}`}
-                          className={`rounded-2xl px-3.5 py-2.5 space-y-2 text-[12.5px] leading-relaxed ${
-                            msg.role === 'user'
-                              ? 'bg-[var(--accent)] text-white ml-12 shadow-xs'
-                              : 'bg-[var(--surface-solid)] text-[var(--ink)] border border-[var(--border)]'
-                          }`}
-                        >
-                          {msg.pageUpdate && (
-                            <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#34C759]/12 text-[#15803D] dark:text-[#30D158] text-[11px] font-semibold">
-                              <CheckCircle2
+                        {renderSetupHere && (
+                          <SidekickModelSetupCard
+                            modelStatus={modelStatus}
+                            requiredSlot={setupRequiredSlot}
+                            onStatusUpdated={onModelStatusUpdated}
+                            onClose={onCloseModelSetup}
+                          />
+                        )}
+
+                        {showReopenSetupBtn && (
+                          <div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onTriggerAction({
+                                  id: `reopen-setup-${idx}-${msg.id}`,
+                                  label: modelStatus?.configured
+                                    ? isEn
+                                      ? 'Switch AI Engine'
+                                      : '切换 AI 引擎'
+                                    : isEn
+                                      ? 'Configure Models'
+                                      : '配置模型',
+                                  actionType: 'open_model_setup',
+                                  payload: 'card',
+                                })
+                              }
+                              className="lg-btn h-[28px] px-2.5 rounded-[4px] text-[12px] font-medium text-[#2C5877] inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Sparkles
                                 className="w-3 h-3 shrink-0"
                                 aria-hidden="true"
                               />
                               <span>
-                                {isEn
-                                  ? `Updated · ${msg.pageUpdate.summary}`
-                                  : `已更新 · ${msg.pageUpdate.summary}`}
+                                {modelStatus?.configured
+                                  ? isEn
+                                    ? `Active: ${engineSummary.shortLabel} · Switch`
+                                    : `当前引擎：${engineSummary.shortLabel} · 切换`
+                                  : isEn
+                                    ? 'Configure Models'
+                                    : '配置模型'}
                               </span>
-                            </div>
-                          )}
+                            </button>
+                          </div>
+                        )}
 
-                          <p className="whitespace-pre-wrap">{msg.text}</p>
-
-                          {renderSetupHere && (
-                            <SidekickModelSetupCard
-                              modelStatus={modelStatus}
-                              requiredSlot={setupRequiredSlot}
-                              onStatusUpdated={onModelStatusUpdated}
-                              onClose={onCloseModelSetup}
-                            />
-                          )}
-
-                          {showReopenSetupBtn && (
-                            <div>
+                        {msg.artifact && (
+                          <div className="space-y-2">
+                            {onOpenReportWorkbench && (
                               <button
                                 type="button"
-                                onClick={() =>
-                                  onTriggerAction({
-                                    id: `reopen-setup-${idx}-${msg.id}`,
-                                    label: modelStatus?.configured
-                                      ? isEn
-                                        ? 'Switch AI Engine'
-                                        : '切换 AI 引擎'
-                                      : isEn
-                                        ? 'Configure Models'
-                                        : '配置模型',
-                                    actionType: 'open_model_setup',
-                                    payload: 'card',
-                                  })
-                                }
-                                className="lg-btn min-h-[26px] px-3 rounded-full text-[11.5px] font-semibold text-[var(--accent)] inline-flex items-center gap-1.5 cursor-pointer"
+                                onClick={onOpenReportWorkbench}
+                                className="w-full lg-btn h-[30px] px-2.5 rounded-[6px] text-[12px] font-medium text-[#2C5877] inline-flex items-center justify-center gap-1.5 cursor-pointer"
                               >
-                                <Sparkles
-                                  className="w-3 h-3 shrink-0"
-                                  aria-hidden="true"
-                                />
+                                <FileText className="w-3.5 h-3.5" aria-hidden="true" />
                                 <span>
-                                  {modelStatus?.configured
-                                    ? isEn
-                                      ? `Active: ${engineSummary.shortLabel} · Switch`
-                                      : `当前引擎：${engineSummary.shortLabel} · 切换`
-                                    : isEn
-                                      ? 'Configure Models'
-                                      : '配置模型'}
+                                  {isEn
+                                    ? 'Open in Widescreen Report Workbench'
+                                    : '在宽屏综合报告工作台查看'}
                                 </span>
                               </button>
-                            </div>
-                          )}
-
-                          {msg.artifact && (
+                            )}
                             <SidekickDeliverableCard
                               projectId={projectId}
                               artifact={msg.artifact}
@@ -1295,306 +1339,264 @@ export function AgentRail({
                               onRewriteSection={handleFallbackSectionRewrite}
                               onExportProjectJson={onExportProjectJson}
                             />
-                          )}
-
-                          {msg.actions && msg.actions.length > 0 && (
-                            <div className="flex flex-wrap gap-1.5 pt-1">
-                              {msg.actions.map((act) => (
-                                <button
-                                  key={act.id}
-                                  type="button"
-                                  onClick={() => onTriggerAction(act)}
-                                  className="lg-btn min-h-[26px] px-2.5 rounded-full text-[11.5px] font-medium text-[var(--accent)] cursor-pointer inline-flex items-center gap-1"
-                                >
-                                  <Sparkles
-                                    className="w-3 h-3 shrink-0"
-                                    aria-hidden="true"
-                                  />
-                                  <span>{act.label}</span>
-                                </button>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-
-                    {/* Dedicated single-instance Setup Card when opened directly without a setup message */}
-                    {isSetupCardVisible && latestSetupMsgIdx === -1 && (
-                      <SidekickModelSetupCard
-                        modelStatus={modelStatus}
-                        requiredSlot={setupRequiredSlot}
-                        onStatusUpdated={onModelStatusUpdated}
-                        onClose={onCloseModelSetup}
-                      />
-                    )}
-
-                    {workingState && (
-                      <>
-                        {!workingState.promptPersisted && (
-                          <div className="rounded-2xl px-3.5 py-2.5 text-[12.5px] leading-relaxed bg-[var(--accent)] text-white ml-12 shadow-xs">
-                            <p>{workingState.prompt}</p>
                           </div>
                         )}
 
-                        <div
-                          role="status"
-                          aria-live="polite"
-                          data-testid="sidekick-working-card"
-                          className="rounded-2xl px-3.5 py-2.5 bg-[var(--surface-solid)] border border-[var(--border)] space-y-2"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-2 text-[11.5px] font-semibold text-[var(--accent)]">
-                              <Loader2
-                                className="w-3.5 h-3.5 animate-spin shrink-0"
-                                aria-hidden="true"
-                              />
-                              <span>
-                                {isEn ? 'Updating workspace…' : '正在更新工作台…'}
-                              </span>
-                            </div>
+                        {msg.actions && msg.actions.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {msg.actions.map((act) => (
+                              <button
+                                key={act.id}
+                                type="button"
+                                onClick={() => onTriggerAction(act)}
+                                className="lg-btn h-[26px] px-2.5 rounded-[4px] text-[11.5px] font-medium text-[#2C5877] cursor-pointer inline-flex items-center gap-1"
+                              >
+                                <Sparkles
+                                  className="w-3 h-3 shrink-0"
+                                  aria-hidden="true"
+                                />
+                                <span>{act.label}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
 
-                            {workingState.activeSkill && (
-                              <span className="px-2 py-0.5 rounded-full bg-[var(--subtle)] font-mono text-[10.5px] text-[var(--ink-muted)] max-w-[200px] truncate">
-                                {workingState.activeSkill}
-                              </span>
-                            )}
+                  {/* Single-instance Setup Card when opened directly without a setup message */}
+                  {isSetupCardVisible && latestSetupMsgIdx === -1 && (
+                    <SidekickModelSetupCard
+                      modelStatus={modelStatus}
+                      requiredSlot={setupRequiredSlot}
+                      onStatusUpdated={onModelStatusUpdated}
+                      onClose={onCloseModelSetup}
+                    />
+                  )}
+
+                  {workingState && (
+                    <>
+                      {!workingState.promptPersisted && (
+                        <div className="rounded-[8px] px-3 py-2.5 text-[13px] leading-relaxed bg-[#2C5877] text-white ml-8">
+                          <p>{workingState.prompt}</p>
+                        </div>
+                      )}
+
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        data-testid="sidekick-working-card"
+                        className="rounded-[8px] px-3 py-2.5 bg-[#FBFAF7] border border-[#D5CFC3] space-y-2"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 text-[12px] font-semibold text-[#2C5877]">
+                            <Loader2
+                              className="w-3.5 h-3.5 animate-spin shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span>
+                              {isEn ? 'Updating workspace…' : '正在更新工作台…'}
+                            </span>
                           </div>
 
-                          {workingState.pageUpdate && (
-                            <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#34C759]/12 text-[#15803D] dark:text-[#30D158] text-[11px] font-semibold">
-                              <CheckCircle2
-                                className="w-3 h-3 shrink-0"
-                                aria-hidden="true"
-                              />
-                              <span>
-                                {isEn
-                                  ? `Updated · ${workingState.pageUpdate.summary}`
-                                  : `已更新 · ${workingState.pageUpdate.summary}`}
-                              </span>
-                            </div>
-                          )}
-
-                          <div className="space-y-1 pl-5">
-                            {workingState.steps.map((step, idx) => {
-                              const done = idx < workingState.activeStepIdx;
-                              const active = idx === workingState.activeStepIdx;
-                              return (
-                                <div
-                                  key={`${idx}-${step}`}
-                                  className={`flex items-center gap-1.5 text-[11.5px] transition-opacity ${
-                                    done
-                                      ? 'text-[#15803D] dark:text-[#30D158]'
-                                      : active
-                                        ? 'text-[var(--ink)] font-medium'
-                                        : 'text-[var(--ink-muted)] opacity-55'
-                                  }`}
-                                >
-                                  {done ? (
-                                    <Check
-                                      className="w-3 h-3 shrink-0"
-                                      aria-hidden="true"
-                                    />
-                                  ) : (
-                                    <span
-                                      aria-hidden="true"
-                                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                        active
-                                          ? 'bg-[var(--accent)] animate-pulse'
-                                          : 'bg-[var(--ink-muted)]/50'
-                                      }`}
-                                    />
-                                  )}
-                                  <span>{step}</span>
-                                </div>
-                              );
-                            })}
-                          </div>
-
-                          {workingState.streamingText && (
-                            <p
-                              data-testid="sidekick-streaming-text"
-                              className="pt-2 border-t border-[var(--border)] text-[12.5px] leading-relaxed text-[var(--ink)] whitespace-pre-wrap"
-                            >
-                              {workingState.streamingText}
-                            </p>
+                          {workingState.activeSkill && (
+                            <span className="px-2 py-0.5 rounded-[4px] bg-[#E6E2D9] font-mono text-[11px] text-[#525A66] max-w-[180px] truncate">
+                              {workingState.activeSkill}
+                            </span>
                           )}
                         </div>
-                      </>
-                    )}
-                  </div>
+
+                        {workingState.pageUpdate && (
+                          <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] bg-[#EAF4EE] text-[#1F6A4A] text-[11.5px] font-semibold">
+                            <CheckCircle2
+                              className="w-3 h-3 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span>
+                              {isEn
+                                ? `Updated · ${workingState.pageUpdate.summary}`
+                                : `已更新 · ${workingState.pageUpdate.summary}`}
+                            </span>
+                          </div>
+                        )}
+
+                        <div className="space-y-1 pl-4">
+                          {workingState.steps.map((step, idx) => {
+                            const done = idx < workingState.activeStepIdx;
+                            const active = idx === workingState.activeStepIdx;
+                            return (
+                              <div
+                                key={`${idx}-${step}`}
+                                className={`flex items-center gap-1.5 text-[12px] ${
+                                  done
+                                    ? 'text-[#1F6A4A]'
+                                    : active
+                                      ? 'text-[#1D2530] font-medium'
+                                      : 'text-[#525A66]/65'
+                                }`}
+                              >
+                                {done ? (
+                                  <Check
+                                    className="w-3 h-3 shrink-0"
+                                    aria-hidden="true"
+                                  />
+                                ) : (
+                                  <span
+                                    aria-hidden="true"
+                                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                      active
+                                        ? 'bg-[#2C5877] animate-pulse'
+                                        : 'bg-[#525A66]/45'
+                                    }`}
+                                  />
+                                )}
+                                <span>{step}</span>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {workingState.streamingText && (
+                          <p
+                            data-testid="sidekick-streaming-text"
+                            className="pt-2 border-t border-[#E3DED4] text-[12.5px] leading-relaxed text-[#1D2530] whitespace-pre-wrap"
+                          >
+                            {workingState.streamingText}
+                          </p>
+                        )}
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
             </div>
 
-            {!threadOpen && (
-              <div className="px-4 pt-2.5 pb-1 flex items-center justify-between gap-2">
-                <div className="min-w-0 flex items-center gap-1.5 text-[11.5px]">
-                  {workingState ? (
-                    <span className="inline-flex items-center gap-1.5 font-medium text-[var(--accent)] truncate">
+            {/* Bottom Composer: Stage Contextual Quick Actions + Host CLI Harness Hot-Switcher + Input */}
+            <div className="border-t border-[#D5CFC3] bg-[#F3F1EC] px-3 py-2.5 space-y-2 shrink-0">
+              {/* Stage Contextual Quick Actions */}
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                {quickPrompts.map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    disabled={Boolean(workingState)}
+                    onClick={() =>
+                      (item.label === '模型设置' || item.label === 'Model Setup') &&
+                      onOpenModelSetup
+                        ? onOpenModelSetup()
+                        : onSendMessage(item.prompt)
+                    }
+                    className="h-[26px] px-2 rounded-[4px] border border-[#D5CFC3] bg-[#FBFAF7] hover:bg-[#E6E2D9] hover:text-[#2C5877] disabled:opacity-40 text-[11.5px] font-medium text-[#3D4654] whitespace-nowrap cursor-pointer transition-colors shrink-0"
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Input Form */}
+              <form onSubmit={handleSubmit}>
+                <label htmlFor="sidekick-floating-input" className="sr-only">
+                  {isEn
+                    ? 'Ask Sidekick about the current view'
+                    : '向 Sidekick 提问当前页面内容'}
+                </label>
+                <div className="flex items-end gap-2 rounded-[6px] border border-[#D5CFC3] bg-[#FBFAF7] focus-within:border-[#2C5877] px-2.5 py-1.5 transition-colors">
+                  <textarea
+                    ref={textareaRef}
+                    id="sidekick-floating-input"
+                    rows={2}
+                    value={draft}
+                    disabled={Boolean(workingState)}
+                    onChange={(e) => setDraft(e.target.value)}
+                    onKeyDown={handleKeyDown}
+                    placeholder={
+                      (isEn ? STAGE_PLACEHOLDER_EN : STAGE_PLACEHOLDER)[stage]
+                    }
+                    className="flex-1 min-w-0 max-h-[96px] bg-transparent border-0 resize-none text-[13px] leading-[1.5] text-[#1D2530] placeholder:text-[#525A66] focus:outline-none py-0.5 disabled:opacity-60"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!draft.trim() || Boolean(workingState)}
+                    aria-label={
+                      isEn ? 'Send message to Sidekick' : '发送消息给 Sidekick'
+                    }
+                    title={isEn ? 'Send (Enter)' : '发送 (Enter)'}
+                    className="lg-btn-primary h-8 w-8 rounded-[6px] disabled:opacity-30 inline-flex items-center justify-center shrink-0 cursor-pointer"
+                  >
+                    {workingState ? (
                       <Loader2
-                        className="w-3 h-3 animate-spin shrink-0"
+                        className="w-3.5 h-3.5 animate-spin"
                         aria-hidden="true"
                       />
-                      <span className="truncate">{activeStepText}</span>
-                    </span>
-                  ) : recentPageUpdate ? (
-                    <span className="inline-flex items-center gap-1.5 font-medium text-[#15803D] dark:text-[#30D158] truncate">
-                      <CheckCircle2
-                        className="w-3 h-3 shrink-0"
-                        aria-hidden="true"
-                      />
-                      <span className="truncate">
-                        {isEn
-                          ? `Updated · ${recentPageUpdate.summary}`
-                          : `已更新 · ${recentPageUpdate.summary}`}
-                      </span>
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1.5 text-[var(--ink-muted)] truncate">
-                      <Sparkles
-                        className="w-3 h-3 text-[var(--accent)] shrink-0"
-                        aria-hidden="true"
-                      />
-                      <span className="font-medium text-[var(--ink)] shrink-0">
-                        Sidekick
-                      </span>
-                      <span className="truncate">· {contextLabel}</span>
-                    </span>
-                  )}
+                    ) : (
+                      <ArrowUp className="w-4 h-4" aria-hidden="true" />
+                    )}
+                  </button>
                 </div>
+              </form>
 
-                <div className="flex items-center gap-1 shrink-0">
-                  {onOpenModelSetup && (
-                    <button
-                      type="button"
-                      data-testid="sidekick-active-model-badge"
-                      onClick={onOpenModelSetup}
-                      title={engineSummary.fullLabel}
-                      aria-label={
-                        isEn
-                          ? `Current AI engine: ${engineSummary.fullLabel} (Click to switch)`
-                          : `当前 AI 引擎：${engineSummary.fullLabel}（点击切换）`
-                      }
-                      className={`px-2 py-0.5 rounded-full text-[11px] font-mono font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors max-w-[210px] ${
-                        engineSummary.configured
-                          ? 'bg-[var(--subtle)]/80 text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--subtle)]'
-                          : 'bg-[#D97706]/14 text-[#B45309] dark:text-[#FBBF24]'
-                      }`}
-                    >
-                      <span
-                        aria-hidden="true"
-                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                          engineSummary.configured
-                            ? 'bg-[#16A34A]'
-                            : 'bg-[#D97706]'
+              {/* Host CLI Harness Hot-Switcher Strip */}
+              <div
+                data-testid="sidekick-cli-harness-switcher"
+                className="flex items-center justify-between gap-2 pt-0.5"
+              >
+                <div className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
+                  <Terminal
+                    className="w-3 h-3 text-[#525A66] shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="text-[11px] font-medium text-[#525A66] shrink-0">
+                    CLI:
+                  </span>
+                  {cliHarnesses.map((h) => {
+                    const isActive = activeCliHarnessId === h.id;
+                    const isSwitching = switchingHarness === h.id;
+                    return (
+                      <button
+                        key={h.id}
+                        type="button"
+                        data-testid={`dock-cli-switch-${h.id}`}
+                        disabled={Boolean(switchingHarness) || Boolean(workingState)}
+                        title={
+                          h.ready
+                            ? `${h.displayName} (${isEn ? 'Ready' : '就绪'})`
+                            : `${h.displayName} (${isEn ? 'Click to switch / connect' : '点击切换或接入'})`
+                        }
+                        onClick={() => void handleHotSwitchCliHarness(h.id)}
+                        className={`h-[22px] px-1.5 rounded-[4px] border font-mono text-[11px] inline-flex items-center gap-1 cursor-pointer transition-colors shrink-0 ${
+                          isActive
+                            ? 'bg-[#2C5877] border-[#2C5877] text-white font-semibold'
+                            : h.ready
+                              ? 'bg-[#FBFAF7] border-[#D5CFC3] text-[#1D2530] hover:bg-[#E6E2D9]'
+                              : 'bg-transparent border-[#E3DED4] text-[#525A66] hover:bg-[#E6E2D9]'
                         }`}
-                      />
-                      <span className="truncate">
-                        {engineSummary.shortLabel}
-                      </span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => onToggleOpen(true)}
-                    aria-label={
-                      isEn ? 'Expand Sidekick thread' : '展开 Sidekick 对话记录'
-                    }
-                    className="px-2 py-0.5 rounded-full hover:bg-[var(--subtle)] text-[11.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer transition-colors"
-                  >
-                    <MessageSquare
-                      className="w-3 h-3 shrink-0"
-                      aria-hidden="true"
-                    />
-                    <span>
-                      {userTurnCount > 0
-                        ? isEn
-                          ? `Thread (${messages.length})`
-                          : `对话 (${messages.length})`
-                        : isEn
-                          ? 'History'
-                          : '历史记录'}
-                    </span>
-                    <ChevronUp className="w-3 h-3 shrink-0" aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleMinimizeDock}
-                    aria-label={
-                      isEn ? 'Minimize Sidekick bar' : '收起 Sidekick 工具条'
-                    }
-                    title={isEn ? 'Minimize (Esc)' : '收起 (Esc)'}
-                    className="px-1.5 py-0.5 rounded-full hover:bg-[var(--subtle)] text-[var(--ink-muted)] hover:text-[var(--ink)] inline-flex items-center cursor-pointer transition-colors"
-                  >
-                    <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
-                  </button>
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            isActive
+                              ? 'bg-white'
+                              : h.ready
+                                ? 'bg-[#1F6A4A]'
+                                : 'bg-[#BFB8AA]'
+                          }`}
+                        />
+                        <span>{isSwitching ? '…' : h.id}</span>
+                      </button>
+                    );
+                  })}
                 </div>
+                {switchNotice && (
+                  <span className="text-[11px] text-[#1F6A4A] font-medium truncate shrink-0">
+                    {switchNotice}
+                  </span>
+                )}
               </div>
-            )}
-
-            <form onSubmit={handleSubmit} className="px-3.5 pt-1.5 pb-2">
-              <label htmlFor="sidekick-floating-input" className="sr-only">
-                {isEn
-                  ? 'Ask Sidekick about the current view'
-                  : '向 Sidekick 提问当前页面内容'}
-              </label>
-              <div className="flex items-end gap-2 rounded-2xl lg-track focus-within:bg-[var(--surface-solid)] focus-within:ring-1 focus-within:ring-[var(--accent)]/45 px-3 py-1.5 transition-all">
-                <textarea
-                  ref={textareaRef}
-                  id="sidekick-floating-input"
-                  rows={1}
-                  value={draft}
-                  disabled={Boolean(workingState)}
-                  onChange={(e) => setDraft(e.target.value)}
-                  onKeyDown={handleKeyDown}
-                  placeholder={
-                    (isEn ? STAGE_PLACEHOLDER_EN : STAGE_PLACEHOLDER)[stage]
-                  }
-                  className="flex-1 min-w-0 max-h-[88px] bg-transparent border-0 resize-none text-[13px] leading-snug text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none py-1 disabled:opacity-60"
-                />
-                <button
-                  type="submit"
-                  disabled={!draft.trim() || Boolean(workingState)}
-                  aria-label={
-                    isEn ? 'Send message to Sidekick' : '发送消息给 Sidekick'
-                  }
-                  title={isEn ? 'Send (Enter)' : '发送 (Enter)'}
-                  className="h-8 w-8 rounded-full bg-[var(--accent)] hover:opacity-90 disabled:opacity-25 text-white inline-flex items-center justify-center shrink-0 cursor-pointer transition-opacity"
-                >
-                  {workingState ? (
-                    <Loader2
-                      className="w-3.5 h-3.5 animate-spin"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <ArrowUp className="w-4 h-4" aria-hidden="true" />
-                  )}
-                </button>
-              </div>
-            </form>
-
-            <div className="px-3.5 pb-2.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-              {quickPrompts.map((item) => (
-                <button
-                  key={item.label}
-                  type="button"
-                  disabled={Boolean(workingState)}
-                  onClick={() =>
-                    (item.label === '模型设置' || item.label === 'Model Setup') &&
-                    onOpenModelSetup
-                      ? onOpenModelSetup()
-                      : onSendMessage(item.prompt)
-                  }
-                  className="min-h-[25px] px-2.5 py-0.5 rounded-full bg-[var(--subtle)]/75 hover:bg-[var(--surface-solid)] hover:text-[var(--accent)] disabled:opacity-40 text-[11.5px] font-medium text-[var(--ink-muted)] whitespace-nowrap cursor-pointer transition-colors shrink-0"
-                >
-                  {item.label}
-                </button>
-              ))}
             </div>
           </div>
         )}
       </div>
-    </section>
+    </aside>
   );
 }
+

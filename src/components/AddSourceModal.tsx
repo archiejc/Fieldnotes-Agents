@@ -281,7 +281,7 @@ export function AddSourceModal({
         onClick={() => {
           if (!isSlicingActive) onClose();
         }}
-        className="fixed inset-0 bg-black/30 backdrop-blur-[8px]"
+        className="fixed inset-0 bg-[#1D2530]/40"
       />
 
       <div

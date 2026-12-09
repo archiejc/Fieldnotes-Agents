@@ -1,0 +1,696 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import {
+  CASE_04_PROJECT_ID,
+  ENTITY_COLOR_STYLES,
+  INITIAL_SLICES,
+  INITIAL_SOURCES,
+  type DataSlice,
+  type GeneratedArtifact,
+  type ProjectSource,
+} from '../../domain/data';
+import {
+  classifySliceForStage01,
+  computeStage01CategoryCounts,
+  filterStage01Slices,
+  reconcileSlicesAfterLiveUpdate,
+} from '../../domain/curationHelpers';
+import {
+  computeAntiOverlapLayout,
+  getDefaultGraphScopeMode,
+  selectGraphSubgraph,
+} from '../../domain/graphLayout';
+import {
+  computeCrossSourceRankedEntities,
+  filterGovernanceEntities,
+  getTriplesForRelationType,
+} from '../../domain/ontologyHelpers';
+import {
+  buildSectionRefinementPrompt,
+  extractSliceCitationIds,
+  getAvailableArtifactVersions,
+  parseReportOutline,
+} from '../../domain/reportHelpers';
+import {
+  createInitialStudioState,
+  deriveKnowledgeGraph,
+  type CanonicalGraphNode,
+  type DerivedGraphEdge,
+  type DerivedKnowledgeGraph,
+} from '../../domain/workspace';
+import { LocaleProvider } from '../../domain/i18n';
+import {
+  getAllDesignSystemHexTokens,
+  hexToOklch,
+  isForbiddenPurpleOklch,
+  TASTE_SKILL_DEAL,
+} from '../../lib/designTokens';
+import {
+  AcademicMarkdownTable,
+  FormulaBlock,
+  parseMarkdownTable,
+  renderLatexToHtml,
+  splitMathSegments,
+} from '../AcademicContent';
+import { AgentRail } from '../AgentRail';
+import { GraphStudioStage } from '../GraphStudioStage';
+import { OntologyStage } from '../OntologyStage';
+import { SourcesStage } from '../SourcesStage';
+import { TopNav } from '../TopNav';
+
+const noop = () => {};
+
+function renderZh(el: React.ReactElement): string {
+  return renderToStaticMarkup(
+    React.createElement(LocaleProvider, { locale: 'zh', setLocale: noop }, el),
+  );
+}
+
+function renderEn(el: React.ReactElement): string {
+  return renderToStaticMarkup(
+    React.createElement(LocaleProvider, { locale: 'en', setLocale: noop }, el),
+  );
+}
+
+describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03 & Report', () => {
+  describe('Suite A — Zero-Purple OKLCH Redline & Anti-Slop CSS Tokens', () => {
+    it('enforces zero OKLCH hue in [270°, 330°] across all UI & semantic tokens (including plum remap)', () => {
+      assert.equal(TASTE_SKILL_DEAL.paletteId, 'linen-harbour');
+      assert.equal(TASTE_SKILL_DEAL.typePairingId, 'host');
+
+      const allTokens = getAllDesignSystemHexTokens();
+      assert.ok(allTokens.length >= 30);
+
+      const violations: string[] = [];
+      for (const token of allTokens) {
+        const oklch = hexToOklch(token.hex);
+        if (isForbiddenPurpleOklch(token.hex)) {
+          violations.push(`${token.name}=${token.hex} (H=${oklch.H}°, C=${oklch.C})`);
+        }
+      }
+      assert.deepEqual(
+        violations,
+        [],
+        `Forbidden purple/violet/lavender tokens detected: ${violations.join(', ')}`,
+      );
+
+      // Verify schema key 'plum' is preserved in ENTITY_COLOR_STYLES yet remapped outside 270..330°
+      assert.ok(ENTITY_COLOR_STYLES.plum);
+      assert.equal(isForbiddenPurpleOklch(ENTITY_COLOR_STYLES.plum.strokeHex), false);
+      assert.equal(isForbiddenPurpleOklch(ENTITY_COLOR_STYLES.plum.fill), false);
+      assert.equal(isForbiddenPurpleOklch(ENTITY_COLOR_STYLES.plum.text), false);
+
+      // Sanity check that our detector catches actual violet/purple colors
+      assert.equal(isForbiddenPurpleOklch('#7c3aed'), true);
+      assert.equal(isForbiddenPurpleOklch('#af52de'), true);
+      assert.equal(isForbiddenPurpleOklch('#5e5ce6'), true);
+    });
+
+    it('enforces zero backdrop-filter blur, zero colored gradients, and zero purple hexes in src/index.css', () => {
+      const cssPath = path.resolve(process.cwd(), 'src/index.css');
+      const css = fs.readFileSync(cssPath, 'utf8');
+
+      assert.equal(/backdrop-filter\s*:/i.test(css), false, 'src/index.css must not use backdrop-filter');
+      assert.equal(/linear-gradient\(/i.test(css), false, 'src/index.css must not use linear-gradient');
+
+      const hexMatches = css.match(/#[0-9a-fA-F]{6}\b/g) ?? [];
+      assert.ok(hexMatches.length > 10);
+      for (const hex of hexMatches) {
+        assert.equal(
+          isForbiddenPurpleOklch(hex),
+          false,
+          `Purple hex ${hex} found in src/index.css`,
+        );
+      }
+    });
+  });
+
+  describe('Suite B — Solid TopNav & Collapsible Fixed Right Sidekick Dock', () => {
+    it('renders solid TopNav with exact 3 tabs, CLI/parser badge, Dock toggle, and zero settings gear clutter', () => {
+      for (const render of [renderZh, renderEn]) {
+        const html = render(
+          React.createElement(TopNav, {
+            stage: 'sources',
+            onSelectStage: noop,
+            onOpenAddSource: noop,
+            onOpenPluginConnect: noop,
+            onToggleSidekickDock: noop,
+            sidekickDockOpen: true,
+          }),
+        );
+        assert.match(html, /class="[^"]*lg-header[^"]*"/);
+        assert.match(html, /data-testid="project-switcher-trigger"/);
+        assert.match(html, /data-testid="sidekick-dock-toggle"/);
+        assert.equal((html.match(/id="desktop-stage-/g) ?? []).length, 3);
+        assert.equal(
+          /settings|gear|lucide-settings|lucide-cog|lucide-sliders|设置齿轮|全局设置/i.test(
+            html,
+          ),
+          false,
+        );
+      }
+    });
+
+    it('renders AgentRail as collapsible right Dock with CLI Harness hot-switcher and zero bottom-floating bar', () => {
+      const baseState = createInitialStudioState();
+      const graph = deriveKnowledgeGraph(baseState, true);
+
+      const expandedHtml = renderZh(
+        React.createElement(AgentRail, {
+          projectId: CASE_04_PROJECT_ID,
+          stage: 'studio',
+          contextLabel: '知识图谱',
+          messages: baseState.agentMessages,
+          graph,
+          open: true,
+          workingState: null,
+          recentPageUpdate: null,
+          onToggleOpen: noop,
+          onSendMessage: noop,
+          onTriggerAction: noop,
+          onTraceGraphItem: noop,
+          onTriggerGapAction: noop,
+        }),
+      );
+      assert.match(expandedHtml, /data-testid="sidekick-right-dock"/);
+      assert.match(expandedHtml, /data-testid="sidekick-cli-harness-switcher"/);
+      assert.match(expandedHtml, /data-testid="dock-cli-switch-agy"/);
+      assert.match(expandedHtml, /data-testid="dock-cli-switch-codex"/);
+      assert.match(expandedHtml, /id="sidekick-floating-input"/);
+      assert.equal(/bottom-\[64px\]/.test(expandedHtml), false);
+
+      const collapsedHtml = renderZh(
+        React.createElement(AgentRail, {
+          projectId: CASE_04_PROJECT_ID,
+          stage: 'sources',
+          contextLabel: '线索整理',
+          messages: baseState.agentMessages,
+          graph,
+          open: false,
+          workingState: null,
+          recentPageUpdate: null,
+          onToggleOpen: noop,
+          onSendMessage: noop,
+          onTriggerAction: noop,
+          onTraceGraphItem: noop,
+          onTriggerGapAction: noop,
+        }),
+      );
+      assert.match(collapsedHtml, /data-testid="sidekick-right-dock"/);
+      assert.match(collapsedHtml, /展开 Sidekick 输入栏/);
+    });
+  });
+
+  describe('Suite C — Stage 01 Five-Category Counts, P2-3 Filter Sync & KaTeX Rendering', () => {
+    const sampleSources: ProjectSource[] = [
+      {
+        ...INITIAL_SOURCES[0]!,
+        id: 'PAPER-1',
+        title: 'Urban Morphology Paper A',
+        modality: 'document',
+      },
+      {
+        ...INITIAL_SOURCES[0]!,
+        id: 'PAPER-2',
+        title: 'Spatial Graph Paper B',
+        modality: 'document',
+      },
+    ];
+
+    const sampleSlices: DataSlice[] = [
+      { ...INITIAL_SLICES[0]!, id: 'S-TXT', sourceId: 'PAPER-1', anchorKind: 'paragraph', focused: true },
+      { ...INITIAL_SLICES[0]!, id: 'S-FN', sourceId: 'PAPER-1', anchorKind: 'footnote', focused: true },
+      {
+        ...INITIAL_SLICES[0]!,
+        id: 'S-TAB',
+        sourceId: 'PAPER-1',
+        anchorKind: 'table',
+        focused: true,
+        structuredPayload: { markdownTable: '| Metric | Score |\n|---|---|\n| F1 | 0.91 |' },
+      },
+      {
+        ...INITIAL_SLICES[0]!,
+        id: 'S-EQ',
+        sourceId: 'PAPER-1',
+        anchorKind: 'formula',
+        focused: true,
+        structuredPayload: { latex: 'L = \\sum_{i=1}^n (y_i - \\hat{y}_i)^2' },
+      },
+      { ...INITIAL_SLICES[0]!, id: 'S-FIG', sourceId: 'PAPER-1', anchorKind: 'figure', focused: true },
+    ];
+
+    it('accurately maps anchorKind & structuredPayload into 5 explicit categories', () => {
+      assert.equal(classifySliceForStage01(sampleSlices[0]!, sampleSources[0]), 'text');
+      assert.equal(classifySliceForStage01(sampleSlices[1]!, sampleSources[0]), 'text');
+      assert.equal(classifySliceForStage01(sampleSlices[2]!, sampleSources[0]), 'table');
+      assert.equal(classifySliceForStage01(sampleSlices[3]!, sampleSources[0]), 'formula');
+      assert.equal(classifySliceForStage01(sampleSlices[4]!, sampleSources[0]), 'image');
+
+      // Fallback via structuredPayload when anchorKind is absent
+      const fallbackFormula: DataSlice = {
+        ...INITIAL_SLICES[0]!,
+        id: 'S-FALLBACK-EQ',
+        sourceId: 'PAPER-1',
+        anchorKind: undefined,
+        structuredPayload: { latex: 'E = mc^2' },
+      };
+      assert.equal(classifySliceForStage01(fallbackFormula, sampleSources[0]), 'formula');
+
+      const counts = computeStage01CategoryCounts(sampleSlices, sampleSources);
+      assert.deepEqual(
+        {
+          all: counts.all,
+          text: counts.text,
+          table: counts.table,
+          formula: counts.formula,
+          image: counts.image,
+        },
+        { all: 5, text: 2, table: 1, formula: 1, image: 1 },
+      );
+    });
+
+    it('fixes P2-3: reconciles counts & filtered list immediately when new slices arrive under active filters', () => {
+      const newlyUploadedSlice: DataSlice = {
+        ...INITIAL_SLICES[0]!,
+        id: 'S-NEW-EQ',
+        sourceId: 'PAPER-2',
+        anchorKind: 'formula',
+        headline: 'New uploaded attention equation',
+        focused: false, // simulate stale focused flag from backend hydration
+        structuredPayload: { latex: '\\alpha_{ij} = \\text{softmax}(e_{ij})' },
+      };
+      const mergedSlices = [...sampleSlices, newlyUploadedSlice];
+
+      // Active filter = formula -> newly added formula slice must appear immediately
+      const resFormula = reconcileSlicesAfterLiveUpdate(mergedSlices, sampleSources, {
+        sourceFilterId: null,
+        modalityFilter: null,
+        contentCategoryFilter: 'formula',
+        signalFilterId: null,
+        activeThemeSlug: 'all',
+      });
+      assert.equal(resFormula.counts.all, 6);
+      assert.equal(resFormula.counts.formula, 2);
+      assert.deepEqual(
+        resFormula.visibleSlices.map((s) => s.id),
+        ['S-EQ', 'S-NEW-EQ'],
+      );
+      assert.equal(resFormula.filteredEmptyWithData, false);
+
+      // Active filter = PAPER-2 + table -> 0 matches while data exists -> signals filteredEmptyWithData
+      const resEmpty = reconcileSlicesAfterLiveUpdate(mergedSlices, sampleSources, {
+        sourceFilterId: 'PAPER-2',
+        modalityFilter: null,
+        contentCategoryFilter: 'table',
+        signalFilterId: null,
+        activeThemeSlug: 'all',
+      });
+      assert.equal(resEmpty.visibleSlices.length, 0);
+      assert.equal(resEmpty.filteredEmptyWithData, true);
+
+      // Keyword search matches LaTeX payload
+      const searchRes = filterStage01Slices(mergedSlices, sampleSources, {
+        sourceFilterId: null,
+        modalityFilter: null,
+        contentCategoryFilter: null,
+        signalFilterId: null,
+        activeThemeSlug: 'all',
+        searchQuery: 'softmax',
+      });
+      assert.deepEqual(searchRes.map((s) => s.id), ['S-NEW-EQ']);
+    });
+
+    it('renders KaTeX formulas with LaTeX toggle and academic three-line Markdown tables', () => {
+      const htmlMath = renderLatexToHtml('\\frac{a}{b} + \\sqrt{x}', true);
+      assert.match(htmlMath, /class="katex/);
+
+      const segments = splitMathSegments('Cost is \\$50 and energy is $E=mc^2$ plus $$\\sum_{i} x_i$$.');
+      assert.equal(segments.some((s) => s.type === 'inline_math' && s.value === 'E=mc^2'), true);
+      assert.equal(segments.some((s) => s.type === 'display_math' && s.value === '\\sum_{i} x_i'), true);
+
+      const parsedTable = parseMarkdownTable('| Model | AUC |\n| --- | --- |\n| GNN | 0.94 |');
+      assert.deepEqual(parsedTable, { headers: ['Model', 'AUC'], rows: [['GNN', '0.94']] });
+
+      const formulaHtml = renderZh(
+        React.createElement(FormulaBlock, { id: 'eq1', latex: 'x^2 + y^2 = r^2' }),
+      );
+      assert.match(formulaHtml, /katex/);
+      assert.match(formulaHtml, /data-testid="toggle-latex-source-eq1"/);
+
+      const tableHtml = renderZh(
+        React.createElement(AcademicMarkdownTable, {
+          markdown: '| Model | AUC |\n| --- | --- |\n| GNN | 0.94 |',
+          testId: 'tbl-1',
+        }),
+      );
+      assert.match(tableHtml, /fn-academic-table/);
+      assert.match(tableHtml, /0\.94/);
+
+      // SourcesStage renders explicit 5-category count tabs & search box
+      const stageHtml = renderZh(
+        React.createElement(SourcesStage, {
+          projectId: 'p1',
+          sources: sampleSources,
+          slices: sampleSlices,
+          highlightedSliceId: null,
+          sourceFilterId: null,
+          modalityFilter: null,
+          contentCategoryFilter: null,
+          signalFilterId: null,
+          activeSliceTheme: 'all',
+          onUpdateFilters: noop,
+          onResetFilters: noop,
+        }),
+      );
+      assert.match(stageHtml, /data-testid="slice-category-tab-all"/);
+      assert.match(stageHtml, /data-testid="slice-category-tab-text"/);
+      assert.match(stageHtml, /data-testid="slice-category-tab-table"/);
+      assert.match(stageHtml, /data-testid="slice-category-tab-formula"/);
+      assert.match(stageHtml, /data-testid="slice-category-tab-image"/);
+      assert.match(stageHtml, /data-testid="slice-keyword-search"/);
+    });
+  });
+
+  describe('Suite D — Stage 02 Cross-Literature Coverage Ranking & Relation-Type Linkage', () => {
+    const mkNode = (id: string, name: string, typeId: string, sourceIds: string[]): CanonicalGraphNode => ({
+      id,
+      name,
+      entityTypeId: typeId,
+      entityTypeName: typeId,
+      color: 'teal',
+      modalities: ['document'],
+      sourceIds,
+      sliceIds: ['SLC-01'],
+      verifiedCount: 1,
+      suggestedCount: 0,
+      mentions: [],
+    });
+
+    it('ranks entities descending by cross-literature coverage across mentions and relations, supports peripheral hide & relation triple linkage', () => {
+      const nodes: CanonicalGraphNode[] = [
+        mkNode('N1', 'SinglePaperMeta', 'ET-1', ['P1']),
+        mkNode('N2', 'TwoPaperConcept', 'ET-1', ['P1', 'P2']),
+        mkNode('N3', 'FourPaperHub', 'ET-2', ['P1', 'P2']),
+      ];
+      const relations: DerivedGraphEdge[] = [
+        {
+          id: 'E1',
+          relationTypeId: 'RT-CAUSES',
+          relationName: 'CAUSES',
+          relationLabel: '导致',
+          fromNodeId: 'N3',
+          toNodeId: 'N2',
+          fromName: 'FourPaperHub',
+          toName: 'TwoPaperConcept',
+          sourceIds: ['P3', 'P4'], // expands N3 to 4 unique papers (P1,P2,P3,P4) & N2 to 4? Let's keep N2 only P1,P2!
+          sliceIds: [INITIAL_SLICES[0]!.id],
+          evidenceNote: 'Cross-paper causal link',
+          confidence: 0.92,
+          status: 'verified',
+          trustTier: 'routine',
+        },
+      ];
+      // Make E1 link N3 -> N1 only on P1, and add N3 mention in P3 & P4 so N3=4 papers, N2=2 papers, N1=1 paper
+      relations[0]!.toNodeId = 'N1';
+      relations[0]!.toName = 'SinglePaperMeta';
+      relations[0]!.sourceIds = ['P1'];
+
+      const mentions = [
+        {
+          id: 'M1',
+          canonicalNodeId: 'N3',
+          canonicalName: 'FourPaperHub',
+          entityTypeId: 'ET-2',
+          sourceId: 'P3',
+          locator: 'p.3',
+          excerpt: 'hub in P3',
+          confidence: 0.9,
+          rationale: '',
+          status: 'verified' as const,
+        },
+        {
+          id: 'M2',
+          canonicalNodeId: 'N3',
+          canonicalName: 'FourPaperHub',
+          entityTypeId: 'ET-2',
+          sourceId: 'P4',
+          locator: 'p.4',
+          excerpt: 'hub in P4',
+          confidence: 0.9,
+          rationale: '',
+          status: 'verified' as const,
+        },
+      ];
+
+      const ranked = computeCrossSourceRankedEntities(nodes, mentions, relations);
+      assert.deepEqual(
+        ranked.map((r) => [r.node.id, r.crossSourceCount]),
+        [
+          ['N3', 4],
+          ['N2', 2],
+          ['N1', 1],
+        ],
+      );
+
+      // Hide single-paper peripheral entities
+      const hubsOnly = filterGovernanceEntities(ranked, {
+        hideSingleSourceEdge: true,
+      });
+      assert.deepEqual(
+        hubsOnly.visible.map((r) => r.node.id),
+        ['N3', 'N2'],
+      );
+      assert.equal(hubsOnly.hiddenSingleSourceCount, 1);
+
+      // Relation-type click linkage returns matching triples + supporting slices
+      const triples = getTriplesForRelationType(
+        'RT-CAUSES',
+        relations,
+        INITIAL_SLICES,
+        INITIAL_SOURCES,
+      );
+      assert.equal(triples.length, 1);
+      assert.equal(triples[0]!.edge.id, 'E1');
+      assert.equal(triples[0]!.supportingSlices.length, 1);
+
+      // Verify OntologyStage SSR shows hub coverage badge and search/toggle controls
+      const baseState = createInitialStudioState();
+      const stageHtml = renderZh(
+        React.createElement(OntologyStage, {
+          coldStart: false,
+          activeLens: 'balanced',
+          activeSliceTheme: 'all',
+          focusedSliceCount: 11,
+          totalSliceCount: 11,
+          sources: INITIAL_SOURCES,
+          slices: INITIAL_SLICES,
+          entityTypes: baseState.entityTypes,
+          relationTypes: baseState.relationTypes,
+          previewGraph: deriveKnowledgeGraph(baseState, true),
+          mentions: baseState.mentions,
+          relations: baseState.relations,
+          onApplyLens: noop,
+        }),
+      );
+      assert.match(stageHtml, /data-testid="ontology-entity-search"/);
+      assert.match(stageHtml, /data-testid="ontology-hide-single-source-toggle"/);
+    });
+  });
+
+  describe('Suite E — Stage 03 Large-Scale Graph (276 Nodes), Subgraphs, 1–2 Hop Focus & Report Workbench', () => {
+    function buildLargeSyntheticGraph(nodeCount: number): DerivedKnowledgeGraph {
+      const nodes: CanonicalGraphNode[] = [];
+      const edges: DerivedGraphEdge[] = [];
+      for (let i = 0; i < nodeCount; i += 1) {
+        const isHub = i < 18;
+        nodes.push({
+          id: `NODE-${i}`,
+          name: isHub ? `HubConcept-${i}` : `LeafConcept-${i}`,
+          entityTypeId: i % 2 === 0 ? 'ET-A' : 'ET-B',
+          entityTypeName: i % 2 === 0 ? 'Concept' : 'Method',
+          color: i % 3 === 0 ? 'plum' : i % 3 === 1 ? 'teal' : 'lapis',
+          modalities: ['document'],
+          sourceIds: isHub ? ['P1', 'P2', 'P3'] : [`P${(i % 4) + 1}`],
+          sliceIds: ['SLC-01'],
+          verifiedCount: 1,
+          suggestedCount: 0,
+          mentions: [],
+        });
+      }
+      for (let i = 0; i < 312; i += 1) {
+        const fromIdx = i % nodeCount;
+        const toIdx = i < 6 ? (i + 1) % 18 : Math.min(nodeCount - 1, fromIdx + 4);
+        if (fromIdx === toIdx) continue;
+        const isTension = i < 6;
+        const sharedPaper = nodes[fromIdx]!.sourceIds[0]!;
+        edges.push({
+          id: `EDGE-${i}`,
+          relationTypeId: isTension ? 'RT-CONFLICT' : 'RT-LINKS',
+          relationName: isTension ? 'CONTRADICTS' : 'LINKS_TO',
+          relationLabel: isTension ? '存在张力' : '关联',
+          fromNodeId: `NODE-${fromIdx}`,
+          toNodeId: `NODE-${toIdx}`,
+          fromName: nodes[fromIdx]!.name,
+          toName: nodes[toIdx]!.name,
+          sourceIds: [sharedPaper],
+          sliceIds: ['SLC-01'],
+          evidenceNote: 'Evidence note',
+          confidence: 0.85,
+          status: isTension ? 'suggested' : 'verified',
+          trustTier: isTension ? 'high_stakes' : 'routine',
+          edgeNature: isTension ? 'tension' : 'observed',
+        });
+      }
+      return { nodes, edges };
+    }
+
+    it('defaults large 276-node graphs to core skeleton + tensions, supports 1-2 hop focus, and computes collision-free coordinates', () => {
+      assert.equal(getDefaultGraphScopeMode(276), 'core');
+      assert.equal(getDefaultGraphScopeMode(7), 'full');
+
+      const largeGraph = buildLargeSyntheticGraph(276);
+      const coreSub = selectGraphSubgraph(largeGraph, { scopeMode: 'core' });
+      // Must include all 18 multi-paper hubs + all tension edge endpoints, far smaller than 276
+      assert.ok(coreSub.nodes.length >= 18 && coreSub.nodes.length < 60);
+      assert.equal(coreSub.tensionEdgeCount, 6);
+      assert.equal(
+        coreSub.edges.filter((e) => e.edgeNature === 'tension').length,
+        6,
+      );
+
+      const fullSub = selectGraphSubgraph(largeGraph, { scopeMode: 'full' });
+      assert.equal(fullSub.nodes.length, 276);
+
+      // 1-hop vs 2-hop focus around NODE-0
+      const hop1 = selectGraphSubgraph(largeGraph, {
+        scopeMode: 'full',
+        focusNodeId: 'NODE-0',
+        focusHops: 1,
+      });
+      const hop2 = selectGraphSubgraph(largeGraph, {
+        scopeMode: 'full',
+        focusNodeId: 'NODE-0',
+        focusHops: 2,
+      });
+      assert.ok(hop1.nodes.some((n) => n.id === 'NODE-0'));
+      assert.ok(hop2.nodes.length >= hop1.nodes.length);
+
+      // Anti-overlap layout across all 276 nodes produces finite, well-separated coordinates
+      const coords = computeAntiOverlapLayout(largeGraph.nodes, largeGraph.edges);
+      assert.equal(coords.size, 276);
+      const pts = Array.from(coords.values());
+      for (const pt of pts) {
+        assert.equal(Number.isFinite(pt.x), true);
+        assert.equal(Number.isFinite(pt.y), true);
+      }
+      let overlappingPairs = 0;
+      for (let i = 0; i < pts.length; i += 1) {
+        for (let j = i + 1; j < pts.length; j += 1) {
+          if (Math.hypot(pts[i]!.x - pts[j]!.x, pts[i]!.y - pts[j]!.y) < 36) {
+            overlappingPairs += 1;
+          }
+        }
+      }
+      assert.equal(
+        overlappingPairs,
+        0,
+        `Expected 0 tightly stacked node pairs across 276 nodes, found ${overlappingPairs}`,
+      );
+    });
+
+    it('parses report outline, versions, [SLC-*] citations, and renders Graph / Report / Split modes with zero approval buttons', () => {
+      const baseState = createInitialStudioState();
+      const graph = deriveKnowledgeGraph(baseState, true);
+      const v1: GeneratedArtifact = {
+        id: 'art-1',
+        versionNo: 1,
+        kind: 'framework',
+        title: 'Cross-Paper Urban Synthesis',
+        subtitle: 'Grounded synthesis',
+        generatedAtVersion: 1,
+        groundedNodeCount: 7,
+        groundedEdgeCount: 6,
+        sections: [
+          {
+            heading: 'Core Mechanism',
+            takeaway: 'Key finding with $E=mc^2$ and [SLC-01].',
+            body: 'Detailed evidence referencing [SLC-01] and [SLC-02].\n\n| Metric | Value |\n| --- | --- |\n| Precision | 0.92 |',
+            citedNodeIds: ['node-lamp-07'],
+            citedEdgeIds: ['REL-05'],
+          },
+        ],
+        evidenceGaps: [],
+      };
+      const v2: GeneratedArtifact = {
+        ...v1,
+        id: 'art-2',
+        versionNo: 2,
+        title: 'Cross-Paper Urban Synthesis (v2)',
+      };
+
+      const outline = parseReportOutline(v2);
+      assert.equal(outline.length, 1);
+      assert.equal(outline[0]!.title, 'Core Mechanism');
+
+      const versions = getAvailableArtifactVersions(v2, [v1, v2]);
+      assert.deepEqual(
+        versions.map((v) => v.versionNo),
+        [1, 2],
+      );
+
+      assert.deepEqual(extractSliceCitationIds(v1.sections[0]!.body), ['SLC-01', 'SLC-02']);
+      assert.match(buildSectionRefinementPrompt(v2.title, 0, 'Core Mechanism', 'zh'), /定向精修/);
+
+      for (const mode of ['graph', 'report', 'split'] as const) {
+        const html = renderZh(
+          React.createElement(GraphStudioStage, {
+            projectId: CASE_04_PROJECT_ID,
+            artifact: v2,
+            artifactHistory: [v1, v2],
+            graph,
+            sources: baseState.sources,
+            slices: baseState.slices,
+            selectedItemId: 'node-lamp-07',
+            canvasFilter: null,
+            exportTitle: v2.title,
+            exportMarkdown: '# Report',
+            viewMode: mode,
+            onSelectGraphItem: noop,
+            onChangeCanvasFilter: noop,
+            onInspectSlice: noop,
+            onRequestSectionRefinement: noop,
+          }),
+        );
+        assert.match(html, /data-testid="stage03-mode-graph"/);
+        assert.match(html, /data-testid="stage03-mode-report"/);
+        assert.match(html, /data-testid="stage03-mode-split"/);
+        if (mode !== 'graph') {
+          assert.match(html, /data-testid="synthesis-report-workbench"/);
+          assert.match(html, /data-testid="report-version-v1"/);
+          assert.match(html, /data-testid="report-version-v2"/);
+          assert.match(html, /data-testid="report-refine-section-0"/);
+          assert.match(html, /data-testid="report-slice-citation-SLC-01"/);
+          assert.match(html, /fn-academic-table/);
+          assert.match(html, /katex/);
+        }
+        // Zero approval buttons invariant across all 3 modes
+        const buttonTexts = Array.from(html.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)).map(
+          (m) => m[1]!.replace(/<[^>]+>/g, ' ').trim(),
+        );
+        for (const text of buttonTexts) {
+          assert.equal(
+            /\b(approve|accept|reject|verify|dismiss|promote)\b|审批|批准|驳回|拒绝|采信/i.test(
+              text,
+            ),
+            false,
+            `Forbidden approval button label "${text}" found in Stage 03 (${mode})`,
+          );
+        }
+      }
+    });
+  });
+});

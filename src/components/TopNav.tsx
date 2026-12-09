@@ -6,9 +6,11 @@ import {
   FolderOpen,
   FolderSync,
   Network,
+  PanelRightClose,
+  PanelRightOpen,
   Plus,
   Shapes,
-  Sparkles,
+  Terminal,
   Trash2,
 } from 'lucide-react';
 import {
@@ -16,7 +18,10 @@ import {
   CASE_DOSSIER_TITLE,
   type StageId,
 } from '../domain/data';
-import type { ProjectSummary } from '../domain/apiTypes';
+import type {
+  ModelOnboardingStatus,
+  ProjectSummary,
+} from '../domain/apiTypes';
 import { CASE_04_EN_PROJECT_TITLE } from '../domain/case04En';
 import { getStagesForLocale, useLocale } from '../domain/i18n';
 
@@ -25,6 +30,7 @@ export interface TopNavProps {
   onSelectStage: (stage: StageId) => void;
   onOpenAddSource: () => void;
   modelConfigured?: boolean;
+  modelStatus?: ModelOnboardingStatus | null;
   onOpenModelSetup?: () => void;
   onOpenPluginConnect?: () => void;
   driveConnected?: boolean;
@@ -38,6 +44,8 @@ export interface TopNavProps {
   onExportProject?: (projectId: string) => void | Promise<void>;
   onDeleteProject?: (projectId: string) => void | Promise<void>;
   defaultProjectMenuOpen?: boolean;
+  sidekickDockOpen?: boolean;
+  onToggleSidekickDock?: () => void;
 }
 
 const STAGE_ICONS: Record<StageId, React.ComponentType<{ className?: string }>> = {
@@ -46,11 +54,84 @@ const STAGE_ICONS: Record<StageId, React.ComponentType<{ className?: string }>> 
   studio: Network,
 };
 
+function formatTopNavEngineBadge(
+  modelStatus: ModelOnboardingStatus | null | undefined,
+  modelConfigured: boolean,
+  isEn: boolean,
+): { label: string; title: string; healthy: boolean } {
+  const activeHarness =
+    modelStatus?.activeCliHarnessId ??
+    modelStatus?.cliHarnesses?.find((h) => h.ready)?.id ??
+    null;
+  const parser = modelStatus?.parserService;
+
+  let parserShort = '';
+  if (parser?.activeAccelerator === 'pp_structure_gpu' || parser?.mode === 'pp_structure_v3_gpu') {
+    parserShort = 'PP-GPU';
+  } else if (
+    parser?.activeAccelerator === 'pp_structure_remote' ||
+    parser?.mode === 'pp_structure_v3_remote'
+  ) {
+    parserShort = 'PP-Remote';
+  } else if (parser?.activeAccelerator === 'local_vlm' || parser?.mode === 'local_vlm_openai') {
+    parserShort = 'Local VLM';
+  } else if (
+    parser?.activeAccelerator === 'host_cli_vision' ||
+    parser?.mode === 'host_cli_vision'
+  ) {
+    const h = parser.channels?.hostCliVision?.selectedHarness ?? activeHarness ?? 'cli';
+    const b = parser.channels?.hostCliVision?.defaultBatchPages ?? parser.recommendedBatchSize;
+    const c = parser.channels?.hostCliVision?.defaultConcurrency ?? parser.maxConcurrency;
+    parserShort = b && c ? `${h} p${b}/c${c}` : `${h} vision`;
+  } else if (parser?.healthy && parser.mode === 'pp_structure_v3_docker') {
+    parserShort = 'PP-CPU';
+  } else if (parser) {
+    parserShort = isEn ? 'Local' : '本地解析';
+  }
+
+  if (activeHarness && parserShort) {
+    const label = parserShort.startsWith(activeHarness)
+      ? parserShort
+      : `${activeHarness} · ${parserShort}`;
+    return {
+      label,
+      title: isEn
+        ? `Host CLI Harness: ${activeHarness} | Parser: ${parser?.statusText || parserShort}`
+        : `宿主机 CLI：${activeHarness}｜解析加速：${parser?.statusText || parserShort}`,
+      healthy: true,
+    };
+  }
+  if (activeHarness) {
+    return {
+      label: `CLI · ${activeHarness}`,
+      title: isEn
+        ? `Active Host CLI Harness: ${activeHarness}`
+        : `当前宿主机 CLI：${activeHarness}`,
+      healthy: true,
+    };
+  }
+  if (parserShort) {
+    return {
+      label: parserShort,
+      title: parser?.statusText || parserShort,
+      healthy: modelConfigured,
+    };
+  }
+  return {
+    label: isEn ? 'AI Connect' : 'AI 接入',
+    title: isEn
+      ? 'Host CLI Harness & parser acceleration status'
+      : '宿主机 CLI Harness 与解析加速状态',
+    healthy: modelConfigured,
+  };
+}
+
 export function TopNav({
   stage,
   onSelectStage,
   onOpenAddSource,
   modelConfigured = true,
+  modelStatus,
   onOpenModelSetup,
   onOpenPluginConnect,
   driveConnected = false,
@@ -64,6 +145,8 @@ export function TopNav({
   onExportProject,
   onDeleteProject,
   defaultProjectMenuOpen = false,
+  sidekickDockOpen = true,
+  onToggleSidekickDock,
 }: TopNavProps) {
   const { locale, toggleLocale } = useLocale();
   const isEn = locale === 'en';
@@ -101,6 +184,7 @@ export function TopNav({
         ];
 
   const canDeleteProjects = projectItems.length > 1 && Boolean(onDeleteProject);
+  const engineBadge = formatTopNavEngineBadge(modelStatus, modelConfigured, isEn);
 
   useEffect(() => {
     if (!menuOpen || typeof document === 'undefined') return;
@@ -184,9 +268,9 @@ export function TopNav({
 
   return (
     <>
-      <header className="sticky top-0 z-30 lg-header">
-        <div className="max-w-[1400px] mx-auto px-5 md:px-10 h-[58px] flex items-center justify-between gap-4 md:gap-8">
-          {/* Zone 1: Calm Wordmark + Liquid Glass Project Capsule */}
+      <header className="sticky top-0 z-30 lg-header bg-[#FBFAF7] border-b border-[#D5CFC3]">
+        <div className="w-full px-4 md:px-6 h-[56px] flex items-center justify-between gap-3 md:gap-6">
+          {/* Left: Wordmark + Project Switcher */}
           <div className="flex items-center gap-2.5 min-w-0">
             <a
               href="#main-stage"
@@ -194,14 +278,14 @@ export function TopNav({
                 e.preventDefault();
                 onSelectStage('sources');
               }}
-              className="text-[18px] font-semibold tracking-[-0.025em] text-[var(--ink)] whitespace-nowrap shrink-0"
+              className="text-[17px] font-semibold tracking-[-0.03em] text-[#1D2530] whitespace-nowrap shrink-0"
             >
               FieldNotes
             </a>
 
             <span
               aria-hidden="true"
-              className="h-4 w-px bg-[var(--border)] shrink-0"
+              className="h-4 w-px bg-[#D5CFC3] shrink-0"
             />
 
             <div ref={menuContainerRef} className="relative min-w-0">
@@ -217,15 +301,15 @@ export function TopNav({
                 }
                 title={resolvedProjectTitle}
                 onClick={() => setMenuOpen((prev) => !prev)}
-                className="lg-btn min-h-[32px] pl-3 pr-2.5 rounded-full inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--ink)] max-w-[156px] sm:max-w-[210px] lg:max-w-[250px] cursor-pointer"
+                className="lg-btn h-[32px] px-2.5 rounded-[6px] inline-flex items-center gap-1.5 text-[13px] font-medium text-[#1D2530] max-w-[148px] sm:max-w-[200px] lg:max-w-[240px] cursor-pointer"
               >
                 <span
                   aria-hidden="true"
-                  className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] shrink-0"
+                  className="w-2 h-2 rounded-full bg-[#2C5877] shrink-0"
                 />
                 <span className="truncate">{resolvedProjectTitle}</span>
                 <ChevronDown
-                  className={`w-3.5 h-3.5 text-[var(--ink-muted)] shrink-0 transition-transform duration-150 ${
+                  className={`w-3.5 h-3.5 text-[#525A66] shrink-0 transition-transform duration-150 ${
                     menuOpen ? 'rotate-180' : ''
                   }`}
                   aria-hidden="true"
@@ -237,10 +321,10 @@ export function TopNav({
                   role="dialog"
                   aria-label={isEn ? 'Project switcher' : '研究项目切换'}
                   data-testid="project-switcher-menu"
-                  className="absolute left-0 top-[calc(100%+8px)] z-50 w-[min(348px,calc(100vw-2rem))] lg-card rounded-[22px] p-2.5 space-y-2.5 fn-reveal"
+                  className="absolute left-0 top-[calc(100%+6px)] z-50 w-[min(352px,calc(100vw-2rem))] lg-card bg-[#FBFAF7] border border-[#D5CFC3] rounded-[8px] shadow-md p-3 space-y-2.5 fn-reveal"
                 >
-                  <div className="flex items-center justify-between gap-2 px-1">
-                    <span className="lg-eyebrow px-0.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="lg-eyebrow">
                       {isEn ? 'Projects' : '项目列表'}
                     </span>
                     <div className="flex items-center gap-1.5">
@@ -252,10 +336,12 @@ export function TopNav({
                             setMenuOpen(false);
                             onOpenGoogleDrive();
                           }}
-                          className="lg-btn min-h-[26px] px-2.5 rounded-full text-[11.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer"
+                          className="lg-btn h-[26px] px-2 rounded-[4px] text-[12px] font-medium text-[#1D2530] inline-flex items-center gap-1 cursor-pointer"
                         >
                           <FolderSync
-                            className="w-3 h-3 text-[var(--accent)]"
+                            className={`w-3 h-3 ${
+                              driveConnected ? 'text-[#1F6A4A]' : 'text-[#2C5877]'
+                            }`}
                             aria-hidden="true"
                           />
                           <span>Drive</span>
@@ -270,10 +356,10 @@ export function TopNav({
                             : '导出项目 JSON 备份'
                         }
                         onClick={() => void handleExportActiveProject()}
-                        className="lg-btn min-h-[26px] px-2.5 rounded-full text-[11.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer"
+                        className="lg-btn h-[26px] px-2 rounded-[4px] text-[12px] font-medium text-[#1D2530] inline-flex items-center gap-1 cursor-pointer"
                       >
                         <Download
-                          className="w-3 h-3 text-[var(--accent)]"
+                          className="w-3 h-3 text-[#2C5877]"
                           aria-hidden="true"
                         />
                         <span>{isEn ? 'Export JSON' : '导出 JSON'}</span>
@@ -310,31 +396,29 @@ export function TopNav({
                               void onSelectProject?.(proj.id);
                               setMenuOpen(false);
                             }}
-                            className={`flex-1 min-w-0 rounded-2xl px-2.5 py-2 text-left flex items-center justify-between gap-2 transition-all cursor-pointer ${
+                            className={`flex-1 min-w-0 rounded-[6px] px-2.5 py-2 text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                               isCurrent
-                                ? 'lg-pill-active'
-                                : 'hover:bg-[var(--subtle)]'
+                                ? 'bg-[#EBF1F5] border border-[#C5D5E0] text-[#1D2530]'
+                                : 'border border-transparent hover:bg-[#E6E2D9]/65'
                             }`}
                           >
                             <div className="min-w-0">
                               <p
                                 className={`text-[13px] truncate ${
-                                  isCurrent
-                                    ? 'font-semibold text-[var(--ink)]'
-                                    : 'font-medium text-[var(--ink)]'
-                                }`}
+                                  isCurrent ? 'font-semibold' : 'font-medium'
+                                } text-[#1D2530]`}
                               >
                                 {proj.title}
                               </p>
                               {countsLabel && (
-                                <p className="text-[11px] font-mono text-[var(--ink-muted)] tabular-nums">
+                                <p className="text-[11.5px] font-mono text-[#525A66] tabular-nums">
                                   {countsLabel}
                                 </p>
                               )}
                             </div>
                             {isCurrent && (
                               <Check
-                                className="w-3.5 h-3.5 text-[var(--accent)] shrink-0"
+                                className="w-3.5 h-3.5 text-[#2C5877] shrink-0"
                                 aria-hidden="true"
                               />
                             )}
@@ -351,7 +435,7 @@ export function TopNav({
                               }
                               disabled={projectBusy}
                               onClick={() => void onDeleteProject?.(proj.id)}
-                              className="h-8 w-8 rounded-full inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[#FF3B30] hover:bg-[var(--subtle)] transition-colors shrink-0 cursor-pointer"
+                              className="h-8 w-8 rounded-[6px] inline-flex items-center justify-center text-[#525A66] hover:text-[#A63446] hover:bg-[#FAECEE] transition-colors shrink-0 cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                             </button>
@@ -363,7 +447,7 @@ export function TopNav({
 
                   <form
                     onSubmit={(e) => void handleCreateProjectSubmit(e)}
-                    className="pt-2 border-t border-[var(--border)] flex items-center gap-1.5"
+                    className="pt-2 border-t border-[#E3DED4] flex items-center gap-1.5"
                   >
                     <input
                       type="text"
@@ -372,13 +456,13 @@ export function TopNav({
                       placeholder={isEn ? 'New blank project…' : '新建空白项目…'}
                       aria-label={isEn ? 'New project title' : '新建项目标题'}
                       data-testid="new-project-input"
-                      className="flex-1 min-w-0 h-8 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-2.5 text-[12.5px] text-[var(--ink)]"
+                      className="flex-1 min-w-0 h-8 rounded-[6px] border border-[#D5CFC3] bg-[#FBFAF7] px-2.5 text-[13px] text-[#1D2530]"
                     />
                     <button
                       type="submit"
                       disabled={!newTitle.trim() || projectBusy}
                       data-testid="create-project-btn"
-                      className="min-h-[32px] px-3 rounded-full bg-[var(--accent)] hover:opacity-90 disabled:opacity-40 text-white text-[12px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                      className="lg-btn-primary h-8 px-3 rounded-[6px] disabled:opacity-40 text-[12.5px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>{isEn ? 'Create' : '新建'}</span>
@@ -389,11 +473,11 @@ export function TopNav({
             </div>
           </div>
 
-          {/* Zone 2: 3 Investigation Stages inside Recessed Liquid Glass Track */}
+          {/* Center: Exact 3 Investigation Stage Tabs with solid bottom active underline */}
           <nav
             role="tablist"
             aria-label={isEn ? 'Investigation stages' : '研究阶段导航'}
-            className="hidden md:inline-flex items-center gap-0.5 p-1 rounded-full lg-track"
+            className="hidden md:inline-flex items-stretch h-full gap-1"
           >
             {stages.map((item, idx) => {
               const active = stage === item.id;
@@ -408,17 +492,15 @@ export function TopNav({
                   tabIndex={active ? 0 : -1}
                   onClick={() => onSelectStage(item.id)}
                   onKeyDown={(e) => handleKeyDown(e, idx)}
-                  className={`min-h-[32px] px-4 rounded-full inline-flex items-center gap-1.5 text-[13px] whitespace-nowrap shrink-0 transition-all duration-200 cursor-pointer ${
+                  className={`relative px-3.5 h-full inline-flex items-center gap-1.5 text-[13.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
                     active
-                      ? 'lg-pill-active font-semibold'
-                      : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
+                      ? 'border-[#2C5877] text-[#1D2530] font-semibold'
+                      : 'border-transparent text-[#525A66] hover:text-[#1D2530] font-medium'
                   }`}
                 >
                   <span
-                    className={`font-mono text-[11px] tabular-nums ${
-                      active
-                        ? 'text-[var(--accent)] font-semibold'
-                        : 'opacity-55'
+                    className={`font-mono text-[11.5px] tabular-nums ${
+                      active ? 'text-[#2C5877] font-semibold' : 'text-[#525A66]/75'
                     }`}
                   >
                     {item.step}
@@ -429,8 +511,54 @@ export function TopNav({
             })}
           </nav>
 
-          {/* Zone 3: Language Switcher + Unified AI Connect + Source Action */}
+          {/* Right: Host CLI Harness & Parser Status + Import / Export + Language + Sidekick Dock Toggle */}
           <div className="flex items-center gap-2 shrink-0">
+            {(onOpenPluginConnect || onOpenModelSetup) && (
+              <button
+                type="button"
+                data-testid="topnav-plugin-connect-btn"
+                aria-label={engineBadge.title}
+                title={engineBadge.title}
+                onClick={onOpenPluginConnect ?? onOpenModelSetup}
+                className="lg-btn h-[32px] px-2.5 rounded-[6px] text-[#1D2530] text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer max-w-[168px]"
+              >
+                <span
+                  aria-hidden="true"
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    engineBadge.healthy ? 'bg-[#1F6A4A]' : 'bg-[#B45309]'
+                  }`}
+                />
+                <Terminal
+                  className="w-3.5 h-3.5 text-[#2C5877] shrink-0"
+                  aria-hidden="true"
+                />
+                <span className="font-mono text-[11.5px] truncate hidden sm:inline">
+                  {engineBadge.label}
+                </span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={onOpenAddSource}
+              className="lg-btn-primary h-[32px] px-3 rounded-[6px] text-[12.5px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{isEn ? 'Add Source' : '导入素材'}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="topnav-export-btn"
+              aria-label={isEn ? 'Export project' : '导出项目'}
+              title={isEn ? 'Export project backup JSON' : '导出项目数据 JSON'}
+              onClick={() => void handleExportActiveProject()}
+              className="lg-btn h-[32px] px-2.5 rounded-[6px] text-[#1D2530] text-[12.5px] font-medium hidden lg:inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 text-[#525A66]" aria-hidden="true" />
+              <span>{isEn ? 'Export' : '导出'}</span>
+            </button>
+
             <button
               type="button"
               data-testid="language-toggle-btn"
@@ -439,106 +567,65 @@ export function TopNav({
               }
               title={isEn ? 'Switch to 中文' : '切换为 English'}
               onClick={toggleLocale}
-              className="lg-btn min-h-[34px] px-2.5 rounded-full text-[12px] font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+              className="lg-btn h-[32px] px-2 rounded-[6px] text-[12px] font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <span
-                className={
-                  !isEn
-                    ? 'font-semibold text-[var(--accent)]'
-                    : 'text-[var(--ink-muted)]'
-                }
-              >
+              <span className={!isEn ? 'font-semibold text-[#2C5877]' : 'text-[#525A66]'}>
                 中
               </span>
-              <span
-                aria-hidden="true"
-                className="text-[11px] text-[var(--ink-muted)] opacity-55"
-              >
+              <span aria-hidden="true" className="text-[11px] text-[#525A66]/60">
                 /
               </span>
-              <span
-                className={
-                  isEn
-                    ? 'font-semibold text-[var(--accent)]'
-                    : 'text-[var(--ink-muted)]'
-                }
-              >
+              <span className={isEn ? 'font-semibold text-[#2C5877]' : 'text-[#525A66]'}>
                 EN
               </span>
             </button>
 
-            {onOpenGoogleDrive && (
+            {onToggleSidekickDock && (
               <button
                 type="button"
-                data-testid="topnav-google-drive-btn"
+                data-testid="sidekick-dock-toggle"
+                aria-expanded={sidekickDockOpen}
                 aria-label={
-                  isEn
-                    ? 'Google Drive import & deliverables sync'
-                    : 'Google Drive 导入与成果同步'
+                  sidekickDockOpen
+                    ? isEn
+                      ? 'Collapse Sidekick Dock'
+                      : '收起右侧 Sidekick 栏'
+                    : isEn
+                      ? 'Expand Sidekick Dock'
+                      : '展开右侧 Sidekick 栏'
                 }
                 title={
-                  isEn
-                    ? 'Import files from Google Drive or save research deliverables to Drive'
-                    : '从 Google Drive 导入研究资料或将简报保存至 Google Drive'
+                  sidekickDockOpen
+                    ? isEn
+                      ? 'Collapse Sidekick'
+                      : '收起 Sidekick'
+                    : isEn
+                      ? 'Expand Sidekick'
+                      : '展开 Sidekick'
                 }
-                onClick={onOpenGoogleDrive}
-                className="lg-btn min-h-[34px] px-3.5 rounded-full text-[var(--ink)] text-[12.5px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                onClick={onToggleSidekickDock}
+                className={`h-[32px] px-2.5 rounded-[6px] border text-[12.5px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  sidekickDockOpen
+                    ? 'bg-[#EBF1F5] border-[#C5D5E0] text-[#2C5877]'
+                    : 'lg-btn text-[#1D2530]'
+                }`}
               >
-                <FolderSync
-                  className={`w-3.5 h-3.5 ${
-                    driveConnected ? 'text-[#34C759]' : 'text-[var(--accent)]'
-                  }`}
-                  aria-hidden="true"
-                />
-                <span className="hidden sm:inline">Drive</span>
+                {sidekickDockOpen ? (
+                  <PanelRightClose className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : (
+                  <PanelRightOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span className="hidden xl:inline">Sidekick</span>
               </button>
             )}
-
-            {(onOpenPluginConnect || onOpenModelSetup) && (
-              <button
-                type="button"
-                data-testid="topnav-plugin-connect-btn"
-                aria-label={
-                  isEn
-                    ? 'AI Studio Gemini engine & agent connection'
-                    : 'AI Studio 内置引擎与 Agent 接入'
-                }
-                title={
-                  isEn
-                    ? 'Built-in AI Studio Gemini engine, custom model APIs, or optional local agents'
-                    : '切换 AI Studio 内置 Gemini 引擎、自定义模型 API 或本地 Agent'
-                }
-                onClick={onOpenPluginConnect ?? onOpenModelSetup}
-                className="lg-btn min-h-[34px] px-3.5 rounded-full text-[var(--ink)] text-[12.5px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Sparkles
-                  className={`w-3.5 h-3.5 ${
-                    modelConfigured ? 'text-[var(--accent)]' : 'text-[#D97706]'
-                  }`}
-                  aria-hidden="true"
-                />
-                <span>{isEn ? 'AI Connect' : 'AI 接入'}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onOpenAddSource}
-              className="lg-btn min-h-[34px] px-3.5 rounded-full text-[var(--ink)] text-[13px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Plus
-                className="w-3.5 h-3.5 text-[var(--accent)]"
-                aria-hidden="true"
-              />
-              <span>{isEn ? 'Add Source' : '导入素材'}</span>
-            </button>
           </div>
         </div>
       </header>
 
-      {/* Mobile Bottom Liquid Glass Tab Bar */}
+      {/* Mobile Bottom Solid Tab Bar */}
       <nav
         aria-label={isEn ? 'Mobile investigation stages' : '移动端研究阶段导航'}
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 lg-header border-t border-[var(--glass-edge)] border-b-0 pb-[env(safe-area-inset-bottom)]"
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[#FBFAF7] border-t border-[#D5CFC3] pb-[env(safe-area-inset-bottom)]"
       >
         <div
           role="tablist"
@@ -558,7 +645,7 @@ export function TopNav({
                 aria-controls="main-stage"
                 onClick={() => onSelectStage(item.id)}
                 className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
-                  active ? 'text-[var(--accent)]' : 'text-[var(--ink-muted)]'
+                  active ? 'text-[#2C5877]' : 'text-[#525A66]'
                 }`}
               >
                 <Icon className="w-[18px] h-[18px]" aria-hidden="true" />

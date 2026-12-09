@@ -1,27 +1,46 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BookOpen,
   Check,
   ChevronDown,
   ChevronUp,
+  Columns2,
   Copy,
+  Crosshair,
   Download,
+  ExternalLink,
   FolderSync,
   Image as ImageIcon,
   Loader2,
+  Maximize2,
+  Network,
   Pause,
   Play,
   RefreshCw,
+  RotateCcw,
   Sparkles,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import {
   ENTITY_COLOR_STYLES,
   type DataSlice,
   type EdgeNature,
+  type GeneratedArtifact,
   type GraphCanvasFilter,
   type ProjectSource,
   type SourceModality,
 } from '../domain/data';
+import {
+  computeAntiOverlapLayout,
+  computeGraphBounds,
+  getDefaultGraphScopeMode,
+  resolveCanonicalEdgeNature,
+  selectGraphSubgraph,
+  selectVisibleNodeLabels,
+  type GraphScopeMode,
+} from '../domain/graphLayout';
 import {
   formatShortSourceNameForLocale,
   formatSliceSpotForLocale,
@@ -35,11 +54,17 @@ import type {
 } from '../domain/workspace';
 import { downloadArtifactMarkdown } from '../api/client';
 import { useMediaSegmentPlayer } from '../hooks/useMediaSegmentPlayer';
+import { MODALITY_SEMANTIC_COLORS } from '../lib/designTokens';
 import { MODALITY_BAR_STYLE } from './SliceDistributionChart';
+import { SynthesisReportWorkbench } from './SynthesisReportWorkbench';
+
+export type Stage03ViewMode = 'graph' | 'report' | 'split';
 
 export interface GraphStudioStageProps {
   projectId?: string;
   activeArtifactId?: string | null;
+  artifact?: GeneratedArtifact | null;
+  artifactHistory?: GeneratedArtifact[];
   graph: DerivedKnowledgeGraph;
   sources: ProjectSource[];
   slices: DataSlice[];
@@ -47,8 +72,17 @@ export interface GraphStudioStageProps {
   canvasFilter: GraphCanvasFilter | null;
   exportTitle: string;
   exportMarkdown: string;
+  viewMode?: Stage03ViewMode;
+  onChangeViewMode?: (mode: Stage03ViewMode) => void;
   onSelectGraphItem: (id: string) => void;
   onChangeCanvasFilter: (next: GraphCanvasFilter | null) => void;
+  onInspectSlice?: (sliceId: string) => void;
+  onRequestSectionRefinement?: (
+    artifact: GeneratedArtifact,
+    sectionIndex: number,
+    sectionHeading: string,
+  ) => void;
+  onGenerateReport?: () => void;
   onOpenGoogleDrive?: () => void;
   onBuildKnowledgeGraph?: (mode?: 'full' | 'incremental') => void | Promise<void>;
   buildingGraph?: boolean;
@@ -70,7 +104,6 @@ const CANVAS_MIN_X = 104;
 const CANVAS_MAX_X = 836;
 const CANVAS_MIN_Y = 46;
 const CANVAS_MAX_Y = 454;
-// The server packs its outer node columns slightly closer to the canvas edges.
 const SERVER_LAYOUT_MIN_X = 90;
 const SERVER_LAYOUT_MAX_X = 850;
 
@@ -97,11 +130,12 @@ export function resolveGraphNodeCoords(
       typeof node.layoutY === 'number' &&
       Number.isFinite(node.layoutY)
     ) {
-      const x = node.layoutX;
+      const clampedX =
+        node.layoutX >= SERVER_LAYOUT_MIN_X && node.layoutX <= SERVER_LAYOUT_MAX_X
+          ? node.layoutX
+          : clampCoord(node.layoutX, CANVAS_MIN_X, CANVAS_MAX_X);
       coords.set(node.id, {
-        x: x >= SERVER_LAYOUT_MIN_X && x <= SERVER_LAYOUT_MAX_X
-          ? x
-          : clampCoord(x, CANVAS_MIN_X, CANVAS_MAX_X),
+        x: clampedX,
         y: clampCoord(node.layoutY, CANVAS_MIN_Y, CANVAS_MAX_Y),
       });
     } else if (Object.prototype.hasOwnProperty.call(FIXED_COORDS, node.id)) {
@@ -115,56 +149,52 @@ export function resolveGraphNodeCoords(
     }
   }
 
-  if (unplaced.length === 0) {
-    return coords;
-  }
+  if (unplaced.length === 0) return coords;
 
-  const placedList = Array.from(coords.values());
-  const totalSlotsNeeded = nodes.length + 4;
-  const cols = Math.max(3, Math.min(4, Math.ceil(Math.sqrt(totalSlotsNeeded))));
-  const rows = Math.max(4, Math.ceil(totalSlotsNeeded / cols));
+  const totalCount = nodes.length;
+  const cols = Math.max(2, Math.min(4, Math.ceil(Math.sqrt(totalCount))));
+  const rows = Math.max(2, Math.ceil(totalCount / cols));
+  const minX = 148;
+  const maxX = 792;
+  const minY = 88;
+  const maxY = 424;
 
-  const candidateSlots: Array<{ x: number; y: number }> = [];
-  for (let r = 0; r < rows; r++) {
-    const y =
-      rows === 1 ? 250 : Math.round(88 + (r / (rows - 1)) * (424 - 88));
-    for (let c = 0; c < cols; c++) {
-      const x =
-        cols === 1 ? 470 : Math.round(148 + (c / (cols - 1)) * (792 - 148));
-      candidateSlots.push({
-        x: clampCoord(x, CANVAS_MIN_X, CANVAS_MAX_X),
-        y: clampCoord(y, CANVAS_MIN_Y, CANVAS_MAX_Y),
-      });
-    }
-  }
-
-  const collidesWithPlaced = (pt: { x: number; y: number }) =>
-    placedList.some(
-      (p) => Math.abs(pt.x - p.x) < 190 && Math.abs(pt.y - p.y) < 66,
-    );
-
-  for (let i = 0; i < unplaced.length; i++) {
-    const freeSlot = candidateSlots.find((slot) => !collidesWithPlaced(slot));
-    let chosen: { x: number; y: number };
-    if (freeSlot) {
-      chosen = freeSlot;
-    } else {
-      let bestSlot = candidateSlots[i % candidateSlots.length]!;
-      let bestClearance = -1;
-      for (const slot of candidateSlots) {
-        const minClearance = placedList.reduce((acc, p) => {
-          const normDist = Math.hypot((slot.x - p.x) / 190, (slot.y - p.y) / 66);
-          return Math.min(acc, normDist);
-        }, Infinity);
-        if (minClearance > bestClearance) {
-          bestClearance = minClearance;
-          bestSlot = slot;
-        }
+  const isTooClose = (cx: number, cy: number): boolean => {
+    for (const existing of coords.values()) {
+      if (Math.abs(existing.x - cx) < 190 && Math.abs(existing.y - cy) < 66) {
+        return true;
       }
-      chosen = bestSlot;
     }
-    coords.set(unplaced[i]!.id, chosen);
-    placedList.push(chosen);
+    return false;
+  };
+
+  let slotIndex = 0;
+  for (const node of unplaced) {
+    let placed: { x: number; y: number } | null = null;
+    const maxAttempts = Math.max(24, rows * cols * 3);
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      const idx = slotIndex + attempt;
+      const col = idx % cols;
+      const row = Math.floor(idx / cols) % rows;
+      const x =
+        cols === 1 ? 470 : Math.round(minX + (col / (cols - 1)) * (maxX - minX));
+      const y =
+        rows === 1 ? 250 : Math.round(minY + (row / (rows - 1)) * (maxY - minY));
+      if (!isTooClose(x, y)) {
+        placed = { x, y };
+        slotIndex = idx + 1;
+        break;
+      }
+    }
+    if (!placed) {
+      const angle = (slotIndex / Math.max(1, unplaced.length)) * Math.PI * 2;
+      placed = {
+        x: Math.round(clampCoord(470 + Math.cos(angle) * 280, CANVAS_MIN_X, CANVAS_MAX_X)),
+        y: Math.round(clampCoord(250 + Math.sin(angle) * 168, CANVAS_MIN_Y, CANVAS_MAX_Y)),
+      };
+      slotIndex += 1;
+    }
+    coords.set(node.id, placed);
   }
 
   return coords;
@@ -181,15 +211,9 @@ export function resolveEdgeNature(
   },
 ): EdgeNature {
   const raw = edge.edgeNature;
-  if (raw === 'observed' || raw === 'confirmed') {
-    return 'observed';
-  }
-  if (raw === 'tension') {
-    return 'tension';
-  }
-  if (raw === 'hypothesis') {
-    return 'hypothesis';
-  }
+  if (raw === 'observed' || raw === 'confirmed') return 'observed';
+  if (raw === 'tension') return 'tension';
+  if (raw === 'hypothesis') return 'hypothesis';
   if (
     edge.relationName.includes('CONTRADICT') ||
     edge.relationName.includes('INVALIDATE')
@@ -222,38 +246,24 @@ export function edgeNatureTag(
   return 'Observed';
 }
 
-const EDGE_NATURE_LABEL_ZH: Record<'Observed' | 'Tension' | 'Hypothesis', string> = {
-  Observed: '已观测',
-  Tension: '张力',
-  Hypothesis: '假设',
-};
-
 const MODALITY_HEX: Record<SourceModality, string> = {
-  document: '#007AFF',
-  audio: '#FF9500',
-  image: '#34C759',
-  video: '#30B0C7',
+  document: MODALITY_SEMANTIC_COLORS.document.hex,
+  audio: MODALITY_SEMANTIC_COLORS.audio.hex,
+  image: MODALITY_SEMANTIC_COLORS.image.hex,
+  video: MODALITY_SEMANTIC_COLORS.video.hex,
 };
 
-const MODALITY_ORDER: ReadonlyArray<SourceModality> = [
-  'document',
-  'audio',
-  'image',
-  'video',
-];
-
-function compactEntityName(name: string): string {
-  return name
-    .replace(/^Post-Repair\s+/i, '')
-    .replace(/^Work Order\s+/i, '')
-    .replace(/^Wall Relay Cabinet\s+/i, '')
-    .replace(/^Resident\s+/i, '')
-    .trim();
+function truncateLabel(text: string, maxChars: number): string {
+  const clean = text.trim();
+  if (clean.length <= maxChars) return clean;
+  return `${clean.slice(0, Math.max(1, maxChars - 1))}…`;
 }
 
 export function GraphStudioStage({
   projectId,
   activeArtifactId,
+  artifact = null,
+  artifactHistory = [],
   graph,
   sources,
   slices,
@@ -261,8 +271,13 @@ export function GraphStudioStage({
   canvasFilter,
   exportTitle,
   exportMarkdown,
+  viewMode,
+  onChangeViewMode,
   onSelectGraphItem,
   onChangeCanvasFilter,
+  onInspectSlice,
+  onRequestSectionRefinement,
+  onGenerateReport,
   onOpenGoogleDrive,
   onBuildKnowledgeGraph,
   buildingGraph = false,
@@ -271,490 +286,397 @@ export function GraphStudioStage({
 }: GraphStudioStageProps) {
   const { locale } = useLocale();
   const isEn = locale === 'en';
+  const [internalViewMode, setInternalViewMode] = useState<Stage03ViewMode>('graph');
+  const activeViewMode = viewMode ?? internalViewMode;
+  const setViewMode = (next: Stage03ViewMode) => {
+    setInternalViewMode(next);
+    onChangeViewMode?.(next);
+  };
+
+  // Large-graph scope: >30 nodes defaults to 'core' (hubs >=2 papers + tensions/hypotheses); <=30 defaults to 'full'
+  const [scopeMode, setScopeMode] = useState<GraphScopeMode>(() =>
+    getDefaultGraphScopeMode(graph.nodes.length),
+  );
+  const [sourceFilterId, setSourceFilterId] = useState<string | null>(null);
+  const [entityTypeFilterId, setEntityTypeFilterId] = useState<string | null>(null);
+  const [focusNodeId, setFocusNodeId] = useState<string | null>(null);
+  const [focusHops, setFocusHops] = useState<1 | 2>(1);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [expandedEvidenceId, setExpandedEvidenceId] = useState<string | null>(null);
+
+  // Interactive Zoom & Pan state
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const dragRef = useRef<{ active: boolean; startX: number; startY: number; origX: number; origY: number }>({
+    active: false,
+    startX: 0,
+    startY: 0,
+    origX: 0,
+    origY: 0,
+  });
+
+  const player = useMediaSegmentPlayer({ projectId });
+
+  useEffect(() => {
+    setScopeMode(getDefaultGraphScopeMode(graph.nodes.length));
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+    setFocusNodeId(null);
+  }, [projectId, graph.nodes.length > 30]);
+
   const sourceMap = useMemo(
     () => new Map(sources.map((s) => [s.id, s])),
     [sources],
   );
   const sliceMap = useMemo(
-    () => new Map(slices.map((sl) => [sl.id, sl])),
+    () => new Map(slices.map((s) => [s.id, s])),
     [slices],
   );
 
-  const [expandedDossierSliceId, setExpandedDossierSliceId] = useState<
-    string | null
-  >(null);
-  const [failedImages, setFailedImages] = useState<Record<string, boolean>>(
-    () => Object.create(null) as Record<string, boolean>,
-  );
-  const [copiedMd, setCopiedMd] = useState(false);
+  // Available entity types in graph for dropdown filter
+  const graphEntityTypes = useMemo(() => {
+    const byId = new Map<string, { id: string; name: string; count: number }>();
+    for (const n of graph.nodes) {
+      const existing = byId.get(n.entityTypeId);
+      if (existing) existing.count += 1;
+      else byId.set(n.entityTypeId, { id: n.entityTypeId, name: n.entityTypeName, count: 1 });
+    }
+    return Array.from(byId.values()).sort((a, b) => b.count - a.count);
+  }, [graph.nodes]);
 
-  const player = useMediaSegmentPlayer({ projectId });
+  const subgraph = useMemo(
+    () =>
+      selectGraphSubgraph(graph, {
+        scopeMode,
+        sourceFilterId,
+        entityTypeFilterId,
+        canvasFilter,
+        focusNodeId,
+        focusHops,
+      }),
+    [graph, scopeMode, sourceFilterId, entityTypeFilterId, canvasFilter, focusNodeId, focusHops],
+  );
+
+  const visibleNodes = subgraph.nodes;
+  const visibleEdges = subgraph.edges;
+  const isLargeGraph = graph.nodes.length > 30;
+
+  const coords = useMemo(() => {
+    if (visibleNodes.length <= 30) {
+      return resolveGraphNodeCoords(visibleNodes);
+    }
+    return computeAntiOverlapLayout(visibleNodes, visibleEdges);
+  }, [visibleNodes, visibleEdges]);
+
+  const bounds = useMemo(() => {
+    if (visibleNodes.length <= 30) {
+      return { minX: 0, minY: 0, maxX: 940, maxY: 500, width: 940, height: 500 };
+    }
+    return computeGraphBounds(coords);
+  }, [coords, visibleNodes.length]);
 
   const tensionEdges = useMemo(
-    () => graph.edges.filter((e) => isTensionOrHypothesis(e)),
+    () =>
+      graph.edges.filter((e) => {
+        const n = resolveCanonicalEdgeNature(e);
+        return n === 'tension' || n === 'hypothesis';
+      }),
     [graph.edges],
   );
 
-  const coords = useMemo(
-    () => resolveGraphNodeCoords(graph.nodes),
-    [graph.nodes],
+  const effectiveSelectedId = useMemo(() => {
+    if (
+      selectedItemId &&
+      (graph.nodes.some((n) => n.id === selectedItemId) ||
+        graph.edges.some((e) => e.id === selectedItemId))
+    ) {
+      return selectedItemId;
+    }
+    return (
+      tensionEdges[0]?.id ??
+      visibleEdges[0]?.id ??
+      visibleNodes[0]?.id ??
+      graph.edges[0]?.id ??
+      graph.nodes[0]?.id ??
+      null
+    );
+  }, [selectedItemId, graph.nodes, graph.edges, tensionEdges, visibleEdges, visibleNodes]);
+
+  const selectedNode = useMemo(
+    () => graph.nodes.find((n) => n.id === effectiveSelectedId) ?? null,
+    [graph.nodes, effectiveSelectedId],
+  );
+  const selectedEdge = useMemo(
+    () => graph.edges.find((e) => e.id === effectiveSelectedId) ?? null,
+    [graph.edges, effectiveSelectedId],
   );
 
-  const effectiveSelectedId =
-    selectedItemId &&
-    (graph.nodes.some((n) => n.id === selectedItemId) ||
-      graph.edges.some((e) => e.id === selectedItemId))
-      ? selectedItemId
-      : (tensionEdges[0]?.id ?? graph.edges[0]?.id ?? graph.nodes[0]?.id ?? null);
-
-  const selectedNode =
-    graph.nodes.find((n) => n.id === effectiveSelectedId) ?? null;
-  const selectedEdge =
-    graph.edges.find((e) => e.id === effectiveSelectedId) ?? null;
-
-  const connectedEdgesForSelectedNode = useMemo(() => {
-    if (!selectedNode) return [];
-    return graph.edges.filter(
-      (e) => e.fromNodeId === selectedNode.id || e.toNodeId === selectedNode.id,
-    );
-  }, [graph.edges, selectedNode]);
-
-  // Active neighborhood for subtle focus spotlighting (protects attention without hiding structure)
-  const activeNeighborNodeIds = useMemo(() => {
-    const set = new Set<string>();
-    if (selectedEdge) {
-      set.add(selectedEdge.fromNodeId);
-      set.add(selectedEdge.toNodeId);
-    } else if (selectedNode) {
-      set.add(selectedNode.id);
-      for (const e of connectedEdgesForSelectedNode) {
-        set.add(e.fromNodeId);
-        set.add(e.toNodeId);
+  const activeNeighborIds = useMemo(() => {
+    const ids = new Set<string>();
+    const targetNodeId = selectedNode?.id ?? hoveredNodeId;
+    if (targetNodeId) {
+      ids.add(targetNodeId);
+      for (const e of visibleEdges) {
+        if (e.fromNodeId === targetNodeId) ids.add(e.toNodeId);
+        if (e.toNodeId === targetNodeId) ids.add(e.fromNodeId);
       }
+    } else if (selectedEdge) {
+      ids.add(selectedEdge.fromNodeId);
+      ids.add(selectedEdge.toNodeId);
     }
-    return set;
-  }, [selectedEdge, selectedNode, connectedEdgesForSelectedNode]);
+    return ids;
+  }, [selectedNode, selectedEdge, hoveredNodeId, visibleEdges]);
 
-  // Interactive legend highlight matching sets
-  const { highlightedNodeIds, highlightedEdgeIds, activeHighlightLabel } =
-    useMemo(() => {
-      if (!canvasFilter) {
-        return {
-          highlightedNodeIds: null as Set<string> | null,
-          highlightedEdgeIds: null as Set<string> | null,
-          activeHighlightLabel: null as string | null,
-        };
+  const visibleLabelIds = useMemo(
+    () =>
+      selectVisibleNodeLabels(visibleNodes, coords, subgraph.metricsByNodeId, {
+        zoom,
+        selectedNodeId: selectedNode?.id ?? null,
+        hoveredNodeId,
+        neighborIds: activeNeighborIds,
+      }),
+    [
+      visibleNodes,
+      coords,
+      subgraph.metricsByNodeId,
+      zoom,
+      selectedNode?.id,
+      hoveredNodeId,
+      activeNeighborIds,
+    ],
+  );
+
+  const isEdgeHighlightedByCanvasFilter = (edge: DerivedGraphEdge): boolean => {
+    if (!canvasFilter) return true;
+    const nature = resolveCanonicalEdgeNature(edge);
+    if (canvasFilter.kind === 'edgeNature') {
+      if (canvasFilter.nature === 'hypothesis') {
+        return nature === 'hypothesis' || nature === 'tension';
       }
-
-      if (canvasFilter.kind === 'modality') {
-        const targetMod = canvasFilter.modality;
-        const nSet = new Set(
-          graph.nodes
-            .filter((n) => n.modalities.includes(targetMod))
-            .map((n) => n.id),
-        );
-        const eSet = new Set(
-          graph.edges
-            .filter((e) =>
-              e.sourceIds.some(
-                (sid) => sourceMap.get(sid)?.modality === targetMod,
-              ),
-            )
-            .map((e) => e.id),
-        );
-        return {
-          highlightedNodeIds: nSet,
-          highlightedEdgeIds: eSet,
-          activeHighlightLabel: getModalityLabel(targetMod, locale),
-        };
-      }
-
-      if (canvasFilter.kind === 'entityType') {
-        const nSet = new Set(
-          graph.nodes
-            .filter((n) => n.entityTypeId === canvasFilter.entityTypeId)
-            .map((n) => n.id),
-        );
-        const eSet = new Set(
-          graph.edges
-            .filter((e) => nSet.has(e.fromNodeId) || nSet.has(e.toNodeId))
-            .map((e) => e.id),
-        );
-        return {
-          highlightedNodeIds: nSet,
-          highlightedEdgeIds: eSet,
-          activeHighlightLabel: isEn ? 'Entity Type' : '实体类型',
-        };
-      }
-
-      const wantHypothesis = canvasFilter.nature === 'hypothesis';
-      const matchingEdges = graph.edges.filter(
-        (e) => isTensionOrHypothesis(e) === wantHypothesis,
+      return nature === 'observed';
+    }
+    if (canvasFilter.kind === 'modality') {
+      return edge.sourceIds.some(
+        (sid) => sourceMap.get(sid)?.modality === canvasFilter.modality,
       );
-      const eSet = new Set(matchingEdges.map((e) => e.id));
-      const nSet = new Set<string>();
-      for (const e of matchingEdges) {
-        nSet.add(e.fromNodeId);
-        nSet.add(e.toNodeId);
-      }
-      return {
-        highlightedNodeIds: nSet,
-        highlightedEdgeIds: eSet,
-        activeHighlightLabel: wantHypothesis
-          ? isEn
-            ? 'Tension / Hypothesis'
-            : '张力 / 假设'
-          : isEn
-            ? 'Observed'
-            : '已观测',
-      };
-    }, [canvasFilter, graph.edges, graph.nodes, sourceMap, locale, isEn]);
-
-  useEffect(() => {
-    setExpandedDossierSliceId(null);
-    player.stop();
-  }, [effectiveSelectedId, player.stop]);
-
-  const formatTime = (sec: number) => {
-    const m = Math.floor(sec / 60);
-    const s = Math.floor(sec % 60);
-    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    }
+    return true;
   };
 
-  const renderHighlightedQuote = (quote: string, span?: string) => {
-    if (!span) return <>“{quote}”</>;
-    const idx = quote.indexOf(span);
-    if (idx < 0) return <>“{quote}”</>;
-    return (
-      <>
-        “{quote.slice(0, idx)}
-        <mark className="bg-[var(--accent)]/15 text-[var(--ink)] px-1 rounded-xs">
-          {span}
-        </mark>
-        {quote.slice(idx + span.length)}”
-      </>
-    );
-  };
-
-  const handleToggleModalityFilter = (modality: SourceModality) => {
-    onChangeCanvasFilter(
-      canvasFilter?.kind === 'modality' && canvasFilter.modality === modality
-        ? null
-        : { kind: 'modality', modality },
-    );
-  };
-
-  const handleToggleEdgeNatureFilter = (nature: 'observed' | 'hypothesis') => {
-    onChangeCanvasFilter(
-      canvasFilter?.kind === 'edgeNature' && canvasFilter.nature === nature
-        ? null
-        : { kind: 'edgeNature', nature },
-    );
+  const isNodeHighlightedByCanvasFilter = (node: CanonicalGraphNode): boolean => {
+    if (!canvasFilter) return true;
+    if (canvasFilter.kind === 'modality') {
+      return node.modalities.includes(canvasFilter.modality);
+    }
+    if (canvasFilter.kind === 'entityType') {
+      return node.entityTypeId === canvasFilter.entityTypeId;
+    }
+    if (canvasFilter.kind === 'edgeNature') {
+      return visibleEdges.some(
+        (e) =>
+          (e.fromNodeId === node.id || e.toNodeId === node.id) &&
+          isEdgeHighlightedByCanvasFilter(e),
+      );
+    }
+    return true;
   };
 
   const handleCopyMarkdown = async () => {
-    if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      try {
-        await navigator.clipboard.writeText(exportMarkdown);
-      } catch {
-        // Ignore clipboard permission errors in sandboxed iframes
-      }
-    }
-    setCopiedMd(true);
-    if (typeof window !== 'undefined') {
-      window.setTimeout(() => setCopiedMd(false), 1800);
+    try {
+      await navigator.clipboard?.writeText(exportMarkdown);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // ignore clipboard error in headless test environments
     }
   };
 
   const handleDownloadMarkdown = () => {
-    const slug = (exportTitle || 'fieldnotes-graph')
+    const slug = (exportTitle || 'fieldnotes-synthesis')
       .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '');
-    void downloadArtifactMarkdown(
-      projectId ?? '',
-      activeArtifactId,
-      exportMarkdown,
-      `${slug}.md`,
-    );
+      .replace(/[^a-z0-9\u4e00-\u9fa5]+/gi, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48);
+    const filename = `${slug || 'fieldnotes-synthesis'}.md`;
+    if (projectId && activeArtifactId) {
+      void downloadArtifactMarkdown(projectId, activeArtifactId, filename);
+      return;
+    }
+    if (typeof document !== 'undefined' && typeof Blob !== 'undefined') {
+      const blob = new Blob([exportMarkdown], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body?.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
   };
 
-  const handleTrackClickSeek = (
-    e: React.MouseEvent<HTMLElement>,
-    sl: DataSlice,
-    src: ProjectSource | undefined,
-    range: [number, number],
-  ) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    if (!(rect.width > 0)) return;
-    const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-    const targetSec = range[0] + ratio * (range[1] - range[0]);
-    player.seekSlice(sl, src, targetSec);
+  const handleZoomBy = (delta: number) => {
+    setZoom((z) => Number(Math.max(0.45, Math.min(3.5, z + delta)).toFixed(2)));
   };
 
-  // Self-contained inline multimodal evidence row (clean vertical reading axis)
+  const handleResetView = () => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  };
+
+  const handleSvgWheel = (e: React.WheelEvent<SVGSVGElement>) => {
+    if (e.ctrlKey || e.metaKey || isLargeGraph) {
+      e.preventDefault();
+      handleZoomBy(e.deltaY < 0 ? 0.16 : -0.16);
+    }
+  };
+
+  const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if ((e.target as Element).closest('[data-node-id],[data-edge-id]')) return;
+    dragRef.current = {
+      active: true,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: pan.x,
+      origY: pan.y,
+    };
+  };
+
+  const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!dragRef.current.active) return;
+    const dx = e.clientX - dragRef.current.startX;
+    const dy = e.clientY - dragRef.current.startY;
+    setPan({ x: dragRef.current.origX + dx, y: dragRef.current.origY + dy });
+  };
+
+  const handleSvgPointerUp = () => {
+    dragRef.current.active = false;
+  };
+
+  const handleReportTraceItem = (itemId: string) => {
+    onSelectGraphItem(itemId);
+    if (activeViewMode === 'report') {
+      setViewMode('split');
+    }
+    if (graph.nodes.some((n) => n.id === itemId)) {
+      const inVisible = visibleNodes.some((n) => n.id === itemId);
+      if (!inVisible) {
+        setFocusNodeId(itemId);
+        setFocusHops(1);
+      }
+    }
+  };
+
+  // Computed viewBox incorporating zoom and pan cleanly (zero NaN!)
+  const viewBoxW = Math.max(240, bounds.width / zoom);
+  const viewBoxH = Math.max(180, bounds.height / zoom);
+  const viewBoxX = bounds.minX + (bounds.width - viewBoxW) / 2 - pan.x / zoom;
+  const viewBoxY = bounds.minY + (bounds.height - viewBoxH) / 2 - pan.y / zoom;
+
   const renderCompactSliceCard = (sl: DataSlice) => {
     const src = sourceMap.get(sl.sourceId);
     const mod: SourceModality = src?.modality ?? 'document';
-    const sliceMediaUrl = player.getSliceMediaUrl(src);
-    const isAudio = mod === 'audio' && Boolean(sl.audioRangeSec);
-    const isVideo = mod === 'video' && Boolean(sl.videoRangeSec);
-    const resolvedImageUrl = src
-      ? src.imageUrl || (mod === 'image' ? sliceMediaUrl : null)
-      : null;
-    const isImage = mod === 'image' && Boolean(resolvedImageUrl);
-    const isPlaying = player.isSlicePlaying(sl.id);
-    const isActiveSlice = player.activeSliceId === sl.id;
-    const isExp = expandedDossierSliceId === sl.id;
+    const isExp = expandedEvidenceId === sl.id;
     const clipRange = sl.audioRangeSec ?? sl.videoRangeSec;
-    const displaySec = isActiveSlice
-      ? player.currentTime
-      : (clipRange?.[0] ?? 0);
-    const progressPct = isActiveSlice ? player.progressPct : 0;
-    const region =
-      isImage && src && sl.regionId
-        ? (src.regions?.find((r) => r.id === sl.regionId) ?? null)
-        : null;
+    const isPlaying = player.isSlicePlaying(sl.id);
+    const spotLabel = formatSliceSpotForLocale(sl, src, locale);
 
     return (
       <div
         key={sl.id}
-        className={`rounded-2xl border transition-all px-3.5 py-2.5 ${
-          isExp
-            ? 'bg-[var(--surface-solid)] border-[var(--accent)]/35 shadow-xs'
-            : 'bg-[var(--surface-solid)]/65 border-[var(--border)] hover:bg-[var(--surface-solid)]'
-        }`}
+        className="rounded-[6px] border border-[#D5CFC3] bg-[#FBFAF7] px-3 py-2 space-y-1.5"
       >
-        <button
-          type="button"
-          aria-expanded={isExp}
-          onClick={() => setExpandedDossierSliceId(isExp ? null : sl.id)}
-          className="w-full flex items-center justify-between gap-2.5 text-left cursor-pointer group"
-        >
-          <div className="min-w-0 flex-1 space-y-0.5">
-            <div className="flex items-center gap-2 min-w-0">
-              <span
-                aria-hidden="true"
-                className={`w-2 h-2 rounded-full shrink-0 ${MODALITY_BAR_STYLE[mod].fillClass}`}
-              />
-              <p className="text-[13px] font-medium text-[var(--ink)] group-hover:text-[var(--accent)] transition-colors truncate">
-                {sl.headline}
-              </p>
-            </div>
-            <p className="text-[11px] text-[var(--ink-muted)] pl-4 truncate">
-              {formatSliceSpotForLocale(sl, src, locale)}
+        <div className="flex items-start justify-between gap-2">
+          <button
+            type="button"
+            aria-expanded={isExp}
+            onClick={() => setExpandedEvidenceId(isExp ? null : sl.id)}
+            className="flex-1 min-w-0 text-left cursor-pointer group"
+          >
+            <p className="text-[12.5px] font-medium text-[#1D2530] group-hover:text-[#2C5877] leading-snug">
+              {sl.headline}
             </p>
-          </div>
-
-          <span className="text-[var(--ink-muted)] opacity-55 group-hover:opacity-100 shrink-0">
-            {isExp ? (
-              <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
-            ) : (
-              <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+            <p className="text-[11px] font-mono text-[#525A66] mt-0.5 truncate">
+              {sl.id} · {spotLabel}
+            </p>
+          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            {onInspectSlice && (
+              <button
+                type="button"
+                onClick={() => onInspectSlice(sl.id)}
+                title={isEn ? 'Open original slice in Stage 01' : '在 01 线索整理查看原文锚点'}
+                className="h-6 px-1.5 rounded-[4px] border border-[#C5D5E0] bg-[#EBF1F5] text-[#2C5877] text-[10.5px] font-medium inline-flex items-center gap-1 cursor-pointer hover:bg-[#DCE7EF]"
+              >
+                <span>{isEn ? 'Source' : '原文'}</span>
+                <ExternalLink className="w-2.5 h-2.5" aria-hidden="true" />
+              </button>
             )}
-          </span>
-        </button>
+            <button
+              type="button"
+              onClick={() => setExpandedEvidenceId(isExp ? null : sl.id)}
+              aria-label={isExp ? 'Collapse evidence' : 'Expand evidence'}
+              className="h-6 w-6 rounded-[4px] inline-flex items-center justify-center text-[#525A66] hover:bg-[#E6E2D9] cursor-pointer"
+            >
+              {isExp ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </button>
+          </div>
+        </div>
 
-        <div className="fn-accordion" data-open={isExp ? 'true' : 'false'}>
+        <div
+          className="fn-accordion"
+          data-open={isExp ? 'true' : 'false'}
+        >
           <div className="fn-accordion-inner">
-            <div className="pt-2.5 mt-2 border-t border-[var(--border)] space-y-2">
-              {(isImage || (isVideo && (sliceMediaUrl || src?.imageUrl))) &&
-                src && (
-                  <div className="relative rounded-xl overflow-hidden bg-[#1D1D1F] max-h-[120px]">
-                    {isVideo && sliceMediaUrl ? (
-                      <video
-                        ref={player.getMediaRefCallback(sl.id)}
-                        src={sliceMediaUrl}
-                        poster={src.imageUrl ?? undefined}
-                        playsInline
-                        preload={isExp || isActiveSlice ? 'metadata' : 'none'}
-                        onError={() =>
-                          player.markMediaElementError(src.id, sl, src)
-                        }
-                        className="w-full max-h-[120px] object-cover block"
-                        data-testid={`graph-video-${sl.id}`}
-                      />
-                    ) : !(
-                        Object.prototype.hasOwnProperty.call(
-                          failedImages,
-                          src.id,
-                        ) && Boolean(failedImages[src.id])
-                      ) &&
-                      (resolvedImageUrl || src.imageUrl) ? (
-                      <img
-                        src={resolvedImageUrl || src.imageUrl || undefined}
-                        alt={src.title}
-                        referrerPolicy="no-referrer"
-                        onError={() =>
-                          setFailedImages((prev) => {
-                            const next: Record<string, boolean> = Object.assign(
-                              Object.create(null) as Record<string, boolean>,
-                              prev,
-                            );
-                            next[src.id] = true;
-                            return next;
-                          })
-                        }
-                        className="w-full max-h-[120px] object-cover block"
-                      />
-                    ) : (
-                      <div className="h-[80px] flex items-center justify-center text-white/70">
-                        <ImageIcon className="w-5 h-5" aria-hidden="true" />
-                      </div>
-                    )}
-                    {region && (
-                      <div
-                        aria-hidden="true"
-                        style={{
-                          left: `${region.x}%`,
-                          top: `${region.y}%`,
-                          width: `${region.w}%`,
-                          height: `${region.h}%`,
-                        }}
-                        className="absolute rounded-md border-2 border-[#0A84FF] bg-[#0A84FF]/20 pointer-events-none"
-                      />
-                    )}
-                    {isVideo && (
-                      <span className="absolute top-1.5 left-1.5 font-mono text-[10.5px] font-medium px-2 py-0.5 rounded-full bg-black/70 backdrop-blur-xs text-white tabular-nums pointer-events-none">
-                        {isPlaying && clipRange
-                          ? `${formatTime(displaySec)} / ${formatTime(clipRange[1])}`
-                          : sl.locator}
-                      </span>
-                    )}
-                  </div>
-                )}
-
-              {isAudio && clipRange && (
-                <div className="flex items-center gap-2.5 rounded-xl bg-[var(--subtle)] px-2.5 py-2">
-                  {sliceMediaUrl && (
-                    <audio
-                      ref={player.getMediaRefCallback(sl.id)}
-                      src={sliceMediaUrl}
-                      preload={isExp || isActiveSlice ? 'metadata' : 'none'}
-                      onError={() =>
-                        src && player.markMediaElementError(src.id, sl, src)
-                      }
-                      className="sr-only"
-                      data-testid={`graph-audio-${sl.id}`}
-                    />
-                  )}
+            <div className="pt-1.5 border-t border-[#E3DED4] space-y-2 text-[12px]">
+              {mod === 'image' && src?.imageUrl && (
+                <div className="relative rounded-[4px] overflow-hidden bg-[#1D2530] max-h-[150px]">
+                  <img
+                    src={src.imageUrl}
+                    alt={src.title}
+                    className="w-full max-h-[150px] object-cover block"
+                  />
+                </div>
+              )}
+              {mod === 'video' && src && clipRange && (
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={() => player.toggleSlice(sl, src)}
-                    aria-label={
-                      isEn
-                        ? `${isPlaying ? 'Pause' : 'Play'} audio clip`
-                        : `${isPlaying ? '暂停' : '播放'}音频片段`
-                    }
-                    className="h-6 w-6 rounded-full bg-[var(--accent)] text-white inline-flex items-center justify-center shrink-0 cursor-pointer"
+                    className="lg-btn-primary h-6 w-6 rounded-[4px] inline-flex items-center justify-center cursor-pointer"
                   >
-                    {isPlaying ? (
-                      <Pause className="w-3 h-3" aria-hidden="true" />
-                    ) : (
-                      <Play className="w-3 h-3 ml-0.5" aria-hidden="true" />
-                    )}
+                    {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
                   </button>
-                  <div
-                    role="slider"
-                    aria-label={isEn ? 'Seek audio clip' : '拖动音频片段进度'}
-                    aria-valuemin={clipRange[0]}
-                    aria-valuemax={clipRange[1]}
-                    aria-valuenow={Math.round(displaySec)}
-                    tabIndex={0}
-                    onClick={(e) => handleTrackClickSeek(e, sl, src, clipRange)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'ArrowRight') {
-                        player.seekSlice(sl, src, displaySec + 1);
-                      } else if (e.key === 'ArrowLeft') {
-                        player.seekSlice(sl, src, displaySec - 1);
-                      }
-                    }}
-                    className="flex-1 flex items-center gap-0.5 h-5 cursor-pointer"
-                  >
-                    {(
-                      src?.waveform ?? [
-                        34, 60, 44, 78, 52, 68, 84, 42, 62, 74, 48, 58, 70, 40,
-                        56, 46,
-                      ]
-                    ).map((amp, idx, arr) => {
-                      const lit =
-                        isActiveSlice &&
-                        ((idx + 1) / arr.length) * 100 <= progressPct;
-                      return (
-                        <span
-                          key={idx}
-                          style={{ height: `${Math.max(22, amp)}%` }}
-                          className={`flex-1 rounded-full transition-colors ${
-                            lit
-                              ? 'bg-[var(--accent)]'
-                              : 'bg-[var(--ink-muted)]/30'
-                          }`}
-                        />
-                      );
-                    })}
-                  </div>
-                  <span className="font-mono text-[10.5px] tabular-nums text-[var(--ink-muted)] shrink-0">
-                    {formatTime(displaySec)}/{formatTime(clipRange[1])}
+                  <span className="font-mono text-[11px] text-[#525A66]">
+                    {sl.locator}
                   </span>
                 </div>
               )}
-
-              {isVideo && clipRange && (
-                <div className="flex items-center gap-2.5 rounded-xl bg-[var(--subtle)] px-2.5 py-1.5">
+              {mod === 'audio' && src && clipRange && (
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={() => player.toggleSlice(sl, src)}
-                    aria-label={
-                      isEn
-                        ? `${isPlaying ? 'Pause' : 'Play'} video clip`
-                        : `${isPlaying ? '暂停' : '播放'}视频片段`
-                    }
-                    className="h-6 w-6 rounded-full bg-[var(--accent)] text-white inline-flex items-center justify-center shrink-0 cursor-pointer"
+                    className="lg-btn-primary h-6 w-6 rounded-[4px] inline-flex items-center justify-center cursor-pointer"
                   >
-                    {isPlaying ? (
-                      <Pause className="w-3 h-3" aria-hidden="true" />
-                    ) : (
-                      <Play className="w-3 h-3 ml-0.5" aria-hidden="true" />
-                    )}
+                    {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
                   </button>
-                  <div
-                    role="slider"
-                    aria-label={isEn ? 'Seek video clip' : '拖动视频片段进度'}
-                    aria-valuemin={clipRange[0]}
-                    aria-valuemax={clipRange[1]}
-                    aria-valuenow={Math.round(displaySec)}
-                    tabIndex={0}
-                    onClick={(e) => handleTrackClickSeek(e, sl, src, clipRange)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'ArrowRight') {
-                        player.seekSlice(sl, src, displaySec + 1);
-                      } else if (e.key === 'ArrowLeft') {
-                        player.seekSlice(sl, src, displaySec - 1);
-                      }
-                    }}
-                    className="flex-1 h-1.5 rounded-full bg-[var(--bg)] overflow-hidden cursor-pointer"
-                  >
-                    <div
-                      style={{ width: `${progressPct}%` }}
-                      className="h-full rounded-full bg-[var(--accent)] transition-all duration-150"
-                    />
-                  </div>
-                  <span className="font-mono text-[10.5px] tabular-nums text-[var(--ink-muted)] shrink-0">
-                    {formatTime(displaySec)}/{formatTime(clipRange[1])}
+                  <span className="font-mono text-[11px] text-[#525A66]">
+                    {sl.locator}
                   </span>
                 </div>
               )}
-
-              <div className="space-y-1.5 text-[12px]">
-                {sl.rawQuote && (
-                  <blockquote className="leading-relaxed text-[var(--ink)]">
-                    {renderHighlightedQuote(sl.rawQuote, sl.highlightSpan)}
-                  </blockquote>
-                )}
-                <p className="text-[var(--ink-muted)] leading-snug">
+              {sl.rawQuote && (
+                <p className="text-[12.5px] text-[#1D2530] leading-relaxed">
+                  “{sl.rawQuote}”
+                </p>
+              )}
+              {sl.boundary && (
+                <p className="text-[11.5px] text-[#525A66] leading-relaxed">
                   {sl.boundary}
                 </p>
-              </div>
+              )}
             </div>
           </div>
         </div>
@@ -762,90 +684,1020 @@ export function GraphStudioStage({
     );
   };
 
-  const selectedEdgeSlices: DataSlice[] = selectedEdge
-    ? selectedEdge.sliceIds
-        .map((id) => sliceMap.get(id))
-        .filter((s): s is DataSlice => Boolean(s))
-    : [];
+  const renderGraphWorkspace = (inSplitMode: boolean) => {
+    if (graph.nodes.length === 0) {
+      return (
+        <div className="lg-card rounded-[8px] bg-[#FBFAF7] border border-[#D5CFC3] p-10 text-center space-y-4">
+          <div className="w-10 h-10 mx-auto rounded-[8px] bg-[#EBF1F5] border border-[#C5D5E0] text-[#2C5877] inline-flex items-center justify-center">
+            <Network className="w-5 h-5" aria-hidden="true" />
+          </div>
+          <div className="space-y-1.5 max-w-[44ch] mx-auto">
+            <h2 className="text-[18px] font-semibold text-[#1D2530]">
+              {isEn ? 'Knowledge Graph Not Built Yet' : '尚未构建知识图谱'}
+            </h2>
+            <p className="text-[13.5px] text-[#525A66] leading-relaxed">
+              {isEn
+                ? 'Extract cross-paper entities, relations, and epistemic tensions from your curated slices.'
+                : '从已整理切片中抽取跨文献实体、关系三元组与张力假设，自动构建交互知识图谱。'}
+            </p>
+          </div>
+          {onBuildKnowledgeGraph && (
+            <button
+              type="button"
+              data-testid="build-kg-empty-btn"
+              disabled={buildingGraph}
+              onClick={() => void onBuildKnowledgeGraph('full')}
+              className="lg-btn-primary h-[36px] px-4 rounded-[6px] text-[13.5px] font-medium inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            >
+              {buildingGraph ? (
+                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <Sparkles className="w-4 h-4" aria-hidden="true" />
+              )}
+              <span>
+                {buildingGraph
+                  ? isEn
+                    ? 'Building Knowledge Graph…'
+                    : '正在构建知识图谱…'
+                  : isEn
+                    ? 'Build Knowledge Graph'
+                    : '一键构建知识图谱'}
+              </span>
+            </button>
+          )}
+        </div>
+      );
+    }
 
-  const selectedNodeSlices: DataSlice[] = selectedNode
-    ? selectedNode.sliceIds
-        .map((id) => sliceMap.get(id))
-        .filter((s): s is DataSlice => Boolean(s))
-    : [];
+    const activeNodeForInspector = selectedNode;
+    const activeEdgeForInspector = selectedEdge;
+
+    return (
+      <div className="flex flex-col lg:flex-row gap-4 items-stretch min-w-0">
+        {/* Left/Center: Interactive Graph Canvas Panel */}
+        <section className="flex-1 min-w-0 lg-card rounded-[8px] bg-[#FBFAF7] border border-[#D5CFC3] overflow-hidden flex flex-col">
+          {/* Interactive Controls Toolbar */}
+          <div className="px-3.5 py-2.5 border-b border-[#D5CFC3] bg-[#F3F1EC] flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Core Skeleton vs Full Graph Toggle */}
+              <div
+                role="group"
+                aria-label={isEn ? 'Graph scope mode' : '图谱视图范围'}
+                className="inline-flex items-center p-0.5 rounded-[6px] bg-[#E6E2D9] border border-[#D5CFC3]"
+              >
+                <button
+                  type="button"
+                  data-testid="graph-scope-core"
+                  aria-pressed={scopeMode === 'core'}
+                  onClick={() => {
+                    setScopeMode('core');
+                    setFocusNodeId(null);
+                    handleResetView();
+                  }}
+                  className={`h-[26px] px-2.5 rounded-[4px] text-[12px] font-medium cursor-pointer transition-colors ${
+                    scopeMode === 'core'
+                      ? 'bg-[#FBFAF7] text-[#1D2530] font-semibold shadow-xs'
+                      : 'text-[#525A66] hover:text-[#1D2530]'
+                  }`}
+                >
+                  {isEn
+                    ? `Core Skeleton (${subgraph.coreHubCount})`
+                    : `核心骨架 (${subgraph.coreHubCount})`}
+                </button>
+                <button
+                  type="button"
+                  data-testid="graph-scope-full"
+                  aria-pressed={scopeMode === 'full'}
+                  onClick={() => {
+                    setScopeMode('full');
+                    setFocusNodeId(null);
+                    handleResetView();
+                  }}
+                  className={`h-[26px] px-2.5 rounded-[4px] text-[12px] font-medium cursor-pointer transition-colors ${
+                    scopeMode === 'full'
+                      ? 'bg-[#FBFAF7] text-[#1D2530] font-semibold shadow-xs'
+                      : 'text-[#525A66] hover:text-[#1D2530]'
+                  }`}
+                >
+                  {isEn
+                    ? `Full Graph (${graph.nodes.length})`
+                    : `全量图谱 (${graph.nodes.length})`}
+                </button>
+              </div>
+
+              {/* Filter by Source Paper */}
+              <select
+                data-testid="graph-source-filter"
+                aria-label={isEn ? 'Filter graph by source' : '按论文来源筛选图谱'}
+                value={sourceFilterId ?? ''}
+                onChange={(e) => {
+                  setSourceFilterId(e.target.value || null);
+                  handleResetView();
+                }}
+                className="h-[28px] max-w-[168px] rounded-[4px] border border-[#D5CFC3] bg-[#FBFAF7] px-2 text-[12px] text-[#1D2530]"
+              >
+                <option value="">{isEn ? 'All Papers' : '全部论文'}</option>
+                {sources.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {formatShortSourceNameForLocale(s.id, locale, s.title)}
+                  </option>
+                ))}
+              </select>
+
+              {/* Filter by Entity Type */}
+              <select
+                data-testid="graph-entity-type-filter"
+                aria-label={isEn ? 'Filter graph by entity type' : '按实体类别筛选图谱'}
+                value={entityTypeFilterId ?? ''}
+                onChange={(e) => {
+                  setEntityTypeFilterId(e.target.value || null);
+                  handleResetView();
+                }}
+                className="h-[28px] max-w-[144px] rounded-[4px] border border-[#D5CFC3] bg-[#FBFAF7] px-2 text-[12px] text-[#1D2530]"
+              >
+                <option value="">{isEn ? 'All Types' : '全部实体类'}</option>
+                {graphEntityTypes.map((et) => (
+                  <option key={et.id} value={et.id}>
+                    {et.name} ({et.count})
+                  </option>
+                ))}
+              </select>
+
+              {/* Active 1-2 Hop Neighborhood Focus Banner */}
+              {focusNodeId && (
+                <div
+                  data-testid="graph-hop-focus-banner"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[#EBF1F5] border border-[#2C5877]/45 text-[11.5px] text-[#2C5877]"
+                >
+                  <Crosshair className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <button
+                    type="button"
+                    onClick={() => setFocusHops(1)}
+                    className={`px-1 rounded-[3px] cursor-pointer ${
+                      focusHops === 1 ? 'bg-[#2C5877] text-white font-semibold' : ''
+                    }`}
+                  >
+                    1跳
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFocusHops(2)}
+                    className={`px-1 rounded-[3px] cursor-pointer ${
+                      focusHops === 2 ? 'bg-[#2C5877] text-white font-semibold' : ''
+                    }`}
+                  >
+                    2跳
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="graph-clear-hop-focus"
+                    onClick={() => {
+                      setFocusNodeId(null);
+                      handleResetView();
+                    }}
+                    aria-label={isEn ? 'Clear neighborhood focus' : '取消邻域聚焦'}
+                    className="ml-0.5 hover:text-[#1D2530] cursor-pointer"
+                  >
+                    <X className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Zoom / Pan / Fit Controls */}
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => handleZoomBy(-0.2)}
+                aria-label={isEn ? 'Zoom out' : '缩小画布'}
+                className="lg-btn h-[28px] w-[28px] rounded-[4px] inline-flex items-center justify-center text-[#3D4654] cursor-pointer"
+              >
+                <ZoomOut className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+              <span className="font-mono text-[11px] text-[#525A66] w-[42px] text-center tabular-nums">
+                {Math.round(zoom * 100)}%
+              </span>
+              <button
+                type="button"
+                onClick={() => handleZoomBy(0.2)}
+                aria-label={isEn ? 'Zoom in' : '放大画布'}
+                className="lg-btn h-[28px] w-[28px] rounded-[4px] inline-flex items-center justify-center text-[#3D4654] cursor-pointer"
+              >
+                <ZoomIn className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={handleResetView}
+                aria-label={isEn ? 'Fit and reset graph canvas' : '适配并重置画布'}
+                title={isEn ? 'Fit to canvas' : '一键适配画布'}
+                className="lg-btn h-[28px] px-2 rounded-[4px] inline-flex items-center gap-1 text-[11.5px] text-[#3D4654] cursor-pointer"
+              >
+                <Maximize2 className="w-3 h-3" aria-hidden="true" />
+                <span className="hidden sm:inline">{isEn ? 'Fit' : '适配'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Interactive SVG Canvas */}
+          <div className="relative flex-1 min-h-[460px] lg:min-h-[540px] studio-dot-grid overflow-hidden select-none">
+            {/* Active filter chip overlay */}
+            {canvasFilter && (
+              <div className="absolute top-3 right-3 z-10 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[4px] bg-[#FBFAF7] border border-[#D5CFC3] text-[12px] text-[#1D2530]">
+                <span>
+                  {canvasFilter.kind === 'modality'
+                    ? getModalityLabel(canvasFilter.modality, locale)
+                    : canvasFilter.kind === 'edgeNature'
+                      ? canvasFilter.nature === 'observed'
+                        ? isEn
+                          ? 'Observed edges'
+                          : '观测边'
+                        : isEn
+                          ? 'Tension / Hypothesis'
+                          : '张力 / 假设边'
+                      : canvasFilter.entityTypeId}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onChangeCanvasFilter(null)}
+                  aria-label={isEn ? 'Clear visual filter' : '清除图例高亮'}
+                  className="text-[#525A66] hover:text-[#1D2530] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            )}
+
+            <svg
+              role="group"
+              aria-label={
+                isEn ? 'Interactive Knowledge Graph canvas' : '交互知识图谱画布'
+              }
+              viewBox={`${viewBoxX.toFixed(1)} ${viewBoxY.toFixed(1)} ${viewBoxW.toFixed(1)} ${viewBoxH.toFixed(1)}`}
+              onWheel={handleSvgWheel}
+              onPointerDown={handleSvgPointerDown}
+              onPointerMove={handleSvgPointerMove}
+              onPointerUp={handleSvgPointerUp}
+              onPointerLeave={handleSvgPointerUp}
+              className="w-full h-full min-h-[460px] lg:min-h-[540px] block cursor-grab active:cursor-grabbing"
+            >
+              <defs>
+                <marker
+                  id="kg-arrow-muted"
+                  viewBox="0 0 10 10"
+                  refX="8"
+                  refY="5"
+                  markerWidth="6"
+                  markerHeight="6"
+                  orient="auto-start-reverse"
+                >
+                  <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#7D8694" />
+                </marker>
+                <marker
+                  id="kg-arrow-selected"
+                  viewBox="0 0 10 10"
+                  refX="8"
+                  refY="5"
+                  markerWidth="6"
+                  markerHeight="6"
+                  orient="auto-start-reverse"
+                >
+                  <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#2C5877" />
+                </marker>
+                <marker
+                  id="kg-arrow-tension"
+                  viewBox="0 0 10 10"
+                  refX="8"
+                  refY="5"
+                  markerWidth="6"
+                  markerHeight="6"
+                  orient="auto-start-reverse"
+                >
+                  <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#F59E0B" />
+                </marker>
+              </defs>
+
+              {/* Edges Layer */}
+              <g>
+                {visibleEdges.map((edge) => {
+                  const p1 = coords.get(edge.fromNodeId);
+                  const p2 = coords.get(edge.toNodeId);
+                  if (!p1 || !p2) return null;
+
+                  const nature: EdgeNature = resolveCanonicalEdgeNature(edge);
+                  const isTensionOrHyp = nature === 'tension' || nature === 'hypothesis';
+                  const isSelected = effectiveSelectedId === edge.id;
+                  const touchesActive =
+                    selectedNode?.id === edge.fromNodeId ||
+                    selectedNode?.id === edge.toNodeId ||
+                    hoveredNodeId === edge.fromNodeId ||
+                    hoveredNodeId === edge.toNodeId;
+                  const passesFilter = isEdgeHighlightedByCanvasFilter(edge);
+
+                  const dx = p2.x - p1.x;
+                  const dy = p2.y - p1.y;
+                  const dist = Math.max(1, Math.hypot(dx, dy));
+                  const r1 = (subgraph.metricsByNodeId.get(edge.fromNodeId)?.radius ?? 12) + 3;
+                  const r2 = (subgraph.metricsByNodeId.get(edge.toNodeId)?.radius ?? 12) + 7;
+                  const x1 = p1.x + (dx / dist) * Math.min(r1, dist * 0.4);
+                  const y1 = p1.y + (dy / dist) * Math.min(r1, dist * 0.4);
+                  const x2 = p2.x - (dx / dist) * Math.min(r2, dist * 0.45);
+                  const y2 = p2.y - (dy / dist) * Math.min(r2, dist * 0.45);
+                  const midX = (x1 + x2) / 2;
+                  const midY = (y1 + y2) / 2;
+
+                  const edgeOpacity = !passesFilter
+                    ? 0.12
+                    : isSelected || touchesActive
+                      ? 1
+                      : visibleEdges.length > 80
+                        ? isTensionOrHyp
+                          ? 0.85
+                          : 0.35
+                        : 0.78;
+
+                  const showMidLabel =
+                    isSelected ||
+                    touchesActive ||
+                    (visibleEdges.length <= 24 && passesFilter) ||
+                    (isTensionOrHyp && visibleEdges.length <= 60);
+
+                  return (
+                    <g
+                      key={edge.id}
+                      data-edge-id={edge.id}
+                      data-edge-nature={nature}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`Relation ${edge.fromName} ${edge.relationLabel} ${edge.toName}`}
+                      onClick={() => onSelectGraphItem(edge.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onSelectGraphItem(edge.id);
+                        }
+                      }}
+                      style={{ opacity: edgeOpacity }}
+                      className="cursor-pointer focus:outline-none"
+                    >
+                      <line
+                        x1={x1.toFixed(1)}
+                        y1={y1.toFixed(1)}
+                        x2={x2.toFixed(1)}
+                        y2={y2.toFixed(1)}
+                        stroke="transparent"
+                        strokeWidth={16}
+                      />
+                      <line
+                        x1={x1.toFixed(1)}
+                        y1={y1.toFixed(1)}
+                        x2={x2.toFixed(1)}
+                        y2={y2.toFixed(1)}
+                        strokeWidth={isSelected ? 2.5 : isTensionOrHyp ? 2 : 1.35}
+                        strokeDasharray={isTensionOrHyp ? '5 4' : undefined}
+                        className={
+                          isTensionOrHyp
+                            ? 'stroke-[#F59E0B]'
+                            : isSelected || touchesActive
+                              ? 'stroke-[#2C5877]'
+                              : 'stroke-[#8A94A3]'
+                        }
+                        markerEnd={
+                          isTensionOrHyp
+                            ? 'url(#kg-arrow-tension)'
+                            : isSelected || touchesActive
+                              ? 'url(#kg-arrow-selected)'
+                              : 'url(#kg-arrow-muted)'
+                        }
+                      />
+
+                      {showMidLabel && (
+                        <g transform={`translate(${midX.toFixed(1)}, ${midY.toFixed(1)})`}>
+                          <rect
+                            x={-48}
+                            y={-10}
+                            width={96}
+                            height={20}
+                            rx={4}
+                            fill={
+                              isSelected
+                                ? isTensionOrHyp
+                                  ? '#B45309'
+                                  : '#2C5877'
+                                : isTensionOrHyp
+                                  ? '#FEF6E7'
+                                  : '#FBFAF7'
+                            }
+                            stroke={
+                              isSelected
+                                ? 'none'
+                                : isTensionOrHyp
+                                  ? '#E8CEA3'
+                                  : '#D5CFC3'
+                            }
+                            strokeWidth={1}
+                          />
+                          <text
+                            textAnchor="middle"
+                            dominantBaseline="central"
+                            fontSize={10.5}
+                            fontWeight={isSelected ? 600 : 500}
+                            fill={
+                              isSelected
+                                ? '#FFFFFF'
+                                : isTensionOrHyp
+                                  ? '#B45309'
+                                  : '#3D4654'
+                            }
+                          >
+                            {truncateLabel(edge.relationLabel, 14)}
+                          </text>
+                        </g>
+                      )}
+                    </g>
+                  );
+                })}
+              </g>
+
+              {/* Nodes Layer: Lightweight Semantic Circles + Anti-Collision Single-Line Labels */}
+              <g>
+                {visibleNodes.map((node) => {
+                  const pos = coords.get(node.id);
+                  if (!pos) return null;
+                  const metric = subgraph.metricsByNodeId.get(node.id) ?? {
+                    crossSourceCount: node.sourceIds.length,
+                    degree: 0,
+                    radius: 12,
+                    isHub: node.sourceIds.length >= 2,
+                    hasTensionOrHypothesis: false,
+                  };
+                  const style =
+                    ENTITY_COLOR_STYLES[node.color] ?? ENTITY_COLOR_STYLES.teal;
+                  const isSelected = effectiveSelectedId === node.id;
+                  const isFocusedRoot = focusNodeId === node.id;
+                  const isHovered = hoveredNodeId === node.id;
+                  const passesFilter = isNodeHighlightedByCanvasFilter(node);
+                  const showLabel = visibleLabelIds.has(node.id);
+                  const rx = Math.round(pos.x);
+                  const ry = Math.round(pos.y);
+
+                  return (
+                    <g
+                      key={node.id}
+                      data-node-id={node.id}
+                      data-layout-x={rx}
+                      data-layout-y={ry}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`Entity ${node.name} (${node.entityTypeName})`}
+                      onClick={() => onSelectGraphItem(node.id)}
+                      onDoubleClick={() => {
+                        setFocusNodeId(node.id);
+                        setFocusHops(1);
+                        handleResetView();
+                      }}
+                      onMouseEnter={() => setHoveredNodeId(node.id)}
+                      onMouseLeave={() => setHoveredNodeId(null)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onSelectGraphItem(node.id);
+                        }
+                      }}
+                      style={{ opacity: passesFilter ? 1 : 0.16 }}
+                      className="cursor-pointer focus:outline-none"
+                    >
+                      {/* Transparent geometry anchor preserving bounding-box contract without brick clutter */}
+                      <rect
+                        x={rx - 93}
+                        y={ry - 31}
+                        width={186}
+                        height={62}
+                        fill="transparent"
+                      />
+
+                      {/* Selection / Focus Halo Ring */}
+                      {(isSelected || isFocusedRoot || isHovered) && (
+                        <circle
+                          cx={rx}
+                          cy={ry}
+                          r={metric.radius + 5}
+                          fill="none"
+                          stroke={isFocusedRoot ? '#B45309' : '#2C5877'}
+                          strokeWidth={2}
+                          strokeDasharray={isFocusedRoot ? '3 2' : undefined}
+                        />
+                      )}
+
+                      {/* Crisp Semantic Circle Node */}
+                      <circle
+                        cx={rx}
+                        cy={ry}
+                        r={metric.radius}
+                        fill={isSelected ? style.strokeHex : style.fill}
+                        stroke={style.strokeHex}
+                        strokeWidth={metric.isHub || isSelected ? 2.2 : 1.5}
+                      />
+
+                      {/* Hub cross-paper count badge inside circle when >= 2 papers */}
+                      {metric.crossSourceCount >= 2 && (
+                        <text
+                          x={rx}
+                          y={ry}
+                          textAnchor="middle"
+                          dominantBaseline="central"
+                          fontSize={10}
+                          fontWeight={600}
+                          fontFamily="var(--font-mono)"
+                          fill={isSelected ? '#FFFFFF' : style.text}
+                        >
+                          {metric.crossSourceCount}
+                        </text>
+                      )}
+
+                      {/* Compact Single-Line Label (collision-culled at scale) */}
+                      {showLabel && (
+                        <text
+                          x={rx}
+                          y={ry + metric.radius + 14}
+                          textAnchor="middle"
+                          fontSize={isSelected || isHovered ? 12 : 11}
+                          fontWeight={isSelected || metric.isHub ? 600 : 500}
+                          fill="#1D2530"
+                          paintOrder="stroke"
+                          stroke="#FBFAF7"
+                          strokeWidth={3.5}
+                          strokeLinejoin="round"
+                        >
+                          {truncateLabel(node.name, isSelected || isHovered ? 32 : 18)}
+                        </text>
+                      )}
+                    </g>
+                  );
+                })}
+              </g>
+            </svg>
+
+            {/* Bottom Legend Bar */}
+            <div
+              role="group"
+              aria-label={isEn ? 'Graph visual highlight legend' : '图谱视觉高亮图例'}
+              className="absolute bottom-3 inset-x-3 flex flex-wrap items-center justify-between gap-2 pointer-events-none"
+            >
+              <div className="pointer-events-auto inline-flex flex-wrap items-center gap-1 px-2 py-1 rounded-[6px] bg-[#FBFAF7] border border-[#D5CFC3]">
+                {(['document', 'audio', 'image', 'video'] as SourceModality[]).map((mod) => {
+                  const active =
+                    canvasFilter?.kind === 'modality' && canvasFilter.modality === mod;
+                  return (
+                    <button
+                      key={mod}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() =>
+                        onChangeCanvasFilter(
+                          active ? null : { kind: 'modality', modality: mod },
+                        )
+                      }
+                      className={`h-[24px] px-2 rounded-[4px] inline-flex items-center gap-1.5 text-[11.5px] cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-[#EBF1F5] text-[#2C5877] font-semibold'
+                          : 'text-[#3D4654] hover:bg-[#E6E2D9]'
+                      }`}
+                    >
+                      <span
+                        className="w-2 h-2 rounded-full"
+                        style={{ backgroundColor: MODALITY_HEX[mod] }}
+                        aria-hidden="true"
+                      />
+                      <span>{getModalityLabel(mod, locale)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="pointer-events-auto inline-flex items-center gap-1 px-2 py-1 rounded-[6px] bg-[#FBFAF7] border border-[#D5CFC3]">
+                <button
+                  type="button"
+                  aria-pressed={
+                    canvasFilter?.kind === 'edgeNature' &&
+                    canvasFilter.nature === 'observed'
+                  }
+                  onClick={() =>
+                    onChangeCanvasFilter(
+                      canvasFilter?.kind === 'edgeNature' &&
+                        canvasFilter.nature === 'observed'
+                        ? null
+                        : { kind: 'edgeNature', nature: 'observed' },
+                    )
+                  }
+                  className={`h-[24px] px-2 rounded-[4px] inline-flex items-center gap-1.5 text-[11.5px] cursor-pointer ${
+                    canvasFilter?.kind === 'edgeNature' &&
+                    canvasFilter.nature === 'observed'
+                      ? 'bg-[#EBF1F5] text-[#2C5877] font-semibold'
+                      : 'text-[#3D4654] hover:bg-[#E6E2D9]'
+                  }`}
+                >
+                  <span className="w-4 h-0.5 bg-[#525A66]" aria-hidden="true" />
+                  <span>{isEn ? 'Observed' : '观测边'}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={
+                    canvasFilter?.kind === 'edgeNature' &&
+                    canvasFilter.nature === 'hypothesis'
+                  }
+                  onClick={() =>
+                    onChangeCanvasFilter(
+                      canvasFilter?.kind === 'edgeNature' &&
+                        canvasFilter.nature === 'hypothesis'
+                        ? null
+                        : { kind: 'edgeNature', nature: 'hypothesis' },
+                    )
+                  }
+                  className={`h-[24px] px-2 rounded-[4px] inline-flex items-center gap-1.5 text-[11.5px] cursor-pointer ${
+                    canvasFilter?.kind === 'edgeNature' &&
+                    canvasFilter.nature === 'hypothesis'
+                      ? 'bg-[#FEF6E7] text-[#B45309] font-semibold'
+                      : 'text-[#3D4654] hover:bg-[#E6E2D9]'
+                  }`}
+                >
+                  <span
+                    className="w-4 border-t-2 border-dashed border-[#F59E0B]"
+                    aria-hidden="true"
+                  />
+                  <span>{isEn ? 'Tension / Hypothesis' : '张力 / 假设'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Fixed Side-by-Side Detail Inspector (shown in Graph mode; compact & never overlaps canvas or Sidekick Dock) */}
+        {!inSplitMode && (
+          <aside
+            role="complementary"
+            aria-label={isEn ? 'Graph Evidence Dossier' : '图谱证据详情面板'}
+            className="w-full lg:w-[324px] xl:w-[348px] shrink-0 lg-card rounded-[8px] bg-[#FBFAF7] border border-[#D5CFC3] flex flex-col max-h-[620px] overflow-hidden"
+          >
+            <div className="px-4 py-3 border-b border-[#D5CFC3] bg-[#F3F1EC] flex items-center justify-between gap-2 shrink-0">
+              <span className="lg-eyebrow">
+                {isEn ? 'Evidence Dossier' : '图谱证据详情'}
+              </span>
+              <span className="font-mono text-[11px] text-[#525A66] tabular-nums">
+                {visibleNodes.length}/{graph.nodes.length} · {visibleEdges.length}/{graph.edges.length}
+              </span>
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-4 flex-1 min-h-0">
+              {activeEdgeForInspector ? (() => {
+                const nature = resolveCanonicalEdgeNature(activeEdgeForInspector);
+                const isTension = nature === 'tension' || nature === 'hypothesis';
+                const edgeSlices = activeEdgeForInspector.sliceIds
+                  .map((id) => sliceMap.get(id))
+                  .filter((s): s is DataSlice => Boolean(s));
+
+                return (
+                  <>
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`px-2 py-0.5 rounded-[4px] text-[11.5px] font-semibold border ${
+                            isTension
+                              ? 'bg-[#FEF6E7] border-[#E8CEA3] text-[#B45309]'
+                              : 'bg-[#EBF1F5] border-[#C5D5E0] text-[#2C5877]'
+                          }`}
+                        >
+                          {nature === 'tension'
+                            ? isEn
+                              ? 'Epistemic Tension'
+                              : '认知张力'
+                            : nature === 'hypothesis'
+                              ? isEn
+                                ? 'Hypothesis'
+                                : '待证假设'
+                              : isEn
+                                ? 'Observed Relation'
+                                : '观测关系'}
+                        </span>
+                        <span className="font-mono text-[11.5px] text-[#525A66] tabular-nums">
+                          {isEn
+                            ? `${activeEdgeForInspector.sourceIds.length} papers · ${edgeSlices.length} slices`
+                            : `${activeEdgeForInspector.sourceIds.length} 篇 · ${edgeSlices.length} 切片`}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 text-[13.5px]">
+                        <button
+                          type="button"
+                          onClick={() => onSelectGraphItem(activeEdgeForInspector.fromNodeId)}
+                          className="font-semibold text-[#1D2530] hover:text-[#2C5877] underline decoration-[#D5CFC3] cursor-pointer"
+                        >
+                          {activeEdgeForInspector.fromName}
+                        </button>
+                        <span className="px-2 py-0.5 rounded-[4px] bg-[#E6E2D9] text-[#2C5877] text-[12px] font-medium">
+                          {activeEdgeForInspector.relationLabel}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onSelectGraphItem(activeEdgeForInspector.toNodeId)}
+                          className="font-semibold text-[#1D2530] hover:text-[#2C5877] underline decoration-[#D5CFC3] cursor-pointer"
+                        >
+                          {activeEdgeForInspector.toName}
+                        </button>
+                      </div>
+
+                      {(activeEdgeForInspector.evidenceNote ||
+                        activeEdgeForInspector.judgmentReason) && (
+                        <p className="text-[13px] text-[#3D4654] leading-relaxed">
+                          {activeEdgeForInspector.evidenceNote ||
+                            activeEdgeForInspector.judgmentReason}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="space-y-2">
+                      <h3 className="lg-eyebrow">
+                        {isEn ? 'Supporting Evidence' : '支撑原文切片'}
+                      </h3>
+                      {edgeSlices.length === 0 ? (
+                        <p className="text-[12.5px] text-[#525A66]">
+                          {isEn ? 'No linked slices.' : '暂无关联切片。'}
+                        </p>
+                      ) : (
+                        <div className="space-y-2">
+                          {edgeSlices.map(renderCompactSliceCard)}
+                        </div>
+                      )}
+                    </div>
+                  </>
+                );
+              })() : activeNodeForInspector ? (() => {
+                const style =
+                  ENTITY_COLOR_STYLES[activeNodeForInspector.color] ??
+                  ENTITY_COLOR_STYLES.teal;
+                const connectedEdges = graph.edges.filter(
+                  (e) =>
+                    e.fromNodeId === activeNodeForInspector.id ||
+                    e.toNodeId === activeNodeForInspector.id,
+                );
+                const nodeSlices = activeNodeForInspector.sliceIds
+                  .map((id) => sliceMap.get(id))
+                  .filter((s): s is DataSlice => Boolean(s));
+                const metric = subgraph.metricsByNodeId.get(activeNodeForInspector.id);
+
+                return (
+                  <>
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] border text-[11.5px] font-medium ${style.chip}`}
+                        >
+                          <span className={`w-2 h-2 rounded-full ${style.dot}`} />
+                          <span>{activeNodeForInspector.entityTypeName}</span>
+                        </span>
+                        <span className="font-mono text-[11.5px] text-[#525A66] tabular-nums">
+                          {isEn
+                            ? `${metric?.crossSourceCount ?? activeNodeForInspector.sourceIds.length} papers`
+                            : `${metric?.crossSourceCount ?? activeNodeForInspector.sourceIds.length} 篇文献`}
+                        </span>
+                      </div>
+
+                      <h3 className="text-[17px] font-semibold text-[#1D2530] leading-snug">
+                        {activeNodeForInspector.name}
+                      </h3>
+
+                      {activeNodeForInspector.aliases &&
+                        activeNodeForInspector.aliases.length > 0 && (
+                          <p className="text-[12.5px] text-[#525A66]">
+                            {isEn
+                              ? `Aliases: ${activeNodeForInspector.aliases.join(', ')}`
+                              : `别名：${activeNodeForInspector.aliases.join('、')}`}
+                          </p>
+                        )}
+
+                      {/* 1-Hop / 2-Hop Neighborhood Focus Action */}
+                      <div className="flex items-center gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          data-testid="inspector-focus-1hop"
+                          onClick={() => {
+                            setFocusNodeId(activeNodeForInspector.id);
+                            setFocusHops(1);
+                            handleResetView();
+                          }}
+                          className={`h-[26px] px-2.5 rounded-[4px] border text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                            focusNodeId === activeNodeForInspector.id && focusHops === 1
+                              ? 'bg-[#2C5877] border-[#2C5877] text-white'
+                              : 'lg-btn text-[#2C5877]'
+                          }`}
+                        >
+                          <Crosshair className="w-3 h-3" aria-hidden="true" />
+                          <span>{isEn ? '1-Hop Focus' : '聚焦 1 跳邻域'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="inspector-focus-2hop"
+                          onClick={() => {
+                            setFocusNodeId(activeNodeForInspector.id);
+                            setFocusHops(2);
+                            handleResetView();
+                          }}
+                          className={`h-[26px] px-2.5 rounded-[4px] border text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                            focusNodeId === activeNodeForInspector.id && focusHops === 2
+                              ? 'bg-[#2C5877] border-[#2C5877] text-white'
+                              : 'lg-btn text-[#2C5877]'
+                          }`}
+                        >
+                          <span>{isEn ? '2-Hop' : '2 跳'}</span>
+                        </button>
+                        {focusNodeId && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFocusNodeId(null);
+                              handleResetView();
+                            }}
+                            className="h-[26px] px-2 rounded-[4px] text-[11.5px] text-[#525A66] hover:text-[#1D2530] cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3 inline mr-0.5" />
+                            {isEn ? 'Clear' : '重置'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Connected Relations */}
+                    <div className="space-y-1.5">
+                      <h4 className="lg-eyebrow">
+                        {isEn
+                          ? `Connected Relations (${connectedEdges.length})`
+                          : `关联三元组 (${connectedEdges.length})`}
+                      </h4>
+                      <div className="space-y-1.5 max-h-[200px] overflow-y-auto">
+                        {connectedEdges.map((e) => {
+                          const n = resolveCanonicalEdgeNature(e);
+                          const isT = n === 'tension' || n === 'hypothesis';
+                          return (
+                            <button
+                              key={e.id}
+                              type="button"
+                              onClick={() => onSelectGraphItem(e.id)}
+                              className={`w-full text-left px-2.5 py-2 rounded-[6px] border text-[12px] leading-snug cursor-pointer transition-colors ${
+                                isT
+                                  ? 'bg-[#FEF6E7] border-[#E8CEA3] text-[#B45309] hover:bg-[#FCECC8]'
+                                  : 'bg-[#F3F1EC] border-[#E3DED4] text-[#1D2530] hover:bg-[#EBF1F5]'
+                              }`}
+                            >
+                              <span className="font-medium">{e.fromName}</span>{' '}
+                              <span className="opacity-75">→ {e.relationLabel} →</span>{' '}
+                              <span className="font-medium">{e.toName}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Supporting Slices */}
+                    <div className="space-y-2">
+                      <h4 className="lg-eyebrow">
+                        {isEn
+                          ? `Supporting Evidence (${nodeSlices.length})`
+                          : `支撑原文切片 (${nodeSlices.length})`}
+                      </h4>
+                      <div className="space-y-2">
+                        {nodeSlices.map(renderCompactSliceCard)}
+                      </div>
+                    </div>
+                  </>
+                );
+              })() : (
+                <p className="text-[13px] text-[#525A66]">
+                  {isEn
+                    ? 'Select a node or edge on the graph to inspect cross-paper evidence.'
+                    : '点击图谱中的实体节点或关系连线，查看跨文献证据与原文切片。'}
+                </p>
+              )}
+            </div>
+          </aside>
+        )}
+      </div>
+    );
+  };
 
   return (
-    <div className="space-y-4 pb-28 md:pb-24">
-      {/* 1. Calm Header + Tactile Liquid Glass Export Actions */}
+    <div className="space-y-4 pb-8" data-testid="graph-studio-stage">
+      {/* Stage 03 Header + 3-Mode View Switcher (Graph | Report | Split) + Actions */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-baseline gap-3">
-          <h1 className="text-[28px] md:text-[32px] font-semibold tracking-[-0.035em] leading-none text-[var(--ink)]">
-            {isEn ? 'Knowledge Graph' : '知识图谱'}
+          <h1 className="text-[24px] md:text-[28px] font-semibold tracking-[-0.03em] leading-none text-[#1D2530]">
+            {isEn ? 'Knowledge Graph & Synthesis' : '知识图谱与综合成果'}
           </h1>
-          <span className="text-[13px] text-[var(--ink-muted)] tabular-nums">
+          <span className="text-[13px] text-[#525A66] tabular-nums">
             {isEn
-              ? `${graph.nodes.length} ${graph.nodes.length === 1 ? 'entity' : 'entities'} · ${graph.edges.length} ${graph.edges.length === 1 ? 'relation' : 'relations'}`
-              : `${graph.nodes.length} 个实体 · ${graph.edges.length} 条关联`}
+              ? `${graph.nodes.length} entities · ${graph.edges.length} relations`
+              : `${graph.nodes.length} 实体 · ${graph.edges.length} 关系`}
             {tensionEdges.length > 0 && (
-              <span className="text-[#B45309] dark:text-[#FBBF24] font-medium">
-                {' '}
-                ·{' '}
-                {isEn
-                  ? `${tensionEdges.length} ${tensionEdges.length === 1 ? 'tension' : 'tensions'}`
-                  : `${tensionEdges.length} 处张力`}
+              <span className="ml-2 font-medium text-[#B45309]">
+                · {isEn ? `${tensionEdges.length} tensions` : `${tensionEdges.length} 张力/假设`}
               </span>
             )}
           </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            data-testid="build-kg-toolbar-btn"
-            onClick={() => void onBuildKnowledgeGraph?.('full')}
-            disabled={buildingGraph}
-            className="lg-btn min-h-[32px] px-3.5 rounded-full disabled:opacity-50 text-[var(--accent)] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+          {/* 3-State Switcher: Graph | Report | Split */}
+          <div
+            role="group"
+            aria-label={isEn ? 'Stage 03 view mode' : '阶段 03 视图模式切换'}
+            className="inline-flex items-center p-1 rounded-[6px] lg-track"
           >
-            {buildingGraph ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-            ) : graph.nodes.length === 0 ? (
-              <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-            ) : (
-              <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-            )}
-            <span>
-              {buildingGraph
-                ? isEn
-                  ? 'Building…'
-                  : '构建中…'
-                : graph.nodes.length === 0
+            <button
+              type="button"
+              data-testid="stage03-mode-graph"
+              aria-pressed={activeViewMode === 'graph'}
+              onClick={() => setViewMode('graph')}
+              className={`h-[28px] px-2.5 rounded-[4px] inline-flex items-center gap-1.5 text-[12.5px] cursor-pointer transition-colors ${
+                activeViewMode === 'graph'
+                  ? 'lg-pill-active font-semibold'
+                  : 'text-[#525A66] hover:text-[#1D2530] font-medium'
+              }`}
+            >
+              <Network className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{isEn ? 'Graph' : '知识图谱'}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="stage03-mode-report"
+              aria-pressed={activeViewMode === 'report'}
+              onClick={() => setViewMode('report')}
+              className={`h-[28px] px-2.5 rounded-[4px] inline-flex items-center gap-1.5 text-[12.5px] cursor-pointer transition-colors ${
+                activeViewMode === 'report'
+                  ? 'lg-pill-active font-semibold'
+                  : 'text-[#525A66] hover:text-[#1D2530] font-medium'
+              }`}
+            >
+              <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{isEn ? 'Report' : '综合报告'}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="stage03-mode-split"
+              aria-pressed={activeViewMode === 'split'}
+              onClick={() => setViewMode('split')}
+              className={`h-[28px] px-2.5 rounded-[4px] inline-flex items-center gap-1.5 text-[12.5px] cursor-pointer transition-colors ${
+                activeViewMode === 'split'
+                  ? 'lg-pill-active font-semibold'
+                  : 'text-[#525A66] hover:text-[#1D2530] font-medium'
+              }`}
+            >
+              <Columns2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{isEn ? 'Split' : '分屏对照'}</span>
+            </button>
+          </div>
+
+          {onBuildKnowledgeGraph && (
+            <button
+              type="button"
+              data-testid="build-kg-toolbar-btn"
+              disabled={buildingGraph}
+              onClick={() => void onBuildKnowledgeGraph('full')}
+              className="lg-btn h-[32px] px-3 rounded-[6px] text-[12.5px] font-medium text-[#1D2530] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              {buildingGraph ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2C5877]" aria-hidden="true" />
+              ) : (
+                <RefreshCw className="w-3.5 h-3.5 text-[#2C5877]" aria-hidden="true" />
+              )}
+              <span>
+                {graph.nodes.length > 0
                   ? isEn
-                    ? 'Build Graph'
-                    : '构建知识图谱'
-                  : isEn
                     ? 'Rebuild Graph'
-                    : '重建图谱'}
-            </span>
-          </button>
+                    : '重建图谱'
+                  : isEn
+                    ? 'Build Graph'
+                    : '构建知识图谱'}
+              </span>
+            </button>
+          )}
 
           <button
             type="button"
             onClick={() => void handleCopyMarkdown()}
-            disabled={graph.nodes.length === 0}
-            className="lg-btn min-h-[32px] px-3.5 rounded-full disabled:opacity-40 text-[var(--ink)] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+            className="lg-btn h-[32px] px-2.5 rounded-[6px] text-[12px] font-medium text-[#1D2530] inline-flex items-center gap-1.5 cursor-pointer"
           >
-            {copiedMd ? (
-              <Check
-                className="w-3.5 h-3.5 text-[#34C759]"
-                aria-hidden="true"
-              />
+            {copied ? (
+              <Check className="w-3.5 h-3.5 text-[#1F6A4A]" aria-hidden="true" />
             ) : (
-              <Copy
-                className="w-3.5 h-3.5 text-[var(--ink-muted)]"
-                aria-hidden="true"
-              />
+              <Copy className="w-3.5 h-3.5 text-[#525A66]" aria-hidden="true" />
             )}
-            <span>{copiedMd ? (isEn ? 'Copied' : '已复制') : (isEn ? 'Copy MD' : '复制 MD')}</span>
+            <span className="hidden sm:inline">
+              {copied
+                ? isEn
+                  ? 'Copied'
+                  : '已复制'
+                : isEn
+                  ? 'Copy MD'
+                  : '复制 MD'}
+            </span>
           </button>
 
           {onOpenGoogleDrive && (
@@ -853,743 +1705,80 @@ export function GraphStudioStage({
               type="button"
               data-testid="studio-save-drive-btn"
               onClick={onOpenGoogleDrive}
-              disabled={graph.nodes.length === 0}
-              className="lg-btn min-h-[32px] px-3.5 rounded-full disabled:opacity-40 text-[var(--ink)] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              className="lg-btn h-[32px] px-2.5 rounded-[6px] text-[12px] font-medium text-[#1D2530] inline-flex items-center gap-1.5 cursor-pointer"
             >
-              <FolderSync
-                className="w-3.5 h-3.5 text-[var(--accent)]"
-                aria-hidden="true"
-              />
-              <span>{isEn ? 'Save to Drive' : '存入 Drive'}</span>
+              <FolderSync className="w-3.5 h-3.5 text-[#2C5877]" aria-hidden="true" />
+              <span className="hidden sm:inline">Drive</span>
             </button>
           )}
 
           <button
             type="button"
             onClick={handleDownloadMarkdown}
-            disabled={graph.nodes.length === 0}
-            aria-label={isEn ? 'Download Markdown brief' : '下载 Markdown 摘要'}
-            title={isEn ? 'Download Markdown' : '下载 Markdown'}
-            className="lg-btn min-h-[32px] w-[32px] rounded-full text-[var(--ink-muted)] hover:text-[var(--ink)] disabled:opacity-40 inline-flex items-center justify-center cursor-pointer"
+            className="lg-btn h-[32px] px-2.5 rounded-[6px] text-[12px] font-medium text-[#1D2530] inline-flex items-center gap-1.5 cursor-pointer"
           >
-            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+            <Download className="w-3.5 h-3.5 text-[#525A66]" aria-hidden="true" />
+            <span className="hidden sm:inline">{isEn ? 'Download' : '下载'}</span>
           </button>
         </div>
       </div>
 
-      {graph.nodes.length > 0 && buildGraphError && (
+      {buildGraphError && (
         <div
           role="alert"
-          data-testid="build-kg-error"
-          className="rounded-2xl border border-[#FF3B30]/30 bg-[#FF3B30]/10 px-4 py-2.5 text-[12.5px] text-[#FF3B30] dark:text-[#FF453A]"
+          className="rounded-[6px] border border-[#E4BEC5] bg-[#FAECEE] px-3.5 py-2.5 text-[13px] text-[#A63446]"
         >
           {buildGraphError}
         </div>
       )}
 
-      {graph.nodes.length > 0 && buildGraphNotice && !buildGraphError && (
+      {buildGraphNotice && !buildGraphError && (
         <div
           role="status"
-          data-testid="build-kg-notice"
-          className="rounded-2xl border border-[var(--border)] bg-[var(--surface-solid)]/80 px-4 py-2.5 text-[12.5px] text-[var(--ink-secondary)]"
+          className="rounded-[6px] border border-[#BBDAD7] bg-[#EAF4EE] px-3.5 py-2.5 text-[13px] text-[#1F6A4A]"
         >
           {buildGraphNotice}
         </div>
       )}
 
-      {/* 2. Equal-Height Spatial Graph + Self-Contained Evidence Dossier */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:items-stretch lg:h-[clamp(560px,calc(100dvh-195px),740px)]">
-        {/* Left: Panoramic Spatial Canvas (zero top header clutter) */}
-        <article className="lg:col-span-8 lg-card rounded-[24px] overflow-hidden flex flex-col lg:h-full">
-          {graph.nodes.length === 0 ? (
-            <div className="flex-1 flex flex-col items-center justify-center p-10 sm:p-12 text-center space-y-4">
-              <div className="space-y-1.5 max-w-md">
-                <p className="text-[14px] font-medium text-[var(--ink)]">
-                  {isEn
-                    ? 'No entities match the current slice scope and ontology lens.'
-                    : '当前切片筛选范围与透镜下暂无实体。'}
-                </p>
-                <p className="text-[12.5px] text-[var(--ink-muted)] leading-relaxed">
-                  {isEn
-                    ? 'Extract canonical entities, relations, and cross-source tensions directly from your curated slices.'
-                    : '基于当前已整理的跨素材切片，一键抽取规范实体、关联关系与跨源张力。'}
-                </p>
-              </div>
+      {/* Main Stage 03 View Content */}
+      {activeViewMode === 'graph' && renderGraphWorkspace(false)}
 
-              <button
-                type="button"
-                data-testid="build-kg-empty-btn"
-                disabled={buildingGraph}
-                onClick={() => void onBuildKnowledgeGraph?.('full')}
-                className="min-h-[40px] px-5 rounded-full bg-[var(--accent)] hover:opacity-90 disabled:opacity-55 text-white text-[13.5px] font-semibold shadow-sm inline-flex items-center gap-2 cursor-pointer transition-all"
-              >
-                {buildingGraph ? (
-                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                ) : (
-                  <Sparkles className="w-4 h-4" aria-hidden="true" />
-                )}
-                <span>
-                  {buildingGraph
-                    ? isEn
-                      ? 'Building Knowledge Graph…'
-                      : '正在构建知识图谱…'
-                    : isEn
-                      ? 'Build Knowledge Graph'
-                      : '一键构建知识图谱'}
-                </span>
-              </button>
+      {activeViewMode === 'report' && (
+        <SynthesisReportWorkbench
+          projectId={projectId}
+          artifact={artifact}
+          artifactHistory={artifactHistory}
+          graph={graph}
+          slices={slices}
+          sources={sources}
+          onTraceGraphItem={handleReportTraceItem}
+          onInspectSlice={onInspectSlice}
+          onRequestSectionRefinement={onRequestSectionRefinement}
+          onGenerateReport={onGenerateReport}
+        />
+      )}
 
-              {buildGraphError && (
-                <p
-                  role="alert"
-                  data-testid="build-kg-error"
-                  className="max-w-md rounded-xl border border-[#FF3B30]/30 bg-[#FF3B30]/10 px-3.5 py-2 text-[12px] text-[#FF3B30] dark:text-[#FF453A]"
-                >
-                  {buildGraphError}
-                </p>
-              )}
-
-              {buildGraphNotice && !buildGraphError && (
-                <p
-                  role="status"
-                  data-testid="build-kg-notice"
-                  className="max-w-md rounded-xl border border-[var(--border)] bg-[var(--surface-solid)]/80 px-3.5 py-2 text-[12px] text-[var(--ink-secondary)]"
-                >
-                  {buildGraphNotice}
-                </p>
-              )}
-            </div>
-          ) : (
-            <>
-              <div className="relative flex-1 min-h-[380px] lg:min-h-0 flex items-center justify-center studio-dot-grid overflow-x-auto p-3">
-                {activeHighlightLabel && (
-                  <button
-                    type="button"
-                    onClick={() => onChangeCanvasFilter(null)}
-                    className="lg-btn absolute top-3.5 right-3.5 z-10 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[var(--accent)] text-[11.5px] font-semibold cursor-pointer"
-                  >
-                    <span>{activeHighlightLabel}</span>
-                    <X className="w-3 h-3" aria-hidden="true" />
-                  </button>
-                )}
-
-                <svg
-                  role="group"
-                  aria-label={isEn ? 'Interactive knowledge graph canvas' : '交互式知识图谱画布'}
-                  viewBox="0 0 940 500"
-                  preserveAspectRatio="xMidYMid meet"
-                  className="block w-full h-full min-w-[600px] overflow-visible"
-                >
-                  <defs>
-                    <filter
-                      id="kg-glass-shadow"
-                      x="-12%"
-                      y="-12%"
-                      width="124%"
-                      height="132%"
-                    >
-                      <feDropShadow
-                        dx="0"
-                        dy="5"
-                        stdDeviation="7"
-                        floodColor="#0F172A"
-                        floodOpacity="0.065"
-                      />
-                      <feDropShadow
-                        dx="0"
-                        dy="1"
-                        stdDeviation="1.5"
-                        floodColor="#0F172A"
-                        floodOpacity="0.04"
-                      />
-                    </filter>
-                    <marker
-                      id="kg-arrow-muted"
-                      viewBox="0 0 10 10"
-                      refX="9"
-                      refY="5"
-                      markerWidth="5.5"
-                      markerHeight="5.5"
-                      orient="auto-start-reverse"
-                    >
-                      <path
-                        d="M0 1.5 9.5 5 0 8.5z"
-                        className="fill-[#94A3B8] dark:fill-[#64748B]"
-                      />
-                    </marker>
-                    <marker
-                      id="kg-arrow-selected"
-                      viewBox="0 0 10 10"
-                      refX="9"
-                      refY="5"
-                      markerWidth="6"
-                      markerHeight="6"
-                      orient="auto-start-reverse"
-                    >
-                      <path
-                        d="M0 1 10 5 0 9z"
-                        className="fill-[#007AFF] dark:fill-[#0A84FF]"
-                      />
-                    </marker>
-                    <marker
-                      id="kg-arrow-tension"
-                      viewBox="0 0 10 10"
-                      refX="9"
-                      refY="5"
-                      markerWidth="6"
-                      markerHeight="6"
-                      orient="auto-start-reverse"
-                    >
-                      <path d="M0 1 10 5 0 9z" fill="#F59E0B" />
-                    </marker>
-                  </defs>
-
-                  {graph.edges.map((edge) => {
-                    const p1 = coords.get(edge.fromNodeId);
-                    const p2 = coords.get(edge.toNodeId);
-                    if (!p1 || !p2) return null;
-                    const dx = p2.x - p1.x;
-                    const dy = p2.y - p1.y;
-                    const scaleStart =
-                      1 /
-                      Math.max(Math.abs(dx) / 95, Math.abs(dy) / 34, 0.001);
-                    const scaleEnd =
-                      1 /
-                      Math.max(Math.abs(dx) / 100, Math.abs(dy) / 39, 0.001);
-                    const sx = p1.x + dx * scaleStart;
-                    const sy = p1.y + dy * scaleStart;
-                    const ex = p2.x - dx * scaleEnd;
-                    const ey = p2.y - dy * scaleEnd;
-                    const mx = (sx + ex) / 2;
-                    const my = (sy + ey) / 2;
-                    const labelText =
-                      edge.relationLabel.length > 16
-                        ? `${edge.relationLabel.slice(0, 15)}…`
-                        : edge.relationLabel;
-                    const visualUnits = Array.from(labelText).reduce(
-                      (acc, ch) =>
-                        acc + (/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/.test(ch) ? 1.85 : 1),
-                      0,
-                    );
-                    const pillW = Math.max(
-                      76,
-                      Math.round(visualUnits * 6.4 + 22),
-                    );
-                    const isSelected = effectiveSelectedId === edge.id;
-                    const isConnectedToSelectedNode =
-                      selectedNode !== null &&
-                      (edge.fromNodeId === selectedNode.id ||
-                        edge.toNodeId === selectedNode.id);
-                    const resolvedNature = resolveEdgeNature(edge);
-                    const isTension =
-                      resolvedNature === 'tension' ||
-                      resolvedNature === 'hypothesis';
-                    const isFilterDimmed =
-                      highlightedEdgeIds !== null &&
-                      !highlightedEdgeIds.has(edge.id);
-
-                    const edgeOpacity = isFilterDimmed
-                      ? 0.14
-                      : highlightedEdgeIds !== null || isSelected || isConnectedToSelectedNode
-                        ? 1
-                        : isTension
-                          ? 0.9
-                          : 0.62;
-
-                    return (
-                      <g
-                        key={edge.id}
-                        data-edge-id={edge.id}
-                        data-edge-nature={resolvedNature}
-                        role="button"
-                        tabIndex={0}
-                        aria-label={
-                          isEn
-                            ? `Relation ${edge.fromName} ${edge.relationLabel} ${edge.toName}`
-                            : `关系 ${edge.fromName} ${edge.relationLabel} ${edge.toName}`
-                        }
-                        onClick={() => onSelectGraphItem(edge.id)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            onSelectGraphItem(edge.id);
-                          }
-                        }}
-                        style={{
-                          opacity: edgeOpacity,
-                          transition: 'opacity 200ms ease',
-                        }}
-                        className="cursor-pointer outline-none"
-                      >
-                        <line
-                          x1={sx}
-                          y1={sy}
-                          x2={ex}
-                          y2={ey}
-                          stroke="transparent"
-                          strokeWidth={24}
-                        />
-                        <line
-                          x1={sx}
-                          y1={sy}
-                          x2={ex}
-                          y2={ey}
-                          strokeDasharray={isTension ? '5 4' : undefined}
-                          strokeWidth={
-                            isSelected ? 2.6 : isTension ? 1.9 : 1.45
-                          }
-                          className={
-                            isTension
-                              ? 'stroke-[#F59E0B]'
-                              : isSelected || isConnectedToSelectedNode
-                                ? 'stroke-[#007AFF] dark:stroke-[#0A84FF]'
-                                : 'stroke-[#94A3B8] dark:stroke-[#64748B]'
-                          }
-                          markerEnd={
-                            isTension
-                              ? 'url(#kg-arrow-tension)'
-                              : isSelected || isConnectedToSelectedNode
-                                ? 'url(#kg-arrow-selected)'
-                                : 'url(#kg-arrow-muted)'
-                          }
-                        />
-                        <rect
-                          x={mx - pillW / 2}
-                          y={my - 11}
-                          width={pillW}
-                          height={22}
-                          rx={11}
-                          className={
-                            isSelected
-                              ? isTension
-                                ? 'fill-[#D97706] stroke-[#D97706]'
-                                : 'fill-[#007AFF] dark:fill-[#0A84FF] stroke-[#007AFF]'
-                              : isTension
-                                ? 'fill-white/95 dark:fill-[#262830] stroke-[#F59E0B]/55'
-                                : 'fill-white/95 dark:fill-[#262830] stroke-[#E2E8F0] dark:stroke-[#383A42]'
-                          }
-                          strokeWidth={1}
-                        />
-                        <text
-                          x={mx}
-                          y={my + 3.5}
-                          textAnchor="middle"
-                          fontSize={10.5}
-                          fontWeight={600}
-                          className={`pointer-events-none ${
-                            isSelected
-                              ? 'fill-white'
-                              : isTension
-                                ? 'fill-[#B45309] dark:fill-[#FBBF24]'
-                                : 'fill-[#475569] dark:fill-[#CBD5E1]'
-                          }`}
-                        >
-                          {labelText}
-                        </text>
-                      </g>
-                    );
-                  })}
-
-                  {graph.nodes.map((node) => {
-                    const pt = coords.get(node.id);
-                    if (!pt) return null;
-                    const isSelected = effectiveSelectedId === node.id;
-                    const isActiveNeighbor = activeNeighborNodeIds.has(node.id);
-                    const color =
-                      ENTITY_COLOR_STYLES[node.color] ??
-                      ENTITY_COLOR_STYLES.teal;
-                    const nodeMods = MODALITY_ORDER.filter((m) =>
-                      node.modalities.includes(m),
-                    );
-                    const isFilterDimmed =
-                      highlightedNodeIds !== null &&
-                      !highlightedNodeIds.has(node.id);
-
-                    const nodeOpacity = isFilterDimmed
-                      ? 0.15
-                      : isSelected || isActiveNeighbor
-                        ? 1
-                        : 0.84;
-
-                    return (
-                      <g
-                        key={node.id}
-                        data-node-id={node.id}
-                        data-layout-x={pt.x}
-                        data-layout-y={pt.y}
-                        role="button"
-                        tabIndex={0}
-                        aria-label={
-                          isEn
-                            ? `Entity ${node.name} (${node.entityTypeName})`
-                            : `实体 ${node.name}（${node.entityTypeName}）`
-                        }
-                        onClick={() => onSelectGraphItem(node.id)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            onSelectGraphItem(node.id);
-                          }
-                        }}
-                        style={{
-                          opacity: nodeOpacity,
-                          transition: 'opacity 200ms ease',
-                        }}
-                        className="cursor-pointer outline-none"
-                      >
-                        <title>{node.name}</title>
-                        {/* Liquid Glass Squircle Node (zero colored category borders) */}
-                        <rect
-                          x={pt.x - 93}
-                          y={pt.y - 31}
-                          width={186}
-                          height={62}
-                          rx={18}
-                          filter="url(#kg-glass-shadow)"
-                          strokeWidth={
-                            isSelected ? 2.2 : isActiveNeighbor ? 1.4 : 1
-                          }
-                          className={
-                            isSelected
-                              ? 'fill-white dark:fill-[#2B2D36] stroke-[#007AFF] dark:stroke-[#0A84FF]'
-                              : isActiveNeighbor
-                                ? 'fill-white/96 dark:fill-[#262830]/96 stroke-[#007AFF]/40 dark:stroke-[#0A84FF]/45'
-                                : 'fill-white/92 dark:fill-[#23252C]/92 stroke-[#0F172A]/10 dark:stroke-white/12'
-                          }
-                        />
-                        <circle
-                          cx={pt.x - 75}
-                          cy={pt.y - 11}
-                          r={3.5}
-                          fill={color.strokeHex}
-                        />
-                        <text
-                          x={pt.x - 66}
-                          y={pt.y - 7.5}
-                          fontSize={10}
-                          fontWeight={500}
-                          className="fill-[#86868B] dark:fill-[#98989D] pointer-events-none"
-                        >
-                          {node.entityTypeName}
-                        </text>
-
-                        {nodeMods.map((mod, idx) => {
-                          const offsetFromRight =
-                            (nodeMods.length - 1 - idx) * 8.5;
-                          return (
-                            <circle
-                              key={mod}
-                              cx={pt.x + 77 - offsetFromRight}
-                              cy={pt.y - 11}
-                              r={2.8}
-                              fill={MODALITY_HEX[mod]}
-                              opacity={0.78}
-                            >
-                              <title>{getModalityLabel(mod, locale)}</title>
-                            </circle>
-                          );
-                        })}
-
-                        <text
-                          x={pt.x}
-                          y={pt.y + 13}
-                          textAnchor="middle"
-                          fontSize={12.5}
-                          fontWeight={600}
-                          className="fill-[#1D1D1F] dark:fill-[#F5F5F7] pointer-events-none"
-                        >
-                          {node.name.length > 22
-                            ? node.name.slice(0, 21) + '…'
-                            : node.name}
-                        </text>
-                      </g>
-                    );
-                  })}
-                </svg>
-              </div>
-
-              {/* Whisper-Quiet Recessed Liquid Glass Legend */}
-              <div
-                role="group"
-                aria-label={isEn ? 'Graph visual highlight legend' : '图谱视觉高亮图例'}
-                className="px-4 py-2.5 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-[11.5px] shrink-0"
-              >
-                <div className="inline-flex flex-wrap items-center gap-0.5 p-0.5 rounded-full lg-track">
-                  {MODALITY_ORDER.map((m) => {
-                    const active =
-                      canvasFilter?.kind === 'modality' &&
-                      canvasFilter.modality === m;
-                    return (
-                      <button
-                        key={m}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => handleToggleModalityFilter(m)}
-                        className={`min-h-[26px] px-2.5 rounded-full inline-flex items-center gap-1.5 transition-all cursor-pointer ${
-                          active
-                            ? 'lg-pill-active font-semibold'
-                            : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
-                        }`}
-                      >
-                        <span
-                          className={`w-1.5 h-1.5 rounded-full ${MODALITY_BAR_STYLE[m].fillClass}`}
-                        />
-                        <span>{getModalityLabel(m, locale)}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="inline-flex flex-wrap items-center gap-0.5 p-0.5 rounded-full lg-track">
-                  <button
-                    type="button"
-                    aria-pressed={
-                      canvasFilter?.kind === 'edgeNature' &&
-                      canvasFilter.nature === 'observed'
-                    }
-                    onClick={() => handleToggleEdgeNatureFilter('observed')}
-                    className={`min-h-[26px] px-2.5 rounded-full inline-flex items-center gap-1.5 transition-all cursor-pointer ${
-                      canvasFilter?.kind === 'edgeNature' &&
-                      canvasFilter.nature === 'observed'
-                        ? 'lg-pill-active font-semibold'
-                        : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
-                    }`}
-                  >
-                    <span className="w-3 h-[1.5px] rounded-full bg-[#64748B]" />
-                    <span>{isEn ? 'Observed' : '已观测'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    aria-pressed={
-                      canvasFilter?.kind === 'edgeNature' &&
-                      canvasFilter.nature === 'hypothesis'
-                    }
-                    onClick={() => handleToggleEdgeNatureFilter('hypothesis')}
-                    className={`min-h-[26px] px-2.5 rounded-full inline-flex items-center gap-1.5 transition-all cursor-pointer ${
-                      canvasFilter?.kind === 'edgeNature' &&
-                      canvasFilter.nature === 'hypothesis'
-                        ? 'lg-pill-active font-semibold text-[#B45309] dark:text-[#FBBF24]'
-                        : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
-                    }`}
-                  >
-                    <span className="w-3 border-t-2 border-dashed border-[#F59E0B]" />
-                    <span>{isEn ? 'Tension / Hypothesis' : '张力 / 假设'}</span>
-                  </button>
-                </div>
-              </div>
-            </>
-          )}
-        </article>
-
-        {/* Right: Self-Contained Liquid Glass Evidence Dossier (zero approval buttons) */}
-        <aside
-          aria-label={isEn ? 'Graph evidence dossier' : '图谱证据档案'}
-          className="lg:col-span-4 lg-card rounded-[24px] p-5 flex flex-col lg:h-full overflow-hidden"
-        >
-          {selectedEdge ? (
-            <>
-              <div className="space-y-2.5 pb-3.5 shrink-0">
-                <div className="flex items-center justify-between gap-2 text-[11.5px]">
-                  <span
-                    className={
-                      isTensionOrHypothesis(selectedEdge)
-                        ? 'px-2.5 py-0.5 rounded-full bg-[#F59E0B]/14 text-[#B45309] dark:text-[#FBBF24] font-semibold'
-                        : 'px-2.5 py-0.5 rounded-full bg-[var(--subtle)] text-[var(--ink-secondary)] font-medium'
-                    }
-                  >
-                    {isEn
-                      ? edgeNatureTag(selectedEdge)
-                      : EDGE_NATURE_LABEL_ZH[edgeNatureTag(selectedEdge)]}
-                  </span>
-                  <span className="text-[var(--ink-muted)] tabular-nums">
-                    {isEn
-                      ? `${selectedEdgeSlices.length} slice${selectedEdgeSlices.length === 1 ? '' : 's'}`
-                      : `${selectedEdgeSlices.length} 条切片`}
-                  </span>
-                </div>
-
-                <h2 className="text-[15.5px] font-semibold text-[var(--ink)] leading-snug flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => onSelectGraphItem(selectedEdge.fromNodeId)}
-                    className="hover:text-[var(--accent)] transition-colors cursor-pointer text-left"
-                  >
-                    {selectedEdge.fromName}
-                  </button>
-                  <span
-                    className={`text-[12px] font-medium px-2.5 py-0.5 rounded-full ${
-                      isTensionOrHypothesis(selectedEdge)
-                        ? 'bg-[#F59E0B]/12 text-[#B45309] dark:text-[#FBBF24]'
-                        : 'bg-[var(--subtle)] text-[var(--accent)]'
-                    }`}
-                  >
-                    {selectedEdge.relationLabel}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onSelectGraphItem(selectedEdge.toNodeId)}
-                    className="hover:text-[var(--accent)] transition-colors cursor-pointer text-left"
-                  >
-                    {selectedEdge.toName}
-                  </button>
-                </h2>
-
-                {(selectedEdge.evidenceNote || selectedEdge.judgmentReason) && (
-                  <p className="text-[13px] leading-relaxed text-[var(--ink-secondary)]">
-                    {selectedEdge.evidenceNote || selectedEdge.judgmentReason}
-                  </p>
-                )}
-              </div>
-
-              <div className="space-y-2 pt-3.5 border-t border-[var(--border)] lg:flex-1 lg:min-h-0 lg:overflow-y-auto pr-0.5">
-                <div className="px-0.5 pb-0.5">
-                  <span className="lg-eyebrow">
-                    {isEn ? 'Supporting Evidence' : '支撑证据'}
-                  </span>
-                </div>
-
-                {selectedEdgeSlices.length > 0 ? (
-                  selectedEdgeSlices.map((sl) => renderCompactSliceCard(sl))
-                ) : (
-                  <div className="flex flex-wrap gap-1.5">
-                    {selectedEdge.sourceIds.map((sid) => {
-                      const s = sourceMap.get(sid);
-                      const mod: SourceModality = s?.modality ?? 'document';
-                      return (
-                        <span
-                          key={sid}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--surface-solid)] text-[12px] font-medium text-[var(--ink)]"
-                        >
-                          <span
-                            className={`w-1.5 h-1.5 rounded-full ${MODALITY_BAR_STYLE[mod].fillClass}`}
-                          />
-                          <span>
-                            {s
-                              ? formatShortSourceNameForLocale(s.id, locale, s.title)
-                              : sid}
-                          </span>
-                        </span>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </>
-          ) : selectedNode ? (
-            <>
-              <div className="space-y-1.5 pb-3.5 shrink-0">
-                <div className="flex items-center justify-between gap-2 text-[11.5px]">
-                  <span className="inline-flex items-center gap-1.5">
-                    <span
-                      className={`w-2 h-2 rounded-full ${(ENTITY_COLOR_STYLES[selectedNode.color] ?? ENTITY_COLOR_STYLES.teal).dot}`}
-                      aria-hidden="true"
-                    />
-                    <span className="lg-eyebrow">
-                      {selectedNode.entityTypeName}
-                    </span>
-                  </span>
-                  <span className="text-[var(--ink-muted)] tabular-nums">
-                    {isEn
-                      ? `${selectedNode.sourceIds.length} source${selectedNode.sourceIds.length === 1 ? '' : 's'}`
-                      : `${selectedNode.sourceIds.length} 份素材`}
-                  </span>
-                </div>
-                <h2 className="text-[18px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
-                  {selectedNode.name}
-                </h2>
-                {selectedNode.aliases && selectedNode.aliases.length > 0 && (
-                  <p
-                    data-testid="selected-node-aliases"
-                    className="text-[11.5px] text-[var(--ink-muted)] leading-snug"
-                  >
-                    {isEn
-                      ? `Aliases: ${selectedNode.aliases.join(', ')}`
-                      : `别名：${selectedNode.aliases.join('、')}`}
-                  </p>
-                )}
-              </div>
-
-              <div className="space-y-4 pt-3.5 border-t border-[var(--border)] lg:flex-1 lg:min-h-0 lg:overflow-y-auto pr-0.5">
-                {connectedEdgesForSelectedNode.length > 0 && (
-                  <div className="space-y-2">
-                    <span className="lg-eyebrow block px-0.5">
-                      {isEn
-                        ? `Connected Relations · ${connectedEdgesForSelectedNode.length}`
-                        : `关联关系 · ${connectedEdgesForSelectedNode.length}`}
-                    </span>
-                    <div className="space-y-1.5">
-                      {connectedEdgesForSelectedNode.map((edge) => {
-                        const isTension = isTensionOrHypothesis(edge);
-                        return (
-                          <button
-                            key={edge.id}
-                            type="button"
-                            onClick={() => onSelectGraphItem(edge.id)}
-                            className={`w-full rounded-2xl border px-3 py-2 text-left flex items-center justify-between gap-2 transition-all cursor-pointer ${
-                              isTension
-                                ? 'border-[#F59E0B]/35 bg-[#F59E0B]/6 hover:bg-[#F59E0B]/12'
-                                : 'border-[var(--border)] bg-[var(--surface-solid)]/65 hover:bg-[var(--surface-solid)]'
-                            }`}
-                          >
-                            <div className="min-w-0 flex items-center gap-2">
-                              <span
-                                aria-hidden="true"
-                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                  isTension ? 'bg-[#F59E0B]' : 'bg-[#64748B]'
-                                }`}
-                              />
-                              <span className="text-[12.5px] text-[var(--ink)] truncate">
-                                <span className="font-medium">
-                                  {compactEntityName(edge.fromName)}
-                                </span>{' '}
-                                <span
-                                  className={
-                                    isTension
-                                      ? 'text-[#B45309] dark:text-[#FBBF24] font-medium'
-                                      : 'text-[var(--accent)] font-medium'
-                                  }
-                                >
-                                  {edge.relationLabel}
-                                </span>{' '}
-                                <span className="font-medium">
-                                  {compactEntityName(edge.toName)}
-                                </span>
-                              </span>
-                            </div>
-                            {isTension && (
-                              <span className="text-[11px] font-semibold text-[#B45309] dark:text-[#FBBF24] shrink-0">
-                                {isEn
-                                  ? edgeNatureTag(edge)
-                                  : EDGE_NATURE_LABEL_ZH[edgeNatureTag(edge)]}
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                <div className="space-y-2">
-                  <span className="lg-eyebrow block px-0.5">
-                    {isEn
-                      ? `Supporting Evidence · ${selectedNodeSlices.length}`
-                      : `支撑证据 · ${selectedNodeSlices.length}`}
-                  </span>
-                  {selectedNodeSlices.map((sl) => renderCompactSliceCard(sl))}
-                </div>
-              </div>
-            </>
-          ) : (
-            <p className="text-[13px] text-[var(--ink-muted)]">
-              {isEn
-                ? 'Select an entity or relation on the graph to inspect its supporting evidence.'
-                : '点击图谱中的实体或连线以查看对应支撑证据。'}
-            </p>
-          )}
-        </aside>
-      </div>
+      {activeViewMode === 'split' && (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch min-w-0">
+          <div className="xl:col-span-6 min-w-0">{renderGraphWorkspace(true)}</div>
+          <div className="xl:col-span-6 min-w-0">
+            <SynthesisReportWorkbench
+              projectId={projectId}
+              artifact={artifact}
+              artifactHistory={artifactHistory}
+              graph={graph}
+              slices={slices}
+              sources={sources}
+              compactSplit
+              onTraceGraphItem={handleReportTraceItem}
+              onInspectSlice={onInspectSlice}
+              onRequestSectionRefinement={onRequestSectionRefinement}
+              onGenerateReport={onGenerateReport}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

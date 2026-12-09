@@ -167,6 +167,8 @@ export interface ParserServiceChannels {
     protocol: string | null;
     rasterizerBackend: string;
     availableHarnesses: CliHarnessId[];
+    defaultBatchPages?: number;
+    defaultConcurrency?: number;
     statusText: string;
   };
   builtin?: {

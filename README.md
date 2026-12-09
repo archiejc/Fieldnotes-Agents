@@ -137,7 +137,8 @@ See [`.env.example`](.env.example) for the complete annotated template:
 | `FIELDNOTES_LOCAL_VLM_MODEL` | *(auto-first)* | Model ID for local OpenAI-compatible VLM extraction |
 | `FIELDNOTES_VISION_CLI_HARNESS` | *(auto-detect)* | Pin or `disabled` zero-key Host CLI Vision harness (`agy`, `codex`, `gemini`, `pi`, `claude`) |
 | `FIELDNOTES_VISION_RENDER_DPI` | `150` | Host PDF-to-PNG rasterization DPI (`96..300`) for Local VLM & Host CLI Vision |
-| `FIELDNOTES_VISION_CONCURRENCY` | `2` | Bounded parallel batch concurrency (`1..6`) for Local VLM & Host CLI Vision |
+| `FIELDNOTES_VISION_BATCH_PAGES` | *(adaptive: `1` for `agy`/others, `2` for `gemini`)* | Pages per vision turn (`1..4`); `agy` defaults to `p1/c3` (`batchPages=1, concurrency=3`) |
+| `FIELDNOTES_VISION_CONCURRENCY` | *(adaptive: `3` for `agy`, `2` for others)* | Bounded parallel worker concurrency (`1..6`) for Local VLM & Host CLI Vision |
 | `FIELDNOTES_VISION_TIMEOUT_MS` | `90000` | Per-batch timeout (ms) for Local VLM & Host CLI Vision |
 | `FIELDNOTES_GEMINI_TIMEOUT_MS` | `180000` | Timeout for optional Gemini API calls |
 | `FIELDNOTES_KG_BATCH_TIMEOUT_MS` | `240000` | Per-batch timeout for Stage 03 KG extraction |

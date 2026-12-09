@@ -1098,7 +1098,7 @@ export function PluginConnectModal({
         isEn ? 'AI Engine & Agent Connection Setup' : 'AI 引擎与 Agent 连接设置'
       }
       data-testid="plugin-connect-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/30 backdrop-blur-sm fn-reveal"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#1D2530]/40 fn-reveal"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

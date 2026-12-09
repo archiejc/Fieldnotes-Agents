@@ -28,22 +28,22 @@ export const MODALITY_BAR_STYLE: Record<
   document: {
     label: '文档',
     shortLabel: '文档',
-    fillClass: 'bg-[#007AFF] dark:bg-[#0A84FF]',
+    fillClass: 'bg-[#2457A6]',
   },
   audio: {
     label: '音频',
     shortLabel: '音频',
-    fillClass: 'bg-[#FF9500] dark:bg-[#FF9F0A]',
+    fillClass: 'bg-[#9C6318]',
   },
   image: {
     label: '照片',
     shortLabel: '照片',
-    fillClass: 'bg-[#34C759] dark:bg-[#30D158]',
+    fillClass: 'bg-[#1F6A64]',
   },
   video: {
     label: '视频',
     shortLabel: '视频',
-    fillClass: 'bg-[#30B0C7] dark:bg-[#5AC8FA]',
+    fillClass: 'bg-[#B0482B]',
   },
 };
 
@@ -60,18 +60,18 @@ const CASE04_THEME_TAKEAWAY_EN: Record<Exclude<SliceFocusThemeId, 'all'>, string
 };
 
 const CASE04_THEME_DOT_CLASS: Record<Exclude<SliceFocusThemeId, 'all'>, string> = {
-  contradiction: 'bg-[#FF9500] dark:bg-[#FF9F0A]',
-  mobility: 'bg-[#007AFF] dark:bg-[#0A84FF]',
-  hardware: 'bg-[#0F766E] dark:bg-[#2DD4BF]',
+  contradiction: 'bg-[#9C6318]',
+  mobility: 'bg-[#2C5877]',
+  hardware: 'bg-[#1F6A64]',
 };
 
 const DYNAMIC_THEME_DOT_PALETTE: ReadonlyArray<string> = [
-  'bg-[#5E5CE6] dark:bg-[#7D7AFF]',
-  'bg-[#30B0C7] dark:bg-[#5AC8FA]',
-  'bg-[#34C759] dark:bg-[#30D158]',
-  'bg-[#FF9500] dark:bg-[#FF9F0A]',
-  'bg-[#AF52DE] dark:bg-[#BF5AF2]',
-  'bg-[#FF2D55] dark:bg-[#FF375F]',
+  'bg-[#2C5877]',
+  'bg-[#1F6A64]',
+  'bg-[#9C6318]',
+  'bg-[#B0482B]',
+  'bg-[#4B6935]',
+  'bg-[#A63446]',
 ];
 
 export function getThemeAccentDotClass(slug: string): string {

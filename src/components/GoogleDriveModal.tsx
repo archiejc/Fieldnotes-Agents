@@ -522,7 +522,7 @@ export function GoogleDriveModal({
         onClick={() => {
           if (!isBusy && !pendingConfirm) onClose();
         }}
-        className="fixed inset-0 bg-black/35 backdrop-blur-[8px]"
+        className="fixed inset-0 bg-[#1D2530]/40"
       />
 
       <div

@@ -494,6 +494,7 @@ process.exit(2);
   it('3. enforces antigravity_acp slot guardrails & serves /api/models/agy-status and /api/models/test', async () => {
     const appInstance = await createApp({
       inMemory: true,
+      dataDir: path.join(SCRATCH_ROOT, 'app-3'),
       agyPath: mockAgyReadyPath,
       enableEnvFallback: false,
       seedOnBoot: true,
@@ -755,6 +756,7 @@ process.exit(2);
 
     const appInstance = await createApp({
       inMemory: true,
+      dataDir: path.join(SCRATCH_ROOT, 'app-4'),
       enableEnvFallback: false,
       seedOnBoot: true,
       enableFrontend: false,

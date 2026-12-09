@@ -4,6 +4,7 @@ import {
   type ProjectSource,
   type SourceModality,
 } from '../domain/data';
+import { resolveSourceParserProvenance } from '../domain/curationHelpers';
 import { formatShortSourceNameForLocale, useLocale } from '../domain/i18n';
 import { ModalityVisualIcon } from './ModalityVisualIcon';
 
@@ -25,6 +26,18 @@ export const MODALITY_SHORT: Record<SourceModality, string> = {
   video: '视频',
 };
 
+function formatCompactParserTag(raw: string | null, isEn: boolean): string | null {
+  if (!raw) return null;
+  if (raw === 'pp_structure_v3_gpu') return 'PP-GPU';
+  if (raw === 'pp_structure_v3_remote') return 'PP-Remote';
+  if (raw === 'pp_structure_v3_docker') return 'PP-Structure';
+  if (raw === 'local_vlm_openai') return 'Local VLM';
+  if (raw === 'host_cli_vision') return 'CLI Vision';
+  if (raw === 'builtin_local') return isEn ? 'Local' : '本地解析';
+  if (raw === 'hybrid_vlm') return 'Hybrid VLM';
+  return raw;
+}
+
 export function EvidenceLocker({
   sources,
   slices,
@@ -40,23 +53,23 @@ export function EvidenceLocker({
 
   return (
     <>
-      {/* Desktop Liquid Glass Sources Sheet */}
+      {/* Desktop Warm-Paper Sources Rail */}
       {collapsed ? (
         <aside
           aria-label={isEn ? 'Sources' : '素材源'}
-          className="hidden lg:flex shrink-0 flex-col items-center gap-1.5 self-start lg-card rounded-[22px] p-2"
+          className="hidden lg:flex shrink-0 flex-col items-center gap-1.5 self-start lg-card rounded-[8px] p-2 bg-[#FBFAF7] border border-[#D5CFC3]"
         >
           <button
             type="button"
             onClick={onToggleCollapsed}
             aria-label={isEn ? 'Expand sources panel' : '展开素材源面板'}
             title={isEn ? 'Expand sources' : '展开素材源'}
-            className="h-9 w-9 rounded-xl inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] transition-colors cursor-pointer"
+            className="h-8 w-8 rounded-[6px] inline-flex items-center justify-center text-[#525A66] hover:text-[#1D2530] hover:bg-[#E6E2D9] transition-colors cursor-pointer"
           >
             <PanelLeftOpen className="w-4 h-4" aria-hidden="true" />
           </button>
 
-          <div className="w-5 h-px bg-[var(--border)] my-0.5" aria-hidden="true" />
+          <div className="w-5 h-px bg-[#D5CFC3] my-0.5" aria-hidden="true" />
 
           {sources.map((src) => {
             const active = sourceFilterId === src.id;
@@ -71,11 +84,11 @@ export function EvidenceLocker({
                   isEn ? `Filter by ${src.title}` : `按 ${src.title} 筛选`
                 }
                 title={src.title}
-                className={`h-10 w-10 rounded-2xl inline-flex items-center justify-center transition-all cursor-pointer ${
+                className={`h-9 w-9 rounded-[6px] inline-flex items-center justify-center transition-colors cursor-pointer border ${
                   active
-                    ? 'lg-pill-active ring-1 ring-[var(--accent)]/35'
-                    : 'hover:bg-[var(--subtle)]'
-                } ${!inScope && !active ? 'opacity-40 hover:opacity-95' : ''}`}
+                    ? 'bg-[#EBF1F5] border-[#2C5877]'
+                    : 'border-transparent hover:bg-[#E6E2D9]'
+                } ${!inScope && !active ? 'opacity-45 hover:opacity-95' : ''}`}
               >
                 <ModalityVisualIcon kind={src.modality} size="sm" decorative />
               </button>
@@ -85,13 +98,13 @@ export function EvidenceLocker({
       ) : (
         <aside
           aria-label={isEn ? 'Sources' : '素材源'}
-          className="hidden lg:flex lg:w-[248px] shrink-0 flex-col gap-2 self-start lg:max-h-full lg:overflow-y-auto no-scrollbar lg-card rounded-[24px] p-3"
+          className="hidden lg:flex lg:w-[264px] shrink-0 flex-col gap-2 self-start lg:max-h-full lg:overflow-y-auto no-scrollbar lg-card rounded-[8px] p-3 bg-[#FBFAF7] border border-[#D5CFC3]"
         >
-          <div className="px-2 py-1 flex items-center justify-between gap-2">
+          <div className="px-1 py-0.5 flex items-center justify-between gap-2 border-b border-[#E3DED4] pb-2">
             <div className="flex items-center gap-1.5 min-w-0">
-              <span className="lg-eyebrow">{isEn ? 'Sources' : '素材源'}</span>
-              <span className="font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
-                {sources.length}
+              <span className="lg-eyebrow">{isEn ? 'Sources' : '文献与素材'}</span>
+              <span className="font-mono text-[11.5px] text-[#525A66] tabular-nums">
+                ({sources.length})
               </span>
             </div>
             <div className="flex items-center gap-1">
@@ -99,7 +112,7 @@ export function EvidenceLocker({
                 <button
                   type="button"
                   onClick={() => onSelectSourceFilter(null)}
-                  className="px-2 py-0.5 rounded-full text-[11.5px] font-medium text-[var(--accent)] hover:bg-[var(--accent)]/10 cursor-pointer transition-colors"
+                  className="px-2 py-0.5 rounded-[4px] text-[11.5px] font-medium text-[#2C5877] hover:bg-[#EBF1F5] cursor-pointer transition-colors"
                 >
                   {isEn ? 'All' : '全部'}
                 </button>
@@ -109,59 +122,75 @@ export function EvidenceLocker({
                 onClick={onToggleCollapsed}
                 aria-label={isEn ? 'Collapse sources panel' : '收起素材源面板'}
                 title={isEn ? 'Collapse sources' : '收起素材源'}
-                className="h-7 w-7 rounded-full inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] transition-colors cursor-pointer"
+                className="h-7 w-7 rounded-[4px] inline-flex items-center justify-center text-[#525A66] hover:text-[#1D2530] hover:bg-[#E6E2D9] transition-colors cursor-pointer"
               >
                 <PanelLeftClose className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             </div>
           </div>
 
-          <ul className="space-y-1">
+          <ul className="space-y-1.5">
             {sources.map((src) => {
               const isSelected = sourceFilterId === src.id;
               const srcSlices = slices.filter((sl) => sl.sourceId === src.id);
               const inScopeCount = srcSlices.filter((sl) => sl.focused).length;
-              const dimmed = inScopeCount === 0 && !isSelected;
-
+              const dimmed = inScopeCount === 0 && !isSelected && srcSlices.length > 0;
               const isReslicing = reslicingSourceId === src.id;
+              const parserTag = formatCompactParserTag(
+                resolveSourceParserProvenance(src.id, slices),
+                isEn,
+              );
+              const displayTitle = formatShortSourceNameForLocale(
+                src.id,
+                locale,
+                src.title,
+              );
 
               return (
-                <li key={src.id} className="group flex items-center gap-1">
+                <li key={src.id} className="group flex items-start gap-1">
                   <button
                     type="button"
                     aria-pressed={isSelected}
                     title={src.title}
                     onClick={() => onSelectSourceFilter(isSelected ? null : src.id)}
-                    className={`flex-1 min-w-0 rounded-2xl px-2.5 py-2 text-left flex items-center justify-between gap-2 transition-all duration-150 cursor-pointer ${
+                    className={`flex-1 min-w-0 rounded-[6px] px-2.5 py-2 text-left transition-colors cursor-pointer border ${
                       isSelected
-                        ? 'lg-pill-active'
-                        : 'hover:bg-[var(--subtle)]'
-                    } ${dimmed ? 'opacity-40 hover:opacity-90' : ''}`}
+                        ? 'bg-[#EBF1F5] border-[#2C5877]/55 text-[#1D2530]'
+                        : 'bg-transparent border-transparent hover:bg-[#F3F1EC] hover:border-[#E3DED4]'
+                    } ${dimmed ? 'opacity-55 hover:opacity-95' : ''}`}
                   >
-                    <div className="min-w-0 flex items-center gap-2.5">
-                      <ModalityVisualIcon kind={src.modality} size="sm" decorative />
-                      <span
-                        className={`text-[13px] leading-snug truncate ${
-                          isSelected
-                            ? 'font-semibold text-[var(--ink)]'
-                            : 'font-medium text-[var(--ink)]'
-                        }`}
-                      >
-                        {formatShortSourceNameForLocale(src.id, locale, src.title)}
-                      </span>
+                    <div className="flex items-start gap-2">
+                      <div className="pt-0.5 shrink-0">
+                        <ModalityVisualIcon kind={src.modality} size="xs" decorative />
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <p
+                          title={src.title}
+                          className={`text-[13px] leading-[1.35] line-clamp-2 break-words ${
+                            isSelected
+                              ? 'font-semibold text-[#1D2530]'
+                              : 'font-medium text-[#1D2530]'
+                          }`}
+                        >
+                          {displayTitle}
+                        </p>
+                        <div className="flex items-center justify-between gap-1.5 text-[11px] font-mono text-[#525A66]">
+                          <span className="tabular-nums">
+                            {isEn
+                              ? `${srcSlices.length} slices`
+                              : `${srcSlices.length} 条切片`}
+                          </span>
+                          {parserTag && (
+                            <span
+                              data-testid={`source-parser-status-${src.id}`}
+                              className="px-1.5 py-0.25 rounded-[4px] bg-[#E6E2D9] text-[#3D4654] text-[10px] truncate max-w-[100px]"
+                            >
+                              {parserTag}
+                            </span>
+                          )}
+                        </div>
+                      </div>
                     </div>
-
-                    <span
-                      className={`font-mono text-[11px] tabular-nums shrink-0 pr-0.5 ${
-                        isSelected
-                          ? 'text-[var(--accent)] font-semibold'
-                          : 'text-[var(--ink-muted)]'
-                      }`}
-                    >
-                      {inScopeCount === srcSlices.length
-                        ? srcSlices.length
-                        : `${inScopeCount}/${srcSlices.length}`}
-                    </span>
                   </button>
 
                   {src.hasBlob && onResliceSource && (
@@ -175,20 +204,20 @@ export function EvidenceLocker({
                       title={
                         isReslicing
                           ? isEn
-                            ? 'Re-slicing with PP-StructureV3…'
-                            : '正在使用 PP-StructureV3 重新切片…'
+                            ? 'Re-slicing document…'
+                            : '正在重新切片…'
                           : isEn
-                            ? 'Re-slice with PP-StructureV3'
-                            : '使用 PP-StructureV3 重新切片'
+                            ? 'Re-slice document'
+                            : '重新切片解析'
                       }
-                      className={`h-7 w-7 rounded-full shrink-0 inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--accent)] hover:bg-[var(--subtle)] disabled:opacity-45 cursor-pointer transition-opacity ${
+                      className={`mt-1.5 h-7 w-7 rounded-[4px] shrink-0 inline-flex items-center justify-center text-[#525A66] hover:text-[#2C5877] hover:bg-[#E6E2D9] disabled:opacity-45 cursor-pointer transition-opacity ${
                         isSelected || isReslicing
                           ? 'opacity-100'
                           : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
                       }`}
                     >
                       <RefreshCw
-                        className={`w-3.5 h-3.5 ${isReslicing ? 'animate-spin text-[var(--accent)]' : ''}`}
+                        className={`w-3.5 h-3.5 ${isReslicing ? 'animate-spin text-[#2C5877]' : ''}`}
                         aria-hidden="true"
                       />
                     </button>
@@ -200,19 +229,19 @@ export function EvidenceLocker({
         </aside>
       )}
 
-      {/* Mobile / Tablet Compact Liquid Glass Source Strip */}
+      {/* Mobile / Tablet Compact Source Strip */}
       <div
         aria-label={isEn ? 'Mobile source filter' : '移动端素材源筛选'}
-        className="lg:hidden flex items-center gap-1.5 overflow-x-auto no-scrollbar p-1 rounded-2xl lg-track"
+        className="lg:hidden flex items-center gap-1.5 overflow-x-auto no-scrollbar p-1 rounded-[6px] lg-track"
       >
         <button
           type="button"
           aria-pressed={sourceFilterId === null}
           onClick={() => onSelectSourceFilter(null)}
-          className={`min-h-[34px] px-3.5 rounded-xl text-[12.5px] whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+          className={`min-h-[32px] px-3 rounded-[4px] text-[12.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
             sourceFilterId === null
               ? 'lg-pill-active font-semibold'
-              : 'text-[var(--ink-muted)] font-medium'
+              : 'text-[#525A66] font-medium'
           }`}
         >
           {isEn ? `All (${sources.length})` : `全部 (${sources.length})`}
@@ -220,22 +249,26 @@ export function EvidenceLocker({
 
         {sources.map((src) => {
           const isSelected = sourceFilterId === src.id;
-          const inScope = slices.some((sl) => sl.sourceId === src.id && sl.focused);
+          const srcSlicesCount = slices.filter((sl) => sl.sourceId === src.id).length;
           return (
             <button
               key={src.id}
               type="button"
+              title={src.title}
               aria-pressed={isSelected}
               onClick={() => onSelectSourceFilter(isSelected ? null : src.id)}
-              className={`min-h-[34px] px-3 rounded-xl inline-flex items-center gap-2 text-[12.5px] whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+              className={`min-h-[32px] px-2.5 rounded-[4px] inline-flex items-center gap-1.5 text-[12.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                 isSelected
                   ? 'lg-pill-active font-semibold'
-                  : 'text-[var(--ink)] font-medium'
-              } ${!inScope && !isSelected ? 'opacity-40' : ''}`}
+                  : 'text-[#1D2530] font-medium'
+              }`}
             >
               <ModalityVisualIcon kind={src.modality} size="xs" decorative />
-              <span className="max-w-[136px] truncate">
+              <span className="max-w-[140px] truncate">
                 {formatShortSourceNameForLocale(src.id, locale, src.title)}
+              </span>
+              <span className="font-mono text-[11px] text-[#525A66] tabular-nums">
+                {srcSlicesCount}
               </span>
             </button>
           );

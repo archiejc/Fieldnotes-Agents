@@ -2366,6 +2366,8 @@ async function getCachedHostCliVisionStatus(
     effectiveEnv.FIELDNOTES_CLI_HARNESS ?? '',
     effectiveEnv.FIELDNOTES_VISION_CLI_HARNESS ?? '',
     effectiveEnv.FIELDNOTES_HOST_CLI_VISION ?? '',
+    effectiveEnv.FIELDNOTES_VISION_BATCH_PAGES ?? '',
+    effectiveEnv.FIELDNOTES_VISION_CONCURRENCY ?? '',
     cliOpts?.agyPath ?? '',
     cliOpts?.codexPath ?? '',
     cliOpts?.geminiCliPath ?? '',
@@ -2459,6 +2461,12 @@ export async function getUnifiedParserServiceStatus(
       availableHarnesses: hostCliDisabled
         ? []
         : hostCli.harnesses.filter((h) => h.ready).map((h) => h.id),
+      ...(!hostCliDisabled && hostCli.defaultBatchPages !== undefined
+        ? { defaultBatchPages: hostCli.defaultBatchPages }
+        : {}),
+      ...(!hostCliDisabled && hostCli.defaultConcurrency !== undefined
+        ? { defaultConcurrency: hostCli.defaultConcurrency }
+        : {}),
       statusText: hostCliDisabled ? 'Host CLI vision disabled.' : hostCli.statusText,
     },
     builtin: {
@@ -2574,6 +2582,12 @@ export async function getUnifiedParserServiceStatus(
       device: 'cli_vision',
       gpuAvailable: false,
       gpuName: null,
+      ...(hostCli.defaultBatchPages !== undefined
+        ? { recommendedBatchSize: hostCli.defaultBatchPages }
+        : {}),
+      ...(hostCli.defaultConcurrency !== undefined
+        ? { maxConcurrency: hostCli.defaultConcurrency }
+        : {}),
       authRequired: false,
       channels,
     };

@@ -285,6 +285,8 @@ export const ParserServiceChannelsSchema = z.object({
       protocol: z.string().nullable(),
       rasterizerBackend: z.string(),
       availableHarnesses: z.array(CliHarnessIdSchema),
+      defaultBatchPages: z.number().int().optional(),
+      defaultConcurrency: z.number().int().optional(),
       statusText: z.string(),
     })
     .optional(),

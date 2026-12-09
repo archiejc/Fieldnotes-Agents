@@ -29,6 +29,7 @@ import {
 } from './visionExtractionContract';
 
 export const DEFAULT_HOST_CLI_VISION_CONCURRENCY = 2;
+export const DEFAULT_AGY_VISION_CONCURRENCY = 3;
 export const MAX_HOST_CLI_VISION_CONCURRENCY = 6;
 export const MAX_HOST_CLI_VISION_BATCH_PAGES = 4;
 export const DEFAULT_HOST_CLI_VISION_TIMEOUT_MS = 90_000;
@@ -42,6 +43,8 @@ export interface HostCliVisionStatus {
   pinnedHarness: CliHarnessId | null;
   harnesses: VisionCliHarnessInfo[];
   renderers: PdfRendererAvailability;
+  defaultBatchPages?: number;
+  defaultConcurrency?: number;
   statusText: string;
 }
 
@@ -161,8 +164,22 @@ function selectVisionHarness(
   return { disabled: false, pinnedHarness: null, selected: readyList[0] ?? null };
 }
 
-function defaultBatchSizeForHarness(harnessId: CliHarnessId): number {
-  return harnessId === 'agy' || harnessId === 'gemini' ? 2 : 1;
+/**
+ * Default pages-per-batch for each host CLI vision harness.
+ * Empirically, `agy` achieves peak throughput (~3.13x) at p1/c3 (1 page per turn × 3 concurrent workers).
+ */
+export function defaultBatchSizeForHarness(harnessId: CliHarnessId): number {
+  return harnessId === 'gemini' ? 2 : 1;
+}
+
+/**
+ * Default concurrent worker count for each host CLI vision harness.
+ * `agy` defaults to 3 parallel single-page workers (p1/c3); other harnesses default to 2.
+ */
+export function defaultConcurrencyForHarness(harnessId: CliHarnessId): number {
+  return harnessId === 'agy'
+    ? DEFAULT_AGY_VISION_CONCURRENCY
+    : DEFAULT_HOST_CLI_VISION_CONCURRENCY;
 }
 
 async function runWithConcurrency<T, R>(
@@ -210,6 +227,23 @@ export async function getHostCliVisionStatus(
   const hasNativeRenderer = renderers.preferredBackend !== 'pure_js_fallback';
   const available = Boolean(selection.selected);
   const ready = Boolean(selection.selected && hasNativeRenderer);
+  const selectedId = selection.selected?.id ?? null;
+  const defaultBatchPages = selectedId
+    ? clampInt(
+        sourceEnv.FIELDNOTES_VISION_BATCH_PAGES,
+        defaultBatchSizeForHarness(selectedId),
+        1,
+        MAX_HOST_CLI_VISION_BATCH_PAGES,
+      )
+    : undefined;
+  const defaultConcurrency = selectedId
+    ? clampInt(
+        sourceEnv.FIELDNOTES_VISION_CONCURRENCY,
+        defaultConcurrencyForHarness(selectedId),
+        1,
+        MAX_HOST_CLI_VISION_CONCURRENCY,
+      )
+    : undefined;
 
   let statusText: string;
   if (selection.disabled) {
@@ -226,11 +260,13 @@ export async function getHostCliVisionStatus(
     available,
     ready,
     disabled: selection.disabled,
-    selectedHarness: selection.selected?.id ?? null,
+    selectedHarness: selectedId,
     selectedProtocol: selection.selected?.protocol ?? null,
     pinnedHarness: selection.pinnedHarness,
     harnesses,
     renderers,
+    ...(defaultBatchPages !== undefined ? { defaultBatchPages } : {}),
+    ...(defaultConcurrency !== undefined ? { defaultConcurrency } : {}),
     statusText,
   };
 }
@@ -297,7 +333,7 @@ export async function parsePdfWithHostCliVision(
   const chosen = selection.selected;
   const concurrency = clampInt(
     opts?.concurrency ?? sourceEnv.FIELDNOTES_VISION_CONCURRENCY,
-    DEFAULT_HOST_CLI_VISION_CONCURRENCY,
+    defaultConcurrencyForHarness(chosen.id),
     1,
     MAX_HOST_CLI_VISION_CONCURRENCY,
   );

@@ -107,6 +107,7 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
   it('2. executes full zero-API-key Curate -> Ontology -> Graph -> Artifact -> Navigate workflow + SSE broadcast', async () => {
     const appInstance = await createApp({
       inMemory: true,
+      dataDir: path.join(os.tmpdir(), `fn-mcp-1-${process.pid}`),
       enableEnvFallback: false,
       seedOnBoot: true,
       enableFrontend: false,
@@ -395,8 +396,10 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
 
   it('3. enforces timing-safe Bearer auth when FIELDNOTES_MCP_TOKEN is configured', async () => {
     const secret = 'test-mcp-bearer-token-256bit';
+    const testDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fn-mcp-auth-'));
     const appInstance = await createApp({
       inMemory: true,
+      dataDir: testDataDir,
       enableEnvFallback: false,
       seedOnBoot: true,
       enableFrontend: false,
@@ -419,12 +422,15 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await appInstance.close();
+      await fs.rm(testDataDir, { recursive: true, force: true });
     }
   });
 
   it('4. standalone stdio MCP CLI forwards initialize & tools/list cleanly to running viewer', async () => {
+    const testDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fn-mcp-stdio-'));
     const appInstance = await createApp({
       inMemory: true,
+      dataDir: testDataDir,
       enableEnvFallback: false,
       seedOnBoot: true,
       enableFrontend: false,
@@ -482,6 +488,7 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await appInstance.close();
+      await fs.rm(testDataDir, { recursive: true, force: true });
     }
   });
 
@@ -636,9 +643,11 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
   it('8. preserves server-side GEMINI_API_KEY when saving a keyless AI Studio built-in gemini_api profile', async () => {
     const prevKey = process.env.GEMINI_API_KEY;
     process.env.GEMINI_API_KEY = 'AIzaSy-test-server-managed-key-12345';
+    const testDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fn-mcp-gemini-'));
 
     const appInstance = await createApp({
       inMemory: true,
+      dataDir: testDataDir,
       enableFrontend: false,
       seedOnBoot: false,
     });
@@ -670,6 +679,7 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
       assert.equal(saved.slots.fast_extract.modelId, 'gemini-3.1-flash-lite');
     } finally {
       await appInstance.close();
+      await fs.rm(testDataDir, { recursive: true, force: true });
       if (prevKey === undefined) {
         delete process.env.GEMINI_API_KEY;
       } else {
@@ -837,6 +847,7 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
 
     const appInstance = await createApp({
       inMemory: true,
+      dataDir: path.join(os.tmpdir(), `fn-mcp-6-${process.pid}`),
       enableFrontend: false,
       seedOnBoot: false,
     });

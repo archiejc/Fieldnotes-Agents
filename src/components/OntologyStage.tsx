@@ -4,7 +4,9 @@ import {
   ArrowRight,
   ChevronDown,
   ChevronUp,
+  EyeOff,
   Loader2,
+  Search,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -12,16 +14,24 @@ import {
   ENTITY_COLOR_STYLES,
   ONTOLOGY_LENSES,
   SLICE_FOCUS_THEMES,
+  type CanonicalNodeMeta,
   type DataSlice,
+  type EntityMention,
   type OntologyEntityType,
   type OntologyLensConfig,
   type OntologyLensId,
   type OntologyRelationType,
   type ProjectSource,
   type ProjectThemeItem,
+  type RelationTriple,
   type SliceFocusThemeId,
   type SourceModality,
 } from '../domain/data';
+import {
+  computeCrossSourceRankedEntities,
+  filterGovernanceEntities,
+  getTriplesForRelationType,
+} from '../domain/ontologyHelpers';
 import { CASE_04_EN_LENSES, CASE_04_EN_THEMES } from '../domain/case04En';
 import {
   formatShortSourceNameForLocale,
@@ -34,6 +44,7 @@ import type {
   DerivedGraphEdge,
   DerivedKnowledgeGraph,
 } from '../domain/workspace';
+import { MODALITY_SEMANTIC_COLORS } from '../lib/designTokens';
 
 export interface OntologyStageProps {
   coldStart: boolean;
@@ -51,6 +62,10 @@ export interface OntologyStageProps {
   entityTypes: OntologyEntityType[];
   relationTypes: OntologyRelationType[];
   previewGraph: DerivedKnowledgeGraph;
+  mentions?: EntityMention[];
+  relations?: RelationTriple[];
+  canonicalNodes?: CanonicalNodeMeta[];
+  onInspectSlice?: (sliceId: string) => void;
   onApplyLens: (lensId: OntologyLensId | string) => void;
   onInduceLenses?: () => void;
   onGotoCurate?: () => void;
@@ -70,10 +85,10 @@ function getPresetShortLabel(id: string): string | undefined {
 }
 
 const MODALITY_DOT_COLOR: Record<SourceModality, string> = {
-  document: '#007AFF',
-  audio: '#FF9500',
-  image: '#34C759',
-  video: '#30B0C7',
+  document: MODALITY_SEMANTIC_COLORS.document.hex,
+  audio: MODALITY_SEMANTIC_COLORS.audio.hex,
+  image: MODALITY_SEMANTIC_COLORS.image.hex,
+  video: MODALITY_SEMANTIC_COLORS.video.hex,
 };
 
 function SourceProvenanceInline({
@@ -203,6 +218,10 @@ export function OntologyStage({
   entityTypes,
   relationTypes,
   previewGraph,
+  mentions = [],
+  relations = [],
+  canonicalNodes = [],
+  onInspectSlice,
   onApplyLens,
   onInduceLenses,
   onGotoCurate,
@@ -214,6 +233,8 @@ export function OntologyStage({
   const [expandedRelId, setExpandedRelId] = useState<string | null>(null);
   const [expandedNodeId, setExpandedNodeId] = useState<string | null>(null);
   const [expandedEdgeId, setExpandedEdgeId] = useState<string | null>(null);
+  const [entitySearch, setEntitySearch] = useState('');
+  const [hideSingleSourceEdge, setHideSingleSourceEdge] = useState(false);
 
   const entityMap = useMemo(
     () => new Map(entityTypes.map((e) => [e.id, e])),
@@ -340,15 +361,26 @@ export function OntologyStage({
     );
   }, [effectiveThemeSlug, projectThemes, isEn]);
 
+  const rankedEntities = useMemo(
+    () =>
+      computeCrossSourceRankedEntities(
+        previewGraph.nodes,
+        mentions,
+        relations.length > 0 ? relations : previewGraph.edges,
+        canonicalNodes,
+      ),
+    [previewGraph.nodes, previewGraph.edges, mentions, relations, canonicalNodes],
+  );
+
   const nodesByType = useMemo(() => {
     const map = new Map<string, CanonicalGraphNode[]>();
-    for (const node of previewGraph.nodes) {
-      const list = map.get(node.entityTypeId) ?? [];
-      list.push(node);
-      map.set(node.entityTypeId, list);
+    for (const row of rankedEntities) {
+      const list = map.get(row.node.entityTypeId) ?? [];
+      list.push(row.node);
+      map.set(row.node.entityTypeId, list);
     }
     return map;
-  }, [previewGraph.nodes]);
+  }, [rankedEntities]);
 
   const edgesByType = useMemo(() => {
     const map = new Map<string, DerivedGraphEdge[]>();
@@ -360,9 +392,31 @@ export function OntologyStage({
     return map;
   }, [previewGraph.edges]);
 
-  const selectedEntityNodes = selectedEntity
-    ? (nodesByType.get(selectedEntity.id) ?? [])
-    : [];
+  const { visible: displayedEntityRows, hiddenSingleSourceCount } = useMemo(
+    () =>
+      filterGovernanceEntities(rankedEntities, {
+        entityTypeId: selectedEntityId,
+        searchQuery: entitySearch,
+        hideSingleSourceEdge,
+      }),
+    [rankedEntities, selectedEntityId, entitySearch, hideSingleSourceEdge],
+  );
+
+  const hubConceptCount = useMemo(
+    () => rankedEntities.filter((r) => r.crossSourceCount >= 2).length,
+    [rankedEntities],
+  );
+
+  const selectedRelTriples = useMemo(
+    () =>
+      getTriplesForRelationType(
+        expandedRelId,
+        previewGraph.edges,
+        slices,
+        sources,
+      ),
+    [expandedRelId, previewGraph.edges, slices, sources],
+  );
 
   const linkedRelationsCount = selectedEntity
     ? relationTypes.filter(
@@ -380,12 +434,8 @@ export function OntologyStage({
       ? `共 ${totalSliceCount} 条切片`
       : `已选 ${focusedSliceCount} / ${totalSliceCount} 条切片${activeThemeLabel ? ` · ${activeThemeLabel}` : ''}`;
 
-  const displayedEntities = selectedEntity
-    ? selectedEntityNodes
-    : previewGraph.nodes;
-
   return (
-    <div className="space-y-4 pb-28 md:pb-24">
+    <div className="space-y-4 pb-8">
       {/* 1. Calm Header + Recessed Liquid Glass Lenses Capsule */}
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -587,18 +637,28 @@ export function OntologyStage({
         </div>
       )}
 
-      {/* 2. Equal-Height Liquid Glass Explorer: Entities (Left) + Relations (Right) */}
+      {/* 2. Equal-Height Cross-Literature Governance Explorer: Entities (Left) + Relations & Triples (Right) */}
       {!coldStart && entityTypes.length > 0 && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:items-stretch lg:h-[clamp(490px,calc(100dvh-245px),680px)]">
-          {/* Left: Entities */}
-          <section className="lg:col-span-5 lg-card rounded-[24px] overflow-hidden flex flex-col lg:h-full">
-            <div className="px-5 pt-4 pb-3 space-y-3 shrink-0">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:items-stretch lg:h-[clamp(500px,calc(100dvh-230px),720px)]">
+          {/* Left: Cross-Literature Ranked Entities */}
+          <section
+            aria-label={isEn ? 'Cross-literature entities' : '跨文献实体治理列表'}
+            className="lg:col-span-5 lg-card rounded-[8px] overflow-hidden flex flex-col lg:h-full bg-[#FBFAF7] border border-[#D5CFC3]"
+          >
+            <div className="px-4 pt-3.5 pb-3 space-y-2.5 shrink-0 bg-[#F3F1EC] border-b border-[#D5CFC3]">
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <h2 className="lg-eyebrow">{isEn ? 'Entities' : '实体'}</h2>
-                  <span className="font-mono text-[11.5px] text-[var(--ink-muted)] tabular-nums">
-                    {displayedEntities.length}
+                <div className="flex items-center gap-2 min-w-0">
+                  <h2 className="lg-eyebrow">{isEn ? 'Entities' : '实体列表'}</h2>
+                  <span className="font-mono text-[11.5px] text-[#525A66] tabular-nums">
+                    {displayedEntityRows.length}
                   </span>
+                  {hubConceptCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-[4px] bg-[#EBF1F5] border border-[#C5D5E0] text-[#2C5877] text-[11px] font-medium whitespace-nowrap">
+                      {isEn
+                        ? `${hubConceptCount} cross-paper hubs`
+                        : `${hubConceptCount} 跨文献枢纽`}
+                    </span>
+                  )}
                 </div>
                 {selectedEntity && (
                   <button
@@ -607,14 +667,70 @@ export function OntologyStage({
                       setSelectedEntityId(null);
                       setExpandedNodeId(null);
                     }}
-                    className="text-[12px] font-medium text-[var(--accent)] hover:underline cursor-pointer"
+                    className="text-[12px] font-medium text-[#2C5877] hover:underline cursor-pointer shrink-0"
                   >
                     {isEn ? 'All' : '全部'}
                   </button>
                 )}
               </div>
 
-              {/* Clean Glass Entity-Type Pills (zero loud colored borders) */}
+              {/* Search + Collapse Single-Source Peripheral Entities Toggle */}
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1 min-w-0">
+                  <Search
+                    className="w-3.5 h-3.5 text-[#525A66] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    value={entitySearch}
+                    onChange={(e) => setEntitySearch(e.target.value)}
+                    data-testid="ontology-entity-search"
+                    placeholder={
+                      isEn
+                        ? 'Search name, alias, description…'
+                        : '搜索规范名、别名或描述…'
+                    }
+                    aria-label={isEn ? 'Search entities' : '搜索实体'}
+                    className="w-full h-[30px] pl-8 pr-6 rounded-[6px] border border-[#D5CFC3] bg-[#FBFAF7] text-[12.5px] text-[#1D2530] placeholder:text-[#525A66] focus:border-[#2C5877] focus:outline-none"
+                  />
+                  {entitySearch && (
+                    <button
+                      type="button"
+                      onClick={() => setEntitySearch('')}
+                      aria-label={isEn ? 'Clear entity search' : '清空实体搜索'}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-[#525A66] hover:text-[#1D2530] cursor-pointer"
+                    >
+                      <X className="w-3 h-3" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={hideSingleSourceEdge}
+                  data-testid="ontology-hide-single-source-toggle"
+                  onClick={() => setHideSingleSourceEdge((v) => !v)}
+                  title={
+                    isEn
+                      ? 'Hide single-paper peripheral entities'
+                      : '折叠/隐藏仅出现于单篇文献的边缘实体'
+                  }
+                  className={`h-[30px] px-2.5 rounded-[6px] border text-[11.5px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    hideSingleSourceEdge
+                      ? 'bg-[#2C5877] border-[#2C5877] text-white'
+                      : 'bg-[#FBFAF7] border-[#D5CFC3] text-[#3D4654] hover:bg-[#E6E2D9]'
+                  }`}
+                >
+                  <EyeOff className="w-3 h-3" aria-hidden="true" />
+                  <span>
+                    {isEn ? 'Hubs ≥2' : '仅看跨篇'}
+                  </span>
+                </button>
+              </div>
+
+              {/* Entity-Type Filter Pills */}
               <div className="flex flex-wrap items-center gap-1.5">
                 {entityTypes.map((et) => {
                   const style =
@@ -636,22 +752,22 @@ export function OntologyStage({
                         setSelectedEntityId(active ? null : et.id);
                         setExpandedNodeId(null);
                       }}
-                      className={`min-h-[28px] px-2.5 rounded-full inline-flex items-center gap-1.5 text-[12px] transition-all cursor-pointer ${
+                      className={`h-[26px] px-2 rounded-[4px] border inline-flex items-center gap-1.5 text-[12px] transition-colors cursor-pointer ${
                         active
-                          ? 'lg-pill-active font-semibold ring-1 ring-[var(--accent)]/35'
+                          ? 'bg-[#EBF1F5] border-[#2C5877] text-[#1D2530] font-semibold'
                           : usedByExpandedRel
-                            ? 'lg-pill-active font-semibold'
+                            ? 'bg-[#FBFAF7] border-[#2C5877]/50 text-[#1D2530] font-semibold'
                             : empty
-                              ? 'bg-[var(--subtle)]/50 text-[var(--ink-muted)] opacity-45 hover:opacity-85 font-medium'
-                              : 'bg-[var(--subtle)]/75 hover:bg-[var(--subtle)] text-[var(--ink)] font-medium'
+                              ? 'bg-[#FBFAF7]/60 border-[#E3DED4] text-[#525A66] opacity-55 hover:opacity-90 font-medium'
+                              : 'bg-[#FBFAF7] border-[#D5CFC3] hover:bg-[#E6E2D9] text-[#1D2530] font-medium'
                       }`}
                     >
                       <span
-                        className={`w-2 h-2 rounded-full ${style.dot}`}
+                        className={`w-2 h-2 rounded-full shrink-0 ${style.dot}`}
                         aria-hidden="true"
                       />
                       <span>{et.name}</span>
-                      <span className="font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
+                      <span className="font-mono text-[11px] text-[#525A66] tabular-nums">
                         {matched.length}
                       </span>
                     </button>
@@ -660,35 +776,52 @@ export function OntologyStage({
               </div>
 
               {selectedEntity && (
-                <p className="text-[12px] text-[var(--ink-muted)] leading-snug fn-reveal">
+                <p className="text-[12px] text-[#525A66] leading-snug fn-reveal">
                   {selectedEntity.description}
                 </p>
               )}
             </div>
 
-            {/* Scrollable Discovered Entities */}
-            <div className="border-t border-[var(--border)] lg:flex-1 lg:min-h-0 lg:overflow-y-auto">
-              {displayedEntities.length === 0 ? (
-                <div className="p-6 text-center text-[12.5px] text-[var(--ink-muted)]">
-                  {isEn
-                    ? 'No entities of this type found in the active slice scope.'
-                    : '当前切片筛选范围内未发现该类型的实体。'}
+            {/* Scrollable Cross-Literature Ranked Entities */}
+            <div className="lg:flex-1 lg:min-h-0 lg:overflow-y-auto">
+              {displayedEntityRows.length === 0 ? (
+                <div className="p-6 text-center space-y-2 text-[13px] text-[#525A66]">
+                  <p>
+                    {isEn
+                      ? 'No entities match the current filter.'
+                      : '当前筛选条件下未找到匹配实体。'}
+                  </p>
+                  {hideSingleSourceEdge && hiddenSingleSourceCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setHideSingleSourceEdge(false)}
+                      className="text-[12px] font-medium text-[#2C5877] hover:underline cursor-pointer"
+                    >
+                      {isEn
+                        ? `Show ${hiddenSingleSourceCount} single-paper entities`
+                        : `展开已隐藏的 ${hiddenSingleSourceCount} 个单篇边缘实体`}
+                    </button>
+                  )}
                 </div>
               ) : (
-                <div className="divide-y divide-[var(--border)]">
-                  {displayedEntities.map((node) => {
+                <div className="divide-y divide-[#E3DED4]">
+                  {displayedEntityRows.map((row) => {
+                    const { node, crossSourceCount, aliases, description } = row;
                     const isNodeOpen = expandedNodeId === node.id;
                     const nodeType = entityMap.get(node.entityTypeId);
                     const dotClass = nodeType
                       ? (ENTITY_COLOR_STYLES[nodeType.color] ??
                           ENTITY_COLOR_STYLES.teal).dot
                       : ENTITY_COLOR_STYLES.teal.dot;
+                    const isHub = crossSourceCount >= 2;
 
                     return (
                       <div
                         key={node.id}
-                        className={`px-5 py-3 transition-colors ${
-                          isNodeOpen ? 'bg-[var(--subtle)]/40' : 'hover:bg-[var(--subtle)]/45'
+                        data-testid={`ontology-entity-row-${node.id}`}
+                        data-cross-source-count={crossSourceCount}
+                        className={`px-4 py-2.5 transition-colors ${
+                          isNodeOpen ? 'bg-[#F3F1EC]' : 'hover:bg-[#F3F1EC]/65'
                         }`}
                       >
                         <button
@@ -697,25 +830,39 @@ export function OntologyStage({
                           onClick={() =>
                             setExpandedNodeId(isNodeOpen ? null : node.id)
                           }
-                          className="w-full flex items-center justify-between gap-3 text-left cursor-pointer group"
+                          className="w-full flex items-center justify-between gap-2.5 text-left cursor-pointer group"
                         >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <span
-                              className={`w-2 h-2 rounded-full shrink-0 ${dotClass}`}
-                              aria-hidden="true"
-                            />
-                            <span className="text-[13.5px] font-medium text-[var(--ink)] group-hover:text-[var(--accent)] transition-colors truncate">
-                              {node.name}
-                            </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className={`w-2 h-2 rounded-full shrink-0 ${dotClass}`}
+                                aria-hidden="true"
+                              />
+                              <span className="text-[13.5px] font-medium text-[#1D2530] group-hover:text-[#2C5877] transition-colors truncate">
+                                {node.name}
+                              </span>
+                            </div>
+                            {aliases.length > 0 && (
+                              <p className="pl-4 text-[11.5px] text-[#525A66] truncate mt-0.5">
+                                {aliases.join(' · ')}
+                              </p>
+                            )}
                           </div>
 
                           <div className="flex items-center gap-2 shrink-0">
-                            <span className="text-[11.5px] text-[var(--ink-muted)] tabular-nums">
+                            <span
+                              data-testid={`entity-coverage-badge-${node.id}`}
+                              className={`px-1.5 py-0.5 rounded-[4px] font-mono text-[11px] tabular-nums border ${
+                                isHub
+                                  ? 'bg-[#EBF1F5] border-[#C5D5E0] text-[#2C5877] font-semibold'
+                                  : 'bg-[#F3F1EC] border-[#E3DED4] text-[#525A66]'
+                              }`}
+                            >
                               {isEn
-                                ? `${node.sourceIds.length} source${node.sourceIds.length === 1 ? '' : 's'}`
-                                : `${node.sourceIds.length} 份素材`}
+                                ? `${crossSourceCount} ${crossSourceCount === 1 ? 'paper' : 'papers'}`
+                                : `${crossSourceCount} 篇`}
                             </span>
-                            <span className="text-[var(--ink-muted)] opacity-55 group-hover:opacity-100 transition-opacity">
+                            <span className="text-[#525A66] opacity-70 group-hover:opacity-100">
                               {isNodeOpen ? (
                                 <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
                               ) : (
@@ -727,9 +874,14 @@ export function OntologyStage({
 
                         <div className="fn-accordion" data-open={isNodeOpen ? 'true' : 'false'}>
                           <div className="fn-accordion-inner">
+                            {description && (
+                              <p className="mt-2 text-[12.5px] text-[#3D4654] leading-relaxed">
+                                {description}
+                              </p>
+                            )}
                             <SourceProvenanceInline
                               sliceIds={node.sliceIds}
-                              sourceIds={node.sourceIds}
+                              sourceIds={row.sourceIds}
                               sliceMap={sliceMap}
                               sourceMap={sourceMap}
                             />
@@ -738,42 +890,84 @@ export function OntologyStage({
                       </div>
                     );
                   })}
+
+                  {hideSingleSourceEdge && hiddenSingleSourceCount > 0 && (
+                    <div className="px-4 py-2.5 bg-[#F3F1EC]/75 flex items-center justify-between gap-2 text-[12px] text-[#525A66]">
+                      <span>
+                        {isEn
+                          ? `${hiddenSingleSourceCount} single-paper peripheral entities hidden`
+                          : `已折叠 ${hiddenSingleSourceCount} 个单篇边缘实体`}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setHideSingleSourceEdge(false)}
+                        className="font-medium text-[#2C5877] hover:underline cursor-pointer"
+                      >
+                        {isEn ? 'Show all' : '全部展开'}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
           </section>
 
-          {/* Right: Relations */}
-          <section className="lg:col-span-7 lg-card rounded-[24px] overflow-hidden flex flex-col lg:h-full">
-            <div className="px-5 pt-4 pb-3 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          {/* Right: Relation Types + Live Linked Triples & Supporting Slices */}
+          <section
+            aria-label={isEn ? 'Relation types and triple instances' : '关系类型与三元组实例'}
+            className="lg:col-span-7 lg-card rounded-[8px] overflow-hidden flex flex-col lg:h-full bg-[#FBFAF7] border border-[#D5CFC3]"
+          >
+            <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2 shrink-0 bg-[#F3F1EC] border-b border-[#D5CFC3]">
               <div className="flex items-center gap-2">
-                <h2 className="lg-eyebrow">{isEn ? 'Relations' : '关系'}</h2>
-                <span className="font-mono text-[11.5px] text-[var(--ink-muted)] tabular-nums">
+                <h2 className="lg-eyebrow">
+                  {isEn ? 'Relations & Triples' : '关系类型与三元组联动'}
+                </h2>
+                <span className="font-mono text-[11.5px] text-[#525A66] tabular-nums">
                   {relationTypes.length}
                 </span>
               </div>
 
-              {selectedEntity && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedEntityId(null);
-                    setExpandedNodeId(null);
-                  }}
-                  className="lg-btn inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[var(--accent)] text-[11.5px] font-medium cursor-pointer"
-                >
-                  <span>
-                    {isEn
-                      ? `Linked to ${selectedEntity.name} (${linkedRelationsCount})`
-                      : `关联 ${selectedEntity.name}（${linkedRelationsCount}）`}
-                  </span>
-                  <X className="w-3 h-3" aria-hidden="true" />
-                </button>
-              )}
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {expandedRel && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExpandedRelId(null);
+                      setExpandedEdgeId(null);
+                    }}
+                    className="lg-btn inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] text-[#2C5877] text-[11.5px] font-medium cursor-pointer"
+                  >
+                    <span>
+                      {isEn
+                        ? `${expandedRel.label} (${selectedRelTriples.length} triples)`
+                        : `${expandedRel.label}（${selectedRelTriples.length} 条三元组）`}
+                    </span>
+                    <X className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                )}
+
+                {selectedEntity && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedEntityId(null);
+                      setExpandedNodeId(null);
+                    }}
+                    className="lg-btn inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] text-[#2C5877] text-[11.5px] font-medium cursor-pointer"
+                  >
+                    <span>
+                      {isEn
+                        ? `Linked to ${selectedEntity.name} (${linkedRelationsCount})`
+                        : `关联 ${selectedEntity.name}（${linkedRelationsCount}）`}
+                    </span>
+                    <X className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
             </div>
 
-            <div className="border-t border-[var(--border)] lg:flex-1 lg:min-h-0 lg:overflow-y-auto">
-              <div className="divide-y divide-[var(--border)]">
+            <div className="lg:flex-1 lg:min-h-0 lg:overflow-y-auto">
+              <div className="divide-y divide-[#E3DED4]">
                 {relationTypes.map((rt) => {
                   const fromEt = entityMap.get(rt.fromTypeId);
                   const toEt = entityMap.get(rt.toTypeId);
@@ -798,16 +992,17 @@ export function OntologyStage({
                   return (
                     <div
                       key={rt.id}
-                      className={`px-5 py-3.5 transition-all ${
-                        linkedToSelectedEntity
-                          ? 'bg-[var(--accent)]/5'
-                          : isExp
-                            ? 'bg-[var(--subtle)]/35'
+                      data-testid={`ontology-relation-type-${rt.id}`}
+                      className={`px-4 py-3 transition-colors ${
+                        isExp
+                          ? 'bg-[#EBF1F5]/55'
+                          : linkedToSelectedEntity
+                            ? 'bg-[#EBF1F5]/35'
                             : dimmedByEntity
-                              ? 'opacity-35 hover:opacity-95'
+                              ? 'opacity-40 hover:opacity-95'
                               : empty
-                                ? 'opacity-50 hover:opacity-85'
-                                : 'hover:bg-[var(--subtle)]/45'
+                                ? 'opacity-55 hover:opacity-85'
+                                : 'hover:bg-[#F3F1EC]/70'
                       }`}
                     >
                       <button
@@ -823,8 +1018,8 @@ export function OntologyStage({
                           <span
                             className={`inline-flex items-center gap-1.5 ${
                               selectedEntityId === rt.fromTypeId
-                                ? 'font-semibold text-[var(--accent)]'
-                                : 'font-medium text-[var(--ink)]'
+                                ? 'font-semibold text-[#2C5877]'
+                                : 'font-medium text-[#1D2530]'
                             }`}
                           >
                             <span
@@ -834,20 +1029,20 @@ export function OntologyStage({
                             <span>{fromEt?.name ?? (isEn ? 'Entity' : '实体')}</span>
                           </span>
 
-                          <span className="text-[12px] font-medium px-2.5 py-0.5 rounded-full bg-[var(--subtle)] text-[var(--accent)]">
+                          <span className="text-[12px] font-medium px-2 py-0.5 rounded-[4px] bg-[#E6E2D9] text-[#2C5877]">
                             {rt.label}
                           </span>
 
                           <ArrowRight
-                            className="w-3.5 h-3.5 text-[var(--ink-muted)] opacity-60 shrink-0"
+                            className="w-3.5 h-3.5 text-[#525A66] shrink-0"
                             aria-hidden="true"
                           />
 
                           <span
                             className={`inline-flex items-center gap-1.5 ${
                               selectedEntityId === rt.toTypeId
-                                ? 'font-semibold text-[var(--accent)]'
-                                : 'font-medium text-[var(--ink)]'
+                                ? 'font-semibold text-[#2C5877]'
+                                : 'font-medium text-[#1D2530]'
                             }`}
                           >
                             <span
@@ -859,10 +1054,10 @@ export function OntologyStage({
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0">
-                          <span className="font-mono text-[11.5px] text-[var(--ink-muted)] tabular-nums">
+                          <span className="font-mono text-[11.5px] text-[#525A66] tabular-nums">
                             {matchedEdges.length}
                           </span>
-                          <span className="text-[var(--ink-muted)] opacity-55 group-hover:opacity-100 transition-opacity">
+                          <span className="text-[#525A66] opacity-70 group-hover:opacity-100">
                             {isExp ? (
                               <ChevronUp className="w-4 h-4 shrink-0" aria-hidden="true" />
                             ) : (
@@ -874,25 +1069,28 @@ export function OntologyStage({
 
                       <div className="fn-accordion" data-open={isExp ? 'true' : 'false'}>
                         <div className="fn-accordion-inner">
-                          <div className="mt-3 pt-2.5 border-t border-[var(--border)] space-y-2.5">
-                            <p className="text-[12.5px] text-[var(--ink-muted)] leading-snug">
+                          <div className="mt-3 pt-2.5 border-t border-[#D5CFC3] space-y-2.5">
+                            <p className="text-[12.5px] text-[#525A66] leading-snug">
                               {rt.description}
                             </p>
 
                             {matchedEdges.length === 0 ? (
-                              <p className="text-[12px] text-[var(--ink-muted)]">
+                              <p className="text-[12.5px] text-[#525A66]">
                                 {isEn
-                                  ? 'No relations of this type found in the active slice scope.'
-                                  : '当前切片筛选范围内未发现此类关联。'}
+                                  ? 'No triples of this relation type found in the active slice scope.'
+                                  : '当前切片筛选范围内未发现此关系类型的三元组实例。'}
                               </p>
                             ) : (
-                              <div className="space-y-1.5">
-                                {matchedEdges.map((edge) => {
+                              <div
+                                data-testid={`relation-triples-list-${rt.id}`}
+                                className="space-y-1.5"
+                              >
+                                {(isExp ? selectedRelTriples : matchedEdges.map((edge) => ({ edge, supportingSlices: [], supportingSources: [] }))).map(({ edge, supportingSlices }) => {
                                   const isEdgeOpen = expandedEdgeId === edge.id;
                                   return (
                                     <div
                                       key={edge.id}
-                                      className="rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-3.5 py-2.5"
+                                      className="rounded-[6px] border border-[#D5CFC3] bg-[#FBFAF7] px-3 py-2"
                                     >
                                       <button
                                         type="button"
@@ -903,24 +1101,32 @@ export function OntologyStage({
                                         className="w-full flex flex-wrap items-center justify-between gap-2 text-left cursor-pointer group"
                                       >
                                         <div className="flex flex-wrap items-center gap-1.5 min-w-0 text-[13px]">
-                                          <span className="font-medium text-[var(--ink)]">
+                                          <span className="font-semibold text-[#1D2530]">
                                             {edge.fromName}
                                           </span>
-                                          <span className="text-[12px] text-[var(--accent)] font-medium">
+                                          <ArrowRight
+                                            className="w-3 h-3 text-[#525A66] shrink-0"
+                                            aria-hidden="true"
+                                          />
+                                          <span className="px-1.5 py-0.25 rounded-[4px] bg-[#EBF1F5] text-[11.5px] text-[#2C5877] font-medium">
                                             {edge.relationLabel}
                                           </span>
-                                          <span className="font-medium text-[var(--ink)]">
+                                          <ArrowRight
+                                            className="w-3 h-3 text-[#525A66] shrink-0"
+                                            aria-hidden="true"
+                                          />
+                                          <span className="font-semibold text-[#1D2530]">
                                             {edge.toName}
                                           </span>
                                         </div>
 
                                         <div className="flex items-center gap-2 shrink-0">
-                                          <span className="text-[11.5px] text-[var(--ink-muted)] tabular-nums">
+                                          <span className="font-mono text-[11px] text-[#525A66] tabular-nums">
                                             {isEn
-                                              ? `${edge.sourceIds.length} source${edge.sourceIds.length === 1 ? '' : 's'}`
-                                              : `${edge.sourceIds.length} 份素材`}
+                                              ? `${edge.sourceIds.length} ${edge.sourceIds.length === 1 ? 'paper' : 'papers'} · ${edge.sliceIds.length} slices`
+                                              : `${edge.sourceIds.length} 篇 · ${edge.sliceIds.length} 切片`}
                                           </span>
-                                          <span className="text-[var(--ink-muted)] opacity-60 group-hover:opacity-100">
+                                          <span className="text-[#525A66] opacity-70 group-hover:opacity-100">
                                             {isEdgeOpen ? (
                                               <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
                                             ) : (
@@ -942,6 +1148,20 @@ export function OntologyStage({
                                             sliceMap={sliceMap}
                                             sourceMap={sourceMap}
                                           />
+                                          {onInspectSlice && supportingSlices.length > 0 && (
+                                            <div className="mt-2 flex flex-wrap gap-1.5">
+                                              {supportingSlices.slice(0, 4).map((sl) => (
+                                                <button
+                                                  key={sl.id}
+                                                  type="button"
+                                                  onClick={() => onInspectSlice(sl.id)}
+                                                  className="px-2 py-0.5 rounded-[4px] border border-[#C5D5E0] bg-[#EBF1F5] text-[#2C5877] font-mono text-[11px] hover:bg-[#DCE7EF] cursor-pointer"
+                                                >
+                                                  {isEn ? `Open ${sl.id}` : `查看原文 ${sl.id}`}
+                                                </button>
+                                              ))}
+                                            </div>
+                                          )}
                                         </div>
                                       </div>
                                     </div>

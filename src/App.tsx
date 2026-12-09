@@ -68,8 +68,13 @@ import { TopNav } from './components/TopNav';
 import { EvidenceLocker } from './components/EvidenceLocker';
 import { SourcesStage } from './components/SourcesStage';
 import { OntologyStage } from './components/OntologyStage';
-import { GraphStudioStage } from './components/GraphStudioStage';
+import {
+  GraphStudioStage,
+  type Stage03ViewMode,
+} from './components/GraphStudioStage';
 import { AgentRail, type AgentWorkingState } from './components/AgentRail';
+import { reconcileSlicesAfterLiveUpdate } from './domain/curationHelpers';
+import { buildSectionRefinementPrompt } from './domain/reportHelpers';
 import {
   AddSourceModal,
   type ModelSetupRedirectInfo,
@@ -189,8 +194,24 @@ function mergeWorkspacePreservingUi(
   stage = prev.stage,
 ): StudioState {
   const normalized = normalizeWorkspaceMessages(incoming, prev.seq);
+  const incomingHasNewSlices =
+    normalized.slices.length > prev.slices.length ||
+    normalized.sources.length > prev.sources.length;
+  const activeThemeSlug =
+    normalized.activeThemeSlug ?? normalized.activeSliceTheme ?? 'all';
+  const reconciled = incomingHasNewSlices
+    ? reconcileSlicesAfterLiveUpdate(normalized.slices, normalized.sources, {
+        sourceFilterId: normalized.sourceFilterId,
+        modalityFilter: normalized.curateModalityFilter,
+        contentCategoryFilter: normalized.curateContentCategoryFilter ?? null,
+        signalFilterId: normalized.curateSignalFilterId,
+        activeThemeSlug,
+      }).reconciledSlices
+    : normalized.slices;
+
   return {
     ...normalized,
+    slices: reconciled,
     stage,
     sourcesSidebarCollapsed: prev.sourcesSidebarCollapsed,
     agentDrawerOpen: prev.agentDrawerOpen,
@@ -275,6 +296,12 @@ export default function App() {
   const [buildingGraph, setBuildingGraph] = useState<boolean>(false);
   const [buildGraphError, setBuildGraphError] = useState<string | null>(null);
   const [buildGraphNotice, setBuildGraphNotice] = useState<string | null>(null);
+  const [stage03ViewMode, setStage03ViewMode] =
+    useState<Stage03ViewMode>('graph');
+  const [sidekickPrefill, setSidekickPrefill] = useState<{
+    id: number;
+    text: string;
+  } | null>(null);
 
   const streamAbortRef = useRef<AbortController | null>(null);
   const updateBannerTimerRef = useRef<number | null>(null);
@@ -1752,6 +1779,49 @@ export default function App() {
     });
   };
 
+  const handleInspectSlice = (sliceId: string) => {
+    setState((prev) => {
+      const target = prev.slices.find((s) => s.id === sliceId);
+      const resetNeeded =
+        target &&
+        (prev.sourceFilterId !== null && prev.sourceFilterId !== target.sourceId) ||
+        prev.curateContentCategoryFilter !== null ||
+        prev.curateModalityFilter !== null ||
+        prev.curateSignalFilterId !== null;
+      return {
+        ...prev,
+        ...(resetNeeded
+          ? {
+              sourceFilterId: null,
+              curateModalityFilter: null,
+              curateContentCategoryFilter: null,
+              curateSignalFilterId: null,
+              activeSliceTheme: 'all',
+              activeThemeSlug: 'all',
+              slices: prev.slices.map((s) => ({ ...s, focused: true })),
+            }
+          : {}),
+        stage: 'sources',
+        highlightedSliceId: sliceId,
+      };
+    });
+  };
+
+  const handleRequestSectionRefinement = (
+    art: GeneratedArtifact,
+    sectionIndex: number,
+    sectionHeading: string,
+  ) => {
+    const promptText = buildSectionRefinementPrompt(
+      art.title,
+      sectionIndex,
+      sectionHeading,
+      locale,
+    );
+    setSidekickPrefill({ id: Date.now(), text: promptText });
+    setState((prev) => ({ ...prev, agentDrawerOpen: true }));
+  };
+
   const workspace = (
     <div
       inert={backendConnected === null}
@@ -1759,7 +1829,7 @@ export default function App() {
     >
       <a
         href="#main-stage"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-3 focus:z-50 focus:px-3.5 focus:py-2 focus:rounded-full focus:bg-[var(--surface-solid)] focus:text-[var(--accent)] focus:border focus:border-[var(--accent)] text-sm font-medium"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-3 focus:z-50 focus:px-3.5 focus:py-2 focus:rounded-[6px] focus:bg-[#FBFAF7] focus:text-[#2C5877] focus:border focus:border-[#2C5877] text-sm font-medium"
       >
         {locale === 'en' ? 'Skip to main workspace' : '跳转到主工作区'}
       </a>
@@ -1778,6 +1848,7 @@ export default function App() {
         modelConfigured={
           modelStatus === null ? true : Boolean(modelStatus.configured)
         }
+        modelStatus={modelStatus}
         onOpenModelSetup={handleOpenModelSetup}
         onOpenPluginConnect={() => setPluginModalOpen(true)}
         driveConnected={driveConnected}
@@ -1785,168 +1856,201 @@ export default function App() {
         onOpenAddSource={() =>
           setState((prev) => ({ ...prev, addSourceModalOpen: true }))
         }
-      />
-
-      {displayState.stage === 'sources' ? (
-        /* Stage 01: Unified Single-View Curate Shell */
-        <div className="w-full min-w-0 max-w-[1400px] mx-auto px-5 md:px-10 py-6 md:py-8 lg:min-h-0 lg:overflow-hidden flex flex-col lg:grid lg:grid-cols-[auto_minmax(0,1fr)] lg:gap-7 gap-5">
-          <EvidenceLocker
-            sources={displayState.sources}
-            slices={displayState.slices}
-            sourceFilterId={displayState.sourceFilterId}
-            collapsed={displayState.sourcesSidebarCollapsed}
-            reslicingSourceId={reslicingSourceId}
-            onResliceSource={(sourceId) => void handleResliceSource(sourceId)}
-            onSelectSourceFilter={(sourceId) =>
-              handleUpdateFilters({ sourceFilterId: sourceId })
-            }
-            onToggleCollapsed={() =>
-              setState((prev) => ({
-                ...prev,
-                sourcesSidebarCollapsed: !prev.sourcesSidebarCollapsed,
-              }))
-            }
-          />
-
-          <main
-            id="main-stage"
-            role="tabpanel"
-            tabIndex={-1}
-            className="min-w-0 lg:min-h-0 lg:overflow-y-auto lg:pr-2 focus:outline-none"
-          >
-            <SourcesStage
-              projectId={activeProjectId}
-              sources={displayState.sources}
-              slices={displayState.slices}
-              highlightedSliceId={displayState.highlightedSliceId}
-              sourceFilterId={displayState.sourceFilterId}
-              modalityFilter={displayState.curateModalityFilter}
-              contentCategoryFilter={
-                displayState.curateContentCategoryFilter ?? null
-              }
-              signalFilterId={displayState.curateSignalFilterId}
-              activeSliceTheme={displayState.activeSliceTheme}
-              activeThemeSlug={displayState.activeThemeSlug}
-              projectThemes={displayState.projectThemes}
-              reslicingSourceId={reslicingSourceId}
-              onResliceSource={(sourceId) => void handleResliceSource(sourceId)}
-              onUpdateFilters={handleUpdateFilters}
-              onResetFilters={handleResetFilters}
-              onToggleSliceFocus={handleToggleSliceFocus}
-              onToggleSourceInclusion={handleToggleSourceInclusion}
-            />
-          </main>
-        </div>
-      ) : (
-        /* Stages 02 & 03: Single Focused Canvas */
-        <div className="w-full min-w-0 max-w-[1400px] mx-auto px-5 md:px-10 py-6 md:py-8 lg:min-h-0 lg:overflow-y-auto">
-          <main
-            id="main-stage"
-            role="tabpanel"
-            tabIndex={-1}
-            className="min-w-0 focus:outline-none"
-          >
-            {displayState.stage === 'ontology' && (
-              <OntologyStage
-                coldStart={displayState.ontologyColdStart}
-                activeLens={displayState.activeLens}
-                activeLensId={displayState.activeLensId}
-                lenses={displayState.lenses}
-                isCase04Seed={displayState.isCase04Seed}
-                activeSliceTheme={displayState.activeSliceTheme}
-                activeThemeSlug={displayState.activeThemeSlug}
-                projectThemes={displayState.projectThemes}
-                focusedSliceCount={focusedSliceCount}
-                totalSliceCount={displayState.slices.length}
-                sources={displayState.sources}
-                slices={displayState.slices}
-                entityTypes={displayState.entityTypes}
-                relationTypes={displayState.relationTypes}
-                previewGraph={previewGraph}
-                isInducing={Boolean(workingState && displayState.stage === 'ontology')}
-                onApplyLens={handleApplyLens}
-                onInduceLenses={handleInduceLenses}
-                onGotoCurate={() =>
-                  setState((prev) => ({ ...prev, stage: 'sources' }))
-                }
-              />
-            )}
-
-            {displayState.stage === 'studio' && (
-              <GraphStudioStage
-                projectId={activeProjectId}
-                activeArtifactId={activeExportArtifact.id ?? null}
-                graph={previewGraph}
-                sources={displayState.sources}
-                slices={displayState.slices}
-                selectedItemId={displayState.selectedGraphItemId}
-                canvasFilter={displayState.graphCanvasFilter}
-                exportTitle={activeExportArtifact.title}
-                exportMarkdown={artifactMarkdown}
-                onSelectGraphItem={(id) =>
-                  setState((prev) => ({ ...prev, selectedGraphItemId: id }))
-                }
-                onChangeCanvasFilter={(next) =>
-                  setState((prev) => ({ ...prev, graphCanvasFilter: next }))
-                }
-                onOpenGoogleDrive={() => setDriveModalOpen(true)}
-                onBuildKnowledgeGraph={(mode) =>
-                  void handleBuildKnowledgeGraph(mode)
-                }
-                buildingGraph={buildingGraph}
-                buildGraphError={buildGraphError}
-                buildGraphNotice={buildGraphNotice}
-              />
-            )}
-          </main>
-        </div>
-      )}
-
-      {/* Unified Floating Bottom Sidekick Dock Across All 3 Stages */}
-      <AgentRail
-        projectId={activeProjectId}
-        isCase04Seed={displayState.isCase04Seed}
-        stage={displayState.stage}
-        contextLabel={sidekickContextLabel}
-        messages={displayState.agentMessages}
-        graph={previewGraph}
-        open={displayState.agentDrawerOpen}
-        workingState={workingState}
-        recentPageUpdate={recentPageUpdate}
-        artifactHistory={displayState.artifactHistory}
-        modelStatus={modelStatus}
-        modelSetupOpen={modelSetupOpen}
-        setupRequiredSlot={setupRequiredSlot}
-        onOpenModelSetup={handleOpenModelSetup}
-        onCloseModelSetup={() => {
-          setModelSetupOpen(false);
-          setSetupRequiredSlot(null);
-        }}
-        onModelStatusUpdated={(next) => {
-          setModelStatus(next);
-          if (next.configured) {
-            setSetupRequiredSlot(null);
-            setModelSetupOpen(false);
-          }
-        }}
-        onRewriteArtifactSection={handleRewriteArtifactSection}
-        onExportProjectJson={() => void handleExportProject(activeProjectId)}
-        onToggleOpen={(nextOpen) =>
-          setState((prev) => ({ ...prev, agentDrawerOpen: nextOpen }))
-        }
-        onSendMessage={(text) => handleSendSidekickMessage(text)}
-        onTriggerAction={handleAgentAction}
-        onTraceGraphItem={(itemId) =>
+        sidekickDockOpen={displayState.agentDrawerOpen}
+        onToggleSidekickDock={() =>
           setState((prev) => ({
             ...prev,
-            stage: 'studio',
-            selectedGraphItemId: itemId,
-            graphCanvasFilter: null,
-            agentDrawerOpen: false,
+            agentDrawerOpen: !prev.agentDrawerOpen,
           }))
         }
-        onTriggerGapAction={handleGapAction}
       />
+
+      {/* Row 2: Flex Main Workspace (flex-1 min-w-0) + Collapsible Fixed Right Sidekick Dock */}
+      <div className="flex flex-1 min-h-0 min-w-0 overflow-hidden pb-[54px] md:pb-0">
+        <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+          {displayState.stage === 'sources' ? (
+            /* Stage 01: Unified Single-View Curate Shell */
+            <div className="w-full min-w-0 max-w-[1440px] mx-auto px-4 md:px-6 py-5 lg:min-h-0 lg:flex-1 lg:overflow-hidden flex flex-col lg:grid lg:grid-cols-[auto_minmax(0,1fr)] lg:gap-5 gap-4">
+              <EvidenceLocker
+                sources={displayState.sources}
+                slices={displayState.slices}
+                sourceFilterId={displayState.sourceFilterId}
+                collapsed={displayState.sourcesSidebarCollapsed}
+                reslicingSourceId={reslicingSourceId}
+                onResliceSource={(sourceId) => void handleResliceSource(sourceId)}
+                onSelectSourceFilter={(sourceId) =>
+                  handleUpdateFilters({ sourceFilterId: sourceId })
+                }
+                onToggleCollapsed={() =>
+                  setState((prev) => ({
+                    ...prev,
+                    sourcesSidebarCollapsed: !prev.sourcesSidebarCollapsed,
+                  }))
+                }
+              />
+
+              <main
+                id="main-stage"
+                role="tabpanel"
+                tabIndex={-1}
+                className="min-w-0 lg:min-h-0 lg:overflow-y-auto lg:pr-1 focus:outline-none"
+              >
+                <SourcesStage
+                  projectId={activeProjectId}
+                  sources={displayState.sources}
+                  slices={displayState.slices}
+                  highlightedSliceId={displayState.highlightedSliceId}
+                  sourceFilterId={displayState.sourceFilterId}
+                  modalityFilter={displayState.curateModalityFilter}
+                  contentCategoryFilter={
+                    displayState.curateContentCategoryFilter ?? null
+                  }
+                  signalFilterId={displayState.curateSignalFilterId}
+                  activeSliceTheme={displayState.activeSliceTheme}
+                  activeThemeSlug={displayState.activeThemeSlug}
+                  projectThemes={displayState.projectThemes}
+                  reslicingSourceId={reslicingSourceId}
+                  onResliceSource={(sourceId) => void handleResliceSource(sourceId)}
+                  onUpdateFilters={handleUpdateFilters}
+                  onResetFilters={handleResetFilters}
+                  onToggleSliceFocus={handleToggleSliceFocus}
+                  onToggleSourceInclusion={handleToggleSourceInclusion}
+                />
+              </main>
+            </div>
+          ) : (
+            /* Stages 02 & 03: Adaptive Full-Width Workspace */
+            <div className="w-full min-w-0 max-w-[1440px] mx-auto px-4 md:px-6 py-5 flex-1 min-h-0 overflow-y-auto">
+              <main
+                id="main-stage"
+                role="tabpanel"
+                tabIndex={-1}
+                className="min-w-0 focus:outline-none"
+              >
+                {displayState.stage === 'ontology' && (
+                  <OntologyStage
+                    coldStart={displayState.ontologyColdStart}
+                    activeLens={displayState.activeLens}
+                    activeLensId={displayState.activeLensId}
+                    lenses={displayState.lenses}
+                    isCase04Seed={displayState.isCase04Seed}
+                    activeSliceTheme={displayState.activeSliceTheme}
+                    activeThemeSlug={displayState.activeThemeSlug}
+                    projectThemes={displayState.projectThemes}
+                    focusedSliceCount={focusedSliceCount}
+                    totalSliceCount={displayState.slices.length}
+                    sources={displayState.sources}
+                    slices={displayState.slices}
+                    entityTypes={displayState.entityTypes}
+                    relationTypes={displayState.relationTypes}
+                    previewGraph={previewGraph}
+                    mentions={displayState.mentions}
+                    relations={displayState.relations}
+                    canonicalNodes={displayState.canonicalNodes}
+                    onInspectSlice={handleInspectSlice}
+                    isInducing={Boolean(workingState && displayState.stage === 'ontology')}
+                    onApplyLens={handleApplyLens}
+                    onInduceLenses={handleInduceLenses}
+                    onGotoCurate={() =>
+                      setState((prev) => ({ ...prev, stage: 'sources' }))
+                    }
+                  />
+                )}
+
+                {displayState.stage === 'studio' && (
+                  <GraphStudioStage
+                    projectId={activeProjectId}
+                    activeArtifactId={activeExportArtifact.id ?? null}
+                    artifact={studioArtifact ?? displayState.latestArtifact ?? null}
+                    artifactHistory={displayState.artifactHistory}
+                    graph={previewGraph}
+                    sources={displayState.sources}
+                    slices={displayState.slices}
+                    selectedItemId={displayState.selectedGraphItemId}
+                    canvasFilter={displayState.graphCanvasFilter}
+                    exportTitle={activeExportArtifact.title}
+                    exportMarkdown={artifactMarkdown}
+                    viewMode={stage03ViewMode}
+                    onChangeViewMode={setStage03ViewMode}
+                    onSelectGraphItem={(id) =>
+                      setState((prev) => ({ ...prev, selectedGraphItemId: id }))
+                    }
+                    onChangeCanvasFilter={(next) =>
+                      setState((prev) => ({ ...prev, graphCanvasFilter: next }))
+                    }
+                    onInspectSlice={handleInspectSlice}
+                    onRequestSectionRefinement={handleRequestSectionRefinement}
+                    onGenerateReport={() =>
+                      handleSendSidekickMessage(
+                        locale === 'en'
+                          ? 'Generate a traceable cross-paper synthesis report grounded in the current knowledge graph and [SLC-*] evidence slices.'
+                          : '请基于当前知识图谱与 [SLC-*] 证据切片，生成可逐句溯源的跨文献综合研究报告。',
+                      )
+                    }
+                    onOpenGoogleDrive={() => setDriveModalOpen(true)}
+                    onBuildKnowledgeGraph={(mode) =>
+                      void handleBuildKnowledgeGraph(mode)
+                    }
+                    buildingGraph={buildingGraph}
+                    buildGraphError={buildGraphError}
+                    buildGraphNotice={buildGraphNotice}
+                  />
+                )}
+              </main>
+            </div>
+          )}
+        </div>
+
+        {/* Collapsible Fixed Right Sidekick Dock Across All 3 Stages */}
+        <AgentRail
+          projectId={activeProjectId}
+          isCase04Seed={displayState.isCase04Seed}
+          stage={displayState.stage}
+          contextLabel={sidekickContextLabel}
+          messages={displayState.agentMessages}
+          graph={previewGraph}
+          open={displayState.agentDrawerOpen}
+          workingState={workingState}
+          recentPageUpdate={recentPageUpdate}
+          artifactHistory={displayState.artifactHistory}
+          modelStatus={modelStatus}
+          modelSetupOpen={modelSetupOpen}
+          setupRequiredSlot={setupRequiredSlot}
+          prefillDraft={sidekickPrefill}
+          onOpenReportWorkbench={() => {
+            setStage03ViewMode('report');
+            setState((prev) => ({ ...prev, stage: 'studio' }));
+          }}
+          onOpenModelSetup={handleOpenModelSetup}
+          onCloseModelSetup={() => {
+            setModelSetupOpen(false);
+            setSetupRequiredSlot(null);
+          }}
+          onModelStatusUpdated={(next) => {
+            setModelStatus(next);
+            if (next.configured) {
+              setSetupRequiredSlot(null);
+              setModelSetupOpen(false);
+            }
+          }}
+          onRewriteArtifactSection={handleRewriteArtifactSection}
+          onExportProjectJson={() => void handleExportProject(activeProjectId)}
+          onToggleOpen={(nextOpen) =>
+            setState((prev) => ({ ...prev, agentDrawerOpen: nextOpen }))
+          }
+          onSendMessage={(text) => handleSendSidekickMessage(text)}
+          onTriggerAction={handleAgentAction}
+          onTraceGraphItem={(itemId) =>
+            setState((prev) => ({
+              ...prev,
+              stage: 'studio',
+              selectedGraphItemId: itemId,
+              graphCanvasFilter: null,
+            }))
+          }
+          onTriggerGapAction={handleGapAction}
+        />
+      </div>
 
       <AddSourceModal
         open={displayState.addSourceModalOpen}

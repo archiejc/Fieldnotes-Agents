@@ -22,6 +22,8 @@ import {
   CodexCliProviderAdapter,
 } from '../providers/codexCliProvider';
 import {
+  defaultBatchSizeForHarness,
+  defaultConcurrencyForHarness,
   getHostCliVisionStatus,
   parsePdfWithHostCliVision,
 } from './hostCliVisionParser';
@@ -1038,6 +1040,8 @@ process.stdin.on('end', () => {
       assert.equal(defaultStatus.ready, true);
       assert.equal(defaultStatus.selectedHarness, 'agy');
       assert.equal(defaultStatus.selectedProtocol, 'acp_image');
+      assert.equal(defaultStatus.defaultBatchPages, 1);
+      assert.equal(defaultStatus.defaultConcurrency, 3);
 
       const pinnedStatus = await getHostCliVisionStatus(
         buildEnv({ FIELDNOTES_VISION_CLI_HARNESS: 'codex' }),
@@ -1045,12 +1049,60 @@ process.stdin.on('end', () => {
       assert.equal(pinnedStatus.ready, true);
       assert.equal(pinnedStatus.selectedHarness, 'codex');
       assert.equal(pinnedStatus.pinnedHarness, 'codex');
+      assert.equal(pinnedStatus.defaultBatchPages, 1);
+      assert.equal(pinnedStatus.defaultConcurrency, 2);
 
       const disabledStatus = await getHostCliVisionStatus(
         buildEnv({ FIELDNOTES_VISION_CLI_HARNESS: 'disabled' }),
       );
       assert.equal(disabledStatus.ready, false);
       assert.equal(disabledStatus.disabled, true);
+    });
+
+    it('defaults agy to p1/c3 (batchPages=1, concurrency=3) while allowing env and option overrides', async () => {
+      assert.equal(defaultBatchSizeForHarness('agy'), 1);
+      assert.equal(defaultConcurrencyForHarness('agy'), 3);
+      assert.equal(defaultBatchSizeForHarness('gemini'), 2);
+      assert.equal(defaultConcurrencyForHarness('gemini'), 2);
+      assert.equal(defaultBatchSizeForHarness('codex'), 1);
+      assert.equal(defaultConcurrencyForHarness('codex'), 2);
+      assert.equal(defaultBatchSizeForHarness('pi'), 1);
+      assert.equal(defaultConcurrencyForHarness('pi'), 2);
+      assert.equal(defaultBatchSizeForHarness('claude'), 1);
+      assert.equal(defaultConcurrencyForHarness('claude'), 2);
+
+      const overriddenStatus = await getHostCliVisionStatus(
+        buildEnv({
+          FIELDNOTES_VISION_CLI_HARNESS: 'agy',
+          FIELDNOTES_VISION_BATCH_PAGES: '2',
+          FIELDNOTES_VISION_CONCURRENCY: '4',
+        }),
+      );
+      assert.equal(overriddenStatus.defaultBatchPages, 2);
+      assert.equal(overriddenStatus.defaultConcurrency, 4);
+
+      // Verify FIELDNOTES_VISION_BATCH_PAGES=2 overrides agy p1 default on a 3-page PDF -> 2 batches ([1, 2])
+      const beforeCount = (await readAuditEntries()).length;
+      const overrideRes = await parsePdfWithHostCliVision(
+        { buffer: samplePdf3Pages, filename: 'override.pdf', title: 'override' },
+        undefined,
+        {
+          env: buildEnv({
+            FIELDNOTES_VISION_CLI_HARNESS: 'agy',
+            FIELDNOTES_VISION_BATCH_PAGES: '2',
+            FIELDNOTES_VISION_CONCURRENCY: '1',
+          }),
+        },
+      );
+      assert.equal(overrideRes.ok, true);
+      const overrideEntries = (await readAuditEntries())
+        .slice(beforeCount)
+        .filter((e) => e.bin === 'agy');
+      assert.equal(overrideEntries.length, 2);
+      assert.deepEqual(
+        overrideEntries.map((e) => Number(e.promptImageBlocks)).sort((a, b) => a - b),
+        [1, 2],
+      );
     });
 
     it('runs agy ACP vision with image blocks, fast model/thought_level negotiation, and promptCapabilities.image guardrail', async () => {
@@ -1072,10 +1124,10 @@ process.stdin.on('end', () => {
 
       const entries = (await readAuditEntries()).slice(beforeCount);
       const agyEntries = entries.filter((e) => e.bin === 'agy');
-      assert.equal(agyEntries.length, 2); // 3 pages with default batch 2 -> 2 batches ([1,2] and [3])
+      assert.equal(agyEntries.length, 3); // 3 pages with agy default p1/c3 -> 3 single-page turns ([1], [2], [3])
       assert.deepEqual(
         agyEntries.map((e) => Number(e.promptImageBlocks)).sort((a, b) => a - b),
-        [1, 2],
+        [1, 1, 1],
       );
       for (const entry of agyEntries) {
         assert.equal(entry.setModel, 'gemini-3.5-flash-low');
