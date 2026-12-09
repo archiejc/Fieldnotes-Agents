@@ -151,6 +151,49 @@ function renderSliceCategoryTileIcon(category: SliceContentCategory) {
   }
 }
 
+const RAW_PIPE_TABLE_LINE_RE = /(?:^|\n)\s*\|.*\|/;
+const RAW_PIPE_TABLE_SEP_RE = /\|\s*:?-{3,}:?\s*\|/;
+
+function hasRawPipeTableText(text: string): boolean {
+  const trimmed = text.trim();
+  const unquoted = trimmed.replace(/^["'“”‘’]+|["'“”‘’]+$/g, '').trim();
+  return (
+    RAW_PIPE_TABLE_LINE_RE.test(trimmed) ||
+    RAW_PIPE_TABLE_LINE_RE.test(unquoted) ||
+    RAW_PIPE_TABLE_SEP_RE.test(trimmed) ||
+    RAW_PIPE_TABLE_SEP_RE.test(unquoted)
+  );
+}
+
+function stripFormulaComparisonDelimiters(text: string): string {
+  return text
+    .replace(/\\\[|\\\]|\\\(|\\\)/g, '')
+    .replace(/[$"'“”‘’\s]+/g, '');
+}
+
+export function shouldHideRedundantDetailRawQuote(
+  rawQuote: string | null | undefined,
+  markdownTable: string | null | undefined,
+  latexFormula: string | null | undefined,
+): boolean {
+  if (!rawQuote || !rawQuote.trim()) return true;
+  if (
+    markdownTable &&
+    markdownTable.trim().length > 0 &&
+    hasRawPipeTableText(rawQuote)
+  ) {
+    return true;
+  }
+  if (latexFormula && latexFormula.trim().length > 0) {
+    const normFormula = stripFormulaComparisonDelimiters(latexFormula);
+    const normQuote = stripFormulaComparisonDelimiters(rawQuote);
+    if (normFormula.length > 0 && normFormula === normQuote) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function SourcesStage({
   projectId,
   sources,
@@ -947,11 +990,19 @@ export function SourcesStage({
         )}
 
         {/* Prose Quote & Boundary directly on page (zero nested wrapper box) */}
-        {sl.rawQuote && (
-          <p className="text-[16px] text-[#1D2530] leading-[1.75]">
-            {renderHighlightedQuote(sl.rawQuote, sl.highlightSpan)}
-          </p>
-        )}
+        {sl.rawQuote &&
+          !shouldHideRedundantDetailRawQuote(
+            sl.rawQuote,
+            markdownTable,
+            latexFormula,
+          ) && (
+            <p
+              data-testid={`slice-raw-quote-${sl.id}`}
+              className="text-[16px] text-[#1D2530] leading-[1.75]"
+            >
+              {renderHighlightedQuote(sl.rawQuote, sl.highlightSpan)}
+            </p>
+          )}
 
         {sl.boundary && (
           <p className="text-[16px] text-[#4E5663] leading-[1.75]">

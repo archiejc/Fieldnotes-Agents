@@ -1514,7 +1514,7 @@ export function GraphStudioStage({
           role="complementary"
           aria-label={isEn ? 'Graph Evidence Dossier' : '图谱证据详情面板'}
           data-testid="graph-right-inspector"
-          className="w-full lg:w-[308px] xl:w-[380px] shrink-0 bg-transparent border-0 shadow-none p-0 flex flex-col justify-center lg:h-full min-h-0"
+          className="w-full lg:w-[308px] xl:w-[380px] shrink-0 bg-transparent border-0 shadow-none p-0 flex flex-col overflow-y-auto fn-scroll lg:h-full min-h-0"
         >
           {focalNode ? (() => {
             const style =
@@ -1595,7 +1595,7 @@ export function GraphStudioStage({
               <div
                 data-testid="focused-facet-stack"
                 onWheel={handleFacetStackWheel}
-                className="flex flex-col justify-center gap-3 w-full"
+                className="my-auto flex flex-col gap-2.5 xl:gap-3 w-full py-0.5"
               >
                 {FACET_ORDER.map((facetId, idx) => {
                   const facet = facetMeta[facetId];
@@ -1609,7 +1609,7 @@ export function GraphStudioStage({
                     : 'h-[54px] rounded-[18px] px-[18px] border border-[rgba(29,37,48,0.11)] bg-[#FFFFFF] shadow-none overflow-hidden';
 
                   const focusedClass =
-                    'rounded-[22px] border border-[rgba(29,37,48,0.18)] bg-[#FFFFFF] shadow-none px-[24px] py-[22px]';
+                    'rounded-[22px] border border-[rgba(29,37,48,0.18)] bg-[#FFFFFF] shadow-none px-[18px] py-[16px] xl:px-[24px] xl:py-[22px]';
 
                   return (
                     <section
@@ -1688,7 +1688,7 @@ export function GraphStudioStage({
                       >
                         <div className="fn-facet-body-inner">
                           {facetId === 'overview' && (
-                            <div className="space-y-3.5">
+                            <div className="space-y-3.5 max-h-[290px] xl:max-h-[460px] overflow-y-auto fn-scroll pr-0.5">
                               {selectedEdge && (() => {
                                 const edgeNature =
                                   resolveCanonicalEdgeNature(selectedEdge);

@@ -80,7 +80,7 @@ import { BreadcrumbDrillBar } from '../BreadcrumbDrillBar';
 import { EvidenceLocker } from '../EvidenceLocker';
 import { GraphStudioStage } from '../GraphStudioStage';
 import { OntologyStage } from '../OntologyStage';
-import { SourcesStage } from '../SourcesStage';
+import { SourcesStage, shouldHideRedundantDetailRawQuote } from '../SourcesStage';
 import { SynthesisReportWorkbench } from '../SynthesisReportWorkbench';
 import { TopNav } from '../TopNav';
 
@@ -973,15 +973,33 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
       assert.equal(stage03Html.includes('stage03-mode-report'), false);
       assert.equal(stage03Html.includes('stage03-mode-split'), false);
       assert.match(stage03Html, /data-testid="graph-hop-focus-banner"/);
-      assert.match(stage03Html, /data-testid="graph-right-inspector"[^>]*bg-transparent border-0 shadow-none/);
-      assert.match(stage03Html, /data-testid="focused-facet-stack"/);
+      assert.match(
+        stage03Html,
+        /data-testid="graph-right-inspector"[^>]*bg-transparent border-0 shadow-none[^"]*overflow-y-auto fn-scroll/,
+      );
+      assert.equal(
+        /data-testid="graph-right-inspector"[^>]*justify-center/.test(stage03Html),
+        false,
+        'graph-right-inspector must use overflow-y-auto + my-auto instead of justify-center so tall stacks cannot clip offscreen',
+      );
+      assert.match(
+        stage03Html,
+        /data-testid="focused-facet-stack"[^>]*class="my-auto flex flex-col gap-2\.5 xl:gap-3 w-full py-0\.5"/,
+      );
       assert.equal((stage03Html.match(/data-focused="true"/g) ?? []).length, 1);
       assert.equal((stage03Html.match(/data-focused="false"/g) ?? []).length, 3);
       const facetOrder = [...stage03Html.matchAll(/data-testid="facet-card-([a-z]+)"/g)].map(
         (m) => m[1],
       );
       assert.deepEqual(facetOrder, ['aliases', 'overview', 'relations', 'evidence']);
-      assert.match(stage03Html, /data-testid="facet-card-overview"[^>]*data-focused="true"/);
+      assert.match(
+        stage03Html,
+        /data-testid="facet-card-overview"[^>]*data-focused="true"[^>]*class="[^"]*px-\[18px\] py-\[16px\] xl:px-\[24px\] xl:py-\[22px\]/,
+      );
+      assert.match(
+        stage03Html,
+        /max-h-\[290px\] xl:max-h-\[460px\] overflow-y-auto fn-scroll pr-0\.5/,
+      );
       assert.match(stage03Html, /data-testid="facet-card-aliases"[^>]*data-focused="false"/);
       assert.match(stage03Html, /data-testid="facet-card-relations"[^>]*data-focused="false"/);
       assert.match(stage03Html, /data-testid="facet-card-evidence"[^>]*data-focused="false"/);
@@ -1262,6 +1280,139 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
       assert.match(ontoHtml, /data-testid="ontology-breadcrumb-bar"/);
       assert.equal(ontoHtml.includes('data-testid="breadcrumb-ellipsis-trigger"'), false);
       assert.match(ontoHtml, /data-testid="ontology-card-footer"/);
+    });
+
+    it('hides standalone Layer 2 rawQuote paragraph only for redundant raw pipe tables or duplicate LaTeX formulas', () => {
+      const mdTable = '| Metric | Score |\n| --- | --- |\n| F1 | 0.91 |';
+      const eqLatex = 'L = \\sum_{i=1}^n (y_i - \\hat{y}_i)^2';
+
+      // Unit helper checks
+      assert.equal(shouldHideRedundantDetailRawQuote(mdTable, mdTable, null), true);
+      assert.equal(
+        shouldHideRedundantDetailRawQuote('Table 1 | Metric | Score | | --- | --- |', mdTable, null),
+        true,
+      );
+      assert.equal(
+        shouldHideRedundantDetailRawQuote(
+          'Table 1 compares F1 across urban lighting benchmarks.',
+          mdTable,
+          null,
+        ),
+        false,
+      );
+      assert.equal(
+        shouldHideRedundantDetailRawQuote(` “ $$ ${eqLatex} $$ ” `, null, eqLatex),
+        true,
+      );
+      assert.equal(
+        shouldHideRedundantDetailRawQuote(
+          'Equation (1) defines minimum horizontal illuminance.',
+          null,
+          eqLatex,
+        ),
+        false,
+      );
+      assert.equal(
+        shouldHideRedundantDetailRawQuote('| A | B |\n| --- | --- |', null, null),
+        false,
+      );
+
+      const docSrc: ProjectSource = {
+        ...INITIAL_SOURCES[0]!,
+        id: 'SRC-DEDUP',
+        title: 'Dedup Paper PDF',
+        hasBlob: false,
+        blobKey: null,
+      };
+      const baseSlice = INITIAL_SLICES[0]!;
+
+      const cases: Array<{ slice: DataSlice; expectQuote: boolean; expectTestId?: string }> = [
+        {
+          slice: {
+            ...baseSlice,
+            id: 'SLC-TBL-DUP',
+            sourceId: docSrc.id,
+            anchorKind: 'table',
+            rawQuote: mdTable,
+            structuredPayload: { markdownTable: mdTable },
+          },
+          expectQuote: false,
+          expectTestId: 'slice-table-SLC-TBL-DUP',
+        },
+        {
+          slice: {
+            ...baseSlice,
+            id: 'SLC-TBL-PROSE',
+            sourceId: docSrc.id,
+            anchorKind: 'table',
+            rawQuote: 'Table 1 summarizes nighttime lux readings for East Alley.',
+            structuredPayload: { markdownTable: mdTable },
+          },
+          expectQuote: true,
+          expectTestId: 'slice-table-SLC-TBL-PROSE',
+        },
+        {
+          slice: {
+            ...baseSlice,
+            id: 'SLC-EQ-DUP',
+            sourceId: docSrc.id,
+            anchorKind: 'formula',
+            rawQuote: `$$ ${eqLatex} $$`,
+            structuredPayload: { latex: eqLatex },
+          },
+          expectQuote: false,
+          expectTestId: 'slice-formula-SLC-EQ-DUP',
+        },
+        {
+          slice: {
+            ...baseSlice,
+            id: 'SLC-EQ-PROSE',
+            sourceId: docSrc.id,
+            anchorKind: 'formula',
+            rawQuote: 'Equation (2) relates luminaire distance d to surface illuminance.',
+            structuredPayload: { latex: eqLatex },
+          },
+          expectQuote: true,
+          expectTestId: 'slice-formula-SLC-EQ-PROSE',
+        },
+        {
+          slice: {
+            ...baseSlice,
+            id: 'SLC-TXT-PLAIN',
+            sourceId: docSrc.id,
+            anchorKind: 'paragraph',
+            rawQuote: 'Direct prose observation recorded during field walk.',
+            structuredPayload: undefined,
+          },
+          expectQuote: true,
+        },
+      ];
+
+      for (const item of cases) {
+        const html = renderZh(
+          React.createElement(SourcesStage, {
+            projectId: CASE_04_PROJECT_ID,
+            sources: [docSrc],
+            slices: [item.slice],
+            highlightedSliceId: item.slice.id,
+            sourceFilterId: null,
+            modalityFilter: null,
+            contentCategoryFilter: null,
+            signalFilterId: null,
+            activeSliceTheme: 'all',
+            onUpdateFilters: noop,
+            onResetFilters: noop,
+          }),
+        );
+        if (item.expectTestId) {
+          assert.equal(html.includes(`data-testid="${item.expectTestId}"`), true);
+        }
+        assert.equal(
+          html.includes(`data-testid="slice-raw-quote-${item.slice.id}"`),
+          item.expectQuote,
+          `Unexpected slice-raw-quote presence for ${item.slice.id}`,
+        );
+      }
     });
 
     it('renders slender 242x46px Sidekick micro-grid wave bar ONLY during workingState with exact Video 3 lattice math', () => {
