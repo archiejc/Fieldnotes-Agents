@@ -70,19 +70,19 @@ export const TaskModelSlotSchema = z.enum([
 ]);
 
 export const CliHarnessIdSchema = z.enum([
-  'agy',
   'codex',
+  'agy',
   'pi',
-  'gemini',
   'claude',
+  'dsh',
 ]);
 
 export const CliHarnessProviderKindSchema = z.enum([
-  'antigravity_acp',
   'codex_cli',
+  'antigravity_acp',
   'pi_cli',
-  'gemini_cli',
   'claude_cli',
+  'dsh_cli',
 ]);
 
 export const ProviderKindSchema = z.enum([
@@ -91,9 +91,9 @@ export const ProviderKindSchema = z.enum([
   'openai_compatible',
   'codex_cli',
   'antigravity_acp',
-  'claude_cli',
-  'gemini_cli',
   'pi_cli',
+  'claude_cli',
+  'dsh_cli',
   'local_deterministic',
 ]);
 
@@ -181,10 +181,12 @@ export const ProviderProfileDTOSchema = z.object({
   hasApiKey: z.boolean(),
   maskedApiKey: z.string().nullable(),
   defaultModel: z.string().nullable(),
+  timeoutSec: z.number().optional(),
   extraConfig: z.object({
     project: z.string().optional(),
     location: z.string().optional(),
     hasCredentialsJson: z.boolean().optional(),
+    timeoutSec: z.number().optional(),
   }),
   enabled: z.boolean(),
   eligibleSlots: z.array(TaskModelSlotSchema),
@@ -224,6 +226,24 @@ export const AntigravityAcpStatusSchema = z.object({
   binaryPath: z.string().nullable().optional(),
 });
 
+export const LocalDeployStatusSchema = z.object({
+  serviceName: z.string().nullable(),
+  baseUrl: z.string().nullable(),
+  autoDetectedBaseUrl: z.string().nullable(),
+  isCustomBaseUrl: z.boolean(),
+  defaultModel: z.string().nullable(),
+  autoDetectedModel: z.string().nullable(),
+  availableModels: z.array(z.string()),
+  timeoutSec: z.number(),
+  hasApiKey: z.boolean(),
+  maskedApiKey: z.string().nullable(),
+  reachable: z.boolean(),
+  healthy: z.boolean(),
+  probeKind: z.enum(['openai_models', 'health_endpoint', 'cli_only', 'none']),
+  configSource: z.enum(['override', 'pi_config', 'kapitsa_default', 'none']),
+  statusText: z.string(),
+});
+
 export const CliHarnessStatusSchema = z.object({
   id: CliHarnessIdSchema,
   providerKind: CliHarnessProviderKindSchema,
@@ -238,6 +258,9 @@ export const CliHarnessStatusSchema = z.object({
   statusText: z.string(),
   loginHint: z.string(),
   eligibleSlots: z.array(TaskModelSlotSchema),
+  baseUrl: z.string().nullable().optional(),
+  availableModels: z.array(z.string()).optional(),
+  hasApiKey: z.boolean().optional(),
 });
 
 export const ParserAcceleratorModeSchema = z.enum([
@@ -367,6 +390,7 @@ export const ModelOnboardingStatusSchema = z.object({
   antigravityAcp: AntigravityAcpStatusSchema.optional(),
   cliHarnesses: z.array(CliHarnessStatusSchema).optional(),
   activeCliHarnessId: CliHarnessIdSchema.nullable().optional(),
+  localDeploy: LocalDeployStatusSchema.optional(),
   parserService: ParserServiceStatusSchema.optional(),
   localEmbeddingFallback: LocalEmbeddingFallbackSchema.optional(),
   envDetected: z.object({
@@ -377,11 +401,24 @@ export const ModelOnboardingStatusSchema = z.object({
   complianceNotice: GoogleComplianceNoticeSchema,
 });
 
+export const TestProviderErrorKindSchema = z.enum([
+  'network_unreachable',
+  'timeout',
+  'auth_failed',
+  'invalid_url',
+  'endpoint_not_found',
+  'server_error',
+  'unknown',
+]);
+
 export const TestProviderResponseSchema = z.object({
   ok: z.boolean(),
   latencyMs: z.number(),
   message: z.string(),
   detectedModels: z.array(z.string()).optional(),
+  errorKind: TestProviderErrorKindSchema.optional(),
+  httpStatus: z.number().int().optional(),
+  timeoutSec: z.number().optional(),
 });
 
 // --- Shared Strict Workspace & Hydrated Domain DTO Schemas (Zero looseObject / Zero record) ---

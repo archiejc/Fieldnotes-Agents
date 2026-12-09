@@ -16,22 +16,22 @@ import type { BlobStorageAdapter } from '../storage/blobStorage';
 export const CLI_HARNESS_RUNTIME_LABELS: Readonly<
   Record<CliHarnessProviderKind, string>
 > = {
-  antigravity_acp: 'antigravity-acp',
   codex_cli: 'codex-cli',
+  antigravity_acp: 'antigravity-acp',
+  pi_cli: 'local-deploy',
   claude_cli: 'claude-cli',
-  gemini_cli: 'gemini-cli',
-  pi_cli: 'pi-cli',
+  dsh_cli: 'deepseek-harness',
 };
 
 export function isCliHarnessProviderKind(
   kind: ProviderKind | null | undefined,
 ): kind is CliHarnessProviderKind {
   return (
-    kind === 'antigravity_acp' ||
     kind === 'codex_cli' ||
+    kind === 'antigravity_acp' ||
+    kind === 'pi_cli' ||
     kind === 'claude_cli' ||
-    kind === 'gemini_cli' ||
-    kind === 'pi_cli'
+    kind === 'dsh_cli'
   );
 }
 

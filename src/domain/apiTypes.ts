@@ -96,14 +96,14 @@ export const ALL_TASK_MODEL_SLOTS: ReadonlyArray<TaskModelSlot> = [
   'embedding',
 ];
 
-export type CliHarnessId = 'agy' | 'codex' | 'pi' | 'gemini' | 'claude';
+export type CliHarnessId = 'codex' | 'agy' | 'pi' | 'claude' | 'dsh';
 
 export type CliHarnessProviderKind =
-  | 'antigravity_acp'
   | 'codex_cli'
+  | 'antigravity_acp'
   | 'pi_cli'
-  | 'gemini_cli'
-  | 'claude_cli';
+  | 'claude_cli'
+  | 'dsh_cli';
 
 export type ProviderKind =
   | 'gemini_api'
@@ -111,6 +111,25 @@ export type ProviderKind =
   | 'openai_compatible'
   | CliHarnessProviderKind
   | 'local_deterministic';
+
+export interface LocalDeployStatusDTO {
+  serviceName: string | null;
+  baseUrl: string | null;
+  autoDetectedBaseUrl: string | null;
+  isCustomBaseUrl: boolean;
+  defaultModel: string | null;
+  autoDetectedModel: string | null;
+  availableModels: string[];
+  timeoutSec: number;
+  hasApiKey: boolean;
+  /** Masked suffix e.g. "••••7f9a"; NEVER exposes plaintext key */
+  maskedApiKey: string | null;
+  reachable: boolean;
+  healthy: boolean;
+  probeKind: 'openai_models' | 'health_endpoint' | 'cli_only' | 'none';
+  configSource: 'override' | 'pi_config' | 'kapitsa_default' | 'none';
+  statusText: string;
+}
 
 export interface CliHarnessStatus {
   id: CliHarnessId;
@@ -126,6 +145,10 @@ export interface CliHarnessStatus {
   statusText: string;
   loginHint: string;
   eligibleSlots: ReadonlyArray<TaskModelSlot>;
+  /** Non-secret local inference metadata for item #3 (Local Deploy) */
+  baseUrl?: string | null;
+  availableModels?: string[];
+  hasApiKey?: boolean;
 }
 
 export type ParserAcceleratorMode =
@@ -213,6 +236,7 @@ export interface ProviderExtraConfigJson {
   location?: string;
   credentialsJsonEncrypted?: string;
   headers?: Record<string, string>;
+  timeoutSec?: number;
 }
 
 export interface ProviderProfileDTO {
@@ -224,10 +248,12 @@ export interface ProviderProfileDTO {
   /** Masked suffix e.g. "••••7f9a"; NEVER exposes plaintext key */
   maskedApiKey: string | null;
   defaultModel: string | null;
+  timeoutSec?: number;
   extraConfig: {
     project?: string;
     location?: string;
     hasCredentialsJson?: boolean;
+    timeoutSec?: number;
   };
   enabled: boolean;
   /** CLI harnesses -> ['fast_extract', 'deep_reasoning']; local_deterministic -> ['embedding']; others -> all 4 slots */
@@ -289,6 +315,7 @@ export interface ModelOnboardingStatus {
   antigravityAcp?: AntigravityAcpStatus;
   cliHarnesses?: CliHarnessStatus[];
   activeCliHarnessId?: CliHarnessId | null;
+  localDeploy?: LocalDeployStatusDTO;
   parserService?: ParserServiceStatus;
   localEmbeddingFallback?: {
     enabled: boolean;
@@ -607,11 +634,13 @@ export interface UpsertProviderRequest {
   baseUrl?: string | null;
   apiKey?: string | null;
   defaultModel?: string | null;
+  timeoutSec?: number;
   extraConfig?: {
     project?: string;
     location?: string;
     credentialsJson?: string;
     headers?: Record<string, string>;
+    timeoutSec?: number;
   };
   enabled?: boolean;
   bindSlots?: Partial<Record<TaskModelSlot, string>>;
@@ -632,18 +661,32 @@ export interface TestProviderRequest {
   apiKey?: string | null;
   modelId?: string | null;
   slot?: TaskModelSlot;
+  timeoutSec?: number;
   extraConfig?: {
     project?: string;
     location?: string;
     credentialsJson?: string;
+    timeoutSec?: number;
   };
 }
+
+export type TestProviderErrorKind =
+  | 'network_unreachable'
+  | 'timeout'
+  | 'auth_failed'
+  | 'invalid_url'
+  | 'endpoint_not_found'
+  | 'server_error'
+  | 'unknown';
 
 export interface TestProviderResponse {
   ok: boolean;
   latencyMs: number;
   message: string;
   detectedModels?: string[];
+  errorKind?: TestProviderErrorKind;
+  httpStatus?: number;
+  timeoutSec?: number;
 }
 
 export interface ListArtifactsResponse {

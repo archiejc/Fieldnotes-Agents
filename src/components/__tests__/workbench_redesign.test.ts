@@ -58,6 +58,12 @@ import {
   splitMathSegments,
   type GraphRefLookupItem,
 } from '../AcademicContent';
+import {
+  DEFAULT_LOCAL_DEPLOY_BASE_URL,
+  DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC,
+  SidekickModelSetupCard,
+  formatLocalDeployTestDiagnostic,
+} from '../SidekickModelSetupCard';
 import { AgentRail } from '../AgentRail';
 import { EvidenceLocker } from '../EvidenceLocker';
 import { GraphStudioStage } from '../GraphStudioStage';
@@ -196,10 +202,73 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
         false,
       );
       assert.equal(/no-scrollbar">.*dock-cli-switch-/s.test(expandedHtml), false);
-      assert.match(expandedHtml, /data-testid="dock-cli-switch-agy"/);
-      assert.match(expandedHtml, /data-testid="dock-cli-switch-codex"/);
+      // Strictly 5 CLI switcher items in exact order: Codex, Antigravity, 本地部署, Claude Code, DeepSeek Harness (ZERO gemini, ZERO bare `pi`)
+      const switchIds = [...expandedHtml.matchAll(/data-testid="dock-cli-switch-([a-z]+)"/g)].map(
+        (m) => m[1],
+      );
+      assert.deepEqual(switchIds, ['codex', 'agy', 'pi', 'claude', 'dsh']);
+      assert.equal(expandedHtml.includes('dock-cli-switch-gemini'), false);
+      assert.match(expandedHtml, />Codex<\/span>/);
+      assert.match(expandedHtml, />Antigravity<\/span>/);
+      assert.match(expandedHtml, />本地部署<\/span>/);
+      assert.match(expandedHtml, />Claude Code<\/span>/);
+      assert.match(expandedHtml, />DeepSeek Harness<\/span>/);
+      assert.equal(/>pi<\/span>/i.test(expandedHtml), false, 'Must NEVER expose `pi` tech name in Sidekick UI');
       assert.match(expandedHtml, /id="sidekick-floating-input"/);
       assert.equal(/bottom-\[64px\]/.test(expandedHtml), false);
+
+      // Local Deploy setup panel defaults: http://127.0.0.1:8000/v1, empty API Key, 60s timeout, Test Connection button
+      const setupHtml = renderZh(
+        React.createElement(SidekickModelSetupCard, {
+          modelStatus: null,
+        }),
+      );
+      assert.equal(DEFAULT_LOCAL_DEPLOY_BASE_URL, 'http://127.0.0.1:8000/v1');
+      assert.equal(DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC, 60);
+      assert.match(setupHtml, /data-testid="local-deploy-config-panel"/);
+      assert.match(setupHtml, /data-testid="local-deploy-base-url-input"[^>]*value="http:\/\/127\.0\.0\.1:8000\/v1"/);
+      assert.match(setupHtml, /data-testid="local-deploy-api-key-input"[^>]*value=""/);
+      assert.match(setupHtml, /data-testid="local-deploy-timeout-input"[^>]*value="60"/);
+      assert.match(setupHtml, /data-testid="local-deploy-test-btn"/);
+      assert.match(setupHtml, /测试连接/);
+      assert.doesNotMatch(setupHtml, /data-testid="cli-harness-row-gemini"/);
+      assert.doesNotMatch(setupHtml, /Pi Coding CLI/);
+
+      // Structured Test Connection diagnostic formatter distinguishes timeout vs network_unreachable vs auth_failed
+      const timeoutDiag = formatLocalDeployTestDiagnostic(
+        { ok: false, latencyMs: 60001, errorKind: 'timeout', timeoutSec: 60, message: 'Network timeout' },
+        false,
+        'Kapitsa',
+      );
+      assert.equal(timeoutDiag.errorKind, 'timeout');
+      assert.match(timeoutDiag.title, /网络超时/);
+      assert.equal(/鉴权失败/.test(timeoutDiag.title), false);
+
+      const unreachableDiag = formatLocalDeployTestDiagnostic(
+        { ok: false, latencyMs: 12, errorKind: 'network_unreachable', message: 'ECONNREFUSED' },
+        false,
+        'Kapitsa',
+      );
+      assert.equal(unreachableDiag.errorKind, 'network_unreachable');
+      assert.match(unreachableDiag.title, /网络不通/);
+
+      const authDiag = formatLocalDeployTestDiagnostic(
+        { ok: false, latencyMs: 20, errorKind: 'auth_failed', httpStatus: 401, message: 'HTTP 401' },
+        false,
+        'Kapitsa',
+      );
+      assert.equal(authDiag.errorKind, 'auth_failed');
+      assert.match(authDiag.title, /鉴权失败/);
+      assert.match(authDiag.title, /401/);
+
+      const okDiag = formatLocalDeployTestDiagnostic(
+        { ok: true, latencyMs: 18, detectedModels: ['m1', 'm2'], message: 'Connected' },
+        false,
+        'Kapitsa',
+      );
+      assert.equal(okDiag.errorKind, 'ok');
+      assert.match(okDiag.title, /Kapitsa · 已连通/);
+      assert.match(okDiag.title, /2 个模型/);
 
       const collapsedHtml = renderZh(
         React.createElement(AgentRail, {

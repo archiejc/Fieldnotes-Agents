@@ -4498,7 +4498,7 @@ export function createSidekickOrchestrator(
       const isAutonomousCliHarnessActive =
         activeFastKind === 'antigravity_acp' ||
         activeFastKind === 'claude_cli' ||
-        activeFastKind === 'gemini_cli' ||
+        activeFastKind === 'dsh_cli' ||
         activeFastKind === 'pi_cli';
       const isDirectStage03KgBuild =
         !request.explicitAction &&
@@ -4593,7 +4593,7 @@ export function createSidekickOrchestrator(
       }
 
       // 1b. Autonomous Agent Mode:
-      // - Whenever an MCP-first CLI harness (`antigravity_acp`, `claude_cli`, `gemini_cli`, `pi_cli`) is active, delegate general NL turns to MCP Skills (except direct deterministic KG builds).
+      // - Whenever an MCP-first CLI harness (`antigravity_acp`, `claude_cli`, `dsh_cli`, `pi_cli`) is active, delegate general NL turns to MCP Skills (except direct deterministic KG builds).
       // - For other runtimes (`codex_cli`, `gemini_api`, `vertex_adc`, `openai_compatible`), delegate explicit compound multi-stage prompts to the tool-calling agent harness.
       if (
         !request.explicitAction &&

@@ -22,6 +22,7 @@ import {
   type ModelOnboardingStatus,
   type ParserServiceStatus,
   type TaskModelSlot,
+  type TestProviderErrorKind,
   type TestProviderRequest,
   type TestProviderResponse,
   type UpdateBindingsRequest,
@@ -37,13 +38,125 @@ import {
   upsertModelProvider,
   type CliHarnessesStatusResponse,
 } from '../api/client';
-import { useLocale } from '../domain/i18n';
+import {
+  SIDEKICK_CLI_ORDER,
+  getCliHarnessCompactLabel,
+  getCliHarnessDisplayName,
+  isSupportedSidekickCliId,
+  useLocale,
+} from '../domain/i18n';
 
 export type SetupChannelTab =
   | 'google'
   | 'codex_cli'
   | 'openai_compatible'
-  | 'antigravity_acp';
+  | 'antigravity_acp'
+  | 'local_deploy';
+
+export const DEFAULT_LOCAL_DEPLOY_BASE_URL = 'http://127.0.0.1:8000/v1';
+export const DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC = 60;
+
+export interface LocalDeployTestDiagnostic {
+  title: string;
+  detail: string;
+  errorKind: TestProviderErrorKind | 'ok';
+}
+
+/**
+ * Formats Local Deploy connectivity test outcomes into explicit, user-readable
+ * diagnostics distinguishing network timeout, network unreachable, auth failure (401/403),
+ * invalid URL, endpoint not found (404), and server error (5xx).
+ */
+export function formatLocalDeployTestDiagnostic(
+  res: TestProviderResponse,
+  isEn: boolean,
+  serviceName?: string | null,
+): LocalDeployTestDiagnostic {
+  if (res.ok) {
+    const modelsCount = res.detectedModels?.length ?? 0;
+    const svc = serviceName?.trim() || (isEn ? 'Local Service' : '本地服务');
+    const title = isEn
+      ? `${svc} · Connected · ${res.latencyMs}ms${modelsCount > 0 ? ` · ${modelsCount} model${modelsCount === 1 ? '' : 's'}` : ''}`
+      : `${svc} · 已连通 · ${res.latencyMs}ms${modelsCount > 0 ? ` · 检测到 ${modelsCount} 个模型` : ''}`;
+    return {
+      title,
+      detail: res.message,
+      errorKind: 'ok',
+    };
+  }
+
+  const kind: TestProviderErrorKind = res.errorKind ?? 'unknown';
+  switch (kind) {
+    case 'timeout': {
+      const sec = res.timeoutSec ?? DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC;
+      return {
+        title: isEn
+          ? `Network Timeout (no response after ${sec}s)`
+          : `网络超时（超过 ${sec} 秒未响应）`,
+        detail: isEn
+          ? `Timed out waiting for the local inference server (not an authentication error). Check server load, model warm-up, or increase Timeout (s). ${res.message}`
+          : `请求超过 ${sec} 秒未收到响应（并非鉴权失败）。请检查本地推理服务负载、网络延迟或适当调大超时时间。${res.message}`,
+        errorKind: 'timeout',
+      };
+    }
+    case 'network_unreachable':
+      return {
+        title: isEn
+          ? 'Network Unreachable (service offline or port refused)'
+          : '网络不通（本地推理服务未启动或端口不可达）',
+        detail: isEn
+          ? `Could not connect to the target host/port (e.g. ECONNREFUSED). Verify that Kapitsa or your local inference server is running. ${res.message}`
+          : `无法连接到目标地址或端口（连接被拒/主机不可达），请检查 Kapitsa 或目标端口服务是否已启动。${res.message}`,
+        errorKind: 'network_unreachable',
+      };
+    case 'auth_failed': {
+      const codeLabel = res.httpStatus ? `HTTP ${res.httpStatus}` : 'HTTP 401/403';
+      return {
+        title: isEn
+          ? `Authentication Failed (${codeLabel})`
+          : `鉴权失败（${codeLabel}）`,
+        detail: isEn
+          ? `The server rejected the current credentials (${codeLabel}). Check whether the optional API Key is correct or verify server auth settings.`
+          : `服务端拒绝了当前凭据（${codeLabel}），请检查可选 API Key 是否正确或确认服务端鉴权配置。`,
+        errorKind: 'auth_failed',
+      };
+    }
+    case 'invalid_url':
+      return {
+        title: isEn ? 'Invalid Base URL' : 'Base URL 地址无效',
+        detail: isEn
+          ? 'Please enter a valid http:// or https:// endpoint (for example, http://127.0.0.1:8000/v1).'
+          : '请输入有效的 http:// 或 https:// 地址（例如 http://127.0.0.1:8000/v1）。',
+        errorKind: 'invalid_url',
+      };
+    case 'endpoint_not_found':
+      return {
+        title: isEn
+          ? 'Endpoint Not Found (HTTP 404)'
+          : '接口路径未找到（HTTP 404）',
+        detail: isEn
+          ? 'Both /models and /health returned 404. Verify the Base URL path (e.g. ending in /v1).'
+          : '/models 与 /health 均返回 404，请检查 Base URL 路径（例如是否需要 /v1 后缀）。',
+        errorKind: 'endpoint_not_found',
+      };
+    case 'server_error': {
+      const codeLabel = res.httpStatus ? `HTTP ${res.httpStatus}` : 'HTTP 5xx';
+      return {
+        title: isEn
+          ? `Inference Server Error (${codeLabel})`
+          : `本地推理服务内部异常（${codeLabel}）`,
+        detail: res.message,
+        errorKind: 'server_error',
+      };
+    }
+    default:
+      return {
+        title: isEn ? 'Connection Check Failed' : '连接检测失败',
+        detail: res.message,
+        errorKind: 'unknown',
+      };
+  }
+}
 
 export interface SidekickModelSetupCardProps {
   modelStatus: ModelOnboardingStatus | null;
@@ -151,23 +264,9 @@ const DEFAULT_AGY_STATUS: AntigravityAcpStatus = {
 
 const DEFAULT_CLI_HARNESSES: ReadonlyArray<CliHarnessStatus> = [
   {
-    id: 'agy',
-    providerKind: 'antigravity_acp',
-    displayName: 'Antigravity CLI',
-    binaryName: 'agy',
-    binaryPath: null,
-    installed: false,
-    loggedIn: false,
-    ready: false,
-    authMode: 'none',
-    statusText: 'Not checked',
-    loginHint: 'Run `agy acp --login`',
-    eligibleSlots: ['fast_extract', 'deep_reasoning'],
-  },
-  {
     id: 'codex',
     providerKind: 'codex_cli',
-    displayName: 'OpenAI Codex CLI',
+    displayName: 'Codex',
     binaryName: 'codex',
     binaryPath: null,
     installed: false,
@@ -179,37 +278,37 @@ const DEFAULT_CLI_HARNESSES: ReadonlyArray<CliHarnessStatus> = [
     eligibleSlots: ['fast_extract', 'deep_reasoning'],
   },
   {
-    id: 'pi',
-    providerKind: 'pi_cli',
-    displayName: 'Pi Coding CLI',
-    binaryName: 'pi',
+    id: 'agy',
+    providerKind: 'antigravity_acp',
+    displayName: 'Antigravity',
+    binaryName: 'agy',
     binaryPath: null,
     installed: false,
     loggedIn: false,
     ready: false,
     authMode: 'none',
     statusText: 'Not checked',
-    loginHint: 'Install & sign in to `pi`',
+    loginHint: 'Run `agy acp --login`',
     eligibleSlots: ['fast_extract', 'deep_reasoning'],
   },
   {
-    id: 'gemini',
-    providerKind: 'gemini_cli',
-    displayName: 'Gemini CLI',
-    binaryName: 'gemini',
+    id: 'pi',
+    providerKind: 'pi_cli',
+    displayName: 'Local Deploy',
+    binaryName: '',
     binaryPath: null,
     installed: false,
     loggedIn: false,
     ready: false,
     authMode: 'none',
     statusText: 'Not checked',
-    loginHint: 'Run `gemini` to sign in',
+    loginHint: 'Configure Base URL (e.g. http://127.0.0.1:8000/v1); API Key is optional.',
     eligibleSlots: ['fast_extract', 'deep_reasoning'],
   },
   {
     id: 'claude',
     providerKind: 'claude_cli',
-    displayName: 'Claude Code CLI',
+    displayName: 'Claude Code',
     binaryName: 'claude',
     binaryPath: null,
     installed: false,
@@ -218,6 +317,20 @@ const DEFAULT_CLI_HARNESSES: ReadonlyArray<CliHarnessStatus> = [
     authMode: 'none',
     statusText: 'Not checked',
     loginHint: 'Run `claude auth login`',
+    eligibleSlots: ['fast_extract', 'deep_reasoning'],
+  },
+  {
+    id: 'dsh',
+    providerKind: 'dsh_cli',
+    displayName: 'DeepSeek Harness',
+    binaryName: 'dsh',
+    binaryPath: null,
+    installed: false,
+    loggedIn: false,
+    ready: false,
+    authMode: 'none',
+    statusText: 'Not checked',
+    loginHint: 'Sign in with DeepSeek Harness (~/.dsh)',
     eligibleSlots: ['fast_extract', 'deep_reasoning'],
   },
 ];
@@ -230,8 +343,8 @@ function isProviderEligibleForSlot(
     (provider.kind === 'codex_cli' ||
       provider.kind === 'antigravity_acp' ||
       provider.kind === 'pi_cli' ||
-      provider.kind === 'gemini_cli' ||
-      provider.kind === 'claude_cli') &&
+      provider.kind === 'claude_cli' ||
+      provider.kind === 'dsh_cli') &&
     (slot === 'multimodal_ingest' || slot === 'embedding')
   ) {
     return false;
@@ -326,20 +439,74 @@ export function SidekickModelSetupCard({
     buildInitialSlotDrafts(modelStatus),
   );
 
+  const normalizeDisplayedCliHarnesses = (
+    incoming?: ReadonlyArray<CliHarnessStatus>,
+  ): CliHarnessStatus[] => {
+    const byId = new Map<string, CliHarnessStatus>();
+    for (const h of incoming ?? []) {
+      if (isSupportedSidekickCliId(h.id)) {
+        byId.set(h.id, h);
+      }
+    }
+    return SIDEKICK_CLI_ORDER.map((id) => {
+      const found = byId.get(id);
+      const fallback = DEFAULT_CLI_HARNESSES.find((d) => d.id === id) ?? DEFAULT_CLI_HARNESSES[0];
+      const base = found ?? fallback;
+      return {
+        ...base,
+        displayName: getCliHarnessDisplayName(id, locale),
+        binaryName: id === 'pi' ? '' : base.binaryName,
+      };
+    });
+  };
+
   // Host CLI harnesses & local parser runtime state
   const [cliHarnesses, setCliHarnesses] = useState<ReadonlyArray<CliHarnessStatus>>(
-    () =>
-      modelStatus?.cliHarnesses && modelStatus.cliHarnesses.length > 0
-        ? modelStatus.cliHarnesses
-        : DEFAULT_CLI_HARNESSES,
+    () => normalizeDisplayedCliHarnesses(modelStatus?.cliHarnesses),
   );
-  const [activeCliHarnessId, setActiveCliHarnessId] = useState<CliHarnessId | null>(
-    modelStatus?.activeCliHarnessId ?? null,
+  const [activeCliHarnessId, setActiveCliHarnessId] = useState<CliHarnessId | null>(() =>
+    modelStatus?.activeCliHarnessId &&
+    isSupportedSidekickCliId(modelStatus.activeCliHarnessId)
+      ? modelStatus.activeCliHarnessId
+      : null,
   );
   const [parserStatus, setParserStatus] = useState<ParserServiceStatus | null>(
     modelStatus?.parserService ?? null,
   );
   const [checkingRuntime, setCheckingRuntime] = useState(false);
+
+  // Local Deploy (`pi_cli` + local OpenAI-compatible inference server, Kapitsa-first) state
+  const savedLocalProvider = (modelStatus?.providers ?? []).find(
+    (p) => p.kind === 'pi_cli',
+  );
+  const [localBaseUrl, setLocalBaseUrl] = useState<string>(
+    () =>
+      savedLocalProvider?.baseUrl ||
+      modelStatus?.localDeploy?.baseUrl ||
+      DEFAULT_LOCAL_DEPLOY_BASE_URL,
+  );
+  const [localApiKey, setLocalApiKey] = useState<string>('');
+  const [localTimeoutSec, setLocalTimeoutSec] = useState<string>(() =>
+    String(
+      modelStatus?.localDeploy?.timeoutSec ??
+        savedLocalProvider?.timeoutSec ??
+        savedLocalProvider?.extraConfig?.timeoutSec ??
+        DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC,
+    ),
+  );
+  const [localModel, setLocalModel] = useState<string>(
+    () =>
+      savedLocalProvider?.defaultModel ||
+      modelStatus?.localDeploy?.defaultModel ||
+      modelStatus?.localDeploy?.availableModels?.[0] ||
+      '',
+  );
+  const [localTestResult, setLocalTestResult] = useState<TestProviderResponse | null>(
+    null,
+  );
+  const [localDetectedModels, setLocalDetectedModels] = useState<string[]>(
+    () => modelStatus?.localDeploy?.availableModels ?? [],
+  );
 
   // Feedback / async state
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -358,13 +525,43 @@ export function SidekickModelSetupCard({
       setAgyStatus(modelStatus.antigravityAcp);
     }
     if (modelStatus?.cliHarnesses && modelStatus.cliHarnesses.length > 0) {
-      setCliHarnesses(modelStatus.cliHarnesses);
+      setCliHarnesses(normalizeDisplayedCliHarnesses(modelStatus.cliHarnesses));
     }
     if (modelStatus?.activeCliHarnessId !== undefined) {
-      setActiveCliHarnessId(modelStatus.activeCliHarnessId);
+      setActiveCliHarnessId(
+        modelStatus.activeCliHarnessId &&
+          isSupportedSidekickCliId(modelStatus.activeCliHarnessId)
+          ? modelStatus.activeCliHarnessId
+          : null,
+      );
     }
     if (modelStatus?.parserService !== undefined) {
       setParserStatus(modelStatus.parserService ?? null);
+    }
+    const nextLocalProvider = (modelStatus?.providers ?? []).find(
+      (p) => p.kind === 'pi_cli',
+    );
+    const nextLocalBase =
+      nextLocalProvider?.baseUrl || modelStatus?.localDeploy?.baseUrl;
+    if (nextLocalBase) {
+      setLocalBaseUrl(nextLocalBase);
+    }
+    const nextLocalTimeout =
+      modelStatus?.localDeploy?.timeoutSec ??
+      nextLocalProvider?.timeoutSec ??
+      nextLocalProvider?.extraConfig?.timeoutSec;
+    if (typeof nextLocalTimeout === 'number' && Number.isFinite(nextLocalTimeout)) {
+      setLocalTimeoutSec(String(nextLocalTimeout));
+    }
+    const nextLocalModel =
+      nextLocalProvider?.defaultModel ||
+      modelStatus?.localDeploy?.defaultModel ||
+      modelStatus?.localDeploy?.availableModels?.[0];
+    if (nextLocalModel) {
+      setLocalModel(nextLocalModel);
+    }
+    if (modelStatus?.localDeploy?.availableModels) {
+      setLocalDetectedModels(modelStatus.localDeploy.availableModels);
     }
     const fastSlot = modelStatus?.slots?.fast_extract;
     const deepSlot = modelStatus?.slots?.deep_reasoning;
@@ -375,7 +572,7 @@ export function SidekickModelSetupCard({
       setGeminiDeepModel(deepSlot.modelId);
     }
     setSlotDrafts(buildInitialSlotDrafts(modelStatus));
-  }, [modelStatus]);
+  }, [modelStatus, locale]);
 
   const rawCompliance =
     modelStatus?.complianceNotice ?? DEFAULT_COMPLIANCE_NOTICE;
@@ -383,9 +580,119 @@ export function SidekickModelSetupCard({
     isEn && /[\u4e00-\u9fff]/.test(rawCompliance.headline)
       ? DEFAULT_COMPLIANCE_NOTICE_EN
       : rawCompliance;
-  const providers = modelStatus?.providers ?? [];
+  const providers = (modelStatus?.providers ?? []).filter(
+    (p) => (p.kind as string) !== 'gemini_cli',
+  );
+  const localDeployStatus = modelStatus?.localDeploy ?? null;
+  const localHasApiKey = Boolean(
+    localDeployStatus?.hasApiKey || savedLocalProvider?.hasApiKey,
+  );
   const localEmbeddingFallback = modelStatus?.localEmbeddingFallback;
   const localEmbeddingEnabled = localEmbeddingFallback?.enabled !== false;
+
+  const parseLocalTimeoutSecInput = (): number => {
+    const num = Number(localTimeoutSec.trim());
+    if (!Number.isFinite(num)) return DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC;
+    return Math.min(600, Math.max(5, Math.round(num)));
+  };
+
+  const handleTestLocalDeploy = async () => {
+    if (busyAction !== null) return;
+    setBusyAction('test-local-deploy');
+    setFeedbackError(null);
+    setFeedbackSuccess(null);
+    setLocalTestResult(null);
+    const timeoutSec = parseLocalTimeoutSecInput();
+    setLocalTimeoutSec(String(timeoutSec));
+    try {
+      const fn = onTestProvider ?? ((r: TestProviderRequest) => testModelProvider(r));
+      const res = await fn({
+        kind: 'pi_cli',
+        baseUrl: localBaseUrl.trim(),
+        // Pass empty string explicitly when blank so empty-key connectivity is tested directly
+        apiKey: localApiKey.trim(),
+        modelId: localModel.trim() || undefined,
+        timeoutSec,
+      });
+      setLocalTestResult(res);
+      if (res.ok && res.detectedModels && res.detectedModels.length > 0) {
+        setLocalDetectedModels(res.detectedModels);
+        if (!localModel.trim()) {
+          setLocalModel(res.detectedModels[0] ?? '');
+        }
+      }
+    } catch (err) {
+      setLocalTestResult({
+        ok: false,
+        latencyMs: 1,
+        errorKind: 'network_unreachable',
+        message:
+          err instanceof Error
+            ? err.message
+            : isEn
+              ? 'Local deployment connectivity test failed.'
+              : '本地部署连接测试失败。',
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSaveLocalDeploy = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanBase = localBaseUrl.trim() || DEFAULT_LOCAL_DEPLOY_BASE_URL;
+    const timeoutSec = parseLocalTimeoutSecInput();
+    setLocalTimeoutSec(String(timeoutSec));
+    const cleanModel =
+      localModel.trim() ||
+      localDetectedModels[0] ||
+      localDeployStatus?.defaultModel ||
+      'default';
+    await runUpsert(
+      {
+        ...(savedLocalProvider?.id ? { id: savedLocalProvider.id } : {}),
+        kind: 'pi_cli',
+        label: isEn ? 'Local Deploy' : '本地部署',
+        baseUrl: cleanBase,
+        ...(localApiKey.trim().length > 0 ? { apiKey: localApiKey.trim() } : {}),
+        defaultModel: cleanModel,
+        timeoutSec,
+        extraConfig: { timeoutSec },
+        enabled: true,
+        bindSlots: {
+          fast_extract: cleanModel,
+          deep_reasoning: cleanModel,
+        },
+      },
+      'save-local-deploy',
+    );
+    // Security invariant: never retain entered plaintext API key in form state after save
+    setLocalApiKey('');
+  };
+
+  const handleClearLocalApiKey = async () => {
+    if (!savedLocalProvider?.id || busyAction !== null) return;
+    const timeoutSec = parseLocalTimeoutSecInput();
+    await runUpsert(
+      {
+        id: savedLocalProvider.id,
+        kind: 'pi_cli',
+        label: isEn ? 'Local Deploy' : '本地部署',
+        baseUrl: localBaseUrl.trim() || DEFAULT_LOCAL_DEPLOY_BASE_URL,
+        apiKey: null,
+        defaultModel:
+          localModel.trim() ||
+          savedLocalProvider.defaultModel ||
+          localDeployStatus?.defaultModel ||
+          'default',
+        timeoutSec,
+        extraConfig: { timeoutSec },
+        enabled: true,
+      },
+      'clear-local-api-key',
+    );
+    setLocalApiKey('');
+  };
 
   const runUpsert = async (req: UpsertProviderRequest, tag: string) => {
     setBusyAction(tag);
@@ -498,9 +805,14 @@ export function SidekickModelSetupCard({
       ]);
       if (cliRes.status === 'fulfilled') {
         if (cliRes.value.harnesses.length > 0) {
-          setCliHarnesses(cliRes.value.harnesses);
+          setCliHarnesses(normalizeDisplayedCliHarnesses(cliRes.value.harnesses));
         }
-        setActiveCliHarnessId(cliRes.value.activeHarnessId);
+        setActiveCliHarnessId(
+          cliRes.value.activeHarnessId &&
+            isSupportedSidekickCliId(cliRes.value.activeHarnessId)
+            ? cliRes.value.activeHarnessId
+            : null,
+        );
       }
       if (parserRes.status === 'fulfilled') {
         setParserStatus(parserRes.value);
@@ -721,8 +1033,8 @@ export function SidekickModelSetupCard({
             <Terminal className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" aria-hidden="true" />
             <span className="text-[12px] font-semibold text-[var(--ink)]">
               {isEn
-                ? 'Host CLI Harnesses (agy, codex, pi, gemini, claude)'
-                : '本机 CLI 代理（agy / codex / pi / gemini / claude）'}
+                ? 'Host CLI Harnesses (Codex · Antigravity · Local Deploy · Claude Code · DeepSeek Harness)'
+                : '本机 CLI 代理（Codex · Antigravity · 本地部署 · Claude Code · DeepSeek Harness）'}
             </span>
           </div>
           <button
@@ -743,7 +1055,11 @@ export function SidekickModelSetupCard({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
           {cliHarnesses.map((harness) => {
             const isActive = activeCliHarnessId === harness.id;
-            const statusPillText = harness.ready
+            const isLocalDeploy = harness.id === 'pi';
+            const effectiveReady =
+              harness.ready ||
+              (isLocalDeploy && Boolean(localDeployStatus?.healthy));
+            const statusPillText = effectiveReady
               ? isEn
                 ? 'Ready'
                 : '已就绪'
@@ -755,21 +1071,38 @@ export function SidekickModelSetupCard({
                   ? isEn
                     ? 'Installed'
                     : '已安装'
-                  : isEn
-                    ? 'Not installed'
-                    : '未安装';
+                  : isLocalDeploy
+                    ? isEn
+                      ? 'Configurable'
+                      : '可配置'
+                    : isEn
+                      ? 'Not installed'
+                      : '未安装';
+            const localSubline = isLocalDeploy
+              ? [
+                  localDeployStatus?.serviceName || 'Kapitsa',
+                  localDeployStatus?.baseUrl || DEFAULT_LOCAL_DEPLOY_BASE_URL,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              : [harness.versionText, harness.binaryPath].filter(Boolean).join(' · ');
             return (
               <div
                 key={harness.id}
                 data-testid={`cli-harness-row-${harness.id}`}
-                className="rounded-lg border border-[var(--border)] bg-[var(--bg)]/70 px-2.5 py-1.5 space-y-0.5"
+                className="rounded-lg border border-[var(--border)] bg-[var(--bg)]/70 px-2.5 py-1.5 space-y-0.5 min-w-0"
               >
-                <div className="flex items-center justify-between gap-1.5">
+                <div className="flex items-center justify-between gap-1.5 min-w-0">
                   <span className="text-[11.5px] font-semibold text-[var(--ink)] truncate">
-                    {harness.displayName}{' '}
-                    <code className="font-mono text-[10.5px] text-[var(--ink-muted)] font-normal">
-                      {harness.binaryName}
-                    </code>
+                    {harness.displayName}
+                    {!isLocalDeploy && harness.binaryName && (
+                      <>
+                        {' '}
+                        <code className="font-mono text-[10.5px] text-[var(--ink-muted)] font-normal">
+                          {harness.binaryName}
+                        </code>
+                      </>
+                    )}
                   </span>
                   <div className="flex items-center gap-1 shrink-0">
                     {isActive && (
@@ -779,7 +1112,7 @@ export function SidekickModelSetupCard({
                     )}
                     <span
                       className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${
-                        harness.ready || harness.loggedIn
+                        effectiveReady || harness.loggedIn
                           ? 'bg-[#34C759]/14 text-[#15803D] dark:text-[#30D158]'
                           : harness.installed
                             ? 'bg-[#FF9500]/16 text-[#B45309] dark:text-[#FBBF24]'
@@ -790,11 +1123,9 @@ export function SidekickModelSetupCard({
                     </span>
                   </div>
                 </div>
-                {(harness.binaryPath || harness.versionText) && (
+                {localSubline && (
                   <p className="font-mono text-[10px] text-[var(--ink-muted)] truncate">
-                    {[harness.versionText, harness.binaryPath]
-                      .filter(Boolean)
-                      .join(' · ')}
+                    {localSubline}
                   </p>
                 )}
               </div>
@@ -1018,7 +1349,7 @@ export function SidekickModelSetupCard({
                       <span>
                         {channels.hostCliVision.ready &&
                         channels.hostCliVision.selectedHarness
-                          ? `CLI Vision (${channels.hostCliVision.selectedHarness})`
+                          ? `CLI Vision (${getCliHarnessCompactLabel(channels.hostCliVision.selectedHarness, locale)})`
                           : 'CLI Vision'}
                       </span>
                     </span>
@@ -1043,6 +1374,300 @@ export function SidekickModelSetupCard({
           );
         })()}
       </div>
+
+      {/* Dedicated Local Deploy Panel (Kapitsa-first default http://127.0.0.1:8000/v1, optional API Key, persistent Timeout 60s, live Test Connection) */}
+      <form
+        onSubmit={(e) => void handleSaveLocalDeploy(e)}
+        data-testid="local-deploy-config-panel"
+        className="rounded-xl border border-[var(--border)] bg-[var(--surface-solid)]/75 p-3 space-y-2.5 min-w-0"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <Cpu className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" aria-hidden="true" />
+              <span className="text-[12px] font-semibold text-[var(--ink)]">
+                {isEn ? 'Local Deploy' : '本地部署'}
+              </span>
+              <span
+                data-testid="local-deploy-service-subtitle"
+                className="text-[11px] text-[var(--ink-muted)] truncate"
+              >
+                · {localDeployStatus?.serviceName || 'Kapitsa'} ·{' '}
+                {localDeployStatus?.healthy
+                  ? isEn
+                    ? 'Online'
+                    : '在线'
+                  : isEn
+                    ? 'Offline / Ready to test'
+                    : '待检测'}
+              </span>
+            </div>
+            <p className="text-[10.5px] text-[var(--ink-muted)] mt-0.5">
+              {isEn
+                ? 'Connect local OpenAI-compatible inference endpoints (Kapitsa, vLLM-MLX, Ollama, LM Studio). API Key can be left blank.'
+                : '直连本地 OpenAI 兼容推理服务（Kapitsa / vLLM-MLX / Ollama / LM Studio）；API Key 可留空直接连通。'}
+            </p>
+          </div>
+          {localDeployStatus?.autoDetectedBaseUrl &&
+            localDeployStatus.autoDetectedBaseUrl !== localBaseUrl.trim() && (
+              <button
+                type="button"
+                data-testid="local-deploy-use-detected-btn"
+                onClick={() => {
+                  if (localDeployStatus.autoDetectedBaseUrl) {
+                    setLocalBaseUrl(localDeployStatus.autoDetectedBaseUrl);
+                  }
+                  if (localDeployStatus.autoDetectedModel) {
+                    setLocalModel(localDeployStatus.autoDetectedModel);
+                  }
+                }}
+                className="lg-btn h-6 px-2 rounded-[4px] text-[10.5px] font-medium text-[var(--accent)] cursor-pointer shrink-0"
+              >
+                {isEn
+                  ? `Use detected (${localDeployStatus.autoDetectedBaseUrl})`
+                  : `填入本机检测地址`}
+              </button>
+            )}
+        </div>
+
+        {/* Base URL + Presets */}
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <label
+              htmlFor="fn-local-deploy-base-url"
+              className="text-[11px] font-medium text-[var(--ink)]"
+            >
+              Base URL
+            </label>
+            <button
+              type="button"
+              data-testid="local-deploy-reset-url-btn"
+              onClick={() => setLocalBaseUrl(DEFAULT_LOCAL_DEPLOY_BASE_URL)}
+              className="text-[10.5px] text-[var(--accent)] hover:underline cursor-pointer"
+            >
+              {isEn ? 'Reset default' : '恢复默认'}
+            </button>
+          </div>
+          <input
+            id="fn-local-deploy-base-url"
+            data-testid="local-deploy-base-url-input"
+            type="text"
+            value={localBaseUrl}
+            placeholder={DEFAULT_LOCAL_DEPLOY_BASE_URL}
+            onChange={(e) => setLocalBaseUrl(e.target.value)}
+            className="w-full h-8 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 font-mono text-[11.5px] text-[var(--ink)] min-w-0 focus:outline-none focus:border-[var(--accent)]"
+          />
+          <div className="flex flex-wrap items-center gap-1 pt-0.5">
+            {(
+              [
+                { label: 'Kapitsa :8000', url: 'http://127.0.0.1:8000/v1' },
+                { label: 'Kapitsa :18012', url: 'http://127.0.0.1:18012/v1' },
+                { label: 'Ollama :11434', url: 'http://127.0.0.1:11434/v1' },
+                { label: 'LM Studio :1234', url: 'http://127.0.0.1:1234/v1' },
+              ] as const
+            ).map((preset) => (
+              <button
+                key={preset.url}
+                type="button"
+                onClick={() => setLocalBaseUrl(preset.url)}
+                className={`h-5 px-1.5 rounded-[4px] border text-[10px] font-mono cursor-pointer transition-colors ${
+                  localBaseUrl.trim() === preset.url
+                    ? 'border-[var(--accent)] bg-[var(--accent)]/10 text-[var(--accent)] font-semibold'
+                    : 'border-[var(--border)] bg-[var(--bg)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                }`}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* API Key (Optional) + Timeout (s) */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div className="sm:col-span-2 space-y-1 min-w-0">
+            <div className="flex items-center justify-between gap-1.5">
+              <label
+                htmlFor="fn-local-deploy-api-key"
+                className="text-[11px] font-medium text-[var(--ink)]"
+              >
+                {isEn ? 'API Key (Optional)' : 'API Key（可选）'}
+              </label>
+              {localHasApiKey && (
+                <div className="inline-flex items-center gap-1.5">
+                  <span
+                    data-testid="local-deploy-key-saved-badge"
+                    className="text-[10px] font-medium text-[#15803D]"
+                  >
+                    {isEn ? 'Saved' : '已安全保存'}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="local-deploy-clear-key-btn"
+                    disabled={busyAction !== null}
+                    onClick={() => void handleClearLocalApiKey()}
+                    className="text-[10px] text-[#A63446] hover:underline cursor-pointer disabled:opacity-45"
+                  >
+                    {isEn ? 'Clear' : '清空密钥'}
+                  </button>
+                </div>
+              )}
+            </div>
+            <input
+              id="fn-local-deploy-api-key"
+              data-testid="local-deploy-api-key-input"
+              type="password"
+              autoComplete="off"
+              value={localApiKey}
+              placeholder={
+                localHasApiKey
+                  ? isEn
+                    ? 'Saved (leave blank to keep, or enter new key)'
+                    : '已安全保存（留空保持不变，或输入新密钥）'
+                  : isEn
+                    ? 'Leave blank to connect without a key (optional)'
+                    : '留空即可直接连接（可选）'
+              }
+              onChange={(e) => setLocalApiKey(e.target.value)}
+              className="w-full h-8 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 font-mono text-[11.5px] text-[var(--ink)] min-w-0 focus:outline-none focus:border-[var(--accent)]"
+            />
+          </div>
+
+          <div className="space-y-1 min-w-0">
+            <label
+              htmlFor="fn-local-deploy-timeout"
+              className="text-[11px] font-medium text-[var(--ink)] block"
+            >
+              {isEn ? 'Timeout (s)' : '超时时间（秒）'}
+            </label>
+            <input
+              id="fn-local-deploy-timeout"
+              data-testid="local-deploy-timeout-input"
+              type="number"
+              min={5}
+              max={600}
+              step={1}
+              value={localTimeoutSec}
+              onChange={(e) => setLocalTimeoutSec(e.target.value)}
+              className="w-full h-8 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 font-mono text-[11.5px] text-[var(--ink)] min-w-0 focus:outline-none focus:border-[var(--accent)]"
+            />
+          </div>
+        </div>
+
+        {/* Default Model + Detected Models */}
+        <div className="space-y-1">
+          <label
+            htmlFor="fn-local-deploy-model"
+            className="text-[11px] font-medium text-[var(--ink)] block"
+          >
+            {isEn ? 'Model (Optional / Auto-detected)' : '模型（可选 / 自动检测）'}
+          </label>
+          <input
+            id="fn-local-deploy-model"
+            data-testid="local-deploy-model-input"
+            type="text"
+            value={localModel}
+            placeholder={
+              localDetectedModels[0] ||
+              localDeployStatus?.defaultModel ||
+              (isEn ? 'Auto-detect or enter model ID' : '留空自动选用检测到的首个模型')
+            }
+            onChange={(e) => setLocalModel(e.target.value)}
+            className="w-full h-8 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 font-mono text-[11.5px] text-[var(--ink)] min-w-0 focus:outline-none focus:border-[var(--accent)]"
+          />
+          {localDetectedModels.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+              {localDetectedModels.slice(0, 6).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setLocalModel(m)}
+                  className={`h-5 px-1.5 rounded-[4px] border text-[10px] font-mono cursor-pointer transition-colors ${
+                    localModel.trim() === m
+                      ? 'border-[var(--accent)] bg-[var(--accent)]/10 text-[var(--accent)] font-semibold'
+                      : 'border-[var(--border)] bg-[var(--bg)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Action Row: Test Connection + Save & Enable */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+          <button
+            type="button"
+            data-testid="local-deploy-test-btn"
+            disabled={busyAction !== null}
+            onClick={() => void handleTestLocalDeploy()}
+            className="lg-btn h-8 px-3 rounded-lg text-[11.5px] font-semibold text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+          >
+            {busyAction === 'test-local-deploy' ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+            )}
+            <span>
+              {busyAction === 'test-local-deploy'
+                ? isEn
+                  ? 'Testing…'
+                  : '测试中…'
+                : isEn
+                  ? 'Test Connection'
+                  : '测试连接'}
+            </span>
+          </button>
+
+          <button
+            type="submit"
+            data-testid="local-deploy-save-btn"
+            disabled={busyAction !== null}
+            className="lg-btn-primary h-8 px-3.5 rounded-lg text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+          >
+            {busyAction === 'save-local-deploy' ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Check className="w-3.5 h-3.5" aria-hidden="true" />
+            )}
+            <span>{isEn ? 'Save & Enable' : '保存并启用'}</span>
+          </button>
+        </div>
+
+        {/* Immediate Live Probe Result Banner */}
+        {localTestResult &&
+          (() => {
+            const diag = formatLocalDeployTestDiagnostic(
+              localTestResult,
+              isEn,
+              localDeployStatus?.serviceName,
+            );
+            return (
+              <div
+                role="status"
+                data-testid="local-deploy-test-result"
+                data-error-kind={diag.errorKind}
+                className={`rounded-lg border px-2.5 py-2 text-[11px] space-y-0.5 ${
+                  localTestResult.ok
+                    ? 'border-[#1F6A4A]/35 bg-[#1F6A4A]/8 text-[#1F6A4A]'
+                    : 'border-[#A63446]/35 bg-[#A63446]/8 text-[#A63446]'
+                }`}
+              >
+                <div className="flex items-center gap-1.5 font-semibold">
+                  {localTestResult.ok ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  )}
+                  <span>{diag.title}</span>
+                </div>
+                <p className="text-[10.5px] text-[var(--ink-secondary)] break-words">
+                  {diag.detail}
+                </p>
+              </div>
+            );
+          })()}
+      </form>
 
       {/* Section A: Collapsible Advanced 4-Slot Model Routing (keeps DOM mounted for SSR/accessibility) */}
       <details

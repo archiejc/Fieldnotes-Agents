@@ -812,9 +812,9 @@ export function createMultimodalSlicerSkill(
       const isFastExtractSlowCli =
         fastExtractKind === 'codex_cli' ||
         fastExtractKind === 'antigravity_acp' ||
+        fastExtractKind === 'pi_cli' ||
         fastExtractKind === 'claude_cli' ||
-        fastExtractKind === 'gemini_cli' ||
-        fastExtractKind === 'pi_cli';
+        fastExtractKind === 'dsh_cli';
 
       let synthesisSlot: 'multimodal_ingest' | 'fast_extract' | null = null;
       if (isPPStructureDoc) {

@@ -18,6 +18,10 @@ import {
 } from '../skills/types';
 import { renderPdfPagesToPng } from '../parsers/pdfPageRenderer';
 import { extractJsonPayload } from './crypto';
+import {
+  probeLocalDeployEndpoint,
+  scrubSecretFromMessage,
+} from './localDeployConfig';
 
 export interface OpenAICompatibleProviderConfig {
   apiKey?: string | null;
@@ -409,12 +413,22 @@ export class OpenAICompatibleProviderAdapter {
   }
 
   private createClient(): OpenAI {
-    const apiKey = this.config.apiKey?.trim() || 'sk-local-no-key';
+    const cleanApiKey = this.config.apiKey?.trim() ?? '';
+    const hasApiKey = cleanApiKey.length > 0;
+    const apiKey = hasApiKey ? cleanApiKey : 'sk-local-no-key';
     const baseURL = this.config.baseUrl?.trim() || undefined;
-    const defaultHeaders =
+    const customHeaders =
       this.config.headers && Object.keys(this.config.headers).length > 0
-        ? this.config.headers
+        ? { ...this.config.headers }
         : undefined;
+    const hasExplicitAuthHeader = Boolean(
+      customHeaders &&
+        Object.keys(customHeaders).some((k) => k.toLowerCase() === 'authorization'),
+    );
+    const defaultHeaders: Record<string, string | null> | undefined =
+      !hasApiKey && !hasExplicitAuthHeader
+        ? { ...(customHeaders ?? {}), Authorization: null }
+        : customHeaders;
 
     return new OpenAI({
       apiKey,
@@ -637,6 +651,7 @@ export class OpenAICompatibleProviderAdapter {
       const client = this.createClient();
       const detectedModels: string[] = [];
       let modelsListed = false;
+      let listStatus: number | undefined;
 
       try {
         const listPage = await client.models.list();
@@ -648,12 +663,31 @@ export class OpenAICompatibleProviderAdapter {
         modelsListed = true;
       } catch (listErr) {
         const status = getErrorStatus(listErr);
+        listStatus = status;
         if (status === 401 || status === 403) {
           throw listErr;
         }
       }
 
       const explicitModel = opts?.modelId?.trim();
+      if (!modelsListed && (listStatus === 404 || listStatus === 405 || listStatus === 501) && this.config.baseUrl?.trim()) {
+        const healthProbe = await probeLocalDeployEndpoint({
+          baseUrl: this.config.baseUrl.trim(),
+          apiKey: this.config.apiKey,
+          configuredModels: explicitModel ? [explicitModel] : [],
+        });
+        if (healthProbe.ok) {
+          return {
+            ok: true,
+            latencyMs: healthProbe.latencyMs,
+            message: healthProbe.statusText,
+            ...(healthProbe.detectedModels.length > 0
+              ? { detectedModels: healthProbe.detectedModels.slice(0, 20) }
+              : {}),
+          };
+        }
+      }
+
       if (explicitModel || !modelsListed) {
         const probeModel =
           explicitModel ||
@@ -685,11 +719,12 @@ export class OpenAICompatibleProviderAdapter {
       };
     } catch (err) {
       const latencyMs = Math.max(1, Date.now() - started);
-      const message = err instanceof Error ? err.message : String(err);
+      const rawMessage = err instanceof Error ? err.message : String(err);
+      const safeMessage = scrubSecretFromMessage(rawMessage, this.config.apiKey);
       return {
         ok: false,
         latencyMs,
-        message: `OpenAI-compatible connection failed: ${message}`,
+        message: `OpenAI-compatible connection failed: ${safeMessage}`,
       };
     }
   }

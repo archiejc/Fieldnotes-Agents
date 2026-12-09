@@ -23,7 +23,7 @@ import type {
   ProjectSummary,
 } from '../domain/apiTypes';
 import { CASE_04_EN_PROJECT_TITLE } from '../domain/case04En';
-import { getStagesForLocale, useLocale } from '../domain/i18n';
+import { getCliHarnessCompactLabel, getStagesForLocale, useLocale } from '../domain/i18n';
 
 export interface TopNavProps {
   stage: StageId;
@@ -63,6 +63,9 @@ function formatTopNavEngineBadge(
     modelStatus?.activeCliHarnessId ??
     modelStatus?.cliHarnesses?.find((h) => h.ready)?.id ??
     null;
+  const activeHarnessLabel = activeHarness
+    ? getCliHarnessCompactLabel(activeHarness, isEn ? 'en' : 'zh')
+    : null;
   const parser = modelStatus?.parserService;
 
   let parserShort = '';
@@ -79,7 +82,10 @@ function formatTopNavEngineBadge(
     parser?.activeAccelerator === 'host_cli_vision' ||
     parser?.mode === 'host_cli_vision'
   ) {
-    const h = parser.channels?.hostCliVision?.selectedHarness ?? activeHarness ?? 'cli';
+    const rawH = parser.channels?.hostCliVision?.selectedHarness ?? activeHarness ?? '';
+    const h = rawH
+      ? getCliHarnessCompactLabel(rawH, isEn ? 'en' : 'zh')
+      : 'CLI';
     const b = parser.channels?.hostCliVision?.defaultBatchPages ?? parser.recommendedBatchSize;
     const c = parser.channels?.hostCliVision?.defaultConcurrency ?? parser.maxConcurrency;
     parserShort = b && c ? `${h} p${b}/c${c}` : `${h} vision`;
@@ -89,24 +95,24 @@ function formatTopNavEngineBadge(
     parserShort = isEn ? 'Local' : '本地解析';
   }
 
-  if (activeHarness && parserShort) {
-    const label = parserShort.startsWith(activeHarness)
+  if (activeHarnessLabel && parserShort) {
+    const label = parserShort.startsWith(activeHarnessLabel)
       ? parserShort
-      : `${activeHarness} · ${parserShort}`;
+      : `${activeHarnessLabel} · ${parserShort}`;
     return {
       label,
       title: isEn
-        ? `Host CLI Harness: ${activeHarness} | Parser: ${parser?.statusText || parserShort}`
-        : `宿主机 CLI：${activeHarness}｜解析加速：${parser?.statusText || parserShort}`,
+        ? `Host CLI Harness: ${activeHarnessLabel} | Parser: ${parser?.statusText || parserShort}`
+        : `宿主机 CLI：${activeHarnessLabel}｜解析加速：${parser?.statusText || parserShort}`,
       healthy: true,
     };
   }
-  if (activeHarness) {
+  if (activeHarnessLabel) {
     return {
-      label: `CLI · ${activeHarness}`,
+      label: activeHarnessLabel,
       title: isEn
-        ? `Active Host CLI Harness: ${activeHarness}`
-        : `当前宿主机 CLI：${activeHarness}`,
+        ? `Active Host CLI Harness: ${activeHarnessLabel}`
+        : `当前宿主机 CLI：${activeHarnessLabel}`,
       healthy: true,
     };
   }

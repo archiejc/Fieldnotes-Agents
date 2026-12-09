@@ -15,7 +15,6 @@ import {
   CLI_ELIGIBLE_SLOTS,
   GenericCliHarnessAdapter,
   detectVisionCliHarnesses,
-  runGeminiAcpVisionTurn,
 } from '../providers/cliHarnessRegistry';
 import {
   CODEX_ELIGIBLE_SLOTS,
@@ -893,54 +892,32 @@ process.exit(1);
 `,
       );
 
-      // 3. Mock gemini (--version, --help, --acp)
+      // 3. Mock dsh (--version, --help, --profile headless -) with ~/.dsh session marker
+      await fs.mkdir(path.join(mockHome, '.dsh'), { recursive: true });
+      await fs.writeFile(path.join(mockHome, '.dsh', '.credentials.yaml'), 'session: ok\n', 'utf8');
       await writeMockExecutable(
         mockCliBin,
-        'gemini',
+        'dsh',
         `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
-if (args[0] === '--version') { console.log('gemini 0.5.0-mock'); process.exit(0); }
-if (args[0] === '--help') { console.log('Usage: gemini [--acp]'); process.exit(0); }
-if (args[0] === '--acp') {
-  let buf = '';
-  process.stdin.setEncoding('utf8');
-  process.stdin.on('data', (chunk) => {
-    buf += chunk;
-    let nl = buf.indexOf('\\n');
-    while (nl >= 0) {
-      const line = buf.slice(0, nl).trim();
-      buf = buf.slice(nl + 1);
-      nl = buf.indexOf('\\n');
-      if (!line) continue;
-      const msg = JSON.parse(line);
-      if (msg.method === 'initialize') {
-        const imageCap = process.env.MOCK_GEMINI_NO_IMAGE === '1' ? false : true;
-        process.stdout.write(JSON.stringify({
-          jsonrpc: '2.0',
-          id: msg.id,
-          result: { protocolVersion: 1, promptCapabilities: { image: imageCap } },
-        }) + '\\n');
-      } else if (msg.method === 'session/new') {
-        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'gem-acp-1' } }) + '\\n');
-      } else if (msg.method === 'session/prompt') {
-        const blocks = Array.isArray(msg.params.prompt) ? msg.params.prompt : [];
-        const imgs = blocks.filter((b) => b.type === 'image' && b.mimeType === 'image/png');
-        fs.appendFileSync(${JSON.stringify(cliAuditFile)}, JSON.stringify({
-          bin: 'gemini',
-          promptImageBlocks: imgs.length,
-          hasNodeOptions: 'NODE_OPTIONS' in process.env,
-        }) + '\\n');
-        const payload = JSON.stringify({
-          pages: [{ pageNo: 1, blocks: [{ type: 'formula', content: 'Equation', latex: '$$E = mc^2$$', bbox: { x: 20, y: 40, w: 40, h: 8 } }] }],
-        });
-        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { text: payload, stopReason: 'end_turn' } }) + '\\n');
-      }
-    }
+if (args[0] === '--version') { console.log('dsh 0.2.1-rc.2-mock'); process.exit(0); }
+if (args[0] === '--help') { console.log('Usage: dsh --profile acp | dsh --profile headless [--json] [task...]'); process.exit(0); }
+let stdin = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (c) => { stdin += c; });
+process.stdin.on('end', () => {
+  fs.appendFileSync(${JSON.stringify(cliAuditFile)}, JSON.stringify({
+    bin: 'dsh',
+    args,
+    hasNodeOptions: 'NODE_OPTIONS' in process.env,
+  }) + '\\n');
+  const payload = JSON.stringify({
+    pages: [{ pageNo: 1, blocks: [{ type: 'formula', content: 'Equation', latex: '$$E = mc^2$$', bbox: { x: 20, y: 40, w: 40, h: 8 } }] }],
   });
-  return;
-}
-process.exit(0);
+  console.log(payload);
+  process.exit(0);
+});
 `,
       );
 
@@ -1030,9 +1007,9 @@ process.stdin.on('end', () => {
         [
           ['agy', 'acp_image', true],
           ['codex', 'codex_exec_image', true],
-          ['gemini', 'acp_image', true],
           ['pi', 'pi_at_file', true],
           ['claude', 'claude_cli', true],
+          ['dsh', 'dsh_headless', true],
         ],
       );
 
@@ -1062,8 +1039,8 @@ process.stdin.on('end', () => {
     it('defaults agy to p1/c3 (batchPages=1, concurrency=3) while allowing env and option overrides', async () => {
       assert.equal(defaultBatchSizeForHarness('agy'), 1);
       assert.equal(defaultConcurrencyForHarness('agy'), 3);
-      assert.equal(defaultBatchSizeForHarness('gemini'), 2);
-      assert.equal(defaultConcurrencyForHarness('gemini'), 2);
+      assert.equal(defaultBatchSizeForHarness('dsh'), 1);
+      assert.equal(defaultConcurrencyForHarness('dsh'), 2);
       assert.equal(defaultBatchSizeForHarness('codex'), 1);
       assert.equal(defaultConcurrencyForHarness('codex'), 2);
       assert.equal(defaultBatchSizeForHarness('pi'), 1);
@@ -1213,40 +1190,44 @@ process.stdin.on('end', () => {
       }
     });
 
-    it('runs gemini --acp with image content block and rejects when promptCapabilities.image is false', async () => {
+    it('runs dsh --profile headless vision cleanly and confirms gemini is removed from host_cli_vision', async () => {
+      const detected = await detectVisionCliHarnesses({ env: buildEnv() });
+      assert.equal(
+        detected.some((h) => (h.id as string) === 'gemini'),
+        false,
+        'gemini must be completely removed from host_cli_vision harnesses',
+      );
+      assert.equal(
+        detected.some((h) => h.id === 'dsh' && h.ready),
+        true,
+        'dsh must be detected as ready when ~/.dsh marker is present',
+      );
+
       const beforeCount = (await readAuditEntries()).length;
       const res = await parsePdfWithHostCliVision(
         { buffer: samplePdf1Page, filename: 'study.pdf', title: 'study' },
         undefined,
-        { env: buildEnv({ FIELDNOTES_VISION_CLI_HARNESS: 'gemini' }) },
+        { env: buildEnv({ FIELDNOTES_VISION_CLI_HARNESS: 'dsh' }) },
       );
       assert.equal(res.ok, true);
       if (res.ok) {
-        assert.equal(res.harnessId, 'gemini');
-        assert.equal(res.protocol, 'acp_image');
+        assert.equal(res.harnessId, 'dsh');
+        assert.equal(res.protocol, 'dsh_headless');
         assert.equal(res.blocks[0]!.kind, 'formula');
         assert.equal(res.blocks[0]!.structuredPayload?.latex, '$$E = mc^2$$');
       }
 
-      const geminiEntry = (await readAuditEntries())
+      const dshEntry = (await readAuditEntries())
         .slice(beforeCount)
-        .find((e) => e.bin === 'gemini');
-      assert.ok(geminiEntry);
-      assert.equal(geminiEntry.promptImageBlocks, 1);
-      assert.equal(geminiEntry.hasNodeOptions, false);
+        .find((e) => e.bin === 'dsh');
+      assert.ok(dshEntry);
+      assert.equal(dshEntry.hasNodeOptions, false);
 
-      await assert.rejects(
-        () =>
-          runGeminiAcpVisionTurn(
-            {
-              systemInstruction: 'sys',
-              userPrompt: 'usr',
-              images: [{ data: TINY_PNG_BASE64, mimeType: 'image/png' }],
-            },
-            { env: buildEnv({ MOCK_GEMINI_NO_IMAGE: '1' }) },
-          ),
-        /promptCapabilities\.image/i,
+      // Legacy FIELDNOTES_VISION_CLI_HARNESS=gemini must NOT resolve to gemini
+      const legacyStatus = await getHostCliVisionStatus(
+        buildEnv({ FIELDNOTES_VISION_CLI_HARNESS: 'gemini' }),
       );
+      assert.notEqual(legacyStatus.selectedHarness as string, 'gemini');
     });
 
     it('runs pi -p --no-session --no-tools @<image_path> and claude CLI vision, cleaning up all temp PNGs', async () => {

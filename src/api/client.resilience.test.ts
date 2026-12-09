@@ -648,35 +648,21 @@ describe('Suite R4 — Stage 03 One-Click KG Build UI & Zero-API-Key Components 
         {
           id: 'pi',
           providerKind: 'pi_cli',
-          displayName: 'Pi Coding CLI',
-          binaryName: 'pi',
+          displayName: 'Local Deploy',
+          binaryName: '',
           binaryPath: null,
           installed: false,
           loggedIn: false,
           ready: false,
           authMode: 'none',
-          statusText: 'Not installed',
-          loginHint: 'pi',
-          eligibleSlots: ['fast_extract', 'deep_reasoning'],
-        },
-        {
-          id: 'gemini',
-          providerKind: 'gemini_cli',
-          displayName: 'Gemini CLI',
-          binaryName: 'gemini',
-          binaryPath: '/usr/local/bin/gemini',
-          installed: true,
-          loggedIn: false,
-          ready: false,
-          authMode: 'none',
-          statusText: 'Installed',
-          loginHint: 'gemini',
+          statusText: 'Configurable',
+          loginHint: 'http://127.0.0.1:8000/v1',
           eligibleSlots: ['fast_extract', 'deep_reasoning'],
         },
         {
           id: 'claude',
           providerKind: 'claude_cli',
-          displayName: 'Claude Code CLI',
+          displayName: 'Claude Code',
           binaryName: 'claude',
           binaryPath: '/usr/local/bin/claude',
           installed: true,
@@ -686,6 +672,21 @@ describe('Suite R4 — Stage 03 One-Click KG Build UI & Zero-API-Key Components 
           versionText: '2.1.0',
           statusText: 'Ready',
           loginHint: 'claude auth login',
+          eligibleSlots: ['fast_extract', 'deep_reasoning'],
+        },
+        {
+          id: 'dsh',
+          providerKind: 'dsh_cli',
+          displayName: 'DeepSeek Harness',
+          binaryName: 'dsh',
+          binaryPath: '/opt/homebrew/bin/dsh',
+          installed: true,
+          loggedIn: true,
+          ready: true,
+          authMode: 'cli_session',
+          versionText: '0.2.1-rc.2',
+          statusText: 'Ready',
+          loginHint: '~/.dsh',
           eligibleSlots: ['fast_extract', 'deep_reasoning'],
         },
       ],
@@ -731,9 +732,15 @@ describe('Suite R4 — Stage 03 One-Click KG Build UI & Zero-API-Key Components 
       ),
     );
     assert.match(setupHtml, /data-testid="host-cli-harnesses-panel"/);
-    for (const id of ['agy', 'codex', 'pi', 'gemini', 'claude']) {
+    for (const id of ['codex', 'agy', 'pi', 'claude', 'dsh']) {
       assert.match(setupHtml, new RegExp(`data-testid="cli-harness-row-${id}"`));
     }
+    assert.doesNotMatch(setupHtml, /data-testid="cli-harness-row-gemini"/);
+    assert.doesNotMatch(setupHtml, /Pi Coding CLI/);
+    assert.match(setupHtml, /data-testid="local-deploy-config-panel"/);
+    assert.match(setupHtml, /http:\/\/127\.0\.0\.1:8000\/v1/);
+    assert.match(setupHtml, /data-testid="local-deploy-test-btn"/);
+    assert.match(setupHtml, /data-testid="local-deploy-timeout-input"/);
     assert.match(setupHtml, /\/usr\/local\/bin\/codex/);
     assert.match(setupHtml, /data-testid="local-parser-status-badge"/);
     assert.match(setupHtml, /PP-StructureV3 Docker/);

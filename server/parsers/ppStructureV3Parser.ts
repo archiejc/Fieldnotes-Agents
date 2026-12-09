@@ -2318,9 +2318,9 @@ function buildEffectiveEnvForHostCliProbe(
   const hasExplicitCliPaths = Boolean(
     cliOpts?.codexPath ||
       cliOpts?.agyPath ||
-      cliOpts?.geminiCliPath ||
       cliOpts?.piPath ||
       cliOpts?.claudePath ||
+      cliOpts?.dshPath ||
       env.FIELDNOTES_VISION_CLI_HARNESS ||
       env.FIELDNOTES_CLI_HARNESS,
   );
@@ -2368,11 +2368,11 @@ async function getCachedHostCliVisionStatus(
     effectiveEnv.FIELDNOTES_HOST_CLI_VISION ?? '',
     effectiveEnv.FIELDNOTES_VISION_BATCH_PAGES ?? '',
     effectiveEnv.FIELDNOTES_VISION_CONCURRENCY ?? '',
-    cliOpts?.agyPath ?? '',
     cliOpts?.codexPath ?? '',
-    cliOpts?.geminiCliPath ?? '',
+    cliOpts?.agyPath ?? '',
     cliOpts?.piPath ?? '',
     cliOpts?.claudePath ?? '',
+    cliOpts?.dshPath ?? '',
   ].join('||');
 
   const now = Date.now();

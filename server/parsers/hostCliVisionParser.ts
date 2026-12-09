@@ -6,7 +6,7 @@ import {
   detectVisionCliHarnesses,
   normalizeHarnessId,
   runClaudeVisionTurn,
-  runGeminiAcpVisionTurn,
+  runDshVisionTurn,
   runPiVisionTurn,
   type CliHarnessOptions,
   type VisionCliHarnessInfo,
@@ -142,7 +142,7 @@ function selectVisionHarness(
       disabled: false,
       pinnedHarness: null,
       selected: null,
-      reason: 'No ready host CLI vision harness (agy/codex/gemini/pi/claude) detected.',
+      reason: 'No ready host CLI vision harness (codex/agy/local/claude/dsh) detected.',
     };
   }
 
@@ -168,8 +168,8 @@ function selectVisionHarness(
  * Default pages-per-batch for each host CLI vision harness.
  * Empirically, `agy` achieves peak throughput (~3.13x) at p1/c3 (1 page per turn × 3 concurrent workers).
  */
-export function defaultBatchSizeForHarness(harnessId: CliHarnessId): number {
-  return harnessId === 'gemini' ? 2 : 1;
+export function defaultBatchSizeForHarness(_harnessId: CliHarnessId): number {
+  return 1;
 }
 
 /**
@@ -205,7 +205,7 @@ async function runWithConcurrency<T, R>(
 }
 
 /**
- * Probes host CLI harnesses (`agy`, `codex`, `gemini`, `pi`, `claude`) and PDF renderers
+ * Probes host CLI harnesses (`codex`, `agy`, local deploy, `claude`, `dsh`) and PDF renderers
  * to determine whether host CLI vision acceleration is ready.
  */
 export async function getHostCliVisionStatus(
@@ -430,23 +430,6 @@ export async function parsePdfWithHostCliVision(
           });
           return res.replyText;
         }
-        case 'gemini': {
-          const res = await runGeminiAcpVisionTurn(
-            {
-              systemInstruction: VISION_EXTRACTION_SYSTEM_INSTRUCTION,
-              userPrompt,
-              images: batch.map((p) => ({
-                data: p.pngBuffer.toString('base64'),
-                mimeType: 'image/png',
-              })),
-              modelId: opts?.modelId,
-              timeoutMs,
-              signal: opts?.signal,
-            },
-            cliOpts,
-          );
-          return res.replyText;
-        }
         case 'pi': {
           const res = await runPiVisionTurn(
             {
@@ -463,6 +446,20 @@ export async function parsePdfWithHostCliVision(
         }
         case 'claude': {
           const res = await runClaudeVisionTurn(
+            {
+              systemInstruction: VISION_EXTRACTION_SYSTEM_INSTRUCTION,
+              userPrompt,
+              imagePaths: batch.map((p) => p.pngPath),
+              modelId: opts?.modelId,
+              timeoutMs,
+              signal: opts?.signal,
+            },
+            cliOpts,
+          );
+          return res.replyText;
+        }
+        case 'dsh': {
+          const res = await runDshVisionTurn(
             {
               systemInstruction: VISION_EXTRACTION_SYSTEM_INSTRUCTION,
               userPrompt,

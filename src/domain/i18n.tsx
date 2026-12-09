@@ -112,6 +112,60 @@ export function getStagesForLocale(locale: AppLocale): ReadonlyArray<StageMeta> 
   return locale === 'en' ? STAGES_EN : STAGES;
 }
 
+export const SIDEKICK_CLI_ORDER = ['codex', 'agy', 'pi', 'claude', 'dsh'] as const;
+export type SidekickCliId = (typeof SIDEKICK_CLI_ORDER)[number];
+
+export function isSupportedSidekickCliId(id: unknown): id is SidekickCliId {
+  return (
+    typeof id === 'string' &&
+    (SIDEKICK_CLI_ORDER as ReadonlyArray<string>).includes(id)
+  );
+}
+
+/**
+ * Productized user-facing labels for the exact 5 Sidekick CLI harnesses.
+ * Never exposes internal `pi` technology name in UI text.
+ */
+export function getCliHarnessDisplayName(
+  id: string,
+  locale: AppLocale,
+): string {
+  switch (id) {
+    case 'codex':
+      return 'Codex';
+    case 'agy':
+      return 'Antigravity';
+    case 'pi':
+      return locale === 'en' ? 'Local Deploy' : '本地部署';
+    case 'claude':
+      return 'Claude Code';
+    case 'dsh':
+      return 'DeepSeek Harness';
+    default:
+      return locale === 'en' ? 'Local Deploy' : '本地部署';
+  }
+}
+
+export function getCliHarnessCompactLabel(
+  id: string,
+  locale: AppLocale,
+): string {
+  switch (id) {
+    case 'codex':
+      return 'Codex';
+    case 'agy':
+      return 'Antigravity';
+    case 'pi':
+      return locale === 'en' ? 'Local Deploy' : '本地部署';
+    case 'claude':
+      return 'Claude Code';
+    case 'dsh':
+      return 'DeepSeek Harness';
+    default:
+      return locale === 'en' ? 'Local Deploy' : '本地部署';
+  }
+}
+
 export const MODALITY_READABLE_EN: Record<SourceModality, string> = {
   document: 'Docs',
   audio: 'Audio',

@@ -97,8 +97,9 @@ export interface CreateAppOptions {
   codexPath?: string;
   agyPath?: string;
   piPath?: string;
-  geminiCliPath?: string;
   claudePath?: string;
+  dshPath?: string;
+  localFetchFn?: typeof fetch;
   scratchDir?: string;
   enableEnvFallback?: boolean;
   enableCliAutoDetect?: boolean;
@@ -384,9 +385,9 @@ export async function createApp(
         codexPath: options.codexPath ?? env.FIELDNOTES_CODEX_PATH?.trim(),
         agyPath: options.agyPath ?? env.FIELDNOTES_AGY_PATH?.trim(),
         piPath: options.piPath ?? env.FIELDNOTES_PI_PATH?.trim(),
-        geminiCliPath:
-          options.geminiCliPath ?? env.FIELDNOTES_GEMINI_CLI_PATH?.trim(),
         claudePath: options.claudePath ?? env.FIELDNOTES_CLAUDE_PATH?.trim(),
+        dshPath: options.dshPath ?? env.FIELDNOTES_DSH_PATH?.trim(),
+        localFetchFn: options.localFetchFn,
         scratchDir,
         env: routerEnv,
       },
@@ -434,8 +435,9 @@ export async function createApp(
       codexPath: options.codexPath ?? env.FIELDNOTES_CODEX_PATH?.trim(),
       agyPath: options.agyPath ?? env.FIELDNOTES_AGY_PATH?.trim(),
       piPath: options.piPath ?? env.FIELDNOTES_PI_PATH?.trim(),
-      geminiCliPath: options.geminiCliPath ?? env.FIELDNOTES_GEMINI_CLI_PATH?.trim(),
       claudePath: options.claudePath ?? env.FIELDNOTES_CLAUDE_PATH?.trim(),
+      dshPath: options.dshPath ?? env.FIELDNOTES_DSH_PATH?.trim(),
+      localFetchFn: options.localFetchFn,
       scratchDir,
       env: routerEnv,
       enableEnvFallback: options.enableEnvFallback,

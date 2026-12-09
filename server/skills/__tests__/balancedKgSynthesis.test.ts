@@ -1036,18 +1036,24 @@ test('4. kg-extractor-resolver 31 local-CLI-safe batches on 243 slices, adaptive
 });
 
 test('5. Stage 03 routing & CLI harness support invokes kg-extractor-resolver rather than curation-scoper or read-only epistemic-auditor', async () => {
-  // 5a. CLI harness detection & labels cover all 5 CLI harness kinds
+  // 5a. CLI harness detection & labels cover all 5 CLI harness kinds (zero gemini_cli)
   for (const kind of [
-    'antigravity_acp',
     'codex_cli',
-    'claude_cli',
-    'gemini_cli',
+    'antigravity_acp',
     'pi_cli',
+    'claude_cli',
+    'dsh_cli',
   ] as const) {
     assert.equal(isCliHarnessProviderKind(kind), true);
     assert.ok(CLI_HARNESS_RUNTIME_LABELS[kind].length > 0);
   }
   assert.equal(isCliHarnessProviderKind('gemini_api'), false);
+  assert.equal(
+    isCliHarnessProviderKind(
+      'gemini_cli' as unknown as Parameters<typeof isCliHarnessProviderKind>[0],
+    ),
+    false,
+  );
 
   // 5b. detectStage03KgBuildIntent recognizes EN & ZH KG build/extract/rebuild/populate requests
   for (const positivePrompt of [

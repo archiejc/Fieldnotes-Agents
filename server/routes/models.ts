@@ -16,6 +16,7 @@ import {
   type ManageableModelRouter,
   type TestProviderConnectionInput,
 } from '../providers/modelRouter';
+import { scrubSecretFromMessage } from '../providers/localDeployConfig';
 import { asyncHandler, HttpRequestError } from './projects';
 
 const VALID_PROVIDER_KINDS: ReadonlySet<ProviderKind> = new Set([
@@ -24,9 +25,9 @@ const VALID_PROVIDER_KINDS: ReadonlySet<ProviderKind> = new Set([
   'openai_compatible',
   'codex_cli',
   'antigravity_acp',
-  'claude_cli',
-  'gemini_cli',
   'pi_cli',
+  'claude_cli',
+  'dsh_cli',
   'local_deterministic',
 ]);
 
@@ -68,6 +69,19 @@ function validateOptionalApiKey(raw: unknown): string | null | undefined {
     );
   }
   return trimmed;
+}
+
+function validateOptionalTimeoutSec(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  const num = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw.trim()) : Number.NaN;
+  if (!Number.isFinite(num) || num < 5 || num > 600) {
+    throw new HttpRequestError(
+      400,
+      'INVALID_TIMEOUT_SEC',
+      'Timeout must be a number between 5 and 600 seconds.',
+    );
+  }
+  return Math.round(num);
 }
 
 function parseAndValidateExtraHeaders(
@@ -259,6 +273,13 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
       const validatedHeaders = isPlainObject(req.body.extraConfig)
         ? parseAndValidateExtraHeaders(req.body.extraConfig.headers)
         : undefined;
+      const validatedTimeoutSec = validateOptionalTimeoutSec(
+        req.body.timeoutSec !== undefined
+          ? req.body.timeoutSec
+          : isPlainObject(req.body.extraConfig)
+            ? req.body.extraConfig.timeoutSec
+            : undefined,
+      );
 
       try {
         const payload: UpsertProviderRequest = {
@@ -278,23 +299,32 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
               : typeof req.body.defaultModel === 'string'
                 ? req.body.defaultModel
                 : undefined,
-          extraConfig: isPlainObject(req.body.extraConfig)
-            ? {
-                project:
-                  typeof req.body.extraConfig.project === 'string'
-                    ? req.body.extraConfig.project
-                    : undefined,
-                location:
-                  typeof req.body.extraConfig.location === 'string'
-                    ? req.body.extraConfig.location
-                    : undefined,
-                credentialsJson:
-                  typeof req.body.extraConfig.credentialsJson === 'string'
-                    ? req.body.extraConfig.credentialsJson
-                    : undefined,
-                headers: validatedHeaders,
-              }
-            : undefined,
+          timeoutSec: validatedTimeoutSec,
+          extraConfig:
+            isPlainObject(req.body.extraConfig) || validatedTimeoutSec !== undefined
+              ? {
+                  ...(isPlainObject(req.body.extraConfig)
+                    ? {
+                        project:
+                          typeof req.body.extraConfig.project === 'string'
+                            ? req.body.extraConfig.project
+                            : undefined,
+                        location:
+                          typeof req.body.extraConfig.location === 'string'
+                            ? req.body.extraConfig.location
+                            : undefined,
+                        credentialsJson:
+                          typeof req.body.extraConfig.credentialsJson === 'string'
+                            ? req.body.extraConfig.credentialsJson
+                            : undefined,
+                        headers: validatedHeaders,
+                      }
+                    : {}),
+                  ...(validatedTimeoutSec !== undefined
+                    ? { timeoutSec: validatedTimeoutSec }
+                    : {}),
+                }
+              : undefined,
           enabled:
             typeof req.body.enabled === 'boolean' ? req.body.enabled : undefined,
           bindSlots: isPlainObject(req.body.bindSlots)
@@ -420,6 +450,13 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
       const validatedTestHeaders = isPlainObject(req.body.extraConfig)
         ? parseAndValidateExtraHeaders(req.body.extraConfig.headers)
         : undefined;
+      const validatedTestTimeoutSec = validateOptionalTimeoutSec(
+        req.body.timeoutSec !== undefined
+          ? req.body.timeoutSec
+          : isPlainObject(req.body.extraConfig)
+            ? req.body.extraConfig.timeoutSec
+            : undefined,
+      );
 
       const startMs = Date.now();
       try {
@@ -446,33 +483,47 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
             typeof req.body.slot === 'string'
               ? (req.body.slot as TaskModelSlot)
               : undefined,
-          extraConfig: isPlainObject(req.body.extraConfig)
-            ? {
-                project:
-                  typeof req.body.extraConfig.project === 'string'
-                    ? req.body.extraConfig.project
-                    : undefined,
-                location:
-                  typeof req.body.extraConfig.location === 'string'
-                    ? req.body.extraConfig.location
-                    : undefined,
-                credentialsJson:
-                  typeof req.body.extraConfig.credentialsJson === 'string'
-                    ? req.body.extraConfig.credentialsJson
-                    : undefined,
-                headers: validatedTestHeaders,
-              }
-            : undefined,
+          timeoutSec: validatedTestTimeoutSec,
+          extraConfig:
+            isPlainObject(req.body.extraConfig) || validatedTestTimeoutSec !== undefined
+              ? {
+                  ...(isPlainObject(req.body.extraConfig)
+                    ? {
+                        project:
+                          typeof req.body.extraConfig.project === 'string'
+                            ? req.body.extraConfig.project
+                            : undefined,
+                        location:
+                          typeof req.body.extraConfig.location === 'string'
+                            ? req.body.extraConfig.location
+                            : undefined,
+                        credentialsJson:
+                          typeof req.body.extraConfig.credentialsJson === 'string'
+                            ? req.body.extraConfig.credentialsJson
+                            : undefined,
+                        headers: validatedTestHeaders,
+                      }
+                    : {}),
+                  ...(validatedTestTimeoutSec !== undefined
+                    ? { timeoutSec: validatedTestTimeoutSec }
+                    : {}),
+                }
+              : undefined,
         };
 
         const result = await modelRouter.testProviderConnection(input);
         res.status(200).json(result);
       } catch (err: unknown) {
+        const rawErrMsg = scrubSecretFromMessage(
+          err instanceof Error ? err.message : '',
+          validatedTestApiKey,
+        );
         const fallback: TestProviderResponse = {
           ok: false,
           latencyMs: Math.max(1, Date.now() - startMs),
+          errorKind: 'unknown',
           message: scrubSafeErrorMessage(
-            err instanceof Error ? err.message : undefined,
+            rawErrMsg,
             'Provider connectivity test failed.',
           ),
         };

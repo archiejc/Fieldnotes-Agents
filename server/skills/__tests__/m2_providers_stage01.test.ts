@@ -1464,8 +1464,8 @@ process.exit(2);
       codexPath: path.join(SUITE_SCRATCH_ROOT, 'missing-codex'),
       agyPath: path.join(SUITE_SCRATCH_ROOT, 'missing-agy'),
       piPath: path.join(SUITE_SCRATCH_ROOT, 'missing-pi'),
-      geminiCliPath: path.join(SUITE_SCRATCH_ROOT, 'missing-gemini'),
       claudePath: path.join(SUITE_SCRATCH_ROOT, 'missing-claude'),
+      dshPath: path.join(SUITE_SCRATCH_ROOT, 'missing-dsh'),
       scratchDir: path.join(SUITE_SCRATCH_ROOT, 'sk1_offline_scratch'),
       enableEnvFallback: false,
       enableCliAutoDetect: false,
@@ -2601,7 +2601,7 @@ process.exit(0);
             selectedHarness: 'agy',
             protocol: 'acp_image_block',
             rasterizerBackend: 'pdftoppm',
-            availableHarnesses: ['agy', 'codex', 'gemini', 'pi'],
+            availableHarnesses: ['agy', 'codex', 'pi', 'dsh'],
             statusText: 'ready',
           },
           builtin: {

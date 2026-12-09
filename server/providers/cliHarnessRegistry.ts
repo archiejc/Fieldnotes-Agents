@@ -22,21 +22,31 @@ import {
   getCodexCliStatus,
 } from './codexCliProvider';
 import { extractJsonPayload } from './crypto';
+import {
+  DEFAULT_LOCAL_DEPLOY_BASE_URL,
+  DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC,
+  normalizeLocalBaseUrl,
+  normalizeLocalTimeoutSec,
+  probeLocalDeployEndpoint,
+  readLocalDeployAutoConfig,
+  resolveAndProbeLocalDeploy,
+  type ResolvedLocalDeployProbe,
+} from './localDeployConfig';
 
 export const ALL_CLI_HARNESS_IDS: ReadonlyArray<CliHarnessId> = [
-  'agy',
   'codex',
+  'agy',
   'pi',
-  'gemini',
   'claude',
+  'dsh',
 ];
 
 export const CLI_PROVIDER_KINDS: ReadonlyArray<CliHarnessProviderKind> = [
-  'antigravity_acp',
   'codex_cli',
+  'antigravity_acp',
   'pi_cli',
-  'gemini_cli',
   'claude_cli',
+  'dsh_cli',
 ];
 
 export const CLI_ELIGIBLE_SLOTS: ReadonlyArray<TaskModelSlot> = [
@@ -51,19 +61,19 @@ export const MAX_CLI_STDOUT_BYTES = 4 * 1024 * 1024; // 4 MB
 export const MAX_CLI_STDERR_BYTES = 1 * 1024 * 1024; // 1 MB
 
 const HARNESS_TO_PROVIDER_KIND: Record<CliHarnessId, CliHarnessProviderKind> = {
-  agy: 'antigravity_acp',
   codex: 'codex_cli',
+  agy: 'antigravity_acp',
   pi: 'pi_cli',
-  gemini: 'gemini_cli',
   claude: 'claude_cli',
+  dsh: 'dsh_cli',
 };
 
 const PROVIDER_KIND_TO_HARNESS: Record<CliHarnessProviderKind, CliHarnessId> = {
-  antigravity_acp: 'agy',
   codex_cli: 'codex',
+  antigravity_acp: 'agy',
   pi_cli: 'pi',
-  gemini_cli: 'gemini',
   claude_cli: 'claude',
+  dsh_cli: 'dsh',
 };
 
 const HARNESS_META: Record<
@@ -75,40 +85,40 @@ const HARNESS_META: Record<
     defaultModels: string[];
   }
 > = {
-  agy: {
-    displayName: 'Google Antigravity CLI (ACP)',
-    binaryName: 'agy',
-    loginHint:
-      'Install the official Google Antigravity CLI (`agy`) and run `agy acp --login` locally to connect via Agent Client Protocol without extracting OAuth tokens.',
-    defaultModels: ['default', 'gemini-3.5-pro', 'gemini-3.5-flash'],
-  },
   codex: {
-    displayName: 'OpenAI Codex CLI',
+    displayName: 'Codex',
     binaryName: 'codex',
     loginHint:
       'Run `codex login` in your local terminal to reuse your ChatGPT Plus/Pro subscription for text reasoning slots.',
     defaultModels: ['default', 'gpt-5-codex', 'o4-mini'],
   },
-  pi: {
-    displayName: 'Pi Coding Agent CLI',
-    binaryName: 'pi',
+  agy: {
+    displayName: 'Antigravity',
+    binaryName: 'agy',
     loginHint:
-      'Install Pi CLI (`pi`) and authenticate locally in your terminal (`pi`).',
+      'Install the official Google Antigravity CLI (`agy`) and run `agy acp --login` locally to connect via Agent Client Protocol without extracting OAuth tokens.',
+    defaultModels: ['default', 'gemini-3.5-pro', 'gemini-3.5-flash'],
+  },
+  pi: {
+    displayName: 'Local Deploy',
+    binaryName: 'local',
+    loginHint:
+      'Configure a local OpenAI-compatible inference Base URL (Kapitsa :18012 / vLLM-MLX :8000 / Ollama :11434 / LM Studio :1234). API Key is optional.',
     defaultModels: ['default'],
   },
-  gemini: {
-    displayName: 'Google Gemini CLI',
-    binaryName: 'gemini',
-    loginHint:
-      'Install official Google Gemini CLI (`gemini`) and sign in interactively in your local terminal.',
-    defaultModels: ['default', 'gemini-2.5-pro', 'gemini-2.5-flash'],
-  },
   claude: {
-    displayName: 'Anthropic Claude Code CLI',
+    displayName: 'Claude Code',
     binaryName: 'claude',
     loginHint:
       'Install Claude Code (`claude`) and run `claude auth login` in your local terminal.',
     defaultModels: ['default', 'sonnet', 'opus'],
+  },
+  dsh: {
+    displayName: 'DeepSeek Harness',
+    binaryName: 'dsh',
+    loginHint:
+      'Install DeepSeek Harness (`dsh`) and sign in locally (~/.dsh) to reuse your host session with zero extra paid API keys.',
+    defaultModels: ['default', 'deepseek-chat', 'deepseek-reasoner'],
   },
 };
 
@@ -138,15 +148,25 @@ export function normalizeHarnessId(
   if (isCliProviderKind(cleaned)) {
     return PROVIDER_KIND_TO_HARNESS[cleaned];
   }
+  if (cleaned === 'local' || cleaned === 'local_deploy') {
+    return 'pi';
+  }
+  if (cleaned === 'deepseek_harness' || cleaned === 'deepseek-harness') {
+    return 'dsh';
+  }
   return null;
 }
 
 export interface CliHarnessOptions {
-  agyPath?: string;
   codexPath?: string;
+  agyPath?: string;
   piPath?: string;
-  geminiCliPath?: string;
   claudePath?: string;
+  dshPath?: string;
+  localBaseUrl?: string | null;
+  localApiKey?: string | null;
+  localFetchFn?: typeof fetch;
+  precomputedLocalDeploy?: ResolvedLocalDeployProbe;
   scratchDir?: string;
   probeTimeoutMs?: number;
   execTimeoutMs?: number;
@@ -466,20 +486,16 @@ function resolveBinarySpecForHarness(
 ): string {
   const envSource = options?.env ?? process.env;
   switch (id) {
-    case 'agy':
-      return options?.agyPath?.trim() || envSource.FIELDNOTES_AGY_PATH?.trim() || 'agy';
     case 'codex':
       return options?.codexPath?.trim() || envSource.FIELDNOTES_CODEX_PATH?.trim() || 'codex';
+    case 'agy':
+      return options?.agyPath?.trim() || envSource.FIELDNOTES_AGY_PATH?.trim() || 'agy';
     case 'pi':
       return options?.piPath?.trim() || envSource.FIELDNOTES_PI_PATH?.trim() || 'pi';
-    case 'gemini':
-      return (
-        options?.geminiCliPath?.trim() ||
-        envSource.FIELDNOTES_GEMINI_CLI_PATH?.trim() ||
-        'gemini'
-      );
     case 'claude':
       return options?.claudePath?.trim() || envSource.FIELDNOTES_CLAUDE_PATH?.trim() || 'claude';
+    case 'dsh':
+      return options?.dshPath?.trim() || envSource.FIELDNOTES_DSH_PATH?.trim() || 'dsh';
   }
 }
 
@@ -752,20 +768,149 @@ async function probeClaudeCli(options?: CliHarnessOptions): Promise<CliHarnessSt
   };
 }
 
-async function probeVersionAndHelpCli(
-  id: 'gemini' | 'pi',
+/**
+ * Detects whether host `~/.dsh` config / login state exists via `statSync`/`readdirSync` ONLY.
+ * SECURITY INVARIANT: NEVER opens, reads, parses, or logs `.credentials.yaml` or any secret file.
+ */
+export function detectDshConfigPresence(
+  env?: NodeJS.ProcessEnv | Record<string, string | undefined>,
+): { dshDirExists: boolean; hasLoginState: boolean; dshDir: string } {
+  const source = env ?? process.env;
+  const homeDir = source.HOME?.trim() || os.homedir();
+  const dshDir = source.DSH_HOME?.trim()
+    ? path.resolve(source.DSH_HOME.trim())
+    : path.join(homeDir, '.dsh');
+
+  try {
+    const dirStat = fsSync.statSync(dshDir);
+    if (!dirStat.isDirectory()) {
+      return { dshDirExists: false, hasLoginState: false, dshDir };
+    }
+  } catch {
+    return { dshDirExists: false, hasLoginState: false, dshDir };
+  }
+
+  let hasLoginState = false;
+  const loginIndicators = [
+    '.credentials.yaml',
+    '.credentials.yml',
+    'credentials.yaml',
+    'credentials.json',
+    'profiles',
+    'llm-deepseek',
+    'config.yaml',
+    'config.yml',
+    'config.json',
+  ];
+
+  for (const name of loginIndicators) {
+    try {
+      const st = fsSync.statSync(path.join(dshDir, name));
+      if (st.isDirectory() || (st.isFile() && st.size > 0)) {
+        hasLoginState = true;
+        break;
+      }
+    } catch {
+      // continue
+    }
+  }
+
+  if (!hasLoginState) {
+    try {
+      const entries = fsSync.readdirSync(dshDir);
+      hasLoginState = entries.some((entry) => !entry.startsWith('.DS_Store'));
+    } catch {
+      // ignore
+    }
+  }
+
+  return { dshDirExists: true, hasLoginState, dshDir };
+}
+
+async function probeLocalDeployCli(
   options?: CliHarnessOptions,
 ): Promise<CliHarnessStatus> {
-  const meta = HARNESS_META[id];
-  const providerKind = HARNESS_TO_PROVIDER_KIND[id];
-  const binSpec = resolveBinarySpecForHarness(id, options);
+  const meta = HARNESS_META.pi;
+  const binSpec = resolveBinarySpecForHarness('pi', options);
   const binaryPath = resolveExecutableInPath(binSpec, options?.env);
   const probeTimeoutMs = options?.probeTimeoutMs ?? DEFAULT_CLI_PROBE_TIMEOUT_MS;
 
-  if (!binaryPath) {
+  const autoConfig = readLocalDeployAutoConfig(options?.env);
+  const explicitBaseUrl = normalizeLocalBaseUrl(options?.localBaseUrl);
+  const shouldProbeHttp = Boolean(explicitBaseUrl || autoConfig.baseUrl || options?.localFetchFn);
+
+  let httpProbe: Awaited<ReturnType<typeof resolveAndProbeLocalDeploy>> | null =
+    options?.precomputedLocalDeploy ?? null;
+  if (!httpProbe && shouldProbeHttp) {
+    httpProbe = await resolveAndProbeLocalDeploy({
+      env: options?.env,
+      overrideBaseUrl: explicitBaseUrl,
+      apiKey: options?.localApiKey,
+      timeoutMs: Math.min(probeTimeoutMs, 1_500),
+      fetchFn: options?.localFetchFn,
+    });
+  }
+
+  // If live local OpenAI-compatible or Kapitsa /health endpoint is healthy, report ready immediately
+  if (httpProbe?.healthy) {
+    const svcLabel = httpProbe.serviceName || 'Local Service';
     return {
-      id,
-      providerKind,
+      id: 'pi',
+      providerKind: 'pi_cli',
+      displayName: meta.displayName,
+      binaryName: meta.binaryName,
+      binaryPath,
+      installed: true,
+      loggedIn: true,
+      ready: true,
+      authMode:
+        httpProbe.probeKind === 'health_endpoint' ? 'local_health' : 'local_openai',
+      statusText: `${svcLabel} ready (${httpProbe.baseUrl}).`,
+      loginHint: meta.loginHint,
+      eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
+      baseUrl: httpProbe.baseUrl,
+      availableModels: httpProbe.availableModels,
+      hasApiKey: Boolean(options?.localApiKey?.trim()),
+    };
+  }
+
+  // Otherwise check if underlying local CLI binary is installed & ready (CLI-only fallback)
+  if (!binaryPath) {
+    const effectiveBase =
+      httpProbe?.baseUrl ?? autoConfig.baseUrl ?? DEFAULT_LOCAL_DEPLOY_BASE_URL;
+    return {
+      id: 'pi',
+      providerKind: 'pi_cli',
+      displayName: meta.displayName,
+      binaryName: meta.binaryName,
+      binaryPath: null,
+      installed: Boolean(explicitBaseUrl || autoConfig.found),
+      loggedIn: false,
+      ready: false,
+      authMode: 'none',
+      statusText:
+        httpProbe?.statusText ||
+        `Local deployment service not reachable (${effectiveBase}).`,
+      loginHint: meta.loginHint,
+      eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
+      baseUrl: effectiveBase,
+      availableModels: httpProbe?.availableModels ?? autoConfig.configuredModels,
+      hasApiKey: Boolean(options?.localApiKey?.trim()),
+    };
+  }
+
+  const versionProbe = await runSafeCliCommand({
+    executablePath: binaryPath,
+    args: ['--version'],
+    timeoutMs: probeTimeoutMs,
+    killGraceMs: options?.killGraceMs,
+    env: options?.env,
+  });
+
+  if (versionProbe.errnoCode === 'ENOENT' || versionProbe.errnoCode === 'EACCES') {
+    return {
+      id: 'pi',
+      providerKind: 'pi_cli',
       displayName: meta.displayName,
       binaryName: meta.binaryName,
       binaryPath: null,
@@ -773,7 +918,98 @@ async function probeVersionAndHelpCli(
       loggedIn: false,
       ready: false,
       authMode: 'none',
-      statusText: `${meta.displayName} binary not found (${binSpec}).`,
+      statusText: 'Local deployment CLI binary not executable.',
+      loginHint: meta.loginHint,
+      eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
+      baseUrl: httpProbe?.baseUrl ?? autoConfig.baseUrl,
+      availableModels: httpProbe?.availableModels ?? autoConfig.configuredModels,
+    };
+  }
+
+  const versionText = `${versionProbe.stdout}\n${versionProbe.stderr}`
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find(Boolean);
+
+  const helpProbe = await runSafeCliCommand({
+    executablePath: binaryPath,
+    args: ['--help'],
+    timeoutMs: probeTimeoutMs,
+    killGraceMs: options?.killGraceMs,
+    env: options?.env,
+  });
+
+  const combined = `${versionProbe.stdout}\n${versionProbe.stderr}\n${helpProbe.stdout}\n${helpProbe.stderr}`.trim();
+  const failedBoth = !versionProbe.ok && !helpProbe.ok;
+  const explicitlyUnauthenticated =
+    failedBoth ||
+    (!helpProbe.ok && combined.length > 0) ||
+    EXPLICIT_UNAUTHENTICATED_RE.test(combined);
+
+  if (explicitlyUnauthenticated) {
+    return {
+      id: 'pi',
+      providerKind: 'pi_cli',
+      displayName: meta.displayName,
+      binaryName: meta.binaryName,
+      binaryPath,
+      installed: true,
+      loggedIn: false,
+      ready: false,
+      authMode: 'none',
+      ...(versionText ? { versionText } : {}),
+      statusText:
+        `${helpProbe.stdout}\n${helpProbe.stderr}`.trim() ||
+        'Local deployment runtime installed, but not authenticated.',
+      loginHint: meta.loginHint,
+      eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
+      baseUrl: httpProbe?.baseUrl ?? autoConfig.baseUrl,
+      availableModels: httpProbe?.availableModels ?? autoConfig.configuredModels,
+    };
+  }
+
+  return {
+    id: 'pi',
+    providerKind: 'pi_cli',
+    displayName: meta.displayName,
+    binaryName: meta.binaryName,
+    binaryPath,
+    installed: true,
+    loggedIn: true,
+    ready: true,
+    authMode: 'pi_cli',
+    ...(versionText ? { versionText } : {}),
+    statusText: autoConfig.serviceName
+      ? `${autoConfig.serviceName} local runtime ready.`
+      : 'Local deployment runtime ready.',
+    loginHint: meta.loginHint,
+    eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
+    baseUrl: httpProbe?.baseUrl ?? autoConfig.baseUrl,
+    availableModels: httpProbe?.availableModels ?? autoConfig.configuredModels,
+  };
+}
+
+async function probeDshCli(
+  options?: CliHarnessOptions,
+): Promise<CliHarnessStatus> {
+  const meta = HARNESS_META.dsh;
+  const binSpec = resolveBinarySpecForHarness('dsh', options);
+  const binaryPath = resolveExecutableInPath(binSpec, options?.env);
+  const probeTimeoutMs = options?.probeTimeoutMs ?? DEFAULT_CLI_PROBE_TIMEOUT_MS;
+  const dshConfig = detectDshConfigPresence(options?.env);
+
+  if (!binaryPath) {
+    return {
+      id: 'dsh',
+      providerKind: 'dsh_cli',
+      displayName: meta.displayName,
+      binaryName: meta.binaryName,
+      binaryPath: null,
+      installed: false,
+      loggedIn: false,
+      ready: false,
+      authMode: 'none',
+      statusText: `DeepSeek Harness binary not found (${binSpec}).`,
       loginHint: meta.loginHint,
       eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
     };
@@ -789,8 +1025,8 @@ async function probeVersionAndHelpCli(
 
   if (versionProbe.errnoCode === 'ENOENT' || versionProbe.errnoCode === 'EACCES') {
     return {
-      id,
-      providerKind,
+      id: 'dsh',
+      providerKind: 'dsh_cli',
       displayName: meta.displayName,
       binaryName: meta.binaryName,
       binaryPath: null,
@@ -798,7 +1034,7 @@ async function probeVersionAndHelpCli(
       loggedIn: false,
       ready: false,
       authMode: 'none',
-      statusText: `${meta.displayName} binary not executable (${binSpec}).`,
+      statusText: `DeepSeek Harness binary not executable (${binSpec}).`,
       loginHint: meta.loginHint,
       eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
     };
@@ -826,8 +1062,8 @@ async function probeVersionAndHelpCli(
 
   if (explicitlyUnauthenticated) {
     return {
-      id,
-      providerKind,
+      id: 'dsh',
+      providerKind: 'dsh_cli',
       displayName: meta.displayName,
       binaryName: meta.binaryName,
       binaryPath,
@@ -838,26 +1074,31 @@ async function probeVersionAndHelpCli(
       ...(versionText ? { versionText } : {}),
       statusText:
         `${helpProbe.stdout}\n${helpProbe.stderr}`.trim() ||
-        `${meta.displayName} installed, but not authenticated.`,
+        'DeepSeek Harness installed, but no active login session detected.',
       loginHint: meta.loginHint,
       eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
     };
   }
 
+  const loggedIn = dshConfig.hasLoginState || helpProbe.ok;
   return {
-    id,
-    providerKind,
+    id: 'dsh',
+    providerKind: 'dsh_cli',
     displayName: meta.displayName,
     binaryName: meta.binaryName,
     binaryPath,
     installed: true,
-    loggedIn: true,
-    ready: true,
-    authMode: providerKind,
+    loggedIn,
+    ready: loggedIn,
+    authMode: dshConfig.hasLoginState ? 'dsh_session' : 'dsh_cli',
     ...(versionText ? { versionText } : {}),
-    statusText: versionText
-      ? `${meta.displayName} ready (${versionText}).`
-      : `${meta.displayName} ready.`,
+    statusText: dshConfig.hasLoginState
+      ? versionText
+        ? `DeepSeek Harness ready (${versionText} · ~/.dsh session detected).`
+        : 'DeepSeek Harness ready (~/.dsh session detected).'
+      : versionText
+        ? `DeepSeek Harness ready (${versionText}).`
+        : 'DeepSeek Harness ready.',
     loginHint: meta.loginHint,
     eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
   };
@@ -871,17 +1112,6 @@ export async function detectCliHarness(
   },
 ): Promise<CliHarnessStatus> {
   switch (id) {
-    case 'agy': {
-      const agyStatus =
-        options?.precomputedAgyStatus ??
-        (await getAntigravityAcpStatus({
-          agyPath: options?.agyPath,
-          scratchDir: options?.scratchDir,
-          statusTimeoutMs: options?.probeTimeoutMs,
-          env: options?.env as NodeJS.ProcessEnv | undefined,
-        }));
-      return toAgyHarnessStatus(agyStatus, options);
-    }
     case 'codex': {
       const codexStatus =
         options?.precomputedCodexStatus ??
@@ -893,12 +1123,23 @@ export async function detectCliHarness(
         }));
       return toCodexHarnessStatus(codexStatus, options);
     }
+    case 'agy': {
+      const agyStatus =
+        options?.precomputedAgyStatus ??
+        (await getAntigravityAcpStatus({
+          agyPath: options?.agyPath,
+          scratchDir: options?.scratchDir,
+          statusTimeoutMs: options?.probeTimeoutMs,
+          env: options?.env as NodeJS.ProcessEnv | undefined,
+        }));
+      return toAgyHarnessStatus(agyStatus, options);
+    }
     case 'pi':
-      return probeVersionAndHelpCli('pi', options);
-    case 'gemini':
-      return probeVersionAndHelpCli('gemini', options);
+      return probeLocalDeployCli(options);
     case 'claude':
       return probeClaudeCli(options);
+    case 'dsh':
+      return probeDshCli(options);
   }
 }
 
@@ -965,7 +1206,7 @@ export interface GenericCliAgentTurnResult {
 function normalizeCliRequestedModel(modelId?: string | null): string {
   const clean = (modelId ?? '').trim();
   if (!clean) return '';
-  if (/^(?:default|auto|(?:agy|codex|pi|gemini|claude)-default)$/i.test(clean)) {
+  if (/^(?:default|auto|(?:agy|codex|pi|claude|dsh|local)-default)$/i.test(clean)) {
     return '';
   }
   return clean;
@@ -978,9 +1219,88 @@ function isUnsupportedModelFailure(detail: string): boolean {
 }
 
 /**
+ * Extracts final assistant text from `dsh --profile headless` stdout, supporting
+ * both plain final text and `--json` NDJSON event streams seamlessly.
+ */
+export function parseDshHeadlessOutput(rawStdout: string): string {
+  const trimmed = (rawStdout ?? '').trim();
+  if (!trimmed) return '';
+
+  const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length === 0) return '';
+
+  // Single JSON object or plain text that is NOT an NDJSON event stream -> return verbatim
+  const parsedEvents: Array<Record<string, unknown>> = [];
+  let looksLikeEventStream = false;
+  for (const line of lines) {
+    if (!line.startsWith('{') || !line.endsWith('}')) {
+      return trimmed;
+    }
+    try {
+      const obj = JSON.parse(line) as unknown;
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+        return trimmed;
+      }
+      const rec = obj as Record<string, unknown>;
+      if (
+        typeof rec.type === 'string' ||
+        typeof rec.event === 'string' ||
+        typeof rec.role === 'string'
+      ) {
+        looksLikeEventStream = true;
+      }
+      parsedEvents.push(rec);
+    } catch {
+      return trimmed;
+    }
+  }
+
+  if (!looksLikeEventStream || parsedEvents.length === 0) {
+    return trimmed;
+  }
+
+  let finalText = '';
+  const deltas: string[] = [];
+  for (const ev of parsedEvents) {
+    const kind = String(ev.type ?? ev.event ?? '').toLowerCase();
+    const textCandidate =
+      typeof ev.text === 'string'
+        ? ev.text
+        : typeof ev.delta === 'string'
+          ? ev.delta
+          : typeof ev.content === 'string'
+            ? ev.content
+            : typeof ev.output === 'string'
+              ? ev.output
+              : typeof ev.result === 'string'
+                ? ev.result
+                : ev.message &&
+                    typeof ev.message === 'object' &&
+                    typeof (ev.message as Record<string, unknown>).content === 'string'
+                  ? ((ev.message as Record<string, unknown>).content as string)
+                  : '';
+    if (!textCandidate) continue;
+    if (
+      kind.includes('final') ||
+      kind.includes('result') ||
+      kind.includes('done') ||
+      kind.includes('complete') ||
+      kind === 'assistant_message' ||
+      ev.role === 'assistant'
+    ) {
+      finalText = textCandidate;
+    } else if (kind.includes('delta') || kind.includes('chunk') || kind.includes('text')) {
+      deltas.push(textCandidate);
+    }
+  }
+
+  return (finalText || deltas.join('') || trimmed).trim();
+}
+
+/**
  * Unified adapter capable of executing structured JSON generation, autonomous agent turns,
- * and connectivity probes against `claude` (`claude_cli`), `gemini` (`gemini_cli`),
- * `pi` (`pi_cli`), as well as `agy` (`antigravity_acp`) and `codex` (`codex_cli`).
+ * and connectivity probes against `codex` (`codex_cli`), `agy` (`antigravity_acp`),
+ * Local Deploy (`pi_cli`), `claude` (`claude_cli`), and `dsh` (`dsh_cli`).
  */
 export class GenericCliHarnessAdapter {
   public readonly harnessId: CliHarnessId;
@@ -1027,17 +1347,17 @@ export class GenericCliHarnessAdapter {
           ...(omitOutputFormat ? [] : ['--output-format', 'text']),
           ...(cleanModel ? ['--model', cleanModel] : []),
         ];
-      case 'gemini':
-        return [
-          '-p',
-          '',
-          ...(omitOutputFormat ? [] : ['--output-format', 'text']),
-          ...(cleanModel ? ['-m', cleanModel] : []),
-        ];
       case 'pi':
         return [
           '-p',
           ...(cleanModel ? ['--model', cleanModel] : []),
+        ];
+      case 'dsh':
+        return [
+          '--profile',
+          'headless',
+          ...(cleanModel ? ['--model', cleanModel] : []),
+          '-',
         ];
       default:
         return [];
@@ -1099,7 +1419,9 @@ export class GenericCliHarnessAdapter {
         );
       }
 
-      return res.stdout.trim();
+      return this.harnessId === 'dsh'
+        ? parseDshHeadlessOutput(res.stdout)
+        : res.stdout.trim();
     };
 
     try {
@@ -1115,7 +1437,7 @@ export class GenericCliHarnessAdapter {
       }
 
       if (
-        (this.harnessId === 'gemini' || this.harnessId === 'claude') &&
+        this.harnessId === 'claude' &&
         /output-format|unknown option/i.test(msg)
       ) {
         return invokeOnce('', true);
@@ -1240,6 +1562,10 @@ export class GenericCliHarnessAdapter {
   async testConnection(opts?: {
     modelId?: string | null;
     slot?: TaskModelSlot;
+    baseUrl?: string | null;
+    apiKey?: string | null;
+    timeoutSec?: number | null;
+    timeoutMs?: number | null;
   }): Promise<TestProviderResponse> {
     const started = Date.now();
     const meta = HARNESS_META[this.harnessId];
@@ -1272,6 +1598,105 @@ export class GenericCliHarnessAdapter {
       return adapter.testConnection({ slot: opts?.slot });
     }
 
+    if (this.harnessId === 'pi') {
+      const rawRequestedBase =
+        typeof opts?.baseUrl === 'string'
+          ? opts.baseUrl.trim()
+          : typeof this.options.localBaseUrl === 'string'
+            ? this.options.localBaseUrl.trim()
+            : '';
+
+      if (rawRequestedBase && !normalizeLocalBaseUrl(rawRequestedBase)) {
+        return {
+          ok: false,
+          latencyMs: Math.max(1, Date.now() - started),
+          errorKind: 'invalid_url',
+          message:
+            'Invalid Base URL (expected http:// or https://, e.g. http://127.0.0.1:8000/v1).',
+        };
+      }
+
+      const explicitBase = normalizeLocalBaseUrl(rawRequestedBase || null);
+      const autoConfig = readLocalDeployAutoConfig(this.options.env);
+      const effectiveTimeoutSec = normalizeLocalTimeoutSec(
+        opts?.timeoutSec,
+        DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC,
+      );
+      const effectiveTimeoutMs =
+        typeof opts?.timeoutMs === 'number' && opts.timeoutMs > 0
+          ? opts.timeoutMs
+          : opts?.timeoutSec !== undefined && opts?.timeoutSec !== null
+            ? effectiveTimeoutSec * 1000
+            : (this.options.probeTimeoutMs ?? effectiveTimeoutSec * 1000);
+      const effectiveApiKey =
+        opts?.apiKey !== undefined ? opts.apiKey : this.options.localApiKey;
+
+      const targetUrl =
+        explicitBase ??
+        autoConfig.baseUrl ??
+        (this.options.piPath ? null : DEFAULT_LOCAL_DEPLOY_BASE_URL);
+
+      if (targetUrl) {
+        const probe = await probeLocalDeployEndpoint({
+          baseUrl: targetUrl,
+          apiKey: effectiveApiKey,
+          configuredModels:
+            targetUrl === autoConfig.baseUrl ? autoConfig.configuredModels : [],
+          timeoutMs: effectiveTimeoutMs,
+          fetchFn: this.options.localFetchFn,
+        });
+        if (probe.ok) {
+          return {
+            ok: true,
+            latencyMs: probe.latencyMs,
+            message: probe.statusText,
+            httpStatus: probe.httpStatus,
+            timeoutSec: effectiveTimeoutSec,
+            detectedModels:
+              probe.detectedModels.length > 0
+                ? probe.detectedModels
+                : [...meta.defaultModels],
+          };
+        }
+        // Surface exact structured probe diagnostics when an HTTP endpoint was targeted
+        if (explicitBase || !this.options.piPath) {
+          return {
+            ok: false,
+            latencyMs: probe.latencyMs,
+            message: probe.statusText,
+            errorKind: probe.errorKind ?? 'network_unreachable',
+            ...(probe.httpStatus !== undefined ? { httpStatus: probe.httpStatus } : {}),
+            ...(probe.timeoutSec !== undefined
+              ? { timeoutSec: probe.timeoutSec }
+              : { timeoutSec: effectiveTimeoutSec }),
+            ...(probe.detectedModels.length > 0
+              ? { detectedModels: probe.detectedModels }
+              : {}),
+          };
+        }
+      } else if (this.options.localFetchFn) {
+        const resolved = await resolveAndProbeLocalDeploy({
+          env: this.options.env,
+          overrideModel: opts?.modelId,
+          apiKey: effectiveApiKey,
+          timeoutMs: effectiveTimeoutMs,
+          fetchFn: this.options.localFetchFn,
+        });
+        if (resolved.healthy) {
+          return {
+            ok: true,
+            latencyMs: Math.max(1, Date.now() - started),
+            message: resolved.statusText,
+            timeoutSec: effectiveTimeoutSec,
+            detectedModels:
+              resolved.availableModels.length > 0
+                ? resolved.availableModels
+                : [...meta.defaultModels],
+          };
+        }
+      }
+    }
+
     const status = await this.getStatus();
     const latencyMs = Math.max(1, Date.now() - started);
 
@@ -1295,7 +1720,10 @@ export class GenericCliHarnessAdapter {
       ok: true,
       latencyMs,
       message: `${meta.displayName} ready (${status.authMode}): ${status.statusText}`,
-      detectedModels: [...meta.defaultModels],
+      detectedModels:
+        status.availableModels && status.availableModels.length > 0
+          ? [...status.availableModels]
+          : [...meta.defaultModels],
     };
   }
 }
@@ -1306,22 +1734,23 @@ export type VisionCliProtocol =
   | 'acp_image'
   | 'codex_exec_image'
   | 'pi_at_file'
-  | 'claude_cli';
+  | 'claude_cli'
+  | 'dsh_headless';
 
 export const VISION_CLI_HARNESS_PRIORITY: ReadonlyArray<CliHarnessId> = [
   'agy',
   'codex',
-  'gemini',
   'pi',
   'claude',
+  'dsh',
 ];
 
 const HARNESS_VISION_PROTOCOL: Record<CliHarnessId, VisionCliProtocol> = {
-  agy: 'acp_image',
   codex: 'codex_exec_image',
-  gemini: 'acp_image',
+  agy: 'acp_image',
   pi: 'pi_at_file',
   claude: 'claude_cli',
+  dsh: 'dsh_headless',
 };
 
 export interface VisionCliHarnessInfo {
@@ -1364,15 +1793,9 @@ export async function detectVisionCliHarnesses(
   return out;
 }
 
-export interface GeminiAcpVisionImage {
-  data: string;
-  mimeType: string;
-}
-
-export interface GeminiAcpVisionTurnInput {
+export interface DshAcpTurnInput {
   systemInstruction: string;
   userPrompt: string;
-  images: ReadonlyArray<GeminiAcpVisionImage>;
   modelId?: string;
   cwd?: string;
   timeoutMs?: number;
@@ -1380,7 +1803,7 @@ export interface GeminiAcpVisionTurnInput {
   onTextDelta?: (delta: string) => void;
 }
 
-export interface GeminiAcpVisionTurnResult {
+export interface DshAcpTurnResult {
   replyText: string;
   stopReason: string;
   sessionId: string;
@@ -1402,36 +1825,32 @@ function extractAcpTextBlock(raw: unknown): string {
 }
 
 /**
- * Runs a single multimodal vision turn over official `gemini --acp` JSON-RPC stdio,
- * checking `promptCapabilities.image`, sending `{ type: 'image', data, mimeType }`
- * content blocks in `session/prompt`, and cleaning up isolated temp state in `finally`.
+ * Runs a single turn over `dsh --profile acp` JSON-RPC stdio (standard Agent Client Protocol),
+ * reusing the host `~/.dsh` login session with zero extra paid API keys and cleaning up temp state in `finally`.
  */
-export async function runGeminiAcpVisionTurn(
-  input: GeminiAcpVisionTurnInput,
+export async function runDshAcpTurn(
+  input: DshAcpTurnInput,
   options?: CliHarnessOptions,
-): Promise<GeminiAcpVisionTurnResult> {
-  if (!input.images || input.images.length === 0) {
-    throw new Error('Gemini ACP vision turn requires at least one image.');
-  }
+): Promise<DshAcpTurnResult> {
   if (input.signal?.aborted) {
-    const abortErr = new Error('Gemini ACP vision turn aborted.');
+    const abortErr = new Error('DeepSeek Harness ACP turn aborted.');
     abortErr.name = 'AbortError';
     throw abortErr;
   }
 
-  const binSpec = resolveBinarySpecForHarness('gemini', options);
+  const binSpec = resolveBinarySpecForHarness('dsh', options);
   const binaryPath = resolveExecutableInPath(binSpec, options?.env);
   if (!binaryPath) {
-    throw new Error(`Google Gemini CLI binary not found (${binSpec}).`);
+    throw new Error(`DeepSeek Harness binary not found (${binSpec}).`);
   }
 
-  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fieldnotes-gemini-acp-'));
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fieldnotes-dsh-acp-'));
   const childEnv = buildIsolatedChildEnv(tempDir, options?.env);
   const timeoutMs =
     input.timeoutMs ?? options?.execTimeoutMs ?? DEFAULT_CLI_EXEC_TIMEOUT_MS;
   const graceMs = options?.killGraceMs ?? CLI_KILL_GRACE_MS;
 
-  const child = spawn(binaryPath, ['--acp'], {
+  const child = spawn(binaryPath, ['--profile', 'acp'], {
     cwd: tempDir,
     env: childEnv,
     shell: false,
@@ -1482,7 +1901,10 @@ export async function runGeminiAcpVisionTurn(
   };
 
   child.stdout?.on('data', (chunk: string) => {
-    if (Buffer.byteLength(stdoutBuf, 'utf8') + Buffer.byteLength(chunk, 'utf8') <= MAX_CLI_STDOUT_BYTES) {
+    if (
+      Buffer.byteLength(stdoutBuf, 'utf8') + Buffer.byteLength(chunk, 'utf8') <=
+      MAX_CLI_STDOUT_BYTES
+    ) {
       stdoutBuf += chunk;
     }
     let nl = stdoutBuf.indexOf('\n');
@@ -1500,7 +1922,11 @@ export async function runGeminiAcpVisionTurn(
       }
 
       if (typeof parsed.method === 'string' && parsed.id === undefined) {
-        if (parsed.method === 'session/update' && parsed.params && typeof parsed.params === 'object') {
+        if (
+          parsed.method === 'session/update' &&
+          parsed.params &&
+          typeof parsed.params === 'object'
+        ) {
           const params = parsed.params as Record<string, unknown>;
           const update =
             params.update && typeof params.update === 'object'
@@ -1536,11 +1962,18 @@ export async function runGeminiAcpVisionTurn(
       if (typeof parsed.method === 'string' && parsed.id !== undefined) {
         const reply =
           parsed.method === 'session/request_permission'
-            ? { jsonrpc: '2.0', id: parsed.id, result: { outcome: { outcome: 'cancelled' } } }
+            ? {
+                jsonrpc: '2.0',
+                id: parsed.id,
+                result: { outcome: { outcome: 'cancelled' } },
+              }
             : {
                 jsonrpc: '2.0',
                 id: parsed.id,
-                error: { code: -32601, message: `Unsupported client method "${parsed.method}"` },
+                error: {
+                  code: -32601,
+                  message: `Unsupported client method "${parsed.method}"`,
+                },
               };
         child.stdin?.write(`${JSON.stringify(reply)}\n`, 'utf8');
         continue;
@@ -1555,7 +1988,7 @@ export async function runGeminiAcpVisionTurn(
           const errObj = parsed.error as { message?: string; code?: number };
           entry.reject(
             new Error(
-              `Gemini ACP RPC error${errObj.code !== undefined ? ` (${errObj.code})` : ''}: ${
+              `DeepSeek Harness ACP RPC error${errObj.code !== undefined ? ` (${errObj.code})` : ''}: ${
                 errObj.message || 'Unknown error'
               }`,
             ),
@@ -1575,7 +2008,11 @@ export async function runGeminiAcpVisionTurn(
 
   const exitPromise = new Promise<void>((resolveExit) => {
     child.on('error', (err) => {
-      rejectAll(new Error(`Failed to launch Gemini ACP (${binaryPath} --acp): ${err.message}`));
+      rejectAll(
+        new Error(
+          `Failed to launch DeepSeek Harness ACP (${binaryPath} --profile acp): ${err.message}`,
+        ),
+      );
       resolveExit();
     });
     child.on('close', (code) => {
@@ -1583,7 +2020,7 @@ export async function runGeminiAcpVisionTurn(
       if (pending.size > 0) {
         rejectAll(
           new Error(
-            `Gemini ACP exited unexpectedly (code ${String(code)}): ${stderrText.trim().slice(0, 400)}`,
+            `DeepSeek Harness ACP exited unexpectedly (code ${String(code)}): ${stderrText.trim().slice(0, 400)}`,
           ),
         );
       }
@@ -1597,12 +2034,14 @@ export async function runGeminiAcpVisionTurn(
     reqTimeoutMs: number,
   ): Promise<unknown> => {
     if (closed) {
-      return Promise.reject(new Error('Gemini ACP stdio session is already closed.'));
+      return Promise.reject(
+        new Error('DeepSeek Harness ACP stdio session is already closed.'),
+      );
     }
     const id = nextId++;
     return new Promise((resolve, reject) => {
       const makeAbortErr = () => {
-        const err = new Error('Gemini ACP vision turn aborted.');
+        const err = new Error('DeepSeek Harness ACP turn aborted.');
         err.name = 'AbortError';
         return err;
       };
@@ -1622,7 +2061,11 @@ export async function runGeminiAcpVisionTurn(
         const entry = pending.get(id);
         if (entry) {
           pending.delete(id);
-          entry.reject(new Error(`Gemini ACP "${method}" timed out after ${reqTimeoutMs}ms.`));
+          entry.reject(
+            new Error(
+              `DeepSeek Harness ACP "${method}" timed out after ${reqTimeoutMs}ms.`,
+            ),
+          );
         }
         closeSession(true);
       }, reqTimeoutMs);
@@ -1657,7 +2100,7 @@ export async function runGeminiAcpVisionTurn(
   };
 
   try {
-    const initRes = (await rpcRequest(
+    await rpcRequest(
       'initialize',
       {
         protocolVersion: 1,
@@ -1665,24 +2108,7 @@ export async function runGeminiAcpVisionTurn(
         clientCapabilities: {},
       },
       Math.min(15_000, timeoutMs),
-    )) as Record<string, unknown> | undefined;
-
-    const agentCaps =
-      initRes?.agentCapabilities && typeof initRes.agentCapabilities === 'object'
-        ? (initRes.agentCapabilities as Record<string, unknown>)
-        : undefined;
-    const promptCaps =
-      agentCaps?.promptCapabilities && typeof agentCaps.promptCapabilities === 'object'
-        ? (agentCaps.promptCapabilities as Record<string, unknown>)
-        : initRes?.promptCapabilities && typeof initRes.promptCapabilities === 'object'
-          ? (initRes.promptCapabilities as Record<string, unknown>)
-          : undefined;
-
-    if (promptCaps?.image === false) {
-      throw new Error(
-        'Gemini CLI ACP server reported promptCapabilities.image = false; image vision prompts are unsupported.',
-      );
-    }
+    );
 
     const cleanModel = normalizeCliRequestedModel(input.modelId);
     const newSessionRes = (await rpcRequest(
@@ -1698,7 +2124,7 @@ export async function runGeminiAcpVisionTurn(
     const sessionId =
       typeof newSessionRes?.sessionId === 'string'
         ? newSessionRes.sessionId
-        : 'gemini-acp-session-1';
+        : 'dsh-acp-session-1';
 
     const composedPrompt = [
       input.systemInstruction.trim(),
@@ -1711,14 +2137,7 @@ export async function runGeminiAcpVisionTurn(
       'session/prompt',
       {
         sessionId,
-        prompt: [
-          { type: 'text', text: composedPrompt },
-          ...input.images.map((img) => ({
-            type: 'image',
-            data: img.data,
-            mimeType: img.mimeType,
-          })),
-        ],
+        prompt: [{ type: 'text', text: composedPrompt }],
       },
       timeoutMs,
     )) as Record<string, unknown> | undefined;
@@ -1744,6 +2163,98 @@ export async function runGeminiAcpVisionTurn(
       }),
     ]);
     await fs.rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+export interface DshVisionTurnInput {
+  systemInstruction: string;
+  userPrompt: string;
+  imagePaths: string[];
+  modelId?: string;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+/**
+ * Runs a vision turn via DeepSeek Harness headless CLI (`dsh --profile headless -`),
+ * referencing attached temporary image path(s) over stdin with `shell: false`.
+ */
+export async function runDshVisionTurn(
+  input: DshVisionTurnInput,
+  options?: CliHarnessOptions,
+): Promise<{ replyText: string }> {
+  if (!input.imagePaths || input.imagePaths.length === 0) {
+    throw new Error('DeepSeek Harness vision turn requires at least one image path.');
+  }
+  if (input.signal?.aborted) {
+    const abortErr = new Error('DeepSeek Harness vision turn aborted.');
+    abortErr.name = 'AbortError';
+    throw abortErr;
+  }
+
+  const binSpec = resolveBinarySpecForHarness('dsh', options);
+  const binaryPath = resolveExecutableInPath(binSpec, options?.env);
+  if (!binaryPath) {
+    throw new Error(`DeepSeek Harness binary not found (${binSpec}).`);
+  }
+
+  const cleanModel = normalizeCliRequestedModel(input.modelId);
+  const timeoutMs =
+    input.timeoutMs ?? options?.execTimeoutMs ?? DEFAULT_CLI_EXEC_TIMEOUT_MS;
+  const imageRefLines = input.imagePaths.map((p, idx) => `${idx + 1}. ${p}`).join('\n');
+  const fullPrompt = [
+    input.systemInstruction.trim(),
+    `Inspect the following attached local page PNG image file(s):\n${imageRefLines}`,
+    input.userPrompt.trim(),
+  ]
+    .filter(Boolean)
+    .join('\n\n---\n\n');
+
+  const invokeOnce = async (modelArg: string): Promise<string> => {
+    const args: string[] = [
+      '--profile',
+      'headless',
+      ...(modelArg ? ['--model', modelArg] : []),
+      '-',
+    ];
+    const res = await runSafeCliCommand({
+      executablePath: binaryPath,
+      args,
+      stdinText: fullPrompt,
+      timeoutMs,
+      killGraceMs: options?.killGraceMs,
+      signal: input.signal,
+      env: options?.env,
+    });
+
+    if (res.aborted || input.signal?.aborted) {
+      const abortErr = new Error('DeepSeek Harness vision turn aborted.');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+    if (res.timedOut) {
+      throw new Error(`DeepSeek Harness vision turn timed out after ${timeoutMs}ms.`);
+    }
+    if (!res.ok) {
+      const detail = `${res.stderr}\n${res.stdout}`.trim().slice(-600);
+      throw new Error(
+        `DeepSeek Harness vision exited with code ${String(res.code)}: ${detail}`,
+      );
+    }
+    return parseDshHeadlessOutput(res.stdout);
+  };
+
+  try {
+    return { replyText: await invokeOnce(cleanModel) };
+  } catch (err) {
+    if (input.signal?.aborted || (err as { name?: string } | null)?.name === 'AbortError') {
+      throw err;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    if (cleanModel && isUnsupportedModelFailure(msg)) {
+      return { replyText: await invokeOnce('') };
+    }
+    throw err;
   }
 }
 

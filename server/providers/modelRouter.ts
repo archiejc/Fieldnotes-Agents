@@ -10,6 +10,7 @@ import {
   type CliHarnessStatus,
   type CodexCliStatus,
   type GoogleComplianceNotice,
+  type LocalDeployStatusDTO,
   type ModelOnboardingStatus,
   type ParserServiceStatus,
   type ProviderExtraConfigJson,
@@ -58,6 +59,15 @@ import {
 } from './crypto';
 import { GeminiProviderAdapter } from './geminiProvider';
 import {
+  DEFAULT_LOCAL_DEPLOY_BASE_URL,
+  DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC,
+  normalizeLocalBaseUrl,
+  normalizeLocalTimeoutSec,
+  readLocalDeployAutoConfig,
+  resolveAndProbeLocalDeploy,
+  type ResolvedLocalDeployProbe,
+} from './localDeployConfig';
+import {
   LOCAL_DETERMINISTIC_EMBEDDING_MODEL_ID,
   LOCAL_DETERMINISTIC_EMBEDDING_SPACE_ID,
   embedTextsLocally,
@@ -81,8 +91,9 @@ export interface CreateModelRouterOptions {
   codexPath?: string;
   agyPath?: string;
   piPath?: string;
-  geminiCliPath?: string;
   claudePath?: string;
+  dshPath?: string;
+  localFetchFn?: typeof fetch;
   scratchDir?: string;
   env?: Record<string, string | undefined>;
   /**
@@ -91,7 +102,7 @@ export interface CreateModelRouterOptions {
    */
   enableEnvFallback?: boolean;
   /**
-   * Auto-detect ready host CLI harnesses (`agy`, `codex`, `pi`, `gemini`, `claude`)
+   * Auto-detect ready host CLI harnesses (`codex`, `agy`, Local Deploy, `claude`, `dsh`)
    * for text reasoning slots when zero DB providers and zero cloud API keys are present.
    * Defaults to `enableEnvFallback` (`true` on normal boot, `false` in isolated `enableEnvFallback: false` tests).
    */
@@ -231,19 +242,23 @@ function assertSlotCompatibleWithKind(
   }
 }
 
+function isLegacyRemovedProviderKind(kind: unknown): boolean {
+  return String(kind ?? '') === 'gemini_cli';
+}
+
 export function buildGoogleComplianceNotice(): GoogleComplianceNotice {
   return {
     headline: 'Google Subscription & Antigravity (`agy acp`) Compliance Notice',
     summary:
-      'Use official host CLI harnesses (`agy acp`, `codex`, `claude`, `gemini`, `pi` via unmodified local CLIs), Gemini API Key, or Vertex AI ADC. Extracting or proxying raw consumer `agy` OAuth tokens remains prohibited under Google Terms of Service Clause 6.',
+      'Use official host CLI harnesses (`codex`, `agy acp`, Local Deploy, `claude`, `dsh` via unmodified local channels), Gemini API Key, or Vertex AI ADC. Extracting or proxying raw consumer `agy` OAuth tokens remains prohibited under Google Terms of Service Clause 6.',
     prohibitedChannelWarning:
       'STRICTLY PROHIBITED (Clause 6 Account Suspension Risk): Do NOT extract, proxy, or wrap raw personal Google consumer `agy` OAuth tokens directly. For subscription-backed integration, use unmodified `agy acp` / `agy -p` ACP mode, official host CLIs, AI Studio API Key, Vertex AI ADC, or Google Cloud Credits.',
     recommendedChannels: [
-      'Official Host CLI Harnesses (`agy acp`, `codex`, `claude`, `gemini`, `pi` — zero-API-key local subprocess sessions)',
+      'Official Host CLI Harnesses (`codex`, `agy acp`, Local Deploy, `claude`, `dsh` — zero-API-key local sessions)',
       'Google AI Studio API Key (`gemini_api` — official free & pay-as-you-go Gemini API channel)',
       'Vertex AI Application Default Credentials (`vertex_adc` — enterprise IAM or `gcloud auth application-default login`)',
       'Official Local OpenAI Codex CLI (`codex login` — compliant ChatGPT Plus/Pro reuse for `fast_extract` & `deep_reasoning`)',
-      'OpenAI-Compatible Endpoints (`openai_compatible` — custom `baseURL` + `apiKey` + model ID)',
+      'OpenAI-Compatible Endpoints (`openai_compatible` — custom `baseURL` + optional `apiKey` + model ID)',
     ],
   };
 }
@@ -260,6 +275,7 @@ interface ResolvedSlotTarget {
     location?: string;
     credentialsJson?: string;
     headers?: Record<string, string>;
+    timeoutSec?: number;
   };
 }
 
@@ -288,8 +304,9 @@ export class ModelRouter implements ManageableModelRouter {
   private readonly codexPath?: string;
   private readonly agyPath?: string;
   private readonly piPath?: string;
-  private readonly geminiCliPath?: string;
   private readonly claudePath?: string;
+  private readonly dshPath?: string;
+  private readonly localFetchFn?: typeof fetch;
   private readonly scratchDir?: string;
   private readonly envSource: Record<string, string | undefined>;
   private readonly enableEnvFallback: boolean;
@@ -308,8 +325,9 @@ export class ModelRouter implements ManageableModelRouter {
     this.codexPath = options.codexPath;
     this.agyPath = options.agyPath;
     this.piPath = options.piPath;
-    this.geminiCliPath = options.geminiCliPath;
     this.claudePath = options.claudePath;
+    this.dshPath = options.dshPath;
+    this.localFetchFn = options.localFetchFn;
     this.scratchDir = options.scratchDir;
     this.enableEnvFallback = options.enableEnvFallback ?? true;
     this.enableCliAutoDetect = options.enableCliAutoDetect ?? this.enableEnvFallback;
@@ -317,15 +335,17 @@ export class ModelRouter implements ManageableModelRouter {
     this.getParserStatus = options.getParserStatus;
   }
 
-  private getCliOptions(): CliHarnessOptions {
+  private getCliOptions(overrides?: Partial<CliHarnessOptions>): CliHarnessOptions {
     return {
       agyPath: this.agyPath,
       codexPath: this.codexPath,
       piPath: this.piPath,
-      geminiCliPath: this.geminiCliPath,
       claudePath: this.claudePath,
+      dshPath: this.dshPath,
+      localFetchFn: this.localFetchFn,
       scratchDir: this.scratchDir,
       env: this.envSource,
+      ...(overrides ?? {}),
     };
   }
 
@@ -357,6 +377,12 @@ export class ModelRouter implements ManageableModelRouter {
       row.extraConfigJson && typeof row.extraConfigJson === 'object'
         ? row.extraConfigJson
         : {};
+    const timeoutSec =
+      extra.timeoutSec !== undefined
+        ? normalizeLocalTimeoutSec(extra.timeoutSec)
+        : row.kind === 'pi_cli'
+          ? DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC
+          : undefined;
 
     return {
       id: row.id,
@@ -366,9 +392,11 @@ export class ModelRouter implements ManageableModelRouter {
       hasApiKey: Boolean(row.apiKeyEncrypted),
       maskedApiKey: row.apiKeyHint ?? null,
       defaultModel: row.defaultModel ?? null,
+      ...(timeoutSec !== undefined ? { timeoutSec } : {}),
       extraConfig: {
         ...(extra.project ? { project: extra.project } : {}),
         ...(extra.location ? { location: extra.location } : {}),
+        ...(timeoutSec !== undefined ? { timeoutSec } : {}),
         hasCredentialsJson: Boolean(extra.credentialsJsonEncrypted),
       },
       enabled: row.enabled,
@@ -441,85 +469,138 @@ export class ModelRouter implements ManageableModelRouter {
       this.db.select().from(schema.providerProfiles),
     ]);
 
+    const activeProviderRows = providerRows.filter(
+      (p) => !isLegacyRemovedProviderKind(p.kind),
+    );
+
     const binding = bindingRows[0];
     if (binding) {
-      const provider = providerRows.find((p) => p.id === binding.providerId);
-      if (!provider || !provider.enabled || !binding.modelId.trim()) {
-        return null;
-      }
-      if (!eligibleSlotsForProviderKind(provider.kind).includes(slot)) {
-        return null;
-      }
+      const provider = activeProviderRows.find((p) => p.id === binding.providerId);
+      const rawBoundProvider = providerRows.find((p) => p.id === binding.providerId);
+      // Silent read-only downgrade when a legacy persisted profile pointed to removed `gemini_cli`
+      if (rawBoundProvider && isLegacyRemovedProviderKind(rawBoundProvider.kind)) {
+        // fall through to auto-detect/fallback cleanly without throwing
+      } else {
+        if (!provider || !provider.enabled || !binding.modelId.trim()) {
+          return null;
+        }
+        if (!eligibleSlotsForProviderKind(provider.kind).includes(slot)) {
+          return null;
+        }
 
-      if (provider.kind === 'codex_cli') {
-        const codexStatus = await this.getCodexCliStatus();
-        if (!codexStatus.installed || !codexStatus.loggedIn) {
-          return null;
-        }
-      } else if (provider.kind === 'antigravity_acp') {
-        const agyStatus = await this.getAntigravityAcpStatus();
-        if (!agyStatus.installed || !agyStatus.acpSupported || !agyStatus.loggedIn) {
-          return null;
-        }
-      } else if (isCliProviderKind(provider.kind)) {
-        const harnessStatus = await detectCliHarness(
-          harnessIdForProviderKind(provider.kind),
-          this.getCliOptions(),
-        );
-        if (!harnessStatus.ready) {
-          return null;
-        }
-      }
+        const storedApiKey = provider.apiKeyEncrypted
+          ? decryptSecret(provider.apiKeyEncrypted, this.cryptoOptions)
+          : null;
+        const rawExtra: ProviderExtraConfigJson =
+          provider.extraConfigJson && typeof provider.extraConfigJson === 'object'
+            ? provider.extraConfigJson
+            : {};
+        const timeoutSec =
+          rawExtra.timeoutSec !== undefined
+            ? normalizeLocalTimeoutSec(rawExtra.timeoutSec)
+            : provider.kind === 'pi_cli'
+              ? DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC
+              : undefined;
 
-      if (provider.kind === 'local_deterministic') {
+        if (provider.kind === 'codex_cli') {
+          const codexStatus = await this.getCodexCliStatus();
+          if (!codexStatus.installed || !codexStatus.loggedIn) {
+            return null;
+          }
+        } else if (provider.kind === 'antigravity_acp') {
+          const agyStatus = await this.getAntigravityAcpStatus();
+          if (!agyStatus.installed || !agyStatus.acpSupported || !agyStatus.loggedIn) {
+            return null;
+          }
+        } else if (provider.kind === 'pi_cli') {
+          const autoConfig = readLocalDeployAutoConfig(this.envSource);
+          const effectiveLocalBaseUrl =
+            normalizeLocalBaseUrl(provider.baseUrl) ??
+            autoConfig.baseUrl ??
+            (this.piPath ? null : DEFAULT_LOCAL_DEPLOY_BASE_URL);
+          const harnessStatus = await detectCliHarness(
+            'pi',
+            this.getCliOptions({
+              localBaseUrl: effectiveLocalBaseUrl,
+              localApiKey: storedApiKey,
+            }),
+          );
+          if (!harnessStatus.ready) {
+            return null;
+          }
+          const resolvedModel =
+            binding.modelId.trim() && binding.modelId.trim() !== 'default'
+              ? binding.modelId.trim()
+              : provider.defaultModel?.trim() ||
+                harnessStatus.availableModels?.[0] ||
+                autoConfig.defaultModel ||
+                'default';
+          return {
+            providerId: provider.id,
+            providerKind: 'pi_cli',
+            providerLabel: provider.label,
+            modelId: resolvedModel,
+            baseUrl: effectiveLocalBaseUrl,
+            apiKey: storedApiKey,
+            extraConfig: {
+              headers: rawExtra.headers,
+              timeoutSec: timeoutSec ?? DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC,
+            },
+          };
+        } else if (isCliProviderKind(provider.kind)) {
+          const harnessStatus = await detectCliHarness(
+            harnessIdForProviderKind(provider.kind),
+            this.getCliOptions(),
+          );
+          if (!harnessStatus.ready) {
+            return null;
+          }
+        }
+
+        if (provider.kind === 'local_deterministic') {
+          return {
+            providerId: provider.id,
+            providerKind: 'local_deterministic',
+            providerLabel: provider.label,
+            modelId: binding.modelId.trim() || LOCAL_DETERMINISTIC_EMBEDDING_MODEL_ID,
+            baseUrl: null,
+            apiKey: null,
+            extraConfig: {},
+          };
+        }
+
+        const apiKey =
+          storedApiKey ??
+          (provider.kind === 'gemini_api' ? this.getEnvGeminiApiKey() : null);
+
+        if (provider.kind === 'gemini_api' && !apiKey) {
+          return null;
+        }
+
+        const credentialsJson = rawExtra.credentialsJsonEncrypted
+          ? decryptSecret(rawExtra.credentialsJsonEncrypted, this.cryptoOptions)
+          : undefined;
+
         return {
           providerId: provider.id,
-          providerKind: 'local_deterministic',
+          providerKind: provider.kind,
           providerLabel: provider.label,
-          modelId: binding.modelId.trim() || LOCAL_DETERMINISTIC_EMBEDDING_MODEL_ID,
-          baseUrl: null,
-          apiKey: null,
-          extraConfig: {},
+          modelId: binding.modelId.trim(),
+          baseUrl: provider.baseUrl ?? null,
+          apiKey,
+          extraConfig: {
+            project: rawExtra.project,
+            location: rawExtra.location,
+            credentialsJson,
+            headers: rawExtra.headers,
+            ...(timeoutSec !== undefined ? { timeoutSec } : {}),
+          },
         };
       }
-
-      const storedApiKey = provider.apiKeyEncrypted
-        ? decryptSecret(provider.apiKeyEncrypted, this.cryptoOptions)
-        : null;
-      const apiKey =
-        storedApiKey ??
-        (provider.kind === 'gemini_api' ? this.getEnvGeminiApiKey() : null);
-
-      if (provider.kind === 'gemini_api' && !apiKey) {
-        return null;
-      }
-
-      const rawExtra: ProviderExtraConfigJson =
-        provider.extraConfigJson && typeof provider.extraConfigJson === 'object'
-          ? provider.extraConfigJson
-          : {};
-      const credentialsJson = rawExtra.credentialsJsonEncrypted
-        ? decryptSecret(rawExtra.credentialsJsonEncrypted, this.cryptoOptions)
-        : undefined;
-
-      return {
-        providerId: provider.id,
-        providerKind: provider.kind,
-        providerLabel: provider.label,
-        modelId: binding.modelId.trim(),
-        baseUrl: provider.baseUrl ?? null,
-        apiKey,
-        extraConfig: {
-          project: rawExtra.project,
-          location: rawExtra.location,
-          credentialsJson,
-          headers: rawExtra.headers,
-        },
-      };
     }
 
-    // Only fall back to environment variables or auto-detected host CLI harnesses when zero DB profiles exist
-    if (providerRows.length === 0) {
+    // Only fall back to environment variables or auto-detected host CLI harnesses when zero active DB profiles exist
+    if (activeProviderRows.length === 0) {
       const envTarget = this.resolveEnvFallbackTarget(slot);
       if (envTarget) {
         return envTarget;
@@ -535,6 +616,25 @@ export class ModelRouter implements ManageableModelRouter {
           this.envSource.FIELDNOTES_CLI_HARNESS,
         );
         if (preferred) {
+          if (preferred.id === 'pi') {
+            const autoConfig = readLocalDeployAutoConfig(this.envSource);
+            return {
+              providerId: `cli:${preferred.id}`,
+              providerKind: preferred.providerKind,
+              providerLabel: preferred.displayName,
+              modelId:
+                preferred.availableModels?.[0] ||
+                autoConfig.defaultModel ||
+                'default',
+              baseUrl:
+                autoConfig.baseUrl ??
+                (this.piPath ? null : DEFAULT_LOCAL_DEPLOY_BASE_URL),
+              apiKey: null,
+              extraConfig: {
+                timeoutSec: DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC,
+              },
+            };
+          }
           return {
             providerId: `cli:${preferred.id}`,
             providerKind: preferred.providerKind,
@@ -615,11 +715,77 @@ export class ModelRouter implements ManageableModelRouter {
           : Promise.resolve(undefined),
       ]);
 
+    // Silently hide legacy removed `gemini_cli` profiles on read without crashing
+    const activeProviderRows = providerRows.filter(
+      (row) => !isLegacyRemovedProviderKind(row.kind),
+    );
+    const savedLocalRow = activeProviderRows.find((row) => row.kind === 'pi_cli');
+    const savedLocalExtra: ProviderExtraConfigJson =
+      savedLocalRow?.extraConfigJson && typeof savedLocalRow.extraConfigJson === 'object'
+        ? savedLocalRow.extraConfigJson
+        : {};
+    const savedLocalTimeoutSec = normalizeLocalTimeoutSec(
+      savedLocalExtra.timeoutSec,
+      DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC,
+    );
+    const savedLocalApiKey = savedLocalRow?.apiKeyEncrypted
+      ? decryptSecret(savedLocalRow.apiKeyEncrypted, this.cryptoOptions)
+      : null;
+    const savedLocalBaseUrl = savedLocalRow?.baseUrl?.trim() || null;
+
+    const autoConfig = readLocalDeployAutoConfig(this.envSource);
+    const localProbe: ResolvedLocalDeployProbe =
+      !this.enableCliAutoDetect && !savedLocalRow && !this.localFetchFn
+        ? {
+            serviceName: autoConfig.serviceName ?? 'Kapitsa',
+            baseUrl: DEFAULT_LOCAL_DEPLOY_BASE_URL,
+            autoDetectedBaseUrl: autoConfig.baseUrl ?? DEFAULT_LOCAL_DEPLOY_BASE_URL,
+            isCustomBaseUrl: false,
+            defaultModel: autoConfig.defaultModel ?? null,
+            autoDetectedModel: autoConfig.defaultModel,
+            availableModels: autoConfig.configuredModels,
+            reachable: false,
+            healthy: false,
+            probeKind: 'none',
+            configSource: autoConfig.found ? 'pi_config' : 'kapitsa_default',
+            statusText: `Kapitsa local service not probed (${DEFAULT_LOCAL_DEPLOY_BASE_URL}).`,
+          }
+        : await resolveAndProbeLocalDeploy({
+            env: this.envSource,
+            overrideBaseUrl: savedLocalBaseUrl,
+            overrideModel: savedLocalRow?.defaultModel ?? null,
+            apiKey: savedLocalApiKey,
+            timeoutMs: Math.min(savedLocalTimeoutSec * 1000, 1_500),
+            fetchFn: this.localFetchFn,
+          });
+
     const cliHarnesses = await detectAllCliHarnesses({
-      ...this.getCliOptions(),
+      ...this.getCliOptions({
+        localBaseUrl: savedLocalBaseUrl,
+        localApiKey: savedLocalApiKey,
+        precomputedLocalDeploy: localProbe,
+      }),
       precomputedAgyStatus: antigravityAcp,
       precomputedCodexStatus: codexCli,
     });
+
+    const localDeploy: LocalDeployStatusDTO = {
+      serviceName: localProbe.serviceName,
+      baseUrl: localProbe.baseUrl ?? DEFAULT_LOCAL_DEPLOY_BASE_URL,
+      autoDetectedBaseUrl: localProbe.autoDetectedBaseUrl,
+      isCustomBaseUrl: Boolean(savedLocalBaseUrl) && localProbe.isCustomBaseUrl,
+      hasApiKey: Boolean(savedLocalRow?.apiKeyEncrypted),
+      maskedApiKey: savedLocalRow?.apiKeyHint ?? null,
+      defaultModel: localProbe.defaultModel,
+      autoDetectedModel: localProbe.autoDetectedModel,
+      availableModels: localProbe.availableModels,
+      reachable: localProbe.reachable,
+      healthy: localProbe.healthy,
+      probeKind: localProbe.probeKind,
+      configSource: localProbe.configSource,
+      timeoutSec: savedLocalTimeoutSec,
+      statusText: localProbe.statusText,
+    };
 
     const preferredReadyHarness = selectPreferredReadyHarness(
       cliHarnesses,
@@ -627,14 +793,19 @@ export class ModelRouter implements ManageableModelRouter {
     );
     const harnessByKind = new Map(cliHarnesses.map((h) => [h.providerKind, h]));
 
-    const providerMap = new Map(providerRows.map((p) => [p.id, p]));
+    const providerMap = new Map(activeProviderRows.map((p) => [p.id, p]));
+    const rawProviderMap = new Map(providerRows.map((p) => [p.id, p]));
     const bindingMap = new Map(bindingRows.map((b) => [b.slot, b]));
     const envDetected = this.getEnvDetection();
 
     const slots = {} as Record<TaskModelSlot, TaskModelBindingDTO>;
     for (const slot of ALL_TASK_MODEL_SLOTS) {
       const binding = bindingMap.get(slot);
-      if (binding) {
+      const rawBoundProvider = binding ? rawProviderMap.get(binding.providerId) : undefined;
+      const isLegacyBinding = Boolean(
+        rawBoundProvider && isLegacyRemovedProviderKind(rawBoundProvider.kind),
+      );
+      if (binding && !isLegacyBinding) {
         const provider = providerMap.get(binding.providerId);
         const isEligible = provider
           ? eligibleSlotsForProviderKind(provider.kind).includes(slot)
@@ -670,7 +841,7 @@ export class ModelRouter implements ManageableModelRouter {
         continue;
       }
 
-      if (providerRows.length === 0) {
+      if (activeProviderRows.length === 0) {
         const envTarget = this.resolveEnvFallbackTarget(slot);
         if (envTarget) {
           slots[slot] = {
@@ -694,7 +865,10 @@ export class ModelRouter implements ManageableModelRouter {
             providerId: `cli:${preferredReadyHarness.id}`,
             providerKind: preferredReadyHarness.providerKind,
             providerLabel: preferredReadyHarness.displayName,
-            modelId: 'default',
+            modelId:
+              preferredReadyHarness.id === 'pi'
+                ? (preferredReadyHarness.availableModels?.[0] ?? 'default')
+                : 'default',
             configured: true,
           };
           continue;
@@ -745,10 +919,11 @@ export class ModelRouter implements ManageableModelRouter {
       configured,
       allSlotsConfigured,
       slots,
-      providers: providerRows.map((row) => this.toProviderProfileDTO(row)),
+      providers: activeProviderRows.map((row) => this.toProviderProfileDTO(row)),
       codexCli,
       antigravityAcp,
       cliHarnesses,
+      localDeploy,
       activeCliHarnessId,
       ...(parserService ? { parserService } : {}),
       localEmbeddingFallback: {
@@ -795,7 +970,10 @@ export class ModelRouter implements ManageableModelRouter {
 
     let apiKeyEncrypted = existing?.apiKeyEncrypted ?? null;
     let apiKeyHint = existing?.apiKeyHint ?? null;
-    if (typeof req.apiKey === 'string' && req.apiKey.trim().length > 0) {
+    if (req.apiKey === null) {
+      apiKeyEncrypted = null;
+      apiKeyHint = null;
+    } else if (typeof req.apiKey === 'string' && req.apiKey.trim().length > 0) {
       const trimmedKey = req.apiKey.trim();
       if (!isRealEnvApiKey(trimmedKey)) {
         throw new InvalidSlotBindingError(
@@ -811,6 +989,21 @@ export class ModelRouter implements ManageableModelRouter {
         ? { ...existing.extraConfigJson }
         : {};
 
+    const requestedTimeoutSec =
+      req.timeoutSec !== undefined
+        ? req.timeoutSec
+        : req.extraConfig?.timeoutSec !== undefined
+          ? req.extraConfig.timeoutSec
+          : undefined;
+    const resolvedTimeoutSec =
+      requestedTimeoutSec !== undefined
+        ? normalizeLocalTimeoutSec(requestedTimeoutSec)
+        : prevExtra.timeoutSec !== undefined
+          ? normalizeLocalTimeoutSec(prevExtra.timeoutSec)
+          : req.kind === 'pi_cli'
+            ? DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC
+            : undefined;
+
     const nextExtra: ProviderExtraConfigJson = {
       ...prevExtra,
       ...(req.extraConfig?.project !== undefined
@@ -820,6 +1013,7 @@ export class ModelRouter implements ManageableModelRouter {
         ? { location: req.extraConfig.location.trim() || undefined }
         : {}),
       ...(req.extraConfig?.headers !== undefined ? { headers: req.extraConfig.headers } : {}),
+      ...(resolvedTimeoutSec !== undefined ? { timeoutSec: resolvedTimeoutSec } : {}),
     };
 
     if (
@@ -1052,6 +1246,29 @@ export class ModelRouter implements ManageableModelRouter {
       stored?.extraConfigJson && typeof stored.extraConfigJson === 'object'
         ? stored.extraConfigJson
         : {};
+    const requestedTimeoutSec =
+      req.timeoutSec !== undefined
+        ? req.timeoutSec
+        : req.extraConfig?.timeoutSec !== undefined
+          ? req.extraConfig.timeoutSec
+          : undefined;
+    const effectiveTimeoutSec = normalizeLocalTimeoutSec(
+      requestedTimeoutSec ?? storedExtra.timeoutSec,
+      DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC,
+    );
+    const effectiveTimeoutMs = effectiveTimeoutSec * 1000;
+
+    // For `pi_cli` (Local Deploy), honor explicit empty apiKey ("" or null) during Test Connection
+    // so users can verify empty-key connectivity without silently reusing an older saved key.
+    const apiKeyForLocalTest =
+      req.apiKey === '' || req.apiKey === null
+        ? ''
+        : apiKey;
+    const baseUrlForLocalTest =
+      req.baseUrl !== undefined
+        ? req.baseUrl
+        : (stored?.baseUrl ?? null);
+
     const credentialsJson =
       typeof req.extraConfig?.credentialsJson === 'string' &&
       req.extraConfig.credentialsJson.trim().length > 0
@@ -1102,6 +1319,7 @@ export class ModelRouter implements ManageableModelRouter {
         apiKey,
         baseUrl,
         headers: effectiveHeaders,
+        timeoutMs: effectiveTimeoutMs,
       });
       result = await adapter.testConnection({ modelId, slot: req.slot });
     } else if (kind === 'antigravity_acp') {
@@ -1118,6 +1336,21 @@ export class ModelRouter implements ManageableModelRouter {
         env: this.envSource as NodeJS.ProcessEnv,
       });
       result = await adapter.testConnection({ slot: req.slot });
+    } else if (kind === 'pi_cli') {
+      const adapter = new GenericCliHarnessAdapter(
+        'pi_cli',
+        this.getCliOptions({
+          localBaseUrl: baseUrlForLocalTest,
+          localApiKey: apiKeyForLocalTest,
+        }),
+      );
+      result = await adapter.testConnection({
+        modelId,
+        slot: req.slot,
+        baseUrl: baseUrlForLocalTest,
+        apiKey: apiKeyForLocalTest,
+        timeoutSec: effectiveTimeoutSec,
+      });
     } else if (isCliProviderKind(kind)) {
       const adapter = new GenericCliHarnessAdapter(kind, this.getCliOptions());
       result = await adapter.testConnection({ modelId, slot: req.slot });
@@ -1190,10 +1423,34 @@ export class ModelRouter implements ManageableModelRouter {
     }
 
     if (target.providerKind === 'openai_compatible') {
+      const timeoutMs = target.extraConfig.timeoutSec
+        ? normalizeLocalTimeoutSec(target.extraConfig.timeoutSec) * 1000
+        : undefined;
       const adapter = new OpenAICompatibleProviderAdapter({
         apiKey: target.apiKey,
         baseUrl: target.baseUrl,
         headers: target.extraConfig.headers,
+        ...(timeoutMs ? { timeoutMs } : {}),
+      });
+      const data = await adapter.generateStructured(target.modelId, effectiveInput);
+      return {
+        data,
+        providerId: target.providerId,
+        modelId: target.modelId,
+      };
+    }
+
+    if (target.providerKind === 'pi_cli' && normalizeLocalBaseUrl(target.baseUrl)) {
+      const timeoutMs =
+        normalizeLocalTimeoutSec(
+          target.extraConfig.timeoutSec,
+          DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC,
+        ) * 1000;
+      const adapter = new OpenAICompatibleProviderAdapter({
+        apiKey: target.apiKey,
+        baseUrl: target.baseUrl,
+        headers: target.extraConfig.headers,
+        timeoutMs,
       });
       const data = await adapter.generateStructured(target.modelId, effectiveInput);
       return {
@@ -1232,9 +1489,12 @@ export class ModelRouter implements ManageableModelRouter {
     }
 
     if (isCliProviderKind(target.providerKind)) {
+      const cliTimeoutMs = target.extraConfig.timeoutSec
+        ? normalizeLocalTimeoutSec(target.extraConfig.timeoutSec) * 1000
+        : undefined;
       const cliAdapter = new GenericCliHarnessAdapter(
         target.providerKind,
-        this.getCliOptions(),
+        this.getCliOptions(cliTimeoutMs ? { execTimeoutMs: cliTimeoutMs } : undefined),
       );
       const data = await cliAdapter.generateStructured(target.modelId, effectiveInput);
       return {
@@ -1325,10 +1585,46 @@ export class ModelRouter implements ManageableModelRouter {
       };
     }
 
+    if (target.providerKind === 'pi_cli' && normalizeLocalBaseUrl(target.baseUrl)) {
+      const timeoutMs =
+        normalizeLocalTimeoutSec(
+          target.extraConfig.timeoutSec,
+          DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC,
+        ) * 1000;
+      const openaiAdapter = new OpenAICompatibleProviderAdapter({
+        apiKey: target.apiKey,
+        baseUrl: target.baseUrl,
+        headers: target.extraConfig.headers,
+        timeoutMs,
+      });
+      const res = await openaiAdapter.generateAgentToolLoop({
+        modelId: target.modelId,
+        systemInstruction: input.systemInstruction,
+        userPrompt: input.userPrompt,
+        tools: input.tools,
+        maxSteps: input.maxSteps,
+        signal: input.signal,
+        onToolCall: input.onToolCall,
+        onTextDelta: input.onTextDelta,
+      });
+      return {
+        handled: !res.unsupportedFallback,
+        unsupportedFallback: res.unsupportedFallback,
+        providerKind: target.providerKind,
+        providerId: target.providerId,
+        modelId: target.modelId,
+        replyText: res.replyText,
+        toolCallCount: res.toolCallCount,
+      };
+    }
+
     if (isCliProviderKind(target.providerKind)) {
+      const cliTimeoutMs = target.extraConfig.timeoutSec
+        ? normalizeLocalTimeoutSec(target.extraConfig.timeoutSec) * 1000
+        : undefined;
       const adapter = new GenericCliHarnessAdapter(
         target.providerKind,
-        this.getCliOptions(),
+        this.getCliOptions(cliTimeoutMs ? { execTimeoutMs: cliTimeoutMs } : undefined),
       );
       const res = await adapter.runAgentTurn({
         systemInstruction: input.systemInstruction,
@@ -1380,10 +1676,14 @@ export class ModelRouter implements ManageableModelRouter {
     }
 
     if (target.providerKind === 'openai_compatible') {
+      const timeoutMs = target.extraConfig.timeoutSec
+        ? normalizeLocalTimeoutSec(target.extraConfig.timeoutSec) * 1000
+        : undefined;
       const openaiAdapter = new OpenAICompatibleProviderAdapter({
         apiKey: target.apiKey,
         baseUrl: target.baseUrl,
         headers: target.extraConfig.headers,
+        ...(timeoutMs ? { timeoutMs } : {}),
       });
       const res = await openaiAdapter.generateAgentToolLoop({
         modelId: target.modelId,
@@ -1432,8 +1732,8 @@ export class ModelRouter implements ManageableModelRouter {
       antigravity_acp: undefined,
       codex_cli: undefined,
       pi_cli: undefined,
-      gemini_cli: undefined,
       claude_cli: undefined,
+      dsh_cli: undefined,
       local_deterministic: undefined,
     };
     const envEndpoint = envEndpointMap[target.providerKind]?.trim();

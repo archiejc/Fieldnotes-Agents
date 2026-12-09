@@ -12,8 +12,10 @@ import type {
   CliHarnessStatus,
   ModelOnboardingStatus,
   ParserServiceStatus,
+  TestProviderResponse,
 } from '../../src/domain/apiTypes';
 import { createDatabase } from '../db/client';
+import * as dbSchema from '../db/schema';
 import { createModelsRouter } from '../routes/models';
 import { ModelOnboardingStatusSchema } from '../skills/model-onboarding/schema';
 import { ModelNotConfiguredError } from '../skills/types';
@@ -25,6 +27,7 @@ import {
   detectAllCliHarnesses,
   isCliProviderKind,
   resolveExecutableInPath,
+  runDshAcpTurn,
   runSafeCliCommand,
   selectPreferredReadyHarness,
 } from './cliHarnessRegistry';
@@ -33,6 +36,12 @@ import {
   DEFAULT_GEMINI_TIMEOUT_MS,
   GeminiProviderAdapter,
 } from './geminiProvider';
+import {
+  DEFAULT_LOCAL_DEPLOY_BASE_URL,
+  DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC,
+  probeLocalDeployEndpoint,
+  readLocalDeployAutoConfig,
+} from './localDeployConfig';
 import {
   LOCAL_DETERMINISTIC_EMBEDDING_MODEL_ID,
   LOCAL_DETERMINISTIC_EMBEDDING_SPACE_ID,
@@ -70,10 +79,10 @@ describe('Workstream A: Host CLI Harness Auto-Detection, Zero-API-Key Routing, L
     await fs.mkdir(fakeBinDir, { recursive: true, mode: 0o700 });
     await fs.mkdir(fakeHomeDir, { recursive: true, mode: 0o700 });
 
-    // Place unreadable canary trap files at raw OAuth paths to prove we NEVER read them
+    // Place unreadable canary trap files at raw OAuth/session paths to prove we NEVER read their contents
     for (const rel of [
       path.join('.codex', 'auth.json'),
-      path.join('.gemini', 'oauth_creds.json'),
+      path.join('.dsh', '.credentials.yaml'),
       '.claude.json',
     ]) {
       const full = path.join(fakeHomeDir, rel);
@@ -250,34 +259,68 @@ process.exit(0);
       { mode: 0o755 },
     );
 
-    // 4. Mock `gemini`
+    // 4. Mock `dsh` (DeepSeek Harness: --version, --help, --profile headless [--json] -, --profile acp)
     await fs.writeFile(
-      path.join(fakeBinDir, 'gemini'),
+      path.join(fakeBinDir, 'dsh'),
       `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(cliAuditLogPath)}, JSON.stringify({
-  bin: 'gemini',
+  bin: 'dsh',
   args,
   cwd: process.cwd(),
   hasNodeOptions: Object.prototype.hasOwnProperty.call(process.env, 'NODE_OPTIONS'),
 }) + '\\n');
 if (args[0] === '--version') {
-  console.log('0.8.2');
+  console.log('0.2.1-rc.2');
   process.exit(0);
 }
 if (args[0] === '--help') {
-  if (process.env.MOCK_GEMINI_UNAUTH === '1') {
+  if (process.env.MOCK_DSH_UNAUTH === '1') {
     console.error('Authentication required: not logged in');
     process.exit(1);
   }
-  console.log('Usage: gemini [-p prompt] [-m model]');
+  console.log('Usage: dsh --profile acp | dsh --profile headless [--json] [task...]');
   process.exit(0);
 }
-if (args.includes('-p')) {
-  const mIdx = args.indexOf('-m');
-  if (mIdx >= 0 && args[mIdx + 1] === 'unsupported-gemini-cli-model') {
-    console.error('Error: model not found: unsupported-gemini-cli-model');
+const profIdx = args.indexOf('--profile');
+const profile = profIdx >= 0 ? args[profIdx + 1] : '';
+if (profile === 'acp') {
+  let buf = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => {
+    buf += chunk;
+    let idx = buf.indexOf('\\n');
+    while (idx >= 0) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      idx = buf.indexOf('\\n');
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      if (msg.method === 'initialize') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } }) + '\\n');
+      } else if (msg.method === 'session/new') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'dsh-acp-1' } }) + '\\n');
+      } else if (msg.method === 'session/prompt') {
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'DSH ACP ' } } },
+        }) + '\\n');
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: { text: 'DSH ACP reply (default)', stopReason: 'end_turn' },
+        }) + '\\n');
+      }
+    }
+  });
+  return;
+}
+if (profile === 'headless') {
+  const mIdx = args.indexOf('--model');
+  if (mIdx >= 0 && args[mIdx + 1] === 'unsupported-dsh-model') {
+    console.error('Error: model not found: unsupported-dsh-model');
     process.exit(1);
   }
   const usedModel = mIdx >= 0 ? args[mIdx + 1] : 'default';
@@ -286,9 +329,14 @@ if (args.includes('-p')) {
   process.stdin.on('data', (c) => { stdinText += c; });
   process.stdin.on('end', () => {
     if (stdinText.includes('Return ONLY a single valid JSON object')) {
-      console.log('Here is the JSON:\\n\`\`\`json\\n' + JSON.stringify({ harness: 'gemini', ok: true, usedModel }) + '\\n\`\`\`');
+      const jsonBody = JSON.stringify({ harness: 'dsh', ok: true, usedModel });
+      if (args.includes('--json')) {
+        console.log(JSON.stringify({ type: 'assistant', text: jsonBody }));
+      } else {
+        console.log(jsonBody);
+      }
     } else {
-      console.log('Gemini CLI agent reply (' + usedModel + ')');
+      console.log('DeepSeek Harness agent reply (' + usedModel + ')');
     }
     process.exit(0);
   });
@@ -337,7 +385,7 @@ if (args.includes('-p')) {
     if (stdinText.includes('Return ONLY a single valid JSON object')) {
       console.log(JSON.stringify({ harness: 'pi', ok: true, usedModel }));
     } else {
-      console.log('Pi CLI agent reply (' + usedModel + ')');
+      console.log('Local Deploy CLI agent reply (' + usedModel + ')');
     }
     process.exit(0);
   });
@@ -353,7 +401,7 @@ process.exit(0);
     // Restore permissions on canary files so recursive cleanup succeeds cleanly
     for (const rel of [
       path.join('.codex', 'auth.json'),
-      path.join('.gemini', 'oauth_creds.json'),
+      path.join('.dsh', '.credentials.yaml'),
       '.claude.json',
     ]) {
       await fs.chmod(path.join(fakeHomeDir, rel), 0o600).catch(() => undefined);
@@ -424,6 +472,11 @@ process.exit(0);
 
     const harnesses = await detectAllCliHarnesses({ env: testEnv });
     assert.equal(harnesses.length, 5);
+    assert.deepEqual(
+      harnesses.map((h) => h.id),
+      ['codex', 'agy', 'pi', 'claude', 'dsh'],
+      'CLI harnesses must strictly match the 5-item order with zero gemini',
+    );
     for (const id of ALL_CLI_HARNESS_IDS) {
       const entry = harnesses.find((h) => h.id === id);
       assert.ok(entry, `missing status for harness ${id}`);
@@ -434,11 +487,13 @@ process.exit(0);
       assert.deepEqual(entry.eligibleSlots, ['fast_extract', 'deep_reasoning']);
     }
 
-    // Default preference picks first ready in ALL_CLI_HARNESS_IDS ('agy'), override picks requested harness
-    assert.equal(selectPreferredReadyHarness(harnesses)?.id, 'agy');
+    // Default preference picks first ready in ALL_CLI_HARNESS_IDS ('codex'), override picks requested harness
+    assert.equal(selectPreferredReadyHarness(harnesses)?.id, 'codex');
     assert.equal(selectPreferredReadyHarness(harnesses, 'claude')?.id, 'claude');
-    assert.equal(selectPreferredReadyHarness(harnesses, 'gemini_cli')?.id, 'gemini');
+    assert.equal(selectPreferredReadyHarness(harnesses, 'dsh_cli')?.id, 'dsh');
     assert.equal(selectPreferredReadyHarness(harnesses, 'pi')?.id, 'pi');
+    // Legacy FIELDNOTES_CLI_HARNESS=gemini silently downgrades to first ready harness without crashing
+    assert.equal(selectPreferredReadyHarness(harnesses, 'gemini')?.id, 'codex');
 
     // Verify `claude --help` fallback when `claude auth status` subcommand is unavailable, plus unauthenticated states
     const fallbackHarnesses = await detectAllCliHarnesses({
@@ -447,20 +502,20 @@ process.exit(0);
         MOCK_CLAUDE_NO_AUTH_CMD: '1',
         MOCK_AGY_UNAUTH: '1',
         MOCK_CODEX_UNAUTH: '1',
-        MOCK_GEMINI_UNAUTH: '1',
+        MOCK_DSH_UNAUTH: '1',
       },
     });
     assert.equal(fallbackHarnesses.find((h) => h.id === 'claude')?.ready, true);
     assert.equal(fallbackHarnesses.find((h) => h.id === 'agy')?.ready, false);
     assert.equal(fallbackHarnesses.find((h) => h.id === 'codex')?.ready, false);
-    assert.equal(fallbackHarnesses.find((h) => h.id === 'gemini')?.ready, false);
+    assert.equal(fallbackHarnesses.find((h) => h.id === 'dsh')?.ready, false);
     assert.equal(
       selectPreferredReadyHarness(fallbackHarnesses, 'agy')?.id,
       'pi',
       'when preferred agy is unauthenticated, falls back to first ready harness',
     );
 
-    // Execute GenericCliHarnessAdapter across claude, gemini, and pi (including unsupported --model/-m retry!)
+    // Execute GenericCliHarnessAdapter across claude, dsh, and pi (including unsupported --model retry!)
     const OutSchema = z.object({
       harness: z.string(),
       ok: z.boolean(),
@@ -469,10 +524,13 @@ process.exit(0);
 
     for (const [id, badModel] of [
       ['claude', 'unsupported-claude-model'],
-      ['gemini', 'unsupported-gemini-cli-model'],
+      ['dsh', 'unsupported-dsh-model'],
       ['pi', 'unsupported-pi-model'],
     ] as const) {
-      const adapter = new GenericCliHarnessAdapter(id, { env: testEnv });
+      const adapter = new GenericCliHarnessAdapter(id, {
+        env: testEnv,
+        ...(id === 'pi' ? { piPath: path.join(fakeBinDir, 'pi') } : {}),
+      });
       const conn = await adapter.testConnection({ slot: 'fast_extract' });
       assert.equal(conn.ok, true);
 
@@ -491,7 +549,7 @@ process.exit(0);
       assert.equal(
         structured.usedModel,
         'default',
-        `${id} should automatically retry without --model/-m when model is unsupported`,
+        `${id} should automatically retry without --model when model is unsupported`,
       );
 
       const deltas: string[] = [];
@@ -504,6 +562,20 @@ process.exit(0);
       assert.match(turn.replyText, /reply \(default\)/i);
       assert.equal(deltas.join(''), turn.replyText);
     }
+
+    // Verify `dsh --profile acp` JSON-RPC stdio turn directly
+    const dshAcpDeltas: string[] = [];
+    const dshAcpRes = await runDshAcpTurn(
+      {
+        systemInstruction: 'You are Sidekick.',
+        userPrompt: 'Hello over ACP.',
+        onTextDelta: (d) => dshAcpDeltas.push(d),
+      },
+      { env: testEnv },
+    );
+    assert.equal(dshAcpRes.sessionId, 'dsh-acp-1');
+    assert.match(dshAcpRes.replyText, /DSH ACP reply/i);
+    assert.ok(dshAcpDeltas.join('').includes('DSH ACP'));
 
     // Inspect audit log to verify NODE_OPTIONS was stripped on EVERY subprocess call and temp cwds were deleted
     const auditEntries = (await fs.readFile(cliAuditLogPath, 'utf8'))
@@ -697,6 +769,10 @@ setInterval(() => {}, 1000);
         activeHarnessId: string | null;
       };
       assert.equal(cliStatusBody.harnesses.length, 5);
+      assert.deepEqual(
+        cliStatusBody.harnesses.map((h) => h.id),
+        ['codex', 'agy', 'pi', 'claude', 'dsh'],
+      );
       assert.equal(cliStatusBody.activeHarnessId, 'claude');
 
       // 4c. Text-only multimodal_ingest call seamlessly falls back to fast_extract (Claude CLI)!
@@ -736,24 +812,35 @@ setInterval(() => {}, 1000);
       assert.equal(emb.vectors.length, 2);
       assert.equal(emb.vectors[0]?.length, 768);
 
-      // 4e. Explicit DB provider upsert + test + runAgentTurn for gemini_cli and local_deterministic via REST routes
-      const upsertGeminiCliRes = await fetch(`${origin}/api/models/providers`, {
+      // 4e. Explicit DB provider upsert + test + runAgentTurn for dsh_cli (DeepSeek Harness) and local_deterministic via REST routes
+      const upsertDshCliRes = await fetch(`${origin}/api/models/providers`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          id: 'prov-gemini-cli',
-          kind: 'gemini_cli',
-          label: 'Local Gemini CLI',
+          id: 'prov-dsh-cli',
+          kind: 'dsh_cli',
+          label: 'DeepSeek Harness',
           bindSlots: {
             fast_extract: 'default',
             deep_reasoning: 'default',
           },
         }),
       });
-      assert.equal(upsertGeminiCliRes.status, 200);
-      const afterGeminiCli = (await upsertGeminiCliRes.json()) as ModelOnboardingStatus;
-      assert.equal(afterGeminiCli.activeCliHarnessId, 'gemini');
-      assert.equal(afterGeminiCli.slots.deep_reasoning.providerKind, 'gemini_cli');
+      assert.equal(upsertDshCliRes.status, 200);
+      const afterDshCli = (await upsertDshCliRes.json()) as ModelOnboardingStatus;
+      assert.equal(afterDshCli.activeCliHarnessId, 'dsh');
+      assert.equal(afterDshCli.slots.deep_reasoning.providerKind, 'dsh_cli');
+
+      // Verify legacy `gemini_cli` kind is rejected on POST /api/models/providers
+      const rejectGeminiRes = await fetch(`${origin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'gemini_cli',
+          label: 'Removed Gemini CLI',
+        }),
+      });
+      assert.equal(rejectGeminiRes.status, 400);
 
       const upsertLocalEmbRes = await fetch(`${origin}/api/models/providers`, {
         method: 'POST',
@@ -769,18 +856,18 @@ setInterval(() => {}, 1000);
       });
       assert.equal(upsertLocalEmbRes.status, 200);
 
-      const testGeminiCliRes = await fetch(`${origin}/api/models/test`, {
+      const testDshCliRes = await fetch(`${origin}/api/models/test`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          providerId: 'prov-gemini-cli',
-          kind: 'gemini_cli',
+          providerId: 'prov-dsh-cli',
+          kind: 'dsh_cli',
           slot: 'deep_reasoning',
         }),
       });
-      assert.equal(testGeminiCliRes.status, 200);
-      const testGeminiCliBody = (await testGeminiCliRes.json()) as { ok: boolean };
-      assert.equal(testGeminiCliBody.ok, true);
+      assert.equal(testDshCliRes.status, 200);
+      const testDshCliBody = (await testDshCliRes.json()) as { ok: boolean };
+      assert.equal(testDshCliBody.ok, true);
 
       const agentTurnRes = await router.runAgentTurn({
         systemInstruction: 'You are FieldNotes Sidekick.',
@@ -790,8 +877,8 @@ setInterval(() => {}, 1000);
         onToolCall: async () => ({}),
       });
       assert.equal(agentTurnRes.handled, true);
-      assert.equal(agentTurnRes.providerKind, 'gemini_cli');
-      assert.match(agentTurnRes.replyText, /Gemini CLI agent reply/i);
+      assert.equal(agentTurnRes.providerKind, 'dsh_cli');
+      assert.match(agentTurnRes.replyText, /DeepSeek Harness agent reply/i);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await dbCtx.close();
@@ -1307,5 +1394,506 @@ process.stdin.on('end', () => {
       recoveredAgentParsed.args.some((a) => /model_reasoning_effort=/.test(a)),
       false,
     );
+  });
+
+  it('8. Local Deploy defaults to http://127.0.0.1:8000/v1 & 60s timeout, auto-reads ~/.pi/agent config, connects with empty API Key (zero Authorization header) across /v1/models 200, Kapitsa 18012 404->/health 200, and real inference, and redacts optional keys', async () => {
+    assert.equal(DEFAULT_LOCAL_DEPLOY_BASE_URL, 'http://127.0.0.1:8000/v1');
+    assert.equal(DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC, 60);
+
+    // 8a. Auto-reads ~/.pi/agent/{settings,models}.json without leaking any apiKey stored there
+    const piHome = path.join(suiteRoot, 'pi-config-home');
+    const piAgentDir = path.join(piHome, '.pi', 'agent');
+    await fs.mkdir(piAgentDir, { recursive: true });
+    await fs.writeFile(
+      path.join(piAgentDir, 'settings.json'),
+      JSON.stringify({
+        defaultProvider: 'mtplx',
+        defaultModel: 'inkling-2-mini:nvfp4',
+      }),
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(piAgentDir, 'models.json'),
+      JSON.stringify({
+        providers: {
+          mtplx: {
+            baseUrl: 'http://127.0.0.1:18012/v1',
+            apiKey: 'SUPER_SECRET_PI_FILE_KEY_DO_NOT_LEAK',
+            models: [{ id: 'inkling-2-mini:nvfp4' }, { id: 'qwen3-coder:30b' }],
+          },
+        },
+      }),
+      'utf8',
+    );
+
+    const autoCfg = readLocalDeployAutoConfig({ HOME: piHome });
+    assert.equal(autoCfg.found, true);
+    assert.equal(autoCfg.serviceName, 'Kapitsa');
+    assert.equal(autoCfg.baseUrl, 'http://127.0.0.1:18012/v1');
+    assert.equal(autoCfg.defaultModel, 'inkling-2-mini:nvfp4');
+    assert.deepEqual(autoCfg.configuredModels, ['inkling-2-mini:nvfp4', 'qwen3-coder:30b']);
+    assert.equal(JSON.stringify(autoCfg).includes('SUPER_SECRET_PI_FILE_KEY_DO_NOT_LEAK'), false);
+
+    // 8b. Mock fetch simulating BOTH Kapitsa :8000 (/v1/models -> 200) AND Kapitsa :18012 (/v1/models -> 404, /health -> 200)
+    const seenProbeAuthHeaders: Array<{ url: string; auth: string | null }> = [];
+    const mockLocalFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const headers = new Headers(init?.headers);
+      seenProbeAuthHeaders.push({ url, auth: headers.get('authorization') });
+
+      if (url === 'http://127.0.0.1:8000/v1/models') {
+        return new Response(
+          JSON.stringify({
+            object: 'list',
+            data: [{ id: 'kapitsa-8000-model' }, { id: 'inkling-2-mini:nvfp4' }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === 'http://127.0.0.1:18012/v1/models') {
+        return new Response('Not Found', { status: 404 });
+      }
+      if (url === 'http://127.0.0.1:18012/health') {
+        return new Response(JSON.stringify({ status: 'ok' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('Not Found', { status: 404 });
+    };
+
+    // Direct probe of default 8000/v1 with EMPTY apiKey -> 200 OK & NO Authorization header sent
+    const probe8000 = await probeLocalDeployEndpoint({
+      baseUrl: DEFAULT_LOCAL_DEPLOY_BASE_URL,
+      apiKey: '',
+      fetchFn: mockLocalFetch,
+    });
+    assert.equal(probe8000.ok, true);
+    assert.equal(probe8000.probeKind, 'openai_models');
+    assert.deepEqual(probe8000.detectedModels, ['kapitsa-8000-model', 'inkling-2-mini:nvfp4']);
+
+    // Direct probe of Kapitsa 18012/v1 (/models 404 -> /health 200 fallback) with EMPTY apiKey -> online!
+    const probe18012 = await probeLocalDeployEndpoint({
+      baseUrl: 'http://127.0.0.1:18012/v1',
+      apiKey: undefined,
+      configuredModels: autoCfg.configuredModels,
+      fetchFn: mockLocalFetch,
+    });
+    assert.equal(probe18012.ok, true);
+    assert.equal(probe18012.healthy, true);
+    assert.equal(probe18012.probeKind, 'health_endpoint');
+    assert.deepEqual(probe18012.detectedModels, ['inkling-2-mini:nvfp4', 'qwen3-coder:30b']);
+
+    // Confirm ZERO Authorization headers were sent for any empty-key probe
+    assert.ok(seenProbeAuthHeaders.length >= 3);
+    for (const h of seenProbeAuthHeaders) {
+      assert.equal(h.auth, null, `Empty API key must NOT send Authorization header to ${h.url}`);
+    }
+
+    // 8c. Real HTTP mock OpenAI-compatible server verifying empty API key across save, test, AND generateStructured
+    const seenServerAuthHeaders: Array<string | undefined> = [];
+    const mockLocalHttp = http.createServer((req, res) => {
+      seenServerAuthHeaders.push(req.headers.authorization);
+      if (req.method === 'GET' && req.url === '/v1/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: [{ id: 'kapitsa-local-llm' }] }));
+        return;
+      }
+      if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+        let body = '';
+        req.on('data', (c) => { body += c; });
+        req.on('end', () => {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              id: 'chatcmpl-local-1',
+              object: 'chat.completion',
+              choices: [
+                {
+                  index: 0,
+                  message: {
+                    role: 'assistant',
+                    content: JSON.stringify({ status: 'ok', source: 'local-empty-key' }),
+                  },
+                  finish_reason: 'stop',
+                },
+              ],
+            }),
+          );
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end('Not found');
+    });
+    await new Promise<void>((resolve) => mockLocalHttp.listen(0, '127.0.0.1', resolve));
+    const localHttpBaseUrl = `http://127.0.0.1:${(mockLocalHttp.address() as AddressInfo).port}/v1`;
+
+    const dbCtx = await createDatabase({ inMemory: true });
+    const router = createModelRouter({
+      db: dbCtx.db,
+      secretKeyPath: path.join(suiteRoot, 'local-deploy-8', '.secret.key'),
+      env: { HOME: piHome, PATH: '' },
+      enableEnvFallback: false,
+      enableCliAutoDetect: false,
+      localFetchFn: mockLocalFetch,
+    });
+    const app = express();
+    app.use(express.json());
+    app.use('/api', createModelsRouter({ modelRouter: router }));
+    const apiServer = http.createServer(app);
+    await new Promise<void>((resolve) => apiServer.listen(0, '127.0.0.1', resolve));
+    const apiOrigin = `http://127.0.0.1:${(apiServer.address() as AddressInfo).port}`;
+
+    try {
+      // Initial status defaults to http://127.0.0.1:8000/v1 and timeoutSec=60
+      const initStatusRes = await fetch(`${apiOrigin}/api/providers/status`);
+      assert.equal(initStatusRes.status, 200);
+      const initStatus = (await initStatusRes.json()) as ModelOnboardingStatus;
+      assert.equal(initStatus.localDeploy?.baseUrl, 'http://127.0.0.1:8000/v1');
+      assert.equal(initStatus.localDeploy?.timeoutSec, 60);
+      assert.equal(initStatus.localDeploy?.healthy, true);
+      assert.equal(initStatus.localDeploy?.hasApiKey, false);
+
+      // Save Local Deploy pointing to live mock HTTP server with EMPTY apiKey ("")
+      const saveEmptyKeyRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-local-deploy',
+          kind: 'pi_cli',
+          label: '本地部署',
+          baseUrl: localHttpBaseUrl,
+          apiKey: '',
+          defaultModel: 'kapitsa-local-llm',
+          timeoutSec: 60,
+          bindSlots: {
+            fast_extract: 'kapitsa-local-llm',
+            deep_reasoning: 'kapitsa-local-llm',
+          },
+        }),
+      });
+      assert.equal(saveEmptyKeyRes.status, 200);
+      const savedStatus = (await saveEmptyKeyRes.json()) as ModelOnboardingStatus;
+      assert.equal(savedStatus.localDeploy?.hasApiKey, false);
+      assert.equal(savedStatus.localDeploy?.timeoutSec, 60);
+
+      // Test Connection via REST with real fetch (use a second router without mockLocalFetch so it hits mockLocalHttp)
+      const liveRouter = createModelRouter({
+        db: dbCtx.db,
+        secretKeyPath: path.join(suiteRoot, 'local-deploy-8', '.secret.key'),
+        env: { HOME: piHome, PATH: '' },
+        enableEnvFallback: false,
+        enableCliAutoDetect: false,
+      });
+      const testEmptyRes = await liveRouter.testProviderConnection({
+        kind: 'pi_cli',
+        baseUrl: localHttpBaseUrl,
+        apiKey: '',
+        timeoutSec: 60,
+      });
+      assert.equal(testEmptyRes.ok, true);
+      assert.deepEqual(testEmptyRes.detectedModels, ['kapitsa-local-llm']);
+
+      // Real structured inference call with empty API key -> succeeds AND sends ZERO Authorization header
+      const inferRes = await liveRouter.generateStructured({
+        slot: 'fast_extract',
+        schemaName: 'LocalEmptyKeyProbe',
+        systemInstruction: 'Return JSON.',
+        userPrompt: 'Ping.',
+        outputSchema: z.object({ status: z.string(), source: z.string() }),
+      });
+      assert.equal(inferRes.data.status, 'ok');
+      assert.equal(inferRes.data.source, 'local-empty-key');
+      assert.ok(seenServerAuthHeaders.length >= 2);
+      for (const auth of seenServerAuthHeaders) {
+        assert.equal(
+          auth,
+          undefined,
+          `Empty API key must NEVER send an Authorization header (received: ${String(auth)})`,
+        );
+      }
+
+      // Optional API Key: save -> redacted in status (never plaintext) -> clear with apiKey: null
+      const secretKey = 'sk-local-optional-99887766';
+      const saveWithKeyRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-local-deploy',
+          kind: 'pi_cli',
+          label: '本地部署',
+          baseUrl: localHttpBaseUrl,
+          apiKey: secretKey,
+          defaultModel: 'kapitsa-local-llm',
+        }),
+      });
+      assert.equal(saveWithKeyRes.status, 200);
+      const rawKeyStatusText = await saveWithKeyRes.text();
+      assert.equal(
+        rawKeyStatusText.includes(secretKey),
+        false,
+        'Plaintext optional API key must NEVER be echoed in API responses',
+      );
+      const withKeyStatus = JSON.parse(rawKeyStatusText) as ModelOnboardingStatus;
+      assert.equal(withKeyStatus.localDeploy?.hasApiKey, true);
+      assert.ok(withKeyStatus.localDeploy?.maskedApiKey);
+
+      const clearKeyRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-local-deploy',
+          kind: 'pi_cli',
+          label: '本地部署',
+          baseUrl: localHttpBaseUrl,
+          apiKey: null,
+        }),
+      });
+      assert.equal(clearKeyRes.status, 200);
+      const clearedStatus = (await clearKeyRes.json()) as ModelOnboardingStatus;
+      assert.equal(clearedStatus.localDeploy?.hasApiKey, false);
+      assert.equal(clearedStatus.localDeploy?.maskedApiKey, null);
+    } finally {
+      apiServer.closeAllConnections?.();
+      mockLocalHttp.closeAllConnections?.();
+      await new Promise<void>((resolve) => apiServer.close(() => resolve()));
+      await new Promise<void>((resolve) => mockLocalHttp.close(() => resolve()));
+      await dbCtx.close();
+    }
+  });
+
+  it('9. Test Connection strictly classifies timeout (not auth_failed), network_unreachable, auth_failed (401/403 with zero key echo), invalid_url, endpoint_not_found, and server_error', async () => {
+    // 9a. Timeout -> errorKind === 'timeout' (strictly NOT 'auth_failed')
+    const hangingFetch: typeof fetch = (_input, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        const onAbort = () => {
+          const abortErr = new Error('The operation was aborted due to timeout');
+          abortErr.name = 'AbortError';
+          reject(abortErr);
+        };
+        if (init?.signal?.aborted) {
+          onAbort();
+          return;
+        }
+        init?.signal?.addEventListener('abort', onAbort, { once: true });
+      });
+
+    const timeoutProbe = await probeLocalDeployEndpoint({
+      baseUrl: 'http://127.0.0.1:8000/v1',
+      apiKey: '',
+      timeoutMs: 120,
+      fetchFn: hangingFetch,
+    });
+    assert.equal(timeoutProbe.ok, false);
+    assert.equal(timeoutProbe.errorKind, 'timeout');
+    assert.notEqual(timeoutProbe.errorKind, 'auth_failed');
+    assert.match(timeoutProbe.statusText, /timeout/i);
+
+    // 9b. Network unreachable (ECONNREFUSED against guaranteed closed local port)
+    const closedServer = http.createServer();
+    await new Promise<void>((resolve) => closedServer.listen(0, '127.0.0.1', resolve));
+    const closedPort = (closedServer.address() as AddressInfo).port;
+    await new Promise<void>((resolve) => closedServer.close(() => resolve()));
+
+    const unreachableProbe = await probeLocalDeployEndpoint({
+      baseUrl: `http://127.0.0.1:${closedPort}/v1`,
+      apiKey: '',
+      timeoutMs: 2_000,
+    });
+    assert.equal(unreachableProbe.ok, false);
+    assert.equal(unreachableProbe.errorKind, 'network_unreachable');
+    assert.match(unreachableProbe.statusText, /network unreachable|ECONNREFUSED/i);
+
+    // 9c. Auth failed (HTTP 401 and 403) with ZERO secret leakage
+    const leakedCandidateKey = 'sk-wrong-secret-key-424242';
+    for (const statusCode of [401, 403] as const) {
+      const authProbe = await probeLocalDeployEndpoint({
+        baseUrl: 'http://127.0.0.1:8000/v1',
+        apiKey: leakedCandidateKey,
+        fetchFn: async () =>
+          new Response(`Unauthorized for Bearer ${leakedCandidateKey}`, { status: statusCode }),
+      });
+      assert.equal(authProbe.ok, false);
+      assert.equal(authProbe.errorKind, 'auth_failed');
+      assert.equal(authProbe.httpStatus, statusCode);
+      assert.equal(
+        authProbe.statusText.includes(leakedCandidateKey),
+        false,
+        'Auth error message must NEVER echo the entered API key',
+      );
+    }
+
+    // 9d. Invalid URL
+    const invalidUrlProbe = await probeLocalDeployEndpoint({
+      baseUrl: 'not-a-valid-url',
+      apiKey: '',
+    });
+    assert.equal(invalidUrlProbe.ok, false);
+    assert.equal(invalidUrlProbe.errorKind, 'invalid_url');
+
+    // 9e. Endpoint not found (both /models and /health -> 404)
+    const notFoundProbe = await probeLocalDeployEndpoint({
+      baseUrl: 'http://127.0.0.1:8000/v1',
+      apiKey: '',
+      fetchFn: async () => new Response('Not Found', { status: 404 }),
+    });
+    assert.equal(notFoundProbe.ok, false);
+    assert.equal(notFoundProbe.errorKind, 'endpoint_not_found');
+
+    // 9f. Server error (HTTP 500)
+    const serverErrProbe = await probeLocalDeployEndpoint({
+      baseUrl: 'http://127.0.0.1:8000/v1',
+      apiKey: '',
+      fetchFn: async () => new Response('Internal Server Error', { status: 500 }),
+    });
+    assert.equal(serverErrProbe.ok, false);
+    assert.equal(serverErrProbe.errorKind, 'server_error');
+    assert.equal(serverErrProbe.httpStatus, 500);
+  });
+
+  it('10. persists custom Local Deploy timeout (120s) to server disk across simulated server restart and silently downgrades legacy gemini_cli DB rows', async () => {
+    const persistDir = path.join(suiteRoot, 'restart-persist-pgdata');
+    const persistSecretPath = path.join(suiteRoot, 'restart-persist-keys', '.secret.key');
+    const isolatedHome = path.join(suiteRoot, 'restart-empty-home');
+    await fs.mkdir(isolatedHome, { recursive: true });
+
+    const mockOnline8000: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === 'http://127.0.0.1:8000/v1/models') {
+        return new Response(
+          JSON.stringify({ data: [{ id: 'kapitsa-persisted-model' }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    };
+
+    // --- Boot #1: Save custom timeoutSec=120 to disk + insert a legacy removed `gemini_cli` row ---
+    const db1 = await createDatabase({ dataDir: persistDir, inMemory: false });
+    const router1 = createModelRouter({
+      db: db1.db,
+      secretKeyPath: persistSecretPath,
+      env: { HOME: isolatedHome, PATH: '' },
+      enableEnvFallback: false,
+      enableCliAutoDetect: false,
+      localFetchFn: mockOnline8000,
+    });
+    const app1 = express();
+    app1.use(express.json());
+    app1.use('/api', createModelsRouter({ modelRouter: router1 }));
+    const srv1 = http.createServer(app1);
+    await new Promise<void>((resolve) => srv1.listen(0, '127.0.0.1', resolve));
+    const origin1 = `http://127.0.0.1:${(srv1.address() as AddressInfo).port}`;
+
+    try {
+      // Save custom timeout = 120s via REST API
+      const saveRes = await fetch(`${origin1}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-local-restart-test',
+          kind: 'pi_cli',
+          label: '本地部署',
+          baseUrl: 'http://127.0.0.1:8000/v1',
+          apiKey: '',
+          defaultModel: 'kapitsa-persisted-model',
+          timeoutSec: 120,
+          bindSlots: {
+            fast_extract: 'kapitsa-persisted-model',
+            deep_reasoning: 'kapitsa-persisted-model',
+          },
+        }),
+      });
+      assert.equal(saveRes.status, 200);
+      const saved1 = (await saveRes.json()) as ModelOnboardingStatus;
+      assert.equal(saved1.localDeploy?.timeoutSec, 120);
+
+      // Inject a legacy `gemini_cli` DB row directly to simulate an older saved database
+      const now = new Date();
+      await db1.db.insert(dbSchema.providerProfiles).values({
+        id: 'prov-legacy-gemini-cli',
+        kind: 'gemini_cli' as unknown as typeof dbSchema.providerProfiles.$inferInsert.kind,
+        label: 'Legacy Gemini CLI',
+        enabled: true,
+        extraConfigJson: {},
+        createdAt: now,
+        updatedAt: now,
+      });
+    } finally {
+      srv1.closeAllConnections?.();
+      await new Promise<void>((resolve) => srv1.close(() => resolve()));
+      await db1.close();
+    }
+
+    // --- Boot #2 (Simulated Server Restart): brand-new DB + ModelRouter against SAME disk pgDataDir ---
+    const db2 = await createDatabase({ dataDir: persistDir, inMemory: false });
+    const router2 = createModelRouter({
+      db: db2.db,
+      secretKeyPath: persistSecretPath,
+      env: { HOME: isolatedHome, PATH: '' },
+      enableEnvFallback: false,
+      enableCliAutoDetect: false,
+      localFetchFn: mockOnline8000,
+    });
+    const app2 = express();
+    app2.use(express.json());
+    app2.use('/api', createModelsRouter({ modelRouter: router2 }));
+    const srv2 = http.createServer(app2);
+    await new Promise<void>((resolve) => srv2.listen(0, '127.0.0.1', resolve));
+    const origin2 = `http://127.0.0.1:${(srv2.address() as AddressInfo).port}`;
+
+    try {
+      const statusAfterRestartRes = await fetch(`${origin2}/api/providers/status`);
+      assert.equal(statusAfterRestartRes.status, 200);
+      const statusAfterRestart = (await statusAfterRestartRes.json()) as ModelOnboardingStatus;
+
+      // Custom timeout (120s) MUST survive server restart from disk!
+      assert.equal(
+        statusAfterRestart.localDeploy?.timeoutSec,
+        120,
+        'Saved timeoutSec=120 must persist on server disk and reload after restart',
+      );
+      const reloadedLocalProvider = statusAfterRestart.providers.find(
+        (p) => p.id === 'prov-local-restart-test',
+      );
+      assert.ok(reloadedLocalProvider);
+      assert.equal(reloadedLocalProvider.timeoutSec, 120);
+      assert.equal(reloadedLocalProvider.extraConfig.timeoutSec, 120);
+
+      // Legacy `gemini_cli` DB row MUST be silently hidden without crashing
+      assert.equal(
+        statusAfterRestart.providers.some((p) => (p.kind as string) === 'gemini_cli'),
+        false,
+        'Legacy persisted gemini_cli profile must be silently hidden on read',
+      );
+      assert.equal(
+        statusAfterRestart.cliHarnesses?.some((h) => (h.id as string) === 'gemini'),
+        false,
+        'cliHarnesses must never contain gemini',
+      );
+
+      // POST /api/models/test referencing saved providerId WITHOUT explicit timeoutSec must inherit 120s!
+      const testAfterRestartRes = await fetch(`${origin2}/api/models/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          providerId: 'prov-local-restart-test',
+          kind: 'pi_cli',
+        }),
+      });
+      assert.equal(testAfterRestartRes.status, 200);
+      const testAfterRestart = (await testAfterRestartRes.json()) as TestProviderResponse;
+      assert.equal(testAfterRestart.ok, true);
+      assert.equal(
+        testAfterRestart.timeoutSec,
+        120,
+        'Test Connection after restart must honor the disk-persisted 120s timeout',
+      );
+    } finally {
+      srv2.closeAllConnections?.();
+      await new Promise<void>((resolve) => srv2.close(() => resolve()));
+      await db2.close();
+    }
   });
 });

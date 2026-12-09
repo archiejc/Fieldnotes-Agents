@@ -40,23 +40,21 @@ import {
   getArtifactMarkdownUrl,
   upsertModelProvider,
 } from '../api/client';
-import { useLocale } from '../domain/i18n';
+import {
+  SIDEKICK_CLI_ORDER,
+  getCliHarnessCompactLabel,
+  getCliHarnessDisplayName,
+  isSupportedSidekickCliId,
+  useLocale,
+} from '../domain/i18n';
 import { SidekickModelSetupCard } from './SidekickModelSetupCard';
 
 const HARNESS_TO_PROVIDER_KIND: Record<CliHarnessId, CliHarnessProviderKind> = {
-  agy: 'antigravity_acp',
   codex: 'codex_cli',
+  agy: 'antigravity_acp',
   pi: 'pi_cli',
-  gemini: 'gemini_cli',
   claude: 'claude_cli',
-};
-
-const HARNESS_LABELS: Record<CliHarnessId, string> = {
-  agy: 'agy',
-  codex: 'codex',
-  gemini: 'gemini',
-  pi: 'pi',
-  claude: 'claude',
+  dsh: 'dsh_cli',
 };
 
 export interface AgentWorkingState {
@@ -450,14 +448,41 @@ export function formatActiveEngineSummary(
   }
 
   if (
+    providerKind === 'pi_cli' ||
+    providerId === 'cli:pi' ||
+    providerId.startsWith('prov-pi-cli')
+  ) {
+    const localLabel = isEn ? 'Local Deploy' : '本地部署';
+    const suffix = modelId && modelId !== 'default' ? ` · ${modelId}` : '';
+    return {
+      compactLabel: localLabel,
+      shortLabel: `${localLabel}${suffix}`,
+      fullLabel: `${localLabel}${suffix}`,
+      configured: true,
+    };
+  }
+
+  if (
+    providerKind === 'claude_cli' ||
     providerId === 'prov-host-claude' ||
     /anthropic|claude/i.test(providerLabel)
   ) {
-    const cleanClaude = (modelId || 'claude-sonnet-4').replace(/-\d{8}$/, '');
+    const cleanClaude = (modelId || 'default').replace(/-\d{8}$/, '');
+    const suffix = cleanClaude && cleanClaude !== 'default' ? ` · ${cleanClaude}` : '';
     return {
-      compactLabel: 'Claude',
-      shortLabel: `Claude · ${cleanClaude}`,
-      fullLabel: `Claude Code · ${modelId || 'claude-sonnet-4'}`,
+      compactLabel: 'Claude Code',
+      shortLabel: `Claude Code${suffix}`,
+      fullLabel: `Claude Code${suffix}`,
+      configured: true,
+    };
+  }
+
+  if (providerKind === 'dsh_cli' || providerId === 'cli:dsh') {
+    const suffix = modelId && modelId !== 'default' ? ` · ${modelId}` : '';
+    return {
+      compactLabel: 'DeepSeek Harness',
+      shortLabel: `DeepSeek Harness${suffix}`,
+      fullLabel: `DeepSeek Harness${suffix}`,
       configured: true,
     };
   }
@@ -1029,19 +1054,52 @@ export function AgentRail({
 
   const handleHotSwitchCliHarness = async (harnessId: CliHarnessId) => {
     if (switchingHarness || workingState) return;
+    const displayName = getCliHarnessDisplayName(harnessId, locale);
+    const targetHarness = cliHarnesses.find((h) => h.id === harnessId);
+
+    // For Local Deploy, if endpoint isn't healthy yet, open setup card directly so user can configure & test
+    if (harnessId === 'pi' && !targetHarness?.ready && !modelStatus?.localDeploy?.healthy) {
+      onOpenModelSetup?.();
+      return;
+    }
+
     setSwitchingHarness(harnessId);
     setSwitchNotice(null);
     try {
       const providerKind = HARNESS_TO_PROVIDER_KIND[harnessId];
+      const existingProvider = modelStatus?.providers?.find(
+        (p) => p.kind === providerKind,
+      );
+      const localDefaultModel =
+        harnessId === 'pi'
+          ? (modelStatus?.localDeploy?.defaultModel ||
+            modelStatus?.localDeploy?.availableModels?.[0] ||
+            existingProvider?.defaultModel ||
+            'default')
+          : 'default';
       const next = await upsertModelProvider({
+        ...(existingProvider?.id ? { id: existingProvider.id } : {}),
         kind: providerKind,
-        label: `Host CLI (${harnessId})`,
+        label: displayName,
+        ...(harnessId === 'pi'
+          ? {
+              baseUrl:
+                existingProvider?.baseUrl ??
+                modelStatus?.localDeploy?.baseUrl ??
+                'http://127.0.0.1:8000/v1',
+              defaultModel: localDefaultModel,
+              timeoutSec: modelStatus?.localDeploy?.timeoutSec ?? 60,
+            }
+          : {}),
         enabled: true,
-        bindSlots: { fast_extract: '', deep_reasoning: '' },
+        bindSlots: {
+          fast_extract: localDefaultModel,
+          deep_reasoning: localDefaultModel,
+        },
       });
       onModelStatusUpdated?.(next);
       setSwitchNotice(
-        isEn ? `Switched CLI to ${harnessId}` : `已切换宿主机 CLI：${harnessId}`,
+        isEn ? `Switched to ${displayName}` : `已切换至 ${displayName}`,
       );
     } catch {
       onOpenModelSetup?.();
@@ -1064,26 +1122,43 @@ export function AgentRail({
   );
 
   const cliHarnesses = useMemo(() => {
-    if (modelStatus?.cliHarnesses && modelStatus.cliHarnesses.length > 0) {
-      return modelStatus.cliHarnesses;
+    const incomingById = new Map<string, NonNullable<ModelOnboardingStatus['cliHarnesses']>[number]>();
+    for (const item of modelStatus?.cliHarnesses ?? []) {
+      if (isSupportedSidekickCliId(item.id)) {
+        incomingById.set(item.id, item);
+      }
     }
-    return (['agy', 'codex', 'gemini', 'pi', 'claude'] as CliHarnessId[]).map((id) => ({
-      id,
-      providerKind: HARNESS_TO_PROVIDER_KIND[id],
-      displayName: HARNESS_LABELS[id],
-      binaryName: id,
-      binaryPath: null,
-      installed: false,
-      loggedIn: false,
-      ready: false,
-      authMode: 'cli',
-      statusText: '',
-      loginHint: '',
-      eligibleSlots: ['fast_extract', 'deep_reasoning'] as const,
-    }));
-  }, [modelStatus?.cliHarnesses]);
+    return SIDEKICK_CLI_ORDER.map((id) => {
+      const existing = incomingById.get(id);
+      const displayName = getCliHarnessDisplayName(id, locale);
+      if (existing) {
+        return {
+          ...existing,
+          displayName,
+        };
+      }
+      return {
+        id,
+        providerKind: HARNESS_TO_PROVIDER_KIND[id],
+        displayName,
+        binaryName: id === 'pi' ? 'local' : id,
+        binaryPath: null,
+        installed: false,
+        loggedIn: false,
+        ready: false,
+        authMode: 'none',
+        statusText: '',
+        loginHint: '',
+        eligibleSlots: ['fast_extract', 'deep_reasoning'] as const,
+      };
+    });
+  }, [modelStatus?.cliHarnesses, locale]);
 
-  const activeCliHarnessId = modelStatus?.activeCliHarnessId ?? null;
+  const activeCliHarnessId =
+    modelStatus?.activeCliHarnessId &&
+    isSupportedSidekickCliId(modelStatus.activeCliHarnessId)
+      ? modelStatus.activeCliHarnessId
+      : null;
 
   return (
     <aside
@@ -1538,10 +1613,10 @@ export function AgentRail({
                 </div>
               </form>
 
-              {/* Host CLI Harness Hot-Switcher Strip */}
+              {/* Host CLI Harness Hot-Switcher Strip (Strictly 5 items: Codex, Antigravity, 本地部署, Claude Code, DeepSeek Harness) */}
               <div
                 data-testid="sidekick-cli-harness-switcher"
-                className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5"
+                className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5 min-w-0"
               >
                 <div className="flex flex-wrap items-center gap-1 min-w-0">
                   <Terminal
@@ -1554,6 +1629,14 @@ export function AgentRail({
                   {cliHarnesses.map((h) => {
                     const isActive = activeCliHarnessId === h.id;
                     const isSwitching = switchingHarness === h.id;
+                    const buttonLabel = getCliHarnessCompactLabel(h.id, locale);
+                    const isReady =
+                      h.ready ||
+                      (h.id === 'pi' && Boolean(modelStatus?.localDeploy?.healthy));
+                    const localServiceHint =
+                      h.id === 'pi' && modelStatus?.localDeploy?.serviceName
+                        ? ` · ${modelStatus.localDeploy.serviceName}`
+                        : '';
                     return (
                       <button
                         key={h.id}
@@ -1561,30 +1644,30 @@ export function AgentRail({
                         data-testid={`dock-cli-switch-${h.id}`}
                         disabled={Boolean(switchingHarness) || Boolean(workingState)}
                         title={
-                          h.ready
-                            ? `${h.displayName} (${isEn ? 'Ready' : '就绪'})`
-                            : `${h.displayName} (${isEn ? 'Click to switch / connect' : '点击切换或接入'})`
+                          isReady
+                            ? `${h.displayName}${localServiceHint} (${isEn ? 'Ready' : '就绪'})`
+                            : `${h.displayName}${localServiceHint} (${isEn ? 'Click to switch / configure' : '点击切换或配置'})`
                         }
                         onClick={() => void handleHotSwitchCliHarness(h.id)}
-                        className={`h-[22px] px-1.5 rounded-[4px] border font-mono text-[11px] inline-flex items-center gap-1 cursor-pointer transition-colors shrink-0 ${
+                        className={`h-[22px] px-1.5 rounded-[4px] border text-[11px] inline-flex items-center gap-1 cursor-pointer transition-colors shrink-0 whitespace-nowrap ${
                           isActive
                             ? 'bg-[#2C5877] border-[#2C5877] text-white font-semibold'
-                            : h.ready
+                            : isReady
                               ? 'bg-[#FBFAF7] border-[#D5CFC3] text-[#1D2530] hover:bg-[#E6E2D9]'
                               : 'bg-transparent border-[#E3DED4] text-[#525A66] hover:bg-[#E6E2D9]'
                         }`}
                       >
                         <span
                           aria-hidden="true"
-                          className={`w-1.5 h-1.5 rounded-full ${
+                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                             isActive
                               ? 'bg-white'
-                              : h.ready
+                              : isReady
                                 ? 'bg-[#1F6A4A]'
                                 : 'bg-[#BFB8AA]'
                           }`}
                         />
-                        <span>{isSwitching ? '…' : h.id}</span>
+                        <span>{isSwitching ? '…' : buttonLabel}</span>
                       </button>
                     );
                   })}
