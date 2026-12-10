@@ -1814,6 +1814,23 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
         }),
       );
       assert.match(edgeOnlyHtml, /data-testid="deliverable-entities-summary"[\s\S]*关联关系 · 1 条/);
+
+      const agentRailSource = fs.readFileSync(
+        path.resolve(process.cwd(), 'src/components/AgentRail.tsx'),
+        'utf8',
+      );
+      assert.match(
+        agentRailSource,
+        /data-testid="deliverable-entities-list"\s+className="mt-1\.5 max-h-\[148px\] overflow-y-auto fn-scroll space-y-1 pr-0\.5"/,
+      );
+      assert.match(
+        agentRailSource,
+        /data-testid="deliverable-entity-chip"[\s\S]*?className="block shrink-0 min-h-\[26px\] leading-\[1\.35\] w-full text-left truncate/,
+      );
+      assert.match(
+        agentRailSource,
+        /data-testid="deliverable-relation-chip"[\s\S]*?className="block shrink-0 min-h-\[26px\] leading-\[1\.35\] w-full text-left truncate/,
+      );
     });
 
     it('defines unified cool-neutral scrollbar CSS tokens and reduced-motion rules across all new motion classes', () => {

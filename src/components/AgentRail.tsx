@@ -1320,7 +1320,7 @@ function SidekickDeliverableCard({
           {entitiesExpanded && (
             <div
               data-testid="deliverable-entities-list"
-              className="mt-1.5 max-h-[144px] overflow-y-auto fn-scroll flex flex-col gap-1 pr-0.5"
+              className="mt-1.5 max-h-[148px] overflow-y-auto fn-scroll space-y-1 pr-0.5"
             >
               {uniqueCitedNodes.map((node) => (
                 <button
@@ -1329,7 +1329,7 @@ function SidekickDeliverableCard({
                   data-testid="deliverable-entity-chip"
                   title={node.name}
                   onClick={() => onTraceGraphItem(node.id)}
-                  className="w-full text-left truncate px-2 py-1 rounded-[5px] bg-[#FFFFFF] border border-[#E8EAEE] hover:border-[#CBD0DA] hover:bg-[#F4F5F7] text-[11px] font-medium text-[#232730] cursor-pointer transition-colors"
+                  className="block shrink-0 min-h-[26px] leading-[1.35] w-full text-left truncate px-2 py-1 rounded-[5px] bg-[#FFFFFF] border border-[#E8EAEE] hover:border-[#CBD0DA] hover:bg-[#F4F5F7] text-[11px] font-medium text-[#232730] cursor-pointer transition-colors"
                 >
                   {node.name}
                 </button>
@@ -1341,7 +1341,7 @@ function SidekickDeliverableCard({
                   data-testid="deliverable-relation-chip"
                   title={edge.relationLabel}
                   onClick={() => onTraceGraphItem(edge.id)}
-                  className="w-full text-left truncate px-2 py-1 rounded-[5px] bg-[#F4F5F7] border border-[#E8EAEE] hover:border-[#1A4BE0] text-[11px] font-medium text-[#1A4BE0] cursor-pointer transition-colors"
+                  className="block shrink-0 min-h-[26px] leading-[1.35] w-full text-left truncate px-2 py-1 rounded-[5px] bg-[#F4F5F7] border border-[#E8EAEE] hover:border-[#1A4BE0] text-[11px] font-medium text-[#1A4BE0] cursor-pointer transition-colors"
                 >
                   {edge.relationLabel}
                 </button>
