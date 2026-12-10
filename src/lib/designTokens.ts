@@ -67,19 +67,17 @@ export const WORKBENCH_TOKENS = {
 } as const;
 
 /**
- * R2 White-Gallery 6-Ink Contour Relief Cover tokens (#F8F9FB cool gallery paper, zero purple).
+ * R3 White-Gallery 6-Ink Contour Relief Cover tokens (#F8F9FB cool gallery paper + #EEF1F6 bottom drafting dock, zero purple).
  */
 export const KINETIC_RELIEF_TOKENS = {
   paperBg: '#F8F9FB',
   flatWordInk: '#BBC3D0',
   flatSeparatorInk: '#CDD4DE',
-  cardBg: '#FFFFFF',
+  dockBg: '#EEF1F6',
   wordmarkInk: '#111827',
   wordmarkAccentDot: '#1A4BE0',
   ctaBg: '#111827',
   ctaInk: '#FFFFFF',
-  pausePillBg: '#FFFFFF',
-  pausePillInk: '#475569',
 } as const;
 
 export interface ContourInkLayer {

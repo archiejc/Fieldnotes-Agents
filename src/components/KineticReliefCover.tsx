@@ -7,6 +7,7 @@ import {
   detectPrefersReducedMotion,
   getKineticCoverCopy,
   screenToGroundWorld,
+  shouldYieldPointerToDock,
   stepPointerProbe,
   type PointerProbeState,
   type ReliefCamera,
@@ -21,7 +22,6 @@ import {
 export interface KineticReliefCoverProps {
   onEnterWorkbench: () => void;
   initialReducedMotion?: boolean;
-  initialPaused?: boolean;
 }
 
 function readViewportSize(): { width: number; height: number; dpr: number } {
@@ -38,31 +38,26 @@ function readViewportSize(): { width: number; height: number; dpr: number } {
 export function KineticReliefCover({
   onEnterWorkbench,
   initialReducedMotion,
-  initialPaused,
 }: KineticReliefCoverProps) {
   const { locale } = useLocale();
   const copy = useMemo(() => getKineticCoverCopy(locale), [locale]);
 
-  const [reducedMotion] = useState<boolean>(
+  const [reducedMotion, setReducedMotion] = useState<boolean>(
     () => initialReducedMotion ?? detectPrefersReducedMotion(),
-  );
-  const [paused, setPaused] = useState<boolean>(
-    () => initialPaused ?? (initialReducedMotion ?? detectPrefersReducedMotion()),
   );
   const [pointerActive, setPointerActive] = useState<boolean>(false);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const enterBtnRef = useRef<HTMLButtonElement | null>(null);
-  const pauseBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const cameraRef = useRef<ReliefCamera>(createReliefCamera(1440, 900));
   const gridRef = useRef<ReliefGridBlock[]>([]);
   const dprRef = useRef<number>(1);
   const elapsedSecRef = useRef<number>(0);
   const probeRef = useRef<PointerProbeState>(createInitialPointerProbe());
-  const pausedRef = useRef<boolean>(paused);
-  pausedRef.current = paused;
+  const reducedMotionRef = useRef<boolean>(reducedMotion);
+  reducedMotionRef.current = reducedMotion;
   const pointerActiveRef = useRef<boolean>(pointerActive);
   pointerActiveRef.current = pointerActive;
 
@@ -105,6 +100,36 @@ export function KineticReliefCover({
   }, [drawCurrentFrame]);
 
   useEffect(() => {
+    if (
+      typeof window === 'undefined' ||
+      initialReducedMotion !== undefined ||
+      typeof window.matchMedia !== 'function'
+    ) {
+      return;
+    }
+
+    const mql = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const syncReduced = (matches: boolean) => {
+      setReducedMotion(matches);
+      if (matches) {
+        probeRef.current = createInitialPointerProbe();
+        if (pointerActiveRef.current) {
+          pointerActiveRef.current = false;
+          setPointerActive(false);
+        }
+      }
+    };
+    syncReduced(mql.matches);
+
+    const onChange = (e: MediaQueryListEvent) => syncReduced(e.matches);
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', onChange);
+      return () => mql.removeEventListener('change', onChange);
+    }
+    return undefined;
+  }, [initialReducedMotion]);
+
+  useEffect(() => {
     if (typeof window === 'undefined') return;
 
     let cancelled = false;
@@ -133,7 +158,7 @@ export function KineticReliefCover({
   }, [syncViewportAndGrid, drawCurrentFrame]);
 
   useEffect(() => {
-    if (typeof window === 'undefined' || paused) {
+    if (typeof window === 'undefined' || reducedMotion) {
       return;
     }
 
@@ -159,19 +184,12 @@ export function KineticReliefCover({
         window.cancelAnimationFrame(rafId);
       }
     };
-  }, [paused, drawCurrentFrame]);
+  }, [reducedMotion, drawCurrentFrame]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Enter' && e.key !== ' ') return;
-      if (
-        typeof document !== 'undefined' &&
-        pauseBtnRef.current &&
-        document.activeElement === pauseBtnRef.current
-      ) {
-        return;
-      }
       e.preventDefault();
       onEnterRef.current();
     };
@@ -191,22 +209,23 @@ export function KineticReliefCover({
   }, []);
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (pausedRef.current) {
+    if (reducedMotionRef.current) {
       return;
     }
     const targetEl = e.target as Element | null;
+    const rect = rootRef.current?.getBoundingClientRect();
+    const sx = rect ? e.clientX - rect.left : e.clientX;
+    const sy = rect ? e.clientY - rect.top : e.clientY;
+    const viewH = rect?.height ?? cameraRef.current.vh;
+
     if (
-      targetEl?.closest(
-        '[data-testid="kinetic-cover-card"], [data-testid="kinetic-cover-pause-btn"]',
-      )
+      targetEl?.closest('[data-testid="kinetic-cover-dock"]') ||
+      shouldYieldPointerToDock(sy, viewH)
     ) {
       clearPointerProbe();
       return;
     }
 
-    const rect = rootRef.current?.getBoundingClientRect();
-    const sx = rect ? e.clientX - rect.left : e.clientX;
-    const sy = rect ? e.clientY - rect.top : e.clientY;
     const { wx, wz } = screenToGroundWorld(sx, sy, cameraRef.current);
 
     const prev = probeRef.current;
@@ -226,21 +245,11 @@ export function KineticReliefCover({
     }
   };
 
-  const handleTogglePaused = () => {
-    setPaused((prev) => {
-      const next = !prev;
-      if (next) {
-        clearPointerProbe();
-      }
-      return next;
-    });
-  };
-
   return (
     <div
       ref={rootRef}
       data-testid="kinetic-cover-root"
-      data-motion-state={paused ? 'paused' : 'running'}
+      data-motion-state={reducedMotion ? 'paused' : 'running'}
       data-reduced-motion={reducedMotion ? 'true' : 'false'}
       data-pointer-active={pointerActive ? 'true' : 'false'}
       onPointerMove={handlePointerMove}
@@ -254,66 +263,30 @@ export function KineticReliefCover({
         className="block w-full h-full pointer-events-none"
       />
 
-      <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none px-4">
-        <div
-          data-testid="kinetic-cover-card"
-          style={{
-            boxShadow:
-              '0 2px 6px rgba(15, 23, 42, 0.04), 0 14px 34px rgba(15, 23, 42, 0.08), 0 32px 64px rgba(15, 23, 42, 0.06)',
-          }}
-          className="pointer-events-auto bg-[#FFFFFF] rounded-[18px] border border-[rgba(15,23,42,0.10)] px-10 py-8 sm:px-12 sm:py-9 flex flex-col items-center justify-center gap-6"
-        >
-          <h1 className="m-0 font-sans text-[48px] sm:text-[60px] font-bold tracking-[-0.04em] leading-none text-[#111827] select-none">
-            FieldNotes<span className="text-[#1A4BE0]">.</span>
-          </h1>
-
-          <button
-            ref={enterBtnRef}
-            type="button"
-            data-testid="kinetic-cover-enter-btn"
-            onClick={() => onEnterRef.current()}
-            className="group inline-flex items-center justify-center gap-2.5 h-[44px] px-6 rounded-full bg-[#111827] hover:bg-[#1E293B] text-[#FFFFFF] text-[14px] font-medium tracking-[-0.01em] cursor-pointer transition-colors"
-          >
-            <span>{copy.enterCta}</span>
-            <span
-              aria-hidden="true"
-              className="inline-block transition-transform duration-150 group-hover:translate-x-0.5"
-            >
-              →
-            </span>
-          </button>
-        </div>
-      </div>
-
-      <button
-        ref={pauseBtnRef}
-        type="button"
-        data-testid="kinetic-cover-pause-btn"
-        aria-pressed={paused}
-        aria-label={paused ? copy.resumeMotion : copy.pauseMotion}
-        onClick={handleTogglePaused}
-        className="absolute right-[24px] bottom-[22px] z-20 inline-flex items-center gap-1.5 h-[30px] px-3 rounded-full bg-[#FFFFFF] hover:bg-[#F8F9FB] border border-[rgba(15,23,42,0.12)] text-[#475569] text-[11px] font-medium cursor-pointer transition-colors shadow-xs"
+      <footer
+        data-testid="kinetic-cover-dock"
+        className="absolute inset-x-0 bottom-0 z-20 h-[80px] px-6 sm:px-14 bg-[#EEF1F6] border-t border-[rgba(15,23,42,0.12)] rounded-none shadow-none flex items-center justify-between"
       >
-        {paused ? (
-          <svg
+        <h1 className="m-0 font-sans text-[28px] sm:text-[32px] font-bold tracking-[-0.04em] leading-none text-[#111827] select-none">
+          FieldNotes<span className="text-[#1A4BE0]">.</span>
+        </h1>
+
+        <button
+          ref={enterBtnRef}
+          type="button"
+          data-testid="kinetic-cover-enter-btn"
+          onClick={() => onEnterRef.current()}
+          className="group inline-flex items-center justify-center gap-2 h-[42px] px-[22px] rounded-[6px] bg-[#111827] hover:bg-[#1E293B] text-[#FFFFFF] text-[14px] font-medium cursor-pointer transition-colors"
+        >
+          <span>{copy.enterCta}</span>
+          <span
             aria-hidden="true"
-            viewBox="0 0 12 12"
-            className="w-3 h-3 fill-current shrink-0"
+            className="inline-block transition-transform duration-150 group-hover:translate-x-0.5"
           >
-            <path d="M3.2 2.2a.4.4 0 0 1 .61-.34l6.2 3.8a.4.4 0 0 1 0 .68l-6.2 3.8a.4.4 0 0 1-.61-.34V2.2Z" />
-          </svg>
-        ) : (
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 12 12"
-            className="w-3 h-3 fill-current shrink-0"
-          >
-            <rect x="2.5" y="2.2" width="2.2" height="7.6" rx="0.6" />
-            <rect x="7.3" y="2.2" width="2.2" height="7.6" rx="0.6" />
-          </svg>
-        )}
-        <span>{paused ? copy.resumeMotion : copy.pauseMotion}</span>
-      </button>
+            →
+          </span>
+        </button>
+      </footer>
     </div>
   );
 }

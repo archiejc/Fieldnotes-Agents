@@ -11,6 +11,8 @@ export const RELIEF_WORLD_FONT_SIZE = 24;
 export const RELIEF_BLOCK_DEPTH_Z = 34;
 export const RELIEF_ROW_STEP_Z = 45;
 export const RELIEF_ELEVATION_THRESHOLD = 0.24;
+export const RELIEF_DOCK_HEIGHT_PX = 80;
+export const RELIEF_WAVE_TIME_SCALE = 0.6;
 
 export const FIELDNOTES_RELIEF_CORPUS =
   'FIELDNOTES * EVERY CLUE RISES * READ IN LAYERS * SIX INKS * ONE CORPUS * SOURCES * SLICES * ANCHORS * ONTOLOGY * CONTOURS * ENTITIES * RELATIONS * TENSIONS * HYPOTHESES * SYNTHESIS * EVIDENCE * THE PAGE IS THE RELIEF * A PATTERN IS A HEIGHT * A HEIGHT IS A COLOUR * NEVER FLAT * GRAPH * ISLANDS * CLUSTERS * BLOOM * CITATIONS *';
@@ -86,8 +88,6 @@ export interface QuadAffineTransform {
 
 export interface KineticCoverCopy {
   enterCta: string;
-  pauseMotion: string;
-  resumeMotion: string;
   returnToCover: string;
 }
 
@@ -124,7 +124,7 @@ export function createReliefCamera(
     vw: safeW,
     vh: safeH,
     cx: safeW * 0.5,
-    cy: safeH * 0.5,
+    cy: Math.max(40, (safeH - RELIEF_DOCK_HEIGHT_PX) * 0.51),
     camDist: RELIEF_CAM_DIST,
     focal: RELIEF_BASE_FOCAL * vScale,
     vScale,
@@ -252,9 +252,12 @@ export function buildReliefWordGrid(
   return blocks;
 }
 
-export function computeCentralBowlAttenuation(wx: number, wz: number): number {
-  const bowlR = Math.hypot(wx / 375, (wz + 15) / 295);
-  return smoothstep(0.78, 1.52, bowlR);
+export function shouldYieldPointerToDock(
+  sy: number,
+  viewportHeight: number,
+  dockHeightPx = RELIEF_DOCK_HEIGHT_PX,
+): boolean {
+  return sy >= viewportHeight - dockHeightPx;
 }
 
 export function evaluateBaseTerrainField(
@@ -262,66 +265,73 @@ export function evaluateBaseTerrainField(
   wz: number,
   timeSec: number,
 ): number {
+  const t = timeSec * RELIEF_WAVE_TIME_SCALE;
   const uz = wz < 0 ? wz * 0.58 : wz * 1.12;
   const ux = wx * 0.85;
 
   // 1. Slow vortex warp
   const rad = Math.hypot(ux, uz) / 900;
-  const swirl =
-    (0.28 * Math.sin(timeSec * 0.24 + rad * 1.6)) / (1 + rad * 0.45);
+  const swirl = (0.28 * Math.sin(t * 0.24 + rad * 1.6)) / (1 + rad * 0.45);
   const cs = Math.cos(swirl);
   const sn = Math.sin(swirl);
   const qx = ux * cs - uz * sn;
   const qz = ux * sn + uz * cs;
 
-  // 2. Diagonal contour ridges
-  const ridge1 = Math.sin(qx * 0.0058 + qz * 0.0074 - timeSec * 0.62);
-  const ridge2 = Math.sin(qx * -0.0066 + qz * 0.0052 + timeSec * 0.48 + 1.1);
-  const ridges = 0.52 * ridge1 + 0.48 * ridge2;
+  // 2. Diagonal contour ridges spanning seamlessly across center & corners
+  const ridge1 = Math.sin(qx * 0.0062 + qz * 0.0078 - t * 0.62);
+  const ridge2 = Math.sin(qx * -0.0068 + qz * 0.0054 + t * 0.48 + 1.1);
+  const ridges = 0.54 * ridge1 + 0.46 * ridge2;
 
   // 3. Concentric ripples
   const rippleDist = Math.hypot(
-    qx - 120 * Math.cos(timeSec * 0.31),
-    qz + 90 * Math.sin(timeSec * 0.27),
+    qx - 120 * Math.cos(t * 0.31),
+    qz + 90 * Math.sin(t * 0.27),
   );
-  const ripples = Math.cos(rippleDist * 0.0105 - timeSec * 1.05);
+  const ripples = Math.cos(rippleDist * 0.0108 - t * 1.05);
 
-  // 4. Drifting island peaks balanced across all 4 screen quadrants
+  // 4. Drifting island peaks balanced across 4 quadrants + central archipelago massif
   const peaks = [
     {
-      x: -640 + 110 * Math.cos(timeSec * 0.29 + 0.2),
-      z: -560 + 85 * Math.sin(timeSec * 0.23 + 0.5),
-      sx: 340,
-      sz: 295,
-      amp: 1.04,
-    },
-    {
-      x: 650 + 105 * Math.sin(timeSec * 0.26 + 1.4),
-      z: -540 + 90 * Math.cos(timeSec * 0.21 + 0.9),
-      sx: 340,
-      sz: 295,
-      amp: 1.04,
-    },
-    {
-      x: -460 + 85 * Math.sin(timeSec * 0.32 + 2.3),
-      z: 355 + 55 * Math.cos(timeSec * 0.28 + 1.7),
-      sx: 265,
-      sz: 210,
-      amp: 1.1,
-    },
-    {
-      x: 450 + 90 * Math.cos(timeSec * 0.27 + 3.1),
-      z: 345 + 55 * Math.sin(timeSec * 0.25 + 2.6),
-      sx: 265,
-      sz: 210,
+      x: -640 + 110 * Math.cos(t * 0.29 + 0.2),
+      z: -530 + 85 * Math.sin(t * 0.23 + 0.5),
+      sx: 280,
+      sz: 240,
       amp: 1.06,
     },
     {
-      x: 180 * Math.sin(timeSec * 0.22 + 0.8),
-      z: -790 + 70 * Math.cos(timeSec * 0.19 + 1.2),
-      sx: 360,
+      x: 650 + 105 * Math.sin(t * 0.26 + 1.4),
+      z: -510 + 90 * Math.cos(t * 0.21 + 0.9),
+      sx: 280,
       sz: 240,
-      amp: 0.84,
+      amp: 1.06,
+    },
+    {
+      x: -455 + 85 * Math.sin(t * 0.32 + 2.3),
+      z: 340 + 55 * Math.cos(t * 0.28 + 1.7),
+      sx: 225,
+      sz: 185,
+      amp: 1.1,
+    },
+    {
+      x: 445 + 90 * Math.cos(t * 0.27 + 3.1),
+      z: 330 + 55 * Math.sin(t * 0.25 + 2.6),
+      sx: 225,
+      sz: 185,
+      amp: 1.08,
+    },
+    {
+      x: -20 + 130 * Math.sin(t * 0.25 + 0.4),
+      z: -30 + 75 * Math.cos(t * 0.22 + 0.7),
+      sx: 245,
+      sz: 195,
+      amp: 1.08,
+    },
+    {
+      x: 180 * Math.sin(t * 0.22 + 0.8),
+      z: -770 + 70 * Math.cos(t * 0.19 + 1.2),
+      sx: 290,
+      sz: 205,
+      amp: 0.86,
     },
   ];
 
@@ -335,8 +345,8 @@ export function evaluateBaseTerrainField(
     );
   }
 
-  const waveNorm = 0.5 + 0.33 * ridges + 0.17 * ripples;
-  return waveNorm * 0.58 + islandBoost * 0.74 - 0.25;
+  const waveNorm = 0.5 + 0.35 * ridges + 0.15 * ripples;
+  return waveNorm * 0.56 + islandBoost * 0.76 - 0.29;
 }
 
 export function createInitialPointerProbe(): PointerProbeState {
@@ -395,14 +405,10 @@ export function evaluateBlockElevation(
   timeSec: number,
   probe?: PointerProbeState | null,
 ): BlockElevation {
-  const attenuatedBase = Math.max(
-    0,
-    evaluateBaseTerrainField(wx, wz, timeSec) *
-      computeCentralBowlAttenuation(wx, wz),
-  );
+  const baseField = Math.max(0, evaluateBaseTerrainField(wx, wz, timeSec));
   const probeBoost = computePointerProbeBoost(wx, wz, probe);
   const combined = clamp(
-    Math.max(attenuatedBase, attenuatedBase * 0.55 + probeBoost),
+    Math.max(baseField, baseField * 0.55 + probeBoost),
     0,
     1,
   );
@@ -505,8 +511,6 @@ export function getKineticCoverCopy(locale: AppLocale): KineticCoverCopy {
   const isEn = locale === 'en';
   return {
     enterCta: isEn ? 'Enter Workbench' : '进入工作台',
-    pauseMotion: isEn ? 'Pause motion' : '暂停动效',
-    resumeMotion: isEn ? 'Resume motion' : '继续动效',
     returnToCover: isEn
       ? 'Return to FieldNotes cover'
       : '返回 FieldNotes 封面',

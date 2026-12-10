@@ -6,18 +6,21 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import App from '../../App';
 import { LocaleProvider } from '../../domain/i18n';
+import * as kineticReliefState from '../../domain/kineticReliefState';
 import {
   FIELDNOTES_RELIEF_CORPUS,
   KINETIC_COVER_SESSION_KEY,
   RELIEF_BASE_FOCAL,
   RELIEF_CAM_DIST,
+  RELIEF_DOCK_HEIGHT_PX,
   RELIEF_PITCH_DEG,
   RELIEF_ROLL_DEG,
+  RELIEF_WAVE_TIME_SCALE,
   buildReliefWordGrid,
-  computeCentralBowlAttenuation,
   createInitialPointerProbe,
   createReliefCamera,
   detectPrefersReducedMotion,
+  evaluateBaseTerrainField,
   evaluateBlockElevation,
   getKineticCoverCopy,
   hasEnteredWorkbenchInSession,
@@ -27,6 +30,7 @@ import {
   resolveInitialCoverVisibility,
   resolveVisibleSideFace,
   screenToGroundWorld,
+  shouldYieldPointerToDock,
   sortElevatedBlocksForPainter,
   stepPointerProbe,
   tokenizeReliefCorpus,
@@ -164,53 +168,88 @@ function createRecordingCanvasContext(): {
   return { ctx, ops };
 }
 
-describe('hq#7 R2 — White-Gallery 6-Ink Contour Typographic Relief Landing Page', () => {
-  describe('Suite 1 — Multi-Modal Terrain Evolution, Central Bowl & Full-Bleed Viewports', () => {
-    it('evolves continuously over time while preserving 4-quadrant 6-ink balance at t=0 and a calm white central bowl', () => {
-      const cam = createReliefCamera(1440, 900);
+describe('hq#7 R3 — 3A-3 Bottom Drafting Dock & Full-Canvas 6-Ink Slow Contour Relief', () => {
+  describe('Suite 1 — Full-Canvas Terrain (No Central Hole), (H-80)*0.51 Camera & 0.6x Wave Pace', () => {
+    it('aligns camera cy to (height-80)*0.51, removes central cutout, slows waves by 40%, and spans 5 canvas zones', () => {
       assert.equal(RELIEF_ROLL_DEG, -5.4);
       assert.equal(RELIEF_PITCH_DEG, 34);
-      assert.equal(cam.camDist, RELIEF_CAM_DIST);
-      assert.equal(cam.focal, RELIEF_BASE_FOCAL);
+      assert.equal(RELIEF_DOCK_HEIGHT_PX, 80);
+      assert.equal(RELIEF_WAVE_TIME_SCALE, 0.6);
 
-      // Central card zone stays flat (levelCount === 0) across timestamps
-      for (const t of [0, 1.5, 4.0, 8.0]) {
-        assert.equal(computeCentralBowlAttenuation(0, 0), 0);
-        assert.equal(evaluateBlockElevation(0, 0, t).levelCount, 0);
-        assert.equal(evaluateBlockElevation(120, -40, t).levelCount, 0);
-      }
+      const cam1440 = createReliefCamera(1440, 900);
+      assert.equal(cam1440.camDist, RELIEF_CAM_DIST);
+      assert.equal(cam1440.focal, RELIEF_BASE_FOCAL);
+      assert.ok(Math.abs(cam1440.cy - (900 - 80) * 0.51) < 1e-9);
 
-      // t=0 populates rich 1..6 contour elevation across outer quadrants
-      const quadMax = { TL: 0, TR: 0, BL: 0, BR: 0 };
+      const cam1024 = createReliefCamera(1024, 768);
+      assert.ok(Math.abs(cam1024.cy - (768 - 80) * 0.51) < 1e-9);
+
+      // No central white bowl cutout helper remains
+      assert.equal('computeCentralBowlAttenuation' in kineticReliefState, false);
+      const stateSrc = fs.readFileSync(
+        path.resolve(process.cwd(), 'src/domain/kineticReliefState.ts'),
+        'utf8',
+      );
+      assert.equal(stateSrc.includes('computeCentralBowlAttenuation'), false);
+
+      // Upper 91% canvas (0..vh-80) contains all 7 levels (0..6) and >=5 peaks across TL/TR/BL/BR/CENTER at t=0
+      const upperH = 900 - RELIEF_DOCK_HEIGHT_PX;
+      const zones = { TL: 0, TR: 0, BL: 0, BR: 0, CENTER: 0 };
       const presentLevels = new Set<number>();
-      for (let sy = 36; sy < 900; sy += 32) {
-        for (let sx = 36; sx < 1440; sx += 32) {
-          const { wx, wz } = screenToGroundWorld(sx, sy, cam);
+      for (let sy = 30; sy < upperH - 20; sy += 28) {
+        for (let sx = 30; sx < 1440 - 20; sx += 28) {
+          const { wx, wz } = screenToGroundWorld(sx, sy, cam1440);
           const elev = evaluateBlockElevation(wx, wz, 0);
           presentLevels.add(elev.levelCount);
-          const q = `${sy < 450 ? 'T' : 'B'}${sx < 720 ? 'L' : 'R'}` as keyof typeof quadMax;
-          quadMax[q] = Math.max(quadMax[q], elev.levelCount);
+          if (
+            Math.abs(sx - cam1440.cx) < 1440 * 0.14 &&
+            Math.abs(sy - cam1440.cy) < upperH * 0.18
+          ) {
+            zones.CENTER = Math.max(zones.CENTER, elev.levelCount);
+          } else {
+            const q = `${sy < cam1440.cy ? 'T' : 'B'}${sx < cam1440.cx ? 'L' : 'R'}` as keyof typeof zones;
+            zones[q] = Math.max(zones[q], elev.levelCount);
+          }
         }
       }
       for (const lvl of [0, 1, 2, 3, 4, 5, 6]) {
         assert.ok(presentLevels.has(lvl), `Expected level ${lvl} present at t=0`);
       }
-      assert.ok(quadMax.TL >= 5 && quadMax.TR >= 5 && quadMax.BL >= 5 && quadMax.BR >= 5);
+      assert.ok(
+        zones.TL >= 5 &&
+          zones.TR >= 5 &&
+          zones.BL >= 5 &&
+          zones.BR >= 5 &&
+          zones.CENTER >= 5,
+        `Expected full-canvas 6-ink ridges across all 5 zones without central cutout, got ${JSON.stringify(zones)}`,
+      );
 
-      // Continuous multi-modal evolution shifts outer heights smoothly over time
+      // 40% wave slowdown: delta over 0.5s is strictly slower than unscaled 1.0x time step (0.5 / 0.6)
+      const pt = { wx: -620, wz: -580 };
+      const deltaSlow = Math.abs(
+        evaluateBaseTerrainField(pt.wx, pt.wz, 0.5) -
+          evaluateBaseTerrainField(pt.wx, pt.wz, 0),
+      );
+      const deltaUnscaled = Math.abs(
+        evaluateBaseTerrainField(pt.wx, pt.wz, 0.5 / RELIEF_WAVE_TIME_SCALE) -
+          evaluateBaseTerrainField(pt.wx, pt.wz, 0),
+      );
+      assert.ok(deltaSlow > 0.005 && deltaSlow < deltaUnscaled);
+
+      // Continuous multi-modal evolution across t=0, 4, 8
       const samplePts = [
         { wx: -620, wz: -580 },
         { wx: 640, wz: -540 },
-        { wx: -440, wz: 340 },
+        { wx: -20, wz: -30 },
         { wx: 440, wz: 330 },
       ];
-      const deltaSum = samplePts.reduce((acc, pt) => {
-        const h0 = evaluateBlockElevation(pt.wx, pt.wz, 0).hNorm;
-        const h4 = evaluateBlockElevation(pt.wx, pt.wz, 4.0).hNorm;
-        const h8 = evaluateBlockElevation(pt.wx, pt.wz, 8.0).hNorm;
+      const deltaSum = samplePts.reduce((acc, p) => {
+        const h0 = evaluateBlockElevation(p.wx, p.wz, 0).hNorm;
+        const h4 = evaluateBlockElevation(p.wx, p.wz, 4.0).hNorm;
+        const h8 = evaluateBlockElevation(p.wx, p.wz, 8.0).hNorm;
         return acc + Math.abs(h4 - h0) + Math.abs(h8 - h4);
       }, 0);
-      assert.ok(deltaSum > 0.25, `Terrain must evolve continuously across time (deltaSum=${deltaSum})`);
+      assert.ok(deltaSum > 0.25, `Terrain must evolve continuously (deltaSum=${deltaSum})`);
     });
 
     it('covers all 4 screen corners with staggered full-bleed word blocks on desktop and mobile viewports', () => {
@@ -252,8 +291,8 @@ describe('hq#7 R2 — White-Gallery 6-Ink Contour Typographic Relief Landing Pag
     });
   });
 
-  describe('Suite 2 — Analytic Ground Inverse Projection & Pointer Probe Terrain Lift', () => {
-    it('inverts ground points within 1e-6 and smoothly raises & decays flat blocks under the pointer probe', () => {
+  describe('Suite 2 — Analytic Ground Inverse Projection, Pointer Probe Lift & Bottom Dock Yield', () => {
+    it('inverts ground points within 1e-6, raises flat valleys under probe, and yields when entering bottom 80px dock', () => {
       const cam = createReliefCamera(1440, 900);
       for (const [wx, wz] of [
         [-720, -640],
@@ -268,8 +307,8 @@ describe('hq#7 R2 — White-Gallery 6-Ink Contour Typographic Relief Landing Pag
         assert.ok(Math.abs(back.wz - wz) < 1e-6, `wz mismatch: ${back.wz} vs ${wz}`);
       }
 
-      // Probe lifts a flat ground point into an active contour prism and decays when deactivated
-      const flatPt = { wx: 40, wz: -90 };
+      // Natural valley at t=0 lifts into multi-layer contour column when pointer probe settles, then decays cleanly
+      const flatPt = { wx: 538, wz: -65 };
       assert.equal(evaluateBlockElevation(flatPt.wx, flatPt.wz, 0).levelCount, 0);
 
       let probe = {
@@ -285,7 +324,7 @@ describe('hq#7 R2 — White-Gallery 6-Ink Contour Typographic Relief Landing Pag
       }
       assert.ok(probe.strength > 0.95);
       const lifted = evaluateBlockElevation(flatPt.wx, flatPt.wz, 0, probe);
-      assert.ok(lifted.levelCount >= 4, `Expected probe to lift flat word to contour >=4, got ${lifted.levelCount}`);
+      assert.ok(lifted.levelCount >= 4, `Expected probe lift >=4, got ${lifted.levelCount}`);
 
       probe = { ...probe, active: false };
       for (let i = 0; i < 90; i += 1) {
@@ -293,6 +332,19 @@ describe('hq#7 R2 — White-Gallery 6-Ink Contour Typographic Relief Landing Pag
       }
       assert.ok(probe.strength < 0.01);
       assert.equal(evaluateBlockElevation(flatPt.wx, flatPt.wz, 0, probe).levelCount, 0);
+
+      // Entering bottom 80px dock yields pointer probe automatically
+      assert.equal(shouldYieldPointerToDock(400, 900), false);
+      assert.equal(shouldYieldPointerToDock(819, 900), false);
+      assert.equal(shouldYieldPointerToDock(820, 900), true);
+      assert.equal(shouldYieldPointerToDock(899, 900), true);
+
+      const coverSrc = fs.readFileSync(
+        path.resolve(process.cwd(), 'src/components/KineticReliefCover.tsx'),
+        'utf8',
+      );
+      assert.match(coverSrc, /closest\('\[data-testid="kinetic-cover-dock"\]'\)/);
+      assert.match(coverSrc, /shouldYieldPointerToDock\(sy,\s*viewH\)/);
     });
   });
 
@@ -318,7 +370,7 @@ describe('hq#7 R2 — White-Gallery 6-Ink Contour Typographic Relief Landing Pag
       assert.equal(ops[0]?.op, 'fillRect');
       assert.equal(ops[0]?.fillStyle, KINETIC_RELIEF_TOKENS.paperBg);
 
-      // Strict pass ordering: flat fillText (0.92 alpha) < shadow fill (rgba 15,23,42) < column fillText (#FFFFFF/#0F172A/#111827)
+      // Strict pass ordering: flat fillText (0.92 alpha) < shadow fill (rgba 15,23,42) < column fillText
       const firstFlatTextIdx = ops.findIndex(
         (o) =>
           o.op === 'fillText' &&
@@ -343,7 +395,7 @@ describe('hq#7 R2 — White-Gallery 6-Ink Contour Typographic Relief Landing Pag
       assert.ok(firstColumnFillIdx > lastShadowIdx);
 
       // Verify directional shadow formula & Painter's sort order (row asc, |sc.x - cx| desc)
-      const sampleElev = evaluateBlockElevation(-620, -560, 0);
+      const sampleElev = evaluateBlockElevation(-20, -30, 0);
       assert.ok(sampleElev.levelCount >= 4);
       assert.ok(Math.abs(sampleElev.shadowDx - sampleElev.worldH * 0.22) < 1e-6);
       assert.ok(Math.abs(sampleElev.shadowDz - sampleElev.worldH * 0.28) < 1e-6);
@@ -556,9 +608,10 @@ describe('hq#7 R2 — White-Gallery 6-Ink Contour Typographic Relief Landing Pag
       assert.match(enNav, /aria-label="Return to FieldNotes cover"/);
       assert.equal(enNav.toLowerCase().includes('sticker'), false);
 
-      // Full <App /> SSR mounts R2 cover alongside #5/#6 workbench invariants
+      // Full <App /> SSR mounts R3 cover alongside #5/#6 workbench invariants
       const appHtml = renderToStaticMarkup(React.createElement(App));
       assert.match(appHtml, /data-testid="kinetic-cover-root"/);
+      assert.match(appHtml, /data-testid="kinetic-cover-dock"/);
       assert.match(appHtml, /data-testid="topnav-brand-cover-btn"/);
       assert.match(appHtml, /data-testid="topnav-settings-btn"/);
       assert.match(appHtml, /线索整理/);
@@ -571,8 +624,8 @@ describe('hq#7 R2 — White-Gallery 6-Ink Contour Typographic Relief Landing Pag
     });
   });
 
-  describe('Suite 7 — Reduced Motion, Frozen Paused Frame, ZH/EN Copy & Minimal 2-Element Card', () => {
-    it('supports prefers-reduced-motion pause default, deterministic frozen frames, bilingual copy, and zero corner clutter', () => {
+  describe('Suite 7 — 3A-3 Bottom Dock, Zero Central Card, Zero Pause Button & Silent Reduced Motion', () => {
+    it('renders full-width #EEF1F6 bottom dock with FieldNotes. + architectural CTA, removes card/pause pill, and respects reduced motion', () => {
       assert.equal(
         detectPrefersReducedMotion({
           matchMedia: (q) => ({ matches: q.includes('prefers-reduced-motion') }),
@@ -584,11 +637,9 @@ describe('hq#7 R2 — White-Gallery 6-Ink Contour Typographic Relief Landing Pag
       const zhCopy = getKineticCoverCopy('zh');
       const enCopy = getKineticCoverCopy('en');
       assert.equal(zhCopy.enterCta, '进入工作台');
-      assert.equal(zhCopy.pauseMotion, '暂停动效');
-      assert.equal(zhCopy.resumeMotion, '继续动效');
       assert.equal(enCopy.enterCta, 'Enter Workbench');
-      assert.equal(enCopy.pauseMotion, 'Pause motion');
-      assert.equal(enCopy.resumeMotion, 'Resume motion');
+      assert.equal('pauseMotion' in zhCopy, false);
+      assert.equal('resumeMotion' in zhCopy, false);
 
       // Running ZH SSR
       const runningZhHtml = renderZh(
@@ -602,14 +653,30 @@ describe('hq#7 R2 — White-Gallery 6-Ink Contour Typographic Relief Landing Pag
       assert.match(runningZhHtml, /data-reduced-motion="false"/);
       assert.match(runningZhHtml, /data-pointer-active="false"/);
       assert.match(runningZhHtml, /data-testid="kinetic-relief-canvas"/);
-      assert.match(runningZhHtml, /data-testid="kinetic-cover-card"/);
+      assert.match(runningZhHtml, /data-testid="kinetic-cover-dock"/);
       assert.match(runningZhHtml, /data-testid="kinetic-cover-enter-btn"/);
-      assert.match(runningZhHtml, /data-testid="kinetic-cover-pause-btn"/);
-      assert.match(runningZhHtml, /FieldNotes<span[^>]*>\.<\/span>/);
-      assert.match(runningZhHtml, /进入工作台/);
-      assert.match(runningZhHtml, /暂停动效/);
 
-      // Reduced motion defaults to paused state & Resume label
+      // Zero central floating white card & zero manual pause pill
+      assert.equal(runningZhHtml.includes('kinetic-cover-card'), false);
+      assert.equal(runningZhHtml.includes('kinetic-cover-pause-btn'), false);
+      assert.equal(runningZhHtml.includes('暂停动效'), false);
+      assert.equal(runningZhHtml.includes('继续动效'), false);
+
+      // Strict 3A-3 dock styling & exact 2-element children (FieldNotes. left + architectural CTA right)
+      assert.match(
+        runningZhHtml,
+        /<footer[^>]*data-testid="kinetic-cover-dock"[^>]*class="[^"]*inset-x-0[^"]*bottom-0[^"]*h-\[80px\][^"]*px-6 sm:px-14[^"]*bg-\[#EEF1F6\][^"]*border-t border-\[rgba\(15,23,42,0\.12\)\][^"]*rounded-none[^"]*shadow-none[^"]*"/,
+      );
+      const dockMatch = runningZhHtml.match(
+        /<footer[^>]*data-testid="kinetic-cover-dock"[^>]*>([\s\S]*?)<\/footer>/,
+      );
+      assert.ok(dockMatch, 'Dock footer markup must exist');
+      assert.match(
+        dockMatch[1]!,
+        /^<h1[^>]*class="[^"]*text-\[28px\] sm:text-\[32px\][^"]*font-bold[^"]*tracking-\[-0\.04em\][^"]*text-\[#111827\][^"]*">FieldNotes<span[^>]*class="text-\[#1A4BE0\]">\.<\/span><\/h1><button[^>]*data-testid="kinetic-cover-enter-btn"[^>]*class="[^"]*h-\[42px\][^"]*px-\[22px\][^"]*rounded-\[6px\][^"]*bg-\[#111827\][^"]*hover:bg-\[#1E293B\][^"]*text-\[#FFFFFF\][^"]*text-\[14px\][^"]*font-medium[^"]*"[^>]*><span>进入工作台<\/span><span[^>]*>→<\/span><\/button>$/,
+      );
+
+      // Reduced motion silently settles at paused static t=0 frame without pause button
       const reducedEnHtml = renderEn(
         React.createElement(KineticReliefCover, {
           onEnterWorkbench: noop,
@@ -619,14 +686,12 @@ describe('hq#7 R2 — White-Gallery 6-Ink Contour Typographic Relief Landing Pag
       assert.match(reducedEnHtml, /data-motion-state="paused"/);
       assert.match(reducedEnHtml, /data-reduced-motion="true"/);
       assert.match(reducedEnHtml, /Enter Workbench/);
-      assert.match(reducedEnHtml, /Resume motion/);
+      assert.equal(reducedEnHtml.includes('Pause motion'), false);
+      assert.equal(reducedEnHtml.includes('Resume motion'), false);
+      assert.equal(reducedEnHtml.includes('kinetic-cover-pause-btn'), false);
+      assert.equal(reducedEnHtml.includes('kinetic-cover-card'), false);
 
-      // Strict 2-element central card & zero extraneous corner copy
-      const cardMatch = runningZhHtml.match(
-        /data-testid="kinetic-cover-card"[^>]*>([\s\S]*?)<\/div>/,
-      );
-      assert.ok(cardMatch, 'Card markup must exist');
-      assert.match(cardMatch[1]!, /^<h1[^>]*>FieldNotes<span[^>]*>\.<\/span><\/h1><button[^>]*data-testid="kinetic-cover-enter-btn"/);
+      // Zero extraneous corner copy or feature badges
       for (const bannedText of [
         'RESEARCH WORKBENCH',
         'Sheet & Biro',
@@ -639,17 +704,22 @@ describe('hq#7 R2 — White-Gallery 6-Ink Contour Typographic Relief Landing Pag
         assert.equal(
           runningZhHtml.includes(bannedText),
           false,
-          `Cover DOM must not leak corner or card clutter: "${bannedText}"`,
+          `Cover DOM must not leak corner or dock clutter: "${bannedText}"`,
         );
       }
 
-      // Paused mode stops rAF & pointer canvas redraws, and identical (t, probe) yields byte-identical frame ops
+      // Reduced-motion mode halts rAF and pointer canvas redraws, and identical (t, probe) renders deterministically
       const coverSrc = fs.readFileSync(
         path.resolve(process.cwd(), 'src/components/KineticReliefCover.tsx'),
         'utf8',
       );
-      assert.match(coverSrc, /if\s*\(typeof window === 'undefined' \|\| paused\)\s*\{\s*return;\s*\}/);
-      assert.match(coverSrc, /if\s*\(pausedRef\.current\)\s*\{\s*return;\s*\}/);
+      assert.match(
+        coverSrc,
+        /if\s*\(typeof window === 'undefined' \|\| reducedMotion\)\s*\{\s*return;\s*\}/,
+      );
+      assert.match(coverSrc, /if\s*\(reducedMotionRef\.current\)\s*\{\s*return;\s*\}/);
+      assert.equal(coverSrc.includes('kinetic-cover-card'), false);
+      assert.equal(coverSrc.includes('kinetic-cover-pause-btn'), false);
 
       const cam = createReliefCamera(1440, 900);
       const grid = buildReliefWordGrid(cam, createTokenWidthMeasurer(null));
@@ -661,10 +731,12 @@ describe('hq#7 R2 — White-Gallery 6-Ink Contour Typographic Relief Landing Pag
     });
   });
 
-  describe('Suite 8 — Design Redlines & Complete R1 Peel-Sticker Elimination', () => {
-    it('enforces zero OKLCH purple, zero backdrop-filter, zero external fonts, and zero R1 remnants', () => {
+  describe('Suite 8 — Design Redlines (#EEF1F6 Zero Purple, Zero Blur) & Complete R1 Elimination', () => {
+    it('registers #EEF1F6 dockBg with zero OKLCH purple, zero backdrop-filter, zero external fonts, and zero R1 remnants', () => {
+      assert.equal(KINETIC_RELIEF_TOKENS.dockBg, '#EEF1F6');
+
       const allTokens = getAllDesignSystemHexTokens();
-      assert.ok(allTokens.some((t) => t.name.startsWith('KINETIC_RELIEF_TOKENS.')));
+      assert.ok(allTokens.some((t) => t.name === 'KINETIC_RELIEF_TOKENS.dockBg' && t.hex === '#EEF1F6'));
       assert.ok(allTokens.some((t) => t.name.startsWith('SIX_INK_CONTOUR_LAYERS.')));
       assert.equal(
         allTokens.some((t) => t.name.startsWith('PEEL_COVER_TOKENS.')),
@@ -713,7 +785,7 @@ describe('hq#7 R2 — White-Gallery 6-Ink Contour Typographic Relief Landing Pag
       const mainSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/main.tsx'), 'utf8');
       assert.match(mainSrc, /@fontsource\/geist\/700\.css/);
 
-      // All 5 R1 files and legacy tokens/CSS classes must be completely removed
+      // All 5 R1 files and legacy tokens/CSS classes must remain deleted
       for (const removedRel of [
         'src/components/PeelStickerCover.tsx',
         'src/components/peelStickerTextures.ts',
