@@ -1648,6 +1648,174 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
       assert.match(thinkingHtml, /data-testid="sidekick-matrix-pause-btn"[^>]*aria-pressed="false"[^>]*style="width:16px;height:16px"/);
     });
 
+    it('collapses SidekickDeliverableCard entity/relation wall into a single card-level provenance toggle and clamps collapsed takeaways', () => {
+      const base = createInitialStudioState();
+      const graph = deriveKnowledgeGraph(base, true);
+      const node0 = graph.nodes[0]!;
+      const node1 = graph.nodes[1]!;
+      const edge0 = graph.edges[0]!;
+      const edge1 = graph.edges[1]!;
+
+      const v1: GeneratedArtifact = {
+        id: 'ART-R32-V1',
+        versionNo: 1,
+        kind: 'framework',
+        title: 'Fieldnotes R3.2 Deliverable',
+        subtitle: 'v1 initial draft',
+        generatedAtVersion: 1,
+        groundedNodeCount: 2,
+        groundedEdgeCount: 2,
+        sections: [
+          {
+            heading: 'Section One Expanded',
+            takeaway: 'Expanded section takeaway should display in full without clamp.',
+            body: 'Body prose for section one.',
+            citedNodeIds: [node0.id, node1.id],
+            citedEdgeIds: [edge0.id],
+          },
+          {
+            heading: 'Section Two Collapsed',
+            takeaway: 'Collapsed section takeaway should clamp cleanly to two lines until expanded.',
+            body: 'Body prose for section two.',
+            citedNodeIds: [node1.id, 'node-unresolved-ghost'],
+            citedEdgeIds: [edge0.id, edge1.id],
+          },
+        ],
+        evidenceGaps: [],
+      };
+      const v2: GeneratedArtifact = {
+        ...v1,
+        id: 'ART-R32-V2',
+        versionNo: 2,
+        title: 'Fieldnotes R3.2 Deliverable v2',
+      };
+
+      const messagesWithArtifact = [
+        {
+          id: 'MSG-DELIV-1',
+          role: 'agent' as const,
+          timestamp: '21:00',
+          text: 'Synthesized deliverable card.',
+          artifact: v1,
+        },
+      ];
+
+      const zhHtml = renderZh(
+        React.createElement(AgentRail, {
+          projectId: CASE_04_PROJECT_ID,
+          stage: 'synthesis',
+          contextLabel: '04 综合成果 · v1',
+          messages: messagesWithArtifact,
+          graph,
+          open: true,
+          workingState: null,
+          recentPageUpdate: null,
+          artifactHistory: [v1, v2],
+          onToggleOpen: noop,
+          onSendMessage: noop,
+          onTriggerAction: noop,
+          onTraceGraphItem: noop,
+          onTriggerGapAction: noop,
+          onRewriteArtifactSection: noop,
+        }),
+      );
+
+      assert.match(zhHtml, /data-testid="sidekick-deliverable-card"/);
+      assert.match(zhHtml, /data-testid="deliverable-version-v1"/);
+      assert.match(zhHtml, /data-testid="deliverable-version-v2"/);
+      assert.match(zhHtml, /data-testid="deliverable-download-md"/);
+      assert.match(zhHtml, /data-testid="rewrite-section-btn-0"/);
+      assert.match(zhHtml, /data-testid="deliverable-entities-summary"[\s\S]*关联实体 · 2 个/);
+      assert.match(
+        zhHtml,
+        /data-testid="deliverable-entities-toggle"[^>]*aria-expanded="false"[^>]*>展开 ▾<\/button>/,
+      );
+      assert.equal(zhHtml.includes('data-testid="deliverable-entities-list"'), false);
+      assert.equal(zhHtml.includes('data-testid="deliverable-entity-chip"'), false);
+      assert.equal(zhHtml.includes('data-testid="deliverable-relation-chip"'), false);
+
+      const cardIdx = zhHtml.indexOf('data-testid="sidekick-deliverable-card"');
+      const cardSubtree = zhHtml.slice(cardIdx);
+      assert.equal(cardSubtree.includes(edge0.relationLabel), false);
+      assert.equal(cardSubtree.includes(edge1.relationLabel), false);
+
+      // Expanded section 0 takeaway is unclamped; collapsed section 1 takeaway carries line-clamp-2
+      assert.match(
+        cardSubtree,
+        /<p class="text-\[11\.5px\] text-\[#5A606D\] leading-snug ">Expanded section takeaway should display in full without clamp\.<\/p>/,
+      );
+      assert.match(
+        cardSubtree,
+        /<p class="text-\[11\.5px\] text-\[#5A606D\] leading-snug line-clamp-2">Collapsed section takeaway should clamp cleanly to two lines until expanded\.<\/p>/,
+      );
+
+      const enHtml = renderEn(
+        React.createElement(AgentRail, {
+          projectId: CASE_04_PROJECT_ID,
+          stage: 'synthesis',
+          contextLabel: '04 Synthesis · v1',
+          messages: messagesWithArtifact,
+          graph,
+          open: true,
+          workingState: null,
+          recentPageUpdate: null,
+          artifactHistory: [v1, v2],
+          onToggleOpen: noop,
+          onSendMessage: noop,
+          onTriggerAction: noop,
+          onTraceGraphItem: noop,
+          onTriggerGapAction: noop,
+          onRewriteArtifactSection: noop,
+        }),
+      );
+      assert.match(enHtml, /data-testid="deliverable-entities-summary"[\s\S]*Grounded entities · 2/);
+      assert.match(
+        enHtml,
+        /data-testid="deliverable-entities-toggle"[^>]*aria-expanded="false"[^>]*>Expand ▾<\/button>/,
+      );
+
+      // Relation-only fallback when zero nodes are cited
+      const edgeOnlyArtifact: GeneratedArtifact = {
+        ...v1,
+        id: 'ART-R32-EDGE-ONLY',
+        sections: [
+          {
+            heading: 'Relation Only Section',
+            takeaway: 'Only relation provenance referenced.',
+            body: 'Relation body.',
+            citedNodeIds: [],
+            citedEdgeIds: [edge0.id],
+          },
+        ],
+      };
+      const edgeOnlyHtml = renderZh(
+        React.createElement(AgentRail, {
+          projectId: CASE_04_PROJECT_ID,
+          stage: 'synthesis',
+          contextLabel: '04 综合成果 · v1',
+          messages: [
+            {
+              id: 'MSG-DELIV-EDGE',
+              role: 'agent' as const,
+              timestamp: '21:05',
+              text: 'Edge only.',
+              artifact: edgeOnlyArtifact,
+            },
+          ],
+          graph,
+          open: true,
+          workingState: null,
+          recentPageUpdate: null,
+          onToggleOpen: noop,
+          onSendMessage: noop,
+          onTriggerAction: noop,
+          onTraceGraphItem: noop,
+          onTriggerGapAction: noop,
+        }),
+      );
+      assert.match(edgeOnlyHtml, /data-testid="deliverable-entities-summary"[\s\S]*关联关系 · 1 条/);
+    });
+
     it('defines unified cool-neutral scrollbar CSS tokens and reduced-motion rules across all new motion classes', () => {
       const css = fs.readFileSync(path.resolve(process.cwd(), 'src/index.css'), 'utf8');
       assert.match(css, /--sb-size:\s*6px;/);

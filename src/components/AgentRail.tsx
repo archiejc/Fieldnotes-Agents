@@ -967,12 +967,45 @@ function SidekickDeliverableCard({
   const [copied, setCopied] = useState(false);
   const [rewriteIdx, setRewriteIdx] = useState<number | null>(null);
   const [rewriteDraft, setRewriteDraft] = useState('');
+  const [entitiesExpanded, setEntitiesExpanded] = useState(false);
 
   useEffect(() => {
     setSelectedVerIdx(initialVerIdx);
   }, [initialVerIdx]);
 
   const activeArtifact = matchingVersions[selectedVerIdx] ?? artifact;
+
+  useEffect(() => {
+    setEntitiesExpanded(false);
+  }, [activeArtifact.id, selectedVerIdx]);
+
+  const { uniqueCitedNodes, uniqueCitedEdges } = useMemo(() => {
+    const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
+    const edgeById = new Map(graph.edges.map((e) => [e.id, e]));
+    const seenNodeIds = new Set<string>();
+    const seenEdgeIds = new Set<string>();
+    const nodes: DerivedKnowledgeGraph['nodes'] = [];
+    const edges: DerivedKnowledgeGraph['edges'] = [];
+    for (const sec of activeArtifact.sections) {
+      for (const nid of sec.citedNodeIds) {
+        if (seenNodeIds.has(nid)) continue;
+        const resolved = nodeById.get(nid);
+        if (resolved) {
+          seenNodeIds.add(nid);
+          nodes.push(resolved);
+        }
+      }
+      for (const eid of sec.citedEdgeIds) {
+        if (seenEdgeIds.has(eid)) continue;
+        const resolved = edgeById.get(eid);
+        if (resolved) {
+          seenEdgeIds.add(eid);
+          edges.push(resolved);
+        }
+      }
+    }
+    return { uniqueCitedNodes: nodes, uniqueCitedEdges: edges };
+  }, [activeArtifact.sections, graph.edges, graph.nodes]);
   const activeMarkdown =
     activeArtifact === artifact
       ? markdown || buildArtifactFallbackMarkdown(activeArtifact)
@@ -1174,7 +1207,11 @@ function SidekickDeliverableCard({
                     <p className="text-[12px] font-semibold text-[#111318] group-hover:text-[#1A4BE0]">
                       {sec.heading}
                     </p>
-                    <p className="text-[11.5px] text-[#5A606D] leading-snug">
+                    <p
+                      className={`text-[11.5px] text-[#5A606D] leading-snug ${
+                        !isExp ? 'line-clamp-2' : ''
+                      }`}
+                    >
                       {sec.takeaway}
                     </p>
                   </div>
@@ -1246,43 +1283,73 @@ function SidekickDeliverableCard({
                   </button>
                 </form>
               )}
-
-              {(sec.citedEdgeIds.length > 0 || sec.citedNodeIds.length > 0) && (
-                <div className="pt-1 flex flex-wrap gap-1">
-                  {sec.citedEdgeIds.map((eid) => {
-                    const edge = graph.edges.find((e) => e.id === eid);
-                    if (!edge) return null;
-                    return (
-                      <button
-                        key={eid}
-                        type="button"
-                        onClick={() => onTraceGraphItem(eid)}
-                        className="px-2 py-0.5 rounded-[5px] bg-[#F4F5F7] border border-[#E8EAEE] hover:border-[#1A4BE0] text-[11px] font-medium text-[#1A4BE0] cursor-pointer transition-colors"
-                      >
-                        {edge.relationLabel}
-                      </button>
-                    );
-                  })}
-                  {sec.citedNodeIds.map((nid) => {
-                    const node = graph.nodes.find((n) => n.id === nid);
-                    if (!node) return null;
-                    return (
-                      <button
-                        key={nid}
-                        type="button"
-                        onClick={() => onTraceGraphItem(nid)}
-                        className="px-2 py-0.5 rounded-[5px] bg-[#FFFFFF] border border-[#E8EAEE] hover:border-[#CBD0DA] text-[11px] font-medium text-[#111318] cursor-pointer transition-colors"
-                      >
-                        {node.name}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
             </div>
           );
         })}
       </div>
+
+      {(uniqueCitedNodes.length > 0 || uniqueCitedEdges.length > 0) && (
+        <div data-testid="deliverable-entities-summary">
+          <div className="flex items-center justify-between gap-2 py-1 px-0.5 border-b border-[#F0F2F5]">
+            <span className="text-[11.5px] font-medium text-[#5A606D] truncate">
+              {uniqueCitedNodes.length > 0
+                ? isEn
+                  ? `Grounded entities · ${uniqueCitedNodes.length}`
+                  : `关联实体 · ${uniqueCitedNodes.length} 个`
+                : isEn
+                  ? `Grounded relations · ${uniqueCitedEdges.length}`
+                  : `关联关系 · ${uniqueCitedEdges.length} 条`}
+            </span>
+            <button
+              type="button"
+              data-testid="deliverable-entities-toggle"
+              aria-expanded={entitiesExpanded}
+              onClick={() => setEntitiesExpanded((v) => !v)}
+              className="text-[11px] font-medium text-[#1A4BE0] hover:underline shrink-0 cursor-pointer"
+            >
+              {entitiesExpanded
+                ? isEn
+                  ? 'Collapse ▴'
+                  : '收起 ▴'
+                : isEn
+                  ? 'Expand ▾'
+                  : '展开 ▾'}
+            </button>
+          </div>
+
+          {entitiesExpanded && (
+            <div
+              data-testid="deliverable-entities-list"
+              className="mt-1.5 max-h-[144px] overflow-y-auto fn-scroll flex flex-col gap-1 pr-0.5"
+            >
+              {uniqueCitedNodes.map((node) => (
+                <button
+                  key={node.id}
+                  type="button"
+                  data-testid="deliverable-entity-chip"
+                  title={node.name}
+                  onClick={() => onTraceGraphItem(node.id)}
+                  className="w-full text-left truncate px-2 py-1 rounded-[5px] bg-[#FFFFFF] border border-[#E8EAEE] hover:border-[#CBD0DA] hover:bg-[#F4F5F7] text-[11px] font-medium text-[#232730] cursor-pointer transition-colors"
+                >
+                  {node.name}
+                </button>
+              ))}
+              {uniqueCitedEdges.map((edge) => (
+                <button
+                  key={edge.id}
+                  type="button"
+                  data-testid="deliverable-relation-chip"
+                  title={edge.relationLabel}
+                  onClick={() => onTraceGraphItem(edge.id)}
+                  className="w-full text-left truncate px-2 py-1 rounded-[5px] bg-[#F4F5F7] border border-[#E8EAEE] hover:border-[#1A4BE0] text-[11px] font-medium text-[#1A4BE0] cursor-pointer transition-colors"
+                >
+                  {edge.relationLabel}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {activeArtifact.evidenceGaps.length > 0 && (
         <div className="pt-1 space-y-0.5">
