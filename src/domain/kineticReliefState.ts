@@ -6,13 +6,19 @@ export const RELIEF_ROLL_DEG = -5.4;
 export const RELIEF_PITCH_DEG = 34;
 export const RELIEF_CAM_DIST = 1720;
 export const RELIEF_BASE_FOCAL = 1600;
-export const RELIEF_MAX_WORLD_HEIGHT = 84;
-export const RELIEF_WORLD_FONT_SIZE = 24;
-export const RELIEF_BLOCK_DEPTH_Z = 34;
-export const RELIEF_ROW_STEP_Z = 45;
-export const RELIEF_ELEVATION_THRESHOLD = 0.24;
-export const RELIEF_DOCK_HEIGHT_PX = 80;
+export const RELIEF_MAX_WORLD_HEIGHT = 88;
+export const RELIEF_WORLD_FONT_SIZE = 18;
+export const RELIEF_BLOCK_DEPTH_Z = 22.5;
+export const RELIEF_ROW_STEP_Z = 31;
+export const RELIEF_ELEVATION_THRESHOLD = 0.04;
 export const RELIEF_WAVE_TIME_SCALE = 0.6;
+
+export const RELIEF_WORDMARK_Z_COMPENSATION = 1.18;
+export const RELIEF_WORDMARK_HEIGHT = 10.0;
+export const RELIEF_WORDMARK_CZ = -29;
+export const RELIEF_KEYCAP_CZ = 53;
+export const RELIEF_KEYCAP_BASE_HEIGHT = 2.2;
+export const RELIEF_KEYCAP_REST_HEIGHT = 30.0;
 
 export const FIELDNOTES_RELIEF_CORPUS =
   'FIELDNOTES * EVERY CLUE RISES * READ IN LAYERS * SIX INKS * ONE CORPUS * SOURCES * SLICES * ANCHORS * ONTOLOGY * CONTOURS * ENTITIES * RELATIONS * TENSIONS * HYPOTHESES * SYNTHESIS * EVIDENCE * THE PAGE IS THE RELIEF * A PATTERN IS A HEIGHT * A HEIGHT IS A COLOUR * NEVER FLAT * GRAPH * ISLANDS * CLUSTERS * BLOOM * CITATIONS *';
@@ -86,6 +92,13 @@ export interface QuadAffineTransform {
   f: number;
 }
 
+export interface EnterKeycapScreenBounds {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
 export interface KineticCoverCopy {
   enterCta: string;
   returnToCover: string;
@@ -99,6 +112,10 @@ export function smoothstep(edge0: number, edge1: number, x: number): number {
   const span = edge1 - edge0;
   const t = clamp(span === 0 ? 0 : (x - edge0) / span, 0, 1);
   return t * t * (3 - 2 * t);
+}
+
+function posMod(n: number, m: number): number {
+  return ((n % m) + m) % m;
 }
 
 export function tokenizeReliefCorpus(
@@ -124,7 +141,7 @@ export function createReliefCamera(
     vw: safeW,
     vh: safeH,
     cx: safeW * 0.5,
-    cy: Math.max(40, (safeH - RELIEF_DOCK_HEIGHT_PX) * 0.51),
+    cy: Math.max(40, safeH * 0.51),
     camDist: RELIEF_CAM_DIST,
     focal: RELIEF_BASE_FOCAL * vScale,
     vScale,
@@ -141,16 +158,17 @@ export function projectReliefPoint(
   wz: number,
   camera: ReliefCamera,
 ): ProjectedPoint {
-  const y1 = wz * camera.sinPitch - wy * camera.cosPitch;
-  const z1 = wz * camera.cosPitch + wy * camera.sinPitch;
-  const depth = Math.max(120, camera.camDist - z1);
+  const rx = wx * camera.cosRoll - wz * camera.sinRoll;
+  const rz = wx * camera.sinRoll + wz * camera.cosRoll;
+  const yCam = rz * camera.cosPitch - wy * camera.sinPitch;
+  const depth = Math.max(
+    200,
+    camera.camDist - (rz * camera.sinPitch + wy * camera.cosPitch),
+  );
   const scale = camera.focal / depth;
-  const px = wx * scale;
-  const py = y1 * scale;
-
   return {
-    x: camera.cx + px * camera.cosRoll - py * camera.sinRoll,
-    y: camera.cy + px * camera.sinRoll + py * camera.cosRoll,
+    x: camera.cx + rx * scale,
+    y: camera.cy + yCam * scale,
     depth,
     scale,
   };
@@ -163,16 +181,28 @@ export function screenToGroundWorld(
 ): { wx: number; wz: number } {
   const dx = sx - camera.cx;
   const dy = sy - camera.cy;
-  const px = dx * camera.cosRoll + dy * camera.sinRoll;
-  const py = -dx * camera.sinRoll + dy * camera.cosRoll;
   const denom = Math.max(
     80,
-    camera.sinPitch * camera.focal + py * camera.cosPitch,
+    camera.cosPitch * camera.focal + dy * camera.sinPitch,
   );
-  const wz = (py * camera.camDist) / denom;
-  const depth = camera.camDist - wz * camera.cosPitch;
-  const wx = (px * depth) / camera.focal;
-  return { wx, wz };
+  const rz = (dy * camera.camDist) / denom;
+  const depth = camera.camDist - rz * camera.sinPitch;
+  const rx = (dx * depth) / camera.focal;
+  return {
+    wx: rx * camera.cosRoll + rz * camera.sinRoll,
+    wz: -rx * camera.sinRoll + rz * camera.cosRoll,
+  };
+}
+
+export function collidesWithMonumentFootprint(
+  wx0: number,
+  wx1: number,
+  wz0: number,
+  wz1: number,
+): boolean {
+  const hitsTitleSlot = wx1 > -214 && wx0 < 214 && wz1 > -72 && wz0 < 18;
+  const hitsEnterSlot = wx1 > -110 && wx0 < 110 && wz1 > 18 && wz0 < 92;
+  return hitsTitleSlot || hitsEnterSlot;
 }
 
 export function buildReliefWordGrid(
@@ -182,82 +212,103 @@ export function buildReliefWordGrid(
   const tokens = tokenizeReliefCorpus();
   if (tokens.length === 0) return [];
 
-  const pad = 72 * camera.vScale;
-  const corners = [
+  const pad = 76 * camera.vScale;
+  const bottomExtra = 64 * camera.vScale;
+  const poly = [
     screenToGroundWorld(-pad, -pad, camera),
     screenToGroundWorld(camera.vw + pad, -pad, camera),
-    screenToGroundWorld(camera.vw + pad, camera.vh + pad, camera),
-    screenToGroundWorld(-pad, camera.vh + pad, camera),
+    screenToGroundWorld(camera.vw + pad, camera.vh + pad + bottomExtra, camera),
+    screenToGroundWorld(-pad, camera.vh + pad + bottomExtra, camera),
   ];
 
-  const rawWzMin = Math.min(...corners.map((c) => c.wz)) - 60;
-  const rawWzMax = Math.max(...corners.map((c) => c.wz)) + 60;
-  const maxSafeWz = camera.camDist / camera.cosPitch - 320;
-  const wzMin = rawWzMin;
-  const wzMax = Math.min(rawWzMax, maxSafeWz);
+  const polyWzMin = Math.min(...poly.map((c) => c.wz));
+  const polyWzMax = Math.max(...poly.map((c) => c.wz));
+  const maxSafeWz = (camera.camDist - 320) / camera.sinPitch;
+  const wzMin = polyWzMin - 45;
+  const wzMax = Math.min(polyWzMax + 45, maxSafeWz);
+  const rowMin = Math.floor(wzMin / RELIEF_ROW_STEP_Z);
+  const rowMax = Math.ceil(wzMax / RELIEF_ROW_STEP_Z);
 
-  const wordGap = 13;
   const blocks: ReliefGridBlock[] = [];
-  let row = 0;
 
-  for (let wz = wzMin; wz <= wzMax; wz += RELIEF_ROW_STEP_Z) {
-    const depth = Math.max(120, camera.camDist - wz * camera.cosPitch);
-    const scale = camera.focal / depth;
-    const py = wz * camera.sinPitch * scale;
-    const pxLeft = (-pad - camera.cx + py * camera.sinRoll) / camera.cosRoll;
-    const pxRight =
-      (camera.vw + pad - camera.cx + py * camera.sinRoll) / camera.cosRoll;
-    const rowWxMin = pxLeft / scale - 180;
-    const rowWxMax = pxRight / scale + 180;
+  for (let row = rowMin; row <= rowMax; row += 1) {
+    const wz = row * RELIEF_ROW_STEP_Z;
+    const wzQ = clamp(wz, polyWzMin, polyWzMax);
+    const edgeXs: number[] = [];
+    for (let i = 0; i < poly.length; i += 1) {
+      const a = poly[i]!;
+      const b = poly[(i + 1) % poly.length]!;
+      const minZ = Math.min(a.wz, b.wz);
+      const maxZ = Math.max(a.wz, b.wz);
+      if (wzQ >= minZ - 1e-6 && wzQ <= maxZ + 1e-6) {
+        if (Math.abs(b.wz - a.wz) < 1e-6) {
+          edgeXs.push(a.wx, b.wx);
+        } else {
+          const u = (wzQ - a.wz) / (b.wz - a.wz);
+          edgeXs.push(a.wx + u * (b.wx - a.wx));
+        }
+      }
+    }
 
-    const staggerX = (row * 67) % 150;
+    const rowWxMin = (edgeXs.length > 0 ? Math.min(...edgeXs) : -900) - 160;
+    const rowWxMax = (edgeXs.length > 0 ? Math.max(...edgeXs) : 900) + 160;
+
+    const staggerX = posMod(row * 137, 160) - 80;
     let cursorWx = rowWxMin - staggerX;
-    let tokenIdx = (row * 11) % tokens.length;
+    let tokenIdx = posMod(row * 11, tokens.length);
     let col = 0;
 
     while (cursorWx <= rowWxMax) {
       const token = tokens[tokenIdx]!;
       const isSeparator = token === '*';
       const measuredW = measureTokenWidth(token);
-      const blockW = isSeparator ? 36 : Math.max(40, measuredW + 18);
+      const padX = isSeparator ? 3 : 8;
+      const blockW = Math.max(isSeparator ? 14 : 30, measuredW + padX * 2);
+      const wordGap = isSeparator ? 8 : 10;
       const wx0 = cursorWx;
       const wx1 = cursorWx + blockW;
       const wz0 = wz - RELIEF_BLOCK_DEPTH_Z * 0.5;
       const wz1 = wz + RELIEF_BLOCK_DEPTH_Z * 0.5;
 
-      blocks.push({
-        id: `${row}:${col}`,
-        row,
-        col,
-        token,
-        isSeparator,
-        wx0,
-        wx1,
-        wz0,
-        wz1,
-        wxCenter: (wx0 + wx1) * 0.5,
-        wzCenter: wz,
-        blockW,
-        blockD: RELIEF_BLOCK_DEPTH_Z,
-      });
+      if (!collidesWithMonumentFootprint(wx0, wx1, wz0, wz1)) {
+        blocks.push({
+          id: `${row}:${col}`,
+          row,
+          col,
+          token,
+          isSeparator,
+          wx0,
+          wx1,
+          wz0,
+          wz1,
+          wxCenter: (wx0 + wx1) * 0.5,
+          wzCenter: wz,
+          blockW,
+          blockD: RELIEF_BLOCK_DEPTH_Z,
+        });
+      }
 
       cursorWx = wx1 + wordGap;
       tokenIdx = (tokenIdx + 1) % tokens.length;
       col += 1;
     }
-
-    row += 1;
   }
 
   return blocks;
 }
 
-export function shouldYieldPointerToDock(
-  sy: number,
-  viewportHeight: number,
-  dockHeightPx = RELIEF_DOCK_HEIGHT_PX,
+export function shouldYieldPointerToMonument(
+  wx: number,
+  wz: number,
 ): boolean {
-  return sy >= viewportHeight - dockHeightPx;
+  return Math.hypot(wx / 265, (wz - 12) / 138) <= 1;
+}
+
+export function computeMonumentProtectionMask(
+  wx: number,
+  wz: number,
+): number {
+  return smoothstep(0.95, 1.38, Math.hypot(wx / 265, (wz - 12) / 138));
 }
 
 export function evaluateBaseTerrainField(
@@ -266,87 +317,72 @@ export function evaluateBaseTerrainField(
   timeSec: number,
 ): number {
   const t = timeSec * RELIEF_WAVE_TIME_SCALE;
-  const uz = wz < 0 ? wz * 0.58 : wz * 1.12;
-  const ux = wx * 0.85;
+  const nx = wx / 420;
+  const nz = wz / 330;
 
-  // 1. Slow vortex warp
-  const rad = Math.hypot(ux, uz) / 900;
-  const swirl = (0.28 * Math.sin(t * 0.24 + rad * 1.6)) / (1 + rad * 0.45);
-  const cs = Math.cos(swirl);
-  const sn = Math.sin(swirl);
-  const qx = ux * cs - uz * sn;
-  const qz = ux * sn + uz * cs;
+  const waveA = Math.sin(nx * 2.2 - nz * 1.65 + 0.5 - t * 0.52) * 0.5 + 0.5;
+  const waveB = Math.cos(nx * 1.4 + nz * 2.05 - 0.8 + t * 0.42) * 0.5 + 0.5;
+  const ripple =
+    Math.sin(
+      Math.hypot(
+        nx - 0.15 * Math.cos(t * 0.31),
+        nz + 0.05 * Math.sin(t * 0.27),
+      ) *
+        3.8 -
+        1.1 -
+        t * 0.82,
+    ) *
+      0.5 +
+    0.5;
 
-  // 2. Diagonal contour ridges spanning seamlessly across center & corners
-  const ridge1 = Math.sin(qx * 0.0062 + qz * 0.0078 - t * 0.62);
-  const ridge2 = Math.sin(qx * -0.0068 + qz * 0.0054 + t * 0.48 + 1.1);
-  const ridges = 0.54 * ridge1 + 0.46 * ridge2;
+  const gaussianPeak = (
+    cx: number,
+    cz: number,
+    invVarX: number,
+    invVarZ: number,
+  ): number => {
+    const dx = nx - cx;
+    const dz = nz - cz;
+    return Math.exp(-(dx * dx * invVarX + dz * dz * invVarZ));
+  };
 
-  // 3. Concentric ripples
-  const rippleDist = Math.hypot(
-    qx - 120 * Math.cos(t * 0.31),
-    qz + 90 * Math.sin(t * 0.27),
+  const peakTL = gaussianPeak(
+    -0.82 + 0.06 * Math.cos(t * 0.29 + 0.2),
+    -0.48 + 0.05 * Math.sin(t * 0.23 + 0.5),
+    4.6,
+    5.4,
   );
-  const ripples = Math.cos(rippleDist * 0.0108 - t * 1.05);
+  const peakTR = gaussianPeak(
+    0.8 + 0.06 * Math.sin(t * 0.26 + 1.4),
+    -0.52 + 0.05 * Math.cos(t * 0.21 + 0.9),
+    4.6,
+    5.4,
+  );
+  const peakBL = gaussianPeak(
+    -0.74 + 0.06 * Math.sin(t * 0.32 + 2.3),
+    0.56 + 0.05 * Math.cos(t * 0.28 + 1.7),
+    4.8,
+    5.6,
+  );
+  const peakBR = gaussianPeak(
+    0.76 + 0.06 * Math.cos(t * 0.27 + 3.1),
+    0.46 + 0.05 * Math.sin(t * 0.25 + 2.6),
+    4.8,
+    5.6,
+  );
 
-  // 4. Drifting island peaks balanced across 4 quadrants + central archipelago massif
-  const peaks = [
-    {
-      x: -640 + 110 * Math.cos(t * 0.29 + 0.2),
-      z: -530 + 85 * Math.sin(t * 0.23 + 0.5),
-      sx: 280,
-      sz: 240,
-      amp: 1.06,
-    },
-    {
-      x: 650 + 105 * Math.sin(t * 0.26 + 1.4),
-      z: -510 + 90 * Math.cos(t * 0.21 + 0.9),
-      sx: 280,
-      sz: 240,
-      amp: 1.06,
-    },
-    {
-      x: -455 + 85 * Math.sin(t * 0.32 + 2.3),
-      z: 340 + 55 * Math.cos(t * 0.28 + 1.7),
-      sx: 225,
-      sz: 185,
-      amp: 1.1,
-    },
-    {
-      x: 445 + 90 * Math.cos(t * 0.27 + 3.1),
-      z: 330 + 55 * Math.sin(t * 0.25 + 2.6),
-      sx: 225,
-      sz: 185,
-      amp: 1.08,
-    },
-    {
-      x: -20 + 130 * Math.sin(t * 0.25 + 0.4),
-      z: -30 + 75 * Math.cos(t * 0.22 + 0.7),
-      sx: 245,
-      sz: 195,
-      amp: 1.08,
-    },
-    {
-      x: 180 * Math.sin(t * 0.22 + 0.8),
-      z: -770 + 70 * Math.cos(t * 0.19 + 1.2),
-      sx: 290,
-      sz: 205,
-      amp: 0.86,
-    },
-  ];
+  let v =
+    waveA * waveB * 0.55 +
+    ripple * 0.24 +
+    Math.max(peakTL, peakTR, peakBL, peakBR) * 0.75;
 
-  let islandBoost = 0;
-  for (const pk of peaks) {
-    const dx = (ux - pk.x) / pk.sx;
-    const dz = (uz - pk.z) / pk.sz;
-    islandBoost = Math.max(
-      islandBoost,
-      pk.amp * Math.exp(-0.5 * (dx * dx + dz * dz)),
-    );
+  const centerDist = Math.hypot(nx / 0.53, nz / 0.35);
+  if (centerDist < 1.25) {
+    const valley = clamp((centerDist - 0.58) / 0.62, 0, 1);
+    v *= 0.04 + 0.96 * valley * valley;
   }
 
-  const waveNorm = 0.5 + 0.35 * ridges + 0.15 * ripples;
-  return waveNorm * 0.56 + islandBoost * 0.76 - 0.29;
+  return clamp((v - 0.38) / 0.6, 0, 1);
 }
 
 export function createInitialPointerProbe(): PointerProbeState {
@@ -390,12 +426,17 @@ export function computePointerProbeBoost(
   if (!probe || probe.strength <= 0.002) {
     return 0;
   }
+  const mask = computeMonumentProtectionMask(wx, wz);
+  if (mask <= 0) {
+    return 0;
+  }
   const dx = wx - probe.wx;
   const dz = (wz - probe.wz) * (wz < 0 ? 0.72 : 1.0);
   return (
     probe.strength *
     0.88 *
-    Math.exp(-0.5 * ((dx / 185) ** 2 + (dz / 165) ** 2))
+    Math.exp(-0.5 * ((dx / 185) ** 2 + (dz / 165) ** 2)) *
+    mask
   );
 }
 
@@ -404,16 +445,9 @@ export function evaluateBlockElevation(
   wz: number,
   timeSec: number,
   probe?: PointerProbeState | null,
+  isSeparator = false,
 ): BlockElevation {
-  const baseField = Math.max(0, evaluateBaseTerrainField(wx, wz, timeSec));
-  const probeBoost = computePointerProbeBoost(wx, wz, probe);
-  const combined = clamp(
-    Math.max(baseField, baseField * 0.55 + probeBoost),
-    0,
-    1,
-  );
-
-  if (combined < RELIEF_ELEVATION_THRESHOLD) {
+  if (isSeparator) {
     return {
       hNorm: 0,
       levelCount: 0,
@@ -424,14 +458,23 @@ export function evaluateBlockElevation(
     };
   }
 
-  const hNorm = clamp(
-    (combined - RELIEF_ELEVATION_THRESHOLD) /
-      (0.94 - RELIEF_ELEVATION_THRESHOLD),
-    0.02,
-    1,
-  );
+  const shaped = evaluateBaseTerrainField(wx, wz, timeSec);
+  const probeBoost = computePointerProbeBoost(wx, wz, probe);
+  const hNorm = clamp(Math.max(shaped, shaped * 0.55 + probeBoost), 0, 1);
+
+  if (hNorm <= RELIEF_ELEVATION_THRESHOLD) {
+    return {
+      hNorm: 0,
+      levelCount: 0,
+      worldH: 0,
+      shadowDx: 0,
+      shadowDz: 0,
+      shadowAlpha: 0,
+    };
+  }
+
   const levelCount = clamp(Math.ceil(hNorm * 6), 1, 6) as 1 | 2 | 3 | 4 | 5 | 6;
-  const worldH = Math.max(8, hNorm * RELIEF_MAX_WORLD_HEIGHT);
+  const worldH = hNorm * RELIEF_MAX_WORLD_HEIGHT + 5;
   const shadowDx = worldH * 0.22;
   const shadowDz = worldH * 0.28;
   const shadowAlpha = Math.min(0.13, 0.035 + hNorm * 0.095);
@@ -461,10 +504,47 @@ export function sortElevatedBlocksForPainter<T extends PainterSortableBlock>(
 export function resolveVisibleSideFace(
   wx0: number,
   wx1: number,
+  eyeWx = 0,
 ): 'left' | 'right' | 'none' {
-  if (wx0 > 0) return 'left';
-  if (wx1 < 0) return 'right';
+  if (wx0 > eyeWx) return 'left';
+  if (wx1 < eyeWx) return 'right';
   return 'none';
+}
+
+export function computeEnterKeycapScreenBounds(
+  camera: ReliefCamera,
+): EnterKeycapScreenBounds {
+  const cz = RELIEF_KEYCAP_CZ;
+  const corners: ReadonlyArray<readonly [number, number, number]> = [
+    [-86, 0, cz - 28],
+    [86, 0, cz - 28],
+    [86, 0, cz + 28],
+    [-86, 0, cz + 28],
+    [-72.5, RELIEF_KEYCAP_REST_HEIGHT, cz - 21.7],
+    [72.5, RELIEF_KEYCAP_REST_HEIGHT, cz - 21.7],
+    [72.5, RELIEF_KEYCAP_REST_HEIGHT, cz + 17.7],
+    [-72.5, RELIEF_KEYCAP_REST_HEIGHT, cz + 17.7],
+  ];
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+
+  for (const [wx, wy, wz] of corners) {
+    const pt = projectReliefPoint(wx, wy, wz, camera);
+    if (pt.x < minX) minX = pt.x;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+
+  return {
+    left: minX - 4,
+    top: minY - 4,
+    width: maxX - minX + 8,
+    height: maxY - minY + 8,
+  };
 }
 
 export function computeQuadTextAffineTransform(
