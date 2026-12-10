@@ -40,6 +40,7 @@ import {
   AcademicMarkdownTable,
   FormulaBlock,
   InlineAcademicText,
+  isValidLatex,
 } from './AcademicContent';
 import { BreadcrumbDrillBar, type BreadcrumbNode } from './BreadcrumbDrillBar';
 import { PdfAnchorPreview } from './PdfAnchorPreview';
@@ -179,6 +180,62 @@ function formatRowPageCode(sl: DataSlice, spotLabel: string): string {
   return spotLabel.split('·').pop()?.trim() || sl.id;
 }
 
+function stripMathDelimiters(expr: string): string {
+  const trimmed = expr.trim();
+  if (trimmed.startsWith('$$') && trimmed.endsWith('$$') && trimmed.length >= 4) {
+    return trimmed.slice(2, -2).trim();
+  }
+  if (trimmed.startsWith('\\[') && trimmed.endsWith('\\]') && trimmed.length >= 4) {
+    return trimmed.slice(2, -2).trim();
+  }
+  if (trimmed.startsWith('\\(') && trimmed.endsWith('\\)') && trimmed.length >= 4) {
+    return trimmed.slice(2, -2).trim();
+  }
+  if (trimmed.startsWith('$') && trimmed.endsWith('$') && trimmed.length >= 2) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function hasBalancedTeXBracesAndEnvs(expr: string): boolean {
+  let depth = 0;
+  for (let i = 0; i < expr.length; i += 1) {
+    const ch = expr[i];
+    if (ch === '\\') {
+      i += 1;
+      continue;
+    }
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth < 0) return false;
+    }
+  }
+  if (depth !== 0) return false;
+  const begins = Array.from(expr.matchAll(/\\begin\{([^}]+)\}/g), (m) => m[1] ?? '');
+  const ends = Array.from(expr.matchAll(/\\end\{([^}]+)\}/g), (m) => m[1] ?? '');
+  if (begins.length !== ends.length) return false;
+  for (let i = 0; i < begins.length; i += 1) {
+    if (ends.filter((e) => e === begins[i]).length !== begins.filter((b) => b === begins[i]).length) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function formatPlainFormulaPreview(raw: string): string {
+  return raw
+    .replace(/\$\$|\\\[|\\\]|\\\(|\\\)|(?<!\\)\$/g, ' ')
+    .replace(/\\begin\{[^}]+\}(?:\{[^}]*\})?/g, ' ')
+    .replace(/\\end\{[^}]+\}/g, ' ')
+    .replace(/\\\\/g, ' ; ')
+    .replace(/\\(?:quad|qquad|hspace\{[^}]*\})/g, ' ')
+    .replace(/\\[,;:!]/g, ' ')
+    .replace(/\s*&\s*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function formatInlineMathCandidate(text: string): string {
   if (
     !text ||
@@ -198,7 +255,10 @@ function formatInlineMathCandidate(text: string): string {
         const trimmed = part.trim();
         if (
           /\\[a-zA-Z]{2,}/.test(trimmed) &&
-          !/[\u4E00-\u9FFF]/.test(trimmed)
+          !/[\u4E00-\u9FFF]/.test(trimmed) &&
+          !trimmed.includes('\n') &&
+          hasBalancedTeXBracesAndEnvs(trimmed) &&
+          isValidLatex(trimmed, false)
         ) {
           return `$${trimmed}$`;
         }
@@ -206,8 +266,14 @@ function formatInlineMathCandidate(text: string): string {
       })
       .join(' · ');
   }
-  if (!/[\u4E00-\u9FFF]/.test(text)) {
-    return `$${text.trim()}$`;
+  const trimmed = text.trim();
+  if (
+    !/[\u4E00-\u9FFF]/.test(text) &&
+    !trimmed.includes('\n') &&
+    hasBalancedTeXBracesAndEnvs(trimmed) &&
+    isValidLatex(trimmed, false)
+  ) {
+    return `$${trimmed}$`;
   }
   return text;
 }
@@ -217,6 +283,107 @@ function localizeSliceTitleForLocale(text: string, isEn: boolean): string {
   if (isEn) return formatted;
   return formatted
     .replace(/\bLocator\b/gi, '页码定位')
+    .replace(/\bPage\s+(\d+)\s+Formula\b/gi, '第 $1 页公式')
+    .replace(/\bEquation\s*(\([^)]+\)|[\d.]+)?/gi, (_m, num) =>
+      num ? `公式 ${num}` : '公式',
+    );
+}
+
+export function formatSliceRowHeadline(
+  sl: DataSlice,
+  sliceCategory: SliceContentCategory,
+  isEn: boolean,
+): string {
+  if (sliceCategory !== 'formula') {
+    return localizeSliceTitleForLocale(sl.headline, isEn);
+  }
+
+  const localizePrefix = (p: string): string =>
+    isEn
+      ? p
+      : p
+          .replace(/\bPage\s+(\d+)\s+Formula\b/gi, '第 $1 页公式')
+          .replace(/\bEquation\s*(\([^)]+\)|[\d.]+)?/gi, (_m, num) =>
+            num ? `公式 ${num}` : '公式',
+          );
+
+  const raw = sl.headline.trim();
+  const sepIdx = raw.indexOf(' · ');
+  let prefix = '';
+  let body = raw;
+  if (sepIdx !== -1) {
+    prefix = localizePrefix(raw.slice(0, sepIdx).trim());
+    body = raw.slice(sepIdx + 3).trim();
+  } else {
+    const inlinePrefixMatch =
+      /^((?:Page\s+\d+\s+Formula|第\s*\d+\s*页公式|Equation(?:\s*\([^)]+\)|\s*[\d.]+)?|公式(?:\s*\([^)]+\)|\s*[\d.]+)?)(?:\s*[:：])?)\s+(.*)$/i.exec(
+        raw,
+      );
+    if (inlinePrefixMatch) {
+      prefix = localizePrefix(inlinePrefixMatch[1]!.replace(/[:：]\s*$/, '').trim());
+      body = inlinePrefixMatch[2]!.trim();
+    }
+  }
+
+  const unwrappedBody = stripMathDelimiters(body);
+  const looksTruncated =
+    unwrappedBody.endsWith('...') ||
+    unwrappedBody.endsWith('…') ||
+    /\\\s*$/.test(unwrappedBody) ||
+    !hasBalancedTeXBracesAndEnvs(unwrappedBody);
+  const hasTeXTokens =
+    /\\[a-zA-Z]{2,}|\\begin\{|\$|\\\(|\\\[/.test(body);
+  const bodyValidTeX =
+    !looksTruncated &&
+    hasTeXTokens &&
+    !/[\u4E00-\u9FFF]/.test(unwrappedBody) &&
+    isValidLatex(unwrappedBody, false);
+
+  if (bodyValidTeX) {
+    return prefix ? `${prefix} · $${unwrappedBody}$` : `$${unwrappedBody}$`;
+  }
+
+  if (hasTeXTokens) {
+    const fieldLatex = sl.fields.find((f) =>
+      /^(?:equation|formula)\b/i.test(f.label.trim()),
+    )?.value;
+    const rawCandidate =
+      typeof sl.structuredPayload?.latex === 'string' && sl.structuredPayload.latex.trim()
+        ? sl.structuredPayload.latex
+        : typeof fieldLatex === 'string'
+          ? fieldLatex
+          : '';
+    const candidateClean = stripMathDelimiters(rawCandidate.replace(/\s+/g, ' ').trim());
+    const isShortSingleLine =
+      candidateClean.length > 0 &&
+      candidateClean.length <= 120 &&
+      !candidateClean.includes('\n') &&
+      !/\\begin\{(?:array|aligned|align|cases|gather|split|matrix|pmatrix|bmatrix)\}/.test(
+        candidateClean,
+      ) &&
+      hasBalancedTeXBracesAndEnvs(candidateClean) &&
+      isValidLatex(candidateClean, false);
+
+    if (isShortSingleLine) {
+      return prefix ? `${prefix} · $${candidateClean}$` : `$${candidateClean}$`;
+    }
+
+    const plainTail = formatPlainFormulaPreview(body) || formatPlainFormulaPreview(candidateClean);
+    return prefix
+      ? plainTail
+        ? `${prefix} · ${plainTail}`
+        : prefix
+      : plainTail || localizeTitleFallback(raw, isEn);
+  }
+
+  return localizeSliceTitleForLocale(sl.headline, isEn);
+}
+
+function localizeTitleFallback(text: string, isEn: boolean): string {
+  if (isEn) return text;
+  return text
+    .replace(/\bLocator\b/gi, '页码定位')
+    .replace(/\bPage\s+(\d+)\s+Formula\b/gi, '第 $1 页公式')
     .replace(/\bEquation\s*(\([^)]+\)|[\d.]+)?/gi, (_m, num) =>
       num ? `公式 ${num}` : '公式',
     );
@@ -663,7 +830,14 @@ export function SourcesStage({
         },
         {
           id: `slice-${drilledSlice.id}`,
-          label: localizeSliceTitleForLocale(drilledSlice.headline, isEn),
+          label: formatSliceRowHeadline(
+            drilledSlice,
+            classifySliceForStage01(
+              drilledSlice,
+              selectedSource ?? sourceMap.get(drilledSlice.sourceId),
+            ),
+            isEn,
+          ),
         },
       ];
     }
@@ -858,7 +1032,7 @@ export function SourcesStage({
         {/* Detail Headline */}
         <h2 className="text-[21px] font-semibold tracking-[-0.02em] text-[#111318] leading-[1.38]">
           <InlineAcademicText
-            text={localizeSliceTitleForLocale(sl.headline, isEn)}
+            text={formatSliceRowHeadline(sl, sliceCategory, isEn)}
           />
         </h2>
 
@@ -1670,7 +1844,7 @@ export function SourcesStage({
                         </span>
                         <span className="text-[13.5px] font-normal text-[#111318] leading-[1.45] truncate">
                           <InlineAcademicText
-                            text={localizeSliceTitleForLocale(sl.headline, isEn)}
+                            text={formatSliceRowHeadline(sl, sliceCategory, isEn)}
                           />
                         </span>
                         {clipRange && isPlaying && (

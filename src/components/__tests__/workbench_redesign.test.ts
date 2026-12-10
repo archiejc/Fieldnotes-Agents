@@ -550,6 +550,54 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
       const htmlMath = renderLatexToHtml('\\frac{a}{b} + \\sqrt{x}', true);
       assert.match(htmlMath, /class="katex/);
 
+      const brokenTexHtml = renderLatexToHtml('\\begin{array}{r} x_1 & x_2 \\\\ y_1', false);
+      assert.equal(brokenTexHtml.includes('katex-error'), false, 'Broken/truncated TeX must never emit .katex-error');
+      assert.equal(brokenTexHtml.includes('#cc0000'), false);
+      assert.match(brokenTexHtml, /\\begin\{array\}\{r\} x_1 &amp; x_2/);
+
+      const mathRowSource: ProjectSource = {
+        ...INITIAL_SOURCES[0]!,
+        id: 'SRC-MATH-ROW',
+        title: 'ArXiv Paper',
+        modality: 'document',
+        hasBlob: false,
+        blobKey: null,
+      };
+      const truncatedWithValidPayload: DataSlice = {
+        ...INITIAL_SLICES[0]!,
+        id: 'SLC-MATH-TRUNC-VALID',
+        sourceId: mathRowSource.id,
+        anchorKind: 'formula',
+        headline: 'Page 6 Formula \\begin{array}{r} a_1 & b_1 \\\\ a_2...',
+        structuredPayload: { latex: 'E = m c^2' },
+      };
+      const truncatedWithBrokenPayload: DataSlice = {
+        ...INITIAL_SLICES[0]!,
+        id: 'SLC-MATH-TRUNC-PLAIN',
+        sourceId: mathRowSource.id,
+        anchorKind: 'formula',
+        headline: 'Page 6 Formula \\begin{array}{r} a_1 & b_1 \\\\ a_2',
+        structuredPayload: { latex: '\\begin{array}{r} a_1 & b_1 \\\\ a_2' },
+      };
+      const mathRowsHtml = renderZh(
+        React.createElement(SourcesStage, {
+          projectId: 'p1',
+          sources: [mathRowSource],
+          slices: [truncatedWithValidPayload, truncatedWithBrokenPayload],
+          highlightedSliceId: null,
+          sourceFilterId: null,
+          modalityFilter: null,
+          contentCategoryFilter: null,
+          signalFilterId: null,
+          activeSliceTheme: 'all',
+          onUpdateFilters: noop,
+          onResetFilters: noop,
+        }),
+      );
+      assert.equal(mathRowsHtml.includes('katex-error'), false, 'Stage 01 MATH rows must render zero .katex-error spans');
+      assert.match(mathRowsHtml, /data-testid="slice-drill-row-SLC-MATH-TRUNC-VALID"[\s\S]*katex/);
+      assert.match(mathRowsHtml, /data-testid="slice-drill-row-SLC-MATH-TRUNC-PLAIN"[\s\S]*第 6 页公式 · a_1 b_1 ; a_2/);
+
       const segments = splitMathSegments('Cost is \\$50 and energy is $E=mc^2$ plus $$\\sum_{i} x_i$$.');
       assert.equal(segments.some((s) => s.type === 'inline_math' && s.value === 'E=mc^2'), true);
       assert.equal(segments.some((s) => s.type === 'display_math' && s.value === '\\sum_{i} x_i'), true);
@@ -951,7 +999,7 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
       assert.match(proseHtml, /node-unknown-999/);
       assert.equal(proseHtml.includes('data-testid="report-node-citation-node-unknown-999"'), false);
 
-      // EvidenceLocker uses strictly line-clamp-2 + full title attribute tooltip, zero repeated parser badges
+      // EvidenceLocker displays full paper titles without line-clamp-2 and with zero repeated parser badges
       const longTitle =
         'Scaling Laws for Autoregressive Long-Context Multimodal Reasoning Across Heterogeneous Scientific Corpora';
       const lockerHtml = renderZh(
@@ -976,7 +1024,8 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
           onToggleCollapsed: noop,
         }),
       );
-      assert.match(lockerHtml, /line-clamp-2/);
+      assert.equal(/line-clamp/.test(lockerHtml), false, 'EvidenceLocker must display full paper titles without line-clamp');
+      assert.match(lockerHtml, /text-\[12\.5px\] leading-\[1\.4\] break-words/);
       assert.match(lockerHtml, new RegExp(`title="${longTitle}"`));
       assert.equal(/source-parser-status-/.test(lockerHtml), false, 'EvidenceLocker must NOT show repeated parser badges');
       assert.equal(/PP-Structure/.test(lockerHtml), false);
@@ -1106,7 +1155,9 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
         assert.match(html, /data-testid="synthesis-reading-card"[^>]*bg-\[#FFFFFF\]/);
         assert.match(html, /max-w-\[66ch\]/);
         assert.match(html, /data-testid="synthesis-breadcrumb-bar"/);
-        assert.match(html, /data-testid="synthesis-graph-preview-toggle"/);
+        assert.match(html, /data-testid="synthesis-breadcrumb-bar"[\s\S]*class="flex items-center gap-1\.5 flex-nowrap shrink-0"/);
+        assert.match(html, /data-testid="synthesis-graph-preview-toggle"[\s\S]*class="hidden xl:inline"/);
+        assert.match(html, /<span class="hidden xl:inline">复制 MD<\/span>/);
         assert.match(html, /data-testid="synthesis-export-report-btn"/);
         assert.equal((html.match(/data-testid="report-version-v1"/g) ?? []).length, 1);
         assert.equal((html.match(/data-testid="report-version-v2"/g) ?? []).length, 1);
@@ -1188,9 +1239,14 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
             { id: 'root', label: '线索整理', onSelect: noop },
             { id: 'src-01', label: '市政报修台账' },
           ],
+          rightSlot: React.createElement('button', { type: 'button' }, 'Action'),
         }),
       );
       assert.match(shallowHtml, /w-\[26px\] h-\[26px\] rounded-\[6px\] bg-\[#111318\] text-\[#FFFFFF\][^>]*>01</);
+      assert.match(shallowHtml, /data-testid="breadcrumb-drill-bar"[^>]*flex items-center justify-between gap-2\.5 flex-nowrap/);
+      assert.match(shallowHtml, /<nav[^>]*class="[^"]*overflow-hidden whitespace-nowrap/);
+      assert.match(shallowHtml, /data-testid="breadcrumb-active-leaf"[^>]*min-w-0 flex-1 truncate max-w-none/);
+      assert.equal(shallowHtml.includes('flex-wrap'), false, 'BreadcrumbDrillBar must use zero flex-wrap to stay single-line');
       assert.equal(shallowHtml.includes('data-testid="breadcrumb-ellipsis-trigger"'), false);
       assert.equal(shallowHtml.includes('data-testid="breadcrumb-tree-popover"'), false);
       assert.match(shallowHtml, /fn-breadcrumb-leaf/);
@@ -1521,6 +1577,39 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
       assert.equal(idleHtml.includes('viewBox="6 6 960 72"'), false);
       assert.match(idleHtml, /精修核心结论/);
       assert.match(idleHtml, /审计引用溯源/);
+      assert.match(
+        idleHtml,
+        /fn-accordion-inner[\s\S]*data-testid="sidekick-context-anchors"[^>]*bg-\[#FAFAFB\][^>]*shrink-0[\s\S]*overflow-y-auto fn-scroll px-3 py-2\.5/,
+      );
+
+      // Collapsed 44px rail with >=10 messages keeps two-digit count badge on one horizontal line
+      const tenMessages = Array.from({ length: 10 }, (_, idx) => ({
+        ...(base.agentMessages[0] ?? { id: `M-${idx}`, timestamp: '09:00', text: 'msg' }),
+        id: `M-${idx + 1}`,
+        role: (idx === 0 ? 'user' : 'agent') as 'user' | 'agent',
+        text: `Turn ${idx + 1}`,
+      }));
+      const collapsedTenHtml = renderZh(
+        React.createElement(AgentRail, {
+          projectId: CASE_04_PROJECT_ID,
+          stage: 'synthesis',
+          contextLabel: '04 综合成果 · v1',
+          messages: tenMessages,
+          graph,
+          open: false,
+          workingState: null,
+          recentPageUpdate: null,
+          onToggleOpen: noop,
+          onSendMessage: noop,
+          onTriggerAction: noop,
+          onTraceGraphItem: noop,
+          onTriggerGapAction: noop,
+        }),
+      );
+      assert.match(
+        collapsedTenHtml,
+        /data-testid="sidekick-collapsed-count-badge"[^>]*px-1[^>]*leading-none whitespace-nowrap[^>]*>10</,
+      );
 
       // Thinking / streaming state -> renders 242x46px SVG lattice wave bar + 16x16px pause toggle
       const thinkingHtml = renderZh(

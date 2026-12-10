@@ -33,11 +33,11 @@ export function BreadcrumbDrillBar({
   return (
     <div
       data-testid={testId}
-      className="px-5 py-3.5 border-b border-[#F0F2F5] flex flex-wrap items-center justify-between gap-3 shrink-0 bg-[#FFFFFF]"
+      className="px-5 py-3 border-b border-[#F0F2F5] flex items-center justify-between gap-2.5 flex-nowrap shrink-0 bg-[#FFFFFF]"
     >
       <nav
         aria-label={isEn ? 'Drill-down breadcrumb' : '面包屑层级路径'}
-        className="flex items-center gap-1.5 min-w-0 flex-1 flex-wrap"
+        className="flex items-center gap-1.5 flex-1 min-w-0 overflow-hidden whitespace-nowrap"
       >
         <span className="w-[26px] h-[26px] rounded-[6px] bg-[#111318] text-[#FFFFFF] font-mono text-[11.5px] font-semibold inline-flex items-center justify-center shrink-0 tabular-nums mr-1">
           {stageStep}
@@ -58,7 +58,7 @@ export function BreadcrumbDrillBar({
                   key={`leaf-${node.id}`}
                   aria-current="page"
                   data-testid="breadcrumb-active-leaf"
-                  className="fn-breadcrumb-leaf px-1.5 py-0.5 text-[14px] font-semibold text-[#111318] truncate max-w-[340px]"
+                  className="fn-breadcrumb-leaf px-1.5 py-0.5 text-[14px] font-semibold text-[#111318] min-w-0 flex-1 truncate max-w-none"
                 >
                   <InlineAcademicText text={node.label} />
                 </span>
@@ -66,12 +66,12 @@ export function BreadcrumbDrillBar({
                 <button
                   type="button"
                   onClick={() => node.onSelect?.()}
-                  className="px-1.5 py-0.5 rounded-[6px] text-[13.5px] font-medium text-[#5A606D] hover:text-[#111318] hover:bg-[#F4F5F7] transition-colors truncate max-w-[240px] cursor-pointer"
+                  className="px-1.5 py-0.5 rounded-[6px] text-[13.5px] font-medium text-[#5A606D] hover:text-[#111318] hover:bg-[#F4F5F7] transition-colors shrink-0 truncate max-w-[180px] cursor-pointer"
                 >
                   {node.label}
                 </button>
               ) : (
-                <span className="px-1.5 py-0.5 text-[13.5px] font-medium text-[#5A606D] truncate max-w-[240px]">
+                <span className="px-1.5 py-0.5 text-[13.5px] font-medium text-[#5A606D] shrink-0 truncate max-w-[180px]">
                   {node.label}
                 </span>
               )}
@@ -81,7 +81,7 @@ export function BreadcrumbDrillBar({
       </nav>
 
       {rightSlot && (
-        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+        <div className="flex items-center gap-1.5 shrink-0 flex-nowrap">
           {rightSlot}
         </div>
       )}

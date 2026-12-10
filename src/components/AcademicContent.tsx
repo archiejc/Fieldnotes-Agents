@@ -13,6 +13,23 @@ export interface ParsedMarkdownTable {
   rows: string[][];
 }
 
+export function isValidLatex(latex: string, displayMode = false): boolean {
+  const trimmed = latex.trim();
+  if (!trimmed) return false;
+  try {
+    katex.renderToString(trimmed, {
+      displayMode,
+      throwOnError: true,
+      strict: 'ignore',
+      trust: false,
+      output: 'htmlAndMathml',
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Renders a LaTeX expression to HTML string via KaTeX with safe fallback (never throws).
  */
@@ -22,7 +39,7 @@ export function renderLatexToHtml(latex: string, displayMode = false): string {
   try {
     return katex.renderToString(trimmed, {
       displayMode,
-      throwOnError: false,
+      throwOnError: true,
       strict: 'ignore',
       trust: false,
       output: 'htmlAndMathml',

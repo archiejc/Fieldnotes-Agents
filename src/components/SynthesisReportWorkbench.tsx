@@ -517,34 +517,37 @@ export function SynthesisReportWorkbench({
           testId="synthesis-breadcrumb-bar"
           items={breadcrumbItems}
           rightSlot={
-            <div className="flex items-center gap-1.5 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-nowrap shrink-0">
               <button
                 type="button"
                 role="switch"
                 aria-checked={graphPreviewOpen}
                 data-testid="synthesis-graph-preview-toggle"
                 onClick={() => setGraphPreviewOpen((v) => !v)}
-                className={`h-[30px] px-2.5 rounded-[6px] border text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                className={`h-[30px] px-2 xl:px-2.5 rounded-[6px] border text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors shrink-0 ${
                   graphPreviewOpen
                     ? 'bg-[#111318] border-[#111318] text-[#FFFFFF]'
                     : 'bg-[#F4F5F7] border-[#E8EAEE] text-[#5A606D] hover:text-[#111318] hover:bg-[#EFEFF2]'
                 }`}
               >
-                <PanelRight className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{isEn ? 'Graph Preview' : '图谱侧栏预览'}</span>
+                <PanelRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span className="xl:hidden">{isEn ? 'Graph' : '图谱预览'}</span>
+                <span className="hidden xl:inline">{isEn ? 'Graph Preview' : '图谱侧栏预览'}</span>
               </button>
 
               <button
                 type="button"
+                aria-label={copied ? (isEn ? 'Copied' : '已复制') : (isEn ? 'Copy MD' : '复制 MD')}
+                title={copied ? (isEn ? 'Copied' : '已复制') : (isEn ? 'Copy MD' : '复制 MD')}
                 onClick={() => void handleCopyMarkdown()}
-                className="h-[30px] px-2.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#111318] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+                className="h-[30px] px-2 xl:px-2.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#111318] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors shrink-0"
               >
                 {copied ? (
-                  <Check className="w-3.5 h-3.5 text-[#16A34A]" aria-hidden="true" />
+                  <Check className="w-3.5 h-3.5 text-[#16A34A] shrink-0" aria-hidden="true" />
                 ) : (
-                  <Copy className="w-3.5 h-3.5 text-[#5A606D]" aria-hidden="true" />
+                  <Copy className="w-3.5 h-3.5 text-[#5A606D] shrink-0" aria-hidden="true" />
                 )}
-                <span className="hidden sm:inline">
+                <span className="hidden xl:inline">
                   {copied
                     ? isEn
                       ? 'Copied'
@@ -559,11 +562,13 @@ export function SynthesisReportWorkbench({
                 <button
                   type="button"
                   data-testid="synthesis-save-drive-btn"
+                  aria-label="Google Drive"
+                  title="Google Drive"
                   onClick={onOpenGoogleDrive}
-                  className="h-[30px] px-2.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#111318] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+                  className="h-[30px] px-2 xl:px-2.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#111318] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors shrink-0"
                 >
-                  <FolderSync className="w-3.5 h-3.5 text-[#1A4BE0]" aria-hidden="true" />
-                  <span className="hidden sm:inline">Drive</span>
+                  <FolderSync className="w-3.5 h-3.5 text-[#1A4BE0] shrink-0" aria-hidden="true" />
+                  <span className="hidden xl:inline">Drive</span>
                 </button>
               )}
 
@@ -571,9 +576,9 @@ export function SynthesisReportWorkbench({
                 type="button"
                 data-testid="synthesis-export-report-btn"
                 onClick={handleExportReport}
-                className="h-[30px] px-3 rounded-[6px] bg-[#111318] hover:bg-[#232730] text-[#FFFFFF] text-[12px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+                className="h-[30px] px-2.5 xl:px-3 rounded-[6px] bg-[#111318] hover:bg-[#232730] text-[#FFFFFF] text-[12px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors shrink-0"
               >
-                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span>{isEn ? 'Export Report' : '导出报告'}</span>
               </button>
             </div>

@@ -1508,13 +1508,16 @@ export function AgentRail({
               type="button"
               onClick={handleExpandDock}
               aria-label={isEn ? 'Expand Sidekick thread' : '展开 Sidekick 对话记录'}
-              className="flex flex-col items-center gap-1.5 py-2 px-1 rounded-[6px] hover:bg-[#EFEFF2] text-[#5A606D] hover:text-[#111318] transition-colors cursor-pointer"
+              className="flex flex-col items-center gap-1.5 py-2 px-0.5 rounded-[6px] hover:bg-[#EFEFF2] text-[#5A606D] hover:text-[#111318] transition-colors cursor-pointer"
             >
               <span className="[writing-mode:vertical-rl] text-[11.5px] font-medium tracking-wider">
                 Sidekick
               </span>
               {userTurnCount > 0 && (
-                <span className="px-1.5 py-0.5 rounded-[4px] bg-[#EFEFF2] text-[10.5px] font-mono font-medium text-[#111318] tabular-nums">
+                <span
+                  data-testid="sidekick-collapsed-count-badge"
+                  className="px-1 py-0.5 rounded-[4px] bg-[#EFEFF2] text-[10.5px] leading-none whitespace-nowrap font-mono font-medium text-[#111318] tabular-nums"
+                >
                   {messages.length}
                 </span>
               )}
@@ -1564,54 +1567,59 @@ export function AgentRail({
               data-open={threadOpen ? 'true' : 'false'}
             >
               <div className="fn-accordion-inner flex-1 min-h-0 flex flex-col">
+                {/* Pinned Collapsible Context Anchors */}
+                {graph.nodes.length > 0 && (
+                  <div
+                    data-testid="sidekick-context-anchors"
+                    className="px-3 py-2 border-b border-[#E8EAEE] bg-[#FAFAFB] space-y-1.5 shrink-0"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11.5px] font-semibold text-[#5A606D]">
+                        {isEn
+                          ? `Context Anchors · ${graph.nodes.length} ${graph.nodes.length === 1 ? 'entity' : 'entities'}`
+                          : `上下文锚点 · ${graph.nodes.length} 个实体`}
+                      </span>
+                      {graph.nodes.length > 4 && (
+                        <button
+                          type="button"
+                          data-testid="sidekick-context-toggle"
+                          aria-expanded={contextExpanded}
+                          onClick={() => setContextExpanded((prev) => !prev)}
+                          className="text-[11px] font-medium text-[#1A4BE0] hover:underline cursor-pointer shrink-0 whitespace-nowrap"
+                        >
+                          {contextExpanded
+                            ? isEn
+                              ? 'Collapse ▴'
+                              : '收起 ▴'
+                            : isEn
+                              ? 'Show all ▾'
+                              : '展开全部 ▾'}
+                        </button>
+                      )}
+                    </div>
+                    <div
+                      className={`flex flex-wrap items-center justify-start gap-1.5 ${
+                        contextExpanded ? 'max-h-[156px] overflow-y-auto fn-scroll pr-0.5' : ''
+                      }`}
+                    >
+                      {visibleAnchors.map((node) => (
+                        <button
+                          key={node.id}
+                          type="button"
+                          onClick={() => onTraceGraphItem(node.id)}
+                          className="px-2 py-0.5 rounded-[5px] bg-[#FFFFFF] border border-[#E8EAEE] hover:border-[#CBD0DA] hover:bg-[#F4F5F7] text-[11px] font-medium text-[#232730] text-left cursor-pointer transition-colors max-w-full truncate"
+                        >
+                          {node.name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 <div
                   ref={scrollRef}
                   className="flex-1 min-h-0 overflow-y-auto fn-scroll px-3 py-2.5 flex flex-col gap-2"
                 >
-                  {/* Collapsible Context Anchors */}
-                  {graph.nodes.length > 0 && (
-                    <div
-                      data-testid="sidekick-context-anchors"
-                      className="pb-2.5 mb-0.5 border-b border-[#E8EAEE] space-y-1.5 shrink-0"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11.5px] font-semibold text-[#5A606D]">
-                          {isEn
-                            ? `Context Anchors · ${graph.nodes.length} ${graph.nodes.length === 1 ? 'entity' : 'entities'}`
-                            : `上下文锚点 · ${graph.nodes.length} 个实体`}
-                        </span>
-                        {graph.nodes.length > 4 && (
-                          <button
-                            type="button"
-                            data-testid="sidekick-context-toggle"
-                            aria-expanded={contextExpanded}
-                            onClick={() => setContextExpanded((prev) => !prev)}
-                            className="text-[11px] font-medium text-[#1A4BE0] hover:underline cursor-pointer shrink-0 whitespace-nowrap"
-                          >
-                            {contextExpanded
-                              ? isEn
-                                ? 'Collapse ▴'
-                                : '收起 ▴'
-                              : isEn
-                                ? 'Show all ▾'
-                                : '展开全部 ▾'}
-                          </button>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap items-center justify-start gap-1.5">
-                        {visibleAnchors.map((node) => (
-                          <button
-                            key={node.id}
-                            type="button"
-                            onClick={() => onTraceGraphItem(node.id)}
-                            className="px-2 py-0.5 rounded-[5px] bg-[#FFFFFF] border border-[#E8EAEE] hover:border-[#CBD0DA] hover:bg-[#F4F5F7] text-[11px] font-medium text-[#232730] text-left cursor-pointer transition-colors max-w-full truncate"
-                          >
-                            {node.name}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
 
                   {messages.map((msg, idx) => {
                     const renderSetupHere =

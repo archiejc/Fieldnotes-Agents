@@ -180,7 +180,7 @@ export function EvidenceLocker({
                     <div className="flex items-start justify-between gap-2">
                       <p
                         title={src.title}
-                        className={`flex-1 min-w-0 line-clamp-2 break-words [overflow-wrap:break-word] leading-[1.42] text-[13px] ${
+                        className={`flex-1 min-w-0 text-[12.5px] leading-[1.4] break-words [overflow-wrap:break-word] ${
                           isSelected
                             ? 'font-semibold text-[#111318]'
                             : 'font-normal text-[#111318]'
