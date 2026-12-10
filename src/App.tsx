@@ -103,12 +103,12 @@ import {
   synthesizeDeliverableForLocale,
   toCanonicalCase04SignalId,
 } from './domain/case04En';
-import { PeelStickerCover } from './components/PeelStickerCover';
+import { KineticReliefCover } from './components/KineticReliefCover';
 import {
   markWorkbenchEnteredInSession,
   resetCoverInSession,
   resolveInitialCoverVisibility,
-} from './domain/peelStickerState';
+} from './domain/kineticReliefState';
 
 function nowHHMM(): string {
   const now = new Date();
@@ -304,7 +304,7 @@ export default function App() {
   const [setupRequiredSlot, setSetupRequiredSlot] =
     useState<TaskModelSlot | null>(null);
   const [backendConnected, setBackendConnected] = useState<boolean | null>(null);
-  const [showPeelCover, setShowPeelCover] = useState<boolean>(() =>
+  const [showCover, setShowCover] = useState<boolean>(() =>
     resolveInitialCoverVisibility(),
   );
 
@@ -489,7 +489,7 @@ export default function App() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (showPeelCover) return;
+      if (showCover) return;
       if (e.key === 'Escape') {
         if (modelSetupOpen) {
           setModelSetupOpen(false);
@@ -536,7 +536,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [workingState, modelSetupOpen, showPeelCover]);
+  }, [workingState, modelSetupOpen, showCover]);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -1654,7 +1654,11 @@ export default function App() {
 
   const handleEnterWorkbenchFromCover = () => {
     markWorkbenchEnteredInSession();
-    setShowPeelCover(false);
+    setGraphFocusRequest(null);
+    setState((prev) =>
+      prev.stage === 'sources' ? prev : { ...prev, stage: 'sources' },
+    );
+    setShowCover(false);
   };
 
   const handleReturnToCover = () => {
@@ -1666,7 +1670,7 @@ export default function App() {
     setState((prev) =>
       prev.addSourceModalOpen ? { ...prev, addSourceModalOpen: false } : prev,
     );
-    setShowPeelCover(true);
+    setShowCover(true);
   };
 
   const handleAgentAction = (act: AgentActionChip) => {
@@ -1937,7 +1941,7 @@ export default function App() {
 
   const workspace = (
     <div
-      inert={backendConnected === null || showPeelCover}
+      inert={backendConnected === null || showCover}
       className="min-h-dvh lg:h-dvh lg:overflow-hidden grid grid-cols-[minmax(0,1fr)] grid-rows-[52px_1fr] gap-0 p-0 bg-[#FFFFFF] text-[#111318]"
     >
       <a
@@ -2292,8 +2296,8 @@ export default function App() {
         </div>
       )}
       {workspace}
-      {showPeelCover && (
-        <PeelStickerCover onEnterWorkbench={handleEnterWorkbenchFromCover} />
+      {showCover && (
+        <KineticReliefCover onEnterWorkbench={handleEnterWorkbenchFromCover} />
       )}
     </LocaleProvider>
   );

@@ -182,13 +182,6 @@ pre {
   background-size: 22px 22px;
 }
 
-/* Cool off-white architectural dot-grid for Peel Sticker Cover (same 22px grid pitch, zero warm tint) */
-.fn-peel-cover-grid {
-  background-color: #f8f9fa;
-  background-image: radial-gradient(#dce0e7 1px, transparent 1px);
-  background-size: 22px 22px;
-}
-
 /* ============================================================================
    Seamless Pure White & Hairline Cool-Neutral Surfaces (ZERO blur / ZERO gradients)
    ============================================================================ */

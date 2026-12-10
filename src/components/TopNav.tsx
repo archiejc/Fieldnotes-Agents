@@ -317,13 +317,13 @@ export function TopNav({
                 data-testid="topnav-brand-cover-btn"
                 aria-label={
                   isEn
-                    ? 'Return to FieldNotes sticker cover'
-                    : '返回 FieldNotes 贴纸封面'
+                    ? 'Return to FieldNotes cover'
+                    : '返回 FieldNotes 封面'
                 }
                 title={
                   isEn
-                    ? 'Return to FieldNotes sticker cover'
-                    : '返回 FieldNotes 贴纸封面'
+                    ? 'Return to FieldNotes cover'
+                    : '返回 FieldNotes 封面'
                 }
                 onClick={() => {
                   if (onReturnToCover) {

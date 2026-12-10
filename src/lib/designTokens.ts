@@ -67,24 +67,98 @@ export const WORKBENCH_TOKENS = {
 } as const;
 
 /**
- * Minimal Sheet & Biro Peel Cover tokens (cold off-white dot grid + #111318 ink + #FFFFFF die-cut + #1A4BE0 cobalt accent, zero purple).
+ * R2 White-Gallery 6-Ink Contour Relief Cover tokens (#F8F9FB cool gallery paper, zero purple).
  */
-export const PEEL_COVER_TOKENS = {
-  coverBg: '#F8F9FA',
-  coverDot: '#DCE0E7',
-  cornerMetaPrimary: '#8A919E',
-  cornerMetaSecondary: '#9AA1AE',
-  stickerDieCutBg: '#FFFFFF',
-  stickerDieCutStroke: '#ECEEF2',
-  stickerBadgeBg: '#111318',
-  stickerWordmarkInk: '#FFFFFF',
-  stickerAccentDot: '#1A4BE0',
-  stickerSheenTint: '#EEF3FE',
-  stickerBackPaper: '#F3F5F8',
-  stickerBackBorder: '#DCE0E7',
-  stickerBackWatermark: '#C8CFDB',
-  hintInk: '#8A919E',
+export const KINETIC_RELIEF_TOKENS = {
+  paperBg: '#F8F9FB',
+  flatWordInk: '#BBC3D0',
+  flatSeparatorInk: '#CDD4DE',
+  cardBg: '#FFFFFF',
+  wordmarkInk: '#111827',
+  wordmarkAccentDot: '#1A4BE0',
+  ctaBg: '#111827',
+  ctaInk: '#FFFFFF',
+  pausePillBg: '#FFFFFF',
+  pausePillInk: '#475569',
 } as const;
+
+export interface ContourInkLayer {
+  id: string;
+  level: 1 | 2 | 3 | 4 | 5 | 6;
+  top: string;
+  front: string;
+  side: string;
+  text: string;
+  border: string;
+}
+
+/**
+ * Calibrated Six-Ink contour elevation layers from bottom (level 1) to peak (level 6),
+ * with strict zero-purple OKLCH compliance.
+ */
+export const SIX_INK_CONTOUR_LAYERS: readonly [
+  ContourInkLayer,
+  ContourInkLayer,
+  ContourInkLayer,
+  ContourInkLayer,
+  ContourInkLayer,
+  ContourInkLayer,
+] = [
+  {
+    id: 'cobalt',
+    level: 1,
+    top: '#244A9E',
+    front: '#1A387C',
+    side: '#142C63',
+    text: '#FFFFFF',
+    border: 'rgba(20,44,98,0.20)',
+  },
+  {
+    id: 'royal',
+    level: 2,
+    top: '#5278C4',
+    front: '#3D62AE',
+    side: '#305091',
+    text: '#FFFFFF',
+    border: 'rgba(30,58,120,0.16)',
+  },
+  {
+    id: 'ice',
+    level: 3,
+    top: '#A2BCE5',
+    front: '#82A2D6',
+    side: '#6B8DC4',
+    text: '#0F172A',
+    border: 'rgba(30,58,120,0.16)',
+  },
+  {
+    id: 'cream',
+    level: 4,
+    top: '#F3EDE2',
+    front: '#DDD3C2',
+    side: '#C7BCA8',
+    text: '#111827',
+    border: 'rgba(15,23,42,0.17)',
+  },
+  {
+    id: 'apricot',
+    level: 5,
+    top: '#EEA98E',
+    front: '#D68B6E',
+    side: '#BE7458',
+    text: '#111827',
+    border: 'rgba(120,53,35,0.18)',
+  },
+  {
+    id: 'vermilion',
+    level: 6,
+    top: '#E05246',
+    front: '#C23C31',
+    side: '#A42E24',
+    text: '#111827',
+    border: 'rgba(120,25,20,0.20)',
+  },
+] as const;
 
 export interface EntitySemanticStyle {
   label: string;
@@ -286,8 +360,14 @@ export function getAllDesignSystemHexTokens(): Array<{ name: string; hex: string
   THEME_DOT_PALETTE_HEX.forEach((hex, idx) => {
     out.push({ name: `THEME_DOT_PALETTE_HEX[${idx}]`, hex });
   });
-  for (const [k, v] of Object.entries(PEEL_COVER_TOKENS)) {
-    out.push({ name: `PEEL_COVER_TOKENS.${k}`, hex: v });
+  for (const [k, v] of Object.entries(KINETIC_RELIEF_TOKENS)) {
+    out.push({ name: `KINETIC_RELIEF_TOKENS.${k}`, hex: v });
+  }
+  for (const layer of SIX_INK_CONTOUR_LAYERS) {
+    out.push({ name: `SIX_INK_CONTOUR_LAYERS.${layer.id}.top`, hex: layer.top });
+    out.push({ name: `SIX_INK_CONTOUR_LAYERS.${layer.id}.front`, hex: layer.front });
+    out.push({ name: `SIX_INK_CONTOUR_LAYERS.${layer.id}.side`, hex: layer.side });
+    out.push({ name: `SIX_INK_CONTOUR_LAYERS.${layer.id}.text`, hex: layer.text });
   }
   return out;
 }
