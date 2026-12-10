@@ -299,6 +299,41 @@ describe('hq#7 — Peel Sticker Landing Page (WebGL 2 Curl, Fallback, Session & 
       assert.match(webglHtml, /data-testid="peel-webgl-canvas"/);
       assert.match(webglHtml, /Sheet &amp; Biro · WebGL 2 Peel/);
 
+      // Top-left 6px cobalt dot & flex layout without duplicate bullet glyph
+      assert.match(
+        webglHtml,
+        /data-testid="peel-cover-topleft-meta"[^>]*class="[^"]*z-0[^"]*flex items-center gap-2[^"]*"/,
+      );
+      assert.match(
+        webglHtml,
+        /data-testid="peel-cover-topleft-dot"[^>]*class="[^"]*w-\[6px\] h-\[6px\] rounded-full bg-\[#1A4BE0\][^"]*"/,
+      );
+      assert.match(webglHtml, /FIELDNOTES · RESEARCH WORKBENCH/);
+      assert.equal(webglHtml.includes('• FIELDNOTES'), false);
+
+      // Strict stacking & DOM order: background hint/meta (z-0) < WebGL2 canvas (z-10) < trigger (z-20)
+      assert.match(
+        webglHtml,
+        /data-testid="peel-cover-topright-meta"[^>]*class="[^"]*z-0[^"]*"/,
+      );
+      assert.match(
+        webglHtml,
+        /data-testid="peel-cover-hint"[^>]*class="[^"]*z-0[^"]*"/,
+      );
+      assert.match(
+        webglHtml,
+        /data-testid="peel-webgl-canvas"[^>]*class="[^"]*z-10[^"]*"/,
+      );
+      assert.match(
+        webglHtml,
+        /data-testid="peel-sticker-trigger"[^>]*class="[^"]*z-20[^"]*"/,
+      );
+      const hintIdxWebgl = webglHtml.indexOf('data-testid="peel-cover-hint"');
+      const canvasIdxWebgl = webglHtml.indexOf('data-testid="peel-webgl-canvas"');
+      const triggerIdxWebgl = webglHtml.indexOf('data-testid="peel-sticker-trigger"');
+      assert.ok(hintIdxWebgl > 0 && canvasIdxWebgl > hintIdxWebgl);
+      assert.ok(triggerIdxWebgl > canvasIdxWebgl);
+
       const fallbackGeom = computeFallbackPeelCssGeometry({
         progress: 0.34,
         normal: getCornerInwardNormal('bottom-right'),
@@ -326,6 +361,21 @@ describe('hq#7 — Peel Sticker Landing Page (WebGL 2 Curl, Fallback, Session & 
       assert.match(fallbackPeelingHtml, /data-testid="peel-fallback-front"/);
       assert.match(fallbackPeelingHtml, /data-testid="peel-fallback-flap"/);
       assert.match(fallbackPeelingHtml, /Field[\s\S]*Notes/);
+
+      // Fallback stacking & DOM order: hint (z-0) < fallback sticker (z-10) < trigger (z-20)
+      assert.match(
+        fallbackPeelingHtml,
+        /data-testid="peel-fallback-sticker"[^>]*class="[^"]*z-10[^"]*"/,
+      );
+      const hintIdxFb = fallbackPeelingHtml.indexOf('data-testid="peel-cover-hint"');
+      const stickerIdxFb = fallbackPeelingHtml.indexOf(
+        'data-testid="peel-fallback-sticker"',
+      );
+      const triggerIdxFb = fallbackPeelingHtml.indexOf(
+        'data-testid="peel-sticker-trigger"',
+      );
+      assert.ok(hintIdxFb > 0 && stickerIdxFb > hintIdxFb);
+      assert.ok(triggerIdxFb > stickerIdxFb);
     });
   });
 

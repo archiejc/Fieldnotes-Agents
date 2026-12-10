@@ -406,29 +406,43 @@ export function PeelStickerCover({
       style={{ opacity: machine.coverOpacity }}
       className="fixed inset-0 z-[60] w-screen h-dvh overflow-hidden select-none fn-peel-cover-grid"
     >
-      {/* Subtle architectural corner markers (no bottom-right boilerplate, no material capsules) */}
+      {/* Background layer (z-0): subtle architectural markers & bottom hint stay beneath folded sticker */}
       <div
         data-testid="peel-cover-topleft-meta"
-        className="absolute top-5 left-6 font-mono text-[11px] tracking-[0.06em] text-[#8A919E] pointer-events-none"
+        className="absolute top-5 left-6 z-0 flex items-center gap-2 font-mono text-[11px] tracking-[0.06em] text-[#8A919E] pointer-events-none"
       >
-        {copy.topLeftMeta}
+        <span
+          data-testid="peel-cover-topleft-dot"
+          aria-hidden="true"
+          className="w-[6px] h-[6px] rounded-full bg-[#1A4BE0] shrink-0"
+        />
+        <span>{copy.topLeftMeta}</span>
       </div>
 
       <div
         data-testid="peel-cover-topright-meta"
-        className="absolute top-5 right-6 font-mono text-[11px] tracking-[0.04em] text-[#9AA1AE] pointer-events-none"
+        className="absolute top-5 right-6 z-0 font-mono text-[11px] tracking-[0.04em] text-[#9AA1AE] pointer-events-none"
       >
         {renderMode === 'webgl2'
           ? copy.topRightMetaWebgl2
           : copy.topRightMetaFallback}
       </div>
 
+      <p
+        data-testid="peel-cover-hint"
+        style={{ top: hintTopPx }}
+        className="absolute z-0 left-1/2 -translate-x-1/2 text-[12.5px] text-[#8A919E] tracking-[0.01em] whitespace-nowrap pointer-events-none"
+      >
+        {copy.bottomHint}
+      </p>
+
+      {/* Sticker rendering layer (z-10): folded flap naturally occludes z-0 background hint */}
       {renderMode === 'webgl2' ? (
         <canvas
           ref={canvasRef}
           data-testid="peel-webgl-canvas"
           aria-hidden="true"
-          className="absolute inset-0 w-full h-full pointer-events-none"
+          className="absolute inset-0 z-10 w-full h-full pointer-events-none"
         />
       ) : (
         <div
@@ -443,7 +457,7 @@ export function PeelStickerCover({
             transformOrigin: 'center center',
             opacity: machine.stickerOpacity,
           }}
-          className="absolute pointer-events-none"
+          className="absolute z-10 pointer-events-none"
         >
           {/* Dual-layer ground shadow clipped to unpeeled domain */}
           <div
@@ -531,7 +545,7 @@ export function PeelStickerCover({
         </div>
       )}
 
-      {/* Accessible Interactive Hit Region Over Sticker */}
+      {/* Interactive hit region (z-20): always sits above visual sticker layer */}
       <div
         data-testid="peel-sticker-trigger"
         role="button"
@@ -547,7 +561,7 @@ export function PeelStickerCover({
           height: layout.height,
           borderRadius: `${STICKER_OUTER_RADIUS * layout.scale}px`,
         }}
-        className={`absolute focus-visible:outline-2 focus-visible:outline-[#1A4BE0] focus-visible:outline-offset-4 ${
+        className={`absolute z-20 focus-visible:outline-2 focus-visible:outline-[#1A4BE0] focus-visible:outline-offset-4 ${
           machine.phase === 'peeling'
             ? 'cursor-grabbing'
             : machine.activeCorner
@@ -555,15 +569,6 @@ export function PeelStickerCover({
               : 'cursor-pointer'
         }`}
       />
-
-      {/* Single Subtle Localized Hint Beneath Sticker */}
-      <p
-        data-testid="peel-cover-hint"
-        style={{ top: hintTopPx }}
-        className="absolute left-1/2 -translate-x-1/2 text-[12.5px] text-[#8A919E] tracking-[0.01em] whitespace-nowrap pointer-events-none"
-      >
-        {copy.bottomHint}
-      </p>
     </div>
   );
 }

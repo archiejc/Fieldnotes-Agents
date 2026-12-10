@@ -89,7 +89,7 @@ const DEFAULT_INWARD_NORMAL: Vec2 = normalizeVec2({ x: -0.76, y: -0.65 });
 export function getPeelCoverCopy(locale: AppLocale): PeelCoverCopy {
   const isEn = locale === 'en';
   return {
-    topLeftMeta: '• FIELDNOTES · RESEARCH WORKBENCH',
+    topLeftMeta: 'FIELDNOTES · RESEARCH WORKBENCH',
     topRightMetaWebgl2: 'Sheet & Biro · WebGL 2 Peel',
     topRightMetaFallback: 'Sheet & Biro',
     badgeTopLeft: '01–04 WORKBENCH',
