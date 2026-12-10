@@ -84,6 +84,7 @@ import {
 } from './components/AddSourceModal';
 import { GoogleDriveModal } from './components/GoogleDriveModal';
 import { PluginConnectModal } from './components/PluginConnectModal';
+import { SidekickModelSetupCard } from './components/SidekickModelSetupCard';
 import {
   getDriveAuthSnapshot,
   initDriveAuth,
@@ -480,6 +481,11 @@ export default function App() {
     if (typeof window === 'undefined') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (modelSetupOpen) {
+          setModelSetupOpen(false);
+          setSetupRequiredSlot(null);
+          return;
+        }
         setState((prev) => {
           if (prev.addSourceModalOpen) {
             return { ...prev, addSourceModalOpen: false };
@@ -520,7 +526,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [workingState]);
+  }, [workingState, modelSetupOpen]);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -717,7 +723,6 @@ export default function App() {
       setPluginModalOpen(false);
       setSetupRequiredSlot(null);
       setModelSetupOpen(true);
-      setState((prev) => ({ ...prev, agentDrawerOpen: true }));
       return;
     }
 
@@ -1635,7 +1640,6 @@ export default function App() {
     setPluginModalOpen(false);
     setSetupRequiredSlot(null);
     setModelSetupOpen(true);
-    setState((prev) => ({ ...prev, agentDrawerOpen: true }));
   };
 
   const handleAgentAction = (act: AgentActionChip) => {
@@ -1907,11 +1911,11 @@ export default function App() {
   const workspace = (
     <div
       inert={backendConnected === null}
-      className="min-h-dvh lg:h-dvh lg:overflow-hidden grid grid-cols-[minmax(0,1fr)] grid-rows-[auto_1fr] bg-[var(--bg)] text-[var(--ink)]"
+      className="min-h-dvh lg:h-dvh lg:overflow-hidden grid grid-cols-[minmax(0,1fr)] grid-rows-[52px_1fr] gap-0 p-0 bg-[#FFFFFF] text-[#111318]"
     >
       <a
         href="#main-stage"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-3 focus:z-50 focus:px-3.5 focus:py-2 focus:rounded-[6px] focus:bg-[#FBFAF7] focus:text-[#2C5877] focus:border focus:border-[#2C5877] text-sm font-medium"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-3 focus:z-50 focus:px-3.5 focus:py-2 focus:rounded-[6px] focus:bg-[#FFFFFF] focus:text-[#1A4BE0] focus:border focus:border-[#1A4BE0] text-sm font-medium"
       >
         {locale === 'en' ? 'Skip to main workspace' : '跳转到主工作区'}
       </a>
@@ -1926,7 +1930,10 @@ export default function App() {
         onCreateProject={handleCreateProject}
         onDeleteProject={handleDeleteProject}
         onExportProject={handleExportProject}
-        onSelectStage={(stage) => setState((prev) => ({ ...prev, stage }))}
+        onSelectStage={(stage) => {
+          setGraphFocusRequest(null);
+          setState((prev) => ({ ...prev, stage }));
+        }}
         modelConfigured={
           modelStatus === null ? true : Boolean(modelStatus.configured)
         }
@@ -1951,8 +1958,8 @@ export default function App() {
       <div className="flex flex-1 min-h-0 min-w-0 overflow-hidden pb-[54px] md:pb-0">
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
           {displayState.stage === 'sources' ? (
-            /* Stage 01: Equal-Height Left Rail + Video 1 Breadcrumb Drill-Down Card */
-            <div className="w-full min-w-0 max-w-[1480px] mx-auto px-4 md:px-6 py-4 lg:h-full lg:min-h-0 lg:flex-1 lg:overflow-hidden flex flex-col lg:grid lg:grid-cols-[auto_minmax(0,1fr)] lg:items-stretch lg:gap-5 gap-4">
+            /* Stage 01: Equal-Height Seamless Left Rail + Video 1 Breadcrumb Drill-Down Canvas */
+            <div className="w-full min-w-0 px-0 py-0 lg:h-full lg:min-h-0 lg:flex-1 lg:overflow-hidden flex flex-col lg:grid lg:grid-cols-[auto_minmax(0,1fr)] lg:items-stretch gap-0">
               <EvidenceLocker
                 sources={displayState.sources}
                 slices={displayState.slices}
@@ -2001,8 +2008,8 @@ export default function App() {
               </main>
             </div>
           ) : (
-            /* Stages 02, 03 & 04: Unified Full-Height Warm-Paper Workspace */
-            <div className="w-full min-w-0 max-w-[1480px] mx-auto px-4 md:px-6 py-4 flex-1 lg:h-full min-h-0 overflow-y-auto lg:overflow-hidden fn-scroll flex flex-col">
+            /* Stages 02, 03 & 04: Unified Full-Height Seamless Sheet & Biro Workspace */
+            <div className="w-full min-w-0 px-0 py-0 flex-1 lg:h-full min-h-0 overflow-y-auto lg:overflow-hidden fn-scroll flex flex-col">
               <main
                 id="main-stage"
                 role="tabpanel"
@@ -2058,6 +2065,7 @@ export default function App() {
                     exportTitle={activeExportArtifact.title}
                     exportMarkdown={artifactMarkdown}
                     focusRequest={graphFocusRequest}
+                    initialRolodexOpen={Boolean(graphFocusRequest)}
                     onSelectGraphItem={(id) =>
                       setState((prev) => ({ ...prev, selectedGraphItemId: id }))
                     }
@@ -2122,14 +2130,17 @@ export default function App() {
           recentPageUpdate={recentPageUpdate}
           artifactHistory={displayState.artifactHistory}
           modelStatus={modelStatus}
-          modelSetupOpen={modelSetupOpen}
+          modelSetupOpen={false}
           setupRequiredSlot={setupRequiredSlot}
           prefillDraft={sidekickPrefill}
           onOpenReportWorkbench={() =>
             setState((prev) => ({ ...prev, stage: 'synthesis' }))
           }
           onOpenModelSetup={handleOpenModelSetup}
-          onOpenPluginConnect={() => setPluginModalOpen(true)}
+          onOpenPluginConnect={() => {
+            setModelSetupOpen(false);
+            setPluginModalOpen(true);
+          }}
           onCloseModelSetup={() => {
             setModelSetupOpen(false);
             setSetupRequiredSlot(null);
@@ -2196,6 +2207,47 @@ export default function App() {
         onRequireModelSetup={handleRequireModelSetup}
       />
 
+      {modelSetupOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={locale === 'en' ? 'AI Engine Settings' : 'AI 引擎设置'}
+          data-testid="engine-settings-dialog"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#111318]/30 p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setModelSetupOpen(false);
+              setSetupRequiredSlot(null);
+            }
+          }}
+        >
+          <div className="w-full max-w-[780px] max-h-[88vh] overflow-y-auto fn-scroll rounded-[10px] border border-[#E8EAEE] bg-[#FFFFFF] shadow-lg">
+            <SidekickModelSetupCard
+              modelStatus={modelStatus}
+              requiredSlot={setupRequiredSlot}
+              onStatusUpdated={(next) => {
+                setModelStatus(next);
+                if (next.configured) {
+                  setSetupRequiredSlot(null);
+                }
+              }}
+              onOpenPlugins={() => {
+                setModelSetupOpen(false);
+                setPluginModalOpen(true);
+              }}
+              onOpenPluginConnect={() => {
+                setModelSetupOpen(false);
+                setPluginModalOpen(true);
+              }}
+              onClose={() => {
+                setModelSetupOpen(false);
+                setSetupRequiredSlot(null);
+              }}
+            />
+          </div>
+        </div>
+      )}
+
       <div className="sr-only" role="status" aria-live="polite">
         {displayState.notice}
       </div>
@@ -2206,7 +2258,7 @@ export default function App() {
       {backendConnected === null && (
         <div
           role="status"
-          className="fixed inset-0 z-50 grid place-items-center bg-[var(--bg)] text-[var(--ink-muted)]"
+          className="fixed inset-0 z-50 grid place-items-center bg-[#FFFFFF] text-[#5A606D]"
         >
           {locale === 'en' ? 'Loading workspace…' : '正在加载工作台…'}
         </div>

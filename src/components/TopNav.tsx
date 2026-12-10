@@ -10,8 +10,8 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Plus,
+  Settings,
   Shapes,
-  Terminal,
   Trash2,
 } from 'lucide-react';
 import {
@@ -24,7 +24,12 @@ import type {
   ProjectSummary,
 } from '../domain/apiTypes';
 import { CASE_04_EN_PROJECT_TITLE } from '../domain/case04En';
-import { getCliHarnessCompactLabel, getStagesForLocale, useLocale } from '../domain/i18n';
+import {
+  getCliHarnessCompactLabel,
+  getStagesForLocale,
+  isSupportedSidekickCliId,
+  useLocale,
+} from '../domain/i18n';
 
 export interface TopNavProps {
   stage: StageId;
@@ -56,81 +61,105 @@ const STAGE_ICONS: Record<StageId, React.ComponentType<{ className?: string }>> 
   synthesis: BookOpen,
 };
 
-function formatTopNavEngineBadge(
+function getTopNavSettingsInfo(
   modelStatus: ModelOnboardingStatus | null | undefined,
   modelConfigured: boolean,
   isEn: boolean,
-): { label: string; title: string; healthy: boolean } {
-  const activeHarness =
-    modelStatus?.activeCliHarnessId ??
-    modelStatus?.cliHarnesses?.find((h) => h.ready)?.id ??
-    null;
-  const activeHarnessLabel = activeHarness
-    ? getCliHarnessCompactLabel(activeHarness, isEn ? 'en' : 'zh')
-    : null;
-  const parser = modelStatus?.parserService;
-
-  let parserShort = '';
-  if (parser?.activeAccelerator === 'pp_structure_gpu' || parser?.mode === 'pp_structure_v3_gpu') {
-    parserShort = 'PP-GPU';
-  } else if (
-    parser?.activeAccelerator === 'pp_structure_remote' ||
-    parser?.mode === 'pp_structure_v3_remote'
-  ) {
-    parserShort = 'PP-Remote';
-  } else if (parser?.activeAccelerator === 'local_vlm' || parser?.mode === 'local_vlm_openai') {
-    parserShort = 'Local VLM';
-  } else if (
-    parser?.activeAccelerator === 'host_cli_vision' ||
-    parser?.mode === 'host_cli_vision'
-  ) {
-    const rawH = parser.channels?.hostCliVision?.selectedHarness ?? activeHarness ?? '';
-    const h = rawH
-      ? getCliHarnessCompactLabel(rawH, isEn ? 'en' : 'zh')
-      : 'CLI';
-    const b = parser.channels?.hostCliVision?.defaultBatchPages ?? parser.recommendedBatchSize;
-    const c = parser.channels?.hostCliVision?.defaultConcurrency ?? parser.maxConcurrency;
-    parserShort = b && c ? `${h} p${b}/c${c}` : `${h} vision`;
-  } else if (parser?.healthy && parser.mode === 'pp_structure_v3_docker') {
-    parserShort = 'PP-CPU';
-  } else if (parser) {
-    parserShort = isEn ? 'Local' : '本地解析';
+): { engineLabel: string; isReady: boolean; title: string } {
+  const locale = isEn ? 'en' : 'zh';
+  if (!modelStatus) {
+    const isReady = Boolean(modelConfigured);
+    const engineLabel = isEn ? 'AI Engine' : 'AI 引擎';
+    const statusText = isReady
+      ? isEn
+        ? 'Ready'
+        : '已就绪'
+      : isEn
+        ? 'Disconnected'
+        : '未连接';
+    return {
+      engineLabel,
+      isReady,
+      title: isEn
+        ? `AI Engine Settings · ${engineLabel} · ${statusText}`
+        : `AI 引擎设置 · ${engineLabel} · ${statusText}`,
+    };
   }
 
-  if (activeHarnessLabel && parserShort) {
-    const label = parserShort.startsWith(activeHarnessLabel)
-      ? parserShort
-      : `${activeHarnessLabel} · ${parserShort}`;
-    return {
-      label,
-      title: isEn
-        ? `Host CLI Harness: ${activeHarnessLabel} | Parser: ${parser?.statusText || parserShort}`
-        : `宿主机 CLI：${activeHarnessLabel}｜解析加速：${parser?.statusText || parserShort}`,
-      healthy: true,
-    };
+  const slot = modelStatus.slots?.deep_reasoning?.configured
+    ? modelStatus.slots.deep_reasoning
+    : modelStatus.slots?.fast_extract?.configured
+      ? modelStatus.slots.fast_extract
+      : modelStatus.slots?.deep_reasoning ?? modelStatus.slots?.fast_extract ?? null;
+
+  let engineLabel = isEn ? 'Unconfigured' : '未配置';
+  if (
+    modelStatus.activeCliHarnessId &&
+    isSupportedSidekickCliId(modelStatus.activeCliHarnessId)
+  ) {
+    engineLabel =
+      modelStatus.activeCliHarnessId === 'dsh'
+        ? 'Dsh'
+        : getCliHarnessCompactLabel(modelStatus.activeCliHarnessId, locale);
+  } else if (slot) {
+    const kind = slot.providerKind ?? '';
+    const pid = slot.providerId ?? '';
+    const plabel = slot.providerLabel ?? '';
+    if (kind === 'codex_cli' || pid === 'prov-host-codex' || pid === 'prov-host-codex-key') {
+      engineLabel = 'Codex';
+    } else if (
+      kind === 'antigravity_acp' ||
+      pid === 'prov-host-agy' ||
+      pid === 'prov-host-agy-gemini'
+    ) {
+      engineLabel = 'Antigravity';
+    } else if (kind === 'pi_cli' || pid === 'cli:pi' || pid.startsWith('prov-pi-cli')) {
+      engineLabel = isEn ? 'Local Deploy' : '本地部署';
+    } else if (kind === 'claude_cli' || pid === 'prov-host-claude' || /claude/i.test(plabel)) {
+      engineLabel = 'Claude Code';
+    } else if (kind === 'dsh_cli' || pid === 'cli:dsh') {
+      engineLabel = 'Dsh';
+    } else if (pid === 'prov-host-deepseek' || /deepseek/i.test(plabel)) {
+      engineLabel = 'DeepSeek';
+    } else if (kind === 'gemini_api') {
+      engineLabel = 'Gemini';
+    } else if (kind === 'vertex_adc') {
+      engineLabel = 'Vertex AI';
+    } else if (plabel) {
+      engineLabel = plabel;
+    }
   }
-  if (activeHarnessLabel) {
-    return {
-      label: activeHarnessLabel,
-      title: isEn
-        ? `Active Host CLI Harness: ${activeHarnessLabel}`
-        : `当前宿主机 CLI：${activeHarnessLabel}`,
-      healthy: true,
-    };
+
+  let isReady = Boolean(modelStatus.configured);
+  if (
+    isReady &&
+    modelStatus.activeCliHarnessId &&
+    Array.isArray(modelStatus.cliHarnesses) &&
+    modelStatus.cliHarnesses.length > 0
+  ) {
+    const activeHarness = modelStatus.cliHarnesses.find(
+      (h) => h.id === modelStatus.activeCliHarnessId,
+    );
+    if (activeHarness) {
+      isReady =
+        Boolean(activeHarness.ready) ||
+        (activeHarness.id === 'pi' && Boolean(modelStatus.localDeploy?.healthy));
+    }
   }
-  if (parserShort) {
-    return {
-      label: parserShort,
-      title: parser?.statusText || parserShort,
-      healthy: modelConfigured,
-    };
-  }
+
+  const statusText = isReady
+    ? isEn
+      ? 'Ready'
+      : '已就绪'
+    : isEn
+      ? 'Disconnected'
+      : '未连接';
   return {
-    label: isEn ? 'AI Connect' : 'AI 接入',
+    engineLabel,
+    isReady,
     title: isEn
-      ? 'Host CLI Harness & parser acceleration status'
-      : '宿主机 CLI Harness 与解析加速状态',
-    healthy: modelConfigured,
+      ? `AI Engine Settings · ${engineLabel} · ${statusText}`
+      : `AI 引擎设置 · ${engineLabel} · ${statusText}`,
   };
 }
 
@@ -192,7 +221,7 @@ export function TopNav({
         ];
 
   const canDeleteProjects = projectItems.length > 1 && Boolean(onDeleteProject);
-  const engineBadge = formatTopNavEngineBadge(modelStatus, modelConfigured, isEn);
+  const settingsInfo = getTopNavSettingsInfo(modelStatus, modelConfigured, isEn);
 
   useEffect(() => {
     if (!menuOpen || typeof document === 'undefined') return;
@@ -276,8 +305,8 @@ export function TopNav({
 
   return (
     <>
-      <header className="sticky top-0 z-30 md:h-[56px] shrink-0 lg-header bg-[#F8F7F4] border-b border-[rgba(29,37,48,0.11)]">
-        <div className="w-full px-3 lg:px-3.5 xl:px-6 h-[56px] md:h-full flex flex-nowrap items-center justify-between gap-2 xl:gap-5">
+      <header className="sticky top-0 z-30 h-[52px] shrink-0 lg-header bg-[#FFFFFF] border-b border-[#E8EAEE]">
+        <div className="w-full px-3 lg:px-4 xl:px-6 h-[52px] flex flex-nowrap items-center justify-between gap-2 xl:gap-4">
           {/* Left: Wordmark + Project Switcher */}
           <div ref={menuContainerRef} className="relative flex items-center flex-1 min-w-0">
             <div className="flex items-center gap-2 xl:gap-2.5 flex-1 min-w-0 overflow-hidden">
@@ -287,14 +316,14 @@ export function TopNav({
                   e.preventDefault();
                   onSelectStage('sources');
                 }}
-                className="text-[16.5px] xl:text-[17px] font-semibold tracking-[-0.03em] text-[#1D2530] whitespace-nowrap shrink-0"
+                className="text-[15.5px] xl:text-[16.5px] font-semibold tracking-[-0.03em] text-[#111318] whitespace-nowrap shrink-0"
               >
                 FieldNotes
               </a>
 
               <span
                 aria-hidden="true"
-                className="h-4 w-px bg-[rgba(29,37,48,0.14)] shrink-0"
+                className="h-4 w-px bg-[#E8EAEE] shrink-0"
               />
 
               <button
@@ -309,15 +338,15 @@ export function TopNav({
                 }
                 title={resolvedProjectTitle}
                 onClick={() => setMenuOpen((prev) => !prev)}
-                className="lg-btn h-[32px] px-2 xl:px-2.5 rounded-[8px] bg-[#FFFFFF] border border-[rgba(29,37,48,0.11)] inline-flex items-center gap-1.5 text-[12.5px] xl:text-[13px] font-medium text-[#1D2530] max-w-[116px] lg:max-w-[132px] xl:max-w-[220px] min-w-0 cursor-pointer"
+                className="h-[32px] px-2 xl:px-2.5 rounded-[6px] bg-[#FFFFFF] hover:bg-[#F4F5F7] border border-[#E8EAEE] inline-flex items-center gap-1.5 text-[12px] xl:text-[12.5px] font-medium text-[#232730] max-w-[108px] lg:max-w-[120px] xl:max-w-[220px] min-w-0 cursor-pointer transition-colors"
               >
                 <span
                   aria-hidden="true"
-                  className="w-2 h-2 rounded-full bg-[#2C5877] shrink-0"
+                  className="w-2 h-2 rounded-full bg-[#1A4BE0] shrink-0"
                 />
                 <span className="truncate">{resolvedProjectTitle}</span>
                 <ChevronDown
-                  className={`w-3.5 h-3.5 text-[#525A66] shrink-0 transition-transform duration-150 ${
+                  className={`w-3.5 h-3.5 text-[#5A606D] shrink-0 transition-transform duration-150 ${
                     menuOpen ? 'rotate-180' : ''
                   }`}
                   aria-hidden="true"
@@ -330,10 +359,10 @@ export function TopNav({
                 role="dialog"
                 aria-label={isEn ? 'Project switcher' : '研究项目切换'}
                 data-testid="project-switcher-menu"
-                className="absolute left-0 top-[calc(100%+8px)] z-50 w-[min(352px,calc(100vw-2rem))] bg-[#FFFFFF] border border-[rgba(29,37,48,0.12)] rounded-[16px] shadow-[0_10px_28px_rgba(29,37,48,0.09)] p-3 space-y-2.5 fn-reveal"
+                className="absolute left-0 top-[calc(100%+8px)] z-50 w-[min(352px,calc(100vw-2rem))] bg-[#FFFFFF] border border-[#E8EAEE] rounded-[8px] shadow-[0_10px_28px_rgba(17,19,24,0.08)] p-3 space-y-2.5 fn-reveal"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="lg-eyebrow text-[#4E5663]">
+                  <span className="lg-eyebrow text-[#5A606D]">
                     {isEn ? 'Projects' : '项目列表'}
                   </span>
                   <div className="flex items-center gap-1.5">
@@ -345,11 +374,11 @@ export function TopNav({
                           setMenuOpen(false);
                           onOpenGoogleDrive();
                         }}
-                        className="lg-btn h-[26px] px-2 rounded-[6px] text-[12px] font-medium text-[#1D2530] inline-flex items-center gap-1 cursor-pointer"
+                        className="h-[26px] px-2 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#232730] inline-flex items-center gap-1 cursor-pointer transition-colors"
                       >
                         <FolderSync
                           className={`w-3 h-3 ${
-                            driveConnected ? 'text-[#1F6A4A]' : 'text-[#2C5877]'
+                            driveConnected ? 'text-[#16A34A]' : 'text-[#1A4BE0]'
                           }`}
                           aria-hidden="true"
                         />
@@ -365,10 +394,10 @@ export function TopNav({
                           : '导出项目 JSON 备份'
                       }
                       onClick={() => void handleExportActiveProject()}
-                      className="lg-btn h-[26px] px-2 rounded-[6px] text-[12px] font-medium text-[#1D2530] inline-flex items-center gap-1 cursor-pointer"
+                      className="h-[26px] px-2 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#232730] inline-flex items-center gap-1 cursor-pointer transition-colors"
                     >
                       <Download
-                        className="w-3 h-3 text-[#2C5877]"
+                        className="w-3 h-3 text-[#1A4BE0]"
                         aria-hidden="true"
                       />
                       <span>{isEn ? 'Export JSON' : '导出 JSON'}</span>
@@ -405,29 +434,29 @@ export function TopNav({
                             void onSelectProject?.(proj.id);
                             setMenuOpen(false);
                           }}
-                          className={`flex-1 min-w-0 rounded-[10px] px-2.5 py-2 text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                          className={`flex-1 min-w-0 rounded-[6px] px-2.5 py-2 text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                             isCurrent
-                              ? 'bg-[#F6F5F1] border border-[rgba(29,37,48,0.12)] text-[#1D2530]'
-                              : 'border border-transparent hover:bg-[#F6F5F1]'
+                              ? 'bg-[#F4F5F7] border border-[#E8EAEE] text-[#111318]'
+                              : 'border border-transparent hover:bg-[#F4F5F7]'
                           }`}
                         >
                           <div className="min-w-0">
                             <p
                               className={`text-[13px] truncate ${
                                 isCurrent ? 'font-semibold' : 'font-medium'
-                              } text-[#1D2530]`}
+                              } text-[#111318]`}
                             >
                               {proj.title}
                             </p>
                             {countsLabel && (
-                              <p className="text-[11.5px] font-mono text-[#525A66] tabular-nums">
+                              <p className="text-[11.5px] font-mono text-[#5A606D] tabular-nums">
                                 {countsLabel}
                               </p>
                             )}
                           </div>
                           {isCurrent && (
                             <Check
-                              className="w-3.5 h-3.5 text-[#1D2530] shrink-0"
+                              className="w-3.5 h-3.5 text-[#111318] shrink-0"
                               aria-hidden="true"
                             />
                           )}
@@ -444,7 +473,7 @@ export function TopNav({
                             }
                             disabled={projectBusy}
                             onClick={() => void onDeleteProject?.(proj.id)}
-                            className="h-8 w-8 rounded-[6px] inline-flex items-center justify-center text-[#525A66] hover:text-[#A63446] hover:bg-[#FAECEE] transition-colors shrink-0 cursor-pointer"
+                            className="h-8 w-8 rounded-[6px] inline-flex items-center justify-center text-[#5A606D] hover:text-[#A63446] hover:bg-[#FAECEE] transition-colors shrink-0 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
@@ -456,7 +485,7 @@ export function TopNav({
 
                 <form
                   onSubmit={(e) => void handleCreateProjectSubmit(e)}
-                  className="pt-2 border-t border-[rgba(29,37,48,0.08)] flex items-center gap-1.5"
+                  className="pt-2 border-t border-[#F0F2F5] flex items-center gap-1.5"
                 >
                   <input
                     type="text"
@@ -465,13 +494,13 @@ export function TopNav({
                     placeholder={isEn ? 'New blank project…' : '新建空白项目…'}
                     aria-label={isEn ? 'New project title' : '新建项目标题'}
                     data-testid="new-project-input"
-                    className="flex-1 min-w-0 h-8 rounded-[8px] border border-[rgba(29,37,48,0.12)] bg-[#FFFFFF] px-2.5 text-[13px] text-[#1D2530]"
+                    className="flex-1 min-w-0 h-8 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2.5 text-[13px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
                   />
                   <button
                     type="submit"
                     disabled={!newTitle.trim() || projectBusy}
                     data-testid="create-project-btn"
-                    className="h-8 px-3 rounded-[8px] bg-[#1D2530] hover:bg-[#2A3442] text-[#FFFFFF] disabled:opacity-40 text-[12.5px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+                    className="h-8 px-3 rounded-[6px] bg-[#111318] hover:bg-[#232730] text-[#FFFFFF] disabled:opacity-40 text-[12.5px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
                   >
                     <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>{isEn ? 'Create' : '新建'}</span>
@@ -500,15 +529,15 @@ export function TopNav({
                   tabIndex={active ? 0 : -1}
                   onClick={() => onSelectStage(item.id)}
                   onKeyDown={(e) => handleKeyDown(e, idx)}
-                  className={`relative px-2 lg:px-2.5 xl:px-3.5 h-full inline-flex items-center gap-1 xl:gap-1.5 text-[12.5px] xl:text-[13.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
+                  className={`relative px-1.5 lg:px-2 xl:px-3.5 h-full inline-flex items-center gap-1 xl:gap-1.5 text-[12px] xl:text-[13px] whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
                     active
-                      ? 'border-[#1D2530] text-[#1D2530] font-semibold'
-                      : 'border-transparent text-[#525A66] hover:text-[#1D2530] font-medium'
+                      ? 'border-[#111318] text-[#111318] font-semibold'
+                      : 'border-transparent text-[#5A606D] hover:text-[#111318] font-medium'
                   }`}
                 >
                   <span
                     className={`font-mono text-[11px] xl:text-[11.5px] tabular-nums ${
-                      active ? 'text-[#1D2530] font-semibold' : 'text-[#525A66]'
+                      active ? 'text-[#111318] font-semibold' : 'text-[#5A606D]'
                     }`}
                   >
                     {item.step}
@@ -519,38 +548,13 @@ export function TopNav({
             })}
           </nav>
 
-          {/* Right: Host CLI Harness & Parser Status + Import / Export + Language + Sidekick Dock Toggle */}
-          <div className="flex items-center gap-1 xl:gap-2 shrink-0">
-            {(onOpenPluginConnect || onOpenModelSetup) && (
-              <button
-                type="button"
-                data-testid="topnav-plugin-connect-btn"
-                aria-label={engineBadge.title}
-                title={engineBadge.title}
-                onClick={onOpenPluginConnect ?? onOpenModelSetup}
-                className="lg-btn h-[34px] px-2 xl:px-2.5 rounded-[8px] bg-[#FFFFFF] border border-[rgba(29,37,48,0.11)] text-[#1D2530] text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer max-w-[96px] xl:max-w-[164px]"
-              >
-                <span
-                  aria-hidden="true"
-                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                    engineBadge.healthy ? 'bg-[#1F6A4A]' : 'bg-[#B45309]'
-                  }`}
-                />
-                <Terminal
-                  className="w-3.5 h-3.5 text-[#2C5877] shrink-0"
-                  aria-hidden="true"
-                />
-                <span className="font-mono text-[11.5px] truncate hidden sm:inline">
-                  {engineBadge.label}
-                </span>
-              </button>
-            )}
-
+          {/* Right: Import / Export + Language + Standalone Settings (⚙ + status dot) + Sidekick Dock Toggle */}
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               data-testid="topnav-add-source-btn"
               onClick={onOpenAddSource}
-              className="h-[34px] px-2.5 lg:px-3 xl:px-3.5 rounded-[10px] bg-[#1D2530] hover:bg-[#2A3442] text-[#FFFFFF] text-[12px] xl:text-[12.5px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              className="h-[32px] px-2.5 xl:px-3 rounded-[6px] bg-[#111318] hover:bg-[#232730] text-[#FFFFFF] text-[12px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
             >
               <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>{isEn ? 'Add Source' : '导入素材'}</span>
@@ -559,13 +563,20 @@ export function TopNav({
             <button
               type="button"
               data-testid="topnav-export-btn"
-              aria-label={isEn ? 'Export project' : '导出项目'}
-              title={isEn ? 'Export project backup JSON' : '导出项目数据 JSON'}
+              aria-label={isEn ? 'Export Report' : '导出报告'}
+              title={isEn ? 'Export project backup' : '导出报告与项目数据'}
               onClick={() => void handleExportActiveProject()}
-              className="lg-btn h-[34px] px-2 xl:px-2.5 rounded-[8px] bg-[#FFFFFF] border border-[rgba(29,37,48,0.11)] text-[#1D2530] text-[12.5px] font-medium hidden lg:inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              className="h-[32px] px-2.5 xl:px-3 rounded-[6px] bg-[#111318] hover:bg-[#232730] text-[#FFFFFF] text-[12px] font-semibold hidden md:inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
             >
-              <Download className="w-3.5 h-3.5 text-[#525A66]" aria-hidden="true" />
-              <span className="hidden xl:inline">{isEn ? 'Export' : '导出'}</span>
+              <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              {isEn ? (
+                <>
+                  <span className="xl:hidden">Export</span>
+                  <span className="hidden xl:inline">Export Report</span>
+                </>
+              ) : (
+                <span>导出报告</span>
+              )}
             </button>
 
             <button
@@ -576,17 +587,37 @@ export function TopNav({
               }
               title={isEn ? 'Switch to 中文' : '切换为 English'}
               onClick={toggleLocale}
-              className="lg-btn h-[34px] px-2 rounded-[8px] bg-[#FFFFFF] border border-[rgba(29,37,48,0.11)] text-[12px] font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+              className="h-[32px] px-2 rounded-[6px] bg-[#FFFFFF] hover:bg-[#F4F5F7] border border-[#E8EAEE] text-[12px] font-medium text-[#232730] inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
             >
-              <span className={!isEn ? 'font-semibold text-[#1D2530]' : 'text-[#525A66]'}>
+              <span className={!isEn ? 'font-semibold text-[#111318]' : 'text-[#5A606D]'}>
                 中
               </span>
-              <span aria-hidden="true" className="text-[11px] text-[#525A66]">
+              <span aria-hidden="true" className="text-[11px] text-[#5A606D]">
                 /
               </span>
-              <span className={isEn ? 'font-semibold text-[#1D2530]' : 'text-[#525A66]'}>
+              <span className={isEn ? 'font-semibold text-[#111318]' : 'text-[#5A606D]'}>
                 EN
               </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="topnav-settings-btn"
+              aria-label={settingsInfo.title}
+              title={settingsInfo.title}
+              onClick={() => (onOpenModelSetup ?? onOpenPluginConnect)?.()}
+              className="h-[32px] px-2 rounded-[6px] bg-[#FFFFFF] hover:bg-[#F4F5F7] border border-[#E8EAEE] text-[#232730] inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
+              <Settings className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span
+                data-testid="topnav-settings-status-dot"
+                className="w-1.5 h-1.5 rounded-full shrink-0"
+                style={{
+                  backgroundColor: settingsInfo.isReady ? '#16A34A' : '#9AA1AE',
+                }}
+                title={settingsInfo.title}
+                aria-label={settingsInfo.title}
+              />
             </button>
 
             {onToggleSidekickDock && (
@@ -613,10 +644,10 @@ export function TopNav({
                       : '展开 Sidekick'
                 }
                 onClick={onToggleSidekickDock}
-                className={`h-[34px] px-2 xl:px-2.5 rounded-[10px] border text-[12.5px] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                className={`h-[32px] px-2 xl:px-2.5 rounded-[6px] border text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                   sidekickDockOpen
-                    ? 'bg-[#FFFFFF] border-[rgba(29,37,48,0.20)] text-[#1D2530] font-semibold'
-                    : 'bg-[#FFFFFF] border-[rgba(29,37,48,0.11)] text-[#4E5663] hover:text-[#1D2530] font-medium'
+                    ? 'bg-[#F4F5F7] border-[#CBD0DA] text-[#111318] font-semibold'
+                    : 'bg-[#FFFFFF] border-[#E8EAEE] text-[#232730] hover:bg-[#F4F5F7] hover:text-[#111318] font-medium'
                 }`}
               >
                 {sidekickDockOpen ? (
@@ -634,12 +665,12 @@ export function TopNav({
       {/* Mobile Bottom Solid Tab Bar (4 Stages) */}
       <nav
         aria-label={isEn ? 'Mobile investigation stages' : '移动端研究阶段导航'}
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[#F8F7F4] border-t border-[rgba(29,37,48,0.11)] pb-[env(safe-area-inset-bottom)]"
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[#FFFFFF] border-t border-[#E8EAEE] pb-[env(safe-area-inset-bottom)]"
       >
         <div
           role="tablist"
           aria-label={isEn ? 'Investigation stages' : '研究阶段导航'}
-          className="grid grid-cols-4 h-[54px]"
+          className="grid grid-cols-4 h-[52px]"
         >
           {stages.map((item) => {
             const Icon = STAGE_ICONS[item.id];
@@ -654,7 +685,7 @@ export function TopNav({
                 aria-controls="main-stage"
                 onClick={() => onSelectStage(item.id)}
                 className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
-                  active ? 'text-[#1D2530]' : 'text-[#525A66]'
+                  active ? 'text-[#111318]' : 'text-[#5A606D]'
                 }`}
               >
                 <Icon className="w-[18px] h-[18px]" aria-hidden="true" />

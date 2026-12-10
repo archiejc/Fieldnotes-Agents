@@ -3,17 +3,12 @@ import {
   ChevronLeft,
   ChevronRight,
   Code2,
-  FileText,
-  Film,
   Image as ImageIcon,
-  Mic,
   Pause,
   Play,
   RefreshCw,
   Search,
-  Sigma,
   SlidersHorizontal,
-  Table2,
   Volume2,
   X,
 } from 'lucide-react';
@@ -37,7 +32,6 @@ import { CASE_04_EN_THEMES } from '../domain/case04En';
 import {
   formatShortSourceNameForLocale,
   formatSliceSpotForLocale,
-  getModalityLabel,
   getSliceContentCategoryLabel,
   useLocale,
 } from '../domain/i18n';
@@ -121,34 +115,162 @@ function getParserProvenanceLabel(sl: DataSlice, isEn: boolean): string | null {
   return raw;
 }
 
-const SLICE_CATEGORY_TILE_STYLE: Record<
-  SliceContentCategory,
-  { bg: string; color: string }
-> = {
-  formula: { bg: 'rgba(44,88,119,0.11)', color: '#244B66' },
-  table: { bg: 'rgba(156,99,24,0.12)', color: '#804E0D' },
-  image: { bg: 'rgba(31,106,98,0.12)', color: '#17544F' },
-  text: { bg: 'rgba(29,37,48,0.07)', color: '#2D3643' },
-  audio: { bg: 'rgba(156,99,24,0.11)', color: '#804E0D' },
-  video: { bg: 'rgba(176,72,43,0.11)', color: '#7D2E18' },
-};
-
-function renderSliceCategoryTileIcon(category: SliceContentCategory) {
+function getSliceMonospaceBadge(category: SliceContentCategory): {
+  code: 'TEXT' | 'MATH' | 'TABL' | 'FIGR' | 'AUDI' | 'VIDE';
+  colorClass: string;
+} {
   switch (category) {
     case 'formula':
-      return <Sigma className="w-4 h-4" aria-hidden="true" />;
+      return { code: 'MATH', colorClass: 'text-[#1A4BE0]' };
     case 'table':
-      return <Table2 className="w-4 h-4" aria-hidden="true" />;
+      return { code: 'TABL', colorClass: 'text-[#C27803]' };
     case 'image':
-      return <ImageIcon className="w-4 h-4" aria-hidden="true" />;
+      return { code: 'FIGR', colorClass: 'text-[#1F6A64]' };
     case 'audio':
-      return <Mic className="w-4 h-4" aria-hidden="true" />;
+      return { code: 'AUDI', colorClass: 'text-[#C27803]' };
     case 'video':
-      return <Film className="w-4 h-4" aria-hidden="true" />;
+      return { code: 'VIDE', colorClass: 'text-[#B0482B]' };
     case 'text':
     default:
-      return <FileText className="w-4 h-4" aria-hidden="true" />;
+      return { code: 'TEXT', colorClass: 'text-[#8A919E]' };
   }
+}
+
+function getStage01TabLabel(
+  category: SliceContentCategory,
+  locale: 'zh' | 'en',
+  isEn: boolean,
+): string {
+  if (isEn) return getSliceContentCategoryLabel(category, locale);
+  switch (category) {
+    case 'text':
+      return '正文文本';
+    case 'formula':
+      return '公式';
+    case 'table':
+      return '表格';
+    case 'image':
+      return '图表';
+    case 'audio':
+      return '音频';
+    case 'video':
+      return '视频';
+    default:
+      return getSliceContentCategoryLabel(category, locale);
+  }
+}
+
+function formatRowPageCode(sl: DataSlice, spotLabel: string): string {
+  if (sl.pageNo && sl.pageNo >= 1) {
+    return `P.${String(sl.pageNo).padStart(2, '0')}`;
+  }
+  const pageMatch = /^(?:Page\s+|第\s*)(\d+)(?:\s*页)?/i.exec(sl.locator.trim());
+  if (pageMatch) {
+    return `P.${String(Number(pageMatch[1])).padStart(2, '0')}`;
+  }
+  const timeMatch = /(\d{2}:\d{2}(?:\s*[–-]\s*\d{2}:\d{2})?)/.exec(sl.locator);
+  if (timeMatch) {
+    return timeMatch[1]!.replace(/\s+/g, '');
+  }
+  const boxMatch = /^(?:Box|区域)\s*#?(\d+)/i.exec(sl.locator.trim());
+  if (boxMatch) {
+    return `#${boxMatch[1]}`;
+  }
+  return spotLabel.split('·').pop()?.trim() || sl.id;
+}
+
+function formatInlineMathCandidate(text: string): string {
+  if (
+    !text ||
+    text.includes('$') ||
+    text.includes('\\(') ||
+    text.includes('\\[')
+  ) {
+    return text;
+  }
+  if (!/\\[a-zA-Z]{2,}/.test(text)) {
+    return text;
+  }
+  if (text.includes(' · ')) {
+    return text
+      .split(' · ')
+      .map((part) => {
+        const trimmed = part.trim();
+        if (
+          /\\[a-zA-Z]{2,}/.test(trimmed) &&
+          !/[\u4E00-\u9FFF]/.test(trimmed)
+        ) {
+          return `$${trimmed}$`;
+        }
+        return part;
+      })
+      .join(' · ');
+  }
+  if (!/[\u4E00-\u9FFF]/.test(text)) {
+    return `$${text.trim()}$`;
+  }
+  return text;
+}
+
+function localizeSliceTitleForLocale(text: string, isEn: boolean): string {
+  const formatted = formatInlineMathCandidate(text);
+  if (isEn) return formatted;
+  return formatted
+    .replace(/\bLocator\b/gi, '页码定位')
+    .replace(/\bEquation\s*(\([^)]+\)|[\d.]+)?/gi, (_m, num) =>
+      num ? `公式 ${num}` : '公式',
+    );
+}
+
+function localizeSliceFieldLabel(label: string, isEn: boolean): string {
+  if (isEn) return label;
+  const trimmed = label.trim();
+  if (/^locator$/i.test(trimmed)) return '页码定位';
+  if (/^equation(?:\b.*)?$/i.test(trimmed)) return '公式源码';
+  if (/^formula(?:\b.*)?$/i.test(trimmed)) return '公式源码';
+  if (/^anchor\s*kind$/i.test(trimmed)) return '切片类型';
+  if (/^speaker$/i.test(trimmed)) return '发言人';
+  if (/^page$/i.test(trimmed)) return '页码';
+  if (/^provenance$/i.test(trimmed)) return '溯源';
+  return label;
+}
+
+const ANCHOR_KIND_ZH_MAP: Record<string, string> = {
+  paragraph: '正文段落',
+  heading: '章节标题',
+  table: '结构化表格',
+  formula: '数学公式',
+  footnote: '脚注',
+  figure: '论文图表',
+  image_region: '图像区域',
+  audio_segment: '音频片段',
+  speaker_turn: '发言回合',
+  audio_event: '声学事件',
+  video_keyframe: '视频关键帧',
+  raw_text: '原始文本',
+};
+
+function localizeSliceFieldValue(
+  label: string,
+  value: string,
+  isEn: boolean,
+): string {
+  if (isEn) return formatInlineMathCandidate(value);
+  const trimmedLabel = label.trim();
+  const trimmedValue = value.trim();
+  if (/^anchor\s*kind$/i.test(trimmedLabel)) {
+    const mapped = ANCHOR_KIND_ZH_MAP[trimmedValue.toLowerCase()];
+    if (mapped) return mapped;
+  }
+  if (/^locator$/i.test(trimmedLabel)) {
+    return trimmedValue
+      .replace(/^Page\s+(\d+)/i, '第 $1 页')
+      .replace(/\bEquation\b/gi, '公式');
+  }
+  if (/^(?:equation|formula)\b/i.test(trimmedLabel)) {
+    return formatInlineMathCandidate(trimmedValue);
+  }
+  return formatInlineMathCandidate(value);
 }
 
 const RAW_PIPE_TABLE_LINE_RE = /(?:^|\n)\s*\|.*\|/;
@@ -186,8 +308,16 @@ export function shouldHideRedundantDetailRawQuote(
   }
   if (latexFormula && latexFormula.trim().length > 0) {
     const normFormula = stripFormulaComparisonDelimiters(latexFormula);
+    const quoteWithoutPrefix = rawQuote.replace(
+      /^\s*(?:\[[^\]]+\]\s*)?(?:Equation|Eq\.?|Formula|公式)\s*(?:\([^)]+\)|[\d.]+)?\s*[:：]\s*/i,
+      '',
+    );
     const normQuote = stripFormulaComparisonDelimiters(rawQuote);
-    if (normFormula.length > 0 && normFormula === normQuote) {
+    const normStrippedQuote = stripFormulaComparisonDelimiters(quoteWithoutPrefix);
+    if (
+      normFormula.length > 0 &&
+      (normFormula === normQuote || normFormula === normStrippedQuote)
+    ) {
       return true;
     }
   }
@@ -454,7 +584,7 @@ export function SourcesStage({
     return (
       <>
         “<InlineAcademicText text={quote.slice(0, idx)} />
-        <mark className="bg-[#EBF1F5] text-[#1D2530] border-b border-[#2C5877] px-1 rounded-[2px]">
+        <mark className="bg-[#EEF3FE] text-[#111318] border-b border-[#1A4BE0] px-1 rounded-[2px]">
           <InlineAcademicText text={span} />
         </mark>
         <InlineAcademicText text={quote.slice(idx + span.length)} />”
@@ -486,7 +616,7 @@ export function SourcesStage({
       : sliceCategory === 'image'
         ? isEn
           ? 'Image'
-          : '图片'
+          : '图表'
         : sliceCategory === 'table'
           ? isEn
             ? 'Table'
@@ -505,7 +635,7 @@ export function SourcesStage({
                   : '视频'
                 : isEn
                   ? 'Text'
-                  : '文字';
+                  : '正文';
 
   const resetAll = () => {
     player.stop();
@@ -533,7 +663,7 @@ export function SourcesStage({
         },
         {
           id: `slice-${drilledSlice.id}`,
-          label: drilledSlice.headline,
+          label: localizeSliceTitleForLocale(drilledSlice.headline, isEn),
         },
       ];
     }
@@ -582,6 +712,18 @@ export function SourcesStage({
     const isPlaying = player.isSlicePlaying(sl.id);
     const isActiveSlice = player.activeSliceId === sl.id;
     const spotLabel = formatSliceSpotForLocale(sl, src, locale);
+    const shortSrcName = src
+      ? formatShortSourceNameForLocale(src.id, locale, src.title)
+      : null;
+    const spotTail = spotLabel.includes('·')
+      ? spotLabel.split('·').slice(1).join('·').trim()
+      : spotLabel;
+    const cleanSpotTail = isEn
+      ? spotTail
+      : spotTail
+          .replace(/\bPage\s+(\d+)\b/gi, '第 $1 页')
+          .replace(/\bEquation\b/gi, '公式')
+          .replace(/\bLocator\b/gi, '页码定位');
     const clipRange = sl.audioRangeSec ?? sl.videoRangeSec;
     const displaySec = isActiveSlice
       ? player.currentTime
@@ -640,21 +782,23 @@ export function SourcesStage({
         id={`curated-slice-${sl.id}`}
         data-testid={`slice-detail-view-${sl.id}`}
         data-slice-category={sliceCategory}
-        className="max-w-[820px] mx-auto px-3 md:px-6 py-4 space-y-6"
+        className="max-w-[780px] mx-auto px-3 md:px-6 py-4 space-y-6"
       >
-        {/* Top Meta Row: Page/Type/Spot (left) + LaTeX Toggle & Unified Pager Pill (right) */}
+        {/* Top Meta Row: Page/Type/Source (left, no duplicate page no.) + LaTeX Toggle & Unified Pager Pill (right) */}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="text-[13px] text-[#525A66] leading-snug">
-            {sl.pageNo
-              ? isEn
-                ? `Page ${sl.pageNo} · `
-                : `第 ${sl.pageNo} 页 · `
-              : ''}
+          <p className="text-[13px] text-[#5A606D] leading-snug">
+            {sl.pageNo ? (
+              <span className="font-mono text-[#111318]">
+                {`P.${String(sl.pageNo).padStart(2, '0')}`}
+              </span>
+            ) : (
+              <span>{cleanSpotTail}</span>
+            )}
+            {' · '}
             {sliceCategoryMetaLabel}
             {isEn ? ' Slice ' : '切片 '}
-            <span className="font-mono">{sl.id}</span>
-            {' · '}
-            {spotLabel}
+            <span className="font-mono text-[#111318]">{sl.id}</span>
+            {shortSrcName ? ` · ${shortSrcName}` : ''}
           </p>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -664,9 +808,9 @@ export function SourcesStage({
                 data-testid={`toggle-latex-source-${sl.id}`}
                 aria-pressed={showDetailLatex}
                 onClick={() => setShowDetailLatex((v) => !v)}
-                className="h-[30px] px-2.5 rounded-[8px] bg-[#F6F5F1] hover:bg-[#EFECE5] border border-[rgba(29,37,48,0.08)] font-mono text-[12px] font-medium text-[#1D2530] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                className="h-[30px] px-2.5 rounded-[6px] bg-[#F4F5F7] hover:bg-[#EFEFF2] border border-[#E8EAEE] font-mono text-[12px] font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
               >
-                <Code2 className="w-3.5 h-3.5 text-[#4E5663]" aria-hidden="true" />
+                <Code2 className="w-3.5 h-3.5 text-[#5A606D]" aria-hidden="true" />
                 <span>
                   {showDetailLatex
                     ? isEn
@@ -679,20 +823,20 @@ export function SourcesStage({
               </button>
             )}
 
-            <div className="inline-flex items-center h-[30px] px-1.5 rounded-[9px] bg-[#F6F5F1] border border-[rgba(29,37,48,0.08)] text-[12px]">
+            <div className="inline-flex items-center h-[30px] px-1.5 rounded-[6px] bg-[#F4F5F7] border border-[#E8EAEE] text-[12px]">
               <button
                 type="button"
                 data-testid="slice-detail-prev-btn"
                 disabled={!prevSlice}
                 onClick={() => prevSlice && setDrilledSliceId(prevSlice.id)}
                 aria-label={isEn ? 'Previous slice' : '上一条切片'}
-                className="h-full px-1.5 inline-flex items-center gap-0.5 font-medium text-[#1D2530] hover:text-[#2C5877] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                className="h-full px-1.5 inline-flex items-center gap-0.5 font-medium text-[#111318] hover:text-[#1A4BE0] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
               >
                 <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{isEn ? 'Prev' : '上一条'}</span>
               </button>
 
-              <span className="px-1.5 font-mono text-[#525A66] tabular-nums select-none">
+              <span className="px-1.5 font-mono text-[#5A606D] tabular-nums select-none">
                 · {Math.max(1, drilledSliceIdx + 1)} / {Math.max(1, visibleSlices.length)} ·
               </span>
 
@@ -702,7 +846,7 @@ export function SourcesStage({
                 disabled={!nextSlice}
                 onClick={() => nextSlice && setDrilledSliceId(nextSlice.id)}
                 aria-label={isEn ? 'Next slice' : '下一条切片'}
-                className="h-full px-1.5 inline-flex items-center gap-0.5 font-medium text-[#1D2530] hover:text-[#2C5877] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                className="h-full px-1.5 inline-flex items-center gap-0.5 font-medium text-[#111318] hover:text-[#1A4BE0] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
               >
                 <span>{isEn ? 'Next' : '下一条'}</span>
                 <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
@@ -712,22 +856,24 @@ export function SourcesStage({
         </div>
 
         {/* Detail Headline */}
-        <h2 className="text-[22px] font-semibold tracking-[-0.02em] text-[#1D2530] leading-[1.35]">
-          {sl.headline}
+        <h2 className="text-[21px] font-semibold tracking-[-0.02em] text-[#111318] leading-[1.38]">
+          <InlineAcademicText
+            text={localizeSliceTitleForLocale(sl.headline, isEn)}
+          />
         </h2>
 
-        {/* Photo Inline Bounding Box Preview (borderless #F8F7F4 surface) */}
+        {/* Photo Inline Bounding Box Preview (Sheet & Biro #FAFAFB surface) */}
         {mod === 'image' && src && (
-          <div className="rounded-[16px] bg-[#F8F7F4] p-4 space-y-3 max-w-[680px]">
+          <div className="rounded-[8px] bg-[#FAFAFB] border border-[#E8EAEE] p-4 space-y-3 max-w-[680px]">
             <div className="flex items-center justify-between gap-2 text-[12.5px]">
-              <span className="font-medium text-[#1D2530] truncate">
+              <span className="font-medium text-[#111318] truncate">
                 {src.title}
               </span>
-              <span className="font-mono text-[11.5px] text-[#525A66] shrink-0">
+              <span className="font-mono text-[11.5px] text-[#5A606D] shrink-0">
                 {src.dateRecorded}
               </span>
             </div>
-            <div className="relative w-full max-h-[280px] rounded-[12px] overflow-hidden bg-[#1D2530]">
+            <div className="relative w-full max-h-[280px] rounded-[6px] overflow-hidden bg-[#111318]">
               {!hasFailedImage(src.id) && resolvedImgUrl ? (
                 <img
                   src={resolvedImgUrl}
@@ -737,7 +883,7 @@ export function SourcesStage({
                   className="w-full max-h-[280px] object-cover block"
                 />
               ) : (
-                <div className="aspect-video flex items-center justify-center gap-2 text-[#FFFFFF] bg-[#1D2530] p-6">
+                <div className="aspect-video flex items-center justify-center gap-2 text-[#FFFFFF] bg-[#111318] p-6">
                   <ImageIcon className="w-5 h-5" aria-hidden="true" />
                   <span className="text-xs">{src.title}</span>
                 </div>
@@ -756,11 +902,11 @@ export function SourcesStage({
                     }}
                     className={`absolute rounded-[4px] border-2 flex items-start justify-start p-1 ${
                       isThisRegion
-                        ? 'border-[#2C5877] bg-[rgba(44,88,119,0.2)]'
-                        : 'border-[#FFFFFF] bg-[rgba(29,37,48,0.18)]'
+                        ? 'border-[#1A4BE0] bg-[rgba(26,75,224,0.18)]'
+                        : 'border-[#FFFFFF] bg-[rgba(17,19,24,0.20)]'
                     }`}
                   >
-                    <span className="font-mono text-[10px] font-semibold leading-none px-1.5 py-0.5 rounded-[4px] bg-[#1D2530] text-[#FFFFFF]">
+                    <span className="font-mono text-[10px] font-semibold leading-none px-1.5 py-0.5 rounded-[4px] bg-[#111318] text-[#FFFFFF]">
                       #{idx + 1}
                     </span>
                   </div>
@@ -768,8 +914,8 @@ export function SourcesStage({
               })}
             </div>
             {activeRegion && (
-              <p className="text-[14px] text-[#4E5663] leading-[1.65]">
-                <span className="font-semibold text-[#1D2530]">
+              <p className="text-[14px] text-[#5A606D] leading-[1.65]">
+                <span className="font-semibold text-[#111318]">
                   {activeRegion.label}:
                 </span>{' '}
                 {activeRegion.caption}
@@ -778,10 +924,10 @@ export function SourcesStage({
           </div>
         )}
 
-        {/* Video Inline Keyframe + HTTP 206 Range Scrubber Preview (borderless #F8F7F4 surface) */}
+        {/* Video Inline Keyframe + HTTP 206 Range Scrubber Preview (Sheet & Biro #FAFAFB surface) */}
         {mod === 'video' && src && (
-          <div className="rounded-[16px] bg-[#F8F7F4] p-4 space-y-3 max-w-[680px]">
-            <div className="relative aspect-[16/8] rounded-[12px] bg-[#1D2530] overflow-hidden">
+          <div className="rounded-[8px] bg-[#FAFAFB] border border-[#E8EAEE] p-4 space-y-3 max-w-[680px]">
+            <div className="relative aspect-[16/8] rounded-[6px] bg-[#111318] overflow-hidden">
               {sliceMediaUrl ? (
                 <video
                   ref={player.getMediaRefCallback(sl.id)}
@@ -806,12 +952,12 @@ export function SourcesStage({
                   }`}
                 />
               ) : null}
-              <span className="absolute top-2.5 left-2.5 font-mono text-[11px] font-medium px-2 py-0.5 rounded-[6px] bg-[#1D2530] text-[#FFFFFF] tabular-nums pointer-events-none">
+              <span className="absolute top-2.5 left-2.5 font-mono text-[11px] font-medium px-2 py-0.5 rounded-[4px] bg-[#111318] text-[#FFFFFF] tabular-nums pointer-events-none">
                 {isPlaying && clipRange
                   ? `${formatTime(displaySec)} / ${formatTime(clipRange[1])}`
                   : (activeKeyframe?.locator ?? sl.locator)}
               </span>
-              <span className="absolute bottom-2 inset-x-2.5 px-2.5 py-1 rounded-[6px] bg-[#1D2530] text-[12px] font-medium text-[#FFFFFF] truncate pointer-events-none">
+              <span className="absolute bottom-2 inset-x-2.5 px-2.5 py-1 rounded-[4px] bg-[#111318] text-[12px] font-medium text-[#FFFFFF] truncate pointer-events-none">
                 {activeKeyframe?.caption ?? sl.headline}
               </span>
             </div>
@@ -826,7 +972,7 @@ export function SourcesStage({
                       ? `${isPlaying ? 'Pause' : 'Play'} video clip`
                       : `${isPlaying ? '暂停' : '播放'}视频片段`
                   }
-                  className="lg-btn-primary h-8 w-8 rounded-[8px] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                  className="lg-btn-primary h-8 w-8 rounded-[6px] inline-flex items-center justify-center shrink-0 cursor-pointer"
                 >
                   {isPlaying ? (
                     <Pause className="w-3.5 h-3.5" aria-hidden="true" />
@@ -851,14 +997,14 @@ export function SourcesStage({
                       player.seekSlice(sl, src, displaySec - 1);
                     }
                   }}
-                  className="flex-1 h-1.5 rounded-[4px] bg-[#E6E2D9] overflow-hidden cursor-pointer"
+                  className="flex-1 h-1.5 rounded-[4px] bg-[#E8EAEE] overflow-hidden cursor-pointer"
                 >
                   <div
                     style={{ width: `${progressPct}%` }}
-                    className="h-full bg-[#2C5877] transition-all duration-150"
+                    className="h-full bg-[#1A4BE0] transition-all duration-150"
                   />
                 </div>
-                <span className="font-mono text-[11.5px] text-[#525A66] tabular-nums shrink-0">
+                <span className="font-mono text-[11.5px] text-[#5A606D] tabular-nums shrink-0">
                   {formatTime(displaySec)} / {formatTime(clipRange[1])}
                 </span>
               </div>
@@ -866,9 +1012,9 @@ export function SourcesStage({
           </div>
         )}
 
-        {/* Audio Inline Waveform + HTTP 206 Range Player (borderless #F8F7F4 surface) */}
+        {/* Audio Inline Waveform + HTTP 206 Range Player (Sheet & Biro #FAFAFB surface) */}
         {mod === 'audio' && clipRange && (
-          <div className="rounded-[16px] bg-[#F8F7F4] px-4 py-3 flex items-center gap-3 max-w-[680px]">
+          <div className="rounded-[8px] bg-[#FAFAFB] border border-[#E8EAEE] px-4 py-3 flex items-center gap-3 max-w-[680px]">
             {sliceMediaUrl && (
               <audio
                 ref={player.getMediaRefCallback(sl.id)}
@@ -888,7 +1034,7 @@ export function SourcesStage({
                   ? `${isPlaying ? 'Pause' : 'Play'} audio clip`
                   : `${isPlaying ? '暂停' : '播放'}音频片段`
               }
-              className="lg-btn-primary h-8 w-8 rounded-[8px] inline-flex items-center justify-center shrink-0 cursor-pointer"
+              className="lg-btn-primary h-8 w-8 rounded-[6px] inline-flex items-center justify-center shrink-0 cursor-pointer"
             >
               {isPlaying ? (
                 <Pause className="w-3.5 h-3.5" aria-hidden="true" />
@@ -926,14 +1072,14 @@ export function SourcesStage({
                     key={idx}
                     style={{ height: `${Math.max(20, amp)}%` }}
                     className={`flex-1 rounded-[2px] transition-colors ${
-                      lit ? 'bg-[#2C5877]' : 'bg-[#D5CFC3]'
+                      lit ? 'bg-[#1A4BE0]' : 'bg-[#CBD0DA]'
                     }`}
                   />
                 );
               })}
             </div>
 
-            <span className="font-mono text-[11.5px] text-[#525A66] tabular-nums shrink-0">
+            <span className="font-mono text-[11.5px] text-[#5A606D] tabular-nums shrink-0">
               {formatTime(displaySec)} / {formatTime(clipRange[1])}
             </span>
           </div>
@@ -962,13 +1108,13 @@ export function SourcesStage({
         {!isPdfBlobBacked && figureCaption && (
           <p
             data-testid={`slice-figure-caption-${sl.id}`}
-            className="text-[14.5px] text-[#4E5663] leading-[1.68]"
+            className="text-[14.5px] text-[#5A606D] leading-[1.68]"
           >
-            <InlineAcademicText text={figureCaption} />
+            <InlineAcademicText text={formatInlineMathCandidate(figureCaption)} />
           </p>
         )}
 
-        {/* KaTeX Rendered Formula (borderless #F8F7F4 surface, toggle controlled by top meta row) */}
+        {/* KaTeX Rendered Formula (#F4F5F7 surface, toggle controlled by top meta row) */}
         {latexFormula && (
           <FormulaBlock
             id={sl.id}
@@ -998,47 +1144,49 @@ export function SourcesStage({
           ) && (
             <p
               data-testid={`slice-raw-quote-${sl.id}`}
-              className="text-[16px] text-[#1D2530] leading-[1.75]"
+              className="text-[15.5px] text-[#232730] leading-[1.8]"
             >
               {renderHighlightedQuote(sl.rawQuote, sl.highlightSpan)}
             </p>
           )}
 
         {sl.boundary && (
-          <p className="text-[16px] text-[#4E5663] leading-[1.75]">
-            <InlineAcademicText text={sl.boundary} />
+          <p className="text-[15px] text-[#5A606D] leading-[1.75]">
+            <InlineAcademicText text={formatInlineMathCandidate(sl.boundary)} />
           </p>
         )}
 
         {/* Open Hairline Key-Value Rows for Extracted Fields & Provenance */}
-        <dl className="border-t border-[rgba(29,37,48,0.08)]">
+        <dl className="border-t border-[#F0F2F5]">
           {sl.fields.map((field, idx) => (
             <div
               key={`${field.label}-${idx}`}
-              className="py-3 flex flex-col sm:flex-row sm:items-baseline gap-1.5 sm:gap-6 border-b border-[rgba(29,37,48,0.08)]"
+              className="py-3 flex flex-col sm:flex-row sm:items-baseline gap-1.5 sm:gap-6 border-b border-[#F0F2F5]"
             >
-              <dt className="w-[132px] shrink-0 text-[12.5px] font-medium text-[#525A66]">
-                {field.label}
+              <dt className="w-[132px] shrink-0 text-[12.5px] font-medium text-[#5A606D]">
+                {localizeSliceFieldLabel(field.label, isEn)}
               </dt>
-              <dd className="flex-1 min-w-0 text-[14px] text-[#1D2530] leading-[1.6]">
-                <InlineAcademicText text={field.value} />
+              <dd className="flex-1 min-w-0 text-[14px] text-[#111318] leading-[1.6]">
+                <InlineAcademicText
+                  text={localizeSliceFieldValue(field.label, field.value, isEn)}
+                />
               </dd>
             </div>
           ))}
 
-          <div className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-6 border-b border-[rgba(29,37,48,0.08)]">
+          <div className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-6 border-b border-[#F0F2F5]">
             <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-6 min-w-0">
-              <dt className="w-[132px] shrink-0 text-[12.5px] font-medium text-[#525A66]">
+              <dt className="w-[132px] shrink-0 text-[12.5px] font-medium text-[#5A606D]">
                 {isEn ? 'Provenance' : '溯源'}
               </dt>
-              <dd className="flex flex-wrap items-center gap-2 text-[13px] text-[#4E5663]">
-                <span className="font-mono text-[12px] text-[#1D2530]">
+              <dd className="flex flex-wrap items-center gap-2 text-[13px] text-[#5A606D]">
+                <span className="font-mono text-[12px] text-[#111318]">
                   {sl.id}
                 </span>
                 {parserProvenanceLabel && (
                   <span
                     data-testid={`slice-parser-provenance-${sl.id}`}
-                    className="inline-flex items-center px-2 py-0.5 rounded-[6px] bg-[#F6F5F1] text-[11.5px] font-mono text-[#4E5663]"
+                    className="inline-flex items-center px-2 py-0.5 rounded-[4px] bg-[#F4F5F7] border border-[#E8EAEE] text-[11.5px] font-mono text-[#5A606D]"
                   >
                     {parserProvenanceLabel}
                   </span>
@@ -1050,7 +1198,7 @@ export function SourcesStage({
               <button
                 type="button"
                 onClick={() => onToggleSliceFocus(sl.id)}
-                className="text-[12.5px] font-medium text-[#2C5877] hover:underline cursor-pointer shrink-0 self-start sm:self-auto"
+                className="text-[12.5px] font-medium text-[#1A4BE0] hover:underline cursor-pointer shrink-0 self-start sm:self-auto"
               >
                 {sl.focused
                   ? isEn
@@ -1070,7 +1218,7 @@ export function SourcesStage({
   return (
     <div
       data-testid="data-curation-tab"
-      className="flex-1 lg:h-full min-h-0 fn-paper-card rounded-[20px] bg-[#FFFFFF] border border-[rgba(29,37,48,0.11)] shadow-none flex flex-col overflow-hidden"
+      className="flex-1 lg:h-full lg:min-h-0 fn-paper-card rounded-none bg-[#FFFFFF] border-0 shadow-none flex flex-col overflow-hidden"
     >
       {/* Card Top Bar (shrink-0): Strictly 2-Level Breadcrumb + Layer-Specific Right Actions */}
       <BreadcrumbDrillBar
@@ -1084,9 +1232,9 @@ export function SourcesStage({
                 type="button"
                 data-testid="slice-detail-back-btn"
                 onClick={() => setDrilledSliceId(null)}
-                className="h-[36px] px-3 rounded-[10px] bg-[#F6F5F1] hover:bg-[#EFECE5] border border-[rgba(29,37,48,0.08)] text-[12.5px] font-medium text-[#1D2530] inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                className="h-[34px] px-3 rounded-[6px] bg-[#F4F5F7] hover:bg-[#EFEFF2] border border-[#E8EAEE] text-[12.5px] font-medium text-[#111318] inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap shrink-0"
               >
-                <ChevronLeft className="w-3.5 h-3.5 text-[#4E5663]" aria-hidden="true" />
+                <ChevronLeft className="w-3.5 h-3.5 text-[#5A606D]" aria-hidden="true" />
                 <span>{isEn ? 'Back to slices' : '返回切片列表'}</span>
               </button>
               <button
@@ -1097,7 +1245,7 @@ export function SourcesStage({
                 }}
                 aria-label={isEn ? 'Search slices' : '搜索切片'}
                 title={isEn ? 'Search slices' : '搜索切片'}
-                className="w-[36px] h-[36px] rounded-[10px] bg-[#F6F5F1] hover:bg-[#EFECE5] border border-[rgba(29,37,48,0.08)] text-[#4E5663] hover:text-[#1D2530] inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                className="w-[34px] h-[34px] rounded-[6px] bg-[#F4F5F7] hover:bg-[#EFEFF2] border border-[#E8EAEE] text-[#5A606D] hover:text-[#111318] inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
               >
                 <Search className="w-4 h-4" aria-hidden="true" />
               </button>
@@ -1110,7 +1258,7 @@ export function SourcesStage({
                   data-testid="reslice-selected-source-btn"
                   disabled={Boolean(reslicingSourceId)}
                   onClick={() => onResliceSource(selectedSource.id)}
-                  className="h-[36px] px-3 rounded-[10px] border border-[rgba(29,37,48,0.08)] bg-[#F6F5F1] hover:bg-[#EFECE5] text-[12.5px] font-medium text-[#2C5877] disabled:opacity-45 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  className="h-[34px] px-3 rounded-[6px] border border-[#E8EAEE] bg-[#F4F5F7] hover:bg-[#EFEFF2] text-[12.5px] font-medium text-[#1A4BE0] disabled:opacity-45 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                 >
                   <RefreshCw
                     className={`w-3.5 h-3.5 shrink-0 ${
@@ -1144,14 +1292,14 @@ export function SourcesStage({
                     isEn ? 'Search slices, formulas…' : '搜索切片标题、正文、公式…'
                   }
                   aria-label={isEn ? 'Search slices' : '关键词搜索切片'}
-                  className="w-full h-[36px] pl-3 pr-7 rounded-[10px] bg-[#F6F5F1] border border-[rgba(29,37,48,0.08)] text-[12.5px] text-[#1D2530] placeholder:text-[#525A66] focus:border-[#2C5877] focus:bg-[#FFFFFF] focus:outline-none transition-colors"
+                  className="w-full h-[34px] pl-3 pr-7 rounded-[6px] bg-[#F4F5F7] border border-[#E8EAEE] text-[12.5px] text-[#111318] placeholder:text-[#8A919E] focus:border-[#1A4BE0] focus:bg-[#FFFFFF] focus:outline-none transition-colors"
                 />
                 {searchQuery && (
                   <button
                     type="button"
                     onClick={() => setSearchQuery('')}
                     aria-label={isEn ? 'Clear search' : '清空搜索'}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[#4E5663] hover:text-[#1D2530] cursor-pointer"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[#5A606D] hover:text-[#111318] cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
@@ -1163,7 +1311,7 @@ export function SourcesStage({
                 onClick={() => searchInputRef.current?.focus()}
                 aria-label={isEn ? 'Focus slice search' : '聚焦切片搜索'}
                 title={isEn ? 'Search slices' : '搜索切片'}
-                className="w-[36px] h-[36px] rounded-[10px] bg-[#F6F5F1] hover:bg-[#EFECE5] border border-[rgba(29,37,48,0.08)] text-[#4E5663] hover:text-[#1D2530] inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                className="w-[34px] h-[34px] rounded-[6px] bg-[#F4F5F7] hover:bg-[#EFEFF2] border border-[#E8EAEE] text-[#5A606D] hover:text-[#111318] inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
               >
                 <Search className="w-4 h-4" aria-hidden="true" />
               </button>
@@ -1172,7 +1320,7 @@ export function SourcesStage({
                 <button
                   type="button"
                   onClick={resetAll}
-                  className="h-[36px] px-2.5 rounded-[10px] text-[12.5px] font-medium text-[#2C5877] hover:bg-[#F6F5F1] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  className="h-[34px] px-2.5 rounded-[6px] text-[12.5px] font-medium text-[#1A4BE0] hover:bg-[#EEF3FE] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                 >
                   {isEn ? 'Reset' : '重置'}
                 </button>
@@ -1187,7 +1335,7 @@ export function SourcesStage({
         className={
           drilledSlice
             ? 'hidden'
-            : 'px-5 py-2.5 border-b border-[rgba(29,37,48,0.08)] shrink-0 bg-[#FFFFFF] space-y-2'
+            : 'px-5 py-2.5 border-b border-[#F0F2F5] shrink-0 bg-[#FFFFFF] space-y-2'
         }
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1195,7 +1343,7 @@ export function SourcesStage({
             role="group"
             data-testid="slice-content-category-track"
             aria-label={isEn ? 'Filter by data type' : '按数据类型筛选'}
-            className="inline-flex flex-wrap items-center gap-1.5"
+            className="inline-flex flex-wrap items-center gap-1 p-1 rounded-[8px] bg-[#F4F5F7]"
           >
             <button
               type="button"
@@ -1208,18 +1356,18 @@ export function SourcesStage({
                   modalityFilter: null,
                 });
               }}
-              className={`h-[30px] px-3 rounded-[9px] inline-flex items-center gap-1.5 text-[12.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              className={`h-[28px] px-2.5 rounded-[6px] inline-flex items-center gap-1.5 text-[12.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                 contentCategoryFilter === null && modalityFilter === null
-                  ? 'bg-[#1D2530] border border-[#1D2530] text-[#FFFFFF] font-semibold'
-                  : 'bg-[#F6F5F1] border border-[rgba(29,37,48,0.08)] text-[#4E5663] hover:text-[#1D2530] hover:bg-[#EFECE5] font-medium'
+                  ? 'bg-[#111318] text-[#FFFFFF] font-semibold'
+                  : 'bg-transparent text-[#5A606D] hover:text-[#111318] hover:bg-[#EFEFF2] font-medium'
               }`}
             >
               <span>{isEn ? 'All' : '全部'}</span>
               <span
                 className={`font-mono text-[11px] tabular-nums ${
                   contentCategoryFilter === null && modalityFilter === null
-                    ? 'text-[#E6E2D9]'
-                    : 'text-[#525A66]'
+                    ? 'text-[#CBD0DA]'
+                    : 'text-[#8A919E]'
                 }`}
               >
                 {categoryCounts.all}
@@ -1228,7 +1376,7 @@ export function SourcesStage({
 
             {visibleCategoryTabs.map((cat) => {
               const active = contentCategoryFilter === cat;
-              const catLabel = getSliceContentCategoryLabel(cat, locale);
+              const catLabel = getStage01TabLabel(cat, locale, isEn);
               const count = categoryCounts[cat];
               return (
                 <button
@@ -1242,16 +1390,16 @@ export function SourcesStage({
                       contentCategoryFilter: active ? null : cat,
                     });
                   }}
-                  className={`h-[30px] px-3 rounded-[9px] inline-flex items-center gap-1.5 text-[12.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  className={`h-[28px] px-2.5 rounded-[6px] inline-flex items-center gap-1.5 text-[12.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     active
-                      ? 'bg-[#1D2530] border border-[#1D2530] text-[#FFFFFF] font-semibold'
-                      : 'bg-[#F6F5F1] border border-[rgba(29,37,48,0.08)] text-[#4E5663] hover:text-[#1D2530] hover:bg-[#EFECE5] font-medium'
+                      ? 'bg-[#111318] text-[#FFFFFF] font-semibold'
+                      : 'bg-transparent text-[#5A606D] hover:text-[#111318] hover:bg-[#EFEFF2] font-medium'
                   }`}
                 >
                   <span>{catLabel}</span>
                   <span
                     className={`font-mono text-[11px] tabular-nums ${
-                      active ? 'text-[#E6E2D9]' : 'text-[#525A66]'
+                      active ? 'text-[#CBD0DA]' : 'text-[#8A919E]'
                     }`}
                   >
                     {count}
@@ -1262,7 +1410,7 @@ export function SourcesStage({
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
-            <span className="text-[12px] text-[#525A66] hidden xl:inline">
+            <span className="text-[12px] text-[#8A919E] hidden xl:inline">
               {isEn
                 ? 'Page order · Click row for details'
                 : '按原文页序 · 点击单条直达详情'}
@@ -1272,10 +1420,10 @@ export function SourcesStage({
               data-testid="toggle-themes-cues-drawer"
               aria-expanded={themesDrawerOpen}
               onClick={() => setThemesDrawerOpen((prev) => !prev)}
-              className={`h-[30px] px-2.5 rounded-[9px] border text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 ${
+              className={`h-[30px] px-2.5 rounded-[6px] border text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 ${
                 themesDrawerOpen || selectedThemeMeta || selectedSignalCluster
-                  ? 'bg-[#1D2530] border-[#1D2530] text-[#FFFFFF]'
-                  : 'bg-[#F6F5F1] border-[rgba(29,37,48,0.08)] text-[#4E5663] hover:text-[#1D2530] hover:bg-[#EFECE5]'
+                  ? 'bg-[#111318] border-[#111318] text-[#FFFFFF]'
+                  : 'bg-[#F4F5F7] border-[#E8EAEE] text-[#5A606D] hover:text-[#111318] hover:bg-[#EFEFF2]'
               }`}
             >
               <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
@@ -1299,9 +1447,9 @@ export function SourcesStage({
           aria-hidden={!themesDrawerOpen}
         >
           <div className="fn-accordion-inner">
-            <div className="pt-2 border-t border-[rgba(29,37,48,0.08)] space-y-2">
+            <div className="pt-2 border-t border-[#F0F2F5] space-y-2">
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[12px] font-medium text-[#525A66] mr-1">
+                <span className="text-[12px] font-medium text-[#5A606D] mr-1">
                   {isEn ? 'Themes' : '主题'}:
                 </span>
                 {themeDistribution.items.map((item) => {
@@ -1354,10 +1502,10 @@ export function SourcesStage({
                           themeFilter: selected ? 'all' : resolvedSlug,
                         });
                       }}
-                      className={`h-[28px] px-2.5 rounded-[8px] border inline-flex items-center gap-1.5 text-[12px] transition-colors cursor-pointer ${
+                      className={`h-[28px] px-2.5 rounded-[6px] border inline-flex items-center gap-1.5 text-[12px] transition-colors cursor-pointer ${
                         selected
-                          ? 'bg-[#1D2530] border-[#1D2530] text-[#FFFFFF] font-semibold'
-                          : 'bg-[#F6F5F1] border-[rgba(29,37,48,0.08)] text-[#4E5663] hover:text-[#1D2530] hover:bg-[#EFECE5]'
+                          ? 'bg-[#111318] border-[#111318] text-[#FFFFFF] font-semibold'
+                          : 'bg-[#F4F5F7] border-[#E8EAEE] text-[#5A606D] hover:text-[#111318] hover:bg-[#EFEFF2]'
                       }`}
                     >
                       <span
@@ -1367,7 +1515,7 @@ export function SourcesStage({
                       <span>{displayLabel}</span>
                       <span
                         className={`font-mono text-[10.5px] tabular-nums ${
-                          selected ? 'text-[#E6E2D9]' : 'text-[#525A66]'
+                          selected ? 'text-[#CBD0DA]' : 'text-[#8A919E]'
                         }`}
                       >
                         {item.focusedCount}/{item.totalCount}
@@ -1379,7 +1527,7 @@ export function SourcesStage({
 
               {signalDistribution.items.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[12px] font-medium text-[#525A66] mr-1">
+                  <span className="text-[12px] font-medium text-[#5A606D] mr-1">
                     {isEn ? 'High-Frequency Cues' : '高频线索'}:
                   </span>
                   {signalDistribution.items.map((item) => {
@@ -1395,16 +1543,16 @@ export function SourcesStage({
                             signalFilterId: selected ? null : item.id,
                           });
                         }}
-                        className={`h-[26px] px-2.5 rounded-[8px] border inline-flex items-center gap-1.5 text-[11.5px] transition-colors cursor-pointer ${
+                        className={`h-[26px] px-2.5 rounded-[6px] border inline-flex items-center gap-1.5 text-[11.5px] transition-colors cursor-pointer ${
                           selected
-                            ? 'bg-[#1D2530] border-[#1D2530] text-[#FFFFFF] font-semibold'
-                            : 'bg-[#F6F5F1] border-[rgba(29,37,48,0.08)] text-[#4E5663] hover:text-[#1D2530] hover:bg-[#EFECE5]'
+                            ? 'bg-[#111318] border-[#111318] text-[#FFFFFF] font-semibold'
+                            : 'bg-[#F4F5F7] border-[#E8EAEE] text-[#5A606D] hover:text-[#111318] hover:bg-[#EFEFF2]'
                         }`}
                       >
                         <span>{item.label}</span>
                         <span
                           className={`font-mono text-[10.5px] tabular-nums ${
-                            selected ? 'text-[#E6E2D9]' : 'text-[#525A66]'
+                            selected ? 'text-[#CBD0DA]' : 'text-[#8A919E]'
                           }`}
                         >
                           {item.totalCount}
@@ -1456,7 +1604,7 @@ export function SourcesStage({
       })}
 
       {/* Scrollable Inner Area (flex-1 min-h-0 overflow-y-auto fn-scroll) */}
-      <div className="flex-1 min-h-0 overflow-y-auto fn-scroll px-3.5 py-3">
+      <div className="flex-1 min-h-0 overflow-y-auto fn-scroll px-3.5 py-2">
         <div key={drillViewKey} className="fn-drill-stage">
           {drilledSlice ? (
             renderDrilledSliceDetail(drilledSlice)
@@ -1465,7 +1613,7 @@ export function SourcesStage({
               data-testid="slices-empty-filter-state"
               className="px-5 py-12 text-center space-y-3"
             >
-              <p className="text-[14px] text-[#4E5663]">
+              <p className="text-[14px] text-[#5A606D]">
                 {slices.length > 0
                   ? isEn
                     ? `No slices match the current filter combination (${slices.length} total slices in project).`
@@ -1479,7 +1627,7 @@ export function SourcesStage({
                   type="button"
                   data-testid="reset-empty-filter-btn"
                   onClick={resetAll}
-                  className="lg-btn-primary h-[36px] px-4 rounded-[10px] text-[13px] font-medium cursor-pointer"
+                  className="lg-btn-primary h-[36px] px-4 rounded-[6px] text-[13px] font-medium cursor-pointer"
                 >
                   {isEn
                     ? `Reset Filters & View All (${slices.length})`
@@ -1489,7 +1637,6 @@ export function SourcesStage({
             </div>
           ) : (
             <div
-              className="space-y-1"
               role="list"
               aria-label={isEn ? 'Curated Slices' : '已整理切片'}
             >
@@ -1497,20 +1644,10 @@ export function SourcesStage({
                 const src = sourceMap.get(sl.sourceId);
                 const spotLabel = formatSliceSpotForLocale(sl, src, locale);
                 const sliceCategory = classifySliceForStage01(sl, src);
-                const sliceCategoryMetaLabel = getSliceCategoryMetaLabel(
-                  sl,
-                  sliceCategory,
-                );
-                const tilePalette = SLICE_CATEGORY_TILE_STYLE[sliceCategory];
+                const typeBadge = getSliceMonospaceBadge(sliceCategory);
                 const clipRange = sl.audioRangeSec ?? sl.videoRangeSec;
                 const isPlaying = player.isSlicePlaying(sl.id);
-                const rowMeta = `${sliceCategoryMetaLabel} · ${
-                  sl.pageNo
-                    ? isEn
-                      ? `Page ${sl.pageNo}`
-                      : `第 ${sl.pageNo} 页`
-                    : sl.locator || spotLabel
-                }`;
+                const rowPageCode = formatRowPageCode(sl, spotLabel);
 
                 return (
                   <div
@@ -1523,23 +1660,21 @@ export function SourcesStage({
                       type="button"
                       data-testid={`slice-drill-row-${sl.id}`}
                       onClick={() => setDrilledSliceId(sl.id)}
-                      className="w-full min-h-[56px] rounded-[14px] px-4 py-2.5 fn-drill-row flex items-center justify-between gap-3.5 text-left cursor-pointer group"
+                      className="w-full min-h-[46px] px-4 py-2.5 fn-drill-row border-b border-[#F0F2F5] rounded-none flex items-center justify-between gap-3.5 text-left cursor-pointer group"
                     >
-                      <div className="min-w-0 flex items-center gap-3.5 flex-1">
+                      <div className="min-w-0 flex items-center gap-3 flex-1">
                         <span
-                          style={{
-                            backgroundColor: tilePalette.bg,
-                            color: tilePalette.color,
-                          }}
-                          className="w-[36px] h-[36px] rounded-[10px] flex items-center justify-center shrink-0"
+                          className={`w-[36px] shrink-0 font-mono text-[10.5px] font-semibold tracking-[0.04em] uppercase tabular-nums ${typeBadge.colorClass}`}
                         >
-                          {renderSliceCategoryTileIcon(sliceCategory)}
+                          {typeBadge.code}
                         </span>
-                        <span className="text-[16px] font-medium text-[#1D2530] leading-[1.4] truncate">
-                          {sl.headline}
+                        <span className="text-[13.5px] font-normal text-[#111318] leading-[1.45] truncate">
+                          <InlineAcademicText
+                            text={localizeSliceTitleForLocale(sl.headline, isEn)}
+                          />
                         </span>
                         {clipRange && isPlaying && (
-                          <span className="font-mono text-[11.5px] text-[#2C5877] inline-flex items-center gap-1 shrink-0 tabular-nums">
+                          <span className="font-mono text-[11.5px] text-[#1A4BE0] inline-flex items-center gap-1 shrink-0 tabular-nums">
                             <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
                             <span>{isEn ? 'Playing' : '播放中'}</span>
                           </span>
@@ -1547,11 +1682,11 @@ export function SourcesStage({
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0">
-                        <span className="text-[12.5px] text-[#525A66] tabular-nums whitespace-nowrap">
-                          {rowMeta}
+                        <span className="font-mono text-[11.5px] text-[#8A919E] tabular-nums whitespace-nowrap">
+                          {rowPageCode}
                         </span>
                         <ChevronRight
-                          className="w-4 h-4 text-[#525A66] shrink-0"
+                          className="w-3.5 h-3.5 text-[#8A919E] shrink-0"
                           aria-hidden="true"
                         />
                       </div>
@@ -1567,7 +1702,7 @@ export function SourcesStage({
       {/* Quiet Statistical Footnote Bar (shrink-0) */}
       <div
         data-testid="sources-card-footer"
-        className="px-5 py-3 border-t border-[rgba(29,37,48,0.08)] bg-[#FFFFFF] flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#525A66] shrink-0"
+        className="px-5 py-3 border-t border-[#F0F2F5] bg-[#FFFFFF] flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#5A606D] shrink-0"
       >
         <span className="tabular-nums font-mono">
           {drilledSlice
@@ -1585,7 +1720,7 @@ export function SourcesStage({
         <span className="font-mono tabular-nums">
           {isEn
             ? `${sources.length} sources · Formula ${categoryCounts.formula} · Table ${categoryCounts.table} · Image ${categoryCounts.image}`
-            : `${sources.length} 份文献 · 公式 ${categoryCounts.formula} · 表格 ${categoryCounts.table} · 图片 ${categoryCounts.image}`}
+            : `${sources.length} 份文献 · 公式 ${categoryCounts.formula} · 表格 ${categoryCounts.table} · 图表 ${categoryCounts.image}`}
         </span>
       </div>
     </div>

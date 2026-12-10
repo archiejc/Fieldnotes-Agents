@@ -1,6 +1,7 @@
 import React from 'react';
 import { ChevronRight } from 'lucide-react';
 import { useLocale } from '../domain/i18n';
+import { InlineAcademicText } from './AcademicContent';
 
 export interface BreadcrumbNode {
   id: string;
@@ -32,13 +33,13 @@ export function BreadcrumbDrillBar({
   return (
     <div
       data-testid={testId}
-      className="px-5 py-3.5 border-b border-[rgba(29,37,48,0.08)] flex flex-wrap items-center justify-between gap-3 shrink-0 bg-[#FFFFFF]"
+      className="px-5 py-3.5 border-b border-[#F0F2F5] flex flex-wrap items-center justify-between gap-3 shrink-0 bg-[#FFFFFF]"
     >
       <nav
         aria-label={isEn ? 'Drill-down breadcrumb' : '面包屑层级路径'}
         className="flex items-center gap-1.5 min-w-0 flex-1 flex-wrap"
       >
-        <span className="w-[28px] h-[28px] rounded-[8px] bg-[#1D2530] text-[#FFFFFF] font-mono text-[11.5px] font-semibold inline-flex items-center justify-center shrink-0 tabular-nums mr-1">
+        <span className="w-[26px] h-[26px] rounded-[6px] bg-[#111318] text-[#FFFFFF] font-mono text-[11.5px] font-semibold inline-flex items-center justify-center shrink-0 tabular-nums mr-1">
           {stageStep}
         </span>
 
@@ -48,7 +49,7 @@ export function BreadcrumbDrillBar({
             <React.Fragment key={node.id}>
               {idx > 0 && (
                 <ChevronRight
-                  className="w-3.5 h-3.5 text-[#525A66] shrink-0"
+                  className="w-3.5 h-3.5 text-[#8A919E] shrink-0"
                   aria-hidden="true"
                 />
               )}
@@ -57,20 +58,20 @@ export function BreadcrumbDrillBar({
                   key={`leaf-${node.id}`}
                   aria-current="page"
                   data-testid="breadcrumb-active-leaf"
-                  className="fn-breadcrumb-leaf px-1.5 py-0.5 text-[14px] font-semibold text-[#1D2530] truncate max-w-[340px]"
+                  className="fn-breadcrumb-leaf px-1.5 py-0.5 text-[14px] font-semibold text-[#111318] truncate max-w-[340px]"
                 >
-                  {node.label}
+                  <InlineAcademicText text={node.label} />
                 </span>
               ) : node.onSelect ? (
                 <button
                   type="button"
                   onClick={() => node.onSelect?.()}
-                  className="px-1.5 py-0.5 rounded-[6px] text-[13.5px] font-medium text-[#4E5663] hover:text-[#1D2530] hover:bg-[#F6F5F1] transition-colors truncate max-w-[240px] cursor-pointer"
+                  className="px-1.5 py-0.5 rounded-[6px] text-[13.5px] font-medium text-[#5A606D] hover:text-[#111318] hover:bg-[#F4F5F7] transition-colors truncate max-w-[240px] cursor-pointer"
                 >
                   {node.label}
                 </button>
               ) : (
-                <span className="px-1.5 py-0.5 text-[13.5px] font-medium text-[#4E5663] truncate max-w-[240px]">
+                <span className="px-1.5 py-0.5 text-[13.5px] font-medium text-[#5A606D] truncate max-w-[240px]">
                   {node.label}
                 </span>
               )}

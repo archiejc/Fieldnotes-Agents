@@ -8,6 +8,19 @@ export interface ReportOutlineItem {
 }
 
 /**
+ * Strips duplicate leading Chinese/Arabic section numbers (e.g. `一、`, `1.`, `01 · `)
+ * so chapter badges (`01`, `02`, ...) never collide with `01 一、`.
+ */
+export function stripLeadingSectionNumber(heading: string): string {
+  const trimmed = heading.trim();
+  const stripped = trimmed
+    .replace(/^(?:0?\d+\s*[.、．·]\s*)+/, '')
+    .replace(/^(?:[一二三四五六七八九十百]+[、.．·]\s*)+/, '')
+    .trim();
+  return stripped || trimmed;
+}
+
+/**
  * Extracts clickable outline entries from `artifact.sections` and/or Markdown headings.
  */
 export function parseReportOutline(
@@ -18,7 +31,7 @@ export function parseReportOutline(
   if (artifact.sections && artifact.sections.length > 0) {
     return artifact.sections.map((sec, idx) => ({
       id: `report-section-${idx}`,
-      title: sec.heading.trim() || `Section ${idx + 1}`,
+      title: stripLeadingSectionNumber(sec.heading) || `Section ${idx + 1}`,
       level: 2 as const,
       sectionIndex: idx,
     }));
@@ -36,7 +49,7 @@ export function parseReportOutline(
     const level = match[1]!.length === 2 ? 2 : 3;
     items.push({
       id: `report-md-heading-${hIdx}`,
-      title: match[2]!.trim(),
+      title: stripLeadingSectionNumber(match[2]!.trim()),
       level,
     });
     hIdx += 1;

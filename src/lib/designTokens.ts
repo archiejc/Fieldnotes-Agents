@@ -7,57 +7,61 @@ export interface OklchColor {
 }
 
 /**
- * Taste-Skill dealt visual system metadata for the FieldNotes warm-paper academic workbench.
- * Dealt via `taste-skill` (`linen-harbour` + `Host Grotesk` / `JetBrains Mono`, `sharp` radius scale).
+ * Taste-Skill dealt visual system metadata for the FieldNotes Sheet & Biro academic workbench.
+ * Dealt via `taste-skill` (`sheet-and-biro` + `Newsreader` / `Geist` / `JetBrains Mono`, `sharp` radius scale).
  */
 export const TASTE_SKILL_DEAL = {
-  paletteId: 'linen-harbour',
-  typePairingId: 'host',
-  displayFont: 'Host Grotesk',
-  bodyFont: 'Host Grotesk',
+  paletteId: 'sheet-and-biro',
+  typePairingId: 'newsreader-geist',
+  displayFont: 'Newsreader',
+  bodyFont: 'Geist',
   monoFont: 'JetBrains Mono',
   radiusScale: 'sharp',
   spacingScalePx: [4, 8, 12, 16, 24, 32, 48] as const,
 } as const;
 
 /**
- * Core warm-paper academic workbench tokens (90-95% neutral warm paper,
- * warm near-black ink >= 7:1, muted ink >= 4.5:1, single non-purple harbour-blue accent < 3% screen area).
+ * Core Sheet & Biro workbench tokens (pure #FFFFFF center paper, #FAFAFB hairline rails,
+ * cool neutral #F4F5F7/#EFEFF2 weak surfaces, #111318 primary ink, restrained #1A4BE0 blue accent, zero purple).
  */
 export const WORKBENCH_TOKENS = {
-  bg: '#F2F0EB',
+  bg: '#FFFFFF',
+  railBg: '#FAFAFB',
   paper: '#FFFFFF',
-  topNavBg: '#F8F7F4',
-  surfaceMuted: '#F6F5F1',
-  surfaceTile: '#F4F3EF',
-  userBubble: '#EFECE5',
+  topNavBg: '#FFFFFF',
+  surfaceMuted: '#F4F5F7',
+  surfaceTile: '#F4F5F7',
+  surfaceActive: '#EFEFF2',
+  userBubble: '#EFEFF2',
   workingCardBg: '#FDFDFD',
-  surface: '#E6E2D9',
-  surfaceHover: '#DDD8CE',
-  border: '#D5CFC3',
-  borderSubtle: '#E3DED4',
-  ink: '#1D2530',
-  inkDeep: '#1C1B18',
-  inkSecondary: '#4E5663',
-  inkMuted: '#525A66',
-  inkAncestor: '#6B665E',
-  accent: '#2C5877',
-  accentHover: '#22455E',
-  accentTint: '#EBF1F5',
+  surface: '#F4F5F7',
+  surfaceHover: '#EFEFF2',
+  border: '#E8EAEE',
+  borderSubtle: '#F0F2F5',
+  ink: '#111318',
+  inkDeep: '#111318',
+  inkBody: '#232730',
+  inkSecondary: '#5A606D',
+  inkMuted: '#5A606D',
+  inkFaint: '#8A919E',
+  inkAncestor: '#5A606D',
+  accent: '#1A4BE0',
+  accentHover: '#153DB8',
+  accentTint: '#EEF3FE',
   accentInk: '#FFFFFF',
-  cardBorder: '#E5DFD3',
-  cardDivider: '#ECE7DC',
-  matrixGridLine: '#DDD7CB',
+  cardBorder: '#E8EAEE',
+  cardDivider: '#F0F2F5',
+  matrixGridLine: '#E8EAEE',
   matrixCalm: '#5282D1',
   matrixCrest: '#1871FF',
   matrixCutout: '#EEF7FF',
-  scrollbarThumb: '#CFC8BA',
-  scrollbarThumbHover: '#B5AD9D',
-  tension: '#B45309',
-  tensionStroke: '#F59E0B',
-  tensionTint: '#FEF6E7',
-  success: '#1F6A4A',
-  successTint: '#EAF4EE',
+  scrollbarThumb: '#CBD0DA',
+  scrollbarThumbHover: '#9AA1AE',
+  tension: '#C27803',
+  tensionStroke: '#D97706',
+  tensionTint: '#F4F5F7',
+  success: '#16A34A',
+  successTint: '#ECFDF3',
   danger: '#A63446',
   dangerTint: '#FAECEE',
 } as const;
@@ -74,70 +78,71 @@ export interface EntitySemanticStyle {
 }
 
 /**
- * Semantic entity palette with strict zero-purple guarantee (OKLCH hue never in 270°..330°).
+ * Semantic entity palette with strict zero-purple guarantee (OKLCH hue never in 270°..330°)
+ * and zero warm beige/yellow HTML box fills.
  * Note: Schema enum key `'plum'` is preserved for zero backend/JSON data contract breakage,
  * while visually mapped to deep terracotta-rose (`#A63446`, OKLCH H ≈ 15.3°) outside 270°..330°.
  */
 export const ENTITY_SEMANTIC_COLORS: Record<EntityColorKey, EntitySemanticStyle> = {
   teal: {
     label: '设备与设施',
-    chip: 'bg-[#E9F3F2] text-[#154A45] border-[#BBDAD7]',
+    chip: 'bg-[#F4F5F7] text-[#154A45] border-[#E8EAEE]',
     dot: 'bg-[#1F6A64]',
     fill: '#E9F3F2',
     stroke: '#1F6A64',
     strokeHex: '#1F6A64',
     text: '#154A45',
-    badgeBg: '#E9F3F2',
+    badgeBg: '#F4F5F7',
   },
   lapis: {
     label: '人物与群体',
-    chip: 'bg-[#EBF1F8] text-[#1B3F76] border-[#C1D4EB]',
-    dot: 'bg-[#2457A6]',
-    fill: '#EBF1F8',
-    stroke: '#2457A6',
-    strokeHex: '#2457A6',
-    text: '#1B3F76',
-    badgeBg: '#EBF1F8',
+    chip: 'bg-[#EEF3FE] text-[#1B3F9E] border-[#E8EAEE]',
+    dot: 'bg-[#1A4BE0]',
+    fill: '#EEF3FE',
+    stroke: '#1A4BE0',
+    strokeHex: '#1A4BE0',
+    text: '#1B3F9E',
+    badgeBg: '#EEF3FE',
   },
   amber: {
     label: '异常与风险',
-    chip: 'bg-[#FBF2E4] text-[#6E440E] border-[#E8CEA3]',
-    dot: 'bg-[#9C6318]',
-    fill: '#FBF2E4',
-    stroke: '#9C6318',
-    strokeHex: '#9C6318',
-    text: '#6E440E',
-    badgeBg: '#FBF2E4',
+    chip: 'bg-[#F4F5F7] text-[#9C6318] border-[#E8EAEE]',
+    dot: 'bg-[#C27803]',
+    fill: '#F4F5F7',
+    stroke: '#C27803',
+    strokeHex: '#C27803',
+    text: '#9C6318',
+    badgeBg: '#F4F5F7',
   },
   crimson: {
     label: '冲突与张力',
-    chip: 'bg-[#FAEDE8] text-[#7D2E18] border-[#E7C3B6]',
+    chip: 'bg-[#F4F5F7] text-[#7D2E18] border-[#E8EAEE]',
     dot: 'bg-[#B0482B]',
     fill: '#FAEDE8',
     stroke: '#B0482B',
     strokeHex: '#B0482B',
     text: '#7D2E18',
-    badgeBg: '#FAEDE8',
+    badgeBg: '#F4F5F7',
   },
   forest: {
     label: '空间与路段',
-    chip: 'bg-[#ECF3E7] text-[#314A20] border-[#C5D8B7]',
+    chip: 'bg-[#F4F5F7] text-[#314A20] border-[#E8EAEE]',
     dot: 'bg-[#4B6935]',
     fill: '#ECF3E7',
     stroke: '#4B6935',
     strokeHex: '#4B6935',
     text: '#314A20',
-    badgeBg: '#ECF3E7',
+    badgeBg: '#F4F5F7',
   },
   plum: {
     label: '制度与台账',
-    chip: 'bg-[#F9ECEF] text-[#73212E] border-[#E4BEC5]',
+    chip: 'bg-[#F4F5F7] text-[#73212E] border-[#E8EAEE]',
     dot: 'bg-[#A63446]',
     fill: '#F9ECEF',
     stroke: '#A63446',
     strokeHex: '#A63446',
     text: '#73212E',
-    badgeBg: '#F9ECEF',
+    badgeBg: '#F4F5F7',
   },
 };
 
@@ -148,33 +153,33 @@ export const MODALITY_SEMANTIC_COLORS: Record<SourceModality | 'curation', {
   barClass: string;
 }> = {
   curation: {
-    hex: '#2C5877',
-    tintHex: '#EBF1F5',
-    borderHex: '#C5D5E0',
-    barClass: 'bg-[#2C5877]',
+    hex: '#1A4BE0',
+    tintHex: '#EEF3FE',
+    borderHex: '#E8EAEE',
+    barClass: 'bg-[#1A4BE0]',
   },
   document: {
-    hex: '#2457A6',
-    tintHex: '#EBF1F8',
-    borderHex: '#C1D4EB',
-    barClass: 'bg-[#2457A6]',
+    hex: '#1A4BE0',
+    tintHex: '#EEF3FE',
+    borderHex: '#E8EAEE',
+    barClass: 'bg-[#1A4BE0]',
   },
   audio: {
-    hex: '#9C6318',
-    tintHex: '#FBF2E4',
-    borderHex: '#E8CEA3',
-    barClass: 'bg-[#9C6318]',
+    hex: '#C27803',
+    tintHex: '#F4F5F7',
+    borderHex: '#E8EAEE',
+    barClass: 'bg-[#C27803]',
   },
   image: {
     hex: '#1F6A64',
     tintHex: '#E9F3F2',
-    borderHex: '#BBDAD7',
+    borderHex: '#E8EAEE',
     barClass: 'bg-[#1F6A64]',
   },
   video: {
     hex: '#B0482B',
     tintHex: '#FAEDE8',
-    borderHex: '#E7C3B6',
+    borderHex: '#E8EAEE',
     barClass: 'bg-[#B0482B]',
   },
 };
@@ -183,9 +188,9 @@ export const MODALITY_SEMANTIC_COLORS: Record<SourceModality | 'curation', {
  * Strictly non-purple dot hex palette for dynamic project themes (zero violet/lavender/indigo).
  */
 export const THEME_DOT_PALETTE_HEX = [
-  '#2C5877', // harbour slate-blue
+  '#1A4BE0', // biro ink blue
   '#1F6A64', // deep teal
-  '#9C6318', // warm amber-ochre
+  '#C27803', // warm amber-ochre stroke
   '#B0482B', // terracotta clay
   '#4B6935', // olive pine
   '#A63446', // deep rose-crimson

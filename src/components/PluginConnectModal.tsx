@@ -9,7 +9,6 @@ import {
   Loader2,
   LogIn,
   RefreshCw,
-  Sparkles,
   Terminal,
   X,
 } from 'lucide-react';
@@ -1098,19 +1097,19 @@ export function PluginConnectModal({
         isEn ? 'AI Engine & Agent Connection Setup' : 'AI 引擎与 Agent 连接设置'
       }
       data-testid="plugin-connect-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#1D2530]/40 fn-reveal"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#111318]/30 fn-reveal"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[640px] max-h-[88vh] overflow-y-auto fn-scroll lg-card rounded-[24px] p-5 md:p-6 space-y-5 shadow-2xl">
+      <div className="w-full max-w-[640px] max-h-[88vh] overflow-y-auto fn-scroll rounded-[10px] border border-[#E8EAEE] bg-[#FFFFFF] p-5 md:p-6 space-y-5 shadow-lg text-[#111318]">
         {/* Modal Header */}
         <div className="flex items-start justify-between gap-3">
           <div className="space-y-1">
-            <h2 className="text-[17px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
+            <h2 className="text-[17px] font-semibold tracking-[-0.02em] text-[#111318]">
               {isEn ? 'AI Engine & Agent Setup' : 'AI 引擎与 Agent 设置'}
             </h2>
-            <p className="text-[12.5px] text-[var(--ink-muted)] leading-relaxed">
+            <p className="text-[12.5px] text-[#5A606D] leading-relaxed">
               {isEn
                 ? 'Configure only your interactive Sidekick engine below. Stage-specific research skills and multimodal parsers are dispatched automatically by the backend.'
                 : '只需配置与 Sidekick 对话的交互引擎；01 / 02 / 03 各阶段调用哪项研究 Skill 与多模态解析均由后端自动识别完成。'}
@@ -1123,7 +1122,7 @@ export function PluginConnectModal({
               isEn ? 'Close AI setup dialog' : '关闭 AI 接入设置弹窗'
             }
             data-testid="close-plugin-modal-btn"
-            className="lg-btn h-8 w-8 rounded-full inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink)] shrink-0 cursor-pointer"
+            className="h-8 w-8 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] inline-flex items-center justify-center text-[#5A606D] hover:text-[#111318] shrink-0 cursor-pointer transition-colors"
           >
             <X className="w-4 h-4" aria-hidden="true" />
           </button>
@@ -1137,23 +1136,23 @@ export function PluginConnectModal({
               ? 'Layer 1: Interactive Conversation'
               : '第一层：交互对话层'
           }
-          className="space-y-4 pt-3.5 border-t border-[var(--border)]"
+          className="space-y-4 pt-3.5 border-t border-[#E8EAEE]"
         >
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[13.5px] font-semibold text-[var(--ink)]">
+              <span className="text-[13.5px] font-semibold text-[#111318]">
                 {isEn
                   ? '01. Interactive Conversation Layer'
                   : '01. 交互对话层'}
               </span>
-              <span className="text-[var(--ink-muted)]" aria-hidden="true">
+              <span className="text-[#5A606D]" aria-hidden="true">
                 ·
               </span>
-              <span className="text-[12px] text-[var(--accent)] font-medium">
+              <span className="text-[12px] text-[#1A4BE0] font-medium">
                 {isEn ? 'User-configured' : '仅需设置这一层'}
               </span>
             </div>
-            <span className="text-[11.5px] text-[var(--ink-muted)]">
+            <span className="text-[11.5px] text-[#5A606D]">
               {isEn
                 ? 'Drives Sidekick chat & task execution'
                 : '驱动 Sidekick 对话理解与指令执行'}
@@ -1163,7 +1162,7 @@ export function PluginConnectModal({
           <div
             role="tablist"
             aria-label={isEn ? 'AI connection mode' : 'AI 接入方式'}
-            className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[var(--subtle)] border border-[var(--border)]"
+            className="inline-flex flex-wrap items-center gap-1 p-1 rounded-[8px] bg-[#F4F5F7] border border-[#E8EAEE]"
           >
             <button
               type="button"
@@ -1175,10 +1174,10 @@ export function PluginConnectModal({
                 setMode('builtin');
                 setBannerMessage(null);
               }}
-              className={`min-h-[32px] px-3.5 rounded-lg text-[12.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              className={`min-h-[32px] px-3.5 rounded-[6px] text-[12.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                 mode === 'builtin'
-                  ? 'bg-[var(--surface-solid)] text-[var(--ink)] font-semibold shadow-xs'
-                  : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
+                  ? 'bg-[#FFFFFF] text-[#111318] font-semibold shadow-xs'
+                  : 'text-[#5A606D] hover:text-[#111318] font-medium'
               }`}
             >
               {isEn ? 'Built-in Gemini' : 'AI Studio 内置引擎'}
@@ -1193,10 +1192,10 @@ export function PluginConnectModal({
                 setMode('agent');
                 setBannerMessage(null);
               }}
-              className={`min-h-[32px] px-3.5 rounded-lg text-[12.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              className={`min-h-[32px] px-3.5 rounded-[6px] text-[12.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                 mode === 'agent'
-                  ? 'bg-[var(--surface-solid)] text-[var(--ink)] font-semibold shadow-xs'
-                  : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
+                  ? 'bg-[#FFFFFF] text-[#111318] font-semibold shadow-xs'
+                  : 'text-[#5A606D] hover:text-[#111318] font-medium'
               }`}
             >
               {isEn ? 'One-Click Agent' : 'Agent 一键接入'}
@@ -1211,10 +1210,10 @@ export function PluginConnectModal({
                 setMode('api');
                 setBannerMessage(null);
               }}
-              className={`min-h-[32px] px-3.5 rounded-lg text-[12.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              className={`min-h-[32px] px-3.5 rounded-[6px] text-[12.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                 mode === 'api'
-                  ? 'bg-[var(--surface-solid)] text-[var(--ink)] font-semibold shadow-xs'
-                  : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
+                  ? 'bg-[#FFFFFF] text-[#111318] font-semibold shadow-xs'
+                  : 'text-[#5A606D] hover:text-[#111318] font-medium'
               }`}
             >
               {isEn ? 'Model API' : '基础模型 API'}
@@ -1225,16 +1224,16 @@ export function PluginConnectModal({
         {mode === 'builtin' && (
           <div
             data-testid="builtin-gemini-panel"
-            className="space-y-4 pt-3 border-t border-[var(--border)]"
+            className="space-y-4 pt-3 border-t border-[#E8EAEE]"
           >
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-[15px] font-semibold text-[var(--ink)]">
+                <h3 className="text-[15px] font-semibold text-[#111318]">
                   {isEn
                     ? 'AI Studio Built-in Gemini Engine'
                     : 'AI Studio 内置 Gemini 引擎'}
                 </h3>
-                <span className="text-[var(--ink-muted)]" aria-hidden="true">
+                <span className="text-[#5A606D]" aria-hidden="true">
                   ·
                 </span>
                 <span
@@ -1242,7 +1241,7 @@ export function PluginConnectModal({
                   className={`text-[12px] font-medium inline-flex items-center gap-1 ${
                     builtInGeminiAvailable
                       ? 'text-[#16A34A]'
-                      : 'text-[var(--ink-muted)]'
+                      : 'text-[#5A606D]'
                   }`}
                 >
                   {builtInGeminiAvailable ? (
@@ -1266,7 +1265,7 @@ export function PluginConnectModal({
                   )}
                 </span>
               </div>
-              <p className="text-[12.5px] text-[var(--ink-muted)] leading-relaxed">
+              <p className="text-[12.5px] text-[#5A606D] leading-relaxed">
                 {builtInGeminiAvailable
                   ? isEn
                     ? 'Powered directly by the AI Studio server-side Gemini SDK. Real PDF/audio/image/video slicing, 3-lens ontology induction, knowledge graph extraction, and autonomous Sidekick tools work immediately without installing any CLI.'
@@ -1290,24 +1289,24 @@ export function PluginConnectModal({
                       setBuiltinModel(preset.modelId);
                       setBuiltinTestRes(null);
                     }}
-                    className={`rounded-xl border px-3.5 py-3 text-left transition-colors cursor-pointer space-y-1 ${
+                    className={`rounded-[8px] border px-3.5 py-3 text-left transition-colors cursor-pointer space-y-1 ${
                       selected
-                        ? 'border-[var(--accent)] bg-[var(--accent)]/8'
-                        : 'border-[var(--border)] bg-[var(--surface-solid)]/65 hover:border-[var(--ink-muted)]/40'
+                        ? 'border-[#1A4BE0] bg-[#EEF3FE]'
+                        : 'border-[#E8EAEE] bg-[#FAFAFB] hover:border-[#D0D5DD]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[13px] font-semibold text-[var(--ink)]">
+                      <span className="text-[13px] font-semibold text-[#111318]">
                         {isEn ? preset.enTitle : preset.zhTitle}
                       </span>
-                      <span className="text-[11px] font-medium text-[var(--accent)]">
+                      <span className="text-[11px] font-medium text-[#1A4BE0]">
                         {isEn ? preset.enBadge : preset.zhBadge}
                       </span>
                     </div>
-                    <p className="font-mono text-[11.5px] text-[var(--ink-secondary)]">
+                    <p className="font-mono text-[11.5px] text-[#232730]">
                       {preset.modelId}
                     </p>
-                    <p className="text-[11.5px] text-[var(--ink-muted)] leading-snug">
+                    <p className="text-[11.5px] text-[#5A606D] leading-snug">
                       {isEn ? preset.enDesc : preset.zhDesc}
                     </p>
                   </button>
@@ -1315,10 +1314,10 @@ export function PluginConnectModal({
               })}
             </div>
 
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-[var(--ink-muted)]">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-[#5A606D]">
               <span>
                 {isEn ? 'Conversation engine: ' : '当前对话引擎：'}
-                <span className="font-mono text-[var(--ink-secondary)]">
+                <span className="font-mono text-[#232730]">
                   {modelStatus?.slots?.deep_reasoning?.configured
                     ? `${modelStatus.slots.deep_reasoning.providerLabel ?? 'Gemini'} · ${modelStatus.slots.deep_reasoning.modelId ?? currentActiveGeminiModel}`
                     : currentActiveGeminiModel}
@@ -1338,7 +1337,7 @@ export function PluginConnectModal({
                 data-testid="test-builtin-gemini-btn"
                 disabled={busyAction !== null || !builtInGeminiAvailable}
                 onClick={() => void handleTestBuiltinGemini()}
-                className="lg-btn min-h-[36px] px-3.5 rounded-xl text-[12.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                className="min-h-[36px] px-3.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12.5px] font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap transition-colors"
               >
                 {busyAction === 'test-builtin-gemini' && (
                   <Loader2
@@ -1356,7 +1355,7 @@ export function PluginConnectModal({
                 data-testid="apply-builtin-gemini-btn"
                 disabled={busyAction !== null || !builtInGeminiAvailable}
                 onClick={() => void handleApplyBuiltinGemini()}
-                className="min-h-[36px] px-4 rounded-xl bg-[var(--accent)] hover:opacity-90 disabled:opacity-45 text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                className="min-h-[36px] px-4 rounded-[6px] bg-[#111318] hover:bg-[#232730] disabled:opacity-45 text-[#FFFFFF] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
               >
                 {busyAction === 'save-builtin-gemini' ? (
                   <Loader2
@@ -1364,7 +1363,7 @@ export function PluginConnectModal({
                     aria-hidden="true"
                   />
                 ) : (
-                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                  <Check className="w-3.5 h-3.5" aria-hidden="true" />
                 )}
                 <span>{isEn ? 'Apply Built-in Engine' : '应用内置引擎'}</span>
               </button>
@@ -1375,7 +1374,7 @@ export function PluginConnectModal({
                 role="status"
                 data-testid="builtin-gemini-test-result"
                 className={`text-[12px] ${
-                  builtinTestRes.ok ? 'text-[#16A34A]' : 'text-[#DC2626]'
+                  builtinTestRes.ok ? 'text-[#16A34A]' : 'text-[#A63446]'
                 }`}
               >
                 {builtinTestRes.ok
@@ -1394,7 +1393,7 @@ export function PluginConnectModal({
             {isCloudAiStudio && (
               <p
                 data-testid="cloud-agent-optional-note"
-                className="text-[12px] text-[var(--ink-secondary)] leading-relaxed pt-1 border-t border-[var(--border)]"
+                className="text-[12px] text-[#232730] leading-relaxed pt-1 border-t border-[#E8EAEE]"
               >
                 {isEn
                   ? 'Built-in Gemini is already running in AI Studio. Local CLI agents (Codex / Antigravity / Claude Code) are only needed for local machines; DeepSeek can be connected directly with an API key below.'
@@ -1421,14 +1420,14 @@ export function PluginConnectModal({
                     aria-selected={selected}
                     data-testid={`plugin-host-tab-${tab.id}`}
                     onClick={() => setActiveHostId(tab.id)}
-                    className={`rounded-xl border px-3 py-2.5 text-left transition-colors cursor-pointer ${
+                    className={`rounded-[8px] border px-3 py-2.5 text-left transition-colors cursor-pointer ${
                       selected
-                        ? 'border-[var(--accent)] bg-[var(--accent)]/8'
-                        : 'border-[var(--border)] bg-[var(--surface-solid)]/60 hover:border-[var(--ink-muted)]/40'
+                        ? 'border-[#1A4BE0] bg-[#EEF3FE]'
+                        : 'border-[#E8EAEE] bg-[#FAFAFB] hover:border-[#D0D5DD]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1.5">
-                      <span className="text-[13px] font-semibold text-[var(--ink)] whitespace-nowrap truncate">
+                      <span className="text-[13px] font-semibold text-[#111318] whitespace-nowrap truncate">
                         {tab.label}
                       </span>
                       {isBound ? (
@@ -1438,7 +1437,7 @@ export function PluginConnectModal({
                         />
                       ) : isReady ? (
                         <Check
-                          className="w-3.5 h-3.5 text-[var(--accent)] shrink-0"
+                          className="w-3.5 h-3.5 text-[#1A4BE0] shrink-0"
                           aria-label={isEn ? 'Ready' : '已就绪'}
                         />
                       ) : null}
@@ -1447,7 +1446,7 @@ export function PluginConnectModal({
                       className={`text-[11px] truncate mt-0.5 ${
                         isBound
                           ? 'text-[#16A34A] font-medium'
-                          : 'text-[var(--ink-muted)]'
+                          : 'text-[#5A606D]'
                       }`}
                     >
                       {isBound
@@ -1468,23 +1467,23 @@ export function PluginConnectModal({
             {/* Active Host One-Click Workspace & Login Panel */}
             <div
               data-testid={`plugin-host-panel-${activeHost.id}`}
-              className="pt-3 border-t border-[var(--border)] space-y-4"
+              className="pt-3 border-t border-[#E8EAEE] space-y-4"
             >
               {/* Status Summary Line (Clean unboxed metadata) */}
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="space-y-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-[15px] font-semibold text-[var(--ink)]">
+                    <h3 className="text-[15px] font-semibold text-[#111318]">
                       {activeHost.name}
                     </h3>
-                    <span className="text-[var(--ink-muted)]" aria-hidden="true">
+                    <span className="text-[#5A606D]" aria-hidden="true">
                       ·
                     </span>
                     <span
                       className={`text-[12px] font-medium inline-flex items-center gap-1 ${
                         activeHost.ready
                           ? 'text-[#16A34A]'
-                          : 'text-[var(--ink-secondary)]'
+                          : 'text-[#232730]'
                       }`}
                     >
                       {busyAction === `auto-deploy-${activeHost.id}` ||
@@ -1511,7 +1510,7 @@ export function PluginConnectModal({
                       ) : activeHost.pluginConfigured ? (
                         <>
                           <Check
-                            className="w-3.5 h-3.5 text-[var(--accent)] shrink-0"
+                            className="w-3.5 h-3.5 text-[#1A4BE0] shrink-0"
                             aria-hidden="true"
                           />
                           <span>
@@ -1525,7 +1524,7 @@ export function PluginConnectModal({
                       )}
                     </span>
                   </div>
-                  <p className="text-[12.5px] text-[var(--ink-muted)] leading-relaxed">
+                  <p className="text-[12.5px] text-[#5A606D] leading-relaxed">
                     {activeHost.detailMessage}
                   </p>
                 </div>
@@ -1538,7 +1537,7 @@ export function PluginConnectModal({
                         data-testid={`activate-host-${activeHost.id}`}
                         disabled={busyAction !== null}
                         onClick={() => void handleRecheckHost(true)}
-                        className="min-h-[30px] px-3 rounded-lg bg-[var(--accent)] hover:opacity-90 disabled:opacity-45 text-white text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                        className="min-h-[30px] px-3 rounded-[6px] bg-[#111318] hover:bg-[#232730] disabled:opacity-45 text-[#FFFFFF] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
                       >
                         {busyAction === `recheck-${activeHost.id}` && (
                           <Loader2
@@ -1554,7 +1553,7 @@ export function PluginConnectModal({
                     <button
                       type="button"
                       onClick={() => setShowRelogin(true)}
-                      className="lg-btn min-h-[30px] px-3 rounded-lg text-[12px] font-medium text-[var(--ink)] cursor-pointer shrink-0 whitespace-nowrap"
+                      className="min-h-[30px] px-3 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#111318] cursor-pointer shrink-0 whitespace-nowrap transition-colors"
                     >
                       {isEn ? 'Switch Account' : '切换账号'}
                     </button>
@@ -1574,7 +1573,7 @@ export function PluginConnectModal({
                           data-testid={`one-click-login-${activeHost.id}`}
                           disabled={busyAction !== null}
                           onClick={() => void handleOneClickConnectAndLogin()}
-                          className="min-h-[38px] px-4 rounded-xl bg-[var(--accent)] hover:opacity-90 disabled:opacity-45 text-white text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                          className="min-h-[38px] px-4 rounded-[6px] bg-[#111318] hover:bg-[#232730] disabled:opacity-45 text-[#FFFFFF] text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
                         >
                           {busyAction === `connect-${activeHost.id}` ? (
                             <Loader2
@@ -1608,7 +1607,7 @@ export function PluginConnectModal({
                           type="button"
                           disabled={busyAction !== null}
                           onClick={() => void handleRecheckHost(false)}
-                          className="lg-btn min-h-[38px] px-3.5 rounded-xl text-[12.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          className="min-h-[38px] px-3.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12.5px] font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
                         >
                           <RefreshCw
                             className={`w-3.5 h-3.5 ${
@@ -1625,7 +1624,7 @@ export function PluginConnectModal({
                           <button
                             type="button"
                             onClick={() => setShowKeyOption((prev) => !prev)}
-                            className="text-[12px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-4 px-1 cursor-pointer whitespace-nowrap"
+                            className="text-[12px] font-medium text-[#5A606D] hover:text-[#111318] underline underline-offset-4 px-1 cursor-pointer whitespace-nowrap"
                           >
                             {showKeyOption
                               ? isEn
@@ -1644,16 +1643,16 @@ export function PluginConnectModal({
                           activeHost.loginSession.userCode) && (
                           <div
                             data-testid={`active-oauth-box-${activeHost.id}`}
-                            className="rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] p-3.5 space-y-2.5"
+                            className="rounded-[8px] border border-[#E8EAEE] bg-[#FAFAFB] p-3.5 space-y-2.5"
                           >
                             <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="text-[12.5px] font-semibold text-[var(--ink)]">
+                              <span className="text-[12.5px] font-semibold text-[#111318]">
                                 {isEn
                                   ? `Complete ${activeHost.accountProviderName} authorization`
                                   : `完成 ${activeHost.accountProviderName} 账号授权`}
                               </span>
                               {activeHost.loginSession.active && (
-                                <span className="text-[11.5px] text-[var(--ink-muted)] inline-flex items-center gap-1.5">
+                                <span className="text-[11.5px] text-[#5A606D] inline-flex items-center gap-1.5">
                                   <Loader2
                                     className="w-3 h-3 animate-spin"
                                     aria-hidden="true"
@@ -1668,12 +1667,12 @@ export function PluginConnectModal({
                             </div>
 
                             {activeHost.loginSession.userCode && (
-                              <div className="flex items-center justify-between gap-2 py-1.5 px-3 rounded-lg bg-[var(--subtle)]">
-                                <span className="text-[12px] text-[var(--ink-muted)]">
+                              <div className="flex items-center justify-between gap-2 py-1.5 px-3 rounded-[6px] bg-[#F4F5F7]">
+                                <span className="text-[12px] text-[#5A606D]">
                                   {isEn
                                     ? 'One-time device code:'
                                     : '一次性设备验证码：'}
-                                  <strong className="ml-1.5 font-mono text-[14px] text-[var(--ink)] tracking-wider tabular-nums">
+                                  <strong className="ml-1.5 font-mono text-[14px] text-[#111318] tracking-wider tabular-nums">
                                     {activeHost.loginSession.userCode}
                                   </strong>
                                 </span>
@@ -1685,7 +1684,7 @@ export function PluginConnectModal({
                                       activeHost.loginSession!.userCode!,
                                     )
                                   }
-                                  className="text-[12px] font-medium text-[var(--accent)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                  className="text-[12px] font-medium text-[#1A4BE0] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                                 >
                                   {copiedKey === 'device-code' ? (
                                     <>
@@ -1710,7 +1709,7 @@ export function PluginConnectModal({
                                   href={activeHost.loginSession.authUrl}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  className="min-h-[36px] px-4 rounded-lg bg-[var(--ink)] text-[var(--bg)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                                  className="min-h-[36px] px-4 rounded-[6px] bg-[#111318] hover:bg-[#232730] text-[#FFFFFF] text-[12.5px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
                                 >
                                   <span>
                                     {isEn
@@ -1742,14 +1741,14 @@ export function PluginConnectModal({
                                       : '粘贴页面返回的授权码…'
                                   }
                                   aria-label={isEn ? 'Authorization code' : '授权码'}
-                                  className="flex-1 min-w-0 h-9 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 font-mono text-[12px] text-[var(--ink)]"
+                                  className="flex-1 min-w-0 h-9 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-3 font-mono text-[12px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
                                 />
                                 <button
                                   type="submit"
                                   disabled={
                                     !authCodeDraft.trim() || busyAction !== null
                                   }
-                                  className="min-h-[36px] px-3.5 rounded-lg bg-[var(--accent)] text-white text-[12px] font-semibold cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                                  className="min-h-[36px] px-3.5 rounded-[6px] bg-[#111318] hover:bg-[#232730] text-[#FFFFFF] text-[12px] font-semibold cursor-pointer disabled:opacity-45 whitespace-nowrap transition-colors"
                                 >
                                   {isEn ? 'Verify Code' : '确认授权码'}
                                 </button>
@@ -1773,7 +1772,7 @@ export function PluginConnectModal({
                             <div className="flex items-center justify-between gap-2 mb-1">
                               <label
                                 htmlFor={`host-key-input-${activeHost.id}`}
-                                className="text-[12px] font-medium text-[var(--ink-secondary)]"
+                                className="text-[12px] font-medium text-[#232730]"
                               >
                                 {activeHost.apiKeyLabel}
                               </label>
@@ -1782,7 +1781,7 @@ export function PluginConnectModal({
                                   href={activeHost.apiKeyPortalUrl}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  className="text-[11.5px] text-[var(--accent)] hover:underline inline-flex items-center gap-1 whitespace-nowrap"
+                                  className="text-[11.5px] text-[#1A4BE0] hover:underline inline-flex items-center gap-1 whitespace-nowrap"
                                 >
                                   <span>
                                     {isEn ? 'Get API Key' : '前往登录获取密钥'}
@@ -1803,14 +1802,14 @@ export function PluginConnectModal({
                                 setHostApiKeyDraft(e.target.value)
                               }
                               placeholder={activeHost.apiKeyPlaceholder}
-                              className="w-full h-9 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-3 text-[12.5px] text-[var(--ink)]"
+                              className="w-full h-9 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-3 text-[12.5px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
                             />
                           </div>
 
                           <div>
                             <label
                               htmlFor={`host-model-input-${activeHost.id}`}
-                              className="block text-[12px] font-medium text-[var(--ink-secondary)] mb-1"
+                              className="block text-[12px] font-medium text-[#232730] mb-1"
                             >
                               {isEn ? 'Default Model' : '默认模型'}
                             </label>
@@ -1821,7 +1820,7 @@ export function PluginConnectModal({
                                 onChange={(e) =>
                                   setHostModelDraft(e.target.value)
                                 }
-                                className="w-full h-9 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-2.5 font-mono text-[12px] text-[var(--ink)]"
+                                className="w-full h-9 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2.5 font-mono text-[12px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
                               >
                                 <option value="deepseek-chat">
                                   deepseek-chat (V3)
@@ -1838,7 +1837,7 @@ export function PluginConnectModal({
                                 onChange={(e) =>
                                   setHostModelDraft(e.target.value)
                                 }
-                                className="w-full h-9 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-2.5 font-mono text-[12px] text-[var(--ink)]"
+                                className="w-full h-9 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2.5 font-mono text-[12px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
                               />
                             )}
                           </div>
@@ -1849,7 +1848,7 @@ export function PluginConnectModal({
                             type="submit"
                             data-testid={`host-key-submit-${activeHost.id}`}
                             disabled={busyAction !== null}
-                            className="min-h-[36px] px-4 rounded-xl bg-[var(--accent)] hover:opacity-90 disabled:opacity-45 text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                            className="min-h-[36px] px-4 rounded-[6px] bg-[#111318] hover:bg-[#232730] disabled:opacity-45 text-[#FFFFFF] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
                           >
                             {busyAction === `key-login-${activeHost.id}` ? (
                               <Loader2
@@ -1878,12 +1877,12 @@ export function PluginConnectModal({
               {isFallbackVisible && !activeHost.ready && (
                 <div
                   data-testid={`terminal-fallback-${activeHost.id}`}
-                  className="pt-3 border-t border-[var(--border)] space-y-2"
+                  className="pt-3 border-t border-[#E8EAEE] space-y-2"
                 >
                   <div className="flex items-center justify-between gap-2 text-[12px]">
-                    <span className="inline-flex items-center gap-1.5 font-medium text-[var(--ink-secondary)]">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-[#232730]">
                       <Terminal
-                        className="w-3.5 h-3.5 text-[var(--ink-muted)]"
+                        className="w-3.5 h-3.5 text-[#5A606D]"
                         aria-hidden="true"
                       />
                       <span>
@@ -1900,7 +1899,7 @@ export function PluginConnectModal({
                           activeHost.fallbackInstallCommand,
                         )
                       }
-                      className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--accent)] hover:underline cursor-pointer whitespace-nowrap"
+                      className="inline-flex items-center gap-1 text-[12px] font-medium text-[#1A4BE0] hover:underline cursor-pointer whitespace-nowrap"
                     >
                       {copiedKey === `fallback-${activeHost.id}` ? (
                         <>
@@ -1916,7 +1915,7 @@ export function PluginConnectModal({
                     </button>
                   </div>
 
-                  <pre className="rounded-xl bg-[var(--subtle)] border border-[var(--border)] px-3 py-2 text-[11.5px] font-mono text-[var(--ink)] overflow-x-auto fn-scroll">
+                  <pre className="rounded-[8px] bg-[#F4F5F7] border border-[#E8EAEE] px-3 py-2 text-[11.5px] font-mono text-[#111318] overflow-x-auto fn-scroll">
                     {activeHost.fallbackInstallCommand}
                   </pre>
 
@@ -1924,7 +1923,7 @@ export function PluginConnectModal({
                     <button
                       type="button"
                       onClick={() => void handleRecheckHost(true)}
-                      className="text-[12px] font-medium text-[var(--accent)] hover:underline cursor-pointer"
+                      className="text-[12px] font-medium text-[#1A4BE0] hover:underline cursor-pointer"
                     >
                       {isEn
                         ? 'Installed in terminal — Recheck status →'
@@ -1942,17 +1941,17 @@ export function PluginConnectModal({
           <form
             onSubmit={(e) => void handleSaveDirectModel(e)}
             data-testid="direct-model-api-panel"
-            className="space-y-4 pt-1 border-t border-[var(--border)]"
+            className="space-y-4 pt-1 border-t border-[#E8EAEE]"
           >
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-              <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[var(--subtle)] border border-[var(--border)]">
+              <div className="inline-flex items-center gap-1 p-1 rounded-[8px] bg-[#F4F5F7] border border-[#E8EAEE]">
                 <button
                   type="button"
                   onClick={() => handleSwitchDirectProvider('gemini_api')}
-                  className={`min-h-[30px] px-3 rounded-lg text-[12px] cursor-pointer whitespace-nowrap ${
+                  className={`min-h-[30px] px-3 rounded-[6px] text-[12px] cursor-pointer whitespace-nowrap transition-colors ${
                     apiProvider === 'gemini_api'
-                      ? 'bg-[var(--surface-solid)] text-[var(--ink)] font-semibold shadow-xs'
-                      : 'text-[var(--ink-muted)] font-medium'
+                      ? 'bg-[#FFFFFF] text-[#111318] font-semibold shadow-xs'
+                      : 'text-[#5A606D] hover:text-[#111318] font-medium'
                   }`}
                 >
                   Google Gemini
@@ -1962,10 +1961,10 @@ export function PluginConnectModal({
                   onClick={() =>
                     handleSwitchDirectProvider('openai_compatible')
                   }
-                  className={`min-h-[30px] px-3 rounded-lg text-[12px] cursor-pointer whitespace-nowrap ${
+                  className={`min-h-[30px] px-3 rounded-[6px] text-[12px] cursor-pointer whitespace-nowrap transition-colors ${
                     apiProvider === 'openai_compatible'
-                      ? 'bg-[var(--surface-solid)] text-[var(--ink)] font-semibold shadow-xs'
-                      : 'text-[var(--ink-muted)] font-medium'
+                      ? 'bg-[#FFFFFF] text-[#111318] font-semibold shadow-xs'
+                      : 'text-[#5A606D] hover:text-[#111318] font-medium'
                   }`}
                 >
                   {isEn ? 'OpenAI-Compatible' : 'OpenAI 兼容接口'}
@@ -1985,7 +1984,7 @@ export function PluginConnectModal({
                 <div className="sm:col-span-2">
                   <label
                     htmlFor="direct-api-baseurl"
-                    className="block text-[12px] font-medium text-[var(--ink-secondary)] mb-1"
+                    className="block text-[12px] font-medium text-[#232730] mb-1"
                   >
                     {isEn ? 'Endpoint Base URL' : '接口地址 (Base URL)'}
                   </label>
@@ -1995,17 +1994,17 @@ export function PluginConnectModal({
                     value={directBaseUrl}
                     onChange={(e) => setDirectBaseUrl(e.target.value)}
                     placeholder="https://api.openai.com/v1"
-                    className="w-full h-9 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-3 font-mono text-[12px] text-[var(--ink)]"
+                    className="w-full h-9 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-3 font-mono text-[12px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
                   />
                 </div>
               )}
 
               {apiProvider === 'gemini_api' && builtInGeminiAvailable ? (
                 <div className="flex flex-col justify-center">
-                  <span className="block text-[12px] font-medium text-[var(--ink-secondary)] mb-1">
+                  <span className="block text-[12px] font-medium text-[#232730] mb-1">
                     {isEn ? 'Credentials' : '鉴权状态'}
                   </span>
-                  <div className="h-9 rounded-xl border border-[var(--border)] bg-[var(--subtle)] px-3 flex items-center gap-1.5 text-[12px] text-[#16A34A] font-medium">
+                  <div className="h-9 rounded-[6px] border border-[#BBF7D0] bg-[#ECFDF3] px-3 flex items-center gap-1.5 text-[12px] text-[#16A34A] font-medium">
                     <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span className="truncate">
                       {isEn
@@ -2018,7 +2017,7 @@ export function PluginConnectModal({
                 <div>
                   <label
                     htmlFor="direct-api-key"
-                    className="block text-[12px] font-medium text-[var(--ink-secondary)] mb-1"
+                    className="block text-[12px] font-medium text-[#232730] mb-1"
                   >
                     API Key
                   </label>
@@ -2030,7 +2029,7 @@ export function PluginConnectModal({
                     placeholder={
                       apiProvider === 'gemini_api' ? 'AIzaSy...' : 'sk-...'
                     }
-                    className="w-full h-9 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-3 text-[12.5px] text-[var(--ink)]"
+                    className="w-full h-9 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-3 text-[12.5px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
                   />
                 </div>
               )}
@@ -2038,7 +2037,7 @@ export function PluginConnectModal({
               <div>
                 <label
                   htmlFor="direct-model-id"
-                  className="block text-[12px] font-medium text-[var(--ink-secondary)] mb-1"
+                  className="block text-[12px] font-medium text-[#232730] mb-1"
                 >
                   {isEn ? 'Conversation Model' : '交互对话模型'}
                 </label>
@@ -2052,12 +2051,12 @@ export function PluginConnectModal({
                       ? 'gemini-4-hydrogen'
                       : 'qwen2.5-27b-instruct / deepseek-chat / gpt-4o'
                   }
-                  className="w-full h-9 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-3 font-mono text-[12px] text-[var(--ink)]"
+                  className="w-full h-9 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-3 font-mono text-[12px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
                 />
               </div>
             </div>
 
-            <p className="text-[11.5px] text-[var(--ink-muted)] leading-relaxed">
+            <p className="text-[11.5px] text-[#5A606D] leading-relaxed">
               {isEn
                 ? 'Only this conversation model needs to be set. PDF/multimodal slicing, vector search, and stage skills are automatically routed by the backend.'
                 : '只需填写此对话模型；PDF 图文公式切片、向量检索及各阶段 Skill 均由后端自动匹配调度。'}
@@ -2068,7 +2067,7 @@ export function PluginConnectModal({
                 type="button"
                 disabled={busyAction !== null}
                 onClick={() => void handleTestDirectModel()}
-                className="lg-btn min-h-[36px] px-3.5 rounded-xl text-[12.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                className="min-h-[36px] px-3.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12.5px] font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap transition-colors"
               >
                 {busyAction === 'test-direct-api' && (
                   <Loader2
@@ -2083,7 +2082,7 @@ export function PluginConnectModal({
                 type="submit"
                 data-testid="save-direct-model-btn"
                 disabled={busyAction !== null}
-                className="min-h-[36px] px-4 rounded-xl bg-[var(--accent)] hover:opacity-90 disabled:opacity-45 text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                className="min-h-[36px] px-4 rounded-[6px] bg-[#111318] hover:bg-[#232730] disabled:opacity-45 text-[#FFFFFF] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
               >
                 {busyAction === 'save-direct-api' ? (
                   <Loader2
@@ -2091,7 +2090,7 @@ export function PluginConnectModal({
                     aria-hidden="true"
                   />
                 ) : (
-                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                  <Check className="w-3.5 h-3.5" aria-hidden="true" />
                 )}
                 <span>{isEn ? 'Save Model Settings' : '保存模型设置'}</span>
               </button>
@@ -2101,7 +2100,7 @@ export function PluginConnectModal({
               <p
                 role="status"
                 className={`text-[12px] ${
-                  directTestRes.ok ? 'text-[#16A34A]' : 'text-[#DC2626]'
+                  directTestRes.ok ? 'text-[#16A34A]' : 'text-[#A63446]'
                 }`}
               >
                 {directTestRes.ok
@@ -2123,19 +2122,19 @@ export function PluginConnectModal({
               ? 'Layer 2: Stage-Aware Skill Dispatch'
               : '第二层：Skill 阶段自动调度层'
           }
-          className="space-y-3 pt-4 border-t border-[var(--border)]"
+          className="space-y-3 pt-4 border-t border-[#E8EAEE]"
         >
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[13.5px] font-semibold text-[var(--ink)]">
+              <span className="text-[13.5px] font-semibold text-[#111318]">
                 {isEn
                   ? '02. Stage Skill Dispatch Layer'
                   : '02. Skill 内容自动调度层'}
               </span>
-              <span className="text-[var(--ink-muted)]" aria-hidden="true">
+              <span className="text-[#5A606D]" aria-hidden="true">
                 ·
               </span>
-              <span className="text-[12px] text-[var(--ink-muted)]">
+              <span className="text-[12px] text-[#5A606D]">
                 {isEn
                   ? 'Auto-recognized by backend · Zero manual setup'
                   : '后端按阶段与意图自动识别 · 无需手动配置'}
@@ -2143,7 +2142,7 @@ export function PluginConnectModal({
             </div>
           </div>
 
-          <div className="divide-y divide-[var(--border)] border-y border-[var(--border)] text-[12px]">
+          <div className="divide-y divide-[#E8EAEE] border-y border-[#E8EAEE] text-[12px]">
             {(
               [
                 {
@@ -2193,32 +2192,32 @@ export function PluginConnectModal({
                   className="py-2.5 flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 sm:gap-4"
                 >
                   <div className="flex items-center gap-2 shrink-0">
-                    <span className="font-mono tabular-nums text-[11.5px] text-[var(--ink-muted)]">
+                    <span className="font-mono tabular-nums text-[11.5px] text-[#5A606D]">
                       {row.step}
                     </span>
                     <span
                       className={`font-medium whitespace-nowrap ${
-                        isCurrent ? 'text-[var(--accent)]' : 'text-[var(--ink)]'
+                        isCurrent ? 'text-[#1A4BE0]' : 'text-[#111318]'
                       }`}
                     >
                       {isEn ? row.enName : row.zhName}
                     </span>
                     {isCurrent && (
                       <>
-                        <span className="text-[var(--ink-muted)]" aria-hidden="true">
+                        <span className="text-[#5A606D]" aria-hidden="true">
                           ·
                         </span>
-                        <span className="text-[11px] text-[var(--accent)] whitespace-nowrap">
+                        <span className="text-[11px] text-[#1A4BE0] whitespace-nowrap">
                           {isEn ? 'Current stage' : '当前阶段'}
                         </span>
                       </>
                     )}
                   </div>
                   <div className="min-w-0 sm:text-right space-y-0.5">
-                    <p className="text-[var(--ink-secondary)] leading-snug">
+                    <p className="text-[#232730] leading-snug">
                       {isEn ? row.enTask : row.zhTask}
                     </p>
-                    <p className="font-mono text-[11px] text-[var(--ink-muted)] truncate">
+                    <p className="font-mono text-[11px] text-[#5A606D] truncate">
                       {row.skills}
                     </p>
                   </div>
@@ -2232,12 +2231,12 @@ export function PluginConnectModal({
         {bannerMessage && (
           <div
             role="status"
-            className={`rounded-xl px-3.5 py-2.5 text-[12px] flex items-start gap-2 ${
+            className={`rounded-[8px] border px-3.5 py-2.5 text-[12px] flex items-start gap-2 ${
               bannerMessage.tone === 'success'
-                ? 'bg-[#16A34A]/10 text-[#15803D] dark:text-[#30D158]'
+                ? 'border-[#BBF7D0] bg-[#ECFDF3] text-[#16A34A]'
                 : bannerMessage.tone === 'warning'
-                  ? 'bg-[#D97706]/12 text-[#B45309] dark:text-[#FBBF24]'
-                  : 'bg-[var(--subtle)] text-[var(--ink-secondary)]'
+                  ? 'border-[#E8EAEE] bg-[#F4F5F7] text-[#C27803]'
+                  : 'border-[#E8EAEE] bg-[#F4F5F7] text-[#232730]'
             }`}
           >
             {bannerMessage.tone === 'success' ? (
@@ -2256,7 +2255,7 @@ export function PluginConnectModal({
         )}
 
         {/* Quiet Single-Line Service Metadata (Zero-Pill Discipline) */}
-        <div className="pt-3 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[var(--ink-muted)]">
+        <div className="pt-3 border-t border-[#E8EAEE] flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[#5A606D]">
           {isCloudAiStudio && !hostsData?.ppStructureConfigured ? (
             <>
               <span>

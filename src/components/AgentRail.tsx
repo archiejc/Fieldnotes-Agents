@@ -15,11 +15,7 @@ import {
   PanelRightOpen,
   Pause,
   Play,
-  Plus,
   ShieldCheck,
-  SlidersHorizontal,
-  Sparkles,
-  Terminal,
 } from 'lucide-react';
 import type {
   AgentActionChip,
@@ -30,8 +26,6 @@ import type {
   StageId,
 } from '../domain/data';
 import type {
-  CliHarnessId,
-  CliHarnessProviderKind,
   ModelOnboardingStatus,
   TaskModelSlot,
 } from '../domain/apiTypes';
@@ -39,24 +33,12 @@ import type { DerivedKnowledgeGraph } from '../domain/workspace';
 import {
   downloadArtifactMarkdown,
   getArtifactMarkdownUrl,
-  upsertModelProvider,
 } from '../api/client';
 import {
-  SIDEKICK_CLI_ORDER,
-  getCliHarnessCompactLabel,
-  getCliHarnessDisplayName,
-  isSupportedSidekickCliId,
+  getStagesForLocale,
   useLocale,
 } from '../domain/i18n';
 import { SidekickModelSetupCard } from './SidekickModelSetupCard';
-
-const HARNESS_TO_PROVIDER_KIND: Record<CliHarnessId, CliHarnessProviderKind> = {
-  codex: 'codex_cli',
-  agy: 'antigravity_acp',
-  pi: 'pi_cli',
-  claude: 'claude_cli',
-  dsh: 'dsh_cli',
-};
 
 export interface AgentWorkingState {
   prompt: string;
@@ -112,12 +94,7 @@ const STAGE_PROMPTS: Record<
       prompt: '聚焦工单 #WO-612 报修与熄灯矛盾相关切片',
     },
     { label: '仅看视频', prompt: '仅保留视频模态切片' },
-    {
-      label: '导入 R-04 照片',
-      prompt: '将 R-04 继电箱巡检照片加入本次调查',
-    },
     { label: '恢复全部切片', prompt: '恢复全部切片' },
-    { label: '模型设置', prompt: '配置模型' },
   ],
   ontology: [
     {
@@ -129,14 +106,9 @@ const STAGE_PROMPTS: Record<
       prompt: '切换到运维故障链透镜',
     },
     {
-      label: '新增社区信任维度',
-      prompt: '补充关注社区信任维度的新分析视角',
-    },
-    {
       label: '对比透镜',
       prompt: '对比安全与感知与运维故障链两套研究透镜',
     },
-    { label: '模型设置', prompt: '配置模型' },
   ],
   studio: [
     {
@@ -148,18 +120,9 @@ const STAGE_PROMPTS: Record<
       prompt: '基于当前知识图谱起草一份研究框架',
     },
     {
-      label: '生成时间线',
-      prompt: '基于当前知识图谱生成事件时间线',
-    },
-    {
-      label: '导入 R-04 照片',
-      prompt: '将 R-04 继电箱巡检照片纳入图谱',
-    },
-    {
       label: '检查证据缺口',
       prompt: '当前图谱还缺少哪些关键证据？',
     },
-    { label: '模型设置', prompt: '配置模型' },
   ],
   synthesis: [
     {
@@ -171,14 +134,9 @@ const STAGE_PROMPTS: Record<
       prompt: '审计当前综合报告每段论点是否具备充分的 [SLC-*] 证据切片支撑',
     },
     {
-      label: '生成时间线版本',
-      prompt: '基于当前知识图谱生成按时间顺序排列的事件时间线报告',
-    },
-    {
       label: '检查证据缺口',
       prompt: '当前综合报告还存在哪些未闭环的证据缺口？',
     },
-    { label: '模型设置', prompt: '配置模型' },
   ],
 };
 
@@ -195,12 +153,7 @@ const CUSTOM_PROJECT_STAGE_PROMPTS: Record<
       label: '对比文献观点',
       prompt: '对比当前各份资料的核心方法、实验指标与潜在张力',
     },
-    {
-      label: '仅看表格与指标',
-      prompt: '仅筛选包含表格与量化指标的切片',
-    },
     { label: '恢复全部切片', prompt: '恢复全部切片' },
-    { label: '模型设置', prompt: '配置模型' },
   ],
   ontology: [
     {
@@ -215,7 +168,6 @@ const CUSTOM_PROJECT_STAGE_PROMPTS: Record<
       label: '对比透镜',
       prompt: '对比当前已有研究透镜的分析侧重与取舍',
     },
-    { label: '模型设置', prompt: '配置模型' },
   ],
   studio: [
     {
@@ -227,14 +179,9 @@ const CUSTOM_PROJECT_STAGE_PROMPTS: Record<
       prompt: '在知识图谱中高亮核心张力与待查假设',
     },
     {
-      label: '起草研究框架',
-      prompt: '基于当前知识图谱起草一份研究框架',
-    },
-    {
       label: '检查证据缺口',
       prompt: '当前图谱还缺少哪些关键证据？',
     },
-    { label: '模型设置', prompt: '配置模型' },
   ],
   synthesis: [
     {
@@ -246,14 +193,9 @@ const CUSTOM_PROJECT_STAGE_PROMPTS: Record<
       prompt: '审计当前综合报告每段论点是否具备充分的 [SLC-*] 证据切片支撑',
     },
     {
-      label: '生成时间线版本',
-      prompt: '基于当前知识图谱生成按时间顺序排列的事件时间线报告',
-    },
-    {
       label: '检查证据缺口',
       prompt: '当前综合报告还存在哪些未闭环的证据缺口？',
     },
-    { label: '模型设置', prompt: '配置模型' },
   ],
 };
 
@@ -264,29 +206,17 @@ const STAGE_PLACEHOLDER: Record<StageId, string> = {
   synthesis: '定向精修报告章节、核查 [SLC-*] 引用溯源，或改写研究框架…',
 };
 
-const STAGE_COMPACT_HINT: Record<StageId, string> = {
-  sources: '向 Sidekick 提问…',
-  ontology: '向 Sidekick 提问…',
-  studio: '向 Sidekick 提问…',
-  synthesis: '向 Sidekick 提问…',
-};
-
 const STAGE_PROMPTS_EN: Record<
   StageId,
   ReadonlyArray<{ label: string; prompt: string }>
 > = {
   sources: [
     {
-      label: 'Focus #WO-612 Contradiction',
+      label: 'Focus #WO-612',
       prompt: 'Focus slices on the Work Order #WO-612 repair vs. blackout contradiction',
     },
     { label: 'Video Only', prompt: 'Keep video modality slices only' },
-    {
-      label: 'Add R-04 Photo',
-      prompt: 'Ingest the R-04 Relay Cabinet inspection photo into this study',
-    },
-    { label: 'Reset All Slices', prompt: 'Reset all slice filters' },
-    { label: 'Model Setup', prompt: 'Configure models' },
+    { label: 'Reset Slices', prompt: 'Reset all slice filters' },
   ],
   ontology: [
     {
@@ -298,14 +228,9 @@ const STAGE_PROMPTS_EN: Record<
       prompt: 'Switch to the Ops & Fault Chain lens',
     },
     {
-      label: 'Add Community Trust',
-      prompt: 'Add a community trust entity dimension to the ontology',
-    },
-    {
       label: 'Compare Lenses',
       prompt: 'Compare the Safety & Perception and Ops & Fault Chain lenses',
     },
-    { label: 'Model Setup', prompt: 'Configure models' },
   ],
   studio: [
     {
@@ -313,26 +238,17 @@ const STAGE_PROMPTS_EN: Record<
       prompt: 'Highlight core tensions and hypotheses in the knowledge graph',
     },
     {
-      label: 'Draft Research Brief',
+      label: 'Draft Brief',
       prompt: 'Draft a research framework brief from the knowledge graph',
-    },
-    {
-      label: 'Generate Timeline',
-      prompt: 'Generate a chronological timeline from the knowledge graph',
-    },
-    {
-      label: 'Add R-04 Photo',
-      prompt: 'Ingest the R-04 Relay Cabinet inspection photo into the graph',
     },
     {
       label: 'Check Evidence Gaps',
       prompt: 'What key evidence gaps remain in the current graph?',
     },
-    { label: 'Model Setup', prompt: 'Configure models' },
   ],
   synthesis: [
     {
-      label: 'Refine Core Findings',
+      label: 'Refine Findings',
       prompt: 'Refine the core findings section with explicit graph tension and slice citations',
     },
     {
@@ -340,14 +256,9 @@ const STAGE_PROMPTS_EN: Record<
       prompt: 'Audit every claim in the synthesis report for [SLC-*] evidence slice provenance',
     },
     {
-      label: 'Generate Timeline',
-      prompt: 'Generate a chronological synthesis timeline version from the graph',
-    },
-    {
       label: 'Check Evidence Gaps',
       prompt: 'What unclosed evidence gaps remain in the synthesis report?',
     },
-    { label: 'Model Setup', prompt: 'Configure models' },
   ],
 };
 
@@ -364,16 +275,11 @@ const CUSTOM_PROJECT_STAGE_PROMPTS_EN: Record<
       label: 'Compare Sources',
       prompt: 'Compare methods, metrics, and tensions across uploaded sources',
     },
-    {
-      label: 'Tables & Metrics Only',
-      prompt: 'Filter slices containing tables and quantitative metrics',
-    },
-    { label: 'Reset All Slices', prompt: 'Reset all slice filters' },
-    { label: 'Model Setup', prompt: 'Configure models' },
+    { label: 'Reset Slices', prompt: 'Reset all slice filters' },
   ],
   ontology: [
     {
-      label: 'Discuss Ontology Schema',
+      label: 'Discuss Schema',
       prompt: 'Discuss entity and relation schema design for the focused slices',
     },
     {
@@ -384,7 +290,6 @@ const CUSTOM_PROJECT_STAGE_PROMPTS_EN: Record<
       label: 'Compare Lenses',
       prompt: 'Compare trade-offs across the available analytical lenses',
     },
-    { label: 'Model Setup', prompt: 'Configure models' },
   ],
   studio: [
     {
@@ -396,18 +301,13 @@ const CUSTOM_PROJECT_STAGE_PROMPTS_EN: Record<
       prompt: 'Highlight core tensions and hypotheses in the knowledge graph',
     },
     {
-      label: 'Draft Research Brief',
-      prompt: 'Draft a research framework brief from the knowledge graph',
-    },
-    {
       label: 'Check Evidence Gaps',
       prompt: 'What key evidence gaps remain in the current graph?',
     },
-    { label: 'Model Setup', prompt: 'Configure models' },
   ],
   synthesis: [
     {
-      label: 'Refine Core Findings',
+      label: 'Refine Findings',
       prompt: 'Refine the core findings section with explicit graph tension and slice citations',
     },
     {
@@ -415,14 +315,9 @@ const CUSTOM_PROJECT_STAGE_PROMPTS_EN: Record<
       prompt: 'Audit every claim in the synthesis report for [SLC-*] evidence slice provenance',
     },
     {
-      label: 'Generate Timeline',
-      prompt: 'Generate a chronological synthesis timeline version from the graph',
-    },
-    {
       label: 'Check Evidence Gaps',
       prompt: 'What unclosed evidence gaps remain in the synthesis report?',
     },
-    { label: 'Model Setup', prompt: 'Configure models' },
   ],
 };
 
@@ -433,12 +328,106 @@ const STAGE_PLACEHOLDER_EN: Record<StageId, string> = {
   synthesis: 'Refine report sections, audit [SLC-*] citations, or rewrite the synthesis…',
 };
 
-const STAGE_COMPACT_HINT_EN: Record<StageId, string> = {
-  sources: 'Ask Sidekick…',
-  ontology: 'Ask Sidekick…',
-  studio: 'Ask Sidekick…',
-  synthesis: 'Ask Sidekick…',
+const STAGE_NEXT_STEPS_ZH: Record<
+  StageId,
+  ReadonlyArray<{ label: string; prompt: string }>
+> = {
+  sources: [
+    {
+      label: '导入 R-04 继电箱巡检照片补齐硬件线索',
+      prompt: '将 R-04 继电箱巡检照片加入本次调查',
+    },
+    {
+      label: '对照聚焦切片归纳 02 本体研究透镜',
+      prompt: '从聚焦切片归纳研究透镜',
+    },
+  ],
+  ontology: [
+    {
+      label: '补充社区信任维度以完善治理视角',
+      prompt: '补充关注社区信任维度的新分析视角',
+    },
+    {
+      label: '进入 03 知识图谱审查跨源实体关系',
+      prompt: '在知识图谱中高亮核心张力与待查假设',
+    },
+  ],
+  studio: [
+    {
+      label: '核查工单 #WO-612 结单与现场实测张力',
+      prompt: '在知识图谱中高亮核心张力与待查假设',
+    },
+    {
+      label: '生成按时间顺序排列的事件时间线简报',
+      prompt: '基于当前知识图谱生成事件时间线',
+    },
+  ],
+  synthesis: [
+    {
+      label: '核验每段论点的 [SLC-*] 原始切片溯源',
+      prompt: '审计当前综合报告每段论点是否具备充分的 [SLC-*] 证据切片支撑',
+    },
+    {
+      label: '生成时间线版本对照验证因果链条',
+      prompt: '基于当前知识图谱生成按时间顺序排列的事件时间线报告',
+    },
+  ],
 };
+
+const STAGE_NEXT_STEPS_EN: Record<
+  StageId,
+  ReadonlyArray<{ label: string; prompt: string }>
+> = {
+  sources: [
+    {
+      label: 'Ingest R-04 relay cabinet photo to cover hardware gaps',
+      prompt: 'Ingest the R-04 Relay Cabinet inspection photo into this study',
+    },
+    {
+      label: 'Induce Stage 02 analytical lenses from focused slices',
+      prompt: 'Induce analytical lenses from focused slices',
+    },
+  ],
+  ontology: [
+    {
+      label: 'Add a community trust entity dimension to the schema',
+      prompt: 'Add a community trust entity dimension to the ontology',
+    },
+    {
+      label: 'Inspect cross-source tensions in Stage 03 Knowledge Graph',
+      prompt: 'Highlight core tensions and hypotheses in the knowledge graph',
+    },
+  ],
+  studio: [
+    {
+      label: 'Audit #WO-612 closure vs. field blackout tensions',
+      prompt: 'Highlight core tensions and hypotheses in the knowledge graph',
+    },
+    {
+      label: 'Generate a chronological evidence timeline brief',
+      prompt: 'Generate a chronological timeline from the knowledge graph',
+    },
+  ],
+  synthesis: [
+    {
+      label: 'Audit [SLC-*] provenance citations across all sections',
+      prompt: 'Audit every claim in the synthesis report for [SLC-*] evidence slice provenance',
+    },
+    {
+      label: 'Generate a chronological timeline synthesis version',
+      prompt: 'Generate a chronological synthesis timeline version from the graph',
+    },
+  ],
+};
+
+function isSuppressedSparkleAction(act: AgentActionChip): boolean {
+  if (act.actionType === 'open_model_setup') return true;
+  const label = (act.label ?? '').trim();
+  if (!label) return true;
+  if (/✨/.test(label)) return true;
+  if (/^draft\s+(contradictions|design)\s+(memo|brief)$/i.test(label)) return true;
+  return false;
+}
 
 export const MATRIX_CALM_HEX = '#5282D1';
 export const MATRIX_CREST_HEX = '#1871FF';
@@ -706,7 +695,7 @@ function SidekickThinkingWaveCard({
       aria-live="polite"
       data-testid="sidekick-working-card"
       style={{ width: '242px', maxWidth: '78%', height: '46px' }}
-      className="self-start shrink-0 box-border rounded-[8px] border border-[rgba(29,37,48,0.10)] bg-[#FDFDFD] shadow-none overflow-hidden flex flex-col"
+      className="self-start shrink-0 box-border rounded-[8px] border border-[#E8EAEE] bg-[#FDFDFD] shadow-none overflow-hidden flex flex-col"
     >
       {workingState.activeSkill && (
         <span className="sr-only">{workingState.activeSkill}</span>
@@ -717,10 +706,10 @@ function SidekickThinkingWaveCard({
         className="w-full h-[26px] bg-[#FDFDFD] flex items-center justify-between gap-1.5 shrink-0"
       >
         <div className="flex items-center gap-1 min-w-0 flex-1">
-          <span className="text-[11.5px] font-semibold text-[#1D2530] truncate">
+          <span className="text-[11.5px] font-semibold text-[#111318] truncate">
             {statusTitle}
           </span>
-          <span className="text-[10.5px] text-[#525A66] shrink-0 max-w-[82px] truncate">
+          <span className="text-[10.5px] text-[#5A606D] shrink-0 max-w-[82px] truncate">
             · {engineCompactLabel}
           </span>
         </div>
@@ -748,7 +737,7 @@ function SidekickThinkingWaveCard({
           }
           onClick={() => setPaused((p) => !p)}
           style={{ width: '16px', height: '16px' }}
-          className="w-[16px] h-[16px] rounded-full bg-[#F4F3EF] hover:bg-[#EFECE5] border border-[rgba(29,37,48,0.11)] text-[#4E5663] inline-flex items-center justify-center shrink-0 cursor-pointer p-0 transition-colors"
+          className="w-[16px] h-[16px] rounded-full bg-[#F4F5F7] hover:bg-[#EFEFF2] border border-[#E8EAEE] text-[#5A606D] inline-flex items-center justify-center shrink-0 cursor-pointer p-0 transition-colors"
         >
           {paused ? (
             <Play className="w-2 h-2" aria-hidden="true" />
@@ -1036,12 +1025,12 @@ function SidekickDeliverableCard({
   return (
     <div
       data-testid="sidekick-deliverable-card"
-      className="mt-2 rounded-[14px] border border-[rgba(29,37,48,0.11)] bg-[#FFFFFF] p-3.5 space-y-2.5 text-[#1D2530]"
+      className="mt-2 rounded-[8px] border border-[#E8EAEE] bg-[#FFFFFF] p-3 space-y-2.5 text-[#111318]"
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-[13px] font-semibold leading-snug text-[#1D2530]">
+            <h3 className="text-[13px] font-semibold leading-snug text-[#111318]">
               {activeArtifact.title}
             </h3>
 
@@ -1050,7 +1039,7 @@ function SidekickDeliverableCard({
                 role="group"
                 aria-label={isEn ? 'Deliverable versions' : '研究产物版本'}
                 data-testid="deliverable-version-switcher"
-                className="inline-flex items-center gap-0.5 p-0.5 rounded-full lg-track"
+                className="inline-flex items-center gap-0.5 p-0.5 rounded-[6px] bg-[#F4F5F7] border border-[#E8EAEE]"
               >
                 {matchingVersions.map((ver, idx) => {
                   const vNum = ver.versionNo ?? idx + 1;
@@ -1062,10 +1051,10 @@ function SidekickDeliverableCard({
                       aria-pressed={active}
                       data-testid={`deliverable-version-v${vNum}`}
                       onClick={() => setSelectedVerIdx(idx)}
-                      className={`px-2 py-0.5 rounded-full font-mono text-[10.5px] cursor-pointer transition-all ${
+                      className={`px-2 py-0.5 rounded-[4px] font-mono text-[10.5px] cursor-pointer transition-all ${
                         active
-                          ? 'bg-[#1D2530] font-semibold text-[#FFFFFF]'
-                          : 'text-[#4E5663] hover:text-[#1D2530]'
+                          ? 'bg-[#111318] font-semibold text-[#FFFFFF]'
+                          : 'text-[#5A606D] hover:text-[#111318]'
                       }`}
                     >
                       v{vNum}
@@ -1074,13 +1063,13 @@ function SidekickDeliverableCard({
                 })}
               </div>
             ) : (
-              <span className="px-2 py-0.5 rounded-full bg-[#F6F5F1] font-mono text-[10.5px] font-medium text-[#525A66]">
+              <span className="px-2 py-0.5 rounded-[4px] bg-[#F4F5F7] font-mono text-[10.5px] font-medium text-[#5A606D]">
                 v{versionNo}
               </span>
             )}
           </div>
 
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#EAF4EE] text-[#1F6A4A] text-[11px] font-medium">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[#ECFDF3] text-[#16A34A] text-[11px] font-medium">
             <ShieldCheck className="w-3 h-3 shrink-0" aria-hidden="true" />
             <span>
               {isEn
@@ -1094,13 +1083,13 @@ function SidekickDeliverableCard({
           <button
             type="button"
             onClick={() => void handleCopy()}
-            className="lg-btn min-h-[26px] px-2.5 rounded-full text-[11px] font-medium text-[#1D2530] inline-flex items-center gap-1 cursor-pointer"
+            className="min-h-[26px] px-2 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[11px] font-medium text-[#232730] inline-flex items-center gap-1 cursor-pointer transition-colors"
           >
             {copied ? (
-              <Check className="w-3 h-3 text-[#1F6A4A]" aria-hidden="true" />
+              <Check className="w-3 h-3 text-[#16A34A]" aria-hidden="true" />
             ) : (
               <Copy
-                className="w-3 h-3 text-[#525A66]"
+                className="w-3 h-3 text-[#5A606D]"
                 aria-hidden="true"
               />
             )}
@@ -1130,7 +1119,7 @@ function SidekickDeliverableCard({
                   ? 'Download grounded Markdown'
                   : '下载带溯源的 Markdown'
               }
-              className="lg-btn min-h-[26px] px-2 rounded-full text-[11px] font-medium text-[#4E5663] hover:text-[#1D2530] inline-flex items-center gap-1 cursor-pointer"
+              className="min-h-[26px] px-2 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[11px] font-medium text-[#5A606D] hover:text-[#111318] inline-flex items-center gap-1 cursor-pointer transition-colors"
             >
               <Download className="w-3 h-3" aria-hidden="true" />
               <span>MD</span>
@@ -1142,7 +1131,7 @@ function SidekickDeliverableCard({
               onClick={() => void handleDownload()}
               aria-label={isEn ? 'Download Markdown' : '下载 Markdown'}
               title={isEn ? 'Download Markdown' : '下载 Markdown'}
-              className="lg-btn min-h-[26px] px-2 rounded-full text-[11px] font-medium text-[#4E5663] hover:text-[#1D2530] inline-flex items-center gap-1 cursor-pointer"
+              className="min-h-[26px] px-2 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[11px] font-medium text-[#5A606D] hover:text-[#111318] inline-flex items-center gap-1 cursor-pointer transition-colors"
             >
               <Download className="w-3 h-3" aria-hidden="true" />
               <span>MD</span>
@@ -1159,7 +1148,7 @@ function SidekickDeliverableCard({
                   ? 'Export full project JSON backup'
                   : '导出完整项目 JSON 备份'
               }
-              className="lg-btn min-h-[26px] px-2 rounded-full text-[11px] font-medium text-[#4E5663] hover:text-[#1D2530] inline-flex items-center gap-1 cursor-pointer"
+              className="min-h-[26px] px-2 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[11px] font-medium text-[#5A606D] hover:text-[#111318] inline-flex items-center gap-1 cursor-pointer transition-colors"
             >
               <FileJson className="w-3 h-3" aria-hidden="true" />
               <span>JSON</span>
@@ -1168,7 +1157,7 @@ function SidekickDeliverableCard({
         </div>
       </div>
 
-      <div className="divide-y divide-[rgba(29,37,48,0.08)] rounded-[12px] border border-[rgba(29,37,48,0.10)] bg-[#F8F7F4] overflow-hidden">
+      <div className="divide-y divide-[#F0F2F5] rounded-[8px] border border-[#E8EAEE] bg-[#FFFFFF] overflow-hidden">
         {activeArtifact.sections.map((sec, idx) => {
           const isExp = expandedIdx === idx;
           const isRewriting = rewriteIdx === idx;
@@ -1182,21 +1171,21 @@ function SidekickDeliverableCard({
                   className="flex-1 min-w-0 text-left flex items-start justify-between gap-2 cursor-pointer group"
                 >
                   <div className="min-w-0 space-y-0.5">
-                    <p className="text-[12px] font-semibold text-[#1D2530] group-hover:text-[#2C5877]">
+                    <p className="text-[12px] font-semibold text-[#111318] group-hover:text-[#1A4BE0]">
                       {sec.heading}
                     </p>
-                    <p className="text-[11.5px] text-[#525A66] leading-snug">
+                    <p className="text-[11.5px] text-[#5A606D] leading-snug">
                       {sec.takeaway}
                     </p>
                   </div>
                   {isExp ? (
                     <ChevronUp
-                      className="w-3.5 h-3.5 text-[#525A66] shrink-0 mt-0.5"
+                      className="w-3.5 h-3.5 text-[#5A606D] shrink-0 mt-0.5"
                       aria-hidden="true"
                     />
                   ) : (
                     <ChevronDown
-                      className="w-3.5 h-3.5 text-[#525A66] shrink-0 mt-0.5"
+                      className="w-3.5 h-3.5 text-[#5A606D] shrink-0 mt-0.5"
                       aria-hidden="true"
                     />
                   )}
@@ -1211,7 +1200,7 @@ function SidekickDeliverableCard({
                       setRewriteDraft('');
                     }}
                     title={isEn ? 'Rewrite this section inline' : '行内改写此章节'}
-                    className="lg-btn min-h-[22px] px-2 rounded-full text-[10.5px] font-medium text-[#4E5663] hover:text-[#1D2530] inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                    className="min-h-[22px] px-2 rounded-[5px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[10.5px] font-medium text-[#5A606D] hover:text-[#111318] inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
                   >
                     <Edit3 className="w-2.5 h-2.5" aria-hidden="true" />
                     <span>{isEn ? 'Rewrite' : '改写'}</span>
@@ -1221,7 +1210,7 @@ function SidekickDeliverableCard({
 
               <div className="fn-accordion" data-open={isExp ? 'true' : 'false'}>
                 <div className="fn-accordion-inner">
-                  <p className="pt-1.5 border-t border-[rgba(29,37,48,0.08)] text-[12px] leading-relaxed text-[#4E5663]">
+                  <p className="pt-1.5 border-t border-[#F0F2F5] text-[12px] leading-relaxed text-[#232730]">
                     {sec.body}
                   </p>
                 </div>
@@ -1246,12 +1235,12 @@ function SidekickDeliverableCard({
                         ? `Rewrite instruction for ${sec.heading}`
                         : `改写「${sec.heading}」的要求`
                     }
-                    className="flex-1 min-w-0 h-7 rounded-lg border border-[rgba(29,37,48,0.11)] bg-[#FFFFFF] px-2.5 text-[11.5px] text-[#1D2530]"
+                    className="flex-1 min-w-0 h-7 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2.5 text-[11.5px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
                   />
                   <button
                     type="submit"
                     disabled={!rewriteDraft.trim()}
-                    className="min-h-[28px] px-2.5 rounded-full bg-[#1D2530] hover:bg-[#2A3442] disabled:opacity-40 text-[#FFFFFF] text-[11px] font-semibold cursor-pointer transition-colors"
+                    className="min-h-[28px] px-2.5 rounded-[6px] bg-[#111318] hover:bg-[#232730] disabled:opacity-40 text-[#FFFFFF] text-[11px] font-semibold cursor-pointer transition-colors"
                   >
                     {isEn ? 'Apply' : '应用'}
                   </button>
@@ -1268,7 +1257,7 @@ function SidekickDeliverableCard({
                         key={eid}
                         type="button"
                         onClick={() => onTraceGraphItem(eid)}
-                        className="px-2 py-0.5 rounded-full bg-[#FFFFFF] border border-[rgba(29,37,48,0.11)] hover:border-[#2C5877] text-[11px] font-medium text-[#2C5877] cursor-pointer"
+                        className="px-2 py-0.5 rounded-[5px] bg-[#F4F5F7] border border-[#E8EAEE] hover:border-[#1A4BE0] text-[11px] font-medium text-[#1A4BE0] cursor-pointer transition-colors"
                       >
                         {edge.relationLabel}
                       </button>
@@ -1282,7 +1271,7 @@ function SidekickDeliverableCard({
                         key={nid}
                         type="button"
                         onClick={() => onTraceGraphItem(nid)}
-                        className="px-2 py-0.5 rounded-full bg-[#FFFFFF] border border-[rgba(29,37,48,0.11)] hover:border-[rgba(29,37,48,0.22)] text-[11px] font-medium text-[#1D2530] cursor-pointer"
+                        className="px-2 py-0.5 rounded-[5px] bg-[#FFFFFF] border border-[#E8EAEE] hover:border-[#CBD0DA] text-[11px] font-medium text-[#111318] cursor-pointer transition-colors"
                       >
                         {node.name}
                       </button>
@@ -1296,21 +1285,22 @@ function SidekickDeliverableCard({
       </div>
 
       {activeArtifact.evidenceGaps.length > 0 && (
-        <div className="pt-0.5 flex flex-wrap items-center gap-1.5">
-          <span className="lg-eyebrow">{isEn ? 'Next Steps' : '下一步'}</span>
+        <div className="pt-1 space-y-0.5">
+          <span className="block text-[11.5px] font-semibold text-[#5A606D] pb-1 border-b border-[#F0F2F5]">
+            {isEn ? 'Next Steps' : '下一步建议'}
+          </span>
           {activeArtifact.evidenceGaps.slice(0, 3).map((gap) => (
             <button
               key={gap.id}
               type="button"
               title={gap.detail}
               onClick={() => onTriggerGapAction(gap)}
-              className="lg-btn min-h-[24px] px-2.5 rounded-full text-[11px] font-medium text-[#1D2530] inline-flex items-center gap-1 cursor-pointer"
+              className="w-full text-left py-1.5 px-1 border-b border-[#F0F2F5] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#232730] hover:text-[#111318] flex items-center gap-1.5 cursor-pointer transition-colors"
             >
-              <Plus
-                className="w-2.5 h-2.5 text-[#2C5877]"
-                aria-hidden="true"
-              />
-              <span>{gap.label}</span>
+              <span aria-hidden="true" className="text-[#5A606D] shrink-0">
+                →
+              </span>
+              <span className="truncate">{gap.label}</span>
             </button>
           ))}
         </div>
@@ -1321,9 +1311,8 @@ function SidekickDeliverableCard({
 
 /**
  * Collapsible Fixed Right Sidekick Dock:
- * Occupies a clean right-hand Flex rail beside the main workspace (`flex-1 min-w-0`),
- * never floating over or occluding lists, tables, synthesis prose, or graph canvas.
- * Includes bottom Host CLI Harness hot-switching and stage-aware contextual quick actions.
+ * Seamless #FAFAFB Sheet & Biro rail beside the main workspace (`flex-1 min-w-0`),
+ * keeping all engine configuration in TopNav's unified Settings modal.
  */
 export function AgentRail({
   projectId,
@@ -1341,7 +1330,6 @@ export function AgentRail({
   setupRequiredSlot = null,
   prefillDraft = null,
   onOpenReportWorkbench,
-  onOpenModelSetup,
   onOpenPluginConnect,
   onCloseModelSetup,
   onModelStatusUpdated,
@@ -1356,8 +1344,7 @@ export function AgentRail({
   const { locale } = useLocale();
   const isEn = locale === 'en';
   const [draft, setDraft] = useState('');
-  const [switchingHarness, setSwitchingHarness] = useState<CliHarnessId | null>(null);
-  const [switchNotice, setSwitchNotice] = useState<string | null>(null);
+  const [contextExpanded, setContextExpanded] = useState(false);
   const dockRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -1456,113 +1443,39 @@ export function AgentRail({
     );
   };
 
-  const handleHotSwitchCliHarness = async (harnessId: CliHarnessId) => {
-    if (switchingHarness || workingState) return;
-    const displayName = getCliHarnessDisplayName(harnessId, locale);
-    const targetHarness = cliHarnesses.find((h) => h.id === harnessId);
-
-    // For Local Deploy, if endpoint isn't healthy yet, open setup card directly so user can configure & test
-    if (harnessId === 'pi' && !targetHarness?.ready && !modelStatus?.localDeploy?.healthy) {
-      onOpenModelSetup?.();
-      return;
-    }
-
-    setSwitchingHarness(harnessId);
-    setSwitchNotice(null);
-    try {
-      const providerKind = HARNESS_TO_PROVIDER_KIND[harnessId];
-      const existingProvider = modelStatus?.providers?.find(
-        (p) => p.kind === providerKind,
-      );
-      const localDefaultModel =
-        harnessId === 'pi'
-          ? (modelStatus?.localDeploy?.defaultModel ||
-            modelStatus?.localDeploy?.availableModels?.[0] ||
-            existingProvider?.defaultModel ||
-            'default')
-          : 'default';
-      const next = await upsertModelProvider({
-        ...(existingProvider?.id ? { id: existingProvider.id } : {}),
-        kind: providerKind,
-        label: displayName,
-        ...(harnessId === 'pi'
-          ? {
-              baseUrl:
-                existingProvider?.baseUrl ??
-                modelStatus?.localDeploy?.baseUrl ??
-                'http://127.0.0.1:8000/v1',
-              defaultModel: localDefaultModel,
-              timeoutSec: modelStatus?.localDeploy?.timeoutSec ?? 60,
-            }
-          : {}),
-        enabled: true,
-        bindSlots: {
-          fast_extract: localDefaultModel,
-          deep_reasoning: localDefaultModel,
-        },
-      });
-      onModelStatusUpdated?.(next);
-      setSwitchNotice(
-        isEn ? `Switched to ${displayName}` : `已切换至 ${displayName}`,
-      );
-    } catch {
-      onOpenModelSetup?.();
-    } finally {
-      setSwitchingHarness(null);
-    }
-  };
-
   const userTurnCount = messages.filter((m) => m.role === 'user').length;
-  const quickPrompts = isEn
-    ? isCase04Seed === false
-      ? CUSTOM_PROJECT_STAGE_PROMPTS_EN[stage]
-      : STAGE_PROMPTS_EN[stage]
-    : isCase04Seed === false
-      ? CUSTOM_PROJECT_STAGE_PROMPTS[stage]
-      : STAGE_PROMPTS[stage];
+  const quickPrompts = (
+    isEn
+      ? isCase04Seed === false
+        ? CUSTOM_PROJECT_STAGE_PROMPTS_EN[stage]
+        : STAGE_PROMPTS_EN[stage]
+      : isCase04Seed === false
+        ? CUSTOM_PROJECT_STAGE_PROMPTS[stage]
+        : STAGE_PROMPTS[stage]
+  ).slice(0, 3);
   const engineSummary = useMemo(
     () => formatActiveEngineSummary(modelStatus, locale),
     [modelStatus, locale],
   );
+  const stageMeta = getStagesForLocale(locale).find((s) => s.id === stage);
+  const headerStageLabel = stageMeta
+    ? `${stageMeta.step} ${stageMeta.label}`
+    : contextLabel;
 
-  const cliHarnesses = useMemo(() => {
-    const incomingById = new Map<string, NonNullable<ModelOnboardingStatus['cliHarnesses']>[number]>();
-    for (const item of modelStatus?.cliHarnesses ?? []) {
-      if (isSupportedSidekickCliId(item.id)) {
-        incomingById.set(item.id, item);
-      }
-    }
-    return SIDEKICK_CLI_ORDER.map((id) => {
-      const existing = incomingById.get(id);
-      const displayName = getCliHarnessDisplayName(id, locale);
-      if (existing) {
-        return {
-          ...existing,
-          displayName,
-        };
-      }
-      return {
-        id,
-        providerKind: HARNESS_TO_PROVIDER_KIND[id],
-        displayName,
-        binaryName: id === 'pi' ? 'local' : id,
-        binaryPath: null,
-        installed: false,
-        loggedIn: false,
-        ready: false,
-        authMode: 'none',
-        statusText: '',
-        loginHint: '',
-        eligibleSlots: ['fast_extract', 'deep_reasoning'] as const,
-      };
-    });
-  }, [modelStatus?.cliHarnesses, locale]);
-
-  const activeCliHarnessId =
-    modelStatus?.activeCliHarnessId &&
-    isSupportedSidekickCliId(modelStatus.activeCliHarnessId)
-      ? modelStatus.activeCliHarnessId
-      : null;
+  const hasMessageNextSteps = useMemo(
+    () =>
+      messages.some((m) => {
+        const validActions = (m.actions ?? []).filter(
+          (a) => !isSuppressedSparkleAction(a),
+        );
+        return validActions.length > 0 || Boolean(m.artifact?.evidenceGaps?.length);
+      }),
+    [messages],
+  );
+  const nextStepSuggestions = isEn
+    ? STAGE_NEXT_STEPS_EN[stage]
+    : STAGE_NEXT_STEPS_ZH[stage];
+  const visibleAnchors = contextExpanded ? graph.nodes : graph.nodes.slice(0, 4);
 
   return (
     <aside
@@ -1570,23 +1483,23 @@ export function AgentRail({
       data-testid="sidekick-right-dock"
       className={
         isExpanded
-          ? 'fixed inset-y-[56px] right-0 z-40 w-[min(360px,100vw)] lg:static lg:inset-auto lg:z-auto lg:w-[308px] xl:w-[368px] shrink-0 h-[calc(100dvh-56px)] lg:h-full flex flex-col'
+          ? 'fixed inset-y-[52px] right-0 z-40 w-[min(340px,100vw)] lg:static lg:inset-auto lg:z-auto lg:w-[300px] xl:w-[336px] shrink-0 h-[calc(100dvh-52px)] lg:h-full flex flex-col'
           : 'hidden lg:flex lg:w-[44px] shrink-0 h-full flex-col'
       }
     >
       <div
         ref={dockRef}
-        className="fn-dock-shell lg-dock w-full h-full flex flex-col bg-[#F8F7F4] border-l border-[rgba(29,37,48,0.11)] overflow-hidden"
+        className="fn-dock-shell lg-dock w-full h-full flex flex-col bg-[#FAFAFB] border-l border-[#E8EAEE] rounded-none overflow-hidden"
       >
         {!isExpanded ? (
-          /* Slim Collapsed Right Rail (zero bottom occlusion) */
+          /* Slim Collapsed Right Rail */
           <div className="flex flex-col items-center py-3 px-1.5 gap-3 h-full">
             <button
               type="button"
               onClick={handleExpandDock}
               aria-label={isEn ? 'Expand Sidekick composer' : '展开 Sidekick 输入栏'}
               title={isEn ? 'Expand Sidekick Dock' : '展开右侧 Sidekick 栏'}
-              className="lg-btn h-8 w-8 rounded-[8px] inline-flex items-center justify-center text-[#1D2530] cursor-pointer"
+              className="h-8 w-8 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] inline-flex items-center justify-center text-[#111318] cursor-pointer transition-colors"
             >
               <PanelRightOpen className="w-4 h-4" aria-hidden="true" />
             </button>
@@ -1595,107 +1508,51 @@ export function AgentRail({
               type="button"
               onClick={handleExpandDock}
               aria-label={isEn ? 'Expand Sidekick thread' : '展开 Sidekick 对话记录'}
-              className="flex flex-col items-center gap-1.5 py-2 px-1 rounded-[8px] hover:bg-[#EFECE5] text-[#525A66] hover:text-[#1D2530] transition-colors cursor-pointer"
+              className="flex flex-col items-center gap-1.5 py-2 px-1 rounded-[6px] hover:bg-[#EFEFF2] text-[#5A606D] hover:text-[#111318] transition-colors cursor-pointer"
             >
-              <Sparkles className="w-3.5 h-3.5 text-[#2C5877]" aria-hidden="true" />
               <span className="[writing-mode:vertical-rl] text-[11.5px] font-medium tracking-wider">
                 Sidekick
               </span>
               {userTurnCount > 0 && (
-                <span className="px-1.5 py-0.5 rounded-[4px] bg-[#EFECE5] text-[10.5px] font-mono font-medium text-[#1D2530] tabular-nums">
+                <span className="px-1.5 py-0.5 rounded-[4px] bg-[#EFEFF2] text-[10.5px] font-mono font-medium text-[#111318] tabular-nums">
                   {messages.length}
                 </span>
               )}
             </button>
-
-            {modelStatus && (
-              <span
-                data-testid="sidekick-pill-model-tag"
-                title={engineSummary.fullLabel}
-                className="mt-auto [writing-mode:vertical-rl] px-1 py-1.5 rounded-[4px] bg-[#EFECE5] text-[10px] font-mono text-[#525A66] max-h-[110px] truncate"
-              >
-                {engineSummary.compactLabel}
-              </span>
-            )}
           </div>
         ) : (
-          /* Expanded Fixed Right Sidekick Dock */
+          /* Expanded Seamless Right Sidekick Dock */
           <div className="fn-reveal flex flex-col h-full min-h-0">
-            {/* Dock Header */}
-            <div className="px-3.5 py-2.5 border-b border-[rgba(29,37,48,0.08)] bg-[#F8F7F4] flex items-center justify-between gap-2 shrink-0">
-              <div className="flex items-center gap-2 min-w-0">
-                <Sparkles
-                  className="w-3.5 h-3.5 text-[#2C5877] shrink-0"
-                  aria-hidden="true"
-                />
-                <span className="text-[13px] font-semibold text-[#1D2530] shrink-0">
+            {/* Dock Header: ONLY Sidekick · 0X 阶段名 + collapse button (plus SR-only test invariant) */}
+            <div className="px-3.5 h-[44px] border-b border-[#E8EAEE] bg-[#FAFAFB] flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-[13px] font-semibold text-[#111318] shrink-0">
                   Sidekick
                 </span>
-                <span className="text-[12px] text-[#525A66] truncate">
-                  · {contextLabel}
+                <span className="text-[12px] text-[#5A606D] truncate">
+                  · {headerStageLabel}
                 </span>
-              </div>
-
-              <div className="flex items-center gap-1.5 shrink-0">
-                {onOpenModelSetup && !isSetupCardVisible ? (
-                  <button
-                    type="button"
-                    data-testid="sidekick-active-model-badge"
-                    onClick={onOpenModelSetup}
-                    title={engineSummary.fullLabel}
-                    aria-label={
-                      isEn
-                        ? `Current AI engine: ${engineSummary.fullLabel} (Click to switch)`
-                        : `当前 AI 引擎：${engineSummary.fullLabel}（点击切换）`
-                    }
-                    className={`h-[26px] px-2 rounded-[6px] border text-[11px] font-mono font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors max-w-[140px] ${
-                      engineSummary.configured
-                        ? 'bg-[#FFFFFF] border-[rgba(29,37,48,0.11)] text-[#1D2530] hover:bg-[#F4F3EF]'
-                        : 'bg-[#FEF6E7] border-[#E8CEA3] text-[#B45309]'
-                    }`}
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                        engineSummary.configured ? 'bg-[#1F6A4A]' : 'bg-[#B45309]'
-                      }`}
-                    />
-                    <span className="truncate">{engineSummary.shortLabel}</span>
-                    <SlidersHorizontal
-                      className="w-3 h-3 shrink-0 text-[#4E5663]"
-                      aria-hidden="true"
-                    />
-                  </button>
-                ) : modelStatus && !isSetupCardVisible ? (
-                  <span
-                    data-testid="sidekick-active-model-badge"
-                    title={engineSummary.fullLabel}
-                    className="h-[24px] px-2 rounded-[6px] border border-[rgba(29,37,48,0.11)] bg-[#FFFFFF] text-[11px] font-mono font-medium text-[#4E5663] inline-flex items-center gap-1.5 max-w-[140px]"
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                        engineSummary.configured ? 'bg-[#1F6A4A]' : 'bg-[#B45309]'
-                      }`}
-                    />
-                    <span className="truncate">{engineSummary.shortLabel}</span>
+                {modelStatus && engineSummary.configured && (
+                  <span data-testid="sidekick-active-model-badge" className="sr-only">
+                    {engineSummary.shortLabel}
                   </span>
-                ) : null}
-
-                <button
-                  type="button"
-                  onClick={handleMinimizeDock}
-                  aria-label={isEn ? 'Minimize Sidekick' : '收起 Sidekick'}
-                  title={isEn ? 'Collapse Sidekick Dock' : '收起右侧 Sidekick 栏'}
-                  className="lg-btn h-[26px] w-[26px] rounded-[6px] text-[#525A66] hover:text-[#1D2530] inline-flex items-center justify-center cursor-pointer shrink-0"
-                >
-                  <PanelRightClose className="w-3.5 h-3.5" aria-hidden="true" />
-                </button>
+                )}
               </div>
+
+              <button
+                type="button"
+                data-testid="sidekick-collapse-btn"
+                onClick={handleMinimizeDock}
+                aria-label={isEn ? 'Minimize Sidekick' : '收起 Sidekick'}
+                title={isEn ? 'Collapse Sidekick Dock' : '收起右侧 Sidekick 栏'}
+                className="h-[26px] w-[26px] rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[#5A606D] hover:text-[#111318] inline-flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+              >
+                <PanelRightClose className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
             </div>
 
             {recentPageUpdate && (
-              <div className="px-3.5 py-1.5 border-b border-[rgba(29,37,48,0.08)] bg-[#EAF4EE] text-[#1F6A4A] text-[12px] font-medium flex items-center gap-1.5 shrink-0">
+              <div className="px-3.5 py-1.5 border-b border-[#E8EAEE] bg-[#ECFDF3] text-[#16A34A] text-[12px] font-medium flex items-center gap-1.5 shrink-0">
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span className="truncate">{recentPageUpdate.summary}</span>
               </div>
@@ -1709,25 +1566,71 @@ export function AgentRail({
               <div className="fn-accordion-inner flex-1 min-h-0 flex flex-col">
                 <div
                   ref={scrollRef}
-                  className="flex-1 min-h-0 overflow-y-auto fn-scroll px-[12px] py-[10px] flex flex-col gap-[6px]"
+                  className="flex-1 min-h-0 overflow-y-auto fn-scroll px-3 py-2.5 flex flex-col gap-2"
                 >
+                  {/* Collapsible Context Anchors */}
+                  {graph.nodes.length > 0 && (
+                    <div
+                      data-testid="sidekick-context-anchors"
+                      className="pb-2.5 mb-0.5 border-b border-[#E8EAEE] space-y-1.5 shrink-0"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11.5px] font-semibold text-[#5A606D]">
+                          {isEn
+                            ? `Context Anchors · ${graph.nodes.length} ${graph.nodes.length === 1 ? 'entity' : 'entities'}`
+                            : `上下文锚点 · ${graph.nodes.length} 个实体`}
+                        </span>
+                        {graph.nodes.length > 4 && (
+                          <button
+                            type="button"
+                            data-testid="sidekick-context-toggle"
+                            aria-expanded={contextExpanded}
+                            onClick={() => setContextExpanded((prev) => !prev)}
+                            className="text-[11px] font-medium text-[#1A4BE0] hover:underline cursor-pointer shrink-0 whitespace-nowrap"
+                          >
+                            {contextExpanded
+                              ? isEn
+                                ? 'Collapse ▴'
+                                : '收起 ▴'
+                              : isEn
+                                ? 'Show all ▾'
+                                : '展开全部 ▾'}
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center justify-start gap-1.5">
+                        {visibleAnchors.map((node) => (
+                          <button
+                            key={node.id}
+                            type="button"
+                            onClick={() => onTraceGraphItem(node.id)}
+                            className="px-2 py-0.5 rounded-[5px] bg-[#FFFFFF] border border-[#E8EAEE] hover:border-[#CBD0DA] hover:bg-[#F4F5F7] text-[11px] font-medium text-[#232730] text-left cursor-pointer transition-colors max-w-full truncate"
+                          >
+                            {node.name}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   {messages.map((msg, idx) => {
                     const renderSetupHere =
                       isSetupCardVisible && idx === latestSetupMsgIdx;
-                    const showReopenSetupBtn =
-                      Boolean(msg.modelSetupCard) && !renderSetupHere;
+                    const visibleActions = (msg.actions ?? []).filter(
+                      (act) => !isSuppressedSparkleAction(act),
+                    );
 
                     return (
                       <div
                         key={`${idx}-${msg.id}`}
                         className={
                           msg.role === 'user'
-                            ? 'self-end max-w-[88%] rounded-[13px_13px_4px_13px] bg-[#EFECE5] text-[#1D2530] px-3 py-2 space-y-2 text-[13px] leading-[1.55]'
-                            : 'self-start w-full bg-[#FFFFFF] text-[#1D2530] border border-[rgba(29,37,48,0.09)] rounded-[13px_13px_13px_4px] px-3 py-2.5 space-y-2 text-[13px] leading-[1.58]'
+                            ? 'self-end max-w-[88%] rounded-[8px] bg-[#EFEFF2] text-[#111318] px-3 py-2 space-y-1.5 text-[13px] leading-[1.55]'
+                            : 'self-start w-full bg-[#FFFFFF] text-[#111318] border border-[#E8EAEE] rounded-[8px] px-3 py-2.5 space-y-2 text-[13px] leading-[1.58]'
                         }
                       >
                         {msg.pageUpdate && (
-                          <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] bg-[#EAF4EE] border border-[#BBDAD7] text-[#1F6A4A] text-[11.5px] font-semibold">
+                          <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] bg-[#ECFDF3] border border-[#BBF7D0] text-[#16A34A] text-[11.5px] font-semibold">
                             <CheckCircle2
                               className="w-3 h-3 shrink-0"
                               aria-hidden="true"
@@ -1752,50 +1655,13 @@ export function AgentRail({
                           />
                         )}
 
-                        {showReopenSetupBtn && (
-                          <div>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onTriggerAction({
-                                  id: `reopen-setup-${idx}-${msg.id}`,
-                                  label: modelStatus?.configured
-                                    ? isEn
-                                      ? 'Switch AI Engine'
-                                      : '切换 AI 引擎'
-                                    : isEn
-                                      ? 'Configure Models'
-                                      : '配置模型',
-                                  actionType: 'open_model_setup',
-                                  payload: 'card',
-                                })
-                              }
-                              className="lg-btn h-[28px] px-2.5 rounded-[6px] text-[12px] font-medium text-[#2C5877] inline-flex items-center gap-1.5 cursor-pointer"
-                            >
-                              <Sparkles
-                                className="w-3 h-3 shrink-0"
-                                aria-hidden="true"
-                              />
-                              <span>
-                                {modelStatus?.configured
-                                  ? isEn
-                                    ? `Active: ${engineSummary.shortLabel} · Switch`
-                                    : `当前引擎：${engineSummary.shortLabel} · 切换`
-                                  : isEn
-                                    ? 'Configure Models'
-                                    : '配置模型'}
-                              </span>
-                            </button>
-                          </div>
-                        )}
-
                         {msg.artifact && (
                           <div className="space-y-2">
                             {onOpenReportWorkbench && (
                               <button
                                 type="button"
                                 onClick={onOpenReportWorkbench}
-                                className="w-full lg-btn h-[30px] px-2.5 rounded-[8px] text-[12px] font-medium text-[#2C5877] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                                className="w-full h-[30px] px-2.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#1A4BE0] inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                               >
                                 <FileText className="w-3.5 h-3.5" aria-hidden="true" />
                                 <span>
@@ -1822,20 +1688,27 @@ export function AgentRail({
                           </div>
                         )}
 
-                        {msg.actions && msg.actions.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5 pt-1">
-                            {msg.actions.map((act) => (
+                        {visibleActions.length > 0 && (
+                          <div className="pt-1 space-y-0.5">
+                            <span className="block text-[11.5px] font-semibold text-[#5A606D] pb-1 border-b border-[#F0F2F5]">
+                              {isEn ? 'Next Steps' : '下一步建议'}
+                            </span>
+                            {visibleActions.map((act) => (
                               <button
                                 key={act.id}
                                 type="button"
                                 onClick={() => onTriggerAction(act)}
-                                className="lg-btn h-[26px] px-2.5 rounded-[6px] text-[11.5px] font-medium text-[#2C5877] cursor-pointer inline-flex items-center gap-1"
+                                className="w-full text-left py-1.5 px-1 border-b border-[#F0F2F5] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#232730] hover:text-[#111318] flex items-center gap-1.5 cursor-pointer transition-colors"
                               >
-                                <Sparkles
-                                  className="w-3 h-3 shrink-0"
+                                <span
                                   aria-hidden="true"
-                                />
-                                <span>{act.label}</span>
+                                  className="text-[#5A606D] shrink-0"
+                                >
+                                  →
+                                </span>
+                                <span className="truncate">
+                                  {act.label.replace(/\s*→\s*$/, '')}
+                                </span>
                               </button>
                             ))}
                           </div>
@@ -1844,7 +1717,7 @@ export function AgentRail({
                     );
                   })}
 
-                  {/* Single-instance Setup Card when opened directly without a setup message */}
+                  {/* Single-instance Setup Card when explicitly enabled via prop */}
                   {isSetupCardVisible && latestSetupMsgIdx === -1 && (
                     <SidekickModelSetupCard
                       modelStatus={modelStatus}
@@ -1855,10 +1728,34 @@ export function AgentRail({
                     />
                   )}
 
+                  {!workingState && !hasMessageNextSteps && nextStepSuggestions.length > 0 && (
+                    <div
+                      data-testid="sidekick-next-steps"
+                      className="pt-1.5 space-y-0.5"
+                    >
+                      <div className="text-[11.5px] font-semibold text-[#5A606D] pb-1 border-b border-[#F0F2F5]">
+                        {isEn ? 'Next Steps' : '下一步建议'}
+                      </div>
+                      {nextStepSuggestions.map((step) => (
+                        <button
+                          key={step.label}
+                          type="button"
+                          onClick={() => onSendMessage(step.prompt)}
+                          className="w-full text-left py-1.5 px-1 border-b border-[#F0F2F5] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#232730] hover:text-[#111318] flex items-center gap-1.5 cursor-pointer transition-colors"
+                        >
+                          <span aria-hidden="true" className="text-[#5A606D] shrink-0">
+                            →
+                          </span>
+                          <span>{step.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
                   {workingState && (
                     <>
                       {!workingState.promptPersisted && (
-                        <div className="self-end max-w-[88%] rounded-[13px_13px_4px_13px] bg-[#EFECE5] text-[#1D2530] px-3 py-2 text-[13px] leading-[1.55]">
+                        <div className="self-end max-w-[88%] rounded-[8px] bg-[#EFEFF2] text-[#111318] px-3 py-2 text-[13px] leading-[1.55]">
                           <p className="whitespace-pre-wrap break-words">{workingState.prompt}</p>
                         </div>
                       )}
@@ -1870,9 +1767,9 @@ export function AgentRail({
                       />
 
                       {(workingState.streamingText || workingState.pageUpdate) && (
-                        <div className="self-start w-full bg-[#FFFFFF] text-[#1D2530] border border-[rgba(29,37,48,0.09)] rounded-[13px_13px_13px_4px] px-3 py-2.5 space-y-2 text-[13px] leading-[1.58]">
+                        <div className="self-start w-full bg-[#FFFFFF] text-[#111318] border border-[#E8EAEE] rounded-[8px] px-3 py-2.5 space-y-2 text-[13px] leading-[1.58]">
                           {workingState.pageUpdate && (
-                            <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] bg-[#EAF4EE] border border-[#BBDAD7] text-[#1F6A4A] text-[11.5px] font-semibold">
+                            <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] bg-[#ECFDF3] border border-[#BBF7D0] text-[#16A34A] text-[11.5px] font-semibold">
                               <CheckCircle2
                                 className="w-3 h-3 shrink-0"
                                 aria-hidden="true"
@@ -1888,7 +1785,7 @@ export function AgentRail({
                           {workingState.streamingText && (
                             <p
                               data-testid="sidekick-streaming-text"
-                              className="text-[13px] leading-[1.58] text-[#1D2530] whitespace-pre-wrap break-words"
+                              className="text-[13px] leading-[1.58] text-[#111318] whitespace-pre-wrap break-words"
                             >
                               {workingState.streamingText}
                             </p>
@@ -1901,9 +1798,8 @@ export function AgentRail({
               </div>
             </div>
 
-            {/* Bottom Composer: Stage Contextual Quick Actions + Host CLI Harness Hot-Switcher + Input */}
-            <div className="border-t border-[rgba(29,37,48,0.08)] bg-[#F8F7F4] px-3 py-2.5 space-y-2 shrink-0">
-              {/* Stage Contextual Quick Actions */}
+            {/* Clean Bottom Composer: <= 3 concise Quick Chips + Input (zero CLI strip, zero engine footer) */}
+            <div className="border-t border-[#E8EAEE] bg-[#FAFAFB] px-3 py-2.5 space-y-2 shrink-0">
               <div
                 data-testid="sidekick-quick-actions"
                 className="flex flex-wrap items-center gap-1.5"
@@ -1913,27 +1809,21 @@ export function AgentRail({
                     key={item.label}
                     type="button"
                     disabled={Boolean(workingState)}
-                    onClick={() =>
-                      (item.label === '模型设置' || item.label === 'Model Setup') &&
-                      onOpenModelSetup
-                        ? onOpenModelSetup()
-                        : onSendMessage(item.prompt)
-                    }
-                    className="h-[26px] px-2 rounded-[6px] border border-[rgba(29,37,48,0.11)] bg-[#FFFFFF] hover:bg-[#F4F3EF] hover:text-[#1D2530] disabled:opacity-40 text-[11.5px] font-medium text-[#4E5663] whitespace-nowrap cursor-pointer transition-colors shrink-0"
+                    onClick={() => onSendMessage(item.prompt)}
+                    className="h-[26px] px-2 rounded-[5px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] hover:text-[#111318] disabled:opacity-40 text-[11px] font-medium text-[#5A606D] whitespace-nowrap cursor-pointer transition-colors shrink-0"
                   >
                     {item.label}
                   </button>
                 ))}
               </div>
 
-              {/* Input Form */}
               <form onSubmit={handleSubmit}>
                 <label htmlFor="sidekick-floating-input" className="sr-only">
                   {isEn
                     ? 'Ask Sidekick about the current view'
                     : '向 Sidekick 提问当前页面内容'}
                 </label>
-                <div className="flex items-end gap-2 rounded-[10px] border border-[rgba(29,37,48,0.11)] bg-[#FFFFFF] focus-within:border-[#1D2530] px-2.5 py-1.5 transition-colors">
+                <div className="flex items-end gap-2 rounded-[8px] border border-[#E8EAEE] bg-[#FFFFFF] focus-within:border-[#111318] px-2.5 py-1.5 transition-colors">
                   <textarea
                     ref={textareaRef}
                     id="sidekick-floating-input"
@@ -1945,7 +1835,7 @@ export function AgentRail({
                     placeholder={
                       (isEn ? STAGE_PLACEHOLDER_EN : STAGE_PLACEHOLDER)[stage]
                     }
-                    className="flex-1 min-w-0 max-h-[96px] bg-transparent border-0 resize-none text-[13px] leading-[1.5] text-[#1D2530] placeholder:text-[#525A66] focus:outline-none py-0.5 disabled:opacity-60"
+                    className="flex-1 min-w-0 max-h-[96px] bg-transparent border-0 resize-none text-[13px] leading-[1.5] text-[#111318] placeholder:text-[#5A606D] focus:outline-none py-0.5 disabled:opacity-60"
                   />
                   <button
                     type="submit"
@@ -1954,7 +1844,7 @@ export function AgentRail({
                       isEn ? 'Send message to Sidekick' : '发送消息给 Sidekick'
                     }
                     title={isEn ? 'Send (Enter)' : '发送 (Enter)'}
-                    className="h-8 w-8 rounded-[8px] bg-[#1D2530] hover:bg-[#2A3442] text-[#FFFFFF] disabled:opacity-30 inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                    className="h-8 w-8 rounded-[6px] bg-[#111318] hover:bg-[#232730] text-[#FFFFFF] disabled:opacity-30 inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
                   >
                     {workingState ? (
                       <Loader2
@@ -1967,72 +1857,6 @@ export function AgentRail({
                   </button>
                 </div>
               </form>
-
-              {/* Host CLI Harness Hot-Switcher Strip (Strictly 5 items: Codex, Antigravity, 本地部署, Claude Code, DeepSeek Harness) */}
-              <div
-                data-testid="sidekick-cli-harness-switcher"
-                className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5 min-w-0"
-              >
-                <div className="flex flex-wrap items-center gap-1 min-w-0">
-                  <Terminal
-                    className="w-3 h-3 text-[#525A66] shrink-0"
-                    aria-hidden="true"
-                  />
-                  <span className="text-[11px] font-medium text-[#525A66] shrink-0">
-                    CLI:
-                  </span>
-                  {cliHarnesses.map((h) => {
-                    const isActive = activeCliHarnessId === h.id;
-                    const isSwitching = switchingHarness === h.id;
-                    const buttonLabel = getCliHarnessCompactLabel(h.id, locale);
-                    const isReady =
-                      h.ready ||
-                      (h.id === 'pi' && Boolean(modelStatus?.localDeploy?.healthy));
-                    const localServiceHint =
-                      h.id === 'pi' && modelStatus?.localDeploy?.serviceName
-                        ? ` · ${modelStatus.localDeploy.serviceName}`
-                        : '';
-                    return (
-                      <button
-                        key={h.id}
-                        type="button"
-                        data-testid={`dock-cli-switch-${h.id}`}
-                        disabled={Boolean(switchingHarness) || Boolean(workingState)}
-                        title={
-                          isReady
-                            ? `${h.displayName}${localServiceHint} (${isEn ? 'Ready' : '就绪'})`
-                            : `${h.displayName}${localServiceHint} (${isEn ? 'Click to switch / configure' : '点击切换或配置'})`
-                        }
-                        onClick={() => void handleHotSwitchCliHarness(h.id)}
-                        className={`h-[22px] px-1.5 rounded-[5px] border text-[11px] inline-flex items-center gap-1 cursor-pointer transition-colors shrink-0 whitespace-nowrap ${
-                          isActive
-                            ? 'bg-[#1D2530] border-[#1D2530] text-[#FFFFFF] font-semibold'
-                            : isReady
-                              ? 'bg-[#FFFFFF] border-[rgba(29,37,48,0.11)] text-[#1D2530] hover:bg-[#F4F3EF]'
-                              : 'bg-transparent border-[rgba(29,37,48,0.08)] text-[#525A66] hover:bg-[#F4F3EF] hover:text-[#1D2530]'
-                        }`}
-                      >
-                        <span
-                          aria-hidden="true"
-                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                            isActive
-                              ? 'bg-[#FFFFFF]'
-                              : isReady
-                                ? 'bg-[#1F6A4A]'
-                                : 'bg-[#BFB8AA]'
-                          }`}
-                        />
-                        <span>{isSwitching ? '…' : buttonLabel}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-                {switchNotice && (
-                  <span className="text-[11px] text-[#1F6A4A] font-medium truncate shrink-0">
-                    {switchNotice}
-                  </span>
-                )}
-              </div>
             </div>
           </div>
         )}

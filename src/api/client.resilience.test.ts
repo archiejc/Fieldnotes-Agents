@@ -739,7 +739,9 @@ describe('Suite R4 — Stage 03 One-Click KG Build UI & Zero-API-Key Components 
     assert.doesNotMatch(setupHtml, /Pi Coding CLI/);
     assert.match(setupHtml, /data-testid="local-deploy-config-panel"/);
     assert.match(setupHtml, /http:\/\/127\.0\.0\.1:8000\/v1/);
-    assert.match(setupHtml, /data-testid="local-deploy-test-btn"/);
+    assert.match(setupHtml, /data-testid="engine-test-connection-btn"/);
+    assert.match(setupHtml, /data-testid="engine-reset-defaults-btn"/);
+    assert.match(setupHtml, /Reset Defaults/);
     assert.match(setupHtml, /data-testid="local-deploy-timeout-input"/);
     assert.match(setupHtml, /\/usr\/local\/bin\/codex/);
     assert.match(setupHtml, /data-testid="local-parser-status-badge"/);

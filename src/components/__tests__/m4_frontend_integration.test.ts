@@ -728,18 +728,77 @@ describe('Suite 2 — TopNav.tsx Project Capsule & Zero Settings Gear Invariant'
     assert.match(htmlMulti, /data-testid="project-export-btn"/);
     assert.match(htmlMulti, /data-testid="project-delete-proj-metro-night"/);
 
-    // 3-stage navigation preserved (Stage 01 renamed to 线索整理)
+    // 4-stage navigation preserved (01 线索整理 .. 04 综合成果)
     assert.match(htmlMulti, /线索整理/);
     assert.match(htmlMulti, /本体框架/);
     assert.match(htmlMulti, /知识图谱/);
+    assert.match(htmlMulti, /综合成果/);
 
-    // HARD INVARIANT: ZERO settings gear icon / global settings button
-    assert.equal(
-      /settings|gear|lucide-settings|lucide-cog|lucide-sliders|设置齿轮|全局设置/i.test(
-        htmlMulti,
-      ),
-      false,
-      'TopNav must contain zero settings gear icons or global settings controls',
+    // R3 INVARIANT: Standalone icon-only ⚙ settings button + 6px status dot (no text pill, no 5-dot bar)
+    assert.match(htmlMulti, /data-testid="topnav-settings-btn"/);
+    assert.match(htmlMulti, /data-testid="topnav-settings-status-dot"/);
+    assert.match(
+      htmlMulti,
+      /data-testid="topnav-settings-status-dot"[^>]*style="background-color:#16A34A"[^>]*title="AI 引擎设置 · AI 引擎 · 已就绪"/,
+    );
+    assert.equal(/topnav-plugin-connect-btn|dock-cli-switch-|sidekick-cli-harness-switcher/.test(htmlMulti), false);
+
+    // Disconnected status dot renders #9AA1AE with engine & status title/aria-label
+    const disconnectedNavHtml = renderToStaticMarkup(
+      React.createElement(TopNav, {
+        stage: 'sources',
+        onSelectStage: noop,
+        onOpenAddSource: noop,
+        modelConfigured: false,
+        modelStatus: {
+          configured: false,
+          allSlotsConfigured: false,
+          activeCliHarnessId: 'codex',
+          cliHarnesses: [
+            {
+              id: 'codex',
+              providerKind: 'codex_cli',
+              displayName: 'Codex',
+              binaryName: 'codex',
+              binaryPath: '/usr/local/bin/codex',
+              installed: true,
+              loggedIn: false,
+              ready: false,
+              authMode: 'none',
+              statusText: '未登录',
+              loginHint: '',
+              eligibleSlots: ['fast_extract', 'deep_reasoning'],
+            },
+          ],
+          slots: {} as never,
+          providers: [],
+          codexCli: {
+            installed: true,
+            loggedIn: false,
+            authMode: 'none',
+            statusText: '未登录',
+            eligibleSlots: ['fast_extract', 'deep_reasoning'],
+            loginHint: '',
+          },
+          envDetected: { geminiApiKey: false, openaiApiKey: false, vertexAdc: false },
+          complianceNotice: {
+            headline: '',
+            summary: '',
+            prohibitedChannelWarning: '',
+            recommendedChannels: [],
+          },
+        },
+        projects: [case04Summary],
+        activeProjectId: case04Summary.id,
+      }),
+    );
+    assert.match(
+      disconnectedNavHtml,
+      /data-testid="topnav-settings-btn"[^>]*aria-label="AI 引擎设置 · Codex · 未连接"[^>]*title="AI 引擎设置 · Codex · 未连接"/,
+    );
+    assert.match(
+      disconnectedNavHtml,
+      /data-testid="topnav-settings-status-dot"[^>]*style="background-color:#9AA1AE"/,
     );
 
     // Single-project state hides delete button
@@ -1307,6 +1366,27 @@ describe('Suite 7 — GraphStudioStage.tsx Server Coordinates, Epistemic Edges &
       }),
     };
 
+    const collapsedHtml = renderToStaticMarkup(
+      React.createElement(GraphStudioStage, {
+        projectId: CASE_04_PROJECT_ID,
+        graph: customGraph,
+        sources: baseState.sources,
+        slices: baseState.slices,
+        selectedItemId: 'node-lamp-07',
+        canvasFilter: null,
+        exportTitle: 'Audit',
+        exportMarkdown: '# Audit',
+        onSelectGraphItem: noop,
+        onChangeCanvasFilter: noop,
+      }),
+    );
+    assert.equal(
+      collapsedHtml.includes('data-testid="graph-floating-rolodex"'),
+      false,
+      'Direct Stage 03 entry must start collapsed without graph-floating-rolodex',
+    );
+    assert.match(collapsedHtml, /data-testid="graph-entity-search-input"/);
+
     const html = renderToStaticMarkup(
       React.createElement(GraphStudioStage, {
         projectId: CASE_04_PROJECT_ID,
@@ -1314,6 +1394,7 @@ describe('Suite 7 — GraphStudioStage.tsx Server Coordinates, Epistemic Edges &
         sources: baseState.sources,
         slices: baseState.slices,
         selectedItemId: 'node-lamp-07',
+        initialRolodexOpen: true,
         canvasFilter: null,
         exportTitle: 'Audit',
         exportMarkdown: '# Audit',
@@ -1329,7 +1410,8 @@ describe('Suite 7 — GraphStudioStage.tsx Server Coordinates, Epistemic Edges &
     );
     assert.match(html, /<rect x="219" y="193"/);
 
-    // Aliases rendered in Evidence Dossier
+    // Aliases rendered inside Floating Rolodex
+    assert.match(html, /data-testid="graph-floating-rolodex"/);
     assert.match(html, /别名：Pole #07、Luminaire #07/);
 
     // REL-05 promoted to observed -> NO stroke-dasharray inside its <g> group
@@ -3039,6 +3121,7 @@ describe('Suite 11 — Round 3 Precision Remediations', () => {
         sources: [protoImgSource],
         slices: [protoImgSlice],
         selectedItemId: 'ENT-PROTO-1',
+        initialRolodexOpen: true,
         canvasFilter: null,
         exportTitle: 'Proto Dossier',
         exportMarkdown: '# Proto Dossier',
@@ -3110,18 +3193,15 @@ describe('Suite 16 — Bilingual (zh / en) Switcher & Stage 01 线索整理 Loca
     assert.match(enNavHtml, /Data Curation/);
     assert.match(enNavHtml, /Ontology/);
     assert.match(enNavHtml, /Knowledge Graph/);
-    assert.match(enNavHtml, /AI Connect/);
+    assert.match(enNavHtml, /Synthesis/);
     assert.match(enNavHtml, /Add Source/);
+    assert.match(enNavHtml, /data-testid="topnav-settings-btn"/);
+    assert.match(enNavHtml, /data-testid="topnav-settings-status-dot"/);
+    assert.match(enNavHtml, /AI Engine Settings ·/);
+    assert.equal(enNavHtml.includes('topnav-plugin-connect-btn'), false);
     assert.match(
       enNavHtml,
       /Case #04 · East Alley Nighttime Mobility &amp; Lighting Audit/,
-    );
-    // Preserve TopNav zero-settings invariant in English too
-    assert.equal(
-      /settings|gear|lucide-settings|lucide-cog|lucide-sliders|设置齿轮|全局设置/i.test(
-        enNavHtml,
-      ),
-      false,
     );
 
     const enSourcesHtml = renderToStaticMarkup(
