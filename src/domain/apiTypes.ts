@@ -506,7 +506,7 @@ export interface HealthResponse {
   ok: true;
   storageMode: 'pglite' | 'postgres';
   blobMode: 'local' | 's3';
-  activeProjectId: string;
+  activeProjectId: string | null;
   modelConfigured: boolean;
   parserAccelerator?: {
     requestedMode: ParserAcceleratorMode;
@@ -519,14 +519,14 @@ export interface HealthResponse {
 
 export interface BootstrapResponse {
   projects: ProjectSummary[];
-  activeProjectId: string;
-  workspace: StudioState;
+  activeProjectId: string | null;
+  workspace: StudioState | null;
   modelStatus: ModelOnboardingStatus;
 }
 
 export interface ListProjectsResponse {
   projects: ProjectSummary[];
-  activeProjectId: string;
+  activeProjectId: string | null;
 }
 
 export interface CreateProjectRequest {
@@ -539,6 +539,13 @@ export interface CreateProjectResponse {
   workspace: StudioState;
 }
 
+export interface SeedCase04Response {
+  seeded: boolean;
+  project: ProjectSummary;
+  activeProjectId: string;
+  workspace: StudioState;
+}
+
 export interface ActivateProjectResponse {
   activeProjectId: string;
   workspace: StudioState;
@@ -546,8 +553,8 @@ export interface ActivateProjectResponse {
 
 export interface DeleteProjectResponse {
   ok: true;
-  activeProjectId: string;
-  workspace: StudioState;
+  activeProjectId: string | null;
+  workspace: StudioState | null;
 }
 
 export interface WorkspaceResponse {

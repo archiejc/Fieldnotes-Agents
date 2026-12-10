@@ -20,6 +20,7 @@ import type {
   ModelOnboardingStatus,
   ParserServiceStatus,
   ProjectExportBundle,
+  SeedCase04Response,
   SidekickErrorPayload,
   SidekickMessageFinalPayload,
   SidekickPageUpdatePayload,
@@ -1123,6 +1124,15 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
         },
         opts,
       ),
+    seedCase04Project: (opts?: ApiRequestOptions) =>
+      requestJson<SeedCase04Response>(
+        '/api/projects/seed-case04',
+        {
+          method: 'POST',
+          headers: { Accept: 'application/json' },
+        },
+        opts,
+      ),
     activateProject: (projectId: string, opts?: ApiRequestOptions) =>
       requestJson<ActivateProjectResponse>(
         `/api/projects/${enc(projectId)}/activate`,
@@ -1330,6 +1340,7 @@ export const getHealth = defaultClient.getHealth;
 export const getBootstrap = defaultClient.getBootstrap;
 export const listProjects = defaultClient.listProjects;
 export const createProject = defaultClient.createProject;
+export const seedCase04Project = defaultClient.seedCase04Project;
 export const activateProject = defaultClient.activateProject;
 export const deleteProject = defaultClient.deleteProject;
 export const getWorkspace = defaultClient.getWorkspace;

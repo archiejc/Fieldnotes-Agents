@@ -654,7 +654,7 @@ test('6. Multi-project isolation, blank project cold-start, JSON export bundle, 
     BlobNotFoundError,
   );
 
-  // Delete the LAST remaining project (Case #04) -> auto-provisions a fresh blank project!
+  // Delete the LAST remaining project (Case #04) -> leaves 0 projects cleanly (activeProjectId: null, workspace: null)
   const deleteBlobs = blobStorage.deleteProjectBlobs.bind(blobStorage);
   blobStorage.deleteProjectBlobs = async () => {
     throw new BlobDeletionError(CASE_04_PROJECT_ID);
@@ -667,12 +667,11 @@ test('6. Multi-project isolation, blank project cold-start, JSON export bundle, 
   blobStorage.deleteProjectBlobs = deleteBlobs;
   const afterDeleteLast = await deleteProject(ctx.db, blobStorage, CASE_04_PROJECT_ID);
   assert.equal(afterDeleteLast.ok, true);
-  assert.notEqual(afterDeleteLast.activeProjectId, CASE_04_PROJECT_ID);
-  assert.equal(afterDeleteLast.workspace.ontologyColdStart, true);
-  assert.equal(afterDeleteLast.workspace.sources.length, 0);
+  assert.equal(afterDeleteLast.activeProjectId, null);
+  assert.equal(afterDeleteLast.workspace, null);
+  assert.equal(await getActiveProjectId(ctx.db), null);
   const remainingProjects = await listProjects(ctx.db);
-  assert.equal(remainingProjects.length, 1);
-  assert.equal(remainingProjects[0]!.id, afterDeleteLast.activeProjectId);
+  assert.equal(remainingProjects.length, 0);
 });
 
 test('7. Deterministic 7-step user_graph_overrides: transitive & cyclic merges, self-loop removal, rename/retype, delete_node, semantic delete_edge, add_edge, and set_edge_nature promotion', async (t) => {

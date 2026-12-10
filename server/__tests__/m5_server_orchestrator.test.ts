@@ -20,6 +20,7 @@ import type {
   ModelNotConfiguredHttpError,
   ModelOnboardingStatus,
   ProjectExportBundle,
+  SeedCase04Response,
   SidekickSseEvent,
   SwitchLensResponse,
   TestProviderResponse,
@@ -123,6 +124,7 @@ async function bootTestServer(
     scratchDir: path.join(serverDir, 'scratch'),
     masterKey: TEST_MASTER_KEY,
     enableFrontend: false,
+    seedOnBoot: true,
     ...overrides,
     env: cleanEnv,
   });
@@ -345,6 +347,7 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
       const boot = (await bootRes.json()) as BootstrapResponse;
       assert.equal(boot.activeProjectId, CASE_04_PROJECT_ID);
       assert.equal(boot.projects.length, 1);
+      assert.ok(boot.workspace);
       assert.equal(boot.workspace.sources.length, 5);
       assert.equal(boot.workspace.slices.length, 11);
       assert.deepEqual(boot.workspace.slices, INITIAL_SLICES);
@@ -414,7 +417,7 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
         assert.equal(res404.status, 404);
       }
 
-      // Delete both projects sequentially -> deleting LAST project auto-creates fallback blank project
+      // Delete both projects sequentially -> deleting LAST project leaves 0 projects and null active state
       const del1 = await fetch(
         `${srv.origin}/api/projects/${created.project.id}`,
         { method: 'DELETE' },
@@ -427,9 +430,36 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
       assert.equal(del2.status, 200);
       const del2Body = (await del2.json()) as DeleteProjectResponse;
       assert.equal(del2Body.ok, true);
-      assert.ok(del2Body.activeProjectId);
-      assert.notEqual(del2Body.activeProjectId, CASE_04_PROJECT_ID);
-      assert.equal(del2Body.workspace.ontologyColdStart, true);
+      assert.equal(del2Body.activeProjectId, null);
+      assert.equal(del2Body.workspace, null);
+
+      const emptyList = (await (
+        await fetch(`${srv.origin}/api/projects`)
+      ).json()) as ListProjectsResponse;
+      assert.deepEqual(emptyList.projects, []);
+      assert.equal(emptyList.activeProjectId, null);
+
+      const emptyHealth = (await (
+        await fetch(`${srv.origin}/api/health`)
+      ).json()) as HealthResponse;
+      assert.equal(emptyHealth.activeProjectId, null);
+
+      const emptyBoot = (await (
+        await fetch(`${srv.origin}/api/bootstrap`)
+      ).json()) as BootstrapResponse;
+      assert.deepEqual(emptyBoot.projects, []);
+      assert.equal(emptyBoot.activeProjectId, null);
+      assert.equal(emptyBoot.workspace, null);
+
+      // Explicit on-demand Case #04 seeding restores & activates Case #04
+      const seedRes = await fetch(`${srv.origin}/api/projects/seed-case04`, {
+        method: 'POST',
+      });
+      assert.equal(seedRes.status, 200);
+      const seedBody = (await seedRes.json()) as SeedCase04Response;
+      assert.equal(seedBody.project.id, CASE_04_PROJECT_ID);
+      assert.equal(seedBody.activeProjectId, CASE_04_PROJECT_ID);
+      assert.equal(seedBody.workspace.sources.length, 5);
     } finally {
       await srv.close();
     }
@@ -1655,7 +1685,8 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
       const bootAfterRestart = await fetch(`${run2.origin}/api/bootstrap`);
       assert.equal(bootAfterRestart.status, 200);
       const boot2 = (await bootAfterRestart.json()) as BootstrapResponse;
-      assert.equal(boot2.projects.length, 2);
+      assert.ok(boot2.workspace);
+      assert.equal(boot2.projects.length, 1);
       assert.equal(boot2.activeProjectId, persistedProjId);
       assert.equal(boot2.workspace.projectTitle, 'Persisted Across SIGTERM');
     } finally {
@@ -4859,6 +4890,7 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
       const initBoot = (await (
         await fetch(`${r8Srv.origin}/api/bootstrap`)
       ).json()) as BootstrapResponse;
+      assert.ok(initBoot.workspace);
       assert.equal(initBoot.workspace.activeLens, 'balanced');
       const initialSchemaVersion = initBoot.workspace.schemaVersion;
 
@@ -5258,6 +5290,7 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
       const initBoot = (await (
         await fetch(`${r9Srv.origin}/api/bootstrap`)
       ).json()) as BootstrapResponse;
+      assert.ok(initBoot.workspace);
       assert.equal(initBoot.workspace.activeLens, 'balanced');
       assert.equal(initBoot.workspace.selectedGraphItemId, 'REL-05');
       const initialSchemaVersion = initBoot.workspace.schemaVersion;
@@ -5812,6 +5845,7 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
       const initBoot = (await (
         await fetch(`${r10Srv.origin}/api/bootstrap`)
       ).json()) as BootstrapResponse;
+      assert.ok(initBoot.workspace);
       assert.equal(initBoot.workspace.activeLens, 'balanced');
       const initialSchemaVersion = initBoot.workspace.schemaVersion;
       const initialEntityCount = initBoot.workspace.entityTypes.length;
@@ -6361,6 +6395,7 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
       const initBoot = (await (
         await fetch(`${r11Srv.origin}/api/bootstrap`)
       ).json()) as BootstrapResponse;
+      assert.ok(initBoot.workspace);
       assert.equal(initBoot.workspace.activeLens, 'balanced');
       const initialSchemaVersion = initBoot.workspace.schemaVersion;
       const initialEntityCount = initBoot.workspace.entityTypes.length;
@@ -7222,6 +7257,7 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
       const initBoot = (await (
         await fetch(`${r12Srv.origin}/api/bootstrap`)
       ).json()) as BootstrapResponse;
+      assert.ok(initBoot.workspace);
       assert.equal(initBoot.workspace.activeLens, 'balanced');
       const initialSchemaVersion = initBoot.workspace.schemaVersion;
       const initialEntityCount = initBoot.workspace.entityTypes.length;
@@ -7917,8 +7953,9 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
       const initBoot = (await (
         await fetch(`${r13Srv.origin}/api/bootstrap`)
       ).json()) as BootstrapResponse;
+      assert.ok(initBoot.workspace);
       assert.equal(initBoot.workspace.activeLens, 'balanced');
-      const initialSchemaVersion = initBoot.workspace.schemaVersion;
+      assert.equal(initBoot.workspace.schemaVersion, 1);
       const initialEntityCount = initBoot.workspace.entityTypes.length;
 
       const resetCase04Lens = async (
@@ -8545,6 +8582,7 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
       const initBoot = (await (
         await fetch(`${r14Srv.origin}/api/bootstrap`)
       ).json()) as BootstrapResponse;
+      assert.ok(initBoot.workspace);
       assert.equal(initBoot.workspace.activeLens, 'balanced');
       assert.equal(initBoot.workspace.schemaVersion, 1);
       const initialEntityCount = initBoot.workspace.entityTypes.length;
@@ -9160,6 +9198,7 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
       const initBoot = (await (
         await fetch(`${r15Srv.origin}/api/bootstrap`)
       ).json()) as BootstrapResponse;
+      assert.ok(initBoot.workspace);
       assert.equal(initBoot.workspace.activeLens, 'balanced');
       assert.equal(initBoot.workspace.schemaVersion, 1);
       const initialEntityCount = initBoot.workspace.entityTypes.length;
@@ -9876,6 +9915,7 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
       const initBoot = (await (
         await fetch(`${r16Srv.origin}/api/bootstrap`)
       ).json()) as BootstrapResponse;
+      assert.ok(initBoot.workspace);
       assert.equal(initBoot.workspace.activeLens, 'balanced');
       assert.equal(initBoot.workspace.schemaVersion, 1);
       const initialEntityCount = initBoot.workspace.entityTypes.length;

@@ -394,7 +394,7 @@ export async function createApp(
     });
 
   try {
-    const seed = options.seedOnBoot === false ? null : await seedCase04IfEmpty(dbCtx.db);
+    const seed = options.seedOnBoot === true ? await seedCase04IfEmpty(dbCtx.db) : null;
 
     if (dbCtx.storageMode === 'pglite') {
       // Requests share the embedded session. Prepare the switch without

@@ -496,6 +496,54 @@ pre {
   padding: 4px 0;
 }
 
+/* ============================================================================
+   Post-Cover Project Hub Floating Surfaces (ZERO blur / ZERO gradients / ZERO purple)
+   ============================================================================ */
+
+.fn-hub-topbar {
+  background-color: #ffffff;
+  border: 1px solid #e8eaee;
+  border-radius: 8px;
+  box-shadow: 0 10px 28px rgba(17, 19, 24, 0.06);
+}
+
+.fn-hub-float-card {
+  background-color: #ffffff;
+  border: 1px solid #e8eaee;
+  border-radius: 8px;
+  box-shadow: 0 10px 28px rgba(17, 19, 24, 0.08);
+  transition:
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 150ms ease;
+}
+
+.fn-hub-float-card:hover {
+  transform: translateY(-2px);
+  border-color: #cbd0da;
+  box-shadow: 0 16px 36px rgba(17, 19, 24, 0.12);
+}
+
+.fn-hub-cobalt-card {
+  background-color: #1a4be0;
+  border: 1px solid #1a4be0;
+  border-radius: 8px;
+  color: #ffffff;
+  box-shadow: 0 10px 28px rgba(17, 19, 24, 0.08);
+  transition:
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 150ms ease,
+    border-color 150ms ease;
+}
+
+.fn-hub-cobalt-card:hover {
+  transform: translateY(-2px);
+  background-color: #153db8;
+  border-color: #153db8;
+  box-shadow: 0 16px 36px rgba(17, 19, 24, 0.12);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .fn-dock-shell,
   .fn-accordion,
@@ -505,7 +553,9 @@ pre {
   .fn-facet-body,
   .fn-drill-row,
   .fn-rolodex-card,
-  .fn-matrix-dot {
+  .fn-matrix-dot,
+  .fn-hub-float-card,
+  .fn-hub-cobalt-card {
     transition: none !important;
     animation: none !important;
     filter: none !important;

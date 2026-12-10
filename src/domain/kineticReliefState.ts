@@ -1,6 +1,8 @@
 import type { AppLocale } from './i18n';
 
 export const KINETIC_COVER_SESSION_KEY = 'fieldnotes_cover_entered_v2';
+export const FIELDNOTES_SESSION_VIEW_KEY = 'fieldnotes_session_view_v1';
+export type PostCoverSessionView = 'hub' | 'workbench';
 
 export const RELIEF_ROLL_DEG = -5.4;
 export const RELIEF_PITCH_DEG = 34;
@@ -637,6 +639,32 @@ export function markWorkbenchEnteredInSession(
   }
 }
 
+export function markProjectHubEnteredInSession(
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null,
+): void {
+  markWorkbenchEnteredInSession(storage);
+  const s = getSafeSessionStorage(storage);
+  if (!s) return;
+  try {
+    s.setItem(FIELDNOTES_SESSION_VIEW_KEY, 'hub');
+  } catch {
+    // Ignore storage quota or sandbox errors
+  }
+}
+
+export function markProjectWorkbenchEnteredInSession(
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null,
+): void {
+  markWorkbenchEnteredInSession(storage);
+  const s = getSafeSessionStorage(storage);
+  if (!s) return;
+  try {
+    s.setItem(FIELDNOTES_SESSION_VIEW_KEY, 'workbench');
+  } catch {
+    // Ignore storage quota or sandbox errors
+  }
+}
+
 export function resetCoverInSession(
   storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null,
 ): void {
@@ -644,6 +672,7 @@ export function resetCoverInSession(
   if (!s) return;
   try {
     s.removeItem(KINETIC_COVER_SESSION_KEY);
+    s.removeItem(FIELDNOTES_SESSION_VIEW_KEY);
   } catch {
     // Ignore storage quota or sandbox errors
   }
@@ -659,14 +688,43 @@ export function resolveInitialCoverVisibility(opts?: {
   if (search) {
     try {
       const params = new URLSearchParams(search);
-      const coverParam = params.get('cover')?.trim();
-      if (coverParam === '1') return true;
+      const coverParam = params.get('cover')?.trim().toLowerCase();
+      if (coverParam === '1' || coverParam === 'always') return true;
       if (coverParam === '0') return false;
     } catch {
       // Ignore query parse failures
     }
   }
   return !hasEnteredWorkbenchInSession(opts?.storage);
+}
+
+export function resolveInitialPostCoverView(opts?: {
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null;
+  search?: string;
+}): PostCoverSessionView {
+  const search =
+    opts?.search ??
+    (typeof window !== 'undefined' ? window.location.search : '');
+  if (search) {
+    try {
+      const params = new URLSearchParams(search);
+      const viewParam = params.get('view')?.trim().toLowerCase();
+      if (viewParam === 'hub') return 'hub';
+      if (viewParam === 'workbench') return 'workbench';
+      if (params.get('stage')?.trim()) return 'workbench';
+    } catch {
+      // Ignore query parse failures
+    }
+  }
+  const s = getSafeSessionStorage(opts?.storage);
+  if (!s) return 'hub';
+  try {
+    return s.getItem(FIELDNOTES_SESSION_VIEW_KEY) === 'workbench'
+      ? 'workbench'
+      : 'hub';
+  } catch {
+    return 'hub';
+  }
 }
 
 export function detectPrefersReducedMotion(

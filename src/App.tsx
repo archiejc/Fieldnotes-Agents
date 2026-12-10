@@ -62,11 +62,14 @@ import {
   listProjects,
   patchCuration,
   resliceSource,
+  seedCase04Project,
   streamSidekick,
   switchOntologyLens,
   uploadSourceFile,
 } from './api/client';
 import { TopNav } from './components/TopNav';
+import { ProjectHub } from './components/ProjectHub';
+import { DeleteProjectConfirmModal } from './components/DeleteProjectConfirmModal';
 import { EvidenceLocker } from './components/EvidenceLocker';
 import { SourcesStage } from './components/SourcesStage';
 import { OntologyStage } from './components/OntologyStage';
@@ -105,9 +108,12 @@ import {
 } from './domain/case04En';
 import { KineticReliefCover } from './components/KineticReliefCover';
 import {
-  markWorkbenchEnteredInSession,
+  markProjectHubEnteredInSession,
+  markProjectWorkbenchEnteredInSession,
   resetCoverInSession,
   resolveInitialCoverVisibility,
+  resolveInitialPostCoverView,
+  type PostCoverSessionView,
 } from './domain/kineticReliefState';
 
 function nowHHMM(): string {
@@ -287,11 +293,15 @@ export default function App() {
   const [state, setState] = useState<StudioState>(() =>
     createInitialStudioState(),
   );
-  const [projects, setProjects] = useState<ProjectSummary[]>(() => [
-    buildFallbackProjectSummary(createInitialStudioState()),
-  ]);
-  const [activeProjectId, setActiveProjectId] =
-    useState<string>(CASE_04_PROJECT_ID);
+  const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [postCoverView, setPostCoverView] = useState<PostCoverSessionView>(() =>
+    resolveInitialPostCoverView(),
+  );
+  const [pendingDeleteProject, setPendingDeleteProject] = useState<{
+    id: string;
+    title: string;
+  } | null>(null);
   const [projectBusy, setProjectBusy] = useState<boolean>(false);
   const [modelStatus, setModelStatus] =
     useState<ModelOnboardingStatus | null>(null);
@@ -331,7 +341,7 @@ export default function App() {
   const streamAbortRef = useRef<AbortController | null>(null);
   const updateBannerTimerRef = useRef<number | null>(null);
   const projectEpochRef = useRef<number>(0);
-  const activeProjectIdRef = useRef<string>(CASE_04_PROJECT_ID);
+  const activeProjectIdRef = useRef<string | null>(null);
   const curationReqSeqRef = useRef<number>(0);
   const lensReqSeqRef = useRef<number>(0);
 
@@ -346,7 +356,7 @@ export default function App() {
     setBuildGraphNotice(null);
   };
 
-  const transitionActiveProject = (nextProjectId: string) => {
+  const transitionActiveProject = (nextProjectId: string | null) => {
     invalidateInFlightProjectRequests();
     activeProjectIdRef.current = nextProjectId;
     setActiveProjectId(nextProjectId);
@@ -362,6 +372,13 @@ export default function App() {
     (Boolean(resWorkspace?.projectId) &&
       resWorkspace?.projectId !== reqProjectId);
 
+  const effectiveView: PostCoverSessionView =
+    postCoverView === 'workbench' &&
+    activeProjectId !== null &&
+    projects.length > 0
+      ? 'workbench'
+      : 'hub';
+
   // Bootstrap workspace & model routing status from GET /api/bootstrap on mount
   useEffect(() => {
     const bootAbort = new AbortController();
@@ -370,33 +387,42 @@ export default function App() {
         if (bootAbort.signal.aborted) return;
         setBackendConnected(true);
         setProjects(res.projects);
-        transitionActiveProject(res.activeProjectId);
-        const legacyView = resolveLegacySynthesisViewState(
-          res.workspace.stage,
-          res.workspace as unknown as Record<string, unknown>,
-        );
-        const hydrated = normalizeWorkspaceMessages(res.workspace, 0);
+        setModelStatus(res.modelStatus);
         const searchParams =
           typeof window !== 'undefined'
             ? new URLSearchParams(window.location.search)
             : null;
         const shouldOpenSetup = searchParams?.get('setup') === '1';
-        setModelStatus(res.modelStatus);
         if (shouldOpenSetup) {
           setModelSetupOpen(false);
           setPluginModalOpen(true);
         }
-        const rawStageParam = searchParams?.get('stage');
-        const queryView = rawStageParam
-          ? resolveLegacySynthesisViewState(rawStageParam)
-          : null;
-        setSynthesisGraphPreviewDefault(
-          Boolean(queryView?.graphPreviewOpen || legacyView.graphPreviewOpen),
-        );
-        setState({
-          ...hydrated,
-          ...(queryView ? { stage: queryView.stage } : {}),
-        });
+
+        if (res.activeProjectId && res.workspace && res.projects.length > 0) {
+          transitionActiveProject(res.activeProjectId);
+          const legacyView = resolveLegacySynthesisViewState(
+            res.workspace.stage,
+            res.workspace as unknown as Record<string, unknown>,
+          );
+          const hydrated = normalizeWorkspaceMessages(res.workspace, 0);
+          const rawStageParam = searchParams?.get('stage');
+          const queryView = rawStageParam
+            ? resolveLegacySynthesisViewState(rawStageParam)
+            : null;
+          setSynthesisGraphPreviewDefault(
+            Boolean(queryView?.graphPreviewOpen || legacyView.graphPreviewOpen),
+          );
+          setState({
+            ...hydrated,
+            ...(queryView ? { stage: queryView.stage } : {}),
+          });
+        } else {
+          transitionActiveProject(null);
+          if (!showCover) {
+            markProjectHubEnteredInSession();
+          }
+          setPostCoverView('hub');
+        }
       })
       .catch(() => {
         if (!bootAbort.signal.aborted) {
@@ -485,17 +511,18 @@ export default function App() {
     };
   }, [backendConnected, activeProjectId]);
 
-  // Global keyboard shortcuts: [Esc] minimize overlays/thread, [← / →] move between the 3 calm stages
+  // Global keyboard shortcuts: [Esc] minimize overlays/thread, [← / →] move between the 4 calm stages
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (showCover) return;
+      if (showCover || pendingDeleteProject) return;
       if (e.key === 'Escape') {
         if (modelSetupOpen) {
           setModelSetupOpen(false);
           setSetupRequiredSlot(null);
           return;
         }
+        if (effectiveView !== 'workbench') return;
         setState((prev) => {
           if (prev.addSourceModalOpen) {
             return { ...prev, addSourceModalOpen: false };
@@ -508,6 +535,7 @@ export default function App() {
         return;
       }
 
+      if (effectiveView !== 'workbench') return;
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
       const target = e.target as HTMLElement | null;
       if (
@@ -536,7 +564,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [workingState, modelSetupOpen, showCover]);
+  }, [workingState, modelSetupOpen, showCover, effectiveView, pendingDeleteProject]);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -548,12 +576,24 @@ export default function App() {
     }
     if (typeof document !== 'undefined') {
       document.documentElement.lang = locale === 'en' ? 'en' : 'zh-CN';
-      document.title =
-        locale === 'en'
-          ? 'FieldNotes · East Alley Lighting Audit'
-          : 'FieldNotes · 东巷夜间照明';
+      if (effectiveView === 'hub') {
+        document.title =
+          locale === 'en'
+            ? 'FieldNotes · Research Project Hub'
+            : 'FieldNotes · 研究项目导航';
+      } else if (state.isCase04Seed !== false) {
+        document.title =
+          locale === 'en'
+            ? 'FieldNotes · East Alley Lighting Audit'
+            : 'FieldNotes · 东巷夜间照明';
+      } else {
+        document.title = `FieldNotes · ${
+          state.projectTitle ??
+          (locale === 'en' ? 'Research Workspace' : '研究工作台')
+        }`;
+      }
     }
-  }, [locale]);
+  }, [locale, effectiveView, state.isCase04Seed, state.projectTitle]);
 
   const displayState = useMemo(
     () => localizeStudioStateForLocale(state, locale),
@@ -681,6 +721,7 @@ export default function App() {
 
   const syncSummaryFromWorkspace = (ws: StudioState) => {
     const targetId = ws.projectId ?? activeProjectIdRef.current;
+    if (!targetId) return;
     const g = deriveKnowledgeGraph(ws, true);
     setProjects((prev) =>
       prev.map((p) =>
@@ -757,11 +798,12 @@ export default function App() {
       return;
     }
 
+    const reqProjectId = activeProjectIdRef.current;
+    if (!reqProjectId) return;
     streamAbortRef.current?.abort();
     const controller = new AbortController();
     streamAbortRef.current = controller;
     const reqEpoch = projectEpochRef.current;
-    const reqProjectId = activeProjectIdRef.current;
     const previousMessageIds = new Set(state.agentMessages.map((msg) => msg.id));
     const hasSubmittedPrompt = (messages: ReadonlyArray<AgentMessage>) =>
       messages.some(
@@ -1001,9 +1043,23 @@ export default function App() {
     })();
   };
 
-  // --- Multi-Project Lifecycle Handlers (F17) ---
-  const handleSelectProject = async (projectId: string) => {
-    if (projectId === activeProjectIdRef.current || projectBusy) return;
+  // --- Multi-Project Lifecycle Handlers (F17 + hq#9 Hub) ---
+  const handleSelectProject = async (
+    projectId: string,
+    targetStage?: StageId,
+  ) => {
+    if (projectBusy) return;
+    if (projectId === activeProjectIdRef.current) {
+      if (targetStage && state.stage !== targetStage) {
+        setGraphFocusRequest(null);
+        setState((prev) => {
+          const next = { ...prev, stage: targetStage };
+          syncSummaryFromWorkspace(next);
+          return next;
+        });
+      }
+      return;
+    }
     invalidateInFlightProjectRequests();
     setGraphFocusRequest(null);
 
@@ -1013,6 +1069,9 @@ export default function App() {
       setProjects((prev) =>
         prev.map((p) => ({ ...p, isActive: p.id === projectId })),
       );
+      if (targetStage) {
+        setState((prev) => ({ ...prev, stage: targetStage }));
+      }
       return;
     }
 
@@ -1020,15 +1079,19 @@ export default function App() {
     try {
       const res = await activateProject(projectId);
       transitionActiveProject(res.activeProjectId);
+      const nextWorkspace = normalizeWorkspaceMessages(res.workspace, 0);
+      const finalStage = targetStage ?? nextWorkspace.stage;
       const legacyView = resolveLegacySynthesisViewState(
-        res.workspace.stage,
+        finalStage,
         res.workspace as unknown as Record<string, unknown>,
       );
       setSynthesisGraphPreviewDefault(legacyView.graphPreviewOpen);
       setProjects((prev) =>
         prev.map((p) => ({ ...p, isActive: p.id === res.activeProjectId })),
       );
-      setState(normalizeWorkspaceMessages(res.workspace, 0));
+      setState(
+        targetStage ? { ...nextWorkspace, stage: targetStage } : nextWorkspace,
+      );
     } catch {
       // Ignore transient switch error
     } finally {
@@ -1036,9 +1099,21 @@ export default function App() {
     }
   };
 
+  const handleOpenProjectFromHub = async (
+    projectId: string,
+    targetStage?: StageId,
+  ) => {
+    if (projectBusy) return;
+    await handleSelectProject(projectId, targetStage);
+    markProjectWorkbenchEnteredInSession();
+    setPostCoverView('workbench');
+  };
+
   const handleCreateProject = async (title: string, description?: string) => {
-    const cleanTitle = title.trim();
-    if (!cleanTitle || projectBusy) return;
+    if (projectBusy) return;
+    const cleanTitle =
+      title.trim() ||
+      (locale === 'en' ? 'Untitled Research Project' : '未命名研究项目');
     invalidateInFlightProjectRequests();
     setGraphFocusRequest(null);
     setSynthesisGraphPreviewDefault(false);
@@ -1071,13 +1146,18 @@ export default function App() {
         artifactHistory: [],
         agentMessages: [],
       };
-      const summary = buildFallbackProjectSummary(blankState);
+      const summary: ProjectSummary = {
+        ...buildFallbackProjectSummary(blankState),
+        description: description?.trim() ?? '',
+      };
       transitionActiveProject(newId);
       setProjects((prev) => [
         { ...summary, isActive: true },
         ...prev.map((p) => ({ ...p, isActive: false })),
       ]);
       setState(blankState);
+      markProjectWorkbenchEnteredInSession();
+      setPostCoverView('workbench');
       return;
     }
 
@@ -1089,7 +1169,10 @@ export default function App() {
         { ...res.project, isActive: true },
         ...prev.map((p) => ({ ...p, isActive: false })),
       ]);
-      setState(normalizeWorkspaceMessages(res.workspace, 0));
+      const hydrated = normalizeWorkspaceMessages(res.workspace, 0);
+      setState({ ...hydrated, stage: 'sources' });
+      markProjectWorkbenchEnteredInSession();
+      setPostCoverView('workbench');
     } catch {
       // Ignore transient creation error
     } finally {
@@ -1097,17 +1180,90 @@ export default function App() {
     }
   };
 
-  const handleDeleteProject = async (projectId: string) => {
-    if (projects.length <= 1 || projectBusy) return;
+  const handleLoadSampleCase04 = async () => {
+    if (projectBusy) return;
+    invalidateInFlightProjectRequests();
+    setGraphFocusRequest(null);
+    setSynthesisGraphPreviewDefault(false);
+
+    if (!backendConnected) {
+      const seedState = createInitialStudioState();
+      const summary = buildFallbackProjectSummary(seedState);
+      transitionActiveProject(CASE_04_PROJECT_ID);
+      setProjects((prev) => {
+        const filtered = prev.filter((p) => p.id !== CASE_04_PROJECT_ID);
+        return [
+          { ...summary, isActive: true },
+          ...filtered.map((p) => ({ ...p, isActive: false })),
+        ];
+      });
+      setState(seedState);
+      markProjectWorkbenchEnteredInSession();
+      setPostCoverView('workbench');
+      return;
+    }
+
+    setProjectBusy(true);
+    try {
+      const res = await seedCase04Project();
+      transitionActiveProject(res.activeProjectId);
+      const legacyView = resolveLegacySynthesisViewState(
+        res.workspace.stage,
+        res.workspace as unknown as Record<string, unknown>,
+      );
+      setSynthesisGraphPreviewDefault(legacyView.graphPreviewOpen);
+      const seedEpoch = projectEpochRef.current;
+      setState(normalizeWorkspaceMessages(res.workspace, 0));
+      try {
+        const listed = await listProjects();
+        if (seedEpoch === projectEpochRef.current) {
+          setProjects(listed.projects);
+        }
+      } catch {
+        if (seedEpoch === projectEpochRef.current) {
+          setProjects([res.project]);
+        }
+      }
+      markProjectWorkbenchEnteredInSession();
+      setPostCoverView('workbench');
+    } catch {
+      // Ignore transient seed error
+    } finally {
+      setProjectBusy(false);
+    }
+  };
+
+  const handleRequestDeleteProject = (projectId: string) => {
+    if (projectBusy) return;
+    const target =
+      displayProjects.find((p) => p.id === projectId) ??
+      projects.find((p) => p.id === projectId);
+    setPendingDeleteProject({
+      id: projectId,
+      title: target?.title ?? projectId,
+    });
+  };
+
+  const handleConfirmDeleteProject = async () => {
+    const target = pendingDeleteProject;
+    if (!target || projectBusy) return;
+    const projectId = target.id;
     invalidateInFlightProjectRequests();
     setGraphFocusRequest(null);
 
     if (!backendConnected) {
       const remaining = projects.filter((p) => p.id !== projectId);
-      const nextActive = remaining[0];
-      if (!nextActive) return;
-      transitionActiveProject(nextActive.id);
+      setPendingDeleteProject(null);
       setSynthesisGraphPreviewDefault(false);
+      if (remaining.length === 0) {
+        transitionActiveProject(null);
+        setProjects([]);
+        markProjectHubEnteredInSession();
+        setPostCoverView('hub');
+        return;
+      }
+      const nextActive = remaining[0]!;
+      transitionActiveProject(nextActive.id);
       setProjects(
         remaining.map((p, idx) => ({ ...p, isActive: idx === 0 })),
       );
@@ -1117,6 +1273,15 @@ export default function App() {
     setProjectBusy(true);
     try {
       const res = await deleteProject(projectId);
+      setPendingDeleteProject(null);
+      if (!res.activeProjectId || !res.workspace) {
+        transitionActiveProject(null);
+        setSynthesisGraphPreviewDefault(false);
+        setProjects([]);
+        markProjectHubEnteredInSession();
+        setPostCoverView('hub');
+        return;
+      }
       transitionActiveProject(res.activeProjectId);
       const legacyView = resolveLegacySynthesisViewState(
         res.workspace.stage,
@@ -1140,7 +1305,7 @@ export default function App() {
         }
       }
     } catch {
-      // Ignore transient delete error
+      // Keep confirmation modal open or retryable on error
     } finally {
       setProjectBusy(false);
     }
@@ -1148,6 +1313,7 @@ export default function App() {
 
   const handleExportProject = async (projectId?: string) => {
     const targetId = projectId || activeProjectIdRef.current;
+    if (!targetId) return;
     try {
       await downloadProjectExport(targetId);
     } catch {
@@ -1168,7 +1334,7 @@ export default function App() {
 
   const handleBuildProjectBackupJson = async (): Promise<string> => {
     const targetId = activeProjectIdRef.current;
-    if (backendConnected && typeof fetch !== 'undefined') {
+    if (backendConnected && targetId && typeof fetch !== 'undefined') {
       try {
         const res = await fetch(
           `/api/projects/${encodeURIComponent(targetId)}/export`,
@@ -1188,6 +1354,7 @@ export default function App() {
   const handleUploadSourceFile = async (file: File, customTitle?: string) => {
     const reqEpoch = projectEpochRef.current;
     const reqProjectId = activeProjectIdRef.current;
+    if (!reqProjectId) return;
     curationReqSeqRef.current += 1;
     let res;
     try {
@@ -1238,9 +1405,9 @@ export default function App() {
   };
 
   const handleResliceSource = async (sourceId: string) => {
-    if (!backendConnected || reslicingSourceId) return;
-    const reqEpoch = projectEpochRef.current;
     const reqProjectId = activeProjectIdRef.current;
+    if (!backendConnected || reslicingSourceId || !reqProjectId) return;
+    const reqEpoch = projectEpochRef.current;
     setReslicingSourceId(sourceId);
     try {
       const res = await resliceSource(reqProjectId, sourceId);
@@ -1307,6 +1474,7 @@ export default function App() {
 
     const reqEpoch = projectEpochRef.current;
     const reqProjectId = activeProjectIdRef.current;
+    if (!reqProjectId) return;
     curationReqSeqRef.current += 1;
     const res = await ingestSourcePreset(reqProjectId, presetId);
     if (isStaleProjectResponse(reqEpoch, reqProjectId, res.workspace)) {
@@ -1357,6 +1525,7 @@ export default function App() {
 
     const reqEpoch = projectEpochRef.current;
     const reqProjectId = activeProjectIdRef.current;
+    if (!reqProjectId) return null;
     curationReqSeqRef.current += 1;
     try {
       const res = await createSourceNote(reqProjectId, {
@@ -1438,6 +1607,7 @@ export default function App() {
 
     const reqEpoch = projectEpochRef.current;
     const reqProjectId = activeProjectIdRef.current;
+    if (!reqProjectId) return;
     setBuildingGraph(true);
     setBuildGraphError(null);
     setBuildGraphNotice(null);
@@ -1504,9 +1674,9 @@ export default function App() {
           }
         : patch;
     setState((prev) => applyCurateFilters(prev, normalizedPatch));
-    if (!backendConnected) return;
-    const reqEpoch = projectEpochRef.current;
     const reqProjectId = activeProjectIdRef.current;
+    if (!backendConnected || !reqProjectId) return;
+    const reqEpoch = projectEpochRef.current;
     const seq = ++curationReqSeqRef.current;
     void patchCuration(reqProjectId, {
       ...(normalizedPatch.sourceFilterId !== undefined
@@ -1539,9 +1709,9 @@ export default function App() {
 
   const handleResetFilters = () => {
     setState((prev) => focusAllSources(resetCurateFilters(prev), true));
-    if (!backendConnected) return;
-    const reqEpoch = projectEpochRef.current;
     const reqProjectId = activeProjectIdRef.current;
+    if (!backendConnected || !reqProjectId) return;
+    const reqEpoch = projectEpochRef.current;
     const seq = ++curationReqSeqRef.current;
     void patchCuration(reqProjectId, { resetFilters: true, focusAll: true })
       .then((res) => {
@@ -1558,9 +1728,9 @@ export default function App() {
 
   const handleToggleSliceFocus = (sliceId: string) => {
     setState((prev) => toggleSliceFocus(prev, sliceId));
-    if (!backendConnected) return;
-    const reqEpoch = projectEpochRef.current;
     const reqProjectId = activeProjectIdRef.current;
+    if (!backendConnected || !reqProjectId) return;
+    const reqEpoch = projectEpochRef.current;
     const seq = ++curationReqSeqRef.current;
     void patchCuration(reqProjectId, { toggleSliceId: sliceId })
       .then((res) => {
@@ -1577,9 +1747,9 @@ export default function App() {
 
   const handleToggleSourceInclusion = (sourceId: string) => {
     setState((prev) => toggleSourceInclusion(prev, sourceId));
-    if (!backendConnected) return;
-    const reqEpoch = projectEpochRef.current;
     const reqProjectId = activeProjectIdRef.current;
+    if (!backendConnected || !reqProjectId) return;
+    const reqEpoch = projectEpochRef.current;
     const seq = ++curationReqSeqRef.current;
     void patchCuration(reqProjectId, { toggleSourceId: sourceId })
       .then((res) => {
@@ -1597,9 +1767,9 @@ export default function App() {
   // --- Stage 02 Lens Switch & Cold-Start Induction (F19) ---
   const handleApplyLens = (lensId: OntologyLensId | string) => {
     setState((prev) => applyOntologyLens(prev, lensId));
-    if (!backendConnected) return;
-    const reqEpoch = projectEpochRef.current;
     const reqProjectId = activeProjectIdRef.current;
+    if (!backendConnected || !reqProjectId) return;
+    const reqEpoch = projectEpochRef.current;
     const seq = ++lensReqSeqRef.current;
     void switchOntologyLens(reqProjectId, lensId)
       .then((res) => {
@@ -1652,12 +1822,10 @@ export default function App() {
     setModelSetupOpen(true);
   };
 
-  const handleEnterWorkbenchFromCover = () => {
-    markWorkbenchEnteredInSession();
+  const handleEnterFromCover = () => {
+    markProjectHubEnteredInSession();
     setGraphFocusRequest(null);
-    setState((prev) =>
-      prev.stage === 'sources' ? prev : { ...prev, stage: 'sources' },
-    );
+    setPostCoverView('hub');
     setShowCover(false);
   };
 
@@ -1666,11 +1834,36 @@ export default function App() {
     setModelSetupOpen(false);
     setPluginModalOpen(false);
     setDriveModalOpen(false);
+    setPendingDeleteProject(null);
     setSetupRequiredSlot(null);
     setState((prev) =>
       prev.addSourceModalOpen ? { ...prev, addSourceModalOpen: false } : prev,
     );
+    setPostCoverView('hub');
     setShowCover(true);
+  };
+
+  const handleReturnToHub = () => {
+    setModelSetupOpen(false);
+    setPluginModalOpen(false);
+    setDriveModalOpen(false);
+    setPendingDeleteProject(null);
+    setSetupRequiredSlot(null);
+    setState((prev) =>
+      prev.addSourceModalOpen ? { ...prev, addSourceModalOpen: false } : prev,
+    );
+    markProjectHubEnteredInSession();
+    setPostCoverView('hub');
+    if (backendConnected) {
+      const hubEpoch = projectEpochRef.current;
+      void listProjects()
+        .then((listed) => {
+          if (hubEpoch === projectEpochRef.current) {
+            setProjects(listed.projects);
+          }
+        })
+        .catch(() => {});
+    }
   };
 
   const handleAgentAction = (act: AgentActionChip) => {
@@ -1736,9 +1929,9 @@ export default function App() {
           sourcesSubPage: 'curation',
         };
       });
-      if (backendConnected) {
+      const reqProjectId = activeProjectIdRef.current;
+      if (backendConnected && reqProjectId) {
         const reqEpoch = projectEpochRef.current;
-        const reqProjectId = activeProjectIdRef.current;
         const seq = ++curationReqSeqRef.current;
         void patchCuration(
           reqProjectId,
@@ -1767,9 +1960,9 @@ export default function App() {
         ...applyOntologyLens(prev, act.payload),
         stage: 'ontology',
       }));
-      if (backendConnected) {
+      const reqProjectId = activeProjectIdRef.current;
+      if (backendConnected && reqProjectId) {
         const reqEpoch = projectEpochRef.current;
-        const reqProjectId = activeProjectIdRef.current;
         const seq = ++lensReqSeqRef.current;
         void switchOntologyLens(reqProjectId, act.payload)
           .then((res) => {
@@ -1841,6 +2034,7 @@ export default function App() {
     if (gap.actionType === 'ingest_preset') {
       const reqEpoch = projectEpochRef.current;
       const reqProjectId = activeProjectIdRef.current;
+      if (!reqProjectId) return;
       const reqStage = state.stage;
       void handleAddPresetSource(gap.payload)
         .then(() => {
@@ -1939,52 +2133,54 @@ export default function App() {
     }));
   };
 
-  const workspace = (
-    <div
-      inert={backendConnected === null || showCover}
-      className="min-h-dvh lg:h-dvh lg:overflow-hidden grid grid-cols-[minmax(0,1fr)] grid-rows-[52px_1fr] gap-0 p-0 bg-[#FFFFFF] text-[#111318]"
-    >
-      <a
-        href="#main-stage"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-3 focus:z-50 focus:px-3.5 focus:py-2 focus:rounded-[6px] focus:bg-[#FFFFFF] focus:text-[#1A4BE0] focus:border focus:border-[#1A4BE0] text-sm font-medium"
+  const workspace =
+    activeProjectId !== null ? (
+      <div
+        inert={backendConnected === null || showCover}
+        className="min-h-dvh lg:h-dvh lg:overflow-hidden grid grid-cols-[minmax(0,1fr)] grid-rows-[52px_1fr] gap-0 p-0 bg-[#FFFFFF] text-[#111318]"
       >
-        {locale === 'en' ? 'Skip to main workspace' : '跳转到主工作区'}
-      </a>
+        <a
+          href="#main-stage"
+          className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-3 focus:z-50 focus:px-3.5 focus:py-2 focus:rounded-[6px] focus:bg-[#FFFFFF] focus:text-[#1A4BE0] focus:border focus:border-[#1A4BE0] text-sm font-medium"
+        >
+          {locale === 'en' ? 'Skip to main workspace' : '跳转到主工作区'}
+        </a>
 
-      <TopNav
-        stage={displayState.stage}
-        projects={displayProjects}
-        activeProjectId={activeProjectId}
-        activeProjectTitle={displayState.projectTitle ?? displayState.caseDossierTitle}
-        projectBusy={projectBusy}
-        onSelectProject={handleSelectProject}
-        onCreateProject={handleCreateProject}
-        onDeleteProject={handleDeleteProject}
-        onExportProject={handleExportProject}
-        onSelectStage={(stage) => {
-          setGraphFocusRequest(null);
-          setState((prev) => ({ ...prev, stage }));
-        }}
-        modelConfigured={
-          modelStatus === null ? true : Boolean(modelStatus.configured)
-        }
-        modelStatus={modelStatus}
-        onOpenModelSetup={handleOpenModelSetup}
-        onOpenPluginConnect={handleOpenModelSetup}
-        driveConnected={driveConnected}
-        onOpenGoogleDrive={() => setDriveModalOpen(true)}
-        onOpenAddSource={() =>
-          setState((prev) => ({ ...prev, addSourceModalOpen: true }))
-        }
-        sidekickDockOpen={displayState.agentDrawerOpen}
-        onToggleSidekickDock={() =>
-          setState((prev) => ({
-            ...prev,
-            agentDrawerOpen: !prev.agentDrawerOpen,
-          }))
-        }
-        onReturnToCover={handleReturnToCover}
-      />
+        <TopNav
+          stage={displayState.stage}
+          projects={displayProjects}
+          activeProjectId={activeProjectId}
+          activeProjectTitle={displayState.projectTitle ?? displayState.caseDossierTitle}
+          projectBusy={projectBusy}
+          onSelectProject={handleSelectProject}
+          onCreateProject={handleCreateProject}
+          onDeleteProject={handleRequestDeleteProject}
+          onExportProject={handleExportProject}
+          onSelectStage={(stage) => {
+            setGraphFocusRequest(null);
+            setState((prev) => ({ ...prev, stage }));
+          }}
+          modelConfigured={
+            modelStatus === null ? true : Boolean(modelStatus.configured)
+          }
+          modelStatus={modelStatus}
+          onOpenModelSetup={handleOpenModelSetup}
+          onOpenPluginConnect={handleOpenModelSetup}
+          driveConnected={driveConnected}
+          onOpenGoogleDrive={() => setDriveModalOpen(true)}
+          onOpenAddSource={() =>
+            setState((prev) => ({ ...prev, addSourceModalOpen: true }))
+          }
+          sidekickDockOpen={displayState.agentDrawerOpen}
+          onToggleSidekickDock={() =>
+            setState((prev) => ({
+              ...prev,
+              agentDrawerOpen: !prev.agentDrawerOpen,
+            }))
+          }
+          onReturnToCover={handleReturnToCover}
+          onReturnToHub={handleReturnToHub}
+        />
 
       {/* Row 2: Flex Main Workspace (flex-1 min-w-0) + Collapsible Fixed Right Sidekick Dock */}
       <div className="flex flex-1 min-h-0 min-w-0 overflow-hidden pb-[54px] md:pb-0">
@@ -2209,20 +2405,6 @@ export default function App() {
         onRequireModelSetup={handleRequireModelSetup}
       />
 
-      <PluginConnectModal
-        open={pluginModalOpen}
-        onClose={() => setPluginModalOpen(false)}
-        activeStage={displayState.stage}
-        modelStatus={modelStatus}
-        onModelStatusUpdated={(next) => {
-          setModelStatus(next);
-          if (next.configured) {
-            setSetupRequiredSlot(null);
-            setModelSetupOpen(false);
-          }
-        }}
-      />
-
       <GoogleDriveModal
         open={driveModalOpen}
         projectId={activeProjectId}
@@ -2237,6 +2419,59 @@ export default function App() {
         onUploadFile={handleUploadSourceFile}
         onBuildProjectBackupJson={handleBuildProjectBackupJson}
         onRequireModelSetup={handleRequireModelSetup}
+      />
+
+      <div className="sr-only" role="status" aria-live="polite">
+        {displayState.notice}
+      </div>
+    </div>
+    ) : null;
+  return (
+    <LocaleProvider locale={locale} setLocale={setLocale}>
+      {backendConnected === null && (
+        <div
+          role="status"
+          className="fixed inset-0 z-50 grid place-items-center bg-[#FFFFFF] text-[#5A606D]"
+        >
+          {locale === 'en' ? 'Loading workspace…' : '正在加载工作台…'}
+        </div>
+      )}
+
+      {effectiveView === 'workbench' && workspace ? (
+        workspace
+      ) : (
+        <div inert={backendConnected === null || showCover}>
+          <ProjectHub
+            projects={displayProjects}
+            activeProjectId={activeProjectId}
+            modelConfigured={
+              modelStatus === null ? true : Boolean(modelStatus.configured)
+            }
+            modelStatus={modelStatus}
+            busy={projectBusy}
+            onOpenProject={handleOpenProjectFromHub}
+            onCreateProject={handleCreateProject}
+            onRequestDeleteProject={handleRequestDeleteProject}
+            onExportProject={handleExportProject}
+            onLoadSampleCase04={handleLoadSampleCase04}
+            onOpenModelSetup={handleOpenModelSetup}
+            onReturnToCover={handleReturnToCover}
+          />
+        </div>
+      )}
+
+      <PluginConnectModal
+        open={pluginModalOpen}
+        onClose={() => setPluginModalOpen(false)}
+        activeStage={displayState.stage}
+        modelStatus={modelStatus}
+        onModelStatusUpdated={(next) => {
+          setModelStatus(next);
+          if (next.configured) {
+            setSetupRequiredSlot(null);
+            setModelSetupOpen(false);
+          }
+        }}
       />
 
       {modelSetupOpen && (
@@ -2280,24 +2515,21 @@ export default function App() {
         </div>
       )}
 
-      <div className="sr-only" role="status" aria-live="polite">
-        {displayState.notice}
-      </div>
-    </div>
-  );
-  return (
-    <LocaleProvider locale={locale} setLocale={setLocale}>
-      {backendConnected === null && (
-        <div
-          role="status"
-          className="fixed inset-0 z-50 grid place-items-center bg-[#FFFFFF] text-[#5A606D]"
-        >
-          {locale === 'en' ? 'Loading workspace…' : '正在加载工作台…'}
-        </div>
-      )}
-      {workspace}
+      <DeleteProjectConfirmModal
+        open={pendingDeleteProject !== null}
+        projectTitle={pendingDeleteProject?.title ?? ''}
+        isLastProject={projects.length <= 1}
+        busy={projectBusy}
+        onCancel={() => {
+          if (!projectBusy) {
+            setPendingDeleteProject(null);
+          }
+        }}
+        onConfirm={() => void handleConfirmDeleteProject()}
+      />
+
       {showCover && (
-        <KineticReliefCover onEnterWorkbench={handleEnterWorkbenchFromCover} />
+        <KineticReliefCover onEnterWorkbench={handleEnterFromCover} />
       )}
     </LocaleProvider>
   );

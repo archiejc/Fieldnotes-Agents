@@ -436,6 +436,7 @@ test('4. Uploading PDF enriches DataSlice with bbox & serves rendered PNG at /pd
     dataDir: tmpDataDir,
     mode: 'api_only',
     enableEnvFallback: false,
+    seedOnBoot: true,
     env: {},
   });
   t.after(async () => {

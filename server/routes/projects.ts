@@ -15,11 +15,12 @@ import type {
   HealthResponse,
   ListProjectsResponse,
   ProjectExportBundle,
+  SeedCase04Response,
   StudioState,
   WorkspaceResponse,
 } from '../../src/domain/apiTypes';
 import { schema, type AppDatabase, type DatabaseContext } from '../db/client';
-import { seedCase04IfEmpty } from '../db/seedCase04';
+import { CASE_04_PROJECT_ID, seedCase04 } from '../db/seedCase04';
 import {
   activateProject,
   createBlankProject,
@@ -230,18 +231,19 @@ export function enrichExportBundleNonSeedSlices(
   };
 }
 
-async function ensureActiveProjectId(db: AppDatabase): Promise<string> {
+async function resolveOrActivateExistingProjectId(
+  db: AppDatabase,
+): Promise<string | null> {
   const currentActive = await getActiveProjectId(db);
   if (currentActive) {
     return currentActive;
   }
   const existing = await listProjects(db);
   if (existing.length > 0) {
-    const activated = await activateProject(db, existing[0].id);
+    const activated = await activateProject(db, existing[0]!.id);
     return activated.activeProjectId;
   }
-  const seeded = await seedCase04IfEmpty(db);
-  return seeded.projectId;
+  return null;
 }
 
 export interface ProjectsRouterDeps {
@@ -261,7 +263,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
     asyncHandler(async (_req, res) => {
       const [activeProjectId, fastConfigured, deepConfigured] =
         await Promise.all([
-          ensureActiveProjectId(db),
+          resolveOrActivateExistingProjectId(db),
           modelRouter.isSlotConfigured('fast_extract'),
           modelRouter.isSlotConfigured('deep_reasoning'),
         ]);
@@ -282,7 +284,19 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
   router.get(
     '/bootstrap',
     asyncHandler(async (_req, res) => {
-      const activeProjectId = await ensureActiveProjectId(db);
+      const activeProjectId = await resolveOrActivateExistingProjectId(db);
+      if (!activeProjectId) {
+        const modelStatus = await modelRouter.getOnboardingStatus();
+        const payload: BootstrapResponse = {
+          projects: [],
+          activeProjectId: null,
+          workspace: null,
+          modelStatus,
+        };
+        res.status(200).json(payload);
+        return;
+      }
+
       const [projects, workspace, modelStatus] = await Promise.all([
         listProjects(db),
         hydrateEnrichedWorkspace(db, activeProjectId),
@@ -301,11 +315,34 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
   router.get(
     '/projects',
     asyncHandler(async (_req, res) => {
-      const activeProjectId = await ensureActiveProjectId(db);
-      const projects = await listProjects(db);
+      const activeProjectId = await resolveOrActivateExistingProjectId(db);
+      const projects = activeProjectId ? await listProjects(db) : [];
       const payload: ListProjectsResponse = {
         projects,
         activeProjectId,
+      };
+      res.status(200).json(payload);
+    }),
+  );
+
+  router.post(
+    '/projects/seed-case04',
+    asyncHandler(async (_req, res) => {
+      const seededRes = await seedCase04(db, { makeActive: true });
+      await activateProject(db, CASE_04_PROJECT_ID);
+      const [projects, workspace] = await Promise.all([
+        listProjects(db),
+        hydrateEnrichedWorkspace(db, CASE_04_PROJECT_ID),
+      ]);
+      const project = projects.find((p) => p.id === CASE_04_PROJECT_ID);
+      if (!project) {
+        throw new Error('Failed to load Case #04 summary after seeding.');
+      }
+      const payload: SeedCase04Response = {
+        seeded: seededRes.seeded,
+        project,
+        activeProjectId: CASE_04_PROJECT_ID,
+        workspace,
       };
       res.status(200).json(payload);
     }),
@@ -379,7 +416,9 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
     asyncHandler(async (req, res) => {
       const { projectId } = req.params;
       const deleted = await deleteProject(db, blobStorage, projectId);
-      const workspace = await enrichWorkspaceNonSeedSlices(db, deleted.workspace);
+      const workspace = deleted.workspace
+        ? await enrichWorkspaceNonSeedSlices(db, deleted.workspace)
+        : null;
       const payload: DeleteProjectResponse = {
         ok: true,
         activeProjectId: deleted.activeProjectId,

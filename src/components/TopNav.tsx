@@ -6,6 +6,7 @@ import {
   Download,
   FolderOpen,
   FolderSync,
+  LayoutGrid,
   Network,
   PanelRightClose,
   PanelRightOpen,
@@ -53,6 +54,7 @@ export interface TopNavProps {
   sidekickDockOpen?: boolean;
   onToggleSidekickDock?: () => void;
   onReturnToCover?: () => void;
+  onReturnToHub?: () => void;
 }
 
 const STAGE_ICONS: Record<StageId, React.ComponentType<{ className?: string }>> = {
@@ -62,7 +64,7 @@ const STAGE_ICONS: Record<StageId, React.ComponentType<{ className?: string }>> 
   synthesis: BookOpen,
 };
 
-function getTopNavSettingsInfo(
+export function getTopNavSettingsInfo(
   modelStatus: ModelOnboardingStatus | null | undefined,
   modelConfigured: boolean,
   isEn: boolean,
@@ -186,6 +188,7 @@ export function TopNav({
   sidekickDockOpen = true,
   onToggleSidekickDock,
   onReturnToCover,
+  onReturnToHub,
 }: TopNavProps) {
   const { locale, toggleLocale } = useLocale();
   const isEn = locale === 'en';
@@ -222,7 +225,7 @@ export function TopNav({
           },
         ];
 
-  const canDeleteProjects = projectItems.length > 1 && Boolean(onDeleteProject);
+  const canDeleteProjects = Boolean(onDeleteProject);
   const settingsInfo = getTopNavSettingsInfo(modelStatus, modelConfigured, isEn);
 
   useEffect(() => {
@@ -308,10 +311,10 @@ export function TopNav({
   return (
     <>
       <header className="sticky top-0 z-30 h-[52px] shrink-0 lg-header bg-[#FFFFFF] border-b border-[#E8EAEE]">
-        <div className="w-full px-3 lg:px-4 xl:px-6 h-[52px] flex flex-nowrap items-center justify-between gap-2 xl:gap-4">
-          {/* Left: Wordmark + Project Switcher */}
+        <div className="w-full px-3 lg:px-4 xl:px-6 h-[52px] flex flex-nowrap items-center justify-between gap-1.5 xl:gap-4">
+          {/* Left: Wordmark + Return to Hub + Project Switcher */}
           <div ref={menuContainerRef} className="relative flex items-center flex-1 min-w-0">
-            <div className="flex items-center gap-2 xl:gap-2.5 flex-1 min-w-0 overflow-hidden">
+            <div className="flex items-center gap-1.5 xl:gap-2 flex-1 min-w-0 overflow-hidden">
               <button
                 type="button"
                 data-testid="topnav-brand-cover-btn"
@@ -332,7 +335,7 @@ export function TopNav({
                     onSelectStage('sources');
                   }
                 }}
-                className="px-1 -mx-1 py-0.5 rounded-[5px] text-[15.5px] xl:text-[16.5px] font-semibold tracking-[-0.03em] text-[#111318] hover:text-[#1A4BE0] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                className="px-1 -mx-1 py-0.5 rounded-[5px] text-[15px] xl:text-[16.5px] font-semibold tracking-[-0.03em] text-[#111318] hover:text-[#1A4BE0] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
               >
                 FieldNotes
               </button>
@@ -341,6 +344,23 @@ export function TopNav({
                 aria-hidden="true"
                 className="h-4 w-px bg-[#E8EAEE] shrink-0"
               />
+
+              <button
+                type="button"
+                data-testid="topnav-return-hub-btn"
+                aria-label={
+                  isEn ? 'Return to Projects Hub' : '返回项目列表'
+                }
+                title={isEn ? 'Projects Hub' : '返回项目列表'}
+                onClick={() => onReturnToHub?.()}
+                className="h-[30px] xl:h-[32px] px-1.5 xl:px-2.5 rounded-[6px] bg-[#FFFFFF] hover:bg-[#F4F5F7] border border-[#E8EAEE] text-[11.5px] xl:text-[12.5px] font-medium text-[#232730] hover:text-[#111318] inline-flex items-center gap-1 xl:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              >
+                <LayoutGrid
+                  className="w-3.5 h-3.5 text-[#1A4BE0] shrink-0"
+                  aria-hidden="true"
+                />
+                <span>{isEn ? 'Projects' : '项目列表'}</span>
+              </button>
 
               <button
                 type="button"
@@ -354,7 +374,7 @@ export function TopNav({
                 }
                 title={resolvedProjectTitle}
                 onClick={() => setMenuOpen((prev) => !prev)}
-                className="h-[32px] px-2 xl:px-2.5 rounded-[6px] bg-[#FFFFFF] hover:bg-[#F4F5F7] border border-[#E8EAEE] inline-flex items-center gap-1.5 text-[12px] xl:text-[12.5px] font-medium text-[#232730] max-w-[108px] lg:max-w-[120px] xl:max-w-[220px] min-w-0 cursor-pointer transition-colors"
+                className="h-[30px] xl:h-[32px] px-1.5 xl:px-2.5 rounded-[6px] bg-[#FFFFFF] hover:bg-[#F4F5F7] border border-[#E8EAEE] inline-flex items-center gap-1 xl:gap-1.5 text-[11.5px] xl:text-[12.5px] font-medium text-[#232730] max-w-[96px] lg:max-w-[112px] xl:max-w-[200px] min-w-0 cursor-pointer transition-colors"
               >
                 <span
                   aria-hidden="true"
@@ -420,6 +440,24 @@ export function TopNav({
                     </button>
                   </div>
                 </div>
+
+                <button
+                  type="button"
+                  data-testid="project-menu-return-hub-btn"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onReturnToHub?.();
+                  }}
+                  className="w-full h-[32px] px-2.5 rounded-[6px] border border-[#D8E5FD] bg-[#EEF3FE] hover:bg-[#D8E5FD]/60 text-[12.5px] font-semibold text-[#1A4BE0] inline-flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <LayoutGrid className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>{isEn ? 'All Projects Hub' : '返回项目列表'}</span>
+                  </span>
+                  <span aria-hidden="true" className="text-[11px] font-mono">
+                    ↗
+                  </span>
+                </button>
 
                 <div
                   role="listbox"
@@ -488,7 +526,10 @@ export function TopNav({
                                 : `删除项目 ${proj.title}`
                             }
                             disabled={projectBusy}
-                            onClick={() => void onDeleteProject?.(proj.id)}
+                            onClick={() => {
+                              setMenuOpen(false);
+                              void onDeleteProject?.(proj.id);
+                            }}
                             className="h-8 w-8 rounded-[6px] inline-flex items-center justify-center text-[#5A606D] hover:text-[#A63446] hover:bg-[#FAECEE] transition-colors shrink-0 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -545,7 +586,7 @@ export function TopNav({
                   tabIndex={active ? 0 : -1}
                   onClick={() => onSelectStage(item.id)}
                   onKeyDown={(e) => handleKeyDown(e, idx)}
-                  className={`relative px-1.5 lg:px-2 xl:px-3.5 h-full inline-flex items-center gap-1 xl:gap-1.5 text-[12px] xl:text-[13px] whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
+                  className={`relative px-1.5 lg:px-2 xl:px-3.5 h-full inline-flex items-center gap-1 xl:gap-1.5 text-[11.5px] lg:text-[12px] xl:text-[13px] whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
                     active
                       ? 'border-[#111318] text-[#111318] font-semibold'
                       : 'border-transparent text-[#5A606D] hover:text-[#111318] font-medium'
@@ -565,12 +606,12 @@ export function TopNav({
           </nav>
 
           {/* Right: Import / Export + Language + Standalone Settings (⚙ + status dot) + Sidekick Dock Toggle */}
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 xl:gap-1.5 shrink-0">
             <button
               type="button"
               data-testid="topnav-add-source-btn"
               onClick={onOpenAddSource}
-              className="h-[32px] px-2.5 xl:px-3 rounded-[6px] bg-[#111318] hover:bg-[#232730] text-[#FFFFFF] text-[12px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              className="h-[30px] xl:h-[32px] px-2 xl:px-3 rounded-[6px] bg-[#111318] hover:bg-[#232730] text-[#FFFFFF] text-[11.5px] xl:text-[12px] font-semibold inline-flex items-center gap-1 xl:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
             >
               <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>{isEn ? 'Add Source' : '导入素材'}</span>
@@ -582,7 +623,7 @@ export function TopNav({
               aria-label={isEn ? 'Export Report' : '导出报告'}
               title={isEn ? 'Export project backup' : '导出报告与项目数据'}
               onClick={() => void handleExportActiveProject()}
-              className="h-[32px] px-2.5 xl:px-3 rounded-[6px] bg-[#111318] hover:bg-[#232730] text-[#FFFFFF] text-[12px] font-semibold hidden md:inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              className="h-[30px] xl:h-[32px] px-2 xl:px-3 rounded-[6px] bg-[#111318] hover:bg-[#232730] text-[#FFFFFF] text-[11.5px] xl:text-[12px] font-semibold hidden md:inline-flex items-center gap-1 xl:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
             >
               <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               {isEn ? (

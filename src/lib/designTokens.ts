@@ -48,6 +48,7 @@ export const WORKBENCH_TOKENS = {
   accent: '#1A4BE0',
   accentHover: '#153DB8',
   accentTint: '#EEF3FE',
+  accentBorder: '#D8E5FD',
   accentInk: '#FFFFFF',
   cardBorder: '#E8EAEE',
   cardDivider: '#F0F2F5',
@@ -63,7 +64,34 @@ export const WORKBENCH_TOKENS = {
   success: '#16A34A',
   successTint: '#ECFDF3',
   danger: '#A63446',
+  dangerHover: '#8E2A3A',
   dangerTint: '#FAECEE',
+} as const;
+
+/**
+ * Post-cover Project Hub & Empty-State Welcome Page tokens (zero-purple calibrated cobalt
+ * and Sheet & Biro hairline surfaces with elevated floating cards).
+ */
+export const PROJECT_HUB_TOKENS = {
+  canvasBg: '#FAFAFB',
+  surfaceWhite: '#FFFFFF',
+  surfaceSubtle: '#F4F5F7',
+  borderHairline: '#E8EAEE',
+  borderHover: '#CBD0DA',
+  cartographicFrameBorder: '#CBD0DA',
+  cornerStarBlue: '#1A4BE0',
+  cobaltPrimary: '#1A4BE0',
+  cobaltHover: '#153DB8',
+  cobaltTintBg: '#EEF3FE',
+  cobaltTintBorder: '#D8E5FD',
+  cobaltOnInk: '#FFFFFF',
+  inkPrimary: '#111318',
+  inkBody: '#232730',
+  inkMuted: '#5A606D',
+  inkFaint: '#8A919E',
+  dangerPrimary: '#A63446',
+  dangerHover: '#8E2A3A',
+  dangerTintBg: '#FAECEE',
 } as const;
 
 /**
@@ -343,6 +371,9 @@ export function getAllDesignSystemHexTokens(): Array<{ name: string; hex: string
   const out: Array<{ name: string; hex: string }> = [];
   for (const [k, v] of Object.entries(WORKBENCH_TOKENS)) {
     out.push({ name: `WORKBENCH_TOKENS.${k}`, hex: v });
+  }
+  for (const [k, v] of Object.entries(PROJECT_HUB_TOKENS)) {
+    out.push({ name: `PROJECT_HUB_TOKENS.${k}`, hex: v });
   }
   for (const [k, style] of Object.entries(ENTITY_SEMANTIC_COLORS)) {
     out.push({ name: `ENTITY_SEMANTIC_COLORS.${k}.fill`, hex: style.fill });

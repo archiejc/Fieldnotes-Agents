@@ -1864,14 +1864,14 @@ export async function activateProject(
 
 /**
  * Deletes `projectId` (cascading all relational/vector/KG rows and purging project blobs).
- * If zero projects remain, automatically provisions a fresh blank project so the workspace
- * always maintains a valid active project.
+ * If zero projects remain, returns `activeProjectId: null` and `workspace: null`
+ * without auto-creating a replacement blank project.
  */
 export async function deleteProject(
   db: AppDatabase,
   blobStorage: BlobStorageAdapter,
   projectId: string,
-): Promise<{ ok: true; activeProjectId: string; workspace: StudioState }> {
+): Promise<{ ok: true; activeProjectId: string | null; workspace: StudioState | null }> {
   return db.transaction(async (tx) => {
     await lockProjectLifecycle(tx);
     const [deleted] = await tx
@@ -1886,8 +1886,8 @@ export async function deleteProject(
       .orderBy(desc(schema.projects.isActive), desc(schema.projects.updatedAt), asc(schema.projects.id))
       .limit(1);
 
-    let workspace: StudioState;
-    let activeProjectId: string;
+    let workspace: StudioState | null = null;
+    let activeProjectId: string | null = null;
     if (nextProject) {
       activeProjectId = nextProject.id;
       if (!nextProject.isActive) {
@@ -1897,10 +1897,6 @@ export async function deleteProject(
           .where(eq(schema.projects.id, activeProjectId));
       }
       workspace = await hydrateWorkspaceState(tx, activeProjectId);
-    } else {
-      const fallback = await createBlankProject(tx, { title: 'Untitled Research Project' });
-      activeProjectId = fallback.project.id;
-      workspace = fallback.workspace;
     }
 
     // A failed or partial blob purge leaves the project ID available for retry.

@@ -875,13 +875,14 @@ describe('hq#8 — Full-Viewport 6-Ink Contour Relief with Inter ExtraBold Field
       );
       assert.match(enNav, /title="Return to FieldNotes cover"/);
 
-      // Full <App /> SSR mounts dock-free cover alongside #5/#6 workbench invariants
+      // Full <App /> SSR mounts dock-free cover over ProjectHub alongside #5/#6/#9 invariants
       const appHtml = renderToStaticMarkup(React.createElement(App));
       assert.match(appHtml, /data-testid="kinetic-cover-root"/);
       assert.match(appHtml, /data-testid="kinetic-cover-enter-btn"/);
       assert.equal(appHtml.includes('kinetic-cover-dock'), false);
-      assert.match(appHtml, /data-testid="topnav-brand-cover-btn"/);
-      assert.match(appHtml, /data-testid="topnav-settings-btn"/);
+      assert.match(appHtml, /data-testid="project-hub-view"/);
+      assert.match(appHtml, /data-testid="hub-brand-cover-btn"/);
+      assert.match(appHtml, /data-testid="hub-settings-btn"/);
       assert.match(appHtml, /线索整理/);
 
       const frameA = createRecordingCanvasContext();

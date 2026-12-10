@@ -36,6 +36,9 @@ import type { AppLocale } from './i18n';
 export const CASE_04_EN_PROJECT_TITLE =
   'Case #04 · East Alley Nighttime Mobility & Lighting Audit';
 
+export const CASE_04_EN_PROJECT_DESCRIPTION =
+  'FieldNotes · Case #04: East Alley nighttime pedestrian detours, unlit Streetlamp #07, and R-04 relay cabinet fault audit.';
+
 function slugifySignal(label: string): string {
   return `sig-${label
     .toLowerCase()
@@ -1427,18 +1430,25 @@ export function formatArtifactMarkdownForLocale(
 }
 
 export function localizeProjectsForLocale<
-  T extends { id: string; title: string; isCase04Seed?: boolean },
+  T extends { id: string; title: string; description?: string; isCase04Seed?: boolean },
 >(projects: ReadonlyArray<T>, locale: AppLocale): T[] {
   if (locale === 'zh') return [...projects];
   return projects.map((p) => {
     const isSeed = p.isCase04Seed === true || p.id === CASE_04_PROJECT_ID;
-    if (isSeed && p.title === CASE_DOSSIER_TITLE) {
-      return {
-        ...p,
-        title: CASE_04_EN_PROJECT_TITLE,
-      };
+    if (!isSeed) return p;
+    const nextTitle = p.title === CASE_DOSSIER_TITLE ? CASE_04_EN_PROJECT_TITLE : p.title;
+    const nextDescription =
+      typeof p.description === 'string' && /案例 #04|东巷/.test(p.description)
+        ? CASE_04_EN_PROJECT_DESCRIPTION
+        : p.description;
+    if (nextTitle === p.title && nextDescription === p.description) {
+      return p;
     }
-    return p;
+    return {
+      ...p,
+      title: nextTitle,
+      ...(typeof p.description === 'string' ? { description: nextDescription } : {}),
+    };
   });
 }
 

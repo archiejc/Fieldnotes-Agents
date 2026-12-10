@@ -801,7 +801,7 @@ describe('Suite 2 — TopNav.tsx Project Capsule & Zero Settings Gear Invariant'
       /data-testid="topnav-settings-status-dot"[^>]*style="background-color:#9AA1AE"/,
     );
 
-    // Single-project state hides delete button
+    // Single-project state still allows deleting the last project and exposes return-to-hub entries
     const htmlSingle = renderToStaticMarkup(
       React.createElement(TopNav, {
         stage: 'ontology',
@@ -811,9 +811,12 @@ describe('Suite 2 — TopNav.tsx Project Capsule & Zero Settings Gear Invariant'
         activeProjectId: case04Summary.id,
         defaultProjectMenuOpen: true,
         onDeleteProject: noop,
+        onReturnToHub: noop,
       }),
     );
-    assert.equal(/data-testid="project-delete-/.test(htmlSingle), false);
+    assert.match(htmlSingle, /data-testid="project-delete-case-04-east-alley"/);
+    assert.match(htmlSingle, /data-testid="topnav-return-hub-btn"/);
+    assert.match(htmlSingle, /data-testid="project-menu-return-hub-btn"/);
   });
 });
 
