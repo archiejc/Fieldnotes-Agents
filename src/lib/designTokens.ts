@@ -66,6 +66,26 @@ export const WORKBENCH_TOKENS = {
   dangerTint: '#FAECEE',
 } as const;
 
+/**
+ * Minimal Sheet & Biro Peel Cover tokens (cold off-white dot grid + #111318 ink + #FFFFFF die-cut + #1A4BE0 cobalt accent, zero purple).
+ */
+export const PEEL_COVER_TOKENS = {
+  coverBg: '#F8F9FA',
+  coverDot: '#DCE0E7',
+  cornerMetaPrimary: '#8A919E',
+  cornerMetaSecondary: '#9AA1AE',
+  stickerDieCutBg: '#FFFFFF',
+  stickerDieCutStroke: '#ECEEF2',
+  stickerBadgeBg: '#111318',
+  stickerWordmarkInk: '#FFFFFF',
+  stickerAccentDot: '#1A4BE0',
+  stickerSheenTint: '#EEF3FE',
+  stickerBackPaper: '#F3F5F8',
+  stickerBackBorder: '#DCE0E7',
+  stickerBackWatermark: '#C8CFDB',
+  hintInk: '#8A919E',
+} as const;
+
 export interface EntitySemanticStyle {
   label: string;
   chip: string;
@@ -266,5 +286,8 @@ export function getAllDesignSystemHexTokens(): Array<{ name: string; hex: string
   THEME_DOT_PALETTE_HEX.forEach((hex, idx) => {
     out.push({ name: `THEME_DOT_PALETTE_HEX[${idx}]`, hex });
   });
+  for (const [k, v] of Object.entries(PEEL_COVER_TOKENS)) {
+    out.push({ name: `PEEL_COVER_TOKENS.${k}`, hex: v });
+  }
   return out;
 }

@@ -52,6 +52,7 @@ export interface TopNavProps {
   defaultProjectMenuOpen?: boolean;
   sidekickDockOpen?: boolean;
   onToggleSidekickDock?: () => void;
+  onReturnToCover?: () => void;
 }
 
 const STAGE_ICONS: Record<StageId, React.ComponentType<{ className?: string }>> = {
@@ -184,6 +185,7 @@ export function TopNav({
   defaultProjectMenuOpen = false,
   sidekickDockOpen = true,
   onToggleSidekickDock,
+  onReturnToCover,
 }: TopNavProps) {
   const { locale, toggleLocale } = useLocale();
   const isEn = locale === 'en';
@@ -310,16 +312,30 @@ export function TopNav({
           {/* Left: Wordmark + Project Switcher */}
           <div ref={menuContainerRef} className="relative flex items-center flex-1 min-w-0">
             <div className="flex items-center gap-2 xl:gap-2.5 flex-1 min-w-0 overflow-hidden">
-              <a
-                href="#main-stage"
-                onClick={(e) => {
-                  e.preventDefault();
-                  onSelectStage('sources');
+              <button
+                type="button"
+                data-testid="topnav-brand-cover-btn"
+                aria-label={
+                  isEn
+                    ? 'Return to FieldNotes sticker cover'
+                    : '返回 FieldNotes 贴纸封面'
+                }
+                title={
+                  isEn
+                    ? 'Return to FieldNotes sticker cover'
+                    : '返回 FieldNotes 贴纸封面'
+                }
+                onClick={() => {
+                  if (onReturnToCover) {
+                    onReturnToCover();
+                  } else {
+                    onSelectStage('sources');
+                  }
                 }}
-                className="text-[15.5px] xl:text-[16.5px] font-semibold tracking-[-0.03em] text-[#111318] whitespace-nowrap shrink-0"
+                className="px-1 -mx-1 py-0.5 rounded-[5px] text-[15.5px] xl:text-[16.5px] font-semibold tracking-[-0.03em] text-[#111318] hover:text-[#1A4BE0] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
               >
                 FieldNotes
-              </a>
+              </button>
 
               <span
                 aria-hidden="true"

@@ -103,6 +103,12 @@ import {
   synthesizeDeliverableForLocale,
   toCanonicalCase04SignalId,
 } from './domain/case04En';
+import { PeelStickerCover } from './components/PeelStickerCover';
+import {
+  markWorkbenchEnteredInSession,
+  resetCoverInSession,
+  resolveInitialCoverVisibility,
+} from './domain/peelStickerState';
 
 function nowHHMM(): string {
   const now = new Date();
@@ -298,6 +304,9 @@ export default function App() {
   const [setupRequiredSlot, setSetupRequiredSlot] =
     useState<TaskModelSlot | null>(null);
   const [backendConnected, setBackendConnected] = useState<boolean | null>(null);
+  const [showPeelCover, setShowPeelCover] = useState<boolean>(() =>
+    resolveInitialCoverVisibility(),
+  );
 
   const [workingState, setWorkingState] = useState<AgentWorkingState | null>(
     null,
@@ -480,6 +489,7 @@ export default function App() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (showPeelCover) return;
       if (e.key === 'Escape') {
         if (modelSetupOpen) {
           setModelSetupOpen(false);
@@ -526,7 +536,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [workingState, modelSetupOpen]);
+  }, [workingState, modelSetupOpen, showPeelCover]);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -1642,6 +1652,23 @@ export default function App() {
     setModelSetupOpen(true);
   };
 
+  const handleEnterWorkbenchFromCover = () => {
+    markWorkbenchEnteredInSession();
+    setShowPeelCover(false);
+  };
+
+  const handleReturnToCover = () => {
+    resetCoverInSession();
+    setModelSetupOpen(false);
+    setPluginModalOpen(false);
+    setDriveModalOpen(false);
+    setSetupRequiredSlot(null);
+    setState((prev) =>
+      prev.addSourceModalOpen ? { ...prev, addSourceModalOpen: false } : prev,
+    );
+    setShowPeelCover(true);
+  };
+
   const handleAgentAction = (act: AgentActionChip) => {
     if (act.actionType === 'open_model_setup') {
       handleOpenModelSetup();
@@ -1910,7 +1937,7 @@ export default function App() {
 
   const workspace = (
     <div
-      inert={backendConnected === null}
+      inert={backendConnected === null || showPeelCover}
       className="min-h-dvh lg:h-dvh lg:overflow-hidden grid grid-cols-[minmax(0,1fr)] grid-rows-[52px_1fr] gap-0 p-0 bg-[#FFFFFF] text-[#111318]"
     >
       <a
@@ -1952,6 +1979,7 @@ export default function App() {
             agentDrawerOpen: !prev.agentDrawerOpen,
           }))
         }
+        onReturnToCover={handleReturnToCover}
       />
 
       {/* Row 2: Flex Main Workspace (flex-1 min-w-0) + Collapsible Fixed Right Sidekick Dock */}
@@ -2264,6 +2292,9 @@ export default function App() {
         </div>
       )}
       {workspace}
+      {showPeelCover && (
+        <PeelStickerCover onEnterWorkbench={handleEnterWorkbenchFromCover} />
+      )}
     </LocaleProvider>
   );
 }
