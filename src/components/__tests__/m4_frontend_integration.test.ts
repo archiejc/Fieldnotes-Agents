@@ -1589,7 +1589,7 @@ describe('Suite 8 — AgentRail.tsx & App.tsx Inline Setup, SSE Progress & Versi
     // Full <App /> SSR render succeeds with zero window/document crashes
     const appHtml = renderToStaticMarkup(React.createElement(App));
     assert.match(appHtml, /FieldNotes/);
-    assert.match(appHtml, /线索整理/);
+    assert.match(appHtml, /研究工作区/);
   });
 });
 

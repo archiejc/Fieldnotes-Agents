@@ -883,7 +883,7 @@ describe('hq#8 — Full-Viewport 6-Ink Contour Relief with Inter ExtraBold Field
       assert.match(appHtml, /data-testid="project-hub-view"/);
       assert.match(appHtml, /data-testid="hub-brand-cover-btn"/);
       assert.match(appHtml, /data-testid="hub-settings-btn"/);
-      assert.match(appHtml, /线索整理/);
+      assert.match(appHtml, /研究工作区/);
 
       const frameA = createRecordingCanvasContext();
       const frameB = createRecordingCanvasContext();

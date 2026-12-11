@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { AlertTriangle, Trash2, X } from 'lucide-react';
 import { useLocale } from '../domain/i18n';
+import { formatEditorialProjectTitle } from './ProjectHub';
 
 export interface DeleteProjectConfirmModalProps {
   open: boolean;
@@ -42,6 +43,8 @@ export function DeleteProjectConfirmModal({
 
   if (!open) return null;
 
+  const cleanTitle = formatEditorialProjectTitle(projectTitle, isEn);
+
   return (
     <div
       className="fixed inset-0 z-[60] flex items-center justify-center bg-[#111318]/35 p-4"
@@ -61,7 +64,7 @@ export function DeleteProjectConfirmModal({
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-[6px] bg-[#FAECEE] border border-[#E8EAEE] flex items-center justify-center shrink-0 text-[#A63446]">
+            <div className="w-9 h-9 rounded-[6px] bg-[#FDF2F4] border border-[#E8EAEE] flex items-center justify-center shrink-0 text-[#A63446]">
               <AlertTriangle className="w-4.5 h-4.5" aria-hidden="true" />
             </div>
             <div className="min-w-0 space-y-1">
@@ -72,7 +75,7 @@ export function DeleteProjectConfirmModal({
                 {isEn ? 'Delete Research Project?' : '确认删除研究项目？'}
               </h2>
               <p className="text-[13px] font-medium text-[#111318] break-words">
-                {isEn ? `"${projectTitle}"` : `「${projectTitle}」`}
+                {isEn ? `"${cleanTitle}"` : `「${cleanTitle}」`}
               </p>
             </div>
           </div>

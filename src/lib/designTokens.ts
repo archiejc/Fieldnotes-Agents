@@ -69,29 +69,31 @@ export const WORKBENCH_TOKENS = {
 } as const;
 
 /**
- * Post-cover Project Hub & Empty-State Welcome Page tokens (zero-purple calibrated cobalt
- * and Sheet & Biro hairline surfaces with elevated floating cards).
+ * Post-cover Project Hub & Empty-State Welcome Page tokens (pure #FFFFFF editorial canvas,
+ * zero-purple calibrated Royal Cobalt #1A4BE0, and elevated floating cards).
  */
 export const PROJECT_HUB_TOKENS = {
-  canvasBg: '#FAFAFB',
+  canvasBg: '#FFFFFF',
+  studioGround: '#FAFAFB',
   surfaceWhite: '#FFFFFF',
   surfaceSubtle: '#F4F5F7',
+  dividerHairline: '#F0F2F5',
   borderHairline: '#E8EAEE',
-  borderHover: '#CBD0DA',
-  cartographicFrameBorder: '#CBD0DA',
-  cornerStarBlue: '#1A4BE0',
+  borderHover: '#CFD6E2',
+  inlineSeparator: '#D5DAE3',
   cobaltPrimary: '#1A4BE0',
   cobaltHover: '#153DB8',
   cobaltTintBg: '#EEF3FE',
   cobaltTintBorder: '#D8E5FD',
   cobaltOnInk: '#FFFFFF',
+  readyGreen: '#16A34A',
   inkPrimary: '#111318',
   inkBody: '#232730',
   inkMuted: '#5A606D',
   inkFaint: '#8A919E',
   dangerPrimary: '#A63446',
   dangerHover: '#8E2A3A',
-  dangerTintBg: '#FAECEE',
+  dangerTintBg: '#FDF2F4',
 } as const;
 
 /**

@@ -41,7 +41,13 @@ import {
   isForbiddenPurpleOklch,
 } from '../../lib/designTokens';
 import { DeleteProjectConfirmModal } from '../DeleteProjectConfirmModal';
-import { ProjectHub, filterHubProjects } from '../ProjectHub';
+import {
+  ProjectHub,
+  filterHubProjects,
+  formatEditorialProjectDescription,
+  formatEditorialProjectTitle,
+  formatNaturalProjectDate,
+} from '../ProjectHub';
 import { TopNav } from '../TopNav';
 
 const TEST_MASTER_KEY = '0123456789abcdef0123456789abcdef';
@@ -274,10 +280,46 @@ describe('hq#9 — Post-Cover ProjectHub, Empty Welcome State, Delete-to-Zero & 
     });
   });
 
-  describe('Suite 2 — ProjectHub Dual-Mode SSR (empty & list, zh & en), Create Modal & filterHubProjects', () => {
+  describe('Suite 2 — ProjectHub Stitch V2 Dual-Mode SSR (welcome & projects, zh & en), Sanitization & filterHubProjects', () => {
     const noop = () => {};
 
-    it('renders streamlined Welcome Empty State with title + one-line copy, hidden search bar, single-line stage index, and sample/create cards in zh & en', () => {
+    function assertNoForbiddenEditorialStrings(html: string, context: string) {
+      const visibleText = html.replace(/<[^>]+>/g, ' ');
+      const forbiddenPatterns: ReadonlyArray<{ label: string; rx: RegExp }> = [
+        { label: '[FieldNotes]', rx: /\[FieldNotes(?:\s+Hub)?\]/ },
+        { label: '[N Projects]', rx: /\[\d+\s*(?:Projects?|个项目)\]/ },
+        { label: '(ALL)/(01)-(04)', rx: /\((?:ALL|0[1-4])\)/ },
+        { label: 'Case #', rx: /Case\s*#|案例\s*#/i },
+        { label: 'JSON', rx: /\bJSON\b/i },
+        { label: 'PGlite', rx: /\bPGlite\b/i },
+        { label: 'Local Blobs', rx: /\bLocal Blobs\b/i },
+        { label: 'ZH data terms', rx: /节点|切片|实体/ },
+        { label: 'EN data terms', rx: /\b(?:nodes|slices|entities)\b/i },
+        { label: 'ISO timestamp', rx: /\b\d{4}-\d{2}-\d{2}\b/ },
+        { label: 'zero metric dump', rx: /\b0\s*·\s*0\b/ },
+        { label: 'monospace font class/name', rx: /font-mono|JetBrains Mono|SF Mono/i },
+        {
+          label: 'removed R1/R2 chrome',
+          rx: /hub-cartographic-hero|hub-corner-star-|border-dashed|hub-stage-index-|hub-jump-stage-|hub-top-create-btn/,
+        },
+        { label: 'backdrop-filter', rx: /backdrop-blur|backdrop-filter/i },
+      ];
+
+      for (const { label, rx } of forbiddenPatterns) {
+        assert.doesNotMatch(
+          html,
+          rx,
+          `${context}: raw HTML must not contain ${label}`,
+        );
+        assert.doesNotMatch(
+          visibleText,
+          rx,
+          `${context}: visible text must not contain ${label}`,
+        );
+      }
+    }
+
+    it('renders Stitch V2 /welcome Empty State with equal-edge container, hidden search, open header, + cobalt CTA, and single-arrow sample card in zh & en', () => {
       for (const locale of ['zh', 'en'] as const) {
         const html = renderWithLocale(
           locale,
@@ -295,117 +337,121 @@ describe('hq#9 — Post-Cover ProjectHub, Empty Welcome State, Delete-to-Zero & 
           }),
         );
 
+        assertNoForbiddenEditorialStrings(html, `/welcome (${locale})`);
+
         assert.match(html, /data-testid="project-hub-view"/);
         assert.match(html, /data-hub-mode="empty"/);
+        assert.match(html, /class="fn-hub-root"/);
         assert.match(html, /data-testid="project-hub-topbar"/);
+        assert.match(html, /class="fn-hub-wrap fn-hub-topbar-inner"/);
         assert.match(html, /data-testid="hub-brand-cover-btn"/);
         assert.doesNotMatch(html, /data-testid="hub-search-input"/);
         assert.match(html, /data-testid="hub-language-toggle-btn"/);
+        assert.match(html, />中 \/ EN</);
         assert.match(html, /data-testid="hub-settings-btn"/);
-        assert.match(html, /data-testid="hub-settings-status-dot"/);
-        assert.match(html, /data-testid="hub-top-create-btn"/);
-        assert.match(
-          html,
-          locale === 'zh' ? /\+ 新建项目/ : /\+ New Project/,
-        );
-
-        assert.match(html, /\[FieldNotes\]/);
-        assert.match(html, locale === 'zh' ? /\[0 个项目\]/ : /\[0 Projects\]/);
-        assert.doesNotMatch(html, /\[FieldNotes Hub\]/);
-        assert.doesNotMatch(html, /本地研究项目库|Local Research Hub/);
-        assert.match(html, /data-testid="hub-cartographic-hero"/);
-        assert.match(html, /data-testid="hub-corner-star-tl"/);
-        assert.match(html, /data-testid="hub-corner-star-tr"/);
-        assert.match(html, /data-testid="hub-corner-star-bl"/);
-        assert.match(html, /data-testid="hub-corner-star-br"/);
-        assert.match(
-          html,
-          locale === 'zh' ? /欢迎使用 FieldNotes/ : /Welcome to FieldNotes/,
-        );
-        assert.match(html, /data-testid="hub-hero-cobalt-callout"/);
         assert.match(
           html,
           locale === 'zh'
-            ? /导入文献与田野线索，沉淀可溯源的知识图谱与研究报告。/
-            : /Turn literature and field clues into traceable graphs and reports\./,
+            ? /title="系统设置 · 本地服务已就绪"/
+            : /title="Settings · Local service ready"/,
+        );
+        assert.match(
+          html,
+          /data-testid="hub-settings-status-dot"[^>]*class="fn-hub-dot-ready"/,
         );
 
-        assert.match(html, /data-testid="hub-stage-index-rail"/);
-        assert.doesNotMatch(html, /data-testid="hub-stage-index-all"/);
-        assert.match(html, /data-testid="hub-stage-index-sources"/);
-        assert.match(html, /data-testid="hub-stage-index-ontology"/);
-        assert.match(html, /data-testid="hub-stage-index-studio"/);
-        assert.match(html, /data-testid="hub-stage-index-synthesis"/);
+        assert.match(html, /data-testid="hub-meta-bar"/);
+        assert.match(html, /class="fn-hub-diamond"/);
         assert.match(
           html,
-          locale === 'zh' ? /线索整理/ : /Data Curation/,
+          locale === 'zh' ? /暂无项目/ : /No projects yet/,
         );
-        assert.match(
-          html,
-          locale === 'zh' ? /综合成果/ : /Synthesis/,
-        );
+        assert.doesNotMatch(html, /data-testid="hub-sort-pills"/);
 
-        assert.match(html, /data-testid="welcome-guide-card"/);
+        assert.match(html, /data-testid="hub-editorial-header"/);
         assert.match(
           html,
-          locale === 'zh'
-            ? /示例项目：东巷夜间照明审计/
-            : /Sample: East Alley Lighting Audit/,
+          locale === 'zh' ? /研究工作区/ : /Research Workspace/,
         );
         assert.match(
           html,
           locale === 'zh'
-            ? /含多模态现场线索、知识图谱与审计初稿。/
-            : /Preloaded multimodal clues, graph, and draft report\./,
+            ? /将文献、访谈与田野记录沉淀为可逐句溯源的研究档案。/
+            : /Turn papers, interviews, and field records into source-grounded research dossiers\./,
         );
-        assert.match(html, /data-testid="welcome-load-case04-btn"/);
-        assert.match(
-          html,
-          locale === 'zh' ? /载入示例 Case #04/ : /Load Sample Case #04/,
-        );
+
+        // Dominant Royal Cobalt creation card uses + icon (NOT ↗)
+        assert.match(html, /data-testid="hub-welcome-grid"/);
         assert.match(html, /data-testid="welcome-create-first-project-card"/);
+        assert.match(html, /data-testid="welcome-cobalt-plus-icon"/);
+        assert.match(html, /d="M10 4\.5v11M4\.5 10h11"/);
+        assert.doesNotMatch(html, /M6 14L14 6/);
         assert.match(
           html,
-          locale === 'zh' ? /创建你的第一个项目/ : /Create Your First Project/,
+          locale === 'zh' ? /创建第一个项目/ : /Create first project/,
         );
         assert.match(
           html,
-          /0 10px 28px rgba\(17, 19, 24, 0\.08\)|0 10px 28px rgba\(17,19,24,0\.08\)/,
+          locale === 'zh'
+            ? /导入文献、访谈或田野笔记，开始构建溯源档案。/
+            : /Import papers, interviews, or field notes to build a source-grounded dossier\./,
         );
 
-        // Engineering & verbose boilerplate removed cleanly in R2
-        assert.doesNotMatch(html, /PGlite \+ Local Blobs/);
-        assert.doesNotMatch(html, /空库启动零强塞样本|Zero sample projects forced on boot/);
-        assert.doesNotMatch(html, /01 · NEW DOSSIER|EMPTY WORKSPACE|零项目欢迎页/);
-        assert.doesNotMatch(html, /多源线索 → 本体 → 图谱|EVIDENCE → ONTOLOGY → GRAPH/);
-        assert.doesNotMatch(html, /四阶段研究流|4-Stage Workflow/);
-        assert.doesNotMatch(html, /审阅多模态原始素材|Review multimodal field materials/);
-        assert.doesNotMatch(html, /0 个项目 · 本地优先|想先浏览完整示例|Want a populated walkthrough/);
+        // Right floating white sample card omits duplicate top-right ↗ arrow
+        assert.match(html, /data-testid="welcome-sample-card"/);
+        assert.match(html, locale === 'zh' ? /示例项目/ : /Sample project/);
+        assert.match(
+          html,
+          locale === 'zh'
+            ? /东巷夜间出行与照明审计/
+            : /East Alley Nighttime Mobility &amp; Lighting Audit/,
+        );
+        assert.match(
+          html,
+          locale === 'zh'
+            ? /预置多模态资料与完整报告样本。/
+            : /Preloaded multimodal sources and full report sample\./,
+        );
+        assert.match(html, /<strong>5<\/strong>/);
+        assert.match(html, /<strong>11<\/strong>/);
+        assert.match(
+          html,
+          locale === 'zh' ? /浏览示例 →/ : /Explore sample →/,
+        );
+        assert.doesNotMatch(html, /fn-hub-arrow-up-right/);
       }
     });
 
-    it('renders streamlined Project List mode with visible search bar, concise stage rail, optional 1-line description, enabled delete button, trailing create card, and streamlined create modal', () => {
-      const single = makeSampleProject({
-        id: 'proj-only-one',
-        title: 'Only Remaining Study',
+    it('renders Stitch V2 /projects list mode with search, sort pills, sanitized cards, empty-desc omission, trailing + card, and clean create modal', () => {
+      const activeSample = makeSampleProject({
+        id: CASE_04_PROJECT_ID,
+        isCase04Seed: true,
+        isActive: true,
+        title: CASE_DOSSIER_TITLE,
+        description:
+          'FieldNotes · 案例 #04：东巷夜间行人绕行、#07 号路灯持续熄灭与 R-04 壁挂继电箱故障审计。',
         activeStage: 'studio',
         sourceCount: 5,
         sliceCount: 11,
-        nodeCount: 7,
-        edgeCount: 6,
+        createdAt: '2026-12-10T12:00:00.000Z',
+        updatedAt: '2026-12-11T12:00:00.000Z',
       });
-      const noDescProject = makeSampleProject({
+      const blankNewProject = makeSampleProject({
         id: 'proj-no-desc',
-        title: 'Blank Description Project',
+        title: '城市微气候与街谷通风实测',
         description: '   ',
         isActive: false,
+        sourceCount: 0,
+        sliceCount: 0,
+        createdAt: '2026-12-11T12:00:00.000Z',
+        updatedAt: '2026-12-11T12:00:00.000Z',
       });
 
       const listHtml = renderWithLocale(
         'zh',
         React.createElement(ProjectHub, {
-          projects: [single],
-          activeProjectId: single.id,
+          projects: [activeSample, blankNewProject],
+          activeProjectId: activeSample.id,
           modelConfigured: false,
           onOpenProject: noop,
           onCreateProject: noop,
@@ -417,44 +463,56 @@ describe('hq#9 — Post-Cover ProjectHub, Empty Welcome State, Delete-to-Zero & 
         }),
       );
 
+      assertNoForbiddenEditorialStrings(listHtml, '/projects (zh)');
+
       assert.match(listHtml, /data-hub-mode="list"/);
       assert.match(listHtml, /data-testid="hub-search-input"/);
-      assert.match(listHtml, /\[FieldNotes\]/);
-      assert.match(listHtml, /\[1 个项目\]/);
+      assert.match(listHtml, /placeholder="搜索项目\.\.\."/);
+      assert.match(listHtml, /共 2 个项目/);
+      assert.match(listHtml, /data-testid="hub-sort-pills"/);
+      assert.match(listHtml, /data-testid="hub-sort-recent"/);
+      assert.match(listHtml, /最近更新/);
+      assert.match(listHtml, /data-testid="hub-sort-name"/);
+      assert.match(listHtml, /按名称/);
       assert.match(listHtml, /研究项目/);
-      assert.match(listHtml, /点选项目继续研究，或新建空白工作区。/);
-      assert.doesNotMatch(listHtml, /按研究阶段筛选|显示 1 \/ 1 个项目/);
-      assert.match(listHtml, /data-testid="hub-stage-index-all"/);
-      assert.match(listHtml, />全部</);
-      assert.match(listHtml, /data-testid="hub-project-card-proj-only-one"/);
-      assert.match(listHtml, /line-clamp-1/);
-      assert.match(listHtml, /data-testid="hub-open-project-proj-only-one"/);
-      assert.match(listHtml, /进入 →/);
-      assert.match(listHtml, /data-testid="hub-export-project-proj-only-one"/);
-      assert.match(listHtml, /data-testid="hub-jump-stage-proj-only-one-sources"/);
-      assert.match(listHtml, /data-testid="hub-jump-stage-proj-only-one-ontology"/);
-      assert.match(listHtml, /data-testid="hub-jump-stage-proj-only-one-studio"/);
-      assert.match(listHtml, /data-testid="hub-jump-stage-proj-only-one-synthesis"/);
-      assert.match(listHtml, /data-testid="hub-create-project-card"/);
-      assert.doesNotMatch(listHtml, /\+ NEW PROJECT/);
-      assert.match(listHtml, />5</);
-      assert.match(listHtml, />11</);
-      assert.match(listHtml, />7</);
-      assert.match(listHtml, />6</);
+      assert.match(listHtml, /点选卡片直接打开项目，或新建空白工作区。/);
 
-      // Even with a single project, the delete button must be rendered and enabled
-      const delMatch = listHtml.match(
-        /<button[^>]*data-testid="hub-delete-project-proj-only-one"[^>]*>/,
+      // Active sample card: recently opened + sample label + natural date + active arrow + sanitized title/desc
+      assert.match(listHtml, /data-testid="hub-project-card-case-04-east-alley"/);
+      assert.match(listHtml, /最近打开/);
+      assert.match(listHtml, /示例项目/);
+      assert.match(listHtml, /12月11日更新/);
+      assert.match(
+        listHtml,
+        /data-testid="hub-card-open-arrow-case-04-east-alley" class="fn-hub-arrow-up-right is-active"/,
       );
-      assert.ok(delMatch, 'Expected delete button for single project');
-      assert.doesNotMatch(delMatch[0], /\sdisabled(?:=|\s|>)/);
+      assert.match(listHtml, /东巷夜间出行与照明审计/);
+      assert.match(listHtml, /#07 号路灯持续熄灭/);
+      assert.match(listHtml, /<strong>5<\/strong> 份资料/);
+      assert.match(listHtml, /<strong>11<\/strong> 条摘录/);
+      assert.match(
+        listHtml,
+        /data-testid="hub-export-project-case-04-east-alley"[^>]*title="导出备份"/,
+      );
 
-      // English pluralization + empty description omits description node + open modal skips verbose subtitle
-      const enPluralHtml = renderWithLocale(
+      // Blank new project card: natural created date, empty sources copy, and omitted description element
+      assert.match(listHtml, /data-testid="hub-project-card-proj-no-desc"/);
+      assert.match(listHtml, /12月11日创建/);
+      assert.match(listHtml, /暂无资料/);
+      assert.doesNotMatch(listHtml, /data-testid="hub-project-desc-proj-no-desc"/);
+
+      // Trailing Royal Cobalt New Project card uses + icon and helper subtitle
+      assert.match(listHtml, /data-testid="hub-create-project-card"/);
+      assert.match(listHtml, /data-testid="list-cobalt-plus-icon"/);
+      assert.match(listHtml, /新建项目/);
+      assert.match(listHtml, /新建空白工作区，导入文献或田野记录。/);
+
+      // Single-project state preserves enabled delete button and singular EN/ZH label
+      const singleEnHtml = renderWithLocale(
         'en',
         React.createElement(ProjectHub, {
-          projects: [single, noDescProject],
-          activeProjectId: single.id,
+          projects: [blankNewProject],
+          activeProjectId: null,
           defaultCreateModalOpen: true,
           onOpenProject: noop,
           onCreateProject: noop,
@@ -466,83 +524,121 @@ describe('hq#9 — Post-Cover ProjectHub, Empty Welcome State, Delete-to-Zero & 
         }),
       );
 
-      assert.match(enPluralHtml, /\[2 Projects\]/);
-      assert.match(enPluralHtml, /Research Projects/);
+      assertNoForbiddenEditorialStrings(singleEnHtml, '/projects single + modal (en)');
+      assert.match(singleEnHtml, /1 Project/);
+      assert.match(singleEnHtml, /Recently updated/);
+      assert.match(singleEnHtml, /placeholder="Search projects\.\.\."/);
+      assert.match(singleEnHtml, />Projects</);
       assert.match(
-        enPluralHtml,
-        /Select a project to continue, or start a new workspace\./,
+        singleEnHtml,
+        /Select a project to open, or start a blank workspace\./,
       );
-      assert.match(enPluralHtml, />All</);
-      assert.match(enPluralHtml, /Open →/);
-      assert.match(enPluralHtml, /Start a New Project/);
-      assert.doesNotMatch(enPluralHtml, /Filter by Stage|Showing 2 of 2|\+ NEW PROJECT/);
-      assert.match(enPluralHtml, /data-testid="hub-create-project-modal"/);
-      assert.match(enPluralHtml, /data-testid="hub-create-project-input"/);
-      assert.match(enPluralHtml, /data-testid="hub-create-project-desc"/);
-      assert.match(enPluralHtml, /data-testid="hub-create-project-cancel"/);
-      assert.match(enPluralHtml, /data-testid="hub-create-project-submit"/);
-      assert.doesNotMatch(
-        enPluralHtml,
-        /Starts cleanly on Stage 01 Sources|项目创建后将自动激活/,
+      assert.match(singleEnHtml, /Created Dec 11/);
+      assert.match(singleEnHtml, /No sources yet/);
+      assert.doesNotMatch(singleEnHtml, /fn-hub-card-desc/);
+      assert.match(singleEnHtml, /New project/);
+      assert.match(
+        singleEnHtml,
+        /Start a blank workspace for papers or field records\./,
       );
+      assert.match(singleEnHtml, /data-testid="hub-create-project-modal"/);
+      assert.match(singleEnHtml, /data-testid="hub-create-project-input"/);
+      assert.match(singleEnHtml, /data-testid="hub-create-project-desc"/);
+      assert.match(singleEnHtml, /data-testid="hub-create-project-cancel"/);
+      assert.match(singleEnHtml, /data-testid="hub-create-project-submit"/);
 
-      // Single empty-description project alone should render zero line-clamp-1 description nodes
-      const noDescHtml = renderWithLocale(
-        'en',
-        React.createElement(ProjectHub, {
-          projects: [noDescProject],
-          activeProjectId: null,
-          onOpenProject: noop,
-          onCreateProject: noop,
-          onRequestDeleteProject: noop,
-          onExportProject: noop,
-          onLoadSampleCase04: noop,
-          onOpenModelSetup: noop,
-          onReturnToCover: noop,
-        }),
+      const delMatch = singleEnHtml.match(
+        /<button[^>]*data-testid="hub-delete-project-proj-no-desc"[^>]*>/,
       );
-      assert.match(noDescHtml, /\[1 Project\]/);
-      assert.doesNotMatch(noDescHtml, /line-clamp-1/);
+      assert.ok(delMatch, 'Expected delete button for single project');
+      assert.doesNotMatch(delMatch[0], /\sdisabled(?:=|\s|>)/);
     });
 
-    it('filters projects accurately by activeStage and search query in filterHubProjects', () => {
-      const pSources = makeSampleProject({
+    it('sanitizes editorial titles/descriptions, formats natural dates, and filters/sorts in filterHubProjects', () => {
+      assert.equal(
+        formatEditorialProjectTitle('案例 #04 · 东巷夜间出行与照明审计', false),
+        '东巷夜间出行与照明审计',
+      );
+      assert.equal(
+        formatEditorialProjectTitle(
+          'Case #04 · East Alley Nighttime Mobility & Lighting Audit',
+          true,
+        ),
+        'East Alley Nighttime Mobility & Lighting Audit',
+      );
+      assert.equal(
+        formatEditorialProjectTitle('Streetlamp #07 Outage Study', true),
+        'Streetlamp #07 Outage Study',
+      );
+      assert.equal(
+        formatEditorialProjectDescription(
+          'FieldNotes · Case #04: East Alley nighttime pedestrian detours and unlit Streetlamp #07.',
+        ),
+        'East Alley nighttime pedestrian detours and unlit Streetlamp #07.',
+      );
+      assert.equal(formatEditorialProjectDescription('   '), '');
+
+      assert.equal(
+        formatNaturalProjectDate(
+          {
+            createdAt: '2026-12-10T12:00:00.000Z',
+            updatedAt: '2026-12-11T12:00:00.000Z',
+            sourceCount: 6,
+            sliceCount: 252,
+          },
+          false,
+        ),
+        '12月11日更新',
+      );
+      assert.equal(
+        formatNaturalProjectDate(
+          {
+            createdAt: '2026-12-11T12:00:00.000Z',
+            updatedAt: '2026-12-11T12:00:00.000Z',
+            sourceCount: 0,
+            sliceCount: 0,
+          },
+          true,
+        ),
+        'Created Dec 11',
+      );
+
+      const pOlderAlpha = makeSampleProject({
         id: 'p-1',
-        title: 'East Alley Substation',
+        title: 'Alpha Substation',
         description: 'Acoustic telemetry field notes',
-        activeStage: 'sources',
+        updatedAt: '2026-12-09T12:00:00.000Z',
       });
-      const pStudio = makeSampleProject({
+      const pNewerBeta = makeSampleProject({
         id: 'p-2',
-        title: 'Transformer Audit Graph',
+        title: 'Beta Transformer Graph',
         description: 'Thermal anomalies across six stations',
         caseDossierTitle: 'CASE #04',
-        activeStage: 'studio',
+        updatedAt: '2026-12-11T12:00:00.000Z',
       });
-      const list = [pSources, pStudio];
+      const list = [pOlderAlpha, pNewerBeta];
 
-      assert.equal(filterHubProjects(list, 'all', '').length, 2);
       assert.deepEqual(
-        filterHubProjects(list, 'studio', '').map((p) => p.id),
-        ['p-2'],
+        filterHubProjects(list, '', 'recent', true).map((p) => p.id),
+        ['p-2', 'p-1'],
       );
       assert.deepEqual(
-        filterHubProjects(list, 'all', 'ACOUSTIC').map((p) => p.id),
+        filterHubProjects(list, '', 'name', true).map((p) => p.id),
+        ['p-1', 'p-2'],
+      );
+      assert.deepEqual(
+        filterHubProjects(list, 'ACOUSTIC', 'recent', true).map((p) => p.id),
         ['p-1'],
       );
       assert.deepEqual(
-        filterHubProjects(list, 'sources', 'transformer'),
+        filterHubProjects(list, 'nonexistent', 'recent', true),
         [],
-      );
-      assert.deepEqual(
-        filterHubProjects(list, 'all', 'case #04').map((p) => p.id),
-        ['p-2'],
       );
     });
   });
 
   describe('Suite 3 — DeleteProjectConfirmModal, TopNav Hub Entry, Session View Memory & Case #04 EN', () => {
-    it('renders concise DeleteProjectConfirmModal prompt in zh & en for non-last and last projects and returns empty when closed', () => {
+    it('renders concise DeleteProjectConfirmModal prompt in zh & en with sanitized title and returns empty when closed', () => {
       const closedHtml = renderWithLocale(
         'zh',
         React.createElement(DeleteProjectConfirmModal, {
@@ -571,14 +667,17 @@ describe('hq#9 — Post-Cover ProjectHub, Empty Welcome State, Delete-to-Zero & 
         );
         assert.doesNotMatch(
           nonLastHtml,
-          /此操作将永久删除|permanently deletes all sources/,
+          /此操作将永久删除|permanently deletes all sources|font-mono|JetBrains Mono/i,
         );
 
         const lastHtml = renderWithLocale(
           locale,
           React.createElement(DeleteProjectConfirmModal, {
             open: true,
-            projectTitle: 'Case #04 Demo',
+            projectTitle:
+              locale === 'zh'
+                ? '案例 #04 · 东巷夜间出行与照明审计'
+                : 'Case #04 · East Alley Nighttime Mobility & Lighting Audit',
             isLastProject: true,
             onCancel: () => {},
             onConfirm: () => {},
@@ -590,7 +689,13 @@ describe('hq#9 — Post-Cover ProjectHub, Empty Welcome State, Delete-to-Zero & 
         assert.match(lastHtml, /data-testid="delete-project-confirm-modal"/);
         assert.match(lastHtml, /data-testid="delete-project-cancel-btn"/);
         assert.match(lastHtml, /data-testid="delete-project-confirm-btn"/);
-        assert.match(lastHtml, /Case #04 Demo/);
+        assert.doesNotMatch(lastHtml, /Case\s*#|案例\s*#/i);
+        assert.match(
+          lastHtml,
+          locale === 'zh'
+            ? /「东巷夜间出行与照明审计」/
+            : /(?:&quot;|")East Alley Nighttime Mobility &amp; Lighting Audit(?:&quot;|")/,
+        );
         assert.match(lastHtml, /bg-\[#A63446\]/);
         assert.match(lastHtml, /hover:bg-\[#8E2A3A\]/);
         assert.match(
@@ -599,7 +704,7 @@ describe('hq#9 — Post-Cover ProjectHub, Empty Welcome State, Delete-to-Zero & 
             ? /删除后无法恢复，并将返回欢迎页。/
             : /This cannot be undone and will return to the welcome page\./,
         );
-        assert.doesNotMatch(lastHtml, /backdrop-blur/);
+        assert.doesNotMatch(lastHtml, /backdrop-blur|font-mono|JetBrains Mono/i);
       }
     });
 
@@ -749,7 +854,7 @@ describe('hq#9 — Post-Cover ProjectHub, Empty Welcome State, Delete-to-Zero & 
       }
     });
 
-    it('verifies zero Tailwind purple/indigo/violet classes, zero backdrop-blur on hub/modal, zero external Google Fonts URLs, and floating shadows + reduced motion CSS', () => {
+    it('verifies zero Tailwind purple/indigo/violet classes, zero backdrop-blur on hub/modal, zero monospace on hub/modal, zero external Google Fonts URLs, Stitch V2 layout CSS, and reduced motion CSS', () => {
       const files = [
         'src/components/ProjectHub.tsx',
         'src/components/DeleteProjectConfirmModal.tsx',
@@ -788,14 +893,75 @@ describe('hq#9 — Post-Cover ProjectHub, Empty Welcome State, Delete-to-Zero & 
 
       assert.doesNotMatch(hubSrc, /backdrop-blur|backdrop-filter/i);
       assert.doesNotMatch(modalSrc, /backdrop-blur|backdrop-filter/i);
+      assert.doesNotMatch(hubSrc, /font-mono|JetBrains Mono|SF Mono/i);
+      assert.doesNotMatch(modalSrc, /font-mono|JetBrains Mono|SF Mono/i);
       assert.doesNotMatch(cssSrc, /\.fn-hub-[^{]*\{[^}]*backdrop-filter/i);
 
+      assert.match(cssSrc, /\.fn-hub-wrap\s*\{[^}]*max-width:\s*1120px;[^}]*padding:\s*0 48px;/s);
+      assert.match(cssSrc, /\.fn-hub-topbar\s*\{[^}]*height:\s*52px;/s);
+      assert.match(cssSrc, /\.fn-hub-dot-ready\s*\{[^}]*width:\s*7px;[^}]*height:\s*7px;[^}]*background-color:\s*#16a34a;/s);
       assert.match(cssSrc, /\.fn-hub-float-card\s*\{[^}]*box-shadow:\s*0 10px 28px rgba\(17,\s*19,\s*24,\s*0\.08\)/s);
-      assert.match(cssSrc, /\.fn-hub-cobalt-card\s*\{[^}]*box-shadow:\s*0 10px 28px rgba\(17,\s*19,\s*24,\s*0\.08\)/s);
+      assert.match(cssSrc, /\.fn-hub-cobalt-card\s*\{[^}]*box-shadow:\s*0 12px 30px rgba\(26,\s*75,\s*224,\s*0\.20\)/s);
+      assert.match(
+        cssSrc,
+        /@media\s*\(max-width:\s*820px\)\s*\{[\s\S]*\.fn-hub-wrap\s*\{\s*padding:\s*0 24px;/,
+      );
       assert.match(
         cssSrc,
         /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*\.fn-hub-float-card[\s\S]*\.fn-hub-cobalt-card[\s\S]*\}/,
       );
     });
   });
+
+  describe('Suite 5 — Governance Docs & Curated Stitch Skills Sync', () => {
+    it('syncs authoritative DESIGN.md, .agents/rules/frontend-layout.md, and strictly the 9 curated Stitch skills without taste-design', () => {
+      const designMdPath = path.join(REPO_ROOT, 'DESIGN.md');
+      assert.equal(fs.existsSync(designMdPath), true, 'DESIGN.md must exist at repo root');
+      const designMd = fs.readFileSync(designMdPath, 'utf8');
+      assert.match(designMd, /\*\*Project ID:\*\*\s*7375648118877068122/);
+      assert.match(designMd, /Strict Zero Monospace UI Rule/);
+
+      const rulePath = path.join(REPO_ROOT, '.agents', 'rules', 'frontend-layout.md');
+      assert.equal(fs.existsSync(rulePath), true, '.agents/rules/frontend-layout.md must exist');
+      const ruleMd = fs.readFileSync(rulePath, 'utf8');
+      assert.match(ruleMd, /FieldNotes Frontend Layout & UX Rules/);
+      assert.match(ruleMd, /`taste-design` is intentionally excluded/);
+
+      const expectedSkills = [
+        'code-to-design',
+        'design-md',
+        'enhance-prompt',
+        'extract-design-md',
+        'extract-static-html',
+        'generate-design',
+        'manage-design-system',
+        'react-components',
+        'upload-to-stitch',
+      ];
+      const skillsDir = path.join(REPO_ROOT, '.agents', 'skills');
+      assert.equal(fs.existsSync(skillsDir), true, '.agents/skills must exist');
+      const actualDirs = fs
+        .readdirSync(skillsDir, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => d.name)
+        .sort();
+      assert.deepEqual(actualDirs, expectedSkills);
+
+      for (const skillName of expectedSkills) {
+        const skillMd = path.join(skillsDir, skillName, 'SKILL.md');
+        assert.equal(
+          fs.existsSync(skillMd),
+          true,
+          `Missing SKILL.md for synced Stitch skill ${skillName}`,
+        );
+      }
+
+      assert.equal(
+        fs.existsSync(path.join(skillsDir, 'taste-design')),
+        false,
+        '.agents/skills/taste-design must strictly NOT exist',
+      );
+    });
+  });
 });
+
