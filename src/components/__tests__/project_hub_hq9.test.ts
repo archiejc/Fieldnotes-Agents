@@ -277,7 +277,7 @@ describe('hq#9 — Post-Cover ProjectHub, Empty Welcome State, Delete-to-Zero & 
   describe('Suite 2 — ProjectHub Dual-Mode SSR (empty & list, zh & en), Create Modal & filterHubProjects', () => {
     const noop = () => {};
 
-    it('renders zero-project Welcome Empty State with cartographic hero, 4 corner stars, stage flow, and welcome cards in zh & en', () => {
+    it('renders streamlined Welcome Empty State with title + one-line copy, hidden search bar, single-line stage index, and sample/create cards in zh & en', () => {
       for (const locale of ['zh', 'en'] as const) {
         const html = renderWithLocale(
           locale,
@@ -299,7 +299,7 @@ describe('hq#9 — Post-Cover ProjectHub, Empty Welcome State, Delete-to-Zero & 
         assert.match(html, /data-hub-mode="empty"/);
         assert.match(html, /data-testid="project-hub-topbar"/);
         assert.match(html, /data-testid="hub-brand-cover-btn"/);
-        assert.match(html, /data-testid="hub-search-input"/);
+        assert.doesNotMatch(html, /data-testid="hub-search-input"/);
         assert.match(html, /data-testid="hub-language-toggle-btn"/);
         assert.match(html, /data-testid="hub-settings-btn"/);
         assert.match(html, /data-testid="hub-settings-status-dot"/);
@@ -309,13 +309,26 @@ describe('hq#9 — Post-Cover ProjectHub, Empty Welcome State, Delete-to-Zero & 
           locale === 'zh' ? /\+ 新建项目/ : /\+ New Project/,
         );
 
-        assert.match(html, /\[FieldNotes Hub\]/);
+        assert.match(html, /\[FieldNotes\]/);
+        assert.match(html, locale === 'zh' ? /\[0 个项目\]/ : /\[0 Projects\]/);
+        assert.doesNotMatch(html, /\[FieldNotes Hub\]/);
+        assert.doesNotMatch(html, /本地研究项目库|Local Research Hub/);
         assert.match(html, /data-testid="hub-cartographic-hero"/);
         assert.match(html, /data-testid="hub-corner-star-tl"/);
         assert.match(html, /data-testid="hub-corner-star-tr"/);
         assert.match(html, /data-testid="hub-corner-star-bl"/);
         assert.match(html, /data-testid="hub-corner-star-br"/);
+        assert.match(
+          html,
+          locale === 'zh' ? /欢迎使用 FieldNotes/ : /Welcome to FieldNotes/,
+        );
         assert.match(html, /data-testid="hub-hero-cobalt-callout"/);
+        assert.match(
+          html,
+          locale === 'zh'
+            ? /导入文献与田野线索，沉淀可溯源的知识图谱与研究报告。/
+            : /Turn literature and field clues into traceable graphs and reports\./,
+        );
 
         assert.match(html, /data-testid="hub-stage-index-rail"/);
         assert.doesNotMatch(html, /data-testid="hub-stage-index-all"/);
@@ -323,15 +336,55 @@ describe('hq#9 — Post-Cover ProjectHub, Empty Welcome State, Delete-to-Zero & 
         assert.match(html, /data-testid="hub-stage-index-ontology"/);
         assert.match(html, /data-testid="hub-stage-index-studio"/);
         assert.match(html, /data-testid="hub-stage-index-synthesis"/);
+        assert.match(
+          html,
+          locale === 'zh' ? /线索整理/ : /Data Curation/,
+        );
+        assert.match(
+          html,
+          locale === 'zh' ? /综合成果/ : /Synthesis/,
+        );
 
         assert.match(html, /data-testid="welcome-guide-card"/);
+        assert.match(
+          html,
+          locale === 'zh'
+            ? /示例项目：东巷夜间照明审计/
+            : /Sample: East Alley Lighting Audit/,
+        );
+        assert.match(
+          html,
+          locale === 'zh'
+            ? /含多模态现场线索、知识图谱与审计初稿。/
+            : /Preloaded multimodal clues, graph, and draft report\./,
+        );
         assert.match(html, /data-testid="welcome-load-case04-btn"/);
+        assert.match(
+          html,
+          locale === 'zh' ? /载入示例 Case #04/ : /Load Sample Case #04/,
+        );
         assert.match(html, /data-testid="welcome-create-first-project-card"/);
-        assert.match(html, /0 10px 28px rgba\(17, 19, 24, 0\.08\)|0 10px 28px rgba\(17,19,24,0\.08\)/);
+        assert.match(
+          html,
+          locale === 'zh' ? /创建你的第一个项目/ : /Create Your First Project/,
+        );
+        assert.match(
+          html,
+          /0 10px 28px rgba\(17, 19, 24, 0\.08\)|0 10px 28px rgba\(17,19,24,0\.08\)/,
+        );
+
+        // Engineering & verbose boilerplate removed cleanly in R2
+        assert.doesNotMatch(html, /PGlite \+ Local Blobs/);
+        assert.doesNotMatch(html, /空库启动零强塞样本|Zero sample projects forced on boot/);
+        assert.doesNotMatch(html, /01 · NEW DOSSIER|EMPTY WORKSPACE|零项目欢迎页/);
+        assert.doesNotMatch(html, /多源线索 → 本体 → 图谱|EVIDENCE → ONTOLOGY → GRAPH/);
+        assert.doesNotMatch(html, /四阶段研究流|4-Stage Workflow/);
+        assert.doesNotMatch(html, /审阅多模态原始素材|Review multimodal field materials/);
+        assert.doesNotMatch(html, /0 个项目 · 本地优先|想先浏览完整示例|Want a populated walkthrough/);
       }
     });
 
-    it('renders Project List mode with stage filters, 4 live metrics, single-project enabled delete button, trailing create card, and create modal', () => {
+    it('renders streamlined Project List mode with visible search bar, concise stage rail, optional 1-line description, enabled delete button, trailing create card, and streamlined create modal', () => {
       const single = makeSampleProject({
         id: 'proj-only-one',
         title: 'Only Remaining Study',
@@ -340,6 +393,12 @@ describe('hq#9 — Post-Cover ProjectHub, Empty Welcome State, Delete-to-Zero & 
         sliceCount: 11,
         nodeCount: 7,
         edgeCount: 6,
+      });
+      const noDescProject = makeSampleProject({
+        id: 'proj-no-desc',
+        title: 'Blank Description Project',
+        description: '   ',
+        isActive: false,
       });
 
       const listHtml = renderWithLocale(
@@ -359,15 +418,25 @@ describe('hq#9 — Post-Cover ProjectHub, Empty Welcome State, Delete-to-Zero & 
       );
 
       assert.match(listHtml, /data-hub-mode="list"/);
+      assert.match(listHtml, /data-testid="hub-search-input"/);
+      assert.match(listHtml, /\[FieldNotes\]/);
+      assert.match(listHtml, /\[1 个项目\]/);
+      assert.match(listHtml, /研究项目/);
+      assert.match(listHtml, /点选项目继续研究，或新建空白工作区。/);
+      assert.doesNotMatch(listHtml, /按研究阶段筛选|显示 1 \/ 1 个项目/);
       assert.match(listHtml, /data-testid="hub-stage-index-all"/);
+      assert.match(listHtml, />全部</);
       assert.match(listHtml, /data-testid="hub-project-card-proj-only-one"/);
+      assert.match(listHtml, /line-clamp-1/);
       assert.match(listHtml, /data-testid="hub-open-project-proj-only-one"/);
+      assert.match(listHtml, /进入 →/);
       assert.match(listHtml, /data-testid="hub-export-project-proj-only-one"/);
       assert.match(listHtml, /data-testid="hub-jump-stage-proj-only-one-sources"/);
       assert.match(listHtml, /data-testid="hub-jump-stage-proj-only-one-ontology"/);
       assert.match(listHtml, /data-testid="hub-jump-stage-proj-only-one-studio"/);
       assert.match(listHtml, /data-testid="hub-jump-stage-proj-only-one-synthesis"/);
       assert.match(listHtml, /data-testid="hub-create-project-card"/);
+      assert.doesNotMatch(listHtml, /\+ NEW PROJECT/);
       assert.match(listHtml, />5</);
       assert.match(listHtml, />11</);
       assert.match(listHtml, />7</);
@@ -380,11 +449,11 @@ describe('hq#9 — Post-Cover ProjectHub, Empty Welcome State, Delete-to-Zero & 
       assert.ok(delMatch, 'Expected delete button for single project');
       assert.doesNotMatch(delMatch[0], /\sdisabled(?:=|\s|>)/);
 
-      // Create project modal open by default
-      const modalHtml = renderWithLocale(
+      // English pluralization + empty description omits description node + open modal skips verbose subtitle
+      const enPluralHtml = renderWithLocale(
         'en',
         React.createElement(ProjectHub, {
-          projects: [single],
+          projects: [single, noDescProject],
           activeProjectId: single.id,
           defaultCreateModalOpen: true,
           onOpenProject: noop,
@@ -397,11 +466,43 @@ describe('hq#9 — Post-Cover ProjectHub, Empty Welcome State, Delete-to-Zero & 
         }),
       );
 
-      assert.match(modalHtml, /data-testid="hub-create-project-modal"/);
-      assert.match(modalHtml, /data-testid="hub-create-project-input"/);
-      assert.match(modalHtml, /data-testid="hub-create-project-desc"/);
-      assert.match(modalHtml, /data-testid="hub-create-project-cancel"/);
-      assert.match(modalHtml, /data-testid="hub-create-project-submit"/);
+      assert.match(enPluralHtml, /\[2 Projects\]/);
+      assert.match(enPluralHtml, /Research Projects/);
+      assert.match(
+        enPluralHtml,
+        /Select a project to continue, or start a new workspace\./,
+      );
+      assert.match(enPluralHtml, />All</);
+      assert.match(enPluralHtml, /Open →/);
+      assert.match(enPluralHtml, /Start a New Project/);
+      assert.doesNotMatch(enPluralHtml, /Filter by Stage|Showing 2 of 2|\+ NEW PROJECT/);
+      assert.match(enPluralHtml, /data-testid="hub-create-project-modal"/);
+      assert.match(enPluralHtml, /data-testid="hub-create-project-input"/);
+      assert.match(enPluralHtml, /data-testid="hub-create-project-desc"/);
+      assert.match(enPluralHtml, /data-testid="hub-create-project-cancel"/);
+      assert.match(enPluralHtml, /data-testid="hub-create-project-submit"/);
+      assert.doesNotMatch(
+        enPluralHtml,
+        /Starts cleanly on Stage 01 Sources|项目创建后将自动激活/,
+      );
+
+      // Single empty-description project alone should render zero line-clamp-1 description nodes
+      const noDescHtml = renderWithLocale(
+        'en',
+        React.createElement(ProjectHub, {
+          projects: [noDescProject],
+          activeProjectId: null,
+          onOpenProject: noop,
+          onCreateProject: noop,
+          onRequestDeleteProject: noop,
+          onExportProject: noop,
+          onLoadSampleCase04: noop,
+          onOpenModelSetup: noop,
+          onReturnToCover: noop,
+        }),
+      );
+      assert.match(noDescHtml, /\[1 Project\]/);
+      assert.doesNotMatch(noDescHtml, /line-clamp-1/);
     });
 
     it('filters projects accurately by activeStage and search query in filterHubProjects', () => {
@@ -441,7 +542,7 @@ describe('hq#9 — Post-Cover ProjectHub, Empty Welcome State, Delete-to-Zero & 
   });
 
   describe('Suite 3 — DeleteProjectConfirmModal, TopNav Hub Entry, Session View Memory & Case #04 EN', () => {
-    it('renders DeleteProjectConfirmModal cleanly when open in zh & en and returns empty markup when closed', () => {
+    it('renders concise DeleteProjectConfirmModal prompt in zh & en for non-last and last projects and returns empty when closed', () => {
       const closedHtml = renderWithLocale(
         'zh',
         React.createElement(DeleteProjectConfirmModal, {
@@ -454,7 +555,26 @@ describe('hq#9 — Post-Cover ProjectHub, Empty Welcome State, Delete-to-Zero & 
       assert.equal(closedHtml, '');
 
       for (const locale of ['zh', 'en'] as const) {
-        const openHtml = renderWithLocale(
+        const nonLastHtml = renderWithLocale(
+          locale,
+          React.createElement(DeleteProjectConfirmModal, {
+            open: true,
+            projectTitle: 'Alpha Study',
+            isLastProject: false,
+            onCancel: () => {},
+            onConfirm: () => {},
+          }),
+        );
+        assert.match(
+          nonLastHtml,
+          locale === 'zh' ? /删除后无法恢复。/ : /This action cannot be undone\./,
+        );
+        assert.doesNotMatch(
+          nonLastHtml,
+          /此操作将永久删除|permanently deletes all sources/,
+        );
+
+        const lastHtml = renderWithLocale(
           locale,
           React.createElement(DeleteProjectConfirmModal, {
             open: true,
@@ -465,19 +585,21 @@ describe('hq#9 — Post-Cover ProjectHub, Empty Welcome State, Delete-to-Zero & 
           }),
         );
 
-        assert.match(openHtml, /role="alertdialog"/);
-        assert.match(openHtml, /aria-modal="true"/);
-        assert.match(openHtml, /data-testid="delete-project-confirm-modal"/);
-        assert.match(openHtml, /data-testid="delete-project-cancel-btn"/);
-        assert.match(openHtml, /data-testid="delete-project-confirm-btn"/);
-        assert.match(openHtml, /Case #04 Demo/);
-        assert.match(openHtml, /bg-\[#A63446\]/);
-        assert.match(openHtml, /hover:bg-\[#8E2A3A\]/);
+        assert.match(lastHtml, /role="alertdialog"/);
+        assert.match(lastHtml, /aria-modal="true"/);
+        assert.match(lastHtml, /data-testid="delete-project-confirm-modal"/);
+        assert.match(lastHtml, /data-testid="delete-project-cancel-btn"/);
+        assert.match(lastHtml, /data-testid="delete-project-confirm-btn"/);
+        assert.match(lastHtml, /Case #04 Demo/);
+        assert.match(lastHtml, /bg-\[#A63446\]/);
+        assert.match(lastHtml, /hover:bg-\[#8E2A3A\]/);
         assert.match(
-          openHtml,
-          locale === 'zh' ? /零项目欢迎页/ : /return you to the Welcome page/,
+          lastHtml,
+          locale === 'zh'
+            ? /删除后无法恢复，并将返回欢迎页。/
+            : /This cannot be undone and will return to the welcome page\./,
         );
-        assert.doesNotMatch(openHtml, /backdrop-blur/);
+        assert.doesNotMatch(lastHtml, /backdrop-blur/);
       }
     });
 

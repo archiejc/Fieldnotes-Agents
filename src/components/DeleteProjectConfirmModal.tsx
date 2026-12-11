@@ -92,16 +92,13 @@ export function DeleteProjectConfirmModal({
           id="delete-project-confirm-desc"
           className="text-[13px] leading-relaxed text-[#5A606D]"
         >
-          {isEn
-            ? 'This action permanently deletes all sources, evidence slices, ontology lenses, knowledge graph entities/relations, and synthesis artifacts in this project. This cannot be undone.'
-            : '此操作将永久删除该项目下的全部原始素材、证据切片、本体透镜、知识图谱实体关系及综合成果，删除后无法恢复。'}
-          {isLastProject && (
-            <span className="block mt-1.5 text-[#232730] font-medium">
-              {isEn
-                ? 'This is your last project — deleting it will return you to the Welcome page.'
-                : '这是当前最后一个项目，删除后将自然进入零项目欢迎页。'}
-            </span>
-          )}
+          {isLastProject
+            ? isEn
+              ? 'This cannot be undone and will return to the welcome page.'
+              : '删除后无法恢复，并将返回欢迎页。'
+            : isEn
+              ? 'This action cannot be undone.'
+              : '删除后无法恢复。'}
         </p>
 
         <div className="flex items-center justify-end gap-2 pt-1">

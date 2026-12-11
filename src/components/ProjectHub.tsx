@@ -1,13 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowRight,
   ArrowUpRight,
   Download,
   FolderPlus,
   Plus,
   Search,
   Settings,
-  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -121,20 +119,6 @@ export function ProjectHub({
     return counts;
   }, [projects]);
 
-  const aggregateStats = useMemo(() => {
-    let sources = 0;
-    let slices = 0;
-    let nodes = 0;
-    let edges = 0;
-    for (const p of projects) {
-      sources += p.sourceCount;
-      slices += p.sliceCount;
-      nodes += p.nodeCount;
-      edges += p.edgeCount;
-    }
-    return { sources, slices, nodes, edges };
-  }, [projects]);
-
   const filteredProjects = useMemo(
     () => filterHubProjects(projects, stageFilter, searchQuery),
     [projects, stageFilter, searchQuery],
@@ -174,25 +158,9 @@ export function ProjectHub({
     setCreateModalOpen(false);
   };
 
-  const stageLabelMap = useMemo(() => {
-    const map = new Map<StageId, { step: string; label: string }>();
-    for (const s of stages) {
-      map.set(s.id, { step: s.step, label: s.label });
-    }
-    return map;
-  }, [stages]);
-
-  const engineReadyLabel = settingsInfo.isReady
-    ? isEn
-      ? 'Ready'
-      : '已就绪'
-    : isEn
-      ? 'Disconnected'
-      : '未连接';
-
   const heroRightBadge = isEn
-    ? `[Local Research Hub · ${settingsInfo.engineLabel} · ${engineReadyLabel}]`
-    : `[本地研究项目库 · ${settingsInfo.engineLabel} · ${engineReadyLabel}]`;
+    ? `[${projects.length} ${projects.length === 1 ? 'Project' : 'Projects'}]`
+    : `[${projects.length} 个项目]`;
 
   return (
     <div
@@ -228,53 +196,31 @@ export function ProjectHub({
             </button>
           </div>
 
-          {/* Center: Workspace Overview + Quick Filter Input */}
-          <div className="flex flex-1 flex-wrap sm:flex-nowrap items-center justify-center md:justify-between gap-2.5 lg:gap-4 min-w-0">
-            <div className="hidden lg:flex items-center gap-2 text-[12px] font-mono text-[#5A606D] tabular-nums truncate min-w-0">
-              <span
-                aria-hidden="true"
-                className="w-1.5 h-1.5 rounded-full bg-[#1A4BE0] shrink-0"
-              />
-              {isEmpty ? (
-                <span className="truncate">
-                  {isEn
-                    ? '0 projects · Local-first · 01 Sources → 02 Ontology → 03 Graph → 04 Synthesis'
-                    : '0 个项目 · 本地优先 · 01 线索 → 02 本体 → 03 图谱 → 04 综合'}
-                </span>
-              ) : (
-                <span className="truncate">
-                  {isEn
-                    ? `${projects.length} projects · ${aggregateStats.sources} sources · ${aggregateStats.slices} slices · ${aggregateStats.nodes} entities`
-                    : `${projects.length} 个项目 · ${aggregateStats.sources} 份文献 · ${aggregateStats.slices} 条切片 · ${aggregateStats.nodes} 个实体`}
-                </span>
-              )}
-            </div>
-
-            <div className="relative flex items-center shrink-0">
-              <Search
-                className="w-3.5 h-3.5 text-[#8A919E] absolute left-2.5 pointer-events-none"
-                aria-hidden="true"
-              />
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                data-testid="hub-search-input"
-                aria-label={
-                  isEn
-                    ? 'Filter projects by title or description'
-                    : '按项目标题或描述搜索'
-                }
-                placeholder={
-                  isEn ? 'Search projects…' : '搜索项目标题或描述…'
-                }
-                className="h-[34px] w-[176px] lg:w-[232px] pl-8 pr-3 rounded-[6px] border border-[#E8EAEE] bg-[#FAFAFB] focus:bg-[#FFFFFF] focus:border-[#1A4BE0] focus:outline-none text-[12.5px] text-[#111318] placeholder:text-[#8A919E] transition-colors"
-              />
-            </div>
-          </div>
-
-          {/* Right: Language Toggle + Single-Gear Engine Settings + Cobalt New Project CTA */}
-          <div className="flex items-center gap-1.5 lg:gap-2 shrink-0">
+          {/* Right: Optional Search (List Mode Only) + Language Toggle + Single-Gear Settings + Cobalt CTA */}
+          <div className="flex flex-wrap sm:flex-nowrap items-center justify-end gap-1.5 lg:gap-2 min-w-0">
+            {!isEmpty && (
+              <div className="relative flex items-center shrink-0">
+                <Search
+                  className="w-3.5 h-3.5 text-[#8A919E] absolute left-2.5 pointer-events-none"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  data-testid="hub-search-input"
+                  aria-label={
+                    isEn
+                      ? 'Filter projects by title or description'
+                      : '按项目标题或描述搜索'
+                  }
+                  placeholder={
+                    isEn ? 'Search projects…' : '搜索项目…'
+                  }
+                  className="h-[34px] w-[156px] sm:w-[196px] lg:w-[228px] pl-8 pr-3 rounded-[6px] border border-[#E8EAEE] bg-[#FAFAFB] focus:bg-[#FFFFFF] focus:border-[#1A4BE0] focus:outline-none text-[12.5px] text-[#111318] placeholder:text-[#8A919E] transition-colors"
+                />
+              </div>
+            )}
             <button
               type="button"
               data-testid="hub-language-toggle-btn"
@@ -341,7 +287,7 @@ export function ProjectHub({
         {/* 2. Cartographic Dashed Hero Frame with Four #1A4BE0 Corner Stars */}
         <section
           aria-label={
-            isEn ? 'FieldNotes Project Hub Overview' : 'FieldNotes 项目导航概览'
+            isEn ? 'FieldNotes Overview' : 'FieldNotes 概览'
           }
           className="min-w-0"
         >
@@ -350,7 +296,7 @@ export function ProjectHub({
               <span aria-hidden="true" className="text-[#1A4BE0]">
                 ◆
               </span>
-              <span>[FieldNotes Hub]</span>
+              <span>[FieldNotes]</span>
             </span>
             <span className="truncate">{heroRightBadge}</span>
           </div>
@@ -378,114 +324,44 @@ export function ProjectHub({
 
             <h1
               className="font-semibold text-[#111318] tracking-[-0.03em] leading-[1.14]"
-              style={{ fontSize: 'clamp(26px, 3.1vw, 44px)' }}
+              style={{ fontSize: 'clamp(28px, 3.2vw, 44px)' }}
             >
-              {isEmpty ? (
-                isEn ? (
-                  <>
-                    Turn raw field sources into{' '}
-                    <span className="inline-flex items-center align-middle px-2.5 py-1 mx-0.5 rounded-[4px] bg-[#1A4BE0] text-[#FFFFFF] text-[12px] sm:text-[13px] font-mono font-semibold tracking-[0.04em] uppercase">
-                      EVIDENCE → ONTOLOGY → GRAPH
-                    </span>{' '}
-                    traceable research archives.
-                  </>
-                ) : (
-                  <>
-                    将多源田野与文献线索组织为{' '}
-                    <span className="inline-flex items-center align-middle px-2.5 py-1 mx-0.5 rounded-[4px] bg-[#1A4BE0] text-[#FFFFFF] text-[12px] sm:text-[13px] font-mono font-semibold tracking-[0.03em]">
-                      多源线索 → 本体 → 图谱
-                    </span>{' '}
-                    可逐句溯源的研究档案。
-                  </>
-                )
-              ) : isEn ? (
-                <>
-                  Local Research Index across{' '}
-                  <span className="inline-flex items-center align-middle px-2.5 py-1 mx-0.5 rounded-[4px] bg-[#1A4BE0] text-[#FFFFFF] text-[12px] sm:text-[13px] font-mono font-semibold tracking-[0.04em] uppercase">
-                    EVIDENCE → ONTOLOGY → GRAPH
-                  </span>{' '}
-                  and Synthesis.
-                </>
-              ) : (
-                <>
-                  本地研究项目快速导航 ·{' '}
-                  <span className="inline-flex items-center align-middle px-2.5 py-1 mx-0.5 rounded-[4px] bg-[#1A4BE0] text-[#FFFFFF] text-[12px] sm:text-[13px] font-mono font-semibold tracking-[0.03em]">
-                    多源线索 → 本体 → 图谱
-                  </span>{' '}
-                  直达任一阶段。
-                </>
-              )}
+              {isEmpty
+                ? isEn
+                  ? 'Welcome to FieldNotes'
+                  : '欢迎使用 FieldNotes'
+                : isEn
+                  ? 'Research Projects'
+                  : '研究项目'}
             </h1>
 
-            <div className="mt-4 flex flex-wrap items-end justify-between gap-4">
+            <div className="mt-4">
               <div
                 data-testid="hub-hero-cobalt-callout"
-                className="bg-[#1A4BE0] text-[#FFFFFF] rounded-[6px] px-3.5 py-2.5 max-w-[660px] text-[13px] leading-relaxed"
+                className="inline-block bg-[#1A4BE0] text-[#FFFFFF] rounded-[6px] px-3.5 py-2.5 max-w-[660px] text-[13.5px] leading-relaxed"
               >
-                {isEmpty ? (
-                  isEn ? (
-                    <p>
-                      Zero sample projects forced on boot. Start from a clean
-                      local workspace with your own PDFs, audio logs, and field
-                      photos—or load the East Alley reference dossier whenever
-                      you want to explore.
-                    </p>
-                  ) : (
-                    <p>
-                      空库启动零强塞样本。你可以直接新建项目导入 PDF、录音、照片与笔记，
-                      也可随时一键载入「东巷夜间照明审计 Case #04」体验全链路溯源。
-                    </p>
-                  )
-                ) : isEn ? (
-                  <p>
-                    {projects.length}{' '}
-                    {projects.length === 1 ? 'project' : 'projects'} indexed
-                    locally · {aggregateStats.sources} sources ·{' '}
-                    {aggregateStats.slices} anchored slices ·{' '}
-                    {aggregateStats.nodes} entities · {aggregateStats.edges}{' '}
-                    relations. Pick any card or stage pill to resume.
-                  </p>
-                ) : (
-                  <p>
-                    当前本地共索引 {projects.length} 个研究项目 ·{' '}
-                    {aggregateStats.sources} 份多模态素材 ·{' '}
-                    {aggregateStats.slices} 条锚点切片 · {aggregateStats.nodes}{' '}
-                    个图谱实体 · {aggregateStats.edges} 条关系。点击卡片或阶段徽标即可直入工作台。
-                  </p>
-                )}
+                <p>
+                  {isEmpty
+                    ? isEn
+                      ? 'Turn literature and field clues into traceable graphs and reports.'
+                      : '导入文献与田野线索，沉淀可溯源的知识图谱与研究报告。'
+                    : isEn
+                      ? 'Select a project to continue, or start a new workspace.'
+                      : '点选项目继续研究，或新建空白工作区。'}
+                </p>
               </div>
-
-              {!isEmpty && (
-                <div className="font-mono text-[12px] text-[#5A606D] tabular-nums">
-                  {isEn
-                    ? `Showing ${filteredProjects.length} of ${projects.length}`
-                    : `显示 ${filteredProjects.length} / ${projects.length} 个项目`}
-                </div>
-              )}
             </div>
           </div>
         </section>
 
         {/* 3. Asymmetric Split: Left Hairline Stage Index Rail + Right Floating Shadow Cards */}
         <section className="grid grid-cols-1 md:grid-cols-[228px_minmax(0,1fr)] lg:grid-cols-[260px_minmax(0,1fr)] gap-5 lg:gap-8 items-start min-w-0">
-          {/* Left Narrow Column: 1px Hairline Divided Stage Index */}
+          {/* Left Narrow Column: 1px Hairline Divided Single-Line Stage Index */}
           <aside
             data-testid="hub-stage-index-rail"
             aria-label={isEn ? 'Stage index' : '研究阶段索引'}
             className="min-w-0"
           >
-            <div className="mb-2 flex items-center justify-between px-0.5">
-              <span className="text-[11.5px] font-mono uppercase tracking-[0.06em] text-[#5A606D]">
-                {isEmpty
-                  ? isEn
-                    ? '4-Stage Workflow'
-                    : '四阶段研究流'
-                  : isEn
-                    ? 'Filter by Stage'
-                    : '按研究阶段筛选'}
-              </span>
-            </div>
-
             <div className="border-t border-[#E8EAEE]">
               {!isEmpty && (
                 <button
@@ -504,7 +380,7 @@ export function ProjectHub({
                       (ALL)
                     </span>
                     <span className="text-[13px] truncate">
-                      {isEn ? 'All Projects' : '全部项目'}
+                      {isEn ? 'All' : '全部'}
                     </span>
                   </span>
                   <span className="font-mono text-[11.5px] tabular-nums shrink-0">
@@ -522,19 +398,14 @@ export function ProjectHub({
                     <div
                       key={st.id}
                       data-testid={`hub-stage-index-${st.id}`}
-                      className="py-3 px-1.5 border-b border-[#E8EAEE] space-y-1"
+                      className="py-2.5 px-2 border-b border-[#E8EAEE] flex items-center justify-between gap-2"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-[12px] text-[#1A4BE0] font-semibold tabular-nums">
-                          ({st.step})
-                        </span>
-                        <span className="text-[13px] font-semibold text-[#111318]">
-                          {st.label}
-                        </span>
-                      </div>
-                      <p className="text-[12px] text-[#5A606D] leading-snug">
-                        {st.tagline}
-                      </p>
+                      <span className="font-mono text-[12px] text-[#1A4BE0] font-semibold tabular-nums shrink-0">
+                        ({st.step})
+                      </span>
+                      <span className="text-[13px] font-medium text-[#111318] truncate">
+                        {st.label}
+                      </span>
                     </div>
                   );
                 }
@@ -576,7 +447,7 @@ export function ProjectHub({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 lg:gap-5 min-w-0">
               {isEmpty ? (
                 <>
-                  {/* Empty State Card 1: Floating Welcome Guide White Card */}
+                  {/* Empty State Card 1: Floating Sample Preview White Card */}
                   <article
                     data-testid="welcome-guide-card"
                     style={{
@@ -584,38 +455,21 @@ export function ProjectHub({
                     }}
                     className="fn-hub-float-card bg-[#FFFFFF] border border-[#E8EAEE] rounded-[8px] p-6 flex flex-col justify-between gap-5 min-h-[248px] motion-reduce:transition-none motion-reduce:hover:translate-y-0"
                   >
-                    <div className="space-y-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] bg-[#EEF3FE] border border-[#D8E5FD] text-[#1A4BE0] text-[11.5px] font-mono font-semibold">
-                          <Sparkles className="w-3 h-3" aria-hidden="true" />
-                          <span>
-                            {isEn ? 'EMPTY WORKSPACE' : '零项目欢迎页'}
-                          </span>
-                        </span>
-                        <span className="font-mono text-[11.5px] text-[#5A606D]">
-                          PGlite + Local Blobs
-                        </span>
-                      </div>
-
+                    <div className="space-y-2">
                       <h2 className="text-[19px] font-semibold text-[#111318] tracking-[-0.02em]">
                         {isEn
-                          ? 'Your Local-First Multimodal Workbench'
-                          : '从真实田野与多模态文献开始研究'}
+                          ? 'Sample: East Alley Lighting Audit'
+                          : '示例项目：东巷夜间照明审计'}
                       </h2>
 
                       <p className="text-[13.5px] leading-relaxed text-[#5A606D]">
                         {isEn
-                          ? 'Import PDFs, audio transcripts, field images, or notes; curate exact anchored slices; sculpt domain ontologies and knowledge graphs; and synthesize citation-traceable reports without leaving your machine.'
-                          : '导入 PDF 论文、音频访谈、现场照片或田野笔记，在 01–04 四阶段内完成锚点切片、本体建模、知识图谱治理与可逐句溯源的综合研究报告。'}
+                          ? 'Preloaded multimodal clues, graph, and draft report.'
+                          : '含多模态现场线索、知识图谱与审计初稿。'}
                       </p>
                     </div>
 
-                    <div className="pt-3 border-t border-[#F0F2F5] flex flex-wrap items-center justify-between gap-2.5">
-                      <span className="text-[12px] text-[#5A606D]">
-                        {isEn
-                          ? 'Want a populated walkthrough?'
-                          : '想先浏览完整示例？'}
-                      </span>
+                    <div className="pt-3 border-t border-[#F0F2F5] flex items-center justify-end">
                       <button
                         type="button"
                         data-testid="welcome-load-case04-btn"
@@ -630,7 +484,7 @@ export function ProjectHub({
                         <span>
                           {isEn
                             ? 'Load Sample Case #04'
-                            : '载入示例项目 Case #04'}
+                            : '载入示例 Case #04'}
                         </span>
                       </button>
                     </div>
@@ -647,26 +501,16 @@ export function ProjectHub({
                     }}
                     className="fn-hub-cobalt-card bg-[#1A4BE0] hover:bg-[#153DB8] border border-[#1A4BE0] hover:border-[#153DB8] rounded-[8px] p-6 text-left text-[#FFFFFF] flex flex-col justify-between gap-6 min-h-[248px] cursor-pointer disabled:opacity-60 motion-reduce:transition-none motion-reduce:hover:translate-y-0"
                   >
-                    <div className="w-full flex items-start justify-between gap-3">
-                      <span className="px-2 py-0.5 rounded-[4px] bg-[#FFFFFF]/15 text-[#FFFFFF] font-mono text-[11.5px] font-semibold tracking-[0.04em]">
-                        01 · NEW DOSSIER
-                      </span>
+                    <div className="w-full flex items-start justify-end">
                       <ArrowUpRight
                         className="w-7 h-7 text-[#FFFFFF] shrink-0"
                         aria-hidden="true"
                       />
                     </div>
 
-                    <div className="space-y-1.5">
-                      <p className="text-[22px] lg:text-[24px] font-semibold leading-tight tracking-[-0.02em] text-[#FFFFFF]">
-                        {isEn ? 'Create Your First Project' : '创建你的第一个项目'}
-                      </p>
-                      <p className="text-[13.5px] text-[#EEF3FE] leading-snug">
-                        {isEn
-                          ? 'Initialize a clean project workspace and jump straight into Stage 01 Sources.'
-                          : '初始化纯净研究工作区，直接进入 01 线索整理开始导入素材。'}
-                      </p>
-                    </div>
+                    <p className="text-[22px] lg:text-[24px] font-semibold leading-tight tracking-[-0.02em] text-[#FFFFFF]">
+                      {isEn ? 'Create Your First Project' : '创建你的第一个项目'}
+                    </p>
                   </button>
                 </>
               ) : (
@@ -678,18 +522,9 @@ export function ProjectHub({
                       }}
                       className="fn-hub-float-card bg-[#FFFFFF] border border-[#E8EAEE] rounded-[8px] p-6 flex flex-col justify-between gap-4 min-h-[220px]"
                     >
-                      <div className="space-y-2">
-                        <p className="text-[16px] font-semibold text-[#111318]">
-                          {isEn
-                            ? 'No projects match the current filter'
-                            : '当前筛选条件下没有匹配项目'}
-                        </p>
-                        <p className="text-[13px] text-[#5A606D]">
-                          {isEn
-                            ? 'Clear the search box or switch back to All Projects.'
-                            : '请清空搜索关键词，或切回「全部项目」查看全部本地研究工程。'}
-                        </p>
-                      </div>
+                      <p className="text-[16px] font-semibold text-[#111318]">
+                        {isEn ? 'No matching projects' : '无匹配项目'}
+                      </p>
                       <div>
                         <button
                           type="button"
@@ -699,7 +534,7 @@ export function ProjectHub({
                           }}
                           className="h-[34px] px-3 rounded-[6px] bg-[#FFFFFF] hover:bg-[#F4F5F7] border border-[#E8EAEE] text-[12.5px] font-medium text-[#1A4BE0] cursor-pointer transition-colors"
                         >
-                          {isEn ? 'Show All Projects' : '显示全部项目'}
+                          {isEn ? 'Reset Filter' : '重置筛选'}
                         </button>
                       </div>
                     </div>
@@ -707,9 +542,7 @@ export function ProjectHub({
 
                   {filteredProjects.map((proj) => {
                     const isActive = proj.id === activeProjectId;
-                    const stageMeta =
-                      stageLabelMap.get(proj.activeStage) ??
-                      stages[0]!;
+                    const trimmedDesc = proj.description?.trim() ?? '';
                     return (
                       <article
                         key={proj.id}
@@ -720,39 +553,30 @@ export function ProjectHub({
                         className="fn-hub-float-card bg-[#FFFFFF] border border-[#E8EAEE] rounded-[8px] p-5 flex flex-col justify-between gap-4 min-w-0 motion-reduce:transition-none motion-reduce:hover:translate-y-0"
                       >
                         <div className="space-y-3 min-w-0">
-                          <div className="flex items-center justify-between gap-2 min-w-0">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void onOpenProject(proj.id, proj.activeStage)
-                              }
-                              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] bg-[#EEF3FE] border border-[#D8E5FD] text-[#1A4BE0] text-[11.5px] font-mono font-semibold hover:bg-[#D8E5FD]/70 cursor-pointer transition-colors shrink-0"
-                            >
-                              <span>{stageMeta.step}</span>
-                              <span>{stageMeta.label}</span>
-                            </button>
-
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              {isActive && (
-                                <span className="px-1.5 py-0.5 rounded-[4px] bg-[#F4F5F7] text-[#111318] font-mono text-[10.5px] font-semibold shrink-0">
-                                  {isEn ? 'ACTIVE' : '当前'}
-                                </span>
-                              )}
-                              <span className="font-mono text-[11px] text-[#8A919E] tabular-nums truncate">
-                                {formatUpdatedDate(proj.updatedAt, isEn)}
+                          <div
+                            className={`flex items-center gap-2 min-w-0 ${
+                              isActive ? 'justify-between' : 'justify-end'
+                            }`}
+                          >
+                            {isActive && (
+                              <span className="px-1.5 py-0.5 rounded-[4px] bg-[#F4F5F7] text-[#111318] font-mono text-[10.5px] font-semibold shrink-0">
+                                {isEn ? 'ACTIVE' : '当前'}
                               </span>
-                            </div>
+                            )}
+                            <span className="font-mono text-[11px] text-[#8A919E] tabular-nums truncate">
+                              {formatUpdatedDate(proj.updatedAt, isEn)}
+                            </span>
                           </div>
 
                           <div className="space-y-1 min-w-0">
                             <h2 className="text-[17px] font-semibold text-[#111318] leading-snug tracking-[-0.015em] line-clamp-2 break-words">
                               {proj.title}
                             </h2>
-                            {proj.description && (
-                              <p className="text-[12.5px] text-[#5A606D] leading-relaxed line-clamp-2">
-                                {proj.description}
+                            {trimmedDesc ? (
+                              <p className="text-[12.5px] text-[#5A606D] leading-snug line-clamp-1">
+                                {trimmedDesc}
                               </p>
-                            )}
+                            ) : null}
                           </div>
 
                           {/* 4 Live Metrics */}
@@ -823,15 +647,9 @@ export function ProjectHub({
                             onClick={() =>
                               void onOpenProject(proj.id, proj.activeStage)
                             }
-                            className="h-[34px] px-3 rounded-[6px] bg-[#111318] hover:bg-[#232730] text-[#FFFFFF] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50"
+                            className="h-[34px] px-3 rounded-[6px] bg-[#111318] hover:bg-[#232730] text-[#FFFFFF] text-[12.5px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50"
                           >
-                            <span>
-                              {isEn ? 'Open Workbench' : '进入工作台'}
-                            </span>
-                            <ArrowRight
-                              className="w-3.5 h-3.5 shrink-0"
-                              aria-hidden="true"
-                            />
+                            <span>{isEn ? 'Open →' : '进入 →'}</span>
                           </button>
 
                           <div className="flex items-center gap-1.5 shrink-0">
@@ -887,26 +705,16 @@ export function ProjectHub({
                     }}
                     className="fn-hub-cobalt-card bg-[#1A4BE0] hover:bg-[#153DB8] border border-[#1A4BE0] hover:border-[#153DB8] rounded-[8px] p-6 text-left text-[#FFFFFF] flex flex-col justify-between gap-6 min-h-[248px] cursor-pointer disabled:opacity-60 motion-reduce:transition-none motion-reduce:hover:translate-y-0"
                   >
-                    <div className="w-full flex items-start justify-between gap-3">
-                      <span className="px-2 py-0.5 rounded-[4px] bg-[#FFFFFF]/15 text-[#FFFFFF] font-mono text-[11.5px] font-semibold tracking-[0.04em]">
-                        + NEW PROJECT
-                      </span>
+                    <div className="w-full flex items-start justify-end">
                       <ArrowUpRight
                         className="w-7 h-7 text-[#FFFFFF] shrink-0"
                         aria-hidden="true"
                       />
                     </div>
 
-                    <div className="space-y-1.5">
-                      <p className="text-[22px] lg:text-[24px] font-semibold leading-tight tracking-[-0.02em] text-[#FFFFFF]">
-                        {isEn ? 'Start a New Project' : '新建项目'}
-                      </p>
-                      <p className="text-[13.5px] text-[#EEF3FE] leading-snug">
-                        {isEn
-                          ? 'Create a fresh dossier and open Stage 01 Data Curation.'
-                          : '创建空白研究项目并直接进入 01 线索整理工作台。'}
-                      </p>
-                    </div>
+                    <p className="text-[22px] lg:text-[24px] font-semibold leading-tight tracking-[-0.02em] text-[#FFFFFF]">
+                      {isEn ? 'Start a New Project' : '新建项目'}
+                    </p>
                   </button>
                 </>
               )}
@@ -932,20 +740,13 @@ export function ProjectHub({
             data-testid="hub-create-project-modal"
             className="w-full max-w-[460px] bg-[#FFFFFF] border border-[#E8EAEE] rounded-[8px] shadow-[0_16px_40px_rgba(17,19,24,0.14)] p-5 space-y-4"
           >
-            <div className="flex items-start justify-between gap-3">
-              <div className="space-y-1">
-                <h2
-                  id="hub-create-modal-title"
-                  className="text-[16px] font-semibold text-[#111318]"
-                >
-                  {isEn ? 'Create New Research Project' : '新建研究项目'}
-                </h2>
-                <p className="text-[12.5px] text-[#5A606D]">
-                  {isEn
-                    ? 'Starts cleanly on Stage 01 Sources with cold-start ontology.'
-                    : '项目创建后将自动激活并直入 01 线索整理阶段。'}
-                </p>
-              </div>
+            <div className="flex items-center justify-between gap-3">
+              <h2
+                id="hub-create-modal-title"
+                className="text-[16px] font-semibold text-[#111318]"
+              >
+                {isEn ? 'Create New Research Project' : '新建研究项目'}
+              </h2>
               <button
                 type="button"
                 aria-label={isEn ? 'Close dialog' : '关闭弹窗'}
