@@ -617,12 +617,6 @@ export function PluginConnectModal({
 
   if (!open) return null;
 
-  const ppStructureUrl =
-    hostsData?.ppStructureUrl ??
-    initialGuide?.ppStructureConfiguredUrl ??
-    initialGuide?.ppStructureDefaultUrl ??
-    'http://127.0.0.1:8080';
-
   const handleCopy = async (key: string, value: string) => {
     try {
       await navigator.clipboard?.writeText(value);
@@ -1102,7 +1096,7 @@ export function PluginConnectModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[640px] max-h-[88vh] overflow-y-auto fn-scroll rounded-[10px] border border-[#E8EAEE] bg-[#FFFFFF] p-5 md:p-6 space-y-5 shadow-lg text-[#111318]">
+      <div className="w-full max-w-[640px] max-h-[88vh] overflow-y-auto fn-scroll rounded-[8px] border border-[#E8EAEE] bg-[#FFFFFF] p-5 md:p-6 space-y-5 shadow-[0_14px_38px_rgba(17,19,24,0.12)] text-[#111318]">
         {/* Modal Header */}
         <div className="flex items-start justify-between gap-3">
           <div className="space-y-1">
@@ -1268,8 +1262,8 @@ export function PluginConnectModal({
               <p className="text-[12.5px] text-[#5A606D] leading-relaxed">
                 {builtInGeminiAvailable
                   ? isEn
-                    ? 'Powered directly by the AI Studio server-side Gemini SDK. Real PDF/audio/image/video slicing, 3-lens ontology induction, knowledge graph extraction, and autonomous Sidekick tools work immediately without installing any CLI.'
-                    : '直接由 AI Studio 服务端 Gemini SDK 驱动。支持真实 PDF / 音视频 / 图片多模态切片、三视角本体归纳、知识图谱抽取与自主 Sidekick 工具调用，无需安装本机 CLI 或手动填写 API Key。'
+                    ? 'Powered directly by the AI Studio server-side Gemini SDK. Real PDF/audio/image/video extraction, 3-lens ontology induction, knowledge graph extraction, and autonomous Sidekick tools work immediately without installing any CLI.'
+                    : '直接由 AI Studio 服务端 Gemini SDK 驱动。支持真实 PDF / 音视频 / 图片多模态摘录提取、三视角本体归纳、知识图谱抽取与自主 Sidekick 工具调用，无需安装本机 CLI 或手动填写 API Key。'
                   : isEn
                     ? 'No server-side GEMINI_API_KEY was detected. Switch to One-Click Agent or Model API to connect your own model.'
                     : '未检测到服务端 GEMINI_API_KEY，请切换到「Agent 一键接入」或「基础模型 API」连接你的模型。'}
@@ -1292,7 +1286,7 @@ export function PluginConnectModal({
                     className={`rounded-[8px] border px-3.5 py-3 text-left transition-colors cursor-pointer space-y-1 ${
                       selected
                         ? 'border-[#1A4BE0] bg-[#EEF3FE]'
-                        : 'border-[#E8EAEE] bg-[#FAFAFB] hover:border-[#D0D5DD]'
+                        : 'border-[#E8EAEE] bg-[#FAFAFB] hover:border-[#CBD0DA]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -1303,7 +1297,7 @@ export function PluginConnectModal({
                         {isEn ? preset.enBadge : preset.zhBadge}
                       </span>
                     </div>
-                    <p className="font-mono text-[11.5px] text-[#232730]">
+                    <p className="text-[11.5px] text-[#232730] tabular-nums">
                       {preset.modelId}
                     </p>
                     <p className="text-[11.5px] text-[#5A606D] leading-snug">
@@ -1317,7 +1311,7 @@ export function PluginConnectModal({
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-[#5A606D]">
               <span>
                 {isEn ? 'Conversation engine: ' : '当前对话引擎：'}
-                <span className="font-mono text-[#232730]">
+                <span className="text-[#232730] tabular-nums">
                   {modelStatus?.slots?.deep_reasoning?.configured
                     ? `${modelStatus.slots.deep_reasoning.providerLabel ?? 'Gemini'} · ${modelStatus.slots.deep_reasoning.modelId ?? currentActiveGeminiModel}`
                     : currentActiveGeminiModel}
@@ -1326,8 +1320,8 @@ export function PluginConnectModal({
               <span aria-hidden="true">·</span>
               <span>
                 {isEn
-                  ? 'Backend skill dispatch: Auto-routed across Stages 01–03'
-                  : '后端 Skill 调度：01–03 全阶段自动识别'}
+                  ? 'Backend workflow dispatch: Auto-routed across Stages 01–04'
+                  : '后端调度：01–04 全阶段自动识别完成'}
               </span>
             </div>
 
@@ -1355,7 +1349,7 @@ export function PluginConnectModal({
                 data-testid="apply-builtin-gemini-btn"
                 disabled={busyAction !== null || !builtInGeminiAvailable}
                 onClick={() => void handleApplyBuiltinGemini()}
-                className="min-h-[36px] px-4 rounded-[6px] bg-[#111318] hover:bg-[#232730] disabled:opacity-45 text-[#FFFFFF] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+                className="min-h-[36px] px-4 rounded-[6px] bg-[#1A4BE0] hover:bg-[#153DB8] text-[#FFFFFF] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
               >
                 {busyAction === 'save-builtin-gemini' ? (
                   <Loader2
@@ -1537,7 +1531,7 @@ export function PluginConnectModal({
                         data-testid={`activate-host-${activeHost.id}`}
                         disabled={busyAction !== null}
                         onClick={() => void handleRecheckHost(true)}
-                        className="min-h-[30px] px-3 rounded-[6px] bg-[#111318] hover:bg-[#232730] disabled:opacity-45 text-[#FFFFFF] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+                        className="min-h-[30px] px-3 rounded-[6px] bg-[#1A4BE0] hover:bg-[#153DB8] text-[#FFFFFF] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
                       >
                         {busyAction === `recheck-${activeHost.id}` && (
                           <Loader2
@@ -1546,7 +1540,7 @@ export function PluginConnectModal({
                           />
                         )}
                         <span>
-                          {isEn ? 'Activate Engine' : '设为当前引擎'}
+                          {isEn ? 'Set as active engine' : '设为当前引擎'}
                         </span>
                       </button>
                     )}
@@ -1573,7 +1567,7 @@ export function PluginConnectModal({
                           data-testid={`one-click-login-${activeHost.id}`}
                           disabled={busyAction !== null}
                           onClick={() => void handleOneClickConnectAndLogin()}
-                          className="min-h-[38px] px-4 rounded-[6px] bg-[#111318] hover:bg-[#232730] disabled:opacity-45 text-[#FFFFFF] text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
+                          className="min-h-[38px] px-4 rounded-[6px] bg-[#1A4BE0] hover:bg-[#153DB8] text-[#FFFFFF] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
                         >
                           {busyAction === `connect-${activeHost.id}` ? (
                             <Loader2
@@ -1672,7 +1666,7 @@ export function PluginConnectModal({
                                   {isEn
                                     ? 'One-time device code:'
                                     : '一次性设备验证码：'}
-                                  <strong className="ml-1.5 font-mono text-[14px] text-[#111318] tracking-wider tabular-nums">
+                                  <strong className="ml-1.5 text-[14px] text-[#111318] tracking-wider tabular-nums">
                                     {activeHost.loginSession.userCode}
                                   </strong>
                                 </span>
@@ -1709,7 +1703,7 @@ export function PluginConnectModal({
                                   href={activeHost.loginSession.authUrl}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  className="min-h-[36px] px-4 rounded-[6px] bg-[#111318] hover:bg-[#232730] text-[#FFFFFF] text-[12.5px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                                  className="min-h-[36px] px-4 rounded-[6px] bg-[#1A4BE0] hover:bg-[#153DB8] text-[#FFFFFF] text-[12.5px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
                                 >
                                   <span>
                                     {isEn
@@ -1741,14 +1735,14 @@ export function PluginConnectModal({
                                       : '粘贴页面返回的授权码…'
                                   }
                                   aria-label={isEn ? 'Authorization code' : '授权码'}
-                                  className="flex-1 min-w-0 h-9 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-3 font-mono text-[12px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
+                                  className="flex-1 min-w-0 h-9 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-3 text-[12.5px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
                                 />
                                 <button
                                   type="submit"
                                   disabled={
                                     !authCodeDraft.trim() || busyAction !== null
                                   }
-                                  className="min-h-[36px] px-3.5 rounded-[6px] bg-[#111318] hover:bg-[#232730] text-[#FFFFFF] text-[12px] font-semibold cursor-pointer disabled:opacity-45 whitespace-nowrap transition-colors"
+                                  className="min-h-[36px] px-3.5 rounded-[6px] bg-[#1A4BE0] hover:bg-[#153DB8] text-[#FFFFFF] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold cursor-pointer whitespace-nowrap transition-colors"
                                 >
                                   {isEn ? 'Verify Code' : '确认授权码'}
                                 </button>
@@ -1820,7 +1814,7 @@ export function PluginConnectModal({
                                 onChange={(e) =>
                                   setHostModelDraft(e.target.value)
                                 }
-                                className="w-full h-9 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2.5 font-mono text-[12px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
+                                className="w-full h-9 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2.5 text-[12px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
                               >
                                 <option value="deepseek-chat">
                                   deepseek-chat (V3)
@@ -1837,7 +1831,7 @@ export function PluginConnectModal({
                                 onChange={(e) =>
                                   setHostModelDraft(e.target.value)
                                 }
-                                className="w-full h-9 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2.5 font-mono text-[12px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
+                                className="w-full h-9 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2.5 text-[12px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
                               />
                             )}
                           </div>
@@ -1848,7 +1842,7 @@ export function PluginConnectModal({
                             type="submit"
                             data-testid={`host-key-submit-${activeHost.id}`}
                             disabled={busyAction !== null}
-                            className="min-h-[36px] px-4 rounded-[6px] bg-[#111318] hover:bg-[#232730] disabled:opacity-45 text-[#FFFFFF] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+                            className="min-h-[36px] px-4 rounded-[6px] bg-[#1A4BE0] hover:bg-[#153DB8] text-[#FFFFFF] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
                           >
                             {busyAction === `key-login-${activeHost.id}` ? (
                               <Loader2
@@ -1994,7 +1988,7 @@ export function PluginConnectModal({
                     value={directBaseUrl}
                     onChange={(e) => setDirectBaseUrl(e.target.value)}
                     placeholder="https://api.openai.com/v1"
-                    className="w-full h-9 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-3 font-mono text-[12px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
+                    className="w-full h-9 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-3 text-[12px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
                   />
                 </div>
               )}
@@ -2051,15 +2045,15 @@ export function PluginConnectModal({
                       ? 'gemini-4-hydrogen'
                       : 'qwen2.5-27b-instruct / deepseek-chat / gpt-4o'
                   }
-                  className="w-full h-9 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-3 font-mono text-[12px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
+                  className="w-full h-9 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-3 text-[12px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
                 />
               </div>
             </div>
 
             <p className="text-[11.5px] text-[#5A606D] leading-relaxed">
               {isEn
-                ? 'Only this conversation model needs to be set. PDF/multimodal slicing, vector search, and stage skills are automatically routed by the backend.'
-                : '只需填写此对话模型；PDF 图文公式切片、向量检索及各阶段 Skill 均由后端自动匹配调度。'}
+                ? 'Only this conversation model needs to be set. Document/multimodal extraction, vector search, and stage workflows are automatically routed by the backend.'
+                : '只需填写此对话模型；文档图文公式摘录提取、向量检索及各阶段任务均由后端自动匹配调度。'}
             </p>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -2082,7 +2076,7 @@ export function PluginConnectModal({
                 type="submit"
                 data-testid="save-direct-model-btn"
                 disabled={busyAction !== null}
-                className="min-h-[36px] px-4 rounded-[6px] bg-[#111318] hover:bg-[#232730] disabled:opacity-45 text-[#FFFFFF] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+                className="min-h-[36px] px-4 rounded-[6px] bg-[#1A4BE0] hover:bg-[#153DB8] text-[#FFFFFF] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
               >
                 {busyAction === 'save-direct-api' ? (
                   <Loader2
@@ -2150,37 +2144,40 @@ export function PluginConnectModal({
                   step: '01',
                   zhName: '线索整理',
                   enName: 'Data Curation',
-                  skills: 'multimodal-slicer · curation-scoper',
-                  zhTask: '自动拆分图文/表格/公式切片，按对话意图筛选研究范围',
-                  enTask: 'Auto-slices text, figures, tables & formulas; scopes clues via chat',
+                  zhScope: '多模态提取 · 研究范围筛选',
+                  enScope: 'Multimodal extraction · Study scoping',
+                  zhTask: '自动提取图文、表格与公式摘录，按对话意图筛选研究范围',
+                  enTask: 'Auto-extracts text, figures, tables & formulas; scopes excerpts via chat',
                 },
                 {
                   stage: 'ontology' as StageId,
                   step: '02',
                   zhName: '本体框架',
                   enName: 'Ontology',
-                  skills: 'ontology-architect',
-                  zhTask: '从聚焦线索自动归纳三组研究透镜，演化实体与关系结构',
-                  enTask: 'Induces 3 analytical lenses and evolves custom entity/relation schemas',
+                  zhScope: '透镜归纳 · 概念模型',
+                  enScope: 'Lens induction · Schema design',
+                  zhTask: '从聚焦摘录归纳三组研究透镜，演化实体与关系结构',
+                  enTask: 'Induces 3 analytical lenses and evolves custom entity & relation types',
                 },
                 {
                   stage: 'studio' as StageId,
                   step: '03',
                   zhName: '知识图谱',
                   enName: 'Knowledge Graph',
-                  skills:
-                    'kg-extractor · epistemic-auditor · graph-curator',
-                  zhTask: '抽取实体关系网络、审计跨源矛盾张力并治理节点与三元组',
-                  enTask: 'Extracts grounded graph, audits tensions & governs entities/triples',
+                  zhScope: '图谱构建 · 冲突审计 · 关系梳理',
+                  enScope: 'Graph building · Conflict audit · Curation',
+                  zhTask: '抽取实体关系网络、审计跨资料冲突张力并整理节点关系',
+                  enTask: 'Extracts grounded graph, audits tensions & organizes entities/relations',
                 },
                 {
                   stage: 'synthesis' as StageId,
                   step: '04',
                   zhName: '综合成果',
                   enName: 'Synthesis',
-                  skills: 'grounded-synthesizer',
-                  zhTask: '基于图谱与 [SLC-*] 切片生成可逐句溯源的研究框架与报告',
-                  enTask: 'Drafts traceable research frameworks and reports grounded in KG & slices',
+                  zhScope: '可溯源综述写作',
+                  enScope: 'Grounded report synthesis',
+                  zhTask: '基于图谱与研究摘录生成可逐句溯源的研究框架与报告',
+                  enTask: 'Drafts traceable research frameworks and reports grounded in graph & excerpts',
                 },
               ] as const
             ).map((row) => {
@@ -2192,7 +2189,7 @@ export function PluginConnectModal({
                   className="py-2.5 flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 sm:gap-4"
                 >
                   <div className="flex items-center gap-2 shrink-0">
-                    <span className="font-mono tabular-nums text-[11.5px] text-[#5A606D]">
+                    <span className="tabular-nums text-[11.5px] font-medium text-[#5A606D]">
                       {row.step}
                     </span>
                     <span
@@ -2217,8 +2214,8 @@ export function PluginConnectModal({
                     <p className="text-[#232730] leading-snug">
                       {isEn ? row.enTask : row.zhTask}
                     </p>
-                    <p className="font-mono text-[11px] text-[#5A606D] truncate">
-                      {row.skills}
+                    <p className="text-[11px] text-[#5A606D] truncate">
+                      {isEn ? row.enScope : row.zhScope}
                     </p>
                   </div>
                 </div>
@@ -2260,8 +2257,8 @@ export function PluginConnectModal({
             <>
               <span>
                 {isEn
-                  ? 'Built-in PDF Layout & Gemini Multimodal Engine'
-                  : '内置 PDF 版面解析与 Gemini 多模态引擎'}
+                  ? 'Built-in Document Layout & Multimodal Engine'
+                  : '内置文档版面解析与多模态引擎'}
               </span>
               <span>
                 {isEn ? 'Cloud ready · Live canvas sync' : '云端开箱即用 · 实时画面同步'}
@@ -2270,8 +2267,9 @@ export function PluginConnectModal({
           ) : (
             <>
               <span>
-                {isEn ? 'Local PP-Structure Service · ' : '本地 PP-Structure 服务 · '}
-                <span className="font-mono tabular-nums">{ppStructureUrl}</span>
+                {isEn
+                  ? 'Local Document Layout Parser Service'
+                  : '本机文档版面解析服务'}
               </span>
               <span>
                 {isEn

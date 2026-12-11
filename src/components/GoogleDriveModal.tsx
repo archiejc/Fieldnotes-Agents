@@ -20,7 +20,7 @@ import type {
   TaskModelSlot,
 } from '../domain/apiTypes';
 import { isModelNotConfiguredError } from '../api/client';
-import { useLocale } from '../domain/i18n';
+import { formatEditorialProjectTitle, useLocale } from '../domain/i18n';
 import {
   clearExpiredDriveAccessToken,
   getDriveAuthSnapshot,
@@ -482,8 +482,8 @@ export function GoogleDriveModal({
           (err instanceof Error && err.message) ||
           anyErr?.message ||
           (isEn
-            ? `Configure the "${requiredSlot}" model slot before slicing multimodal files.`
-            : `请先配置 "${requiredSlot}" 模型槽位，再对多模态文件进行切片解析。`);
+            ? `Configure the "${requiredSlot}" model slot before extracting multimodal files.`
+            : `请先配置 "${requiredSlot}" 模型槽位，再对多模态文件进行摘录提取。`);
         const modelStatus = isModelNotConfiguredError(err)
           ? err.modelStatus
           : anyErr?.modelStatus;
@@ -515,6 +515,8 @@ export function GoogleDriveModal({
     }
   };
 
+  const cleanProjectTitle = formatEditorialProjectTitle(projectTitle, isEn);
+
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4">
       <div
@@ -522,7 +524,7 @@ export function GoogleDriveModal({
         onClick={() => {
           if (!isBusy && !pendingConfirm) onClose();
         }}
-        className="fixed inset-0 bg-[#1D2530]/40"
+        className="fixed inset-0 bg-[#111318]/30"
       />
 
       <div
@@ -530,26 +532,26 @@ export function GoogleDriveModal({
         aria-modal="true"
         aria-labelledby="google-drive-modal-title"
         data-testid="google-drive-modal"
-        className="relative z-10 w-full sm:max-w-2xl max-h-[88dvh] overflow-y-auto fn-scroll lg-card rounded-t-3xl sm:rounded-[28px] p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-5"
+        className="relative z-10 w-full sm:max-w-2xl max-h-[88dvh] overflow-y-auto fn-scroll rounded-[8px] border border-[#E8EAEE] bg-[#FFFFFF] p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-5 shadow-[0_14px_38px_rgba(17,19,24,0.12)]"
       >
         <div className="flex items-start justify-between gap-3">
           <div className="space-y-0.5 min-w-0">
             <div className="flex items-center gap-2">
               <FolderSync
-                className="w-5 h-5 text-[var(--accent)] shrink-0"
+                className="w-5 h-5 text-[#1A4BE0] shrink-0"
                 aria-hidden="true"
               />
               <h2
                 id="google-drive-modal-title"
-                className="text-[20px] font-semibold tracking-[-0.025em] text-[var(--ink)]"
+                className="text-[20px] font-semibold tracking-[-0.025em] text-[#111318]"
               >
                 {isEn ? 'Google Drive Workspace' : 'Google Drive 云端协作'}
               </h2>
             </div>
-            <p className="text-[12.5px] text-[var(--ink-muted)]">
+            <p className="text-[12.5px] text-[#5A606D]">
               {isEn
-                ? `Import research files into "${projectTitle}" or export deliverables to your Google Drive.`
-                : `从 Google Drive 导入研究资料到「${projectTitle}」，或将研究简报与项目快照存入云端。`}
+                ? `Import research files into "${cleanProjectTitle}" or export deliverables to your Google Drive.`
+                : `从 Google Drive 添加研究资料到「${cleanProjectTitle}」，或将研究简报与项目备份存入云端。`}
             </p>
           </div>
 
@@ -558,7 +560,7 @@ export function GoogleDriveModal({
             disabled={isBusy}
             onClick={onClose}
             aria-label={isEn ? 'Close Google Drive dialog' : '关闭 Google Drive 弹窗'}
-            className="h-8 w-8 rounded-full inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] disabled:opacity-40 cursor-pointer transition-colors shrink-0"
+            className="h-8 w-8 rounded-[6px] inline-flex items-center justify-center text-[#5A606D] hover:text-[#111318] hover:bg-[#F4F5F7] disabled:opacity-45 cursor-pointer transition-colors shrink-0"
           >
             <X className="w-4 h-4" aria-hidden="true" />
           </button>
@@ -567,21 +569,21 @@ export function GoogleDriveModal({
         {authSnap.needsAuth ? (
           <div
             data-testid="google-drive-auth-gate"
-            className="rounded-2xl border border-[var(--border)] bg-[var(--surface-solid)]/80 p-6 text-center space-y-4"
+            className="rounded-[8px] border border-[#E8EAEE] bg-[#FAFAFB] p-6 text-center space-y-4"
           >
-            <div className="mx-auto w-11 h-11 rounded-2xl bg-[var(--accent)]/10 text-[var(--accent)] flex items-center justify-center">
+            <div className="mx-auto w-11 h-11 rounded-[8px] border border-[#D8E5FD] bg-[#EEF3FE] text-[#1A4BE0] flex items-center justify-center">
               <CloudUpload className="w-5 h-5" aria-hidden="true" />
             </div>
             <div className="space-y-1.5 max-w-md mx-auto">
-              <h3 className="text-[15.5px] font-semibold text-[var(--ink)]">
+              <h3 className="text-[15.5px] font-semibold text-[#111318]">
                 {isEn
                   ? 'Connect your Google Drive'
                   : '连接你的 Google Drive 账号'}
               </h3>
-              <p className="text-[13px] leading-relaxed text-[var(--ink-muted)]">
+              <p className="text-[13px] leading-relaxed text-[#5A606D]">
                 {isEn
                   ? 'Sign in with Google to browse and import PDFs, Google Docs, audio, photos, or notes into FieldNotes, and save grounded research briefs to Drive with your permission.'
-                  : '使用 Google 账号登录并授权后，可直接浏览并导入 PDF、Google 文档、录音、照片与田野笔记，或将当前项目的研究简报与 JSON 快照保存到你的 Google Drive。'}
+                  : '使用 Google 账号登录并授权后，可直接浏览并添加 PDF、Google 文档、录音、照片与田野笔记，或将当前项目的研究简报与备份保存到你的 Google Drive。'}
               </p>
             </div>
             <div className="pt-1 flex justify-center">
@@ -596,17 +598,17 @@ export function GoogleDriveModal({
         ) : (
           <div className="space-y-4">
             {/* Signed-in account bar */}
-            <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-solid)]/75 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="rounded-[8px] border border-[#E8EAEE] bg-[#FAFAFB] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
-                <span className="w-2 h-2 rounded-full bg-[#34C759] shrink-0" />
+                <span className="w-2 h-2 rounded-full bg-[#16A34A] shrink-0" />
                 <div className="min-w-0">
-                  <p className="text-[12.5px] font-semibold text-[var(--ink)] truncate">
+                  <p className="text-[12.5px] font-semibold text-[#111318] truncate">
                     {authSnap.user?.displayName ||
                       authSnap.user?.email ||
                       (isEn ? 'Google Account Connected' : '已连接 Google 账号')}
                   </p>
                   {authSnap.user?.email && authSnap.user?.displayName && (
-                    <p className="text-[11px] text-[var(--ink-muted)] truncate">
+                    <p className="text-[11px] text-[#5A606D] truncate">
                       {authSnap.user.email}
                     </p>
                   )}
@@ -618,7 +620,7 @@ export function GoogleDriveModal({
                 data-testid="drive-signout-btn"
                 disabled={isBusy}
                 onClick={() => void handleSignOut()}
-                className="lg-btn min-h-[30px] px-3 rounded-full text-[12px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[30px] px-3 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#5A606D] hover:text-[#111318] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
               >
                 <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{isEn ? 'Sign out' : '退出登录'}</span>
@@ -626,9 +628,9 @@ export function GoogleDriveModal({
             </div>
 
             {/* Export Active FieldNotes Deliverables to Google Drive */}
-            <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-solid)]/75 p-4 space-y-3">
+            <div className="rounded-[8px] border border-[#E8EAEE] bg-[#FAFAFB] p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <span className="lg-eyebrow">
+                <span className="text-[12px] font-semibold text-[#5A606D]">
                   {isEn
                     ? 'Save Active Deliverables to Google Drive'
                     : '将当前研究成果保存到 Google Drive'}
@@ -636,18 +638,18 @@ export function GoogleDriveModal({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)]/60 p-3 space-y-2.5 flex flex-col justify-between">
+                <div className="rounded-[8px] border border-[#E8EAEE] bg-[#FFFFFF] p-3 space-y-2.5 flex flex-col justify-between">
                   <div className="space-y-0.5">
-                    <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--ink)]">
+                    <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#111318]">
                       <FileText
-                        className="w-4 h-4 text-[var(--accent)] shrink-0"
+                        className="w-4 h-4 text-[#1A4BE0] shrink-0"
                         aria-hidden="true"
                       />
                       <span className="truncate">
                         {isEn ? 'Research Brief (.md)' : '研究简报 (.md)'}
                       </span>
                     </div>
-                    <p className="text-[11.5px] font-mono text-[var(--ink-muted)] truncate">
+                    <p className="text-[11.5px] text-[#5A606D] truncate">
                       {briefFilename}
                     </p>
                   </div>
@@ -658,7 +660,7 @@ export function GoogleDriveModal({
                       data-testid="drive-save-brief-btn"
                       disabled={isBusy}
                       onClick={() => void handleSaveNewBrief()}
-                      className="min-h-[32px] px-3.5 rounded-full bg-[var(--accent)] hover:opacity-90 disabled:opacity-45 text-white text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[32px] px-3.5 rounded-[6px] bg-[#1A4BE0] hover:bg-[#153DB8] text-[#FFFFFF] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                     >
                       {savingKind === 'brief' ? (
                         <Loader2
@@ -687,7 +689,7 @@ export function GoogleDriveModal({
                         onClick={() =>
                           void requestOverwriteFile(existingBriefMatch, 'brief')
                         }
-                        className="lg-btn min-h-[32px] px-3 rounded-full text-[12px] font-medium text-[var(--ink)] cursor-pointer"
+                        className="min-h-[32px] px-3 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#111318] cursor-pointer transition-colors"
                       >
                         {isEn ? 'Overwrite Existing' : '覆盖同名文件'}
                       </button>
@@ -695,18 +697,18 @@ export function GoogleDriveModal({
                   </div>
                 </div>
 
-                <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)]/60 p-3 space-y-2.5 flex flex-col justify-between">
+                <div className="rounded-[8px] border border-[#E8EAEE] bg-[#FFFFFF] p-3 space-y-2.5 flex flex-col justify-between">
                   <div className="space-y-0.5">
-                    <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--ink)]">
+                    <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#111318]">
                       <FileJson
-                        className="w-4 h-4 text-[var(--accent)] shrink-0"
+                        className="w-4 h-4 text-[#1A4BE0] shrink-0"
                         aria-hidden="true"
                       />
                       <span className="truncate">
-                        {isEn ? 'Project Snapshot (.json)' : '项目完整快照 (.json)'}
+                        {isEn ? 'Project Backup' : '项目完整备份'}
                       </span>
                     </div>
-                    <p className="text-[11.5px] font-mono text-[var(--ink-muted)] truncate">
+                    <p className="text-[11.5px] text-[#5A606D] truncate">
                       {backupFilename}
                     </p>
                   </div>
@@ -717,16 +719,16 @@ export function GoogleDriveModal({
                       data-testid="drive-save-backup-btn"
                       disabled={isBusy}
                       onClick={() => void handleSaveNewBackup()}
-                      className="lg-btn min-h-[32px] px-3.5 rounded-full text-[12px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[32px] px-3.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                     >
                       {savingKind === 'backup' ? (
                         <Loader2
-                          className="w-3.5 h-3.5 animate-spin text-[var(--accent)]"
+                          className="w-3.5 h-3.5 animate-spin text-[#1A4BE0]"
                           aria-hidden="true"
                         />
                       ) : (
                         <CloudUpload
-                          className="w-3.5 h-3.5 text-[var(--accent)]"
+                          className="w-3.5 h-3.5 text-[#1A4BE0]"
                           aria-hidden="true"
                         />
                       )}
@@ -749,7 +751,7 @@ export function GoogleDriveModal({
                         onClick={() =>
                           void requestOverwriteFile(existingBackupMatch, 'backup')
                         }
-                        className="lg-btn min-h-[32px] px-3 rounded-full text-[12px] font-medium text-[var(--ink)] cursor-pointer"
+                        className="min-h-[32px] px-3 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#111318] cursor-pointer transition-colors"
                       >
                         {isEn ? 'Overwrite Existing' : '覆盖同名文件'}
                       </button>
@@ -767,7 +769,7 @@ export function GoogleDriveModal({
               >
                 <div className="relative flex-1 min-w-0">
                   <Search
-                    className="w-3.5 h-3.5 text-[var(--ink-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    className="w-3.5 h-3.5 text-[#5A606D] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
                     aria-hidden="true"
                   />
                   <label htmlFor="drive-modal-search" className="sr-only">
@@ -783,13 +785,13 @@ export function GoogleDriveModal({
                         ? 'Search files in your Google Drive…'
                         : '搜索 Google Drive 中的文档、PDF、录音、图片…'
                     }
-                    className="w-full h-9 rounded-full border border-[var(--border)] bg-[var(--surface-solid)] pl-8.5 pr-3 text-[13px] text-[var(--ink)]"
+                    className="w-full h-9 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] pl-8.5 pr-3 text-[13px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
                   />
                 </div>
                 <button
                   type="submit"
                   disabled={loadingFiles}
-                  className="lg-btn min-h-[36px] px-3.5 rounded-full text-[12.5px] font-medium text-[var(--ink)] cursor-pointer"
+                  className="min-h-[36px] px-3.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12.5px] font-medium text-[#111318] cursor-pointer transition-colors"
                 >
                   {isEn ? 'Search' : '搜索'}
                 </button>
@@ -800,7 +802,7 @@ export function GoogleDriveModal({
                   aria-label={
                     isEn ? 'Refresh Google Drive files' : '刷新 Google Drive 文件列表'
                   }
-                  className="lg-btn h-9 w-9 rounded-full inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer shrink-0"
+                  className="h-9 w-9 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] inline-flex items-center justify-center text-[#5A606D] hover:text-[#111318] cursor-pointer shrink-0 transition-colors"
                 >
                   <RefreshCw
                     className={`w-3.5 h-3.5 ${loadingFiles ? 'animate-spin' : ''}`}
@@ -813,20 +815,20 @@ export function GoogleDriveModal({
                 <div
                   role="status"
                   aria-live="polite"
-                  className="rounded-2xl border border-[var(--accent)]/25 bg-[var(--accent)]/8 p-3 text-[12.5px] text-[var(--accent)] font-medium flex items-center gap-2"
+                  className="rounded-[8px] border border-[#D8E5FD] bg-[#EEF3FE] p-3 text-[12.5px] text-[#1A4BE0] font-medium flex items-center gap-2"
                 >
                   <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
                   <span>
                     {isEn
-                      ? 'Downloading from Google Drive & running Stage 01 multimodal slicing…'
-                      : '正在从 Google Drive 下载并执行阶段 01 多模态切片解析…'}
+                      ? 'Downloading from Google Drive & running Stage 01 multimodal extraction…'
+                      : '正在从 Google Drive 下载并提取阶段 01 多模态摘录…'}
                   </span>
                 </div>
               )}
 
-              <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-solid)]/75 divide-y divide-[var(--border)] max-h-[290px] overflow-y-auto fn-scroll">
+              <div className="rounded-[8px] border border-[#E8EAEE] bg-[#FFFFFF] divide-y divide-[#F0F2F5] max-h-[290px] overflow-y-auto fn-scroll">
                 {loadingFiles && files.length === 0 ? (
-                  <div className="p-8 text-center text-[13px] text-[var(--ink-muted)] flex items-center justify-center gap-2">
+                  <div className="p-8 text-center text-[13px] text-[#5A606D] flex items-center justify-center gap-2">
                     <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
                     <span>
                       {isEn ? 'Loading Google Drive files…' : '正在读取 Google Drive 文件…'}
@@ -878,13 +880,13 @@ export function GoogleDriveModal({
                                       ? `Open '${item.name}' in Google Drive`
                                       : `在 Google Drive 中打开「${item.name}」`
                                   }
-                                  className="text-[var(--ink-muted)] hover:text-[var(--accent)] shrink-0"
+                                  className="text-[#5A606D] hover:text-[#1A4BE0] shrink-0"
                                 >
                                   <ExternalLink className="w-3 h-3" aria-hidden="true" />
                                 </a>
                               )}
                             </div>
-                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-[var(--ink-muted)]">
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#5A606D] tabular-nums">
                               <span>{isEn ? plan.badgeLabelEn : plan.badgeLabelZh}</span>
                               {sizeLabel && (
                                 <>
@@ -913,7 +915,7 @@ export function GoogleDriveModal({
                                   ? `Update '${item.name}' with active research brief`
                                   : `用当前研究简报更新「${item.name}」`
                               }
-                              className="lg-btn min-h-[30px] px-2.5 rounded-full text-[11.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
+                              className="min-h-[30px] px-2.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[11.5px] font-medium text-[#5A606D] hover:text-[#111318] cursor-pointer transition-colors"
                             >
                               {isEn ? 'Update' : '更新内容'}
                             </button>
@@ -926,9 +928,9 @@ export function GoogleDriveModal({
                             aria-label={
                               isEn
                                 ? `Import '${item.name}' into FieldNotes`
-                                : `将「${item.name}」导入 FieldNotes 并切片`
+                                : `将「${item.name}」导入 FieldNotes 并提取`
                             }
-                            className="min-h-[30px] px-3 rounded-full bg-[var(--accent)] hover:opacity-90 disabled:opacity-35 text-white text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                            className="min-h-[30px] px-3 rounded-[6px] bg-[#1A4BE0] hover:bg-[#153DB8] text-[#FFFFFF] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
                           >
                             {isImportingThis ? (
                               <Loader2
@@ -941,8 +943,8 @@ export function GoogleDriveModal({
                             <span>
                               {isImportingThis
                                 ? isEn
-                                  ? 'Slicing…'
-                                  : '切片中…'
+                                  ? 'Extracting…'
+                                  : '提取中…'
                                 : isEn
                                   ? 'Import'
                                   : '导入'}
@@ -958,7 +960,7 @@ export function GoogleDriveModal({
                                 ? `Delete '${item.name}' from Google Drive`
                                 : `从 Google Drive 删除「${item.name}」`
                             }
-                            className="h-7 w-7 rounded-full inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[#FF3B30] hover:bg-[var(--subtle)] disabled:opacity-40 cursor-pointer transition-colors"
+                            className="h-7 w-7 rounded-[6px] inline-flex items-center justify-center text-[#5A606D] hover:text-[#A63446] hover:bg-[#FAECEE] disabled:opacity-45 cursor-pointer transition-colors"
                           >
                             <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
@@ -976,10 +978,10 @@ export function GoogleDriveModal({
           <div
             role="status"
             aria-live="polite"
-            className="rounded-2xl border border-[#34C759]/30 bg-[#34C759]/10 px-3.5 py-2.5 text-[12.5px] text-[var(--ink)] flex flex-wrap items-center justify-between gap-2"
+            className="rounded-[8px] border border-[#BBF7D0] bg-[#ECFDF3] px-3.5 py-2.5 text-[12.5px] text-[#111318] flex flex-wrap items-center justify-between gap-2"
           >
             <span className="inline-flex items-center gap-1.5">
-              <Check className="w-4 h-4 text-[#34C759] shrink-0" aria-hidden="true" />
+              <Check className="w-4 h-4 text-[#16A34A] shrink-0" aria-hidden="true" />
               <span>{statusMessage.text}</span>
             </span>
             {statusMessage.link && (
@@ -987,7 +989,7 @@ export function GoogleDriveModal({
                 href={statusMessage.link}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-[12px] font-semibold text-[var(--accent)] hover:underline inline-flex items-center gap-1"
+                className="text-[12px] font-semibold text-[#1A4BE0] hover:underline inline-flex items-center gap-1"
               >
                 <span>{isEn ? 'Open in Drive' : '在 Drive 查看'}</span>
                 <ExternalLink className="w-3 h-3" aria-hidden="true" />
@@ -999,7 +1001,7 @@ export function GoogleDriveModal({
         {error && (
           <p
             role="alert"
-            className="text-[12.5px] text-[#FF3B30] dark:text-[#FF453A]"
+            className="text-[12.5px] text-[#A63446]"
           >
             {error}
           </p>
@@ -1013,21 +1015,21 @@ export function GoogleDriveModal({
             aria-labelledby="drive-confirm-title"
             aria-describedby="drive-confirm-desc"
             data-testid="drive-confirm-dialog"
-            className="rounded-2xl border border-[#F59E0B]/45 bg-[var(--surface-solid)] p-4 shadow-lg space-y-3"
+            className="rounded-[8px] border border-[#E8EAEE] bg-[#FAFAFB] p-4 shadow-md space-y-3"
           >
             <div className="flex items-start gap-2.5">
               <AlertTriangle
                 className={`w-5 h-5 shrink-0 mt-0.5 ${
                   pendingConfirm.kind === 'delete'
-                    ? 'text-[#FF3B30]'
-                    : 'text-[#F59E0B]'
+                    ? 'text-[#A63446]'
+                    : 'text-[#C27803]'
                 }`}
                 aria-hidden="true"
               />
               <div className="space-y-1 min-w-0">
                 <h3
                   id="drive-confirm-title"
-                  className="text-[14px] font-semibold text-[var(--ink)]"
+                  className="text-[14px] font-semibold text-[#111318]"
                 >
                   {pendingConfirm.kind === 'delete'
                     ? isEn
@@ -1039,7 +1041,7 @@ export function GoogleDriveModal({
                 </h3>
                 <p
                   id="drive-confirm-desc"
-                  className="text-[12.5px] leading-relaxed text-[var(--ink-muted)]"
+                  className="text-[12.5px] leading-relaxed text-[#5A606D]"
                 >
                   {pendingConfirm.kind === 'delete'
                     ? isEn
@@ -1058,7 +1060,7 @@ export function GoogleDriveModal({
                 data-testid="drive-confirm-cancel-btn"
                 disabled={savingKind === 'confirm'}
                 onClick={() => setPendingConfirm(null)}
-                className="lg-btn min-h-[34px] px-4 rounded-full text-[12.5px] font-medium text-[var(--ink-muted)] cursor-pointer"
+                className="min-h-[34px] px-4 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12.5px] font-medium text-[#5A606D] hover:text-[#111318] cursor-pointer transition-colors"
               >
                 {isEn ? 'Cancel' : '取消'}
               </button>
@@ -1067,10 +1069,10 @@ export function GoogleDriveModal({
                 data-testid="drive-confirm-proceed-btn"
                 disabled={savingKind === 'confirm'}
                 onClick={() => void handleConfirmMutation()}
-                className={`min-h-[34px] px-4 rounded-full text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 ${
+                className={`min-h-[34px] px-4 rounded-[6px] text-[#FFFFFF] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed transition-colors ${
                   pendingConfirm.kind === 'delete'
-                    ? 'bg-[#FF3B30] hover:opacity-90'
-                    : 'bg-[var(--accent)] hover:opacity-90'
+                    ? 'bg-[#A63446] hover:bg-[#8E2A3A]'
+                    : 'bg-[#1A4BE0] hover:bg-[#153DB8]'
                 }`}
               >
                 {savingKind === 'confirm' && (

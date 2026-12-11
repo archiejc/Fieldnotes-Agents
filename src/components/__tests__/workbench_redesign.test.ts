@@ -76,10 +76,14 @@ import {
   computeMatrixWaveCell,
   lerpMatrixWaveHex,
 } from '../AgentRail';
+import { AddSourceModal } from '../AddSourceModal';
 import { BreadcrumbDrillBar } from '../BreadcrumbDrillBar';
 import { EvidenceLocker } from '../EvidenceLocker';
+import { GoogleDriveModal } from '../GoogleDriveModal';
 import { GraphStudioStage } from '../GraphStudioStage';
 import { OntologyStage } from '../OntologyStage';
+import { PluginConnectModal } from '../PluginConnectModal';
+import { ProjectHub } from '../ProjectHub';
 import { SourcesStage, shouldHideRedundantDetailRawQuote } from '../SourcesStage';
 import { SynthesisReportWorkbench } from '../SynthesisReportWorkbench';
 import { TopNav } from '../TopNav';
@@ -202,9 +206,11 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
         assert.match(html, /data-testid="project-switcher-trigger"/);
         assert.match(html, /flex-1 min-w-0 overflow-hidden/);
         assert.match(html, /role="tablist"[^>]*class="[^"]*shrink-0[^"]*"/);
-        assert.match(html, /id="desktop-stage-sources"[^>]*border-\[#111318\] text-\[#111318\] font-semibold/);
-        assert.match(html, /data-testid="topnav-add-source-btn"[^>]*bg-\[#111318\][^>]*text-\[#FFFFFF\]/);
-        assert.match(html, /data-testid="topnav-export-btn"[^>]*bg-\[#111318\][^>]*text-\[#FFFFFF\]/);
+        assert.match(html, /id="desktop-stage-sources"[^>]*border-\[#1A4BE0\] text-\[#1A4BE0\] font-semibold/);
+        assert.match(html, /data-testid="topnav-add-source-btn"[^>]*bg-\[#1A4BE0\][^>]*text-\[#FFFFFF\]/);
+        assert.match(html, /data-testid="topnav-export-btn"[^>]*bg-\[#FFFFFF\]/);
+        assert.doesNotMatch(html, /data-testid="topnav-export-btn"[^>]*bg-\[#1A4BE0\]/);
+        assert.doesNotMatch(html, /bg-\[#111318\]/);
         assert.match(html, /data-testid="topnav-settings-btn"/);
         assert.match(html, /data-testid="topnav-settings-status-dot"[^>]*style="background-color:#16A34A"/);
         assert.equal(html.includes('topnav-plugin-connect-btn'), false);
@@ -1029,7 +1035,7 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
       assert.match(lockerHtml, new RegExp(`title="${longTitle}"`));
       assert.equal(/source-parser-status-/.test(lockerHtml), false, 'EvidenceLocker must NOT show repeated parser badges');
       assert.equal(/PP-Structure/.test(lockerHtml), false);
-      assert.match(lockerHtml, />1 篇</);
+      assert.match(lockerHtml, />1 份</);
       assert.ok(lockerHtml.includes(longTitle), 'Paper full title must be preserved in DOM and tooltip');
 
       // Stage 03 Knowledge Graph: unified dot-grid canvas, collapsed default vs floating Rolodex,
@@ -1158,11 +1164,13 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
         assert.match(html, /data-testid="synthesis-breadcrumb-bar"[\s\S]*class="flex items-center gap-1\.5 flex-nowrap shrink-0"/);
         assert.match(html, /data-testid="synthesis-graph-preview-toggle"[\s\S]*class="hidden xl:inline"/);
         assert.match(html, /<span class="hidden xl:inline">复制 MD<\/span>/);
-        assert.match(html, /data-testid="synthesis-export-report-btn"/);
+        assert.doesNotMatch(html, /data-testid="synthesis-export-report-btn"/);
         assert.equal((html.match(/data-testid="report-version-v1"/g) ?? []).length, 1);
         assert.equal((html.match(/data-testid="report-version-v2"/g) ?? []).length, 1);
         assert.match(html, /data-testid="report-refine-section-0"/);
         assert.match(html, /data-testid="report-slice-citation-SLC-01"/);
+        assert.match(html, /摘录 01/);
+        assert.doesNotMatch(html, />SLC-01</);
         assert.match(html, new RegExp(`data-testid="synthesis-inline-cite-${uuidNodeId}"`));
         assert.match(html, new RegExp(`data-testid="synthesis-inline-cite-${uuidEdgeId}"`));
         assert.match(html, new RegExp(`data-testid="report-node-citation-${uuidNodeId}"`));
@@ -1242,7 +1250,7 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
           rightSlot: React.createElement('button', { type: 'button' }, 'Action'),
         }),
       );
-      assert.match(shallowHtml, /w-\[26px\] h-\[26px\] rounded-\[6px\] bg-\[#111318\] text-\[#FFFFFF\][^>]*>01</);
+      assert.match(shallowHtml, /w-\[26px\] h-\[26px\] rounded-\[6px\] bg-\[#EEF3FE\] border border-\[#D8E5FD\] text-\[#1A4BE0\][^>]*>01</);
       assert.match(shallowHtml, /data-testid="breadcrumb-drill-bar"[^>]*flex items-center justify-between gap-2\.5 flex-nowrap/);
       assert.match(shallowHtml, /<nav[^>]*class="[^"]*overflow-hidden whitespace-nowrap/);
       assert.match(shallowHtml, /data-testid="breadcrumb-active-leaf"[^>]*min-w-0 flex-1 truncate max-w-none/);
@@ -1310,9 +1318,10 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
       );
       assert.match(listHtml, /fn-paper-card rounded-none bg-\[#FFFFFF\] border-0 shadow-none/);
       assert.match(listHtml, /data-testid="sources-breadcrumb-bar"/);
-      assert.match(listHtml, /data-testid="slice-category-tab-all"[^>]*bg-\[#111318\]/);
+      assert.match(listHtml, /data-testid="slice-category-tab-all"[^>]*bg-\[#EEF3FE\]/);
       assert.match(listHtml, /data-testid="slice-drill-row-SLC-01"[^>]*fn-drill-row/);
-      assert.match(listHtml, />(TEXT|MATH|TABL|FIGR|AUDI|VIDE)<\/span>/);
+      assert.match(listHtml, />(文本|公式|表格|图片|录音|视频)<\/span>/);
+      assert.doesNotMatch(listHtml, />(TEXT|MATH|TABL|FIGR|AUDI|VIDE)<\/span>/);
       assert.match(listHtml, /data-testid="sources-card-footer"/);
       assert.equal(listHtml.includes('data-testid="slice-distribution-chart"'), false);
 
@@ -1846,6 +1855,620 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
       assert.match(css, /\.fn-matrix-grid/);
       assert.match(css, /\.fn-academic-table[\s\S]*?#111318/);
       assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*?\.fn-drill-stage[\s\S]*?\.fn-facet-body[\s\S]*?\.fn-drill-row[\s\S]*?\.fn-rolodex-card/);
+    });
+  });
+
+  describe('Suite G — hq#10 Sitewide Cobalt, Radius, Zero-Mono, Stage 02 UX & Human Terminology Guardrails', () => {
+    function buildSampleProjectSummary(
+      overrides?: Partial<{
+        id: string;
+        title: string;
+        description: string;
+        sourceCount: number;
+        sliceCount: number;
+        isCase04Seed: boolean;
+      }>,
+    ) {
+      return {
+        id: overrides?.id ?? CASE_04_PROJECT_ID,
+        title: overrides?.title ?? '东巷夜间出行与照明审计',
+        caseDossierTitle: overrides?.title ?? '东巷夜间出行与照明审计',
+        description:
+          overrides?.description ?? '基于夜间巡检记录与访谈的多模态田野研究样本。',
+        isActive: true,
+        activeStage: 'sources' as const,
+        activeLensId: 'balanced',
+        isCase04Seed: overrides?.isCase04Seed ?? true,
+        sourceCount: overrides?.sourceCount ?? INITIAL_SOURCES.length,
+        sliceCount: overrides?.sliceCount ?? INITIAL_SLICES.length,
+        nodeCount: 7,
+        edgeCount: 6,
+        createdAt: '2026-12-10T09:00:00.000Z',
+        updatedAt: '2026-12-11T10:30:00.000Z',
+      };
+    }
+
+    const countSolidCobaltButtons = (html: string): number =>
+      (html.match(/<button\b[^>]*\bclass="[^"]*\bbg-\[#1A4BE0\](?![/0-9])[^"]*"/g) ?? [])
+        .length;
+
+    const assertNoPillButtonsOrInputs = (html: string, label: string) => {
+      assert.doesNotMatch(
+        html,
+        /<(?:button|input)\b[^>]*\bclass="[^"]*\brounded-full\b/,
+        `${label} must not render rounded-full pill buttons or inputs`,
+      );
+    };
+
+    const assertNoMonospaceChrome = (html: string, label: string) => {
+      assert.doesNotMatch(
+        html,
+        /\bfont-mono\b/,
+        `${label} must not emit font-mono UI chrome`,
+      );
+    };
+
+    it('enforces exactly 1 solid Royal Cobalt (#1A4BE0) CTA per workbench stage in both ZH and EN', () => {
+      const baseState = createInitialStudioState();
+      const graph = deriveKnowledgeGraph(baseState, true);
+      const artifact = baseState.generatedArtifact!;
+
+      const agentRailHtmlZh = renderZh(
+        React.createElement(AgentRail, {
+          stage: 'sources',
+          contextLabel: '01 研究资料',
+          messages: baseState.agentMessages,
+          graph,
+          open: true,
+          workingState: null,
+          recentPageUpdate: null,
+          artifactHistory: [artifact],
+          modelStatus: null,
+          onToggleOpen: noop,
+          onSendMessage: noop,
+          onTriggerAction: noop,
+          onTraceGraphItem: noop,
+          onTriggerGapAction: noop,
+        }),
+      );
+      const agentRailHtmlEn = renderEn(
+        React.createElement(AgentRail, {
+          stage: 'synthesis',
+          contextLabel: '04 Synthesis',
+          messages: baseState.agentMessages,
+          graph,
+          open: true,
+          workingState: null,
+          recentPageUpdate: null,
+          artifactHistory: [artifact],
+          modelStatus: null,
+          onToggleOpen: noop,
+          onSendMessage: noop,
+          onTriggerAction: noop,
+          onTraceGraphItem: noop,
+          onTriggerGapAction: noop,
+        }),
+      );
+      assert.equal(countSolidCobaltButtons(agentRailHtmlZh), 0);
+      assert.equal(countSolidCobaltButtons(agentRailHtmlEn), 0);
+
+      for (const stage of ['sources', 'ontology', 'studio'] as const) {
+        for (const [lang, renderFn] of [
+          ['zh', renderZh],
+          ['en', renderEn],
+        ] as const) {
+          const navHtml = renderFn(
+            React.createElement(TopNav, {
+              stage,
+              onSelectStage: noop,
+              onOpenAddSource: noop,
+              activeProjectId: CASE_04_PROJECT_ID,
+              activeProjectTitle: baseState.projectTitle,
+              modelConfigured: true,
+            }),
+          );
+          assert.equal(
+            countSolidCobaltButtons(navHtml),
+            1,
+            `TopNav stage=${stage} (${lang}) must have exactly 1 solid #1A4BE0 CTA`,
+          );
+          assert.match(
+            navHtml,
+            /data-testid="topnav-add-source-btn"[^>]*\bbg-\[#1A4BE0\]/,
+          );
+          assert.match(
+            navHtml,
+            /data-testid="topnav-export-btn"[^>]*\bbg-\[#FFFFFF\]/,
+          );
+          assert.doesNotMatch(
+            navHtml,
+            /data-testid="topnav-export-btn"[^>]*\bbg-\[#1A4BE0\]/,
+          );
+          assertNoPillButtonsOrInputs(navHtml, `TopNav(${stage}/${lang})`);
+          assertNoMonospaceChrome(navHtml, `TopNav(${stage}/${lang})`);
+        }
+      }
+
+      // Stage 04 swaps primary solid CTA to Export Report and removes toolbar duplicate
+      for (const [lang, renderFn] of [
+        ['zh', renderZh],
+        ['en', renderEn],
+      ] as const) {
+        const nav04 = renderFn(
+          React.createElement(TopNav, {
+            stage: 'synthesis',
+            onSelectStage: noop,
+            onOpenAddSource: noop,
+            activeProjectId: CASE_04_PROJECT_ID,
+            activeProjectTitle: baseState.projectTitle,
+            modelConfigured: true,
+          }),
+        );
+        assert.equal(countSolidCobaltButtons(nav04), 1);
+        assert.match(
+          nav04,
+          /data-testid="topnav-export-btn"[^>]*\bbg-\[#1A4BE0\]/,
+        );
+        assert.match(
+          nav04,
+          /data-testid="topnav-add-source-btn"[^>]*\bbg-\[#FFFFFF\]/,
+        );
+        assert.doesNotMatch(
+          nav04,
+          /data-testid="topnav-add-source-btn"[^>]*\bbg-\[#1A4BE0\]/,
+        );
+
+        const synthHtml = renderFn(
+          React.createElement(SynthesisReportWorkbench, {
+            artifact,
+            artifactHistory: [artifact],
+            graph,
+            slices: INITIAL_SLICES,
+            sources: INITIAL_SOURCES,
+            onTraceGraphItem: noop,
+          }),
+        );
+        assert.doesNotMatch(synthHtml, /data-testid="synthesis-export-report-btn"/);
+        assert.equal(
+          countSolidCobaltButtons(synthHtml),
+          0,
+          `Stage 04 SynthesisReportWorkbench (${lang}) must not repeat solid #1A4BE0 export button`,
+        );
+        assertNoPillButtonsOrInputs(synthHtml, `Synthesis(${lang})`);
+      }
+
+      // Stages 01–03 internal surfaces keep 0 solid #1A4BE0 CTA buttons
+      const sourcesHtml = renderZh(
+        React.createElement(SourcesStage, {
+          sources: INITIAL_SOURCES,
+          slices: INITIAL_SLICES,
+          highlightedSliceId: null,
+          sourceFilterId: null,
+          modalityFilter: null,
+          signalFilterId: null,
+          activeSliceTheme: 'all',
+          onUpdateFilters: noop,
+          onResetFilters: noop,
+        }),
+      );
+      const ontologyHtml = renderZh(
+        React.createElement(OntologyStage, {
+          coldStart: false,
+          activeLens: 'balanced',
+          activeSliceTheme: 'all',
+          focusedSliceCount: INITIAL_SLICES.length,
+          totalSliceCount: INITIAL_SLICES.length,
+          sources: INITIAL_SOURCES,
+          slices: INITIAL_SLICES,
+          entityTypes: baseState.entityTypes,
+          relationTypes: baseState.relationTypes,
+          previewGraph: graph,
+          mentions: baseState.mentions,
+          relations: baseState.relations,
+          onApplyLens: noop,
+          onGotoGraph: noop,
+        }),
+      );
+      const graphHtml = renderZh(
+        React.createElement(GraphStudioStage, {
+          graph,
+          sources: INITIAL_SOURCES,
+          slices: INITIAL_SLICES,
+          selectedItemId: null,
+          canvasFilter: null,
+          exportTitle: artifact.title,
+          exportMarkdown: '# Export',
+          onSelectGraphItem: noop,
+          onChangeCanvasFilter: noop,
+        }),
+      );
+      assert.equal(countSolidCobaltButtons(sourcesHtml), 0);
+      assert.equal(countSolidCobaltButtons(ontologyHtml), 0);
+      assert.equal(countSolidCobaltButtons(graphHtml), 0);
+    });
+
+    it('implements Stage 02 3 non-destructive UX improvements in ZH and EN: empty relation disabled, cross-source-only disabled+hint when all cross-source, and goto-graph button', () => {
+      const baseState = createInitialStudioState();
+      const graph = deriveKnowledgeGraph(baseState, true);
+      const emptyRel = baseState.relationTypes[0]!;
+      const multiSourceIds = [
+        INITIAL_SOURCES[0]!.id,
+        INITIAL_SOURCES[1]!.id,
+      ];
+      // Force all nodes in graph to span >= 2 sources & omit edges for emptyRel
+      const allCrossNodes = graph.nodes.map((node) => ({
+        ...node,
+        sourceIds: multiSourceIds,
+      }));
+      const filteredEdges = graph.edges.filter(
+        (edge) => edge.relationTypeId !== emptyRel.id,
+      );
+      const modifiedGraph: DerivedKnowledgeGraph = {
+        nodes: allCrossNodes,
+        edges: filteredEdges,
+      };
+      const allCrossCanonical = (baseState.canonicalNodes ?? []).map((cn) => ({
+        ...cn,
+        sourceIds: multiSourceIds,
+      }));
+      const filteredRelations = (baseState.relations ?? []).filter(
+        (rel) => rel.relationTypeId !== emptyRel.id,
+      );
+
+      for (const [lang, renderFn, gotoText, hintText] of [
+        ['zh', renderZh, '在知识图谱中查看 →', '全部实体均已跨篇覆盖'],
+        ['en', renderEn, 'View in knowledge graph →', 'All entities already span multiple sources'],
+      ] as const) {
+        const html = renderFn(
+          React.createElement(OntologyStage, {
+            coldStart: false,
+            activeLens: 'balanced',
+            activeSliceTheme: 'all',
+            focusedSliceCount: INITIAL_SLICES.length,
+            totalSliceCount: INITIAL_SLICES.length,
+            sources: INITIAL_SOURCES,
+            slices: INITIAL_SLICES,
+            entityTypes: baseState.entityTypes,
+            relationTypes: baseState.relationTypes,
+            previewGraph: modifiedGraph,
+            canonicalNodes: allCrossCanonical,
+            mentions: baseState.mentions,
+            relations: filteredRelations,
+            onApplyLens: noop,
+            onGotoGraph: noop,
+          }),
+        );
+
+        assert.match(
+          html,
+          new RegExp(
+            `<button\\b[^>]*disabled=""[^>]*aria-disabled="true"[^>]*data-empty-relation="true"[^>]*data-testid="ontology-relation-type-${emptyRel.id}"`,
+          ),
+          `Empty relation row (${lang}) must carry disabled attribute`,
+        );
+        assert.match(
+          html,
+          /<button\b[^>]*disabled=""[^>]*aria-disabled="true"[^>]*data-testid="ontology-hide-single-source-toggle"/,
+          `Cross-source switch (${lang}) must disable when all entities are already cross-source`,
+        );
+        assert.match(
+          html,
+          /data-testid="ontology-all-cross-source-hint"/,
+        );
+        assert.ok(html.includes(hintText));
+        assert.match(
+          html,
+          /data-testid="ontology-goto-graph-btn"/,
+        );
+        assert.ok(html.includes(gotoText));
+        assertNoPillButtonsOrInputs(html, `OntologyStage(${lang})`);
+        assertNoMonospaceChrome(html, `OntologyStage(${lang})`);
+      }
+    });
+
+    it('enforces human research terminology and zero code-style UI tokens across Stages 01–04, TopNav, and ProjectHub (ZH & EN)', () => {
+      const baseState = createInitialStudioState();
+      const graph = deriveKnowledgeGraph(baseState, true);
+      const artifact: GeneratedArtifact = {
+        ...baseState.generatedArtifact!,
+        sections: [
+          {
+            heading: 'Lighting Findings',
+            takeaway: 'Key discrepancy',
+            body: 'Evidence anchored to [SLC-01] across multi-source observations.',
+            citedNodeIds: ['node-lamp-07'],
+            citedEdgeIds: [],
+          },
+        ],
+      };
+
+      const checkNaturalSurface = (html: string, label: string) => {
+        assertNoPillButtonsOrInputs(html, label);
+        assertNoMonospaceChrome(html, label);
+        assert.doesNotMatch(html, /(?:Case|案例)\s*#04/, `${label} must hide Case #04 prefix`);
+        assert.doesNotMatch(html, /\b\d+N\s*·\s*\d+E\b/, `${label} must not show 7N · 6E shorthand`);
+        assert.doesNotMatch(html, />P\.0\d</, `${label} must not show P.02 page shorthand`);
+        assert.doesNotMatch(html, />(TEXT|AUDI|FIGR|VIDE|MATH|TABL)</, `${label} must not show ALL-CAPS type codes`);
+        assert.doesNotMatch(html, />SLC-\d+</, `${label} must not show raw SLC-XX badge`);
+        assert.doesNotMatch(html, />\d+p</, `${label} must not show 3p source shorthand`);
+      };
+
+      const hubZh = renderZh(
+        React.createElement(ProjectHub, {
+          projects: [buildSampleProjectSummary()],
+          activeProjectId: CASE_04_PROJECT_ID,
+          modelConfigured: true,
+          onOpenProject: noop,
+          onCreateProject: noop,
+          onRequestDeleteProject: noop,
+          onExportProject: noop,
+          onLoadSampleCase04: noop,
+          onOpenModelSetup: noop,
+          onReturnToCover: noop,
+        }),
+      );
+      const hubEn = renderEn(
+        React.createElement(ProjectHub, {
+          projects: [
+            buildSampleProjectSummary({
+              title: 'Case #04 · East Alley Nighttime Mobility & Lighting Audit',
+            }),
+          ],
+          activeProjectId: CASE_04_PROJECT_ID,
+          modelConfigured: true,
+          onOpenProject: noop,
+          onCreateProject: noop,
+          onRequestDeleteProject: noop,
+          onExportProject: noop,
+          onLoadSampleCase04: noop,
+          onOpenModelSetup: noop,
+          onReturnToCover: noop,
+        }),
+      );
+      assert.match(hubZh, /东巷夜间出行与照明审计/);
+      assert.match(hubEn, /East Alley Nighttime Mobility &amp; Lighting Audit/);
+      checkNaturalSurface(hubZh, 'ProjectHub(zh)');
+      checkNaturalSurface(hubEn, 'ProjectHub(en)');
+
+      // Stage 01 natural page & modality copy
+      const s1Zh = renderZh(
+        React.createElement(SourcesStage, {
+          sources: INITIAL_SOURCES,
+          slices: INITIAL_SLICES,
+          highlightedSliceId: null,
+          sourceFilterId: null,
+          modalityFilter: null,
+          signalFilterId: null,
+          activeSliceTheme: 'all',
+          onUpdateFilters: noop,
+          onResetFilters: noop,
+        }),
+      );
+      const s1En = renderEn(
+        React.createElement(SourcesStage, {
+          sources: INITIAL_SOURCES,
+          slices: INITIAL_SLICES,
+          highlightedSliceId: null,
+          sourceFilterId: null,
+          modalityFilter: null,
+          signalFilterId: null,
+          activeSliceTheme: 'all',
+          onUpdateFilters: noop,
+          onResetFilters: noop,
+        }),
+      );
+      assert.match(s1Zh, /第 \d+ 页/);
+      assert.match(s1En, />p\. \d+</);
+      checkNaturalSurface(s1Zh, 'SourcesStage(zh)');
+      checkNaturalSurface(s1En, 'SourcesStage(en)');
+
+      // Stage 03 human graph counts
+      const gZh = renderZh(
+        React.createElement(GraphStudioStage, {
+          graph,
+          sources: INITIAL_SOURCES,
+          slices: INITIAL_SLICES,
+          selectedItemId: null,
+          canvasFilter: null,
+          exportTitle: artifact.title,
+          exportMarkdown: '# Export',
+          onSelectGraphItem: noop,
+          onChangeCanvasFilter: noop,
+        }),
+      );
+      const gEn = renderEn(
+        React.createElement(GraphStudioStage, {
+          graph,
+          sources: INITIAL_SOURCES,
+          slices: INITIAL_SLICES,
+          selectedItemId: null,
+          canvasFilter: null,
+          exportTitle: artifact.title,
+          exportMarkdown: '# Export',
+          onSelectGraphItem: noop,
+          onChangeCanvasFilter: noop,
+        }),
+      );
+      assert.match(gZh, /\d+\s*个实体\s*·\s*\d+\s*条关系/);
+      assert.match(gEn, /\d+\s*entities\s*·\s*\d+\s*relations/);
+      checkNaturalSurface(gZh, 'GraphStudioStage(zh)');
+      checkNaturalSurface(gEn, 'GraphStudioStage(en)');
+
+      // Stage 04 human citation chips & source span pills
+      const rZh = renderZh(
+        React.createElement(SynthesisReportWorkbench, {
+          artifact,
+          artifactHistory: [artifact],
+          graph,
+          slices: INITIAL_SLICES,
+          sources: INITIAL_SOURCES,
+          onTraceGraphItem: noop,
+          onInspectSlice: noop,
+        }),
+      );
+      const rEn = renderEn(
+        React.createElement(SynthesisReportWorkbench, {
+          artifact,
+          artifactHistory: [artifact],
+          graph,
+          slices: INITIAL_SLICES,
+          sources: INITIAL_SOURCES,
+          onTraceGraphItem: noop,
+          onInspectSlice: noop,
+        }),
+      );
+      assert.match(rZh, /data-testid="report-slice-citation-SLC-01"/);
+      assert.match(rZh, /摘录 01/);
+      assert.match(rZh, /\d+\s*篇/);
+      assert.match(rEn, /data-testid="report-slice-citation-SLC-01"/);
+      assert.match(rEn, /Excerpt 01/);
+      assert.match(rEn, /\d+\s*sources?/);
+      checkNaturalSurface(rZh, 'SynthesisReportWorkbench(zh)');
+      checkNaturalSurface(rEn, 'SynthesisReportWorkbench(en)');
+    });
+
+    it('unifies AddSourceModal, PluginConnectModal, GoogleDriveModal & SidekickModelSetupCard on 8px/6px Cobalt + cool-gray disabled + preserves #5 baseline', () => {
+      for (const [lang, renderFn] of [
+        ['zh', renderZh],
+        ['en', renderEn],
+      ] as const) {
+        const addUploadHtml = renderFn(
+          React.createElement(AddSourceModal, {
+            open: true,
+            existingSources: INITIAL_SOURCES,
+            projectId: CASE_04_PROJECT_ID,
+            isCase04Seed: true,
+            initialTab: 'upload',
+            onClose: noop,
+            onAddPreset: noop,
+            onAddCustom: () => null,
+          }),
+        );
+        assert.match(addUploadHtml, /rounded-\[8px\]/);
+        assert.match(addUploadHtml, /disabled:bg-\[#F4F5F7\]/);
+        assert.match(addUploadHtml, /disabled:opacity-100/);
+        assert.match(addUploadHtml, /bg-\[#1A4BE0\]/);
+        assert.match(
+          addUploadHtml,
+          lang === 'zh' ? /上传并提取/ : /Upload &amp; extract/,
+        );
+        assertNoPillButtonsOrInputs(addUploadHtml, `AddSourceModal(upload/${lang})`);
+        assertNoMonospaceChrome(addUploadHtml, `AddSourceModal(upload/${lang})`);
+
+        const addPresetsHtml = renderFn(
+          React.createElement(AddSourceModal, {
+            open: true,
+            existingSources: [],
+            projectId: CASE_04_PROJECT_ID,
+            isCase04Seed: true,
+            initialTab: 'presets',
+            onClose: noop,
+            onAddPreset: noop,
+            onAddCustom: () => null,
+          }),
+        );
+        assert.match(
+          addPresetsHtml,
+          lang === 'zh' ? /示例资料/ : /Sample sources/,
+        );
+        assert.doesNotMatch(addPresetsHtml, /(?:Case|案例)\s*#04/);
+
+        const pluginHtml = renderFn(
+          React.createElement(PluginConnectModal, {
+            open: true,
+            onClose: noop,
+            initialMode: 'api',
+          }),
+        );
+        assert.match(pluginHtml, /rounded-\[8px\]/);
+        assert.match(pluginHtml, /bg-\[#1A4BE0\]/);
+        assert.doesNotMatch(
+          pluginHtml,
+          /multimodal-slicer|ontology-architect|127\.0\.0\.1:8080|\[SLC-/,
+        );
+        assertNoPillButtonsOrInputs(pluginHtml, `PluginConnectModal(${lang})`);
+
+        const driveHtml = renderFn(
+          React.createElement(GoogleDriveModal, {
+            open: true,
+            projectId: CASE_04_PROJECT_ID,
+            projectTitle: '东巷夜间出行与照明审计',
+            exportTitle: '研究报告',
+            exportMarkdown: '# Report',
+            onClose: noop,
+            onUploadFile: async () => {},
+            onBuildProjectBackupJson: async () => '{}',
+          }),
+        );
+        assert.match(driveHtml, /rounded-\[8px\]/);
+        assertNoPillButtonsOrInputs(driveHtml, `GoogleDriveModal(${lang})`);
+        assertNoMonospaceChrome(driveHtml, `GoogleDriveModal(${lang})`);
+
+        const setupHtml = renderFn(
+          React.createElement(SidekickModelSetupCard, {
+            modelStatus: null,
+          }),
+        );
+        assert.match(setupHtml, /rounded-\[8px\]/);
+        assert.match(setupHtml, /http:\/\/127\.0\.0\.1:8000\/v1/);
+        assert.match(setupHtml, /value="60"/);
+        assert.doesNotMatch(setupHtml, /cli-harness-row-gemini/);
+        assertNoPillButtonsOrInputs(setupHtml, `SidekickModelSetupCard(${lang})`);
+        assertNoMonospaceChrome(setupHtml, `SidekickModelSetupCard(${lang})`);
+      }
+    });
+
+    it('verifies sitewide source guardrails (0 rounded-full buttons, 0 non-code font-mono, 0 OKLCH purple across src/, synced DESIGN.md)', () => {
+      const repoRoot = process.cwd();
+      const componentDir = path.join(repoRoot, 'src/components');
+      const componentFiles = fs
+        .readdirSync(componentDir)
+        .filter((f) => f.endsWith('.tsx'))
+        .map((f) => path.join(componentDir, f));
+      componentFiles.push(path.join(repoRoot, 'src/App.tsx'));
+
+      for (const filePath of componentFiles) {
+        const rel = path.relative(repoRoot, filePath);
+        const content = fs.readFileSync(filePath, 'utf8');
+
+        // Zero rounded-full buttons or inputs across UI files (only indicator dots & graph circular nodes may be rounded-full)
+        assert.doesNotMatch(
+          content,
+          /<(?:button|input)\b[^>]{0,400}\brounded-full\b/,
+          `${rel} must not use rounded-full on button or input controls`,
+        );
+
+        // Zero font-mono UI badges outside explicit code/terminal viewers
+        if (rel !== 'src/components/AcademicContent.tsx' && rel !== 'src/components/PluginConnectModal.tsx') {
+          assert.doesNotMatch(
+            content,
+            /\bfont-mono\b/,
+            `${rel} must not use font-mono on UI elements`,
+          );
+        }
+
+        // Zero banned purple/violet Tailwind utilities or OKLCH 270..330 hex values
+        assert.doesNotMatch(
+          content,
+          /\b(?:indigo|violet|purple)-\d{2,3}\b/,
+          `${rel} must not use Tailwind purple/indigo/violet utility classes`,
+        );
+        const hexes = content.match(/#[0-9a-fA-F]{6}\b/g) ?? [];
+        for (const hex of hexes) {
+          assert.equal(
+            isForbiddenPurpleOklch(hex),
+            false,
+            `Forbidden OKLCH purple hex ${hex} found in ${rel}`,
+          );
+        }
+      }
+
+      const designMd = fs.readFileSync(path.join(repoRoot, 'DESIGN.md'), 'utf8');
+      assert.match(designMd, /7375648118877068122/);
+      assert.match(designMd, /#1A4BE0/);
+      assert.match(designMd, /8px/);
+      assert.match(designMd, /6px/);
+      assert.match(designMd, /tabular-nums/);
     });
   });
 });

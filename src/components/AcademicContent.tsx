@@ -1,7 +1,7 @@
 import katex from 'katex';
 import React, { useState } from 'react';
 import { Code2 } from 'lucide-react';
-import { useLocale } from '../domain/i18n';
+import { formatExcerptChipLabel, useLocale } from '../domain/i18n';
 
 export interface MathSegment {
   type: 'text' | 'inline_math' | 'display_math';
@@ -254,8 +254,10 @@ function renderCitationOrGraphChip(
   onClickSliceCitation?: (sliceId: string) => void,
   graphRefs?: ReadonlyMap<string, GraphRefLookupItem>,
   onClickGraphRef?: (itemId: string) => void,
+  isEn = false,
 ): React.ReactNode | null {
   if (/^(?:SLC|SL)-[A-Za-z0-9_-]+$/.test(rawId)) {
+    const displayLabel = formatExcerptChipLabel(rawId, isEn);
     if (onClickSliceCitation) {
       return (
         <button
@@ -263,37 +265,19 @@ function renderCitationOrGraphChip(
           type="button"
           onClick={() => onClickSliceCitation(rawId)}
           data-testid={`report-slice-citation-${rawId}`}
-          title={`跳转到原文切片 ${rawId}`}
-          style={{
-            display: 'inline',
-            background: 'rgba(26, 75, 224, 0.045)',
-            border: 0,
-            borderBottom: '1px solid rgba(26, 75, 224, 0.30)',
-            color: '#1B3F9E',
-            padding: '0 3px 1px',
-            borderRadius: '2px',
-          }}
-          className="inline mx-0.5 font-mono text-[0.86em] font-medium hover:bg-[#EEF3FE] transition-colors cursor-pointer align-baseline"
+          title={isEn ? `Jump to ${displayLabel}` : `跳转到原文${displayLabel}`}
+          className="inline mx-0.5 px-1.5 py-0.5 rounded-[4px] bg-[#EEF3FE] hover:bg-[#D8E5FD]/70 border border-[#D8E5FD] text-[#1A4BE0] text-[0.86em] font-medium tabular-nums transition-colors cursor-pointer align-baseline"
         >
-          {rawId}
+          {displayLabel}
         </button>
       );
     }
     return (
       <span
         key={key}
-        style={{
-          display: 'inline',
-          background: 'rgba(26, 75, 224, 0.045)',
-          border: 0,
-          borderBottom: '1px solid rgba(26, 75, 224, 0.30)',
-          color: '#1B3F9E',
-          padding: '0 3px 1px',
-          borderRadius: '2px',
-        }}
-        className="inline mx-0.5 font-mono text-[0.86em] font-medium align-baseline"
+        className="inline mx-0.5 px-1.5 py-0.5 rounded-[4px] bg-[#EEF3FE] border border-[#D8E5FD] text-[#1A4BE0] text-[0.86em] font-medium tabular-nums align-baseline"
       >
-        {rawId}
+        {displayLabel}
       </span>
     );
   }
@@ -323,7 +307,7 @@ function renderCitationOrGraphChip(
         background: 'rgba(26, 75, 224, 0.045)',
         border: 0,
         borderBottom: '1px solid rgba(26, 75, 224, 0.30)',
-        color: '#1B3F9E',
+        color: '#1A4BE0',
         padding: '0 3px 1px',
         borderRadius: '2px',
       };
@@ -342,7 +326,7 @@ function renderCitationOrGraphChip(
         <span data-testid={chipTestId}>{displayLabel}</span>
         <sup
           aria-hidden="true"
-          className="font-mono text-[9.5px] leading-none opacity-75 ml-0.5"
+          className="text-[9.5px] leading-none opacity-75 ml-0.5"
         >
           ↗
         </sup>
@@ -361,7 +345,7 @@ function renderCitationOrGraphChip(
       <span data-testid={chipTestId}>{displayLabel}</span>
       <sup
         aria-hidden="true"
-        className="font-mono text-[9.5px] leading-none opacity-75 ml-0.5"
+        className="text-[9.5px] leading-none opacity-75 ml-0.5"
       >
         ↗
       </sup>
@@ -376,6 +360,7 @@ function renderInlinePlainSegment(
   graphRefs?: ReadonlyMap<string, GraphRefLookupItem>,
   onClickGraphRef?: (itemId: string) => void,
   allowBold = true,
+  isEn = false,
 ): React.ReactNode {
   const tokenRe = allowBold
     ? /(\[(?:SLC|SL|node|rel|REL)-[A-Za-z0-9_-]+\]|`[^`]+`|\*\*[^*]+\*\*|(?<![A-Za-z0-9_/-])(?:node|rel|REL)-[A-Za-z0-9_-]+(?![A-Za-z0-9_-]))/g
@@ -394,6 +379,7 @@ function renderInlinePlainSegment(
         onClickSliceCitation,
         graphRefs,
         onClickGraphRef,
+        isEn,
       );
       if (rendered) return rendered;
       return <React.Fragment key={`${keyPrefix}-p-${pIdx}`}>{part}</React.Fragment>;
@@ -408,6 +394,7 @@ function renderInlinePlainSegment(
         onClickSliceCitation,
         graphRefs,
         onClickGraphRef,
+        isEn,
       );
       if (rendered) return rendered;
       return (
@@ -431,6 +418,7 @@ function renderInlinePlainSegment(
             graphRefs,
             onClickGraphRef,
             false,
+            isEn,
           )}
         </strong>
       );
@@ -444,6 +432,7 @@ function renderInlinePlainSegment(
         onClickSliceCitation,
         graphRefs,
         onClickGraphRef,
+        isEn,
       );
       if (rendered) return rendered;
     }
@@ -468,6 +457,8 @@ export function InlineAcademicText({
   graphRefs?: ReadonlyMap<string, GraphRefLookupItem>;
   onClickGraphRef?: (itemId: string) => void;
 }) {
+  const { locale } = useLocale();
+  const isEn = locale === 'en';
   const segments = splitMathSegments(text);
   return (
     <>
@@ -500,6 +491,7 @@ export function InlineAcademicText({
               graphRefs,
               onClickGraphRef,
               true,
+              isEn,
             )}
           </React.Fragment>
         );
@@ -852,7 +844,7 @@ export function AcademicProse({
           return (
             <blockquote
               key={`${idPrefix}-q-${idx}`}
-              className="font-serif border-l-2 border-[#111318] bg-transparent pl-4 py-0.5 text-[15.5px] leading-[1.8] text-[#5A606D]"
+              className="font-serif border-l-2 border-[#1A4BE0] bg-transparent pl-4 py-0.5 text-[15.5px] leading-[1.8] text-[#5A606D]"
             >
               <InlineAcademicText
                 text={block.content}

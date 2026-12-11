@@ -97,7 +97,7 @@ function ModalityStackedBar({
   return (
     <div
       aria-hidden="true"
-      className="h-1.5 w-full rounded-full bg-[var(--subtle)] overflow-hidden flex items-stretch gap-[2px]"
+      className="h-1.5 w-full rounded-[3px] bg-[var(--subtle)] overflow-hidden flex items-stretch gap-[2px]"
     >
       {item.byModality.map((seg) => {
         const style = MODALITY_BAR_STYLE[seg.modality];
@@ -116,13 +116,13 @@ function ModalityStackedBar({
             {focusedWidthPct > 0 && (
               <span
                 style={{ width: `${focusedWidthPct}%` }}
-                className={`h-full rounded-full opacity-85 ${style.fillClass}`}
+                className={`h-full rounded-[3px] opacity-85 ${style.fillClass}`}
               />
             )}
             {unfocusedWidthPct > 0 && (
               <span
                 style={{ width: `${unfocusedWidthPct}%` }}
-                className={`h-full rounded-full opacity-25 ${style.fillClass}`}
+                className={`h-full rounded-[3px] opacity-25 ${style.fillClass}`}
               />
             )}
           </span>
@@ -167,7 +167,7 @@ export function SliceDistributionChart({
       {/* Left: High-Level Thematic Lenses */}
       <section
         aria-label={isEn ? 'Filter by theme' : '按主题筛选'}
-        className="lg-card rounded-[24px] p-4 flex flex-col gap-2"
+        className="lg-card rounded-[8px] p-4 flex flex-col gap-2"
       >
         <div className="px-2 flex items-center justify-between gap-2">
           <span className="lg-eyebrow">{isEn ? 'Themes' : '主题聚类'}</span>
@@ -233,14 +233,14 @@ export function SliceDistributionChart({
                     aria-pressed={selected}
                     aria-label={
                       isEn
-                        ? `Filter by theme "${displayLabel}": ${item.totalCount} of ${themeDistribution.poolSize} slices`
-                        : `按主题“${displayLabel}”筛选：${item.totalCount} / ${themeDistribution.poolSize} 条切片`
+                        ? `Filter by theme "${displayLabel}": ${item.totalCount} of ${themeDistribution.poolSize} excerpts`
+                        : `按主题“${displayLabel}”筛选：${item.totalCount} / ${themeDistribution.poolSize} 条摘录`
                     }
                     onClick={() => {
                       if (!resolvedSlug) return;
                       onSelectThemeCluster(selected ? 'all' : resolvedSlug);
                     }}
-                    className={`w-full flex flex-col justify-start px-3 py-2.5 rounded-2xl text-left transition-all duration-150 cursor-pointer space-y-1.5 ${
+                    className={`w-full flex flex-col justify-start px-3 py-2.5 rounded-[6px] text-left transition-all duration-150 cursor-pointer space-y-1.5 ${
                       selected ? 'lg-pill-active' : 'hover:bg-[var(--subtle)]'
                     } ${dimmed ? 'opacity-40 hover:opacity-95' : ''}`}
                   >
@@ -261,7 +261,7 @@ export function SliceDistributionChart({
                         </span>
                       </span>
                       <span
-                        className={`font-mono text-[11.5px] tabular-nums shrink-0 ${
+                        className={`text-[11.5px] tabular-nums shrink-0 ${
                           selected
                             ? 'font-semibold text-[var(--accent)]'
                             : 'text-[var(--ink-muted)]'
@@ -290,7 +290,7 @@ export function SliceDistributionChart({
       {/* Right: Concrete Multimodal Cues */}
       <section
         aria-label={isEn ? 'Filter by high-frequency cues' : '按高频线索筛选'}
-        className="lg-card rounded-[24px] p-4 flex flex-col gap-2"
+        className="lg-card rounded-[8px] p-4 flex flex-col gap-2"
       >
         <div className="px-2 flex items-center justify-between gap-2">
           <span className="lg-eyebrow">
@@ -327,11 +327,11 @@ export function SliceDistributionChart({
                     aria-pressed={selected}
                     aria-label={
                       isEn
-                        ? `Filter by cue "${item.label}": ${item.totalCount} of ${signalDistribution.poolSize} slices`
-                        : `按线索“${item.label}”筛选：${item.totalCount} / ${signalDistribution.poolSize} 条切片`
+                        ? `Filter by cue "${item.label}": ${item.totalCount} of ${signalDistribution.poolSize} excerpts`
+                        : `按线索“${item.label}”筛选：${item.totalCount} / ${signalDistribution.poolSize} 条摘录`
                     }
                     onClick={() => onSelectSignalCluster(selected ? null : item.id)}
-                    className={`w-full min-h-[34px] px-3 py-1.5 rounded-xl text-left transition-all duration-150 cursor-pointer grid grid-cols-[minmax(112px,148px)_1fr_28px] items-center gap-3 ${
+                    className={`w-full min-h-[34px] px-3 py-1.5 rounded-[6px] text-left transition-all duration-150 cursor-pointer grid grid-cols-[minmax(112px,148px)_1fr_28px] items-center gap-3 ${
                       selected
                         ? 'lg-pill-active'
                         : 'hover:bg-[var(--subtle)]'
@@ -348,7 +348,7 @@ export function SliceDistributionChart({
                     </span>
                     <ModalityStackedBar item={item} poolSize={signalDistribution.poolSize} />
                     <span
-                      className={`font-mono text-right text-[11.5px] tabular-nums ${
+                      className={`text-right text-[11.5px] tabular-nums ${
                         selected
                           ? 'font-semibold text-[var(--accent)]'
                           : 'text-[var(--ink-muted)]'

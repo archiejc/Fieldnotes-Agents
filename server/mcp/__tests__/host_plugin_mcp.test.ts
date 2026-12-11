@@ -510,8 +510,8 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
     assert.match(html, /data-testid="plugin-host-tab-antigravity"/);
     assert.match(html, /data-testid="plugin-host-tab-claude_code"/);
     assert.match(html, /data-testid="plugin-host-tab-deepseek_harness"/);
-    assert.match(html, /本地 PP-Structure 服务/);
-    assert.match(html, /127\.0\.0\.1:8080/);
+    assert.match(html, /本机文档版面解析服务/);
+    assert.doesNotMatch(html, /127\.0\.0\.1:8080/);
     // Terminal fallback box must NOT be visible on initial render before any failure
     assert.equal(/data-testid="terminal-fallback-/.test(html), false);
 

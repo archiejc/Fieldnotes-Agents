@@ -36,6 +36,7 @@ import {
 } from '../api/client';
 import {
   getStagesForLocale,
+  sanitizeAgentUiText,
   useLocale,
 } from '../domain/i18n';
 import { SidekickModelSetupCard } from './SidekickModelSetupCard';
@@ -94,7 +95,7 @@ const STAGE_PROMPTS: Record<
       prompt: '聚焦工单 #WO-612 报修与熄灯矛盾相关切片',
     },
     { label: '仅看视频', prompt: '仅保留视频模态切片' },
-    { label: '恢复全部切片', prompt: '恢复全部切片' },
+    { label: '恢复全部摘录', prompt: '恢复全部切片' },
   ],
   ontology: [
     {
@@ -127,11 +128,11 @@ const STAGE_PROMPTS: Record<
   synthesis: [
     {
       label: '精修核心结论',
-      prompt: '结合知识图谱张力与原文切片，精修综合报告的核心结论章节',
+      prompt: '结合知识图谱张力与原文摘录，精修综合报告的核心结论章节',
     },
     {
       label: '审计引用溯源',
-      prompt: '审计当前综合报告每段论点是否具备充分的 [SLC-*] 证据切片支撑',
+      prompt: '审计当前综合报告每段论点是否具备充分的研究摘录支撑',
     },
     {
       label: '检查证据缺口',
@@ -147,18 +148,18 @@ const CUSTOM_PROJECT_STAGE_PROMPTS: Record<
   sources: [
     {
       label: '讨论研究方案',
-      prompt: '结合当前素材切片，帮我讨论接下来的研究方案与分析思路',
+      prompt: '结合当前资料摘录，帮我讨论接下来的研究方案与分析思路',
     },
     {
       label: '对比文献观点',
       prompt: '对比当前各份资料的核心方法、实验指标与潜在张力',
     },
-    { label: '恢复全部切片', prompt: '恢复全部切片' },
+    { label: '恢复全部摘录', prompt: '恢复全部切片' },
   ],
   ontology: [
     {
       label: '讨论本体方案',
-      prompt: '结合当前聚焦切片，讨论适合本课题的本体实体与关系设计方案',
+      prompt: '结合当前聚焦摘录，讨论适合本课题的本体实体与关系设计方案',
     },
     {
       label: '归纳 3 套透镜',
@@ -186,11 +187,11 @@ const CUSTOM_PROJECT_STAGE_PROMPTS: Record<
   synthesis: [
     {
       label: '精修核心结论',
-      prompt: '结合知识图谱张力与原文切片，精修综合报告的核心结论章节',
+      prompt: '结合知识图谱张力与原文摘录，精修综合报告的核心结论章节',
     },
     {
       label: '审计引用溯源',
-      prompt: '审计当前综合报告每段论点是否具备充分的 [SLC-*] 证据切片支撑',
+      prompt: '审计当前综合报告每段论点是否具备充分的研究摘录支撑',
     },
     {
       label: '检查证据缺口',
@@ -200,10 +201,10 @@ const CUSTOM_PROJECT_STAGE_PROMPTS: Record<
 };
 
 const STAGE_PLACEHOLDER: Record<StageId, string> = {
-  sources: '讨论研究方案、对比原始素材，或筛选并聚焦证据切片…',
+  sources: '讨论研究方案、对比研究资料，或筛选并聚焦研究摘录…',
   ontology: '讨论本体设计、归纳或切换研究透镜，或扩展实体类型…',
-  studio: '讨论研究发现、治理实体关系、高亮张力，或起草研究简报…',
-  synthesis: '定向精修报告章节、核查 [SLC-*] 引用溯源，或改写研究框架…',
+  studio: '讨论研究发现、整理实体关系、高亮张力，或起草研究简报…',
+  synthesis: '定向精修报告章节、核查摘录引用溯源，或改写研究框架…',
 };
 
 const STAGE_PROMPTS_EN: Record<
@@ -216,7 +217,7 @@ const STAGE_PROMPTS_EN: Record<
       prompt: 'Focus slices on the Work Order #WO-612 repair vs. blackout contradiction',
     },
     { label: 'Video Only', prompt: 'Keep video modality slices only' },
-    { label: 'Reset Slices', prompt: 'Reset all slice filters' },
+    { label: 'Reset Excerpts', prompt: 'Reset all slice filters' },
   ],
   ontology: [
     {
@@ -249,11 +250,11 @@ const STAGE_PROMPTS_EN: Record<
   synthesis: [
     {
       label: 'Refine Findings',
-      prompt: 'Refine the core findings section with explicit graph tension and slice citations',
+      prompt: 'Refine the core findings section with explicit graph tension and excerpt citations',
     },
     {
       label: 'Audit Citations',
-      prompt: 'Audit every claim in the synthesis report for [SLC-*] evidence slice provenance',
+      prompt: 'Audit every claim in the synthesis report for research excerpt provenance',
     },
     {
       label: 'Check Evidence Gaps',
@@ -269,18 +270,18 @@ const CUSTOM_PROJECT_STAGE_PROMPTS_EN: Record<
   sources: [
     {
       label: 'Discuss Study Plan',
-      prompt: 'Discuss next analytical steps based on the current evidence slices',
+      prompt: 'Discuss next analytical steps based on the current research excerpts',
     },
     {
       label: 'Compare Sources',
       prompt: 'Compare methods, metrics, and tensions across uploaded sources',
     },
-    { label: 'Reset Slices', prompt: 'Reset all slice filters' },
+    { label: 'Reset Excerpts', prompt: 'Reset all slice filters' },
   ],
   ontology: [
     {
       label: 'Discuss Schema',
-      prompt: 'Discuss entity and relation schema design for the focused slices',
+      prompt: 'Discuss entity and relation schema design for the focused excerpts',
     },
     {
       label: 'Induce 3 Lenses',
@@ -308,11 +309,11 @@ const CUSTOM_PROJECT_STAGE_PROMPTS_EN: Record<
   synthesis: [
     {
       label: 'Refine Findings',
-      prompt: 'Refine the core findings section with explicit graph tension and slice citations',
+      prompt: 'Refine the core findings section with explicit graph tension and excerpt citations',
     },
     {
       label: 'Audit Citations',
-      prompt: 'Audit every claim in the synthesis report for [SLC-*] evidence slice provenance',
+      prompt: 'Audit every claim in the synthesis report for research excerpt provenance',
     },
     {
       label: 'Check Evidence Gaps',
@@ -322,10 +323,10 @@ const CUSTOM_PROJECT_STAGE_PROMPTS_EN: Record<
 };
 
 const STAGE_PLACEHOLDER_EN: Record<StageId, string> = {
-  sources: 'Discuss study plans, compare raw sources, or filter evidence slices…',
+  sources: 'Discuss study plans, compare sources, or filter research excerpts…',
   ontology: 'Discuss ontology schemas, induce or switch lenses, or add entity types…',
-  studio: 'Explore findings, govern relations, highlight tensions, or draft a brief…',
-  synthesis: 'Refine report sections, audit [SLC-*] citations, or rewrite the synthesis…',
+  studio: 'Explore findings, organize relations, highlight tensions, or draft a brief…',
+  synthesis: 'Refine report sections, audit excerpt citations, or rewrite the synthesis…',
 };
 
 const STAGE_NEXT_STEPS_ZH: Record<
@@ -334,11 +335,11 @@ const STAGE_NEXT_STEPS_ZH: Record<
 > = {
   sources: [
     {
-      label: '导入 R-04 继电箱巡检照片补齐硬件线索',
+      label: '添加 R-04 继电箱巡检照片补齐硬件线索',
       prompt: '将 R-04 继电箱巡检照片加入本次调查',
     },
     {
-      label: '对照聚焦切片归纳 02 本体研究透镜',
+      label: '对照聚焦摘录归纳 02 本体研究透镜',
       prompt: '从聚焦切片归纳研究透镜',
     },
   ],
@@ -364,8 +365,8 @@ const STAGE_NEXT_STEPS_ZH: Record<
   ],
   synthesis: [
     {
-      label: '核验每段论点的 [SLC-*] 原始切片溯源',
-      prompt: '审计当前综合报告每段论点是否具备充分的 [SLC-*] 证据切片支撑',
+      label: '核验每段论点的研究摘录溯源',
+      prompt: '审计当前综合报告每段论点是否具备充分的研究摘录支撑',
     },
     {
       label: '生成时间线版本对照验证因果链条',
@@ -380,11 +381,11 @@ const STAGE_NEXT_STEPS_EN: Record<
 > = {
   sources: [
     {
-      label: 'Ingest R-04 relay cabinet photo to cover hardware gaps',
+      label: 'Add R-04 relay cabinet photo to cover hardware gaps',
       prompt: 'Ingest the R-04 Relay Cabinet inspection photo into this study',
     },
     {
-      label: 'Induce Stage 02 analytical lenses from focused slices',
+      label: 'Induce Stage 02 analytical lenses from focused excerpts',
       prompt: 'Induce analytical lenses from focused slices',
     },
   ],
@@ -410,8 +411,8 @@ const STAGE_NEXT_STEPS_EN: Record<
   ],
   synthesis: [
     {
-      label: 'Audit [SLC-*] provenance citations across all sections',
-      prompt: 'Audit every claim in the synthesis report for [SLC-*] evidence slice provenance',
+      label: 'Audit research excerpt citations across all sections',
+      prompt: 'Audit every claim in the synthesis report for research excerpt provenance',
     },
     {
       label: 'Generate a chronological timeline synthesis version',
@@ -737,7 +738,7 @@ function SidekickThinkingWaveCard({
           }
           onClick={() => setPaused((p) => !p)}
           style={{ width: '16px', height: '16px' }}
-          className="w-[16px] h-[16px] rounded-full bg-[#F4F5F7] hover:bg-[#EFEFF2] border border-[#E8EAEE] text-[#5A606D] inline-flex items-center justify-center shrink-0 cursor-pointer p-0 transition-colors"
+          className="w-[16px] h-[16px] rounded-[4px] bg-[#F4F5F7] hover:bg-[#EEF3FE] border border-[#E8EAEE] hover:border-[#D8E5FD] text-[#5A606D] hover:text-[#1A4BE0] inline-flex items-center justify-center shrink-0 cursor-pointer p-0 transition-colors"
         >
           {paused ? (
             <Play className="w-2 h-2" aria-hidden="true" />
@@ -1084,10 +1085,10 @@ function SidekickDeliverableCard({
                       aria-pressed={active}
                       data-testid={`deliverable-version-v${vNum}`}
                       onClick={() => setSelectedVerIdx(idx)}
-                      className={`px-2 py-0.5 rounded-[4px] font-mono text-[10.5px] cursor-pointer transition-all ${
+                      className={`px-2 py-0.5 rounded-[4px] border text-[10.5px] tabular-nums cursor-pointer transition-colors ${
                         active
-                          ? 'bg-[#111318] font-semibold text-[#FFFFFF]'
-                          : 'text-[#5A606D] hover:text-[#111318]'
+                          ? 'bg-[#EEF3FE] border-[#D8E5FD] font-semibold text-[#1A4BE0]'
+                          : 'border-transparent text-[#5A606D] hover:text-[#111318]'
                       }`}
                     >
                       v{vNum}
@@ -1096,7 +1097,7 @@ function SidekickDeliverableCard({
                 })}
               </div>
             ) : (
-              <span className="px-2 py-0.5 rounded-[4px] bg-[#F4F5F7] font-mono text-[10.5px] font-medium text-[#5A606D]">
+              <span className="px-2 py-0.5 rounded-[4px] bg-[#F4F5F7] text-[10.5px] font-medium text-[#5A606D] tabular-nums">
                 v{versionNo}
               </span>
             )}
@@ -1277,7 +1278,7 @@ function SidekickDeliverableCard({
                   <button
                     type="submit"
                     disabled={!rewriteDraft.trim()}
-                    className="min-h-[28px] px-2.5 rounded-[6px] bg-[#111318] hover:bg-[#232730] disabled:opacity-40 text-[#FFFFFF] text-[11px] font-semibold cursor-pointer transition-colors"
+                    className="min-h-[28px] px-2.5 rounded-[6px] border border-[#D8E5FD] bg-[#EEF3FE] hover:bg-[#D8E5FD] disabled:bg-[#F4F5F7] disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[#1A4BE0] text-[11px] font-semibold cursor-pointer transition-colors"
                   >
                     {isEn ? 'Apply' : '应用'}
                   </button>
@@ -1583,7 +1584,7 @@ export function AgentRail({
               {userTurnCount > 0 && (
                 <span
                   data-testid="sidekick-collapsed-count-badge"
-                  className="px-1 py-0.5 rounded-[4px] bg-[#EFEFF2] text-[10.5px] leading-none whitespace-nowrap font-mono font-medium text-[#111318] tabular-nums"
+                  className="px-1 py-0.5 rounded-[4px] border border-[#D8E5FD] bg-[#EEF3FE] text-[10.5px] leading-none whitespace-nowrap font-semibold text-[#1A4BE0] tabular-nums"
                 >
                   {messages.length}
                 </span>
@@ -1712,13 +1713,15 @@ export function AgentRail({
                             />
                             <span>
                               {isEn
-                                ? `Updated · ${msg.pageUpdate.summary}`
-                                : `已更新 · ${msg.pageUpdate.summary}`}
+                                ? `Updated · ${sanitizeAgentUiText(msg.pageUpdate.summary, true)}`
+                                : `已更新 · ${sanitizeAgentUiText(msg.pageUpdate.summary, false)}`}
                             </span>
                           </div>
                         )}
 
-                        <p className="whitespace-pre-wrap break-words">{msg.text}</p>
+                        <p className="whitespace-pre-wrap break-words">
+                          {sanitizeAgentUiText(msg.text, isEn)}
+                        </p>
 
                         {renderSetupHere && (
                           <SidekickModelSetupCard
@@ -1782,7 +1785,10 @@ export function AgentRail({
                                   →
                                 </span>
                                 <span className="truncate">
-                                  {act.label.replace(/\s*→\s*$/, '')}
+                                  {sanitizeAgentUiText(
+                                    act.label.replace(/\s*→\s*$/, ''),
+                                    isEn,
+                                  )}
                                 </span>
                               </button>
                             ))}
@@ -1821,7 +1827,7 @@ export function AgentRail({
                           <span aria-hidden="true" className="text-[#5A606D] shrink-0">
                             →
                           </span>
-                          <span>{step.label}</span>
+                          <span>{sanitizeAgentUiText(step.label, isEn)}</span>
                         </button>
                       ))}
                     </div>
@@ -1831,7 +1837,9 @@ export function AgentRail({
                     <>
                       {!workingState.promptPersisted && (
                         <div className="self-end max-w-[88%] rounded-[8px] bg-[#EFEFF2] text-[#111318] px-3 py-2 text-[13px] leading-[1.55]">
-                          <p className="whitespace-pre-wrap break-words">{workingState.prompt}</p>
+                          <p className="whitespace-pre-wrap break-words">
+                            {sanitizeAgentUiText(workingState.prompt, isEn)}
+                          </p>
                         </div>
                       )}
 
@@ -1851,8 +1859,8 @@ export function AgentRail({
                               />
                               <span>
                                 {isEn
-                                  ? `Updated · ${workingState.pageUpdate.summary}`
-                                  : `已更新 · ${workingState.pageUpdate.summary}`}
+                                  ? `Updated · ${sanitizeAgentUiText(workingState.pageUpdate.summary, true)}`
+                                  : `已更新 · ${sanitizeAgentUiText(workingState.pageUpdate.summary, false)}`}
                               </span>
                             </div>
                           )}
@@ -1862,7 +1870,7 @@ export function AgentRail({
                               data-testid="sidekick-streaming-text"
                               className="text-[13px] leading-[1.58] text-[#111318] whitespace-pre-wrap break-words"
                             >
-                              {workingState.streamingText}
+                              {sanitizeAgentUiText(workingState.streamingText, isEn)}
                             </p>
                           )}
                         </div>
@@ -1885,7 +1893,7 @@ export function AgentRail({
                     type="button"
                     disabled={Boolean(workingState)}
                     onClick={() => onSendMessage(item.prompt)}
-                    className="h-[26px] px-2 rounded-[5px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] hover:text-[#111318] disabled:opacity-40 text-[11px] font-medium text-[#5A606D] whitespace-nowrap cursor-pointer transition-colors shrink-0"
+                    className="h-[26px] px-2 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] hover:text-[#111318] disabled:opacity-40 text-[11px] font-medium text-[#5A606D] whitespace-nowrap cursor-pointer transition-colors shrink-0"
                   >
                     {item.label}
                   </button>
@@ -1898,7 +1906,7 @@ export function AgentRail({
                     ? 'Ask Sidekick about the current view'
                     : '向 Sidekick 提问当前页面内容'}
                 </label>
-                <div className="flex items-end gap-2 rounded-[8px] border border-[#E8EAEE] bg-[#FFFFFF] focus-within:border-[#111318] px-2.5 py-1.5 transition-colors">
+                <div className="flex items-end gap-2 rounded-[8px] border border-[#E8EAEE] bg-[#FFFFFF] focus-within:border-[#1A4BE0] px-2.5 py-1.5 transition-colors">
                   <textarea
                     ref={textareaRef}
                     id="sidekick-floating-input"
@@ -1919,7 +1927,7 @@ export function AgentRail({
                       isEn ? 'Send message to Sidekick' : '发送消息给 Sidekick'
                     }
                     title={isEn ? 'Send (Enter)' : '发送 (Enter)'}
-                    className="h-8 w-8 rounded-[6px] bg-[#111318] hover:bg-[#232730] text-[#FFFFFF] disabled:opacity-30 inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                    className="h-8 w-8 rounded-[6px] border border-[#D8E5FD] bg-[#EEF3FE] hover:bg-[#D8E5FD] text-[#1A4BE0] disabled:bg-[#F4F5F7] disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
                   >
                     {workingState ? (
                       <Loader2

@@ -343,7 +343,7 @@ describe('hq#9 — Post-Cover ProjectHub, Empty Welcome State, Delete-to-Zero & 
         assert.match(html, /data-hub-mode="empty"/);
         assert.match(html, /class="fn-hub-root"/);
         assert.match(html, /data-testid="project-hub-topbar"/);
-        assert.match(html, /class="fn-hub-wrap fn-hub-topbar-inner"/);
+        assert.match(html, /class="fn-hub-topbar-inner"/);
         assert.match(html, /data-testid="hub-brand-cover-btn"/);
         assert.doesNotMatch(html, /data-testid="hub-search-input"/);
         assert.match(html, /data-testid="hub-language-toggle-btn"/);
@@ -852,6 +852,19 @@ describe('hq#9 — Post-Cover ProjectHub, Empty Welcome State, Delete-to-Zero & 
           `Design token ${token.name} (${token.hex}) fell into forbidden OKLCH purple range`,
         );
       }
+    });
+
+    it('verifies cross-view topbar rail parity (full-width 24px horizontal padding while main content stays max-width 1120px with 48px padding)', () => {
+      const cssSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/index.css'), 'utf8');
+      assert.match(
+        cssSrc,
+        /\.fn-hub-topbar-inner\s*\{[^}]*width:\s*100%;[^}]*padding:\s*0\s+24px;[^}]*height:\s*52px;/s,
+      );
+      assert.match(
+        cssSrc,
+        /\.fn-hub-wrap\s*\{[^}]*max-width:\s*1120px;[^}]*padding:\s*0\s+48px;/s,
+      );
+      assert.doesNotMatch(cssSrc, /\.fn-hub-topbar-inner[^}]*max-width:\s*1120px/s);
     });
 
     it('verifies zero Tailwind purple/indigo/violet classes, zero backdrop-blur on hub/modal, zero monospace on hub/modal, zero external Google Fonts URLs, Stitch V2 layout CSS, and reduced motion CSS', () => {

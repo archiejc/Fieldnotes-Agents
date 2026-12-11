@@ -26,7 +26,7 @@ export function GoogleSignInButton({
       data-testid={testId}
       disabled={disabled || loading}
       onClick={onClick}
-      className="gsi-material-button inline-flex items-center justify-center h-10 px-4 rounded-full border border-[#747775] dark:border-[#8E918F] bg-white dark:bg-[#131314] hover:bg-[#F8FAFD] dark:hover:bg-[#1F1F22] active:bg-[#ECF2FC] text-[#1F1F1F] dark:text-[#E3E3E3] text-[14px] font-medium tracking-[0.15px] shadow-xs transition-colors disabled:opacity-55 cursor-pointer select-none"
+      className="gsi-material-button inline-flex items-center justify-center h-10 px-4 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] active:bg-[#EEF3FE] text-[#111318] text-[14px] font-medium tracking-[0.15px] shadow-xs transition-colors disabled:opacity-55 cursor-pointer select-none"
     >
       <span className="inline-flex items-center gap-2.5">
         <span className="w-[18px] h-[18px] shrink-0 flex items-center justify-center">

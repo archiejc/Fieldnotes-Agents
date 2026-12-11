@@ -232,10 +232,10 @@ pre {
 }
 
 .lg-pill-active {
-  background-color: #ffffff;
-  border: 1px solid #cbd0da;
-  color: var(--ink);
-  box-shadow: 0 1px 2px rgba(17, 19, 24, 0.05);
+  background-color: #eef3fe;
+  border: 1px solid #d8e5fd;
+  color: #1a4be0;
+  box-shadow: none;
 }
 
 .lg-btn {
@@ -256,16 +256,17 @@ pre {
 }
 
 .lg-btn-primary {
-  background-color: #111318;
-  border: 1px solid #111318;
+  background-color: #eef3fe;
+  border: 1px solid #d8e5fd;
   border-radius: var(--r-btn);
-  color: #ffffff;
-  transition: background-color 0.15s ease, border-color 0.15s ease;
+  color: #1a4be0;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
 .lg-btn-primary:hover {
-  background-color: #232730;
-  border-color: #232730;
+  background-color: #d8e5fd;
+  border-color: #1a4be0;
+  color: #153db8;
 }
 
 .lg-dock {
@@ -518,6 +519,7 @@ pre {
 }
 
 .fn-hub-topbar {
+  width: 100%;
   height: 52px;
   background-color: #ffffff;
   border-bottom: 1px solid #e8eaee;
@@ -526,6 +528,8 @@ pre {
 }
 
 .fn-hub-topbar-inner {
+  width: 100%;
+  padding: 0 24px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -537,6 +541,7 @@ pre {
   background: transparent;
   border: 0;
   padding: 0;
+  margin: 0;
   font: inherit;
   font-size: 16.5px;
   font-weight: 650;

@@ -39,7 +39,7 @@ export function BreadcrumbDrillBar({
         aria-label={isEn ? 'Drill-down breadcrumb' : '面包屑层级路径'}
         className="flex items-center gap-1.5 flex-1 min-w-0 overflow-hidden whitespace-nowrap"
       >
-        <span className="w-[26px] h-[26px] rounded-[6px] bg-[#111318] text-[#FFFFFF] font-mono text-[11.5px] font-semibold inline-flex items-center justify-center shrink-0 tabular-nums mr-1">
+        <span className="w-[26px] h-[26px] rounded-[6px] bg-[#EEF3FE] border border-[#D8E5FD] text-[#1A4BE0] text-[11.5px] font-semibold inline-flex items-center justify-center shrink-0 tabular-nums mr-1">
           {stageStep}
         </span>
 

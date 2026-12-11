@@ -206,8 +206,8 @@ export function GoogleDriveSourceTab({
           (err instanceof Error && err.message) ||
           anyErr?.message ||
           (isEn
-            ? `Configure the "${requiredSlot}" model slot before slicing multimodal files.`
-            : `请先配置 "${requiredSlot}" 模型槽位，再对多模态文件进行切片解析。`);
+            ? `Configure the "${requiredSlot}" model slot before extracting multimodal files.`
+            : `请先配置 "${requiredSlot}" 模型槽位，再对多模态文件进行摘录提取。`);
         const modelStatus = isModelNotConfiguredError(err)
           ? err.modelStatus
           : anyErr?.modelStatus;
@@ -243,21 +243,21 @@ export function GoogleDriveSourceTab({
     return (
       <div
         data-testid="add-source-drive-auth-gate"
-        className="rounded-2xl border border-[var(--border)] bg-[var(--surface-solid)]/80 p-5 text-center space-y-3.5"
+        className="rounded-[8px] border border-[#E8EAEE] bg-[#FAFAFB] p-5 text-center space-y-3.5"
       >
-        <div className="mx-auto w-10 h-10 rounded-2xl bg-[var(--accent)]/10 text-[var(--accent)] flex items-center justify-center">
+        <div className="mx-auto w-10 h-10 rounded-[8px] border border-[#D8E5FD] bg-[#EEF3FE] text-[#1A4BE0] flex items-center justify-center">
           <CloudUpload className="w-5 h-5" aria-hidden="true" />
         </div>
         <div className="space-y-1">
-          <h3 className="text-[14.5px] font-semibold text-[var(--ink)]">
+          <h3 className="text-[14.5px] font-semibold text-[#111318]">
             {isEn
               ? 'Import Research Files from Google Drive'
-              : '从 Google Drive 导入研究素材'}
+              : '从 Google Drive 添加研究资料'}
           </h3>
-          <p className="text-[12.5px] leading-relaxed text-[var(--ink-muted)]">
+          <p className="text-[12.5px] leading-relaxed text-[#5A606D]">
             {isEn
               ? 'Sign in with Google to browse your PDFs, Google Docs, audio recordings, images, and field notes with your permission.'
-              : '登录并授权你的 Google 账号后，可直接选择云端 PDF、Google 文档、录音、照片或笔记进行阶段 01 切片。'}
+              : '登录并授权你的 Google 账号后，可直接选择云端 PDF、Google 文档、录音、照片或笔记进行阶段 01 摘录提取。'}
           </p>
         </div>
         <div className="pt-0.5 flex justify-center">
@@ -270,7 +270,7 @@ export function GoogleDriveSourceTab({
           />
         </div>
         {error && (
-          <p role="alert" className="text-[12px] text-[#FF3B30] dark:text-[#FF453A]">
+          <p role="alert" className="text-[12px] text-[#A63446]">
             {error}
           </p>
         )}
@@ -283,8 +283,8 @@ export function GoogleDriveSourceTab({
   return (
     <div className="space-y-3.5">
       <div className="flex items-center justify-between gap-2 text-[12px] px-0.5">
-        <span className="inline-flex items-center gap-1.5 text-[var(--ink-muted)] truncate">
-          <span className="w-1.5 h-1.5 rounded-full bg-[#34C759] shrink-0" />
+        <span className="inline-flex items-center gap-1.5 text-[#5A606D] truncate">
+          <span className="w-1.5 h-1.5 rounded-full bg-[#16A34A] shrink-0" />
           <span className="truncate">
             {authSnap.user?.email ||
               authSnap.user?.displayName ||
@@ -295,7 +295,7 @@ export function GoogleDriveSourceTab({
           type="button"
           disabled={isImporting || disabled}
           onClick={() => void handleSignOut()}
-          className="text-[11.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] inline-flex items-center gap-1 shrink-0 cursor-pointer"
+          className="text-[11.5px] font-medium text-[#5A606D] hover:text-[#111318] inline-flex items-center gap-1 shrink-0 cursor-pointer"
         >
           <LogOut className="w-3 h-3" aria-hidden="true" />
           <span>{isEn ? 'Sign out' : '退出'}</span>
@@ -311,7 +311,7 @@ export function GoogleDriveSourceTab({
       >
         <div className="relative flex-1 min-w-0">
           <Search
-            className="w-3.5 h-3.5 text-[var(--ink-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+            className="w-3.5 h-3.5 text-[#5A606D] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
             aria-hidden="true"
           />
           <label htmlFor="add-source-drive-search" className="sr-only">
@@ -326,13 +326,13 @@ export function GoogleDriveSourceTab({
             placeholder={
               isEn ? 'Search Google Drive files…' : '搜索 Google Drive 文件…'
             }
-            className="w-full h-9 rounded-full border border-[var(--border)] bg-[var(--surface-solid)] pl-8.5 pr-3 text-[13px] text-[var(--ink)]"
+            className="w-full h-9 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] pl-8.5 pr-3 text-[13px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
           />
         </div>
         <button
           type="submit"
           disabled={loadingFiles || isImporting || disabled}
-          className="lg-btn min-h-[36px] px-3.5 rounded-full text-[12.5px] font-medium text-[var(--ink)] cursor-pointer"
+          className="min-h-[36px] px-3.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12.5px] font-medium text-[#111318] cursor-pointer disabled:opacity-45 transition-colors"
         >
           {isEn ? 'Search' : '搜索'}
         </button>
@@ -343,7 +343,7 @@ export function GoogleDriveSourceTab({
           aria-label={
             isEn ? 'Refresh Google Drive files' : '刷新 Google Drive 文件'
           }
-          className="lg-btn h-9 w-9 rounded-full inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer shrink-0"
+          className="h-9 w-9 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] inline-flex items-center justify-center text-[#5A606D] hover:text-[#111318] cursor-pointer shrink-0 transition-colors"
         >
           <RefreshCw
             className={`w-3.5 h-3.5 ${loadingFiles ? 'animate-spin' : ''}`}
@@ -357,29 +357,29 @@ export function GoogleDriveSourceTab({
           role="status"
           aria-live="polite"
           data-testid="stage01-slicing-progress"
-          className="rounded-2xl border border-[var(--accent)]/25 bg-[var(--accent)]/8 p-3 space-y-0.5"
+          className="rounded-[8px] border border-[#D8E5FD] bg-[#EEF3FE] p-3 space-y-0.5"
         >
-          <div className="flex items-center gap-2 text-[12.5px] font-semibold text-[var(--accent)]">
+          <div className="flex items-center gap-2 text-[12.5px] font-semibold text-[#1A4BE0]">
             <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
             <span>
               {isEn
-                ? 'Stage 01 · Importing from Google Drive & slicing anchors…'
-                : '阶段 01 · 正在从 Google Drive 导入并解析证据切片…'}
+                ? 'Stage 01 · Importing from Google Drive & extracting excerpts…'
+                : '阶段 01 · 正在从 Google Drive 导入并提取研究摘录…'}
             </span>
           </div>
         </div>
       )}
 
-      <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-solid)]/80 divide-y divide-[var(--border)] max-h-[260px] overflow-y-auto fn-scroll">
+      <div className="rounded-[8px] border border-[#E8EAEE] bg-[#FFFFFF] divide-y divide-[#F0F2F5] max-h-[260px] overflow-y-auto fn-scroll">
         {loadingFiles && files.length === 0 ? (
-          <div className="p-6 text-center text-[12.5px] text-[var(--ink-muted)] flex items-center justify-center gap-2">
+          <div className="p-6 text-center text-[12.5px] text-[#5A606D] flex items-center justify-center gap-2">
             <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
             <span>
               {isEn ? 'Loading Google Drive files…' : '正在加载 Google Drive 文件…'}
             </span>
           </div>
         ) : files.length === 0 ? (
-          <div className="p-6 text-center text-[12.5px] text-[var(--ink-muted)]">
+          <div className="p-6 text-center text-[12.5px] text-[#5A606D]">
             {isEn
               ? 'No matching files found in your Google Drive.'
               : '未在 Google Drive 中找到匹配的文件。'}
@@ -402,7 +402,7 @@ export function GoogleDriveSourceTab({
                   />
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
-                      <p className="text-[13px] font-semibold text-[var(--ink)] truncate">
+                      <p className="text-[13px] font-semibold text-[#111318] truncate">
                         {item.name}
                       </p>
                       {item.webViewLink && (
@@ -415,13 +415,13 @@ export function GoogleDriveSourceTab({
                               ? `Open '${item.name}' in Google Drive`
                               : `在 Google Drive 打开「${item.name}」`
                           }
-                          className="text-[var(--ink-muted)] hover:text-[var(--accent)] shrink-0"
+                          className="text-[#5A606D] hover:text-[#1A4BE0] shrink-0"
                         >
                           <ExternalLink className="w-3 h-3" aria-hidden="true" />
                         </a>
                       )}
                     </div>
-                    <p className="text-[11px] font-mono text-[var(--ink-muted)] truncate">
+                    <p className="text-[11px] text-[#5A606D] tabular-nums truncate">
                       {isEn ? plan.badgeLabelEn : plan.badgeLabelZh}
                       {sizeLabel ? ` · ${sizeLabel}` : ''}
                     </p>
@@ -434,10 +434,10 @@ export function GoogleDriveSourceTab({
                   onClick={() => void handleImport(item)}
                   aria-label={
                     isEn
-                      ? `Import and slice '${item.name}'`
-                      : `导入并切分「${item.name}」`
+                      ? `Import and extract '${item.name}'`
+                      : `导入并提取「${item.name}」`
                   }
-                  className="min-h-[32px] px-3.5 rounded-full bg-[var(--accent)] hover:opacity-90 disabled:opacity-35 text-white text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="min-h-[32px] px-3.5 rounded-[6px] bg-[#1A4BE0] hover:bg-[#153DB8] text-[#FFFFFF] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                 >
                   {isThisImporting ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
@@ -447,11 +447,11 @@ export function GoogleDriveSourceTab({
                   <span>
                     {isThisImporting
                       ? isEn
-                        ? 'Slicing…'
-                        : '切片中…'
+                        ? 'Extracting…'
+                        : '提取中…'
                       : isEn
-                        ? 'Import & Slice'
-                        : '导入并切片'}
+                        ? 'Import & Extract'
+                        : '导入并提取'}
                   </span>
                 </button>
               </div>
@@ -461,7 +461,7 @@ export function GoogleDriveSourceTab({
       </div>
 
       {error && (
-        <p role="alert" className="text-[12.5px] text-[#FF3B30] dark:text-[#FF453A]">
+        <p role="alert" className="text-[12.5px] text-[#A63446]">
           {error}
         </p>
       )}

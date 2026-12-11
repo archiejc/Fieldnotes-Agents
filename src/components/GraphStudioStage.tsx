@@ -43,8 +43,10 @@ import {
   type GraphScopeMode,
 } from '../domain/graphLayout';
 import {
+  formatExcerptChipLabel,
   formatShortSourceNameForLocale,
   formatSliceSpotForLocale,
+  formatSourceSpanCount,
   getModalityLabel,
   useLocale,
 } from '../domain/i18n';
@@ -1080,8 +1082,8 @@ export function GraphStudioStage({
             <p className="text-[12.5px] font-medium text-[#111318] group-hover:text-[#1A4BE0] leading-snug">
               {sl.headline}
             </p>
-            <p className="text-[11px] font-mono text-[#5A606D] mt-0.5 truncate tabular-nums">
-              {sl.id} · {spotLabel}
+            <p className="text-[11px] text-[#5A606D] mt-0.5 truncate tabular-nums">
+              {formatExcerptChipLabel(sl.id, isEn)} · {spotLabel}
             </p>
           </button>
           <div className="flex items-center gap-1 shrink-0">
@@ -1089,8 +1091,8 @@ export function GraphStudioStage({
               <button
                 type="button"
                 onClick={() => onInspectSlice(sl.id)}
-                title={isEn ? 'Open original slice in Stage 01' : '在 01 线索整理查看原文锚点'}
-                className="h-6 px-1.5 rounded-[4px] border border-[#E8EAEE] bg-[#EEF3FE] text-[#1A4BE0] text-[10.5px] font-medium inline-flex items-center gap-1 cursor-pointer hover:bg-[#E0EAFC]"
+                title={isEn ? 'Open original excerpt in Stage 01' : '在 01 线索整理查看原文摘录'}
+                className="h-6 px-1.5 rounded-[6px] border border-[#D8E5FD] bg-[#EEF3FE] text-[#1A4BE0] text-[10.5px] font-medium inline-flex items-center gap-1 cursor-pointer hover:bg-[#D8E5FD]/70"
               >
                 <span>{isEn ? 'Source' : '原文'}</span>
                 <ExternalLink className="w-2.5 h-2.5" aria-hidden="true" />
@@ -1140,7 +1142,7 @@ export function GraphStudioStage({
                   >
                     {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
                   </button>
-                  <span className="font-mono text-[11px] text-[#5A606D] tabular-nums">
+                  <span className="text-[11px] text-[#5A606D] tabular-nums">
                     {sl.locator}
                   </span>
                 </div>
@@ -1163,7 +1165,7 @@ export function GraphStudioStage({
                   >
                     {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
                   </button>
-                  <span className="font-mono text-[11px] text-[#5A606D] tabular-nums">
+                  <span className="text-[11px] text-[#5A606D] tabular-nums">
                     {sl.locator}
                   </span>
                 </div>
@@ -1190,8 +1192,10 @@ export function GraphStudioStage({
       <span className="hidden xl:inline text-[12px] font-semibold tracking-[-0.01em] text-[#5A606D] whitespace-nowrap">
         {isEn ? 'Knowledge Graph' : '知识图谱'}
       </span>
-      <span className="hidden xl:inline font-mono text-[11px] text-[#8A919E] tabular-nums whitespace-nowrap mr-1">
-        {visibleNodes.length}N · {visibleEdges.length}E
+      <span className="hidden xl:inline text-[11px] text-[#8A919E] tabular-nums whitespace-nowrap mr-1">
+        {isEn
+          ? `${visibleNodes.length} entities · ${visibleEdges.length} relations`
+          : `${visibleNodes.length} 个实体 · ${visibleEdges.length} 条关系`}
       </span>
 
       {onBuildKnowledgeGraph && (
@@ -1294,8 +1298,8 @@ export function GraphStudioStage({
               </h2>
               <p className="text-[13.5px] text-[#5A606D] leading-relaxed">
                 {isEn
-                  ? 'Extract cross-paper entities, relations, and epistemic tensions from your curated slices.'
-                  : '从已整理切片中抽取跨文献实体、关系三元组与张力假设，自动构建交互知识图谱。'}
+                  ? 'Extract cross-source entities, relations, and epistemic tensions from your curated excerpts.'
+                  : '从已提取摘录中抽取跨资料实体、关系三元组与张力假设，自动构建交互知识图谱。'}
               </p>
             </div>
             {onBuildKnowledgeGraph && (
@@ -1323,7 +1327,7 @@ export function GraphStudioStage({
               </button>
             )}
           </div>
-          <div className="h-[40px] shrink-0 border-t border-[#E8EAEE] bg-[#FFFFFF] px-4 flex items-center justify-between text-[11px] font-mono text-[#8A919E] tabular-nums">
+          <div className="h-[40px] shrink-0 border-t border-[#E8EAEE] bg-[#FFFFFF] px-4 flex items-center justify-between text-[11px] text-[#8A919E] tabular-nums">
             <span>{isEn ? '0 entities · 0 relations' : '0 个实体 · 0 条关系'}</span>
           </div>
         </>
@@ -1338,7 +1342,7 @@ export function GraphStudioStage({
         {/* Clean 48px Top Bar (zero wrapping at 1024px & 1440px) */}
         <header className="h-[48px] shrink-0 border-b border-[#E8EAEE] bg-[#FFFFFF] px-4 flex items-center justify-between gap-2 flex-nowrap overflow-hidden">
           <div className="flex items-center gap-1.5 min-w-0 flex-nowrap">
-            {/* Core Skeleton vs Full Graph Segmented Pill */}
+            {/* Core Skeleton vs Full Graph Segmented Toggle */}
             <div
               role="group"
               aria-label={isEn ? 'Graph scope mode' : '图谱视图范围'}
@@ -1353,9 +1357,9 @@ export function GraphStudioStage({
                   setFocusNodeId(null);
                   handleResetView();
                 }}
-                className={`h-[24px] px-2 rounded-[4px] text-[11.5px] font-mono tabular-nums cursor-pointer transition-colors whitespace-nowrap ${
+                className={`h-[24px] px-2 rounded-[4px] text-[11.5px] tabular-nums cursor-pointer transition-colors whitespace-nowrap ${
                   scopeMode === 'core'
-                    ? 'bg-[#111318] text-[#FFFFFF] font-semibold'
+                    ? 'bg-[#EEF3FE] text-[#1A4BE0] font-semibold'
                     : 'text-[#5A606D] hover:text-[#111318] font-medium'
                 }`}
               >
@@ -1372,9 +1376,9 @@ export function GraphStudioStage({
                   setFocusNodeId(null);
                   handleResetView();
                 }}
-                className={`h-[24px] px-2 rounded-[4px] text-[11.5px] font-mono tabular-nums cursor-pointer transition-colors whitespace-nowrap ${
+                className={`h-[24px] px-2 rounded-[4px] text-[11.5px] tabular-nums cursor-pointer transition-colors whitespace-nowrap ${
                   scopeMode === 'full'
-                    ? 'bg-[#111318] text-[#FFFFFF] font-semibold'
+                    ? 'bg-[#EEF3FE] text-[#1A4BE0] font-semibold'
                     : 'text-[#5A606D] hover:text-[#111318] font-medium'
                 }`}
               >
@@ -1384,10 +1388,10 @@ export function GraphStudioStage({
               </button>
             </div>
 
-            {/* Filter by Source Paper */}
+            {/* Filter by Source */}
             <select
               data-testid="graph-source-filter"
-              aria-label={isEn ? 'Filter graph by source' : '按论文来源筛选图谱'}
+              aria-label={isEn ? 'Filter graph by source' : '按资料来源筛选图谱'}
               value={sourceFilterId ?? ''}
               onChange={(e) => {
                 setSourceFilterId(e.target.value || null);
@@ -1395,7 +1399,7 @@ export function GraphStudioStage({
               }}
               className="h-[28px] w-[90px] xl:w-[134px] shrink min-w-0 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2 text-[12px] text-[#111318] truncate"
             >
-              <option value="">{isEn ? 'All Papers' : '全部论文'}</option>
+              <option value="">{isEn ? 'All Sources' : '全部资料'}</option>
               {sources.map((s) => (
                 <option key={s.id} value={s.id}>
                   {formatShortSourceNameForLocale(s.id, locale, s.title)}
@@ -1428,13 +1432,13 @@ export function GraphStudioStage({
                 data-testid="graph-hop-focus-banner"
                 className="inline-flex items-center gap-0.5 px-1.5 h-[28px] rounded-[6px] bg-[#F4F5F7] border border-[#E8EAEE] text-[11.5px] text-[#111318] shrink-0 whitespace-nowrap"
               >
-                <Crosshair className="w-3 h-3 shrink-0 text-[#5A606D] mr-0.5" aria-hidden="true" />
+                <Crosshair className="w-3 h-3 shrink-0 text-[#1A4BE0] mr-0.5" aria-hidden="true" />
                 <button
                   type="button"
                   onClick={() => setFocusHops(1)}
-                  className={`px-1.5 py-0.5 rounded-[4px] font-mono tabular-nums cursor-pointer transition-colors ${
+                  className={`px-1.5 py-0.5 rounded-[4px] tabular-nums cursor-pointer transition-colors ${
                     focusHops === 1
-                      ? 'bg-[#111318] text-[#FFFFFF] font-semibold'
+                      ? 'bg-[#EEF3FE] text-[#1A4BE0] font-semibold'
                       : 'text-[#5A606D] hover:text-[#111318] font-medium'
                   }`}
                 >
@@ -1443,9 +1447,9 @@ export function GraphStudioStage({
                 <button
                   type="button"
                   onClick={() => setFocusHops(2)}
-                  className={`px-1.5 py-0.5 rounded-[4px] font-mono tabular-nums cursor-pointer transition-colors ${
+                  className={`px-1.5 py-0.5 rounded-[4px] tabular-nums cursor-pointer transition-colors ${
                     focusHops === 2
-                      ? 'bg-[#111318] text-[#FFFFFF] font-semibold'
+                      ? 'bg-[#EEF3FE] text-[#1A4BE0] font-semibold'
                       : 'text-[#5A606D] hover:text-[#111318] font-medium'
                   }`}
                 >
@@ -1643,7 +1647,7 @@ export function GraphStudioStage({
                             )}
                           </span>
                         </span>
-                        <span className="font-mono text-[10.5px] text-[#5A606D] tabular-nums shrink-0">
+                        <span className="text-[10.5px] text-[#5A606D] tabular-nums shrink-0">
                           {item.node.entityTypeName} · {item.degree}
                         </span>
                       </button>
@@ -1932,7 +1936,7 @@ export function GraphStudioStage({
                       strokeWidth={metric.isHub || isSelected ? 2.2 : 1.5}
                     />
 
-                    {/* Hub cross-paper count badge inside circle when >= 2 papers */}
+                    {/* Hub cross-source count badge inside circle when >= 2 sources */}
                     {metric.crossSourceCount >= 2 && (
                       <text
                         x={rx}
@@ -1941,7 +1945,7 @@ export function GraphStudioStage({
                         dominantBaseline="central"
                         fontSize={10}
                         fontWeight={600}
-                        fontFamily="var(--font-mono)"
+                        fontFamily="var(--font-sans, sans-serif)"
                         fill={isSelected ? '#FFFFFF' : style.text}
                       >
                         {metric.crossSourceCount}
@@ -2051,9 +2055,9 @@ export function GraphStudioStage({
                     icon: GitBranch,
                   },
                   evidence: {
-                    title: isEn ? 'Original Evidence' : '原始证据切片',
+                    title: isEn ? 'Original Evidence' : '原始摘录',
                     summary: isEn
-                      ? `${evidenceSlices.length} slices`
+                      ? `${evidenceSlices.length} excerpts`
                       : `${evidenceSlices.length} 条`,
                     icon: FileText,
                   },
@@ -2123,7 +2127,7 @@ export function GraphStudioStage({
 
                               <span className="flex items-center gap-1 shrink-0">
                                 <span
-                                  className={`font-mono text-[11px] tabular-nums truncate max-w-[120px] ${
+                                  className={`text-[11px] tabular-nums truncate max-w-[120px] ${
                                     isFocused && facetId === 'overview'
                                       ? 'font-semibold text-[#1A4BE0]'
                                       : 'text-[#5A606D]'
@@ -2209,10 +2213,10 @@ export function GraphStudioStage({
                                           >
                                             {natureLabel}
                                           </span>
-                                          <span className="font-mono text-[#5A606D] tabular-nums">
+                                          <span className="text-[#5A606D] tabular-nums">
                                             {isEn
-                                              ? `${highlightEdgeForBanner.sourceIds.length} papers · ${highlightEdgeForBanner.sliceIds.length} slices`
-                                              : `${highlightEdgeForBanner.sourceIds.length} 篇 · ${highlightEdgeForBanner.sliceIds.length} 切片`}
+                                              ? `${formatSourceSpanCount(highlightEdgeForBanner.sourceIds.length, true)} · ${highlightEdgeForBanner.sliceIds.length} excerpts`
+                                              : `${formatSourceSpanCount(highlightEdgeForBanner.sourceIds.length, false)} · ${highlightEdgeForBanner.sliceIds.length} 条摘录`}
                                           </span>
                                         </div>
                                         <p className="text-[12px] font-medium text-[#111318] leading-snug">
@@ -2242,12 +2246,12 @@ export function GraphStudioStage({
                                   >
                                     <div className="bg-transparent pr-3 py-2 border-r border-b border-[#F0F2F5] space-y-0.5 min-w-0">
                                       <div className="text-[11px] font-medium text-[#5A606D]">
-                                        {isEn ? 'Cross-Paper' : '跨篇提及'}
+                                        {isEn ? 'Cross-Source' : '跨篇提及'}
                                       </div>
-                                      <div className="text-[12.5px] font-semibold text-[#111318] font-mono tabular-nums truncate">
+                                      <div className="text-[12.5px] font-semibold text-[#111318] tabular-nums truncate">
                                         {isEn
-                                          ? `${crossPaperCount} papers · ${nodeSlices.length} slices`
-                                          : `${crossPaperCount} 篇 · ${nodeSlices.length} 切片`}
+                                          ? `${formatSourceSpanCount(crossPaperCount, true)} · ${nodeSlices.length} excerpts`
+                                          : `${formatSourceSpanCount(crossPaperCount, false)} · ${nodeSlices.length} 条摘录`}
                                       </div>
                                     </div>
 
@@ -2255,7 +2259,7 @@ export function GraphStudioStage({
                                       <div className="text-[11px] font-medium text-[#5A606D]">
                                         {isEn ? 'Relations' : '图谱关系'}
                                       </div>
-                                      <div className="text-[12.5px] font-semibold text-[#111318] font-mono tabular-nums truncate">
+                                      <div className="text-[12.5px] font-semibold text-[#111318] tabular-nums truncate">
                                         {isEn
                                           ? `${connectedEdges.length} rels${tensionCount > 0 ? ` · ${tensionCount} tensions` : ''}`
                                           : `${connectedEdges.length} 条${tensionCount > 0 ? ` · ${tensionCount} 张力` : ''}`}
@@ -2310,7 +2314,7 @@ export function GraphStudioStage({
                                         className={`h-[26px] px-2 rounded-[6px] border text-[11.5px] inline-flex items-center gap-1 cursor-pointer transition-colors ${
                                           focusNodeId === focalNode.id &&
                                           focusHops === 1
-                                            ? 'bg-[#111318] border-[#111318] text-[#FFFFFF] font-semibold'
+                                            ? 'bg-[#EEF3FE] border-[#D8E5FD] text-[#1A4BE0] font-semibold'
                                             : 'bg-[#FFFFFF] border-[#E8EAEE] text-[#5A606D] hover:text-[#111318] hover:bg-[#F4F5F7] font-medium'
                                         }`}
                                       >
@@ -2335,7 +2339,7 @@ export function GraphStudioStage({
                                         className={`h-[26px] px-2 rounded-[6px] border text-[11.5px] inline-flex items-center gap-1 cursor-pointer transition-colors ${
                                           focusNodeId === focalNode.id &&
                                           focusHops === 2
-                                            ? 'bg-[#111318] border-[#111318] text-[#FFFFFF] font-semibold'
+                                            ? 'bg-[#EEF3FE] border-[#D8E5FD] text-[#1A4BE0] font-semibold'
                                             : 'bg-[#FFFFFF] border-[#E8EAEE] text-[#5A606D] hover:text-[#111318] hover:bg-[#F4F5F7] font-medium'
                                         }`}
                                       >
@@ -2461,8 +2465,8 @@ export function GraphStudioStage({
                                   {evidenceSlices.length === 0 ? (
                                     <p className="text-[12.5px] text-[#5A606D]">
                                       {isEn
-                                        ? 'No linked slices.'
-                                        : '暂无关联证据切片。'}
+                                        ? 'No linked excerpts.'
+                                        : '暂无关联摘录。'}
                                     </p>
                                   ) : (
                                     evidenceSlices.map(renderCompactSliceCard)
@@ -2480,8 +2484,8 @@ export function GraphStudioStage({
                 <div className="rounded-[8px] border border-[#E8EAEE] bg-[#FFFFFF] p-4">
                   <p className="text-[13px] text-[#5A606D]">
                     {isEn
-                      ? 'Select a node or edge on the graph to inspect cross-paper evidence.'
-                      : '点击图谱中的实体节点或关系连线，查看跨文献证据与原文切片。'}
+                      ? 'Select a node or edge on the graph to inspect cross-source evidence.'
+                      : '点击图谱中的实体节点或关系连线，查看跨资料证据与原文摘录。'}
                   </p>
                 </div>
               )}
@@ -2498,18 +2502,18 @@ export function GraphStudioStage({
             type="button"
             onClick={() => handleZoomBy(-0.2)}
             aria-label={isEn ? 'Zoom out' : '缩小画布'}
-            className="h-full w-[28px] inline-flex items-center justify-center font-mono text-[14px] text-[#5A606D] hover:text-[#111318] hover:bg-[#F4F5F7] cursor-pointer transition-colors"
+            className="h-full w-[28px] inline-flex items-center justify-center text-[14px] text-[#5A606D] hover:text-[#111318] hover:bg-[#F4F5F7] cursor-pointer transition-colors"
           >
             −
           </button>
-          <span className="font-mono text-[11px] font-medium text-[#111318] px-1.5 min-w-[44px] text-center tabular-nums">
+          <span className="text-[11px] font-medium text-[#111318] px-1.5 min-w-[44px] text-center tabular-nums">
             {Math.round(zoom * 100)}%
           </span>
           <button
             type="button"
             onClick={() => handleZoomBy(0.2)}
             aria-label={isEn ? 'Zoom in' : '放大画布'}
-            className="h-full w-[28px] inline-flex items-center justify-center font-mono text-[14px] text-[#5A606D] hover:text-[#111318] hover:bg-[#F4F5F7] cursor-pointer transition-colors"
+            className="h-full w-[28px] inline-flex items-center justify-center text-[14px] text-[#5A606D] hover:text-[#111318] hover:bg-[#F4F5F7] cursor-pointer transition-colors"
           >
             +
           </button>
@@ -2619,10 +2623,10 @@ export function GraphStudioStage({
             </button>
           </div>
 
-          <span className="hidden sm:inline font-mono text-[11px] text-[#8A919E] tabular-nums whitespace-nowrap">
+          <span className="hidden sm:inline text-[11px] text-[#8A919E] tabular-nums whitespace-nowrap">
             {isEn
               ? `${visibleNodes.length} entities · ${visibleEdges.length} relations`
-              : `${visibleNodes.length} 实体 · ${visibleEdges.length} 关系`}
+              : `${visibleNodes.length} 个实体 · ${visibleEdges.length} 条关系`}
           </span>
         </div>
       </>

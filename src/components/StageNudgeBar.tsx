@@ -24,7 +24,7 @@ export function StageNudgeBar({
       ? 'bg-[#FAFAFB] border-[#E8EAEE] border-l-2 border-l-[#C27803]'
       : nudge.tone === 'settled'
       ? 'bg-[#FAFAFB] border-[#E8EAEE] border-l-2 border-l-[#16A34A]'
-      : 'bg-[#FAFAFB] border-[#E8EAEE] border-l-2 border-l-[#111318]';
+      : 'bg-[#FAFAFB] border-[#E8EAEE] border-l-2 border-l-[#1A4BE0]';
 
   const iconTone =
     nudge.tone === 'attention'
@@ -52,7 +52,7 @@ export function StageNudgeBar({
           <button
             type="button"
             onClick={() => onTriggerAction(nudge.primaryAction!)}
-            className="min-h-[28px] px-3 rounded-[6px] bg-[#111318] text-[#FFFFFF] hover:bg-[#232730] text-[11.5px] font-medium whitespace-nowrap transition-colors cursor-pointer"
+            className="min-h-[28px] px-3 rounded-[6px] border border-[#D8E5FD] bg-[#EEF3FE] text-[#1A4BE0] hover:bg-[#D8E5FD] text-[11.5px] font-semibold whitespace-nowrap transition-colors cursor-pointer"
           >
             {nudge.primaryAction.label}
           </button>

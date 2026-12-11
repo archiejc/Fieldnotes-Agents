@@ -722,7 +722,8 @@ describe('Suite 2 — TopNav.tsx Project Capsule & Zero Settings Gear Invariant'
     assert.match(htmlMulti, /FieldNotes/);
     assert.match(htmlMulti, /data-testid="project-switcher-trigger"/);
     assert.match(htmlMulti, /data-testid="project-switcher-menu"/);
-    assert.match(htmlMulti, /案例 #04 · 东巷夜间出行与照明审计/);
+    assert.match(htmlMulti, /东巷夜间出行与照明审计/);
+    assert.doesNotMatch(htmlMulti, /案例\s*#04/);
     assert.match(htmlMulti, /Metro Exit Wayfinding Study/);
     assert.match(htmlMulti, /data-testid="new-project-input"/);
     assert.match(htmlMulti, /data-testid="project-export-btn"/);
@@ -1138,8 +1139,8 @@ describe('Suite 6 — OntologyStage.tsx Cold-Start Card & Dynamic Lenses (F19)',
       }),
     );
 
-    assert.match(html, /已就绪 8 \/ 10 条聚焦切片/);
-    assert.match(html, /从聚焦切片归纳研究透镜/);
+    assert.match(html, /已就绪 8 \/ 10 条聚焦摘录/);
+    assert.match(html, /从聚焦摘录归纳研究透镜/);
     assert.equal(
       /<button[^>]*data-testid="induce-lenses-btn"[^>]*\sdisabled(?:=""|\s|>)/.test(
         html,
@@ -1171,7 +1172,7 @@ describe('Suite 6 — OntologyStage.tsx Cold-Start Card & Dynamic Lenses (F19)',
       }),
     );
 
-    assert.match(html, /当前 0 条聚焦切片/);
+    assert.match(html, /当前 0 条聚焦摘录/);
     assert.equal(
       /<button[^>]*data-testid="induce-lenses-btn"[^>]*\sdisabled(?:=""|\s|>)/.test(
         html,
@@ -3197,15 +3198,16 @@ describe('Suite 16 — Bilingual (zh / en) Switcher & Stage 01 线索整理 Loca
     assert.match(enNavHtml, /Ontology/);
     assert.match(enNavHtml, /Knowledge Graph/);
     assert.match(enNavHtml, /Synthesis/);
-    assert.match(enNavHtml, /Add Source/);
+    assert.match(enNavHtml, /Add source/);
     assert.match(enNavHtml, /data-testid="topnav-settings-btn"/);
     assert.match(enNavHtml, /data-testid="topnav-settings-status-dot"/);
     assert.match(enNavHtml, /AI Engine Settings ·/);
     assert.equal(enNavHtml.includes('topnav-plugin-connect-btn'), false);
     assert.match(
       enNavHtml,
-      /Case #04 · East Alley Nighttime Mobility &amp; Lighting Audit/,
+      /East Alley Nighttime Mobility &amp; Lighting Audit/,
     );
+    assert.doesNotMatch(enNavHtml, /Case\s*#04/);
 
     const enSourcesHtml = renderToStaticMarkup(
       React.createElement(
@@ -3409,7 +3411,11 @@ describe('Suite 16 — Bilingual (zh / en) Switcher & Stage 01 线索整理 Loca
     assert.match(zhHtml, /已就绪 · 开箱即用/);
     assert.match(zhHtml, /gemini-3\.1-flash-lite/);
     assert.match(zhHtml, /gemini-4-hydrogen/);
-    assert.match(zhHtml, /01–03 全阶段自动识别/);
+    assert.match(zhHtml, /多模态摘录提取/);
+    assert.doesNotMatch(
+      zhHtml,
+      /multimodal-slicer|ontology-architect|127\.0\.0\.1:8080/,
+    );
     assert.equal(/type="password"/.test(zhHtml), false);
 
     // Direct API tab under AI Studio Gemini also hides password input

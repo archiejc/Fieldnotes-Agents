@@ -4,7 +4,6 @@ import {
   BookOpen,
   Check,
   Copy,
-  Download,
   ExternalLink,
   FileText,
   FolderSync,
@@ -20,7 +19,6 @@ import {
   type GeneratedArtifact,
   type ProjectSource,
 } from '../domain/data';
-import { downloadArtifactMarkdown } from '../api/client';
 import {
   extractSliceCitationIds,
   getAvailableArtifactVersions,
@@ -34,7 +32,11 @@ import {
   resolveCanonicalEdgeNature,
 } from '../domain/graphLayout';
 import type { DerivedKnowledgeGraph } from '../domain/workspace';
-import { useLocale } from '../domain/i18n';
+import {
+  formatExcerptChipLabel,
+  formatSourceSpanCount,
+  useLocale,
+} from '../domain/i18n';
 import {
   AcademicProse,
   InlineAcademicText,
@@ -271,23 +273,6 @@ export function SynthesisReportWorkbench({
     }
   };
 
-  const handleExportReport = () => {
-    if (!activeArtifact) return;
-    const baseTitle = exportTitle || activeArtifact.title || 'fieldnotes-synthesis';
-    const slug = baseTitle
-      .toLowerCase()
-      .replace(/[^a-z0-9\u4e00-\u9fa5]+/gi, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 48);
-    const filename = `${slug || 'fieldnotes-synthesis'}-v${activeArtifact.versionNo ?? 1}.md`;
-    void downloadArtifactMarkdown(
-      projectId ?? '',
-      activeArtifact.id,
-      resolvedExportMarkdown,
-      filename,
-    );
-  };
-
   const activeOutlineItem = useMemo(
     () =>
       activeSectionId
@@ -337,7 +322,7 @@ export function SynthesisReportWorkbench({
         data-testid="synthesis-report-empty"
         className="flex-1 lg:h-full lg:min-h-0 fn-paper-card rounded-none bg-[#FFFFFF] border-0 shadow-none p-10 flex flex-col items-center justify-center text-center space-y-4"
       >
-        <div className="w-10 h-10 mx-auto rounded-[8px] bg-[#F4F5F7] border border-[#E8EAEE] text-[#111318] inline-flex items-center justify-center">
+        <div className="w-10 h-10 mx-auto rounded-[8px] bg-[#EEF3FE] border border-[#D8E5FD] text-[#1A4BE0] inline-flex items-center justify-center">
           <BookOpen className="w-5 h-5" aria-hidden="true" />
         </div>
         <div className="space-y-1.5 max-w-[46ch] mx-auto">
@@ -346,8 +331,8 @@ export function SynthesisReportWorkbench({
           </h2>
           <p className="text-[14px] text-[#5A606D] leading-relaxed">
             {isEn
-              ? 'Generate a traceable cross-paper synthesis report grounded in your knowledge graph entities, tensions, and [SLC-*] evidence slices.'
-              : '基于当前知识图谱的跨文献实体、张力假设与 [SLC-*] 证据切片，生成可逐句溯源的学术综合研究报告。'}
+              ? 'Generate a traceable cross-paper synthesis report grounded in your knowledge graph entities, tensions, and research excerpts.'
+              : '基于当前知识图谱的跨文献实体、张力假设与研究摘录，生成可逐句溯源的学术综合研究报告。'}
           </p>
         </div>
         {onGenerateReport && (
@@ -355,7 +340,7 @@ export function SynthesisReportWorkbench({
             type="button"
             data-testid="report-generate-btn"
             onClick={onGenerateReport}
-            className="h-[36px] px-4 rounded-[6px] bg-[#111318] hover:bg-[#232730] text-[#FFFFFF] text-[13.5px] font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors"
+            className="h-[36px] px-4 rounded-[6px] border border-[#D8E5FD] bg-[#EEF3FE] hover:bg-[#D8E5FD] text-[#1A4BE0] text-[13.5px] font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors"
           >
             <Sparkles className="w-4 h-4" aria-hidden="true" />
             <span>{isEn ? 'Generate Synthesis Report' : '生成综合研究报告'}</span>
@@ -407,7 +392,7 @@ export function SynthesisReportWorkbench({
             <span className="text-[14px] font-semibold tracking-[-0.01em] text-[#111318]">
               {isEn ? 'Synthesis' : '综合成果'}
             </span>
-            <span className="font-mono text-[11px] text-[#8A919E] tabular-nums">
+            <span className="text-[11px] text-[#8A919E] tabular-nums">
               {versions.length} {isEn ? 'ver' : '版'}
             </span>
           </div>
@@ -431,9 +416,9 @@ export function SynthesisReportWorkbench({
                     setSelectedVersionKey(vKey);
                     setActiveSectionId(null);
                   }}
-                  className={`h-[26px] px-2.5 rounded-[6px] border font-mono text-[11.5px] cursor-pointer transition-colors ${
+                  className={`h-[26px] px-2.5 rounded-[6px] border text-[11.5px] tabular-nums cursor-pointer transition-colors ${
                     isSelected
-                      ? 'bg-[#111318] border-[#111318] text-[#FFFFFF] font-semibold'
+                      ? 'bg-[#EEF3FE] border-[#D8E5FD] text-[#1A4BE0] font-semibold'
                       : 'bg-[#F4F5F7] border-[#E8EAEE] text-[#5A606D] hover:text-[#111318] hover:bg-[#EFEFF2] font-medium'
                   }`}
                 >
@@ -445,7 +430,7 @@ export function SynthesisReportWorkbench({
 
           <div className="pt-1 flex items-center justify-between text-[12px] font-semibold text-[#5A606D]">
             <span>{isEn ? 'Chapter Outline' : '章节大纲'}</span>
-            <span className="font-mono text-[#8A919E] tabular-nums">{outline.length}</span>
+            <span className="text-[#8A919E] tabular-nums">{outline.length}</span>
           </div>
         </div>
 
@@ -474,11 +459,15 @@ export function SynthesisReportWorkbench({
                         item.level === 3 ? 'pl-5' : ''
                       } ${
                         isActive
-                          ? 'bg-[#EFEFF2] text-[#111318] font-semibold'
+                          ? 'bg-[#EEF3FE] text-[#1A4BE0] font-semibold'
                           : 'text-[#5A606D] hover:bg-[#F4F5F7] hover:text-[#111318] font-normal'
                       }`}
                     >
-                      <span className="font-mono text-[11px] text-[#8A919E] shrink-0 tabular-nums">
+                      <span
+                        className={`text-[11px] shrink-0 tabular-nums ${
+                          isActive ? 'text-[#1A4BE0] font-semibold' : 'text-[#8A919E]'
+                        }`}
+                      >
                         {String(idx + 1).padStart(2, '0')}
                       </span>
                       <span className="min-w-0 line-clamp-2">{cleanTitle}</span>
@@ -497,16 +486,16 @@ export function SynthesisReportWorkbench({
         >
           <div className="flex items-center justify-between gap-2">
             <span className="shrink-0">{isEn ? 'Grounding' : '溯源覆盖'}</span>
-            <span className="font-mono text-[11.5px] font-medium text-[#111318] tabular-nums truncate">
+            <span className="text-[11.5px] font-medium text-[#111318] tabular-nums truncate">
               {isEn
-                ? `${activeArtifact.groundedNodeCount} entities · ${activeArtifact.groundedEdgeCount} links · ${sources.length}p`
-                : `${activeArtifact.groundedNodeCount} 实体 · ${activeArtifact.groundedEdgeCount} 关系 · ${sources.length} 篇`}
+                ? `${activeArtifact.groundedNodeCount} entities · ${activeArtifact.groundedEdgeCount} links · ${formatSourceSpanCount(sources.length, true)}`
+                : `${activeArtifact.groundedNodeCount} 实体 · ${activeArtifact.groundedEdgeCount} 关系 · ${formatSourceSpanCount(sources.length, false)}`}
             </span>
           </div>
         </div>
       </aside>
 
-      {/* Main Widescreen Reading Card (Seamless #FFFFFF Sheet & Biro Prose, Inline Provenance, Refinement & Export) */}
+      {/* Main Widescreen Reading Card (Seamless #FFFFFF Sheet & Biro Prose, Inline Provenance & Refinement) */}
       <section
         aria-label={isEn ? 'Synthesis report reader' : '综合成果报告阅读区'}
         data-testid="synthesis-reading-card"
@@ -526,7 +515,7 @@ export function SynthesisReportWorkbench({
                 onClick={() => setGraphPreviewOpen((v) => !v)}
                 className={`h-[30px] px-2 xl:px-2.5 rounded-[6px] border text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors shrink-0 ${
                   graphPreviewOpen
-                    ? 'bg-[#111318] border-[#111318] text-[#FFFFFF]'
+                    ? 'bg-[#EEF3FE] border-[#D8E5FD] text-[#1A4BE0] font-semibold'
                     : 'bg-[#F4F5F7] border-[#E8EAEE] text-[#5A606D] hover:text-[#111318] hover:bg-[#EFEFF2]'
                 }`}
               >
@@ -571,16 +560,6 @@ export function SynthesisReportWorkbench({
                   <span className="hidden xl:inline">Drive</span>
                 </button>
               )}
-
-              <button
-                type="button"
-                data-testid="synthesis-export-report-btn"
-                onClick={handleExportReport}
-                className="h-[30px] px-2.5 xl:px-3 rounded-[6px] bg-[#111318] hover:bg-[#232730] text-[#FFFFFF] text-[12px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors shrink-0"
-              >
-                <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>{isEn ? 'Export Report' : '导出报告'}</span>
-              </button>
             </div>
           }
         />
@@ -592,14 +571,14 @@ export function SynthesisReportWorkbench({
           <div className="max-w-[66ch] mx-auto space-y-8">
             {/* Report Title Header */}
             <header className="pb-6 border-b border-[#F0F2F5] space-y-2.5">
-              <div className="flex flex-wrap items-center gap-2 text-[12px] font-mono text-[#5A606D]">
-                <span className="px-2 py-0.5 rounded-[4px] bg-[#F4F5F7] border border-[#E8EAEE] text-[#111318] font-semibold tabular-nums">
+              <div className="flex flex-wrap items-center gap-2 text-[12px] text-[#5A606D]">
+                <span className="px-2 py-0.5 rounded-[4px] bg-[#EEF3FE] border border-[#D8E5FD] text-[#1A4BE0] font-semibold tabular-nums">
                   v{activeArtifact.versionNo ?? 1}
                 </span>
                 <span className="tabular-nums">
                   {isEn
                     ? `Grounded in ${activeArtifact.groundedNodeCount} canonical entities · ${activeArtifact.groundedEdgeCount} relation links · ${sources.length} sources`
-                    : `基于 ${activeArtifact.groundedNodeCount} 个规范实体 · ${activeArtifact.groundedEdgeCount} 条关系溯源 · 覆盖全部 ${sources.length} 篇文献`}
+                    : `基于 ${activeArtifact.groundedNodeCount} 个规范实体 · ${activeArtifact.groundedEdgeCount} 条关系溯源 · 覆盖全部 ${sources.length} 份资料`}
                 </span>
               </div>
               <h1 className="font-serif text-[26px] md:text-[27px] font-semibold tracking-[-0.025em] text-[#111318] leading-[1.28]">
@@ -654,7 +633,7 @@ export function SynthesisReportWorkbench({
                     >
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <h2 className="font-serif text-[19px] font-semibold text-[#111318] leading-[1.38]">
-                          <span className="font-mono text-[13px] font-semibold text-[#1A4BE0] mr-2 tabular-nums">
+                          <span className="text-[13px] font-semibold text-[#1A4BE0] mr-2 tabular-nums">
                             {String(idx + 1).padStart(2, '0')}
                           </span>
                           <InlineAcademicText
@@ -685,7 +664,7 @@ export function SynthesisReportWorkbench({
                       </div>
 
                       {sec.takeaway && (
-                        <blockquote className="font-serif border-l-2 border-[#111318] bg-transparent pl-4 py-1 text-[15.5px] font-normal text-[#232730] leading-[1.72]">
+                        <blockquote className="font-serif border-l-2 border-[#1A4BE0] bg-transparent pl-4 py-1 text-[15.5px] font-normal text-[#232730] leading-[1.72]">
                           <InlineAcademicText
                             text={sec.takeaway}
                             onClickSliceCitation={onInspectSlice}
@@ -757,10 +736,10 @@ export function SynthesisReportWorkbench({
                                 key={sid}
                                 type="button"
                                 onClick={() => onInspectSlice(sid)}
-                                className="h-[26px] px-2 rounded-[4px] border border-[#E8EAEE] bg-[#EEF3FE] hover:bg-[#E2EAFC] text-[#1B3F9E] font-mono text-[11.5px] inline-flex items-center gap-1 cursor-pointer transition-colors"
+                                className="h-[26px] px-2 rounded-[6px] border border-[#D8E5FD] bg-[#EEF3FE] hover:bg-[#D8E5FD]/70 text-[#1A4BE0] text-[11.5px] font-medium tabular-nums inline-flex items-center gap-1 cursor-pointer transition-colors"
                               >
                                 <FileText className="w-3 h-3" aria-hidden="true" />
-                                <span>{sid}</span>
+                                <span>{formatExcerptChipLabel(sid, isEn)}</span>
                                 <ExternalLink className="w-2.5 h-2.5" aria-hidden="true" />
                               </button>
                             ))}
@@ -787,12 +766,12 @@ export function SynthesisReportWorkbench({
           data-testid="synthesis-card-footer"
           className="px-5 py-2.5 border-t border-[#F0F2F5] bg-[#FFFFFF] flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#5A606D] shrink-0"
         >
-          <span className="font-mono tabular-nums">
+          <span className="tabular-nums">
             {isEn
               ? `${outline.length} sections · v${activeArtifact.versionNo ?? 1}`
               : `${outline.length} 个章节 · 第 v${activeArtifact.versionNo ?? 1} 版`}
           </span>
-          <span className="font-mono tabular-nums">
+          <span className="tabular-nums">
             {isEn
               ? `Research synthesis · ${outline.length} sections · Click underlined citations to jump to 03 Graph 1-hop`
               : `研究框架综述 · ${outline.length} 章节 · 点击蓝色下划线溯源直跳 03 图谱 1 跳邻域`}
@@ -928,9 +907,9 @@ export function SynthesisReportWorkbench({
                         key={sid}
                         type="button"
                         onClick={() => onInspectSlice(sid)}
-                        className="px-2 py-0.5 rounded-[4px] border border-[#E8EAEE] bg-[#EEF3FE] text-[#1B3F9E] font-mono text-[11px] hover:bg-[#E2EAFC] cursor-pointer"
+                        className="px-2 py-0.5 rounded-[6px] border border-[#D8E5FD] bg-[#EEF3FE] text-[#1A4BE0] text-[11px] font-medium tabular-nums hover:bg-[#D8E5FD]/70 cursor-pointer transition-colors"
                       >
-                        {sid}
+                        {formatExcerptChipLabel(sid, isEn)}
                       </button>
                     ))}
                   </div>
@@ -948,13 +927,17 @@ export function SynthesisReportWorkbench({
                     onClick={() => setPreviewSelectedNodeId(node.id)}
                     className={`w-full px-2.5 py-1.5 rounded-[6px] flex items-center justify-between gap-2 text-left text-[12.5px] transition-colors cursor-pointer ${
                       selected
-                        ? 'bg-[#EFEFF2] text-[#111318] font-semibold'
+                        ? 'bg-[#EEF3FE] text-[#1A4BE0] font-semibold'
                         : 'hover:bg-[#F4F5F7] text-[#5A606D] hover:text-[#111318]'
                     }`}
                   >
                     <span className="truncate">{node.name}</span>
-                    <span className="font-mono text-[11px] text-[#8A919E] tabular-nums shrink-0">
-                      {node.sourceIds.length}p
+                    <span
+                      className={`text-[11px] tabular-nums shrink-0 ${
+                        selected ? 'text-[#1A4BE0] font-medium' : 'text-[#8A919E]'
+                      }`}
+                    >
+                      {formatSourceSpanCount(node.sourceIds.length, isEn)}
                     </span>
                   </button>
                 );

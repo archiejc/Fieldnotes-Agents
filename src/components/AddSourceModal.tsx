@@ -219,8 +219,8 @@ export function AddSourceModal({
         err instanceof Error
           ? err.message
           : isEn
-            ? 'Failed to upload and slice file.'
-            : '上传并切片解析文件失败。',
+            ? 'Failed to upload and extract file.'
+            : '上传并提取文件失败。',
       );
     } finally {
       setUploading(false);
@@ -245,8 +245,8 @@ export function AddSourceModal({
         err instanceof Error
           ? err.message
           : isEn
-            ? 'Failed to create field note.'
-            : '创建田野笔记失败。',
+            ? 'Failed to save note source.'
+            : '保存研究笔记失败。',
       );
     } finally {
       setSubmittingNote(false);
@@ -264,8 +264,8 @@ export function AddSourceModal({
         err instanceof Error
           ? err.message
           : isEn
-            ? 'Failed to add case preset source.'
-            : '导入预置案例素材失败。',
+            ? 'Failed to add sample source.'
+            : '添加示例资料失败。',
       );
     } finally {
       setAddingPresetId(null);
@@ -281,34 +281,34 @@ export function AddSourceModal({
         onClick={() => {
           if (!isSlicingActive) onClose();
         }}
-        className="fixed inset-0 bg-[#1D2530]/40"
+        className="fixed inset-0 bg-[#111318]/30"
       />
 
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="add-source-modal-title"
-        className="relative z-10 w-full sm:max-w-lg lg-card rounded-t-3xl sm:rounded-[28px] p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-5"
+        className="relative z-10 w-full sm:max-w-lg rounded-[8px] border border-[#E8EAEE] bg-[#FFFFFF] p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-5 shadow-[0_14px_38px_rgba(17,19,24,0.12)]"
       >
         <div className="flex items-center justify-between gap-3">
           <h2
             id="add-source-modal-title"
-            className="text-[20px] font-semibold tracking-[-0.025em] text-[var(--ink)]"
+            className="text-[20px] font-semibold tracking-[-0.025em] text-[#111318]"
           >
-            {isEn ? 'Add Source' : '导入素材'}
+            {isEn ? 'Add source' : '添加资料'}
           </h2>
           <button
             type="button"
             disabled={isSlicingActive}
             onClick={onClose}
-            aria-label={isEn ? 'Close add source dialog' : '关闭导入素材弹窗'}
-            className="h-8 w-8 rounded-full inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] disabled:opacity-40 cursor-pointer transition-colors"
+            aria-label={isEn ? 'Close add source dialog' : '关闭添加资料弹窗'}
+            className="h-8 w-8 rounded-[6px] inline-flex items-center justify-center text-[#5A606D] hover:text-[#111318] hover:bg-[#F4F5F7] disabled:opacity-40 cursor-pointer transition-colors"
           >
             <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 
-        <div className="inline-flex flex-wrap p-1 rounded-full lg-track">
+        <div className="inline-flex flex-wrap gap-1 p-1 rounded-[6px] bg-[#F4F5F7] border border-[#E8EAEE]">
           <button
             type="button"
             data-testid="add-source-tab-upload"
@@ -317,10 +317,10 @@ export function AddSourceModal({
               setTab('upload');
               setError(null);
             }}
-            className={`min-h-[32px] px-4 rounded-full text-[12.5px] transition-all cursor-pointer ${
+            className={`min-h-[30px] px-3.5 rounded-[4px] text-[12.5px] transition-colors cursor-pointer ${
               effectiveTab === 'upload'
-                ? 'lg-pill-active font-semibold'
-                : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
+                ? 'bg-[#EEF3FE] border border-[#D8E5FD] text-[#1A4BE0] font-semibold'
+                : 'border border-transparent text-[#5A606D] hover:text-[#111318] font-medium'
             }`}
           >
             {isEn ? 'Upload File' : '上传文件'}
@@ -334,10 +334,10 @@ export function AddSourceModal({
               setTab('drive');
               setError(null);
             }}
-            className={`min-h-[32px] px-4 rounded-full text-[12.5px] transition-all cursor-pointer ${
+            className={`min-h-[30px] px-3.5 rounded-[4px] text-[12.5px] transition-colors cursor-pointer ${
               effectiveTab === 'drive'
-                ? 'lg-pill-active font-semibold'
-                : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
+                ? 'bg-[#EEF3FE] border border-[#D8E5FD] text-[#1A4BE0] font-semibold'
+                : 'border border-transparent text-[#5A606D] hover:text-[#111318] font-medium'
             }`}
           >
             Google Drive
@@ -351,10 +351,10 @@ export function AddSourceModal({
               setTab('custom');
               setError(null);
             }}
-            className={`min-h-[32px] px-4 rounded-full text-[12.5px] transition-all cursor-pointer ${
+            className={`min-h-[30px] px-3.5 rounded-[4px] text-[12.5px] transition-colors cursor-pointer ${
               effectiveTab === 'custom'
-                ? 'lg-pill-active font-semibold'
-                : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
+                ? 'bg-[#EEF3FE] border border-[#D8E5FD] text-[#1A4BE0] font-semibold'
+                : 'border border-transparent text-[#5A606D] hover:text-[#111318] font-medium'
             }`}
           >
             {isEn ? 'Paste Note' : '粘贴笔记'}
@@ -369,13 +369,13 @@ export function AddSourceModal({
                 setTab('presets');
                 setError(null);
               }}
-              className={`min-h-[32px] px-4 rounded-full text-[12.5px] transition-all cursor-pointer ${
+              className={`min-h-[30px] px-3.5 rounded-[4px] text-[12.5px] transition-colors cursor-pointer ${
                 effectiveTab === 'presets'
-                  ? 'lg-pill-active font-semibold'
-                  : 'text-[var(--ink-muted)] hover:text-[var(--ink)] font-medium'
+                  ? 'bg-[#EEF3FE] border border-[#D8E5FD] text-[#1A4BE0] font-semibold'
+                  : 'border border-transparent text-[#5A606D] hover:text-[#111318] font-medium'
               }`}
             >
-              {isEn ? 'Case Presets' : '案例预置素材'}
+              {isEn ? 'Sample sources' : '示例资料'}
             </button>
           )}
         </div>
@@ -421,10 +421,10 @@ export function AddSourceModal({
                   pickFile(e.dataTransfer.files?.[0]);
                 }
               }}
-              className={`rounded-2xl border-2 border-dashed p-5 text-center transition-all cursor-pointer space-y-2.5 ${
+              className={`rounded-[8px] border-2 border-dashed p-5 text-center transition-colors cursor-pointer space-y-2.5 ${
                 dragOver
-                  ? 'border-[var(--accent)] bg-[var(--accent)]/8'
-                  : 'border-[var(--border)] bg-[var(--surface-solid)]/75 hover:border-[var(--accent)]/45'
+                  ? 'border-[#1A4BE0] bg-[#EEF3FE]'
+                  : 'border-[#E8EAEE] bg-[#FAFAFB] hover:border-[#1A4BE0]/50'
               }`}
             >
               <div className="flex justify-center">
@@ -437,10 +437,10 @@ export function AddSourceModal({
 
               {selectedFile ? (
                 <div className="space-y-0.5">
-                  <p className="text-[13.5px] font-semibold text-[var(--ink)] truncate">
+                  <p className="text-[13.5px] font-semibold text-[#111318] truncate">
                     {selectedFile.name}
                   </p>
-                  <p className="text-[11.5px] font-mono text-[var(--ink-muted)]">
+                  <p className="text-[11.5px] text-[#5A606D] tabular-nums">
                     {inferredModality
                       ? getModalitySingularLabel(inferredModality, locale)
                       : isEn
@@ -451,9 +451,9 @@ export function AddSourceModal({
                 </div>
               ) : (
                 <div className="space-y-1">
-                  <p className="text-[13.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5">
+                  <p className="text-[13.5px] font-medium text-[#111318] inline-flex items-center gap-1.5">
                     <UploadCloud
-                      className="w-4 h-4 text-[var(--accent)]"
+                      className="w-4 h-4 text-[#1A4BE0]"
                       aria-hidden="true"
                     />
                     <span>
@@ -462,7 +462,7 @@ export function AddSourceModal({
                         : '拖拽研究文件到此处，或点击浏览'}
                     </span>
                   </p>
-                  <p className="text-[11.5px] text-[var(--ink-muted)]">
+                  <p className="text-[11.5px] text-[#5A606D]">
                     {isEn
                       ? 'Supports PDF, MP3, WAV, M4A, JPG, PNG, WEBP, MP4, MOV, TXT, MD'
                       : '支持 PDF、MP3、WAV、M4A、JPG、PNG、WEBP、MP4、MOV、TXT、MD'}
@@ -473,23 +473,23 @@ export function AddSourceModal({
 
             <div
               data-testid="local-parser-zero-key-badge"
-              className="rounded-xl border border-[var(--border)] bg-[var(--subtle)]/60 px-3 py-2 flex items-center gap-2 text-[11.5px] text-[var(--ink-secondary)]"
+              className="rounded-[6px] border border-[#E8EAEE] bg-[#FAFAFB] px-3 py-2 flex items-center gap-2 text-[11.5px] text-[#5A606D]"
             >
               <span
                 aria-hidden="true"
-                className="w-1.5 h-1.5 rounded-full bg-[#34C759] shrink-0"
+                className="w-1.5 h-1.5 rounded-full bg-[#16A34A] shrink-0"
               />
               <span>
                 {isEn
                   ? 'Local parsing · Zero paid API keys required (PP-StructureV3 Docker or built-in local layout parser)'
-                  : '本地解析 · 无需付费 API Key（PP-StructureV3 Docker 或内置本地版面解析器）'}
+                  : '本地解析 · 无需付费 API Key（内置本地版面与多模态解析）'}
               </span>
             </div>
 
             <div>
               <label
                 htmlFor="upload-src-title"
-                className="block text-[11.5px] font-medium text-[var(--ink-muted)] mb-1"
+                className="block text-[11.5px] font-medium text-[#5A606D] mb-1"
               >
                 {isEn ? 'Custom Title (Optional)' : '自定义标题（可选）'}
               </label>
@@ -505,7 +505,7 @@ export function AddSourceModal({
                     ? 'e.g. East Alley Junction Box Night Patrol Audio'
                     : '例如：东巷配电箱夜间巡检录音')
                 }
-                className="w-full h-10 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-3 text-[13.5px] text-[var(--ink)]"
+                className="w-full h-10 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-3 text-[13.5px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
               />
             </div>
 
@@ -514,9 +514,9 @@ export function AddSourceModal({
                 role="status"
                 aria-live="polite"
                 data-testid="stage01-slicing-progress"
-                className="rounded-2xl border border-[var(--accent)]/25 bg-[var(--accent)]/8 p-3.5 space-y-1"
+                className="rounded-[8px] border border-[#D8E5FD] bg-[#EEF3FE] p-3.5 space-y-1"
               >
-                <div className="flex items-center gap-2 text-[12.5px] font-semibold text-[var(--accent)]">
+                <div className="flex items-center gap-2 text-[12.5px] font-semibold text-[#1A4BE0]">
                   <Loader2
                     className="w-4 h-4 animate-spin shrink-0"
                     aria-hidden="true"
@@ -524,13 +524,13 @@ export function AddSourceModal({
                   <span>
                     {isEn
                       ? 'Stage 01 · Extracting anchors, themes, and evidence boundaries…'
-                      : '阶段 01 · 正在解析锚点、主题聚类与证据边界…'}
+                      : '阶段 01 · 正在提取锚点、主题聚类与证据边界…'}
                   </span>
                 </div>
-                <p className="text-[11.5px] text-[var(--ink-muted)] pl-6">
+                <p className="text-[11.5px] text-[#5A606D] pl-6">
                   {isEn
-                    ? 'Curate first, structure second: only Stage 01 slices are extracted now; Ontology and Graph await your review.'
-                    : '先整理后建构：当前仅抽取阶段 01 切片，本体框架与知识图谱将等待你审阅后生成。'}
+                    ? 'Curate first, structure second: only Stage 01 excerpts are extracted now; Ontology and Graph await your review.'
+                    : '先整理后建构：当前仅提取阶段 01 摘录，本体框架与知识图谱将等待你审阅后生成。'}
                 </p>
               </div>
             )}
@@ -538,7 +538,7 @@ export function AddSourceModal({
             {error && (
               <p
                 role="alert"
-                className="text-[12.5px] text-[#FF3B30] dark:text-[#FF453A]"
+                className="text-[12.5px] text-[#A63446]"
               >
                 {error}
               </p>
@@ -549,7 +549,7 @@ export function AddSourceModal({
                 type="button"
                 disabled={isSlicingActive}
                 onClick={onClose}
-                className="lg-btn min-h-[36px] px-4 rounded-full text-[13px] font-medium text-[var(--ink-muted)] disabled:opacity-40 cursor-pointer"
+                className="min-h-[36px] px-4 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[13px] font-medium text-[#5A606D] hover:text-[#111318] disabled:opacity-45 cursor-pointer transition-colors"
               >
                 {isEn ? 'Cancel' : '取消'}
               </button>
@@ -557,7 +557,7 @@ export function AddSourceModal({
                 type="submit"
                 data-testid="upload-source-submit"
                 disabled={!selectedFile || isSlicingActive}
-                className="min-h-[36px] px-5 rounded-full bg-[var(--accent)] hover:opacity-90 disabled:opacity-40 text-white text-[13px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                className="min-h-[36px] px-5 rounded-[6px] bg-[#1A4BE0] hover:bg-[#153DB8] text-[#FFFFFF] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[13px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
               >
                 {isSlicingActive && (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
@@ -565,11 +565,11 @@ export function AddSourceModal({
                 <span>
                   {isSlicingActive
                     ? isEn
-                      ? 'Slicing…'
-                      : '正在切片…'
+                      ? 'Extracting…'
+                      : '正在提取…'
                     : isEn
-                      ? 'Upload & Slice'
-                      : '上传并切片'}
+                      ? 'Upload & extract'
+                      : '上传并提取'}
                 </span>
               </button>
             </div>
@@ -590,7 +590,7 @@ export function AddSourceModal({
               return (
                 <div
                   key={preset.presetId}
-                  className="rounded-2xl border border-[var(--border)] p-3.5 flex items-start justify-between gap-4 bg-[var(--surface-solid)]/80"
+                  className="rounded-[8px] border border-[#E8EAEE] p-3.5 flex items-start justify-between gap-4 bg-[#FFFFFF]"
                 >
                   <div className="flex items-start gap-3 min-w-0">
                     <ModalityVisualIcon
@@ -599,7 +599,7 @@ export function AddSourceModal({
                       decorative
                     />
                     <div className="space-y-0.5 min-w-0">
-                      <div className="flex items-center gap-1.5 text-[11px] font-mono text-[var(--ink-muted)]">
+                      <div className="flex items-center gap-1.5 text-[11px] text-[#5A606D] tabular-nums">
                         <span>
                           {getModalitySingularLabel(
                             preset.source.modality,
@@ -609,10 +609,10 @@ export function AddSourceModal({
                         <span>·</span>
                         <span className="truncate">{preset.source.filename}</span>
                       </div>
-                      <h3 className="text-[13.5px] font-semibold text-[var(--ink)]">
+                      <h3 className="text-[13.5px] font-semibold text-[#111318]">
                         {preset.source.title}
                       </h3>
-                      <p className="text-[12px] leading-relaxed text-[var(--ink-muted)]">
+                      <p className="text-[12px] leading-relaxed text-[#5A606D]">
                         {preset.source.summary}
                       </p>
                     </div>
@@ -621,10 +621,10 @@ export function AddSourceModal({
                     type="button"
                     disabled={addingPresetId !== null}
                     onClick={() => void handlePresetClick(preset.presetId)}
-                    className={`min-h-[32px] px-3.5 rounded-full text-[12px] font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`min-h-[32px] px-3.5 rounded-[6px] text-[12px] font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                       alreadyAdded
-                        ? 'lg-btn text-[var(--ink-muted)]'
-                        : 'bg-[var(--accent)] hover:opacity-90 text-white'
+                        ? 'border border-[#D8E5FD] bg-[#EEF3FE] text-[#1A4BE0]'
+                        : 'bg-[#1A4BE0] hover:bg-[#153DB8] text-[#FFFFFF] font-semibold disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed'
                     }`}
                   >
                     {isAdding ? (
@@ -633,17 +633,17 @@ export function AddSourceModal({
                           className="w-3.5 h-3.5 animate-spin"
                           aria-hidden="true"
                         />
-                        <span>{isEn ? 'Adding…' : '导入中…'}</span>
+                        <span>{isEn ? 'Adding…' : '添加中…'}</span>
                       </>
                     ) : alreadyAdded ? (
                       <>
                         <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>{isEn ? 'Added' : '已导入'}</span>
+                        <span>{isEn ? 'Added' : '已添加'}</span>
                       </>
                     ) : (
                       <>
                         <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>{isEn ? 'Add' : '导入'}</span>
+                        <span>{isEn ? 'Add' : '添加'}</span>
                       </>
                     )}
                   </button>
@@ -660,9 +660,9 @@ export function AddSourceModal({
               <div className="sm:col-span-2">
                 <label
                   htmlFor="custom-src-title"
-                  className="block text-[11.5px] font-medium text-[var(--ink-muted)] mb-1"
+                  className="block text-[11.5px] font-medium text-[#5A606D] mb-1"
                 >
-                  {isEn ? 'Source Title' : '素材标题'}
+                  {isEn ? 'Source Title' : '资料标题'}
                 </label>
                 <input
                   id="custom-src-title"
@@ -677,15 +677,15 @@ export function AddSourceModal({
                     setTitle(e.target.value);
                     if (error) setError(null);
                   }}
-                  className="w-full h-10 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-3 text-[13.5px] text-[var(--ink)]"
+                  className="w-full h-10 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-3 text-[13.5px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
                 />
               </div>
               <div>
                 <label
                   htmlFor="custom-src-mod"
-                  className="block text-[11.5px] font-medium text-[var(--ink-muted)] mb-1"
+                  className="block text-[11.5px] font-medium text-[#5A606D] mb-1"
                 >
-                  {isEn ? 'Modality' : '模态类型'}
+                  {isEn ? 'Modality' : '资料类型'}
                 </label>
                 <select
                   id="custom-src-mod"
@@ -693,7 +693,7 @@ export function AddSourceModal({
                   onChange={(e) =>
                     setModality(e.target.value as SourceModality)
                   }
-                  className="w-full h-10 rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] px-2.5 text-[13px] text-[var(--ink)]"
+                  className="w-full h-10 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2.5 text-[13px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
                 >
                   <option value="document">
                     {isEn ? 'Document (.pdf / .txt)' : '文档（.pdf / .txt）'}
@@ -714,7 +714,7 @@ export function AddSourceModal({
             <div>
               <label
                 htmlFor="custom-src-body"
-                className="block text-[11.5px] font-medium text-[var(--ink-muted)] mb-1"
+                className="block text-[11.5px] font-medium text-[#5A606D] mb-1"
               >
                 {isEn ? 'Excerpt or Interview Transcript' : '正文摘录或访谈转录'}
               </label>
@@ -731,14 +731,14 @@ export function AddSourceModal({
                   setContent(e.target.value);
                   if (error) setError(null);
                 }}
-                className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface-solid)] p-3 text-[13.5px] text-[var(--ink)] resize-none"
+                className="w-full rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] p-3 text-[13.5px] text-[#111318] resize-none focus:outline-none focus:border-[#1A4BE0]"
               />
             </div>
 
             {error && (
               <p
                 role="alert"
-                className="text-[12.5px] text-[#FF3B30] dark:text-[#FF453A]"
+                className="text-[12.5px] text-[#A63446]"
               >
                 {error}
               </p>
@@ -748,22 +748,22 @@ export function AddSourceModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="lg-btn min-h-[36px] px-4 rounded-full text-[13px] font-medium text-[var(--ink-muted)] cursor-pointer"
+                className="min-h-[36px] px-4 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[13px] font-medium text-[#5A606D] hover:text-[#111318] cursor-pointer transition-colors"
               >
                 {isEn ? 'Cancel' : '取消'}
               </button>
               <button
                 type="submit"
                 disabled={submittingNote}
-                className="min-h-[36px] px-5 rounded-full bg-[var(--accent)] hover:opacity-90 disabled:opacity-45 text-white text-[13px] font-medium whitespace-nowrap cursor-pointer"
+                className="min-h-[36px] px-5 rounded-[6px] bg-[#1A4BE0] hover:bg-[#153DB8] text-[#FFFFFF] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[13px] font-semibold whitespace-nowrap cursor-pointer transition-colors"
               >
                 {submittingNote
                   ? isEn
                     ? 'Saving…'
                     : '保存中…'
                   : isEn
-                    ? 'Add Source'
-                    : '添加素材'}
+                    ? 'Add source'
+                    : '添加资料'}
               </button>
             </div>
           </form>

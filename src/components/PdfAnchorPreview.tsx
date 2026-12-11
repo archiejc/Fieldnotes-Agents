@@ -174,7 +174,7 @@ export const PdfAnchorPreview: React.FC<PdfAnchorPreviewProps> = ({
           <span aria-hidden="true" className="text-[#8A919E]">
             ·
           </span>
-          <span className="font-mono text-[11.5px] text-[#5A606D] tabular-nums shrink-0">
+          <span className="text-[11.5px] text-[#5A606D] tabular-nums shrink-0">
             {isEn ? `Page ${pageNo}` : `第 ${pageNo} 页`}
           </span>
         </div>

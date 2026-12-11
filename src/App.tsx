@@ -650,18 +650,18 @@ export default function App() {
     if (displayState.stage === 'sources') {
       if (locale === 'en') {
         return focusedSliceCount === displayState.slices.length
-          ? `01 Data Curation · ${displayState.slices.length} slices`
-          : `01 Data Curation · ${focusedSliceCount}/${displayState.slices.length} slices`;
+          ? `01 Data Curation · ${displayState.slices.length} excerpts`
+          : `01 Data Curation · ${focusedSliceCount}/${displayState.slices.length} excerpts`;
       }
       return focusedSliceCount === displayState.slices.length
-        ? `01 线索整理 · 共 ${displayState.slices.length} 条切片`
-        : `01 线索整理 · ${focusedSliceCount}/${displayState.slices.length} 条切片`;
+        ? `01 线索整理 · 共 ${displayState.slices.length} 条摘录`
+        : `01 线索整理 · ${focusedSliceCount}/${displayState.slices.length} 条摘录`;
     }
     if (displayState.stage === 'ontology') {
       if (displayState.ontologyColdStart) {
         return locale === 'en'
-          ? `02 Ontology · Cold Start (${focusedSliceCount} slices)`
-          : `02 本体框架 · 冷启动（${focusedSliceCount} 条切片）`;
+          ? `02 Ontology · Cold Start (${focusedSliceCount} excerpts)`
+          : `02 本体框架 · 冷启动（${focusedSliceCount} 条摘录）`;
       }
       const effectiveKey = displayState.activeLensId ?? displayState.activeLens;
       const dynamicMatch = displayState.lenses?.find(
@@ -1399,8 +1399,8 @@ export default function App() {
       stage: 'sources',
       summary:
         locale === 'en'
-          ? `Sliced "${res.source.title}" into ${res.slices.length} slices`
-          : `已将「${res.source.title}」切分为 ${res.slices.length} 条切片`,
+          ? `Extracted "${res.source.title}" into ${res.slices.length} excerpts`
+          : `已从「${res.source.title}」提取 ${res.slices.length} 条摘录`,
     });
   };
 
@@ -1430,8 +1430,8 @@ export default function App() {
         stage: 'sources',
         summary:
           locale === 'en'
-            ? `Re-sliced "${res.source.title}" (${res.slices.length} slices)`
-            : `已重新切分「${res.source.title}」（共 ${res.slices.length} 条切片）`,
+            ? `Re-extracted "${res.source.title}" (${res.slices.length} excerpts)`
+            : `已重新提取「${res.source.title}」（共 ${res.slices.length} 条摘录）`,
       });
     } catch (err) {
       if (isStaleProjectResponse(reqEpoch, reqProjectId)) {
@@ -1499,7 +1499,7 @@ export default function App() {
     if (!title.trim() || !content.trim()) {
       return locale === 'en'
         ? 'Please fill in both the source title and body excerpt.'
-        : '请同时填写素材标题和正文摘录内容。';
+        : '请同时填写资料标题和正文摘录内容。';
     }
 
     if (!backendConnected) {
@@ -1567,8 +1567,8 @@ export default function App() {
         stage: 'sources',
         summary:
           locale === 'en'
-            ? `Added "${res.source.title}" (${res.slices.length} slices)`
-            : `已添加「${res.source.title}」（${res.slices.length} 条切片）`,
+            ? `Added "${res.source.title}" (${res.slices.length} excerpts)`
+            : `已添加「${res.source.title}」（${res.slices.length} 条摘录）`,
       });
       return null;
     } catch (err) {
@@ -1587,7 +1587,7 @@ export default function App() {
         ? err.message
         : locale === 'en'
           ? 'Failed to save note source.'
-          : '保存文本素材失败。';
+          : '保存文本资料失败。';
     }
   };
 
@@ -2271,6 +2271,22 @@ export default function App() {
                     onGotoCurate={() =>
                       setState((prev) => ({ ...prev, stage: 'sources' }))
                     }
+                    onGotoGraph={(focusNodeId) => {
+                      if (focusNodeId) {
+                        setGraphFocusRequest({
+                          seq: Date.now(),
+                          nodeId: focusNodeId,
+                          hops: 1,
+                        });
+                      }
+                      setState((prev) => ({
+                        ...prev,
+                        stage: 'studio',
+                        ...(focusNodeId
+                          ? { selectedGraphItemId: focusNodeId }
+                          : {}),
+                      }));
+                    }}
                   />
                 )}
 
@@ -2334,8 +2350,8 @@ export default function App() {
                     onGenerateReport={() =>
                       handleSendSidekickMessage(
                         locale === 'en'
-                          ? 'Generate a traceable cross-paper synthesis report grounded in the current knowledge graph and [SLC-*] evidence slices.'
-                          : '请基于当前知识图谱与 [SLC-*] 证据切片，生成可逐句溯源的跨文献综合研究报告。',
+                          ? 'Generate a traceable cross-source synthesis report grounded in the current knowledge graph and research excerpts.'
+                          : '请基于当前知识图谱与研究摘录，生成可逐句溯源的跨资料综合研究报告。',
                       )
                     }
                   />
@@ -2488,7 +2504,7 @@ export default function App() {
             }
           }}
         >
-          <div className="w-full max-w-[780px] max-h-[88vh] overflow-y-auto fn-scroll rounded-[10px] border border-[#E8EAEE] bg-[#FFFFFF] shadow-lg">
+          <div className="w-full max-w-[780px] max-h-[88vh] overflow-y-auto fn-scroll rounded-[8px] border border-[#E8EAEE] bg-[#FFFFFF] shadow-[0_14px_38px_rgba(17,19,24,0.12)]">
             <SidekickModelSetupCard
               modelStatus={modelStatus}
               requiredSlot={setupRequiredSlot}

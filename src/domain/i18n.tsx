@@ -92,7 +92,7 @@ export const STAGES_EN: ReadonlyArray<StageMeta> = [
     id: 'sources',
     step: '01',
     label: 'Data Curation',
-    tagline: 'Review multimodal field materials and scope high-signal evidence slices',
+    tagline: 'Review multimodal sources and scope high-signal research excerpts',
   },
   {
     id: 'ontology',
@@ -110,9 +110,84 @@ export const STAGES_EN: ReadonlyArray<StageMeta> = [
     id: 'synthesis',
     step: '04',
     label: 'Synthesis',
-    tagline: 'Author traceable cross-paper synthesis reports and research deliverables',
+    tagline: 'Author traceable cross-source synthesis reports and research deliverables',
   },
 ];
+
+const EDITORIAL_CASE_PREFIX_RE =
+  /^(?:FieldNotes\s*[·:：—–-]\s*)?(?:Case|案例)\s*#\d+\s*(?:[·:：—–-]\s*|\s+)?/i;
+const EDITORIAL_CASE_INLINE_RE =
+  /(?:FieldNotes\s*[·:：—–-]\s*)?(?:\bCase|案例)\s*#\d+\b\s*[·:：—–-]?\s*/gi;
+
+export function formatEditorialProjectTitle(
+  rawTitle: string,
+  isEn = false,
+): string {
+  const cleaned = (rawTitle ?? '')
+    .replace(EDITORIAL_CASE_PREFIX_RE, '')
+    .replace(EDITORIAL_CASE_INLINE_RE, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return cleaned || (isEn ? 'Untitled Research Project' : '未命名研究项目');
+}
+
+export function formatEditorialProjectDescription(
+  rawDesc?: string | null,
+): string {
+  if (!rawDesc) return '';
+  return rawDesc
+    .replace(EDITORIAL_CASE_PREFIX_RE, '')
+    .replace(EDITORIAL_CASE_INLINE_RE, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+export function formatExcerptChipLabel(
+  sliceId: string,
+  isEn = false,
+): string {
+  const trimmed = (sliceId ?? '').trim();
+  const match = /^(?:SLC|SL)[-_]?(.+)$/i.exec(trimmed);
+  const suffix = match?.[1] ? match[1].trim() : trimmed;
+  if (!suffix) {
+    return isEn ? 'Excerpt' : '摘录';
+  }
+  return isEn ? `Excerpt ${suffix}` : `摘录 ${suffix}`;
+}
+
+export function formatSourceSpanCount(count: number, isEn = false): string {
+  if (isEn) {
+    return `${count} ${count === 1 ? 'source' : 'sources'}`;
+  }
+  return `${count} 篇`;
+}
+
+export function sanitizeAgentUiText(text: string, isEn = false): string {
+  let out = text ?? '';
+  if (isEn) {
+    out = out
+      .replace(/\bCase\s*#\d+\b/gi, 'This sample project')
+      .replace(/\[SLC-\*\]\s*evidence slices/gi, 'research excerpts')
+      .replace(/\[SLC-\*\]/gi, 'excerpts')
+      .replace(/\bmultimodal field sources\b/gi, 'multimodal sources')
+      .replace(/\bevidence slices\b/gi, 'research excerpts')
+      .replace(/\bcontradiction slices\b/gi, 'contradiction excerpts')
+      .replace(/\bslices\b/gi, 'excerpts');
+  } else {
+    out = out
+      .replace(/(?:当前案例|案例\s*#\d+|Case\s*#\d+)/gi, '当前示例项目')
+      .replace(/\[SLC-\*\]\s*证据切片/g, '研究摘录')
+      .replace(/\[SLC-\*\]/g, '研究摘录')
+      .replace(/多模态原始素材/g, '多模态研究资料')
+      .replace(/多模态素材/g, '多模态研究资料')
+      .replace(/原始素材/g, '研究资料')
+      .replace(/证据切片/g, '研究摘录')
+      .replace(/聚焦切片/g, '聚焦摘录')
+      .replace(/矛盾切片/g, '冲突摘录')
+      .replace(/切片/g, '摘录');
+  }
+  return out;
+}
 
 export function getStagesForLocale(locale: AppLocale): ReadonlyArray<StageMeta> {
   return locale === 'en' ? STAGES_EN : STAGES;
@@ -193,8 +268,8 @@ export const MODALITY_CURATION_META_EN: Record<SourceModality, ModalityCurationM
     pluralLabel: 'Docs',
     pageTitle: 'Document Sources',
     subPageTitle: 'Documents (PDF · TXT)',
-    slicingStrategy: 'Sliced along clause and paragraph boundaries, preserving page numbers, footnotes, ticket IDs, and speaker anchors',
-    unitNoun: 'text span',
+    slicingStrategy: 'Extracted along clause and paragraph boundaries, preserving page numbers, footnotes, ticket IDs, and speaker anchors',
+    unitNoun: 'text excerpt',
     formatBadge: 'PDF / TXT',
   },
   audio: {
@@ -203,7 +278,7 @@ export const MODALITY_CURATION_META_EN: Record<SourceModality, ModalityCurationM
     pluralLabel: 'Audio',
     pageTitle: 'Audio Sources',
     subPageTitle: 'Audio Recordings (MP3 · WAV)',
-    slicingStrategy: 'Sliced by time windows and acoustic events, preserving timestamps, waveform anchors, and ambient audio notes',
+    slicingStrategy: 'Extracted by time windows and acoustic events, preserving timestamps, waveform anchors, and ambient audio notes',
     unitNoun: 'audio window',
     formatBadge: 'MP3 / WAV',
   },
@@ -213,7 +288,7 @@ export const MODALITY_CURATION_META_EN: Record<SourceModality, ModalityCurationM
     pluralLabel: 'Photos',
     pageTitle: 'Photo Sources',
     subPageTitle: 'Field Photos (JPG · PNG)',
-    slicingStrategy: 'Sliced by spatial bounding regions, preserving box coordinates and visual inspection notes',
+    slicingStrategy: 'Extracted by spatial bounding regions, preserving box coordinates and visual inspection notes',
     unitNoun: 'image region',
     formatBadge: 'JPG / PNG',
   },
@@ -223,7 +298,7 @@ export const MODALITY_CURATION_META_EN: Record<SourceModality, ModalityCurationM
     pluralLabel: 'Video',
     pageTitle: 'Video Sources',
     subPageTitle: 'Field Video (MP4 · MOV)',
-    slicingStrategy: 'Sliced by keyframes and behavioral clips, aligning visual framing, trajectories, and spoken commentary',
+    slicingStrategy: 'Extracted by keyframes and behavioral clips, aligning visual framing, trajectories, and spoken commentary',
     unitNoun: 'video clip',
     formatBadge: 'MP4 / MOV',
   },

@@ -12,7 +12,13 @@ import {
   type StageId,
 } from '../domain/data';
 import { CASE_04_EN_PROJECT_TITLE } from '../domain/case04En';
-import { useLocale } from '../domain/i18n';
+import {
+  formatEditorialProjectDescription,
+  formatEditorialProjectTitle,
+  useLocale,
+} from '../domain/i18n';
+
+export { formatEditorialProjectDescription, formatEditorialProjectTitle };
 
 export type HubSortMode = 'recent' | 'name';
 
@@ -32,11 +38,6 @@ export interface ProjectHubProps {
   onReturnToCover: () => void;
 }
 
-const EDITORIAL_CASE_PREFIX_RE =
-  /^(?:FieldNotes\s*[·:：—–-]\s*)?(?:Case|案例)\s*#\d+\s*(?:[·:：—–-]\s*|\s+)?/i;
-const EDITORIAL_CASE_INLINE_RE =
-  /(?:FieldNotes\s*[·:：—–-]\s*)?(?:\bCase|案例)\s*#\d+\b\s*[·:：—–-]?\s*/gi;
-
 const EN_MONTHS = [
   'Jan',
   'Feb',
@@ -51,29 +52,6 @@ const EN_MONTHS = [
   'Nov',
   'Dec',
 ] as const;
-
-export function formatEditorialProjectTitle(
-  rawTitle: string,
-  isEn = false,
-): string {
-  const cleaned = (rawTitle ?? '')
-    .replace(EDITORIAL_CASE_PREFIX_RE, '')
-    .replace(EDITORIAL_CASE_INLINE_RE, '')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
-  return cleaned || (isEn ? 'Untitled Research Project' : '未命名研究项目');
-}
-
-export function formatEditorialProjectDescription(
-  rawDesc?: string | null,
-): string {
-  if (!rawDesc) return '';
-  return rawDesc
-    .replace(EDITORIAL_CASE_PREFIX_RE, '')
-    .replace(EDITORIAL_CASE_INLINE_RE, '')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
-}
 
 export function formatNaturalProjectDate(
   proj: Pick<
@@ -254,7 +232,7 @@ export function ProjectHub({
     >
       {/* Unified 52px Top Bar matching downstream Workbench TopNav */}
       <header data-testid="project-hub-topbar" className="fn-hub-topbar">
-        <div className="fn-hub-wrap fn-hub-topbar-inner">
+        <div className="fn-hub-topbar-inner">
           <button
             type="button"
             data-testid="hub-brand-cover-btn"
@@ -884,7 +862,7 @@ export function ProjectHub({
                   type="submit"
                   data-testid="hub-create-project-submit"
                   disabled={busy}
-                  className="h-[36px] px-4 rounded-[6px] bg-[#1A4BE0] hover:bg-[#153DB8] text-[#FFFFFF] text-[13px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                  className="h-[36px] px-4 rounded-[6px] bg-[#1A4BE0] hover:bg-[#153DB8] text-[#FFFFFF] text-[13px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed"
                 >
                   <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>
