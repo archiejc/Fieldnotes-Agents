@@ -319,7 +319,10 @@ export function TopNav({
         <div className="w-full px-6 h-[52px] flex flex-nowrap items-center justify-between gap-2 xl:gap-4">
           {/* Left: Wordmark + Return to Hub + Project Switcher */}
           <div ref={menuContainerRef} className="relative flex items-center flex-1 min-w-0">
-            <div className="flex items-center gap-1.5 xl:gap-2 flex-1 min-w-0 overflow-hidden">
+            <div
+              data-testid="topnav-left-overflow-box"
+              className={`flex items-center ${isEn ? 'gap-1 xl:gap-2' : 'gap-1.5 xl:gap-2'} flex-1 min-w-0 overflow-hidden`}
+            >
               <button
                 type="button"
                 data-testid="topnav-brand-cover-btn"
@@ -358,10 +361,10 @@ export function TopNav({
                 }
                 title={isEn ? 'Projects Hub' : '返回项目列表'}
                 onClick={() => onReturnToHub?.()}
-                className="h-[32px] px-2 xl:px-2.5 rounded-[6px] bg-[#FFFFFF] hover:bg-[#F4F5F7] border border-[#E8EAEE] text-[11.5px] xl:text-[12.5px] font-medium text-[#232730] hover:text-[#111318] inline-flex items-center gap-1 xl:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                className={`h-[32px] ${isEn ? 'px-1.5 xl:px-2.5' : 'px-2 xl:px-2.5'} rounded-[6px] bg-[#FFFFFF] hover:bg-[#F4F5F7] border border-[#E8EAEE] text-[11.5px] xl:text-[12.5px] font-medium text-[#232730] hover:text-[#111318] inline-flex items-center gap-1 xl:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors`}
               >
                 <LayoutGrid
-                  className="w-3.5 h-3.5 text-[#1A4BE0] shrink-0"
+                  className={`${isEn ? 'w-3 h-3 xl:w-3.5 xl:h-3.5' : 'w-3.5 h-3.5'} text-[#1A4BE0] shrink-0`}
                   aria-hidden="true"
                 />
                 <span>{isEn ? 'Projects' : '项目列表'}</span>
@@ -379,9 +382,9 @@ export function TopNav({
                 }
                 title={resolvedProjectTitle}
                 onClick={() => setMenuOpen((prev) => !prev)}
-                className={`h-[32px] px-2 xl:px-2.5 rounded-[6px] bg-[#FFFFFF] hover:bg-[#F4F5F7] border border-[#E8EAEE] inline-flex items-center gap-1 xl:gap-1.5 text-[11.5px] xl:text-[12.5px] font-medium text-[#232730] min-w-0 cursor-pointer transition-colors ${
+                className={`h-[32px] px-2 xl:px-2.5 rounded-[6px] bg-[#FFFFFF] hover:bg-[#F4F5F7] border border-[#E8EAEE] inline-flex items-center gap-1 xl:gap-1.5 text-[11.5px] xl:text-[12.5px] font-medium text-[#232730] min-w-0 shrink cursor-pointer transition-colors ${
                   isEn
-                    ? 'sm:min-w-[120px] lg:min-w-[148px] max-w-[148px] sm:max-w-[176px] lg:max-w-[196px] xl:max-w-[228px]'
+                    ? 'max-w-[148px] sm:max-w-[156px] xl:max-w-[228px]'
                     : 'max-w-[132px] sm:max-w-[164px] lg:max-w-[184px] xl:max-w-[200px]'
                 }`}
               >
@@ -389,7 +392,7 @@ export function TopNav({
                   aria-hidden="true"
                   className="w-2 h-2 rounded-full bg-[#1A4BE0] shrink-0"
                 />
-                <span className="truncate">{resolvedProjectTitle}</span>
+                <span className="truncate min-w-0">{resolvedProjectTitle}</span>
                 <ChevronDown
                   className={`w-3.5 h-3.5 text-[#5A606D] shrink-0 transition-transform duration-150 ${
                     menuOpen ? 'rotate-180' : ''
@@ -614,7 +617,11 @@ export function TopNav({
                   title={item.label}
                   onClick={() => onSelectStage(item.id)}
                   onKeyDown={(e) => handleKeyDown(e, idx)}
-                  className={`relative px-1.5 lg:px-2 xl:px-3.5 h-full inline-flex items-center gap-1 xl:gap-1.5 text-[11.5px] lg:text-[12px] xl:text-[13px] whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
+                  className={`relative ${
+                    isEn
+                      ? 'px-1.5 xl:px-3.5 gap-0.5 xl:gap-1.5 text-[11.5px] xl:text-[13px]'
+                      : 'px-1.5 lg:px-2 xl:px-3.5 gap-1 xl:gap-1.5 text-[11.5px] lg:text-[12px] xl:text-[13px]'
+                  } h-full inline-flex items-center whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
                     active
                       ? 'border-[#1A4BE0] text-[#1A4BE0] font-semibold'
                       : 'border-transparent text-[#5A606D] hover:text-[#111318] font-medium'
@@ -646,12 +653,18 @@ export function TopNav({
           </nav>
 
           {/* Right: Single Primary Cobalt CTA + Sidekick Toggle + Identical Trailing Right Anchors */}
-          <div className="flex items-center gap-1 lg:gap-1.5 xl:gap-2 shrink-0">
+          <div
+            className={`flex items-center ${
+              isEn ? 'gap-1 xl:gap-2' : 'gap-1 lg:gap-1.5 xl:gap-2'
+            } shrink-0`}
+          >
             <button
               type="button"
               data-testid="topnav-add-source-btn"
               onClick={onOpenAddSource}
-              className={`h-[32px] px-2.5 xl:px-3 rounded-[6px] text-[11.5px] xl:text-[12px] inline-flex items-center gap-1 xl:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              className={`h-[32px] ${
+                isEn ? 'px-2 xl:px-3' : 'px-2.5 xl:px-3'
+              } rounded-[6px] text-[11.5px] xl:text-[12px] inline-flex items-center gap-1 xl:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                 !isSynthesisStage
                   ? 'bg-[#1A4BE0] hover:bg-[#153DB8] border border-[#1A4BE0] hover:border-[#153DB8] text-[#FFFFFF] font-semibold'
                   : 'bg-[#FFFFFF] hover:bg-[#F4F5F7] border border-[#E8EAEE] text-[#232730] hover:text-[#111318] font-medium'
@@ -667,7 +680,9 @@ export function TopNav({
               aria-label={isEn ? 'Export report' : '导出报告'}
               title={isEn ? 'Export report and backup' : '导出报告与项目备份'}
               onClick={() => void handleExportActiveProject()}
-              className={`h-[32px] px-2.5 xl:px-3 rounded-[6px] text-[11.5px] xl:text-[12px] hidden md:inline-flex items-center gap-1 xl:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              className={`h-[32px] ${
+                isEn ? 'px-2 xl:px-3' : 'px-2.5 xl:px-3'
+              } rounded-[6px] text-[11.5px] xl:text-[12px] hidden md:inline-flex items-center gap-1 xl:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                 isSynthesisStage
                   ? 'bg-[#1A4BE0] hover:bg-[#153DB8] border border-[#1A4BE0] hover:border-[#153DB8] text-[#FFFFFF] font-semibold'
                   : 'bg-[#FFFFFF] hover:bg-[#F4F5F7] border border-[#E8EAEE] text-[#232730] hover:text-[#111318] font-medium'
@@ -708,7 +723,9 @@ export function TopNav({
                       : '展开 Sidekick'
                 }
                 onClick={onToggleSidekickDock}
-                className={`h-[32px] px-2 xl:px-2.5 rounded-[6px] border text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                className={`h-[32px] ${
+                  isEn ? 'px-1.5 xl:px-2.5' : 'px-2 xl:px-2.5'
+                } rounded-[6px] border text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                   sidekickDockOpen
                     ? 'bg-[#EEF3FE] border-[#D8E5FD] text-[#1A4BE0] font-semibold'
                     : 'bg-[#FFFFFF] border-[#E8EAEE] text-[#232730] hover:bg-[#F4F5F7] hover:text-[#111318] font-medium'

@@ -66,7 +66,7 @@ FieldNotes embodies a calm, high-clarity **editorial research studio** aesthetic
 
 ### Cross-View Top Bar Zero-Shift Rail (`52px`, `Δ = 0px`)
 - Full-width `#FFFFFF` bar (`height: 52px`, `border-bottom: 1px solid #E8EAEE`) spanning `100%` viewport width across `ProjectHub` (`/welcome` & `/projects`) and Workbench `TopNav` (`01–04`) with identical `padding: 0 24px` (`px-6`) horizontal gutters.
-- **Left Anchor parity:** Identical `.fn-hub-brand` typography (`FieldNotes`) pinned at identical `x/y` coordinates across all transitions (`/welcome` ↔ `/projects` ↔ `01–04`). In EN `1024px` viewports, `TopNav` uses concise stage nouns (`Curation`, `Ontology`, `Graph`, `Synthesis`) below `xl` so the `project-switcher-trigger` capsule stays readable (`>= 148px`) without wrapping.
+- **Left Anchor parity:** Identical `.fn-hub-brand` typography (`FieldNotes`) pinned at identical `x/y` coordinates across all transitions (`/welcome` ↔ `/projects` ↔ `01–04`). In EN `1024px` viewports, `TopNav` uses concise stage nouns (`Curation`, `Ontology`, `Graph`, `Synthesis`) and tighter `< xl` controls so the `project-switcher-trigger` capsule stays readable (`>= 136px`, `sm:max-w-[156px]`) with zero `overflow-hidden` right-edge clipping, zero overlap, and zero wrapping.
 - **Right Anchor parity:** Identical trailing `.fn-hub-ctrl-btn` pair (`中 / EN` language switch + `⚙` settings gear with `7px` `#16A34A` / `#9AA1AE` readiness dot) pinned cleanly at the far right edge so switching pages produces `0px` top-bar anchor jump.
 - Meanwhile, `ProjectHub` main stage keeps its balanced content width (`max-width: 1120px`, `padding: 0 48px`) unchanged.
 

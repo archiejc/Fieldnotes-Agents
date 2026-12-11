@@ -2481,7 +2481,7 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
   });
 
   describe('Suite H — hq#11 EN 1024px Adaptation, Bilingual v1 Sample Synthesis Report & SidekickModelSetupCard Human Subtitles', () => {
-    it('expands EN project-switcher-trigger width, renders concise <xl EN stage labels, and stacks Stage 02 EN entity filter above Cross-source only', () => {
+    it('keeps EN project-switcher-trigger shrink-safe inside topnav-left-overflow-box, renders concise <xl EN stage labels, and prevents Stage 02 placeholder clipping in both EN and ZH', () => {
       const baseState = createInitialStudioState();
       const enState = localizeStudioStateForLocale(baseState, 'en');
       const enGraph = deriveKnowledgeGraph(enState, true);
@@ -2496,18 +2496,47 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
           modelConfigured: true,
         }),
       );
+      assert.match(
+        enNavHtml,
+        /data-testid="topnav-left-overflow-box"[^>]*\boverflow-hidden\b/,
+      );
       const switcherMatch = enNavHtml.match(
         /<button[^>]*data-testid="project-switcher-trigger"[^>]*>/,
       );
       assert.ok(switcherMatch, 'Expected project-switcher-trigger in TopNav');
-      assert.doesNotMatch(switcherMatch[0]!, /\bmax-w-\[92px\]|\blg:max-w-\[104px\]/);
-      assert.match(switcherMatch[0]!, /\blg:min-w-\[148px\]/);
+      assert.doesNotMatch(
+        switcherMatch[0]!,
+        /\b(?:sm:|md:|lg:|xl:)?min-w-\[|\bmax-w-\[92px\]|\blg:max-w-\[104px\]/,
+      );
+      assert.match(switcherMatch[0]!, /\bmin-w-0\b/);
+      assert.match(switcherMatch[0]!, /\bshrink\b/);
+      assert.match(switcherMatch[0]!, /\bsm:max-w-\[156px\](?=\s|")/);
+      assert.match(switcherMatch[0]!, /\bxl:max-w-\[228px\](?=\s|")/);
       assert.match(enNavHtml, /class="xl:hidden">Curation</);
       assert.match(enNavHtml, /class="hidden xl:inline">Data Curation</);
       assert.match(enNavHtml, /class="xl:hidden">Graph</);
       assert.match(enNavHtml, /class="hidden xl:inline">Knowledge Graph</);
       assert.match(enNavHtml, /class="fn-hub-brand"/);
       assert.match(enNavHtml, /class="fn-hub-ctrl-btn"/);
+
+      const zhNavHtml = renderZh(
+        React.createElement(TopNav, {
+          stage: 'ontology',
+          onSelectStage: noop,
+          onOpenAddSource: noop,
+          activeProjectId: CASE_04_PROJECT_ID,
+          activeProjectTitle: baseState.projectTitle,
+          modelConfigured: true,
+        }),
+      );
+      const zhSwitcherMatch = zhNavHtml.match(
+        /<button[^>]*data-testid="project-switcher-trigger"[^>]*>/,
+      );
+      assert.ok(zhSwitcherMatch, 'Expected project-switcher-trigger in ZH TopNav');
+      assert.match(
+        zhSwitcherMatch[0]!,
+        /max-w-\[132px\] sm:max-w-\[164px\] lg:max-w-\[184px\] xl:max-w-\[200px\]/,
+      );
 
       const enOntoHtml = renderEn(
         React.createElement(OntologyStage, {
@@ -2557,6 +2586,10 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
         }),
       );
       assert.doesNotMatch(zhOntoHtml, /flex-col items-stretch/);
+      assert.match(
+        zhOntoHtml,
+        /class="flex items-center gap-1\.5"[\s\S]*?data-testid="ontology-entity-search"[\s\S]*?placeholder="检索实体或别名…"[\s\S]*?\bpl-7 xl:pl-8 pr-1\.5 xl:pr-2\.5\b[\s\S]*?::-webkit-search-cancel-button\]:hidden/,
+      );
     });
 
     it('localizes both offline and DB-hydrated ART-CASE04-V1 synthesis prose into English with clickable Excerpt citations while preserving ZH and user v2+ reports', () => {

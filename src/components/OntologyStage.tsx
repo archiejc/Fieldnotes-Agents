@@ -731,7 +731,7 @@ export function OntologyStage({
             >
               <div className="relative flex-1 min-w-0">
                 <Search
-                  className="w-3.5 h-3.5 text-[#8A919E] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                  className="w-3.5 h-3.5 text-[#8A919E] absolute left-2 xl:left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
                   aria-hidden="true"
                 />
                 <input
@@ -741,7 +741,9 @@ export function OntologyStage({
                   data-testid="ontology-entity-search"
                   placeholder={isEn ? 'Filter entities…' : '检索实体或别名…'}
                   aria-label={isEn ? 'Search entities' : '搜索实体'}
-                  className={`w-full h-[32px] pl-8 ${entitySearch ? 'pr-6' : 'pr-2.5'} rounded-[6px] bg-[#F4F5F7] border border-[#E8EAEE] text-[12px] text-[#111318] placeholder:text-[#8A919E] focus:border-[#1A4BE0] focus:bg-[#FFFFFF] focus:outline-none transition-colors`}
+                  className={`w-full h-[32px] pl-7 xl:pl-8 ${
+                    entitySearch ? 'pr-6' : 'pr-1.5 xl:pr-2.5'
+                  } [&::-webkit-search-cancel-button]:hidden rounded-[6px] bg-[#F4F5F7] border border-[#E8EAEE] text-[12px] text-[#111318] placeholder:text-[#8A919E] focus:border-[#1A4BE0] focus:bg-[#FFFFFF] focus:outline-none transition-colors`}
                 />
                 {entitySearch && (
                   <button
