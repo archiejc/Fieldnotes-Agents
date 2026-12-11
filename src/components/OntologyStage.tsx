@@ -722,7 +722,13 @@ export function OntologyStage({
 
           {/* Search + Cross-source only Toggle */}
           <div className="space-y-1">
-            <div className="flex items-center gap-1.5">
+            <div
+              className={
+                isEn
+                  ? 'flex flex-col items-stretch gap-1.5'
+                  : 'flex items-center gap-1.5'
+              }
+            >
               <div className="relative flex-1 min-w-0">
                 <Search
                   className="w-3.5 h-3.5 text-[#8A919E] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -735,7 +741,7 @@ export function OntologyStage({
                   data-testid="ontology-entity-search"
                   placeholder={isEn ? 'Filter entities…' : '检索实体或别名…'}
                   aria-label={isEn ? 'Search entities' : '搜索实体'}
-                  className="w-full h-[32px] pl-8 pr-6 rounded-[6px] bg-[#F4F5F7] border border-[#E8EAEE] text-[12px] text-[#111318] placeholder:text-[#8A919E] focus:border-[#1A4BE0] focus:bg-[#FFFFFF] focus:outline-none transition-colors"
+                  className={`w-full h-[32px] pl-8 ${entitySearch ? 'pr-6' : 'pr-2.5'} rounded-[6px] bg-[#F4F5F7] border border-[#E8EAEE] text-[12px] text-[#111318] placeholder:text-[#8A919E] focus:border-[#1A4BE0] focus:bg-[#FFFFFF] focus:outline-none transition-colors`}
                 />
                 {entitySearch && (
                   <button
@@ -772,6 +778,8 @@ export function OntologyStage({
                       : '仅显示出现在两份及以上资料中的跨篇实体'
                 }
                 className={`h-[32px] px-2.5 rounded-[6px] border text-[11.5px] inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
+                  isEn ? 'self-start ' : ''
+                }${
                   allEntitiesCrossSource
                     ? 'bg-[#F4F5F7] border-[#E8EAEE] text-[#8A919E] cursor-not-allowed'
                     : effectiveHideSingleSourceEdge

@@ -379,7 +379,11 @@ export function TopNav({
                 }
                 title={resolvedProjectTitle}
                 onClick={() => setMenuOpen((prev) => !prev)}
-                className="h-[32px] px-2 xl:px-2.5 rounded-[6px] bg-[#FFFFFF] hover:bg-[#F4F5F7] border border-[#E8EAEE] inline-flex items-center gap-1 xl:gap-1.5 text-[11.5px] xl:text-[12.5px] font-medium text-[#232730] max-w-[92px] lg:max-w-[104px] xl:max-w-[200px] min-w-0 cursor-pointer transition-colors"
+                className={`h-[32px] px-2 xl:px-2.5 rounded-[6px] bg-[#FFFFFF] hover:bg-[#F4F5F7] border border-[#E8EAEE] inline-flex items-center gap-1 xl:gap-1.5 text-[11.5px] xl:text-[12.5px] font-medium text-[#232730] min-w-0 cursor-pointer transition-colors ${
+                  isEn
+                    ? 'sm:min-w-[120px] lg:min-w-[148px] max-w-[148px] sm:max-w-[176px] lg:max-w-[196px] xl:max-w-[228px]'
+                    : 'max-w-[132px] sm:max-w-[164px] lg:max-w-[184px] xl:max-w-[200px]'
+                }`}
               >
                 <span
                   aria-hidden="true"
@@ -607,6 +611,7 @@ export function TopNav({
                   aria-selected={active}
                   aria-controls="main-stage"
                   tabIndex={active ? 0 : -1}
+                  title={item.label}
                   onClick={() => onSelectStage(item.id)}
                   onKeyDown={(e) => handleKeyDown(e, idx)}
                   className={`relative px-1.5 lg:px-2 xl:px-3.5 h-full inline-flex items-center gap-1 xl:gap-1.5 text-[11.5px] lg:text-[12px] xl:text-[13px] whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
@@ -622,14 +627,26 @@ export function TopNav({
                   >
                     {item.step}
                   </span>
-                  <span>{item.label}</span>
+                  {isEn && item.id === 'sources' ? (
+                    <>
+                      <span className="xl:hidden">Curation</span>
+                      <span className="hidden xl:inline">{item.label}</span>
+                    </>
+                  ) : isEn && item.id === 'studio' ? (
+                    <>
+                      <span className="xl:hidden">Graph</span>
+                      <span className="hidden xl:inline">{item.label}</span>
+                    </>
+                  ) : (
+                    <span>{item.label}</span>
+                  )}
                 </button>
               );
             })}
           </nav>
 
           {/* Right: Single Primary Cobalt CTA + Sidekick Toggle + Identical Trailing Right Anchors */}
-          <div className="flex items-center gap-1.5 xl:gap-2 shrink-0">
+          <div className="flex items-center gap-1 lg:gap-1.5 xl:gap-2 shrink-0">
             <button
               type="button"
               data-testid="topnav-add-source-btn"

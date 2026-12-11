@@ -743,11 +743,13 @@ describe('Suite R4 — Stage 03 One-Click KG Build UI & Zero-API-Key Components 
     assert.match(setupHtml, /data-testid="engine-reset-defaults-btn"/);
     assert.match(setupHtml, /Reset Defaults/);
     assert.match(setupHtml, /data-testid="local-deploy-timeout-input"/);
-    assert.match(setupHtml, /\/usr\/local\/bin\/codex/);
+    assert.doesNotMatch(setupHtml, /\/usr\/local\/bin\/codex|\/usr\/local\/bin\/agy|\/opt\/homebrew\/bin\/dsh/);
+    assert.match(setupHtml, /Uses your signed-in OpenAI \/ ChatGPT account/);
     assert.match(setupHtml, /data-testid="local-parser-status-badge"/);
     assert.match(setupHtml, /PP-StructureV3 Docker/);
     assert.match(setupHtml, /data-testid="local-embedding-fallback-badge"/);
-    assert.match(setupHtml, /deterministic-hash-768/);
+    assert.doesNotMatch(setupHtml, /deterministic-hash-768/);
+    assert.match(setupHtml, /Built-in · Works offline/);
     assert.match(setupHtml, /Optional · No API Key Required with Host CLI \+ Local Docker Parser/);
 
     const addModalHtml = renderToStaticMarkup(

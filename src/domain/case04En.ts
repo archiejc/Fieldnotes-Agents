@@ -1051,6 +1051,11 @@ export function synthesizeDeliverableForLocale(
   const nodes = activeGraph.nodes;
   const edges = activeGraph.edges;
   const existingSourceIds = new Set(state.sources.map((s) => s.id));
+  const sliceIdSet = new Set(state.slices.map((s) => s.id));
+  const cite = (...ids: string[]): string => {
+    const present = ids.filter((id) => sliceIdSet.has(id));
+    return present.length > 0 ? ` (${present.map((id) => `[${id}]`).join(', ')})` : '';
+  };
 
   const evidenceGaps = [];
   if (pendingLeads.length > 0) {
@@ -1332,7 +1337,8 @@ export function synthesizeDeliverableForLocale(
   return {
     kind: 'framework',
     title: 'Nighttime Mobility & Lighting Governance Framework',
-    subtitle,
+    subtitle:
+      'Cross-source synthesis across municipal maintenance logs, resident testimony, night patrol audio, field photography, and walk video.',
     generatedAtVersion: state.schemaVersion,
     groundedNodeCount: nodes.length,
     groundedEdgeCount: edges.length,
@@ -1340,22 +1346,23 @@ export function synthesizeDeliverableForLocale(
     sections: [
       {
         heading: '1. Analytical Dimensions',
-        takeaway: `${state.entityTypes.length} ontology dimensions · ${multiModalNodes.length} cross-modal anchor entities.`,
+        takeaway: `${state.entityTypes.length} ontology dimensions aligning ${multiModalNodes.length} cross-source entities across documents, audio, photos, and video.`,
         body:
           state.entityTypes.length > 0
-            ? `Active ontology establishes ${state.entityTypes.length} structural dimensions (${state.entityTypes
+            ? `The active ontology organizes evidence along ${state.entityTypes.length} structural dimensions (${state.entityTypes
                 .map((e) => e.name)
-                .join(', ')}), aligning ${multiModalNodes.length} shared entities across documents, audio, and imagery (${
+                .join(', ')}), cross-referencing ${multiModalNodes.length} shared entities across maintenance tickets, resident interviews, patrol audio, field photography, and dusk walk footage (${
                 multiModalNodes.map((n) => n.name).join(', ') || 'Streetlamp #07'
-              }).`
+              })${cite('SLC-01', 'SLC-08', 'SLC-10')}.`
             : 'No entity types defined yet; induce or pick a lens in Stage 02.',
         citedNodeIds: nodes.slice(0, 3).map((n) => n.id),
         citedEdgeIds: edges.slice(0, 2).map((e) => e.id),
       },
       {
-        heading: '2. Ops-to-Experience Disconnect',
-        takeaway: 'Daytime bench sign-off ≠ nighttime safety → sustained South Street detours.',
-        body: 'Graph triples expose a structural gap between daytime ticket sign-off (#WO-612) and nighttime field illuminance (<2 lux), shifting pedestrian flow onto shop-lit South Street.',
+        heading: '2. Maintenance Sign-Off vs. Nighttime Experience',
+        takeaway:
+          'Daytime bench ticket closure failed to restore nighttime lighting, driving sustained pedestrian detours onto South Street.',
+        body: `Work Order #WO-612 recorded a June 12 daytime LED driver swap on Streetlamp #07 and closed the ticket after a bench continuity check${cite('SLC-01')}, while Footnote B noted that the upstream R-04 dusk-switching relay was never tested under nighttime load${cite('SLC-02')}. Four days later, Resident Ms. Lin reported East Alley Corner dropping into darkness after 21:00${cite('SLC-03', 'SLC-04')}, corroborated by June 18 night patrol audio${cite('SLC-05')}, pavement readings below 2 lux${cite('SLC-08', 'SLC-10')}, and walk video capturing commuters turning back onto shop-lit South Street${cite('SLC-09', 'SLC-11')}.${hasFootfallSource ? ` Infrared counters further measure a 62% post-21:00 footfall drop in East Alley paired with a 48% spillover rise on South Street${cite('SLC-14')}.` : ''}`,
         citedNodeIds: ['node-lin', 'node-east-alley', 'node-south-street'].filter((id) =>
           nodes.some((n) => n.id === id),
         ),
@@ -1364,13 +1371,13 @@ export function synthesizeDeliverableForLocale(
           .map((e) => e.id),
       },
       {
-        heading: '3. Next Field Sampling Protocol',
+        heading: '3. Field Verification & Retrofit Protocol',
         takeaway: hasRelayCauseVerified
-          ? 'Pair post-21:00 lux checks with R-series dusk-contactor inspections.'
-          : 'Attach R-04 interior cabinet photo to verify contactor oxidation.',
+          ? 'Pair post-21:00 sidewalk lux verification with R-04 dusk-contactor replacement before closing tickets.'
+          : 'Inspect R-04 relay contacts in daylight to close the upstream dusk-switching fault chain.',
         body: hasRelayCauseVerified
-          ? 'With R-04 verified as the upstream switching fault, couple post-21:00 sidewalk lux audits with district-wide R-series photocell relay checks.'
-          : 'Review the dashed R-04 causal lead on the graph or import the daytime R-04 interior inspection photo to close technical attribution.',
+          ? `Acoustic patrol recordings capture a steady 0.1 Hz click beside R-04 Wall Relay Cabinet as the photocell contactor fails to latch${cite('SLC-06')}, and open-enclosure inspection confirms oxidized copper contacts feeding Streetlamp #07 via Branch #4${cite('SLC-12', 'SLC-13')}. Remediation should replace the R-04 dusk contactor and mandate post-21:00 sidewalk illuminance sign-off alongside R-series cabinet audits.`
+          : `Acoustic patrol recordings capture a steady 0.1 Hz unlatched click beside R-04 Wall Relay Cabinet${cite('SLC-06')}, pointing to an upstream dusk-switching failure rather than pole-level drivers. Inspect the R-04 interior contacts in daylight or attach the cabinet inspection photo to lock technical attribution.`,
         citedNodeIds: nodes
           .filter((n) => n.id === 'node-lamp-07' || n.id === 'node-relay-r04')
           .map((n) => n.id),
@@ -1450,6 +1457,58 @@ export function localizeProjectsForLocale<
       ...(typeof p.description === 'string' ? { description: nextDescription } : {}),
     };
   });
+}
+
+const ZH_SEED_ARTIFACT_TITLES = new Set([
+  '夜间出行与照明治理研究框架',
+  '已核验证据时间线',
+  '照明运维与街区改造设计简报',
+  '证据矛盾与调查盲区审计',
+]);
+
+const ZH_SEED_SECTION_HEADING_RE =
+  /核心分析维度|行为与运维脱节机制|后续田野抽样方案|日间维修结单|夜间持续熄灯|故障排查指向|夜间实测闭环验收|继电箱光控触点改造|过渡段补光导视|台账\s*vs\.\s*夜间实地现状|待查线索与证据缺口/;
+
+export function isUnmodifiedCase04SeedArtifact(
+  art: GeneratedArtifact | null | undefined,
+): art is GeneratedArtifact {
+  if (!art) return false;
+  const isSeedIdentity =
+    art.id === 'ART-CASE04-V1' || (!art.id && (art.versionNo ?? 1) === 1);
+  if (!isSeedIdentity) return false;
+  if (!ZH_SEED_ARTIFACT_TITLES.has(art.title)) return false;
+  if (!art.sections || art.sections.length === 0) return false;
+  return art.sections.every((sec) => ZH_SEED_SECTION_HEADING_RE.test(sec.heading));
+}
+
+function localizeCase04ArtifactEn(
+  localizedBase: StudioState,
+  art: GeneratedArtifact,
+): GeneratedArtifact {
+  const enSynthesized = synthesizeDeliverableForLocale(
+    localizedBase,
+    art.kind,
+    'en',
+    art.customPrompt,
+    true,
+  );
+  if (!enSynthesized) return art;
+  const merged: GeneratedArtifact = {
+    ...enSynthesized,
+    ...(art.id !== undefined ? { id: art.id } : {}),
+    versionNo: art.versionNo ?? 1,
+    ...(art.parentArtifactId !== undefined
+      ? { parentArtifactId: art.parentArtifactId }
+      : {}),
+    ...(art.createdAt !== undefined ? { createdAt: art.createdAt } : {}),
+    generatedAtVersion: art.generatedAtVersion ?? enSynthesized.generatedAtVersion,
+  };
+  return {
+    ...merged,
+    markdownContent: formatArtifactMarkdownForLocale(localizedBase, merged, 'en', {
+      includeAllDiscovered: true,
+    }),
+  };
 }
 
 export function localizeStudioStateForLocale(
@@ -1582,16 +1641,28 @@ export function localizeStudioStateForLocale(
     true,
   );
 
+  const localizedHistory = localizedBase.artifactHistory?.map((art) =>
+    isUnmodifiedCase04SeedArtifact(art)
+      ? localizeCase04ArtifactEn(localizedBase, art)
+      : art,
+  );
+
+  const localizedGenerated = isUnmodifiedCase04SeedArtifact(
+    localizedBase.generatedArtifact,
+  )
+    ? localizeCase04ArtifactEn(localizedBase, localizedBase.generatedArtifact)
+    : localizedBase.generatedArtifact ?? enArtifact;
+
+  const localizedLatest = isUnmodifiedCase04SeedArtifact(
+    localizedBase.latestArtifact,
+  )
+    ? localizeCase04ArtifactEn(localizedBase, localizedBase.latestArtifact)
+    : localizedBase.latestArtifact ?? enArtifact;
+
   return {
     ...localizedBase,
-    ...(enArtifact
-      ? {
-          generatedArtifact: enArtifact,
-          latestArtifact:
-            localizedBase.latestArtifact?.markdownContent
-              ? localizedBase.latestArtifact
-              : enArtifact,
-        }
-      : {}),
+    ...(localizedHistory !== undefined ? { artifactHistory: localizedHistory } : {}),
+    ...(localizedGenerated ? { generatedArtifact: localizedGenerated } : {}),
+    ...(localizedLatest ? { latestArtifact: localizedLatest } : {}),
   };
 }

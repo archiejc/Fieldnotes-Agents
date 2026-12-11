@@ -66,6 +66,65 @@ export type SetupChannelTab =
 export const DEFAULT_LOCAL_DEPLOY_BASE_URL = 'http://127.0.0.1:8000/v1';
 export const DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC = 60;
 
+export function getCliHarnessHumanSubtitle(id: string, isEn: boolean): string {
+  switch (id) {
+    case 'codex':
+      return isEn
+        ? 'Uses your signed-in OpenAI / ChatGPT account'
+        : '连接本机已登录的 OpenAI / ChatGPT 账号';
+    case 'agy':
+      return isEn
+        ? 'Connects to your local Google Antigravity assistant'
+        : '连接本机 Google Antigravity 桌面助手';
+    case 'pi':
+      return isEn
+        ? 'Connects to a self-hosted local inference service (no API key required)'
+        : '直连本机或局域网自建推理服务（免密钥可用）';
+    case 'claude':
+      return isEn
+        ? 'Uses your signed-in Anthropic Claude account'
+        : '连接本机已登录的 Anthropic Claude 账号';
+    case 'dsh':
+      return isEn
+        ? 'Uses your configured local DeepSeek account'
+        : '连接本机已配置的 DeepSeek 账号';
+    default:
+      return isEn ? 'Local research assistant engine' : '本地研究助手引擎';
+  }
+}
+
+function formatSlotBindingSummary(
+  binding:
+    | {
+        configured?: boolean;
+        providerKind?: string | null;
+        providerLabel?: string | null;
+        modelId?: string | null;
+      }
+    | null
+    | undefined,
+  fallbackDesc: string,
+  isEn: boolean,
+): string {
+  if (!binding?.configured || !binding.providerLabel) {
+    return fallbackDesc;
+  }
+  if (
+    binding.providerKind === 'local_deterministic' ||
+    binding.modelId === 'deterministic-hash-768'
+  ) {
+    return isEn
+      ? 'Built-in local semantic index · Works offline'
+      : '内置本地语义检索 · 离线可用';
+  }
+  if (binding.modelId === 'default') {
+    return `${binding.providerLabel} · ${isEn ? 'Default model' : '默认模型'}`;
+  }
+  return binding.modelId
+    ? `${binding.providerLabel} · ${binding.modelId}`
+    : binding.providerLabel;
+}
+
 export interface LocalDeployTestDiagnostic {
   title: string;
   detail: string;
@@ -459,9 +518,16 @@ export function SidekickModelSetupCard({
     >;
     for (const slot of ALL_TASK_MODEL_SLOTS) {
       const b = status?.slots?.[slot];
+      const rawModelId = b?.modelId;
+      const cleanModelId =
+        !rawModelId ||
+        b?.providerKind === 'local_deterministic' ||
+        rawModelId === 'deterministic-hash-768'
+          ? SLOT_META[slot].suggestedModel
+          : rawModelId;
       map[slot] = {
         providerId: b?.providerId ?? '',
-        modelId: b?.modelId ?? SLOT_META[slot].suggestedModel,
+        modelId: cleanModelId,
       };
     }
     return map;
@@ -1269,14 +1335,7 @@ export function SidekickModelSetupCard({
                     : isEn
                       ? 'Not installed'
                       : '未安装';
-            const localSubline = isLocalDeploy
-              ? [
-                  localDeployStatus?.serviceName || 'Kapitsa',
-                  localDeployStatus?.baseUrl || DEFAULT_LOCAL_DEPLOY_BASE_URL,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')
-              : [harness.versionText, harness.binaryPath].filter(Boolean).join(' · ');
+            const localSubline = getCliHarnessHumanSubtitle(harness.id, isEn);
             return (
               <div
                 key={harness.id}
@@ -1290,14 +1349,6 @@ export function SidekickModelSetupCard({
                 <div className="flex items-center justify-between gap-1.5 min-w-0">
                   <span className="text-[11.5px] font-semibold text-[#111318] truncate">
                     {harness.displayName}
-                    {!isLocalDeploy && harness.binaryName && (
-                      <>
-                        {' '}
-                        <span className="text-[10.5px] text-[#5A606D] font-normal tabular-nums">
-                          {harness.binaryName}
-                        </span>
-                      </>
-                    )}
                   </span>
                   <div className="flex items-center gap-1.5 shrink-0">
                     {isActive ? (
@@ -1335,7 +1386,7 @@ export function SidekickModelSetupCard({
                   </div>
                 </div>
                 {localSubline && (
-                  <p className="text-[10px] text-[#5A606D] tabular-nums truncate">
+                  <p className="text-[10.5px] text-[#5A606D] truncate">
                     {localSubline}
                   </p>
                 )}
@@ -1377,7 +1428,7 @@ export function SidekickModelSetupCard({
           ) {
             activeParserLabel = isEn
               ? 'Local VLM'
-              : '本机视觉模型 (Local VLM)';
+              : '本机视觉模型';
           } else if (
             isHealthyAccelerator &&
             (activeAcc === 'host_cli_vision' ||
@@ -1385,7 +1436,7 @@ export function SidekickModelSetupCard({
           ) {
             activeParserLabel = isEn
               ? 'Host CLI Vision'
-              : '宿主机 CLI 视觉 (Host CLI Vision)';
+              : '本机助手视觉';
           } else if (
             parserStatus?.mode === 'pp_structure_v3_docker' &&
             parserStatus.healthy
@@ -1394,7 +1445,7 @@ export function SidekickModelSetupCard({
           } else {
             activeParserLabel = isEn
               ? 'Built-in Local'
-              : '内置本地解析（Built-in Local）';
+              : '内置本地解析';
           }
 
           const hwDetailParts: string[] = [];
@@ -1458,13 +1509,14 @@ export function SidekickModelSetupCard({
                   />
                   <span className="font-medium text-[#111318]">
                     {isEn
-                      ? 'Local Deterministic 768-d Embeddings'
-                      : '本地确定性 768-d 向量嵌入'}
+                      ? 'Local Semantic Search'
+                      : '本地语义向量检索'}
                   </span>
-                  <span className="text-[10px] text-[#5A606D] tabular-nums">
+                  <span className="text-[10.5px] text-[#5A606D]">
                     {localEmbeddingEnabled
-                      ? (localEmbeddingFallback?.modelId ??
-                        'deterministic-hash-768')
+                      ? isEn
+                        ? 'Built-in · Works offline'
+                        : '内置免配置 · 离线可用'
                       : isEn
                         ? 'Disabled'
                         : '已停用'}
@@ -1935,14 +1987,18 @@ export function SidekickModelSetupCard({
                     </span>
                   </span>
                   <span className="text-[10.5px] text-[#5A606D] shrink-0">
-                    {slot}
+                    {isConfigured
+                      ? isEn
+                        ? 'Configured'
+                        : '已配置'
+                      : isEn
+                        ? 'Optional'
+                        : '可选'}
                   </span>
                 </div>
 
                 <p className="text-[11px] text-[#5A606D] leading-snug">
-                  {binding?.configured && binding.providerLabel
-                    ? `${binding.providerLabel} · ${binding.modelId ?? ''}`
-                    : slotDesc}
+                  {formatSlotBindingSummary(binding, slotDesc, isEn)}
                 </p>
 
                 {providers.length > 0 && (
@@ -2720,7 +2776,9 @@ export function SidekickModelSetupCard({
                     }))
                   }
                 />
-                <span className="text-[#111318]">{slot}</span>
+                <span className="text-[#111318]">
+                  {isEn ? SLOT_META[slot].enTitle : SLOT_META[slot].zhTitle}
+                </span>
               </label>
             ))}
           </div>

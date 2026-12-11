@@ -41,10 +41,17 @@ import {
 import {
   createInitialStudioState,
   deriveKnowledgeGraph,
+  formatArtifactAsMarkdown,
+  jumpToCuratedSlice,
   type CanonicalGraphNode,
   type DerivedGraphEdge,
   type DerivedKnowledgeGraph,
 } from '../../domain/workspace';
+import {
+  isUnmodifiedCase04SeedArtifact,
+  localizeStudioStateForLocale,
+} from '../../domain/case04En';
+import type { ModelOnboardingStatus } from '../../domain/apiTypes';
 import { LocaleProvider } from '../../domain/i18n';
 import {
   WORKBENCH_TOKENS,
@@ -67,6 +74,7 @@ import {
   DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC,
   SidekickModelSetupCard,
   formatLocalDeployTestDiagnostic,
+  getCliHarnessHumanSubtitle,
 } from '../SidekickModelSetupCard';
 import {
   AgentRail,
@@ -2471,5 +2479,407 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
       assert.match(designMd, /tabular-nums/);
     });
   });
+
+  describe('Suite H — hq#11 EN 1024px Adaptation, Bilingual v1 Sample Synthesis Report & SidekickModelSetupCard Human Subtitles', () => {
+    it('expands EN project-switcher-trigger width, renders concise <xl EN stage labels, and stacks Stage 02 EN entity filter above Cross-source only', () => {
+      const baseState = createInitialStudioState();
+      const enState = localizeStudioStateForLocale(baseState, 'en');
+      const enGraph = deriveKnowledgeGraph(enState, true);
+
+      const enNavHtml = renderEn(
+        React.createElement(TopNav, {
+          stage: 'ontology',
+          onSelectStage: noop,
+          onOpenAddSource: noop,
+          activeProjectId: CASE_04_PROJECT_ID,
+          activeProjectTitle: enState.projectTitle,
+          modelConfigured: true,
+        }),
+      );
+      const switcherMatch = enNavHtml.match(
+        /<button[^>]*data-testid="project-switcher-trigger"[^>]*>/,
+      );
+      assert.ok(switcherMatch, 'Expected project-switcher-trigger in TopNav');
+      assert.doesNotMatch(switcherMatch[0]!, /\bmax-w-\[92px\]|\blg:max-w-\[104px\]/);
+      assert.match(switcherMatch[0]!, /\blg:min-w-\[148px\]/);
+      assert.match(enNavHtml, /class="xl:hidden">Curation</);
+      assert.match(enNavHtml, /class="hidden xl:inline">Data Curation</);
+      assert.match(enNavHtml, /class="xl:hidden">Graph</);
+      assert.match(enNavHtml, /class="hidden xl:inline">Knowledge Graph</);
+      assert.match(enNavHtml, /class="fn-hub-brand"/);
+      assert.match(enNavHtml, /class="fn-hub-ctrl-btn"/);
+
+      const enOntoHtml = renderEn(
+        React.createElement(OntologyStage, {
+          coldStart: false,
+          activeLens: 'balanced',
+          isCase04Seed: true,
+          activeSliceTheme: 'all',
+          focusedSliceCount: enState.slices.length,
+          totalSliceCount: enState.slices.length,
+          sources: enState.sources,
+          slices: enState.slices,
+          entityTypes: enState.entityTypes,
+          relationTypes: enState.relationTypes,
+          previewGraph: enGraph,
+          mentions: enState.mentions,
+          relations: enState.relations,
+          canonicalNodes: enState.canonicalNodes,
+          onApplyLens: noop,
+        }),
+      );
+      assert.match(
+        enOntoHtml,
+        /class="flex flex-col items-stretch gap-1\.5"[\s\S]*?data-testid="ontology-entity-search"[\s\S]*?placeholder="Filter entities…"/,
+      );
+      assert.match(
+        enOntoHtml,
+        /data-testid="ontology-hide-single-source-toggle"[\s\S]*?self-start[\s\S]*?>[\s\S]*?Cross-source only/,
+      );
+
+      const zhOntoHtml = renderZh(
+        React.createElement(OntologyStage, {
+          coldStart: false,
+          activeLens: 'balanced',
+          isCase04Seed: true,
+          activeSliceTheme: 'all',
+          focusedSliceCount: baseState.slices.length,
+          totalSliceCount: baseState.slices.length,
+          sources: baseState.sources,
+          slices: baseState.slices,
+          entityTypes: baseState.entityTypes,
+          relationTypes: baseState.relationTypes,
+          previewGraph: deriveKnowledgeGraph(baseState, true),
+          mentions: baseState.mentions,
+          relations: baseState.relations,
+          canonicalNodes: baseState.canonicalNodes,
+          onApplyLens: noop,
+        }),
+      );
+      assert.doesNotMatch(zhOntoHtml, /flex-col items-stretch/);
+    });
+
+    it('localizes both offline and DB-hydrated ART-CASE04-V1 synthesis prose into English with clickable Excerpt citations while preserving ZH and user v2+ reports', () => {
+      const zhBase = createInitialStudioState();
+      const seededV1WithChineseMd: GeneratedArtifact = {
+        ...zhBase.generatedArtifact!,
+        id: 'ART-CASE04-V1',
+        versionNo: 1,
+        parentArtifactId: null,
+        createdAt: '2026-06-20T22:50:05.000Z',
+        markdownContent: formatArtifactAsMarkdown(zhBase, zhBase.generatedArtifact!),
+      };
+      assert.equal(isUnmodifiedCase04SeedArtifact(seededV1WithChineseMd), true);
+
+      const dbHydratedState = {
+        ...zhBase,
+        generatedArtifact: seededV1WithChineseMd,
+        latestArtifact: seededV1WithChineseMd,
+        artifactHistory: [seededV1WithChineseMd],
+      };
+
+      // ZH mode untouched
+      const zhProjected = localizeStudioStateForLocale(dbHydratedState, 'zh');
+      assert.equal(zhProjected.latestArtifact?.title, '夜间出行与照明治理研究框架');
+      assert.equal(zhProjected.artifactHistory?.[0]?.title, '夜间出行与照明治理研究框架');
+
+      // Both offline and DB-hydrated states localize cleanly to English
+      for (const candidate of [zhBase, dbHydratedState]) {
+        const enState = localizeStudioStateForLocale(candidate, 'en');
+        const enGraph = deriveKnowledgeGraph(enState, true);
+        const enLatest = enState.latestArtifact!;
+        const enHistoryV1 = enState.artifactHistory?.[0]!;
+
+        assert.equal(enLatest.title, 'Nighttime Mobility & Lighting Governance Framework');
+        assert.equal(enHistoryV1.title, 'Nighttime Mobility & Lighting Governance Framework');
+        if (candidate === dbHydratedState) {
+          assert.equal(enLatest.id, 'ART-CASE04-V1');
+          assert.equal(enLatest.versionNo, 1);
+          assert.equal(enHistoryV1.id, 'ART-CASE04-V1');
+        }
+        assert.doesNotMatch(enLatest.title, /[\u4e00-\u9fff]/);
+        assert.doesNotMatch(enLatest.subtitle, /[\u4e00-\u9fff]/);
+        assert.doesNotMatch(enLatest.markdownContent ?? '', /[\u4e00-\u9fff]/);
+        for (const sec of enLatest.sections) {
+          assert.doesNotMatch(sec.heading, /[\u4e00-\u9fff]/);
+          assert.doesNotMatch(sec.takeaway, /[\u4e00-\u9fff]/);
+          assert.doesNotMatch(sec.body, /[\u4e00-\u9fff]/);
+        }
+
+        const synthHtml = renderEn(
+          React.createElement(SynthesisReportWorkbench, {
+            projectId: CASE_04_PROJECT_ID,
+            artifact: enLatest,
+            artifactHistory: enState.artifactHistory,
+            graph: enGraph,
+            slices: enState.slices,
+            sources: enState.sources,
+            onTraceGraphItem: noop,
+            onInspectSlice: noop,
+          }),
+        );
+        assert.match(synthHtml, /Nighttime Mobility &amp; Lighting Governance Framework/);
+        assert.match(synthHtml, /Analytical Dimensions/);
+        assert.match(synthHtml, /Maintenance Sign-Off vs\. Nighttime Experience/);
+        assert.match(synthHtml, /data-testid="report-slice-citation-SLC-01"[^>]*>Excerpt 01</);
+        assert.doesNotMatch(synthHtml, /夜间出行与照明治理研究框架|核心分析维度|行为与运维脱节机制/);
+      }
+
+      // Clicking Excerpt 01 provenance jumps straight to Stage 01 detail target
+      const enStateForJump = localizeStudioStateForLocale(dbHydratedState, 'en');
+      const jumped = jumpToCuratedSlice(enStateForJump, 'SLC-01');
+      assert.equal(jumped.stage, 'sources');
+      assert.equal(jumped.highlightedSliceId, 'SLC-01');
+
+      // User-authored v2 report is preserved verbatim in artifactHistory & latestArtifact
+      const customV2: GeneratedArtifact = {
+        id: 'ART-USER-V2',
+        kind: 'custom',
+        versionNo: 2,
+        parentArtifactId: 'ART-CASE04-V1',
+        title: '自定义居民访谈专题简报 v2',
+        subtitle: '用户生成版本',
+        generatedAtVersion: 2,
+        groundedNodeCount: 4,
+        groundedEdgeCount: 3,
+        evidenceGaps: [],
+        sections: [
+          {
+            heading: '1. 专题补充结论',
+            takeaway: '保持原文不被英文覆盖。',
+            body: '用户生成的 v2 报告应完整保留 [SLC-03]。',
+            citedNodeIds: ['node-lin'],
+            citedEdgeIds: ['REL-03'],
+          },
+        ],
+        markdownContent: '# 自定义居民访谈专题简报 v2\n\n用户生成的 v2 报告应完整保留。\n',
+      };
+      const withUserV2 = localizeStudioStateForLocale(
+        {
+          ...dbHydratedState,
+          generatedArtifact: customV2,
+          latestArtifact: customV2,
+          artifactHistory: [seededV1WithChineseMd, customV2],
+        },
+        'en',
+      );
+      assert.equal(
+        withUserV2.artifactHistory?.[0]?.title,
+        'Nighttime Mobility & Lighting Governance Framework',
+      );
+      assert.equal(withUserV2.artifactHistory?.[1]?.title, '自定义居民访谈专题简报 v2');
+      assert.equal(withUserV2.latestArtifact?.id, 'ART-USER-V2');
+      assert.equal(withUserV2.latestArtifact?.title, '自定义居民访谈专题简报 v2');
+    });
+
+    it('de-engineers SidekickModelSetupCard subtitles across ZH & EN while preserving all 5 CLI rows and Local Deploy empty-key 60s baseline', () => {
+      const richStatus: ModelOnboardingStatus = {
+        configured: true,
+        allSlotsConfigured: true,
+        activeCliHarnessId: 'codex',
+        codexCli: {
+          installed: true,
+          loggedIn: true,
+          authMode: 'chatgpt',
+          statusText: 'Ready',
+          eligibleSlots: ['fast_extract', 'deep_reasoning'],
+          loginHint: 'codex login',
+        },
+        slots: {
+          multimodal_ingest: {
+            slot: 'multimodal_ingest',
+            providerId: 'prov-gemini',
+            providerKind: 'gemini_api',
+            providerLabel: 'Google AI Studio',
+            modelId: 'gemini-3.1-flash-lite',
+            configured: true,
+          },
+          fast_extract: {
+            slot: 'fast_extract',
+            providerId: 'cli:codex',
+            providerKind: 'codex_cli',
+            providerLabel: 'Codex',
+            modelId: 'default',
+            configured: true,
+          },
+          deep_reasoning: {
+            slot: 'deep_reasoning',
+            providerId: 'cli:codex',
+            providerKind: 'codex_cli',
+            providerLabel: 'Codex',
+            modelId: 'default',
+            configured: true,
+          },
+          embedding: {
+            slot: 'embedding',
+            providerId: 'local:deterministic',
+            providerKind: 'local_deterministic',
+            providerLabel: 'Local Semantic Search',
+            modelId: 'deterministic-hash-768',
+            configured: true,
+          },
+        },
+        providers: [
+          {
+            id: 'prov-oai',
+            kind: 'openai_compatible',
+            label: 'OpenAI API',
+            baseUrl: 'https://api.openai.com/v1',
+            defaultModel: 'gpt-4o',
+            hasApiKey: false,
+            maskedApiKey: null,
+            extraConfig: {},
+            enabled: true,
+            eligibleSlots: ['fast_extract', 'deep_reasoning'],
+            lastTestedAt: null,
+            lastTestOk: null,
+          },
+        ],
+        cliHarnesses: [
+          {
+            id: 'codex',
+            providerKind: 'codex_cli',
+            displayName: 'Codex',
+            binaryName: 'codex',
+            binaryPath: '/usr/local/bin/codex',
+            installed: true,
+            loggedIn: true,
+            ready: true,
+            authMode: 'chatgpt',
+            versionText: '0.42.0',
+            statusText: 'Ready',
+            loginHint: 'codex login',
+            eligibleSlots: ['fast_extract', 'deep_reasoning'],
+          },
+          {
+            id: 'agy',
+            providerKind: 'antigravity_acp',
+            displayName: 'Antigravity',
+            binaryName: 'agy',
+            binaryPath: '/usr/local/bin/agy',
+            installed: true,
+            loggedIn: true,
+            ready: true,
+            authMode: 'acp_oauth',
+            versionText: '1.9.0',
+            statusText: 'Ready',
+            loginHint: 'agy acp --login',
+            eligibleSlots: ['fast_extract', 'deep_reasoning'],
+          },
+          {
+            id: 'pi',
+            providerKind: 'pi_cli',
+            displayName: 'Local Deploy',
+            binaryName: '',
+            binaryPath: null,
+            installed: true,
+            loggedIn: true,
+            ready: true,
+            authMode: 'none',
+            statusText: 'Ready',
+            loginHint: 'http://127.0.0.1:8000/v1',
+            eligibleSlots: ['fast_extract', 'deep_reasoning'],
+          },
+          {
+            id: 'claude',
+            providerKind: 'claude_cli',
+            displayName: 'Claude Code',
+            binaryName: 'claude',
+            binaryPath: '/usr/local/bin/claude',
+            installed: true,
+            loggedIn: true,
+            ready: true,
+            authMode: 'cli',
+            versionText: '2.1.0',
+            statusText: 'Ready',
+            loginHint: 'claude auth login',
+            eligibleSlots: ['fast_extract', 'deep_reasoning'],
+          },
+          {
+            id: 'dsh',
+            providerKind: 'dsh_cli',
+            displayName: 'DeepSeek Harness',
+            binaryName: 'dsh',
+            binaryPath: '/opt/homebrew/bin/dsh',
+            installed: true,
+            loggedIn: true,
+            ready: true,
+            authMode: 'cli_session',
+            versionText: '0.2.1',
+            statusText: 'Ready',
+            loginHint: '~/.dsh',
+            eligibleSlots: ['fast_extract', 'deep_reasoning'],
+          },
+        ],
+        localDeploy: {
+          serviceName: 'Kapitsa',
+          baseUrl: 'http://127.0.0.1:8000/v1',
+          autoDetectedBaseUrl: null,
+          isCustomBaseUrl: false,
+          defaultModel: 'local-llm',
+          autoDetectedModel: null,
+          availableModels: ['local-llm'],
+          timeoutSec: 60,
+          hasApiKey: false,
+          maskedApiKey: null,
+          reachable: true,
+          healthy: true,
+          probeKind: 'openai_models',
+          configSource: 'kapitsa_default',
+          statusText: 'Online',
+        },
+        localEmbeddingFallback: {
+          enabled: true,
+          modelId: 'deterministic-hash-768',
+          dimensions: 768,
+          spaceId: 'deterministic-hash-768',
+        },
+        envDetected: { geminiApiKey: false, openaiApiKey: false, vertexAdc: false },
+        complianceNotice: {
+          headline: 'Compliance',
+          summary: 'Use official channels',
+          prohibitedChannelWarning: 'Avoid raw agy OAuth wrapping under Clause 6.',
+          recommendedChannels: ['Google AI Studio API Key'],
+        },
+      };
+
+      for (const [isEn, renderFn] of [
+        [false, renderZh],
+        [true, renderEn],
+      ] as const) {
+        const html = renderFn(
+          React.createElement(SidekickModelSetupCard, {
+            modelStatus: richStatus,
+          }),
+        );
+        for (const cliId of ['codex', 'agy', 'pi', 'claude', 'dsh'] as const) {
+          assert.match(html, new RegExp(`data-testid="cli-harness-row-${cliId}"`));
+          assert.ok(html.includes(getCliHarnessHumanSubtitle(cliId, isEn)));
+        }
+        assert.doesNotMatch(html, /data-testid="cli-harness-row-gemini"/);
+        assert.doesNotMatch(html, /deterministic-hash-768/);
+        assert.doesNotMatch(
+          html,
+          /\/usr\/local\/bin\/(?:codex|agy|claude)|\/opt\/homebrew\/bin\/dsh/,
+        );
+        assert.doesNotMatch(
+          html,
+          />(?:Codex|Antigravity|Claude Code|DeepSeek Harness)\s*<span[^>]*>(?:codex|agy|claude|dsh)<\/span>/,
+        );
+        assert.match(html, /data-testid="local-deploy-base-url-input"[^>]*value="http:\/\/127\.0\.0\.1:8000\/v1"/);
+        assert.match(html, /data-testid="local-deploy-api-key-input"[^>]*value=""/);
+        assert.match(html, /data-testid="local-deploy-timeout-input"[^>]*value="60"/);
+        assert.match(html, /data-testid="engine-test-connection-btn"/);
+        assert.ok(
+          html.includes(
+            isEn
+              ? 'Built-in local semantic index · Works offline'
+              : '内置本地语义检索 · 离线可用',
+          ),
+        );
+      }
+    });
+  });
 });
+
 
