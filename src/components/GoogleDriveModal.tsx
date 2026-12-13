@@ -20,6 +20,7 @@ import type {
   TaskModelSlot,
 } from '../domain/apiTypes';
 import { isModelNotConfiguredError } from '../api/client';
+import { CASE_04_PROJECT_ID } from '../domain/data';
 import { formatEditorialProjectTitle, useLocale } from '../domain/i18n';
 import {
   clearExpiredDriveAccessToken,
@@ -61,6 +62,7 @@ export interface GoogleDriveModalProps {
 type PendingConfirmation =
   | {
       kind: 'overwrite';
+      sourceKind: 'brief' | 'backup';
       fileId: string;
       fileName: string;
       content: string;
@@ -196,17 +198,20 @@ export function GoogleDriveModal({
 
   if (!open) return null;
 
+  const hasReport = exportMarkdown.trim().length > 0;
   const briefFilename = `${toSafeFileStem(exportTitle || projectTitle, 'fieldnotes-brief')}.md`;
   const backupFilename = `${toSafeFileStem(projectTitle || projectId, 'fieldnotes-project')}-backup.json`;
-  const existingBriefMatch = files.find(
-    (f) => f.name.toLowerCase() === briefFilename.toLowerCase(),
-  );
+  const existingBriefMatch = hasReport
+    ? files.find((f) => f.name.toLowerCase() === briefFilename.toLowerCase())
+    : undefined;
   const existingBackupMatch = files.find(
     (f) => f.name.toLowerCase() === backupFilename.toLowerCase(),
   );
 
   const isBusy =
     signingIn || importingFileId !== null || savingKind !== null;
+  const staleBrief = pendingConfirm?.kind === 'overwrite' &&
+    pendingConfirm.sourceKind === 'brief' && (!hasReport || pendingConfirm.content !== exportMarkdown);
 
   const handleSignIn = async () => {
     setSigningIn(true);
@@ -251,6 +256,7 @@ export function GoogleDriveModal({
   };
 
   const handleSaveNewBrief = async () => {
+    if (!hasReport) return;
     const token = await getGoogleDriveAccessToken();
     if (!token) {
       setAuthSnap(getDriveAuthSnapshot());
@@ -335,6 +341,7 @@ export function GoogleDriveModal({
     target: DriveFileItem,
     sourceKind: 'brief' | 'backup',
   ) => {
+    if (sourceKind === 'brief' && !hasReport) return;
     const action: DriveMutationAction = {
       kind: 'overwrite',
       fileId: target.id,
@@ -354,6 +361,7 @@ export function GoogleDriveModal({
           : 'application/json; charset=UTF-8';
       setPendingConfirm({
         kind: 'overwrite',
+        sourceKind,
         fileId: target.id,
         fileName: target.name,
         content,
@@ -386,7 +394,7 @@ export function GoogleDriveModal({
   };
 
   const handleConfirmMutation = async () => {
-    if (!pendingConfirm) return;
+    if (!pendingConfirm || staleBrief) return;
     const token = await getGoogleDriveAccessToken();
     if (!token) {
       setPendingConfirm(null);
@@ -515,7 +523,7 @@ export function GoogleDriveModal({
     }
   };
 
-  const cleanProjectTitle = formatEditorialProjectTitle(projectTitle, isEn);
+  const cleanProjectTitle = formatEditorialProjectTitle(projectTitle, isEn, projectId === CASE_04_PROJECT_ID);
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4">
@@ -650,7 +658,7 @@ export function GoogleDriveModal({
                       </span>
                     </div>
                     <p className="text-[11.5px] text-[#5A606D] truncate">
-                      {briefFilename}
+                      {hasReport ? briefFilename : (isEn ? 'No report yet' : '尚未生成报告')}
                     </p>
                   </div>
 
@@ -658,7 +666,7 @@ export function GoogleDriveModal({
                     <button
                       type="button"
                       data-testid="drive-save-brief-btn"
-                      disabled={isBusy}
+                      disabled={isBusy || !hasReport}
                       onClick={() => void handleSaveNewBrief()}
                       className="min-h-[32px] px-3.5 rounded-[6px] bg-[#1A4BE0] hover:bg-[#153DB8] text-[#FFFFFF] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                     >
@@ -908,14 +916,14 @@ export function GoogleDriveModal({
                           {canOverwriteWithBrief && (
                             <button
                               type="button"
-                              disabled={isBusy}
+                              disabled={isBusy || !hasReport}
                               onClick={() => void requestOverwriteFile(item, 'brief')}
                               aria-label={
                                 isEn
                                   ? `Update '${item.name}' with active research brief`
                                   : `用当前研究简报更新「${item.name}」`
                               }
-                              className="min-h-[30px] px-2.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[11.5px] font-medium text-[#5A606D] hover:text-[#111318] cursor-pointer transition-colors"
+                              className="min-h-[30px] px-2.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[11.5px] font-medium text-[#5A606D] hover:text-[#111318] cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 transition-colors"
                             >
                               {isEn ? 'Update' : '更新内容'}
                             </button>
@@ -1067,7 +1075,7 @@ export function GoogleDriveModal({
               <button
                 type="button"
                 data-testid="drive-confirm-proceed-btn"
-                disabled={savingKind === 'confirm'}
+                disabled={savingKind === 'confirm' || staleBrief}
                 onClick={() => void handleConfirmMutation()}
                 className={`min-h-[34px] px-4 rounded-[6px] text-[#FFFFFF] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed transition-colors ${
                   pendingConfirm.kind === 'delete'

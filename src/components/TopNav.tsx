@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowUpRight,
   BookOpen,
   Check,
   ChevronDown,
@@ -46,9 +47,10 @@ export interface TopNavProps {
   activeProjectId?: string;
   activeProjectTitle?: string;
   projectBusy?: boolean;
-  onSelectProject?: (projectId: string) => void | Promise<void>;
-  onCreateProject?: (title: string, description?: string) => void | Promise<void>;
+  onSelectProject?: (projectId: string) => void | Promise<boolean | void>;
+  onCreateProject?: (title: string, description?: string) => void | Promise<boolean | void>;
   onExportProject?: (projectId: string) => void | Promise<void>;
+  onExportReport?: () => void;
   onDeleteProject?: (projectId: string) => void | Promise<void>;
   defaultProjectMenuOpen?: boolean;
   sidekickDockOpen?: boolean;
@@ -183,6 +185,7 @@ export function TopNav({
   onSelectProject,
   onCreateProject,
   onExportProject,
+  onExportReport,
   onDeleteProject,
   defaultProjectMenuOpen = false,
   sidekickDockOpen = true,
@@ -193,8 +196,12 @@ export function TopNav({
   const { locale, toggleLocale } = useLocale();
   const isEn = locale === 'en';
   const stages = getStagesForLocale(locale);
+  const compactLabels: Partial<Record<StageId, string>> = isEn
+    ? { sources: 'Curation', studio: 'Graph' }
+    : {};
 
   const [menuOpen, setMenuOpen] = useState<boolean>(defaultProjectMenuOpen);
+  const [createFailed, setCreateFailed] = useState(false);
   const [newTitle, setNewTitle] = useState<string>('');
   const menuContainerRef = useRef<HTMLDivElement>(null);
 
@@ -213,6 +220,7 @@ export function TopNav({
   const resolvedProjectTitle = formatEditorialProjectTitle(
     rawResolvedProjectTitle,
     isEn,
+    resolvedProjectId === CASE_04_PROJECT_ID,
   );
   const isSynthesisStage = stage === 'synthesis';
 
@@ -290,7 +298,11 @@ export function TopNav({
     e.preventDefault();
     const trimmed = newTitle.trim();
     if (!trimmed || projectBusy) return;
-    await onCreateProject?.(trimmed);
+    if (await onCreateProject?.(trimmed) === false) {
+      setCreateFailed(true);
+      return;
+    }
+    setCreateFailed(false);
     setNewTitle('');
     setMenuOpen(false);
   };
@@ -316,12 +328,12 @@ export function TopNav({
   return (
     <>
       <header className="sticky top-0 z-30 w-full h-[52px] shrink-0 lg-header bg-[#FFFFFF] border-b border-[#E8EAEE] flex items-center">
-        <div className="w-full px-6 h-[52px] flex flex-nowrap items-center justify-between gap-2 xl:gap-4">
+        <div className="w-full px-6 max-[24rem]:px-2 h-[52px] flex flex-nowrap items-center justify-between gap-1 sm:gap-2 min-[90rem]:gap-4">
           {/* Left: Wordmark + Return to Hub + Project Switcher */}
           <div ref={menuContainerRef} className="relative flex items-center flex-1 min-w-0">
             <div
               data-testid="topnav-left-overflow-box"
-              className={`flex items-center ${isEn ? 'gap-1 xl:gap-2' : 'gap-1.5 xl:gap-2'} flex-1 min-w-0 overflow-hidden`}
+              className="flex items-center gap-1 lg:gap-1.5 xl:gap-2 flex-1 min-w-0 overflow-hidden"
             >
               <button
                 type="button"
@@ -350,7 +362,7 @@ export function TopNav({
 
               <span
                 aria-hidden="true"
-                className="h-4 w-px bg-[#E8EAEE] shrink-0"
+                className="hidden lg:block h-4 w-px bg-[#E8EAEE] shrink-0"
               />
 
               <button
@@ -361,13 +373,13 @@ export function TopNav({
                 }
                 title={isEn ? 'Projects Hub' : '返回项目列表'}
                 onClick={() => onReturnToHub?.()}
-                className={`h-[32px] ${isEn ? 'px-1.5 xl:px-2.5' : 'px-2 xl:px-2.5'} rounded-[6px] bg-[#FFFFFF] hover:bg-[#F4F5F7] border border-[#E8EAEE] text-[11.5px] xl:text-[12.5px] font-medium text-[#232730] hover:text-[#111318] inline-flex items-center gap-1 xl:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors`}
+                className="h-8 w-8 lg:w-auto lg:px-1.5 xl:px-2.5 rounded-[6px] bg-[#FFFFFF] hover:bg-[#F4F5F7] border border-[#E8EAEE] text-[11.5px] xl:text-[12.5px] font-medium text-[#232730] hover:text-[#111318] inline-flex items-center justify-center gap-1 xl:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
               >
                 <LayoutGrid
-                  className={`${isEn ? 'w-3 h-3 xl:w-3.5 xl:h-3.5' : 'w-3.5 h-3.5'} text-[#1A4BE0] shrink-0`}
+                  className="w-3.5 h-3.5 text-[#1A4BE0] shrink-0"
                   aria-hidden="true"
                 />
-                <span>{isEn ? 'Projects' : '项目列表'}</span>
+                <span className="hidden lg:inline">{isEn ? 'Projects' : '项目列表'}</span>
               </button>
 
               <button
@@ -382,7 +394,7 @@ export function TopNav({
                 }
                 title={resolvedProjectTitle}
                 onClick={() => setMenuOpen((prev) => !prev)}
-                className={`h-[32px] px-2 xl:px-2.5 rounded-[6px] bg-[#FFFFFF] hover:bg-[#F4F5F7] border border-[#E8EAEE] inline-flex items-center gap-1 xl:gap-1.5 text-[11.5px] xl:text-[12.5px] font-medium text-[#232730] min-w-0 shrink cursor-pointer transition-colors ${
+                className={`h-[32px] px-1 sm:px-2 xl:px-2.5 rounded-[6px] bg-[#FFFFFF] hover:bg-[#F4F5F7] border border-[#E8EAEE] inline-flex items-center gap-1 xl:gap-1.5 text-[11.5px] xl:text-[12.5px] font-medium text-[#232730] min-w-0 shrink cursor-pointer transition-colors ${
                   isEn
                     ? 'max-w-[148px] sm:max-w-[156px] xl:max-w-[228px]'
                     : 'max-w-[132px] sm:max-w-[164px] lg:max-w-[184px] xl:max-w-[200px]'
@@ -390,11 +402,13 @@ export function TopNav({
               >
                 <span
                   aria-hidden="true"
-                  className="w-2 h-2 rounded-full bg-[#1A4BE0] shrink-0"
+                  className="hidden sm:block w-2 h-2 rounded-full bg-[#1A4BE0] shrink-0"
                 />
-                <span className="truncate min-w-0">{resolvedProjectTitle}</span>
+                <span data-testid="project-switcher-title" className="truncate min-w-0">
+                  {resolvedProjectTitle}
+                </span>
                 <ChevronDown
-                  className={`w-3.5 h-3.5 text-[#5A606D] shrink-0 transition-transform duration-150 ${
+                  className={`max-[22rem]:hidden w-3.5 h-3.5 text-[#5A606D] shrink-0 transition-transform duration-150 ${
                     menuOpen ? 'rotate-180' : ''
                   }`}
                   aria-hidden="true"
@@ -407,7 +421,7 @@ export function TopNav({
                 role="dialog"
                 aria-label={isEn ? 'Project switcher' : '研究项目切换'}
                 data-testid="project-switcher-menu"
-                className="absolute left-0 top-[calc(100%+8px)] z-50 w-[min(352px,calc(100vw-2rem))] bg-[#FFFFFF] border border-[#E8EAEE] rounded-[8px] shadow-[0_10px_28px_rgba(17,19,24,0.08)] p-3 space-y-2.5 fn-reveal"
+                className="absolute left-0 top-[calc(100%+8px)] z-50 w-[min(352px,calc(100vw-3rem))] max-h-[calc(100dvh-8rem)] overflow-y-auto overscroll-contain bg-[#FFFFFF] border border-[#E8EAEE] rounded-[8px] shadow-[0_10px_28px_rgba(17,19,24,0.08)] p-3 space-y-2.5 fn-reveal"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="lg-eyebrow text-[#5A606D]">
@@ -466,9 +480,7 @@ export function TopNav({
                     <LayoutGrid className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span>{isEn ? 'All Projects Hub' : '返回项目列表'}</span>
                   </span>
-                  <span aria-hidden="true" className="text-[11px]">
-                    ↗
-                  </span>
+                  <ArrowUpRight aria-hidden="true" className="w-3.5 h-3.5" />
                 </button>
 
                 <div
@@ -481,6 +493,7 @@ export function TopNav({
                     const displayProjTitle = formatEditorialProjectTitle(
                       proj.title,
                       isEn,
+                      proj.isCase04Seed || proj.id === CASE_04_PROJECT_ID,
                     );
                     const isSample = Boolean(
                       proj.isCase04Seed || proj.id === CASE_04_PROJECT_ID,
@@ -520,7 +533,7 @@ export function TopNav({
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5 min-w-0">
                               <p
-                                className={`text-[13px] truncate ${
+                                className={`text-[13px] wrap-anywhere ${
                                   isCurrent ? 'font-semibold text-[#1A4BE0]' : 'font-medium text-[#111318]'
                                 }`}
                               >
@@ -593,6 +606,11 @@ export function TopNav({
                     <span>{isEn ? 'Create' : '新建'}</span>
                   </button>
                 </form>
+                {createFailed && (
+                  <p role="alert" className="px-3 pb-2 text-xs text-[#AD2C22]">
+                    {isEn ? 'Could not create the project. Please try again.' : '未能创建项目，请重试。'}
+                  </p>
+                )}
               </div>
             )}
           </div>
@@ -619,7 +637,7 @@ export function TopNav({
                   onKeyDown={(e) => handleKeyDown(e, idx)}
                   className={`relative ${
                     isEn
-                      ? 'px-1.5 xl:px-3.5 gap-0.5 xl:gap-1.5 text-[11.5px] xl:text-[13px]'
+                      ? 'px-1.5 xl:px-2.5 min-[90rem]:px-3.5 gap-0.5 xl:gap-1.5 text-[11.5px] xl:text-[13px]'
                       : 'px-1.5 lg:px-2 xl:px-3.5 gap-1 xl:gap-1.5 text-[11.5px] lg:text-[12px] xl:text-[13px]'
                   } h-full inline-flex items-center whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
                     active
@@ -628,20 +646,15 @@ export function TopNav({
                   }`}
                 >
                   <span
-                    className={`text-[11px] xl:text-[11.5px] tabular-nums ${
+                    className={`hidden lg:inline text-[11px] xl:text-[11.5px] tabular-nums ${
                       active ? 'text-[#1A4BE0] font-semibold' : 'text-[#5A606D]'
                     }`}
                   >
                     {item.step}
                   </span>
-                  {isEn && item.id === 'sources' ? (
+                  {compactLabels[item.id] ? (
                     <>
-                      <span className="xl:hidden">Curation</span>
-                      <span className="hidden xl:inline">{item.label}</span>
-                    </>
-                  ) : isEn && item.id === 'studio' ? (
-                    <>
-                      <span className="xl:hidden">Graph</span>
+                      <span className="xl:hidden">{compactLabels[item.id]}</span>
                       <span className="hidden xl:inline">{item.label}</span>
                     </>
                   ) : (
@@ -661,28 +674,29 @@ export function TopNav({
             <button
               type="button"
               data-testid="topnav-add-source-btn"
+              aria-label={isEn ? 'Add source' : '添加资料'}
+              title={isEn ? 'Add source' : '添加资料'}
               onClick={onOpenAddSource}
-              className={`h-[32px] ${
-                isEn ? 'px-2 xl:px-3' : 'px-2.5 xl:px-3'
-              } rounded-[6px] text-[11.5px] xl:text-[12px] inline-flex items-center gap-1 xl:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              className={`h-8 w-8 lg:w-auto lg:px-2 xl:px-3 justify-center rounded-[6px] text-[11.5px] xl:text-[12px] inline-flex items-center gap-1 xl:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                 !isSynthesisStage
                   ? 'bg-[#1A4BE0] hover:bg-[#153DB8] border border-[#1A4BE0] hover:border-[#153DB8] text-[#FFFFFF] font-semibold'
                   : 'bg-[#FFFFFF] hover:bg-[#F4F5F7] border border-[#E8EAEE] text-[#232730] hover:text-[#111318] font-medium'
               }`}
             >
-              <span aria-hidden="true" className="leading-none font-normal">+ </span>
-              <span>{isEn ? 'Add source' : '添加资料'}</span>
+              <Plus aria-hidden="true" className="w-4 h-4 lg:w-3 lg:h-3" />
+              <span className="hidden lg:inline">{isEn ? 'Add source' : '添加资料'}</span>
             </button>
 
             <button
               type="button"
               data-testid="topnav-export-btn"
               aria-label={isEn ? 'Export report' : '导出报告'}
-              title={isEn ? 'Export report and backup' : '导出报告与项目备份'}
-              onClick={() => void handleExportActiveProject()}
-              className={`h-[32px] ${
-                isEn ? 'px-2 xl:px-3' : 'px-2.5 xl:px-3'
-              } rounded-[6px] text-[11.5px] xl:text-[12px] hidden md:inline-flex items-center gap-1 xl:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              title={onExportReport
+                ? (isEn ? 'Download report as Markdown' : '下载 Markdown 报告')
+                : (isEn ? 'Generate a report in Synthesis first' : '请先在综合成果中生成报告')}
+              disabled={isSynthesisStage && !onExportReport}
+              onClick={onExportReport ?? (() => onSelectStage('synthesis'))}
+              className={`h-8 w-8 lg:w-auto lg:px-2 xl:px-3 justify-center rounded-[6px] text-[11.5px] xl:text-[12px] hidden md:inline-flex items-center gap-1 xl:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                 isSynthesisStage
                   ? 'bg-[#1A4BE0] hover:bg-[#153DB8] border border-[#1A4BE0] hover:border-[#153DB8] text-[#FFFFFF] font-semibold'
                   : 'bg-[#FFFFFF] hover:bg-[#F4F5F7] border border-[#E8EAEE] text-[#232730] hover:text-[#111318] font-medium'
@@ -691,11 +705,11 @@ export function TopNav({
               <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               {isEn ? (
                 <>
-                  <span className="xl:hidden">Export</span>
-                  <span className="hidden xl:inline">Export report</span>
+                  <span className="hidden lg:inline min-[90rem]:hidden">Export</span>
+                  <span className="hidden min-[90rem]:inline">Export report</span>
                 </>
               ) : (
-                <span>导出报告</span>
+                <span className="hidden lg:inline">导出报告</span>
               )}
             </button>
 
@@ -723,9 +737,7 @@ export function TopNav({
                       : '展开 Sidekick'
                 }
                 onClick={onToggleSidekickDock}
-                className={`h-[32px] ${
-                  isEn ? 'px-1.5 xl:px-2.5' : 'px-2 xl:px-2.5'
-                } rounded-[6px] border text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                className={`h-8 w-8 min-[90rem]:w-auto min-[90rem]:px-2.5 justify-center rounded-[6px] border text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                   sidekickDockOpen
                     ? 'bg-[#EEF3FE] border-[#D8E5FD] text-[#1A4BE0] font-semibold'
                     : 'bg-[#FFFFFF] border-[#E8EAEE] text-[#232730] hover:bg-[#F4F5F7] hover:text-[#111318] font-medium'
@@ -736,11 +748,11 @@ export function TopNav({
                 ) : (
                   <PanelRightOpen className="w-3.5 h-3.5" aria-hidden="true" />
                 )}
-                <span className="hidden xl:inline">Sidekick</span>
+                <span className="hidden min-[90rem]:inline">Sidekick</span>
               </button>
             )}
 
-            <div className="inline-flex items-center gap-2 shrink-0">
+            <div className="inline-flex items-center gap-1 sm:gap-2 shrink-0 max-sm:*:w-8 max-sm:*:px-0! max-sm:*:gap-1! max-sm:*:justify-center">
               <button
                 type="button"
                 data-testid="language-toggle-btn"
@@ -751,7 +763,8 @@ export function TopNav({
                 onClick={toggleLocale}
                 className="fn-hub-ctrl-btn"
               >
-                中 / EN
+                <span className="sm:hidden">{isEn ? '中' : 'EN'}</span>
+                <span className="hidden sm:inline">中 / EN</span>
               </button>
 
               <button
@@ -811,6 +824,7 @@ export function TopNav({
               <button
                 key={item.id}
                 id={`mobile-stage-${item.id}`}
+                aria-label={item.label}
                 type="button"
                 role="tab"
                 aria-selected={active}
@@ -826,7 +840,7 @@ export function TopNav({
                     active ? 'font-semibold' : 'font-medium'
                   }`}
                 >
-                  {item.label}
+                  {compactLabels[item.id] ?? item.label}
                 </span>
               </button>
             );

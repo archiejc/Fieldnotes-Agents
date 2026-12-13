@@ -406,7 +406,7 @@ async function throwForNonOkResponse(
   });
 }
 
-function triggerBrowserDownload(
+export function triggerBrowserDownload(
   content: string | Blob,
   filename: string,
   mimeType: string,
@@ -830,15 +830,21 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
     return `${base}/api/projects/${enc(projectId)}/artifacts/${enc(artifactId)}/markdown`;
   };
 
-  const fetchProjectExport = (
+  const fetchProjectExport = async (
     projectId: string,
     opts?: ApiRequestOptions,
-  ): Promise<ProjectExportBundle> =>
-    requestJson<ProjectExportBundle>(
+  ): Promise<ProjectExportBundle> => {
+    const bundle = await requestJson<ProjectExportBundle>(
       `/api/projects/${enc(projectId)}/export`,
       { method: 'GET', headers: { Accept: 'application/json' } },
       opts,
     );
+
+    if (bundle.project?.id !== projectId || bundle.workspace?.projectId !== projectId) {
+      throw new Error('The backup does not match the requested project.');
+    }
+    return bundle;
+  };
 
   const downloadProjectExport = async (
     projectId: string,

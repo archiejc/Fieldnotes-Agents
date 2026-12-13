@@ -342,6 +342,8 @@ export interface VideoKeyframe {
 export interface ProjectSource {
   id: string;
   title: string;
+  /** Optional label supplied by the sample project's display projection. */
+  shortTitle?: string;
   filename: string;
   modality: SourceModality;
   included: boolean;
@@ -586,18 +588,7 @@ export const MODALITY_READABLE: Record<SourceModality, string> = {
   video: '视频',
 };
 
-export const SHORT_SOURCE_NAMES: Record<string, string> = {
-  'SRC-01': '市政维修日志',
-  'SRC-02': '居民林女士访谈',
-  'SRC-03': '东巷夜间巡检录音',
-  'SRC-04': '东巷夜间实拍照片',
-  'SRC-05': '21:30 东巷夜间走查视频',
-  'SRC-06': 'R-04 继电箱巡检照片',
-  'SRC-07': '夜间红外客流统计 PDF',
-};
-
 export function shortSourceName(sourceId: string, fallbackTitle?: string): string {
-  if (SHORT_SOURCE_NAMES[sourceId]) return SHORT_SOURCE_NAMES[sourceId];
   if (fallbackTitle) {
     return fallbackTitle.length > 26 ? `${fallbackTitle.slice(0, 25)}…` : fallbackTitle;
   }
@@ -605,7 +596,6 @@ export function shortSourceName(sourceId: string, fallbackTitle?: string): strin
 }
 
 export function formatShortSourceName(titleOrId: string, fallbackTitle?: string): string {
-  if (SHORT_SOURCE_NAMES[titleOrId]) return SHORT_SOURCE_NAMES[titleOrId];
   const raw = (fallbackTitle || titleOrId || '').trim();
   return raw.length > 20 ? `${raw.slice(0, 19)}…` : raw;
 }
@@ -642,7 +632,10 @@ export function formatSliceSpot(
   }
 
   if (sourceOrModality && typeof sourceOrModality !== 'string') {
-    const shortSrc = shortSourceName(sourceOrModality.id, sourceOrModality.title);
+    const shortSrc = shortSourceName(
+      sourceOrModality.id,
+      sourceOrModality.shortTitle ?? sourceOrModality.title,
+    );
     return `${shortSrc} · ${spot}`;
   }
   return spot;

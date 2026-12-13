@@ -612,20 +612,20 @@ export interface HealthResponse {
   ok: boolean;
   storageMode: 'pglite' | 'postgres';
   blobMode: 'local' | 's3';
-  activeProjectId: string;
+  activeProjectId: string | null;
   modelConfigured: boolean;
 }
 
 export interface BootstrapResponse {
   projects: ProjectSummary[];
-  activeProjectId: string;
-  workspace: StudioState;
+  activeProjectId: string | null;
+  workspace: StudioState | null;
   modelStatus: ModelOnboardingStatus;
 }
 
 export interface ListProjectsResponse {
   projects: ProjectSummary[];
-  activeProjectId: string;
+  activeProjectId: string | null;
 }
 
 export interface CreateProjectRequest {
@@ -638,6 +638,13 @@ export interface CreateProjectResponse {
   workspace: StudioState;
 }
 
+export interface SeedCase04Response {
+  seeded: boolean;
+  project: ProjectSummary;
+  activeProjectId: string;
+  workspace: StudioState;
+}
+
 export interface ActivateProjectResponse {
   activeProjectId: string;
   workspace: StudioState;
@@ -645,8 +652,8 @@ export interface ActivateProjectResponse {
 
 export interface DeleteProjectResponse {
   ok: boolean;
-  activeProjectId: string;
-  workspace: StudioState;
+  activeProjectId: string | null;
+  workspace: StudioState | null;
 }
 
 export interface WorkspaceResponse {
@@ -863,8 +870,8 @@ export type SidekickSseEvent =
 
 export const CASE_04_EXPECTED = {
   projectId: 'case-04-east-alley',
-  title: 'Case #04 · East Alley Nighttime Mobility and Grid Audit',
-  caseDossierTitle: 'Case #04 · East Alley Nighttime Mobility and Grid Audit',
+  title: '案例 #04 · 东巷夜间出行与照明审计',
+  caseDossierTitle: '案例 #04 · 东巷夜间出行与照明审计',
   description:
     'FieldNotes · 东巷夜间照明 — Nighttime pedestrian detours, Lamp #07 outage, and Wall Relay Cabinet R-04 audit.',
   isCase04Seed: true,
@@ -895,8 +902,8 @@ export const CASE_04_EXPECTED = {
 
   themeSliceCounts: {
     contradiction: 7,
-    hardware: 6,
-    mobility: 4,
+    hardware: 5,
+    mobility: 5,
   },
 
   sourceIds: ['SRC-01', 'SRC-02', 'SRC-03', 'SRC-04', 'SRC-05'] as const,
@@ -978,22 +985,22 @@ export const CASE_04_EXPECTED = {
 
   themes: [
     {
-      id: 'case04-theme-contradiction',
+      id: 'theme-contradiction',
       slug: 'contradiction',
-      label: 'Repair vs. Darkness',
-      takeaway: 'June 12 fix claim vs. June 16–18 night outage',
+      label: '报修与熄灯矛盾',
+      takeaway: '工单 #WO-612 记录 6 月 12 日已修复结单；6 月 16–18 日现场实测仍持续漆黑。',
     },
     {
-      id: 'case04-theme-mobility',
+      id: 'theme-mobility',
       slug: 'mobility',
-      label: 'Nighttime Detours',
-      takeaway: 'Pedestrian avoidance & South Street detours',
+      label: '夜间绕行轨迹',
+      takeaway: '居民在 21:00 后主动避开东巷路口，人流明显外溢至南街商铺溢光段。',
     },
     {
-      id: 'case04-theme-hardware',
+      id: 'theme-hardware',
       slug: 'hardware',
-      label: 'Relay & Hardware',
-      takeaway: 'Lamp #07 & Wall Relay R-04 physical state',
+      label: '继电器与硬件状态',
+      takeaway: 'R-04 光控继电器仅间歇咔嗒作响却未吸合；日间维修未执行夜间通电复检。',
     },
   ] as const,
 
@@ -1004,7 +1011,7 @@ export const CASE_04_EXPECTED = {
       name: 'Socio-Technical Detective Schema',
       shortLabel: 'Socio-Technical',
       entityCount: 5,
-      relationCount: 6,
+      relationCount: 7,
       projectedNodeCount: 7,
       projectedEdgeCount: 6,
     },
@@ -1014,7 +1021,7 @@ export const CASE_04_EXPECTED = {
       name: 'Environmental Safety & Perception Lens',
       shortLabel: 'Safety & Perception',
       entityCount: 4,
-      relationCount: 3,
+      relationCount: 5,
       projectedNodeCount: 6,
       projectedEdgeCount: 3,
       omittedNodeId: 'node-wo-612',
@@ -1025,7 +1032,7 @@ export const CASE_04_EXPECTED = {
       name: 'Municipal Maintenance & Failure Chain Lens',
       shortLabel: 'Maintenance Chain',
       entityCount: 4,
-      relationCount: 3,
+      relationCount: 4,
       projectedNodeCount: 6,
       projectedEdgeCount: 3,
       omittedNodeId: 'node-lin',
@@ -1035,71 +1042,61 @@ export const CASE_04_EXPECTED = {
   nodes: [
     {
       id: 'node-lin',
-      canonicalName: 'Resident Lin',
+      canonicalName: '居民林女士',
       primaryTypeId: 'ET-ACTOR',
-      layoutX: 150,
-      layoutY: 100,
-      aliases: ['Lin', 'Commuter Lin'],
+      layoutX: 755,
+      layoutY: 120,
+      aliases: ['林女士', '东巷住户'],
     },
     {
       id: 'node-east-alley',
-      canonicalName: 'East Alley Junction',
+      canonicalName: '东巷路口',
       primaryTypeId: 'ET-PLACE',
-      layoutX: 470,
-      layoutY: 100,
-      aliases: ['East Alley', 'East Alley Corner'],
+      layoutX: 525,
+      layoutY: 235,
+      aliases: ['东巷暗区'],
     },
     {
       id: 'node-south-street',
-      canonicalName: 'South Street',
+      canonicalName: '南街商业路段',
       primaryTypeId: 'ET-PLACE',
-      layoutX: 150,
-      layoutY: 315,
-      aliases: ['South St', 'South Street Storefronts'],
+      layoutX: 775,
+      layoutY: 355,
+      aliases: ['南街'],
     },
     {
       id: 'node-lamp-07',
-      canonicalName: 'Lamp #07',
+      canonicalName: '#07 号路灯',
       primaryTypeId: 'ET-ASSET',
-      layoutX: 470,
-      layoutY: 265,
-      aliases: ['Pole #07', 'Luminaire #07'],
+      layoutX: 355,
+      layoutY: 110,
+      aliases: ['东巷 #07 号灯杆', '7 号灯具'],
     },
     {
       id: 'node-wo-612',
-      canonicalName: 'Work Order #WO-612',
+      canonicalName: '工单 #WO-612',
       primaryTypeId: 'ET-RECORD',
-      layoutX: 790,
-      layoutY: 105,
-      aliases: ['Ticket #WO-612', '#WO-612'],
+      layoutX: 150,
+      layoutY: 255,
+      aliases: ['6 月 12 日市政维修日志'],
     },
     {
       id: 'node-blackout',
-      canonicalName: 'Post-Repair Darkness',
-      primaryTypeId: 'ET-INCIDENT',
-      layoutX: 790,
-      layoutY: 320,
-      aliases: ['Nocturnal Outage', 'Night Blackout'],
+      canonicalName: '修后夜间未亮',
+      primaryTypeId: 'ET-EVENT',
+      layoutX: 235,
+      layoutY: 410,
+      aliases: ['22:15 夜间漆黑', '东巷盲区熄灯'],
     },
     {
       id: 'node-relay-r04',
-      canonicalName: 'Wall Relay Cabinet R-04',
+      canonicalName: 'R-04 壁挂继电箱',
       primaryTypeId: 'ET-ASSET',
-      layoutX: 470,
-      layoutY: 430,
-      aliases: ['Relay Cabinet R-04', 'R-04'],
+      layoutX: 535,
+      layoutY: 410,
+      aliases: ['R-04 光控继电器', '继电箱 R-04'],
     },
   ] as const,
-
-  fixedCoords: {
-    'node-lin': { x: 150, y: 100 },
-    'node-east-alley': { x: 470, y: 100 },
-    'node-south-street': { x: 150, y: 315 },
-    'node-lamp-07': { x: 470, y: 265 },
-    'node-wo-612': { x: 790, y: 105 },
-    'node-blackout': { x: 790, y: 320 },
-    'node-relay-r04': { x: 470, y: 430 },
-  } as Record<string, { x: number; y: number }>,
 
   edges: [
     {
@@ -1163,8 +1160,8 @@ export const CASE_04_EXPECTED = {
     kind: 'framework' as DeliverableKind,
     versionNo: 1,
     parentArtifactId: null,
-    title: 'Nighttime Mobility Research Framework',
-    subtitle: '6 verified entities · 4 verified links · v1',
+    title: '夜间出行与照明治理研究框架',
+    subtitle: '6 个实体 · 4 条关联 · v1',
     groundedNodeCount: 6,
     groundedEdgeCount: 4,
     sectionCount: 3,

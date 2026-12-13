@@ -1,12 +1,15 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Download, Page } from '@playwright/test';
+import type { Download } from '@playwright/test';
 import {
   CASE_04_EXPECTED,
   addCase04PresetViaModal,
   assertZeroGraphApprovalButtons,
-  assertZeroTopNavSettingsClutter,
+  assertTopNavSettings,
+  openWorkbench,
+  reloadWorkbench,
+  openSampleWorkbench,
   createMp4Fixture,
   createPdfFixture,
   createPngFixture,
@@ -22,18 +25,24 @@ import {
   getGraphCanvasSvg,
   getGraphDossier,
   getGraphEdgeGroups,
-  getGraphNodeByName,
+  assertGraphNodesInViewBox,
+  selectGraphEdge,
+  getGraphNodeById,
+  getGraphEdgeById,
   getGraphNodeGroups,
   getInduceLensesButton,
   getModelSetupCardLocators,
+  openModelSetup,
+  ALL_TASK_MODEL_SLOTS,
   getOntologyLensGroup,
   getProjectCapsuleButton,
   getSidekickDock,
   getSliceMediaPlayButton,
   getStageTab,
   getThemeFilterList,
+  openThemesDrawer,
   getTopHeader,
-  openProjectSwitcher,
+  createBlankProjectViaUi,
   pasteNoteViaModal,
   readEdgeVisualState,
   readSvgNodeCoords,
@@ -77,93 +86,43 @@ async function readDownloadUtf8(download: Download): Promise<string> {
   return fs.readFileSync(dlPath, 'utf-8');
 }
 
-async function createBlankProjectFromTopNav(
-  page: Page,
-  projectTitle: string,
-): Promise<void> {
-  await openProjectSwitcher(page);
-  const inlineInput = page
-    .getByLabel(/New project title|课题名称/i)
-    .or(page.getByPlaceholder(/New.*project|project|课题/i))
-    .first();
-
-  if (await inlineInput.isVisible().catch(() => false)) {
-    await inlineInput.fill(projectTitle);
-    const submitBtn = page
-      .locator('header.lg-header form button[type="submit"]')
-      .or(
-        page.getByRole('button', {
-          name: /^(\+\s*)?(New|Create|保存|新建|创建)$/i,
-        }),
-      )
-      .first();
-    if (
-      (await submitBtn.isVisible().catch(() => false)) &&
-      (await submitBtn.isEnabled().catch(() => false))
-    ) {
-      await submitBtn.click();
-    } else {
-      await inlineInput.press('Enter');
-    }
-    return;
-  }
-
-  const fallbackNewBtn = page
-    .getByRole('menuitem', {
-      name: /new.*project|create.*project|blank.*project|新建.*课题/i,
-    })
-    .or(
-      page.getByRole('button', {
-        name: /new.*project|create.*project|blank.*project|新建.*课题/i,
-      }),
-    )
-    .first();
-  await fallbackNewBtn.click();
-  await inlineInput.fill(projectTitle);
-  await inlineInput.press('Enter');
-}
-
 test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick SSE & Unified Server', () => {
   // ==========================================================================
   // F17: TopNav.tsx Project Switcher Capsule (6 tests)
   // ==========================================================================
 
-  test('[F17] renders FieldNotes wordmark, Project Switcher capsule, 3 stage tabs (01 Curate, 02 Ontology, 03 Graph), and + Source button', async ({
+  test('[F17] renders FieldNotes wordmark, Project Switcher capsule, 4 stage tabs and Add source button', async ({
     appServer,
     page,
   }) => {
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
     const header = getTopHeader(page);
     await expect(header).toBeVisible();
-    await expect(header.getByRole('link', { name: 'FieldNotes' })).toBeVisible();
+    await expect(header.getByTestId('topnav-brand-cover-btn')).toBeVisible();
 
     const capsule = getProjectCapsuleButton(page);
     await expect(capsule).toBeVisible();
     await expect(capsule).toContainText(/Case #04|East Alley/i);
 
     const tabs = getDesktopStageTabs(page);
-    await expect(tabs).toHaveCount(3);
+    await expect(tabs).toHaveCount(4);
     await expect(getStageTab(page, 'sources')).toHaveAttribute('aria-selected', 'true');
     await expect(getStageTab(page, 'ontology')).toHaveAttribute('aria-selected', 'false');
     await expect(getStageTab(page, 'studio')).toHaveAttribute('aria-selected', 'false');
 
+    await expect(getStageTab(page, 'synthesis')).toHaveAttribute('aria-selected', 'false');
     await expect(getAddSourceButton(page)).toBeVisible();
   });
 
-  test('[F17] preserves strict zero-settings-gear invariant across all 3 investigation stages', async ({
+  test('[F17] shows exactly one settings control and engine status across all four stages', async ({
     appServer,
     page,
   }) => {
-    await page.goto(appServer.origin);
-    await expect(getDesktopStageTabs(page)).toHaveCount(3);
-    await assertZeroTopNavSettingsClutter(page);
-
-    await selectStageTab(page, 'ontology');
-    await assertZeroTopNavSettingsClutter(page);
-
-    await selectStageTab(page, 'studio');
-    await expect(getStageTab(page, 'studio')).toHaveAttribute('aria-selected', 'true');
-    await assertZeroTopNavSettingsClutter(page);
+    await openSampleWorkbench(page, appServer);
+    for (const stage of ['sources', 'ontology', 'studio', 'synthesis'] as const) {
+      await selectStageTab(page, stage);
+      await assertTopNavSettings(page);
+    }
   });
 
   test('[F17] switches active research project between Case #04 and a second project via TopNav Project Switcher capsule', async ({
@@ -171,6 +130,7 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     api,
     page,
   }) => {
+    await api.seedCase04();
     const second = await api.createProject({ title: 'Harbor Substation Audit' });
     await api.addNoteSource(second.project.id, {
       title: 'Harbor Feeder Inspection Note',
@@ -179,18 +139,18 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     });
     await api.activateProject(CASE_04_EXPECTED.projectId);
 
-    await page.goto(appServer.origin);
-    await expect(page.getByTestId('data-curation-tab')).toContainText(/11\s*slices/i);
+    await openWorkbench(page, appServer.origin);
+    await expect(page.getByTestId('sources-left-rail-footer')).toContainText(/11\s*excerpts/i);
 
     await switchProjectViaUi(page, 'Harbor Substation Audit');
     await expect(getProjectCapsuleButton(page)).toContainText('Harbor Substation Audit');
     await expect(
-      page.getByRole('complementary', { name: 'Source Materials' }),
+      page.getByTestId('sources-left-rail-list'),
     ).toContainText(/Harbor Feeder/i);
 
     await switchProjectViaUi(page, 'Case #04');
-    await expect(getProjectCapsuleButton(page)).toContainText(/Case #04/i);
-    await expect(page.getByTestId('data-curation-tab')).toContainText(/11\s*slices/i);
+    await expect(getProjectCapsuleButton(page)).toContainText(/East Alley/i);
+    await expect(page.getByTestId('sources-left-rail-footer')).toContainText(/11\s*excerpts/i);
   });
 
   test('[F17] creates a fresh blank research project directly from TopNav Project Switcher UI', async ({
@@ -198,12 +158,12 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     api,
     page,
   }) => {
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
 
     const createWait = page.waitForResponse(
       (res) => res.url().includes('/api/projects') && res.request().method() === 'POST',
     );
-    await createBlankProjectFromTopNav(page, 'Hospital Ward Handoff Study');
+    await createBlankProjectViaUi(page, 'Hospital Ward Handoff Study');
     const createResp = await createWait;
     expect(createResp.ok()).toBe(true);
 
@@ -227,7 +187,7 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     appServer,
     page,
   }) => {
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
     const { download, bundle } = await exportProjectJsonViaUi(page);
 
     expect(download.suggestedFilename().toLowerCase()).toMatch(/\.json$/);
@@ -240,17 +200,19 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     );
   });
 
-  test('[F17] clicking FieldNotes wordmark returns researcher from Stage 03 Graph to Stage 01 Curate', async ({
+  test('[F17] clicking the FieldNotes wordmark from Graph opens the cover and returns through the project hub', async ({
     appServer,
     page,
   }) => {
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
     await selectStageTab(page, 'studio');
     await expect(getGraphCanvasSvg(page)).toBeVisible();
 
-    await getTopHeader(page).getByRole('link', { name: 'FieldNotes' }).click();
+    await getTopHeader(page).getByTestId('topnav-brand-cover-btn').click();
+    await page.getByTestId('kinetic-cover-enter-btn').click();
+    await page.getByTestId('hub-project-card-' + CASE_04_EXPECTED.projectId).click();
     await expect(getStageTab(page, 'sources')).toHaveAttribute('aria-selected', 'true');
-    await expect(page.getByRole('heading', { level: 1, name: 'Curate' })).toBeVisible();
+    await expect(page.getByTestId('data-curation-tab')).toBeVisible();
   });
 
   // ==========================================================================
@@ -263,7 +225,7 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     page,
   }) => {
     const proj = await api.createProject({ title: 'Modal Upload Happy-Path Lab' });
-    await page.goto(appServer.origin);
+    await openWorkbench(page, appServer.origin);
 
     const pdfStatus = await uploadFileViaModal(
       page,
@@ -279,9 +241,10 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     );
     expect(pngStatus).toBe(200);
 
-    await expect(
-      page.locator('section[aria-label="Curated Slices"] article').first(),
-    ).toBeVisible();
+    const sources = page.getByTestId('sources-left-rail-list');
+    await expect(sources).toContainText('Uploaded Lighting Audit PDF');
+    await expect(sources).toContainText('Uploaded Relay Cabinet Photo');
+    await expect(page.getByTestId(/^slice-detail-view-/)).toBeVisible();
 
     const { workspace } = await api.getWorkspace(proj.project.id);
     expect(workspace.sources).toHaveLength(2);
@@ -295,17 +258,17 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     appServer,
     page,
   }) => {
-    await page.goto(appServer.origin);
-    await expect(page.getByTestId('data-curation-tab')).toContainText(/11\s*slices/i);
+    await openSampleWorkbench(page, appServer);
+    await expect(page.getByTestId('sources-left-rail-footer')).toContainText(/11\s*excerpts/i);
 
     const presetRespWait = page.waitForResponse(
       (res) =>
         res.url().includes('/sources/preset') && res.request().method() === 'POST',
     );
-    await addCase04PresetViaModal(page, 'R-04 Cabinet Inspection Photo');
+    await addCase04PresetViaModal(page, 'R-04 Relay Cabinet Daytime Interior Photo');
     const presetResp = await presetRespWait;
     expect(presetResp.ok()).toBe(true);
-    await expect(page.getByTestId('data-curation-tab')).toContainText(/13\s*slices/i);
+    await expect(page.getByTestId('sources-left-rail-footer')).toContainText(/13\s*excerpts/i);
 
     const noteRespWait = page.waitForResponse(
       (res) => res.url().includes('/sources/note') && res.request().method() === 'POST',
@@ -319,11 +282,11 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     expect(noteResp.ok()).toBe(true);
 
     await expect(
-      page.getByRole('complementary', { name: 'Source Materials' }),
+      page.getByTestId('sources-left-rail-list'),
     ).toContainText(/Caretaker/i);
   });
 
-  test('[F18] SliceDistributionChart renders dynamic projectThemes (label and takeaway) discovered by Skill 1 on custom projects', async ({
+  test('[F18] Themes drawer renders dynamic projectThemes (label and takeaway) discovered by Skill 1 on custom projects', async ({
     appServer,
     api,
     page,
@@ -337,11 +300,15 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     expect(themes.length).toBeGreaterThanOrEqual(1);
     const firstTheme = themes[0];
 
-    await page.goto(appServer.origin);
+    await openWorkbench(page, appServer.origin);
+    await openThemesDrawer(page);
     const themeList = getThemeFilterList(page);
     await expect(themeList).toBeVisible();
     await expect(themeList).toContainText(firstTheme.label);
-    await expect(themeList).toContainText(firstTheme.takeaway);
+    await expect(themeList.getByRole('button').filter({ hasText: firstTheme.label })).toHaveAttribute(
+      'title',
+      firstTheme.takeaway,
+    );
   });
 
   test('[F18] uploaded WAV slice playback in SourcesStage triggers real HTTP 206 Partial Content Range request', async ({
@@ -357,7 +324,7 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     expect(uploaded.slices.length).toBeGreaterThanOrEqual(1);
     const audioSlice = uploaded.slices[0];
 
-    await page.goto(appServer.origin);
+    await openWorkbench(page, appServer.origin);
 
     const rangePromises: Array<{ status: number; rangeReq: string | undefined; contentRange: string | null }> = [];
     page.on('response', (res) => {
@@ -414,7 +381,7 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
       }
     });
 
-    await page.goto(appServer.origin);
+    await openWorkbench(page, appServer.origin);
     const card = await expandSliceCard(page, videoSlice.id);
     const playBtn = getSliceMediaPlayButton(card, 'video');
     await expect(playBtn).toBeVisible();
@@ -430,15 +397,14 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
       )
       .toBe(true);
 
-    const videoEl = card.locator('video').first();
-    if ((await videoEl.count()) > 0) {
-      await expect
-        .poll(
-          () => videoEl.evaluate((v) => (v as HTMLVideoElement).videoWidth),
-          { timeout: 10_000 },
-        )
-        .toBeGreaterThan(0);
-    }
+    const videoEl = card.locator('video');
+    await expect(videoEl).toHaveCount(1);
+    await expect
+      .poll(
+        () => videoEl.evaluate((v) => (v as HTMLVideoElement).videoWidth),
+        { timeout: 10_000 },
+      )
+      .toBeGreaterThan(0);
   });
 
   test('[F18] seeded blobless Case #04 audio (SLC-06) and video (SLC-10) slices play smoothly via fallback timer with zero 404 errors', async ({
@@ -454,7 +420,7 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
       }
     });
 
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
     const audioCard = await expandSliceCard(page, 'SLC-06');
     const audioPlayBtn = getSliceMediaPlayButton(audioCard, 'audio');
     await audioPlayBtn.click();
@@ -497,13 +463,13 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     const focusedCount = afterSecond.workspace.slices.filter((s) => s.focused).length;
     expect(focusedCount).toBeGreaterThanOrEqual(2);
 
-    await page.goto(appServer.origin);
+    await openWorkbench(page, appServer.origin);
     await selectStageTab(page, 'ontology');
 
     const coldCard = getColdStartCard(page);
     await expect(coldCard).toBeVisible();
-    await expect(page.locator('#main-stage')).toContainText(
-      new RegExp(`\\b${focusedCount}\\b`),
+    await expect(coldCard.getByTestId('cold-start-slice-count')).toHaveText(
+      focusedCount + ' / ' + afterSecond.workspace.slices.length + ' focused excerpts ready',
     );
 
     const induceBtn = getInduceLensesButton(page);
@@ -520,7 +486,7 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     await api.uploadSource(proj.project.id, createPdfFixture());
     await api.uploadSource(proj.project.id, createWavFixture({ durationSec: 6 }));
 
-    await page.goto(appServer.origin);
+    await openWorkbench(page, appServer.origin);
     await selectStageTab(page, 'ontology');
 
     const induceBtn = getInduceLensesButton(page);
@@ -533,7 +499,8 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     );
     await induceBtn.click();
     const resp = await streamDone;
-    await resp.finished().catch(() => undefined);
+    expect(resp.ok()).toBe(true);
+    await resp.finished();
 
     const lensGroup = getOntologyLensGroup(page);
     await expect(lensGroup.locator('button[aria-pressed]')).toHaveCount(3);
@@ -556,14 +523,14 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     const lenses = induced.messageFinal!.workspace.lenses!;
     expect(lenses).toHaveLength(3);
 
-    await page.goto(appServer.origin);
+    await openWorkbench(page, appServer.origin);
     await selectStageTab(page, 'ontology');
 
     const lensGroup = getOntologyLensGroup(page);
     for (const lens of lenses) {
-      await expect(
-        lensGroup.getByRole('button', { name: lens.shortLabel }),
-      ).toBeVisible();
+      const pill = lensGroup.getByRole('button', { name: lens.shortLabel });
+      await expect(pill).toBeVisible();
+      await expect(pill).toHaveAttribute('title', lens.tagline);
     }
 
     const switchRespWait = page.waitForResponse(
@@ -577,67 +544,64 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     await expect(secondPill).toHaveAttribute('aria-pressed', 'true');
   });
 
-  test('[F19] Case #04 Stage 02 switches cleanly across Socio-Technical, Safety & Perception, and Maintenance Chain lenses', async ({
+  test('[F19] Case #04 Stage 02 switches cleanly across Socio-Technical, Safety & Perception, and Ops & Fault Chain lenses', async ({
     appServer,
     page,
   }) => {
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
     await selectStageTab(page, 'ontology');
 
     const lensGroup = getOntologyLensGroup(page);
     const socioBtn = lensGroup.getByRole('button', { name: /Socio-Technical/i });
     const safetyBtn = lensGroup.getByRole('button', { name: /Safety & Perception/i });
-    const auditBtn = lensGroup.getByRole('button', { name: /Maintenance Chain/i });
+    const auditBtn = lensGroup.getByRole('button', { name: /Ops & Fault Chain/i });
 
     await expect(socioBtn).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.locator('#main-stage')).toContainText('OfficialRecord');
+    await expect(page.locator('#main-stage')).toContainText('Municipal Work Orders');
 
     await safetyBtn.click();
     await expect(safetyBtn).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.locator('#main-stage')).toContainText('PedestrianGroup');
-    await expect(page.locator('#main-stage')).toContainText('SafetyHazard');
+    await expect(page.locator('#main-stage')).toContainText('Nighttime Pedestrians');
+    await expect(page.locator('#main-stage')).toContainText('Lighting Safety Hazard');
 
     await auditBtn.click();
     await expect(auditBtn).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.locator('#main-stage')).toContainText('GridComponent');
-    await expect(page.locator('#main-stage')).toContainText('AuditTicket');
+    await expect(page.locator('#main-stage')).toContainText('Electrical & Luminaire Assets');
+    await expect(page.locator('#main-stage')).toContainText('Maintenance Ledger Tickets');
   });
 
   test('[F19] expanding entity and relation cards on OntologyStage reveals grounded mentions and Domain -> Range endpoints', async ({
     appServer,
     page,
   }) => {
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
     await selectStageTab(page, 'ontology');
 
-    const entityBtn = page
-      .locator('#main-stage button[aria-expanded]')
-      .filter({ hasText: 'Lamp #07' })
-      .first();
-    await entityBtn.click();
-    await expect(entityBtn).toHaveAttribute('aria-expanded', 'true');
-    await expect(
-      page.locator('#main-stage .fn-accordion[data-open="true"]').first(),
-    ).toContainText(/#WO-612|Daytime driver replacement|SLC-01/i);
+    const card = page.getByTestId('ontology-drill-card');
+    await page.getByTestId('ontology-entity-row-node-lamp-07').click();
+    await expect(card).toContainText('Streetlamp #07');
+    await expect(card.getByRole('heading', { name: /Work Order #WO-612 logged June 12/ })).toBeVisible();
+    await expect(card.getByTestId('ontology-triple-row-REL-02').getByTestId('ontology-slice-jump-SLC-01')).toBeVisible();
 
-    const relBtn = page
-      .locator('#main-stage button[aria-expanded]')
-      .filter({ hasText: /CONTRADICTS|contradicts/i })
-      .first();
-    await relBtn.click();
-    await expect(relBtn).toHaveAttribute('aria-expanded', 'true');
-    await expect(page.locator('#main-stage')).toContainText('Condition');
+    await card.getByTestId('ontology-back-btn').click();
+    const relation = card.getByTestId('ontology-relation-type-RT-CONTRADICTS');
+    await expect(relation).toContainText(/Outage & Field Conditions → .* → Municipal Work Orders/);
+    await relation.click();
+    const triple = card.getByTestId('ontology-triple-row-REL-05');
+    await expect(triple).toContainText('Post-Repair Night Blackout');
+    await expect(triple).toContainText('Work Order #WO-612');
+    await expect(triple.getByTestId(/^ontology-slice-jump-/).first()).toBeVisible();
   });
 
   test('[F19] Stage 02 selected lens persists across full browser page.reload()', async ({
     appServer,
     page,
   }) => {
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
     await selectStageTab(page, 'ontology');
 
     const lensGroup = getOntologyLensGroup(page);
-    const auditBtn = lensGroup.getByRole('button', { name: /Maintenance Chain/i });
+    const auditBtn = lensGroup.getByRole('button', { name: /Ops & Fault Chain/i });
     const lensSwitchDone = page.waitForResponse(
       (res) =>
         res.url().includes('/ontology/lens') && res.request().method() === 'POST',
@@ -646,32 +610,32 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     await lensSwitchDone;
     await expect(auditBtn).toHaveAttribute('aria-pressed', 'true');
 
-    await page.reload();
+    await reloadWorkbench(page);
     await selectStageTab(page, 'ontology');
     await expect(
-      getOntologyLensGroup(page).getByRole('button', { name: /Maintenance Chain/i }),
+      getOntologyLensGroup(page).getByRole('button', { name: /Ops & Fault Chain/i }),
     ).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.locator('#main-stage')).toContainText('GridComponent');
+    await expect(page.locator('#main-stage')).toContainText('Electrical & Luminaire Assets');
   });
 
   // ==========================================================================
   // F20: GraphStudioStage.tsx Server Layout & Epistemic Edges (6 tests)
   // ==========================================================================
 
-  test('[F20] renders <svg viewBox="0 0 940 500"> and positions all 7 Case #04 nodes at exact server (layoutX, layoutY) coordinates', async ({
+  test('[F20] fits the SVG viewBox to all nodes and positions all 7 Case #04 nodes at exact server (layoutX, layoutY) coordinates', async ({
     appServer,
     page,
   }) => {
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
     await selectStageTab(page, 'studio');
 
     const svg = getGraphCanvasSvg(page);
     await expect(svg).toBeVisible();
-    await expect(svg).toHaveAttribute('viewBox', '0 0 940 500');
+    await assertGraphNodesInViewBox(page);
     await expect(getGraphNodeGroups(page)).toHaveCount(CASE_04_EXPECTED.counts.nodes);
 
     for (const expectedNode of CASE_04_EXPECTED.nodes) {
-      const nodeGroup = getGraphNodeByName(page, expectedNode.canonicalName);
+      const nodeGroup = getGraphNodeById(page, expectedNode.id);
       await expect(nodeGroup).toBeVisible();
       const coords = await readSvgNodeCoords(nodeGroup);
       expect(Math.abs(coords.x - expectedNode.layoutX)).toBeLessThanOrEqual(2);
@@ -683,67 +647,40 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     appServer,
     page,
   }) => {
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
     await selectStageTab(page, 'studio');
 
-    const svg = getGraphCanvasSvg(page);
     await expect(getGraphEdgeGroups(page)).toHaveCount(CASE_04_EXPECTED.counts.edges);
-
-    const observedEdge = svg.getByRole('button', {
-      name: /Relation Lamp #07 located at East Alley Junction/i,
-    });
-    const tensionEdge = svg.getByRole('button', {
-      name: /Relation Post-Repair Darkness contradicts Work Order #WO-612/i,
-    });
-    const hypothesisEdge = svg.getByRole('button', {
-      name: /Relation Wall Relay Cabinet R-04 triggers Post-Repair Darkness/i,
-    });
-
-    const obsStyle = await readEdgeVisualState(observedEdge);
-    expect(obsStyle.isSolid).toBe(true);
-    expect(obsStyle.strokeDasharray).toBeNull();
-
-    const tenStyle = await readEdgeVisualState(tensionEdge);
-    expect(tenStyle.isDashed).toBe(true);
-    expect(tenStyle.strokeDasharray).toBe('5 4');
-    expect(tenStyle.className).toContain('#F59E0B');
-
-    const hypStyle = await readEdgeVisualState(hypothesisEdge);
-    expect(hypStyle.isDashed).toBe(true);
-    expect(hypStyle.strokeDasharray).toBe('5 4');
-    expect(hypStyle.className).toContain('#F59E0B');
+    for (const { id, edgeNature } of CASE_04_EXPECTED.edges) {
+      const edge = getGraphEdgeById(page, id);
+      await expect(edge).toHaveAttribute('data-edge-nature', edgeNature);
+      const style = await readEdgeVisualState(edge);
+      if (edgeNature === 'observed') {
+        expect(style.isSolid).toBe(true);
+        expect(style.strokeDasharray).toBeNull();
+      } else {
+        expect(style.isDashed).toBe(true);
+        expect(style.strokeDasharray).toBe('5 4');
+        expect(style.className).toContain('#F59E0B');
+      }
+    }
   });
 
   test('[F20] preserves strict zero-approval-button invariant across observed, tension, and hypothesis selections', async ({
     appServer,
     page,
   }) => {
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
     await selectStageTab(page, 'studio');
     await expect(getGraphNodeGroups(page)).toHaveCount(CASE_04_EXPECTED.counts.nodes);
 
-    // Initial selection is REL-05 (tension)
     await assertZeroGraphApprovalButtons(page);
+    for (const id of ['REL-05', 'REL-06', 'REL-01']) {
+      await selectGraphEdge(page, id);
+      await assertZeroGraphApprovalButtons(page);
+    }
 
-    const svg = getGraphCanvasSvg(page);
-    // Select REL-06 (hypothesis)
-    await svg
-      .getByRole('button', {
-        name: /Relation Wall Relay Cabinet R-04 triggers Post-Repair Darkness/i,
-      })
-      .click();
-    await assertZeroGraphApprovalButtons(page);
-
-    // Select REL-01 (observed)
-    await svg
-      .getByRole('button', {
-        name: /Relation Lamp #07 located at East Alley Junction/i,
-      })
-      .click();
-    await assertZeroGraphApprovalButtons(page);
-
-    // Select suggested node Wall Relay Cabinet R-04
-    await getGraphNodeByName(page, 'Wall Relay Cabinet R-04').click();
+    await getGraphNodeById(page, 'node-relay-r04').press('Enter');
     await expect(getGraphDossier(page)).toBeVisible();
     await assertZeroGraphApprovalButtons(page);
   });
@@ -752,37 +689,27 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     appServer,
     page,
   }) => {
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
     await selectStageTab(page, 'studio');
 
-    const svg = getGraphCanvasSvg(page);
     const dossier = getGraphDossier(page);
-    await expect(dossier).toBeVisible();
+    await selectGraphEdge(page, 'REL-05');
+    const tension = dossier.getByTestId('rolodex-tension-note');
+    await expect(tension).toContainText('Epistemic Tension');
+    await expect(tension).toContainText('Post-Repair Night Blackout');
+    await expect(tension).toContainText('Work Order #WO-612');
 
-    // Default REL-05 -> Tension
-    await expect(dossier).toContainText(/Tension/i);
-    await expect(dossier).toContainText('Post-Repair Darkness');
-    await expect(dossier).toContainText('Work Order #WO-612');
+    await selectGraphEdge(page, 'REL-06');
+    await expect(tension).toContainText('Hypothesis');
+    await expect(tension).toContainText('R-04 Wall Relay Cabinet');
 
-    // Click REL-06 -> Hypothesis
-    await svg
-      .getByRole('button', {
-        name: /Relation Wall Relay Cabinet R-04 triggers Post-Repair Darkness/i,
-      })
-      .click();
-    await expect(dossier).toContainText(/Hypothesis/i);
-    await expect(dossier).toContainText('Wall Relay Cabinet R-04');
-
-    // Click REL-01 -> Observed
-    await svg
-      .getByRole('button', {
-        name: /Relation Lamp #07 located at East Alley Junction/i,
-      })
-      .click();
-    await expect(dossier).toContainText(/Observed/i);
+    await selectGraphEdge(page, 'REL-01');
+    await expect(dossier.getByTestId('overview-active-edge-badge')).toContainText('Observed Relation');
+    await dossier.getByTestId('facet-trigger-evidence').click();
+    await expect(dossier.getByTestId('facet-card-evidence').locator('button[aria-expanded]').first()).toBeVisible();
   });
 
-  test('[F20] renders server-computed non-overlapping coordinates within 940x500 for newly extracted custom project graphs', async ({
+  test('[F20] renders server-computed non-overlapping coordinates within the fitted viewBox for newly extracted custom project graphs', async ({
     appServer,
     api,
     page,
@@ -799,20 +726,18 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     const serverNodes = induced.messageFinal!.workspace.canonicalNodes ?? [];
     expect(serverNodes.length).toBeGreaterThanOrEqual(2);
 
-    await page.goto(appServer.origin);
+    await openWorkbench(page, appServer.origin);
     await selectStageTab(page, 'studio');
 
     const nodeGroups = getGraphNodeGroups(page);
     await expect(nodeGroups).toHaveCount(serverNodes.length);
 
+    const coords = await assertGraphNodesInViewBox(page);
+    expect(new Set(coords.map(({ x, y }) => x + ',' + y)).size).toBe(serverNodes.length);
     for (const sn of serverNodes) {
-      const group = getGraphNodeByName(page, sn.canonicalName);
+      const group = getGraphNodeById(page, sn.id);
       await expect(group).toBeVisible();
       const domPt = await readSvgNodeCoords(group);
-      expect(domPt.x).toBeGreaterThan(0);
-      expect(domPt.x).toBeLessThan(940);
-      expect(domPt.y).toBeGreaterThan(0);
-      expect(domPt.y).toBeLessThan(500);
       expect(Math.abs(domPt.x - sn.layoutX)).toBeLessThanOrEqual(2);
       expect(Math.abs(domPt.y - sn.layoutY)).toBeLessThanOrEqual(2);
     }
@@ -822,14 +747,10 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     appServer,
     page,
   }) => {
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
     await selectStageTab(page, 'studio');
 
-    const mdBtn = page
-      .locator('#main-stage')
-      .getByRole('button', { name: /Download Markdown/i })
-      .or(page.locator('#main-stage a[download]'))
-      .first();
+    const mdBtn = page.getByTestId('graph-studio-stage').getByRole('button', { name: 'Download Markdown' });
     await expect(mdBtn).toBeVisible();
 
     const [download] = await Promise.all([
@@ -840,22 +761,23 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
 
     const mdText = await readDownloadUtf8(download);
     expect(mdText).toContain(CASE_04_EXPECTED.initialArtifact.title);
-    expect(mdText).toMatch(/Verified KG Trace/i);
+    expect(mdText).toMatch(/Verified KG Trace|图谱证据溯源/i);
   });
 
   // ==========================================================================
   // F21: AgentRail.tsx SidekickModelSetupCard & App.tsx SSE (6 tests)
   // ==========================================================================
 
-  test('[F21] zero-model boot automatically surfaces SidekickModelSetupCard in .lg-dock with all 4 slots, Google agy compliance warning, and Codex CLI status', async ({
+  test('[F21] an unconfigured workspace exposes AI Engine Settings with all 4 slots, Google agy compliance warning, and Codex CLI status', async ({
     spawnIsolatedServer,
     page,
   }) => {
-    const cleanSrv = await spawnIsolatedServer();
-    await page.goto(cleanSrv.origin);
-    await ensureSidekickThreadOpen(page);
+    const cleanSrv = await spawnIsolatedServer({ omitCodexFromPath: true });
+    await cleanSrv.api.createProject({ title: 'No model configured' });
+    await openWorkbench(page, cleanSrv.origin);
+    expect((await cleanSrv.api.getModelStatus()).configured).toBe(false);
 
-    const loc = getModelSetupCardLocators(page);
+    const loc = await openModelSetup(page);
     await expect(loc.slotMultimodal.first()).toBeVisible();
     await expect(loc.slotFastExtract.first()).toBeVisible();
     await expect(loc.slotDeepReasoning.first()).toBeVisible();
@@ -871,72 +793,58 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     spawnIsolatedServer,
     page,
   }) => {
-    const cleanSrv = await spawnIsolatedServer();
-    await page.goto(cleanSrv.origin);
-    const dock = await ensureSidekickThreadOpen(page);
-
-    const openAiTab = dock
-      .getByRole('tab', { name: /OpenAI-Compatible/i })
-      .or(dock.getByRole('button', { name: /OpenAI-Compatible/i }))
-      .first();
-    await openAiTab.click();
-
-    const visibleForm = dock.locator('form:visible').first();
-    await expect(visibleForm).toBeVisible();
+    const cleanSrv = await spawnIsolatedServer({ omitCodexFromPath: true });
+    await cleanSrv.api.createProject({ title: 'Configure a provider' });
+    await openWorkbench(page, cleanSrv.origin);
+    const loc = await openModelSetup(page);
+    await loc.openAiChannelOption.click();
 
     const uiSecretKey = 'sk-ui-model-setup-card-7744';
-    await visibleForm
-      .getByLabel(/baseURL|base\s*url/i)
-      .first()
-      .fill(mockLlm.baseUrl);
-    await visibleForm.getByLabel(/API Key/i).first().fill(uiSecretKey);
-    await visibleForm.getByLabel(/Chat Model/i).first().fill('mock-fast-v1');
-
-    // Enable multimodal_ingest and embedding checkboxes if present so all 4 slots bind
-    for (const slot of ['multimodal_ingest', 'embedding'] as const) {
-      const cb = visibleForm.locator(`input[type="checkbox"][id*="${slot}"]`).first();
-      if ((await cb.count()) > 0 && !(await cb.isChecked())) {
-        await cb.check();
-      }
+    await loc.baseUrlInput.fill(mockLlm.baseUrl);
+    await loc.apiKeyInput.fill(uiSecretKey);
+    await loc.modelIdInput.fill('mock-fast-v1');
+    await loc.dock.locator('#fn-oai-embed-model').fill('mock-embed-768');
+    for (const slot of ALL_TASK_MODEL_SLOTS) {
+      await loc.dock.locator(`#fn-oai-bind-${slot}`).check();
     }
 
-    const testRespWait = page.waitForResponse(
-      (res) => res.url().includes('/api/models/test') && res.request().method() === 'POST',
-    );
-    await visibleForm
-      .getByRole('button', { name: /Test Connection|测试连通性/i })
-      .click();
-    const testResp = await testRespWait;
+    const [testResp] = await Promise.all([
+      page.waitForResponse((res) =>
+        res.url().endsWith('/api/models/test') && res.request().method() === 'POST',
+      ),
+      loc.testConnectionBtn.click(),
+    ]);
     expect(testResp.ok()).toBe(true);
-    await expect(visibleForm).toContainText(/Connected|mock-fast-v1/i);
+    await expect(loc.dock.getByTestId('openai-test-result')).toContainText('Connected');
 
-    const saveRespWait = page.waitForResponse(
-      (res) =>
-        res.url().includes('/api/models/providers') && res.request().method() === 'POST',
-    );
-    await visibleForm
-      .getByRole('button', { name: /Save & Bind Provider|Save/i })
-      .click();
-    const saveResp = await saveRespWait;
+    const [saveResp] = await Promise.all([
+      page.waitForResponse((res) =>
+        res.url().endsWith('/api/models/providers') && res.request().method() === 'POST',
+      ),
+      loc.saveConfigBtn.click(),
+    ]);
     expect(saveResp.ok()).toBe(true);
-
     const status = await cleanSrv.api.getModelStatus();
-    expect(status.configured).toBe(true);
+    expect(status.allSlotsConfigured).toBe(true);
+    for (const slot of ALL_TASK_MODEL_SLOTS) {
+      expect(status.slots[slot].providerKind).toBe('openai_compatible');
+    }
 
     await page.reload();
-    const bodyText = await page.locator('body').innerText();
-    expect(bodyText).not.toContain(uiSecretKey);
+    await openModelSetup(page);
+    await loc.openAiChannelOption.click();
+    await expect(loc.apiKeyInput).toHaveValue('');
+    expect(await page.content()).not.toContain(uiSecretKey);
   });
 
-  test('[F21] typing "配置模型" in Sidekick dock opens inline SidekickModelSetupCard on an already-configured workspace', async ({
+  test('[F21] typing "配置模型" in Sidekick dock opens AI Engine Settings on an already-configured workspace', async ({
     appServer,
     page,
   }) => {
-    await page.goto(appServer.origin);
-    await sendSidekickPromptViaUi(page, '配置模型');
-    await ensureSidekickThreadOpen(page);
-
-    const loc = getModelSetupCardLocators(page);
+    await openSampleWorkbench(page, appServer);
+    await sendSidekickPromptViaUi(page, '配置模型', { waitForStreamComplete: false });
+    await expect(getModelSetupCardLocators(page).dock).toBeVisible();
+    const loc = await openModelSetup(page);
     await expect(loc.slotMultimodal.first()).toBeVisible();
     await expect(loc.googleComplianceWarning.first()).toBeVisible();
   });
@@ -947,7 +855,7 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     page,
   }) => {
     mockLlm.setMode({ latencyMs: 220 });
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
 
     const dock = getSidekickDock(page);
     const textarea = await ensureSidekickComposerExpanded(page);
@@ -963,10 +871,12 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
       .click();
 
     // Live SSE workingState status indicator appears while streaming
-    await expect(dock.getByRole('status').first()).toBeVisible();
+    await expect(dock.getByTestId('sidekick-working-card')).toBeVisible();
 
     const resp = await streamDone;
-    await resp.finished().catch(() => undefined);
+    expect(resp.ok()).toBe(true);
+    await resp.finished();
+    await expect(dock.getByTestId('sidekick-working-card')).toBeHidden();
 
     await ensureSidekickThreadOpen(page);
     await expect(dock.getByText(/Updated\s*·/i).first()).toBeVisible();
@@ -976,7 +886,7 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     appServer,
     page,
   }) => {
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
     await selectStageTab(page, 'studio');
 
     await sendSidekickPromptViaUi(
@@ -984,7 +894,9 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
       'Synthesize a design brief for East Alley night lighting repairs',
     );
     const dock = await ensureSidekickThreadOpen(page);
-    await expect(dock.getByText(/Grounded in \d+ links?/i).first()).toBeVisible();
+    const card = dock.getByTestId('sidekick-deliverable-card').last();
+    await expect(card).toContainText(/Grounded in [1-9]\d* relations/i);
+    await expect(card.getByText('v1', { exact: true })).toBeVisible();
 
     await sendSidekickPromptViaUi(
       page,
@@ -992,9 +904,8 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     );
     await ensureSidekickThreadOpen(page);
 
-    await expect(
-      dock.getByRole('button', { name: /^v2$/i }).or(dock.getByText(/\bv2\b/i)).first(),
-    ).toBeVisible();
+    await expect(card.getByTestId('deliverable-version-v2')).toBeVisible();
+    await expect(card).toContainText('dusk contactor oxidation');
   });
 
   test('[F21] clicking a grounded citation chip inside SidekickDeliverableCard jumps to Stage 03 Graph and opens that item in Graph Evidence Dossier', async ({
@@ -1002,6 +913,7 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     api,
     page,
   }) => {
+    await api.seedCase04();
     const synthRun = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: 'Draft a Research Framework from the current graph',
       stage: 'studio',
@@ -1012,7 +924,7 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     });
     expect(synthRun.httpStatus).toBe(200);
 
-    await page.goto(appServer.origin);
+    await openWorkbench(page, appServer.origin);
     await selectStageTab(page, 'sources');
     await expect(getStageTab(page, 'sources')).toHaveAttribute('aria-selected', 'true');
 
@@ -1020,18 +932,12 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     const deliverableCard = dock.getByTestId('sidekick-deliverable-card').last();
     await expect(deliverableCard).toBeVisible();
 
-    const citationChip = deliverableCard
-      .locator('button')
-      .filter({
-        hasText:
-          /Lamp #07|East Alley|Work Order|Darkness|Relay|contradicts|located at|claims repair|triggers/i,
-      })
-      .first();
-    await expect(citationChip).toBeVisible();
+    await deliverableCard.getByTestId('deliverable-entities-toggle').click();
+    const citationChip = deliverableCard.getByTestId('deliverable-entity-chip').first();
+    const entity = await citationChip.innerText();
     await citationChip.click();
-
     await expect(getStageTab(page, 'studio')).toHaveAttribute('aria-selected', 'true');
-    await expect(getGraphDossier(page)).toBeVisible();
+    await expect(getGraphDossier(page)).toContainText(entity);
   });
 
   // ==========================================================================
@@ -1041,6 +947,7 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
   test('[F22] streams Content-Type: text/event-stream with anti-buffering headers (Cache-Control: no-cache, X-Accel-Buffering: no)', async ({
     api,
   }) => {
+    await api.seedCase04();
     const sse = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: 'Focus hardware slices around Relay Cabinet R-04',
       stage: 'sources',
@@ -1055,6 +962,7 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
   test('[F22] emits strictly ordered SSE lifecycle events: step_plan -> step_progress -> state_patch/page_update -> message_final', async ({
     api,
   }) => {
+    await api.seedCase04();
     const sse = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: 'Focus contradiction slices around Work Order #WO-612',
       stage: 'sources',
@@ -1071,10 +979,15 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     const names = sse.events.map((e) => e.event);
     const planIdx = names.indexOf('step_plan');
     const progIdx = names.indexOf('step_progress');
+    const patchIdx = names.indexOf('state_patch');
+    const updateIdx = names.indexOf('page_update');
     const finalIdx = names.lastIndexOf('message_final');
 
     expect(planIdx).toBeGreaterThanOrEqual(0);
     expect(progIdx).toBeGreaterThan(planIdx);
+    expect(patchIdx).toBeGreaterThan(progIdx);
+    expect(updateIdx).toBeGreaterThan(patchIdx);
+    expect(finalIdx).toBeGreaterThan(updateIdx);
     expect(finalIdx).toBe(names.length - 1);
   });
 
@@ -1112,6 +1025,7 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
   test('[F22] routes stage-aware natural-language prompts across Skills 0, 2, 3, 5, 6, and 7 without explicitAction', async ({
     api,
   }) => {
+    await api.seedCase04();
     // Skill 0
     const sk0 = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: '配置模型',
@@ -1169,6 +1083,7 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
   test('[F22] persists user and agent conversational turns in StudioState.agentMessages and ProjectExportBundle', async ({
     api,
   }) => {
+    await api.seedCase04();
     const marker = 'Breaker Sub-Check #7791';
     const sse = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: `Focus hardware slices referencing ${marker}`,
@@ -1196,8 +1111,9 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
   test('[F22] explicitAction ingest_preset streams preset ingestion and updates workspace slices and graph', async ({
     api,
   }) => {
+    await api.seedCase04();
     const sse = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
-      prompt: 'Ingest R-04 Cabinet Inspection Photo preset',
+      prompt: 'Ingest R-04 Relay Cabinet Daytime Interior Photo preset',
       stage: 'studio',
       explicitAction: {
         kind: 'ingest_preset',
@@ -1227,7 +1143,8 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     expect((spaRes.contentType ?? '').toLowerCase()).toContain('text/html');
 
     const boot = await api.getBootstrap();
-    expect(boot.activeProjectId).toBe(CASE_04_EXPECTED.projectId);
+    expect(boot.activeProjectId).toBeNull();
+    expect(boot.workspace).toBeNull();
 
     const proj = await api.createProject({ title: 'Single-Origin Quad-Protocol Lab' });
     const uploaded = await api.uploadSource(
@@ -1263,11 +1180,13 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
 
     const health = await freshSrv.api.getHealth();
     expect(health.ok).toBe(true);
-    expect(health.activeProjectId).toBe(CASE_04_EXPECTED.projectId);
+    expect(health.activeProjectId).toBeNull();
 
     const boot = await freshSrv.api.getBootstrap();
-    expect(boot.projects).toHaveLength(1);
-    expect(boot.projects[0].id).toBe(CASE_04_EXPECTED.projectId);
+    expect(boot.projects).toEqual([]);
+    expect(boot.activeProjectId).toBeNull();
+    expect(boot.workspace).toBeNull();
+    expect(boot.modelStatus.configured).toBe(true);
   });
 
   test('[F23] handles >500 KB multipart binary uploads (576 KB WAV and 557 KB MP4) and streams byte-accurate media', async ({
@@ -1333,31 +1252,37 @@ test.describe('Tier 1 Happy-Path — F17 to F23 Apple Liquid Glass UI, Sidekick 
     api,
     page,
   }) => {
-    await page.goto(appServer.origin);
+    expect((await api.listProjects()).projects).toEqual([]);
+    await page.goto(`${appServer.origin}/?lang=en`);
+    await page.getByTestId('kinetic-cover-enter-btn').click();
+    await page.getByTestId('welcome-sample-card').click();
+
+    const title = 'Unified Server Persistence Check';
+    await page.getByTestId('topnav-add-source-btn').click();
+    const dialog = page.getByRole('dialog', { name: 'Add source' });
+    await dialog.getByTestId('add-source-tab-custom').click();
+    await dialog.getByLabel('Source Title').fill(title);
+    await dialog.getByLabel('Modality').selectOption('document');
+    await dialog.getByLabel('Excerpt or Interview Transcript').fill(
+      'Verified end-to-end UI -> REST -> PGlite -> reload persistence.',
+    );
 
     const noteSaved = page.waitForResponse(
-      (res) => res.url().includes('/sources/note') && res.request().method() === 'POST',
+      (res) =>
+        res.url().endsWith(`/api/projects/${CASE_04_EXPECTED.projectId}/sources/note`) &&
+        res.request().method() === 'POST',
     );
-    await pasteNoteViaModal(page, {
-      title: 'Unified Server Persistence Check',
-      modality: 'document',
-      content: 'Verified end-to-end UI -> REST -> PGlite -> reload persistence.',
-    });
-    await noteSaved;
+    await dialog.getByRole('button', { name: 'Add source', exact: true }).click();
+    expect((await noteSaved).ok()).toBe(true);
 
-    await expect(
-      page.getByRole('complementary', { name: 'Source Materials' }),
-    ).toContainText(/Unified Server/i);
+    const savedNote = page.getByTestId('sources-left-rail-list').getByText(title, { exact: true });
+    await expect(savedNote).toBeVisible();
 
     await page.reload();
-    await expect(
-      page.getByRole('complementary', { name: 'Source Materials' }),
-    ).toContainText(/Unified Server/i);
+    await expect(savedNote).toBeVisible();
 
     const { workspace } = await api.getWorkspace(CASE_04_EXPECTED.projectId);
-    expect(
-      workspace.sources.some((s) => s.title === 'Unified Server Persistence Check'),
-    ).toBe(true);
+    expect(workspace.sources.some((s) => s.title === title)).toBe(true);
   });
 
   test('[F23] graceful SIGTERM shutdown closes PGlite cleanly without WAL corruption on subsequent restart', async ({

@@ -1,7 +1,8 @@
 import {
   CASE_04_EXPECTED,
+  assertGraphNodesInViewBox,
+  assertTopNavSettings,
   assertZeroGraphApprovalButtons,
-  assertZeroTopNavSettingsClutter,
   computeTopicSensitiveEmbedding,
   cosineSimilarity,
   createMp4Fixture,
@@ -14,13 +15,15 @@ import {
   getGraphCanvasSvg,
   getGraphDossier,
   getGraphEdgeGroups,
+  getGraphNodeById,
   getGraphNodeGroups,
   getInduceLensesButton,
   getOntologyLensGroup,
   getSliceMediaPlayButton,
   getThemeFilterList,
+  openThemesDrawer,
+  openWorkbench,
   readEdgeVisualState,
-  readSvgNodeCoords,
   selectStageTab,
   test,
   uploadFileViaModal,
@@ -154,7 +157,7 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Multimodal 
     expect(llmCountAfterSwitch).toBe(llmCountBeforeSwitch);
   });
 
-  test('[T3-02] [F04×F09×F18×F20] Upload PNG (0..100 BBoxes) + MP4 (12s keyframes) -> 206 Range byte-slice stream check -> dynamic projectThemes UI render -> cold-start union extraction -> 940x500 SVG coordinates', async ({
+  test('[T3-02] [F04×F09×F18×F20] Upload PNG (0..100 BBoxes) + MP4 (12s keyframes) -> 206 Range byte-slice stream check -> dynamic projectThemes UI render -> cold-start union extraction -> fitted SVG coordinates', async ({
     appServer,
     api,
     page,
@@ -236,16 +239,18 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Multimodal 
     ).toBe(true);
 
     // 3. Browser UI check: dynamic projectThemes (label + takeaway) rendered in Stage 01
-    await page.goto(appServer.origin);
+    await openWorkbench(page, appServer.origin);
     const dynamicThemes = mp4Res.workspace.projectThemes ?? [];
     expect(dynamicThemes.length).toBeGreaterThanOrEqual(1);
 
+    await openThemesDrawer(page);
     const themeList = getThemeFilterList(page);
     await expect(themeList).toBeVisible();
     await expect(themeList).toContainText(dynamicThemes[0].label);
-    await expect(themeList).toContainText(dynamicThemes[0].takeaway);
+    const firstTheme = themeList.getByRole('button').filter({ hasText: dynamicThemes[0].label });
+    await expect(firstTheme).toHaveAttribute('title', dynamicThemes[0].takeaway);
 
-    // 4. Cold-Start union extraction via Stage 02 UI -> inspect 940x500 SVG coordinates in Stage 03
+    // 4. Cold-Start union extraction via Stage 02 UI -> inspect fitted SVG coordinates in Stage 03
     await selectStageTab(page, 'ontology');
     const induceBtn = getInduceLensesButton(page);
     await expect(induceBtn).toBeEnabled();
@@ -257,30 +262,15 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Multimodal 
     );
     await induceBtn.click();
     const induceResp = await induceRespPromise;
-    await induceResp.finished().catch(() => undefined);
+    expect(induceResp.status()).toBe(200);
+    await induceResp.finished();
 
     await expect(getOntologyLensGroup(page).locator('button')).toHaveCount(3);
 
     await selectStageTab(page, 'studio');
-    const svg = getGraphCanvasSvg(page);
-    await expect(svg).toHaveAttribute('viewBox', '0 0 940 500');
     await assertZeroGraphApprovalButtons(page);
-
-    const nodeGroups = getGraphNodeGroups(page);
-    const nodeCount = await nodeGroups.count();
-    expect(nodeCount).toBeGreaterThanOrEqual(2);
-
-    const coords: Array<{ x: number; y: number }> = [];
-    for (let i = 0; i < nodeCount; i++) {
-      const pt = await readSvgNodeCoords(nodeGroups.nth(i));
-      expect(Number.isFinite(pt.x)).toBe(true);
-      expect(Number.isFinite(pt.y)).toBe(true);
-      expect(pt.x).toBeGreaterThan(0);
-      expect(pt.x).toBeLessThan(940);
-      expect(pt.y).toBeGreaterThan(0);
-      expect(pt.y).toBeLessThan(500);
-      coords.push(pt);
-    }
+    const coords = await assertGraphNodesInViewBox(page);
+    expect(coords.length).toBeGreaterThanOrEqual(2);
 
     // Verify nodes do not collapse onto identical coordinates
     for (let i = 0; i < coords.length; i++) {
@@ -297,9 +287,10 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Multimodal 
     page,
   }) => {
     const srv = await spawnIsolatedServer({ preconfigureMockLlm: mockLlm });
+    await srv.api.seedCase04();
     const projectId = CASE_04_EXPECTED.projectId;
 
-    await page.goto(srv.origin);
+    await openWorkbench(page, srv.origin);
     await selectStageTab(page, 'studio');
     await expect(getGraphNodeGroups(page)).toHaveCount(CASE_04_EXPECTED.counts.nodes);
     await expect(getGraphEdgeGroups(page)).toHaveCount(CASE_04_EXPECTED.counts.edges);
@@ -332,14 +323,8 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Multimodal 
     expect(narrowedNodeCount).toBeLessThan(CASE_04_EXPECTED.counts.nodes);
     expect(narrowedNodeCount).toBeGreaterThanOrEqual(2);
     expect(narrowedEdgeCount).toBeLessThan(CASE_04_EXPECTED.counts.edges);
-    await expect(
-      getGraphCanvasSvg(page).getByRole('button', { name: /^Entity Resident Lin\b/i }),
-    ).toHaveCount(0);
-    await expect(
-      getGraphCanvasSvg(page).getByRole('button', {
-        name: /^Entity Work Order #WO-612\b/i,
-      }),
-    ).toHaveCount(0);
+    await expect(getGraphNodeById(page, 'node-lin')).toHaveCount(0);
+    await expect(getGraphNodeById(page, 'node-wo-612')).toHaveCount(0);
 
     // Re-focus all slices in Stage 01 -> full 7-node, 6-edge subgraph restores with 0 LLM calls
     const restoredPatch = await srv.api.patchCuration(projectId, {
@@ -353,14 +338,8 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Multimodal 
     await selectStageTab(page, 'studio');
     await expect(getGraphNodeGroups(page)).toHaveCount(CASE_04_EXPECTED.counts.nodes);
     await expect(getGraphEdgeGroups(page)).toHaveCount(CASE_04_EXPECTED.counts.edges);
-    await expect(
-      getGraphCanvasSvg(page).getByRole('button', { name: /^Entity Resident Lin\b/i }),
-    ).toHaveCount(1);
-    await expect(
-      getGraphCanvasSvg(page).getByRole('button', {
-        name: /^Entity Work Order #WO-612\b/i,
-      }),
-    ).toHaveCount(1);
+    await expect(getGraphNodeById(page, 'node-lin')).toHaveCount(1);
+    await expect(getGraphNodeById(page, 'node-wo-612')).toHaveCount(1);
 
     expect(mockLlm.getRequests()).toHaveLength(0);
   });
@@ -369,7 +348,7 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Multimodal 
     spawnIsolatedServer,
     mockLlm,
   }) => {
-    const srv = await spawnIsolatedServer();
+    const srv = await spawnIsolatedServer({ omitCodexFromPath: true });
     mockLlm.clearRequests();
 
     const bootModelStatus = await srv.api.getModelStatus();
@@ -380,7 +359,7 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Multimodal 
       title: 'T3-04 Zero-Model Note then WAV Induction',
     });
 
-    // 1. Deterministic note ingestion succeeds with 0 configured model slots
+    // 1. Deterministic note ingestion succeeds with no external providers
     const noteRes = await srv.api.addNoteSource(project.id, {
       title: 'Observer Walk-Through Field Note',
       modality: 'document',
@@ -722,12 +701,13 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Multimodal 
     }
   });
 
-  test('[T3-08] [F05×F06×F14×F20] Case #04 EvidenceGapAction (PRESET-IMG-RELAY & PRESET-PDF-SENSOR) ingestion updating Stage 01 slices (11 -> 14) and Stage 03 causal links (REL-07, REL-08)', async ({
+  test('[T3-08] [F05×F06×F14×F20] Case #04 EvidenceGapAction (PRESET-IMG-RELAY & PRESET-PDF-SENSOR) ingestion updating Stage 01 slices (11 -> 14) and Stage 03 verified links (REL-07, REL-08) alongside hypothesis REL-06', async ({
     spawnIsolatedServer,
     mockLlm,
     page,
   }) => {
     const srv = await spawnIsolatedServer({ preconfigureMockLlm: mockLlm });
+    await srv.api.seedCase04();
     const projectId = CASE_04_EXPECTED.projectId;
 
     const initialWs = (await srv.api.getWorkspace(projectId)).workspace;
@@ -756,8 +736,10 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Multimodal 
     const rel07 = afterPreset1.relations.find((r) => r.id === 'REL-07');
     expect(rel07).toBeDefined();
     expect(rel07!.fromNodeId).toBe('node-relay-r04');
-    expect(rel07!.toNodeId).toBe('node-blackout');
-    expect(rel07!.edgeNature).toBe('hypothesis');
+    expect(rel07!.toNodeId).toBe('node-east-alley');
+    expect(rel07!.relationTypeId).toBe('RT-LOCATED');
+    expect(rel07!.edgeNature).toBe('observed');
+    expect(rel07!.status).toBe('verified');
 
     // 2. Ingest PRESET-PDF-SENSOR (SRC-07, SLC-14, REL-08)
     const afterPreset2 = (
@@ -768,27 +750,32 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Multimodal 
     expect(afterPreset2.mentions).toHaveLength(17);
     const rel08 = afterPreset2.relations.find((r) => r.id === 'REL-08');
     expect(rel08).toBeDefined();
-    expect(rel08!.fromNodeId).toBe('node-blackout');
+    expect(rel08!.fromNodeId).toBe('node-east-alley');
     expect(rel08!.toNodeId).toBe('node-south-street');
-    expect(rel08!.edgeNature).toBe('hypothesis');
+    expect(rel08!.relationTypeId).toBe('RT-SPILLOVER');
+    expect(rel08!.edgeNature).toBe('observed');
+    expect(rel08!.status).toBe('verified');
 
-    // 3. Verify Stage 01 slice count (14) and Stage 03 dashed causal links in Browser UI
-    await page.goto(srv.origin);
-    await expect(page.getByTestId('data-curation-tab')).toContainText(/14\s*slices/i);
+    // 3. The added evidence supports two facts, while the causal claim remains a hypothesis.
+    await openWorkbench(page, srv.origin);
+    await expect(page.getByTestId('sources-left-rail-footer')).toContainText('14 excerpts');
 
     await selectStageTab(page, 'studio');
     await assertZeroGraphApprovalButtons(page);
 
     const svg = getGraphCanvasSvg(page);
-    const rel08Group = svg
-      .getByRole('button', {
-        name: /Relation .*Post-Repair Darkness.*South Street/i,
-      })
-      .first();
-    await expect(rel08Group).toBeVisible();
-    const rel08Vis = await readEdgeVisualState(rel08Group);
-    expect(rel08Vis.isDashed).toBe(true);
-    expect(rel08Vis.strokeDasharray).toBe('5 4');
+    for (const id of ['REL-07', 'REL-08']) {
+      const edge = svg.locator(`[data-edge-id="${id}"]`);
+      await expect(edge).toBeVisible();
+      const visual = await readEdgeVisualState(edge);
+      expect(visual.isSolid).toBe(true);
+      expect(visual.strokeDasharray).toBeNull();
+    }
+    const hypothesis = svg.locator('[data-edge-id="REL-06"]');
+    await expect(hypothesis).toBeVisible();
+    const causalVisual = await readEdgeVisualState(hypothesis);
+    expect(causalVisual.isDashed).toBe(true);
+    expect(causalVisual.strokeDasharray).toBe('5 4');
   });
 
   test('[T3-09] [F02×F09×F10×F11] Bilingual EN + ZH slice ingestion (POST /sources/note + POST /sources/upload) -> cross-lingual pgvector semantic scoping in curation-scoper', async ({
@@ -876,39 +863,32 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Multimodal 
     });
     await api.activateProject(project.id);
 
-    await page.goto(appServer.origin);
-    await assertZeroTopNavSettingsClutter(page);
+    await openWorkbench(page, appServer.origin);
+    await assertTopNavSettings(page);
 
     // 1. Upload 12s WAV via + Source modal in Browser UI
     const wavFixture = createWavFixture({
       filename: 'Night_Relay_Field_12s.wav',
       durationSec: 12,
     });
+    // The browser may prefetch the first range as soon as upload finishes.
+    const mediaRangePromise = page.waitForResponse(
+      (res) =>
+        (res.url().includes('/media') || res.url().includes('/blobs/')) &&
+        res.request().headers().range?.startsWith('bytes=') === true,
+      { timeout: 15_000 },
+    );
     const uploadStatus = await uploadFileViaModal(page, wavFixture, {
       title: 'Night Relay Field 12s',
     });
     expect(uploadStatus).toBe(200);
 
-    const sliceArticles = page.locator('section[aria-label="Curated Slices"] article');
-    await expect(sliceArticles.first()).toBeVisible();
-    const sliceCount = await sliceArticles.count();
+    const { slices } = (await api.getWorkspace(project.id)).workspace;
+    const sliceCount = slices.length;
     expect(sliceCount).toBeGreaterThanOrEqual(1);
 
-    // 2. Expand audio slice & trigger real HTTP 206 Partial Content Range playback
-    const firstSliceId = (await sliceArticles.first().getAttribute('id')) ?? '';
-    const cleanId = firstSliceId.replace(/^curated-slice-/, '');
-    const expandedArticle = await expandSliceCard(
-      page,
-      cleanId || 'Primary Field Evidence',
-    );
-
-    const mediaRangePromise = page.waitForResponse(
-      (res) =>
-        (res.url().includes('/media') || res.url().includes('/blobs/')) &&
-        (res.status() === 206 || res.status() === 200),
-      { timeout: 15_000 },
-    );
-
+    // 2. Inspect the uploaded audio excerpt and play the real byte-range stream.
+    const expandedArticle = await expandSliceCard(page, slices[0].id);
     const playBtn = getSliceMediaPlayButton(expandedArticle, 'audio');
     await expect(playBtn).toBeVisible();
     await playBtn.click();
@@ -918,13 +898,8 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Multimodal 
     expect(mediaResp.headers()['accept-ranges']).toBe('bytes');
     expect(mediaResp.headers()['content-range']).toMatch(/^bytes \d+-\d+\/\d+$/);
 
-    // Pause clip cleanly before switching stage
-    if (
-      /pause|暂停/i.test((await playBtn.getAttribute('aria-label')) ?? '') ||
-      /pause|暂停/i.test((await playBtn.textContent()) ?? '')
-    ) {
-      await playBtn.click();
-    }
+    await expect(playBtn).toHaveAccessibleName('Pause audio clip');
+    await playBtn.click();
 
     // 3. Navigate to 02 Ontology -> verify focusedSliceCount on Cold-Start card & 1-click induce
     await selectStageTab(page, 'ontology');
@@ -942,29 +917,18 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Multimodal 
     );
     await induceBtn.click();
     const streamRes = await streamDone;
-    await streamRes.finished().catch(() => undefined);
+    expect(streamRes.status()).toBe(200);
+    await streamRes.finished();
 
     await expect(getOntologyLensGroup(page).locator('button')).toHaveCount(3);
 
-    // 4. Navigate to 03 Graph -> inspect 940x500 SVG nodes, Dossier provenance & 0 approval clutter
+    // 4. Navigate to 03 Graph -> inspect fitted SVG nodes, Dossier provenance & 0 approval clutter
     await selectStageTab(page, 'studio');
-    const svg = getGraphCanvasSvg(page);
-    await expect(svg).toHaveAttribute('viewBox', '0 0 940 500');
     await assertZeroGraphApprovalButtons(page);
+    const coords = await assertGraphNodesInViewBox(page);
+    expect(coords.length).toBeGreaterThanOrEqual(1);
 
-    const nodes = getGraphNodeGroups(page);
-    const renderedNodeCount = await nodes.count();
-    expect(renderedNodeCount).toBeGreaterThanOrEqual(1);
-
-    for (let i = 0; i < renderedNodeCount; i++) {
-      const pt = await readSvgNodeCoords(nodes.nth(i));
-      expect(pt.x).toBeGreaterThan(0);
-      expect(pt.x).toBeLessThan(940);
-      expect(pt.y).toBeGreaterThan(0);
-      expect(pt.y).toBeLessThan(500);
-    }
-
-    await nodes.first().click();
+    await getGraphNodeGroups(page).first().click();
     await expect(getGraphDossier(page)).toBeVisible();
     expect(pageErrors).toHaveLength(0);
   });

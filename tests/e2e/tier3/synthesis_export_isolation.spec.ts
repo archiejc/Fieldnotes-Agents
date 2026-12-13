@@ -2,19 +2,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   ALL_DELIVERABLE_KINDS,
+  ALL_TASK_MODEL_SLOTS,
   ApiHttpError,
   CASE_04_EXPECTED,
-  assertZeroTopNavSettingsClutter,
+  assertTopNavSettings,
   createPdfFixture,
   createPngFixture,
   createWavFixture,
   ensureSidekickThreadOpen,
   expect,
   exportProjectJsonViaUi,
-  getAddSourceModal,
   getDeliverableCardByTitle,
-  getModelSetupCardLocators,
-  getSidekickDock,
+  openModelSetup,
+  openWorkbench,
   selectStageTab,
   sendSidekickPromptViaUi,
   switchProjectViaUi,
@@ -327,6 +327,7 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Versioned S
     page,
   }) => {
     const srv = await spawnIsolatedServer({ preconfigureMockLlm: mockLlm });
+    await srv.api.seedCase04();
     const case04Id = CASE_04_EXPECTED.projectId;
 
     // 1. Create Project B and run heavy mutations across all stages
@@ -386,10 +387,10 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Versioned S
     });
 
     // 2. Open Browser UI (currently active on Project B) and switch back to Case #04 via TopNav capsule
-    await page.goto(srv.origin);
+    await openWorkbench(page, srv.origin);
     await switchProjectViaUi(page, CASE_04_EXPECTED.title);
 
-    await expect(page.getByTestId('data-curation-tab')).toContainText(/11\s*slices/i);
+    await expect(page.getByTestId('sources-left-rail-footer')).toContainText('11 excerpts');
 
     // 3. Exhaustive parity verification on Case #04 Project A
     const case04Ws = (await srv.api.getWorkspace(case04Id)).workspace;
@@ -427,6 +428,7 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Versioned S
     mockLlm,
   }) => {
     const srv = await spawnIsolatedServer({ preconfigureMockLlm: mockLlm });
+    await srv.api.seedCase04();
 
     const { project: projectB } = await srv.api.createProject({
       title: 'Project B · Ephemeral Disposal Verification',
@@ -499,12 +501,12 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Versioned S
     }
   });
 
-  test('[T3-26] [F07×F08×F10×F18×F21] Zero-Model 428 -> Inline Setup -> Retry Success: Boot unconfigured server via spawnIsolatedServer -> attempt binary upload in AddSourceModal (428 MODEL_NOT_CONFIGURED) -> configure mockLlm.baseUrl across all 4 slots in SidekickModelSetupCard (verifying outside-click non-collapse guard & Clause 6 agy notice) -> retry upload in browser -> 200 OK slices appear in Stage 01', async ({
+  test('[T3-26] [F07×F08×F10×F18×F21] Local PDF ingestion without models -> simulated remote parser 428 -> verify Google notice, bind all four slots in AI Engine Settings and retry', async ({
     spawnIsolatedServer,
     mockLlm,
     page,
   }) => {
-    const srv = await spawnIsolatedServer();
+    const srv = await spawnIsolatedServer({ omitCodexFromPath: true });
     const initialStatus = await srv.api.getModelStatus();
     expect(initialStatus.configured).toBe(false);
     expect(initialStatus.allSlotsConfigured).toBe(false);
@@ -514,174 +516,95 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Versioned S
     });
     await srv.api.activateProject(project.id);
 
-    await page.goto(srv.origin);
-    await assertZeroTopNavSettingsClutter(page);
+    await openWorkbench(page, srv.origin);
+    await assertTopNavSettings(page);
 
-    // 1. Attempt binary PDF upload on unconfigured server -> HTTP 428 MODEL_NOT_CONFIGURED
-    const firstAttemptStatus = await uploadFileViaModal(
-      page,
-      createPdfFixture({ filename: 'Unconfigured_First_Try.pdf' }),
-      { title: 'Unconfigured First Try' },
-    );
-    expect(firstAttemptStatus).toBe(428);
+    // 1. A new server can parse PDF excerpts locally, even without a model.
+    const localPdf = createPdfFixture({ filename: 'Unconfigured_First_Try.pdf' });
+    expect(await uploadFileViaModal(page, localPdf)).toBe(200);
+    const localWs = (await srv.api.getWorkspace(project.id)).workspace;
+    expect(localWs.sources).toHaveLength(1);
+    expect(localWs.slices.length).toBeGreaterThan(0);
+    expect((await srv.api.getModelStatus()).configured).toBe(false);
 
-    // Close AddSourceModal via its close button (without pressing Escape so AgentRail stays open)
-    const modal = getAddSourceModal(page);
-    if (await modal.isVisible().catch(() => false)) {
-      const closeModalBtn = modal
-        .getByRole('button', { name: /Close Add Source modal|Close|关闭/i })
-        .first();
-      if (await closeModalBtn.isVisible().catch(() => false)) {
-        await closeModalBtn.click();
-      }
-    }
+    // Exercise the client recovery path when a remote parser requires a model.
+    // Only this response is intercepted. The retry goes to the real upload endpoint.
+    const retryPdf = createPdfFixture({ filename: 'Needs_Model.pdf' });
+    await page.route('**/sources/upload', (route) => route.fulfill({
+      status: 428,
+      json: {
+        errorCode: 'MODEL_NOT_CONFIGURED',
+        requiredSlot: 'multimodal_ingest',
+        modelStatus: initialStatus,
+        message: 'Multimodal ingestion requires a provider.',
+      },
+    }), { times: 1 });
+    expect(await uploadFileViaModal(page, retryPdf)).toBe(428);
+    await expect(page.getByTestId('plugin-connect-modal')).toBeVisible();
+    await page.getByTestId('close-plugin-modal-btn').click();
+    expect((await srv.api.getWorkspace(project.id)).workspace.sources).toHaveLength(1);
 
-    // 2. Open/locate SidekickModelSetupCard inside AgentRail
-    const setup = getModelSetupCardLocators(page);
-    if (!(await setup.googleComplianceWarning.isVisible().catch(() => false))) {
-      await ensureSidekickThreadOpen(page);
-    }
-    if (!(await setup.googleComplianceWarning.isVisible().catch(() => false))) {
-      await sendSidekickPromptViaUi(page, 'Configure models');
-    }
+    // 2. Bind all four slots through the visible settings UI.
+    const setup = await openModelSetup(page);
+    await expect(setup.slotMultimodal).toBeVisible();
+    await expect(setup.slotFastExtract).toBeVisible();
+    await expect(setup.slotDeepReasoning).toBeVisible();
+    await expect(setup.slotEmbedding).toBeVisible();
+    await expect(setup.googleComplianceWarning).toContainText(/Clause 6/i);
+    await expect(setup.googleCompliantAlternatives).toBeVisible();
 
-    await expect(setup.slotMultimodal.first()).toBeVisible();
-    await expect(setup.slotFastExtract.first()).toBeVisible();
-    await expect(setup.slotDeepReasoning.first()).toBeVisible();
-    await expect(setup.slotEmbedding.first()).toBeVisible();
-
-    // Verify Google Clause 6 agy OAuth compliance warning & recommended official channels
-    await expect(setup.googleComplianceWarning.first()).toBeVisible();
-    await expect(setup.googleCompliantAlternatives.first()).toBeVisible();
-
-    // Select OpenAI-compatible channel and fill endpoint & key
-    if (await setup.openAiChannelOption.isVisible().catch(() => false)) {
-      await setup.openAiChannelOption.click();
-    }
-    await expect(setup.baseUrlInput).toBeVisible();
-    await setup.baseUrlInput.fill(mockLlm.baseUrl);
-
+    await setup.openAiChannelOption.click();
     const testKey = 'sk-ui-428-onboarding-key-9921';
-    if (await setup.apiKeyInput.isVisible().catch(() => false)) {
-      await setup.apiKeyInput.fill(testKey);
-    }
-    if (await setup.modelIdInput.isVisible().catch(() => false)) {
-      const currentModelVal = await setup.modelIdInput.inputValue().catch(() => '');
-      if (!currentModelVal.trim()) {
-        await setup.modelIdInput.fill('mock-fast-v1');
-      }
+    await setup.baseUrlInput.fill(mockLlm.baseUrl);
+    await setup.apiKeyInput.fill(testKey);
+    await setup.modelIdInput.fill('mock-fast-v1');
+    await setup.dock.locator('#fn-oai-embed-model').fill('mock-embed-768');
+    for (const slot of ALL_TASK_MODEL_SLOTS) {
+      await setup.dock.locator(`#fn-oai-bind-${slot}`).check();
     }
 
-    // Outside-click non-collapse guard: click #main-stage h1 -> card & typed baseUrl MUST stay intact!
-    await page.locator('#main-stage h1').first().click({ force: true });
-    await expect(setup.baseUrlInput).toBeVisible();
+    // Switching tabs within settings must preserve the draft.
+    await setup.dock.getByTestId('setup-channel-tab-google').click();
+    await setup.openAiChannelOption.click();
     await expect(setup.baseUrlInput).toHaveValue(mockLlm.baseUrl);
+    await expect(setup.apiKeyInput).toHaveValue(testKey);
+    await setup.testConnectionBtn.click();
+    await expect(setup.dock.getByTestId('openai-test-result')).toContainText('Connected');
 
-    // Test connection if button is present
-    if (
-      (await setup.testConnectionBtn.isVisible().catch(() => false)) &&
-      (await setup.testConnectionBtn.isEnabled().catch(() => false))
-    ) {
-      const testConnWait = page
-        .waitForResponse(
-          (res) => res.url().includes('/api/models/test'),
-          { timeout: 10_000 },
-        )
-        .catch(() => null);
-      await setup.testConnectionBtn.click();
-      await testConnWait;
-    }
-
-    // Save provider & slot bindings
-    const saveWait = page.waitForResponse(
-      (res) =>
-        (res.url().includes('/api/models/providers') ||
-          res.url().includes('/api/models/bindings')) &&
-        res.request().method() === 'POST',
-      { timeout: 15_000 },
-    );
-    await setup.saveConfigBtn.click();
-    await saveWait;
-    await page.waitForTimeout(250);
-
-    // If UI separates provider creation from per-slot <select> binding, complete slot bindings
-    let afterSaveStatus = await srv.api.getModelStatus();
-    if (!afterSaveStatus.allSlotsConfigured && afterSaveStatus.providers.length > 0) {
-      const selects = setup.dock.locator('select');
-      const selectCount = await selects.count();
-      const targetProvider = afterSaveStatus.providers[0];
-      for (let i = 0; i < selectCount; i++) {
-        const sel = selects.nth(i);
-        if (await sel.isVisible().catch(() => false)) {
-          await sel.selectOption({ value: targetProvider.id }).catch(() => undefined);
-        }
-      }
-      const applyBindingsBtn = setup.dock
-        .getByRole('button', {
-          name: /save.*binding|apply.*binding|bind.*slot|save|apply|保存|绑定/i,
-        })
-        .first();
-      if (await applyBindingsBtn.isVisible().catch(() => false)) {
-        await applyBindingsBtn.click().catch(() => undefined);
-        await page.waitForTimeout(250);
-      }
-      afterSaveStatus = await srv.api.getModelStatus();
-      if (!afterSaveStatus.allSlotsConfigured) {
-        await srv.api.updateBindings({
-          bindings: [
-            {
-              slot: 'multimodal_ingest',
-              providerId: targetProvider.id,
-              modelId: 'mock-multimodal-v1',
-            },
-            {
-              slot: 'fast_extract',
-              providerId: targetProvider.id,
-              modelId: 'mock-fast-v1',
-            },
-            {
-              slot: 'deep_reasoning',
-              providerId: targetProvider.id,
-              modelId: 'mock-deep-v1',
-            },
-            {
-              slot: 'embedding',
-              providerId: targetProvider.id,
-              modelId: 'mock-embed-768',
-            },
-          ],
-        });
-        afterSaveStatus = await srv.api.getModelStatus();
-      }
-    }
-
+    const [saved] = await Promise.all([
+      page.waitForResponse((res) =>
+        res.url().endsWith('/api/models/providers') && res.request().method() === 'POST',
+      ),
+      setup.saveConfigBtn.click(),
+    ]);
+    expect(saved.status()).toBe(200);
+    const afterSaveStatus = await srv.api.getModelStatus();
     expect(afterSaveStatus.allSlotsConfigured).toBe(true);
+    for (const slot of ALL_TASK_MODEL_SLOTS) {
+      expect(afterSaveStatus.slots[slot].providerKind).toBe('openai_compatible');
+    }
     expect(JSON.stringify(afterSaveStatus)).not.toContain(testKey);
+    await setup.dock.getByTestId('engine-settings-close-btn').click();
 
-    // 3. Retry binary upload in browser -> 200 OK & slices appear in Stage 01!
-    const retryStatus = await uploadFileViaModal(
-      page,
-      createPdfFixture({ filename: 'Configured_Second_Try.pdf' }),
-      { title: 'Configured Retry Dossier' },
-    );
-    expect(retryStatus).toBe(200);
-
-    await expect(
-      page.locator('section[aria-label="Curated Slices"] article').first(),
-    ).toBeVisible();
-
+    // 3. Retry the same PDF and verify it adds excerpts to the original project.
+    mockLlm.clearRequests();
+    expect(await uploadFileViaModal(page, retryPdf)).toBe(200);
     const finalWs = (await srv.api.getWorkspace(project.id)).workspace;
-    expect(finalWs.sources).toHaveLength(1);
-    expect(finalWs.slices.length).toBeGreaterThanOrEqual(1);
+    expect(finalWs.sources).toHaveLength(2);
+    expect(finalWs.slices.length).toBeGreaterThan(localWs.slices.length);
     expect(finalWs.ontologyColdStart).toBe(true);
+    expect(mockLlm.getRequests().length).toBeGreaterThan(0);
+    const retrySlice = finalWs.slices.find((sl) => sl.sourceId !== localWs.sources[0].id);
+    expect(retrySlice).toBeDefined();
+    await expect(page.getByTestId(`slice-detail-view-${retrySlice!.id}`)).toBeVisible();
   });
 
-  test('[T3-27] [F08×F12×F21×F22] Unconfigured server Sidekick Stage 02 prompt auto-triggers Skill 0 SidekickModelSetupCard -> bind mockLlm -> re-send prompt -> streams SK3->SK4->SK5 cleanly', async ({
+  test('[T3-27] [F08×F12×F21×F22] Unconfigured server Sidekick Stage 02 prompt opens AI Connect -> bind mockLlm -> re-send prompt -> streams SK3->SK4->SK5 cleanly', async ({
     spawnIsolatedServer,
     mockLlm,
     page,
   }) => {
-    const srv = await spawnIsolatedServer();
+    const srv = await spawnIsolatedServer({ omitCodexFromPath: true });
     const { project } = await srv.api.createProject({
       title: 'T3-27 Stage 02 Unconfigured Skill 0 Fallback',
     });
@@ -696,17 +619,19 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Versioned S
     await srv.api.activateProject(project.id);
 
     // 1. Stage 02 Sidekick prompt on unconfigured server falls back cleanly to Skill 0 (no 500)
-    await page.goto(srv.origin);
+    await openWorkbench(page, srv.origin);
     await selectStageTab(page, 'ontology');
 
     await sendSidekickPromptViaUi(
       page,
       'Induce 3 research lenses from our curated note slices',
     );
-    await ensureSidekickThreadOpen(page);
-
-    const setup = getModelSetupCardLocators(page);
-    await expect(setup.googleComplianceWarning.first()).toBeVisible();
+    await expect(page.getByTestId('plugin-connect-modal')).toBeVisible();
+    await expect(page.getByTestId('connect-mode-api')).toBeVisible();
+    await page.getByTestId('close-plugin-modal-btn').click();
+    const setup = await openModelSetup(page);
+    await expect(setup.googleComplianceWarning).toContainText(/Clause 6/i);
+    await setup.dock.getByTestId('engine-settings-close-btn').click();
 
     const wsStillCold = (await srv.api.getWorkspace(project.id)).workspace;
     expect(wsStillCold.ontologyColdStart).toBe(true);
@@ -867,6 +792,7 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Versioned S
     mockLlm,
   }) => {
     const srv = await spawnIsolatedServer({ preconfigureMockLlm: mockLlm });
+    await srv.api.seedCase04();
     const projectAId = CASE_04_EXPECTED.projectId;
 
     const { project: projectB } = await srv.api.createProject({
@@ -934,9 +860,10 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Versioned S
     page,
   }) => {
     const srv = await spawnIsolatedServer({ preconfigureMockLlm: mockLlm });
+    await srv.api.seedCase04();
 
-    await page.goto(srv.origin);
-    await assertZeroTopNavSettingsClutter(page);
+    await openWorkbench(page, srv.origin);
+    await assertTopNavSettings(page);
     await selectStageTab(page, 'studio');
 
     // 1. Synthesize a new deliverable via Sidekick UI
@@ -959,32 +886,9 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Versioned S
       latestCreated!.title,
     );
     await expect(deliverableCard).toBeVisible();
-    const dock = getSidekickDock(page);
 
-    // 2. Download traced Markdown directly from SidekickDeliverableCard
-    const mdDownloadBtn = deliverableCard
-      .getByTestId('deliverable-download-md')
-      .or(
-        deliverableCard.getByRole('link', {
-          name: /Download Markdown|导出\s*Markdown/i,
-        }),
-      )
-      .or(
-        deliverableCard.getByRole('button', {
-          name: /Download Markdown|导出\s*Markdown/i,
-        }),
-      )
-      .or(
-        dock.getByRole('link', {
-          name: /Download Markdown|导出\s*Markdown/i,
-        }),
-      )
-      .or(
-        dock.getByRole('button', {
-          name: /Download Markdown|导出\s*Markdown/i,
-        }),
-      )
-      .first();
+    // 2. Download traced Markdown directly from the new Sidekick deliverable.
+    const mdDownloadBtn = deliverableCard.getByTestId('deliverable-download-md');
     await expect(mdDownloadBtn).toBeVisible();
 
     const [mdDownload] = await Promise.all([

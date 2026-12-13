@@ -11,7 +11,6 @@ import {
   createZeroByteFixture,
   expect,
   test,
-  type ModelNotConfiguredHttpError,
 } from '../helpers/fixtures';
 
 function directoryContainsSecretBytes(rootDir: string, secretAscii: string): boolean {
@@ -154,12 +153,16 @@ test.describe('Tier 2 · F07–F11 Model Router Fallbacks, Onboarding Guards & S
     api,
     mockLlm,
   }) => {
+    const { project } = await api.createProject({ title: 'Upstream Error Handling' });
     mockLlm.setMode({ simulateErrorStatus: 500 });
-    const err500 = await api.uploadSourceRaw(CASE_04_EXPECTED.projectId, {
+    const err500 = await api.uploadSourceRaw(project.id, {
       file: createPdfFixture({ filename: 'upstream_500.pdf' }),
     });
     expect(err500.ok).toBe(false);
-    expect(err500.status).toBeGreaterThanOrEqual(400);
+    expect(err500.status).toBe(500);
+    expect(mockLlm.getRequests()).toContainEqual(
+      expect.objectContaining({ model: 'mock-multimodal-v1', statusCode: 500 }),
+    );
     expect((await api.getHealth()).ok).toBe(true);
 
     mockLlm.resetMode();
@@ -178,12 +181,13 @@ test.describe('Tier 2 · F07–F11 Model Router Fallbacks, Onboarding Guards & S
       },
     });
 
-    const err401 = await api.uploadSourceRaw(CASE_04_EXPECTED.projectId, {
+    const err401 = await api.uploadSourceRaw(project.id, {
       file: createPngFixture({ filename: 'upstream_401.png' }),
     });
     expect(err401.ok).toBe(false);
-    expect(err401.status).toBeGreaterThanOrEqual(400);
+    expect(err401.status).toBe(401);
     expect((await api.getHealth()).ok).toBe(true);
+    expect((await api.getWorkspace(project.id)).workspace.sources).toHaveLength(0);
   });
 
   test('[F07] encrypted provider keys never appear in plaintext on disk or API responses and key rotation across restart never crashes boot', async ({
@@ -425,20 +429,24 @@ test.describe('Tier 2 · F07–F11 Model Router Fallbacks, Onboarding Guards & S
   test('[F09] multipart POST /sources/upload without file field is rejected with HTTP 400', async ({
     api,
   }) => {
-    const res = await api.uploadSourceRaw(CASE_04_EXPECTED.projectId, {
+    const { project } = await api.createProject({ title: 'Missing File Guard' });
+    const res = await api.uploadSourceRaw(project.id, {
       file: null,
       title: 'Upload Without File Binary',
     });
 
     expect(res.status).toBe(400);
-    const ws = await api.getWorkspace(CASE_04_EXPECTED.projectId);
-    expect(ws.workspace.sources).toHaveLength(CASE_04_EXPECTED.counts.sources);
+    expect(res.data).toMatchObject({ errorCode: 'MISSING_FILE' });
+    const ws = await api.getWorkspace(project.id);
+    expect(ws.workspace.sources).toHaveLength(0);
+    expect(ws.workspace.slices).toHaveLength(0);
   });
 
   test('[F09] POST /sources/note rejects empty or whitespace-only title and content with HTTP 400', async ({
     api,
   }) => {
-    const pid = CASE_04_EXPECTED.projectId;
+    const { project } = await api.createProject({ title: 'Note Validation Guard' });
+    const pid = project.id;
 
     const emptyBoth = await api.requestJson(
       'POST',
@@ -446,6 +454,7 @@ test.describe('Tier 2 · F07–F11 Model Router Fallbacks, Onboarding Guards & S
       { title: '', content: '' },
     );
     expect(emptyBoth.status).toBe(400);
+    expect(emptyBoth.data).toMatchObject({ errorCode: 'INVALID_NOTE_TITLE' });
 
     const whitespaceContent = await api.requestJson(
       'POST',
@@ -453,6 +462,7 @@ test.describe('Tier 2 · F07–F11 Model Router Fallbacks, Onboarding Guards & S
       { title: 'Valid Note Title', content: '   \t\n   ' },
     );
     expect(whitespaceContent.status).toBe(400);
+    expect(whitespaceContent.data).toMatchObject({ errorCode: 'INVALID_NOTE_CONTENT' });
 
     const whitespaceTitle = await api.requestJson(
       'POST',
@@ -460,12 +470,14 @@ test.describe('Tier 2 · F07–F11 Model Router Fallbacks, Onboarding Guards & S
       { title: '    ', content: 'Non-empty field transcript observation.' },
     );
     expect(whitespaceTitle.status).toBe(400);
+    expect(whitespaceTitle.data).toMatchObject({ errorCode: 'INVALID_NOTE_TITLE' });
+    expect((await api.getWorkspace(pid)).workspace.sources).toHaveLength(0);
   });
 
   test('[F09] deterministic text note parser ingests speaker turns and paragraphs on a zero-model server without any LLM configured', async ({
     spawnIsolatedServer,
   }) => {
-    const srv = await spawnIsolatedServer();
+    const srv = await spawnIsolatedServer({ omitCodexFromPath: true });
     const modelStatus = await srv.api.getModelStatus();
     expect(modelStatus.configured).toBe(false);
     expect(modelStatus.allSlotsConfigured).toBe(false);
@@ -475,7 +487,7 @@ test.describe('Tier 2 · F07–F11 Model Router Fallbacks, Onboarding Guards & S
       title: 'Dusk Walkthrough Field Transcript',
       modality: 'document',
       content:
-        'Researcher: Lamp #07 remains unlit at 22:20 despite daytime closure #WO-612.\n\nResident Lin: Commuters avoid East Alley Junction after 21:00 and detour to South Street.',
+        'Researcher: Lamp #07 remains unlit at 22:20 despite daytime closure #WO-612.\n\nResident Lin: Commuters avoid East Alley Junction after 21:00 and detour to South Street.\n\nThe walk ended at South Street.',
     });
 
     expect(added.source.modality).toBe('document');
@@ -483,12 +495,11 @@ test.describe('Tier 2 · F07–F11 Model Router Fallbacks, Onboarding Guards & S
     expect(added.slices[0].boundary.trim().length).toBeGreaterThan(0);
 
     const bundle = await srv.api.exportProject(proj.project.id);
-    expect(bundle.sourceAnchors.length).toBeGreaterThanOrEqual(1);
-    expect(
-      bundle.sourceAnchors.every(
-        (a) => a.anchorKind === 'speaker_turn' || a.anchorKind === 'paragraph',
-      ),
-    ).toBe(true);
+    expect(bundle.sourceAnchors).toMatchObject([
+      { anchorKind: 'speaker_turn', speaker: 'Researcher' },
+      { anchorKind: 'speaker_turn', speaker: 'Resident Lin' },
+      { anchorKind: 'paragraph', rawText: 'The walk ended at South Street.' },
+    ]);
   });
 
   test('[F09] corrupted binary payload rejected during parsing leaves zero orphan slices and subsequent valid upload succeeds', async ({
@@ -515,30 +526,47 @@ test.describe('Tier 2 · F07–F11 Model Router Fallbacks, Onboarding Guards & S
   });
 
   // ==========================================================================
-  // F10: Skill 1: multimodal-slicer (6 HTTP 428 & Curate-First Gate Specs)
+  // F10: Skill 1: multimodal-slicer (6 Local Fallback & Curate-First Gate Specs)
   // ==========================================================================
 
-  test('[F10] uploading binary PDF and WAV on unconfigured server returns HTTP 428 MODEL_NOT_CONFIGURED for multimodal_ingest', async ({
+  test('[F10] uploading binary PDF and WAV without any LLM produces local page and waveform anchors', async ({
     spawnIsolatedServer,
   }) => {
-    const srv = await spawnIsolatedServer();
-    const pid = CASE_04_EXPECTED.projectId;
+    const srv = await spawnIsolatedServer({
+      omitCodexFromPath: true,
+      envOverrides: { FIELDNOTES_PARSER_ACCELERATOR: 'builtin' },
+    });
+    const status = await srv.api.getModelStatus();
+    expect(status.configured).toBe(false);
+    expect(status.slots.fast_extract.configured).toBe(false);
+    expect(status.slots.multimodal_ingest.configured).toBe(false);
 
-    for (const fixture of [createPdfFixture(), createWavFixture({ durationSec: 3 })]) {
-      const res = await srv.api.uploadSourceRaw(pid, { file: fixture });
-      expect(res.status).toBe(428);
-      const errBody = res.data as ModelNotConfiguredHttpError;
-      expect(errBody.errorCode).toBe('MODEL_NOT_CONFIGURED');
-      expect(errBody.requiredSlot).toBe('multimodal_ingest');
-      expect(errBody.modelStatus).toBeDefined();
-      expect(errBody.modelStatus.slots.multimodal_ingest.configured).toBe(false);
-    }
+    const { project } = await srv.api.createProject({ title: 'Local Document and Audio' });
+    const pdf = await srv.api.uploadSource(project.id, createPdfFixture());
+    const wav = await srv.api.uploadSource(project.id, createWavFixture({ durationSec: 3 }));
+    expect(pdf.source.modality).toBe('document');
+    expect(wav.source.modality).toBe('audio');
+    expect(pdf.slices.length).toBeGreaterThan(0);
+    expect(wav.slices.length).toBeGreaterThan(0);
+
+    const { sourceAnchors } = await srv.api.exportProject(project.id);
+    expect(sourceAnchors).toContainEqual(
+      expect.objectContaining({ sourceId: pdf.source.id, pageNo: 1 }),
+    );
+    expect(sourceAnchors).toContainEqual(
+      expect.objectContaining({
+        sourceId: wav.source.id, anchorKind: 'audio_segment', startSec: 0, endSec: 3,
+      }),
+    );
+    expect(sourceAnchors.every((a) => a.structuredPayload?.parserProvenance === 'builtin_local')).toBe(true);
   });
 
-  test('[F10] uploading binary PNG and MP4 when only text slots are bound still returns HTTP 428 MODEL_NOT_CONFIGURED for multimodal_ingest', async ({
+  test('[F10] uploading binary PNG and MP4 with only text slots bound produces local image and keyframe anchors', async ({
     spawnIsolatedServer,
   }) => {
-    const srv = await spawnIsolatedServer();
+    const srv = await spawnIsolatedServer({
+      envOverrides: { FIELDNOTES_PP_STRUCTURE_URL: 'disabled' },
+    });
     await srv.api.upsertProvider({
       kind: 'codex_cli',
       label: 'Codex Text-Only Provider',
@@ -554,15 +582,24 @@ test.describe('Tier 2 · F07–F11 Model Router Fallbacks, Onboarding Guards & S
     expect(status.configured).toBe(true);
     expect(status.slots.multimodal_ingest.configured).toBe(false);
 
-    for (const fixture of [createPngFixture(), createMp4Fixture({ durationSec: 2 })]) {
-      const res = await srv.api.uploadSourceRaw(CASE_04_EXPECTED.projectId, {
-        file: fixture,
-      });
-      expect(res.status).toBe(428);
-      const errBody = res.data as ModelNotConfiguredHttpError;
-      expect(errBody.errorCode).toBe('MODEL_NOT_CONFIGURED');
-      expect(errBody.requiredSlot).toBe('multimodal_ingest');
-    }
+    const { project } = await srv.api.createProject({ title: 'Local Image and Video' });
+    const png = await srv.api.uploadSource(project.id, createPngFixture());
+    const mp4 = await srv.api.uploadSource(project.id, createMp4Fixture({ durationSec: 2 }));
+    expect(png.source.modality).toBe('image');
+    expect(mp4.source.modality).toBe('video');
+    expect(png.slices.length).toBeGreaterThan(0);
+    expect(mp4.slices.length).toBeGreaterThan(0);
+
+    const { sourceAnchors } = await srv.api.exportProject(project.id);
+    expect(sourceAnchors).toContainEqual(
+      expect.objectContaining({
+        sourceId: png.source.id, anchorKind: 'image_region', bbox: { x: 0, y: 0, w: 100, h: 100 },
+      }),
+    );
+    expect(sourceAnchors).toContainEqual(
+      expect.objectContaining({ sourceId: mp4.source.id, anchorKind: 'video_keyframe', startSec: 0 }),
+    );
+    expect(sourceAnchors.every((a) => a.structuredPayload?.parserProvenance === 'builtin_local')).toBe(true);
   });
 
   test('[F10] strict Curate-First gate ensures sequential PDF, WAV, PNG, and MP4 uploads create zero ontology or KG rows', async ({
@@ -688,6 +725,7 @@ test.describe('Tier 2 · F07–F11 Model Router Fallbacks, Onboarding Guards & S
   test('[F11] zero-match scoping query (__E2E_ZERO_MATCH__) completes without 500 error and preserves slice pool with recovery guidance', async ({
     api,
   }) => {
+    await api.seedCase04();
     const sse = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: 'Filter slices matching __E2E_ZERO_MATCH__',
       stage: 'sources',
@@ -705,6 +743,7 @@ test.describe('Tier 2 · F07–F11 Model Router Fallbacks, Onboarding Guards & S
   test('[F11] PATCH /curation with focusOnlySliceIds: [] unfocuses all slices and syncs all sources to included: false', async ({
     api,
   }) => {
+    await api.seedCase04();
     const patched = await api.patchCuration(CASE_04_EXPECTED.projectId, {
       focusOnlySliceIds: [],
     });
@@ -732,6 +771,7 @@ test.describe('Tier 2 · F07–F11 Model Router Fallbacks, Onboarding Guards & S
   test('[F11] PATCH /curation with unknown sliceId or sourceId handles invalid identifiers safely without corrupting slices', async ({
     api,
   }) => {
+    await api.seedCase04();
     const res = await api.requestJson(
       'PATCH',
       `/api/projects/${CASE_04_EXPECTED.projectId}/curation`,
@@ -740,7 +780,7 @@ test.describe('Tier 2 · F07–F11 Model Router Fallbacks, Onboarding Guards & S
         toggleSourceId: 'SRC-DOES-NOT-EXIST-999',
       },
     );
-    expect(res.status).toBeLessThan(500);
+    expect(res.status).toBe(200);
 
     const ws = await api.getWorkspace(CASE_04_EXPECTED.projectId);
     expect(ws.workspace.slices).toHaveLength(CASE_04_EXPECTED.counts.slices);
@@ -752,6 +792,7 @@ test.describe('Tier 2 · F07–F11 Model Router Fallbacks, Onboarding Guards & S
   test('[F11] setSourceIncluded toggles focus exclusively on target source slices while preserving sibling sources', async ({
     api,
   }) => {
+    await api.seedCase04();
     const excludeAudio = await api.patchCuration(CASE_04_EXPECTED.projectId, {
       setSourceIncluded: { sourceId: 'SRC-03', included: false },
     });
@@ -765,7 +806,8 @@ test.describe('Tier 2 · F07–F11 Model Router Fallbacks, Onboarding Guards & S
     const otherSlices = excludeAudio.workspace.slices.filter(
       (sl) => sl.sourceId !== 'SRC-03',
     );
-    expect(src03Slices).toHaveLength(2);
+    expect(src03Slices.map((sl) => sl.id)).toEqual(['SLC-05', 'SLC-06', 'SLC-07']);
+    expect(otherSlices).toHaveLength(CASE_04_EXPECTED.counts.slices - src03Slices.length);
     expect(src03Slices.every((sl) => sl.focused === false)).toBe(true);
     expect(otherSlices.every((sl) => sl.focused === true)).toBe(true);
 
@@ -782,13 +824,14 @@ test.describe('Tier 2 · F07–F11 Model Router Fallbacks, Onboarding Guards & S
   test('[F11] compounding narrow Stage 01 filters then invoking resetFilters and focusAll restores all 11 focused slices', async ({
     api,
   }) => {
+    await api.seedCase04();
     const narrowed = await api.patchCuration(CASE_04_EXPECTED.projectId, {
       focusOnlySliceIds: ['SLC-06'],
       modalityFilter: 'audio',
-      signalFilterId: 'Relay Cabinet R-04',
+      signalFilterId: 'sig-r-04-继电箱',
       themeFilter: 'hardware',
     });
-    expect(narrowed.workspace.slices.filter((s) => s.focused)).toHaveLength(1);
+    expect(narrowed.workspace.slices.filter((s) => s.focused).map((s) => s.id)).toEqual(['SLC-06']);
 
     const restoredViaSse = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: 'Restore all slices and reset filters',

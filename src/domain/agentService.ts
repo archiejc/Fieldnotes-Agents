@@ -1,3 +1,4 @@
+import { case04TemplateId } from './case04Ids';
 import {
   STAGED_PRESET_SOURCES,
   type AgentActionChip,
@@ -127,6 +128,17 @@ export interface FieldnotesAgentService {
   };
 }
 
+export function isVerifiedRelayCause(edge: DerivedGraphEdge): boolean {
+  return (
+    edge.fromNodeId === 'node-relay-r04' &&
+    edge.toNodeId === 'node-blackout' &&
+    edge.relationTypeId === 'RT-CAUSES' &&
+    edge.status === 'verified' &&
+    edge.edgeNature === 'observed' &&
+    edge.sliceIds.length > 0
+  );
+}
+
 function isContradictionEdge(edge: DerivedGraphEdge): boolean {
   return (
     edge.relationTypeId === 'RT-CONTRADICTS' ||
@@ -143,7 +155,7 @@ function buildEvidenceGaps(
   pendingLeads: ReadonlyArray<DerivedGraphEdge>,
 ): EvidenceGapAction[] {
   const gaps: EvidenceGapAction[] = [];
-  const existingSourceIds = new Set(sources.map((s) => s.id));
+  const existingSourceIds = new Set(sources.map((s) => case04TemplateId(s.id)));
 
   if (pendingLeads.length > 0) {
     gaps.push({
@@ -354,7 +366,7 @@ export const simulatedAgentService: FieldnotesAgentService = {
     }
 
     const missingPreset = STAGED_PRESET_SOURCES.find(
-      (p) => !ctx.sources.some((s) => s.id === p.source.id),
+      (p) => !ctx.sources.some((s) => case04TemplateId(s.id) === p.source.id),
     );
     return {
       id: 'nudge-studio-settled',
@@ -386,16 +398,17 @@ export const simulatedAgentService: FieldnotesAgentService = {
     const edges = verifiedGraph.edges;
     const evidenceGaps = buildEvidenceGaps(sources, verifiedGraph, pendingLeads);
 
-    const hasContradictionVerified = edges.some((e) => isContradictionEdge(e));
-    const hasRelayCauseVerified = edges.some((e) => e.fromNodeId === 'node-relay-r04');
-    const hasFootfallSource = sources.some((s) => s.id === 'SRC-07' && s.included);
+    const hasContradictionVerified = edges.some((e) => e.status === 'verified' && isContradictionEdge(e));
+    const hasRelayCauseVerified = edges.some(isVerifiedRelayCause);
+    const hasFootfallSource = sources.some((s) => case04TemplateId(s.id) === 'SRC-07' && s.included);
+    const logId = sources.find((s) => case04TemplateId(s.id) === 'SRC-01')?.id ?? 'SRC-01';
     const multiModalNodes = nodes.filter((n) => n.modalities.length >= 2);
 
     const buildTimelineSections = (): ArtifactSection[] => [
       {
         heading: '6 月 12 日 · 日间维修结单',
         takeaway: '工单 #WO-612 于 14:20 更换驱动电源后结单，未开展夜间复检。',
-        body: '市政维修日志（SRC-01）记录工单 #WO-612 于 14:20 更换东巷路口 #07 号路灯内部驱动电源，仅通过日间测试台导通检查即标记结单。',
+        body: `市政维修日志（${logId}）记录工单 #WO-612 于 14:20 更换东巷路口 #07 号路灯内部驱动电源，仅通过日间测试台导通检查即标记结单。`,
         citedNodeIds: ['node-wo-612', 'node-lamp-07'].filter((id) =>
           nodes.some((n) => n.id === id),
         ),
@@ -499,7 +512,7 @@ export const simulatedAgentService: FieldnotesAgentService = {
                   ? '更换 R-04 光控接触器并增设夜间验收签核。'
                   : '复核虚线线索或补充 R-04 开箱巡检照片。',
                 body: hasRelayCauseVerified
-                  ? '建议向电气运维班组派发专项整改单，更换 R-04 壁挂继电箱内老化的光控接触器，并规定此后工单结单前须附带日落后照度复测记录。'
+                  ? '建议向电气运维班组派发专项整改单，检修 R-04 壁挂继电箱内的光控接触器，并规定此后工单结单前须附带日落后照度复测记录。'
                   : '建议先在图谱中查看剩余虚线线索，或导入日间 R-04 继电箱开箱巡检照片以闭合故障因果链。',
                 citedNodeIds: ['node-relay-r04', 'node-lamp-07'].filter((id) =>
                   nodes.some((n) => n.id === id),
@@ -597,7 +610,7 @@ export const simulatedAgentService: FieldnotesAgentService = {
               ? '将 R-04 箱内机械触点升级为密封固态光控继电器。'
               : '在反复更换灯杆电源前优先排查 R-04 上游继电控制回路。',
             body: hasRelayCauseVerified
-              ? '声学与开箱证据共同将单点故障锁定在 R-04 壁挂继电箱的黄昏光控接触器，建议在东巷路口优先替换为密封固态光控继电器。'
+              ? '已核验 R-04 壁挂继电箱与夜间熄灯的因果关系，建议在东巷路口测试密封固态光控继电器。'
               : '建议优先检查东巷路口上游继电箱控制回路，而非反复更换 #07 号路灯杆内驱动电源。',
             citedNodeIds: ['node-lamp-07', 'node-east-alley', 'node-relay-r04'].filter((id) =>
               nodes.some((n) => n.id === id),
@@ -667,6 +680,7 @@ export const simulatedAgentService: FieldnotesAgentService = {
   replyToInvestigator(ctx) {
     const { prompt, seq, entityTypes, pendingLeads, verifiedGraph } = ctx;
     const lower = prompt.toLowerCase();
+    const sliceId = (id: string) => ctx.slices.find((s) => case04TemplateId(s.id) === id)?.id ?? id;
 
     if (
       lower.includes('focus') ||
@@ -687,9 +701,9 @@ export const simulatedAgentService: FieldnotesAgentService = {
           },
           {
             id: `ACT-${seq}-2`,
-            label: '查看录音异响 (SLC-06)',
+            label: `查看录音异响 (${sliceId('SLC-06')})`,
             actionType: 'inspect_slice',
-            payload: 'SLC-06',
+            payload: sliceId('SLC-06'),
           },
         ],
       };
@@ -741,7 +755,7 @@ export const simulatedAgentService: FieldnotesAgentService = {
     ) {
       return {
         replyText:
-          '维修日志第 2 页脚注显示日间维修跳过了 R-04 夜间吸合测试（SLC-02），而巡检录音 00:15–00:29 录下了 R-04 每 10 秒空跳却未吸合的咔嗒声（SLC-06）。',
+          `维修日志第 2 页脚注显示日间维修跳过了 R-04 夜间吸合测试（${sliceId('SLC-02')}），而巡检录音 00:15–00:29 录下了 R-04 每 10 秒空跳却未吸合的咔嗒声（${sliceId('SLC-06')}）。`,
         actions: [
           {
             id: `ACT-${seq}-1`,

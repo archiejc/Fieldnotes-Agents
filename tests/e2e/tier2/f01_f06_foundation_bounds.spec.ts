@@ -7,6 +7,7 @@ import {
   createPngFixture,
   createWavFixture,
   expect,
+  openWorkbench,
   spawnServerExpectingFailure,
   test,
 } from '../helpers/fixtures';
@@ -22,6 +23,7 @@ test.describe('Tier 2 · F01–F06 Foundation, Storage, Blob Range & Multi-Proje
     api,
     page,
   }) => {
+    await api.seedCase04();
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
@@ -37,7 +39,7 @@ test.describe('Tier 2 · F01–F06 Foundation, Storage, Blob Range & Multi-Proje
     expect(missingAsset.status).toBeLessThan(500);
     expect(missingAsset.contentType ?? '').not.toMatch(/image\/jpe?g/i);
 
-    await page.goto(appServer.origin);
+    await openWorkbench(page, appServer.origin);
     await expect(page.getByTestId('data-curation-tab')).toBeVisible();
     expect(pageErrors).toEqual([]);
 
@@ -209,16 +211,19 @@ test.describe('Tier 2 · F01–F06 Foundation, Storage, Blob Range & Multi-Proje
     const health = await srv.api.getHealth();
     expect(health.ok).toBe(true);
     expect(health.storageMode).toBe('pglite');
-    expect(health.activeProjectId).toBe(CASE_04_EXPECTED.projectId);
+    expect(health.activeProjectId).toBeNull();
 
     const bootstrap = await srv.api.getBootstrap();
-    expect(bootstrap.workspace.slices).toHaveLength(CASE_04_EXPECTED.counts.slices);
+    expect(bootstrap.projects).toEqual([]);
+    expect(bootstrap.activeProjectId).toBeNull();
+    expect(bootstrap.workspace).toBeNull();
   });
 
   test('[F02] repeated server restarts on persistent FIELDNOTES_PGDATA_DIR never duplicate Case #04 seed rows', async ({
     spawnIsolatedServer,
   }) => {
     const srv = await spawnIsolatedServer();
+    await srv.api.seedCase04();
 
     const firstList = await srv.api.listProjects();
     expect(firstList.projects).toHaveLength(1);
@@ -256,19 +261,21 @@ test.describe('Tier 2 · F01–F06 Foundation, Storage, Blob Range & Multi-Proje
     expect(health.ok).toBe(true);
     expect(health.storageMode).toBe('pglite');
 
+    expect(health.activeProjectId).toBeNull();
     await srv.api.createProject({ title: 'Volatile In-Memory Project' });
-    expect((await srv.api.listProjects()).projects).toHaveLength(2);
+    expect((await srv.api.listProjects()).projects).toHaveLength(1);
 
     // Restart spawns a fresh Node process with a fresh in-memory PGlite instance
     await srv.restart();
     const afterRestart = await srv.api.listProjects();
-    expect(afterRestart.projects).toHaveLength(1);
-    expect(afterRestart.projects[0].id).toBe(CASE_04_EXPECTED.projectId);
+    expect(afterRestart.projects).toEqual([]);
+    expect(afterRestart.activeProjectId).toBeNull();
   });
 
   test('[F02] concurrent PGlite read-write and pgvector scoping operations complete without transaction deadlock', async ({
     api,
   }) => {
+    await api.seedCase04();
     const operations = await Promise.all([
       api.getHealth(),
       api.listProjects(),
@@ -300,6 +307,7 @@ test.describe('Tier 2 · F01–F06 Foundation, Storage, Blob Range & Multi-Proje
   test('[F03] DELETE /api/projects/:id cascades across all relational, ontology, KG, and artifact tables', async ({
     api,
   }) => {
+    await api.seedCase04();
     const created = await api.createProject({ title: 'Full Cascade Deletion Target' });
     const pid = created.project.id;
 
@@ -342,6 +350,7 @@ test.describe('Tier 2 · F01–F06 Foundation, Storage, Blob Range & Multi-Proje
   test('[F03] image_region source_anchors enforce normalized 0..100 bbox coordinates with positive dimensions', async ({
     api,
   }) => {
+    await api.seedCase04();
     await api.addPresetSource(CASE_04_EXPECTED.projectId, {
       presetId: 'PRESET-IMG-RELAY',
     });
@@ -414,6 +423,7 @@ test.describe('Tier 2 · F01–F06 Foundation, Storage, Blob Range & Multi-Proje
   test('[F03] canonical_nodes mergedIntoId foreign-key hides merged node in StudioState while preserving audit trail in export', async ({
     api,
   }) => {
+    await api.seedCase04();
     await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: 'Merge node-east-alley into node-south-street',
       stage: 'studio',
@@ -444,6 +454,7 @@ test.describe('Tier 2 · F01–F06 Foundation, Storage, Blob Range & Multi-Proje
   test('[F03] relation_triples edgeNature enum and tripleSlices join rows maintain referential integrity', async ({
     api,
   }) => {
+    await api.seedCase04();
     await api.addPresetSource(CASE_04_EXPECTED.projectId, {
       presetId: 'PRESET-IMG-RELAY',
     });
@@ -471,6 +482,7 @@ test.describe('Tier 2 · F01–F06 Foundation, Storage, Blob Range & Multi-Proje
   test('[F03] artifact version lineage orders artifactHistory descending and export.artifacts ascending with parentArtifactId intact', async ({
     api,
   }) => {
+    await api.seedCase04();
     await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: 'Rewrite section 2 to focus on Wall Relay Cabinet R-04 contactor chatter',
       stage: 'studio',
@@ -504,18 +516,15 @@ test.describe('Tier 2 · F01–F06 Foundation, Storage, Blob Range & Multi-Proje
   test('[F04] blob endpoint blocks raw /../, %2e%2e%2f, and backslash ..\\ path traversal probes with 400 or 404', async ({
     api,
   }) => {
-    const uploaded = await api.uploadSource(
-      CASE_04_EXPECTED.projectId,
-      createPngFixture(),
-    );
+    const { project } = await api.createProject({ title: 'Blob access checks' });
+    const uploaded = await api.uploadSource(project.id, createPngFixture());
     expect(uploaded.source.hasBlob).toBe(true);
 
-    const pid = CASE_04_EXPECTED.projectId;
     const traversalTargets = [
-      `/api/projects/${pid}/blobs/..%2f..%2fpackage.json`,
-      `/api/projects/${pid}/blobs/%2e%2e%2f%2e%2e%2fpackage.json`,
-      `/api/projects/${pid}/blobs/..\\..\\package.json`,
-      `/api/projects/${pid}/blobs/../../../../etc/hostname`,
+      `/api/projects/${project.id}/blobs/..%2f..%2fpackage.json`,
+      `/api/projects/${project.id}/blobs/%2e%2e%2f%2e%2e%2fpackage.json`,
+      `/api/projects/${project.id}/blobs/..\\..\\package.json`,
+      `/api/projects/${project.id}/blobs/../../../../etc/hostname`,
     ];
 
     for (const target of traversalTargets) {
@@ -528,8 +537,9 @@ test.describe('Tier 2 · F01–F06 Foundation, Storage, Blob Range & Multi-Proje
   test('[F04] direct requests to .meta.json and .tmp sidecar blob keys are rejected with 400 or 404', async ({
     api,
   }) => {
+    const { project } = await api.createProject({ title: 'Blob metadata checks' });
     const uploaded = await api.uploadSource(
-      CASE_04_EXPECTED.projectId,
+      project.id,
       createPdfFixture({ filename: 'relay_report.meta.json.pdf' }),
     );
     const blobKey = uploaded.source.blobKey!;
@@ -537,12 +547,11 @@ test.describe('Tier 2 · F01–F06 Foundation, Storage, Blob Range & Multi-Proje
     expect(blobKey.endsWith('.meta.json')).toBe(false);
     expect(blobKey.endsWith('.tmp')).toBe(false);
 
-    const pid = CASE_04_EXPECTED.projectId;
     const sidecarProbes = [
-      `/api/projects/${pid}/blobs/${encodeURIComponent(`${blobKey}.meta.json`)}`,
-      `/api/projects/${pid}/blobs/${encodeURIComponent(`${blobKey}.tmp`)}`,
-      `/api/projects/${pid}/blobs/internal.meta.json`,
-      `/api/projects/${pid}/blobs/upload-staging.tmp`,
+      `/api/projects/${project.id}/blobs/${encodeURIComponent(`${blobKey}.meta.json`)}`,
+      `/api/projects/${project.id}/blobs/${encodeURIComponent(`${blobKey}.tmp`)}`,
+      `/api/projects/${project.id}/blobs/internal.meta.json`,
+      `/api/projects/${project.id}/blobs/upload-staging.tmp`,
     ];
 
     for (const target of sidecarProbes) {
@@ -554,6 +563,7 @@ test.describe('Tier 2 · F01–F06 Foundation, Storage, Blob Range & Multi-Proje
   test('[F04] uploading Unicode CJK and >120-character filenames stabilizes blobKey safely and streams byte-exact media', async ({
     api,
   }) => {
+    const { project } = await api.createProject({ title: 'Unicode filenames' });
     const longUnicodeFilename = `东巷夜间照明_配电箱R04声学巡检记录_${'segment_audit_'.repeat(9)}final.wav`;
     expect(longUnicodeFilename.length).toBeGreaterThan(120);
 
@@ -561,16 +571,13 @@ test.describe('Tier 2 · F01–F06 Foundation, Storage, Blob Range & Multi-Proje
       filename: longUnicodeFilename,
       durationSec: 3,
     });
-    const uploaded = await api.uploadSource(CASE_04_EXPECTED.projectId, wav);
+    const uploaded = await api.uploadSource(project.id, wav);
     expect(uploaded.source.hasBlob).toBe(true);
     expect(uploaded.source.blobKey).toBeTruthy();
     expect(uploaded.source.blobKey!.length).toBeLessThanOrEqual(140);
     expect(uploaded.source.blobKey!).not.toMatch(/[\\/]/);
 
-    const fullMedia = await api.fetchSourceMedia(
-      CASE_04_EXPECTED.projectId,
-      uploaded.source.id,
-    );
+    const fullMedia = await api.fetchSourceMedia(project.id, uploaded.source.id);
     expect(fullMedia.status).toBe(200);
     expect(fullMedia.acceptRanges).toBe('bytes');
     expect(Buffer.compare(fullMedia.body, wav.buffer)).toBe(0);
@@ -579,18 +586,18 @@ test.describe('Tier 2 · F01–F06 Foundation, Storage, Blob Range & Multi-Proje
   test('[F04] out-of-bounds Range bytes=99999999- and bytes=<size>- return RFC 9110 416 with Content-Range bytes */<size>', async ({
     api,
   }) => {
+    const { project } = await api.createProject({ title: 'Out-of-bounds media ranges' });
     const wav = createWavFixture({ durationSec: 4 });
-    const uploaded = await api.uploadSource(CASE_04_EXPECTED.projectId, wav);
+    const uploaded = await api.uploadSource(project.id, wav);
     const sid = uploaded.source.id;
-    const pid = CASE_04_EXPECTED.projectId;
 
-    const farPastEnd = await api.fetchSourceMedia(pid, sid, 'bytes=99999999-');
+    const farPastEnd = await api.fetchSourceMedia(project.id, sid, 'bytes=99999999-');
     expect(farPastEnd.status).toBe(416);
     expect(farPastEnd.contentRange).toBe(`bytes */${wav.sizeBytes}`);
     expect(farPastEnd.body.byteLength).toBe(0);
 
     const exactSizeOffset = await api.fetchSourceMedia(
-      pid,
+      project.id,
       sid,
       `bytes=${wav.sizeBytes}-`,
     );
@@ -602,22 +609,22 @@ test.describe('Tier 2 · F01–F06 Foundation, Storage, Blob Range & Multi-Proje
   test('[F04] inverted Range bytes=500-100, multipart Range bytes=0-1,2-3, and malformed Range units return 416', async ({
     api,
   }) => {
+    const { project } = await api.createProject({ title: 'Invalid media ranges' });
     const pdf = createPdfFixture();
-    const uploaded = await api.uploadSource(CASE_04_EXPECTED.projectId, pdf);
+    const uploaded = await api.uploadSource(project.id, pdf);
     const sid = uploaded.source.id;
-    const pid = CASE_04_EXPECTED.projectId;
 
-    const inverted = await api.fetchSourceMedia(pid, sid, 'bytes=500-100');
+    const inverted = await api.fetchSourceMedia(project.id, sid, 'bytes=500-100');
     expect(inverted.status).toBe(416);
     expect(inverted.contentRange).toBe(`bytes */${pdf.sizeBytes}`);
     expect(inverted.body.byteLength).toBe(0);
 
-    const multipart = await api.fetchSourceMedia(pid, sid, 'bytes=0-1,2-3');
+    const multipart = await api.fetchSourceMedia(project.id, sid, 'bytes=0-1,2-3');
     expect(multipart.status).toBe(416);
     expect(multipart.contentRange).toBe(`bytes */${pdf.sizeBytes}`);
     expect(multipart.body.byteLength).toBe(0);
 
-    const badSyntax = await api.fetchSourceMedia(pid, sid, 'bytes=abc-def');
+    const badSyntax = await api.fetchSourceMedia(project.id, sid, 'bytes=abc-def');
     expect(badSyntax.status).toBe(416);
     expect(badSyntax.contentRange).toBe(`bytes */${pdf.sizeBytes}`);
   });
@@ -626,6 +633,7 @@ test.describe('Tier 2 · F01–F06 Foundation, Storage, Blob Range & Multi-Proje
     appServer,
     api,
   }) => {
+    await api.seedCase04();
     const seedMedia = await api.fetchSourceMedia(
       CASE_04_EXPECTED.projectId,
       'SRC-03',
@@ -652,7 +660,7 @@ test.describe('Tier 2 · F01–F06 Foundation, Storage, Blob Range & Multi-Proje
   });
 
   // ==========================================================================
-  // F05: Multi-Project Lifecycle & Case #04 Auto-Seeder (6 Boundary Specs)
+  // F05: Multi-Project Lifecycle & On-Demand Case #04 (6 Boundary Specs)
   // ==========================================================================
 
   test('[F05] creating projects with empty or whitespace-only title defaults to Untitled Research Project', async ({
@@ -673,6 +681,7 @@ test.describe('Tier 2 · F01–F06 Foundation, Storage, Blob Range & Multi-Proje
   test('[F05] POST /api/projects/:id/activate on nonexistent projectId returns HTTP 404 without changing activeProjectId', async ({
     api,
   }) => {
+    await api.seedCase04();
     const before = await api.listProjects();
     const res = await api.requestJson(
       'POST',
@@ -687,6 +696,7 @@ test.describe('Tier 2 · F01–F06 Foundation, Storage, Blob Range & Multi-Proje
   test('[F05] DELETE /api/projects/:id on nonexistent projectId returns HTTP 404 and preserves existing projects', async ({
     api,
   }) => {
+    await api.seedCase04();
     const res = await api.requestJson(
       'DELETE',
       '/api/projects/proj-nonexistent-delete-404',
@@ -700,42 +710,49 @@ test.describe('Tier 2 · F01–F06 Foundation, Storage, Blob Range & Multi-Proje
   test('[F05] deleting the currently active secondary project automatically switches activeProjectId to remaining project', async ({
     api,
   }) => {
+    await api.seedCase04();
     const secondary = await api.createProject({ title: 'Ephemeral Active Study' });
     expect((await api.listProjects()).activeProjectId).toBe(secondary.project.id);
 
     const del = await api.deleteProject(secondary.project.id);
     expect(del.ok).toBe(true);
     expect(del.activeProjectId).toBe(CASE_04_EXPECTED.projectId);
-    expect(del.workspace.projectId).toBe(CASE_04_EXPECTED.projectId);
-    expect(del.workspace.slices).toHaveLength(CASE_04_EXPECTED.counts.slices);
+    expect(del.workspace?.projectId).toBe(CASE_04_EXPECTED.projectId);
+    expect(del.workspace?.slices).toHaveLength(CASE_04_EXPECTED.counts.slices);
   });
 
-  test('[F05] deleting the very last remaining project auto-creates a fallback blank Untitled Research Project', async ({
+  test('[F05] deleting the very last remaining project leaves the project list empty with no active workspace', async ({
     api,
   }) => {
+    await api.seedCase04();
     const initial = await api.listProjects();
     expect(initial.projects).toHaveLength(1);
     expect(initial.projects[0].id).toBe(CASE_04_EXPECTED.projectId);
+    expect(initial.activeProjectId).toBe(CASE_04_EXPECTED.projectId);
 
     const del = await api.deleteProject(CASE_04_EXPECTED.projectId);
     expect(del.ok).toBe(true);
-    expect(del.activeProjectId).toBeTruthy();
-    expect(del.activeProjectId).not.toBe(CASE_04_EXPECTED.projectId);
-    expect(del.workspace.projectTitle).toBe('Untitled Research Project');
-    expect(del.workspace.isCase04Seed).toBe(false);
-    expect(del.workspace.ontologyColdStart).toBe(true);
-    expect(del.workspace.sources).toHaveLength(0);
-    expect(del.workspace.slices).toHaveLength(0);
+    expect(del.activeProjectId).toBeNull();
+    expect(del.workspace).toBeNull();
+
+    const health = await api.getHealth();
+    expect(health.activeProjectId).toBeNull();
 
     const bootstrap = await api.getBootstrap();
-    expect(bootstrap.projects).toHaveLength(1);
-    expect(bootstrap.activeProjectId).toBe(del.activeProjectId);
+    expect(bootstrap.projects).toEqual([]);
+    expect(bootstrap.activeProjectId).toBeNull();
+    expect(bootstrap.workspace).toBeNull();
+
+    const remaining = await api.listProjects();
+    expect(remaining.projects).toEqual([]);
+    expect(remaining.activeProjectId).toBeNull();
   });
 
   test('[F05] restarting server when a custom project exists and Case #04 was deleted does NOT re-seed Case #04', async ({
     spawnIsolatedServer,
   }) => {
     const srv = await spawnIsolatedServer();
+    await srv.api.seedCase04();
     const custom = await srv.api.createProject({ title: 'Harbor Substation Study' });
     await srv.api.deleteProject(CASE_04_EXPECTED.projectId);
 
@@ -754,6 +771,7 @@ test.describe('Tier 2 · F01–F06 Foundation, Storage, Blob Range & Multi-Proje
   test('[F06] POST /api/projects/:id/ontology/lens with unknown lensId returns HTTP 404 without mutating activeLens', async ({
     api,
   }) => {
+    await api.seedCase04();
     const res = await api.requestJson(
       'POST',
       `/api/projects/${CASE_04_EXPECTED.projectId}/ontology/lens`,
@@ -785,6 +803,7 @@ test.describe('Tier 2 · F01–F06 Foundation, Storage, Blob Range & Multi-Proje
   test('[F06] double POST /sources/preset with PRESET-IMG-RELAY is strictly idempotent and never duplicates SRC-06 or SLC-12..13', async ({
     api,
   }) => {
+    await api.seedCase04();
     const first = await api.addPresetSource(CASE_04_EXPECTED.projectId, {
       presetId: 'PRESET-IMG-RELAY',
     });
@@ -809,6 +828,7 @@ test.describe('Tier 2 · F01–F06 Foundation, Storage, Blob Range & Multi-Proje
   test('[F06] POST /sources/preset rejects unknown presetId and Case #04 presets on blank custom projects with 400 or 404', async ({
     api,
   }) => {
+    await api.seedCase04();
     const unknownOnCase04 = await api.requestJson(
       'POST',
       `/api/projects/${CASE_04_EXPECTED.projectId}/sources/preset`,
@@ -829,6 +849,7 @@ test.describe('Tier 2 · F01–F06 Foundation, Storage, Blob Range & Multi-Proje
   test('[F06] PATCH /curation reconciles incompatible sourceFilterId vs modalityFilter and resets cleanly', async ({
     api,
   }) => {
+    await api.seedCase04();
     // SRC-01 is 'document', whereas 'audio' only matches SRC-03
     const step1 = await api.patchCuration(CASE_04_EXPECTED.projectId, {
       sourceFilterId: 'SRC-01',
@@ -853,6 +874,7 @@ test.describe('Tier 2 · F01–F06 Foundation, Storage, Blob Range & Multi-Proje
   test('[F06] synthesizing timeline deliverable maps StudioState.activeArtifactKind to custom while preserving artifact.kind === timeline', async ({
     api,
   }) => {
+    await api.seedCase04();
     const sse = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: 'Generate chronological timeline of East Alley maintenance and night outage events',
       stage: 'studio',

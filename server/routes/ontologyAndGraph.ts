@@ -135,20 +135,8 @@ export function createOntologyAndGraphRouter(
         );
       }
 
-      const switched = await switchProjectLens(db, projectId, lensId);
-      let rawWorkspace = switched.workspace;
-      if (rawWorkspace.stage !== 'ontology') {
-        await db
-          .update(schema.projects)
-          .set({ activeStage: 'ontology' })
-          .where(eq(schema.projects.id, projectId));
-        rawWorkspace = {
-          ...rawWorkspace,
-          stage: 'ontology',
-        };
-      }
-
-      const workspace = await enrichWorkspaceNonSeedSlices(db, rawWorkspace);
+      const switched = await switchProjectLens(db, projectId, lensId, 'ontology');
+      const workspace = await enrichWorkspaceNonSeedSlices(db, switched.workspace);
       const payload: SwitchLensResponse = {
         workspace,
         elapsedMs: switched.elapsedMs,

@@ -1,11 +1,10 @@
-import fs from 'node:fs';
-import type { Download, Locator, Page, Response } from '@playwright/test';
+import assert from 'node:assert/strict';
 import {
-  CASE_04_EXPECTED,
-   addCase04PresetViaModal,
+  addCase04PresetViaModal,
+  ALL_TASK_MODEL_SLOTS,
+  assertTopNavSettings,
   assertZeroGraphApprovalButtons,
-  assertZeroTopNavSettingsClutter,
-  createBlankProjectViaUi,
+  CASE_04_EXPECTED,
   createMp4Fixture,
   createPdfFixture,
   createPngFixture,
@@ -14,174 +13,33 @@ import {
   expandSliceCard,
   expect,
   exportProjectJsonViaUi,
-  getAddSourceModal,
-  getColdStartCard,
-  getGraphCanvasSvg,
   getGraphDossier,
   getGraphEdgeGroups,
   getGraphNodeByName,
-  getGraphNodeGroups,
   getInduceLensesButton,
-  getModelSetupCardLocators,
+  openModelSetup,
   getOntologyLensGroup,
   getSidekickDock,
   getSliceMediaPlayButton,
-  getStageTab,
+  openSampleWorkbench,
+  openWorkbench,
   pasteNoteViaModal,
   readEdgeVisualState,
   readSvgNodeCoords,
+  selectGraphEdge,
   selectStageTab,
   sendSidekickPromptViaUi,
   switchProjectViaUi,
   test,
   uploadFileViaModal,
-  type OpaqueApiClient,
-  type SwitchLensResponse,
 } from '../helpers/fixtures';
-
-async function closeAddSourceModalIfOpen(page: Page): Promise<void> {
-  const modal = getAddSourceModal(page);
-  if (await modal.isVisible().catch(() => false)) {
-    const closeBtn = modal
-      .getByRole('button', { name: /Close Add Source modal|Close|关闭/i })
-      .first();
-    if (await closeBtn.isVisible().catch(() => false)) {
-      await closeBtn.click();
-    } else {
-      await page.keyboard.press('Escape');
-    }
-    await expect(modal).toBeHidden();
-  }
-}
-
-async function readDownloadText(download: Download): Promise<string> {
-  const stream = await download.createReadStream();
-  if (!stream) {
-    const filePath = await download.path();
-    return filePath ? fs.readFileSync(filePath, 'utf-8') : '';
-  }
-  const chunks: Buffer[] = [];
-  for await (const chunk of stream) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks).toString('utf-8');
-}
-
-async function createAndActivateBlankProjectInUi(
-  page: Page,
-  api: OpaqueApiClient,
-  requestedTitle: string,
-): Promise<{ projectId: string; projectTitle: string }> {
-  const beforeIds = new Set((await api.listProjects()).projects.map((p) => p.id));
-  await createBlankProjectViaUi(page, requestedTitle);
-
-  let createdId = '';
-  let createdTitle = requestedTitle;
-  await expect
-    .poll(
-      async () => {
-        const listing = await api.listProjects();
-        const created =
-          listing.projects.find((p) => !beforeIds.has(p.id)) ??
-          listing.projects.find((p) => !p.isCase04Seed && p.isActive);
-        if (created) {
-          createdId = created.id;
-          createdTitle = created.title;
-          return created.id;
-        }
-        return null;
-      },
-      { timeout: 15_000 },
-    )
-    .not.toBeNull();
-
-  await expect(getStageTab(page, 'sources')).toHaveAttribute('aria-selected', 'true');
-  return { projectId: createdId, projectTitle: createdTitle };
-}
-
-async function induceThreeLensesFromStage02Ui(
-  page: Page,
-  api: OpaqueApiClient,
-  projectId: string,
-  expectedMinFocusedSlices: number,
-): Promise<void> {
-  await selectStageTab(page, 'ontology');
-  const coldStartCard = getColdStartCard(page);
-  await expect(coldStartCard).toBeVisible();
-
-  const wsBefore = await api.getWorkspace(projectId);
-  const focusedCount = wsBefore.workspace.slices.filter((sl) => sl.focused).length;
-  expect(focusedCount).toBeGreaterThanOrEqual(expectedMinFocusedSlices);
-  await expect(page.locator('#main-stage')).toContainText(String(focusedCount));
-
-  const induceBtn = getInduceLensesButton(page);
-  await expect(induceBtn).toBeVisible();
-  await expect(induceBtn).toBeEnabled();
-
-  const streamPromise = page.waitForResponse(
-    (res) =>
-      res.url().includes(`/api/projects/${encodeURIComponent(projectId)}/sidekick/stream`) &&
-      res.request().method() === 'POST',
-    { timeout: 30_000 },
-  );
-  await induceBtn.click();
-  const streamResp = await streamPromise;
-  expect(streamResp.status()).toBe(200);
-  await streamResp.finished().catch(() => undefined);
-
-  await expect
-    .poll(
-      async () => {
-        const { workspace } = await api.getWorkspace(projectId);
-        return {
-          coldStart: workspace.ontologyColdStart,
-          lensCount: workspace.lenses?.length ?? 0,
-        };
-      },
-      { timeout: 25_000 },
-    )
-    .toEqual({
-      coldStart: false,
-      lensCount: 3,
-    });
-
-  await expect(getOntologyLensGroup(page).locator('button')).toHaveCount(3);
-}
-
-async function triggerMarkdownDownloadViaUi(page: Page): Promise<{
-  suggestedFilename: string;
-  markdown: string;
-}> {
-  const dock = getSidekickDock(page);
-  const dockDownloadBtn = dock
-    .getByTestId('deliverable-download-md')
-    .or(dock.getByRole('link', { name: /Download Markdown|导出\s*Markdown/i }))
-    .or(dock.getByRole('button', { name: /Download Markdown|导出\s*Markdown/i }))
-    .last();
-  const stageDownloadBtn = page
-    .locator('#main-stage')
-    .getByRole('button', { name: /Download Markdown summary|Download Markdown|导出\s*Markdown/i })
-    .first();
-
-  let targetBtn: Locator;
-  if (await dockDownloadBtn.isVisible().catch(() => false)) {
-    targetBtn = dockDownloadBtn;
-  } else {
-    await selectStageTab(page, 'studio');
-    await expect(stageDownloadBtn).toBeVisible();
-    targetBtn = stageDownloadBtn;
-  }
-
-  const [download] = await Promise.all([
-    page.waitForEvent('download', { timeout: 20_000 }),
-    targetBtn.click(),
-  ]);
-  const markdown = await readDownloadText(download);
-  return {
-    suggestedFilename: download.suggestedFilename(),
-    markdown,
-  };
-}
+import {
+  createAndActivateBlankProjectInUi,
+  induceThreeLensesFromStage02Ui,
+  playExcerptAndCheckRange,
+  switchLens,
+  triggerMarkdownDownloadViaUi,
+} from './journey';
 
 test.describe('Tier 4 Real-World Researcher Journeys — Archive, Microgrid Zero-Boot, Hybrid Codex+OpenAI, Case #04, Multi-Site Isolation, Archaeology & Restart Continuity', () => {
   test.setTimeout(120_000);
@@ -191,14 +49,13 @@ test.describe('Tier 4 Real-World Researcher Journeys — Archive, Microgrid Zero
     appServer,
     api,
   }) => {
-    await page.goto(appServer.origin, { waitUntil: 'domcontentloaded' });
-    await assertZeroTopNavSettingsClutter(page);
 
     const { projectId } = await createAndActivateBlankProjectInUi(
       page,
       api,
       'Historic Archive Moisture vs Sensor Log Investigation',
     );
+    await assertTopNavSettings(page);
 
     // 1. Upload HVAC Sensor Log PDF + Dehumidifier Acoustic WAV + Parchment BBox PNG
     const hvacPdf = createPdfFixture({
@@ -223,15 +80,12 @@ test.describe('Tier 4 Real-World Researcher Journeys — Archive, Microgrid Zero
     });
 
     expect(await uploadFileViaModal(page, hvacPdf, { title: 'Vault B2 HVAC PDF' })).toBe(200);
-    await closeAddSourceModalIfOpen(page);
     expect(
       await uploadFileViaModal(page, dehumidifierWav, { title: 'Dehumidifier Relay WAV' }),
     ).toBe(200);
-    await closeAddSourceModalIfOpen(page);
     expect(
       await uploadFileViaModal(page, parchmentPng, { title: 'Parchment Cockling PNG' }),
     ).toBe(200);
-    await closeAddSourceModalIfOpen(page);
 
     // 2. Verify Curate-First invariant & normalized 0..100 image_region BBoxes
     const stage1Export = await api.exportProject(projectId);
@@ -270,11 +124,13 @@ test.describe('Tier 4 Real-World Researcher Journeys — Archive, Microgrid Zero
       const edgeGroup = edgeGroups.nth(i);
       const vis = await readEdgeVisualState(edgeGroup);
       if (vis.isDashed) {
-        await edgeGroup.click();
+        await selectGraphEdge(page, (await edgeGroup.getAttribute('data-edge-id'))!);
         await assertZeroGraphApprovalButtons(page);
         await expect(dossier).toBeVisible();
-        await expect(dossier).toContainText(/Tension|Hypothesis|张力|假设/i);
-        await expect(dossier).toContainText(/Supporting Evidence|证据/i);
+        await expect(dossier.getByTestId('rolodex-tension-note')).toContainText(/Tension|Hypothesis/i);
+        await dossier.getByTestId('facet-trigger-evidence').click();
+        const evidence = dossier.getByTestId('facet-card-evidence');
+        await expect(evidence.locator('button[aria-expanded]').first()).toBeVisible();
         inspectedDashedEdges += 1;
       }
     }
@@ -313,7 +169,7 @@ test.describe('Tier 4 Real-World Researcher Journeys — Archive, Microgrid Zero
         artifactKind: 'contradictions',
       },
     });
-    await page.reload({ waitUntil: 'domcontentloaded' });
+    await openWorkbench(page, api.origin);
     await selectStageTab(page, 'studio');
 
     await sendSidekickPromptViaUi(
@@ -340,13 +196,13 @@ test.describe('Tier 4 Real-World Researcher Journeys — Archive, Microgrid Zero
     expect(mdRes.markdown).toMatch(/Verified KG Trace|Grounded/i);
   });
 
-  test('[T4-09] Community Microgrid Outage Triage (Zero-Model Onboarding Journey): unconfigured boot, Clause 6 agy warning, outside-click non-collapse guard, HTTP 428 PDF upload, test & bind 4 slots in SidekickModelSetupCard, retry PDF+WAV, induce lenses & draft framework brief', async ({
+  test('[T4-09] Community Microgrid Outage Triage (Zero-Model Onboarding Journey): unconfigured boot, local PDF ingestion, setup prompt on induction, Clause 6 agy warning, draft persistence, test & bind 4 slots, add WAV, induce lenses & draft framework brief', async ({
     page,
     spawnIsolatedServer,
     mockLlm,
   }) => {
     // 1. Boot completely unconfigured server (zero ambient API keys, zero pre-bound providers)
-    const zeroServer = await spawnIsolatedServer();
+    const zeroServer = await spawnIsolatedServer({ omitCodexFromPath: true });
     const initialHealth = await zeroServer.api.getHealth();
     expect(initialHealth.ok).toBe(true);
     expect(initialHealth.modelConfigured).toBe(false);
@@ -358,37 +214,7 @@ test.describe('Tier 4 Real-World Researcher Journeys — Archive, Microgrid Zero
       /agy|oauth|google one/i,
     );
 
-    // 2. Open browser & verify SidekickModelSetupCard auto-opens with Clause 6 `agy` warning & all 4 slots
-    await page.goto(zeroServer.origin, { waitUntil: 'domcontentloaded' });
-    await assertZeroTopNavSettingsClutter(page);
-
-    const setup = getModelSetupCardLocators(page);
-    if (!(await setup.googleComplianceWarning.first().isVisible().catch(() => false))) {
-      await ensureSidekickThreadOpen(page);
-    }
-    await expect(setup.googleComplianceWarning.first()).toBeVisible();
-    await expect(setup.googleCompliantAlternatives.first()).toBeVisible();
-    await expect(setup.slotMultimodal.first()).toBeVisible();
-    await expect(setup.slotFastExtract.first()).toBeVisible();
-    await expect(setup.slotDeepReasoning.first()).toBeVisible();
-    await expect(setup.slotEmbedding.first()).toBeVisible();
-
-    // 3. Outside-click non-collapse guard while typing inside SidekickModelSetupCard
-    if (await setup.openAiChannelOption.isVisible().catch(() => false)) {
-      await setup.openAiChannelOption.click();
-    }
-    await expect(setup.baseUrlInput).toBeVisible();
-    await setup.baseUrlInput.fill(mockLlm.baseUrl);
-    if (await setup.apiKeyInput.isVisible().catch(() => false)) {
-      await setup.apiKeyInput.fill('sk-microgrid-zero-boot-9941');
-    }
-
-    // Click outside Sidekick dock on #main-stage h1 and assert card does NOT collapse or lose input!
-    await page.locator('#main-stage h1').first().click({ force: true });
-    await expect(setup.baseUrlInput).toBeVisible();
-    await expect(setup.baseUrlInput).toHaveValue(mockLlm.baseUrl);
-
-    // 4. Create blank Microgrid project & attempt PDF upload -> must receive HTTP 428 MODEL_NOT_CONFIGURED
+    // 2. Local parsing is available before any provider is configured.
     const { projectId } = await createAndActivateBlankProjectInUi(
       page,
       zeroServer.api,
@@ -411,29 +237,42 @@ test.describe('Tier 4 Real-World Researcher Journeys — Archive, Microgrid Zero
     const unconfiguredUploadStatus = await uploadFileViaModal(page, microgridPdf, {
       title: 'Microgrid Feeder Trip Log PDF',
     });
-    expect(unconfiguredUploadStatus).toBe(428);
-    await closeAddSourceModalIfOpen(page);
+    expect(unconfiguredUploadStatus).toBe(200);
+    const beforeSetup = (await zeroServer.api.getWorkspace(projectId)).workspace;
+    expect(beforeSetup.sources).toHaveLength(1);
+    expect(beforeSetup.slices.length).toBeGreaterThan(0);
 
-    const wsAfter428 = (await zeroServer.api.getWorkspace(projectId)).workspace;
-    expect(wsAfter428.sources).toHaveLength(0);
+    // 3. Induction still requires a reasoning model. Keep the curated data intact.
+    await selectStageTab(page, 'ontology');
+    await getInduceLensesButton(page).click();
+    await expect(page.getByTestId('plugin-connect-modal')).toBeVisible();
+    await page.getByTestId('close-plugin-modal-btn').click();
+    const afterAttempt = (await zeroServer.api.getWorkspace(projectId)).workspace;
+    expect(afterAttempt.slices).toEqual(beforeSetup.slices);
+    expect(afterAttempt.ontologyColdStart).toBe(true);
+    expect(afterAttempt.canonicalNodes).toHaveLength(0);
 
-    // 5. Test & bind mockLlm.baseUrl across all 4 slots in SidekickModelSetupCard
-    if (!(await setup.baseUrlInput.isVisible().catch(() => false))) {
-      await ensureSidekickThreadOpen(page);
-      if (!(await setup.baseUrlInput.isVisible().catch(() => false))) {
-        await sendSidekickPromptViaUi(page, '配置模型 / Configure model setup');
-      }
-      if (await setup.openAiChannelOption.isVisible().catch(() => false)) {
-        await setup.openAiChannelOption.click();
-      }
-    }
+    // 4. Inspect Clause 6 and the four capability slots in the settings dialog.
+    await assertTopNavSettings(page);
+    const setup = await openModelSetup(page);
+    await expect(setup.googleComplianceWarning).toBeVisible();
+    await expect(setup.googleCompliantAlternatives.first()).toBeVisible();
+    await expect(setup.slotMultimodal).toBeVisible();
+    await expect(setup.slotFastExtract).toBeVisible();
+    await expect(setup.slotDeepReasoning).toBeVisible();
+    await expect(setup.slotEmbedding).toBeVisible();
 
+    // 5. Switching channels while configuring a provider must preserve the draft.
+    await setup.openAiChannelOption.click();
     await setup.baseUrlInput.fill(mockLlm.baseUrl);
-    if (await setup.apiKeyInput.isVisible().catch(() => false)) {
-      await setup.apiKeyInput.fill('sk-microgrid-zero-boot-9941');
-    }
-    if (await setup.modelIdInput.isVisible().catch(() => false)) {
-      await setup.modelIdInput.fill('mock-fast-v1');
+    await setup.apiKeyInput.fill('sk-microgrid-zero-boot-9941');
+    await setup.modelIdInput.fill('mock-fast-v1');
+    await setup.dock.getByTestId('setup-channel-tab-google').click();
+    await setup.openAiChannelOption.click();
+    await expect(setup.baseUrlInput).toHaveValue(mockLlm.baseUrl);
+    await expect(setup.apiKeyInput).toHaveValue('sk-microgrid-zero-boot-9941');
+    for (const slot of ALL_TASK_MODEL_SLOTS) {
+      await setup.dock.locator('#fn-oai-bind-' + slot).check();
     }
 
     const testRespPromise = page.waitForResponse(
@@ -457,54 +296,25 @@ test.describe('Tier 4 Real-World Researcher Journeys — Archive, Microgrid Zero
     expect((await saveRespPromise).status()).toBeLessThan(300);
 
     // Verify encrypted provider persisted without plaintext key leak, and ensure all 4 capability slots are bound
-    let statusAfterUiSave = await zeroServer.api.getModelStatus();
+    const statusAfterUiSave = await zeroServer.api.getModelStatus();
     expect(statusAfterUiSave.providers.length).toBeGreaterThanOrEqual(1);
     const savedProvider = statusAfterUiSave.providers[statusAfterUiSave.providers.length - 1];
     expect(savedProvider.hasApiKey).toBe(true);
     expect(savedProvider.maskedApiKey).not.toContain('sk-microgrid-zero-boot-9941');
 
-    if (!statusAfterUiSave.allSlotsConfigured) {
-      statusAfterUiSave = await zeroServer.api.updateBindings({
-        bindings: [
-          {
-            slot: 'multimodal_ingest',
-            providerId: savedProvider.id,
-            modelId: 'mock-multimodal-v1',
-          },
-          {
-            slot: 'fast_extract',
-            providerId: savedProvider.id,
-            modelId: 'mock-fast-v1',
-          },
-          {
-            slot: 'deep_reasoning',
-            providerId: savedProvider.id,
-            modelId: 'mock-deep-v1',
-          },
-          {
-            slot: 'embedding',
-            providerId: savedProvider.id,
-            modelId: 'mock-embed-768',
-          },
-        ],
-      });
-    }
     expect(statusAfterUiSave.allSlotsConfigured).toBe(true);
+    for (const slot of ALL_TASK_MODEL_SLOTS) {
+      expect(statusAfterUiSave.slots[slot].providerId).toBe(savedProvider.id);
+    }
+    await setup.dock.getByTestId('engine-settings-close-btn').click();
 
-    // 6. Retry PDF + WAV upload -> now succeeds with HTTP 200 -> induce lenses & draft `framework` brief!
-    expect(
-      await uploadFileViaModal(page, microgridPdf, {
-        title: 'Microgrid Feeder Trip Log PDF',
-      }),
-    ).toBe(200);
-    await closeAddSourceModalIfOpen(page);
-
+    // 6. Add the WAV and retry induction with the original PDF still in scope.
+    await selectStageTab(page, 'sources');
     expect(
       await uploadFileViaModal(page, substationWav, {
         title: 'Substation Relay Trip WAV',
       }),
     ).toBe(200);
-    await closeAddSourceModalIfOpen(page);
 
     await induceThreeLensesFromStage02Ui(page, zeroServer.api, projectId, 2);
 
@@ -596,7 +406,6 @@ test.describe('Tier 4 Real-World Researcher Journeys — Archive, Microgrid Zero
     expect(hybridStatus.slots.embedding.providerKind).toBe('openai_compatible');
 
     // 2. Open browser, create Lithium Battery Post-Mortem project & upload PDF + WAV + PNG
-    await page.goto(hybridServer.origin, { waitUntil: 'domcontentloaded' });
     const { projectId } = await createAndActivateBlankProjectInUi(
       page,
       hybridServer.api,
@@ -622,15 +431,12 @@ test.describe('Tier 4 Real-World Researcher Journeys — Archive, Microgrid Zero
     expect(
       await uploadFileViaModal(page, chamberPdf, { title: 'Chamber Calorimetry PDF' }),
     ).toBe(200);
-    await closeAddSourceModalIfOpen(page);
     expect(
       await uploadFileViaModal(page, ventWav, { title: 'Cell Vent Acoustic WAV' }),
     ).toBe(200);
-    await closeAddSourceModalIfOpen(page);
     expect(
       await uploadFileViaModal(page, teardownPng, { title: 'Module Teardown PNG' }),
     ).toBe(200);
-    await closeAddSourceModalIfOpen(page);
 
     // Verify multimodal_ingest & embedding hit mockLlm HTTP while Curate-First invoked 0 codex execs!
     const httpReqsStage1 = mockLlm.getRequests();
@@ -680,7 +486,7 @@ test.describe('Tier 4 Real-World Researcher Journeys — Archive, Microgrid Zero
     }
   });
 
-  test('[T4-11] Case #04 East Alley Full Investigator Walkthrough: seeded Case #04, 0 settings icons, SRC-03 fallback timer with 0 pageerrors, PRESET-IMG-RELAY & PRESET-PDF-SENSOR ingestion, 3-lens switch, REL-06 curation, and Framework v2 iteration', async ({
+  test('[T4-11] Case #04 East Alley Full Investigator Walkthrough: seeded Case #04, engine settings, SRC-03 fallback timer with 0 pageerrors, PRESET-IMG-RELAY & PRESET-PDF-SENSOR ingestion, 3-lens switch, REL-06 curation, and Framework v2 iteration', async ({
     page,
     appServer,
     api,
@@ -688,20 +494,20 @@ test.describe('Tier 4 Real-World Researcher Journeys — Archive, Microgrid Zero
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    await page.goto(appServer.origin, { waitUntil: 'domcontentloaded' });
-    await assertZeroTopNavSettingsClutter(page);
+
+    await openSampleWorkbench(page, appServer);
+    await assertTopNavSettings(page);
 
     // 1. Verify Case #04 seeded baseline & play blobless SRC-03 (`SLC-06` [15,29]s) fallback timer with 0 pageerrors
     const initialBoot = await api.getBootstrap();
     expect(initialBoot.activeProjectId).toBe(CASE_04_EXPECTED.projectId);
-    expect(initialBoot.workspace.slices).toHaveLength(CASE_04_EXPECTED.counts.slices);
+    expect(initialBoot.workspace?.slices).toHaveLength(CASE_04_EXPECTED.counts.slices);
 
     const slc06Card = await expandSliceCard(page, 'SLC-06');
     const seedAudioPlayBtn = getSliceMediaPlayButton(slc06Card, 'audio');
     await expect(seedAudioPlayBtn).toBeVisible();
     await seedAudioPlayBtn.click();
     await expect(slc06Card).toContainText(/00:1[567]\s*\/\s*00:29/);
-    await page.waitForTimeout(1150);
     await expect(slc06Card).toContainText(/00:1[678]\s*\/\s*00:29/);
     await seedAudioPlayBtn.click();
     expect(pageErrors).toEqual([]);
@@ -711,59 +517,48 @@ test.describe('Tier 4 Real-World Researcher Journeys — Archive, Microgrid Zero
       (res) => res.url().includes('/sources/preset') && res.request().method() === 'POST',
       { timeout: 15_000 },
     );
-    await addCase04PresetViaModal(page, 'R-04 Cabinet Inspection Photo');
+    await addCase04PresetViaModal(page, 'R-04 Relay Cabinet Daytime Interior Photo');
     expect((await preset1Promise).status()).toBe(200);
-    await closeAddSourceModalIfOpen(page);
 
     const preset2Promise = page.waitForResponse(
       (res) => res.url().includes('/sources/preset') && res.request().method() === 'POST',
       { timeout: 15_000 },
     );
-    await addCase04PresetViaModal(page, 'Pedestrian Footfall Counter PDF');
+    await addCase04PresetViaModal(page, 'Night Infrared Footfall Counter Report PDF');
     expect((await preset2Promise).status()).toBe(200);
-    await closeAddSourceModalIfOpen(page);
 
     const wsAfterPresets = (await api.getWorkspace(CASE_04_EXPECTED.projectId)).workspace;
     expect(wsAfterPresets.sources.filter((s) => !s.isStagedPreset)).toHaveLength(7);
     expect(wsAfterPresets.slices).toHaveLength(14);
 
-    // 3. Stage 02: Switch across Socio-Technical, Safety & Perception, and Maintenance Chain lenses
+    // 3. Stage 02: Switch across Socio-Technical, Safety & Perception, and Ops & Fault Chain lenses
     await selectStageTab(page, 'ontology');
     const lensGroup = getOntologyLensGroup(page);
 
     for (const labelPattern of [
       /Safety\s*&\s*Perception/i,
-      /Maintenance\s*Chain/i,
+      /Ops & Fault Chain/i,
       /Socio-Technical/i,
     ]) {
       const pill = lensGroup.getByRole('button', { name: labelPattern });
       await expect(pill).toBeVisible();
-      const switchRespPromise = page.waitForResponse(
-        (res) =>
-          res.url().includes('/ontology/lens') && res.request().method() === 'POST',
-        { timeout: 15_000 },
-      );
-      await pill.click();
-      const switchResp = await switchRespPromise;
-      expect(switchResp.status()).toBe(200);
-      const body = (await switchResp.json()) as SwitchLensResponse;
-      expect(body.elapsedMs).toBeLessThan(10);
-      await expect(pill).toHaveAttribute('aria-pressed', 'true');
+      const { elapsedMs } = await switchLens(page, pill);
+      expect(elapsedMs).toBeLessThan(10);
     }
 
     // 4. Stage 03: Verify FIXED_COORDS, 0 approval buttons, & curate `REL-06` via Sidekick
     await selectStageTab(page, 'studio');
     await assertZeroGraphApprovalButtons(page);
 
-    const linCoords = await readSvgNodeCoords(getGraphNodeByName(page, 'Resident Lin'));
-    expect(Math.abs(linCoords.x - 150)).toBeLessThanOrEqual(2);
-    expect(Math.abs(linCoords.y - 100)).toBeLessThanOrEqual(2);
-
-    const relayCoords = await readSvgNodeCoords(
-      getGraphNodeByName(page, 'Wall Relay Cabinet R-04'),
-    );
-    expect(Math.abs(relayCoords.x - 470)).toBeLessThanOrEqual(2);
-    expect(Math.abs(relayCoords.y - 430)).toBeLessThanOrEqual(2);
+    for (const [id, name] of [
+      ['node-lin', 'Resident Ms. Lin'],
+      ['node-relay-r04', 'R-04 Wall Relay Cabinet'],
+    ]) {
+      const expected = CASE_04_EXPECTED.nodes.find((node) => node.id === id)!;
+      const coords = await readSvgNodeCoords(getGraphNodeByName(page, name));
+      expect(Math.abs(coords.x - expected.layoutX)).toBeLessThanOrEqual(2);
+      expect(Math.abs(coords.y - expected.layoutY)).toBeLessThanOrEqual(2);
+    }
 
     await sendSidekickPromptViaUi(
       page,
@@ -812,7 +607,8 @@ test.describe('Tier 4 Real-World Researcher Journeys — Archive, Microgrid Zero
     appServer,
     api,
   }) => {
-    await page.goto(appServer.origin, { waitUntil: 'domcontentloaded' });
+
+    await openSampleWorkbench(page, appServer);
 
     // 1. Snapshot Project A (Case #04) untouched baseline
     const case04Before = await api.exportProject(CASE_04_EXPECTED.projectId);
@@ -841,11 +637,9 @@ test.describe('Tier 4 Real-World Researcher Journeys — Archive, Microgrid Zero
     });
 
     expect(await uploadFileViaModal(page, dgaPdf, { title: 'Bay T-09 DGA PDF' })).toBe(200);
-    await closeAddSourceModalIfOpen(page);
     expect(
       await uploadFileViaModal(page, bushingWav, { title: 'Bushing Corona WAV' }),
     ).toBe(200);
-    await closeAddSourceModalIfOpen(page);
 
     await induceThreeLensesFromStage02Ui(page, api, projectBId, 2);
 
@@ -877,8 +671,8 @@ test.describe('Tier 4 Real-World Researcher Journeys — Archive, Microgrid Zero
       .toBe(CASE_04_EXPECTED.projectId);
 
     await selectStageTab(page, 'studio');
-    await expect(getGraphCanvasSvg(page)).toContainText('Resident Lin');
-    await expect(getGraphCanvasSvg(page)).not.toContainText(isolatedNodeName);
+    await expect(getGraphNodeByName(page, 'Resident Ms. Lin')).toBeVisible();
+    await expect(getGraphNodeByName(page, isolatedNodeName)).toHaveCount(0);
 
     const case04Check = await api.exportProject(CASE_04_EXPECTED.projectId);
     expect(case04Check.sources.filter((s) => !s.isStagedPreset)).toHaveLength(5);
@@ -899,8 +693,8 @@ test.describe('Tier 4 Real-World Researcher Journeys — Archive, Microgrid Zero
       .toBe(projectBId);
 
     await selectStageTab(page, 'studio');
-    await expect(getGraphCanvasSvg(page)).toContainText(isolatedNodeName);
-    await expect(getGraphCanvasSvg(page)).not.toContainText('Resident Lin');
+    await expect(getGraphNodeByName(page, isolatedNodeName)).toBeVisible();
+    await expect(getGraphNodeByName(page, 'Resident Ms. Lin')).toHaveCount(0);
 
     const exportB = await exportProjectJsonViaUi(page);
     expect(exportB.bundle.formatVersion).toBe('fieldnotes-project-export-v1');
@@ -920,7 +714,6 @@ test.describe('Tier 4 Real-World Researcher Journeys — Archive, Microgrid Zero
     api,
     mockLlm,
   }) => {
-    await page.goto(appServer.origin, { waitUntil: 'domcontentloaded' });
     const { projectId } = await createAndActivateBlankProjectInUi(
       page,
       api,
@@ -947,13 +740,11 @@ test.describe('Tier 4 Real-World Researcher Journeys — Archive, Microgrid Zero
     expect(
       await uploadFileViaModal(page, trenchPng, { title: 'Trench IV Stratum 3 BBox PNG' }),
     ).toBe(200);
-    await closeAddSourceModalIfOpen(page);
     expect(
       await uploadFileViaModal(page, radiocarbonPdf, {
         title: 'AMS Radiocarbon Lab Report PDF',
       }),
     ).toBe(200);
-    await closeAddSourceModalIfOpen(page);
 
     const diaryRespPromise = page.waitForResponse(
       (res) => res.url().includes('/sources/note') && res.request().method() === 'POST',
@@ -963,10 +754,9 @@ test.describe('Tier 4 Real-World Researcher Journeys — Archive, Microgrid Zero
       title: 'Excavator Trench IV Field Diary',
       modality: 'document',
       content:
-        'Field Entry Day 9: Wall Relay Cabinet R-04 / Locus R-04 hearth seal appeared intact in profile photo, yet rodent burrow disturbed charcoal pocket.',
+        'Field Entry Day 9: R-04 Wall Relay Cabinet / Locus R-04 hearth seal appeared intact in profile photo, yet rodent burrow disturbed charcoal pocket.',
     });
     expect((await diaryRespPromise).status()).toBeLessThan(300);
-    await closeAddSourceModalIfOpen(page);
 
     // 2. Induce lenses & verify cross-modal entity co-reference resolution into CanonicalNode
     await induceThreeLensesFromStage02Ui(page, api, projectId, 3);
@@ -1010,7 +800,8 @@ test.describe('Tier 4 Real-World Researcher Journeys — Archive, Microgrid Zero
         sawDimmedObserved = true;
       }
       if (vis.isDashed) {
-        expect(numOpacity).toBeGreaterThanOrEqual(0.8);
+        // The compact graph uses 0.78 for unselected edges and 1 for active edges.
+        expect([0.78, 1]).toContain(numOpacity);
         sawHighlightedTension = true;
       }
     }
@@ -1032,7 +823,7 @@ test.describe('Tier 4 Real-World Researcher Journeys — Archive, Microgrid Zero
           artifactKind: 'custom',
         },
       });
-      await page.reload({ waitUntil: 'domcontentloaded' });
+      await openWorkbench(page, api.origin);
       await selectStageTab(page, 'studio');
 
       await sendSidekickPromptViaUi(
@@ -1088,7 +879,6 @@ test.describe('Tier 4 Real-World Researcher Journeys — Archive, Microgrid Zero
       preconfigureMockLlm: mockLlm,
     });
 
-    await page.goto(persistentServer.origin, { waitUntil: 'domcontentloaded' });
     const { projectId } = await createAndActivateBlankProjectInUi(
       page,
       persistentServer.api,
@@ -1117,15 +907,12 @@ test.describe('Tier 4 Real-World Researcher Journeys — Archive, Microgrid Zero
     expect(
       await uploadFileViaModal(page, consoleAlarmWav, { title: 'Console Alarm Cascade WAV' }),
     ).toBe(200);
-    await closeAddSourceModalIfOpen(page);
     expect(
       await uploadFileViaModal(page, log911Pdf, { title: '911 CAD Log PDF' }),
     ).toBe(200);
-    await closeAddSourceModalIfOpen(page);
     expect(
       await uploadFileViaModal(page, floorClipMp4, { title: 'Dispatch Floor MP4' }),
     ).toBe(200);
-    await closeAddSourceModalIfOpen(page);
 
     // 2. Induce 3 lenses on Stage 02
     await induceThreeLensesFromStage02Ui(page, persistentServer.api, projectId, 3);
@@ -1189,10 +976,10 @@ test.describe('Tier 4 Real-World Researcher Journeys — Archive, Microgrid Zero
     await persistentServer.restart();
     expect(persistentServer.pid).not.toBe(pidBeforeRestart);
 
-    // Navigate to restarted server origin and perform full browser reload
-    await page.goto(persistentServer.origin, { waitUntil: 'domcontentloaded' });
-    await page.reload({ waitUntil: 'domcontentloaded' });
-    await assertZeroTopNavSettingsClutter(page);
+    // Open the workbench on the new origin, then verify a full page reload.
+    await openWorkbench(page, persistentServer.origin);
+    await page.reload();
+    await assertTopNavSettings(page);
 
     // 6. Verify encrypted model bindings, WAV 206 Range playback, graph overrides, and v2 deliverable all persist!
     const statusAfterRestart = await persistentServer.api.getModelStatus();
@@ -1200,6 +987,7 @@ test.describe('Tier 4 Real-World Researcher Journeys — Archive, Microgrid Zero
 
     const bootAfterRestart = await persistentServer.api.getBootstrap();
     expect(bootAfterRestart.activeProjectId).toBe(projectId);
+    assert.ok(bootAfterRestart.workspace);
     expect(bootAfterRestart.workspace.sources).toHaveLength(3);
 
     const wavSrcAfter = bootAfterRestart.workspace.sources.find(
@@ -1212,29 +1000,10 @@ test.describe('Tier 4 Real-World Researcher Journeys — Archive, Microgrid Zero
     expect(wavSliceAfter).toBeDefined();
 
     await selectStageTab(page, 'sources');
-    const postRestartRangeStatuses: number[] = [];
-    const onPostRestartMedia = (res: Response): void => {
-      if (
-        (res.url().includes('/media') || res.url().includes('/blobs/')) &&
-        res.request().headers()['range']?.startsWith('bytes=')
-      ) {
-        postRestartRangeStatuses.push(res.status());
-      }
-    };
-    page.on('response', onPostRestartMedia);
-    try {
-      const wavCardAfter = await expandSliceCard(page, wavSliceAfter!.id);
-      const playAfterBtn = getSliceMediaPlayButton(wavCardAfter, 'audio');
-      await playAfterBtn.click();
-      await expect
-        .poll(() => postRestartRangeStatuses.includes(206), { timeout: 15_000 })
-        .toBe(true);
-    } finally {
-      page.off('response', onPostRestartMedia);
-    }
+    await playExcerptAndCheckRange(page, wavSrcAfter!.id, wavSliceAfter!.id, 'audio');
 
     await selectStageTab(page, 'studio');
-    await expect(getGraphCanvasSvg(page)).toContainText(persistedCustomNodeName);
+    await expect(getGraphNodeByName(page, persistedCustomNodeName)).toBeVisible();
 
     const exportAfterRestart = await persistentServer.api.exportProject(projectId);
     expect(

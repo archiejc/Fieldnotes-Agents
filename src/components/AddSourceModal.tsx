@@ -5,6 +5,7 @@ import type {
   ModelOnboardingStatus,
   TaskModelSlot,
 } from '../domain/apiTypes';
+import { case04TemplateId } from '../domain/case04Ids';
 import { getStagedPresetSourcesForLocale } from '../domain/case04En';
 import { getModalitySingularLabel, useLocale } from '../domain/i18n';
 import { isModelNotConfiguredError } from '../api/client';
@@ -125,7 +126,7 @@ export function AddSourceModal({
 
   const effectiveTab: AddSourceTabId =
     tab === 'presets' && !showPresets ? 'upload' : tab;
-  const existingIds = new Set(existingSources.map((s) => s.id));
+  const existingIds = new Set(existingSources.map((s) => case04TemplateId(s.id)));
   const inferredModality = selectedFile
     ? inferModalityFromFile(selectedFile)
     : null;

@@ -1,7 +1,10 @@
 import {
   CASE_04_EXPECTED,
   assertZeroGraphApprovalButtons,
-  assertZeroTopNavSettingsClutter,
+  assertTopNavSettings,
+  openWorkbench,
+  reloadWorkbench,
+  openSampleWorkbench,
   createBlankProjectViaUi,
   createMp4Fixture,
   createPdfFixture,
@@ -16,11 +19,14 @@ import {
   getDesktopStageTabs,
   getGraphCanvasSvg,
   getGraphDossier,
-  getGraphEdgeGroups,
+  getGraphEdgeById,
+  assertGraphNodesInViewBox,
+  selectGraphEdge,
   getGraphNodeByName,
   getGraphNodeGroups,
   getInduceLensesButton,
   getModelSetupCardLocators,
+  openModelSetup,
   getOntologyLensGroup,
   getProjectCapsuleButton,
   getSidekickDock,
@@ -30,7 +36,6 @@ import {
   openAddSourceModal,
   openProjectSwitcher,
   readEdgeVisualState,
-  readSvgNodeCoords,
   selectStageTab,
   sendSidekickPromptViaUi,
   switchProjectViaUi,
@@ -50,52 +55,45 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
     const trigger = await openProjectSwitcher(page);
-    const tagName = await trigger.evaluate((el) => el.tagName.toLowerCase());
+    const menu = page.getByTestId('project-switcher-menu');
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeHidden();
+    await expect(trigger).toHaveAttribute('aria-expanded', 'false');
 
-    if (tagName !== 'select') {
-      await page.keyboard.press('Escape');
-      const capsule = getProjectCapsuleButton(page);
-      if ((await capsule.count()) > 0) {
-        const expAfterEsc = await capsule.getAttribute('aria-expanded');
-        expect(expAfterEsc !== 'true').toBe(true);
-      }
-
-      await openProjectSwitcher(page);
-      await page.locator('#main-stage').first().click({ position: { x: 760, y: 36 } });
-      if ((await capsule.count()) > 0) {
-        const expAfterOutside = await capsule.getAttribute('aria-expanded');
-        expect(expAfterOutside !== 'true').toBe(true);
-      }
-    }
-
+    await openProjectSwitcher(page);
+    await getStageTab(page, 'ontology').click();
+    await expect(menu).toBeHidden();
+    await expect(trigger).toHaveAttribute('aria-expanded', 'false');
     expect(pageErrors).toEqual([]);
   });
 
-  test('[F17] TopNav maintains strictly 3 stage tabs and zero settings gear icons across all 3 stages and custom projects', async ({
+  test('[F17] TopNav maintains four stage tabs and a single settings control across all stages and custom projects', async ({
     appServer,
     page,
   }) => {
-    await page.goto(appServer.origin);
-    await expect(getDesktopStageTabs(page)).toHaveCount(3);
+    await openSampleWorkbench(page, appServer);
+    await expect(getDesktopStageTabs(page)).toHaveCount(4);
 
-    await assertZeroTopNavSettingsClutter(page);
+    await assertTopNavSettings(page);
     await selectStageTab(page, 'ontology');
-    await assertZeroTopNavSettingsClutter(page);
+    await assertTopNavSettings(page);
     await selectStageTab(page, 'studio');
-    await assertZeroTopNavSettingsClutter(page);
+    await assertTopNavSettings(page);
 
-    await createBlankProjectViaUi(page, 'Zero Gear Invariant Project');
-    await expect(getProjectCapsuleButton(page)).toContainText(/Zero Gear Invariant Project/i);
-    await assertZeroTopNavSettingsClutter(page);
+    await selectStageTab(page, 'synthesis');
+    await assertTopNavSettings(page);
+    await createBlankProjectViaUi(page, 'Settings Invariant Project');
+    await expect(getProjectCapsuleButton(page)).toContainText(/Settings Invariant Project/i);
+    await assertTopNavSettings(page);
   });
 
   test('[F17] keyboard ArrowRight, ArrowLeft, Home, and End navigate TopNav tabs while input fields do not hijack stage focus', async ({
     appServer,
     page,
   }) => {
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
 
     const tabSources = getStageTab(page, 'sources');
     const tabOntology = getStageTab(page, 'ontology');
@@ -112,6 +110,8 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
     await expect(tabSources).toHaveAttribute('aria-selected', 'true');
 
     await page.keyboard.press('End');
+    await expect(getStageTab(page, 'synthesis')).toHaveAttribute('aria-selected', 'true');
+    await page.keyboard.press('ArrowLeft');
     await expect(tabStudio).toHaveAttribute('aria-selected', 'true');
 
     // Typing ArrowLeft inside Sidekick textarea must NOT switch active stage away from studio
@@ -121,7 +121,7 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
     await expect(tabStudio).toHaveAttribute('aria-selected', 'true');
   });
 
-  test('[F17] creating a project with whitespace-only title via UI falls back to Untitled Research Project or validates without crash', async ({
+  test('[F17] creating a project with whitespace-only title via UI is blocked before submission', async ({
     appServer,
     api,
     page,
@@ -129,12 +129,12 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
     await createBlankProjectViaUi(page, '     ');
 
     expect(pageErrors).toEqual([]);
     const list = await api.listProjects();
-    expect(list.projects.length).toBeGreaterThanOrEqual(1);
+    expect(list.projects).toHaveLength(1);
     for (const proj of list.projects) {
       expect(proj.title.trim().length).toBeGreaterThan(0);
     }
@@ -145,55 +145,76 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
     api,
     page,
   }) => {
+    await api.seedCase04();
     await api.createProject({ title: 'Reload Persistence Study' });
     await api.activateProject(CASE_04_EXPECTED.projectId);
 
-    await page.goto(appServer.origin);
+    await openWorkbench(page, appServer.origin);
     await switchProjectViaUi(page, 'Reload Persistence Study');
 
     await selectStageTab(page, 'ontology');
     await expect(getColdStartCard(page)).toBeVisible();
 
-    await page.reload();
+    await reloadWorkbench(page);
+    await expect(getProjectCapsuleButton(page)).toHaveText('Reload Persistence Study');
     const afterReload = await api.listProjects();
     const activeSummary = afterReload.projects.find((p) => p.isActive);
     expect(activeSummary?.title).toBe('Reload Persistence Study');
   });
 
-  test('[F17] clicking FieldNotes wordmark from Stage 03 returns cleanly to Stage 01 Curate without full document reload', async ({
+  test('[F17] clicking FieldNotes wordmark from Stage 03 returns to the cover without a full document reload', async ({
     appServer,
     page,
   }) => {
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
     await selectStageTab(page, 'studio');
     await expect(getStageTab(page, 'studio')).toHaveAttribute('aria-selected', 'true');
 
-    await getTopHeader(page).getByText('FieldNotes', { exact: true }).click();
-    await expect(getStageTab(page, 'sources')).toHaveAttribute('aria-selected', 'true');
-    await expect(page.getByTestId('data-curation-tab')).toBeVisible();
+    const timeOrigin = await page.evaluate(() => performance.timeOrigin);
+    await getTopHeader(page).getByTestId('topnav-brand-cover-btn').click();
+    await expect(page.getByTestId('kinetic-cover-enter-btn')).toBeVisible();
+    await expect(getTopHeader(page)).toBeHidden();
+    expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
   });
 
   // ==========================================================================
   // F18: Multimodal Upload & HTTP Range Playback (6 UI Negative & Fallback Specs)
   // ==========================================================================
 
-  test('[F18] uploading a binary PDF via AddSourceModal on an unconfigured server returns 428 and surfaces model setup onboarding', async ({
+  test('[F18] an unconfigured server parses PDFs locally and the modal opens onboarding if a provider returns 428', async ({
     spawnIsolatedServer,
     page,
   }) => {
-    const srv = await spawnIsolatedServer();
+    const srv = await spawnIsolatedServer({ omitCodexFromPath: true });
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    await page.goto(srv.origin);
-    const status = await uploadFileViaModal(page, createPdfFixture());
-    expect(status).toBe(428);
-    expect(pageErrors).toEqual([]);
+    const { project } = await srv.api.createProject({ title: 'Local PDF extraction' });
+    await openWorkbench(page, srv.origin);
+    const modal = await openAddSourceModal(page);
+    await expect(modal.getByTestId('local-parser-zero-key-badge')).toBeVisible();
+    expect(await uploadFileViaModal(page, createPdfFixture())).toBe(200);
+    const { workspace } = await srv.api.getWorkspace(project.id);
+    expect(workspace.sources).toHaveLength(1);
+    expect(workspace.slices.length).toBeGreaterThan(0);
 
-    const onboardingCue = page
-      .getByText(/multimodal_ingest|multimodal|model|configure|setup|配置|多模态/i)
-      .first();
-    await expect(onboardingCue).toBeVisible();
+    // Locally supported files do not require a model. Exercise the optional provider guard separately.
+    const modelStatus = await srv.api.getModelStatus();
+    expect(modelStatus.configured).toBe(false);
+    await page.route('**/sources/upload', (route) => route.fulfill({
+      status: 428,
+      json: {
+        errorCode: 'MODEL_NOT_CONFIGURED',
+        requiredSlot: 'multimodal_ingest',
+        message: 'Configure multimodal_ingest to continue.',
+        modelStatus,
+      },
+    }), { times: 1 });
+    expect(await uploadFileViaModal(page, createPdfFixture({ filename: 'Provider.pdf' }))).toBe(428);
+    await expect(modal).toBeHidden();
+    await expect(page.getByTestId('plugin-connect-modal')).toBeVisible();
+    expect((await srv.api.getWorkspace(project.id)).workspace.sources).toHaveLength(1);
+    expect(pageErrors).toEqual([]);
   });
 
   test('[F18] submitting empty Paste Note form in AddSourceModal renders role="alert" validation error and fires zero /sources/note requests', async ({
@@ -207,22 +228,12 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
       }
     });
 
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
     const modal = await openAddSourceModal(page);
-    const pasteTab = modal
-      .getByRole('button', { name: /Paste Note|Custom|粘贴|笔记|文本/i })
-      .or(modal.getByRole('tab', { name: /Paste Note|Custom|粘贴|笔记|文本/i }))
-      .first();
-    if (await pasteTab.isVisible().catch(() => false)) {
-      await pasteTab.click();
-    }
-
-    await modal.getByLabel(/Title|标题/i).first().fill('   ');
-    await modal
-      .getByLabel(/Excerpt or Transcript|Content|摘录|内容/i)
-      .first()
-      .fill('   ');
-    await modal.locator('form button[type="submit"]').first().click();
+    await modal.getByTestId('add-source-tab-custom').click();
+    await modal.locator('#custom-src-title').fill('   ');
+    await modal.locator('#custom-src-body').fill('   ');
+    await modal.locator('form button[type="submit"]').click();
 
     await expect(modal.getByRole('alert').first()).toBeVisible();
     expect(notePosts).toBe(0);
@@ -235,7 +246,7 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
 
     const slc06 = await expandSliceCard(page, 'SLC-06');
     const audioBtn = getSliceMediaPlayButton(slc06, 'audio');
@@ -267,6 +278,7 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
+    await api.seedCase04();
     const uploaded = await api.uploadSource(
       CASE_04_EXPECTED.projectId,
       createWavFixture({ durationSec: 10 }),
@@ -274,7 +286,7 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
     );
     const targetSlice = uploaded.slices[0];
 
-    await page.goto(appServer.origin);
+    await openWorkbench(page, appServer.origin);
     const card = await expandSliceCard(page, targetSlice.id);
     const playBtn = getSliceMediaPlayButton(card, 'audio');
     await playBtn.click();
@@ -295,41 +307,17 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
     page,
   }) => {
     await api.createProject({ title: 'Blank Non-Case04 Workspace' });
-    await page.goto(appServer.origin);
+    await openWorkbench(page, appServer.origin);
 
     const modal = await openAddSourceModal(page);
-    const presetTab = modal
-      .getByRole('button', { name: /Case Files|Presets|预设|案例/i })
-      .or(modal.getByRole('tab', { name: /Case Files|Presets|预设|案例/i }))
-      .first();
-
-    if (await presetTab.isVisible().catch(() => false)) {
-      const isTabDisabled = await presetTab.isDisabled().catch(() => false);
-      if (!isTabDisabled) {
-        await presetTab.click();
-        const r04Heading = modal.getByRole('heading', {
-          name: 'R-04 Cabinet Inspection Photo',
-        });
-        if ((await r04Heading.count()) > 0) {
-          const addBtn = modal
-            .locator('div')
-            .filter({ has: r04Heading })
-            .getByRole('button', { name: /^Add$|添加/i });
-          if ((await addBtn.count()) > 0) {
-            await expect(addBtn.first()).toBeDisabled();
-          }
-        }
-      }
-    } else {
-      await expect(presetTab).toHaveCount(0);
-    }
+    await expect(modal.getByTestId('add-source-tab-presets')).toHaveCount(0);
   });
 
   test('[F18] pressing Escape or clicking Close dismisses AddSourceModal without mutating Stage 01 slice count', async ({
     appServer,
     page,
   }) => {
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
     const modal = await openAddSourceModal(page);
     await page.keyboard.press('Escape');
     await expect(modal).toBeHidden();
@@ -340,7 +328,7 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
       .first()
       .click();
     await expect(getAddSourceModal(page)).toBeHidden();
-    await expect(page.getByTestId('data-curation-tab')).toContainText(/11\s*slices/i);
+    await expect(page.getByTestId('sources-left-rail-footer')).toContainText(/11\s*excerpts/i);
   });
 
   // ==========================================================================
@@ -356,22 +344,17 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
     await api.createProject({ title: 'Cold Start Zero Focused UI' });
     mockLlm.clearRequests();
 
-    await page.goto(appServer.origin);
+    await openWorkbench(page, appServer.origin);
     await selectStageTab(page, 'ontology');
 
     const card = getColdStartCard(page);
     await expect(card).toBeVisible();
 
-    const induceBtn = getInduceLensesButton(page);
-    if ((await induceBtn.count()) > 0) {
-      const disabled = await induceBtn.first().isDisabled();
-      if (!disabled) {
-        await induceBtn.first().click();
-        await page.waitForTimeout(300);
-      } else {
-        expect(disabled).toBe(true);
-      }
-    }
+    await expect(card.getByTestId('cold-start-slice-count')).toHaveText('0 focused excerpts');
+    await expect(card.getByTestId('curate-first-hint')).toBeVisible();
+    await expect(getInduceLensesButton(page)).toBeDisabled();
+    await card.getByTestId('goto-curate-btn').click();
+    await expect(getStageTab(page, 'sources')).toHaveAttribute('aria-selected', 'true');
     expect(mockLlm.getRequests()).toHaveLength(0);
   });
 
@@ -390,20 +373,13 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
     await api.patchCuration(proj.project.id, { focusOnlySliceIds: [] });
     mockLlm.clearRequests();
 
-    await page.goto(appServer.origin);
+    await openWorkbench(page, appServer.origin);
     await selectStageTab(page, 'ontology');
 
     const card = getColdStartCard(page);
     await expect(card).toBeVisible();
-    await expect(card).toContainText(/\b0\b|curate|focus|聚焦|切片/i);
-
-    const induceBtn = getInduceLensesButton(page);
-    if ((await induceBtn.count()) > 0 && (await induceBtn.first().isVisible())) {
-      const isDisabled = await induceBtn.first().isDisabled();
-      if (isDisabled) {
-        expect(isDisabled).toBe(true);
-      }
-    }
+    await expect(card.getByTestId('cold-start-slice-count')).toHaveText('0 focused excerpts');
+    await expect(getInduceLensesButton(page)).toBeDisabled();
     expect(mockLlm.getRequests()).toHaveLength(0);
   });
 
@@ -411,13 +387,13 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
     appServer,
     page,
   }) => {
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
     await selectStageTab(page, 'ontology');
 
     const group = getOntologyLensGroup(page);
     const socioBtn = group.getByRole('button', { name: /Socio-Technical/i });
     const safetyBtn = group.getByRole('button', { name: /Safety & Perception/i });
-    const auditBtn = group.getByRole('button', { name: /Maintenance Chain/i });
+    const auditBtn = group.getByRole('button', { name: /Ops & Fault Chain/i });
 
     await safetyBtn.click();
     await auditBtn.click();
@@ -427,50 +403,52 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
     await expect(safetyBtn).toHaveAttribute('aria-pressed', 'true');
     await expect(socioBtn).toHaveAttribute('aria-pressed', 'false');
     await expect(auditBtn).toHaveAttribute('aria-pressed', 'false');
-    await expect(page.locator('#main-stage')).toContainText('PedestrianGroup');
+    await expect(page.locator('#main-stage')).toContainText('Nighttime Pedestrians');
   });
 
-  test('[F19] reloading browser preserves selected Maintenance Chain ontology lens without resetting to Socio-Technical', async ({
+  test('[F19] reloading browser preserves selected Ops & Fault Chain ontology lens without resetting to Socio-Technical', async ({
     appServer,
     page,
   }) => {
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
     await selectStageTab(page, 'ontology');
 
     const auditBtn = getOntologyLensGroup(page).getByRole('button', {
-      name: /Maintenance Chain/i,
+      name: /Ops & Fault Chain/i,
     });
     await auditBtn.click();
     await expect(auditBtn).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.locator('#main-stage')).toContainText('AuditTicket');
+    await expect(page.locator('#main-stage')).toContainText('Maintenance Ledger Tickets');
 
-    await page.reload();
+    await reloadWorkbench(page);
     await selectStageTab(page, 'ontology');
     await expect(
-      getOntologyLensGroup(page).getByRole('button', { name: /Maintenance Chain/i }),
+      getOntologyLensGroup(page).getByRole('button', { name: /Ops & Fault Chain/i }),
     ).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.locator('#main-stage')).toContainText('AuditTicket');
+    await expect(page.locator('#main-stage')).toContainText('Maintenance Ledger Tickets');
   });
 
-  test('[F19] expanding and collapsing entity and relation type accordions in OntologyStage emits zero pageerrors', async ({
+  test('[F19] opening and returning from entity and relation type details in OntologyStage emits zero pageerrors', async ({
     appServer,
     page,
   }) => {
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
     await selectStageTab(page, 'ontology');
 
-    const expandables = page.locator('#main-stage button[aria-expanded]');
-    const count = await expandables.count();
-    expect(count).toBeGreaterThan(0);
-
-    const firstBtn = expandables.first();
-    const before = await firstBtn.getAttribute('aria-expanded');
-    await firstBtn.click();
-    const after = await firstBtn.getAttribute('aria-expanded');
-    expect(after).not.toBe(before);
+    const card = page.getByTestId('ontology-drill-card');
+    const back = card.getByTestId('ontology-back-btn');
+    for (const id of ['ontology-entity-type-row-ET-ASSET', 'ontology-relation-type-RT-CONTRADICTS']) {
+      const row = card.getByTestId(id);
+      await row.click();
+      await expect(back).toBeVisible();
+      await expect(card.getByTestId(/^ontology-slice-jump-/).first()).toBeVisible();
+      await back.click();
+      await expect(back).toBeHidden();
+      await expect(row).toBeVisible();
+    }
     expect(pageErrors).toEqual([]);
   });
 
@@ -478,12 +456,12 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
     appServer,
     page,
   }) => {
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
     await selectStageTab(page, 'ontology');
 
-    await getOntologyLensGroup(page)
-      .getByRole('button', { name: /Safety & Perception/i })
-      .click();
+    const safety = getOntologyLensGroup(page).getByRole('button', { name: /Safety & Perception/i });
+    await safety.click();
+    await expect(safety).toHaveAttribute('aria-pressed', 'true');
 
     await selectStageTab(page, 'studio');
     await expect(getGraphNodeGroups(page)).toHaveCount(6);
@@ -498,23 +476,16 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
     appServer,
     page,
   }) => {
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
     await selectStageTab(page, 'studio');
 
     await assertZeroGraphApprovalButtons(page);
 
-    const rel05 = getGraphCanvasSvg(page).getByRole('button', {
-      name: /Relation Post-Repair Darkness contradicts Work Order #WO-612/i,
-    });
-    await rel05.click();
-    await expect(getGraphDossier(page)).toContainText(/Tension/i);
+    await selectGraphEdge(page, 'REL-05');
+    await expect(getGraphDossier(page).getByTestId('rolodex-tension-note')).toContainText('Epistemic Tension');
     await assertZeroGraphApprovalButtons(page);
-
-    const rel06 = getGraphCanvasSvg(page).getByRole('button', {
-      name: /Relation Wall Relay Cabinet R-04 triggers Post-Repair Darkness/i,
-    });
-    await rel06.click();
-    await expect(getGraphDossier(page)).toContainText(/Hypothesis|Tension/i);
+    await selectGraphEdge(page, 'REL-06');
+    await expect(getGraphDossier(page).getByTestId('rolodex-tension-note')).toContainText('Hypothesis');
     await assertZeroGraphApprovalButtons(page);
   });
 
@@ -522,20 +493,17 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
     appServer,
     page,
   }) => {
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
     await selectStageTab(page, 'studio');
 
     const legend = page.getByRole('group', { name: 'Graph visual highlight legend' });
+    await selectGraphEdge(page, 'REL-05');
     const tensionBtn = legend.getByRole('button', { name: /^Tension$/i });
     await tensionBtn.click();
     await expect(tensionBtn).toHaveAttribute('aria-pressed', 'true');
 
-    const observedEdge = getGraphCanvasSvg(page).getByRole('button', {
-      name: /Relation Lamp #07 located at East Alley Junction/i,
-    });
-    const tensionEdge = getGraphCanvasSvg(page).getByRole('button', {
-      name: /Relation Post-Repair Darkness contradicts Work Order #WO-612/i,
-    });
+    const observedEdge = getGraphEdgeById(page, 'REL-01');
+    const tensionEdge = getGraphEdgeById(page, 'REL-05');
 
     const obsState = await readEdgeVisualState(observedEdge);
     const tenState = await readEdgeVisualState(tensionEdge);
@@ -550,20 +518,17 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
     appServer,
     page,
   }) => {
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
     await selectStageTab(page, 'studio');
 
     const legend = page.getByRole('group', { name: 'Graph visual highlight legend' });
+    await selectGraphEdge(page, 'REL-01');
     const observedBtn = legend.getByRole('button', { name: /^Observed$/i });
     await observedBtn.click();
     await expect(observedBtn).toHaveAttribute('aria-pressed', 'true');
 
-    const observedEdge = getGraphCanvasSvg(page).getByRole('button', {
-      name: /Relation Lamp #07 located at East Alley Junction/i,
-    });
-    const hypothesisEdge = getGraphCanvasSvg(page).getByRole('button', {
-      name: /Relation Wall Relay Cabinet R-04 triggers Post-Repair Darkness/i,
-    });
+    const observedEdge = getGraphEdgeById(page, 'REL-01');
+    const hypothesisEdge = getGraphEdgeById(page, 'REL-06');
 
     const obsState = await readEdgeVisualState(observedEdge);
     const hypState = await readEdgeVisualState(hypothesisEdge);
@@ -583,12 +548,14 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
     await api.createProject({ title: 'Zero Node Graph Canvas UI' });
-    await page.goto(appServer.origin);
+    await openWorkbench(page, appServer.origin);
     await selectStageTab(page, 'studio');
 
     expect(pageErrors).toEqual([]);
     await assertZeroGraphApprovalButtons(page);
 
+    await expect(page.getByRole('heading', { name: 'Knowledge Graph Not Built Yet' })).toBeVisible();
+    await expect(getGraphCanvasSvg(page)).toHaveCount(0);
     const hasNaNAttr = await page.locator('#main-stage').evaluate((root) => {
       const elements = root.querySelectorAll('svg, rect, line, circle, path, text, g');
       for (let i = 0; i < elements.length; i++) {
@@ -604,7 +571,7 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
     expect(hasNaNAttr).toBe(false);
   });
 
-  test('[F20] extracted custom project nodes render strictly inside 940x500 SVG viewBox without (0,0) coordinate collapse', async ({
+  test('[F20] extracted custom project nodes render inside the fitted SVG viewBox without (0,0) coordinate collapse', async ({
     appServer,
     api,
     page,
@@ -619,25 +586,12 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
       explicitAction: { kind: 'induce_lenses' },
     });
 
-    await page.goto(appServer.origin);
+    await openWorkbench(page, appServer.origin);
     await selectStageTab(page, 'studio');
 
-    const svg = getGraphCanvasSvg(page);
-    await expect(svg).toHaveAttribute('viewBox', '0 0 940 500');
-
-    const nodes = getGraphNodeGroups(page);
-    const count = await nodes.count();
-    expect(count).toBeGreaterThanOrEqual(2);
-
-    const centers: Array<{ x: number; y: number }> = [];
-    for (let i = 0; i < count; i++) {
-      const pt = await readSvgNodeCoords(nodes.nth(i));
-      expect(pt.x).toBeGreaterThan(0);
-      expect(pt.x).toBeLessThan(940);
-      expect(pt.y).toBeGreaterThan(0);
-      expect(pt.y).toBeLessThan(500);
-      centers.push(pt);
-    }
+    const centers = await assertGraphNodesInViewBox(page);
+    expect(centers.length).toBeGreaterThanOrEqual(2);
+    expect(centers).not.toContainEqual({ x: 0, y: 0 });
 
     for (let i = 0; i < centers.length; i++) {
       for (let j = i + 1; j < centers.length; j++) {
@@ -657,26 +611,15 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
     await selectStageTab(page, 'studio');
 
-    const rel06 = getGraphEdgeGroups(page).filter({
-      has: page.locator('[aria-label*="Wall Relay Cabinet R-04"]'),
-    });
-    if ((await rel06.count()) > 0) {
-      await rel06.first().click();
-    } else {
-      await getGraphCanvasSvg(page)
-        .getByRole('button', {
-          name: /Relation Wall Relay Cabinet R-04 triggers Post-Repair Darkness/i,
-        })
-        .click();
-    }
-
+    await selectGraphEdge(page, 'REL-06');
     const dossier = getGraphDossier(page);
+    await dossier.getByTestId('facet-trigger-evidence').click();
     const audioEvidence = dossier
       .locator('button[aria-expanded]')
-      .filter({ hasText: 'Audible 10-second dusk relay click failing to latch' });
+      .filter({ hasText: 'R-04 Relay Cabinet clicks every 10 seconds without latching closed' });
     await audioEvidence.click();
     await expect(audioEvidence).toHaveAttribute('aria-expanded', 'true');
     const playAudioBtn = dossier
@@ -698,77 +641,57 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
   // F21: AgentRail SidekickModelSetupCard & App SSE (6 UI Guard Specs)
   // ==========================================================================
 
-  test('[F21] outside-click non-collapse guard keeps SidekickModelSetupCard open and preserves typed inputs when clicking #main-stage h1', async ({
-    spawnIsolatedServer,
+  test('[F21] outside clicks preserve model setup drafts until the researcher explicitly closes the dialog', async ({
+    appServer,
     page,
   }) => {
-    const srv = await spawnIsolatedServer();
-    await page.goto(srv.origin);
+    await openSampleWorkbench(page, appServer);
+    const loc = await openModelSetup(page);
+    await loc.openAiChannelOption.click();
+    const baseUrl = 'http://127.0.0.1:19876/v1';
+    const draftKey = 'sk-draft-outside-click-guard-999';
+    await loc.baseUrlInput.fill(baseUrl);
+    await loc.apiKeyInput.fill(draftKey);
 
-    const loc = getModelSetupCardLocators(page);
-    if (!(await loc.slotMultimodal.first().isVisible().catch(() => false))) {
-      await ensureSidekickThreadOpen(page);
-    }
-    if (!(await loc.slotMultimodal.first().isVisible().catch(() => false))) {
-      await sendSidekickPromptViaUi(page, '配置模型');
-    }
-
-    await expect(loc.slotMultimodal.first()).toBeVisible();
-
-    if (await loc.openAiChannelOption.isVisible().catch(() => false)) {
-      await loc.openAiChannelOption.click();
-    }
-
-    await expect(loc.baseUrlInput).toBeVisible();
-    await loc.baseUrlInput.fill('http://127.0.0.1:19876/v1');
-    if (await loc.apiKeyInput.isVisible().catch(() => false)) {
-      await loc.apiKeyInput.fill('sk-draft-outside-click-guard-999');
-    }
-
-    // Click outside the dock on Stage 01 main heading
-    await page.locator('#main-stage h1').first().click({ force: true });
-
-    // Dock and setup card MUST stay open with typed values preserved
-    await expect(loc.slotMultimodal.first()).toBeVisible();
-    await expect(loc.baseUrlInput).toBeVisible();
-    await expect(loc.baseUrlInput).toHaveValue('http://127.0.0.1:19876/v1');
-    if (await loc.apiKeyInput.isVisible().catch(() => false)) {
-      await expect(loc.apiKeyInput).toHaveValue('sk-draft-outside-click-guard-999');
-    }
+    await page.getByTestId('engine-settings-dialog').click({ position: { x: 4, y: 4 } });
+    await expect(loc.baseUrlInput).toHaveValue(baseUrl);
+    await expect(loc.apiKeyInput).toHaveValue(draftKey);
+    await loc.dock.getByTestId('engine-settings-close-btn').click();
+    await expect(loc.dock).toBeHidden();
+    await openModelSetup(page);
+    await loc.openAiChannelOption.click();
+    await expect(loc.apiKeyInput).toHaveValue('');
+    await page.keyboard.press('Escape');
+    await expect(loc.dock).toBeHidden();
   });
 
-  test('[F21] SidekickModelSetupCard displays Google Clause 6 agy compliance warning and prevents binding codex_cli to multimodal_ingest or embedding', async ({
-    spawnIsolatedServer,
+  test('[F21] engine settings show the Google Clause 6 warning and restrict Codex to text slots', async ({
+    appServer,
+    api,
     page,
   }) => {
-    const srv = await spawnIsolatedServer();
-    await page.goto(srv.origin);
-
-    const loc = getModelSetupCardLocators(page);
-    if (!(await loc.slotMultimodal.first().isVisible().catch(() => false))) {
-      await ensureSidekickThreadOpen(page);
+    const status = await api.upsertProvider({
+      kind: 'codex_cli',
+      label: 'Codex test CLI',
+      defaultModel: 'codex-mini-latest',
+      enabled: true,
+      bindSlots: { fast_extract: 'codex-mini-latest', deep_reasoning: 'codex-mini-latest' },
+    });
+    await openSampleWorkbench(page, appServer);
+    const loc = await openModelSetup(page);
+    await expect(loc.googleComplianceWarning).toContainText(/Clause 6/i);
+    await expect(loc.googleCompliantAlternatives).toBeVisible();
+    await expect(loc.codexSection).toBeVisible();
+    const codexId = status.slots.fast_extract.providerId;
+    expect(codexId).toBeTruthy();
+    for (const slot of ['fast_extract', 'deep_reasoning'] as const) {
+      await expect(loc.dock.locator(`#fn-slot-provider-${slot}`)).toHaveValue(codexId!);
     }
-
-    await expect(loc.slotMultimodal.first()).toBeVisible();
-    await expect(loc.slotFastExtract.first()).toBeVisible();
-    await expect(loc.slotDeepReasoning.first()).toBeVisible();
-    await expect(loc.slotEmbedding.first()).toBeVisible();
-    await expect(loc.googleComplianceWarning.first()).toBeVisible();
-    await expect(loc.googleCompliantAlternatives.first()).toBeVisible();
-    await expect(loc.codexSection.first()).toBeVisible();
-
-    // If a quick-bind Codex button exists, click it and verify multimodal_ingest & embedding stay unbound from codex_cli
-    const codexBindBtn = loc.dock
-      .getByRole('button', { name: /use\s*codex|bind\s*codex|codex.*text|启用\s*codex|绑定\s*codex/i })
-      .first();
-    if (await codexBindBtn.isVisible().catch(() => false)) {
-      await codexBindBtn.click();
-      await page.waitForTimeout(300);
+    for (const slot of ['multimodal_ingest', 'embedding'] as const) {
+      const select = loc.dock.locator(`#fn-slot-provider-${slot}`);
+      await expect(select.locator(`option[value="${codexId}"]`)).toBeDisabled();
+      expect(status.slots[slot].providerKind).toBe('openai_compatible');
     }
-
-    const status = await srv.api.getModelStatus();
-    expect(status.slots.multimodal_ingest.providerKind).not.toBe('codex_cli');
-    expect(status.slots.embedding.providerKind).not.toBe('codex_cli');
   });
 
   test('[F21] saved provider API key is masked with bullets (••••) after page reload and plaintext key never appears in DOM', async ({
@@ -778,14 +701,17 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
   }) => {
     const plaintextKey = 'sk-mock-fieldnotes-e2e-7f9a';
 
-    await page.goto(appServer.origin);
-    await sendSidekickPromptViaUi(page, '配置模型');
+    await openSampleWorkbench(page, appServer);
+    await openModelSetup(page);
     await page.reload();
-    await ensureSidekickThreadOpen(page);
+    const loc = await openModelSetup(page);
+    await loc.openAiChannelOption.click();
+    await expect(loc.apiKeyInput).toHaveValue('');
 
     const modelStatus = await api.getModelStatus();
     expect(JSON.stringify(modelStatus)).not.toContain(plaintextKey);
-    expect(modelStatus.providers[0].maskedApiKey).toContain('••••');
+    const provider = modelStatus.providers.find((item) => item.kind === 'openai_compatible');
+    expect(provider?.maskedApiKey).toContain('••••');
 
     const htmlSnapshot = await page.content();
     expect(htmlSnapshot).not.toContain(plaintextKey);
@@ -815,7 +741,8 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
       }
     });
 
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
+    const initial = (await api.getWorkspace(CASE_04_EXPECTED.projectId)).workspace;
     const dock = getSidekickDock(page);
     const textarea = await ensureSidekickComposerExpanded(page);
     await textarea.fill('   \t   ');
@@ -825,16 +752,12 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
       .or(dock.locator('button[type="submit"]'))
       .first();
 
-    if (await sendBtn.isEnabled().catch(() => false)) {
-      await sendBtn.click();
-    } else {
-      await textarea.press('Enter');
-    }
-    await page.waitForTimeout(250);
-    expect(streamRequests).toBe(0);
+    await expect(sendBtn).toBeDisabled();
+    await textarea.press('Enter');
     await expect(textarea).toBeVisible();
     const ws = (await api.getWorkspace(CASE_04_EXPECTED.projectId)).workspace;
-    expect(ws.agentMessages).toHaveLength(1);
+    expect(streamRequests).toBe(0);
+    expect(ws.agentMessages).toEqual(initial.agentMessages);
   });
 
   test('[F21] upstream SSE error clears AgentRail workingState spinner cleanly without freezing composer UI', async ({
@@ -845,7 +768,7 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
     mockLlm.setMode({ simulateErrorStatus: 500 });
 
     await sendSidekickPromptViaUi(page, 'Audit cross-source tensions');
@@ -855,9 +778,9 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
     const textarea = await ensureSidekickComposerExpanded(page);
     await expect(textarea).toBeEnabled();
 
-    await sendSidekickPromptViaUi(page, '配置模型');
-    await ensureSidekickThreadOpen(page);
-    await expect(getModelSetupCardLocators(page).slotFastExtract.first()).toBeVisible();
+    await expect(getSidekickDock(page).getByTestId('sidekick-working-card')).toBeHidden();
+    await sendSidekickPromptViaUi(page, '配置模型', { waitForStreamComplete: false });
+    await expect(getModelSetupCardLocators(page).dock).toBeVisible();
   });
 
   test('[F21] SidekickDeliverableCard renders zero broken hallucinated citation chips when citationValidator strips invalid IDs', async ({
@@ -867,7 +790,7 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
   }) => {
     mockLlm.setMode({ injectHallucinatedCitations: true });
 
-    await page.goto(appServer.origin);
+    await openSampleWorkbench(page, appServer);
     await selectStageTab(page, 'studio');
     await sendSidekickPromptViaUi(
       page,
@@ -876,6 +799,9 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
     await ensureSidekickThreadOpen(page);
 
     const dock = getSidekickDock(page);
+    const card = dock.getByTestId('sidekick-deliverable-card').last();
+    await card.getByTestId('deliverable-entities-toggle').click();
+    await expect(card.getByTestId('deliverable-entity-chip').first()).toBeVisible();
     await expect(dock).not.toContainText('node-hallucinated-999');
     await expect(dock).not.toContainText('REL-HALLUCINATED-999');
   });
@@ -888,6 +814,7 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
     api,
     mockLlm,
   }) => {
+    await api.seedCase04();
     mockLlm.setMode({ latencyMs: 350 });
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), 120);
@@ -929,7 +856,11 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
   test('[F22] SSE chat request when target capability slot is unconfigured automatically routes to Skill 0 onboarding instead of HTTP 500', async ({
     spawnIsolatedServer,
   }) => {
-    const srv = await spawnIsolatedServer();
+    const srv = await spawnIsolatedServer({ omitCodexFromPath: true });
+    await srv.api.seedCase04();
+    const { slots } = await srv.api.getModelStatus();
+    expect(slots.fast_extract.configured).toBe(false);
+    expect(slots.deep_reasoning.configured).toBe(false);
 
     const scopingRun = await srv.api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: 'Focus audio hardware slices for R-04',
@@ -959,6 +890,7 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
   test('[F22] empty or whitespace-only SSE prompt without explicitAction is rejected cleanly with 400 or SSE error event', async ({
     api,
   }) => {
+    await api.seedCase04();
     const res = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: '   \n\t   ',
       stage: 'sources',
@@ -976,6 +908,7 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
   test('[F22] oversized 50 KB prompt payload is handled cleanly without crashing server or corrupting SSE framing', async ({
     api,
   }) => {
+    await api.seedCase04();
     const hugePrompt =
       'Focus hardware slices for Relay Cabinet R-04. ' +
       'Field observation padding telemetry segment. '.repeat(1200);
@@ -1061,7 +994,7 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
   test('[F23] malformed JSON request body ({ broken) on POST and PATCH /api/* returns HTTP 400 without crashing Express', async ({
     api,
   }) => {
-    const pid = CASE_04_EXPECTED.projectId;
+    const { activeProjectId: pid } = await api.seedCase04();
 
     const badCreate = await api.sendMalformedJson(
       'POST',
@@ -1090,7 +1023,8 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
   test('[F23] SSE stream endpoint sets anti-buffering headers Content-Type text/event-stream, Cache-Control no-cache, and X-Accel-Buffering no', async ({
     api,
   }) => {
-    const sse = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
+    const { activeProjectId } = await api.seedCase04();
+    const sse = await api.streamSidekick(activeProjectId, {
       prompt: '配置模型',
       stage: 'sources',
       explicitAction: { kind: 'open_model_setup' },
@@ -1105,7 +1039,7 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
   test('[F23] invalid request schemas (unsupported provider kind or missing required body fields) return 4xx instead of HTTP 500', async ({
     api,
   }) => {
-    const pid = CASE_04_EXPECTED.projectId;
+    const { activeProjectId: pid } = await api.seedCase04();
 
     const badProvider = await api.requestJson('POST', '/api/models/providers', {
       kind: 'invalid_provider_kind_xyz',
@@ -1134,7 +1068,7 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
   test('[F23] concurrent mixed workload of REST JSON, SSE streams, and HTTP 206 Range media completes with zero socket hangs', async ({
     api,
   }) => {
-    const pid = CASE_04_EXPECTED.projectId;
+    const { activeProjectId: pid } = await api.seedCase04();
     const mp4 = createMp4Fixture({ durationSec: 4 });
     const uploaded = await api.uploadSource(pid, mp4);
     const sid = uploaded.source.id;
@@ -1179,6 +1113,7 @@ test.describe('Tier 2 · F17–F23 Liquid Glass UI Guards, SSE Disconnects & Exp
       preconfigureMockLlm: mockLlm,
     });
 
+    await srv.api.seedCase04();
     const png = createPngFixture();
     const uploaded = await srv.api.uploadSource(CASE_04_EXPECTED.projectId, png);
     expect(uploaded.source.hasBlob).toBe(true);

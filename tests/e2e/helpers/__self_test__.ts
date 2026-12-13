@@ -37,6 +37,7 @@ import {
   ensureSidekickThreadOpen,
   getAddSourceModal,
   getModelSetupCardLocators,
+  openWorkbench,
   pasteNoteViaModal,
   switchProjectViaUi,
 } from './uiSelectors';
@@ -1364,16 +1365,28 @@ describe('E2E Shared Harness & Fixtures Standalone Self-Test (__self_test__.ts)'
                 vid.cancelVideoFrameCallback(callbackId);
                 reject(new Error(`Video frame not presented after seeking to ${time}s`));
               }, 10_000);
+              // A frame may reach the compositor before the seek is complete.
+              // Keep the original deadline for both presentation and buffering.
+              let frameReady = false;
               const presented = {
+                finish() {
+                  if (!frameReady || vid.seeking || vid.readyState < vid.HAVE_ENOUGH_DATA) return;
+                  window.clearTimeout(timeout);
+                  vid.removeEventListener('seeked', presented.finish);
+                  vid.removeEventListener('canplaythrough', presented.finish);
+                  resolve(vid.currentTime);
+                },
                 onFrame(_now: number, frame: VideoFrameCallbackMetadata) {
                   if (Math.abs(frame.mediaTime - time) > 0.5) {
                     callbackId = vid.requestVideoFrameCallback(presented.onFrame);
                     return;
                   }
-                  window.clearTimeout(timeout);
-                  resolve(vid.currentTime);
+                  frameReady = true;
+                  presented.finish();
                 },
               };
+              vid.addEventListener('seeked', presented.finish);
+              vid.addEventListener('canplaythrough', presented.finish);
               callbackId = vid.requestVideoFrameCallback(presented.onFrame);
               vid.currentTime = time;
             });
@@ -2199,22 +2212,41 @@ describe('E2E Shared Harness & Fixtures Standalone Self-Test (__self_test__.ts)'
   });
 
   it('8. verifies createBlankProjectViaUi, switchProjectViaUi, getModelSetupCardLocators, ensureSidekickThreadOpen, addCase04PresetViaModal, and pasteNoteViaModal in live Headless Chromium', async () => {
+    const sampleId = CASE_04_EXPECTED.projectId;
+    const sampleTitle = 'Case #04 · East Alley Nighttime Mobility & Lighting Audit';
+    let seeded = false;
     const uiSrv = http.createServer((req, res) => {
       const reqUrl = req.url ?? '/';
-      if (req.method === 'POST' && reqUrl.includes('/sources/preset')) {
-        setTimeout(() => {
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ ok: true }));
-        }, 60);
+      const json = (payload: unknown, status = 200) => {
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(payload));
+      };
+      if (req.method === 'POST' && reqUrl === '/api/projects/seed-case04') {
+        const created = !seeded;
+        seeded = true;
+        return json({
+          seeded: created,
+          activeProjectId: sampleId,
+          project: { id: sampleId, title: sampleTitle, isCase04Seed: true },
+          workspace: { projectId: sampleId, isCase04Seed: true },
+        });
+      }
+      if (!seeded) return json({ error: 'Load the sample first' }, 404);
+      if (req.method === 'GET' && reqUrl === '/api/bootstrap') {
+        return json({
+          activeProjectId: sampleId,
+          projects: [{ id: sampleId, title: sampleTitle, isCase04Seed: true }],
+          workspace: { projectId: sampleId, isCase04Seed: true },
+        });
+      }
+      if (req.method === 'POST' && (
+        reqUrl === `/api/projects/${sampleId}/sources/preset` ||
+        reqUrl === `/api/projects/${sampleId}/sources/note`
+      )) {
+        setTimeout(() => json({ workspace: { projectId: sampleId } }), 60);
         return;
       }
-      if (req.method === 'POST' && reqUrl.includes('/sources/note')) {
-        setTimeout(() => {
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ ok: true }));
-        }, 60);
-        return;
-      }
+      if (reqUrl.startsWith('/api/')) return json({ error: 'Unknown route' }, 404);
 
       const html = `<!doctype html><html><head><style>
         .hidden{display:none!important;}
@@ -2223,14 +2255,14 @@ describe('E2E Shared Harness & Fixtures Standalone Self-Test (__self_test__.ts)'
         .fn-accordion-inner{min-height:0;overflow:hidden;}
       </style></head><body>
         <header class="lg-header">
-          <button type="button" id="proj-capsule" aria-haspopup="dialog" aria-expanded="false" aria-label="Project: Case #04">
-            <span>Case #04</span>
+          <button type="button" id="proj-capsule" hidden data-testid="project-switcher-trigger" aria-haspopup="dialog" aria-expanded="false" aria-label="Active project: ${sampleTitle}">
+            <span>${sampleTitle}</span>
           </button>
-          <div id="proj-dialog" role="dialog" aria-label="Workspace projects" class="hidden">
+          <div id="proj-dialog" data-testid="project-switcher-menu" role="dialog" aria-label="Project switcher" class="hidden">
             <div role="listbox" aria-label="Available research projects">
               <div>
-                <button type="button" role="option" aria-selected="true" data-testid="project-item-case-04">Case #04</button>
-                <button type="button" data-testid="project-delete-case-04" aria-label="Delete project Case #04">Del</button>
+                <button type="button" role="option" aria-selected="true" id="sample-project" data-testid="project-item-${sampleId}"><p>${sampleTitle}</p><span>Sample project</span></button>
+                <button type="button" data-testid="project-delete-${sampleId}" aria-label="Delete project Case #04">Del</button>
               </div>
               <div id="extra-projects"></div>
             </div>
@@ -2240,22 +2272,25 @@ describe('E2E Shared Harness & Fixtures Standalone Self-Test (__self_test__.ts)'
             </form>
           </div>
           <nav role="tablist">
-            <button role="tab" aria-selected="true">01 Curate</button>
-            <button role="tab" aria-selected="false">02 Ontology</button>
-            <button role="tab" aria-selected="false">03 Graph</button>
+            <button role="tab" id="desktop-stage-sources" aria-selected="true">01 Sources</button>
+            <button role="tab" id="desktop-stage-ontology" aria-selected="false">02 Ontology</button>
+            <button role="tab" id="desktop-stage-studio" aria-selected="false">03 Graph</button>
+            <button role="tab" id="desktop-stage-synthesis" aria-selected="false">04 Synthesis</button>
           </nav>
-          <button type="button" id="open-add-source-btn">+ Source</button>
+          <button type="button" id="open-add-source-btn" data-testid="topnav-add-source-btn">Add source</button>
+          <button type="button" id="open-settings" data-testid="topnav-settings-btn">Settings</button>
+          <button type="button" id="expand-thread-btn" data-testid="sidekick-dock-toggle" aria-expanded="false">Sidekick</button>
         </header>
 
         <div id="add-source-modal" role="dialog" aria-modal="true" aria-labelledby="add-source-modal-title" class="hidden">
           <h2 id="add-source-modal-title">Add Source</h2>
           <div>
-            <button type="button" id="tab-src-custom">Paste Note</button>
-            <button type="button" id="tab-src-presets">Case Files</button>
+            <button type="button" id="tab-src-custom" data-testid="add-source-tab-custom">Paste Note</button>
+            <button type="button" id="tab-src-presets" data-testid="add-source-tab-presets">Case Files</button>
           </div>
           <div id="src-presets-pane" class="hidden">
             <div>
-              <div><h3>R-04 Cabinet Inspection Photo</h3></div>
+              <div><h3>R-04 Relay Cabinet Daytime Interior Photo</h3></div>
               <button type="button" id="preset-add-r04">Add</button>
             </div>
           </div>
@@ -2271,12 +2306,13 @@ describe('E2E Shared Harness & Fixtures Standalone Self-Test (__self_test__.ts)'
           </form>
         </div>
 
-        <section role="region" aria-label="Sidekick Command & Chat Dock" class="lg-dock">
+        <div id="sidekick-wrapper" inert>
+        <aside data-testid="sidekick-right-dock" aria-label="Sidekick command and thread bar" class="lg-dock">
           <div class="fn-dock-shell">
             <div class="fn-reveal">
-              <div id="outer-thread-accordion" class="fn-accordion" data-open="true">
+              <div id="outer-thread-accordion" class="fn-accordion" data-open="false">
                 <div class="fn-accordion-inner">
-                  <button type="button" id="min-sidekick-btn" aria-label="Minimize Sidekick">Minimize</button>
+                  <button type="button" id="min-sidekick-btn" data-testid="sidekick-collapse-btn" aria-label="Collapse Sidekick">Minimize</button>
                   <div data-testid="sidekick-deliverable-card">
                     <div class="fn-accordion" data-open="true">
                       <div class="fn-accordion-inner">
@@ -2284,56 +2320,57 @@ describe('E2E Shared Harness & Fixtures Standalone Self-Test (__self_test__.ts)'
                       </div>
                     </div>
                   </div>
-                  <div data-testid="sidekick-model-setup-card">
-                    <div>
-                      <span>multimodal_ingest</span>
-                      <span>fast_extract</span>
-                      <span>deep_reasoning</span>
-                      <span>embedding</span>
-                      <input id="fn-slot-model-multimodal_ingest" aria-label="Model ID for multimodal_ingest" value="gemini-2.5-flash" />
-                      <button type="button" data-testid="save-slot-bindings-btn">Save Slot Bindings</button>
-                    </div>
-                    <div role="tablist">
-                      <button type="button" role="tab" id="tab-google" aria-selected="true">① Google Official</button>
-                      <button type="button" role="tab" id="tab-codex" aria-selected="false">② OpenAI Codex CLI</button>
-                      <button type="button" role="tab" id="tab-openai" aria-selected="false">③ OpenAI-Compatible API</button>
-                    </div>
-                    <form id="panel-google" data-testid="channel-panel-google">
-                      <p>Clause 6 agy OAuth prohibit — AI Studio / Vertex ADC / Cloud Credits</p>
-                      <label for="fn-google-api-key">Google AI Studio API Key</label>
-                      <input id="fn-google-api-key" type="password" />
-                      <label for="fn-google-chat-model">Multimodal &amp; Fast Model</label>
-                      <input id="fn-google-chat-model" type="text" value="gemini-2.5-flash" />
-                      <button type="button" data-testid="test-google-provider-btn">Test Gemini Connection</button>
-                      <button type="submit" data-testid="save-google-provider-btn">Save &amp; Bind All 4 Slots</button>
-                    </form>
-                    <form id="panel-codex" data-testid="channel-panel-codex" class="hidden" aria-hidden="true">
-                      <label for="fn-codex-model">Codex Model ID</label>
-                      <input id="fn-codex-model" type="text" value="gpt-5-codex" />
-                      <button type="submit" data-testid="save-codex-provider-btn">Bind Codex CLI to Text Slots</button>
-                    </form>
-                    <form id="panel-openai" data-testid="channel-panel-openai" class="hidden" aria-hidden="true">
-                      <label for="fn-oai-base-url">OpenAI-Compatible baseURL</label>
-                      <input id="fn-oai-base-url" type="url" placeholder="https://api.openai.com/v1" />
-                      <label for="fn-oai-api-key">API Key</label>
-                      <input id="fn-oai-api-key" type="password" placeholder="sk-..." />
-                      <label for="fn-oai-model">Chat Model</label>
-                      <input id="fn-oai-model" type="text" placeholder="gpt-4o" />
-                      <button type="button" data-testid="test-openai-provider-btn">Test Connection · 测试连通性</button>
-                      <button type="submit" data-testid="save-openai-provider-btn">Save &amp; Bind Provider</button>
-                    </form>
-                  </div>
                 </div>
-              </div>
-              <div id="collapsed-thread-bar" class="hidden">
-                <button type="button" id="expand-thread-btn" aria-label="Expand Sidekick conversation">Thread (2)</button>
               </div>
               <form id="composer-form">
                 <textarea id="sidekick-floating-input" aria-label="Ask Sidekick"></textarea>
               </form>
             </div>
           </div>
-        </section>
+        </aside>
+        </div>
+
+        <div role="dialog" aria-label="AI Engine Settings" data-testid="engine-settings-dialog" id="settings-dialog" class="hidden">
+          <div data-testid="sidekick-model-setup-card">
+            <div>
+              <span>multimodal_ingest</span>
+              <span>fast_extract</span>
+              <span>deep_reasoning</span>
+              <span>embedding</span>
+              <input id="fn-slot-model-multimodal_ingest" aria-label="Model ID for multimodal_ingest" value="gemini-2.5-flash" />
+              <button type="button" data-testid="save-slot-bindings-btn">Save Slot Bindings</button>
+            </div>
+            <div role="tablist">
+              <button type="button" role="tab" id="tab-google" data-testid="setup-channel-tab-google" aria-selected="true">① Google Official</button>
+              <button type="button" role="tab" id="tab-codex" aria-selected="false">② OpenAI Codex CLI</button>
+              <button type="button" role="tab" id="tab-openai" data-testid="setup-channel-tab-openai_compatible" aria-selected="false">③ OpenAI-Compatible API</button>
+            </div>
+            <form id="panel-google" data-testid="channel-panel-google">
+              <p>Clause 6 agy OAuth prohibit — AI Studio / Vertex ADC / Cloud Credits</p>
+              <label for="fn-google-api-key">Google AI Studio API Key</label>
+              <input id="fn-google-api-key" type="password" />
+              <label for="fn-google-chat-model">Multimodal &amp; Fast Model</label>
+              <input id="fn-google-chat-model" type="text" value="gemini-2.5-flash" />
+              <button type="button" data-testid="test-google-provider-btn">Test Gemini Connection</button>
+              <button type="submit" data-testid="save-google-provider-btn">Save &amp; Bind All 4 Slots</button>
+            </form>
+            <form id="panel-codex" data-testid="channel-panel-codex" class="hidden" aria-hidden="true">
+              <label for="fn-codex-model">Codex Model ID</label>
+              <input id="fn-codex-model" type="text" value="gpt-5-codex" />
+              <button type="submit" data-testid="save-codex-provider-btn">Bind Codex CLI to Text Slots</button>
+            </form>
+            <form id="panel-openai" data-testid="channel-panel-openai" class="hidden" aria-hidden="true">
+              <label for="fn-oai-base-url">OpenAI-Compatible baseURL</label>
+              <input id="fn-oai-base-url" data-testid="openai-base-url-input" type="url" placeholder="https://api.openai.com/v1" />
+              <label for="fn-oai-api-key">API Key</label>
+              <input id="fn-oai-api-key" data-testid="openai-api-key-input" type="password" placeholder="sk-..." />
+              <label for="fn-oai-model">Chat Model</label>
+              <input id="fn-oai-model" data-testid="openai-model-input" type="text" placeholder="gpt-4o" />
+              <button type="button" data-testid="test-openai-provider-btn">Test Connection · 测试连通性</button>
+              <button type="submit" data-testid="save-openai-provider-btn">Save &amp; Bind Provider</button>
+            </form>
+          </div>
+        </div>
 
         <script>
           window.__createdProjects = [];
@@ -2351,16 +2388,41 @@ describe('E2E Shared Harness & Fixtures Standalone Self-Test (__self_test__.ts)'
           const createBtn = document.getElementById('create-proj-btn');
           const extra = document.getElementById('extra-projects');
           const outerAcc = document.getElementById('outer-thread-accordion');
-          const collapsedBar = document.getElementById('collapsed-thread-bar');
+          const dockToggle = document.getElementById('expand-thread-btn');
+          const settings = document.getElementById('settings-dialog');
+          const sample = document.getElementById('sample-project');
           const srcModal = document.getElementById('add-source-modal');
           const presetsPane = document.getElementById('src-presets-pane');
           const noteForm = document.getElementById('src-note-form');
           const noteAlert = document.getElementById('src-note-alert');
 
+          fetch('/api/bootstrap').then((res) => res.json()).then((data) => {
+            const active = data.projects.find((project) => project.id === data.activeProjectId);
+            cap.querySelector('span').textContent = active.title;
+            cap.hidden = false;
+          });
+
           cap.addEventListener('click', () => {
             const open = cap.getAttribute('aria-expanded') === 'true';
             cap.setAttribute('aria-expanded', open ? 'false' : 'true');
             dlg.classList.toggle('hidden', open);
+          });
+
+          function activateProject(option) {
+            const title = option.querySelector('p').textContent;
+            cap.querySelector('span').textContent = title;
+            cap.setAttribute('aria-label', 'Active project: ' + title);
+            for (const entry of dlg.querySelectorAll('[role="option"]')) {
+              entry.setAttribute('aria-selected', String(entry === option));
+            }
+            cap.setAttribute('aria-expanded', 'false');
+            dlg.classList.add('hidden');
+            document.getElementById('tab-src-presets').hidden = option !== sample;
+          }
+
+          sample.addEventListener('click', () => {
+            window.__switchedTo = sample.querySelector('p').textContent;
+            activateProject(sample);
           });
 
           inp.addEventListener('input', () => {
@@ -2373,12 +2435,14 @@ describe('E2E Shared Harness & Fixtures Standalone Self-Test (__self_test__.ts)'
             if (!title) return;
             window.__createdProjects.push(title);
             const row = document.createElement('div');
-            row.innerHTML = '<button type="button" role="option" data-proj="' + title + '">' + title + '</button>' +
-                            '<button type="button" data-testid="project-delete-new" aria-label="Delete project ' + title + '">Del</button>';
-            row.querySelector('[role="option"]').addEventListener('click', () => {
+            row.innerHTML = '<button type="button" role="option"><p></p><p>No sources yet</p></button>' +
+                            '<button type="button" data-testid="project-delete-new">Del</button>';
+            const option = row.querySelector('[role="option"]');
+            option.querySelector('p').textContent = title;
+            row.querySelector('[data-testid="project-delete-new"]').setAttribute('aria-label', 'Delete project ' + title);
+            option.addEventListener('click', () => {
               window.__switchedTo = title;
-              cap.setAttribute('aria-expanded', 'false');
-              dlg.classList.add('hidden');
+              activateProject(option);
             });
             row.querySelector('[data-testid="project-delete-new"]').addEventListener('click', () => {
               window.__deletedClicked = true;
@@ -2386,8 +2450,11 @@ describe('E2E Shared Harness & Fixtures Standalone Self-Test (__self_test__.ts)'
             extra.appendChild(row);
             inp.value = '';
             createBtn.disabled = true;
-            cap.setAttribute('aria-expanded', 'false');
-            dlg.classList.add('hidden');
+            activateProject(option);
+          });
+
+          document.getElementById('open-settings').addEventListener('click', () => {
+            settings.classList.remove('hidden');
           });
 
           document.getElementById('tab-openai').addEventListener('click', () => {
@@ -2401,14 +2468,15 @@ describe('E2E Shared Harness & Fixtures Standalone Self-Test (__self_test__.ts)'
           document.getElementById('panel-openai').addEventListener('submit', (e) => {
             e.preventDefault();
             window.__savedOpenAiKey = document.getElementById('fn-oai-api-key').value;
-            outerAcc.setAttribute('data-open', 'false');
-            collapsedBar.classList.remove('hidden');
+            settings.classList.add('hidden');
           });
 
-          document.getElementById('expand-thread-btn').addEventListener('click', () => {
-            window.__threadExpandClicks += 1;
-            outerAcc.setAttribute('data-open', 'true');
-            collapsedBar.classList.add('hidden');
+          dockToggle.addEventListener('click', () => {
+            const open = dockToggle.getAttribute('aria-expanded') !== 'true';
+            if (open) window.__threadExpandClicks += 1;
+            dockToggle.setAttribute('aria-expanded', String(open));
+            document.getElementById('sidekick-wrapper').inert = !open;
+            outerAcc.setAttribute('data-open', String(open));
           });
 
           document.getElementById('deliv-chip-btn').addEventListener('click', () => {
@@ -2434,7 +2502,11 @@ describe('E2E Shared Harness & Fixtures Standalone Self-Test (__self_test__.ts)'
           });
 
           document.getElementById('preset-add-r04').addEventListener('click', async () => {
-            await fetch('/api/projects/case-04/sources/preset', { method: 'POST' });
+            const response = await fetch('/api/projects/${sampleId}/sources/preset', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ presetId: 'PRESET-IMG-RELAY' }),
+            });
+            if (!response.ok) return;
             window.__ingestedPresets.push('PRESET-IMG-RELAY');
             srcModal.classList.add('hidden');
           });
@@ -2448,7 +2520,11 @@ describe('E2E Shared Harness & Fixtures Standalone Self-Test (__self_test__.ts)'
               noteAlert.classList.remove('hidden');
               return;
             }
-            await fetch('/api/projects/case-04/sources/note', { method: 'POST' });
+            const response = await fetch('/api/projects/${sampleId}/sources/note', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ title: t, modality: document.getElementById('custom-src-mod').value, content: c }),
+            });
+            if (!response.ok) return;
             window.__savedNotes.push(t);
             srcModal.classList.add('hidden');
           });
@@ -2475,11 +2551,16 @@ describe('E2E Shared Harness & Fixtures Standalone Self-Test (__self_test__.ts)'
         },
       });
       const page = await (await browser.newContext()).newPage();
-      await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'load' });
+      const origin = `http://127.0.0.1:${port}`;
+      const loaded = await createApiClient(origin).seedCase04();
+      assert.equal(loaded.seeded, true);
+      assert.equal(loaded.activeProjectId, sampleId);
+      await openWorkbench(page, origin);
 
       // 8a. createBlankProjectViaUi happy path + whitespace negative path (must not hang on disabled button!)
       await createBlankProjectViaUi(page, 'Harbor Substation Audit');
       await createBlankProjectViaUi(page, '     ');
+      await switchProjectViaUi(page, sampleTitle);
       await switchProjectViaUi(page, 'Harbor Substation Audit');
 
       const projState = await page.evaluate(() => {
@@ -2499,6 +2580,7 @@ describe('E2E Shared Harness & Fixtures Standalone Self-Test (__self_test__.ts)'
       assert.equal(projState.deletedClicked, false);
 
       // 8b. getModelSetupCardLocators resolves strictly to visible OpenAI channel form
+      await page.getByTestId('topnav-settings-btn').click();
       const setup = getModelSetupCardLocators(page);
       await setup.openAiChannelOption.click();
       assert.equal(await setup.baseUrlInput.isVisible(), true);
@@ -2524,7 +2606,7 @@ describe('E2E Shared Harness & Fixtures Standalone Self-Test (__self_test__.ts)'
       );
       assert.equal(savedKey, 'sk-test-channel-9941');
 
-      // 8c. ensureSidekickThreadOpen clicks 'Expand Sidekick conversation' even when SidekickDeliverableCard inside outer [data-open="false"] has an inner .fn-accordion[data-open="true"]
+      // 8c. An expanded nested card must not mask the collapsed, inert Sidekick dock.
       assert.equal(
         await page.locator('#outer-thread-accordion').getAttribute('data-open'),
         'false',
@@ -2535,6 +2617,7 @@ describe('E2E Shared Harness & Fixtures Standalone Self-Test (__self_test__.ts)'
           .count(),
         1,
       );
+      await ensureSidekickThreadOpen(page);
       await ensureSidekickThreadOpen(page);
       assert.equal(
         await page.locator('#outer-thread-accordion').getAttribute('data-open'),
@@ -2552,7 +2635,8 @@ describe('E2E Shared Harness & Fixtures Standalone Self-Test (__self_test__.ts)'
       assert.equal(threadState.chipClicked, true);
 
       // 8d. Back-to-back addCase04PresetViaModal -> pasteNoteViaModal awaits async POST + modal auto-close; empty note returns fast on [role="alert"]
-      await addCase04PresetViaModal(page, 'R-04 Cabinet Inspection Photo');
+      await switchProjectViaUi(page, sampleTitle);
+      await addCase04PresetViaModal(page, 'R-04 Relay Cabinet Daytime Interior Photo');
       assert.equal(await getAddSourceModal(page).isVisible(), false);
 
       await pasteNoteViaModal(page, {

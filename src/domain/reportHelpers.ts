@@ -127,6 +127,38 @@ export function getAvailableArtifactVersions(
   });
 }
 
+/** A null selection follows the latest version as new reports arrive. */
+export function resolveReportSelection(
+  artifact: GeneratedArtifact | null | undefined,
+  history: ReadonlyArray<GeneratedArtifact> | undefined,
+  selectedKey: string | null,
+) {
+  const versions = getAvailableArtifactVersions(artifact, history);
+  // Version numbers restart for each kind, e.g. design v1 can follow framework v2.
+  const persistedIndex = artifact?.id ? versions.findIndex((v) => v.id === artifact.id) : -1;
+  const latestIndex = persistedIndex === -1 ? versions.length - 1 : persistedIndex;
+  const selectedIndex = selectedKey
+    ? versions.findIndex((version, index) => getReportVersionKey(version, index) === selectedKey)
+    : -1;
+  const index = selectedIndex === -1 ? latestIndex : selectedIndex;
+  const activeArtifact = versions[index] ?? null;
+  return {
+    versions,
+    latestIndex,
+    activeArtifact,
+    activeVersionKey: activeArtifact ? getReportVersionKey(activeArtifact, index) : 'none',
+    versionNo: activeArtifact?.versionNo ?? index + 1,
+  };
+}
+
+export function reportMarkdownFilename(title: string, versionNo: number): string {
+  const slug = title.toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '-')
+    .slice(0, 64)
+    .replace(/^-+|-+$/g, '');
+  return `${slug || 'fieldnotes-report'}-v${versionNo}.md`;
+}
+
 /**
  * Extracts unique `[SLC-*]` / `[SL-*]` slice citation IDs referenced in report text.
  */

@@ -1,9 +1,10 @@
 import React, { createContext, useContext, useMemo } from 'react';
+import { CASE_04_EN_PROJECT_TITLE } from './case04En';
 import {
+  CASE_DOSSIER_TITLE,
   ENTITY_COLOR_STYLES,
   MODALITY_CURATION_META,
   MODALITY_READABLE,
-  SHORT_SOURCE_NAMES,
   SLICE_CONTENT_CATEGORY_LABELS_ZH,
   STAGES,
   formatShortSourceName,
@@ -114,32 +115,31 @@ export const STAGES_EN: ReadonlyArray<StageMeta> = [
   },
 ];
 
-const EDITORIAL_CASE_PREFIX_RE =
-  /^(?:FieldNotes\s*[·:：—–-]\s*)?(?:Case|案例)\s*#\d+\s*(?:[·:：—–-]\s*|\s+)?/i;
-const EDITORIAL_CASE_INLINE_RE =
-  /(?:FieldNotes\s*[·:：—–-]\s*)?(?:\bCase|案例)\s*#\d+\b\s*[·:：—–-]?\s*/gi;
-
+// Only the bundled sample has a presentation prefix. A case number in a
+// researcher's title or description is part of the project's identity.
 export function formatEditorialProjectTitle(
   rawTitle: string,
   isEn = false,
+  isCase04Seed?: boolean,
 ): string {
-  const cleaned = (rawTitle ?? '')
-    .replace(EDITORIAL_CASE_PREFIX_RE, '')
-    .replace(EDITORIAL_CASE_INLINE_RE, '')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
-  return cleaned || (isEn ? 'Untitled Research Project' : '未命名研究项目');
+  const title = rawTitle?.trim();
+  if (!title) return isEn ? 'Untitled Research Project' : '未命名研究项目';
+  if (
+    isCase04Seed !== false &&
+    (title === CASE_DOSSIER_TITLE || title === CASE_04_EN_PROJECT_TITLE)
+  ) {
+    return title.slice(title.indexOf(' · ') + 3);
+  }
+  return title;
 }
 
 export function formatEditorialProjectDescription(
   rawDesc?: string | null,
+  isCase04Seed?: boolean,
 ): string {
-  if (!rawDesc) return '';
-  return rawDesc
-    .replace(EDITORIAL_CASE_PREFIX_RE, '')
-    .replace(EDITORIAL_CASE_INLINE_RE, '')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
+  const description = rawDesc?.trim() ?? '';
+  if (isCase04Seed === false) return description;
+  return description.replace(/^FieldNotes · (?:案例 #04：(?=东巷)|Case #04: (?=East Alley))/, '');
 }
 
 export function formatExcerptChipLabel(
@@ -153,6 +153,38 @@ export function formatExcerptChipLabel(
     return isEn ? 'Excerpt' : '摘录';
   }
   return isEn ? `Excerpt ${suffix}` : `摘录 ${suffix}`;
+}
+
+// These curation notices also arrive from persisted workspaces. Translate only
+// the system templates at render time, leaving source titles and free text intact.
+export function formatCurationNotice(notice: string, locale: AppLocale): string {
+  if (!notice || locale === 'zh') return notice;
+  if (notice === '已恢复全部预处理切片进入聚焦范围。') return 'All excerpts are back in scope.';
+  if (notice === '已清空当前切片聚焦范围。') return 'No excerpts are in scope.';
+
+  const filtered = /^已按当前筛选聚焦 (\d+) \/ (\d+) 条切片。$/.exec(notice);
+  if (filtered) {
+    const total = filtered[2];
+    return `${filtered[1]} of ${total} ${total === '1' ? 'excerpt' : 'excerpts'} in scope.`;
+  }
+  const all = /^当前范围已包含全部 (\d+) 条切片。$/.exec(notice);
+  if (all) return `All excerpts are in scope (${all[1]}).`;
+  const excerpt = /^切片 (\S+) 已(纳入|移出)聚焦范围。$/.exec(notice);
+  if (excerpt) {
+    const label = formatExcerptChipLabel(excerpt[1], true);
+    return `${label} is now ${excerpt[2] === '纳入' ? 'in' : 'out of'} scope.`;
+  }
+  const source = /^(.+)已(纳入|移出)当前聚焦范围。$/.exec(notice);
+  if (source) return `“${source[1]}” is now ${source[2] === '纳入' ? 'in' : 'out of'} scope.`;
+  const located = /^已定位切片 (\S+) 的原始素材溯源。$/.exec(notice);
+  if (located) return `Located the source for ${formatExcerptChipLabel(located[1], true)}.`;
+  const cluster = /^已聚焦(?:主题|匹配)“(.+)”下?的 (\d+) 条切片。$/.exec(notice);
+  if (cluster) return `${cluster[2]} ${cluster[2] === '1' ? 'excerpt' : 'excerpts'} in scope for “${cluster[1]}”.`;
+  const added = /^已将 (\d+) 条切片纳入聚焦范围。$/.exec(notice);
+  if (added) return `Added ${added[1]} ${added[1] === '1' ? 'excerpt' : 'excerpts'} to scope.`;
+  const note = /^已将“(.+)”整理为切片 (\S+)。$/.exec(notice);
+  if (note) return `Added “${note[1]}” as ${formatExcerptChipLabel(note[2], true)}.`;
+  return notice;
 }
 
 export function formatSourceSpanCount(count: number, isEn = false): string {
@@ -347,16 +379,6 @@ export function getEntityColorLabel(color: EntityColorKey, locale: AppLocale): s
   return locale === 'en' ? ENTITY_COLOR_LABELS_EN[color] : ENTITY_COLOR_STYLES[color].label;
 }
 
-export const SHORT_SOURCE_NAMES_EN: Record<string, string> = {
-  'SRC-01': 'Municipal Repair Log',
-  'SRC-02': 'Ms. Lin Interview',
-  'SRC-03': 'East Alley Night Audio',
-  'SRC-04': 'East Alley Night Photo',
-  'SRC-05': '21:30 Dusk Walk Video',
-  'SRC-06': 'R-04 Cabinet Photo',
-  'SRC-07': 'IR Footfall Report PDF',
-};
-
 export function shortSourceNameForLocale(
   sourceId: string,
   locale: AppLocale,
@@ -365,9 +387,6 @@ export function shortSourceNameForLocale(
   if (locale === 'zh') {
     return shortSourceName(sourceId, fallbackTitle);
   }
-  if (SHORT_SOURCE_NAMES_EN[sourceId]) {
-    return SHORT_SOURCE_NAMES_EN[sourceId];
-  }
   if (fallbackTitle) {
     return fallbackTitle.length > 28 ? `${fallbackTitle.slice(0, 27)}…` : fallbackTitle;
   }
@@ -375,17 +394,16 @@ export function shortSourceNameForLocale(
 }
 
 export function formatShortSourceNameForLocale(
-  titleOrId: string,
+  source: ProjectSource | string,
   locale: AppLocale,
   fallbackTitle?: string,
 ): string {
+  const id = typeof source === 'string' ? source : source.id;
+  const title = typeof source === 'string' ? fallbackTitle : source.shortTitle ?? source.title;
   if (locale === 'zh') {
-    return formatShortSourceName(titleOrId, fallbackTitle);
+    return formatShortSourceName(id, title);
   }
-  if (SHORT_SOURCE_NAMES_EN[titleOrId]) {
-    return SHORT_SOURCE_NAMES_EN[titleOrId];
-  }
-  const raw = (fallbackTitle || titleOrId || '').trim();
+  const raw = (title || id || '').trim();
   return raw.length > 24 ? `${raw.slice(0, 23)}…` : raw;
 }
 
@@ -429,7 +447,7 @@ export function formatSliceSpotForLocale(
     const shortSrc = shortSourceNameForLocale(
       sourceOrModality.id,
       locale,
-      sourceOrModality.title,
+      sourceOrModality.shortTitle ?? sourceOrModality.title,
     );
     return `${shortSrc} · ${spot}`;
   }

@@ -1455,11 +1455,12 @@ export async function switchProjectLens(
   db: AppDatabase,
   projectId: string,
   lensId: string,
+  targetStage?: 'ontology' | 'studio',
 ): Promise<{ workspace: StudioState; elapsedMs: number }> {
   const t0 = performance.now();
 
   const snapshotQuery = await db.execute(
-    sql`SELECT fn_switch_project_lens(${projectId}, ${lensId}) AS snap`,
+    sql`SELECT fn_switch_project_lens(${projectId}, ${lensId}, ${targetStage ?? null}) AS snap`,
   );
 
   const row = snapshotQuery.rows[0] as { snap?: unknown } | undefined;
@@ -1544,12 +1545,13 @@ export async function ingestCase04Preset(
       .set({ isStagedPreset: false, included: true, updatedAt: now })
       .where(and(eq(schema.sources.projectId, projectId), eq(schema.sources.presetId, presetId)));
 
-    await tx
+    const promotedSlices = await tx
       .update(schema.dataSlices)
       .set({ isStagedPreset: false, focused: true, updatedAt: now })
       .where(
         and(eq(schema.dataSlices.projectId, projectId), eq(schema.dataSlices.presetId, presetId)),
-      );
+      )
+      .returning({ id: schema.dataSlices.id, sortOrder: schema.dataSlices.sortOrder });
 
     await tx
       .update(schema.entityMentions)
@@ -1578,7 +1580,7 @@ export async function ingestCase04Preset(
       curateModalityFilter: null,
       curateContentCategoryFilter: null,
       curateSignalFilterId: null,
-      highlightedSliceId: presetDef.slices[0]?.id ?? null,
+      highlightedSliceId: promotedSlices.sort((a, b) => a.sortOrder - b.sortOrder)[0]?.id ?? null,
       selectedGraphItemId: stayInStudio
         ? presetDef.relations[0]?.id ?? project.uiStateJson?.selectedGraphItemId ?? null
         : project.uiStateJson?.selectedGraphItemId ?? null,
@@ -1767,7 +1769,7 @@ function slugifyProjectId(title: string): string {
   return `proj-${base || 'untitled'}-${rand}`;
 }
 
-async function lockProjectLifecycle(db: AppDatabase): Promise<void> {
+export async function lockProjectLifecycle(db: AppDatabase): Promise<void> {
   await db.execute(sql`SELECT pg_advisory_xact_lock(hashtext('fieldnotes:project-lifecycle'))`);
 }
 

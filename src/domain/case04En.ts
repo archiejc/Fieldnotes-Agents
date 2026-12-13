@@ -1,3 +1,5 @@
+import { isVerifiedRelayCause } from './agentService';
+import { case04TemplateId } from './case04Ids';
 import {
   CASE_04_INITIAL_NODES,
   CASE_04_LENSES,
@@ -27,8 +29,10 @@ import {
   type VideoKeyframe,
 } from './data';
 import {
+  createInitialStudioState,
   deriveKnowledgeGraph,
   formatArtifactAsMarkdown,
+  generateArtifactFromKG,
   type StudioState,
 } from './workspace';
 import type { AppLocale } from './i18n';
@@ -866,7 +870,17 @@ const CASE_04_EN_RELATIONS_NOTES: Record<string, string> = {
 };
 
 export const CASE_04_EN_MSG_01_TEXT =
-  'Hi, I’m Sidekick. Case #04 currently holds 5 multimodal field sources (11 evidence slices) spanning documents, audio, photos, and video. Ask me to isolate contradiction slices, switch ontology lenses, or highlight unresolved tensions in the knowledge graph and draft a grounded brief.';
+  'Hi, I’m Sidekick. This sample project currently holds 5 multimodal sources (11 research excerpts) spanning documents, audio, photos, and video. Ask me to isolate contradiction excerpts, switch ontology lenses, or highlight unresolved tensions in the knowledge graph and draft a grounded brief.';
+
+const SAMPLE_SHORT_TITLES: Record<string, Record<AppLocale, string>> = {
+  'SRC-01': { zh: '市政维修日志', en: 'Municipal Repair Log' },
+  'SRC-02': { zh: '居民林女士访谈', en: 'Ms. Lin Interview' },
+  'SRC-03': { zh: '东巷夜间巡检录音', en: 'East Alley Night Audio' },
+  'SRC-04': { zh: '东巷夜间实拍照片', en: 'East Alley Night Photo' },
+  'SRC-05': { zh: '21:30 东巷夜间走查视频', en: '21:30 Dusk Walk Video' },
+  'SRC-06': { zh: 'R-04 继电箱巡检照片', en: 'R-04 Cabinet Photo' },
+  'SRC-07': { zh: '夜间红外客流统计 PDF', en: 'IR Footfall Report PDF' },
+};
 
 const ZH_SEED_SOURCES_BY_ID = new Map(
   [...INITIAL_SOURCES, ...STAGED_PRESET_SOURCES.map((p) => p.source)].map((s) => [s.id, s]),
@@ -893,16 +907,27 @@ const ZH_SEED_RELATIONS_BY_ID = new Map(
   ]),
 );
 
+// An empty database can assign SRC-01 to an upload before the sample exists.
+function sampleShortTitle(src: ProjectSource, locale: AppLocale): string | undefined {
+  const templateId = case04TemplateId(src.id);
+  const original = ZH_SEED_SOURCES_BY_ID.get(templateId);
+  if (original && src.title === original.title && src.filename === original.filename) {
+    return SAMPLE_SHORT_TITLES[templateId]?.[locale];
+  }
+}
+
 function localizeSourceEn(src: ProjectSource): ProjectSource {
-  const en = CASE_04_EN_SOURCES_MAP[src.id];
+  const templateId = case04TemplateId(src.id);
+  const en = CASE_04_EN_SOURCES_MAP[templateId];
   if (!en) return src;
-  const zhSeed = ZH_SEED_SOURCES_BY_ID.get(src.id);
+  const zhSeed = ZH_SEED_SOURCES_BY_ID.get(templateId);
   const titleUnchanged = !zhSeed || src.title === zhSeed.title;
   const summaryUnchanged = !zhSeed || src.summary === zhSeed.summary;
   const metaUnchanged = !zhSeed || src.meta === zhSeed.meta;
 
   return {
     ...src,
+    shortTitle: sampleShortTitle(src, 'en'),
     title: titleUnchanged ? en.title : src.title,
     meta: metaUnchanged ? en.meta : src.meta,
     summary: summaryUnchanged ? en.summary : src.summary,
@@ -922,14 +947,15 @@ function localizeSourceEn(src: ProjectSource): ProjectSource {
 }
 
 function localizeSliceEn(sl: DataSlice): DataSlice {
-  const en = CASE_04_EN_SLICES_MAP[sl.id];
+  const templateId = case04TemplateId(sl.id);
+  const en = CASE_04_EN_SLICES_MAP[templateId];
   const mappedSignals = sl.signals.map((sig) => SIGNAL_ZH_TO_EN.get(sig) ?? sig);
   if (!en) {
     return mappedSignals.some((s, i) => s !== sl.signals[i])
       ? { ...sl, signals: mappedSignals }
       : sl;
   }
-  const zhSeed = ZH_SEED_SLICES_BY_ID.get(sl.id);
+  const zhSeed = ZH_SEED_SLICES_BY_ID.get(templateId);
   const headlineUnchanged = !zhSeed || sl.headline === zhSeed.headline;
   const summaryUnchanged = !zhSeed || sl.summary === zhSeed.summary;
 
@@ -1050,10 +1076,14 @@ export function synthesizeDeliverableForLocale(
     : fullGraph.edges.filter((e) => e.status === 'suggested');
   const nodes = activeGraph.nodes;
   const edges = activeGraph.edges;
-  const existingSourceIds = new Set(state.sources.map((s) => s.id));
-  const sliceIdSet = new Set(state.slices.map((s) => s.id));
+  const sourcesByTemplate = new Map(state.sources.map((s) => [case04TemplateId(s.id), s]));
+  const focusedSlices = new Map(
+    state.slices
+      .filter((sl) => sl.focused && sourcesByTemplate.get(case04TemplateId(sl.sourceId))?.included)
+      .map((sl) => [case04TemplateId(sl.id), sl]),
+  );
   const cite = (...ids: string[]): string => {
-    const present = ids.filter((id) => sliceIdSet.has(id));
+    const present = ids.flatMap((id) => focusedSlices.get(id)?.id ?? []);
     return present.length > 0 ? ` (${present.map((id) => `[${id}]`).join(', ')})` : '';
   };
 
@@ -1067,7 +1097,7 @@ export function synthesizeDeliverableForLocale(
       payload: pendingLeads[0].id,
     });
   }
-  if (!existingSourceIds.has('SRC-06')) {
+  if (!sourcesByTemplate.has('SRC-06')) {
     evidenceGaps.push({
       id: 'gap-relay-photo',
       label: 'R-04 Cabinet Inspection Photo',
@@ -1076,7 +1106,7 @@ export function synthesizeDeliverableForLocale(
       payload: 'PRESET-IMG-RELAY',
     });
   }
-  if (!existingSourceIds.has('SRC-07')) {
+  if (!sourcesByTemplate.has('SRC-07')) {
     evidenceGaps.push({
       id: 'gap-footfall-sensor',
       label: 'Night IR Footfall Report PDF',
@@ -1097,12 +1127,17 @@ export function synthesizeDeliverableForLocale(
 
   const hasContradictionVerified = edges.some(
     (e) =>
-      e.relationTypeId === 'RT-CONTRADICTS' ||
-      e.relationName.includes('CONTRADICT') ||
-      e.relationName.includes('INVALIDATE'),
+      e.status === 'verified' &&
+      (e.relationTypeId === 'RT-CONTRADICTS' ||
+        e.relationName.includes('CONTRADICT') ||
+        e.relationName.includes('INVALIDATE')),
   );
-  const hasRelayCauseVerified = edges.some((e) => e.fromNodeId === 'node-relay-r04');
-  const hasFootfallSource = state.sources.some((s) => s.id === 'SRC-07' && s.included);
+  const hasRelayCauseVerified = edges.some(isVerifiedRelayCause);
+  const cabinet = sourcesByTemplate.get('SRC-06');
+  const hasCabinetInspection = cabinet?.included &&
+    ['SLC-12', 'SLC-13'].every((id) => focusedSlices.get(id)?.sourceId === cabinet.id);
+  const footfall = sourcesByTemplate.get('SRC-07');
+  const hasFootfallSource = footfall?.included && focusedSlices.get('SLC-14')?.sourceId === footfall.id;
   const multiModalNodes = nodes.filter((n) => n.modalities.length >= 2);
   const subtitle = `${nodes.length} entities · ${edges.length} relations · v${state.schemaVersion}`;
 
@@ -1111,7 +1146,7 @@ export function synthesizeDeliverableForLocale(
       heading: 'Jun 12 · Daytime Repair Closure',
       takeaway:
         'Work Order #WO-612 closed at 14:20 after driver replacement without nighttime verification.',
-      body: 'Municipal Repair Log (SRC-01) records crew replacing the internal driver inside Streetlamp #07 at East Alley Corner at 14:20 and closing #WO-612 on a daytime bench test alone.',
+      body: `Municipal Repair Log (${sourcesByTemplate.get('SRC-01')?.id ?? 'SRC-01'}) records crew replacing the internal driver inside Streetlamp #07 at East Alley Corner at 14:20 and closing #WO-612 on a daytime bench test alone.`,
       citedNodeIds: ['node-wo-612', 'node-lamp-07'].filter((id) =>
         nodes.some((n) => n.id === id),
       ),
@@ -1269,7 +1304,9 @@ export function synthesizeDeliverableForLocale(
           takeaway: hasRelayCauseVerified
             ? 'Upgrade R-04 mechanical contacts to a sealed solid-state dusk relay.'
             : 'Inspect upstream R-04 relay circuit before swapping pole drivers again.',
-          body: 'Acoustic and enclosure evidence isolate single-point failure at R-04 dusk contactor #3; prioritize sealed solid-state switching at East Alley Corner.',
+          body: hasRelayCauseVerified
+            ? 'The verified link to R-04 supports testing a sealed solid-state switch at East Alley Corner.'
+            : 'The R-04 fault remains a hypothesis. Test the dusk contactor under nighttime load before deciding on a retrofit.',
           citedNodeIds: ['node-lamp-07', 'node-east-alley', 'node-relay-r04'].filter((id) =>
             nodes.some((n) => n.id === id),
           ),
@@ -1337,8 +1374,7 @@ export function synthesizeDeliverableForLocale(
   return {
     kind: 'framework',
     title: 'Nighttime Mobility & Lighting Governance Framework',
-    subtitle:
-      'Cross-source synthesis across municipal maintenance logs, resident testimony, night patrol audio, field photography, and walk video.',
+    subtitle,
     generatedAtVersion: state.schemaVersion,
     groundedNodeCount: nodes.length,
     groundedEdgeCount: edges.length,
@@ -1360,8 +1396,9 @@ export function synthesizeDeliverableForLocale(
       },
       {
         heading: '2. Maintenance Sign-Off vs. Nighttime Experience',
-        takeaway:
-          'Daytime bench ticket closure failed to restore nighttime lighting, driving sustained pedestrian detours onto South Street.',
+        takeaway: hasContradictionVerified
+          ? 'Nighttime observations contradict the repair sign-off. Walkers continue to detour onto South Street.'
+          : 'Walkers detour onto South Street. The discrepancy with Work Order #WO-612 still needs verification.',
         body: `Work Order #WO-612 recorded a June 12 daytime LED driver swap on Streetlamp #07 and closed the ticket after a bench continuity check${cite('SLC-01')}, while Footnote B noted that the upstream R-04 dusk-switching relay was never tested under nighttime load${cite('SLC-02')}. Four days later, Resident Ms. Lin reported East Alley Corner dropping into darkness after 21:00${cite('SLC-03', 'SLC-04')}, corroborated by June 18 night patrol audio${cite('SLC-05')}, pavement readings below 2 lux${cite('SLC-08', 'SLC-10')}, and walk video capturing commuters turning back onto shop-lit South Street${cite('SLC-09', 'SLC-11')}.${hasFootfallSource ? ` Infrared counters further measure a 62% post-21:00 footfall drop in East Alley paired with a 48% spillover rise on South Street${cite('SLC-14')}.` : ''}`,
         citedNodeIds: ['node-lin', 'node-east-alley', 'node-south-street'].filter((id) =>
           nodes.some((n) => n.id === id),
@@ -1373,11 +1410,19 @@ export function synthesizeDeliverableForLocale(
       {
         heading: '3. Field Verification & Retrofit Protocol',
         takeaway: hasRelayCauseVerified
-          ? 'Pair post-21:00 sidewalk lux verification with R-04 dusk-contactor replacement before closing tickets.'
-          : 'Inspect R-04 relay contacts in daylight to close the upstream dusk-switching fault chain.',
+          ? 'Check R-04 and repeat pavement light measurements after 21:00 before closing the ticket.'
+          : 'Inspect the R-04 dusk contactor to test the suspected cause of the blackout.',
         body: hasRelayCauseVerified
-          ? `Acoustic patrol recordings capture a steady 0.1 Hz click beside R-04 Wall Relay Cabinet as the photocell contactor fails to latch${cite('SLC-06')}, and open-enclosure inspection confirms oxidized copper contacts feeding Streetlamp #07 via Branch #4${cite('SLC-12', 'SLC-13')}. Remediation should replace the R-04 dusk contactor and mandate post-21:00 sidewalk illuminance sign-off alongside R-series cabinet audits.`
-          : `Acoustic patrol recordings capture a steady 0.1 Hz unlatched click beside R-04 Wall Relay Cabinet${cite('SLC-06')}, pointing to an upstream dusk-switching failure rather than pole-level drivers. Inspect the R-04 interior contacts in daylight or attach the cabinet inspection photo to lock technical attribution.`,
+          ? `The verified causal link points to R-04 as the source of the nighttime blackout.${
+              hasCabinetInspection
+                ? ` Cabinet photos show oxidized contacts and the Branch #4 feed to Streetlamp #07${cite('SLC-12', 'SLC-13')}.`
+                : ''
+            } Test the dusk contactor under load and check pavement illuminance after 21:00.`
+          : `A fault at R-04 remains a hypothesis. Review the patrol recording${cite('SLC-06')} and ${
+              hasCabinetInspection
+                ? `the cabinet photos${cite('SLC-12', 'SLC-13')}`
+                : 'obtain a daytime photo of the open cabinet'
+            } to investigate the dusk contactor before attributing the blackout to it.`,
         citedNodeIds: nodes
           .filter((n) => n.id === 'node-lamp-07' || n.id === 'node-relay-r04')
           .map((n) => n.id),
@@ -1459,65 +1504,7 @@ export function localizeProjectsForLocale<
   });
 }
 
-const ZH_SEED_ARTIFACT_TITLES = new Set([
-  '夜间出行与照明治理研究框架',
-  '已核验证据时间线',
-  '照明运维与街区改造设计简报',
-  '证据矛盾与调查盲区审计',
-]);
-
-const ZH_SEED_SECTION_HEADING_RE =
-  /核心分析维度|行为与运维脱节机制|后续田野抽样方案|日间维修结单|夜间持续熄灯|故障排查指向|夜间实测闭环验收|继电箱光控触点改造|过渡段补光导视|台账\s*vs\.\s*夜间实地现状|待查线索与证据缺口/;
-
-export function isUnmodifiedCase04SeedArtifact(
-  art: GeneratedArtifact | null | undefined,
-): art is GeneratedArtifact {
-  if (!art) return false;
-  const isSeedIdentity =
-    art.id === 'ART-CASE04-V1' || (!art.id && (art.versionNo ?? 1) === 1);
-  if (!isSeedIdentity) return false;
-  if (!ZH_SEED_ARTIFACT_TITLES.has(art.title)) return false;
-  if (!art.sections || art.sections.length === 0) return false;
-  return art.sections.every((sec) => ZH_SEED_SECTION_HEADING_RE.test(sec.heading));
-}
-
-function localizeCase04ArtifactEn(
-  localizedBase: StudioState,
-  art: GeneratedArtifact,
-): GeneratedArtifact {
-  const enSynthesized = synthesizeDeliverableForLocale(
-    localizedBase,
-    art.kind,
-    'en',
-    art.customPrompt,
-    true,
-  );
-  if (!enSynthesized) return art;
-  const merged: GeneratedArtifact = {
-    ...enSynthesized,
-    ...(art.id !== undefined ? { id: art.id } : {}),
-    versionNo: art.versionNo ?? 1,
-    ...(art.parentArtifactId !== undefined
-      ? { parentArtifactId: art.parentArtifactId }
-      : {}),
-    ...(art.createdAt !== undefined ? { createdAt: art.createdAt } : {}),
-    generatedAtVersion: art.generatedAtVersion ?? enSynthesized.generatedAtVersion,
-  };
-  return {
-    ...merged,
-    markdownContent: formatArtifactMarkdownForLocale(localizedBase, merged, 'en', {
-      includeAllDiscovered: true,
-    }),
-  };
-}
-
-export function localizeStudioStateForLocale(
-  state: StudioState,
-  locale: AppLocale,
-): StudioState {
-  if (locale === 'zh') return state;
-  if (state.isCase04Seed === false) return state;
-
+function localizeCase04EvidenceEn(state: StudioState): StudioState {
   const activeLensKeyRaw = state.activeLensId ?? state.activeLens;
   const lensKey: 'balanced' | 'safety' | 'audit' =
     activeLensKeyRaw === 'safety' || activeLensKeyRaw === 'audit'
@@ -1604,18 +1591,7 @@ export function localizeStudioStateForLocale(
     };
   });
 
-  const zhMsg01 = INITIAL_AGENT_MESSAGES[0];
-  const agentMessages = state.agentMessages.map((msg) => {
-    if (msg.id === 'MSG-01' && (!zhMsg01 || msg.text === zhMsg01.text)) {
-      return {
-        ...msg,
-        text: CASE_04_EN_MSG_01_TEXT,
-      };
-    }
-    return msg;
-  });
-
-  const localizedBase: StudioState = {
+  return {
     ...state,
     projectTitle,
     caseDossierTitle,
@@ -1630,39 +1606,129 @@ export function localizeStudioStateForLocale(
     canonicalNodes,
     mentions,
     relations,
-    agentMessages,
+  };
+}
+
+// The bundled v1 was written against the original, verified-only graph.
+// Keep its translation and Markdown independent of live filters, edits and later imports.
+let seedReports: { zh: GeneratedArtifact; en: GeneratedArtifact; markdown: string } | undefined;
+
+function getSeedReportTranslations() {
+  if (!seedReports) {
+    const original = createInitialStudioState();
+    const snapshot = localizeCase04EvidenceEn(original);
+    const en = synthesizeDeliverableForLocale(snapshot, 'framework', 'en', undefined, false)!;
+    seedReports = {
+      zh: original.generatedArtifact!,
+      en,
+      markdown: formatArtifactMarkdownForLocale(snapshot, en, 'en'),
+    };
+  }
+  return seedReports;
+}
+
+function matchesReportText(art: GeneratedArtifact, original: GeneratedArtifact): boolean {
+  return (
+    art.kind === original.kind &&
+    art.title === original.title &&
+    art.subtitle === original.subtitle &&
+    art.sections.length === original.sections.length &&
+    art.sections.every((sec, idx) => {
+      const source = original.sections[idx];
+      return (
+        sec.heading === source.heading &&
+        sec.takeaway === source.takeaway &&
+        sec.body === source.body
+      );
+    })
+  );
+}
+
+export function isUnmodifiedCase04SeedArtifact(
+  art: GeneratedArtifact | null | undefined,
+): art is GeneratedArtifact {
+  return (
+    !!art &&
+    (!art.id || art.id === 'ART-CASE04-V1') &&
+    (art.versionNo ?? 1) === 1 &&
+    matchesReportText(art, getSeedReportTranslations().zh)
+  );
+}
+
+export function localizeStudioStateForLocale(
+  state: StudioState,
+  locale: AppLocale,
+): StudioState {
+  const isSample = state.isCase04Seed ?? (state.projectId === CASE_04_PROJECT_ID);
+  if (!isSample) return state;
+
+  const welcome = INITIAL_AGENT_MESSAGES[0];
+  const agentMessages = state.agentMessages.map((msg) => {
+    if (msg.role !== 'agent' || msg.id !== welcome.id || msg.text !== welcome.text) return msg;
+    const text = locale === 'en'
+      ? CASE_04_EN_MSG_01_TEXT
+      : '你好，我是 Sidekick。当前示例项目已汇总 5 份多模态研究资料（共 11 条研究摘录），涵盖文档、音频、照片与视频。你可以直接让我筛选冲突摘录、切换本体透镜，或在知识图谱中高亮待查张力并起草研究简报。';
+    return { ...msg, text };
+  });
+  if (locale === 'zh') {
+    return {
+      ...state,
+      agentMessages,
+      sources: state.sources.map((src) => ({
+        ...src,
+        shortTitle: sampleShortTitle(src, locale),
+      })),
+    };
+  }
+
+  const localized = localizeCase04EvidenceEn(state);
+  // A sample added after another project may have namespaced excerpt IDs.
+  const storedIds = new Map(state.slices.map((sl) => [case04TemplateId(sl.id), sl.id]));
+  const restoreIds = (text: string) =>
+    text.replace(/\bSLC-\d+\b/g, (id) => storedIds.get(id) ?? id);
+  const localizeReport = (art: GeneratedArtifact): GeneratedArtifact => {
+    if (!isUnmodifiedCase04SeedArtifact(art)) return art;
+    const { en, markdown } = getSeedReportTranslations();
+    return {
+      ...art,
+      versionNo: art.versionNo ?? 1,
+      title: en.title,
+      subtitle: en.subtitle,
+      sections: art.sections.map((sec, idx) => {
+        const { heading, takeaway, body } = en.sections[idx];
+        return { ...sec, heading, takeaway, body: restoreIds(body) };
+      }),
+      evidenceGaps: art.evidenceGaps.map((gap) => {
+        const translation = en.evidenceGaps.find((g) => g.id === gap.id);
+        return translation ? { ...gap, label: translation.label, detail: translation.detail } : gap;
+      }),
+      markdownContent: restoreIds(markdown),
+    };
   };
 
-  const enArtifact = synthesizeDeliverableForLocale(
-    localizedBase,
-    localizedBase.activeArtifactKind,
-    'en',
-    localizedBase.customSynthesisPrompt,
-    true,
-  );
-
-  const localizedHistory = localizedBase.artifactHistory?.map((art) =>
-    isUnmodifiedCase04SeedArtifact(art)
-      ? localizeCase04ArtifactEn(localizedBase, art)
-      : art,
-  );
-
-  const localizedGenerated = isUnmodifiedCase04SeedArtifact(
-    localizedBase.generatedArtifact,
-  )
-    ? localizeCase04ArtifactEn(localizedBase, localizedBase.generatedArtifact)
-    : localizedBase.generatedArtifact ?? enArtifact;
-
-  const localizedLatest = isUnmodifiedCase04SeedArtifact(
-    localizedBase.latestArtifact,
-  )
-    ? localizeCase04ArtifactEn(localizedBase, localizedBase.latestArtifact)
-    : localizedBase.latestArtifact ?? enArtifact;
+  // The offline simulator also produces unversioned live previews. Translate
+  // only a matching built-in preview, never a saved report or a user's edit.
+  const localizeCurrent = (art: GeneratedArtifact | null | undefined) => {
+    if (!art) return null;
+    if (
+      !art.id && !art.versionNo && !art.markdownContent && art.kind !== 'custom' &&
+      !matchesReportText(art, getSeedReportTranslations().zh) &&
+      matchesReportText(art, generateArtifactFromKG(state, art.kind))
+    ) {
+      return synthesizeDeliverableForLocale(localized, art.kind, 'en', undefined, false);
+    }
+    return localizeReport(art);
+  };
+  const generated = localizeCurrent(state.generatedArtifact);
+  const latest = state.latestArtifact === state.generatedArtifact
+    ? generated
+    : localizeCurrent(state.latestArtifact);
 
   return {
-    ...localizedBase,
-    ...(localizedHistory !== undefined ? { artifactHistory: localizedHistory } : {}),
-    ...(localizedGenerated ? { generatedArtifact: localizedGenerated } : {}),
-    ...(localizedLatest ? { latestArtifact: localizedLatest } : {}),
+    ...localized,
+    agentMessages,
+    artifactHistory: state.artifactHistory?.map(localizeReport),
+    generatedArtifact: generated,
+    latestArtifact: latest,
   };
 }

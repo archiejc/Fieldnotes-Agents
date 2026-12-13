@@ -1180,11 +1180,7 @@ export function OntologyStage({
                               {supportingSlices.map((sl) => {
                                 const src = sourceMap.get(sl.sourceId);
                                 const srcLabel = src
-                                  ? formatShortSourceNameForLocale(
-                                      src.id,
-                                      locale,
-                                      src.title,
-                                    )
+                                  ? formatShortSourceNameForLocale(src, locale)
                                   : sl.sourceId;
                                 const pageLabel = sl.pageNo
                                   ? isEn
@@ -1291,11 +1287,7 @@ export function OntologyStage({
                             {supportingSlices.map((sl) => {
                               const src = sourceMap.get(sl.sourceId);
                               const srcLabel = src
-                                ? formatShortSourceNameForLocale(
-                                    src.id,
-                                    locale,
-                                    src.title,
-                                  )
+                                ? formatShortSourceNameForLocale(src, locale)
                                 : sl.sourceId;
                               const pageLabel = sl.pageNo
                                 ? isEn
@@ -1432,11 +1424,7 @@ export function OntologyStage({
                         const src = sourceMap.get(sl.sourceId);
                         const mod: SourceModality = src?.modality ?? 'document';
                         const sourceName = src
-                          ? formatShortSourceNameForLocale(
-                              src.id,
-                              locale,
-                              src.title,
-                            )
+                          ? formatShortSourceNameForLocale(src, locale)
                           : sl.sourceId;
                         const pageLabel = sl.pageNo
                           ? isEn

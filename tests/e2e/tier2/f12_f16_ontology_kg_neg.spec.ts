@@ -61,7 +61,7 @@ test.describe('Tier 2 · F12–F16 Ontology Guards, Override Locks, Curator Cycl
   test('[F12] evolving ontology twice with duplicate custom entity type name deduplicates cleanly without creating duplicate pool entries', async ({
     api,
   }) => {
-    const pid = CASE_04_EXPECTED.projectId;
+    const { activeProjectId: pid } = await api.seedCase04();
 
     const firstEvo = await api.streamSidekick(pid, {
       prompt: 'Add custom entity type "GovernanceGap" in forest color',
@@ -101,7 +101,7 @@ test.describe('Tier 2 · F12–F16 Ontology Guards, Override Locks, Curator Cycl
   test('[F12] evolving custom relation with nonexistent endpoint type IDs guards Domain -> Range referential integrity', async ({
     api,
   }) => {
-    const pid = CASE_04_EXPECTED.projectId;
+    const { activeProjectId: pid } = await api.seedCase04();
 
     const sse = await api.streamSidekick(pid, {
       prompt: 'Add custom entity type "SensorNode" and relation "MONITORS_ZONE"',
@@ -161,7 +161,7 @@ test.describe('Tier 2 · F12–F16 Ontology Guards, Override Locks, Curator Cycl
   test('[F12] triggering lens induction when deep_reasoning slot is unconfigured routes to Skill 0 onboarding instead of HTTP 500', async ({
     spawnIsolatedServer,
   }) => {
-    const srv = await spawnIsolatedServer();
+    const srv = await spawnIsolatedServer({ omitCodexFromPath: true });
     const proj = await srv.api.createProject({ title: 'Unconfigured Deep Reasoning Induction' });
     await srv.api.addNoteSource(proj.project.id, {
       title: 'Deterministic Field Note',
@@ -286,7 +286,7 @@ test.describe('Tier 2 · F12–F16 Ontology Guards, Override Locks, Curator Cycl
   test('[F13] user-merged canonical nodes in user_graph_overrides never split apart during subsequent incremental KG extraction', async ({
     api,
   }) => {
-    const pid = CASE_04_EXPECTED.projectId;
+    const { activeProjectId: pid } = await api.seedCase04();
 
     await api.streamSidekick(pid, {
       prompt: 'Merge node-east-alley into node-south-street',
@@ -331,7 +331,7 @@ test.describe('Tier 2 · F12–F16 Ontology Guards, Override Locks, Curator Cycl
   test('[F13] user-deleted relation edge in user_graph_overrides never resurrects during incremental KG re-extraction', async ({
     api,
   }) => {
-    const pid = CASE_04_EXPECTED.projectId;
+    const { activeProjectId: pid } = await api.seedCase04();
 
     await api.streamSidekick(pid, {
       prompt: 'Delete edge REL-02',
@@ -363,7 +363,7 @@ test.describe('Tier 2 · F12–F16 Ontology Guards, Override Locks, Curator Cycl
   test('[F13] user-locked rename_node and retype_node overrides persist intact across subsequent KG re-extraction', async ({
     api,
   }) => {
-    const pid = CASE_04_EXPECTED.projectId;
+    const { activeProjectId: pid } = await api.seedCase04();
 
     await api.streamSidekick(pid, {
       prompt: 'Rename node-lamp-07 to "Luminaire #07 (Locked)"',
@@ -375,7 +375,7 @@ test.describe('Tier 2 · F12–F16 Ontology Guards, Override Locks, Curator Cycl
       },
     });
     await api.streamSidekick(pid, {
-      prompt: 'Retype node-wo-612 to entity type ET-INCIDENT',
+      prompt: 'Retype node-wo-612 to entity type ET-EVENT',
       stage: 'studio',
       explicitAction: {
         kind: 'curate_graph',
@@ -400,7 +400,7 @@ test.describe('Tier 2 · F12–F16 Ontology Guards, Override Locks, Curator Cycl
     expect(lamp).toBeDefined();
     expect(lamp!.canonicalName).toBe('Luminaire #07 (Locked)');
     expect(wo).toBeDefined();
-    expect(wo!.primaryTypeId).toBe('ET-INCIDENT');
+    expect(wo!.primaryTypeId).toBe('ET-EVENT');
   });
 
   test('[F13] cross-modal co-reference resolution consolidates R-04 alias variants into a single CanonicalNode without duplicates', async ({
@@ -440,7 +440,7 @@ test.describe('Tier 2 · F12–F16 Ontology Guards, Override Locks, Curator Cycl
   test('[F14] dismissed hypothesis edge REL-06 in user_graph_overrides never resurrects when run_epistemic_audit is re-executed', async ({
     api,
   }) => {
-    const pid = CASE_04_EXPECTED.projectId;
+    const { activeProjectId: pid } = await api.seedCase04();
 
     await api.streamSidekick(pid, {
       prompt: 'Dismiss weak hypothesis edge REL-06',
@@ -480,7 +480,7 @@ test.describe('Tier 2 · F12–F16 Ontology Guards, Override Locks, Curator Cycl
   test('[F14] dismissed tension edge REL-05 in user_graph_overrides never resurrects across epistemic re-audit', async ({
     api,
   }) => {
-    const pid = CASE_04_EXPECTED.projectId;
+    const { activeProjectId: pid } = await api.seedCase04();
 
     await api.streamSidekick(pid, {
       prompt: 'Delete edge REL-05',
@@ -513,7 +513,7 @@ test.describe('Tier 2 · F12–F16 Ontology Guards, Override Locks, Curator Cycl
   test('[F14] hypothesis edge promoted to observed via set_edge_nature remains observed and verified after run_epistemic_audit', async ({
     api,
   }) => {
-    const pid = CASE_04_EXPECTED.projectId;
+    const { activeProjectId: pid } = await api.seedCase04();
 
     await api.streamSidekick(pid, {
       prompt: 'Promote edge REL-06 and mark as observed',
@@ -547,7 +547,7 @@ test.describe('Tier 2 · F12–F16 Ontology Guards, Override Locks, Curator Cycl
   test('[F14] every tension and hypothesis triple inferred by epistemic-auditor cites valid existing project sliceIds and nodeIds', async ({
     api,
   }) => {
-    const pid = CASE_04_EXPECTED.projectId;
+    const { activeProjectId: pid } = await api.seedCase04();
     const sse = await api.streamSidekick(pid, {
       prompt: 'Audit cross-source tensions and causal hypotheses',
       stage: 'studio',
@@ -628,7 +628,7 @@ test.describe('Tier 2 · F12–F16 Ontology Guards, Override Locks, Curator Cycl
   test('[F15] self-merge request (merge node-lamp-07 into node-lamp-07) is rejected without hiding or corrupting node-lamp-07', async ({
     api,
   }) => {
-    const pid = CASE_04_EXPECTED.projectId;
+    const { activeProjectId: pid } = await api.seedCase04();
 
     const sse = await api.streamSidekick(pid, {
       prompt: 'Merge node-lamp-07 into node-lamp-07',
@@ -655,7 +655,7 @@ test.describe('Tier 2 · F12–F16 Ontology Guards, Override Locks, Curator Cycl
   test('[F15] cyclic merge attempt (A -> B followed by B -> A) prevents cycles in mergedIntoId pointers so surviving node stays active', async ({
     api,
   }) => {
-    const pid = CASE_04_EXPECTED.projectId;
+    const { activeProjectId: pid } = await api.seedCase04();
 
     await api.streamSidekick(pid, {
       prompt: 'Merge node-east-alley into node-south-street',
@@ -705,7 +705,7 @@ test.describe('Tier 2 · F12–F16 Ontology Guards, Override Locks, Curator Cycl
   test('[F15] merging directly connected nodes (node-lamp-07 into node-east-alley) eliminates self-loop edges and rewires incident edges', async ({
     api,
   }) => {
-    const pid = CASE_04_EXPECTED.projectId;
+    const { activeProjectId: pid } = await api.seedCase04();
 
     // REL-01 connects node-lamp-07 -> node-east-alley; REL-02 connects node-wo-612 -> node-lamp-07
     await api.streamSidekick(pid, {
@@ -749,7 +749,7 @@ test.describe('Tier 2 · F12–F16 Ontology Guards, Override Locks, Curator Cycl
   test('[F15] merging nodes that converge onto identical endpoints deduplicates parallel edges of the same relationTypeId', async ({
     api,
   }) => {
-    const pid = CASE_04_EXPECTED.projectId;
+    const { activeProjectId: pid } = await api.seedCase04();
 
     // Add an edge with RT-LOCATED from node-lamp-07 to node-south-street, then merge corridors
     await api.streamSidekick(pid, {
@@ -784,7 +784,7 @@ test.describe('Tier 2 · F12–F16 Ontology Guards, Override Locks, Curator Cycl
   test('[F15] referencing nonexistent node or edge IDs in graph-curator returns safe clarification without mutating existing graph', async ({
     api,
   }) => {
-    const pid = CASE_04_EXPECTED.projectId;
+    const { activeProjectId: pid } = await api.seedCase04();
 
     const delMissing = await api.streamSidekick(pid, {
       prompt: 'Delete edge REL-NONEXISTENT-999',
@@ -816,7 +816,7 @@ test.describe('Tier 2 · F12–F16 Ontology Guards, Override Locks, Curator Cycl
   test('[F15] user_graph_overrides survive round-trip lens switching (balanced -> safety -> audit -> balanced) without loss', async ({
     api,
   }) => {
-    const pid = CASE_04_EXPECTED.projectId;
+    const { activeProjectId: pid } = await api.seedCase04();
 
     await api.streamSidekick(pid, {
       prompt: 'Rename node-relay-r04 to "Cabinet R-04 (Governance Locked)"',
@@ -867,7 +867,7 @@ test.describe('Tier 2 · F12–F16 Ontology Guards, Override Locks, Curator Cycl
     api,
     mockLlm,
   }) => {
-    const pid = CASE_04_EXPECTED.projectId;
+    const { activeProjectId: pid } = await api.seedCase04();
     mockLlm.setMode({ injectHallucinatedCitations: true });
 
     const sse = await api.streamSidekick(pid, {
@@ -919,7 +919,7 @@ test.describe('Tier 2 · F12–F16 Ontology Guards, Override Locks, Curator Cycl
     api,
     mockLlm,
   }) => {
-    const pid = CASE_04_EXPECTED.projectId;
+    const { activeProjectId: pid } = await api.seedCase04();
     const v1 = (await api.getWorkspace(pid)).workspace.generatedArtifact!;
     expect(v1.id).toBe('ART-CASE04-V1');
 
@@ -980,7 +980,7 @@ test.describe('Tier 2 · F12–F16 Ontology Guards, Override Locks, Curator Cycl
   test('[F16] out-of-bounds targetSectionIndex during section rewrite is handled safely without 500 TypeError or undefined sections', async ({
     api,
   }) => {
-    const pid = CASE_04_EXPECTED.projectId;
+    const { activeProjectId: pid } = await api.seedCase04();
     const sse = await api.streamSidekick(pid, {
       prompt: 'Rewrite section 99 to emphasize dusk relay diagnostics',
       stage: 'studio',
@@ -1005,6 +1005,7 @@ test.describe('Tier 2 · F12–F16 Ontology Guards, Override Locks, Curator Cycl
   test('[F16] GET /api/projects/:id/artifacts/:artifactId/markdown returns HTTP 404 for unknown or cross-project artifactId', async ({
     api,
   }) => {
+    await api.seedCase04();
     const missingArt = await api.requestJson(
       'GET',
       `/api/projects/${CASE_04_EXPECTED.projectId}/artifacts/ART-UNKNOWN-999/markdown`,
@@ -1022,7 +1023,7 @@ test.describe('Tier 2 · F12–F16 Ontology Guards, Override Locks, Curator Cycl
   test('[F16] synthesize_artifact with nonexistent parentArtifactId handles broken lineage cleanly without foreign-key 500 crash', async ({
     api,
   }) => {
-    const pid = CASE_04_EXPECTED.projectId;
+    const { activeProjectId: pid } = await api.seedCase04();
     const sse = await api.streamSidekick(pid, {
       prompt: 'Draft design brief from missing parent artifact',
       stage: 'studio',

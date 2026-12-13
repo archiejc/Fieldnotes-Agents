@@ -407,23 +407,24 @@ AS $$
 DECLARE
   v_result JSON;
 BEGIN
+  -- Aggregate composite rows directly, avoiding an intermediate JSON value per row.
   SELECT json_build_object(
-    'project', row_to_json(p),
-    'sources', COALESCE((SELECT json_agg(row_to_json(s)) FROM (SELECT id, title, filename, modality, mime_type, blob_key, has_blob, media_url, image_url, included, meta, summary, date_recorded, duration_sec, waveform_json, ingest_status FROM sources WHERE project_id = p.id AND is_staged_preset = FALSE ORDER BY sort_order ASC, created_at ASC, id ASC) s), '[]'::json),
-    'anchors', COALESCE((SELECT json_agg(row_to_json(sa)) FROM (SELECT id, source_id, anchor_kind, page_no, locator, start_sec, end_sec, bbox_json, speaker, raw_text, structured_payload_json, sort_order FROM source_anchors WHERE project_id = p.id ORDER BY sort_order ASC, id ASC) sa), '[]'::json),
-    'themes', COALESCE((SELECT json_agg(row_to_json(pt)) FROM (SELECT id, slug, label, takeaway, description, origin FROM project_themes WHERE project_id = p.id ORDER BY sort_order ASC, id ASC) pt), '[]'::json),
-    'slices', COALESCE((SELECT json_agg(row_to_json(ds)) FROM (SELECT id, source_id, anchor_id, method, locator, headline, summary, fields_json, signals, theme_ids, epistemic_boundary, raw_quote, highlight_span, audio_range_json, video_range_json, region_id, keyframe_id, focused FROM data_slices WHERE project_id = p.id AND is_staged_preset = FALSE ORDER BY sort_order ASC, created_at ASC, id ASC) ds), '[]'::json),
-    'entityTypes', COALESCE((SELECT json_agg(row_to_json(et)) FROM (SELECT id, name, color, description, examples, origin FROM ontology_entity_types WHERE project_id = p.id ORDER BY sort_order ASC, id ASC) et), '[]'::json),
-    'relationTypes', COALESCE((SELECT json_agg(row_to_json(rt)) FROM (SELECT id, name, label, from_type_id, to_type_id, description, is_symmetric, origin FROM ontology_relation_types WHERE project_id = p.id ORDER BY sort_order ASC, id ASC) rt), '[]'::json),
-    'lenses', COALESCE((SELECT json_agg(row_to_json(ol)) FROM (SELECT id, slug, name, short_label, tagline, description, origin FROM ontology_lenses WHERE project_id = p.id ORDER BY sort_order ASC, id ASC) ol), '[]'::json),
-    'memberships', COALESCE((SELECT json_agg(row_to_json(ltm)) FROM (SELECT id, lens_id, member_kind, entity_type_id, relation_type_id, override_name, override_label, override_description, override_examples, sort_order FROM lens_type_memberships WHERE project_id = p.id ORDER BY sort_order ASC, id ASC) ltm), '[]'::json),
-    'nodes', COALESCE((SELECT json_agg(row_to_json(cn)) FROM (SELECT id, canonical_name, aliases, primary_type_id, description, layout_x, layout_y, merged_into_id FROM canonical_nodes WHERE project_id = p.id ORDER BY created_at ASC, id ASC) cn), '[]'::json),
-    'mentions', COALESCE((SELECT json_agg(row_to_json(em)) FROM (SELECT id, canonical_node_id, canonical_name, entity_type_id, source_id, slice_id, anchor_id, segment_id, region_id, locator, excerpt, confidence, rationale, status FROM entity_mentions WHERE project_id = p.id AND is_staged_preset = FALSE ORDER BY created_at ASC, id ASC) em), '[]'::json),
-    'triples', COALESCE((SELECT json_agg(row_to_json(rel)) FROM (SELECT id, relation_type_id, from_node_id, to_node_id, edge_nature, status, trust_tier, evidence_note, judgment_reason, confidence, source_ids FROM relation_triples WHERE project_id = p.id AND is_staged_preset = FALSE AND active = TRUE ORDER BY created_at ASC, id ASC) rel), '[]'::json),
-    'tripleSlices', COALESCE((SELECT json_agg(row_to_json(ts)) FROM (SELECT id, triple_id, slice_id, source_id, sort_order FROM triple_slices WHERE project_id = p.id ORDER BY sort_order ASC, id ASC) ts), '[]'::json),
-    'overrides', COALESCE((SELECT json_agg(row_to_json(ugo)) FROM (SELECT id, override_kind, target_node_id, merged_into_node_id, target_edge_id, from_node_id, relation_type_id, to_node_id, payload_json, reason, active FROM user_graph_overrides WHERE project_id = p.id AND active = TRUE ORDER BY created_at ASC, id ASC) ugo), '[]'::json),
-    'artifacts', COALESCE((SELECT json_agg(row_to_json(a)) FROM (SELECT id, kind, version_no, parent_artifact_id, custom_prompt, title, subtitle, generated_at_version, grounded_node_count, grounded_edge_count, sections_json, evidence_gaps_json, markdown_content, created_at FROM artifacts WHERE project_id = p.id ORDER BY created_at DESC, version_no DESC, id DESC) a), '[]'::json),
-    'messages', COALESCE((SELECT json_agg(row_to_json(am)) FROM (SELECT id, role, timestamp, stage, text, actions_json, page_update_json, artifact_id, artifact_snapshot_json, artifact_markdown, model_setup_card FROM agent_messages WHERE project_id = p.id ORDER BY sort_order ASC, created_at ASC, id ASC) am), '[]'::json)
+    'project', p,
+    'sources', COALESCE((SELECT json_agg(s) FROM (SELECT id, title, filename, modality, mime_type, blob_key, has_blob, media_url, image_url, included, meta, summary, date_recorded, duration_sec, waveform_json, ingest_status FROM sources WHERE project_id = p.id AND is_staged_preset = FALSE ORDER BY sort_order ASC, created_at ASC, id ASC) s), '[]'::json),
+    'anchors', COALESCE((SELECT json_agg(sa) FROM (SELECT id, source_id, anchor_kind, page_no, locator, start_sec, end_sec, bbox_json, speaker, raw_text, structured_payload_json, sort_order FROM source_anchors WHERE project_id = p.id ORDER BY sort_order ASC, id ASC) sa), '[]'::json),
+    'themes', COALESCE((SELECT json_agg(pt) FROM (SELECT id, slug, label, takeaway, description, origin FROM project_themes WHERE project_id = p.id ORDER BY sort_order ASC, id ASC) pt), '[]'::json),
+    'slices', COALESCE((SELECT json_agg(ds) FROM (SELECT id, source_id, anchor_id, method, locator, headline, summary, fields_json, signals, theme_ids, epistemic_boundary, raw_quote, highlight_span, audio_range_json, video_range_json, region_id, keyframe_id, focused FROM data_slices WHERE project_id = p.id AND is_staged_preset = FALSE ORDER BY sort_order ASC, created_at ASC, id ASC) ds), '[]'::json),
+    'entityTypes', COALESCE((SELECT json_agg(et) FROM (SELECT id, name, color, description, examples, origin FROM ontology_entity_types WHERE project_id = p.id ORDER BY sort_order ASC, id ASC) et), '[]'::json),
+    'relationTypes', COALESCE((SELECT json_agg(rt) FROM (SELECT id, name, label, from_type_id, to_type_id, description, is_symmetric, origin FROM ontology_relation_types WHERE project_id = p.id ORDER BY sort_order ASC, id ASC) rt), '[]'::json),
+    'lenses', COALESCE((SELECT json_agg(ol) FROM (SELECT id, slug, name, short_label, tagline, description, origin FROM ontology_lenses WHERE project_id = p.id ORDER BY sort_order ASC, id ASC) ol), '[]'::json),
+    'memberships', COALESCE((SELECT json_agg(ltm) FROM (SELECT id, lens_id, member_kind, entity_type_id, relation_type_id, override_name, override_label, override_description, override_examples, sort_order FROM lens_type_memberships WHERE project_id = p.id ORDER BY sort_order ASC, id ASC) ltm), '[]'::json),
+    'nodes', COALESCE((SELECT json_agg(cn) FROM (SELECT id, canonical_name, aliases, primary_type_id, description, layout_x, layout_y, merged_into_id FROM canonical_nodes WHERE project_id = p.id ORDER BY created_at ASC, id ASC) cn), '[]'::json),
+    'mentions', COALESCE((SELECT json_agg(em) FROM (SELECT id, canonical_node_id, canonical_name, entity_type_id, source_id, slice_id, anchor_id, segment_id, region_id, locator, excerpt, confidence, rationale, status FROM entity_mentions WHERE project_id = p.id AND is_staged_preset = FALSE ORDER BY created_at ASC, id ASC) em), '[]'::json),
+    'triples', COALESCE((SELECT json_agg(rel) FROM (SELECT id, relation_type_id, from_node_id, to_node_id, edge_nature, status, trust_tier, evidence_note, judgment_reason, confidence, source_ids FROM relation_triples WHERE project_id = p.id AND is_staged_preset = FALSE AND active = TRUE ORDER BY created_at ASC, id ASC) rel), '[]'::json),
+    'tripleSlices', COALESCE((SELECT json_agg(ts) FROM (SELECT id, triple_id, slice_id, source_id, sort_order FROM triple_slices WHERE project_id = p.id ORDER BY sort_order ASC, id ASC) ts), '[]'::json),
+    'overrides', COALESCE((SELECT json_agg(ugo) FROM (SELECT id, override_kind, target_node_id, merged_into_node_id, target_edge_id, from_node_id, relation_type_id, to_node_id, payload_json, reason, active FROM user_graph_overrides WHERE project_id = p.id AND active = TRUE ORDER BY created_at ASC, id ASC) ugo), '[]'::json),
+    'artifacts', COALESCE((SELECT json_agg(a) FROM (SELECT id, kind, version_no, parent_artifact_id, custom_prompt, title, subtitle, generated_at_version, grounded_node_count, grounded_edge_count, sections_json, evidence_gaps_json, markdown_content, created_at FROM artifacts WHERE project_id = p.id ORDER BY created_at DESC, version_no DESC, id DESC) a), '[]'::json),
+    'messages', COALESCE((SELECT json_agg(am) FROM (SELECT id, role, timestamp, stage, text, actions_json, page_update_json, artifact_id, artifact_snapshot_json, artifact_markdown, model_setup_card FROM agent_messages WHERE project_id = p.id ORDER BY sort_order ASC, created_at ASC, id ASC) am), '[]'::json)
   ) INTO v_result
   FROM projects p
   WHERE p.id = p_project_id;
@@ -432,7 +433,7 @@ BEGIN
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION fn_switch_project_lens(p_project_id TEXT, p_lens_id TEXT)
+CREATE OR REPLACE FUNCTION fn_switch_project_lens(p_project_id TEXT, p_lens_id TEXT, p_target_stage TEXT)
 RETURNS JSON
 LANGUAGE plpgsql
 SET plan_cache_mode = force_generic_plan
@@ -449,6 +450,7 @@ BEGIN
   UPDATE projects p
   SET
     active_lens_id = l.slug,
+    active_stage = COALESCE(p_target_stage, p.active_stage),
     ontology_cold_start = FALSE,
     schema_version = p.schema_version + 1,
     ui_state_json = jsonb_set(
@@ -474,5 +476,13 @@ BEGIN
   -- Use the same cached snapshot plan as workspace reads and Sidekick.
   RETURN fn_hydrate_project_snapshot(p_project_id);
 END;
+$$;
+
+-- Existing callers that only project a lens keep their current stage.
+CREATE OR REPLACE FUNCTION fn_switch_project_lens(p_project_id TEXT, p_lens_id TEXT)
+RETURNS JSON
+LANGUAGE SQL
+AS $$
+  SELECT fn_switch_project_lens(p_project_id, p_lens_id, NULL::text);
 $$;
 `;

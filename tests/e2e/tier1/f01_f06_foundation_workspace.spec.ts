@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,6 +10,7 @@ import {
   createPngFixture,
   createWavFixture,
   expect,
+  openWorkbench,
   test,
 } from '../helpers/fixtures';
 import { REPO_ROOT } from '../helpers/serverHarness';
@@ -48,35 +50,33 @@ test.describe('Tier 1 Happy-Path — F01 to F06 Foundation, Storage, Schema & Wo
     }
   });
 
-  test('[F01] serves SPA index.html and Apple Liquid Glass stylesheet tokens (.lg-header, .lg-card, .lg-dock) over HTTP', async ({
+  test('[F01] serves the SPA and applies the workbench header, paper and Sidekick styles over HTTP', async ({
     appServer,
     api,
     page,
   }) => {
+    await api.seedCase04();
     const htmlRes = await api.fetchStaticAsset('/');
     expect(htmlRes.status).toBe(200);
     expect((htmlRes.contentType ?? '').toLowerCase()).toContain('text/html');
     const htmlText = htmlRes.body.toString('utf-8');
     expect(htmlText).toContain('id="root"');
 
-    await page.goto(appServer.origin);
-    const header = page.locator('header.lg-header').first();
-    const card = page.locator('.lg-card').first();
-    const dock = page.locator('.lg-dock').first();
+    await openWorkbench(page, appServer.origin);
+    const header = page.locator('header.lg-header');
+    const card = page.getByTestId('data-curation-tab');
+    const dock = page.getByTestId('sidekick-right-dock').locator('.lg-dock');
 
     await expect(header).toBeVisible();
     await expect(card).toBeVisible();
     await expect(dock).toBeVisible();
 
-    const computedTokens = await header.evaluate((el) => {
-      const style = window.getComputedStyle(el);
-      return {
-        position: style.position,
-        backdropFilter: style.backdropFilter || style.getPropertyValue('-webkit-backdrop-filter'),
-      };
-    });
-    expect(computedTokens.position).toBe('sticky');
-    expect(computedTokens.backdropFilter.length).toBeGreaterThan(0);
+    await expect(header).toHaveCSS('position', 'sticky');
+    await expect(header).toHaveCSS('backdrop-filter', 'none');
+    await expect(header).toHaveCSS('border-bottom-color', 'rgb(232, 234, 238)');
+    await expect(card).toHaveClass(/\bfn-paper-card\b/);
+    await expect(card).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(dock).toHaveCSS('background-color', 'rgb(250, 250, 251)');
   });
 
   test('[F01] enforces DISABLE_HMR=true stability without spurious full-page reload churn during API writes', async ({
@@ -84,8 +84,9 @@ test.describe('Tier 1 Happy-Path — F01 to F06 Foundation, Storage, Schema & Wo
     api,
     page,
   }) => {
-    await page.goto(appServer.origin);
-    await expect(page.getByRole('heading', { level: 1, name: 'Curate' })).toBeVisible();
+    await api.seedCase04();
+    await openWorkbench(page, appServer.origin);
+    await expect(page.getByRole('tab', { name: /Data Curation/, selected: true })).toBeVisible();
 
     let mainFrameNavigations = 0;
     const onFrameNavigated = (frame: { parentFrame(): unknown }): void => {
@@ -172,10 +173,14 @@ test.describe('Tier 1 Happy-Path — F01 to F06 Foundation, Storage, Schema & Wo
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    await page.goto(prodSrv.origin);
+    await prodSrv.api.seedCase04();
+    await openWorkbench(page, prodSrv.origin);
     await expect(page.locator('header.lg-header')).toContainText('FieldNotes');
-    await expect(page.getByRole('heading', { level: 1, name: 'Curate' })).toBeVisible();
-    await expect(page.getByTestId('data-curation-tab')).toContainText(/11\s*slices/i);
+    const stages = page.getByRole('tablist', { name: 'Investigation stages' });
+    await expect(stages.getByRole('tab')).toHaveCount(4);
+    await expect(stages.getByRole('tab', { name: /Data Curation/, selected: true })).toBeVisible();
+    await expect(page.getByTestId('sources-card-footer')).toContainText('11 research excerpts');
+    await expect(page.getByTestId(/^slice-drill-row-/)).toHaveCount(CASE_04_EXPECTED.counts.slices);
     expect(pageErrors).toEqual([]);
   });
 
@@ -183,14 +188,14 @@ test.describe('Tier 1 Happy-Path — F01 to F06 Foundation, Storage, Schema & Wo
   // F02: Isomorphic PGlite+pgvector / Postgres Engine (6 tests)
   // ==========================================================================
 
-  test('[F02] GET /api/health reports ok: true, storageMode: pglite, blobMode: local, and activeProjectId on fresh boot', async ({
+  test('[F02] GET /api/health reports local PGlite storage and no active project on fresh boot', async ({
     api,
   }) => {
     const health = await api.getHealth();
     expect(health.ok).toBe(true);
     expect(health.storageMode).toBe('pglite');
     expect(health.blobMode).toBe('local');
-    expect(health.activeProjectId).toBe(CASE_04_EXPECTED.projectId);
+    expect(health.activeProjectId).toBeNull();
     expect(health.modelConfigured).toBe(true);
   });
 
@@ -256,8 +261,11 @@ test.describe('Tier 1 Happy-Path — F01 to F06 Foundation, Storage, Schema & Wo
     expect(health.storageMode).toBe('pglite');
     expect(health.blobMode).toBe('local');
 
+    expect(health.activeProjectId).toBeNull();
+    await memSrv.api.seedCase04();
     const boot = await memSrv.api.getBootstrap();
     expect(boot.activeProjectId).toBe(CASE_04_EXPECTED.projectId);
+    assert.ok(boot.workspace);
     expect(boot.workspace.sources).toHaveLength(CASE_04_EXPECTED.counts.sources);
     expect(boot.workspace.slices).toHaveLength(CASE_04_EXPECTED.counts.slices);
 
@@ -281,6 +289,7 @@ test.describe('Tier 1 Happy-Path — F01 to F06 Foundation, Storage, Schema & Wo
     expect(health.ok).toBe(true);
     expect(health.storageMode).toBe('pglite');
 
+    await memNamedSrv.api.seedCase04();
     const { workspace } = await memNamedSrv.api.getWorkspace(CASE_04_EXPECTED.projectId);
     expect(workspace.canonicalNodes).toHaveLength(CASE_04_EXPECTED.counts.nodes);
     expect(workspace.relations).toHaveLength(CASE_04_EXPECTED.counts.edges);
@@ -289,6 +298,7 @@ test.describe('Tier 1 Happy-Path — F01 to F06 Foundation, Storage, Schema & Wo
   test('[F02] sustains 15 concurrent read queries across health, bootstrap, projects, workspace, and export without PGlite contention', async ({
     api,
   }) => {
+    await api.seedCase04();
     const [
       h1,
       h2,
@@ -328,7 +338,7 @@ test.describe('Tier 1 Happy-Path — F01 to F06 Foundation, Storage, Schema & Wo
       expect(h.storageMode).toBe('pglite');
     }
     for (const b of [b1, b2, b3]) {
-      expect(b.workspace.slices).toHaveLength(CASE_04_EXPECTED.counts.slices);
+      expect(b.workspace?.slices).toHaveLength(CASE_04_EXPECTED.counts.slices);
     }
     for (const p of [p1, p2, p3]) {
       expect(p.projects).toHaveLength(1);
@@ -382,6 +392,7 @@ test.describe('Tier 1 Happy-Path — F01 to F06 Foundation, Storage, Schema & Wo
   test('[F03] exportProject bundle verifies core project, themes, sources, slices, artifacts, and agentMessages relational tables', async ({
     api,
   }) => {
+    await api.seedCase04();
     const bundle = await api.exportProject(CASE_04_EXPECTED.projectId);
     expect(bundle.formatVersion).toBe('fieldnotes-project-export-v1');
     expect(bundle.version).toBe('1.0');
@@ -394,6 +405,7 @@ test.describe('Tier 1 Happy-Path — F01 to F06 Foundation, Storage, Schema & Wo
     for (const expectedTheme of CASE_04_EXPECTED.themes) {
       const match = bundle.themes.find((t) => t.slug === expectedTheme.slug);
       expect(match).toBeDefined();
+      expect(match?.id).toBe(expectedTheme.id);
       expect(match?.label).toBe(expectedTheme.label);
       expect(match?.takeaway).toBe(expectedTheme.takeaway);
     }
@@ -410,6 +422,7 @@ test.describe('Tier 1 Happy-Path — F01 to F06 Foundation, Storage, Schema & Wo
   test('[F03] sourceAnchors table persists PP-Structure-ready anchorKind, pageNo, startSec/endSec, normalized bbox, speaker, and structuredPayload', async ({
     api,
   }) => {
+    await api.seedCase04();
     // 1. Verify seeded Case #04 anchor kinds + preset table anchor
     await api.addPresetSource(CASE_04_EXPECTED.projectId, {
       presetId: 'PRESET-PDF-SENSOR',
@@ -454,6 +467,7 @@ test.describe('Tier 1 Happy-Path — F01 to F06 Foundation, Storage, Schema & Wo
   test('[F03] ontologyPool and lensTypeMemberships tables persist shared entity/relation pools with per-lens overrides', async ({
     api,
   }) => {
+    await api.seedCase04();
     const bundle = await api.exportProject(CASE_04_EXPECTED.projectId);
     expect(bundle.ontologyPool.entityTypes).toHaveLength(
       CASE_04_EXPECTED.lenses.balanced.entityCount,
@@ -470,14 +484,15 @@ test.describe('Tier 1 Happy-Path — F01 to F06 Foundation, Storage, Schema & Wo
     const relationOverrides = bundle.ontologyPool.memberships.filter(
       (m) => m.memberKind === 'relation' && (m.overrideName !== null || m.overrideLabel !== null),
     );
-    expect(entityOverrides.some((m) => m.overrideName === 'PedestrianGroup')).toBe(true);
-    expect(entityOverrides.some((m) => m.overrideName === 'GridComponent')).toBe(true);
+    expect(entityOverrides.some((m) => m.overrideName === '夜间行人')).toBe(true);
+    expect(entityOverrides.some((m) => m.overrideName === '配电与灯具资产')).toBe(true);
     expect(relationOverrides.length).toBeGreaterThan(0);
   });
 
   test('[F03] knowledgeGraph tables persist canonicalNodes (layoutX/Y, aliases, mergedIntoId), mentions, relations (edgeNature), tripleSlices, and overrides', async ({
     api,
   }) => {
+    await api.seedCase04();
     const bundle = await api.exportProject(CASE_04_EXPECTED.projectId);
     const kg = bundle.knowledgeGraph;
 
@@ -533,6 +548,7 @@ test.describe('Tier 1 Happy-Path — F01 to F06 Foundation, Storage, Schema & Wo
   test('[F03] artifacts and agentMessages tables persist versioned lineage (parentArtifactId, versionNo) and conversational telemetry', async ({
     api,
   }) => {
+    await api.seedCase04();
     const v1Run = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: 'Synthesize a design brief for East Alley luminaire repairs',
       stage: 'studio',
@@ -734,15 +750,26 @@ test.describe('Tier 1 Happy-Path — F01 to F06 Foundation, Storage, Schema & Wo
   });
 
   // ==========================================================================
-  // F05: Multi-Project Lifecycle & Case #04 Auto-Seeder (6 tests)
+  // F05: Multi-Project Lifecycle & On-Demand Case #04 (6 tests)
   // ==========================================================================
 
-  test('[F05] Case #04 auto-seeds all 5 initial sources, 11 slices, 3 themes, 3 lenses, 7 nodes, 14 mentions, and 6 edges on fresh boot', async ({
+  test('[F05] POST /api/projects/seed-case04 activates the sample without duplicating its data', async ({
     api,
   }) => {
+    const first = await api.seedCase04();
+    expect(first.seeded).toBe(true);
+    expect(first.project.id).toBe(CASE_04_EXPECTED.projectId);
+    expect(first.activeProjectId).toBe(first.project.id);
+    expect(first.workspace.projectId).toBe(first.project.id);
+    const repeat = await api.seedCase04();
+    expect(repeat.seeded).toBe(false);
+    expect(repeat.activeProjectId).toBe(first.project.id);
+
     const boot = await api.getBootstrap();
+    expect(boot.projects).toHaveLength(1);
     expect(boot.activeProjectId).toBe(CASE_04_EXPECTED.projectId);
     const ws = boot.workspace;
+    assert.ok(ws);
 
     expect(ws.projectId).toBe(CASE_04_EXPECTED.projectId);
     expect(ws.isCase04Seed).toBe(true);
@@ -758,8 +785,9 @@ test.describe('Tier 1 Happy-Path — F01 to F06 Foundation, Storage, Schema & Wo
     expect(ws.projectThemes).toHaveLength(CASE_04_EXPECTED.counts.themes);
     expect(ws.lenses).toHaveLength(CASE_04_EXPECTED.counts.lenses);
     expect(ws.canonicalNodes).toHaveLength(CASE_04_EXPECTED.counts.nodes);
-    for (const n of ws.canonicalNodes!) {
-      expect({ x: n.layoutX, y: n.layoutY }).toEqual(CASE_04_EXPECTED.fixedCoords[n.id]);
+    for (const expected of CASE_04_EXPECTED.nodes) {
+      const node = ws.canonicalNodes?.find((n) => n.id === expected.id);
+      expect(node).toMatchObject(expected);
     }
 
     expect(ws.mentions).toHaveLength(CASE_04_EXPECTED.counts.mentions);
@@ -805,6 +833,7 @@ test.describe('Tier 1 Happy-Path — F01 to F06 Foundation, Storage, Schema & Wo
   test('[F05] POST /api/projects/:projectId/activate switches active workspace cleanly without cross-project data leakage', async ({
     api,
   }) => {
+    await api.seedCase04();
     const second = await api.createProject({ title: 'Transit Depot Acoustic Audit' });
     await api.addNoteSource(second.project.id, {
       title: 'Platform #3 Dispatch Note',
@@ -832,6 +861,7 @@ test.describe('Tier 1 Happy-Path — F01 to F06 Foundation, Storage, Schema & Wo
     api,
     mockLlm,
   }) => {
+    await api.seedCase04();
     mockLlm.clearRequests();
 
     // 1. Switch to 'safety' lens
@@ -841,8 +871,8 @@ test.describe('Tier 1 Happy-Path — F01 to F06 Foundation, Storage, Schema & Wo
     expect(safetyRes.workspace.entityTypes).toHaveLength(
       CASE_04_EXPECTED.lenses.safety.entityCount,
     );
-    expect(safetyRes.workspace.entityTypes.map((e) => e.name)).toContain('PedestrianGroup');
-    expect(safetyRes.workspace.entityTypes.map((e) => e.name)).toContain('SafetyHazard');
+    expect(safetyRes.workspace.entityTypes.map((e) => e.name)).toContain('夜间行人');
+    expect(safetyRes.workspace.entityTypes.map((e) => e.name)).toContain('照明安全隐患');
     expect(safetyRes.workspace.relationTypes).toHaveLength(
       CASE_04_EXPECTED.lenses.safety.relationCount,
     );
@@ -860,8 +890,11 @@ test.describe('Tier 1 Happy-Path — F01 to F06 Foundation, Storage, Schema & Wo
     expect(auditRes.workspace.entityTypes).toHaveLength(
       CASE_04_EXPECTED.lenses.audit.entityCount,
     );
-    expect(auditRes.workspace.entityTypes.map((e) => e.name)).toContain('GridComponent');
-    expect(auditRes.workspace.entityTypes.map((e) => e.name)).toContain('AuditTicket');
+    expect(auditRes.workspace.entityTypes.map((e) => e.name)).toContain('配电与灯具资产');
+    expect(auditRes.workspace.entityTypes.map((e) => e.name)).toContain('运维工单台账');
+    expect(auditRes.workspace.relationTypes).toHaveLength(
+      CASE_04_EXPECTED.lenses.audit.relationCount,
+    );
     const auditEntityIds = new Set(auditRes.workspace.entityTypes.map((e) => e.id));
     const auditNodes = (auditRes.workspace.canonicalNodes ?? []).filter((n) =>
       auditEntityIds.has(n.primaryTypeId),
@@ -886,6 +919,7 @@ test.describe('Tier 1 Happy-Path — F01 to F06 Foundation, Storage, Schema & Wo
   test('[F05] DELETE /api/projects/:projectId removes target project and transitions activeProjectId cleanly to remaining Case #04 workspace', async ({
     api,
   }) => {
+    await api.seedCase04();
     const temp = await api.createProject({ title: 'Ephemeral Scratch Study' });
     const beforeList = await api.listProjects();
     expect(beforeList.activeProjectId).toBe(temp.project.id);
@@ -894,7 +928,7 @@ test.describe('Tier 1 Happy-Path — F01 to F06 Foundation, Storage, Schema & Wo
     const del = await api.deleteProject(temp.project.id);
     expect(del.ok).toBe(true);
     expect(del.activeProjectId).toBe(CASE_04_EXPECTED.projectId);
-    expect(del.workspace.projectId).toBe(CASE_04_EXPECTED.projectId);
+    expect(del.workspace?.projectId).toBe(CASE_04_EXPECTED.projectId);
 
     const afterList = await api.listProjects();
     expect(afterList.projects.some((p) => p.id === temp.project.id)).toBe(false);
@@ -904,6 +938,7 @@ test.describe('Tier 1 Happy-Path — F01 to F06 Foundation, Storage, Schema & Wo
   test('[F05] GET /api/projects/:projectId/export produces a complete, self-consistent portable JSON backup bundle', async ({
     api,
   }) => {
+    await api.seedCase04();
     const bundle = await api.exportProject(CASE_04_EXPECTED.projectId);
     expect(Number.isNaN(Date.parse(bundle.exportedAt))).toBe(false);
     expect(Number.isNaN(Date.parse(bundle.project.createdAt))).toBe(false);
@@ -929,12 +964,14 @@ test.describe('Tier 1 Happy-Path — F01 to F06 Foundation, Storage, Schema & Wo
   test('[F06] GET /api/bootstrap delivers backward-compatible StudioState alongside extended multi-project and modelStatus fields', async ({
     api,
   }) => {
+    await api.seedCase04();
     const boot = await api.getBootstrap();
-    expect(boot.projects.length).toBeGreaterThanOrEqual(1);
+    expect(boot.projects).toHaveLength(1);
     expect(boot.activeProjectId).toBe(CASE_04_EXPECTED.projectId);
     expect(boot.modelStatus.configured).toBe(true);
 
     const ws = boot.workspace;
+    assert.ok(ws);
     // Baseline StudioState fields
     expect(ws.stage).toBe('sources');
     expect(ws.sourcesSubPage).toBe('curation');
@@ -955,6 +992,7 @@ test.describe('Tier 1 Happy-Path — F01 to F06 Foundation, Storage, Schema & Wo
   test('[F06] supports 5-kind DeliverableKind ("timeline") while mapping LegacyArtifactKind activeArtifactKind to "custom"', async ({
     api,
   }) => {
+    await api.seedCase04();
     const sse = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: 'Synthesize a chronological timeline of June 12 closure vs June 16-18 blackout',
       stage: 'studio',
@@ -1021,6 +1059,7 @@ test.describe('Tier 1 Happy-Path — F01 to F06 Foundation, Storage, Schema & Wo
   test('[F06] ProjectExportBundle exposes identical workspace and workspaceSnapshot keys matching GET /workspace', async ({
     api,
   }) => {
+    await api.seedCase04();
     const [{ workspace }, bundle] = await Promise.all([
       api.getWorkspace(CASE_04_EXPECTED.projectId),
       api.exportProject(CASE_04_EXPECTED.projectId),
@@ -1042,6 +1081,7 @@ test.describe('Tier 1 Happy-Path — F01 to F06 Foundation, Storage, Schema & Wo
   test('[F06] seeded and note sources omit optional blob fields while uploaded binary sources hydrate hasBlob, mediaUrl, mimeType, and blobKey', async ({
     api,
   }) => {
+    await api.seedCase04();
     const { workspace: seedWs } = await api.getWorkspace(CASE_04_EXPECTED.projectId);
     const seedSrc = seedWs.sources[0];
     expect(Boolean(seedSrc.hasBlob)).toBe(false);
@@ -1069,6 +1109,7 @@ test.describe('Tier 1 Happy-Path — F01 to F06 Foundation, Storage, Schema & Wo
   test('[F06] includeSuggestedInGraph projects all 7 Case #04 nodes and 6 edges vs 6 verified-only nodes and 4 observed edges', async ({
     api,
   }) => {
+    await api.seedCase04();
     const { workspace } = await api.getWorkspace(CASE_04_EXPECTED.projectId);
     expect(workspace.includeSuggestedInGraph).toBe(true);
 

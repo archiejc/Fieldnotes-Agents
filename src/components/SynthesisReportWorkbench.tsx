@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -21,9 +21,9 @@ import {
 } from '../domain/data';
 import {
   extractSliceCitationIds,
-  getAvailableArtifactVersions,
   getReportVersionKey,
   parseReportOutline,
+  resolveReportSelection,
   stripLeadingSectionNumber,
 } from '../domain/reportHelpers';
 import {
@@ -49,6 +49,8 @@ export interface SynthesisReportWorkbenchProps {
   projectId?: string;
   artifact: GeneratedArtifact | null;
   artifactHistory?: GeneratedArtifact[];
+  selection?: ReturnType<typeof resolveReportSelection>;
+  onSelectVersion?: (key: string | null) => void;
   graph: DerivedKnowledgeGraph;
   slices: DataSlice[];
   sources: ProjectSource[];
@@ -95,6 +97,8 @@ export function SynthesisReportWorkbench({
   projectId,
   artifact,
   artifactHistory = [],
+  selection,
+  onSelectVersion,
   graph,
   slices,
   sources,
@@ -111,13 +115,12 @@ export function SynthesisReportWorkbench({
   const { locale } = useLocale();
   const isEn = locale === 'en';
 
-  const versions = useMemo(
-    () => getAvailableArtifactVersions(artifact, artifactHistory),
-    [artifact, artifactHistory],
-  );
-
   const [selectedVersionKey, setSelectedVersionKey] = useState<string | null>(
     null,
+  );
+  const { versions, activeArtifact, activeVersionKey, latestIndex, versionNo } = useMemo(
+    () => selection ?? resolveReportSelection(artifact, artifactHistory, selectedVersionKey),
+    [selection, artifact, artifactHistory, selectedVersionKey],
   );
   const [activeSectionId, setActiveSectionId] = useState<string | null>(null);
   const [graphPreviewOpen, setGraphPreviewOpen] = useState<boolean>(
@@ -127,52 +130,12 @@ export function SynthesisReportWorkbench({
     null,
   );
   const [copied, setCopied] = useState(false);
-  const prevLatestKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (defaultGraphPreviewOpen) {
       setGraphPreviewOpen(true);
     }
   }, [defaultGraphPreviewOpen]);
-
-  useEffect(() => {
-    if (versions.length === 0) {
-      setSelectedVersionKey(null);
-      prevLatestKeyRef.current = null;
-      return;
-    }
-    const latest = versions[versions.length - 1]!;
-    const latestKey = getReportVersionKey(latest, versions.length - 1);
-    const prevLatestKey = prevLatestKeyRef.current;
-    prevLatestKeyRef.current = latestKey;
-
-    setSelectedVersionKey((prev) => {
-      if (!prev) return latestKey;
-      const stillExists = versions.some(
-        (v, idx) => getReportVersionKey(v, idx) === prev,
-      );
-      if (!stillExists) return latestKey;
-      if (prevLatestKey && prev === prevLatestKey && latestKey !== prevLatestKey) {
-        return latestKey;
-      }
-      return prev;
-    });
-  }, [versions]);
-
-  const activeArtifact = useMemo(() => {
-    if (versions.length === 0) return artifact;
-    if (selectedVersionKey) {
-      const found = versions.find(
-        (v, idx) => getReportVersionKey(v, idx) === selectedVersionKey,
-      );
-      if (found) return found;
-    }
-    return versions[versions.length - 1] ?? artifact;
-  }, [versions, selectedVersionKey, artifact]);
-
-  const activeVersionKey = activeArtifact
-    ? getReportVersionKey(activeArtifact, Math.max(0, versions.length - 1))
-    : 'none';
 
   const outline = useMemo(
     () => parseReportOutline(activeArtifact),
@@ -283,7 +246,7 @@ export function SynthesisReportWorkbench({
 
   const breadcrumbItems = useMemo<BreadcrumbNode[]>(() => {
     const versionLabel = activeArtifact
-      ? `v${activeArtifact.versionNo ?? 1} · ${truncateCompactLabel(activeArtifact.title, 28)}`
+      ? `v${versionNo} · ${truncateCompactLabel(activeArtifact.title, 28)}`
       : null;
 
     if (activeOutlineItem && versionLabel) {
@@ -314,7 +277,7 @@ export function SynthesisReportWorkbench({
       });
     }
     return items;
-  }, [isEn, activeArtifact, activeVersionKey, activeOutlineItem]);
+  }, [isEn, activeArtifact, activeVersionKey, activeOutlineItem, versionNo]);
 
   if (!activeArtifact) {
     return (
@@ -411,9 +374,11 @@ export function SynthesisReportWorkbench({
                   key={vKey}
                   type="button"
                   data-testid={`report-version-v${vNum}`}
+                  title={ver.title}
+                  aria-label={`v${vNum} · ${ver.title}`}
                   aria-pressed={isSelected}
                   onClick={() => {
-                    setSelectedVersionKey(vKey);
+                    (onSelectVersion ?? setSelectedVersionKey)(idx === latestIndex ? null : vKey);
                     setActiveSectionId(null);
                   }}
                   className={`h-[26px] px-2.5 rounded-[6px] border text-[11.5px] tabular-nums cursor-pointer transition-colors ${
@@ -573,7 +538,7 @@ export function SynthesisReportWorkbench({
             <header className="pb-6 border-b border-[#F0F2F5] space-y-2.5">
               <div className="flex flex-wrap items-center gap-2 text-[12px] text-[#5A606D]">
                 <span className="px-2 py-0.5 rounded-[4px] bg-[#EEF3FE] border border-[#D8E5FD] text-[#1A4BE0] font-semibold tabular-nums">
-                  v{activeArtifact.versionNo ?? 1}
+                  v{versionNo}
                 </span>
                 <span className="tabular-nums">
                   {isEn
@@ -768,8 +733,8 @@ export function SynthesisReportWorkbench({
         >
           <span className="tabular-nums">
             {isEn
-              ? `${outline.length} sections · v${activeArtifact.versionNo ?? 1}`
-              : `${outline.length} 个章节 · 第 v${activeArtifact.versionNo ?? 1} 版`}
+              ? `${outline.length} sections · v${versionNo}`
+              : `${outline.length} 个章节 · 第 v${versionNo} 版`}
           </span>
           <span className="tabular-nums">
             {isEn

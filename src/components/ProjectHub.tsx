@@ -25,12 +25,13 @@ export type HubSortMode = 'recent' | 'name';
 export interface ProjectHubProps {
   projects: ReadonlyArray<ProjectSummary>;
   activeProjectId: string | null;
+  offline?: boolean;
   modelConfigured?: boolean;
   modelStatus?: ModelOnboardingStatus | null;
   busy?: boolean;
   defaultCreateModalOpen?: boolean;
   onOpenProject: (projectId: string, stage?: StageId) => void | Promise<void>;
-  onCreateProject: (title: string, description?: string) => void | Promise<void>;
+  onCreateProject: (title: string, description?: string) => void | Promise<boolean | void>;
   onRequestDeleteProject: (projectId: string) => void;
   onExportProject: (projectId: string) => void | Promise<void>;
   onLoadSampleCase04: () => void | Promise<void>;
@@ -97,6 +98,10 @@ export function formatNaturalProjectDate(
   return isNewlyCreated ? `${month}月${day}日创建` : `${month}月${day}日更新`;
 }
 
+function isSampleProject(project: ProjectSummary): boolean {
+  return project.isCase04Seed || project.id === CASE_04_PROJECT_ID;
+}
+
 export function filterHubProjects(
   projects: ReadonlyArray<ProjectSummary>,
   query: string,
@@ -106,8 +111,9 @@ export function filterHubProjects(
   const cleanQuery = query.trim().toLowerCase();
   const filtered = projects.filter((proj) => {
     if (!cleanQuery) return true;
-    const editorialTitle = formatEditorialProjectTitle(proj.title, isEn);
-    const editorialDesc = formatEditorialProjectDescription(proj.description);
+    const isSample = isSampleProject(proj);
+    const editorialTitle = formatEditorialProjectTitle(proj.title, isEn, isSample);
+    const editorialDesc = formatEditorialProjectDescription(proj.description, isSample);
     const hay =
       `${proj.title} ${editorialTitle} ${proj.description ?? ''} ${editorialDesc} ${proj.caseDossierTitle ?? ''}`.toLowerCase();
     return hay.includes(cleanQuery);
@@ -116,8 +122,8 @@ export function filterHubProjects(
   const sorted = [...filtered];
   sorted.sort((a, b) => {
     if (sortMode === 'name') {
-      const titleA = formatEditorialProjectTitle(a.title, isEn);
-      const titleB = formatEditorialProjectTitle(b.title, isEn);
+      const titleA = formatEditorialProjectTitle(a.title, isEn, isSampleProject(a));
+      const titleB = formatEditorialProjectTitle(b.title, isEn, isSampleProject(b));
       return titleA.localeCompare(titleB, isEn ? 'en' : 'zh-Hans-CN', {
         numeric: true,
         sensitivity: 'base',
@@ -141,6 +147,7 @@ export function ProjectHub({
   projects,
   activeProjectId,
   busy = false,
+  offline = false,
   defaultCreateModalOpen = false,
   onOpenProject,
   onCreateProject,
@@ -160,6 +167,7 @@ export function ProjectHub({
     defaultCreateModalOpen,
   );
   const [newTitle, setNewTitle] = useState<string>('');
+  const [createFailed, setCreateFailed] = useState(false);
   const [newDesc, setNewDesc] = useState<string>('');
 
   const createInputRef = useRef<HTMLInputElement>(null);
@@ -187,6 +195,7 @@ export function ProjectHub({
   }, [createModalOpen, busy]);
 
   const openCreateModal = () => {
+    setCreateFailed(false);
     setCreateModalOpen(true);
   };
 
@@ -197,15 +206,19 @@ export function ProjectHub({
       newTitle.trim() ||
       (isEn ? 'Untitled Research Project' : '未命名研究项目');
     const resolvedDesc = newDesc.trim() || undefined;
-    await onCreateProject(resolvedTitle, resolvedDesc);
+    setCreateFailed(false);
+    if (await onCreateProject(resolvedTitle, resolvedDesc) === false) {
+      setCreateFailed(true);
+      return;
+    }
     setNewTitle('');
     setNewDesc('');
     setCreateModalOpen(false);
   };
 
-  const settingsTitle = isEn
-    ? 'Settings · Local service ready'
-    : '系统设置 · 本地服务已就绪';
+  const settingsTitle = offline
+    ? (isEn ? 'Settings · Offline' : '系统设置 · 离线')
+    : (isEn ? 'Settings · Local service ready' : '系统设置 · 本地服务已就绪');
 
   const metaCountLabel = isEmpty
     ? isEn
@@ -326,6 +339,7 @@ export function ProjectHub({
               <span
                 data-testid="hub-settings-status-dot"
                 className="fn-hub-dot-ready"
+                style={offline ? { backgroundColor: '#9AA1AE' } : undefined}
                 aria-hidden="true"
               />
             </button>
@@ -529,15 +543,15 @@ export function ProjectHub({
                 const isRecentlyOpened = activeProjectId
                   ? proj.id === activeProjectId
                   : Boolean(proj.isActive);
-                const isSample = Boolean(
-                  proj.isCase04Seed || proj.id === CASE_04_PROJECT_ID,
-                );
+                const isSample = isSampleProject(proj);
                 const displayTitle = formatEditorialProjectTitle(
                   proj.title,
                   isEn,
+                  isSample,
                 );
                 const displayDesc = formatEditorialProjectDescription(
                   proj.description,
+                  isSample,
                 );
                 const dateLabel = formatNaturalProjectDate(proj, isEn);
                 const hasContent =
@@ -803,6 +817,11 @@ export function ProjectHub({
               onSubmit={(e) => void handleCreateSubmit(e)}
               className="space-y-3.5"
             >
+              {createFailed && (
+                <p role="alert" className="text-sm text-[#AD2C22]">
+                  {isEn ? 'Could not create the project. Please try again.' : '未能创建项目，请重试。'}
+                </p>
+              )}
               <div className="space-y-1.5">
                 <label
                   htmlFor="hub-create-project-input"

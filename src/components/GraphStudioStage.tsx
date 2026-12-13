@@ -379,6 +379,14 @@ export function GraphStudioStage({
   const lastHandledFocusSeqRef = useRef<number | null>(focusRequest?.seq ?? null);
 
   const player = useMediaSegmentPlayer({ projectId });
+  const visibleClipId = rolodexOpen && activeFacet === 'evidence' ? expandedEvidenceId : null;
+  const playbackFailed = player.hasMediaError(player.activeSourceId);
+  useEffect(() => {
+    // The other facets stay mounted while hidden. Stop both native and sample playback.
+    if (player.activeSliceId && (player.activeSliceId !== visibleClipId || playbackFailed)) {
+      player.stop();
+    }
+  }, [visibleClipId, playbackFailed, player.activeSliceId, player.stop]);
 
   const stopPanAnimation = () => {
     if (
@@ -664,7 +672,13 @@ export function GraphStudioStage({
     return true;
   };
 
+  const hasReport = exportMarkdown.trim().length > 0;
+  const noReportHint = hasReport
+    ? undefined
+    : isEn ? 'Generate a report in Synthesis first' : '请先在综合成果中生成报告';
+
   const handleCopyMarkdown = async () => {
+    if (!hasReport) return;
     try {
       await navigator.clipboard?.writeText(exportMarkdown);
       setCopied(true);
@@ -675,6 +689,7 @@ export function GraphStudioStage({
   };
 
   const handleDownloadMarkdown = () => {
+    if (!hasReport) return;
     const slug = (exportTitle || 'fieldnotes-synthesis')
       .toLowerCase()
       .replace(/[^a-z0-9\u4e00-\u9fa5]+/gi, '-')
@@ -1063,7 +1078,10 @@ export function GraphStudioStage({
     const src = sourceMap.get(sl.sourceId);
     const mod: SourceModality = src?.modality ?? 'document';
     const isExp = expandedEvidenceId === sl.id;
-    const clipRange = sl.audioRangeSec ?? sl.videoRangeSec;
+    const showClip =
+      visibleClipId === sl.id && (mod === 'audio' || mod === 'video') &&
+      Boolean(sl.audioRangeSec ?? sl.videoRangeSec);
+    const mediaUrl = showClip ? player.getSliceMediaUrl(src) : null;
     const isPlaying = player.isSlicePlaying(sl.id);
     const spotLabel = formatSliceSpotForLocale(sl, src, locale);
 
@@ -1124,51 +1142,50 @@ export function GraphStudioStage({
                   />
                 </div>
               )}
-              {mod === 'video' && src && clipRange && (
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    aria-label={
-                      isPlaying
-                        ? isEn
-                          ? 'Pause video clip'
-                          : '暂停视频片段'
-                        : isEn
-                          ? 'Play video clip'
-                          : '播放视频片段'
-                    }
-                    onClick={() => player.toggleSlice(sl, src)}
-                    className="lg-btn-primary h-6 w-6 rounded-[4px] inline-flex items-center justify-center cursor-pointer"
-                  >
-                    {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                  </button>
-                  <span className="text-[11px] text-[#5A606D] tabular-nums">
-                    {sl.locator}
-                  </span>
-                </div>
-              )}
-              {mod === 'audio' && src && clipRange && (
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    aria-label={
-                      isPlaying
-                        ? isEn
-                          ? 'Pause audio clip'
-                          : '暂停音频片段'
-                        : isEn
-                          ? 'Play audio clip'
-                          : '播放音频片段'
-                    }
-                    onClick={() => player.toggleSlice(sl, src)}
-                    className="lg-btn-primary h-6 w-6 rounded-[4px] inline-flex items-center justify-center cursor-pointer"
-                  >
-                    {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                  </button>
-                  <span className="text-[11px] text-[#5A606D] tabular-nums">
-                    {sl.locator}
-                  </span>
-                </div>
+              {showClip && src && (
+                <>
+                  {mediaUrl && (mod === 'video' ? (
+                    <video
+                      ref={player.getMediaRefCallback(sl.id)}
+                      src={mediaUrl}
+                      preload="none"
+                      playsInline
+                      aria-label={sl.headline}
+                      className="w-full max-h-[150px] rounded-[6px] bg-[#111318] object-contain"
+                      data-testid={`evidence-video-${sl.id}`}
+                    />
+                  ) : (
+                    <audio
+                      ref={player.getMediaRefCallback(sl.id)}
+                      src={mediaUrl}
+                      preload="none"
+                      data-testid={`evidence-audio-${sl.id}`}
+                    />
+                  ))}
+                  <div className="flex items-center gap-2">
+                    {player.hasMediaError(src.id) ? (
+                      <span role="status" className="text-[11px] text-[#5A606D]">
+                        {isEn ? 'Clip unavailable' : '片段暂时无法播放'}
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label={
+                          isEn
+                            ? `${isPlaying ? 'Pause' : 'Play'} ${mod} clip`
+                            : `${isPlaying ? '暂停' : '播放'}${mod === 'audio' ? '音频' : '视频'}片段`
+                        }
+                        onClick={() => player.toggleSlice(sl, src)}
+                        className="lg-btn-primary h-6 w-6 rounded-[4px] inline-flex items-center justify-center cursor-pointer"
+                      >
+                        {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                      </button>
+                    )}
+                    <span className="text-[11px] text-[#5A606D] tabular-nums">
+                      {sl.locator}
+                    </span>
+                  </div>
+                </>
               )}
               {sl.rawQuote && (
                 <p className="text-[12.5px] text-[#111318] leading-relaxed">
@@ -1234,8 +1251,10 @@ export function GraphStudioStage({
               ? 'Copy MD'
               : '复制 MD'
         }
+        disabled={!hasReport}
+        title={noReportHint}
         onClick={() => void handleCopyMarkdown()}
-        className="h-[28px] px-2 xl:px-2.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+        className="h-[28px] px-2 xl:px-2.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 transition-colors whitespace-nowrap"
       >
         {copied ? (
           <Check className="w-3.5 h-3.5 text-[#16A34A]" aria-hidden="true" />
@@ -1269,8 +1288,10 @@ export function GraphStudioStage({
       <button
         type="button"
         aria-label={isEn ? 'Download Markdown' : '下载 Markdown'}
+        disabled={!hasReport}
+        title={noReportHint}
         onClick={handleDownloadMarkdown}
-        className="h-[28px] px-2 xl:px-2.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+        className="h-[28px] px-2 xl:px-2.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 transition-colors whitespace-nowrap"
       >
         <Download className="w-3.5 h-3.5 text-[#5A606D]" aria-hidden="true" />
         <span className="hidden xl:inline">{isEn ? 'Download' : '下载'}</span>
@@ -1402,7 +1423,7 @@ export function GraphStudioStage({
               <option value="">{isEn ? 'All Sources' : '全部资料'}</option>
               {sources.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {formatShortSourceNameForLocale(s.id, locale, s.title)}
+                  {formatShortSourceNameForLocale(s, locale)}
                 </option>
               ))}
             </select>

@@ -286,7 +286,7 @@ export function EvidenceLocker({
             >
               <ModalityVisualIcon kind={src.modality} size="xs" decorative />
               <span className="max-w-[140px] truncate">
-                {formatShortSourceNameForLocale(src.id, locale, src.title)}
+                {formatShortSourceNameForLocale(src, locale)}
               </span>
               <span
                 className={`text-[11px] tabular-nums ${

@@ -10,6 +10,7 @@ import type {
   SourceAnchorKind,
   SourceModality,
 } from '../../../src/domain/data';
+import { case04TemplateId } from '../../../src/domain/case04Ids';
 import * as schema from '../../db/schema';
 import {
   ProjectNotFoundError,
@@ -457,7 +458,8 @@ function maxNumericIdSuffix(ids: Iterable<string>, prefix: string): number {
   let max = 0;
   const re = new RegExp(`^${prefix}(\\d+)$`);
   for (const id of ids) {
-    const m = re.exec(id);
+    // Uploads inside a namespaced sample must not reuse its template numbers.
+    const m = re.exec(case04TemplateId(id));
     if (m) {
       const parsed = Number.parseInt(m[1]!, 10);
       if (Number.isFinite(parsed) && parsed > max) {

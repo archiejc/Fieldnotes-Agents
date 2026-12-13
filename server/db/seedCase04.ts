@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { inArray, sql } from 'drizzle-orm';
+import { case04StoredId } from '../../src/domain/case04Ids';
 import {
   CASE_04_INITIAL_NODES,
   CASE_04_LENSES,
@@ -24,6 +25,7 @@ import { createInitialStudioState, formatArtifactAsMarkdown } from '../../src/do
 import { EMBEDDING_DIMENSIONS, normalizeEmbeddingTo768 } from '../skills/types';
 import type { AppDatabase } from './client';
 import * as schema from './schema';
+import { lockProjectLifecycle } from './workspaceHydrator';
 
 export { CASE_04_PROJECT_ID };
 export const DETERMINISTIC_EMBEDDING_SPACE_ID = 'deterministic-hash-768';
@@ -196,36 +198,65 @@ function buildAnchorsForSource(
   return rows;
 }
 
-/**
- * Seeds Case #04 ("East Alley Nighttime Mobility and Grid Audit") unconditionally if
- * `case-04-east-alley` is not yet present. Idempotent if called repeatedly.
- */
+async function allocateCase04Ids(tx: AppDatabase): Promise<(id: string) => string> {
+  const sourceIds = [
+    ...INITIAL_SOURCES.map((source) => source.id),
+    ...STAGED_PRESET_SOURCES.map((preset) => preset.source.id),
+  ];
+  const sliceIds = [
+    ...INITIAL_SLICES.map((slice) => slice.id),
+    ...STAGED_PRESET_SOURCES.flatMap((preset) => preset.slices.map((slice) => slice.id)),
+  ];
+
+  // Serialize with the slicer's final allocation. Never rename existing uploads or
+  // let one collision leave a mixture of template and namespaced sample IDs.
+  await tx.execute(
+    sql`LOCK TABLE sources, source_anchors, data_slices, project_themes IN SHARE ROW EXCLUSIVE MODE`,
+  );
+  for (let namespace = 0; ; namespace++) {
+    const storedId = (id: string) => case04StoredId(id, namespace);
+    const [source] = await tx
+      .select({ id: schema.sources.id })
+      .from(schema.sources)
+      .where(inArray(schema.sources.id, sourceIds.map(storedId)))
+      .limit(1);
+    if (source) continue;
+    const [slice] = await tx
+      .select({ id: schema.dataSlices.id })
+      .from(schema.dataSlices)
+      .where(inArray(schema.dataSlices.id, sliceIds.map(storedId)))
+      .limit(1);
+    if (!slice) return storedId;
+  }
+}
+
+/** Load the sample once, preserving previously imported or edited projects. */
 export async function seedCase04(
   db: AppDatabase,
-  opts: { makeActive?: boolean } = {},
+  opts: { makeActive?: boolean; onlyIfEmpty?: boolean } = {},
 ): Promise<{ seeded: boolean; projectId: string }> {
-  const existingCase04 = await db
-    .select({ id: schema.projects.id })
-    .from(schema.projects)
-    .where(eq(schema.projects.id, CASE_04_PROJECT_ID));
+  return db.transaction(async (tx) => {
+    await lockProjectLifecycle(tx);
+    const projects = await tx
+      .select({ id: schema.projects.id, isActive: schema.projects.isActive })
+      .from(schema.projects);
+    const existingActive = projects.find((p) => p.isActive);
+    if (opts.onlyIfEmpty && projects.length) {
+      return { seeded: false, projectId: (existingActive ?? projects[0]!).id };
+    }
+    if (projects.some((p) => p.id === CASE_04_PROJECT_ID)) {
+      return { seeded: false, projectId: CASE_04_PROJECT_ID };
+    }
 
-  if (existingCase04.length > 0) {
-    return { seeded: false, projectId: CASE_04_PROJECT_ID };
-  }
+    const storedId = await allocateCase04Ids(tx);
+    const shouldActivate = opts.makeActive ?? !existingActive;
+    const refState = createInitialStudioState();
+    const refArtifact = refState.generatedArtifact!;
+    const refMarkdown = formatArtifactAsMarkdown(refState, refArtifact)
+      .replace(/\b(?:SRC|SLC)-\d+\b/g, storedId);
+    const baseEpoch = Date.UTC(2026, 5, 20, 22, 50, 0, 0);
 
-  const existingActive = await db
-    .select({ id: schema.projects.id })
-    .from(schema.projects)
-    .where(eq(schema.projects.isActive, true));
-
-  const shouldActivate = opts.makeActive ?? existingActive.length === 0;
-  const refState = createInitialStudioState();
-  const refArtifact = refState.generatedArtifact!;
-  const refMarkdown = formatArtifactAsMarkdown(refState, refArtifact);
-  const baseEpoch = Date.UTC(2026, 5, 20, 22, 50, 0, 0);
-
-  await db.transaction(async (tx) => {
-    if (shouldActivate && existingActive.length > 0) {
+    if (shouldActivate && existingActive) {
       await tx.update(schema.projects).set({ isActive: false });
     }
 
@@ -292,9 +323,10 @@ export async function seedCase04(
     await tx.insert(schema.sources).values(
       allSourcesToInsert.map(({ src, isStagedPreset, presetId, sortOrder }) => {
         const ts = baseEpoch + sortOrder * 100;
-        anchorRows.push(...buildAnchorsForSource(CASE_04_PROJECT_ID, src, ts));
+        const id = storedId(src.id);
+        anchorRows.push(...buildAnchorsForSource(CASE_04_PROJECT_ID, { ...src, id }, ts));
         return {
-          id: src.id,
+          id,
           projectId: CASE_04_PROJECT_ID,
           title: src.title,
           filename: src.filename,
@@ -380,9 +412,9 @@ export async function seedCase04(
           .join(' — ');
         const ts = baseEpoch + 1000 + sortOrder;
         return {
-          id: slice.id,
+          id: storedId(slice.id),
           projectId: CASE_04_PROJECT_ID,
-          sourceId: slice.sourceId,
+          sourceId: storedId(slice.sourceId),
           anchorId: slice.anchorId,
           method: slice.method,
           locator: slice.locator,
@@ -559,8 +591,8 @@ export async function seedCase04(
         canonicalNodeId: mention.canonicalNodeId,
         canonicalName: mention.canonicalName,
         entityTypeId: mention.entityTypeId,
-        sourceId: mention.sourceId,
-        sliceId: mention.sliceId ?? null,
+        sourceId: storedId(mention.sourceId),
+        sliceId: mention.sliceId ? storedId(mention.sliceId) : null,
         anchorId: mention.anchorId ?? mention.segmentId ?? mention.regionId ?? null,
         segmentId: mention.segmentId ?? null,
         regionId: mention.regionId ?? null,
@@ -625,7 +657,7 @@ export async function seedCase04(
         evidenceNote: rel.evidenceNote,
         judgmentReason: rel.judgmentReason ?? null,
         confidence: rel.confidence,
-        sourceIds: [...rel.sourceIds],
+        sourceIds: rel.sourceIds.map(storedId),
         active: true,
         origin: 'seed' as const,
         isStagedPreset,
@@ -640,11 +672,11 @@ export async function seedCase04(
       rel.sliceIds.forEach((sliceId, sortIdx) => {
         const sourceId = sliceSourceMap.get(sliceId) ?? rel.sourceIds[0]!;
         tripleSliceRows.push({
-          id: `TS-${rel.id}-${sliceId}`,
+          id: `TS-${rel.id}-${storedId(sliceId)}`,
           projectId: CASE_04_PROJECT_ID,
           tripleId: rel.id,
-          sliceId,
-          sourceId,
+          sliceId: storedId(sliceId),
+          sourceId: storedId(sourceId),
           sortOrder: sortIdx,
         });
       });
@@ -689,9 +721,9 @@ export async function seedCase04(
         createdAt: new Date(baseEpoch + 6000 + idx),
       })),
     );
-  });
 
-  return { seeded: true, projectId: CASE_04_PROJECT_ID };
+    return { seeded: true, projectId: CASE_04_PROJECT_ID };
+  });
 }
 
 /**
@@ -700,17 +732,5 @@ export async function seedCase04(
 export async function seedCase04IfEmpty(
   db: AppDatabase,
 ): Promise<{ seeded: boolean; projectId: string }> {
-  const existing = await db
-    .select({
-      id: schema.projects.id,
-      isActive: schema.projects.isActive,
-    })
-    .from(schema.projects);
-
-  if (existing.length > 0) {
-    const active = existing.find((p) => p.isActive) ?? existing[0]!;
-    return { seeded: false, projectId: active.id };
-  }
-
-  return seedCase04(db, { makeActive: true });
+  return seedCase04(db, { makeActive: true, onlyIfEmpty: true });
 }

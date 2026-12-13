@@ -152,6 +152,7 @@ test.describe('Tier 1 Happy-Path — F12 to F16 Stage 02-03 Ontology, Shared KG,
   test('[F12] conversational custom dimension evolution ("WeatherCondition") increments schemaVersion and extends ontology', async ({
     api,
   }) => {
+    await api.seedCase04();
     const { workspace: before } = await api.getWorkspace(CASE_04_EXPECTED.projectId);
     expect(before.schemaVersion).toBe(1);
 
@@ -165,7 +166,7 @@ test.describe('Tier 1 Happy-Path — F12 to F16 Stage 02-03 Ontology, Shared KG,
         color: 'forest',
         description: 'Nocturnal rain, mist, and wet asphalt glare conditions',
         relationName: 'IMPACTS_OPERATION',
-        fromTypeId: 'ET-INCIDENT',
+        fromTypeId: 'ET-EVENT',
         toTypeId: 'ET-ASSET',
       },
     });
@@ -179,6 +180,7 @@ test.describe('Tier 1 Happy-Path — F12 to F16 Stage 02-03 Ontology, Shared KG,
   test('[F12] bilingual Chinese ontology evolution prompt ("新增实体类型「治理盲区」") adds user-origin dimension cleanly', async ({
     api,
   }) => {
+    await api.seedCase04();
     const evolved = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: '新增实体类型「治理盲区」，用于追踪日间工单验收与夜间巡检之间的制度断层',
       stage: 'ontology',
@@ -294,6 +296,7 @@ test.describe('Tier 1 Happy-Path — F12 to F16 Stage 02-03 Ontology, Shared KG,
   test('[F13] incremental ontology evolution backfills grounded mentions for newly added custom entity types', async ({
     api,
   }) => {
+    await api.seedCase04();
     const evolved = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt:
         'Add custom entity type "WeatherCondition" to extract rain and nocturnal dampness mentions',
@@ -343,6 +346,7 @@ test.describe('Tier 1 Happy-Path — F12 to F16 Stage 02-03 Ontology, Shared KG,
   test('[F13] respects existing user_graph_overrides during subsequent incremental KG extraction', async ({
     api,
   }) => {
+    await api.seedCase04();
     const renamed = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: 'Rename East Alley Junction to "East Alley Locked Threshold"',
       stage: 'studio',
@@ -426,6 +430,7 @@ test.describe('Tier 1 Happy-Path — F12 to F16 Stage 02-03 Ontology, Shared KG,
   test('[F14] diagnoses single-source cues and broken chains into actionable EvidenceGapAction[] items', async ({
     api,
   }) => {
+    await api.seedCase04();
     const auditRun = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: 'Audit evidence gaps and unresolved causal chains in the graph',
       stage: 'studio',
@@ -477,6 +482,7 @@ test.describe('Tier 1 Happy-Path — F12 to F16 Stage 02-03 Ontology, Shared KG,
   test('[F14] explicitAction run_epistemic_audit refreshes Stage 03 audit insights after new preset evidence is ingested', async ({
     api,
   }) => {
+    await api.seedCase04();
     await api.addPresetSource(CASE_04_EXPECTED.projectId, {
       presetId: 'PRESET-IMG-RELAY',
     });
@@ -498,6 +504,7 @@ test.describe('Tier 1 Happy-Path — F12 to F16 Stage 02-03 Ontology, Shared KG,
   test('[F14] respects user_graph_overrides by never resurrecting a dismissed hypothesis edge on re-audit', async ({
     api,
   }) => {
+    await api.seedCase04();
     const dismissed = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: 'Delete edge REL-06 from the active graph',
       stage: 'studio',
@@ -524,6 +531,7 @@ test.describe('Tier 1 Happy-Path — F12 to F16 Stage 02-03 Ontology, Shared KG,
   test('[F15] natural-language merge_node combines two CanonicalNodes, redirects links, and persists mergedIntoId + override', async ({
     api,
   }) => {
+    await api.seedCase04();
     const sse = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: 'Merge node-south-street into node-east-alley',
       stage: 'studio',
@@ -555,6 +563,7 @@ test.describe('Tier 1 Happy-Path — F12 to F16 Stage 02-03 Ontology, Shared KG,
   test('[F15] natural-language rename_node updates canonicalName and persists rename_node in user_graph_overrides', async ({
     api,
   }) => {
+    await api.seedCase04();
     const sse = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: 'Rename East Alley Junction to "East Alley Nighttime Threshold"',
       stage: 'studio',
@@ -580,8 +589,9 @@ test.describe('Tier 1 Happy-Path — F12 to F16 Stage 02-03 Ontology, Shared KG,
   test('[F15] natural-language retype_node reclassifies a CanonicalNode to target OntologyEntityType and locks override', async ({
     api,
   }) => {
+    await api.seedCase04();
     const sse = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
-      prompt: 'Retype node-wo-612 to entity type ET-INCIDENT',
+      prompt: 'Retype node-wo-612 to entity type ET-EVENT',
       stage: 'studio',
     });
 
@@ -589,7 +599,7 @@ test.describe('Tier 1 Happy-Path — F12 to F16 Stage 02-03 Ontology, Shared KG,
     const target = sse.messageFinal!.workspace.canonicalNodes?.find(
       (n) => n.id === 'node-wo-612',
     );
-    expect(target?.primaryTypeId).toBe('ET-INCIDENT');
+    expect(target?.primaryTypeId).toBe('ET-EVENT');
 
     const bundle = await api.exportProject(CASE_04_EXPECTED.projectId);
     expect(
@@ -605,6 +615,7 @@ test.describe('Tier 1 Happy-Path — F12 to F16 Stage 02-03 Ontology, Shared KG,
   test('[F15] natural-language delete_edge dismisses a weak hypothesis edge from active graph and locks delete_edge override', async ({
     api,
   }) => {
+    await api.seedCase04();
     const sse = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: 'Delete edge REL-06 because interior contactor block is unverified',
       stage: 'studio',
@@ -629,6 +640,7 @@ test.describe('Tier 1 Happy-Path — F12 to F16 Stage 02-03 Ontology, Shared KG,
   test('[F15] natural-language set_edge_nature promotes a hypothesis edge to confirmed observed status', async ({
     api,
   }) => {
+    await api.seedCase04();
     const sse = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: 'Promote edge REL-06 and mark as observed confirmed fact',
       stage: 'studio',
@@ -656,6 +668,7 @@ test.describe('Tier 1 Happy-Path — F12 to F16 Stage 02-03 Ontology, Shared KG,
   test('[F15] natural-language add_edge creates a researcher-curated relation triple persisted in user_graph_overrides', async ({
     api,
   }) => {
+    await api.seedCase04();
     const sse = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt:
         'Add edge connecting node-relay-r04 to node-east-alley with relation RT-LOCATED',
@@ -686,6 +699,7 @@ test.describe('Tier 1 Happy-Path — F12 to F16 Stage 02-03 Ontology, Shared KG,
   test('[F16] synthesizes framework deliverable with grounded sections, valid citedNodeIds/citedEdgeIds, and evidenceGaps', async ({
     api,
   }) => {
+    await api.seedCase04();
     const sse = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: 'Synthesize a Research Framework brief for East Alley night mobility',
       stage: 'studio',
@@ -709,6 +723,7 @@ test.describe('Tier 1 Happy-Path — F12 to F16 Stage 02-03 Ontology, Shared KG,
   test('[F16] synthesizes design, contradictions, timeline, and custom DeliverableKind artifacts cleanly', async ({
     api,
   }) => {
+    await api.seedCase04();
     const kinds: DeliverableKind[] = ['design', 'contradictions', 'timeline', 'custom'];
 
     for (const kind of kinds) {
@@ -735,6 +750,7 @@ test.describe('Tier 1 Happy-Path — F12 to F16 Stage 02-03 Ontology, Shared KG,
   test('[F16] section-level inline rewrite creates versionNo: 2 linked via parentArtifactId while preserving sibling sections', async ({
     api,
   }) => {
+    await api.seedCase04();
     const v1Run = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: 'Synthesize a design intervention brief for East Alley lighting',
       stage: 'studio',
@@ -774,6 +790,7 @@ test.describe('Tier 1 Happy-Path — F12 to F16 Stage 02-03 Ontology, Shared KG,
   test('[F16] GET /api/projects/:projectId/artifacts returns complete versioned deliverable history', async ({
     api,
   }) => {
+    await api.seedCase04();
     const v1Run = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: 'Create v1 contradictions report',
       stage: 'studio',
@@ -807,9 +824,10 @@ test.describe('Tier 1 Happy-Path — F12 to F16 Stage 02-03 Ontology, Shared KG,
     ).toBe(true);
   });
 
-  test('[F16] GET /api/projects/:projectId/artifacts/:artifactId/markdown downloads traced Markdown attachment with Verified KG Trace', async ({
+  test('[F16] GET /api/projects/:projectId/artifacts/:artifactId/markdown downloads traced Markdown attachment with graph citations', async ({
     api,
   }) => {
+    await api.seedCase04();
     const seedMd = await api.downloadArtifactMarkdown(
       CASE_04_EXPECTED.projectId,
       CASE_04_EXPECTED.initialArtifact.id,
@@ -817,7 +835,8 @@ test.describe('Tier 1 Happy-Path — F12 to F16 Stage 02-03 Ontology, Shared KG,
     expect((seedMd.contentType ?? '').toLowerCase()).toContain('text/markdown');
     expect((seedMd.contentDisposition ?? '').toLowerCase()).toContain('attachment');
     expect(seedMd.markdown).toContain(`# ${CASE_04_EXPECTED.initialArtifact.title}`);
-    expect(seedMd.markdown).toMatch(/Verified KG Trace/i);
+    expect(seedMd.markdown).toContain('**图谱证据溯源：**');
+    expect(seedMd.markdown).toMatch(/REL-01.*SLC-01/);
 
     const synthRun = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: 'Synthesize traced design brief',
@@ -838,6 +857,7 @@ test.describe('Tier 1 Happy-Path — F12 to F16 Stage 02-03 Ontology, Shared KG,
   test('[F16] deterministic citation validator guarantees 100% of persisted citedNodeIds and citedEdgeIds belong to active subgraph', async ({
     api,
   }) => {
+    await api.seedCase04();
     const sse = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: 'Synthesize contradictions brief citing verified nodes and edges',
       stage: 'studio',

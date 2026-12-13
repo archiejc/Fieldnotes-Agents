@@ -827,11 +827,7 @@ export function SourcesStage({
         {
           id: selectedSource ? `src-${selectedSource.id}` : 'root',
           label: selectedSource
-            ? formatShortSourceNameForLocale(
-                selectedSource.id,
-                locale,
-                selectedSource.title,
-              )
+            ? formatShortSourceNameForLocale(selectedSource, locale)
             : isEn
               ? 'Data Curation'
               : '线索整理',
@@ -865,11 +861,7 @@ export function SourcesStage({
       {
         id: selectedSource ? `src-${selectedSource.id}` : 'all-sources',
         label: selectedSource
-          ? formatShortSourceNameForLocale(
-              selectedSource.id,
-              locale,
-              selectedSource.title,
-            )
+          ? formatShortSourceNameForLocale(selectedSource, locale)
           : isEn
             ? 'All sources'
             : '全部资料',
@@ -894,13 +886,10 @@ export function SourcesStage({
     const sliceMediaUrl = player.getSliceMediaUrl(src);
     const isPlaying = player.isSlicePlaying(sl.id);
     const isActiveSlice = player.activeSliceId === sl.id;
-    const spotLabel = formatSliceSpotForLocale(sl, src, locale);
+    const spotTail = formatSliceSpotForLocale(sl, mod, locale);
     const shortSrcName = src
-      ? formatShortSourceNameForLocale(src.id, locale, src.title)
+      ? formatShortSourceNameForLocale(src, locale)
       : null;
-    const spotTail = spotLabel.includes('·')
-      ? spotLabel.split('·').slice(1).join('·').trim()
-      : spotLabel;
     const cleanSpotTail = isEn
       ? spotTail
       : spotTail
@@ -1828,7 +1817,7 @@ export function SourcesStage({
             >
               {visibleSlices.map((sl) => {
                 const src = sourceMap.get(sl.sourceId);
-                const spotLabel = formatSliceSpotForLocale(sl, src, locale);
+                const spotLabel = formatSliceSpotForLocale(sl, src?.modality, locale);
                 const sliceCategory = classifySliceForStage01(sl, src);
                 const typeBadge = getSliceTypeTag(sliceCategory, isEn);
                 const clipRange = sl.audioRangeSec ?? sl.videoRangeSec;

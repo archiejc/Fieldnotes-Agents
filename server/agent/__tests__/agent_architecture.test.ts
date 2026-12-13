@@ -132,6 +132,9 @@ function callMcpStdio(mcpSpec, promptText) {
     });
 
     child.on('error', (err) => finish(err));
+    child.on('close', (code) => {
+      if (!settled) finish(new Error('MCP child closed before responding (exit ' + code + ')'));
+    });
 
     (async () => {
       try {
@@ -445,7 +448,8 @@ process.exit(2);
 
         const adapter = new AntigravityAcpProviderAdapter({
           agyPath: mockAgyReadyPath,
-          scratchDir: path.join(SCRATCH_ROOT, 'acp-scratch'),
+          // Nested agent scratch paths can be longer than a Unix socket address.
+          scratchDir: path.join(SCRATCH_ROOT, 'acp-scratch', 'nested-workspace-'.repeat(5)),
         });
 
         const testRes = await adapter.testConnection();

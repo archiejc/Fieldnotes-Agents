@@ -1,12 +1,14 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useLayoutEffect, useRef } from 'react';
 import { AlertTriangle, Trash2, X } from 'lucide-react';
-import { useLocale } from '../domain/i18n';
-import { formatEditorialProjectTitle } from './ProjectHub';
+import { CASE_04_PROJECT_ID } from '../domain/data';
+import { formatEditorialProjectTitle, useLocale } from '../domain/i18n';
 
 export interface DeleteProjectConfirmModalProps {
   open: boolean;
+  projectId?: string;
   projectTitle: string;
   isLastProject?: boolean;
+  failed?: boolean;
   busy?: boolean;
   onCancel: () => void;
   onConfirm: () => void;
@@ -14,54 +16,77 @@ export interface DeleteProjectConfirmModalProps {
 
 export function DeleteProjectConfirmModal({
   open,
+  projectId,
   projectTitle,
   isLastProject = false,
   busy = false,
+  failed = false,
   onCancel,
   onConfirm,
 }: DeleteProjectConfirmModalProps) {
   const { locale } = useLocale();
   const isEn = locale === 'en';
+  const dialogRef = useRef<HTMLDialogElement>(null);
   const cancelBtnRef = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => {
-    if (!open || typeof document === 'undefined') return;
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!open || !dialog) return;
+    const trigger = document.activeElement;
+    dialog.showModal();
     cancelBtnRef.current?.focus();
 
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) {
-        e.preventDefault();
-        e.stopPropagation();
-        onCancel();
-      }
-    };
-    document.addEventListener('keydown', onKeyDown, true);
     return () => {
-      document.removeEventListener('keydown', onKeyDown, true);
+      dialog.close();
+      // The workbench removes the project menu, including its delete button.
+      const returnTo = trigger instanceof HTMLElement && trigger !== document.body && trigger.isConnected
+        ? trigger
+        : document.querySelector<HTMLElement>('[data-testid="project-switcher-trigger"]');
+      returnTo?.focus({ preventScroll: true });
     };
-  }, [open, busy, onCancel]);
+  }, [open]);
 
   if (!open) return null;
 
-  const cleanTitle = formatEditorialProjectTitle(projectTitle, isEn);
+  const cleanTitle = formatEditorialProjectTitle(
+    projectTitle,
+    isEn,
+    projectId === undefined ? undefined : projectId === CASE_04_PROJECT_ID,
+  );
 
   return (
-    <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-[#111318]/35 p-4"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !busy) {
-          onCancel();
+    <dialog
+      ref={dialogRef}
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="delete-project-confirm-title"
+      aria-describedby="delete-project-confirm-name delete-project-confirm-desc"
+      data-testid="delete-project-confirm-modal"
+      className="m-auto w-[calc(100%-2rem)] max-w-[440px] rounded-[8px] border-0 bg-transparent p-0 shadow-[0_16px_40px_rgba(17,19,24,0.14)] backdrop:bg-[#111318]/35"
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!busy) onCancel();
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget && !busy) onCancel();
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== 'Tab') return;
+        const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled');
+        const first = buttons[0];
+        const last = buttons[buttons.length - 1];
+        if (!first) {
+          event.preventDefault();
+        } else if (event.shiftKey && event.target === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && event.target === last) {
+          event.preventDefault();
+          first.focus();
         }
       }}
     >
-      <div
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby="delete-project-confirm-title"
-        aria-describedby="delete-project-confirm-desc"
-        data-testid="delete-project-confirm-modal"
-        className="w-full max-w-[440px] bg-[#FFFFFF] border border-[#E8EAEE] rounded-[8px] shadow-[0_16px_40px_rgba(17,19,24,0.14)] p-5 space-y-4"
-      >
+      <div className="w-full bg-[#FFFFFF] border border-[#E8EAEE] rounded-[8px] p-5 space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0">
             <div className="w-9 h-9 rounded-[6px] bg-[#FDF2F4] border border-[#E8EAEE] flex items-center justify-center shrink-0 text-[#A63446]">
@@ -74,7 +99,10 @@ export function DeleteProjectConfirmModal({
               >
                 {isEn ? 'Delete Research Project?' : '确认删除研究项目？'}
               </h2>
-              <p className="text-[13px] font-medium text-[#111318] break-words">
+              <p
+                id="delete-project-confirm-name"
+                className="text-[13px] font-medium text-[#111318] break-words"
+              >
                 {isEn ? `"${cleanTitle}"` : `「${cleanTitle}」`}
               </p>
             </div>
@@ -104,6 +132,11 @@ export function DeleteProjectConfirmModal({
               : '删除后无法恢复。'}
         </p>
 
+        {failed && !busy && (
+          <p role="alert" className="text-sm text-[#AD2C22]">
+            {isEn ? 'Could not delete the project. Please try again.' : '项目删除失败，请重试。'}
+          </p>
+        )}
         <div className="flex items-center justify-end gap-2 pt-1">
           <button
             ref={cancelBtnRef}
@@ -135,6 +168,6 @@ export function DeleteProjectConfirmModal({
           </button>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

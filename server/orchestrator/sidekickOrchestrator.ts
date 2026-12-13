@@ -4741,24 +4741,10 @@ export function createSidekickOrchestrator(
             'ontology-architect',
           );
 
-          const switched = await switchProjectLens(db, projectId, lensKey);
           const targetStage: StageId =
             request.stage === 'studio' ? 'studio' : 'ontology';
-          let rawSwitchedWs = switched.workspace;
-          if (rawSwitchedWs.stage !== targetStage) {
-            await db
-              .update(schema.projects)
-              .set({ activeStage: targetStage })
-              .where(eq(schema.projects.id, projectId));
-            rawSwitchedWs = {
-              ...rawSwitchedWs,
-              stage: targetStage,
-            };
-          }
-          const enrichedWs = await enrichWorkspaceNonSeedSlices(
-            db,
-            rawSwitchedWs,
-          );
+          const switched = await switchProjectLens(db, projectId, lensKey, targetStage);
+          const enrichedWs = await enrichWorkspaceNonSeedSlices(db, switched.workspace);
           const pageUpdate: PageUpdateNotice = {
             stage: targetStage,
             summary: `Switched active lens to ${targetLens.name} (${switched.elapsedMs.toFixed(1)} ms).`,

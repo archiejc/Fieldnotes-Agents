@@ -67,7 +67,7 @@ export interface AgentRailProps {
   modelSetupOpen?: boolean;
   setupRequiredSlot?: TaskModelSlot | null;
   prefillDraft?: { id: number; text: string } | null;
-  onOpenReportWorkbench?: () => void;
+  onOpenReportWorkbench?: (artifactId?: string) => void;
   onOpenModelSetup?: () => void;
   onOpenPluginConnect?: () => void;
   onCloseModelSetup?: () => void;
@@ -918,6 +918,7 @@ function SidekickDeliverableCard({
   artifactHistory,
   graph,
   onTraceGraphItem,
+  onOpenReportWorkbench,
   onTriggerGapAction,
   onRewriteSection,
   onExportProjectJson,
@@ -926,6 +927,7 @@ function SidekickDeliverableCard({
   artifact: GeneratedArtifact;
   markdown: string;
   artifactHistory?: GeneratedArtifact[];
+  onOpenReportWorkbench?: AgentRailProps['onOpenReportWorkbench'];
   graph: DerivedKnowledgeGraph;
   onTraceGraphItem: (itemId: string) => void;
   onTriggerGapAction: (gap: EvidenceGapAction) => void;
@@ -1061,6 +1063,20 @@ function SidekickDeliverableCard({
       data-testid="sidekick-deliverable-card"
       className="mt-2 rounded-[8px] border border-[#E8EAEE] bg-[#FFFFFF] p-3 space-y-2.5 text-[#111318]"
     >
+      {onOpenReportWorkbench && (
+        <button
+          type="button"
+          onClick={() => onOpenReportWorkbench(activeArtifact.id)}
+          className="w-full h-[30px] px-2.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#1A4BE0] inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+        >
+          <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>
+            {isEn
+              ? 'Open in Widescreen Report Workbench'
+              : '在宽屏综合报告工作台查看'}
+          </span>
+        </button>
+      )}
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
@@ -1720,7 +1736,7 @@ export function AgentRail({
                         )}
 
                         <p className="whitespace-pre-wrap break-words">
-                          {sanitizeAgentUiText(msg.text, isEn)}
+                          {msg.text}
                         </p>
 
                         {renderSetupHere && (
@@ -1735,20 +1751,6 @@ export function AgentRail({
 
                         {msg.artifact && (
                           <div className="space-y-2">
-                            {onOpenReportWorkbench && (
-                              <button
-                                type="button"
-                                onClick={onOpenReportWorkbench}
-                                className="w-full h-[30px] px-2.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#1A4BE0] inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                              >
-                                <FileText className="w-3.5 h-3.5" aria-hidden="true" />
-                                <span>
-                                  {isEn
-                                    ? 'Open in Widescreen Report Workbench'
-                                    : '在宽屏综合报告工作台查看'}
-                                </span>
-                              </button>
-                            )}
                             <SidekickDeliverableCard
                               projectId={projectId}
                               artifact={msg.artifact}
@@ -1759,6 +1761,7 @@ export function AgentRail({
                               artifactHistory={artifactHistory}
                               graph={graph}
                               onTraceGraphItem={onTraceGraphItem}
+                              onOpenReportWorkbench={onOpenReportWorkbench}
                               onTriggerGapAction={onTriggerGapAction}
                               onRewriteSection={handleFallbackSectionRewrite}
                               onExportProjectJson={onExportProjectJson}
@@ -1838,7 +1841,7 @@ export function AgentRail({
                       {!workingState.promptPersisted && (
                         <div className="self-end max-w-[88%] rounded-[8px] bg-[#EFEFF2] text-[#111318] px-3 py-2 text-[13px] leading-[1.55]">
                           <p className="whitespace-pre-wrap break-words">
-                            {sanitizeAgentUiText(workingState.prompt, isEn)}
+                            {workingState.prompt}
                           </p>
                         </div>
                       )}
@@ -1870,7 +1873,7 @@ export function AgentRail({
                               data-testid="sidekick-streaming-text"
                               className="text-[13px] leading-[1.58] text-[#111318] whitespace-pre-wrap break-words"
                             >
-                              {sanitizeAgentUiText(workingState.streamingText, isEn)}
+                              {workingState.streamingText}
                             </p>
                           )}
                         </div>

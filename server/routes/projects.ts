@@ -19,6 +19,7 @@ import type {
   StudioState,
   WorkspaceResponse,
 } from '../../src/domain/apiTypes';
+import { case04TemplateId } from '../../src/domain/case04Ids';
 import { schema, type AppDatabase, type DatabaseContext } from '../db/client';
 import { CASE_04_PROJECT_ID, seedCase04 } from '../db/seedCase04';
 import {
@@ -78,8 +79,8 @@ const CASE04_SEED_SOURCE_ID_RE = /^SRC-0[1-7]$/;
 export function isCase04SeedSlice(workspace: StudioState, slice: DataSlice): boolean {
   return (
     Boolean(workspace.isCase04Seed) &&
-    CASE04_SEED_SLICE_ID_RE.test(slice.id) &&
-    CASE04_SEED_SOURCE_ID_RE.test(slice.sourceId)
+    CASE04_SEED_SLICE_ID_RE.test(case04TemplateId(slice.id)) &&
+    CASE04_SEED_SOURCE_ID_RE.test(case04TemplateId(slice.sourceId))
   );
 }
 

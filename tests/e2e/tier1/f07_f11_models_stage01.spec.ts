@@ -42,8 +42,9 @@ test.describe('Tier 1 Happy-Path — F07 to F11 Model Router, Onboarding, Parser
     mockLlm,
     spawnIsolatedServer,
   }) => {
-    const srv = await spawnIsolatedServer();
+    const srv = await spawnIsolatedServer({ omitCodexFromPath: true });
     const initial = await srv.api.getModelStatus();
+    expect(initial.providers).toHaveLength(0);
     expect(initial.configured).toBe(false);
     expect(initial.allSlotsConfigured).toBe(false);
 
@@ -153,6 +154,7 @@ test.describe('Tier 1 Happy-Path — F07 to F11 Model Router, Onboarding, Parser
     api,
     mockCodex,
   }) => {
+    await api.seedCase04();
     mockCodex.setState({ installed: true, loggedIn: true, authMode: 'chatgpt' });
     mockCodex.clearInvocations();
 
@@ -284,10 +286,10 @@ test.describe('Tier 1 Happy-Path — F07 to F11 Model Router, Onboarding, Parser
   // F08: Skill 0: model-onboarding (6 tests)
   // ==========================================================================
 
-  test('[F08] clean zero-credential boot reports configured: false, allSlotsConfigured: false, and scrubbed envDetected flags', async ({
+  test('[F08] a clean boot without credentials configures only local embeddings and reports scrubbed environment flags', async ({
     spawnIsolatedServer,
   }) => {
-    const cleanSrv = await spawnIsolatedServer();
+    const cleanSrv = await spawnIsolatedServer({ omitCodexFromPath: true });
     const health = await cleanSrv.api.getHealth();
     expect(health.ok).toBe(true);
     expect(health.modelConfigured).toBe(false);
@@ -300,13 +302,23 @@ test.describe('Tier 1 Happy-Path — F07 to F11 Model Router, Onboarding, Parser
       openaiApiKey: false,
       vertexAdc: false,
     });
+    expect(status.providers).toHaveLength(0);
     for (const slot of ALL_TASK_MODEL_SLOTS) {
-      expect(status.slots[slot].configured).toBe(false);
-      expect(status.slots[slot].providerId).toBeNull();
+      if (slot === 'embedding') {
+        expect(status.slots[slot]).toMatchObject({
+          configured: true,
+          providerId: 'local:deterministic',
+          providerKind: 'local_deterministic',
+          modelId: 'deterministic-hash-768',
+        });
+      } else {
+        expect(status.slots[slot].configured).toBe(false);
+        expect(status.slots[slot].providerId).toBeNull();
+      }
     }
   });
 
-  test('[F08] exposes Google Clause 6 agy OAuth compliance warning alongside official AI Studio, Vertex ADC, and Cloud Credits channels', async ({
+  test('[F08] exposes Google Clause 6 agy OAuth warning and recommends host CLIs, AI Studio, Vertex ADC, and Cloud Credits', async ({
     api,
   }) => {
     const status = await api.getModelStatus();
@@ -315,6 +327,7 @@ test.describe('Tier 1 Happy-Path — F07 to F11 Model Router, Onboarding, Parser
     expect(notice.headline.length).toBeGreaterThan(5);
     expect(notice.summary.length).toBeGreaterThan(15);
     const combinedWarning = `${notice.headline} ${notice.summary} ${notice.prohibitedChannelWarning}`;
+    expect(combinedWarning).toMatch(/Clause 6/i);
     expect(combinedWarning).toMatch(/agy/i);
     expect(combinedWarning).toMatch(/oauth/i);
     expect(combinedWarning).toMatch(/suspend|suspension|ban|prohibit|封号|禁止|严禁/i);
@@ -323,7 +336,8 @@ test.describe('Tier 1 Happy-Path — F07 to F11 Model Router, Onboarding, Parser
     const joinedChannels = notice.recommendedChannels.join(' | ');
     expect(joinedChannels).toMatch(/AI Studio/i);
     expect(joinedChannels).toMatch(/Vertex/i);
-    expect(joinedChannels).toMatch(/Cloud Credits|Credits/i);
+    expect(joinedChannels).toMatch(/Official Host CLI Harnesses/i);
+    expect(notice.prohibitedChannelWarning).toContain('Google Cloud Credits');
   });
 
   test('[F08] GET /api/models/codex-status probes local codex login status across chatgpt and api_key authentication modes', async ({
@@ -368,6 +382,7 @@ test.describe('Tier 1 Happy-Path — F07 to F11 Model Router, Onboarding, Parser
   test('[F08] Sidekick chat prompts "配置模型" and "model setup" route to Skill 0 and emit modelSetupCard: true with modelStatus', async ({
     api,
   }) => {
+    await api.seedCase04();
     const zhRun = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: '配置模型',
       stage: 'sources',
@@ -389,10 +404,11 @@ test.describe('Tier 1 Happy-Path — F07 to F11 Model Router, Onboarding, Parser
     mockLlm,
     spawnIsolatedServer,
   }) => {
-    const cleanSrv = await spawnIsolatedServer();
+    const cleanSrv = await spawnIsolatedServer({ omitCodexFromPath: true });
+    const { project } = await cleanSrv.api.createProject({ title: 'Model onboarding' });
     mockLlm.clearRequests();
 
-    const sse = await cleanSrv.api.streamSidekick(CASE_04_EXPECTED.projectId, {
+    const sse = await cleanSrv.api.streamSidekick(project.id, {
       prompt: 'Configure model bindings',
       stage: 'sources',
       explicitAction: { kind: 'open_model_setup' },
@@ -560,6 +576,7 @@ test.describe('Tier 1 Happy-Path — F07 to F11 Model Router, Onboarding, Parser
   test('[F09] POST /sources/preset ingests Case #04 staged presets PRESET-IMG-RELAY (SRC-06) and PRESET-PDF-SENSOR (SRC-07) with rich anchors', async ({
     api,
   }) => {
+    await api.seedCase04();
     const afterImg = await api.addPresetSource(CASE_04_EXPECTED.projectId, {
       presetId: 'PRESET-IMG-RELAY',
     });
@@ -762,6 +779,7 @@ test.describe('Tier 1 Happy-Path — F07 to F11 Model Router, Onboarding, Parser
   test('[F11] natural-language Stage 01 prompt scopes slices[].focused and synchronizes sources[].included', async ({
     api,
   }) => {
+    await api.seedCase04();
     const sse = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: 'Focus on hardware slices involving Wall Relay Cabinet R-04',
       stage: 'sources',
@@ -826,8 +844,9 @@ test.describe('Tier 1 Happy-Path — F07 to F11 Model Router, Onboarding, Parser
   test('[F11] combines modality filter ("audio") with topic cues during conversational Stage 01 scoping', async ({
     api,
   }) => {
+    await api.seedCase04();
     const sse = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
-      prompt: 'Filter to audio voice recordings capturing Relay Cabinet R-04 acoustic click',
+      prompt: 'Focus on R-04 relay audio',
       stage: 'sources',
     });
 
@@ -835,12 +854,15 @@ test.describe('Tier 1 Happy-Path — F07 to F11 Model Router, Onboarding, Parser
     const ws = sse.messageFinal!.workspace;
     const focused = ws.slices.filter((sl) => sl.focused);
     expect(focused.length).toBeGreaterThanOrEqual(1);
-    expect(focused.some((sl) => sl.sourceId === 'SRC-03')).toBe(true);
+    expect(ws.curateModalityFilter).toBe('audio');
+    expect(focused.every((sl) => sl.sourceId === 'SRC-03')).toBe(true);
+    expect(focused.map((sl) => sl.id)).toContain('SLC-06');
   });
 
   test('[F11] emits SSE page_update event and persists PageUpdateNotice on AgentMessage for Stage 01', async ({
     api,
   }) => {
+    await api.seedCase04();
     const sse = await api.streamSidekick(CASE_04_EXPECTED.projectId, {
       prompt: 'Focus contradiction slices contrasting Work Order #WO-612 closure with night darkness',
       stage: 'sources',
@@ -858,6 +880,7 @@ test.describe('Tier 1 Happy-Path — F07 to F11 Model Router, Onboarding, Parser
   test('[F11] natural-language "Restore all slices" prompt resets curation filters and focuses all 11 Case #04 slices', async ({
     api,
   }) => {
+    await api.seedCase04();
     const narrowed = await api.patchCuration(CASE_04_EXPECTED.projectId, {
       focusOnlySliceIds: ['SLC-01', 'SLC-06'],
       modalityFilter: 'document',
@@ -879,6 +902,7 @@ test.describe('Tier 1 Happy-Path — F07 to F11 Model Router, Onboarding, Parser
   test('[F11] PATCH /api/projects/:projectId/curation supports toggleSliceId, focusOnlySliceIds, and focusAll with resetFilters', async ({
     api,
   }) => {
+    await api.seedCase04();
     const toggled = await api.patchCuration(CASE_04_EXPECTED.projectId, {
       toggleSliceId: 'SLC-01',
     });

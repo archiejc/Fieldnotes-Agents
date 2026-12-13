@@ -691,6 +691,10 @@ export function resolveInitialCoverVisibility(opts?: {
       const coverParam = params.get('cover')?.trim().toLowerCase();
       if (coverParam === '1' || coverParam === 'always') return true;
       if (coverParam === '0') return false;
+      const view = params.get('view')?.trim().toLowerCase();
+      if (view === 'hub' || view === 'workbench' || params.get('project')?.trim() || params.get('stage')?.trim()) {
+        return false;
+      }
     } catch {
       // Ignore query parse failures
     }
@@ -711,7 +715,7 @@ export function resolveInitialPostCoverView(opts?: {
       const viewParam = params.get('view')?.trim().toLowerCase();
       if (viewParam === 'hub') return 'hub';
       if (viewParam === 'workbench') return 'workbench';
-      if (params.get('stage')?.trim()) return 'workbench';
+      if (params.get('project')?.trim() || params.get('stage')?.trim()) return 'workbench';
     } catch {
       // Ignore query parse failures
     }

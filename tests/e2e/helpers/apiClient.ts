@@ -23,6 +23,7 @@ import type {
   ModelOnboardingStatus,
   ProjectExportBundle,
   RangeFetchResult,
+  SeedCase04Response,
   SidekickStreamRequest,
   SwitchLensResponse,
   TestProviderRequest,
@@ -90,6 +91,7 @@ export interface OpaqueApiClient {
   getHealth(): Promise<HealthResponse>;
   getBootstrap(): Promise<BootstrapResponse>;
   listProjects(): Promise<ListProjectsResponse>;
+  seedCase04(): Promise<SeedCase04Response>;
   createProject(req: CreateProjectRequest): Promise<CreateProjectResponse>;
   activateProject(projectId: string): Promise<ActivateProjectResponse>;
   deleteProject(projectId: string): Promise<DeleteProjectResponse>;
@@ -399,6 +401,9 @@ export function createApiClient(originInput: string): OpaqueApiClient {
     },
     listProjects() {
       return expectOk<ListProjectsResponse>('GET', '/api/projects');
+    },
+    seedCase04() {
+      return expectOk<SeedCase04Response>('POST', '/api/projects/seed-case04');
     },
     createProject(req) {
       return expectOk<CreateProjectResponse>('POST', '/api/projects', req);

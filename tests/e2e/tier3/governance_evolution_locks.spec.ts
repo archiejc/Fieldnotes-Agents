@@ -1,5 +1,6 @@
 import {
   CASE_04_EXPECTED,
+  assertGraphNodesInViewBox,
   assertZeroGraphApprovalButtons,
   createPdfFixture,
   ensureSidekickThreadOpen,
@@ -11,8 +12,8 @@ import {
   getGraphNodeByName,
   getGraphNodeGroups,
   getSidekickDock,
+  openWorkbench,
   readEdgeVisualState,
-  readSvgNodeCoords,
   selectStageTab,
   sendSidekickPromptViaUi,
   test,
@@ -24,6 +25,7 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Governance 
     mockLlm,
   }) => {
     const srv = await spawnIsolatedServer({ preconfigureMockLlm: mockLlm });
+    await srv.api.seedCase04();
     const projectId = CASE_04_EXPECTED.projectId;
 
     // 1. Merge 'node-south-street' into 'node-east-alley' via Skill 6 (graph-curator)
@@ -121,18 +123,18 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Governance 
     page,
   }) => {
     const srv = await spawnIsolatedServer({ preconfigureMockLlm: mockLlm });
+    await srv.api.seedCase04();
     const projectId = CASE_04_EXPECTED.projectId;
 
-    await page.goto(srv.origin);
+    await openWorkbench(page, srv.origin);
     await selectStageTab(page, 'studio');
     await assertZeroGraphApprovalButtons(page);
 
     const svg = getGraphCanvasSvg(page);
-    const rel06EdgeGroup = svg
-      .getByRole('button', {
-        name: /Relation .*Wall Relay Cabinet R-04.*Post-Repair Darkness/i,
-      })
-      .first();
+    const rel06EdgeGroup = svg.locator('[data-edge-id="REL-06"]');
+    await expect(rel06EdgeGroup).toHaveAccessibleName(
+      /Relation R-04 Wall Relay Cabinet .* Post-Repair Night Blackout/i,
+    );
     await expect(rel06EdgeGroup).toBeVisible();
 
     // 1. Verify initial 'hypothesis' edge renders dashed amber ("5 4")
@@ -196,7 +198,9 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Governance 
     mockLlm,
   }) => {
     const srv = await spawnIsolatedServer({ preconfigureMockLlm: mockLlm });
+    await srv.api.seedCase04();
     const projectId = CASE_04_EXPECTED.projectId;
+    const originalName = CASE_04_EXPECTED.nodes.find((n) => n.id === 'node-relay-r04')!.canonicalName;
     const lockedName = 'Substation Relay Enclosure R-04-Locked';
 
     // 1. Rename 'node-relay-r04' via graph-curator
@@ -212,10 +216,10 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Governance 
     expect(renameRun.httpStatus).toBe(200);
     expect(renameRun.errorEvent).toBeNull();
 
-    // 2. Retype 'node-relay-r04' from ET-ASSET to ET-INCIDENT via graph-curator
+    // 2. Retype 'node-relay-r04' from ET-ASSET to ET-EVENT via graph-curator
     const retypeRun = await srv.api.streamSidekick(projectId, {
       stage: 'studio',
-      prompt: 'Retype node-relay-r04 to entity type ET-INCIDENT',
+      prompt: 'Retype node-relay-r04 to entity type ET-EVENT',
       explicitAction: {
         kind: 'curate_graph',
         operation: 'retype_node',
@@ -231,16 +235,16 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Governance 
     );
     expect(lockedNode).toBeDefined();
     expect(lockedNode!.canonicalName).toBe(lockedName);
-    expect(lockedNode!.primaryTypeId).toBe('ET-INCIDENT');
+    expect(lockedNode!.primaryTypeId).toBe('ET-EVENT');
 
-    // 3. Upload a follow-up PDF explicitly mentioning the old alias "Wall Relay Cabinet R-04"
+    // 3. The follow-up PDF cites the original canonical name.
     const upRes = await srv.api.uploadSource(
       projectId,
       createPdfFixture({
         filename: 'Followup_R04_Inspection.pdf',
-        title: 'Wall Relay Cabinet R-04 Follow-Up Inspection',
+        title: `${originalName} Follow-Up Inspection`,
       }),
-      { title: 'Wall Relay Cabinet R-04 Follow-Up Inspection' },
+      { title: `${originalName} Follow-Up Inspection` },
     );
     expect(upRes.slices.length).toBeGreaterThanOrEqual(1);
 
@@ -265,10 +269,10 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Governance 
     );
     expect(r04After).toBeDefined();
     expect(r04After!.canonicalName).toBe(lockedName);
-    expect(r04After!.primaryTypeId).toBe('ET-INCIDENT');
+    expect(r04After!.primaryTypeId).toBe('ET-EVENT');
     expect(
       (afterWs.canonicalNodes ?? []).filter(
-        (n) => n.canonicalName === 'Wall Relay Cabinet R-04',
+        (n) => n.canonicalName === originalName,
       ),
     ).toHaveLength(0);
   });
@@ -279,6 +283,7 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Governance 
     page,
   }) => {
     const srv = await spawnIsolatedServer({ preconfigureMockLlm: mockLlm });
+    await srv.api.seedCase04();
     const projectId = CASE_04_EXPECTED.projectId;
 
     // Chain step 1: Merge Node A ('node-south-street') -> Node B ('node-east-alley')
@@ -358,15 +363,15 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Governance 
     expect(exportedLamp!.mergedIntoId).toBeNull();
 
     // Verify Dossier in Browser UI aggregates transitive evidence on Lamp #07
-    await page.goto(srv.origin);
+    await openWorkbench(page, srv.origin);
     await selectStageTab(page, 'studio');
-    const lampNodeSvg = getGraphNodeByName(page, 'Lamp #07');
+    const lampNodeSvg = getGraphNodeByName(page, 'Streetlamp #07');
     await expect(lampNodeSvg).toBeVisible();
     await lampNodeSvg.click();
 
     const dossier = getGraphDossier(page);
     await expect(dossier).toBeVisible();
-    await expect(dossier).toContainText('Lamp #07');
+    await expect(dossier).toContainText('Streetlamp #07');
   });
 
   test('[T3-15] [F15×F16×F20×F21] graph-curator adds manual grounded relation (add_edge) -> grounded-synthesizer cites the user-added edge in v1 deliverable -> clicking citation chip in AgentRail selects that edge in GraphStudioStage Dossier', async ({
@@ -375,6 +380,7 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Governance 
     page,
   }) => {
     const srv = await spawnIsolatedServer({ preconfigureMockLlm: mockLlm });
+    await srv.api.seedCase04();
     const projectId = CASE_04_EXPECTED.projectId;
 
     // Switch to 'safety' lens (3 initial edges: REL-01, REL-03, REL-04) and remove seeded edges
@@ -439,29 +445,27 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Governance 
     expect(allCitedEdges).toContain(addedEdge!.id);
 
     // 3. Open AgentRail in Browser UI -> click citation chip -> selects edge in Stage 03 Dossier
-    await page.goto(srv.origin);
+    await openWorkbench(page, srv.origin);
     await selectStageTab(page, 'sources');
     await ensureSidekickThreadOpen(page);
 
     const card = getDeliverableCardByTitle(page, artifact!.title);
     await expect(card).toBeVisible();
 
-    const relType = synthWs.relationTypes.find(
-      (rt) => rt.id === addedEdge!.relationTypeId,
-    );
-    const chipLabelRx = new RegExp(
-      relType ? relType.label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : 'positioned at|located at',
-      'i',
-    );
-    const edgeChipBtn = card.getByRole('button', { name: chipLabelRx }).first();
+    await card.getByTestId('deliverable-entities-toggle').click();
+    // Chips follow citation order with repeated edge IDs deduplicated.
+    const citedEdges = [...new Set(allCitedEdges)];
+    const chips = card.getByTestId('deliverable-relation-chip');
+    await expect(chips).toHaveCount(citedEdges.length);
+    const edgeChipBtn = chips.nth(citedEdges.indexOf(addedEdge!.id));
     await expect(edgeChipBtn).toBeVisible();
     await edgeChipBtn.click();
 
     // Clicking the citation chip navigates to Stage 03 Graph and opens the edge in Dossier
     const dossier = getGraphDossier(page);
     await expect(dossier).toBeVisible();
-    await expect(dossier).toContainText(/Wall Relay Cabinet R-04/i);
-    await expect(dossier).toContainText(/East Alley Junction/i);
+    await expect(dossier).toContainText(/R-04 Wall Relay Cabinet/i);
+    await expect(dossier).toContainText(/East Alley Corner/i);
     await assertZeroGraphApprovalButtons(page);
   });
 
@@ -470,6 +474,7 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Governance 
     mockLlm,
   }) => {
     const srv = await spawnIsolatedServer({ preconfigureMockLlm: mockLlm });
+    await srv.api.seedCase04();
     const projectId = CASE_04_EXPECTED.projectId;
 
     // 'node-wo-612' has incident edges REL-02 (wo-612 -> lamp-07) and REL-05 (blackout -> wo-612)
@@ -539,6 +544,7 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Governance 
     mockLlm,
   }) => {
     const srv = await spawnIsolatedServer({ preconfigureMockLlm: mockLlm });
+    await srv.api.seedCase04();
     const projectId = CASE_04_EXPECTED.projectId;
     const renamedLamp = 'Pole #07 Smart Luminaire';
 
@@ -621,6 +627,7 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Governance 
     page,
   }) => {
     const srv = await spawnIsolatedServer({ preconfigureMockLlm: mockLlm });
+    await srv.api.seedCase04();
     const projectId = CASE_04_EXPECTED.projectId;
 
     const initialWs = (await srv.api.getWorkspace(projectId)).workspace;
@@ -658,32 +665,18 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Governance 
       initialNodeCount,
     );
 
-    // Verify Browser UI in Stage 02 Ontology (>0 instances) and Stage 03 Graph (>7 nodes in 940x500)
-    await page.goto(srv.origin);
+    // Verify the new type and its instances in the ontology and the fitted graph.
+    await openWorkbench(page, srv.origin);
     await selectStageTab(page, 'ontology');
-    await expect(page.locator('#main-stage')).toContainText('GovernanceGap');
-
-    const govCard = page
-      .locator('#main-stage article, #main-stage [class*="lg-card"], #main-stage li, #main-stage div')
-      .filter({ hasText: 'GovernanceGap' })
-      .first();
+    const govCard = page.getByTestId(`ontology-entity-type-row-${customType!.id}`);
     await expect(govCard).toBeVisible();
+    await expect(govCard).toContainText('GovernanceGap');
     await expect(govCard).toContainText(/[1-9]\d*/);
 
     await selectStageTab(page, 'studio');
     await assertZeroGraphApprovalButtons(page);
-
-    const svgNodes = getGraphNodeGroups(page);
-    const svgNodeCount = await svgNodes.count();
-    expect(svgNodeCount).toBeGreaterThan(initialNodeCount);
-
-    for (let i = 0; i < svgNodeCount; i++) {
-      const coords = await readSvgNodeCoords(svgNodes.nth(i));
-      expect(coords.x).toBeGreaterThan(0);
-      expect(coords.x).toBeLessThan(940);
-      expect(coords.y).toBeGreaterThan(0);
-      expect(coords.y).toBeLessThan(500);
-    }
+    const coords = await assertGraphNodesInViewBox(page);
+    expect(coords.length).toBeGreaterThan(initialNodeCount);
   });
 
   test('[T3-19] [F02×F13×F14×F15] user_graph_overrides survive full server restart() (FIELDNOTES_PGDATA_DIR on disk) and continue blocking resurrection on post-restart extraction', async ({
@@ -691,6 +684,7 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Governance 
     mockLlm,
   }) => {
     const srv = await spawnIsolatedServer({ preconfigureMockLlm: mockLlm });
+    await srv.api.seedCase04();
     const projectId = CASE_04_EXPECTED.projectId;
     const lockedLampName = 'Lamp #07 Post-Restart Verified';
 
@@ -784,20 +778,21 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Governance 
     page,
   }) => {
     const srv = await spawnIsolatedServer({ preconfigureMockLlm: mockLlm });
+    await srv.api.seedCase04();
     const newAlleyName = 'East Alley Night Threshold';
 
-    await page.goto(srv.origin);
+    await openWorkbench(page, srv.origin);
     await selectStageTab(page, 'studio');
     await assertZeroGraphApprovalButtons(page);
 
     await expect(getGraphNodeGroups(page)).toHaveCount(7);
     await expect(getGraphEdgeGroups(page)).toHaveCount(6);
 
-    // Select 'East Alley Junction' before live rename
-    const initialAlleyNode = getGraphNodeByName(page, 'East Alley Junction');
+    // Select 'East Alley Corner' before live rename
+    const initialAlleyNode = getGraphNodeByName(page, 'East Alley Corner');
     await expect(initialAlleyNode).toBeVisible();
     await initialAlleyNode.click();
-    await expect(getGraphDossier(page)).toContainText('East Alley Junction');
+    await expect(getGraphDossier(page)).toContainText('East Alley Corner');
 
     // 1. Capture live SSE wire response while submitting natural-language rename in AgentRail
     const sseRespPromise = page.waitForResponse(
@@ -826,7 +821,7 @@ test.describe('Tier 3 Cross-Feature Pairwise & Triplet Workflows — Governance 
     // Verify SVG canvas & Dossier updated live WITHOUT page.reload()
     const renamedNode = getGraphNodeByName(page, newAlleyName);
     await expect(renamedNode).toBeVisible();
-    await expect(getGraphNodeByName(page, 'East Alley Junction')).toHaveCount(0);
+    await expect(getGraphNodeByName(page, 'East Alley Corner')).toHaveCount(0);
 
     await renamedNode.click();
     await expect(getGraphDossier(page)).toContainText(newAlleyName);

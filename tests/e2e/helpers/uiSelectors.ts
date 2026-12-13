@@ -1,15 +1,42 @@
 import fs from 'node:fs';
 import { expect, type Download, type Locator, type Page } from '@playwright/test';
 import type { MediaFixturePayload, PlaywrightFilePayload } from './mediaFixtures';
-import type { ProjectExportBundle, SourceModality, StageId } from './wireTypes';
+import type { RunningServerHandle } from './serverHarness';
+import { CASE_04_EXPECTED, type ProjectExportBundle, type SourceModality, type StageId } from './wireTypes';
 
 export function escapeRegex(literal: string): string {
   return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 // ============================================================================
-// 1. TopNav (F17): Stage Tabs, Project Switcher Capsule & Zero-Settings Checks
+// 1. Workbench navigation and project switcher
 // ============================================================================
+
+async function loadWorkbench(page: Page, navigate: () => Promise<unknown>): Promise<void> {
+  // Only bootstrap determines whether the shell should render the hub or the active project.
+  const [bootstrap] = await Promise.all([
+    page.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/api/bootstrap' && response.request().method() === 'GET',
+    ),
+    navigate(),
+  ]);
+  expect(bootstrap.ok()).toBe(true);
+  await bootstrap.finished();
+  await expect(getProjectCapsuleButton(page)).toBeVisible();
+}
+
+export async function openWorkbench(page: Page, origin: string): Promise<void> {
+  await loadWorkbench(page, () => page.goto(origin + '/?lang=en&cover=0&view=workbench'));
+}
+
+export async function reloadWorkbench(page: Page): Promise<void> {
+  await loadWorkbench(page, () => page.reload());
+}
+
+export async function openSampleWorkbench(page: Page, server: RunningServerHandle): Promise<void> {
+  await server.api.seedCase04();
+  await openWorkbench(page, server.origin);
+}
 
 export function getTopHeader(page: Page): Locator {
   return page.locator('header.lg-header').first();
@@ -20,17 +47,7 @@ export function getDesktopStageTabs(page: Page): Locator {
 }
 
 export function getStageTab(page: Page, stage: StageId): Locator {
-  const header = getTopHeader(page);
-  switch (stage) {
-    case 'sources':
-      return header.getByRole('tab', { name: /01\s*Curate|Curate/i });
-    case 'ontology':
-      return header.getByRole('tab', { name: /02\s*Ontology|Ontology/i });
-    case 'studio':
-      return header.getByRole('tab', { name: /03\s*Graph|Graph|知识图谱/i });
-    case 'synthesis':
-      return header.getByRole('tab', { name: /04\s*Synthesis|Synthesis|综合成果/i });
-  }
+  return getTopHeader(page).locator('#desktop-stage-' + stage);
 }
 
 export async function selectStageTab(page: Page, stage: StageId): Promise<void> {
@@ -39,200 +56,59 @@ export async function selectStageTab(page: Page, stage: StageId): Promise<void> 
   await expect(tab).toHaveAttribute('aria-selected', 'true');
 }
 
-export async function assertZeroTopNavSettingsClutter(page: Page): Promise<void> {
+export async function assertTopNavSettings(page: Page): Promise<void> {
   const header = getTopHeader(page);
-  // 1. Strictly 3 stage tabs in desktop header (no 4th Deliverables / Settings tab)
-  await expect(header.locator('[role="tab"]')).toHaveCount(3);
-
-  // Project controls include the user-provided title in their accessible name.
-  const controlsWithoutProjectTitles = header.locator(
-    ':not([data-testid="project-switcher-trigger"], [data-testid^="project-item-"], [data-testid^="project-delete-"])',
-  );
-  await expect(
-    header.getByRole('button', {
-      name: /\b(settings?|config|preferences?|gear)\b|设置|配置/i,
-    }).and(controlsWithoutProjectTitles),
-  ).toHaveCount(0);
-  await expect(
-    header.locator(
-      '[aria-label*="setting" i], [title*="setting" i], [aria-label*="设置"], [title*="设置"]',
-    ).and(controlsWithoutProjectTitles),
-  ).toHaveCount(0);
-
-  // 3. Zero Lucide settings / cog / sliders SVG icons
-  await expect(
-    header.locator(
-      'svg.lucide-settings, svg.lucide-settings-2, svg.lucide-cog, svg.lucide-sliders-horizontal',
-    ),
-  ).toHaveCount(0);
+  await expect(getDesktopStageTabs(page)).toHaveCount(4);
+  const settings = header.getByTestId('topnav-settings-btn');
+  await expect(settings).toHaveCount(1);
+  await expect(settings).toBeVisible();
+  await expect(settings.getByTestId('topnav-settings-status-dot')).toBeVisible();
+  await expect(settings.locator('svg')).toHaveCount(1);
+  await expect(header.locator('svg.lucide-settings, svg.lucide-settings-2, svg.lucide-cog')).toHaveCount(0);
 }
 
 export function getProjectCapsuleButton(page: Page): Locator {
-  const header = getTopHeader(page);
-  return header
-    .locator(
-      'button[aria-haspopup="menu"], button[aria-haspopup="listbox"], button[aria-haspopup="dialog"], button[aria-label*="project" i], button[aria-label*="workspace" i], button[aria-label*="课题"]',
-    )
-    .or(
-      header
-        .locator('button:not([role="tab"]), summary')
-        .filter({ hasNotText: /^(\+\s*)?Source$|添加信源|新增信源/i })
-        .filter({
-          hasText: /Case #04|East Alley|东巷|Project|课题|Workspace|Untitled/i,
-        }),
-    )
-    .first();
+  return getTopHeader(page).getByTestId('project-switcher-trigger');
 }
 
 export async function openProjectSwitcher(page: Page): Promise<Locator> {
-  const header = getTopHeader(page);
   const capsule = getProjectCapsuleButton(page);
-  if ((await capsule.count()) > 0) {
-    const expanded = await capsule.getAttribute('aria-expanded');
-    if (expanded !== 'true') {
-      await capsule.click();
-    }
-    return capsule;
+  if (await capsule.getAttribute('aria-expanded') !== 'true') {
+    await capsule.click();
   }
-  const combo = header.getByRole('combobox').first();
-  await expect(combo).toBeVisible();
-  return combo;
+  await expect(page.getByTestId('project-switcher-menu')).toBeVisible();
+  return capsule;
 }
 
-export async function switchProjectViaUi(
-  page: Page,
-  targetProjectTitle: string,
-): Promise<void> {
+export async function switchProjectViaUi(page: Page, targetProjectTitle: string): Promise<void> {
   const trigger = await openProjectSwitcher(page);
-  const tagName = await trigger.evaluate((el) => el.tagName.toLowerCase());
-  if (tagName === 'select') {
-    await trigger.selectOption({ label: targetProjectTitle });
-    return;
-  }
-  const titleRx = new RegExp(escapeRegex(targetProjectTitle), 'i');
-  const scopedOptionOrMenu = page
-    .locator('[role="dialog"], [role="listbox"], [role="menu"]')
-    .getByRole('option', { name: titleRx })
-    .or(
-      page
-        .locator('[role="dialog"], [role="menu"]')
-        .getByRole('menuitem', { name: titleRx }),
-    );
-  if ((await scopedOptionOrMenu.count()) > 0) {
-    await scopedOptionOrMenu.first().click();
-    return;
-  }
-
-  const globalOptionOrMenu = page
-    .getByRole('option', { name: titleRx })
-    .or(page.getByRole('menuitem', { name: titleRx }));
-  if ((await globalOptionOrMenu.count()) > 0) {
-    await globalOptionOrMenu.first().click();
-    return;
-  }
-
-  const fallbackBtn = page
-    .getByRole('button', { name: titleRx })
-    .filter({ hasNotText: /^Project:\s*/i })
-    .and(
-      page.locator(
-        'button:not([aria-haspopup]):not([data-testid^="project-delete-"]):not([aria-label^="Delete project" i])',
-      ),
-    )
-    .first();
-  await fallbackBtn.click();
+  const menu = page.getByTestId('project-switcher-menu');
+  const isSample = targetProjectTitle === 'Case #04' || targetProjectTitle === CASE_04_EXPECTED.title;
+  const option = isSample
+    ? menu.getByTestId('project-item-' + CASE_04_EXPECTED.projectId)
+    : menu.getByRole('option').filter({ has: page.getByText(targetProjectTitle, { exact: true }) });
+  const displayedTitle = await option.locator('p').first().innerText();
+  await option.click();
+  await expect(trigger).toHaveText(displayedTitle);
 }
 
-export async function createBlankProjectViaUi(
-  page: Page,
-  projectTitle: string,
-): Promise<void> {
-  let dialogHandled = false;
-  const onDialog = async (dlg: { accept(promptText?: string): Promise<void> }): Promise<void> => {
-    dialogHandled = true;
-    await dlg.accept(projectTitle);
-  };
-  page.once('dialog', onDialog);
-
-  try {
-    await openProjectSwitcher(page);
-
-    const textInput = page
-      .locator('input[data-testid="new-project-input"]')
-      .or(
-        page.getByRole('textbox', {
-          name: /New project title|project|title|name|课题|名称/i,
-        }),
-      )
-      .or(page.getByPlaceholder(/New.*project|project|title|name|课题|名称/i))
-      .or(
-        page.locator(
-          'header.lg-header input[type="text"], header.lg-header input:not([type]), [role="dialog"] input[type="text"], [role="menu"] input',
-        ),
-      )
-      .first();
-
-    let inputVisible = await textInput.isVisible().catch(() => false);
-    if (!inputVisible && !dialogHandled) {
-      const newBtn = page
-        .getByRole('menuitem', {
-          name: /new.*project|create.*project|blank.*project|新建.*课题|创建.*课题|空白.*课题|\+\s*new/i,
-        })
-        .or(
-          page.getByRole('button', {
-            name: /new.*project|create.*project|blank.*project|新建.*课题|创建.*课题|空白.*课题|\+\s*new/i,
-          }),
-        )
-        .first();
-      if (await newBtn.isVisible().catch(() => false)) {
-        await newBtn.click();
-      }
-      inputVisible = await textInput.isVisible().catch(() => false);
-    }
-
-    if (!dialogHandled && inputVisible) {
-      await textInput.fill(projectTitle);
-      const submitByAttr = page.locator(
-        '[data-testid="create-project-btn"], header.lg-header form button[type="submit"], [role="dialog"] form button[type="submit"]',
-      );
-      const confirmBtn =
-        (await submitByAttr.count()) > 0
-          ? submitByAttr.first()
-          : page
-              .getByRole('button', {
-                name: /^(\+\s*)?(New|Create|Save|Confirm|Add|OK|创建|确定|保存|新建)$/i,
-              })
-              .first();
-
-      if (
-        (await confirmBtn.isVisible().catch(() => false)) &&
-        (await confirmBtn.isEnabled().catch(() => false))
-      ) {
-        await confirmBtn.click();
-      } else {
-        await textInput.press('Enter');
-      }
-    }
-  } finally {
-    page.removeListener('dialog', onDialog);
+export async function createBlankProjectViaUi(page: Page, projectTitle: string): Promise<void> {
+  const trigger = await openProjectSwitcher(page);
+  await page.getByTestId('new-project-input').fill(projectTitle);
+  const create = page.getByTestId('create-project-btn');
+  if (!projectTitle.trim()) {
+    await expect(create).toBeDisabled();
+    return;
   }
+  await create.click();
+  await expect(trigger).toHaveText(projectTitle.trim());
 }
 
 export async function exportProjectJsonViaUi(
   page: Page,
 ): Promise<{ download: Download; bundle: ProjectExportBundle }> {
   await openProjectSwitcher(page);
-  const exportBtn = page
-    .getByRole('menuitem', {
-      name: /export.*json|backup|download.*json|export.*project|导出.*JSON|导出.*课题|备份/i,
-    })
-    .or(
-      page.getByRole('button', {
-        name: /export.*json|backup|download.*json|export.*project|导出.*JSON|导出.*课题|备份/i,
-      }),
-    )
-    .first();
-
+  const exportBtn = page.getByTestId('project-export-btn');
   const [download] = await Promise.all([
     page.waitForEvent('download'),
     exportBtn.click(),
@@ -265,18 +141,16 @@ export async function exportProjectJsonViaUi(
 // ============================================================================
 
 export function getAddSourceButton(page: Page): Locator {
-  return getTopHeader(page).getByRole('button', {
-    name: /^(\+\s*)?Source$|添加信源|新增信源/i,
-  });
+  return getTopHeader(page).getByTestId('topnav-add-source-btn');
 }
 
 export function getAddSourceModal(page: Page): Locator {
-  return page.getByRole('dialog', { name: /Add Source|添加信源|新增信源/i });
+  return page.getByRole('dialog', { name: /^Add source$|^添加资料$/i });
 }
 
 export async function openAddSourceModal(page: Page): Promise<Locator> {
   const modal = getAddSourceModal(page);
-  if (!(await modal.isVisible().catch(() => false))) {
+  if (!(await modal.isVisible())) {
     await getAddSourceButton(page).click();
   }
   await expect(modal).toBeVisible();
@@ -290,83 +164,30 @@ export async function uploadFileViaModal(
 ): Promise<number | null> {
   const modal = await openAddSourceModal(page);
 
-  if ((await modal.locator('input[type="file"]').count()) === 0) {
-    const uploadTab = modal
-      .getByRole('button', { name: /upload|file|本地|上传/i })
-      .or(modal.getByRole('tab', { name: /upload|file|本地|上传/i }))
-      .first();
-    if (await uploadTab.isVisible().catch(() => false)) {
-      await uploadTab.click();
-    }
+  await modal.getByTestId('add-source-tab-upload').click();
+  await modal.getByTestId('upload-source-file-input').setInputFiles(
+    'toFilePayload' in file ? file.toFilePayload() : file,
+  );
+  if (opts.title !== undefined) {
+    await modal.locator('#upload-src-title').fill(opts.title);
   }
-
-  if (opts.title) {
-    const titleInput = modal
-      .getByLabel(/Title|标题/i)
-      .or(modal.getByPlaceholder(/title|标题/i))
-      .first();
-    if (await titleInput.isVisible().catch(() => false)) {
-      await titleInput.fill(opts.title);
-    }
+  const submit = modal.getByTestId('upload-source-submit');
+  if (opts.waitForUploadResponse === false) {
+    await submit.click();
+    return null;
   }
-
-  const payload: PlaywrightFilePayload =
-    'toFilePayload' in file ? file.toFilePayload() : file;
-  const fileInput = modal.locator('input[type="file"]').first();
-
-  const shouldAwaitUpload = opts.waitForUploadResponse ?? true;
-  let uploadTriggered = false;
-  let resolvedStatus: number | null = null;
-
-  const uploadWaitPromise = shouldAwaitUpload
-    ? page.waitForResponse(
-        (res) =>
-          res.url().includes('/sources/upload') && res.request().method() === 'POST',
-        { timeout: 30_000 },
-      )
-    : null;
-
-  const reqListener = (req: { url(): string; method(): string }): void => {
-    if (req.url().includes('/sources/upload') && req.method() === 'POST') {
-      uploadTriggered = true;
-    }
-  };
-  page.on('request', reqListener);
-
-  try {
-    await fileInput.setInputFiles(payload);
-    await page.waitForTimeout(250);
-
-    if (!uploadTriggered) {
-      const submitBtn = modal
-        .locator('button[type="submit"]')
-        .or(
-          modal.getByRole('button', {
-            name: /^(upload|ingest|slice|add source|开始|上传|解析|添加)$/i,
-          }),
-        )
-        .first();
-      if (
-        (await submitBtn.isVisible().catch(() => false)) &&
-        (await submitBtn.isEnabled().catch(() => false))
-      ) {
-        await submitBtn.click();
-      }
-    }
-
-    if (uploadWaitPromise) {
-      const resp = await uploadWaitPromise;
-      resolvedStatus = resp.status();
-      await resp.finished().catch(() => undefined);
-      if (resolvedStatus !== null && resolvedStatus >= 200 && resolvedStatus < 300) {
-        await expect(modal).toBeHidden({ timeout: 5_000 }).catch(() => undefined);
-      }
-    }
-  } finally {
-    page.off('request', reqListener);
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (res) => res.url().includes('/sources/upload') && res.request().method() === 'POST',
+      { timeout: 30_000 },
+    ),
+    submit.click(),
+  ]);
+  await response.finished();
+  if (response.ok()) {
+    await expect(modal).toBeHidden({ timeout: 5_000 });
   }
-
-  return resolvedStatus;
+  return response.status();
 }
 
 export async function pasteNoteViaModal(
@@ -374,119 +195,90 @@ export async function pasteNoteViaModal(
   input: { title: string; modality?: SourceModality; content: string },
 ): Promise<void> {
   const modal = await openAddSourceModal(page);
-  const pasteTab = modal
-    .getByRole('button', { name: /Paste Note|Custom|粘贴|笔记|文本/i })
-    .or(modal.getByRole('tab', { name: /Paste Note|Custom|粘贴|笔记|文本/i }))
-    .first();
-  if (await pasteTab.isVisible().catch(() => false)) {
-    await pasteTab.click();
-  }
-
-  await modal.getByLabel(/Title|标题/i).first().fill(input.title);
+  await modal.getByTestId('add-source-tab-custom').click();
+  await modal.locator('#custom-src-title').fill(input.title);
   if (input.modality) {
-    const modSelect = modal.getByLabel(/Modality|模态/i).first();
-    if (await modSelect.isVisible().catch(() => false)) {
-      await modSelect.selectOption(input.modality);
-    }
+    await modal.locator('#custom-src-mod').selectOption(input.modality);
   }
-  await modal
-    .getByLabel(/Excerpt or Transcript|Content|摘录|内容/i)
-    .first()
-    .fill(input.content);
-
-  const isBlankInput = !input.title.trim() || !input.content.trim();
-  const alertAlreadyVisible = await modal
-    .getByRole('alert')
-    .first()
-    .isVisible()
-    .catch(() => false);
-  const respPromise = page
-    .waitForResponse(
+  await modal.locator('#custom-src-body').fill(input.content);
+  const submit = modal.locator('form button[type="submit"]');
+  if (!input.title.trim() || !input.content.trim()) {
+    await submit.click();
+    await expect(modal.getByRole('alert')).toBeVisible();
+    return;
+  }
+  const [response] = await Promise.all([
+    page.waitForResponse(
       (res) => res.url().includes('/sources/note') && res.request().method() === 'POST',
-      { timeout: isBlankInput ? 1_500 : 15_000 },
-    )
-    .catch(() => null);
-  const alertPromise = alertAlreadyVisible
-    ? new Promise<null>(() => {
-        /* wait for HTTP response when alert was already present */
-      })
-    : modal
-        .getByRole('alert')
-        .first()
-        .waitFor({ state: 'visible', timeout: isBlankInput ? 1_500 : 15_000 })
-        .then(() => null)
-        .catch(() => null);
-
-  await modal.locator('form button[type="submit"]').first().click();
-
-  const resp = await Promise.race([respPromise, alertPromise]);
-  if (resp) {
-    await resp.finished().catch(() => undefined);
-    if (resp.status() >= 200 && resp.status() < 300) {
-      await expect(modal).toBeHidden({ timeout: 5_000 }).catch(() => undefined);
-    }
+      { timeout: 15_000 },
+    ),
+    submit.click(),
+  ]);
+  await response.finished();
+  if (response.ok()) {
+    await expect(modal).toBeHidden({ timeout: 5_000 });
   }
 }
 
 export async function addCase04PresetViaModal(
   page: Page,
-  presetHeading: 'R-04 Cabinet Inspection Photo' | 'Pedestrian Footfall Counter PDF',
+  presetHeading: 'R-04 Relay Cabinet Daytime Interior Photo' | 'Night Infrared Footfall Counter Report PDF',
 ): Promise<void> {
   const modal = await openAddSourceModal(page);
-  const presetTab = modal
-    .getByRole('button', { name: /Case Files|Presets|预设|案例/i })
-    .or(modal.getByRole('tab', { name: /Case Files|Presets|预设|案例/i }))
-    .first();
-  if (await presetTab.isVisible().catch(() => false)) {
-    await presetTab.click();
-  }
-  const row = modal
-    .getByRole('heading', { name: presetHeading })
-    .locator('xpath=ancestor::div[.//button][1]');
-  const respPromise = page
-    .waitForResponse(
+  await modal.getByTestId('add-source-tab-presets').click();
+  const row = modal.getByRole('heading', { name: presetHeading }).locator('xpath=ancestor::div[.//button][1]');
+  const [response] = await Promise.all([
+    page.waitForResponse(
       (res) => res.url().includes('/sources/preset') && res.request().method() === 'POST',
       { timeout: 15_000 },
-    )
-    .catch(() => null);
-  await row.getByRole('button', { name: /^Add$|添加/i }).click();
-  const resp = await respPromise;
-  await resp?.finished().catch(() => undefined);
-  if (resp && resp.status() >= 200 && resp.status() < 300) {
-    await expect(modal).toBeHidden({ timeout: 5_000 }).catch(() => undefined);
+    ),
+    row.getByRole('button', { name: /^Add$|^添加$/i }).click(),
+  ]);
+  await response.finished();
+  expect(response.ok()).toBe(true);
+  await expect(modal).toBeHidden({ timeout: 5_000 });
+}
+
+export async function openThemesDrawer(page: Page): Promise<void> {
+  const back = page.getByTestId('slice-detail-back-btn');
+  await expect(page.getByTestId('data-curation-tab')).toBeVisible();
+  if (await back.isVisible()) {
+    await back.click();
   }
+  const toggle = page.getByTestId('toggle-themes-cues-drawer');
+  if (await toggle.getAttribute('aria-expanded') !== 'true') {
+    await toggle.click();
+  }
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
 }
 
 export function getThemeFilterList(page: Page): Locator {
-  return page
-    .getByTestId('slice-distribution-chart')
-    .locator('[role="list"][aria-label="Theme filters"]');
+  return page.getByTestId('data-curation-tab').getByText(/^Themes:|^主题:/).locator('..');
 }
 
 export function getCueFilterList(page: Page): Locator {
-  return page
-    .getByTestId('slice-distribution-chart')
-    .locator('[role="list"][aria-label="Cue filters"]');
+  return page.getByTestId('data-curation-tab').getByText(/^High-Frequency Cues:|^高频线索:/).locator('..');
 }
 
 export async function expandSliceCard(
   page: Page,
   sliceIdOrHeadline: string,
 ): Promise<Locator> {
-  const cards = page.locator('section[aria-label="Curated Slices"] article');
-  const id = `curated-slice-${sliceIdOrHeadline}`;
-  const article = cards
-    .and(page.locator(`[id=${JSON.stringify(id)}]`))
-    .or(cards.filter({ hasText: sliceIdOrHeadline }))
-    .first();
-
-  await expect(article).toBeVisible();
-  const headerBtn = article.locator('button[aria-expanded]').first();
-  if ((await headerBtn.getAttribute('aria-expanded')) !== 'true') {
-    await headerBtn.click();
+  const stage = page.getByTestId('data-curation-tab');
+  await expect(stage).toBeVisible();
+  const detail = stage.getByTestId('slice-detail-view-' + sliceIdOrHeadline)
+    .or(stage.getByTestId(/^slice-detail-view-/).filter({ hasText: sliceIdOrHeadline }));
+  if (!(await detail.isVisible())) {
+    const back = stage.getByTestId('slice-detail-back-btn');
+    if (await back.isVisible()) {
+      await back.click();
+    }
+    await stage.getByTestId('slice-drill-row-' + sliceIdOrHeadline)
+      .or(stage.getByTestId(/^slice-drill-row-/).filter({ hasText: sliceIdOrHeadline }))
+      .first().click();
   }
-  await expect(article.locator('.fn-accordion[data-open="true"]')).toBeVisible();
-  return article;
+  await expect(detail).toBeVisible();
+  return detail;
 }
 
 export function getSliceMediaPlayButton(
@@ -503,17 +295,15 @@ export function getSliceMediaPlayButton(
 // ============================================================================
 
 export function getOntologyLensGroup(page: Page): Locator {
-  return page.getByRole('group', { name: /ontology lenses|透镜/i });
+  return page.getByRole('group', { name: /Ontology analytical lenses|研究本体透镜/i });
 }
 
 export function getColdStartCard(page: Page): Locator {
-  return page.locator('#main-stage .lg-card').first();
+  return page.getByTestId('ontology-cold-start-card');
 }
 
 export function getInduceLensesButton(page: Page): Locator {
-  return page.locator('#main-stage').getByRole('button', {
-    name: /induce.*lens|propose.*lens|generate.*lens|归纳.*透镜|生成.*透镜/i,
-  });
+  return page.getByTestId('induce-lenses-btn');
 }
 
 // ============================================================================
@@ -521,7 +311,7 @@ export function getInduceLensesButton(page: Page): Locator {
 // ============================================================================
 
 export function getGraphCanvasSvg(page: Page): Locator {
-  return page.getByRole('group', { name: 'Interactive Knowledge Graph canvas' });
+  return page.getByRole('group', { name: /Interactive Knowledge Graph canvas|交互知识图谱画布/ });
 }
 
 export function getGraphNodeGroups(page: Page): Locator {
@@ -530,8 +320,24 @@ export function getGraphNodeGroups(page: Page): Locator {
 
 export function getGraphNodeByName(page: Page, nodeName: string): Locator {
   return getGraphCanvasSvg(page).getByRole('button', {
-    name: new RegExp(`^Entity ${escapeRegex(nodeName)}\\b`, 'i'),
+    name: new RegExp('^Entity ' + escapeRegex(nodeName) + ' \\(', 'i'),
   });
+}
+
+export function getGraphNodeById(page: Page, nodeId: string): Locator {
+  return getGraphCanvasSvg(page).locator('g[role="button"][data-node-id="' + nodeId + '"]');
+}
+
+export function getGraphEdgeById(page: Page, edgeId: string): Locator {
+  return getGraphCanvasSvg(page).locator('g[role="button"][data-edge-id="' + edgeId + '"]');
+}
+
+export async function selectGraphEdge(page: Page, edgeId: string): Promise<void> {
+  const edge = getGraphEdgeById(page, edgeId);
+  await expect(edge).toBeVisible();
+  // The small hit target can be obscured by overlapping nodes or the floating dossier.
+  await edge.press('Enter');
+  await expect(getGraphDossier(page)).toBeVisible();
 }
 
 export function getGraphEdgeGroups(page: Page): Locator {
@@ -545,21 +351,28 @@ export function getVisibleEdgeLine(edgeGroup: Locator): Locator {
 export async function readSvgNodeCoords(
   nodeGroup: Locator,
 ): Promise<{ x: number; y: number }> {
-  return nodeGroup.evaluate((g) => {
-    const rect = g.querySelector('rect');
-    const transform = g.getAttribute('transform') ?? '';
-    const trMatch = /translate\(\s*([-\d.]+)[,\s]+([-\d.]+)\s*\)/.exec(transform);
-    const tx = trMatch ? Number(trMatch[1]) : 0;
-    const ty = trMatch ? Number(trMatch[2]) : 0;
-    if (rect) {
-      const rx = Number(rect.getAttribute('x') ?? 0);
-      const ry = Number(rect.getAttribute('y') ?? 0);
-      const rw = Number(rect.getAttribute('width') ?? 186);
-      const rh = Number(rect.getAttribute('height') ?? 62);
-      return { x: tx + rx + rw / 2, y: ty + ry + rh / 2 };
-    }
-    return { x: tx, y: ty };
-  });
+  // Use the visible circle, excluding the transparent hit target and optional focus halo.
+  return nodeGroup.locator('circle:not([fill="none"])').evaluate((circle: SVGCircleElement) => ({
+    x: circle.cx.baseVal.value,
+    y: circle.cy.baseVal.value,
+  }));
+}
+
+export async function assertGraphNodesInViewBox(page: Page): Promise<Array<{ x: number; y: number }>> {
+  const svg = getGraphCanvasSvg(page);
+  const nodes = getGraphNodeGroups(page);
+  await expect(nodes.first()).toBeVisible();
+  const [left, top, width, height] = (await svg.getAttribute('viewBox'))!.trim().split(/[ ,]+/).map(Number);
+  expect(width).toBeGreaterThan(0);
+  expect(height).toBeGreaterThan(0);
+  const coords = await Promise.all((await nodes.all()).map(readSvgNodeCoords));
+  for (const { x, y } of coords) {
+    expect(x).toBeGreaterThanOrEqual(left);
+    expect(x).toBeLessThanOrEqual(left + width);
+    expect(y).toBeGreaterThanOrEqual(top);
+    expect(y).toBeLessThanOrEqual(top + height);
+  }
+  return coords;
 }
 
 export async function readEdgeVisualState(edgeGroup: Locator): Promise<{
@@ -597,53 +410,33 @@ export async function assertZeroGraphApprovalButtons(page: Page): Promise<void> 
 }
 
 export function getGraphDossier(page: Page): Locator {
-  return page.getByRole('complementary', { name: 'Graph Evidence Dossier' });
+  return page.getByTestId('graph-floating-rolodex');
 }
 
 // ============================================================================
-// 5. AgentRail 3-State Dock, SidekickModelSetupCard & DeliverableCard (F21)
+// 5. AgentRail, engine settings, and deliverables (F21)
 // ============================================================================
 
 export function getSidekickDock(page: Page): Locator {
-  return page.getByRole('region', { name: 'Sidekick Command & Chat Dock' });
-}
-
-export async function ensureSidekickComposerExpanded(page: Page): Promise<Locator> {
-  const dock = getSidekickDock(page);
-  await expect(dock).toBeVisible();
-  await expect(dock.locator('xpath=ancestor::*[@inert]')).toHaveCount(0);
-  const expandInputBtn = dock.getByRole('button', {
-    name: /Expand Sidekick input|Ask Sidekick/i,
-  });
-  if (await expandInputBtn.isVisible().catch(() => false)) {
-    await expandInputBtn.click();
-  }
-  const textarea = dock
-    .locator('#sidekick-floating-input')
-    .or(dock.locator('textarea'))
-    .first();
-  await expect(textarea).toBeVisible();
-  return textarea;
+  return page.getByTestId('sidekick-right-dock');
 }
 
 export async function ensureSidekickThreadOpen(page: Page): Promise<Locator> {
-  const dock = getSidekickDock(page);
-  await ensureSidekickComposerExpanded(page);
-  const historyBtn = dock
-    .getByRole('button', {
-      name: /Expand Sidekick conversation|History|Thread|对话|历史/i,
-    })
-    .first();
-  if (await historyBtn.isVisible().catch(() => false)) {
-    await historyBtn.click();
+  const toggle = page.getByTestId('sidekick-dock-toggle');
+  if (await toggle.getAttribute('aria-expanded') !== 'true') {
+    await toggle.click();
   }
-  await expect(
-    dock
-      .locator('.fn-dock-shell > .fn-reveal > .fn-accordion[data-open="true"]')
-      .or(dock.getByRole('button', { name: /Minimize Sidekick|收起|最小化/i }))
-      .first(),
-  ).toBeVisible();
+  const dock = getSidekickDock(page);
+  await expect(dock.getByTestId('sidekick-collapse-btn')).toBeVisible();
+  await expect(dock.locator('xpath=ancestor::*[@inert]')).toHaveCount(0);
   return dock;
+}
+
+export async function ensureSidekickComposerExpanded(page: Page): Promise<Locator> {
+  const dock = await ensureSidekickThreadOpen(page);
+  const textarea = dock.locator('#sidekick-floating-input');
+  await expect(textarea).toBeVisible();
+  return textarea;
 }
 
 export async function sendSidekickPromptViaUi(
@@ -652,108 +445,63 @@ export async function sendSidekickPromptViaUi(
   opts: { waitForStreamComplete?: boolean } = {},
 ): Promise<void> {
   const textarea = await ensureSidekickComposerExpanded(page);
-  const waitStream = opts.waitForStreamComplete ?? true;
-
-  const streamRespPromise = waitStream
-    ? page.waitForResponse(
-        (res) =>
-          res.url().includes('/sidekick/stream') && res.request().method() === 'POST',
-        { timeout: 30_000 },
-      )
-    : null;
-
   await textarea.fill(prompt);
-  const composer = textarea.locator('xpath=ancestor::form[1]');
-  const sendBtn = composer
-    .getByRole('button', { name: /Send message to Sidekick|Send|发送/i })
-    .or(composer.locator('button[type="submit"]'))
-    .first();
-  await sendBtn.click();
-
-  if (streamRespPromise) {
-    const resp = await streamRespPromise;
-    await resp.finished().catch(() => undefined);
+  const send = getSidekickDock(page).getByRole('button', { name: /Send message to Sidekick|发送消息给 Sidekick/i });
+  if (opts.waitForStreamComplete === false) {
+    await send.click();
+    return;
   }
+
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (res) => res.url().includes('/sidekick/stream') && res.request().method() === 'POST',
+      { timeout: 30_000 },
+    ),
+    send.click(),
+  ]);
+  expect(response.ok()).toBe(true);
+  await response.finished();
 }
 
-export function getModelSetupCardLocators(page: Page): {
-  dock: Locator;
-  slotMultimodal: Locator;
-  slotFastExtract: Locator;
-  slotDeepReasoning: Locator;
-  slotEmbedding: Locator;
-  googleComplianceWarning: Locator;
-  googleCompliantAlternatives: Locator;
-  codexSection: Locator;
-  openAiChannelOption: Locator;
-  baseUrlInput: Locator;
-  apiKeyInput: Locator;
-  modelIdInput: Locator;
-  testConnectionBtn: Locator;
-  saveConfigBtn: Locator;
-} {
-  const dock = getSidekickDock(page);
-  const activeForm = dock
-    .locator(
-      '[data-testid="sidekick-model-setup-card"] form:visible, form[data-testid^="channel-panel-"]:visible, form:visible',
-    )
-    .first();
+export function getModelSetupCardLocators(page: Page) {
+  const dock = page.getByTestId('engine-settings-dialog').getByTestId('sidekick-model-setup-card');
+  const googleComplianceWarning = dock.getByTestId('google-agy-compliance-warning');
   return {
     dock,
-    slotMultimodal: dock.getByText(
-      /multimodal_ingest|multimodal\s*ingest|多模态.*(切片|解析|摄入)/i,
+    slotMultimodal: dock.getByTestId('model-slot-multimodal_ingest'),
+    slotFastExtract: dock.getByTestId('model-slot-fast_extract'),
+    slotDeepReasoning: dock.getByTestId('model-slot-deep_reasoning'),
+    slotEmbedding: dock.getByTestId('model-slot-embedding'),
+    googleComplianceWarning,
+    googleCompliantAlternatives: googleComplianceWarning.getByText(
+      /^(?:Compliant channels|合规接入方式).*AI Studio.*Vertex/i,
     ),
-    slotFastExtract: dock.getByText(
-      /fast_extract|fast\s*extract|快速.*(抽取|筛选)/i,
-    ),
-    slotDeepReasoning: dock.getByText(
-      /deep_reasoning|deep\s*reasoning|深度.*推理/i,
-    ),
-    slotEmbedding: dock.getByText(/embedding|向量.*嵌入|语义向量/i),
-    googleComplianceWarning: dock
-      .getByTestId('google-agy-compliance-warning')
-      .or(dock.getByText(/agy|oauth|google one|clause\s*6|封号|account\s*(ban|suspension)|prohibit/i))
-      .first(),
-    googleCompliantAlternatives: dock.getByText(
-      /AI Studio|Vertex|ADC|Cloud Credits/i,
-    ),
-    codexSection: dock.getByText(/codex/i),
-    openAiChannelOption: dock
-      .getByRole('button', {
-        name: /openai.*compatible|custom.*endpoint|openai\s*api|兼容接口/i,
-      })
-      .or(
-        dock.getByRole('tab', {
-          name: /openai.*compatible|custom.*endpoint|openai\s*api|兼容接口/i,
-        }),
-      )
-      .first(),
-    baseUrlInput: activeForm
-      .getByPlaceholder(/http|base.*url|endpoint|\/v1/i)
-      .or(activeForm.getByLabel(/base\s*url|endpoint|接口地址/i))
-      .first(),
-    apiKeyInput: activeForm
-      .locator('input[type="password"]')
-      .or(activeForm.getByLabel(/api\s*key|密钥/i))
-      .first(),
-    modelIdInput: activeForm
-      .getByLabel(/Chat Model|Codex Model|Multimodal.*Model|Model|模型/i)
-      .or(activeForm.getByPlaceholder(/gpt|mock-|gemini|model/i))
-      .first(),
-    testConnectionBtn: activeForm
-      .getByRole('button', {
-        name: /test.*connection|test.*gemini|\btest\b|\bverify\b|测试.*连接|连通性/i,
-      })
-      .first(),
-    saveConfigBtn: activeForm
-      .locator('button[type="submit"]')
-      .or(
-        activeForm.getByRole('button', {
-          name: /save|apply|bind|confirm|保存|应用|绑定/i,
-        }),
-      )
-      .first(),
+    codexSection: dock.getByTestId('cli-harness-row-codex'),
+    openAiChannelOption: dock.getByTestId('setup-channel-tab-openai_compatible'),
+    baseUrlInput: dock.getByTestId('openai-base-url-input'),
+    apiKeyInput: dock.getByTestId('openai-api-key-input'),
+    modelIdInput: dock.getByTestId('openai-model-input'),
+    testConnectionBtn: dock.getByTestId('test-openai-provider-btn'),
+    saveConfigBtn: dock.getByTestId('save-openai-provider-btn'),
   };
+}
+
+export async function openModelSetup(page: Page) {
+  const setup = getModelSetupCardLocators(page);
+  if (!(await setup.dock.isVisible())) {
+    await page.getByTestId('topnav-settings-btn').click();
+  }
+  await expect(setup.dock).toBeVisible();
+  await setup.dock.getByTestId('setup-channel-tab-google').click();
+  for (const details of [
+    setup.dock.getByTestId('advanced-model-routing-disclosure'),
+    setup.dock.getByTestId('channel-panel-google').locator('details'),
+  ]) {
+    if ((await details.getAttribute('open')) === null) {
+      await details.locator('summary').click();
+    }
+  }
+  return setup;
 }
 
 export function getDeliverableCardByTitle(

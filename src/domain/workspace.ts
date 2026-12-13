@@ -38,6 +38,7 @@ import {
   type StageId,
   type VerificationStatus,
 } from './data';
+import type { AppLocale } from './i18n';
 import { computeSliceDistribution } from './distribution';
 import {
   simulatedAgentService,
@@ -136,6 +137,9 @@ function withSyncedArtifact(
   state: StudioState,
   agent: FieldnotesAgentService = simulatedAgentService,
 ): StudioState {
+  // The local East Alley preview must not overwrite saved reports or appear
+  // after an optimistic filter update on a researcher's own project.
+  if (state.isCase04Seed === false || state.latestArtifact?.id) return state;
   const generatedArtifact = generateArtifactFromKG(
     state,
     state.activeArtifactKind,
@@ -943,7 +947,13 @@ export function approveGraphLead(state: StudioState, relationId: string): Studio
   });
 
   const relations = state.relations.map((r) =>
-    r.id === relationId ? { ...r, status: 'verified' as const } : r,
+    r.id === relationId
+      ? {
+          ...r,
+          status: 'verified' as const,
+          ...(r.edgeNature === 'hypothesis' ? { edgeNature: 'observed' as const } : {}),
+        }
+      : r,
   );
 
   return withSyncedArtifact({
@@ -1463,6 +1473,7 @@ export function formatArtifactAsMarkdown(
 export function planSidekickThinkingSteps(
   state: StudioState,
   rawPrompt: string,
+  locale: AppLocale = 'zh',
 ): string[] {
   const text = rawPrompt.trim();
   const lower = text.toLowerCase();
@@ -1470,10 +1481,14 @@ export function planSidekickThinkingSteps(
   const fullGraph = deriveKnowledgeGraph(state, true);
 
   if (
+    state.isCase04Seed &&
     /r-04.*(photo|image|pic|cabinet)|巡检照片|加入.*r-04|footfall|sensor|counter|客流/i.test(
       text,
     )
   ) {
+    if (locale === 'en') {
+      return ['Finding sample sources…', 'Importing excerpts and refreshing the view…'];
+    }
     return [
       '正在定位预置多模态田野素材…',
       '正在导入证据切片并刷新当前视图…',
@@ -1490,6 +1505,9 @@ export function planSidekickThinkingSteps(
     /简报|总结|框架|备忘录|时间线|报告|草稿|摘要/.test(text);
 
   if (wantsDeliverable) {
+    if (locale === 'en') {
+      return ['Reviewing the knowledge graph…', 'Drafting a brief with citations…'];
+    }
     return [
       `正在遍历图谱中的 ${fullGraph.nodes.length} 个实体与 ${fullGraph.edges.length} 条证据关联…`,
       '正在起草带证据溯源的结构化简报…',
@@ -1497,6 +1515,9 @@ export function planSidekickThinkingSteps(
   }
 
   if (state.stage === 'sources') {
+    if (locale === 'en') {
+      return ['Searching sources and excerpts…', 'Updating excerpt filters…'];
+    }
     return [
       `正在检索 ${state.sources.length} 份素材中的 ${state.slices.length} 条切片…`,
       '正在更新线索整理筛选范围…',
@@ -1504,6 +1525,9 @@ export function planSidekickThinkingSteps(
   }
 
   if (state.stage === 'ontology') {
+    if (locale === 'en') {
+      return ['Reviewing the excerpts in scope…', 'Updating lenses and schema types…'];
+    }
     return [
       `正在基于当前本体评估 ${focusedCount} 条聚焦切片…`,
       '正在更新本体透镜与结构类型…',
@@ -1511,12 +1535,18 @@ export function planSidekickThinkingSteps(
   }
 
   if (state.stage === 'synthesis') {
+    if (locale === 'en') {
+      return ['Checking entity and relation provenance…', 'Organizing the report and its citations…'];
+    }
     return [
       `正在校验 ${fullGraph.nodes.length} 个实体与 ${fullGraph.edges.length} 条关系溯源…`,
       '正在整理可溯源综合成果章节与交付物…',
     ];
   }
 
+  if (locale === 'en') {
+    return ['Searching the knowledge graph…', 'Updating the graph and its evidence…'];
+  }
   return [
     `正在检索图谱中的 ${fullGraph.nodes.length} 个实体与 ${fullGraph.edges.length} 条关联…`,
     '正在更新知识图谱焦点与证据档案…',
@@ -1591,6 +1621,7 @@ export function sendAgentMessage(
   state: StudioState,
   rawPrompt: string,
   agent: FieldnotesAgentService = simulatedAgentService,
+  locale: AppLocale = 'zh',
 ): StudioState {
   const text = rawPrompt.trim();
   if (!text) return state;
@@ -1634,6 +1665,12 @@ export function sendAgentMessage(
       agentMessages: [...nextState.agentMessages, userMsg, agentMsg],
     };
   };
+
+  if (state.isCase04Seed === false && agent === simulatedAgentService) {
+    return attachReply(state, locale === 'en'
+      ? 'Sidekick needs the local service for this project. You can still paste notes and export a snapshot offline.'
+      : '此项目的 Sidekick 分析需要本地服务。离线时仍可粘贴笔记和导出快照。');
+  }
 
   const lower = text.toLowerCase();
 

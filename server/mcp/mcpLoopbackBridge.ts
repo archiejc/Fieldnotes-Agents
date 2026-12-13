@@ -9,9 +9,9 @@ const MCP_SERVER_SCRIPT_PATH = path.resolve(
   fileURLToPath(new URL('./fieldnotesMcpServer.ts', import.meta.url)),
 );
 
-const TSX_CLI_PATH = path.resolve(
-  fileURLToPath(new URL('../../node_modules/tsx/dist/cli.mjs', import.meta.url)),
-);
+// Load tsx in the MCP process itself. The CLI opens an additional IPC socket
+// under TMPDIR, which can exceed the OS path limit inside a nested agent turn.
+const TSX_LOADER_URL = import.meta.resolve('tsx');
 
 export interface LoopbackMcpHandle {
   url: string;
@@ -181,7 +181,7 @@ export async function startLoopbackMcpBridge(
     mcpCallCount: () => callCount,
     stdioCommand: {
       command: process.execPath,
-      args: [TSX_CLI_PATH, MCP_SERVER_SCRIPT_PATH],
+      args: ['--import', TSX_LOADER_URL, MCP_SERVER_SCRIPT_PATH],
       env: {
         FIELDNOTES_MCP_URL: url,
         FIELDNOTES_MCP_TOKEN: token,
