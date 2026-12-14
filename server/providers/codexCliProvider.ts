@@ -646,7 +646,12 @@ export class CodexCliProviderAdapter {
             settled = true;
             terminateChildWithGrace(child, KILL_GRACE_MS);
             waitChildCloseOrFallback(() =>
-              reject(new Error(`Codex CLI agent turn timed out after ${execTimeoutMs}ms.`)),
+              reject(
+                Object.assign(
+                  new Error(`Codex CLI agent turn timed out after ${execTimeoutMs}ms.`),
+                  { enteredExecutionPhase },
+                ),
+              ),
             );
           }
         }, execTimeoutMs);
@@ -664,6 +669,44 @@ export class CodexCliProviderAdapter {
           input.signal.addEventListener('abort', onAbort, { once: true });
         }
 
+        const processJsonEventLine = (rawLine: string): void => {
+          if (!rawLine || !rawLine.startsWith('{')) return;
+          try {
+            const evt = JSON.parse(rawLine) as {
+              type?: string;
+              message?: string;
+              error?: { message?: string };
+              item?: { type?: string; text?: string; message?: string };
+              delta?: string;
+            };
+            usedJsonEvents = true;
+            if (
+              (typeof evt.type === 'string' && evt.type.trim().length > 0) ||
+              Boolean(evt.delta) ||
+              Boolean(evt.item)
+            ) {
+              enteredExecutionPhase = true;
+            }
+            if (
+              evt.type === 'item.completed' &&
+              evt.item?.type === 'agent_message' &&
+              typeof evt.item.text === 'string'
+            ) {
+              lastAgentMessage = evt.item.text;
+              input.onItemCompleted?.(evt.item.text);
+              input.onTextDelta?.(evt.item.text);
+            } else if (evt.type === 'turn.failed' && typeof evt.error?.message === 'string') {
+              turnFailureMessage = evt.error.message;
+            } else if (evt.type === 'error' && typeof evt.message === 'string') {
+              turnFailureMessage = evt.message;
+            } else if (typeof evt.delta === 'string' && evt.delta) {
+              input.onTextDelta?.(evt.delta);
+            }
+          } catch {
+            // non-JSON line
+          }
+        };
+
         child.stdout.setEncoding('utf8');
         child.stderr.setEncoding('utf8');
 
@@ -680,41 +723,7 @@ export class CodexCliProviderAdapter {
             const rawLine = lineBuf.slice(0, nl).trim();
             lineBuf = lineBuf.slice(nl + 1);
             nl = lineBuf.indexOf('\n');
-            if (!rawLine || !rawLine.startsWith('{')) continue;
-            try {
-              const evt = JSON.parse(rawLine) as {
-                type?: string;
-                message?: string;
-                error?: { message?: string };
-                item?: { type?: string; text?: string; message?: string };
-                delta?: string;
-              };
-              usedJsonEvents = true;
-              if (
-                evt.type === 'turn.completed' ||
-                (typeof evt.type === 'string' && evt.type.startsWith('item.')) ||
-                Boolean(evt.delta)
-              ) {
-                enteredExecutionPhase = true;
-              }
-              if (
-                evt.type === 'item.completed' &&
-                evt.item?.type === 'agent_message' &&
-                typeof evt.item.text === 'string'
-              ) {
-                lastAgentMessage = evt.item.text;
-                input.onItemCompleted?.(evt.item.text);
-                input.onTextDelta?.(evt.item.text);
-              } else if (evt.type === 'turn.failed' && typeof evt.error?.message === 'string') {
-                turnFailureMessage = evt.error.message;
-              } else if (evt.type === 'error' && typeof evt.message === 'string') {
-                turnFailureMessage = evt.message;
-              } else if (typeof evt.delta === 'string' && evt.delta) {
-                input.onTextDelta?.(evt.delta);
-              }
-            } catch {
-              // non-JSON line
-            }
+            processJsonEventLine(rawLine);
           }
         });
 
@@ -747,6 +756,10 @@ export class CodexCliProviderAdapter {
         });
 
         child.on('close', (code) => {
+          if (lineBuf.trim()) {
+            processJsonEventLine(lineBuf.trim());
+            lineBuf = '';
+          }
           input.signal?.removeEventListener('abort', onAbort);
           clearTimeout(timer);
           if (pendingOutcome) {

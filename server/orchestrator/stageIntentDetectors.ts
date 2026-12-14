@@ -28,16 +28,16 @@ const AFFIRMATIVE_SLICE_EXCLUSION_LEAD_ZH =
   /^(?:请\s*)?(?:只保留|只看|筛选|过滤|聚焦)[^。！？\n]{0,40}[，,]?\s*(?:不要|排除|剔除|不含)[^。！？\n]{0,24}(?:图片|图像|照片|视频|音频|录音|文本|文档|预设|切片|素材)[。！\s]*$/;
 
 const NEGATED_DIRECTIVE_EN_RE =
-  /(?:^|[\s,;:(])(?:do\s+not|don['\u2019]?t|does\s+not|doesn['\u2019]?t|did\s+not|didn['\u2019]?t|can\s*not|can['\u2019]t|could\s+not|couldn['\u2019]?t|should\s+not|shouldn['\u2019]?t|will\s+not|won['\u2019]?t|would\s+not|wouldn['\u2019]?t|must\s+not|mustn['\u2019]?t|never|not\s+yet|no\s+need\s+to|not\s+to|refrain\s+from|hold\s+off\s+on|skip)\s+(?:(?:[a-z']+\s+){0,3})?(?:confirm|adjudicate|adopt|approve|uphold|ratify|accept|promote|solidify|reject|dismiss|overrule|veto|verify|delete|remove|drop|merge|combine|unify|consolidate|deduplicate|rename|relabel|retype|reclassify|mark|set|change|link|connect|add|create|build|rebuild|extract|re-extract|populate|induce|evolve|extend|generate|draft|write|synthesize|synthesise|compose|compile|prepare|produce|rewrite|revise|refine|expand|tighten|update|edit|modify|run|execute|mutate)\b/i;
+  /(?:^|[\s,;:(])(?:do\s+not|don['\u2019]?t|does\s+not|doesn['\u2019]?t|did\s+not|didn['\u2019]?t|can\s*not|can['\u2019]t|could\s+not|couldn['\u2019]?t|should\s+not|shouldn['\u2019]?t|will\s+not|won['\u2019]?t|would\s+not|wouldn['\u2019]?t|must\s+not|mustn['\u2019]?t|never|not\s+yet|no\s+need\s+to|not\s+to|refrain\s+from|hold\s+off(?:\s+on)?|postpone|defer|delay|skip)\s+(?:(?:[a-z']+\s+){0,3})?(?:confirm(?:ing)?|adjudicat(?:e|ing)|adopt(?:ing)?|approv(?:e|ing)|uphold(?:ing)?|ratif(?:y|ying)|accept(?:ing)?|promot(?:e|ing)|solidif(?:y|ying)|reject(?:ing)?|dismiss(?:ing)?|overrul(?:e|ing)|veto(?:ing)?|verif(?:y|ying)|delet(?:e|ing)|remov(?:e|ing)|drop(?:ping)?|merg(?:e|ing)|combin(?:e|ing)|unif(?:y|ying)|consolidat(?:e|ing)|deduplicat(?:e|ing)|renam(?:e|ing)|relabel(?:ing)?|retyp(?:e|ing)|reclassif(?:y|ying)|mark(?:ing)?|set(?:ting)?|chang(?:e|ing)|link(?:ing)?|connect(?:ing)?|add(?:ing)?|creat(?:e|ing)|build(?:ing)?|rebuild(?:ing)?|extract(?:ing)?|re-extract(?:ing)?|populat(?:e|ing)|induc(?:e|ing)|evolv(?:e|ing)|extend(?:ing)?|generat(?:e|ing)|draft(?:ing)?|writ(?:e|ing)|synthesiz(?:e|ing)|synthesising|compos(?:e|ing)|compil(?:e|ing)|prepar(?:e|ing)|produc(?:e|ing)|rewrit(?:e|ing)|revis(?:e|ing)|refin(?:e|ing)|expand(?:ing)?|tighten(?:ing)?|updat(?:e|ing)|edit(?:ing)?|modif(?:y|ying)|run(?:ning)?|execut(?:e|ing)|mutat(?:e|ing))\b/i;
 
 const NEGATED_LEADING_CLAUSE_EN_RE =
-  /^(?:(?:please|for\s+now|right\s+now|at\s+this\s+stage|just|no,)\s*,?\s*)*(?:do\s+not|don['\u2019]?t|never|no\s+need\s+to|hold\s+off|refrain\s+from)\b/i;
+  /^(?:(?:please|for\s+now|right\s+now|at\s+this\s+stage|just|no,)\s*,?\s*)*(?:do\s+not|don['\u2019]?t|never|no\s+need\s+to|hold\s+off|refrain\s+from|postpone|defer|delay)\b/i;
 
 const NEGATED_DIRECTIVE_ZH_RE =
-  /(?:请勿|切勿|勿|先不要|暂不要?|暂时不要|目前不要|先别|别|禁止|(?<![能可要用需该应])(?:不要|不用|不必|不需要|不能|不可以|不可|不该|不应该|不应|不准|不得)|无需|无须|无法|尚未|还未|未曾|暂不)\s*(?:再|先|急着|直接|马上去|去|随便|轻易|贸然)?(?:(?:把|将|对)\s*[^\n，,。！？]{0,36})?(?:确认|裁决|采纳|核准|批准|驳回|否决|采信|升格|核实|验证|删除|删掉|删了|移除|剔除|忽略|合并|归并|重命名|改名|改类|改写|重写|修改|润色|扩写|生成|合成|起草|撰写|编制|编写|制作|构建|建立|归纳|演化|扩展|添加|新增|执行|写入)/;
+  /(?:请勿|切勿|勿|先不要|暂不要?|暂时不要|目前不要|先别|别|禁止|暂缓|推迟|延后|搁置|(?<![能可要用需该应])(?:不要|不用|不必|不需要|不能|不可以|不可|不该|不应该|不应|不准|不得)|无需|无须|无法|尚未|还未|未曾|暂不)\s*(?:再|先|急着|直接|马上去|去|随便|轻易|贸然)?(?:(?:把|将|对)\s*[^\n，,。！？]{0,36})?(?:确认|裁决|采纳|核准|批准|驳回|否决|采信|升格|核实|验证|删除|删掉|删了|移除|剔除|忽略|合并|归并|重命名|改名|改类|改写|重写|修改|润色|扩写|精修|生成|合成|起草|撰写|编制|编写|制作|构建|建立|归纳|演化|扩展|添加|新增|执行|写入|标为|标记为)/;
 
 const NEGATED_LEADING_CLAUSE_ZH_RE =
-  /^(?:请\s*)?(?:先不要|暂不要?|暂时不要|目前不要|请勿|切勿|不要|不用|不必|先别|别)/;
+  /^(?:请\s*)?(?:先不要|暂不要?|暂时不要|目前不要|请勿|切勿|不要|不用|不必|先别|别|暂缓|推迟|延后|搁置)/;
 
 export function hasNegatedDirective(prompt: string): boolean {
   const head = (prompt || '').trim().slice(0, 600);
@@ -58,10 +58,10 @@ export function hasNegatedDirective(prompt: string): boolean {
 }
 
 const EN_CONDITIONAL_OR_DEFERRED_RE =
-  /\b(?:only\s+(?:after|when|if|once)|not\s+until|wait\s+(?:until|for)|pending\s+(?:further\s+|manual\s+|peer\s+|team\s+|field\s+)?review|unless\b|once\s+(?!and\s+for\s+all\b)[^\n.!?]{1,64}\b(?:review(?:ed)?|verif(?:y|ied)|check(?:ed)?|confirm(?:ed)?|audit(?:ed)?|approv(?:e|ed)|inspect(?:ed)?|corroborat(?:e|ed)|complete[ds]?|arrive[ds]?|ready)|before\s+(?:we\s+|you\s+|i\s+|they\s+)?(?:confirm|adjudicate|approve|adopt|verify|promote|delete|remove|merge|rewrite|revise|synthesize|synthesise|draft|generate)|(?:after|following)\s+(?:further\s+|manual\s+|peer\s+|team\s+|field\s+)?(?:review|verification|inspection|audit|approval|discussion)|if\s+(?:it|this|that|the|we|they|there|evidence|logs?|slices?|nodes?|edges?|relations?)\b)\b|(?:may|might|could)\s+(?:add|create|confirm|generate|induce|rewrite|update)\b[^\n.!?]{0,48}\blater\b/i;
+  /\b(?:only\s+(?:after|when|if|once)|not\s+until|wait\s+(?:until|for)|(?:pending|subject\s+to|awaiting|contingent\s+on|conditioned\s+on)\s+(?:(?:further|manual|peer|team|field|user|my|our|final)\s+)?(?:review|verification|inspection|audit|approval|discussion|confirmation|validation|sign[-\s]?off)|unless\b|(?:if|once|when|after)\s+(?:(?:it|this|that|they)\s+(?:is|are|gets?|has\s+been|have\s+been)\s+)?(?:approved|reviewed|verified|validated|checked|signed\s+off|cleared|authorized|authorised)\b|(?:after|once|when|as\s+soon\s+as|until)\s+(?:i|we|you|they|the\s+(?:team|lead|reviewer|user|researcher|manager|pi))\s+(?:approve|review|verify|validate|check|confirm|sign\s+off|authorize|authorise|inspect)\b|once\s+(?!and\s+for\s+all\b)(?:[^\n.!?]{0,64}\s+)?\b(?:review(?:ed)?|verif(?:y|ied)|check(?:ed)?|confirm(?:ed)?|audit(?:ed)?|approv(?:e|ed)|inspect(?:ed)?|corroborat(?:e|ed)|complete[ds]?|arrive[ds]?|ready)|before\s+(?:we\s+|you\s+|i\s+|they\s+)?(?:confirm|adjudicate|approve|adopt|verify|promote|delete|remove|merge|rewrite|revise|synthesize|synthesise|draft|generate)|(?:after|following)\s+(?:further\s+|manual\s+|peer\s+|team\s+|field\s+)?(?:review|verification|inspection|audit|approval|discussion)|if\s+(?:it|this|that|the|we|i|you|they|there|evidence|logs?|slices?|nodes?|edges?|relations?|approved|confirmed|reviewed)\b)\b|(?:may|might|could)\s+(?:add|create|confirm|generate|induce|rewrite|update)\b[^\n.!?]{0,48}\blater\b/i;
 
 const ZH_CONDITIONAL_OR_DEFERRED_RE =
-  /(?:(?:只有|仅)\s*在[^\n。！？]{1,36}(?:后|之后)|(?:待|等|等到)[^\n，,。！？]{1,36}(?:后|之后|完|毕)\s*(?:再|才)?|(?:复核|审核|审查|核实|验证|检查|讨论|确认证据)[^\n，,。！？]{0,16}(?:后|之后)\s*再|(?:之后|以后|稍后|回头)\s*再\s*(?:确认|裁决|采纳|核准|批准|驳回|删除|合并|改写|重写|生成|合成)|(?:如果|假如|假若|若是?|要是|倘若|除非|万一)\s*[^\n。！？]{1,40}|(?:之后|以后|稍后)\s*(?:再说|再定|处理))/;
+  /(?:(?:只有|仅)\s*在[^\n。！？]{1,36}(?:后|之后)|(?:待批准|待审批|待审核|待复核|待核准|(?:批准|审批|审核|复核|核准)(?:通过)?后(?:\s*再)?)|(?:待(?!核(?:边|连线|关系|假设|张力|线索|节点))|等|等到)[^\n，,。！？]{1,36}(?:后|之后|完|毕)\s*(?:再|才)?|(?:复核|审核|审查|核实|验证|检查|讨论|确认证据)[^\n，,。！？]{0,16}(?:后|之后)\s*再|(?:之后|以后|稍后|回头)\s*再\s*(?:确认|裁决|采纳|核准|批准|驳回|删除|合并|改写|重写|生成|合成)|(?:如果|假如|假若|若是?|要是|倘若|除非|万一)\s*[^\n。！？]{1,40}|(?:之后|以后|稍后)\s*(?:再说|再定|处理))/;
 
 export function hasConditionalOrDeferredQualifier(prompt: string): boolean {
   const head = (prompt || '').trim().slice(0, 600);
@@ -73,8 +73,16 @@ export function hasConditionalOrDeferredQualifier(prompt: string): boolean {
   );
 }
 
+const EN_PRIMARY_SYNTHESIS_OR_REWRITE_RE = new RegExp(
+  `^(?:(?:in|under|within|using|based\\s+on)\\s+[^.!?\\n]{1,48},\\s*)?(?:(?:please|kindly|now|go\\s+ahead\\s+and|can\\s+you|could\\s+you|would\\s+you|let['\\u2019]?s)\\s*,?\\s*|use\\s+[^.!?\\n]{1,48}\\s+to\\s+)*(?:(?:rewrite|revise|update|refine|expand|tighten|edit|polish)\\s+(?:section|chapter|part)\\b|(?:draft|write|generate|synthesize|synthesise|create|compose|compile|prepare|produce|build|author|formulate)\\b[\\s\\S]{0,80}\\b(?:executive\\s+(?:[a-z0-9-]+\\s+){0,3}(?:report|brief|memo|summary|assessment|review|dossier|deliverable|${EVAL_WORD})|bid\\s+(?:${EVAL_WORD}|assessment|review|summary|report|brief)|(?:compliance|procurement|tender|status|baseline|field|research|cross-source|synthesis|comprehensive)\\s+(?:report|brief|memo|summary|assessment|review|dossier|deliverable|survey)|deliverables?|whitepaper|research\\s+framework|analytical\\s+framework|design\\s+brief|intervention\\s+brief|action\\s+brief|contradictions?\\s+(?:report|brief|summary)|tensions?\\s*(?:&|and)\\s*blindspots?|tensions?\\s+(?:report|brief|summary)|chronological\\s+timeline|event\\s+timeline|field\\s+memo|synthesis\\s+memo|report|brief|memo|framework|timeline|summary)\\b)`,
+  'i',
+);
+
+const ZH_PRIMARY_SYNTHESIS_OR_REWRITE_RE =
+  /^(?:(?:在|从|基于|结合|根据|使用|利用|用|通过)[^\n，,。！？]{1,34}?(?:(?:视角|透镜|课题|项目|工作区|图谱|阶段)(?:下|中|里|内|上)?[，,\s]{0,4}|[，,]\s{0,4}))?(?:请(?:你|您)?|麻烦(?:你|您)?|能否|可以|能不能|可不可以|能帮我)?\s*(?:(?:定向)?(?:精修|改写|重写|修改|润色|扩写|更新)[^\n。！？]{0,80}?第\s*[0-9一二三四五六七八九十两]{1,4}\s*[节章段部分]|(?:起草|撰写|合成|编制|编写|生成|产出|整理|输出|写一份|出一份|制作|汇总|形成|总结(?:成)?|梳理)[^\n]{0,40}(?:现状调研报告|调研报告|评估报告|评标报告|合规报告|综合交付物|综合报告|交付物|研究框架|分析框架|设计简报|干预简报|简报|矛盾报告|张力报告|事件时间线|时间线|时序梳理|研究备忘录|备忘录|总结报告|汇总报告|工作报告|执行摘要|综述|白皮书|报告)(?!\s{0,2}(?:中|里|内)(?:的)?)|(?:进行|开展|完成|做一?[份个版次番下])[^\n，,。！？]{0,24}?(?:现状调研报告|调研报告|评估报告|评标报告|综合交付物|综合报告|交付物|研究框架|分析框架|设计简报|简报|矛盾报告|张力报告|时间线|备忘录|综述|报告)(?:的)?\s{0,4}(?:生成|起草|合成|撰写|整理|输出|汇总|总结|梳理|编制|编写|制作))/;
+
 const EN_REPORT_EXPLANATION_RE =
-  /\b(?:explain|walk\s+(?:me|us)\s+through|talk\s+(?:me|us)\s+through|interpret|clarify|describe|read|tell\s+(?:me|us)\s+(?:what|about|how|why)|what\s+(?:does|did|is)\s+(?:the|this|that|our|current|latest|existing)?\s*(?:report|deliverable|brief|memo|framework|timeline|summary|section|chapter)|what['\u2019]?s\s+in\s+(?:the|this|that|our)\s+(?:report|deliverable|brief|memo|framework|timeline|section)|i\s+(?:just|only)\s+want\s+to\s+(?:know|understand|see|read)|(?:summarize|summarise)\s+(?:what\s+)?(?:(?:the|this|that|our)\s+)?(?:existing|current|latest|generated|saved)\s+(?:report|deliverable|brief|memo|draft|version|section|chapter))\b/i;
+  /\b(?:walk\s+(?:me|us)\s+through|talk\s+(?:me|us)\s+through|tell\s+(?:me|us)\s+(?:what|about|how|why)|what\s+(?:does|did|is)\s+(?:the|this|that|our|current|latest|existing)?\s*(?:report|deliverable|brief|memo|framework|timeline|summary|section|chapter)|what['\u2019]?s\s+in\s+(?:the|this|that|our)\s+(?:report|deliverable|brief|memo|framework|timeline|section)|i\s+(?:just|only)\s+want\s+to\s+(?:know|understand|see|read)|(?:summarize|summarise)\s+(?:what\s+)?(?:(?:the|this|that|our)\s+)?(?:existing|current|latest|generated|saved)\s+(?:report|deliverable|brief|memo|draft|version|section|chapter))\b/i;
 
 const EN_EXPLAIN_ARTIFACT_NOUN_RE =
   /^(?:(?:please|kindly|can\s+you|could\s+you|would\s+you)\s+)*(?:explain|describe|interpret|clarify|review|read)\b[\s\S]{0,60}\b(?:report|deliverable|brief|memo|framework|timeline|summary|section|chapter|version)\b/i;
@@ -86,6 +94,13 @@ export function isReportExplanationOrReadOnlyInquiry(prompt: string): boolean {
   const head = (prompt || '').trim().slice(0, 600);
   if (!head) return false;
   const unquoted = stripQuotedSpans(head);
+  if (
+    EN_PRIMARY_SYNTHESIS_OR_REWRITE_RE.test(unquoted) ||
+    ZH_PRIMARY_SYNTHESIS_OR_REWRITE_RE.test(head) ||
+    ZH_PRIMARY_SYNTHESIS_OR_REWRITE_RE.test(unquoted)
+  ) {
+    return false;
+  }
   return (
     EN_REPORT_EXPLANATION_RE.test(unquoted) ||
     EN_EXPLAIN_ARTIFACT_NOUN_RE.test(unquoted) ||
@@ -97,7 +112,7 @@ const EN_DIAGNOSTIC_SOURCE_QUERY_RE =
   /\b(?:evidence\s+gaps?|blind\s*spots?|missing\s+(?:sources?|evidence)|lacks?\s+corroborat|audit\s+(?:the\s+|our\s+|this\s+|current\s+)?(?:knowledge\s+)?graph|what\s+contradictions?\s+exist|check\s+(?:whether|if)|(?:confirm|verify|see|determine|ask|know|tell\s+(?:me|us))\s+(?:that|if|whether)\s+(?!(?:[.!?。！？]|$)|\s*(?:to|as|into|under|using|with|citing|in)\b))/i;
 
 const EN_FACTUAL_PREDICATE_OR_WH_RE =
-  /\b(?:what|why|how|where|when|who|whom|whose|whether|which(?!\s+slices?\b)|is|are|was|were|has|have|had|holds|lacks|needs|remains|matches|aligns|powers|caused|flickers|triggers|supports|contradicts|exists|runs|operates|exceeds|violates|evidence\s+gaps?|blind\s*spots?|corroborat|missing\s+evidence|root\s+cause)\b/i;
+  /\b(?:what|why|how|where|when|who|whom|whose|whether|if|which(?!\s+slices?\b)|is|are|was|were|has|have|had|holds|lacks|needs|remains|matches|aligns|powers|caused|flickers|triggers|supports|contradicts|exists|runs|operates|exceeds|violates|evidence\s+gaps?|blind\s*spots?|corroborat|missing\s+evidence|root\s+cause)\b/i;
 
 const ZH_FACTUAL_QUESTION_PREDICATE_RE =
   /有(?:证据|支撑|依据|来源|记录|问题|冲突|矛盾|盲区|缺口)|无(?:证据|支撑)|成立|属实|正确|准确|真实|存在|合理|可靠|一致|足够|充分|缺失|缺少|是否|有没有|有无|是不是|存不存在|会影响|会导致|为什么|为何|怎么|如何|什么|哪些|哪个|哪条|哪根|哪儿|哪里|多少|谁/;
@@ -106,16 +121,22 @@ const POLITE_MODAL_EN_RE =
   /^(?:(?:in|under|within|using|with|according\s+to|from|based\s+on)\s+[^.!?\n]{1,48},\s*)?(?:(?:please|kindly|now)\s+,?\s*)?(?:can|could|would|will|may)\s+you\b/i;
 
 const POLITE_ACTION_VERB_EN_RE =
-  /\b(?:filter|focus|scope|narrow|restore|reset|switch|change|set|highlight|add|ingest|draft|write|synthesize|synthesise|compose|compile|prepare|produce|generate|summarize|summarise|rewrite|revise|refine|expand|tighten|update|confirm|adjudicate|adopt|approve|uphold|ratify|accept|promote|solidify|reject|dismiss|overrule|verify|delete|remove|drop|merge|combine|unify|rename|relabel|retype|reclassify|induce|build|rebuild|extract|evolve|extend)\b/i;
+  /\b(?:filter|focus|scope|narrow|restore|reset|switch|change|set|highlight|add|ingest|draft|write|synthesize|synthesise|compose|compile|prepare|produce|generate|summarize|summarise|rewrite|revise|refine|expand|tighten|update|confirm|adjudicate|adopt|approve|uphold|ratify|accept|promote|solidify|reject|dismiss|overrule|link|connect|(?:use|apply)(?=\s+(?:the\s+)?[^\n.!?]{1,36}\b(?:lens|perspective|view)\b)|verify(?=\s+[^\n.!?]{1,48}\b(?:as|to|into|using|with|citing|backed)\b)|delete|remove|drop|merge|combine|unify|rename|relabel|retype|reclassify|induce|build|rebuild|extract|evolve|extend)\b/i;
 
 const ZH_LEADING_SCOPE_OR_SWITCH_PREFIX_RE =
   /^(?:(?:(?:在|从|基于|结合|根据|使用|利用|用|通过)[^\n，,。！？]{1,30}?(?:(?:视角|透镜|课题|项目|工作区|图谱|阶段)(?:下|中|里|内|上)?[，,\s]{0,4}|[，,]\s{0,4}))|(?:(?:请\s{0,2})?(?:能否|可以|能不能|可不可以|麻烦|劳驾|能帮我|能够帮我|能|能够)?\s*(?:帮我|替我)?\s*(?:切(?:换)?(?:到|至)|换(?:到|至|成))[^\n，,。！？]{1,24}?(?:视角|透镜)\s*(?:并|来|去|[，,])?\s*(?=[\u4e00-\u9fffA-Za-z]{2})))+/;
 
 const POLITE_MODAL_ZH_RE =
-  /^(?:(?:在|从|基于|结合|根据|使用|利用|用|通过)[^\n，,。！？]{1,30}?(?:(?:视角|透镜|课题|项目|工作区|图谱|阶段)(?:下|中|里|内|上)?[，,\s]{0,4}|[，,]\s{0,4}))?(?:请\s{0,2})?(?:(?:现在|先)\s{0,2})?(?:能否|可以|能不能|可不可以|麻烦|劳驾|请帮我|请替我|能帮我|能够帮我|(?:能|能够)(?=把|将|删|改|合|重|采|转|设|切|高|筛|只|恢|添|导|归|新|起|生|进|开|完|做|编|写|制|梳|汇|总|整|撰|输|构|提|抽|建|搭|填|一))/;
+  /^(?:(?:在|从|基于|结合|根据|使用|利用|用|通过)[^\n，,。！？]{1,30}?(?:(?:视角|透镜|课题|项目|工作区|图谱|阶段)(?:下|中|里|内|上)?[，,\s]{0,4}|[，,]\s{0,4}))?(?:请\s{0,2})?(?:(?:现在|先)\s{0,2})?(?:能否|可以|能不能|可不可以|麻烦|劳驾|请帮我|请替我|能帮我|能够帮我|(?:能|能够)(?=把|将|删|改|合|重|采|转|设|切|高|筛|只|恢|添|导|归|新|起|生|进|开|完|做|编|写|制|梳|汇|总|整|撰|输|构|提|抽|建|搭|填|一|使|用))/;
 
 const POLITE_ACTION_VERB_ZH_RE =
-  /(?:筛选|聚焦|过滤|恢复|切换|切到|切至|换到|换至|换成|高亮|添加|导入|起草|撰写|合成|编制|编写|制作|生成|改写|重写|润色|扩写|删(?:除|掉|了)|移除|合并|归并|重命名|改名|改类|转为|改为|设为|采信|升格|驳回|否决|裁决|采纳|核准|构建|建立|归纳|演化|(?:总结|汇总|整理|输出|整合|梳理)[^\n，,。！？]{0,24}?(?:研究框架|分析框架|框架|设计简报|干预简报|简报|矛盾报告|张力报告|研究报告|调查报告|分析报告|报告|事件时间线|时间线|时序梳理|研究备忘录|备忘录|交付物|综述)(?!\s{0,2}(?:中|里|内)(?:的)?)|(?:进行|开展|完成|做一?[份个版次番下])[^\n，,。！？]{0,24}?(?:现状调研报告|调研报告|评估报告|评标报告|综合交付物|综合报告|交付物|研究框架|分析框架|设计简报|简报|矛盾报告|张力报告|时间线|备忘录|综述|报告)(?:的)?\s{0,4}(?:生成|起草|合成|撰写|整理|输出|汇总|总结|梳理|编制|编写|制作))/;
+  /(?:筛选|聚焦|过滤|恢复|切换|切到|切至|换到|换至|换成|高亮|添加|导入|起草|撰写|合成|编制|编写|制作|生成|改写|重写|润色|扩写|精修|删(?:除|掉|了)|移除|合并|归并|重命名|改名|改类|转为|改为|设为|标为|标记为|采信|升格|驳回|否决|裁决|采纳|核准|构建|建立|归纳|演化|(?:使用|用|采用|启用)[^\n，,。！？]{0,24}?(?:视角|透镜)|(?:总结|汇总|整理|输出|整合|梳理)[^\n，,。！？]{0,24}?(?:研究框架|分析框架|框架|设计简报|干预简报|简报|矛盾报告|张力报告|研究报告|调查报告|分析报告|报告|事件时间线|时间线|时序梳理|研究备忘录|备忘录|交付物|综述)(?!\s{0,2}(?:中|里|内)(?:的)?)|(?:进行|开展|完成|做一?[份个版次番下])[^\n，,。！？]{0,24}?(?:现状调研报告|调研报告|评估报告|评标报告|综合交付物|综合报告|交付物|研究框架|分析框架|设计简报|简报|矛盾报告|张力报告|时间线|备忘录|综述|报告)(?:的)?\s{0,4}(?:生成|起草|合成|撰写|整理|输出|汇总|总结|梳理|编制|编写|制作))/;
+
+const EN_LEADING_SCOPE_CLAUSE_RE =
+  /^(?:(?:(?:in|under|within|from|based\s+on|according\s+to)\s+[^.!?\n,]{1,48},\s*)|(?:(?:please|now)\s+)?(?:switch|change)\s+(?:to\s+)?(?:the\s+)?[^.!?\n,]{1,36}\s+lens(?:\s+(?:and|then|,)\s*|\s+to\s+))+/i;
+
+const EN_CLAUSE_INITIAL_AUX_INVERSION_RE =
+  /^(?:(?:please|kindly|now)\s*,?\s*)?(?:what|why|how|where|when|who|whom|whose|whether|should|shall|is|are|was|were|does|did|has|have|had)\b|^(?:(?:please|kindly|now)\s*,?\s*)?do\b(?!\s+not\b)|^(?:(?:please|kindly|now)\s*,?\s*)?(?:can|could|would|will|may|might)\s+(?!you\b)(?:we|i|this|that|it|the|these|those|our|there|any|an?|[A-Za-z0-9_-]+)\b/i;
 
 export function isUnpunctuatedOrExplicitQuestion(
   prompt: string,
@@ -126,9 +147,10 @@ export function isUnpunctuatedOrExplicitQuestion(
   if (/^请问/.test(head)) return true;
 
   const unquoted = stripQuotedSpans(head);
+  const scopeStrippedEn = unquoted.replace(EN_LEADING_SCOPE_CLAUSE_RE, '').trim();
 
   // Explicit Chinese mid-clause interrogatives & sentence-final particles (`吗`, `呢`, `么`, `否`) even without `？`
-  if (/(?:是否|有没有|有无|是不是|存不存在|为什么|为何|怎样|怎么|如何)/.test(unquoted)) {
+  if (/(?:是否|有没有|有无|是不是|存不存在|为什么|为何|怎样|怎么|如何|能否被)/.test(unquoted)) {
     return true;
   }
   if (/能否(?=\s*[^\n。！？]{0,18}(?:证明|说明|支撑|成立|属实|佐证))/.test(unquoted)) {
@@ -172,18 +194,29 @@ export function isUnpunctuatedOrExplicitQuestion(
       ),
   );
 
-  // English wh-/auxiliary/complementizer questions even without `?`
+  // Passive or deliberative modal question even without `?` (e.g. "Can you confirm this edge can be confirmed", "Can this edge be confirmed", "Should we confirm this edge")
+  const hasPassiveOrConditionInquiry =
+    /\b(?:confirm|verify|check|see|ask|know|determine|tell\s+(?:me|us))\s+(?:if|whether)\b|\bif\s+there\s+(?:is|are|was|were)\b/i.test(
+      unquoted,
+    ) ||
+    /\b(?:can|could|would|should|may|might)\s+(?:this|that|it|the)\b[\s\S]{0,48}\bbe\s+(?:confirmed|verified|approved|deleted|removed|merged|updated|rewritten|drafted|built)\b/i.test(
+      unquoted,
+    ) ||
+    /^(?:please\s+|kindly\s+)?(?:can|could|would|will|may)\s+you\b[\s\S]{0,60}\bbe\s+(?:confirmed|verified|approved|deleted|removed|merged|updated|rewritten|drafted|built)\b/i.test(
+      scopeStrippedEn,
+    );
+
+  // English wh-/auxiliary/modal-inversion questions even without `?`
+  const matchesEnAuxStart =
+    EN_CLAUSE_INITIAL_AUX_INVERSION_RE.test(unquoted) ||
+    EN_CLAUSE_INITIAL_AUX_INVERSION_RE.test(scopeStrippedEn);
+
   if (
-    /^(?:what|why|how|where|when|who|whom|whose|whether|is|are|was|were|does|did|has|have|had)\b/i.test(
-      unquoted,
-    ) ||
-    /^which\b(?!\s+slices?\b)/i.test(unquoted) ||
+    (matchesEnAuxStart &&
+      !/^which\s+slices?\b/i.test(unquoted) &&
+      !(stage === 'sources' && /^which\s+slices?\b/i.test(unquoted))) ||
     (stage !== 'sources' && /^which\s+slices?\b/i.test(unquoted)) ||
-    /^do\b(?!\s+not\b)/i.test(unquoted) ||
-    /^would\s+(?:removing|deleting|merging|confirming|that|this|it)\b/i.test(unquoted) ||
-    /\b(?:confirm|verify|check|see|ask|know|determine|tell\s+(?:me|us))\s+(?:if|whether)\b/i.test(
-      unquoted,
-    ) ||
+    hasPassiveOrConditionInquiry ||
     hasFactualThatProposition
   ) {
     return true;
@@ -191,6 +224,12 @@ export function isUnpunctuatedOrExplicitQuestion(
 
   // Punctuated `?` / `？` check (preserving polite modal requests without factual predicates)
   if (/[?？]\s*$/.test(head)) {
+    if (
+      stage === 'sources' &&
+      /^(?:which|what)\s+slices?\b|^哪些切片/i.test(unquoted)
+    ) {
+      return false;
+    }
     if (
       POLITE_MODAL_EN_RE.test(unquoted) &&
       POLITE_ACTION_VERB_EN_RE.test(unquoted) &&
@@ -240,7 +279,7 @@ export function classifyTurnWritePolicy(
 }
 
 const EN_SYNTHESIS_VERB_RE =
-  /\b(?:draft|write|synthesize|synthesise|compose|compile|prepare|produce|generate|author|formulate|deliver|issue|summarize|summarise|distill|consolidate)\b/i;
+  /\b(?:draft|write|create|synthesize|synthesise|compose|compile|prepare|produce|generate|author|formulate|deliver|issue|summarize|summarise|distill|consolidate)\b/i;
 
 const EN_EXECUTIVE_REPORT_NOUN_RE = new RegExp(
   `\\b(?:executive\\s+(?:[a-z0-9-]+\\s+){0,3}(?:report|brief|memo|summary|assessment|review|dossier|deliverable|${EVAL_WORD})|bid\\s+(?:${EVAL_WORD}|assessment|review|summary|report|brief)|(?:compliance|procurement|tender|status|baseline|field|research|cross-source|synthesis|comprehensive)\\s+(?:report|brief|memo|summary|assessment|review|dossier|deliverable|survey)|deliverables?|whitepaper|research\\s+framework|analytical\\s+framework|design\\s+brief|intervention\\s+brief|action\\s+brief|contradictions?\\s+(?:report|brief|summary)|tensions?\\s*(?:&|and)\\s*blindspots?|tensions?\\s+(?:report|brief|summary)|chronological\\s+timeline|event\\s+timeline|field\\s+memo|synthesis\\s+memo|report|brief|memo|framework|timeline|summary)\\b`,
@@ -310,7 +349,7 @@ export function detectStage04SynthesisIntent(
   if (
     EN_DIAGNOSTIC_SOURCE_QUERY_RE.test(head) &&
     !ZH_SYNTHESIS_VERB_NOUN_RE.test(head) &&
-    !/^(?:please\s+|kindly\s+|now\s+)?(?:draft|write|synthesize|synthesise|compose|compile|prepare|generate)\b/i.test(
+    !/^(?:please\s+|kindly\s+|now\s+)?(?:draft|write|create|synthesize|synthesise|compose|compile|prepare|generate)\b/i.test(
       head,
     )
   ) {
@@ -333,10 +372,10 @@ export function detectStage04SynthesisIntent(
 
   // Check explicit section-level rewrite commands (after negation/explanation guards!)
   const enSecMatch = head.match(
-    /\b(?:rewrite|revise|update|refine|expand|tighten)\s+(?:section|chapter|part)\s+(?:#?(\d{1,3})|"([^"\n]{1,120})")/i,
+    /\b(?:rewrite|revise|update|refine|expand|tighten|edit|polish)\s+(?:section|chapter|part)\s+(?:#?(\d{1,3})|"([^"\n]{1,120})")/i,
   );
   const zhSecMatch = head.match(
-    /(?:改写|重写|修改|润色|扩写)\s*第\s*([0-9一二三四五六七八九十]{1,4})\s*[节章段部分]/,
+    /(?:定向)?(?:精修|改写|重写|修改|润色|扩写|更新)[^\n。！？]{0,80}?第\s*([0-9一二三四五六七八九十两]{1,4})\s*[节章段部分]/,
   );
 
   if (enSecMatch || zhSecMatch) {
@@ -356,6 +395,7 @@ export function detectStage04SynthesisIntent(
       const zhMap: Record<string, number> = {
         一: 1,
         二: 2,
+        两: 2,
         三: 3,
         四: 4,
         五: 5,
@@ -402,7 +442,7 @@ export function detectStage04SynthesisIntent(
   }
 
   const isSectionRewrite =
-    /\b(?:rewrite|revise|refine|expand|tighten|update)\s+(?:section|chapter|part)\b|改写第[^\n]{0,8}(?:节|章|部分)|重写第[^\n]{0,8}(?:节|章|部分)/i.test(
+    /\b(?:rewrite|revise|refine|expand|tighten|update|edit|polish)\s+(?:section|chapter|part)\b|(?:定向)?(?:精修|改写|重写)[^\n]{0,80}?第[^\n]{0,8}(?:节|章|部分)/i.test(
       head,
     );
 
@@ -433,10 +473,13 @@ const NAMED_TARGET_WITH_EDGE_OR_STATUS_RE =
   /^(?:(?:the|this|that|our|current|pending|unconfirmed|conflicting?|contested|provisional)\s+){0,3}(?:[A-Z][A-Za-z0-9&'_-]{1,36}(?:\s+[A-Z0-9][A-Za-z0-9&'_-]{1,36}){0,3})(?:\s+(?:conflict|tension|hypothesis|pending|dashed|causal|proposed|candidate|grid|node|edge|link|relation|lead)){0,3}(?:\s+(?:edge|link|relation|hypothesis|tension|conflict|lead))?(?:\s+(?:between|from)\s+[^\n.!?]{1,48})?(?:\s+(?:as|to|into)\s+(?:observed|confirmed|verified|fact|solid|rejected|dismissed|tension|hypothesis))?(?:\s+(?:using|with|via|citing|based\s+on)\s+[^\n.!?]{1,40})?\s*[.!]?$/;
 
 const ZH_ADJUDICATION_RE =
-  /^(?:请(?:你|您)?|现在|直接|先)?\s*(?:确认|裁决|采纳|核准|批准|驳回|否决|采信|升格)(?:(?:并|、|且|以及|后)?\s*(?:确认|裁决|采纳|核准|批准|驳回|否决|采信|升格))?(?:\s*一下)?(?!\s*(?:是否|有没有|有无|是不是|存不存在))\s*(?:(?:这[条根段个]|那[条根段个]|该|此|当前|上述)\s*)?(?:[A-Za-z0-9\u4e00-\u9fff·_-]{1,36}(?:\s*(?:与|和|->|-|—)\s*[A-Za-z0-9\u4e00-\u9fff·_-]{1,36})?\s*(?:之间的?)?)?(?:待核边|冲突边|假设边|张力边|矛盾边|虚线|实线|边|连线|关系|三元组|假设|张力|冲突|线索|REL-\d+|TR-\d+)(?:\s*(?:为|成)\s*(?:已确认(?:的)?\s*)?(?:实线|事实|观察事实|已确认|张力|假设|驳回))?(?:\s*[（(]?(?:基于|引用|根据|结合|在)[^\n。！？吗呢么?？]{1,32}[）)]?)?\s*[.。!！]*$/i;
+  /^(?:请(?:你|您)?|现在|直接|先)?\s*(?:确认|裁决|采纳|核准|批准|驳回|否决|采信|升格)(?:(?:并|、|且|以及|后)?\s*(?:确认|裁决|采纳|核准|批准|驳回|否决|采信|升格))?(?:\s*一下)?(?!\s*(?:是否|有没有|有无|是不是|存不存在))\s*(?:(?:这[条根段个]|那[条根段个]|该|此|当前|上述)(?:的)?\s*)?(?:[A-Za-z0-9\u4e00-\u9fff·_-]{1,36}(?:\s*(?:与|和|->|-|—)\s*[A-Za-z0-9\u4e00-\u9fff·_-]{1,36})?\s*(?:之间的?)?)?(?:待核边|冲突边|假设边|张力边|矛盾边|虚线|实线|边|连线|关系|三元组|假设|张力|冲突|线索|REL-\d+|TR-\d+)(?:\s*(?:(?:为|成)\s*)?(?:已核实|已确认|已验证)(?:(?:的)?\s*(?:实线|事实|观察事实|状态))?|\s*(?:为|成)\s*(?:实线|事实|观察事实|张力|假设|驳回))?(?:\s*[（(]?(?:基于|引用|根据|结合|在)[^\n。！？吗呢么?？]{1,32}[）)]?)?\s*[.。!！]*$/i;
 
 const ZH_BA_ADJUDICATION_RE =
-  /^(?:请(?:你|您)?\s*)?(?:把|将)\s*[^\n，,。！？]{1,48}?(?:待核边|冲突边|假设边|张力边|虚线|实线|边|连线|关系|假设|张力|冲突|线索|REL-\d+|TR-\d+)\s*(?:确认|裁决|采纳|核准|驳回|否决|升格|标为)(?:(?:为|成)\s*(?:已确认(?:的)?\s*)?(?:实线|事实|观察事实|已确认|张力|假设|驳回))?(?:一下)?\s*[.。!！]*$/i;
+  /^(?:请(?:你|您)?\s*)?(?:把|将)\s*[^\n，,。！？]{1,48}?(?:待核边|冲突边|假设边|张力边|矛盾边|虚线|实线|边|连线|关系|假设|张力|冲突|线索|REL-\d+|TR-\d+)\s*(?:确认|裁决|采纳|核准|驳回|否决|升格|标为|标记为|设为|改为|转为)(?:(?:(?:为|成)\s*)?(?:已核实|已确认|已验证|实线|事实|观察事实|张力|假设|驳回)(?:(?:的)?\s*(?:实线|事实|观察事实|状态))?)?(?:一下)?\s*[.。!！]*$/i;
+
+const ZH_MARK_STATUS_ADJUDICATION_RE =
+  /^(?:请(?:你|您)?\s*)?(?:(?:这[条根段个]|那[条根段个]|该|此|当前|选中|所选)(?:的)?\s*(?:(?:待核|待考|冲突|矛盾|假设|张力|虚线|实线)(?:的)?\s*)?(?:边|连线|关系|三元组|假设|张力|冲突|线索|REL-\d+|TR-\d+)\s*)?(?:标为|标记为|设为|改为|转为|确认为|采信为|升格为)\s*(?:已核实|已确认|已验证|实线|事实|观察事实)(?:(?:的)?\s*(?:实线|事实|观察事实|状态))?(?:一下)?\s*[.。!！]*$/i;
 
 export function detectStage03GovernanceAdjudicationIntent(
   prompt: string,
@@ -492,7 +535,11 @@ export function detectStage03GovernanceAdjudicationIntent(
 
   // Chinese adjudication / confirmation commands targeting an edge, tension, or hypothesis
   if (!/[^\S\r\n]*(?:什么|为何|哪里)/.test(head)) {
-    if (ZH_ADJUDICATION_RE.test(head) || ZH_BA_ADJUDICATION_RE.test(head)) {
+    if (
+      ZH_ADJUDICATION_RE.test(head) ||
+      ZH_BA_ADJUDICATION_RE.test(head) ||
+      ZH_MARK_STATUS_ADJUDICATION_RE.test(head)
+    ) {
       return true;
     }
   }

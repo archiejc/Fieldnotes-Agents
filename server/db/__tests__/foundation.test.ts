@@ -105,10 +105,7 @@ import {
   zodToStrictJsonSchema,
 } from '../../skills/types';
 
-const requestedScratch = path.resolve(os.tmpdir());
-const scratchBase = /^\/(?:var\/)?tmp(?:\/|$)/.test(requestedScratch)
-  ? path.resolve('.agents')
-  : requestedScratch;
+const scratchBase = path.resolve(os.tmpdir());
 fs.mkdirSync(scratchBase, { recursive: true, mode: 0o700 });
 const TEST_TMP_ROOT = fs.mkdtempSync(path.join(scratchBase, 'fieldnotes-foundation-'));
 

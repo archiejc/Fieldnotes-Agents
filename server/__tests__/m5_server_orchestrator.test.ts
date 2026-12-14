@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -58,22 +59,8 @@ const REPO_ROOT = path.resolve(
   fileURLToPath(new URL('../..', import.meta.url)),
 );
 
-const SAFE_SCRATCH_BASE = (() => {
-  const envTmp = process.env.TMPDIR?.trim();
-  if (
-    envTmp &&
-    envTmp !== '/tmp' &&
-    !envTmp.startsWith('/tmp/') &&
-    envTmp !== '/var/tmp' &&
-    !envTmp.startsWith('/var/tmp/')
-  ) {
-    return envTmp;
-  }
-  return path.join(REPO_ROOT, '.agents');
-})();
-
 const SUITE_SCRATCH_DIR = path.join(
-  SAFE_SCRATCH_BASE,
+  path.resolve(os.tmpdir()),
   `m5_suite_${process.pid}_${crypto.randomBytes(4).toString('hex')}`,
 );
 
@@ -166,6 +153,10 @@ async function bootTestServer(
       await new Promise<void>((resolve) => {
         httpServer.close(() => resolve());
         httpServer.closeIdleConnections?.();
+        const forceTimer = setTimeout(() => {
+          httpServer.closeAllConnections?.();
+        }, 250);
+        forceTimer.unref?.();
       });
       await appInstance.close();
     },
@@ -1538,11 +1529,14 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
       );
       assert.equal(imgOk.status, 200);
       assert.match(imgOk.headers.get('content-type') ?? '', /image\/jpeg/);
+      const imgOkBytes = await imgOk.arrayBuffer();
+      assert.ok(imgOkBytes.byteLength > 0);
 
       const imgMissing = await fetch(
         `${devSrv.origin}/src/assets/images/missing_does_not_exist.jpg`,
       );
       assert.equal(imgMissing.status, 404);
+      await imgMissing.arrayBuffer();
 
       // Dev root serves SPA HTML
       const rootHtmlRes = await fetch(`${devSrv.origin}/`);
@@ -1573,11 +1567,14 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
         `${prodSrv.origin}/src/assets/images/junction_box_inspection_1795848857373.jpg`,
       );
       assert.equal(prodImgRes.status, 200);
+      const prodImgBytes = await prodImgRes.arrayBuffer();
+      assert.ok(prodImgBytes.byteLength > 0);
 
       const prodMissingAsset = await fetch(
         `${prodSrv.origin}/assets/nonexistent-bundle-xyz.js`,
       );
       assert.equal(prodMissingAsset.status, 404);
+      await prodMissingAsset.arrayBuffer();
 
       // Verify repo root ./dist was not created by test boot and isolated scratch did not leak!
       assert.equal(fs.existsSync(path.join(REPO_ROOT, 'dist')), distExistedBefore);

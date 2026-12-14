@@ -29,11 +29,15 @@ async function main(): Promise<void> {
   if (!report.ok) {
     console.error(`[check:harness-budget] FAILED (${report.findings.length} finding(s)):`);
     for (const finding of report.findings) {
-      const loc = finding.file
+      const rawLoc = finding.file
         ? `${finding.file}${finding.line ? `:${finding.line}` : ''}${finding.column ? `:${finding.column}` : ''}`
         : 'global';
+      const loc = redactSensitiveDiagnosticText(rawLoc);
       const safeMsg = redactSensitiveDiagnosticText(finding.message);
-      console.error(`  - [${finding.category}] ${loc}: ${safeMsg}`);
+      const safeSnippet = finding.snippet
+        ? ` | ${redactSensitiveDiagnosticText(finding.snippet)}`
+        : '';
+      console.error(`  - [${finding.category}] ${loc}: ${safeMsg}${safeSnippet}`);
     }
     process.exit(1);
   }

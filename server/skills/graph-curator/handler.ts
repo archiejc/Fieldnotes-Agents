@@ -64,6 +64,20 @@ function normalizeBare(raw: string): string {
     .trim();
 }
 
+function containsBoundedAlnumPhrase(haystack: string, rawNeedle: string): boolean {
+  const needle = rawNeedle.trim();
+  if (!needle) return false;
+  const startsAlnum = /^[A-Za-z0-9]/.test(needle);
+  const endsAlnum = /[A-Za-z0-9]$/.test(needle);
+  if (!startsAlnum && !endsAlnum) {
+    return haystack.includes(needle);
+  }
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const prefix = startsAlnum ? '(?<![A-Za-z0-9])' : '';
+  const suffix = endsAlnum ? '(?![A-Za-z0-9])' : '';
+  return new RegExp(`${prefix}${escaped}${suffix}`, 'i').test(haystack);
+}
+
 function deterministicSlug(raw: string, fallbackPrefix: string): string {
   const trimmed = raw.normalize('NFKC').trim();
   const ascii = trimmed
@@ -270,11 +284,15 @@ function resolveSurvivingNode(
     return pickSelectedOrAmbiguousNode(aliasMatches, selectedGraphItemId);
   }
 
-  // 4. Substring / token match (>= 2 chars)
+  // 4. Bounded token/phrase match (>= 2 chars)
   if (normBare.length >= 2) {
     const subMatches = nodes.filter((n) => {
       const allSurfaces = [n.canonicalName, ...(n.aliases ?? [])].map(normalizeBare);
-      return allSurfaces.some((s) => s.includes(normBare) || (s.length >= 3 && normBare.includes(s)));
+      return allSurfaces.some(
+        (s) =>
+          containsBoundedAlnumPhrase(s, normBare) ||
+          (s.length >= 3 && containsBoundedAlnumPhrase(normBare, s)),
+      );
     });
     if (subMatches.length >= 1) {
       return pickSelectedOrAmbiguousNode(subMatches, selectedGraphItemId);
@@ -359,7 +377,7 @@ function resolveGovernedEdge(params: {
         '',
       )
       .replace(
-        /\s*(?:为|成|标为|设为|标记为|升格为|采信为|确认为)\s*(?:已确认(?:的)?\s*)?(?:实线|事实|观察事实|已确认|张力|冲突|矛盾|假设|待核|虚线|驳回)[\s\S]*$/,
+        /\s*(?:(?:为|成|标为|设为|标记为|升格为|采信为|确认为)\s*(?:已确认(?:的)?\s*|已核实(?:的)?\s*|已验证(?:的)?\s*)?(?:实线|事实|观察事实|已确认|已核实|已验证|张力|冲突|矛盾|假设|待核|虚线|驳回)[\s\S]*|(?:已核实|已确认|已验证)(?:(?:的)?\s*(?:实线|事实|观察事实|状态))?(?:\s*[（(]?(?:基于|引用|根据|结合|使用)[^\n。！？]*)?[\s。.!！]*)$/,
         '',
       )
       .replace(/\s*[（(]?(?:基于|引用|根据|结合|使用)[^\n。！？]*$/, '')
@@ -613,7 +631,7 @@ function resolveGovernedEdge(params: {
     if (requiredQualifierTokens.length > 0) {
       const searchable = buildEdgeSearchableText(edge);
       for (const tok of requiredQualifierTokens) {
-        if (!searchable.includes(tok)) {
+        if (!containsBoundedAlnumPhrase(searchable, tok)) {
           return false;
         }
       }
@@ -762,14 +780,16 @@ function resolveGovernedEdge(params: {
       for (const rawName of names) {
         const lower = rawName.normalize('NFKC').trim().toLowerCase();
         if (lower.length < 3) continue;
-        if (normalizedCue.includes(lower)) {
+        if (containsBoundedAlnumPhrase(normalizedCue, lower)) {
           exactHit = true;
           break;
         }
         const tokens = lower.split(/[^a-z0-9\u4e00-\u9fff]+/).filter((tok) => tok.length >= 4);
         if (
           tokens.some(
-            (tok) => !genericNodeStopWords.has(tok) && normalizedCue.includes(tok),
+            (tok) =>
+              !genericNodeStopWords.has(tok) &&
+              containsBoundedAlnumPhrase(normalizedCue, tok),
           )
         ) {
           tokenHit = true;

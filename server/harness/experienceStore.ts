@@ -85,7 +85,12 @@ const DEFAULT_EXPERIENCES_DIR = path.resolve(
 const DEFAULT_RULES_DIR = path.resolve(
   fileURLToPath(new URL('../../.agents/rules', import.meta.url)),
 );
-const REPO_ALWAYS_ON_HARD_CAP = 8_000;
+export const EXPERIENCE_INDEX_CHAR_CAP = 2_000;
+export const CODEX_ALWAYS_ON_CHAR_CAP = 8_000;
+export const CODEX_REPO_TARGET_CHAR_CAP = 6_800;
+export const AGY_ALWAYS_ON_CHAR_CAP = 24_000;
+export const ON_DEMAND_TURN_EXPERIENCE_CAP_CHARS = 1_800;
+export const REPO_ALWAYS_ON_HARD_CAP = CODEX_ALWAYS_ON_CHAR_CAP;
 
 const REJECTED_ATTRIBUTION_TOKENS = new Set([
   'confounded',
@@ -150,8 +155,11 @@ const PII_AND_PATH_LEAK_RE =
 const UNVERIFIED_OR_PRIVATE_CONTENT_RE =
   /\b(?:unverified\s+claim|unconfirmed\s+rumor|private\s+project\s+verbatim|raw\s+private\s+quote)\b|未经核实|未核实结论|私密原文/i;
 
+const VERBATIM_QUOTE_RE =
+  /(?:"[^"\n]{16,}"|\u201c[^\u201d\n]{16,}\u201d|\u300c[^\u300d\n]{16,}\u300d|\u300e[^\u300f\n]{16,}\u300f|(?:^|[^A-Za-z0-9])'[^'\n]{16,}'(?=$|[^A-Za-z0-9])|^\s*>)/m;
+
 const UNQUOTED_ORAL_TRANSCRIPT_RE =
-  /(?:\b(?:I\s+(?:was|went|saw|heard|told|asked|felt|worked|lived|walked|noticed|checked|said\s+to)|my\s+(?:supervisor|foreman|manager|neighbor|wife|husband|colleague)\s+(?:told|said|asked)|we\s+(?:were\s+standing|walked\s+over|heard\s+(?:it|the))|interviewee\s+(?:said|stated|replied|explained)|respondent\s+(?:said|stated|replied)|oral\s+transcript\s*:)\b|我(?:当时|那天|就跟他说|自己在现场|听到他说|看到那边)|受访者(?:原话|说|表示|提到)\s*[:：]|访谈(?:原话|实录|逐字稿)\s*[:：]|^\s*(?:Speaker|Interviewee|Participant|Q|A|受访者|访谈员)\s*\d*\s*[:：]|\b\d{1,2}:\d{2}(?::\d{2})?\b[\s\S]{0,60}\b(?:said|told|buzz|flicker|outage|停电|闪烁|说)\b)/im;
+  /(?:\b(?:I\s+(?:lived|moved|resided|grew\s+up|remember|recalled|was|went|saw|heard|told|asked|felt|worked|walked|noticed|checked|said\s+to)|(?:my|our)\s+(?:neighborhood|neighbourhood|apartment|house|street|family|building|block|village|supervisor|foreman|manager|neighbor|wife|husband|colleague)|when\s+I\s+(?:was|lived|moved|worked|arrived)|we\s+(?:were\s+standing|walked\s+over|heard\s+(?:it|the))|(?:interviewee|respondent|resident|villager)\s+(?:said|stated|replied|explained|recalled|told)|oral\s+transcript\s*:)\b|那年我|我搬到|我家住|我们(?:小区|村|厂|街区|这儿)|我记得|我(?:当时|那天|看到|听到|就跟他说|自己在现场)|(?:受访者|访谈对象|居民(?:反映)?)(?:原话|说|表示|提到)\s*[:：，,]?|(?:他|她)说\s*[:：，,]|访谈(?:原话|实录|逐字稿)\s*[:：]|^\s*(?:Speaker|Interviewee|Participant|Q|A|受访者|访谈员)\s*\d*\s*[:：]|\b\d{1,2}:\d{2}(?::\d{2})?\b[\s\S]{0,60}\b(?:said|told|buzz|flicker|outage|停电|闪烁|说)\b)/im;
 
 const SECRET_LEAK_RE =
   new RegExp(
@@ -173,6 +181,9 @@ const HAS_CONTRAST_COMPARISON_RE =
 
 const HAS_VERIFIABLE_OUTCOME_RE =
   /\b(?:eliminated|prevented|reduced|resolved|avoided|preserved|retained|matched|distinct|separated|isolated|grounded|improved|zero\s+dangling|zero\s+false)\b|消除|避免|防止|降低|保留|匹配|区分|隔离|零悬空/i;
+
+const NEGATIVE_OR_NO_GAIN_EVIDENCE_RE =
+  /\b(?:never\s+improv(?:ed|es|ing)|did\s+not\s+improv(?:e|ed)|didn['\u2019]?t\s+improv(?:e|ed)|does\s+not\s+improve|doesn['\u2019]?t\s+improve|no\s+improvement|zero\s+improvement|without\s+improv(?:ing|ement)|failed\s+to\s+improve|not\s+improved|caused\s+more\s+errors|more\s+errors|increased\s+errors|higher\s+error|worse\s+than|regressed|degraded|hurt\s+(?:the\s+|overall\s+)?(?:result|accuracy|performance|precision|recall|outcome|output|quality)|harmed|backfired|counterproductive)\b|未改善|没有改善|并未改善|未能改善|未提升|没有提升|并未提升|无改善|无提升|无增益|没有增益|错误更多|更多错误|增加了错误|退化|恶化|更差|变差|负向|受损/i;
 
 const summaryCache = new Map<string, { cacheKey: string; summary: ExperienceStoreSummary }>();
 
@@ -232,6 +243,84 @@ export function validateDomainSlugStrict(rawSlug: unknown): {
   return { ok: true, slug: rawSlug };
 }
 
+function lstatOrNull(targetPath: string): fs.Stats | null {
+  try {
+    return fs.lstatSync(targetPath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return null;
+    }
+    throw err;
+  }
+}
+
+function assertNoSymlinkOnStoreRootOrAgents(experiencesDir: string): string | null {
+  const resolvedRoot = path.resolve(experiencesDir);
+  const parentDir = path.dirname(resolvedRoot);
+  if (path.basename(parentDir) === '.agents') {
+    const parentStat = lstatOrNull(parentDir);
+    if (parentStat?.isSymbolicLink()) {
+      return `Symlink .agents directory rejected in experience store: ${parentDir}`;
+    }
+  }
+  const rootStat = lstatOrNull(resolvedRoot);
+  if (rootStat?.isSymbolicLink()) {
+    return `Experience store root cannot be a symlink: ${resolvedRoot}`;
+  }
+  return null;
+}
+
+function inspectExperienceStoreSymlinkAndBounds(experiencesDir: string): string[] {
+  const violations: string[] = [];
+  const rootViolation = assertNoSymlinkOnStoreRootOrAgents(experiencesDir);
+  if (rootViolation) {
+    violations.push(rootViolation);
+    return violations;
+  }
+
+  const resolvedRoot = path.resolve(experiencesDir);
+  const rootStat = lstatOrNull(resolvedRoot);
+  if (!rootStat) {
+    return violations;
+  }
+  if (!rootStat.isDirectory()) {
+    violations.push(`Experience store root is not a directory: ${resolvedRoot}`);
+    return violations;
+  }
+
+  const rootReal = fs.realpathSync(resolvedRoot);
+  const walk = (dirPath: string): void => {
+    const names = fs.readdirSync(dirPath).sort();
+    for (const name of names) {
+      const fullPath = path.join(dirPath, name);
+      const stat = lstatOrNull(fullPath);
+      if (!stat) continue;
+      if (stat.isSymbolicLink()) {
+        violations.push(`Symlink entry rejected in experience store: ${fullPath}`);
+        continue;
+      }
+      const realEntry = fs.realpathSync(fullPath);
+      if (realEntry !== rootReal && !realEntry.startsWith(rootReal + path.sep)) {
+        violations.push(`Resolved experience path escapes store root: ${fullPath}`);
+        continue;
+      }
+      if (stat.isDirectory()) {
+        walk(fullPath);
+      }
+    }
+  };
+  walk(resolvedRoot);
+  return violations;
+}
+
+function assertCleanExperienceStorePaths(experiencesDir: string): void {
+  const violations = inspectExperienceStoreSymlinkAndBounds(experiencesDir);
+  if (violations.length > 0) {
+    throw new Error(violations[0]);
+  }
+}
+
 function assertPathContainedWithinRoot(rootDir: string, candidatePath: string): void {
   const resolvedRoot = path.resolve(rootDir);
   const resolvedTarget = path.resolve(candidatePath);
@@ -245,25 +334,26 @@ function assertPathContainedWithinRoot(rootDir: string, candidatePath: string): 
     throw new Error(`Experience store path escapes root directory: ${candidatePath}`);
   }
 
-  if (!fs.existsSync(resolvedRoot)) {
+  const rootViolation = assertNoSymlinkOnStoreRootOrAgents(resolvedRoot);
+  if (rootViolation) {
+    throw new Error(rootViolation);
+  }
+  const rootStat = lstatOrNull(resolvedRoot);
+  if (!rootStat) {
     return;
   }
-  const rootStat = fs.lstatSync(resolvedRoot);
-  if (rootStat.isSymbolicLink()) {
-    throw new Error(`Experience store root cannot be a symlink: ${resolvedRoot}`);
+  if (!rootStat.isDirectory()) {
+    throw new Error(`Experience store root is not a directory: ${resolvedRoot}`);
   }
   const rootReal = fs.realpathSync(resolvedRoot);
   const segments = rel.split(path.sep).filter(Boolean);
   let cursor = resolvedRoot;
   for (const seg of segments) {
     cursor = path.join(cursor, seg);
-    if (!fs.existsSync(cursor)) {
-      if (fs.lstatSyncNoThrow?.(cursor)?.isSymbolicLink()) {
-        throw new Error(`Symlink escape rejected in experience store: ${cursor}`);
-      }
+    const stat = lstatOrNull(cursor);
+    if (!stat) {
       continue;
     }
-    const stat = fs.lstatSync(cursor);
     if (stat.isSymbolicLink()) {
       throw new Error(`Symlink entry rejected in experience store: ${cursor}`);
     }
@@ -272,10 +362,6 @@ function assertPathContainedWithinRoot(rootDir: string, candidatePath: string): 
       throw new Error(`Resolved experience path escapes store root: ${cursor}`);
     }
   }
-}
-
-declare module 'node:fs' {
-  function lstatSyncNoThrow(path: string): fs.Stats | undefined;
 }
 
 function checkSharedSafetyRules(text: string, fieldLabel: string, errors: string[]): void {
@@ -297,6 +383,16 @@ function checkSharedSafetyRules(text: string, fieldLabel: string, errors: string
       `Experience ${fieldLabel} rejected: private verbatim excerpts or unverified claims are prohibited.`,
     );
   }
+  if (VERBATIM_QUOTE_RE.test(text)) {
+    errors.push(
+      `Experience ${fieldLabel} rejected: verbatim quotes (>= 16 chars) or blockquote excerpts are prohibited.`,
+    );
+  }
+  if (UNQUOTED_ORAL_TRANSCRIPT_RE.test(text)) {
+    errors.push(
+      `Experience ${fieldLabel} rejected: raw oral interview testimony or first-person transcript text is prohibited.`,
+    );
+  }
   if (BANNED_META_VOCAB_RE.test(text)) {
     errors.push(
       `Experience ${fieldLabel} rejected: contains prohibited meta-prompt vocabulary.`,
@@ -309,6 +405,22 @@ function checkSharedSafetyRules(text: string, fieldLabel: string, errors: string
   }
 }
 
+const ALLOWED_EXPERIENCE_ENTRY_KEYS = new Set([
+  'id',
+  'domainSlug',
+  'domainTitle',
+  'cue',
+  'lesson',
+  'evidence',
+  'attribution',
+  'relatedSkills',
+  'verdict',
+  'status',
+  'decision',
+  'attributionVerdict',
+  'changedFactors',
+]);
+
 export function validateExperienceEntry(
   entry: Partial<DomainExperienceEntry> & {
     cue?: unknown;
@@ -318,6 +430,21 @@ export function validateExperienceEntry(
   },
 ): ExperienceValidationResult {
   const errors: string[] = [];
+
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+    return {
+      ok: false,
+      errors: ['Experience entry rejected: expected plain object payload.'],
+    };
+  }
+
+  for (const [propKey, propVal] of Object.entries(entry as Record<string, unknown>)) {
+    if (!ALLOWED_EXPERIENCE_ENTRY_KEYS.has(propKey) && propVal !== undefined) {
+      errors.push(
+        `Experience entry rejected: unsupported field "${propKey}" is outside the strict schema whitelist.`,
+      );
+    }
+  }
 
   if (entry.domainSlug !== undefined) {
     const slugCheck = validateDomainSlugStrict(entry.domainSlug);
@@ -396,6 +523,10 @@ export function validateExperienceEntry(
     );
   } else if (evidence.length > MAX_EVIDENCE_CHARS) {
     errors.push(`Experience "evidence" exceeds max length (${MAX_EVIDENCE_CHARS} chars).`);
+  } else if (NEGATIVE_OR_NO_GAIN_EVIDENCE_RE.test(evidence)) {
+    errors.push(
+      'Experience "evidence" rejected: negative or non-improving contrastive outcomes cannot be stored as a winning experience.',
+    );
   } else if (
     !HAS_CONTRAST_COMPARISON_RE.test(evidence) ||
     !HAS_VERIFIABLE_OUTCOME_RE.test(evidence)
@@ -428,9 +559,9 @@ export function validateExperienceEntry(
     const rawStr = String(metaVal).trim().toLowerCase();
     if (
       REJECTED_ATTRIBUTION_TOKENS.has(rawStr) ||
-      (/\b(?:confounded|no_entry|harmful|negative|regression|rejected|unsafe|failed|keep_base|inconclusive)\b/i.test(
+      /\b(?:confounded|no_entry|harmful|negative|regression|rejected|unsafe|failed|keep_base|inconclusive)\b/i.test(
         rawStr,
-      )) ||
+      ) ||
       (attribution &&
         !(POSITIVE_ATTRIBUTION_KINDS as ReadonlyArray<string>).includes(String(metaVal).trim()) &&
         rawStr !== 'clean' &&
@@ -459,22 +590,6 @@ export function validateExperienceEntry(
 
   checkSharedSafetyRules(textFields, 'fields', errors);
 
-  if (
-    /"[^"\n]{32,}"|\u201c[^\u201d\n]{32,}\u201d|\u300c[^\u300d\n]{32,}\u300d|^\s*>/m.test(
-      `${lesson}\n${evidence}`,
-    )
-  ) {
-    errors.push(
-      'Experience content rejected: verbatim quotes (>= 32 chars) or blockquote excerpts are prohibited.',
-    );
-  }
-
-  if (UNQUOTED_ORAL_TRANSCRIPT_RE.test(`${cue}\n${lesson}\n${evidence}`)) {
-    errors.push(
-      'Experience content rejected: raw oral interview testimony or transcript lines cannot be persisted.',
-    );
-  }
-
   return {
     ok: errors.length === 0,
     errors,
@@ -491,12 +606,14 @@ function parseExperienceMarkdownFile(
   relatedSkills: string[];
   cues: string[];
   entries: DomainExperienceEntry[];
+  unknownFields: string[];
 } {
   const raw = normalizeEol(fs.readFileSync(filePath, 'utf8'));
   let headerDomainSlug: string | null = null;
   let title = expectedSlug;
   const relatedSkills: string[] = [];
   const topCues: string[] = [];
+  const unknownFields: string[] = [];
   let body = raw;
 
   const fmMatch = /^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)([\s\S]*)$/.exec(raw);
@@ -517,19 +634,33 @@ function parseExperienceMarkdownFile(
       }
       activeList = null;
       const kv = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(trimmed);
-      if (!kv) continue;
+      if (!kv) {
+        unknownFields.push(`Malformed frontmatter line: "${trimmed}"`);
+        continue;
+      }
       const [, key, valRaw] = kv;
       const val = (valRaw ?? '').trim().replace(/^["']|["']$/g, '');
       if (key === 'domain' && val) headerDomainSlug = val;
       else if (key === 'title' && val) title = val;
       else if (key === 'relatedSkills' && !val) activeList = 'relatedSkills';
       else if (key === 'cues' && !val) activeList = 'cues';
+      else {
+        unknownFields.push(`Unsupported frontmatter key "${key}" in EXPERIENCE.md`);
+      }
     }
   }
 
   const domainSlug = headerDomainSlug ?? expectedSlug;
   const entries: DomainExperienceEntry[] = [];
-  const cardBlocks = body.split(/^##\s+Card:\s*/m).slice(1);
+  const cardParts = body.split(/^##\s+Card:\s*/m);
+  const preamble = cardParts[0] ?? '';
+  for (const preLine of preamble.split('\n')) {
+    const t = preLine.trim();
+    if (!t || /^#\s+\S/.test(t) || /^<!--[\s\S]*?-->$/.test(t)) continue;
+    unknownFields.push(`Unexpected unparsed line before cards: "${t.slice(0, 64)}"`);
+  }
+
+  const cardBlocks = cardParts.slice(1);
   for (const block of cardBlocks) {
     const lines = block.split('\n');
     const cardId = (lines[0] ?? '').trim();
@@ -542,19 +673,30 @@ function parseExperienceMarkdownFile(
     let cardSkills: string[] | undefined;
 
     for (const line of lines.slice(1)) {
+      const trimmedLine = line.trim();
+      if (!trimmedLine || /^<!--[\s\S]*?-->$/.test(trimmedLine)) continue;
       const fieldMatch = /^\s*-\s*\*\*([a-zA-Z0-9_-]+)\*\*\s*:\s*(.*)$/.exec(line);
-      if (!fieldMatch) continue;
+      if (!fieldMatch) {
+        unknownFields.push(
+          `Unexpected unparsed line inside card "${cardId}": "${trimmedLine.slice(0, 64)}"`,
+        );
+        continue;
+      }
       const fieldKey = fieldMatch[1]!.toLowerCase();
       const fieldVal = fieldMatch[2]!.trim();
       if (fieldKey === 'cue') cue = fieldVal;
       else if (fieldKey === 'attribution') attribution = fieldVal;
       else if (fieldKey === 'lesson') lesson = fieldVal;
       else if (fieldKey === 'evidence') evidence = fieldVal;
-      else if (fieldKey === 'skills') {
+      else if (fieldKey === 'skills' || fieldKey === 'relatedskills') {
         cardSkills = fieldVal
           .split(/[,，]+/)
           .map((s) => s.trim())
           .filter(Boolean);
+      } else {
+        unknownFields.push(
+          `Unsupported card field "${fieldMatch[1]}" inside card "${cardId}"`,
+        );
       }
     }
 
@@ -577,6 +719,7 @@ function parseExperienceMarkdownFile(
     relatedSkills,
     cues: topCues.length > 0 ? topCues : entries.flatMap((e) => splitCues(e.cue)),
     entries,
+    unknownFields,
   };
 }
 
@@ -666,35 +809,48 @@ function parseIndexMarkdown(indexPath: string): {
   };
 }
 
+function listRelativeEntriesSorted(resolvedDir: string): Array<{
+  relPosix: string;
+  fullPath: string;
+  isDirectory: boolean;
+}> {
+  const result: Array<{ relPosix: string; fullPath: string; isDirectory: boolean }> = [];
+  if (!lstatOrNull(resolvedDir)) {
+    return result;
+  }
+  const walk = (dirPath: string): void => {
+    const names = fs.readdirSync(dirPath).sort();
+    for (const name of names) {
+      const fullPath = path.join(dirPath, name);
+      const stat = lstatOrNull(fullPath);
+      if (!stat) continue;
+      const relPosix = path.relative(resolvedDir, fullPath).split(path.sep).join('/');
+      result.push({ relPosix, fullPath, isDirectory: stat.isDirectory() });
+      if (stat.isDirectory()) {
+        walk(fullPath);
+      }
+    }
+  };
+  walk(resolvedDir);
+  result.sort((a, b) => (a.relPosix < b.relPosix ? -1 : a.relPosix > b.relPosix ? 1 : 0));
+  return result;
+}
+
 function computeLiveDiskCacheKey(resolvedDir: string): string {
-  if (!fs.existsSync(resolvedDir)) {
+  assertCleanExperienceStorePaths(resolvedDir);
+  if (!lstatOrNull(resolvedDir)) {
     return 'missing-experiences-dir';
   }
   const hash = crypto.createHash('sha256');
-  const indexPath = path.join(resolvedDir, 'INDEX.md');
-  if (fs.existsSync(indexPath)) {
-    try {
-      const lst = fs.lstatSync(indexPath);
-      const raw = fs.readFileSync(indexPath, 'utf8');
-      hash.update(`INDEX\0${lst.size}\0${lst.mtimeMs}\0${raw}\n`);
-    } catch {
-      hash.update('INDEX\0unreadable\n');
-    }
-  }
-  const subdirs = fs
-    .readdirSync(resolvedDir, { withFileTypes: true })
-    .filter((e) => e.isDirectory())
-    .map((e) => e.name)
-    .sort();
-  for (const slug of subdirs) {
-    const expPath = path.join(resolvedDir, slug, 'EXPERIENCE.md');
-    if (!fs.existsSync(expPath)) continue;
-    try {
-      const lst = fs.lstatSync(expPath);
-      const raw = fs.readFileSync(expPath, 'utf8');
-      hash.update(`${slug}\0${lst.isSymbolicLink() ? 'sym' : 'file'}\0${lst.size}\0${lst.mtimeMs}\0${raw}\n`);
-    } catch {
-      hash.update(`${slug}\0unreadable\n`);
+  for (const entry of listRelativeEntriesSorted(resolvedDir)) {
+    const lst = fs.lstatSync(entry.fullPath);
+    if (entry.isDirectory) {
+      hash.update(`DIR\0${entry.relPosix}\0${lst.mtimeMs}\n`);
+    } else {
+      const raw = fs.readFileSync(entry.fullPath);
+      hash.update(`FILE\0${entry.relPosix}\0${lst.size}\0${lst.mtimeMs}\0`);
+      hash.update(raw);
+      hash.update('\n');
     }
   }
   return hash.digest('hex');
@@ -704,36 +860,49 @@ export function computeExperienceStoreFingerprint(
   experiencesDir = DEFAULT_EXPERIENCES_DIR,
 ): string {
   const resolvedDir = path.resolve(experiencesDir);
-  if (!fs.existsSync(resolvedDir)) {
+  assertCleanExperienceStorePaths(resolvedDir);
+  if (!lstatOrNull(resolvedDir)) {
     return crypto.createHash('sha256').update('missing-experiences-dir').digest('hex');
   }
 
   const hash = crypto.createHash('sha256');
   const indexPath = path.join(resolvedDir, 'INDEX.md');
-  if (fs.existsSync(indexPath)) {
+  if (lstatOrNull(indexPath)?.isFile()) {
     const rawIndex = normalizeEol(fs.readFileSync(indexPath, 'utf8'))
       .replace(/^storeFingerprint\s*:.*$/gm, 'storeFingerprint: __SELF__')
       .replace(/^alwaysOnChars\s*:.*$/gm, 'alwaysOnChars: __SELF__');
     hash.update(`INDEX.md\0${rawIndex}\n`);
   }
 
-  const entries = fs.readdirSync(resolvedDir, { withFileTypes: true });
-  const subdirs = entries
+  const allEntries = listRelativeEntriesSorted(resolvedDir);
+  const rootEntries = fs.readdirSync(resolvedDir, { withFileTypes: true });
+  const subdirs = rootEntries
     .filter((e) => e.isDirectory())
     .map((e) => e.name)
     .sort();
 
+  const knownRelativePaths = new Set<string>(['INDEX.md']);
   for (const slug of subdirs) {
-    const domainDir = path.join(resolvedDir, slug);
-    const domainFiles = fs
-      .readdirSync(domainDir, { withFileTypes: true })
-      .filter((e) => e.isFile() && e.name.toLowerCase().endsWith('.md'))
-      .map((e) => e.name)
-      .sort();
+    knownRelativePaths.add(slug);
+    const expRel = `${slug}/EXPERIENCE.md`;
+    const expPath = path.join(resolvedDir, slug, 'EXPERIENCE.md');
+    if (lstatOrNull(expPath)?.isFile()) {
+      knownRelativePaths.add(expRel);
+      const content = normalizeEol(fs.readFileSync(expPath, 'utf8'));
+      hash.update(`${expRel}\0${content}\n`);
+    }
+  }
 
-    for (const fileName of domainFiles) {
-      const content = normalizeEol(fs.readFileSync(path.join(domainDir, fileName), 'utf8'));
-      hash.update(`${slug}/${fileName}\0${content}\n`);
+  // Include ANY extra/unregistered files or nested directories (e.g. extra.md) so tampering invalidates fingerprint
+  for (const entry of allEntries) {
+    if (knownRelativePaths.has(entry.relPosix)) continue;
+    if (entry.isDirectory) {
+      hash.update(`EXTRA_DIR\0${entry.relPosix}\n`);
+    } else {
+      const content = fs.readFileSync(entry.fullPath);
+      hash.update(`EXTRA_FILE\0${entry.relPosix}\0`);
+      hash.update(content);
+      hash.update('\n');
     }
   }
 
@@ -742,6 +911,7 @@ export function computeExperienceStoreFingerprint(
 
 function buildExperienceStoreSummary(experiencesDir: string): ExperienceStoreSummary {
   const resolvedDir = path.resolve(experiencesDir);
+  assertCleanExperienceStorePaths(resolvedDir);
   const fingerprint = computeExperienceStoreFingerprint(resolvedDir);
   const indexPath = path.join(resolvedDir, 'INDEX.md');
   const parsedIndex = parseIndexMarkdown(indexPath);
@@ -750,7 +920,7 @@ function buildExperienceStoreSummary(experiencesDir: string): ExperienceStoreSum
   const computedDomains: ExperienceIndexRecord[] = [];
   const indexBySlug = new Map(parsedIndex.domains.map((d) => [d.domainSlug, d]));
 
-  if (fs.existsSync(resolvedDir)) {
+  if (lstatOrNull(resolvedDir)?.isDirectory()) {
     const subdirs = fs
       .readdirSync(resolvedDir, { withFileTypes: true })
       .filter((e) => e.isDirectory())
@@ -759,7 +929,7 @@ function buildExperienceStoreSummary(experiencesDir: string): ExperienceStoreSum
 
     for (const slug of subdirs) {
       const expPath = path.join(resolvedDir, slug, 'EXPERIENCE.md');
-      if (!fs.existsSync(expPath)) continue;
+      if (!lstatOrNull(expPath)?.isFile()) continue;
       const rawCardContent = normalizeEol(fs.readFileSync(expPath, 'utf8'));
       const parsed = parseExperienceMarkdownFile(expPath, slug);
       entriesByDomain[slug] = parsed.entries;
@@ -790,6 +960,7 @@ export function getExperienceStoreSummary(
   experiencesDir = DEFAULT_EXPERIENCES_DIR,
 ): ExperienceStoreSummary {
   const resolvedDir = path.resolve(experiencesDir);
+  assertCleanExperienceStorePaths(resolvedDir);
   const cacheKey = computeLiveDiskCacheKey(resolvedDir);
   const cached = summaryCache.get(resolvedDir);
   if (cached && cached.cacheKey === cacheKey) {
@@ -807,28 +978,66 @@ export function validateExperienceStore(
   experiencesDir = DEFAULT_EXPERIENCES_DIR,
 ): ExperienceStoreValidationResult {
   const resolvedDir = path.resolve(experiencesDir);
+  const emptySummary: ExperienceStoreSummary = {
+    experiencesDir: resolvedDir,
+    fingerprint: '',
+    recordedFingerprint: null,
+    recordedAlwaysOnChars: null,
+    alwaysOnIndexChars: 0,
+    domains: [],
+    entriesByDomain: {},
+  };
+
+  // Security gate FIRST: reject any symlink (including broken links) or root escape BEFORE reading any file bytes
+  const pathViolations = inspectExperienceStoreSymlinkAndBounds(resolvedDir);
+  if (pathViolations.length > 0) {
+    return {
+      ok: false,
+      errors: pathViolations,
+      fingerprint: '',
+      recordedFingerprint: null,
+      summary: emptySummary,
+    };
+  }
+
   const summary = getExperienceStoreSummary(resolvedDir);
   const errors: string[] = [];
 
-  if (fs.existsSync(resolvedDir)) {
-    if (fs.lstatSync(resolvedDir).isSymbolicLink()) {
-      errors.push(`Experiences root directory cannot be a symlink: ${resolvedDir}`);
-    } else {
-      const dirEntries = fs.readdirSync(resolvedDir, { withFileTypes: true });
-      for (const dirEntry of dirEntries) {
-        if (dirEntry.isSymbolicLink()) {
-          errors.push(`Symlink entry "${dirEntry.name}" is prohibited inside .agents/experiences.`);
+  if (lstatOrNull(resolvedDir)?.isDirectory()) {
+    const dirEntries = fs.readdirSync(resolvedDir, { withFileTypes: true }).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    );
+    for (const dirEntry of dirEntries) {
+      const entryPath = path.join(resolvedDir, dirEntry.name);
+      if (dirEntry.isSymbolicLink() || lstatOrNull(entryPath)?.isSymbolicLink()) {
+        errors.push(`Symlink entry "${dirEntry.name}" is prohibited inside .agents/experiences.`);
+        continue;
+      }
+      if (!dirEntry.isDirectory()) {
+        if (dirEntry.name !== 'INDEX.md') {
+          errors.push(
+            `Unexpected unregistered file "${dirEntry.name}" at root of experience store.`,
+          );
+        }
+        continue;
+      }
+      const slugCheck = validateDomainSlugStrict(dirEntry.name);
+      if (!slugCheck.ok && slugCheck.error) {
+        errors.push(`Invalid domain directory "${dirEntry.name}": ${slugCheck.error}`);
+      }
+      const slugChildren = fs.readdirSync(entryPath, { withFileTypes: true }).sort((a, b) =>
+        a.name.localeCompare(b.name),
+      );
+      for (const child of slugChildren) {
+        const childPath = path.join(entryPath, child.name);
+        if (child.isSymbolicLink() || lstatOrNull(childPath)?.isSymbolicLink()) {
+          errors.push(`Symlink "${child.name}" is prohibited inside "${dirEntry.name}".`);
           continue;
         }
-        if (dirEntry.isDirectory()) {
-          const slugCheck = validateDomainSlugStrict(dirEntry.name);
-          if (!slugCheck.ok && slugCheck.error) {
-            errors.push(`Invalid domain directory "${dirEntry.name}": ${slugCheck.error}`);
-          }
-          const expPath = path.join(resolvedDir, dirEntry.name, 'EXPERIENCE.md');
-          if (fs.existsSync(expPath) && fs.lstatSync(expPath).isSymbolicLink()) {
-            errors.push(`Symlink EXPERIENCE.md is prohibited inside "${dirEntry.name}".`);
-          }
+        if (child.isDirectory() || child.name !== 'EXPERIENCE.md') {
+          errors.push(
+            `Unexpected unregistered entry "${dirEntry.name}/${child.name}" inside experience domain "${dirEntry.name}".`,
+          );
         }
       }
     }
@@ -840,11 +1049,17 @@ export function validateExperienceStore(
   if (!fs.existsSync(indexPath)) {
     errors.push(`Missing experience INDEX.md at ${indexPath}.`);
   } else {
-    if (fs.lstatSync(indexPath).isSymbolicLink()) {
+    if (lstatOrNull(indexPath)?.isSymbolicLink()) {
       errors.push('INDEX.md cannot be a symlink.');
     }
     const indexRaw = parsedIndex.rawContent;
     checkSharedSafetyRules(indexRaw, 'INDEX.md', errors);
+
+    if (indexRaw.length > EXPERIENCE_INDEX_CHAR_CAP) {
+      errors.push(
+        `Experience INDEX.md exceeds cap: ${indexRaw.length} > ${EXPERIENCE_INDEX_CHAR_CAP} chars.`,
+      );
+    }
 
     if (!summary.recordedFingerprint) {
       errors.push('INDEX.md frontmatter is missing "storeFingerprint".');
@@ -901,6 +1116,9 @@ export function validateExperienceStore(
   for (const [slug, entries] of Object.entries(summary.entriesByDomain)) {
     const expPath = path.join(resolvedDir, slug, 'EXPERIENCE.md');
     const parsedFile = parseExperienceMarkdownFile(expPath, slug);
+    for (const unknownErr of parsedFile.unknownFields) {
+      errors.push(`[${slug}] ${unknownErr}`);
+    }
     if (parsedFile.headerDomainSlug && parsedFile.headerDomainSlug !== slug) {
       errors.push(
         `Domain header "${parsedFile.headerDomainSlug}" inside "${slug}/EXPERIENCE.md" does not match directory slug "${slug}".`,
@@ -1003,19 +1221,173 @@ function buildIndexRowForParsedCard(params: {
   return `- **${params.slug}** | title: ${params.title} | cues: ${params.cues.join(', ')} | skills: ${params.relatedSkills.join(', ')} | cardChars: ${params.cardLength}`;
 }
 
-function measureRulesCharsForDir(rulesDir: string): number {
-  if (!fs.existsSync(rulesDir)) {
-    return 0;
+function measureRulesCharsForDir(rulesDir: string): {
+  chars: number;
+  violations: string[];
+} {
+  const violations: string[] = [];
+  const resolvedRulesDir = path.resolve(rulesDir);
+  const parentAgentsDir = path.dirname(resolvedRulesDir);
+  if (path.basename(parentAgentsDir) === '.agents') {
+    const parentStat = lstatOrNull(parentAgentsDir);
+    if (parentStat?.isSymbolicLink()) {
+      violations.push(`Symlink .agents directory rejected for rules: ${parentAgentsDir}`);
+      return { chars: 0, violations };
+    }
   }
+  const rulesDirStat = lstatOrNull(resolvedRulesDir);
+  if (!rulesDirStat) {
+    return { chars: 0, violations };
+  }
+  if (rulesDirStat.isSymbolicLink()) {
+    violations.push(`Symlink rules directory rejected: ${resolvedRulesDir}`);
+    return { chars: 0, violations };
+  }
+  if (!rulesDirStat.isDirectory()) {
+    return { chars: 0, violations };
+  }
+
   let total = 0;
-  for (const file of fs.readdirSync(rulesDir).sort()) {
+  for (const file of fs.readdirSync(resolvedRulesDir).sort()) {
     if (!file.endsWith('.md')) continue;
-    const p = path.join(rulesDir, file);
-    if (fs.existsSync(p) && fs.statSync(p).isFile()) {
+    const p = path.join(resolvedRulesDir, file);
+    const stat = lstatOrNull(p);
+    if (!stat) continue;
+    if (stat.isSymbolicLink()) {
+      violations.push(`Symlink rule file rejected: ${p}`);
+      continue;
+    }
+    if (stat.isFile()) {
       total += fs.readFileSync(p, 'utf8').length;
     }
   }
-  return total;
+  return { chars: total, violations };
+}
+
+export interface AlwaysOnBudgetEvaluation {
+  ok: boolean;
+  rootInstructionChars: number;
+  rulesChars: number;
+  repoRulesChars: number;
+  experienceIndexChars: number;
+  repoRulesAndIndexChars: number;
+  codexCap: number;
+  indexCap: number;
+  violations: string[];
+}
+
+export function evaluateAlwaysOnRepoBudget(
+  params: {
+    repoRoot?: string;
+    rulesDir?: string;
+    experiencesDir?: string;
+    rulesCharsOverride?: number;
+    candidateIndexMarkdown?: string;
+    codexCap?: number;
+    indexCap?: number;
+  } = {},
+): AlwaysOnBudgetEvaluation {
+  const violations: string[] = [];
+  const resolvedExpDir = path.resolve(params.experiencesDir ?? DEFAULT_EXPERIENCES_DIR);
+  const resolvedRulesDirExplicit = params.rulesDir ? path.resolve(params.rulesDir) : null;
+
+  let inferredRepoRoot: string | null = params.repoRoot ? path.resolve(params.repoRoot) : null;
+  if (!inferredRepoRoot) {
+    if (
+      path.basename(resolvedExpDir) === 'experiences' &&
+      path.basename(path.dirname(resolvedExpDir)) === '.agents'
+    ) {
+      inferredRepoRoot = path.dirname(path.dirname(resolvedExpDir));
+    } else if (
+      resolvedRulesDirExplicit &&
+      path.basename(resolvedRulesDirExplicit) === 'rules' &&
+      path.basename(path.dirname(resolvedRulesDirExplicit)) === '.agents'
+    ) {
+      inferredRepoRoot = path.dirname(path.dirname(resolvedRulesDirExplicit));
+    }
+  }
+
+  let rootInstructionChars = 0;
+  if (inferredRepoRoot) {
+    for (const rootFile of ['AGENTS.md', 'CLAUDE.md']) {
+      const candidate = path.join(inferredRepoRoot, rootFile);
+      const stat = lstatOrNull(candidate);
+      if (!stat) continue;
+      if (stat.isSymbolicLink()) {
+        violations.push(`Symlink root instruction file rejected: ${candidate}`);
+        continue;
+      }
+      if (stat.isFile()) {
+        rootInstructionChars += fs.readFileSync(candidate, 'utf8').length;
+      }
+    }
+  }
+
+  let rulesChars = 0;
+  if (typeof params.rulesCharsOverride === 'number') {
+    rulesChars = params.rulesCharsOverride;
+  } else {
+    let rulesDirToMeasure: string | null = resolvedRulesDirExplicit;
+    if (!rulesDirToMeasure && inferredRepoRoot) {
+      rulesDirToMeasure = path.join(inferredRepoRoot, '.agents', 'rules');
+    } else if (!rulesDirToMeasure && !params.experiencesDir) {
+      rulesDirToMeasure = DEFAULT_RULES_DIR;
+    } else if (!rulesDirToMeasure) {
+      const siblingRules = path.resolve(resolvedExpDir, '../rules');
+      if (lstatOrNull(siblingRules)?.isDirectory()) {
+        rulesDirToMeasure = siblingRules;
+      }
+    }
+    if (rulesDirToMeasure) {
+      const measured = measureRulesCharsForDir(rulesDirToMeasure);
+      rulesChars = measured.chars;
+      violations.push(...measured.violations);
+    }
+  }
+
+  let experienceIndexChars = 0;
+  if (typeof params.candidateIndexMarkdown === 'string') {
+    experienceIndexChars = params.candidateIndexMarkdown.length;
+  } else {
+    const pathViolations = inspectExperienceStoreSymlinkAndBounds(resolvedExpDir);
+    if (pathViolations.length > 0) {
+      violations.push(...pathViolations);
+    } else {
+      const indexPath = path.join(resolvedExpDir, 'INDEX.md');
+      const idxStat = lstatOrNull(indexPath);
+      if (idxStat?.isFile()) {
+        experienceIndexChars = normalizeEol(fs.readFileSync(indexPath, 'utf8')).length;
+      }
+    }
+  }
+
+  const codexCap = params.codexCap ?? CODEX_ALWAYS_ON_CHAR_CAP;
+  const indexCap = params.indexCap ?? EXPERIENCE_INDEX_CHAR_CAP;
+  const repoRulesChars = rootInstructionChars + rulesChars;
+  const repoRulesAndIndexChars = repoRulesChars + experienceIndexChars;
+
+  if (experienceIndexChars > indexCap) {
+    violations.push(
+      `Experience INDEX.md exceeds cap: ${experienceIndexChars} > ${indexCap} chars.`,
+    );
+  }
+  if (repoRulesAndIndexChars > codexCap) {
+    violations.push(
+      `Atomic always-on budget gate exceeded: instructions+rules (${repoRulesChars}) + INDEX.md (${experienceIndexChars}) = ${repoRulesAndIndexChars} > ${codexCap} char cap.`,
+    );
+  }
+
+  return {
+    ok: violations.length === 0,
+    rootInstructionChars,
+    rulesChars,
+    repoRulesChars,
+    experienceIndexChars,
+    repoRulesAndIndexChars,
+    codexCap,
+    indexCap,
+    violations,
+  };
 }
 
 export function syncExperienceIndex(experiencesDir = DEFAULT_EXPERIENCES_DIR): {
@@ -1024,6 +1396,7 @@ export function syncExperienceIndex(experiencesDir = DEFAULT_EXPERIENCES_DIR): {
   alwaysOnChars: number;
 } {
   const resolvedDir = path.resolve(experiencesDir);
+  assertCleanExperienceStorePaths(resolvedDir);
   fs.mkdirSync(resolvedDir, { recursive: true });
   const indexPath = path.join(resolvedDir, 'INDEX.md');
   assertPathContainedWithinRoot(resolvedDir, indexPath);
@@ -1039,7 +1412,7 @@ export function syncExperienceIndex(experiencesDir = DEFAULT_EXPERIENCES_DIR): {
   const rows: string[] = [];
   for (const slug of subdirs) {
     const expPath = path.join(resolvedDir, slug, 'EXPERIENCE.md');
-    if (!fs.existsSync(expPath)) continue;
+    if (!lstatOrNull(expPath)?.isFile()) continue;
     const rawCard = normalizeEol(fs.readFileSync(expPath, 'utf8'));
     const parsed = parseExperienceMarkdownFile(expPath, slug);
     const title = prevTitleBySlug.get(slug) || parsed.title || slug;
@@ -1080,6 +1453,7 @@ export function syncExperienceIndex(experiencesDir = DEFAULT_EXPERIENCES_DIR): {
 
 export function ingestExperienceEntry(params: {
   experiencesDir?: string;
+  repoRoot?: string;
   rulesDir?: string;
   rulesCharsOverride?: number;
   maxRepoAlwaysOnChars?: number;
@@ -1127,6 +1501,7 @@ export function ingestExperienceEntry(params: {
   const expPath = path.join(domainDir, 'EXPERIENCE.md');
 
   try {
+    assertCleanExperienceStorePaths(resolvedDir);
     assertPathContainedWithinRoot(resolvedDir, domainDir);
     assertPathContainedWithinRoot(resolvedDir, expPath);
   } catch (err) {
@@ -1136,8 +1511,21 @@ export function ingestExperienceEntry(params: {
     };
   }
 
+  // Pre-mutation integrity gate: NEVER allow new writes to launder/re-sign a tampered or dirty store
+  if (lstatOrNull(resolvedDir)?.isDirectory() && fs.readdirSync(resolvedDir).length > 0) {
+    const precheck = validateExperienceStore(resolvedDir);
+    if (!precheck.ok) {
+      return {
+        ok: false,
+        errors: [
+          `Refusing ingestExperienceEntry: existing experience store failed integrity check (${precheck.errors.join('; ')})`,
+        ],
+      };
+    }
+  }
+
   // Check loose normalization collisions with existing domain folders (e.g. a-b vs ab)
-  if (fs.existsSync(resolvedDir) && !fs.existsSync(domainDir)) {
+  if (lstatOrNull(resolvedDir)?.isDirectory() && !lstatOrNull(domainDir)) {
     const normalizedLoose = cleanSlug.replace(/-/g, '');
     const existingDirs = fs
       .readdirSync(resolvedDir, { withFileTypes: true })
@@ -1163,7 +1551,7 @@ export function ingestExperienceEntry(params: {
   let cues = splitCues(params.entry.cue);
   let entries: DomainExperienceEntry[] = [];
 
-  if (fs.existsSync(expPath)) {
+  if (lstatOrNull(expPath)?.isFile()) {
     const existing = parseExperienceMarkdownFile(expPath, cleanSlug);
     title = params.domainTitle?.trim() || existing.title || title;
     relatedSkills = Array.from(new Set([...existing.relatedSkills, ...relatedSkills]));
@@ -1191,7 +1579,7 @@ export function ingestExperienceEntry(params: {
   const prevTitleBySlug = new Map(
     parseIndexMarkdown(existingIndexPath).domains.map((d) => [d.domainSlug, d.title]),
   );
-  const existingSubdirs = fs.existsSync(resolvedDir)
+  const existingSubdirs = lstatOrNull(resolvedDir)?.isDirectory()
     ? fs
         .readdirSync(resolvedDir, { withFileTypes: true })
         .filter((e) => e.isDirectory())
@@ -1213,7 +1601,7 @@ export function ingestExperienceEntry(params: {
       continue;
     }
     const otherExpPath = path.join(resolvedDir, slug, 'EXPERIENCE.md');
-    if (!fs.existsSync(otherExpPath)) continue;
+    if (!lstatOrNull(otherExpPath)?.isFile()) continue;
     const rawCard = normalizeEol(fs.readFileSync(otherExpPath, 'utf8'));
     const parsed = parseExperienceMarkdownFile(otherExpPath, slug);
     const otherTitle = prevTitleBySlug.get(slug) || parsed.title || slug;
@@ -1241,24 +1629,19 @@ export function ingestExperienceEntry(params: {
     prospectiveRows,
     '0'.repeat(64),
   );
-  const rulesDirToCheck = params.rulesDir
-    ? path.resolve(params.rulesDir)
-    : path.resolve(resolvedDir, '../rules');
-  const rulesChars =
-    typeof params.rulesCharsOverride === 'number'
-      ? params.rulesCharsOverride
-      : fs.existsSync(rulesDirToCheck)
-        ? measureRulesCharsForDir(rulesDirToCheck)
-        : measureRulesCharsForDir(DEFAULT_RULES_DIR);
-  const cap = params.maxRepoAlwaysOnChars ?? REPO_ALWAYS_ON_HARD_CAP;
-  const projectedAlwaysOnTotal = rulesChars + prospectiveIndexText.length;
+  const budgetEval = evaluateAlwaysOnRepoBudget({
+    repoRoot: params.repoRoot,
+    rulesDir: params.rulesDir,
+    experiencesDir: resolvedDir,
+    rulesCharsOverride: params.rulesCharsOverride,
+    candidateIndexMarkdown: prospectiveIndexText,
+    codexCap: params.maxRepoAlwaysOnChars,
+  });
 
-  if (projectedAlwaysOnTotal > cap) {
+  if (!budgetEval.ok) {
     return {
       ok: false,
-      errors: [
-        `Atomic pre-write budget gate rejected experience ingest: rules (${rulesChars}) + prospective INDEX.md (${prospectiveIndexText.length}) = ${projectedAlwaysOnTotal} > ${cap} char limit.`,
-      ],
+      errors: budgetEval.violations,
     };
   }
 
@@ -1293,10 +1676,21 @@ export function removeExperienceEntry(params: {
   const domainDir = path.join(resolvedDir, cleanSlug);
   const expPath = path.join(domainDir, 'EXPERIENCE.md');
 
+  assertCleanExperienceStorePaths(resolvedDir);
   assertPathContainedWithinRoot(resolvedDir, domainDir);
   assertPathContainedWithinRoot(resolvedDir, expPath);
 
-  if (!fs.existsSync(expPath)) {
+  // Pre-mutation integrity gate: NEVER allow remove to re-sign/launder an already-tampered store
+  if (lstatOrNull(resolvedDir)?.isDirectory() && fs.readdirSync(resolvedDir).length > 0) {
+    const precheck = validateExperienceStore(resolvedDir);
+    if (!precheck.ok) {
+      throw new Error(
+        `Refusing removeExperienceEntry on invalid/tampered experience store: ${precheck.errors.join('; ')}`,
+      );
+    }
+  }
+
+  if (!lstatOrNull(expPath)?.isFile()) {
     const synced = syncExperienceIndex(resolvedDir);
     return {
       removed: false,
@@ -1371,15 +1765,26 @@ export function retrieveDomainExperiencesForTurn(params: {
   const isColdStart = sourcesCount === 0 && slicesCount === 0;
 
   if (isColdStart) {
-    const summary = getExperienceStoreSummary(resolvedDir);
-    return {
-      isColdStart: true,
-      storeValid: true,
-      matchedDomains: [],
-      entries: [],
-      injectedPromptBlock: '',
-      fingerprint: summary.fingerprint,
-    };
+    try {
+      const summary = getExperienceStoreSummary(resolvedDir);
+      return {
+        isColdStart: true,
+        storeValid: true,
+        matchedDomains: [],
+        entries: [],
+        injectedPromptBlock: '',
+        fingerprint: summary.fingerprint,
+      };
+    } catch {
+      return {
+        isColdStart: true,
+        storeValid: false,
+        matchedDomains: [],
+        entries: [],
+        injectedPromptBlock: '',
+        fingerprint: 'integrity_blocked',
+      };
+    }
   }
 
   // Hard prerequisite: validate live INDEX.md, card integrity, and fingerprint before injecting any prior

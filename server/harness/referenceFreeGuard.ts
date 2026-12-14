@@ -10,6 +10,7 @@ export type UnsafeReasonCode =
   | 'EMPTY_SECTION'
   | 'PLACEHOLDER_CONTENT'
   | 'DANGLING_EXCERPT_REF'
+  | 'DANGLING_ENDPOINT_REF'
   | 'EMPTY_EXTRACTION';
 
 export interface CandidateInspectionResult {
@@ -25,6 +26,8 @@ export interface SynthesisCandidateInput {
   id?: string;
   title: string;
   subtitle?: string | null;
+  summary?: string | null;
+  replyText?: string | null;
   sections: ReadonlyArray<{
     heading: string;
     takeaway?: string | null;
@@ -32,6 +35,9 @@ export interface SynthesisCandidateInput {
     citedNodeIds?: ReadonlyArray<string>;
     citedEdgeIds?: ReadonlyArray<string>;
   }>;
+  evidenceGaps?: ReadonlyArray<unknown> | null;
+  tensions?: ReadonlyArray<unknown> | null;
+  claims?: ReadonlyArray<unknown> | null;
   markdownContent?: string | null;
   /** Execution complexity telemetry stripped before candidate selection. */
   toolCallCount?: number;
@@ -49,6 +55,8 @@ export interface ProjectedSynthesisCandidate {
   distinctGroundedNodes: number;
   distinctGroundedEdges: number;
   citedSliceRefCount: number;
+  groundedSliceIds: string[];
+  uniqueEvidenceCount: number;
   totalProseChars: number;
   inspection: CandidateInspectionResult;
 }
@@ -57,14 +65,38 @@ export interface Stage03GraphCandidateInput {
   mode: 'full' | 'incremental';
   focusedSliceCount: number;
   mentions: ReadonlyArray<{
-    sliceId: string;
-    surfaceName: string;
-    canonicalName: string;
-    excerpt?: string;
+    sliceId?: string | null;
+    surfaceName?: string | null;
+    canonicalName?: string | null;
+    aliases?: ReadonlyArray<string> | null;
+    description?: string | null;
+    excerpt?: string | null;
+    rationale?: string | null;
+    label?: string | null;
+    evidence?: string | null;
+    quote?: string | null;
+    note?: string | null;
+    mentionTempId?: string | null;
+    matchedExistingNodeId?: string | null;
+    [key: string]: unknown;
   }>;
   observedTriples: ReadonlyArray<{
-    sliceIds: ReadonlyArray<string>;
-    evidenceNote?: string;
+    sliceIds?: ReadonlyArray<string> | null;
+    evidenceNote?: string | null;
+    description?: string | null;
+    label?: string | null;
+    evidence?: string | null;
+    quote?: string | null;
+    note?: string | null;
+    fromRef?: string | null;
+    toRef?: string | null;
+    fromNodeId?: string | null;
+    toNodeId?: string | null;
+    fromSurface?: string | null;
+    toSurface?: string | null;
+    from?: string | null;
+    to?: string | null;
+    [key: string]: unknown;
   }>;
 }
 
@@ -73,6 +105,60 @@ const EXACT_STUB_RE =
 
 const INLINE_PLACEHOLDER_RE =
   /\b(?:TODO|TBD|FIXME|Lorem\s+ipsum)\b|\[(?:placeholder|insert\s+[^\]]{1,40}|todo|tbd|待补充|待填写|占位符)\]|\{\{(?:placeholder|todo|tbd)[^}]*\}\}|(?:占位符|此处待补充|内容待补充|待填写)/i;
+
+const SKIPPED_PROSE_KEYS = new Set([
+  'id',
+  'parentArtifactId',
+  'citedNodeIds',
+  'citedEdgeIds',
+  'actionType',
+  'payload',
+  'toolCallCount',
+  'latencyMs',
+  'tokenUsage',
+  'executionSteps',
+  'attemptNo',
+  'rawLogs',
+  'sliceId',
+  'sliceIds',
+  'sourceId',
+  'anchorId',
+  'segmentId',
+  'regionId',
+  'entityTypeId',
+  'relationTypeId',
+  'mentionTempId',
+  'matchedExistingNodeId',
+  'fromRef',
+  'toRef',
+  'fromNodeId',
+  'toNodeId',
+]);
+
+function collectObjectStrings(
+  value: unknown,
+  out: string[],
+  seen = new Set<unknown>(),
+): void {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed) out.push(trimmed);
+    return;
+  }
+  if (!value || typeof value !== 'object') return;
+  if (seen.has(value)) return;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectObjectStrings(item, out, seen);
+    }
+    return;
+  }
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (SKIPPED_PROSE_KEYS.has(k)) continue;
+    collectObjectStrings(v, out, seen);
+  }
+}
 
 export function extractCitedSliceRefs(text: string): string[] {
   const res = resolveExcerptCitations(text);
@@ -135,13 +221,10 @@ export function inspectSynthesisCandidate(
     }
   });
 
-  if (context.validSliceIds) {
-    const combinedText = [
-      title,
-      candidate.subtitle ?? '',
-      ...sections.flatMap((s) => [s.heading, s.takeaway ?? '', s.body]),
-      candidate.markdownContent ?? '',
-    ].join('\n');
+  if (context.validSliceIds || context.orderedSlices) {
+    const allStrings: string[] = [];
+    collectObjectStrings(candidate, allStrings);
+    const combinedText = allStrings.join('\n');
 
     const resolved = resolveExcerptCitations(combinedText, {
       validSliceIds: context.validSliceIds,
@@ -175,12 +258,16 @@ export function inspectStage03GraphCandidate(
   context: {
     validSliceIds: ReadonlySet<string>;
     orderedSlices?: ReadonlyArray<{ id: string }>;
+    existingNodeIds?: ReadonlySet<string>;
+    existingNodeSurfaces?: ReadonlySet<string>;
+    validEntityTypeKeys?: ReadonlySet<string>;
   },
 ): CandidateInspectionResult {
   const reasons = new Set<UnsafeReasonCode>();
   const details: string[] = [];
   const danglingSliceIds: string[] = [];
   const placeholderHits: string[] = [];
+  const danglingEndpoints: string[] = [];
 
   if (
     candidate.mode === 'full' &&
@@ -192,9 +279,48 @@ export function inspectStage03GraphCandidate(
     details.push('Full KG extraction returned zero mentions and zero triples over focused slices.');
   }
 
+  const normalizeSurfaceKey = (raw: string): string =>
+    raw
+      .normalize('NFKC')
+      .toLowerCase()
+      .replace(/[^a-z0-9\u4e00-\u9fff]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  const collapseEndpointSurface = (raw: string): string =>
+    raw.normalize('NFKC').trim().toLowerCase().replace(/[\s_#.,·:;-]+/g, '');
+
+  const validEndpointKeys = new Set<string>();
+  const addEndpointKey = (raw: unknown) => {
+    if (typeof raw !== 'string') return;
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    validEndpointKeys.add(trimmed.toLowerCase());
+    const collapsed = collapseEndpointSurface(trimmed);
+    if (collapsed) validEndpointKeys.add(collapsed);
+    const normSpace = normalizeSurfaceKey(trimmed);
+    if (normSpace) validEndpointKeys.add(normSpace);
+  };
+  const hasEndpointKey = (raw: string): boolean => {
+    const trimmed = raw.trim();
+    if (!trimmed) return false;
+    return (
+      validEndpointKeys.has(trimmed.toLowerCase()) ||
+      validEndpointKeys.has(collapseEndpointSurface(trimmed)) ||
+      validEndpointKeys.has(normalizeSurfaceKey(trimmed))
+    );
+  };
+
+  if (context.existingNodeIds) {
+    for (const nid of context.existingNodeIds) addEndpointKey(nid);
+  }
+  if (context.existingNodeSurfaces) {
+    for (const surf of context.existingNodeSurfaces) addEndpointKey(surf);
+  }
+
   for (const m of candidate.mentions) {
     const sid = (m.sliceId ?? '').trim();
-    if (!sid || !context.validSliceIds.has(sid)) {
+    const sliceValid = Boolean(sid && context.validSliceIds.has(sid));
+    if (!sliceValid) {
       danglingSliceIds.push(sid || '(missing-sliceId)');
       reasons.add('DANGLING_EXCERPT_REF');
     }
@@ -203,14 +329,37 @@ export function inspectStage03GraphCandidate(
       reasons.add('PLACEHOLDER_CONTENT');
       placeholderHits.push(name || '(empty-entity)');
     }
-    if (m.excerpt) {
-      const resolvedExcerpt = resolveExcerptCitations(m.excerpt, {
+    const mentionStrings: string[] = [];
+    collectObjectStrings(m, mentionStrings);
+    for (const mText of mentionStrings) {
+      if (EXACT_STUB_RE.test(mText) || INLINE_PLACEHOLDER_RE.test(mText)) {
+        reasons.add('PLACEHOLDER_CONTENT');
+        placeholderHits.push(`mention:${mText}`);
+      }
+      const resolvedText = resolveExcerptCitations(mText, {
         validSliceIds: context.validSliceIds,
         orderedSlices: context.orderedSlices,
       });
-      for (const bad of resolvedExcerpt.danglingRefs) {
+      for (const bad of resolvedText.danglingRefs) {
         danglingSliceIds.push(bad);
         reasons.add('DANGLING_EXCERPT_REF');
+      }
+    }
+    const rawEntityType =
+      typeof m.entityTypeId === 'string' ? m.entityTypeId.trim() : '';
+    const entityTypeValid =
+      !context.validEntityTypeKeys ||
+      (rawEntityType.length > 0 &&
+        (context.validEntityTypeKeys.has(rawEntityType.toLowerCase()) ||
+          context.validEntityTypeKeys.has(normalizeSurfaceKey(rawEntityType)) ||
+          context.validEntityTypeKeys.has(collapseEndpointSurface(rawEntityType))));
+    if (sliceValid && name && entityTypeValid) {
+      addEndpointKey(m.mentionTempId);
+      addEndpointKey(m.matchedExistingNodeId);
+      addEndpointKey(m.surfaceName);
+      addEndpointKey(m.canonicalName);
+      if (Array.isArray(m.aliases)) {
+        for (const a of m.aliases) addEndpointKey(a);
       }
     }
   }
@@ -227,13 +376,40 @@ export function inspectStage03GraphCandidate(
         reasons.add('DANGLING_EXCERPT_REF');
       }
     }
-    const note = (t.evidenceNote ?? '').trim();
-    if (note && (EXACT_STUB_RE.test(note) || INLINE_PLACEHOLDER_RE.test(note))) {
-      reasons.add('PLACEHOLDER_CONTENT');
-      placeholderHits.push(`triple:${note}`);
+    const hasEndpointField =
+      t.fromRef !== undefined ||
+      t.toRef !== undefined ||
+      t.fromNodeId !== undefined ||
+      t.toNodeId !== undefined ||
+      t.fromSurface !== undefined ||
+      t.toSurface !== undefined ||
+      t.from !== undefined ||
+      t.to !== undefined;
+    if (hasEndpointField) {
+      const fromKey = [t.fromRef, t.fromNodeId, t.fromSurface, t.from]
+        .find((v) => typeof v === 'string' && v.trim().length > 0)
+        ?.trim();
+      const toKey = [t.toRef, t.toNodeId, t.toSurface, t.to]
+        .find((v) => typeof v === 'string' && v.trim().length > 0)
+        ?.trim();
+      if (!fromKey || !hasEndpointKey(fromKey)) {
+        danglingEndpoints.push(fromKey || '(missing-from-endpoint)');
+        reasons.add('DANGLING_ENDPOINT_REF');
+      }
+      if (!toKey || !hasEndpointKey(toKey)) {
+        danglingEndpoints.push(toKey || '(missing-to-endpoint)');
+        reasons.add('DANGLING_ENDPOINT_REF');
+      }
     }
-    if (note) {
-      const resolvedNote = resolveExcerptCitations(note, {
+
+    const tripleStrings: string[] = [];
+    collectObjectStrings(t, tripleStrings);
+    for (const tText of tripleStrings) {
+      if (EXACT_STUB_RE.test(tText) || INLINE_PLACEHOLDER_RE.test(tText)) {
+        reasons.add('PLACEHOLDER_CONTENT');
+        placeholderHits.push(`triple:${tText}`);
+      }
+      const resolvedNote = resolveExcerptCitations(tText, {
         validSliceIds: context.validSliceIds,
         orderedSlices: context.orderedSlices,
       });
@@ -247,6 +423,11 @@ export function inspectStage03GraphCandidate(
   if (danglingSliceIds.length > 0) {
     details.push(
       `Stage 03 extraction referenced out-of-bounds slice(s): ${Array.from(new Set(danglingSliceIds)).join(', ')}.`,
+    );
+  }
+  if (danglingEndpoints.length > 0) {
+    details.push(
+      `Stage 03 triple referenced unresolved endpoint(s): ${Array.from(new Set(danglingEndpoints)).join(', ')}.`,
     );
   }
   if (placeholderHits.length > 0) {
@@ -294,17 +475,26 @@ export function projectCandidateForSelection(
     }
   }
 
-  const combinedText = [
-    candidate.title ?? '',
-    ...(candidate.sections ?? []).map((s) => `${s.heading}\n${s.takeaway ?? ''}\n${s.body}`),
-  ].join('\n');
+  const allStrings: string[] = [];
+  collectObjectStrings(candidate, allStrings);
+  const combinedText = allStrings.join('\n');
 
-  const citedCount = context.validSliceIds
-    ? resolveExcerptCitations(combinedText, {
-        validSliceIds: context.validSliceIds,
-        orderedSlices: context.orderedSlices,
-      }).validSliceIds.length
-    : extractCitedSliceRefs(combinedText).length;
+  const groundedSliceIds = Array.from(
+    new Set(
+      context.validSliceIds || context.orderedSlices
+        ? resolveExcerptCitations(combinedText, {
+            validSliceIds: context.validSliceIds,
+            orderedSlices: context.orderedSlices,
+          }).validSliceIds
+        : extractCitedSliceRefs(combinedText).map((s) => s.trim().toUpperCase()),
+    ),
+  ).sort();
+
+  const uniqueEvidenceSet = new Set<string>([
+    ...Array.from(nodeSet).map((id) => `n:${id}`),
+    ...Array.from(edgeSet).map((id) => `e:${id}`),
+    ...groundedSliceIds.map((id) => `s:${id}`),
+  ]);
 
   return {
     id: candidate.id ?? 'candidate',
@@ -312,7 +502,9 @@ export function projectCandidateForSelection(
     sectionCount: candidate.sections?.length ?? 0,
     distinctGroundedNodes: nodeSet.size,
     distinctGroundedEdges: edgeSet.size,
-    citedSliceRefCount: citedCount,
+    citedSliceRefCount: groundedSliceIds.length,
+    groundedSliceIds,
+    uniqueEvidenceCount: uniqueEvidenceSet.size,
     totalProseChars,
     inspection,
   };
@@ -367,6 +559,50 @@ function compareProjectedQuality(a: ProjectedSynthesisCandidate, b: ProjectedSyn
   return 0;
 }
 
+function normalizeSynthesisText(text: string | null | undefined): string {
+  return (text ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function canonicalIdSignature(ids: ReadonlyArray<string> | undefined): string {
+  return Array.from(new Set((ids ?? []).map((s) => s.trim()).filter(Boolean)))
+    .sort()
+    .join('|');
+}
+
+function isNormalizedEquivalentToBaseline(
+  cand: SynthesisCandidateInput,
+  base: SynthesisCandidateInput,
+): boolean {
+  if (normalizeSynthesisText(cand.title) !== normalizeSynthesisText(base.title)) {
+    return false;
+  }
+  const cSecs = cand.sections ?? [];
+  const bSecs = base.sections ?? [];
+  if (cSecs.length !== bSecs.length) {
+    return false;
+  }
+  for (let i = 0; i < cSecs.length; i += 1) {
+    const cs = cSecs[i]!;
+    const bs = bSecs[i]!;
+    if (normalizeSynthesisText(cs.heading) !== normalizeSynthesisText(bs.heading)) {
+      return false;
+    }
+    if (normalizeSynthesisText(cs.takeaway) !== normalizeSynthesisText(bs.takeaway)) {
+      return false;
+    }
+    if (normalizeSynthesisText(cs.body) !== normalizeSynthesisText(bs.body)) {
+      return false;
+    }
+    if (canonicalIdSignature(cs.citedNodeIds) !== canonicalIdSignature(bs.citedNodeIds)) {
+      return false;
+    }
+    if (canonicalIdSignature(cs.citedEdgeIds) !== canonicalIdSignature(bs.citedEdgeIds)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function isDegradedAgainstBaseline(
   cand: ProjectedSynthesisCandidate,
   candRaw: SynthesisCandidateInput,
@@ -388,6 +624,13 @@ function isDegradedAgainstBaseline(
   if (
     (baseEvidence >= 2 && candEvidence < Math.min(3, Math.ceil(baseEvidence * 0.5))) ||
     (baseGraphEvidence >= 2 && candGraphEvidence < Math.min(2, baseGraphEvidence))
+  ) {
+    return true;
+  }
+  // Reject dropping sections unless unique grounded evidence strictly increases (#15)
+  if (
+    cand.sectionCount < base.sectionCount &&
+    cand.uniqueEvidenceCount <= base.uniqueEvidenceCount
   ) {
     return true;
   }
@@ -465,6 +708,23 @@ export function selectBestSafeCandidate<T extends SynthesisCandidateInput>(param
   const bestSafe = [...safeCandidates].sort((a, b) =>
     compareProjectedQuality(b.projected, a.projected),
   )[0]!;
+
+  if (
+    params.base &&
+    isNormalizedEquivalentToBaseline(bestSafe.raw, params.base)
+  ) {
+    return {
+      decision: 'KEEP_BASE',
+      winnerId: params.base.id ?? 'KEEP_BASE',
+      winner: params.base,
+      quorumLabel,
+      candidateInspections: inspectedCandidates.map((c) => ({
+        id: c.id,
+        projected: c.projected,
+      })),
+      baseInspection: baseProjected,
+    };
+  }
 
   if (
     !params.allowFocusedRedraft &&

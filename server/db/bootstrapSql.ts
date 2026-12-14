@@ -356,7 +356,7 @@ CREATE TABLE IF NOT EXISTS artifacts (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_artifacts_project_created ON artifacts(project_id, created_at);
-CREATE INDEX IF NOT EXISTS idx_artifacts_project_kind_ver ON artifacts(project_id, kind, version_no);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_artifacts_project_kind_ver ON artifacts(project_id, kind, version_no);
 
 -- 18. agent_messages
 CREATE TABLE IF NOT EXISTS agent_messages (

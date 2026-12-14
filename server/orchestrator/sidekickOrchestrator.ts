@@ -53,13 +53,16 @@ import {
 import type { BlobStorageAdapter } from '../storage/blobStorage';
 import {
   createStreamingSurfaceSanitizer,
+  sanitizeArtifactSurface,
   sanitizeResearcherSurfaceText,
+  sanitizeWorkspaceSurface,
 } from '../harness/surfaceSanitizer';
 import {
   detectStage03KgBuildIntent,
   runAutonomousAgentTurn,
 } from './agentHarness';
 import {
+  classifyTurnWritePolicy,
   detectStage03GovernanceAdjudicationIntent,
   detectStage04SynthesisIntent,
   hasConditionalOrDeferredQualifier,
@@ -2070,7 +2073,7 @@ function detectDeliverableIntent(
     /\b(?:rewrite|revise|update|refine|expand|tighten)\s+(?:section|chapter|part)\s+(?:#?(\d{1,3})|"([^"\n]{1,120})")/i,
   );
   const zhSecMatch = head.match(
-    /(?:改写|重写|修改|润色|扩写)\s*第\s*([0-9一二三四五六七八九十]{1,4})\s*[节章段部分]/,
+    /(?:定向)?(?:精修|改写|重写|修改|润色|扩写|更新)[^\n。！？]{0,80}?第\s*([0-9一二三四五六七八九十两]{1,4})\s*[节章段部分]/,
   );
 
   if (enSecMatch || zhSecMatch) {
@@ -2090,6 +2093,7 @@ function detectDeliverableIntent(
       const zhMap: Record<string, number> = {
         一: 1,
         二: 2,
+        两: 2,
         三: 3,
         四: 4,
         五: 5,
@@ -2173,7 +2177,7 @@ const EN_VERIFY_GOVERNANCE_RE =
   /\bverify\s{1,4}(?:(?:this|it|that|selected|current)(?=\s{1,4}(?:(?:to|as|into)\b|(?:using|with|citing|backed(?:\s{1,4}by)?|via|from)\s{1,4}(?:(?:the\s{1,4})?slices?\b|SLC-\d{1,8}(?!\d))))|(?:(?:an?|the|our|this|selected|current|active|highlighted|focused|target|unconfirmed|suggested|dotted|provisional|tentative|causal|epistemic|weak|dashed|amber|solid|observed|confirmed|verified|canonical|graph)\s{1,4}){0,3}(?:edges?|links?|relations?|triples?|hypothes[ei]s|tensions?|leads?)(?:\s{1,4}(?:REL|TR)-\d{1,8}(?!\d))?(?=\s{1,4}(?:to|as|into)\b)|that\s{1,4}(?:(?:selected|current|active|highlighted|focused|target|unconfirmed|suggested|dotted|provisional|tentative|causal|epistemic|weak|dashed|amber|solid|observed|confirmed|verified|canonical|graph)\s{1,4}){0,3}(?:hypothesis|tension|lead)(?:\s{1,4}(?:REL|TR)-\d{1,8}(?!\d))?(?=\s{1,4}(?:to|as|into)\b)|(?:REL|TR)-\d{1,8}(?!\d)(?=\s{1,4}(?:to|as|into)\b)|(?:this|selected|current|(?:the\s{1,4})?(?:selected|current))\s{1,4}(?:edges?|links?|relations?|triples?|nodes?|entities|entity|items?)(?:\s{1,4}(?:REL|TR)-\d{1,8}(?!\d))?|that\s{1,4}(?:(?:selected|current|active|highlighted|focused|target|unconfirmed|suggested|dotted|provisional|tentative|causal|epistemic|weak|dashed|amber|solid|observed|confirmed|verified|canonical|graph)\s{1,4}){0,3}(?:edge|link|relation|triple|node|entity|item)(?:\s{1,4}(?:REL|TR)-\d{1,8}(?!\d))?)(?=(?:\s{1,4}(?:to|as|into)\s{1,4}(?:(?:an?|the)\s{1,4})?(?:(?:confirmed|verified|epistemic|cross[-\s]source|causal|provisional)\s{1,4})?(?:observed|confirmed|verified|fact|solid|tensions?|hypothes[ei]s)(?:\s{1,4}(?:facts?|edges?|links?|relations?|triples?|states?|status)|\s{1,4}by\s{1,4}(?:our|the|field)\s{1,4}(?:audit|inspection|logs?))?)?(?:\s{1,4}(?:using|with|citing|backed(?:\s{1,4}by)?|via|from)\s{1,4}(?:(?:the\s{1,4})?slices?\b|SLC-\d{1,8}(?!\d))[^\n.!?。！？]{0,28})?(?:\s{1,4}(?:in|on|under|within|for|using|with|according\s{1,4}to)\s{1,4}(?:(?:the|this|that|our|current|active|existing)\s{1,4})?(?:[a-z0-9&'\u2019-]{1,24}\s{1,4}){0,4}(?:lens(?:es)?|projects?|workspaces?|studies|study|graphs?|canvas))?(?:[,\s]{1,4}please)?\s{0,4}[.!?。！？]{0,4}$)/i;
 
 const ZH_CONFIRM_GOVERNANCE_RE =
-  /(?<![已未待])确认(?:\s{0,2}一下)?\s{0,2}(?!(?:是否|有没有|有无|是不是|存不存在))(?:(?:为(?!什么|何)|成)|(?:这条|这根|这段|这个|那条|那根|那段|那个|当前|选中|所选|它)(?=\s{0,4}(?:吗)?\s{0,4}(?:[。！？.!?]|$|[，,]?\s{0,2}[（(]?\s{0,2}(?:在|使用|用|结合|基于|通过|引用|根据)[^\n，,。！？.!?确认]{1,24}?(?:视角|透镜|切片|SLC-\d+)\s{0,4}(?:下|中|里|内)?[）)]?\s{0,4}(?:吗)?\s{0,4}[。！？.!?]{0,4}$))|(?:(?:这条|这根|这段|这个|那条|那根|那段|那个|该|此|当前|选中|所选)(?:的)?\s{0,2})?(?:(?:待考|牵强|因果|跨源|未确认|已确认|虚线|实线)(?:的)?\s{0,2}){0,2}(?:节点|实体|连线|关系|边|三元组|假设|张力|虚线|实线|(?:REL|TR)-\d{1,8}(?!\d))(?=\s{0,4}(?:吗)?\s{0,4}(?:[。！？.!?]|$|(?:为(?!什么|何)|成)|[，,]?\s{0,2}[（(]?\s{0,2}(?:在|使用|用|结合|基于|通过|引用|根据)[^\n，,。！？.!?确认]{1,24}?(?:视角|透镜|切片|SLC-\d+)\s{0,4}(?:下|中|里|内)?[）)]?\s{0,4}(?:吗)?\s{0,4}[。！？.!?]{0,4}$)))/i;
+  /(?<![已未待])确认(?:\s{0,2}一下)?\s{0,2}(?!(?:是否|有没有|有无|是不是|存不存在))(?:(?:为(?!什么|何)|成)|(?:这条|这根|这段|这个|那条|那根|那段|那个|当前|选中|所选|它)(?=\s{0,4}(?:(?:(?:为(?!什么|何)|成)\s{0,2})?(?:已核实|已确认|已验证)(?:(?:的)?\s{0,2}(?:实线|事实|观察事实|状态))?)?\s{0,4}(?:吗)?\s{0,4}(?:[。！？.!?]|$|(?:为(?!什么|何)|成)|[，,]?\s{0,2}[（(]?\s{0,2}(?:在|使用|用|结合|基于|通过|引用|根据)[^\n，,。！？.!?确认]{1,24}?(?:视角|透镜|切片|SLC-\d+)\s{0,4}(?:下|中|里|内)?[）)]?\s{0,4}(?:吗)?\s{0,4}[。！？.!?]{0,4}$))|(?:(?:这条|这根|这段|这个|那条|那根|那段|那个|该|此|当前|选中|所选)(?:的)?\s{0,2})?(?:(?:待考|待核|冲突|矛盾|张力|假设|牵强|因果|跨源|未确认|已确认|已核实|虚线|实线)(?:的)?\s{0,2}){0,2}(?:节点|实体|连线|关系|边|三元组|假设|张力|虚线|实线|(?:REL|TR)-\d{1,8}(?!\d))(?=\s{0,4}(?:(?:(?:为(?!什么|何)|成)\s{0,2})?(?:已核实|已确认|已验证)(?:(?:的)?\s{0,2}(?:实线|事实|观察事实|状态))?)?\s{0,4}(?:吗)?\s{0,4}(?:[。！？.!?]|$|(?:为(?!什么|何)|成)|[，,]?\s{0,2}[（(]?\s{0,2}(?:在|使用|用|结合|基于|通过|引用|根据)[^\n，,。！？.!?确认]{1,24}?(?:视角|透镜|切片|SLC-\d+)\s{0,4}(?:下|中|里|内)?[）)]?\s{0,4}(?:吗)?\s{0,4}[。！？.!?]{0,4}$)))/i;
 
 const ZH_OV_DELIVERABLE_SYNTHESIS_RE =
   /(?:进行|开展|做(?:一(?:份|个|版|次|番|轮|下|点)|一下)?|完成)[^\n，,。！？]{0,20}?(?:研究框架|分析框架|框架|设计简报|干预简报|简报|矛盾报告|张力报告|研究报告|调查报告|分析报告|报告|事件时间线|时间线|时序梳理|研究备忘录|备忘录|交付物|综述)(?:的)?\s{0,4}(?:生成|起草|合成|撰写|整理|输出|汇总|总结|梳理|编制|编写|制作)/;
@@ -2184,7 +2188,7 @@ const ZH_OV_DELIVERABLE_SYNTHESIS_RE =
 
 // `把/将 <GraphNP> 确认(一下)?` BA-construction governance — tested ONLY on a stripped command clause (anchored `^` + end-of-clause)
 const ZH_BA_CONFIRM_GOVERNANCE_RE =
-  /^(?:把|将)\s{0,2}(?:(?:这条|这根|这段|那条|那根|那段|它)|(?:(?:这条|这根|这段|这个|那条|那根|那段|那个|该|此|当前|选中|所选)(?:的)?\s{0,2})?(?:(?:待考|牵强|因果|跨源|未确认|已确认|虚线|实线)(?:的)?\s{0,2}){0,2}(?:节点|实体|连线|关系|边|三元组|假设|张力|虚线|实线|(?:REL|TR)-\d{1,8}(?!\d)))\s{0,2}确认(?:\s{0,2}一下)?(?=\s{0,4}(?:吗)?\s{0,4}[。！？.!?]{0,4}$)/i;
+  /^(?:把|将)\s{0,2}(?:(?:这条|这根|这段|那条|那根|那段|它)|(?:(?:这条|这根|这段|这个|那条|那根|那段|那个|该|此|当前|选中|所选)(?:的)?\s{0,2})?(?:(?:待考|待核|冲突|矛盾|张力|假设|牵强|因果|跨源|未确认|已确认|已核实|虚线|实线)(?:的)?\s{0,2}){0,2}(?:节点|实体|连线|关系|边|三元组|假设|张力|虚线|实线|(?:REL|TR)-\d{1,8}(?!\d)))\s{0,2}(?:确认(?:\s{0,2}一下)?|标为|标记为|设为|改为|转为)(?:\s{0,2}(?:(?:为|成)\s{0,2})?(?:已核实|已确认|已验证)(?:(?:的)?\s{0,2}(?:实线|事实|观察事实|状态))?)?(?=\s{0,4}(?:吗)?\s{0,4}[。！？.!?]{0,4}$)/i;
 
 // Governance mutation verb tokens (scope gate for the non-imperative guard)
 const EN_GOVERNANCE_GUARD_VERB_RE =
@@ -2208,7 +2212,7 @@ const ZH_COMMAND_LEAD_RE =
 const EN_NEGATED_GOVERNANCE_RE =
   /\b(?:do\s{1,4}not|don['\u2019]?t|does\s{1,4}not|doesn['\u2019]?t|did\s{1,4}not|didn['\u2019]?t|can\s{0,4}not|can['\u2019]t|could\s{1,4}not|couldn['\u2019]?t|should\s{1,4}not|shouldn['\u2019]?t|would\s{1,4}not|wouldn['\u2019]?t|will\s{1,4}not|won['\u2019]t|must\s{1,4}not|mustn['\u2019]?t|need\s{1,4}not|needn['\u2019]?t|never|not\s{1,4}to|no\s{1,4}need\s{1,4}to)\s{1,4}(?:(?:please|yet|ever|just|actually|really|now|go\s{1,4}ahead\s{1,4}and|be\s{1,4}able\s{1,4}to|able\s{1,4}to|(?:want|wish|intend|plan|mean|need|have|try)\s{1,4}to)\s{1,4}){0,2}(?:confirm|adjudicate|adopt|approve|uphold|overrule|verify|promote|solidify|delete|remove|dismiss|drop|reject|merge|combine|unify|consolidate|deduplicate|rename|relabel|retype|reclassify|mark|set|change|link|connect)\b/i;
 const ZH_NEGATED_GOVERNANCE_RE =
-  /(?:(?<![能可要用需该应])(?:不要|不用|不必|不需要|不能|不可以|不可|不该|不应该|不应|不准|不得)|无需|无须|毋须|无法|没法|没办法|(?<![识区类分特个级性差辨告派鉴])别|请勿|切勿|勿|禁止|(?<!有)没有|并未|尚未|还未|未曾|暂不|暂时不|(?<![能可要用需该应是有存])不)\s{0,2}(?:(?:再|先|急着|着急|直接|马上|立即|立刻|随便|轻易|贸然|去|想|打算|准备|会|愿意|希望|要)\s{0,2}){0,2}(?:(?:把|将)\s{0,2}[^\n，,。！？]{1,40}?\s{0,2})?(?:确认|裁决|采纳|核准|批准|否决|核实|验证|采信|升格|删除|删掉|删了|删去|删|移除|剔除|忽略|驳回|合并|归并|重命名|改名|改类|转为|改为|设为|标为|标记为)/;
+  /(?:(?<![能可要用需该应])(?:不要|不用|不必|不需要|不能|不可以|不可|不该|不应该|不应|不准|不得)|无需|无须|毋须|无法|没法|没办法|(?<![识区类分特个级性差辨告派鉴])别|请勿|切勿|勿|禁止|(?<!有)没有|并未|尚未|还未|未曾|暂不|暂时不|暂缓|推迟|延后|搁置|(?<![能可要用需该应是有存])不)\s{0,2}(?:(?:再|先|急着|着急|直接|马上|立即|立刻|随便|轻易|贸然|去|想|打算|准备|会|愿意|希望|要)\s{0,2}){0,2}(?:(?:把|将)\s{0,2}[^\n，,。！？]{1,40}?\s{0,2})?(?:确认|裁决|采纳|核准|批准|否决|核实|验证|采信|升格|删除|删掉|删了|删去|删|移除|剔除|忽略|驳回|合并|归并|重命名|改名|改类|转为|改为|设为|标为|标记为)/;
 
 // Unquoted wh-interrogative words (questions about governance are read-only)
 const EN_WH_INTERROGATIVE_WORD_RE =
@@ -2469,13 +2473,13 @@ function matchesEnglishGovernanceMutationPatterns(head: string): boolean {
 // Chinese graph-governance mutation patterns (excluding `确认` governance targets, which are command-head anchored separately)
 function matchesChineseGovernanceMutationPatterns(head: string): boolean {
   return (
-    /(?:重命名|改名|改类|修改(?:(?:这个|那个|当前|选中)?(?:节点|实体))?类型|归类为|(?:转为|改为|设为)(?:已确认)?(?:实线|事实|张力|矛盾|因果假设|假设)|采信为(?:实线|事实)|升格为|添加关系|新增连线|建立连线)/.test(
+    /(?:重命名|改名|改类|修改(?:(?:这个|那个|当前|选中)?(?:节点|实体))?类型|归类为|(?:转为|改为|设为|标为|标记为)(?:已确认|已核实|已验证)?(?:实线|事实|观察事实|张力|矛盾|因果假设|假设|已核实|已确认|已验证)|采信为(?:实线|事实|已确认|已核实)|升格为|添加关系|新增连线|建立连线)/.test(
       head,
     ) ||
     /(?:合并|归并|删掉|删除|移除|剔除|忽略|驳回|采信|确认为(?!什么|何))[\s\S]{0,30}(?:节点|实体|连线|关系|边|三元组|假设|张力|虚线|实线|图谱|REL-\d+|TR-\d+)/i.test(
       head,
     ) ||
-    /(?:节点|实体|连线|关系|边|三元组|假设|张力|虚线|实线|REL-\d+|TR-\d+)[\s\S]{0,20}(?:合并|归并|删掉|删除|移除|剔除|忽略|驳回|采信|确认为(?!什么|何)|升格)/i.test(
+    /(?:节点|实体|连线|关系|边|三元组|假设|张力|虚线|实线|REL-\d+|TR-\d+)[\s\S]{0,20}(?:合并|归并|删掉|删除|移除|剔除|忽略|驳回|采信|确认为(?!什么|何)|标为|标记为|设为|改为|转为|升格)/i.test(
       head,
     ) ||
     (matchesZhMergeIntoPattern(head) &&
@@ -2573,7 +2577,7 @@ const ZH_DIAG_MATRIX_VERB_RE =
 const ZH_CLAUSE_BREAK_RE = /[\n。！？]/;
 
 const ZH_ANALYTICAL_WITH_CONTEXT_RE =
-  /^(?:请(?:问)?\s{0,2})?(?:(?:现在|先)\s{0,2})?(?:(?:能否|可以|能不能|可不可以|麻烦|劳驾|能|能够)\s{0,2})?(?:请\s{0,2})?(?:(?:帮我|替我|帮我们|替我们|给我|给我们)\s{0,2})?(?:(?:(?:(?:把|将|从|由)[^\n，,。！？]{0,34}?)?(?:切换到|切换至|切换为|切到|切至|换到|换至|换成|改为|改成|设为|设成|切换|启用|应用|选择|使用)(?:[^\n，,。！？]{0,26}?(?:透镜|视角)["'`\u201d\u2019\u300d\u300f\u300b]{0,4}(?:\s{0,2}[（(][^\n）)]{1,30}[）)])?\s{0,4}(?:[，,]\s{0,4})?(?:(?:并|并且|再|然后|同时|顺便|来|去|以|以便)\s{0,4})?|[^\n，,。！？]{1,28}?(?:[，,]\s{0,4}(?:(?:并|并且|再|然后|同时|顺便|来|去|以|以便)\s{0,4})?|\s{0,4}(?:并|并且|再|然后|同时|顺便|来|去|以|以便)\s{0,4}))|(?:在|基于|结合|根据|围绕|针对)(?:[^\n，,。！？]{1,30}?(?:视角|透镜|课题|项目|工作区|图谱|阶段)(?:下|中|里|内|上|基础上)?[，,\s]{0,4}|[^\n，,。！？透镜视角]{1,24}?[，,]\s{0,4})|(?:基于|结合|根据)[^\n，,。！？透镜视角]{1,24}?\s{0,4}|从[^\n，,。！？切换改设]{1,26}?(?:视角|透镜|角度|层面)(?:下|中|里|内|出发|来看)?[，,\s]{0,4}(?!\s{0,2}(?:切换|切到|切至|换到|换至|换成|改为|改成|设为|设成))|(?:使用|利用|用|通过|借助|以)[^\n，,。！？]{0,24}?(?:透镜|视角|课题|项目|工作区|图谱)(?:下|中|里|内)?[，,\s]{0,4}(?:(?:并|并且|再|然后|同时|顺便|来|去|以|以便)\s{0,4})?)(?:请(?:问)?\s{0,2})?(?:(?:现在|先)\s{0,2})?(?:(?:能否|可以|能不能|可不可以|麻烦|劳驾|能|能够)\s{0,2})?(?:请\s{0,2})?(?:(?:帮我|替我|帮我们|替我们|给我|给我们)\s{0,2})?(?:(?:并|并且|再|然后|同时|顺便|来|去|以|以便)\s{0,4})?){0,2}(?:(?:进行|开展|做(?:一(?:次|番|个|轮|下|点|份|版)|一下)?|完成)\s{0,4}(?![^\n，,。！？]{0,20}(?:研究框架|分析框架|框架|设计简报|干预简报|简报|矛盾报告|张力报告|研究报告|调查报告|分析报告|报告|事件时间线|时间线|时序梳理|研究备忘录|备忘录|交付物|综述)(?:的)?\s{0,4}(?:生成|起草|合成|撰写|整理|输出|汇总|总结|梳理|编制|编写|制作))[^\n，,。！？]{0,18}?)?(?:审计|检查|诊断|分析|查看|审视|观察|(?:核实|验证)(?:一下)?(?!\s{0,2}(?:一下\s{0,2})?(?:为|成))|(?<![已未待])确认(?:\s{0,2}一下)?(?!\s{0,2}(?:一下\s{0,2})?(?:(?:为(?!什么|何)|成)|(?:这条|这根|这段|这个|那条|那根|那段|那个|当前|选中|所选|它)(?=\s{0,4}(?:吗)?\s{0,4}(?:[。！？.!?]|$|[，,]?\s{0,2}[（(]?\s{0,2}(?:在|使用|用|结合|基于|通过|引用|根据)[^\n，,。！？.!?确认]{1,24}?(?:视角|透镜|切片|SLC-\d+)\s{0,4}(?:下|中|里|内)?[）)]?\s{0,4}(?:吗)?\s{0,4}[。！？.!?]{0,4}$))|(?:(?:这条|这根|这段|这个|那条|那根|那段|那个|该|此|当前|选中|所选)(?:的)?\s{0,2})?(?:(?:待考|牵强|因果|跨源|未确认|已确认|虚线|实线)(?:的)?\s{0,2}){0,2}(?:节点|实体|连线|关系|边|三元组|假设|张力|虚线|实线|(?:REL|TR)-\d{1,8}(?!\d))(?=\s{0,4}(?:吗)?\s{0,4}(?:[。！？.!?]|$|(?:为(?!什么|何)|成)|[，,]?\s{0,2}[（(]?\s{0,2}(?:在|使用|用|结合|基于|通过|引用|根据)[^\n，,。！？.!?确认]{1,24}?(?:视角|透镜|切片|SLC-\d+)\s{0,4}(?:下|中|里|内)?[）)]?\s{0,4}(?:吗)?\s{0,4}[。！？.!?]{0,4}$))))|核查|核对|复盘|研判|比对|对比|比较|追踪|追溯|印证|佐证|看看|看下|看一看|排查|寻找|发现|识别|评估|解释|说明|描述|介绍|解读|总结|梳理|概括|概述|讲一下|讲一讲|讲讲|说一下|说一说|说说|谈一下|谈一谈|谈谈|聊一下|聊一聊|聊聊|剖析|盘点|探讨|查一下|查一查|查查|了解一下|了解|告诉(?:我|我们|大家|一下)?|为什么|怎么|如何|什么是|是什么|有哪些|哪些|哪个|哪里|哪儿|存在什么|存在哪些|有什么|什么|多少|谁|是否|有没有|有无|是不是|存不存在)|^(?:请(?:问)?\s{0,2})?(?:(?:现在|先)\s{0,2})?(?:(?:能否|可以|能不能|可不可以|麻烦|劳驾|能|能够)\s{0,2})?(?:请\s{0,2})?(?:(?:帮我|替我|帮我们|替我们|给我|给我们)\s{0,2})?(?:在[^\n，,。！？]{1,24}?(?:课题|项目|工作区)(?:中|里|内)?[，,\s]{0,4})?(?:请(?:问)?\s{0,2})?(?:(?:现在|先)\s{0,2})?(?:(?:能否|可以|能不能|可不可以|麻烦|劳驾|能|能够)\s{0,2})?(?:请\s{0,2})?(?:(?:帮我|替我|帮我们|替我们|给我|给我们)\s{0,2})?(?:(?:把|将|从|由)[^\n，,。！？]{0,30}?)?(?:切换到|切换至|切换为|切换|切到|切至|换到|换至|换成|改为|改成|设为|设成|启用|使用)\s{0,2}[^\s，,。！？.!?视角透镜切换改设从由把将（()）]{2,16}?(?:(?:讲一下|讲一讲|讲讲|说一下|说一说|说说|谈一下|谈一谈|谈谈|聊一下|聊一聊|聊聊|看看|看下|看一看|查一下|查一查)\s{0,2}[^\s，,。！？.!?吗视角透镜（()）][^\n，,。！？.!?吗视角透镜（()）]{0,28}|(?:进行|开展|做(?:一(?:次|番|个|轮|下|点)|一下)?|完成)\s{0,2}[^\n，,。！？.!?视角透镜吗（()）]{0,18}?(?:审计|分析|排查|评估|诊断|检查|核实|验证|核查)|(?:审计|分析|排查|评估|诊断|检查|查看|核实|验证|核查|解释|说明|解读|介绍|梳理|盘点|剖析|对比|比较|追踪|追溯|印证|佐证)(?:一下)?(?!\s{0,2}(?:视角|透镜|吗|切换到|切换至|切换为|切到|切至|换到|换至|换成|改为|改成|设为|设成|[（()）]))\s{0,2}[^\s，,。！？.!?视角透镜吗（()）][^\n，,。！？.!?视角透镜吗（()）]{1,28})(?![^\n，,。！？]{0,24}(?:视角|透镜)["'`\u201d\u2019\u300d\u300f\u300b]{0,4}(?:\s{0,2}[（(][^\n）)]{1,30}[）)])?\s{0,4}(?:吗)?\s{0,4}[。！？.!?]{0,4}$)/;
+  /^(?:请(?:问)?\s{0,2})?(?:(?:现在|先)\s{0,2})?(?:(?:能否|可以|能不能|可不可以|麻烦|劳驾|能|能够)\s{0,2})?(?:请\s{0,2})?(?:(?:帮我|替我|帮我们|替我们|给我|给我们)\s{0,2})?(?:(?:(?:(?:把|将|从|由)[^\n，,。！？]{0,34}?)?(?:切换到|切换至|切换为|切到|切至|换到|换至|换成|改为|改成|设为|设成|切换|启用|应用|选择|使用)(?:[^\n，,。！？]{0,26}?(?:透镜|视角)["'`\u201d\u2019\u300d\u300f\u300b]{0,4}(?:\s{0,2}[（(][^\n）)]{1,30}[）)])?\s{0,4}(?:[，,]\s{0,4})?(?:(?:并|并且|再|然后|同时|顺便|来|去|以|以便)\s{0,4})?|[^\n，,。！？]{1,28}?(?:[，,]\s{0,4}(?:(?:并|并且|再|然后|同时|顺便|来|去|以|以便)\s{0,4})?|\s{0,4}(?:并|并且|再|然后|同时|顺便|来|去|以|以便)\s{0,4}))|(?:在|基于|结合|根据|围绕|针对)(?:[^\n，,。！？]{1,30}?(?:视角|透镜|课题|项目|工作区|图谱|阶段)(?:下|中|里|内|上|基础上)?[，,\s]{0,4}|[^\n，,。！？透镜视角]{1,24}?[，,]\s{0,4})|(?:基于|结合|根据)[^\n，,。！？透镜视角]{1,24}?\s{0,4}|从[^\n，,。！？切换改设]{1,26}?(?:视角|透镜|角度|层面)(?:下|中|里|内|出发|来看)?[，,\s]{0,4}(?!\s{0,2}(?:切换|切到|切至|换到|换至|换成|改为|改成|设为|设成))|(?:使用|利用|用|通过|借助|以)[^\n，,。！？]{0,24}?(?:透镜|视角|课题|项目|工作区|图谱)(?:下|中|里|内)?[，,\s]{0,4}(?:(?:并|并且|再|然后|同时|顺便|来|去|以|以便)\s{0,4})?)(?:请(?:问)?\s{0,2})?(?:(?:现在|先)\s{0,2})?(?:(?:能否|可以|能不能|可不可以|麻烦|劳驾|能|能够)\s{0,2})?(?:请\s{0,2})?(?:(?:帮我|替我|帮我们|替我们|给我|给我们)\s{0,2})?(?:(?:并|并且|再|然后|同时|顺便|来|去|以|以便)\s{0,4})?){0,2}(?:(?:进行|开展|做(?:一(?:次|番|个|轮|下|点|份|版)|一下)?|完成)\s{0,4}(?![^\n，,。！？]{0,20}(?:研究框架|分析框架|框架|设计简报|干预简报|简报|矛盾报告|张力报告|研究报告|调查报告|分析报告|报告|事件时间线|时间线|时序梳理|研究备忘录|备忘录|交付物|综述)(?:的)?\s{0,4}(?:生成|起草|合成|撰写|整理|输出|汇总|总结|梳理|编制|编写|制作))[^\n，,。！？]{0,18}?)?(?:审计|检查|诊断|分析|查看|审视|观察|(?:核实|验证)(?:一下)?(?!\s{0,2}(?:一下\s{0,2})?(?:为|成))|(?<![已未待])确认(?:\s{0,2}一下)?(?!\s{0,2}(?:一下\s{0,2})?(?:(?:为(?!什么|何)|成)|(?:这条|这根|这段|这个|那条|那根|那段|那个|当前|选中|所选|它)(?=\s{0,4}(?:(?:(?:为(?!什么|何)|成)\s{0,2})?(?:已核实|已确认|已验证)(?:(?:的)?\s{0,2}(?:实线|事实|观察事实|状态))?)?\s{0,4}(?:吗)?\s{0,4}(?:[。！？.!?]|$|[，,]?\s{0,2}[（(]?\s{0,2}(?:在|使用|用|结合|基于|通过|引用|根据)[^\n，,。！？.!?确认]{1,24}?(?:视角|透镜|切片|SLC-\d+)\s{0,4}(?:下|中|里|内)?[）)]?\s{0,4}(?:吗)?\s{0,4}[。！？.!?]{0,4}$))|(?:(?:这条|这根|这段|这个|那条|那根|那段|那个|该|此|当前|选中|所选)(?:的)?\s{0,2})?(?:(?:待考|待核|冲突|矛盾|张力|假设|牵强|因果|跨源|未确认|已确认|已核实|虚线|实线)(?:的)?\s{0,2}){0,2}(?:节点|实体|连线|关系|边|三元组|假设|张力|虚线|实线|(?:REL|TR)-\d{1,8}(?!\d))(?=\s{0,4}(?:(?:(?:为(?!什么|何)|成)\s{0,2})?(?:已核实|已确认|已验证)(?:(?:的)?\s{0,2}(?:实线|事实|观察事实|状态))?)?\s{0,4}(?:吗)?\s{0,4}(?:[。！？.!?]|$|(?:为(?!什么|何)|成)|[，,]?\s{0,2}[（(]?\s{0,2}(?:在|使用|用|结合|基于|通过|引用|根据)[^\n，,。！？.!?确认]{1,24}?(?:视角|透镜|切片|SLC-\d+)\s{0,4}(?:下|中|里|内)?[）)]?\s{0,4}(?:吗)?\s{0,4}[。！？.!?]{0,4}$))))|核查|核对|复盘|研判|比对|对比|比较|追踪|追溯|印证|佐证|看看|看下|看一看|排查|寻找|发现|识别|评估|解释|说明|描述|介绍|解读|总结|梳理|概括|概述|讲一下|讲一讲|讲讲|说一下|说一说|说说|谈一下|谈一谈|谈谈|聊一下|聊一聊|聊聊|剖析|盘点|探讨|查一下|查一查|查查|了解一下|了解|告诉(?:我|我们|大家|一下)?|为什么|怎么|如何|什么是|是什么|有哪些|哪些|哪个|哪里|哪儿|存在什么|存在哪些|有什么|什么|多少|谁|是否|有没有|有无|是不是|存不存在)|^(?:请(?:问)?\s{0,2})?(?:(?:现在|先)\s{0,2})?(?:(?:能否|可以|能不能|可不可以|麻烦|劳驾|能|能够)\s{0,2})?(?:请\s{0,2})?(?:(?:帮我|替我|帮我们|替我们|给我|给我们)\s{0,2})?(?:在[^\n，,。！？]{1,24}?(?:课题|项目|工作区)(?:中|里|内)?[，,\s]{0,4})?(?:请(?:问)?\s{0,2})?(?:(?:现在|先)\s{0,2})?(?:(?:能否|可以|能不能|可不可以|麻烦|劳驾|能|能够)\s{0,2})?(?:请\s{0,2})?(?:(?:帮我|替我|帮我们|替我们|给我|给我们)\s{0,2})?(?:(?:把|将|从|由)[^\n，,。！？]{0,30}?)?(?:切换到|切换至|切换为|切换|切到|切至|换到|换至|换成|改为|改成|设为|设成|启用|使用)\s{0,2}[^\s，,。！？.!?视角透镜切换改设从由把将（()）]{2,16}?(?:(?:讲一下|讲一讲|讲讲|说一下|说一说|说说|谈一下|谈一谈|谈谈|聊一下|聊一聊|聊聊|看看|看下|看一看|查一下|查一查)\s{0,2}[^\s，,。！？.!?吗视角透镜（()）][^\n，,。！？.!?吗视角透镜（()）]{0,28}|(?:进行|开展|做(?:一(?:次|番|个|轮|下|点)|一下)?|完成)\s{0,2}[^\n，,。！？.!?视角透镜吗（()）]{0,18}?(?:审计|分析|排查|评估|诊断|检查|核实|验证|核查)|(?:审计|分析|排查|评估|诊断|检查|查看|核实|验证|核查|解释|说明|解读|介绍|梳理|盘点|剖析|对比|比较|追踪|追溯|印证|佐证)(?:一下)?(?!\s{0,2}(?:视角|透镜|吗|切换到|切换至|切换为|切到|切至|换到|换至|换成|改为|改成|设为|设成|[（()）]))\s{0,2}[^\s，,。！？.!?视角透镜吗（()）][^\n，,。！？.!?视角透镜吗（()）]{1,28})(?![^\n，,。！？]{0,24}(?:视角|透镜)["'`\u201d\u2019\u300d\u300f\u300b]{0,4}(?:\s{0,2}[（(][^\n）)]{1,30}[）)])?\s{0,4}(?:吗)?\s{0,4}[。！？.!?]{0,4}$)/;
 
 const ZH_INTERROGATIVE_PATTERN_RE =
   /是什么关系|是什么原因|有哪些(?:问题|矛盾|张力|风险|隐患|盲区|缺口|证据|原因)|存在(?:什么|哪些)(?:问题|矛盾|张力|风险|隐患|盲区|缺口|关系)|为什么/;
@@ -3144,7 +3148,7 @@ function isDeicticGraphGovernancePrompt(
     );
 
   const hasDeicticRef =
-    /\b(?:(?:this|that)(?!\s{1,4}(?:(?:active|current|existing|research|ontology)\s{1,4}){0,3}lens(?:es)?\b)|selected|current|it)\b|当前|选中|这条|那条|(?:这个|那个)(?!\s{0,2}(?:的\s{0,2})?(?:研究|本体)?(?:视角|透镜))|它/i.test(
+    /\b(?:(?:this|that)(?!\s{1,4}(?:(?:active|current|existing|research|ontology)\s{1,4}){0,3}lens(?:es)?\b)|selected|current|it)\b|当前|选中|这条|那条|该|此|(?:这个|那个)(?!\s{0,2}(?:的\s{0,2})?(?:研究|本体)?(?:视角|透镜))|它/i.test(
       deicticScanHead,
     );
   if (!hasDeicticRef) return false;
@@ -3176,10 +3180,11 @@ function isDeicticGraphGovernancePrompt(
         ))) ||
     isAnchoredEnConfirmGovernance(head) ||
     isAnchoredEnVerifyGovernance(head) ||
-    (/(?:合并|归并|重命名|改名|改类|修改|删|移除|剔除|忽略|驳回|采信|确认为(?!什么|何)|升格|转为|改为|设为)/.test(
+    (/(?:合并|归并|重命名|改名|改类|修改|删|移除|剔除|忽略|驳回|采信|确认为(?!什么|何)|标为|标记为|升格|转为|改为|设为)/.test(
       head,
     ) && hasChineseGovernanceCommandHead(head)) ||
-    isAnchoredZhConfirmGovernance(head)
+    isAnchoredZhConfirmGovernance(head) ||
+    detectStage03GovernanceAdjudicationIntent(head, 'studio')
   );
 }
 
@@ -4349,17 +4354,48 @@ export function createSidekickOrchestrator(
         ? { actions: params.actions }
         : {}),
       ...(cleanPageUpdate ? { pageUpdate: cleanPageUpdate } : {}),
-      ...(params.artifact ? { artifact: params.artifact } : {}),
+      ...(params.artifact
+        ? { artifact: sanitizeArtifactSurface(params.artifact) }
+        : {}),
       ...(params.artifactId ? { artifactId: params.artifactId } : {}),
       ...(params.artifactMarkdown
-        ? { artifactMarkdown: params.artifactMarkdown }
+        ? {
+            artifactMarkdown: sanitizeResearcherSurfaceText(
+              params.artifactMarkdown,
+            ),
+          }
         : {}),
       ...(params.modelSetupCard ? { modelSetupCard: true } : {}),
     };
 
+    const sanitizedWorkspace = sanitizeWorkspaceSurface(workspace);
+    const chosenMsg = hydratedMsg ?? fallbackMsg;
+    const sanitizedMessage: AgentMessage = {
+      ...chosenMsg,
+      text: sanitizeResearcherSurfaceText(chosenMsg.text),
+      ...(chosenMsg.pageUpdate
+        ? {
+            pageUpdate: {
+              ...chosenMsg.pageUpdate,
+              summary: sanitizeResearcherSurfaceText(chosenMsg.pageUpdate.summary),
+            },
+          }
+        : {}),
+      ...(chosenMsg.artifact
+        ? { artifact: sanitizeArtifactSurface(chosenMsg.artifact) }
+        : {}),
+      ...(typeof chosenMsg.artifactMarkdown === 'string'
+        ? {
+            artifactMarkdown: sanitizeResearcherSurfaceText(
+              chosenMsg.artifactMarkdown,
+            ),
+          }
+        : {}),
+    };
+
     return {
-      message: hydratedMsg ?? fallbackMsg,
-      workspace,
+      message: sanitizedMessage,
+      workspace: sanitizedWorkspace,
     };
   }
 
@@ -4408,11 +4444,24 @@ export function createSidekickOrchestrator(
         });
         return;
       }
+      if (event === 'state_patch') {
+        const patch = data as SidekickSseEventMap['state_patch'];
+        rawEmit('state_patch', {
+          ...patch,
+          ...(patch.workspace
+            ? { workspace: sanitizeWorkspaceSurface(patch.workspace) }
+            : {}),
+        });
+        return;
+      }
       if (event === 'message_final') {
         turnStreamSanitizer.flush();
         const f = data as SidekickSseEventMap['message_final'];
         rawEmit('message_final', {
           ...f,
+          ...(f.workspace
+            ? { workspace: sanitizeWorkspaceSurface(f.workspace) }
+            : {}),
           message: {
             ...f.message,
             text: sanitizeResearcherSurfaceText(f.message.text),
@@ -4424,6 +4473,16 @@ export function createSidekickOrchestrator(
                       f.message.pageUpdate.summary,
                     ),
                   },
+                }
+              : {}),
+            ...(f.message.artifact
+              ? { artifact: sanitizeArtifactSurface(f.message.artifact) }
+              : {}),
+            ...(typeof f.message.artifactMarkdown === 'string'
+              ? {
+                  artifactMarkdown: sanitizeResearcherSurfaceText(
+                    f.message.artifactMarkdown,
+                  ),
                 }
               : {}),
           },
@@ -4638,8 +4697,15 @@ export function createSidekickOrchestrator(
         activeFastKind === 'claude_cli' ||
         activeFastKind === 'dsh_cli' ||
         activeFastKind === 'pi_cli';
+      const turnWritePolicy = classifyTurnWritePolicy(
+        request.prompt,
+        request.stage,
+        Boolean(request.explicitAction),
+      );
+      const allowNlWrites = !turnWritePolicy.readOnly;
       const isDirectStage03KgBuild =
         !request.explicitAction &&
+        allowNlWrites &&
         !isCompoundMultiStagePrompt(request.prompt) &&
         (isKnowledgeGraphBuildPrompt(promptHead) ||
           detectStage03KgBuildIntent(
@@ -4651,6 +4717,7 @@ export function createSidekickOrchestrator(
 
       const isDirectDeliverableSynthesis =
         !request.explicitAction &&
+        allowNlWrites &&
         !isCompoundMultiStagePrompt(request.prompt) &&
         detectDeliverableIntent(
           request.prompt,
@@ -4660,6 +4727,7 @@ export function createSidekickOrchestrator(
 
       const isDirectStage03Governance =
         !request.explicitAction &&
+        allowNlWrites &&
         !isCompoundMultiStagePrompt(request.prompt) &&
         detectStage03GovernanceAdjudicationIntent(request.prompt, request.stage) &&
         !isDiagnosticOrInterrogativeGraphPrompt(promptHead, request.stage);
@@ -4764,7 +4832,7 @@ export function createSidekickOrchestrator(
       const matchedPresetId =
         request.explicitAction?.kind === 'ingest_preset'
           ? request.explicitAction.presetId
-          : !request.explicitAction
+          : !request.explicitAction && allowNlWrites
             ? matchCase04PresetPrompt(request.prompt, projectPresetIds)
             : null;
 
@@ -4874,7 +4942,7 @@ export function createSidekickOrchestrator(
         request.stage === 'studio' ? effectiveSelectedGraphItemId : null;
 
       // 4. Fast <10ms Lens Switch by Name (zero LLM calls)
-      if (!request.explicitAction) {
+      if (!request.explicitAction && allowNlWrites) {
         const targetLens = matchTargetLensSwitch(
           request.prompt,
           initialWorkspace.lenses ?? [],
@@ -5105,7 +5173,7 @@ export function createSidekickOrchestrator(
       }
 
       // 5. Canvas Highlight Filter ("Highlight tensions and hypotheses on the graph")
-      if (!request.explicitAction) {
+      if (!request.explicitAction && allowNlWrites) {
         const highlightMatch = matchCanvasHighlightFilter(
           request.prompt,
           request.stage,
@@ -5175,13 +5243,14 @@ export function createSidekickOrchestrator(
       }
 
       // Determine primary skill route for remaining explicit actions & natural-language prompts
-      const nlDeliverable = !request.explicitAction
-        ? detectDeliverableIntent(
-            request.prompt,
-            initialWorkspace.latestArtifact,
-            request.stage,
-          )
-        : null;
+      const nlDeliverable =
+        !request.explicitAction && allowNlWrites
+          ? detectDeliverableIntent(
+              request.prompt,
+              initialWorkspace.latestArtifact,
+              request.stage,
+            )
+          : null;
 
       // 6. Deliverable Synthesis & Inline Section Rewrite (Skill 7: grounded-synthesizer)
       if (
@@ -5246,15 +5315,20 @@ export function createSidekickOrchestrator(
           typeof (synthOut as { mutated?: boolean }).mutated === 'boolean'
             ? Boolean((synthOut as { mutated?: boolean }).mutated)
             : Boolean(synthOut.artifactId && synthOut.versionNo > 0);
-        const enrichedWs = await enrichWorkspaceNonSeedSlices(
-          db,
-          synthOut.workspace,
+        const enrichedWs = sanitizeWorkspaceSurface(
+          await enrichWorkspaceNonSeedSlices(
+            db,
+            synthOut.workspace,
+          ),
         );
         safeEmit('state_patch', { workspace: enrichedWs });
         if (synthDidMutate) {
-          safeEmit('page_update', synthOut.pageUpdate);
+          safeEmit('page_update', {
+            ...synthOut.pageUpdate,
+            summary: sanitizeResearcherSurfaceText(synthOut.pageUpdate.summary),
+          });
         }
-        emitReplyPreviewDelta(synthOut.replyText);
+        emitReplyPreviewDelta(sanitizeResearcherSurfaceText(synthOut.replyText));
 
         const finalized = await persistAssistantAndHydrate({
           projectId,
@@ -5279,10 +5353,12 @@ export function createSidekickOrchestrator(
       // 7. Cross-Stage Ontology Induction & Knowledge Graph Extraction Chain: SK3 -> SK4 -> SK5 (or SK4 -> SK5)
       const requestsOntologyInduction =
         !request.explicitAction &&
+        allowNlWrites &&
         isOntologyInductionPrompt(promptHead) &&
         !isDiagnosticOrInterrogativeGraphPrompt(promptHead);
       const requestsKgBuild =
         !request.explicitAction &&
+        allowNlWrites &&
         (isKnowledgeGraphBuildPrompt(promptHead) ||
           detectStage03KgBuildIntent(
             request.prompt,
@@ -5545,6 +5621,7 @@ export function createSidekickOrchestrator(
       const shouldEvolveOntology =
         request.explicitAction?.kind === 'evolve_ontology' ||
         (!request.explicitAction &&
+          allowNlWrites &&
           isOntologyEvolutionPrompt(promptHead) &&
           !isDiagnosticOrInterrogativeGraphPrompt(promptHead));
 
@@ -5718,6 +5795,7 @@ export function createSidekickOrchestrator(
       if (
         request.explicitAction?.kind === 'curate_graph' ||
         (!request.explicitAction &&
+          allowNlWrites &&
           allowNlGraphGovernanceOnStage &&
           (isGraphGovernancePrompt(request.prompt) ||
             (request.stage === 'studio' &&
@@ -6158,17 +6236,17 @@ export function createSidekickOrchestrator(
         request.explicitAction?.kind === 'run_epistemic_audit' ||
         (!request.explicitAction &&
           ((request.stage === 'studio' &&
-            !isExplicitCurateScoperPrompt(promptHead)) ||
+            (!allowNlWrites || !isExplicitCurateScoperPrompt(promptHead))) ||
             ((request.stage === 'ontology' || request.stage === 'synthesis') &&
               (isEpistemicAuditPrompt(promptHead) ||
                 isDiagnosticOrInterrogativeGraphPrompt(promptHead)) &&
-              !isExplicitCurateScoperPrompt(promptHead)) ||
+              (!allowNlWrites || !isExplicitCurateScoperPrompt(promptHead))) ||
             (request.stage === 'sources' &&
               activeGraphNodeCount > 0 &&
               isEpistemicAuditPrompt(promptHead) &&
               (explicitlyTargetsGraph ||
                 (!isCurationScoperPrompt(promptHead) &&
-                  !isExplicitCurateScoperPrompt(promptHead))))));
+                  (!allowNlWrites || !isExplicitCurateScoperPrompt(promptHead)))))));
 
       if (shouldRunEpistemicAudit) {
         if (!(await modelRouter.isSlotConfigured('deep_reasoning'))) {
@@ -6192,8 +6270,9 @@ export function createSidekickOrchestrator(
             focusItemId: effectiveSelectedGraphItemId,
             messageId: userMsgId,
             readOnly:
-              request.explicitAction?.kind !== 'run_epistemic_audit' &&
-              !requestsGraphAudit(promptHead),
+              !allowNlWrites ||
+              (request.explicitAction?.kind !== 'run_epistemic_audit' &&
+                !requestsGraphAudit(promptHead)),
           },
           makeSkillCtx('epistemic-auditor'),
         );
@@ -6224,7 +6303,7 @@ export function createSidekickOrchestrator(
 
       if (
         (request.stage === 'ontology' || request.stage === 'synthesis') &&
-        !isCurationScoperPrompt(promptHead)
+        (!allowNlWrites || !isCurationScoperPrompt(promptHead))
       ) {
         await runCoInvestigatorDiscussion();
         return;
@@ -6233,9 +6312,12 @@ export function createSidekickOrchestrator(
       if (
         request.stage === 'sources' &&
         !request.explicitAction &&
-        !isPureRestoreAllPrompt(request.prompt) &&
-        !isExplicitCurateScoperPrompt(promptHead) &&
-        isCoInvestigatorDiscussionPrompt(promptHead)
+        (turnWritePolicy.reason === 'negated_directive' ||
+          turnWritePolicy.reason === 'conditional_or_deferred' ||
+          turnWritePolicy.reason === 'report_explanation' ||
+          (!isPureRestoreAllPrompt(request.prompt) &&
+            !isExplicitCurateScoperPrompt(promptHead) &&
+            isCoInvestigatorDiscussionPrompt(promptHead)))
       ) {
         await runCoInvestigatorDiscussion();
         return;

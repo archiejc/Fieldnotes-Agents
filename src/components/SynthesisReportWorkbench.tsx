@@ -580,9 +580,14 @@ export function SynthesisReportWorkbench({
                     .map((id) => edgeMap.get(id))
                     .filter((e): e is NonNullable<typeof e> => Boolean(e))
                     .slice(0, 8);
+                  const validSliceIdSet =
+                    sliceMap.size > 0 ? new Set(sliceMap.keys()) : undefined;
                   const citedSliceIds = Array.from(
                     new Set([
-                      ...extractSliceCitationIds(`${sec.takeaway}\n${sec.body}`),
+                      ...extractSliceCitationIds(`${sec.heading}\n${sec.takeaway}\n${sec.body}`, {
+                        orderedSlices: slices.length > 0 ? slices : undefined,
+                        validSliceIds: validSliceIdSet,
+                      }),
                       ...citedEdges.flatMap((e) => e.sliceIds).slice(0, 4),
                     ]),
                   ).filter((sid) =>

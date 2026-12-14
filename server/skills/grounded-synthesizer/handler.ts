@@ -31,7 +31,11 @@ import {
   selectBestSafeCandidate,
   type SynthesisCandidateInput,
 } from '../../harness/referenceFreeGuard';
-import { sanitizeResearcherSurfaceText } from '../../harness/surfaceSanitizer';
+import {
+  sanitizeArtifactSurface,
+  sanitizeResearcherSurfaceText,
+  sanitizeWorkspaceSurface,
+} from '../../harness/surfaceSanitizer';
 import {
   hasNegatedDirective,
   isReportExplanationOrReadOnlyInquiry,
@@ -66,6 +70,29 @@ const MAX_SYNTH_CONTEXT_CHARS = 33_500;
 
 let skillRunSeq = 0;
 let lastArtifactEpochMs = 0;
+const projectSynthesisLocks = new Map<string, Promise<unknown>>();
+
+async function withProjectSynthesisLock<T>(
+  projectId: string,
+  task: () => Promise<T>,
+): Promise<T> {
+  const prev = projectSynthesisLocks.get(projectId) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = prev.catch(() => undefined).then(() => current);
+  projectSynthesisLocks.set(projectId, chained);
+  await prev.catch(() => undefined);
+  try {
+    return await task();
+  } finally {
+    release();
+    if (projectSynthesisLocks.get(projectId) === chained) {
+      projectSynthesisLocks.delete(projectId);
+    }
+  }
+}
 
 function shortHash(value: string, len = 6): string {
   return crypto.createHash('sha1').update(value).digest('hex').slice(0, len);
@@ -381,16 +408,17 @@ export async function runGroundedSynthesizer(
   rawInput: GroundedSynthesizerInput,
   ctx: SkillExecutionContext,
 ): Promise<GroundedSynthesizerOutput> {
-  const startedAt = new Date();
-  const projHash = shortHash(ctx.projectId, 6);
-  const skillRunId = `sr-syn-${projHash}-${Date.now()}-${++skillRunSeq}`;
-  const input = GroundedSynthesizerInputSchema.parse(rawInput);
-  const rawMessageId = input.messageId ?? null;
-  let projectExists = false;
-  let rawProviderId: string | null = null;
-  let usedModelId: string | null = null;
+  return withProjectSynthesisLock(ctx.projectId, async () => {
+    const startedAt = new Date();
+    const projHash = shortHash(ctx.projectId, 6);
+    const skillRunId = `sr-syn-${projHash}-${Date.now()}-${++skillRunSeq}`;
+    const input = GroundedSynthesizerInputSchema.parse(rawInput);
+    const rawMessageId = input.messageId ?? null;
+    let projectExists = false;
+    let rawProviderId: string | null = null;
+    let usedModelId: string | null = null;
 
-  try {
+    try {
     ctx.emitStep?.('Projecting active Knowledge Graph & checking artifact lineage…');
 
     const projectRows = await ctx.db
@@ -898,35 +926,48 @@ export async function runGroundedSynthesizer(
         attemptGaps = llmRewrite.data.evidenceGaps;
         attemptReply = llmRewrite.data.replyText;
 
+        const normalizeHeadingKey = (raw: string): string =>
+          raw
+            .toLowerCase()
+            .replace(/^\d+\s*[·.)\-:]\s*/, '')
+            .replace(/[^a-z0-9\u4e00-\u9fff]+/g, ' ')
+            .trim();
+
         const rawRewriteMap = new Map<number, ArtifactSection>();
         for (const item of llmRewrite.data.rewrittenSections) {
-          if (targetSectionIndices.includes(item.sectionIndex)) {
-            rawRewriteMap.set(item.sectionIndex, {
-              heading: item.heading.trim() || parentSections[item.sectionIndex]!.heading,
-              takeaway: item.takeaway.trim(),
-              body: item.body.trim(),
-              citedNodeIds: item.citedNodeIds,
-              citedEdgeIds: item.citedEdgeIds,
-            });
+          if (!targetSectionIndices.includes(item.sectionIndex)) {
+            rawSafe = false;
+            rawFailureDetails.push(
+              `Section rewrite targeted wrong sectionIndex=${item.sectionIndex} (expected ${targetSectionIndices.join(',')}).`,
+            );
+            continue;
           }
-        }
-
-        if (
-          rawRewriteMap.size === 0 &&
-          targetSectionIndices.length === 1 &&
-          llmRewrite.data.rewrittenSections.length >= 1
-        ) {
-          const targetIdx = targetSectionIndices[0]!;
-          const firstRewritten = llmRewrite.data.rewrittenSections[0]!;
-          if (firstRewritten.body.trim().length > 0) {
-            rawRewriteMap.set(targetIdx, {
-              heading: firstRewritten.heading.trim() || parentSections[targetIdx]!.heading,
-              takeaway: firstRewritten.takeaway.trim(),
-              body: firstRewritten.body.trim(),
-              citedNodeIds: firstRewritten.citedNodeIds,
-              citedEdgeIds: firstRewritten.citedEdgeIds,
-            });
+          const targetBase = parentSections[item.sectionIndex];
+          const itemHeadingNorm = normalizeHeadingKey(item.heading);
+          if (itemHeadingNorm && targetBase) {
+            const targetHeadingNorm = normalizeHeadingKey(targetBase.heading);
+            if (itemHeadingNorm !== targetHeadingNorm) {
+              const matchedOtherIdx = parentSections.findIndex(
+                (sec, idx) =>
+                  idx !== item.sectionIndex &&
+                  normalizeHeadingKey(sec.heading) === itemHeadingNorm,
+              );
+              if (matchedOtherIdx >= 0) {
+                rawSafe = false;
+                rawFailureDetails.push(
+                  `Section rewrite returned heading matching non-target sectionIndex=${matchedOtherIdx} while targeting sectionIndex=${item.sectionIndex}.`,
+                );
+                continue;
+              }
+            }
           }
+          rawRewriteMap.set(item.sectionIndex, {
+            heading: item.heading.trim() || parentSections[item.sectionIndex]!.heading,
+            takeaway: item.takeaway.trim(),
+            body: item.body.trim(),
+            citedNodeIds: item.citedNodeIds,
+            citedEdgeIds: item.citedEdgeIds,
+          });
         }
 
         // Validate raw LLM output BEFORE framing and BEFORE inheriting parentSections
@@ -950,9 +991,11 @@ export async function runGroundedSynthesizer(
               id: `raw-rewrite-${attemptNo}`,
               title: resolvedTitle,
               sections: rawTargetSections,
+              evidenceGaps: llmRewrite.data.evidenceGaps,
+              replyText: llmRewrite.data.replyText,
             },
             {
-              validSliceIds: focusedSliceIds,
+              validSliceIds: allWorkspaceSliceIds,
               orderedSlices: hydrated.slices,
             },
           );
@@ -1062,6 +1105,8 @@ export async function runGroundedSynthesizer(
             id: `raw-full-${attemptNo}`,
             title: attemptTitle,
             sections: rawSynthSections,
+            evidenceGaps: llmSynth.data.evidenceGaps,
+            replyText: llmSynth.data.replyText,
           },
           {
             validSliceIds: focusedSliceIds,
@@ -1095,6 +1140,8 @@ export async function runGroundedSynthesizer(
               citedNodeIds: sec.citedNodeIds,
               citedEdgeIds: sec.citedEdgeIds,
             })),
+            ...(attemptGaps ? { evidenceGaps: attemptGaps } : {}),
+            ...(attemptReply ? { replyText: attemptReply } : {}),
             attemptNo,
           }
         : {
@@ -1184,7 +1231,9 @@ export async function runGroundedSynthesizer(
         startedAt,
       });
 
-      const workspace = await hydrateWorkspaceState(ctx.db, ctx.projectId);
+      const workspace = sanitizeWorkspaceSurface(
+        await hydrateWorkspaceState(ctx.db, ctx.projectId),
+      );
       const isZhPrompt = /[\u4e00-\u9fff]/.test(input.prompt ?? '');
       const baselineTitle =
         baselineArtifactRow?.title ??
@@ -1206,46 +1255,50 @@ export async function runGroundedSynthesizer(
           : 'No incomplete deliverable was saved after verification.',
       );
 
-      const retainedArtifact: GeneratedArtifact = baselineArtifactRow
-        ? (workspace.artifactHistory?.find((a) => a.id === baselineArtifactRow.id) ??
-            workspace.generatedArtifact ?? {
-              id: baselineArtifactRow.id,
-              kind: baselineArtifactRow.kind as DeliverableKind,
-              versionNo: baselineArtifactRow.versionNo,
-              parentArtifactId: baselineArtifactRow.parentArtifactId,
-              title: baselineArtifactRow.title,
-              subtitle: baselineArtifactRow.subtitle,
-              generatedAtVersion: baselineArtifactRow.generatedAtVersion,
-              groundedNodeCount: baselineArtifactRow.groundedNodeCount,
-              groundedEdgeCount: baselineArtifactRow.groundedEdgeCount,
-              sections: baselineArtifactRow.sectionsJson ?? [],
-              evidenceGaps: baselineArtifactRow.evidenceGapsJson ?? [],
-              markdownContent: baselineArtifactRow.markdownContent,
-              createdAt:
-                baselineArtifactRow.createdAt instanceof Date
-                  ? baselineArtifactRow.createdAt.toISOString()
-                  : new Date().toISOString(),
-            })
-        : {
-            id: '',
-            kind: resolvedKind,
-            versionNo: 0,
-            parentArtifactId: null,
-            title: baselineTitle,
-            subtitle: 'No grounded deliverable saved yet',
-            generatedAtVersion: hydrated.schemaVersion,
-            groundedNodeCount: 0,
-            groundedEdgeCount: 0,
-            sections: [],
-            evidenceGaps: [],
-            markdownContent: '',
-            createdAt: new Date().toISOString(),
-          };
+      const retainedArtifact: GeneratedArtifact = sanitizeArtifactSurface(
+        baselineArtifactRow
+          ? (workspace.artifactHistory?.find((a) => a.id === baselineArtifactRow.id) ??
+              workspace.generatedArtifact ?? {
+                id: baselineArtifactRow.id,
+                kind: baselineArtifactRow.kind as DeliverableKind,
+                versionNo: baselineArtifactRow.versionNo,
+                parentArtifactId: baselineArtifactRow.parentArtifactId,
+                title: baselineArtifactRow.title,
+                subtitle: baselineArtifactRow.subtitle,
+                generatedAtVersion: baselineArtifactRow.generatedAtVersion,
+                groundedNodeCount: baselineArtifactRow.groundedNodeCount,
+                groundedEdgeCount: baselineArtifactRow.groundedEdgeCount,
+                sections: baselineArtifactRow.sectionsJson ?? [],
+                evidenceGaps: baselineArtifactRow.evidenceGapsJson ?? [],
+                markdownContent: baselineArtifactRow.markdownContent,
+                createdAt:
+                  baselineArtifactRow.createdAt instanceof Date
+                    ? baselineArtifactRow.createdAt.toISOString()
+                    : new Date().toISOString(),
+              })
+          : {
+              id: '',
+              kind: resolvedKind,
+              versionNo: 0,
+              parentArtifactId: null,
+              title: baselineTitle,
+              subtitle: 'No grounded deliverable saved yet',
+              generatedAtVersion: hydrated.schemaVersion,
+              groundedNodeCount: 0,
+              groundedEdgeCount: 0,
+              sections: [],
+              evidenceGaps: [],
+              markdownContent: '',
+              createdAt: new Date().toISOString(),
+            },
+      );
 
       return {
         artifact: retainedArtifact,
         artifactId: baselineArtifactRow?.id ?? '',
-        artifactMarkdown: retainedArtifact.markdownContent ?? '',
+        artifactMarkdown: sanitizeResearcherSurfaceText(
+          retainedArtifact.markdownContent ?? '',
+        ),
         versionNo: baselineArtifactRow?.versionNo ?? 0,
         parentArtifactId: baselineArtifactRow?.parentArtifactId ?? null,
         rewrittenSectionIndices: [],
@@ -1270,13 +1323,36 @@ export async function runGroundedSynthesizer(
       attempts[attempts.length - 1]!;
     rawProviderId = chosenAttempt.providerId;
     usedModelId = chosenAttempt.modelId;
-    const draftTitle = chosenAttempt.draftTitle;
-    const rawCandidateGaps = chosenAttempt.evidenceGaps;
-    const replyText = chosenAttempt.replyText;
+    const draftTitle = sanitizeResearcherSurfaceText(chosenAttempt.draftTitle);
+    chosenAttempt.draftTitle = draftTitle;
+    chosenAttempt.candidate = sanitizeArtifactSurface(chosenAttempt.candidate);
+    chosenAttempt.sections = chosenAttempt.sections.map((sec) => ({
+      ...sec,
+      heading: sanitizeResearcherSurfaceText(sec.heading),
+      takeaway: sanitizeResearcherSurfaceText(sec.takeaway),
+      body: sanitizeResearcherSurfaceText(sec.body),
+    }));
+    const rawCandidateGaps = chosenAttempt.evidenceGaps
+      ? chosenAttempt.evidenceGaps.map((g) => ({
+          ...g,
+          label: sanitizeResearcherSurfaceText(g.label),
+          detail: sanitizeResearcherSurfaceText(g.detail),
+        }))
+      : null;
+    const replyText = sanitizeResearcherSurfaceText(chosenAttempt.replyText);
 
     ctx.emitStep?.('Running deterministic citation validator & persisting new artifact version…');
 
-    const validation = chosenAttempt.validation;
+    const sanitizedValidationSections = chosenAttempt.validation.sections.map((sec) => ({
+      ...sec,
+      heading: sanitizeResearcherSurfaceText(sec.heading),
+      takeaway: sanitizeResearcherSurfaceText(sec.takeaway),
+      body: sanitizeResearcherSurfaceText(sec.body),
+    }));
+    const validation = {
+      ...chosenAttempt.validation,
+      sections: sanitizedValidationSections,
+    };
 
     // Sanitize EvidenceGapAction[]
     const validLeadIds = new Set(
@@ -1291,7 +1367,11 @@ export async function runGroundedSynthesizer(
 
     let finalEvidenceGaps: EvidenceGapAction[] = [];
     if (rawCandidateGaps === null && parentRow?.evidenceGapsJson) {
-      finalEvidenceGaps = [...parentRow.evidenceGapsJson];
+      finalEvidenceGaps = parentRow.evidenceGapsJson.map((gap) => ({
+        ...gap,
+        label: sanitizeResearcherSurfaceText(gap.label),
+        detail: sanitizeResearcherSurfaceText(gap.detail),
+      }));
     } else {
       const gapList = rawCandidateGaps ?? [];
       for (let i = 0; i < gapList.length; i++) {
@@ -1371,11 +1451,13 @@ export async function runGroundedSynthesizer(
       createdAt: createdAtDate.toISOString(),
     };
 
-    const markdownContent = renderArtifactMarkdown(assembledArtifact, {
-      graph: activeGraph,
-      slices: hydrated.slices,
-      sources: hydrated.sources,
-    });
+    const markdownContent = sanitizeResearcherSurfaceText(
+      renderArtifactMarkdown(assembledArtifact, {
+        graph: activeGraph,
+        slices: hydrated.slices,
+        sources: hydrated.sources,
+      }),
+    );
     assembledArtifact.markdownContent = markdownContent;
 
     const legacyUiKind: LegacyUiArtifactKind =
@@ -1454,11 +1536,15 @@ export async function runGroundedSynthesizer(
       startedAt,
     });
 
-    const workspace = await hydrateWorkspaceState(ctx.db, ctx.projectId);
-    const hydratedArtifact =
+    const workspace = sanitizeWorkspaceSurface(
+      await hydrateWorkspaceState(ctx.db, ctx.projectId),
+    );
+    const hydratedArtifact = sanitizeArtifactSurface(
       workspace.artifactHistory?.find((a) => a.id === artifactId) ??
-      workspace.generatedArtifact ??
-      assembledArtifact;
+        workspace.generatedArtifact ??
+        assembledArtifact,
+    );
+    const sanitizedMarkdownContent = sanitizeResearcherSurfaceText(markdownContent);
 
     const pageSummary = sanitizeResearcherSurfaceText(
       isInlineSectionRewrite
@@ -1484,7 +1570,7 @@ export async function runGroundedSynthesizer(
     return {
       artifact: hydratedArtifact,
       artifactId,
-      artifactMarkdown: markdownContent,
+      artifactMarkdown: sanitizedMarkdownContent,
       versionNo: nextVersionNo,
       parentArtifactId: resolvedParentId,
       rewrittenSectionIndices: targetSectionIndices,
@@ -1520,9 +1606,10 @@ export async function runGroundedSynthesizer(
       outputSummary: {},
       errorMessage: errMsg,
       startedAt,
-    }).catch(() => undefined);
-    throw err;
-  }
+      }).catch(() => undefined);
+      throw err;
+    }
+  });
 }
 
 export const groundedSynthesizerSkill: SkillModule<

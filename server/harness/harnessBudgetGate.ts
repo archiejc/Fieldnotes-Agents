@@ -2,13 +2,23 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { StudioState } from '../../src/domain/apiTypes';
-import { validateExperienceStore } from './experienceStore';
+import {
+  AGY_ALWAYS_ON_CHAR_CAP,
+  CODEX_ALWAYS_ON_CHAR_CAP,
+  CODEX_REPO_TARGET_CHAR_CAP,
+  EXPERIENCE_INDEX_CHAR_CAP,
+  ON_DEMAND_TURN_EXPERIENCE_CAP_CHARS,
+  evaluateAlwaysOnRepoBudget,
+  validateExperienceStore,
+} from './experienceStore';
 
-export const CODEX_ALWAYS_ON_CHAR_CAP = 8_000;
-export const CODEX_REPO_TARGET_CHAR_CAP = 6_800;
-export const AGY_ALWAYS_ON_CHAR_CAP = 24_000;
-export const EXPERIENCE_INDEX_CHAR_CAP = 2_000;
-export const ON_DEMAND_TURN_EXPERIENCE_CAP_CHARS = 1_800;
+export {
+  CODEX_ALWAYS_ON_CHAR_CAP,
+  CODEX_REPO_TARGET_CHAR_CAP,
+  AGY_ALWAYS_ON_CHAR_CAP,
+  EXPERIENCE_INDEX_CHAR_CAP,
+  ON_DEMAND_TURN_EXPERIENCE_CAP_CHARS,
+};
 
 export const SCANNED_EXTENSIONS = new Set([
   '.ts',
@@ -163,6 +173,7 @@ export interface BudgetFinding {
   line?: number;
   column?: number;
   message: string;
+  snippet?: string;
 }
 
 export interface HarnessBudgetMetrics {
@@ -209,6 +220,22 @@ const VALID_STAGES = new Set([
   'all',
 ]);
 
+function stripUnquotedYamlComment(raw: string): string {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]!;
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+    } else if (ch === '"' && !inSingle && raw[i - 1] !== '\\') {
+      inDouble = !inDouble;
+    } else if (ch === '#' && !inSingle && !inDouble && (i === 0 || /\s/.test(raw[i - 1]!))) {
+      return raw.slice(0, i).trim();
+    }
+  }
+  return raw.trim();
+}
+
 function isEmptyOrNullYamlValue(val: string): boolean {
   const cleaned = val.trim().replace(/^['"]|['"]$/g, '').toLowerCase();
   return (
@@ -220,6 +247,21 @@ function isEmptyOrNullYamlValue(val: string): boolean {
     cleaned === 'none' ||
     cleaned === 'undefined'
   );
+}
+
+function isInvalidYamlTriggerScalar(val: string): boolean {
+  const stripped = stripUnquotedYamlComment(val);
+  if (!stripped || isEmptyOrNullYamlValue(stripped)) return true;
+  const unquoted = stripped.replace(/^['"]|['"]$/g, '').trim().toLowerCase();
+  if (
+    !unquoted ||
+    unquoted === 'false' ||
+    unquoted === 'true' ||
+    /^-?\d+(?:\.\d+)?$/.test(unquoted)
+  ) {
+    return true;
+  }
+  return isEmptyOrNullYamlValue(unquoted);
 }
 
 export function parseSkillFrontmatterFields(markdown: string): {
@@ -261,10 +303,12 @@ export function parseSkillFrontmatterFields(markdown: string): {
       if (/^[A-Za-z0-9_-]+\s*:/.test(rawLine) && !/^\s/.test(rawLine)) {
         inTriggersList = false;
       } else if (/^\s*-\s*(.*)$/.test(rawLine)) {
-        const rawItem = rawLine.replace(/^\s*-\s*/, '').replace(/\s+#.*$/, '').trim();
-        const item = rawItem.replace(/^['"]|['"]$/g, '').trim();
-        if (item && !isEmptyOrNullYamlValue(item)) {
-          triggers.push(item);
+        const rawItem = stripUnquotedYamlComment(rawLine.replace(/^\s*-\s*/, ''));
+        if (!isInvalidYamlTriggerScalar(rawItem)) {
+          const item = rawItem.replace(/^['"]|['"]$/g, '').trim();
+          if (item) {
+            triggers.push(item);
+          }
         }
         continue;
       } else {
@@ -281,11 +325,7 @@ export function parseSkillFrontmatterFields(markdown: string): {
     if (!kv) continue;
     const key = kv[1] ?? '';
     // Strip trailing inline YAML comment outside quotes before checking value
-    const valRaw = (kv[2] ?? '').trim();
-    const valUncommented =
-      valRaw.startsWith('"') || valRaw.startsWith("'") || valRaw.startsWith('[')
-        ? valRaw
-        : valRaw.replace(/\s+#.*$/, '').trim();
+    const valUncommented = stripUnquotedYamlComment(kv[2] ?? '');
     const val = valUncommented.replace(/^['"]|['"]$/g, '').trim();
 
     if (key === 'name') {
@@ -299,9 +339,12 @@ export function parseSkillFrontmatterFields(markdown: string): {
         const inner = valUncommented.slice(1, -1).trim();
         if (inner) {
           for (const part of inner.split(',')) {
-            const cleaned = part.trim().replace(/^['"]|['"]$/g, '').trim();
-            if (cleaned && !isEmptyOrNullYamlValue(cleaned)) {
-              triggers.push(cleaned);
+            const rawPart = stripUnquotedYamlComment(part);
+            if (!isInvalidYamlTriggerScalar(rawPart)) {
+              const cleaned = rawPart.replace(/^['"]|['"]$/g, '').trim();
+              if (cleaned) {
+                triggers.push(cleaned);
+              }
             }
           }
         }
@@ -313,7 +356,7 @@ export function parseSkillFrontmatterFields(markdown: string): {
         valUncommented === ''
       ) {
         inTriggersList = true;
-      } else if (!isEmptyOrNullYamlValue(valUncommented)) {
+      } else if (!isInvalidYamlTriggerScalar(valUncommented) && val) {
         triggers.push(val);
       }
     }
@@ -333,20 +376,10 @@ function walkRepoFiles(dirPath: string, results: string[], repoRoot: string): vo
   if (!fs.existsSync(dirPath)) return;
   const resolvedDir = path.resolve(dirPath);
   const isAtRepoRoot = resolvedDir === repoRoot;
-  const isAtAgentsRoot = resolvedDir === path.join(repoRoot, '.agents');
   const entries = fs.readdirSync(resolvedDir, { withFileTypes: true });
   for (const entry of entries) {
     if (GLOBAL_SKIP_DIRS.has(entry.name)) continue;
     if (isAtRepoRoot && ROOT_ARTIFACT_SKIP_DIRS.has(entry.name)) continue;
-    if (
-      isAtAgentsRoot &&
-      entry.isDirectory() &&
-      /^(?:m\d+_suite_\d+_[0-9a-f]+|fieldnotes-foundation-[a-z0-9_-]+|seed-case04-[a-z0-9_-]+)$/i.test(
-        entry.name,
-      )
-    ) {
-      continue;
-    }
     const fullPath = path.join(resolvedDir, entry.name);
     if (entry.isDirectory()) {
       walkRepoFiles(fullPath, results, repoRoot);
@@ -370,8 +403,7 @@ function computeLineNumber(content: string, index: number): number {
 
 function isMetaPromptSurfaceFile(relPosix: string): boolean {
   if (relPosix.endsWith('/SKILL.md') || relPosix === 'SKILL.md') return true;
-  if (relPosix.startsWith('.agents/rules/') && relPosix.endsWith('.md')) return true;
-  if (relPosix.startsWith('.agents/experiences/') && relPosix.endsWith('.md')) return true;
+  if (relPosix.startsWith('.agents/') && relPosix.endsWith('.md')) return true;
   if (relPosix === 'server/orchestrator/agentHarness.ts') return true;
   if (relPosix === 'server/agent/skillTools.ts') return true;
   if (
@@ -532,41 +564,40 @@ export async function runHarnessBudgetGate(
   const agyCap = options.agyCap ?? AGY_ALWAYS_ON_CHAR_CAP;
   const findings: BudgetFinding[] = [];
 
-  // 1. Measure separated surface character budgets
-  let repoRulesChars = 0;
-  let experienceIndexChars = 0;
+  // 1. Measure separated surface character budgets via single shared calculator
+  const experiencesDir = path.join(repoRoot, '.agents', 'experiences');
+  const repoBudget = evaluateAlwaysOnRepoBudget({
+    repoRoot,
+    rulesDir: path.join(repoRoot, '.agents', 'rules'),
+    experiencesDir,
+    codexCap,
+    indexCap: EXPERIENCE_INDEX_CHAR_CAP,
+  });
+  const repoRulesChars = repoBudget.repoRulesChars;
+  const experienceIndexChars = repoBudget.experienceIndexChars;
+  const repoRulesAndIndexChars = repoBudget.repoRulesAndIndexChars;
 
-  const rulesDir = path.join(repoRoot, '.agents', 'rules');
-  if (fs.existsSync(rulesDir)) {
-    for (const file of fs.readdirSync(rulesDir).sort()) {
-      if (!file.endsWith('.md')) continue;
-      const fullPath = path.join(rulesDir, file);
-      if (fs.statSync(fullPath).isFile()) {
-        repoRulesChars += fs.readFileSync(fullPath, 'utf8').length;
-      }
-    }
+  if (experienceIndexChars > EXPERIENCE_INDEX_CHAR_CAP) {
+    findings.push({
+      category: 'budget',
+      file: '.agents/experiences/INDEX.md',
+      message: `Experience INDEX.md exceeds cap: ${experienceIndexChars} > ${EXPERIENCE_INDEX_CHAR_CAP} chars`,
+    });
   }
 
-  for (const rootAlwaysOn of ['AGENTS.md', 'CLAUDE.md']) {
-    const p = path.join(repoRoot, rootAlwaysOn);
-    if (fs.existsSync(p) && fs.statSync(p).isFile()) {
-      repoRulesChars += fs.readFileSync(p, 'utf8').length;
-    }
-  }
-
-  const indexPath = path.join(repoRoot, '.agents', 'experiences', 'INDEX.md');
-  if (fs.existsSync(indexPath) && fs.statSync(indexPath).isFile()) {
-    experienceIndexChars = fs.readFileSync(indexPath, 'utf8').length;
-    if (experienceIndexChars > EXPERIENCE_INDEX_CHAR_CAP) {
+  for (const budgetViolation of repoBudget.violations) {
+    if (
+      !budgetViolation.includes('INDEX.md exceeds cap') &&
+      !budgetViolation.includes('Atomic always-on budget gate exceeded') &&
+      !budgetViolation.includes('experience store')
+    ) {
       findings.push({
         category: 'budget',
-        file: '.agents/experiences/INDEX.md',
-        message: `Experience INDEX.md exceeds cap: ${experienceIndexChars} > ${EXPERIENCE_INDEX_CHAR_CAP} chars`,
+        file: '.agents/rules',
+        message: redactSensitiveDiagnosticText(budgetViolation),
       });
     }
   }
-
-  const repoRulesAndIndexChars = repoRulesChars + experienceIndexChars;
 
   const liveSidekick = await measureLiveSidekickAndToolSurfaceChars();
   const sidekickSystemPromptChars =
@@ -575,13 +606,12 @@ export async function runHarnessBudgetGate(
       : liveSidekick.sidekickSystemPromptChars;
   const toolSchemaCatalogChars = liveSidekick.toolSchemaCatalogChars;
 
-  const combinedAgyAlwaysOnChars =
-    repoRulesAndIndexChars + sidekickSystemPromptChars;
   const combinedRuntimeSurfaceChars =
     repoRulesAndIndexChars +
     sidekickSystemPromptChars +
     toolSchemaCatalogChars +
     ON_DEMAND_TURN_EXPERIENCE_CAP_CHARS;
+  const combinedAgyAlwaysOnChars = combinedRuntimeSurfaceChars;
 
   if (repoRulesAndIndexChars > codexCap) {
     findings.push({
@@ -600,12 +630,11 @@ export async function runHarnessBudgetGate(
   if (combinedAgyAlwaysOnChars > agyCap) {
     findings.push({
       category: 'budget',
-      message: `Combined always-on surfaces exceed AGY ${agyCap}-char hard cap: ${combinedAgyAlwaysOnChars} chars`,
+      message: `Combined always-on surfaces (rules+INDEX=${repoRulesAndIndexChars}, sidekickPrompt=${sidekickSystemPromptChars}, toolCatalog=${toolSchemaCatalogChars}, onDemandCap=${ON_DEMAND_TURN_EXPERIENCE_CAP_CHARS}) exceed AGY ${agyCap}-char hard cap: ${combinedAgyAlwaysOnChars} chars`,
     });
   }
 
   // 2. Experience Store integrity + fingerprint validation
-  const experiencesDir = path.join(repoRoot, '.agents', 'experiences');
   let experienceFingerprint: string | null = null;
   let totalOnDemandExperienceCardsChars = 0;
   if (fs.existsSync(experiencesDir) || options.requireExperienceStore) {
@@ -754,9 +783,20 @@ export async function runHarnessBudgetGate(
     }
     checkMetaFieldsInContent(content, relPosix, findings);
 
-    // 3f. Live secret signatures (exempting only baseline `firebase-applet-config.json`)
+    // 3f. Live secret signatures in file path or content (exempting only baseline `firebase-applet-config.json`)
     for (const secretRule of SECRET_RULES) {
       if (secretRule.exemptRelativePaths?.has(relPosix)) continue;
+      secretRule.regex.lastIndex = 0;
+      const pathHit = secretRule.regex.exec(relPosix);
+      if (pathHit) {
+        findings.push({
+          category: 'secret_leak',
+          file: relPosix,
+          line: 1,
+          message: `Potential ${secretRule.label} signature detected in file path ([REDACTED])`,
+          snippet: relPosix,
+        });
+      }
       secretRule.regex.lastIndex = 0;
       const m = secretRule.regex.exec(content);
       if (m) {
@@ -772,7 +812,11 @@ export async function runHarnessBudgetGate(
 
   const sanitizedFindings = findings.map((f) => ({
     ...f,
+    ...(f.file !== undefined ? { file: redactSensitiveDiagnosticText(f.file) } : {}),
     message: redactSensitiveDiagnosticText(f.message),
+    ...(f.snippet !== undefined
+      ? { snippet: redactSensitiveDiagnosticText(f.snippet) }
+      : {}),
   }));
 
   return {

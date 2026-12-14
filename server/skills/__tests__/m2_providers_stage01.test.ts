@@ -67,14 +67,8 @@ import {
   type StructuredGenerateInput,
 } from '../types';
 
-const systemTemp = path.resolve(tmpdir());
-// The Codex adapter redirects /tmp scratch paths. Keep the fixture under the
-// test working directory when the default would bypass the configured path.
-const scratchBase = /^\/(?:var\/)?tmp(?:\/|$)/.test(systemTemp)
-  ? path.resolve('.agents')
-  : systemTemp;
 const SUITE_SCRATCH_ROOT = path.join(
-  scratchBase,
+  path.resolve(tmpdir()),
   `m2_suite_${process.pid}_${crypto.randomBytes(4).toString('hex')}`,
 );
 

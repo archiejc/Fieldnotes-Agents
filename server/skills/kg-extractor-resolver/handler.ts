@@ -1093,6 +1093,33 @@ export async function runKgExtractorResolver(
     const allowedEntityIds = new Set(targetEntityTypes.map((et) => et.id));
     const allowedRelIds = new Set(targetRelationTypes.map((r) => r.id));
 
+    const initialHadBaselineGraph =
+      workingNodes.size > 0 ||
+      rawTriples.some((t) => t.active && !t.isStagedPreset);
+
+    const validEntityTypeKeys = new Set<string>();
+    for (const et of targetEntityTypes) {
+      for (const k of [et.id, et.name]) {
+        const lower = k.trim().toLowerCase();
+        const norm = normalizeSurface(k);
+        if (lower) validEntityTypeKeys.add(lower);
+        if (norm) validEntityTypeKeys.add(norm);
+      }
+    }
+    for (const m of allMemberships) {
+      if (
+        m.memberKind === 'entity' &&
+        m.entityTypeId &&
+        allowedEntityIds.has(m.entityTypeId) &&
+        m.overrideName
+      ) {
+        const lower = m.overrideName.trim().toLowerCase();
+        const norm = normalizeSurface(m.overrideName);
+        if (lower) validEntityTypeKeys.add(lower);
+        if (norm) validEntityTypeKeys.add(norm);
+      }
+    }
+
     const sliceBatches = partitionBalancedKgBatches(targetSlices, {
       sources: includedSources,
       anchorsById: anchorById,
@@ -1359,6 +1386,15 @@ export async function runKgExtractorResolver(
             {
               validSliceIds: validBatchSliceIds,
               orderedSlices: allSlices,
+              existingNodeIds: new Set(workingNodes.keys()),
+              existingNodeSurfaces: new Set(
+                Array.from(workingNodes.values()).flatMap((n) => [
+                  n.canonicalName.trim().toLowerCase(),
+                  normalizeSurface(n.canonicalName),
+                  ...n.aliases.flatMap((a) => [a.trim().toLowerCase(), normalizeSurface(a)]),
+                ]),
+              ),
+              validEntityTypeKeys,
             },
           );
 
@@ -1799,6 +1835,7 @@ export async function runKgExtractorResolver(
         let batchMentionsInserted = 0;
         let batchObservedTriplesInserted = 0;
         const batchObservedTripleIds: string[] = [];
+        let txUnsafeReason: string | null = null;
 
         // Atomic per-batch persistence inside db.transaction, re-checking fresh user_graph_overrides!
         await ctx.db.transaction(async (tx) => {
@@ -1918,11 +1955,18 @@ export async function runKgExtractorResolver(
           for (const rawTriple of batchExtractedTriples) {
             let fromId = resolveEndpointRef(rawTriple.fromRef);
             let toId = resolveEndpointRef(rawTriple.toRef);
-            if (!fromId || !toId || fromId === toId) continue;
+            if (!fromId || !toId) {
+              txUnsafeReason = `Stage 03 triple referenced unresolved endpoint(s): ${[!fromId ? rawTriple.fromRef : '', !toId ? rawTriple.toRef : ''].filter(Boolean).join(', ')}.`;
+              return;
+            }
+            if (fromId === toId) continue;
 
             const fromNode = batchWorkingNodes.get(fromId);
             const toNode = batchWorkingNodes.get(toId);
-            if (!fromNode || !toNode) continue;
+            if (!fromNode || !toNode) {
+              txUnsafeReason = `Stage 03 triple referenced unavailable endpoint node(s): ${fromId}, ${toId}.`;
+              return;
+            }
 
             const rt =
               relationTypeById.get(rawTriple.relationTypeId.trim()) ??
@@ -2284,6 +2328,15 @@ export async function runKgExtractorResolver(
           }
         });
 
+        if (txUnsafeReason !== null) {
+          unsafeBatchesRejected += 1;
+          batchesFailed += 1;
+          warnings.push(
+            `KG batch ${batchLabel}: rejected entire candidate (${txUnsafeReason}) and preserved the ${initialHadBaselineGraph ? 'baseline graph' : 'clean workspace state'}.`,
+          );
+          continue;
+        }
+
         // Batch transaction succeeded: commit staged workingNodes & counters
         if (
           pendingMissingEmbeddingUpdates.length > 0 &&
@@ -2328,6 +2381,9 @@ export async function runKgExtractorResolver(
       if (lastBatchError !== null) {
         throw lastBatchError;
       }
+      const noBatchOutcomeStatus = initialHadBaselineGraph
+        ? ('retained_base' as const)
+        : ('no_output' as const);
       await recordSkillRun(ctx.db, {
         skillRunId,
         projectExists,
@@ -2355,8 +2411,8 @@ export async function runKgExtractorResolver(
           unsafeBatchesRejected,
           partialSuccess: false,
           mutated: false,
-          retainedBaseline: true,
-          outcomeStatus: 'retained_base',
+          retainedBaseline: initialHadBaselineGraph,
+          outcomeStatus: noBatchOutcomeStatus,
           ...(warnings.length > 0 ? { warnings } : {}),
         },
         startedAt,
@@ -2364,7 +2420,9 @@ export async function runKgExtractorResolver(
 
       const workspace = await hydrateWorkspaceState(ctx.db, ctx.projectId);
       const retainedSummary = sanitizeResearcherSurfaceText(
-        `Retained existing baseline knowledge graph without writing ungrounded updates (0/${batchesTotal} batch(es) applied).`,
+        initialHadBaselineGraph
+          ? `Retained existing baseline knowledge graph without writing ungrounded updates (0/${batchesTotal} batch(es) applied).`
+          : `No grounded knowledge graph entities or relations were saved (0/${batchesTotal} batch(es) applied).`,
       );
       return {
         mode,
@@ -2382,8 +2440,8 @@ export async function runKgExtractorResolver(
         batchesFailed,
         partialSuccess: false,
         mutated: false,
-        retainedBaseline: true,
-        outcomeStatus: 'retained_base',
+        retainedBaseline: initialHadBaselineGraph,
+        outcomeStatus: noBatchOutcomeStatus,
         warnings,
         replyText: retainedSummary,
         pageUpdate: {
@@ -2409,7 +2467,12 @@ export async function runKgExtractorResolver(
       canonicalNodesMerged > 0 ||
       mentionsInserted > 0 ||
       observedTriplesInserted > 0;
-    const outcomeStatus = didMutate ? 'created_or_updated' : 'retained_base';
+    const retainedBaseline = !didMutate && initialHadBaselineGraph;
+    const outcomeStatus = didMutate
+      ? 'created_or_updated'
+      : initialHadBaselineGraph
+        ? 'retained_base'
+        : 'no_output';
     const nodeIdList = Array.from(upsertedNodeIds);
 
     await recordSkillRun(ctx.db, {
@@ -2439,7 +2502,7 @@ export async function runKgExtractorResolver(
         unsafeBatchesRejected,
         partialSuccess,
         mutated: didMutate,
-        retainedBaseline: !didMutate,
+        retainedBaseline,
         outcomeStatus,
         ...(warnings.length > 0 ? { warnings } : {}),
       },
@@ -2453,7 +2516,9 @@ export async function runKgExtractorResolver(
     const pageSummary = sanitizeResearcherSurfaceText(
       didMutate
         ? `Extracted ${mentionsInserted} grounded mention(s), ${canonicalNodesCreated} new node(s) (${canonicalNodesMerged} co-referenced), and ${observedTriplesInserted} observed link(s)${partialNote}.`
-        : `Retained existing baseline knowledge graph with no net graph changes${partialNote}.`,
+        : retainedBaseline
+          ? `Retained existing baseline knowledge graph with no net graph changes${partialNote}.`
+          : `No grounded knowledge graph entities or relations were saved${partialNote}.`,
     );
     const actions: AgentActionChip[] = [
       {
@@ -2480,7 +2545,7 @@ export async function runKgExtractorResolver(
       batchesFailed,
       partialSuccess,
       mutated: didMutate,
-      retainedBaseline: !didMutate,
+      retainedBaseline,
       outcomeStatus,
       warnings,
       replyText: pageSummary,

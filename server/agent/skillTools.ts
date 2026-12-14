@@ -20,6 +20,10 @@ import {
   type ModelRouterInterface,
   type SkillExecutionContext,
 } from '../skills/types';
+import {
+  sanitizeResearcherSurfaceText,
+  sanitizeWorkspaceSurface,
+} from '../harness/surfaceSanitizer';
 import type { BlobStorageAdapter } from '../storage/blobStorage';
 
 export interface FieldNotesToolAnnotations {
@@ -381,6 +385,11 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
   let lastRelationTypeIds: string[] = [];
   const committedWrites = new Map<string, CommittedWriteRecord>();
   const committedByTool = new Map<string, CommittedWriteRecord>();
+  const inFlightWrites = new Map<
+    string,
+    Promise<{ ok: boolean; result: Record<string, unknown>; error?: string }>
+  >();
+  const skillCategoryChains = new Map<string, Promise<unknown>>();
 
   const exposedTools: ReadonlyArray<FieldNotesToolDefinition> = readOnlyTurn
     ? FIELDNOTES_AGENT_TOOLS.filter((t) => READ_ONLY_TOOL_WHITELIST.has(t.name)).map((t) =>
@@ -458,31 +467,37 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
         .where(eq(schema.projects.id, projectId));
       targetWs = { ...targetWs, stage: overrideStage };
     }
-    const enriched = await enrichWorkspaceNonSeedSlices(db, targetWs);
+    const enriched = sanitizeWorkspaceSurface(
+      await enrichWorkspaceNonSeedSlices(db, targetWs),
+    );
     state.latestWorkspace = enriched;
     callbacks?.onStatePatch?.(enriched);
     if (pageUpdate) {
-      state.latestPageUpdate = pageUpdate;
-      callbacks?.onPageUpdate?.(pageUpdate);
+      const sanitizedPageUpdate: PageUpdateNotice = {
+        ...pageUpdate,
+        summary: sanitizeResearcherSurfaceText(pageUpdate.summary),
+      };
+      state.latestPageUpdate = sanitizedPageUpdate;
+      callbacks?.onPageUpdate?.(sanitizedPageUpdate);
     }
     return enriched;
   }
 
-  async function executeTool(
+  function executeTool(
     toolName: string,
     rawArgs: Record<string, unknown> = {},
   ): Promise<{ ok: boolean; result: Record<string, unknown>; error?: string }> {
     if (signal?.aborted) {
-      throw new Error('Agent tool execution aborted.');
+      return Promise.reject(new Error('Agent tool execution aborted.'));
     }
 
     const def = FIELDNOTES_AGENT_TOOLS.find((t) => t.name === toolName);
     if (!def) {
-      return {
+      return Promise.resolve({
         ok: false,
         result: { error: `Unknown tool "${toolName}".` },
         error: `Unknown tool "${toolName}".`,
-      };
+      });
     }
 
     if (readOnlyTurn) {
@@ -505,7 +520,7 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
           summary: `Blocked write tool "${toolName}" in read-only turn.`,
           error: blockError,
         });
-        return {
+        return Promise.resolve({
           ok: false,
           result: {
             blockedReadOnlyTurn: true,
@@ -514,7 +529,7 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
             error: blockError,
           },
           error: blockError,
-        };
+        });
       }
     }
 
@@ -522,16 +537,58 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
     if (def.mutatesWorkspace) {
       const priorWrite = committedWrites.get(dedupeKey);
       if (priorWrite) {
-        return {
+        return Promise.resolve({
           ok: priorWrite.outcome.ok,
           result: {
             ...priorWrite.outcome.result,
             deduplicated: true,
           },
-        };
+        });
       }
+
+      const activePromise = inFlightWrites.get(dedupeKey);
+      if (activePromise) {
+        return activePromise.then((shared) => ({
+          ok: shared.ok,
+          result: {
+            ...shared.result,
+            deduplicated: true,
+          },
+          ...(shared.error ? { error: shared.error } : {}),
+        }));
+      }
+
+      const categoryKey = def.skillName;
+      const prevChain = skillCategoryChains.get(categoryKey) ?? Promise.resolve();
+      const execPromise = prevChain
+        .catch(() => undefined)
+        .then(() => runToolBody(toolName, rawArgs, def, dedupeKey))
+        .finally(() => {
+          if (inFlightWrites.get(dedupeKey) === execPromise) {
+            inFlightWrites.delete(dedupeKey);
+          }
+        });
+
+      inFlightWrites.set(dedupeKey, execPromise);
+      skillCategoryChains.set(
+        categoryKey,
+        execPromise.then(
+          () => undefined,
+          () => undefined,
+        ),
+      );
+      return execPromise;
     }
 
+    return runToolBody(toolName, rawArgs, def, dedupeKey);
+  }
+
+  async function runToolBody(
+    toolName: string,
+    rawArgs: Record<string, unknown>,
+    def: FieldNotesToolDefinition,
+    dedupeKey: string,
+  ): Promise<{ ok: boolean; result: Record<string, unknown>; error?: string }> {
     recordSkill(def.skillName);
 
     try {
@@ -833,7 +890,8 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
               : !retainedBaseline;
           const outcomeStatus =
             (out as { outcomeStatus?: string }).outcomeStatus ??
-            (didMutate ? 'created_or_updated' : 'retained_base');
+            (didMutate ? 'created_or_updated' : retainedBaseline ? 'retained_base' : 'no_output');
+          const effectiveRetainedBaseline = outcomeStatus === 'retained_base';
           await publishWorkspace(
             out.workspace,
             didMutate ? out.pageUpdate : undefined,
@@ -847,14 +905,16 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
             ok: true,
             summary: didMutate
               ? `Extracted ${out.canonicalNodesCreated} nodes, ${out.observedTriplesInserted} triples.`
-              : 'Retained existing knowledge graph baseline (no valid candidate batches).',
+              : effectiveRetainedBaseline
+                ? 'Retained existing knowledge graph baseline (no valid candidate batches).'
+                : 'No valid extraction output produced on empty graph (no_output).',
           });
           const outcome = {
             ok: true,
             result: {
               mode: out.mode,
               mutated: didMutate,
-              retainedBaseline: !didMutate,
+              retainedBaseline: effectiveRetainedBaseline,
               outcomeStatus,
               canonicalNodesCreated: out.canonicalNodesCreated,
               mentionsInserted: out.mentionsInserted,

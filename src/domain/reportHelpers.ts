@@ -174,14 +174,106 @@ export interface ExcerptCitationResolution {
   mentions: ExcerptCitationMention[];
 }
 
-const CANONICAL_SLICE_ID_RE = /^(?:[A-Za-z0-9]{1,16}-)?SLC-\d{1,6}$/;
+const CANONICAL_SLICE_ID_RE = /^(?:[A-Za-z0-9]{1,16}-)?SLC-(?:[A-Za-z0-9]{1,16}-)?\d{1,6}$/;
 const MALFORMED_SL_BRACKET_GROUP_RE = /\[([^\]]*)\]/g;
 const CODE_TOKEN_RE =
   /(?<![A-Za-z0-9_-])((?:[A-Za-z0-9]{1,16}-)?(?:SLC|SL)-[A-Za-z0-9_-]*)(?![A-Za-z0-9_-])/gi;
 const EN_EXCERPT_ALIAS_RE =
-  /(?<![A-Za-z0-9_-])[Ee]xcerpts?\s*#?\s*(\d+[A-Za-z0-9_-]*|[A-Z]{2,}(?:-[A-Z0-9]+)*)(?![A-Za-z0-9_-])/g;
+  /(?<![A-Za-z0-9_-])[Ee]xcerpts?\s*(#?\d+(?:[A-Za-z0-9_-]*)(?:\s*(?:,\s*(?:and|&|or)?|\s+(?:and|or)\s+|&|[-–—~]|\s+to\s+)\s*#?\d+(?:[A-Za-z0-9_-]*))*|[A-Z]{2,}(?:-[A-Z0-9]+)*)(?![A-Za-z0-9_-])/g;
+const ZH_ORDINAL_EXCERPT_RE =
+  /第\s*(#?(?:[\d一二两三四五六七八九十]+(?:[A-Za-z0-9_-]*))(?:\s*(?:、|，|,|和|与|及|或|[-–—~至到])\s*#?(?:[\d一二两三四五六七八九十]+(?:[A-Za-z0-9_-]*)))*)\s*条(?:研究|核心|证据)?摘录(?![A-Za-z0-9_-])/g;
 const ZH_EXCERPT_ALIAS_RE =
-  /摘录\s*#?\s*(\d+[A-Za-z0-9_-]*|[A-Z]{2,}(?:-[A-Z0-9]+)*)(?![A-Za-z0-9_-])/g;
+  /摘录\s*(?:(第)\s*(#?(?:[\d一二两三四五六七八九十]+(?:[A-Za-z0-9_-]*))(?:\s*(?:、|，|,|和|与|及|或|[-–—~至到])\s*(?:第\s*)?#?(?:[\d一二两三四五六七八九十]+(?:[A-Za-z0-9_-]*)))*)\s*条?|(#?\d+(?:[A-Za-z0-9_-]*)(?:\s*(?:、|，|,|和|与|及|或|[-–—~至到])\s*(?:第\s*)?#?\d+(?:[A-Za-z0-9_-]*))*\s*条?|[A-Z]{2,}(?:-[A-Z0-9]+)*))(?![A-Za-z0-9_-])/g;
+
+const CJK_DIGIT_MAP: Record<string, number> = {
+  一: 1,
+  二: 2,
+  两: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  七: 7,
+  八: 8,
+  九: 9,
+};
+
+function parseChineseOrArabicOrdinal(rawToken: string): number | null {
+  const token = rawToken.trim().replace(/^#/, '');
+  if (!token) return null;
+  if (/^\d+$/.test(token)) {
+    const parsed = Number.parseInt(token, 10);
+    return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : null;
+  }
+  if (token === '十') return 10;
+  if (CJK_DIGIT_MAP[token] !== undefined) return CJK_DIGIT_MAP[token]!;
+  if (token.startsWith('十') && token.length === 2 && CJK_DIGIT_MAP[token[1]!] !== undefined) {
+    return 10 + CJK_DIGIT_MAP[token[1]!]!;
+  }
+  if (token.endsWith('十') && token.length === 2 && CJK_DIGIT_MAP[token[0]!] !== undefined) {
+    return CJK_DIGIT_MAP[token[0]!]! * 10;
+  }
+  if (
+    token.length === 3 &&
+    token[1] === '十' &&
+    CJK_DIGIT_MAP[token[0]!] !== undefined &&
+    CJK_DIGIT_MAP[token[2]!] !== undefined
+  ) {
+    return CJK_DIGIT_MAP[token[0]!]! * 10 + CJK_DIGIT_MAP[token[2]!]!;
+  }
+  return null;
+}
+
+function expandOrdinalOrAliasList(
+  expr: string,
+): Array<{ suffix: string; numericIndex: number | null }> {
+  const trimmed = expr.trim().replace(/条$/, '').trim();
+  if (!trimmed) return [];
+  if (/^[A-Z]{2,}(?:-[A-Z0-9]+)*$/.test(trimmed)) {
+    return [{ suffix: trimmed, numericIndex: null }];
+  }
+
+  const out: Array<{ suffix: string; numericIndex: number | null }> = [];
+  const parts = trimmed
+    .split(/(?:,\s*(?:and|&|or)?\b|\s+(?:and|or)\b|[、，,&和与及或])/i)
+    .map((p) => p.replace(/^第\s*/, '').trim())
+    .filter(Boolean);
+
+  for (const part of parts) {
+    const rangeMatch =
+      /^#?([\d一二两三四五六七八九十]+)\s*(?:[-–—~至到]|\bto\b)\s*(?:第\s*)?#?([\d一二两三四五六七八九十]+)$/i.exec(
+        part,
+      );
+    if (rangeMatch) {
+      const startNum = parseChineseOrArabicOrdinal(rangeMatch[1]!);
+      const endNum = parseChineseOrArabicOrdinal(rangeMatch[2]!);
+      if (startNum !== null && endNum !== null) {
+        if (endNum >= startNum && endNum - startNum <= 32) {
+          for (let n = startNum; n <= endNum; n += 1) {
+            out.push({ suffix: String(n), numericIndex: n });
+          }
+        } else {
+          out.push({ suffix: String(startNum), numericIndex: startNum });
+          if (endNum !== startNum) {
+            out.push({ suffix: String(endNum), numericIndex: endNum });
+          }
+        }
+        continue;
+      }
+    }
+
+    const numVal = parseChineseOrArabicOrdinal(part);
+    if (numVal !== null) {
+      out.push({ suffix: String(numVal), numericIndex: numVal });
+    } else {
+      const cleanSuffix = part.replace(/^#/, '').trim();
+      if (cleanSuffix) {
+        out.push({ suffix: cleanSuffix, numericIndex: null });
+      }
+    }
+  }
+  return out;
+}
 
 export function parseExcerptCitationMentions(text: string): ExcerptCitationMention[] {
   if (!text) return [];
@@ -228,32 +320,59 @@ export function parseExcerptCitationMentions(text: string): ExcerptCitationMenti
     }
   }
 
-  // 2. English natural-language alias ("Excerpt 99", "Excerpt #12", "Excerpt XYZ")
+  // 2. English natural-language alias ("Excerpt 99", "Excerpt #12", "Excerpt 1 and 99", "Excerpt 1-3")
   EN_EXCERPT_ALIAS_RE.lastIndex = 0;
   while ((m = EN_EXCERPT_ALIAS_RE.exec(text)) !== null) {
-    const suffix = (m[1] ?? '').trim();
-    const numeric = /^\d+$/.test(suffix) ? Number.parseInt(suffix, 10) : null;
-    pushMention(m.index, {
-      raw: m[0],
-      kind: 'en_alias',
-      normalizedToken: suffix.toUpperCase(),
-      aliasSuffix: suffix,
-      numericIndex: numeric,
-    });
+    const expr = (m[1] ?? '').trim();
+    const items = expandOrdinalOrAliasList(expr);
+    if (items.length === 0) continue;
+    for (const item of items) {
+      pushMention(m.index, {
+        raw: items.length === 1 ? m[0] : `Excerpt ${item.suffix}`,
+        kind: 'en_alias',
+        normalizedToken: item.suffix.toUpperCase(),
+        aliasSuffix: item.suffix,
+        numericIndex: item.numericIndex,
+      });
+    }
   }
 
-  // 3. Chinese natural-language alias ("摘录99", "摘录 12", "摘录 #5")
+  // 3a. Chinese ordinal excerpt phrase ("第99条摘录", "第 1、99 条摘录", "第1至99条摘录")
+  ZH_ORDINAL_EXCERPT_RE.lastIndex = 0;
+  while ((m = ZH_ORDINAL_EXCERPT_RE.exec(text)) !== null) {
+    const expr = (m[1] ?? '').trim();
+    const items = expandOrdinalOrAliasList(expr);
+    for (const item of items) {
+      pushMention(m.index, {
+        raw: items.length === 1 ? m[0] : `第${item.suffix}条摘录`,
+        kind: 'zh_alias',
+        normalizedToken: item.suffix.toUpperCase(),
+        aliasSuffix: item.suffix,
+        numericIndex: item.numericIndex,
+      });
+    }
+  }
+
+  // 3b. Chinese prefixed excerpt phrase ("摘录99", "摘录 12", "摘录第99条", "摘录 1 和 99")
   ZH_EXCERPT_ALIAS_RE.lastIndex = 0;
   while ((m = ZH_EXCERPT_ALIAS_RE.exec(text)) !== null) {
-    const suffix = (m[1] ?? '').trim();
-    const numeric = /^\d+$/.test(suffix) ? Number.parseInt(suffix, 10) : null;
-    pushMention(m.index, {
-      raw: m[0],
-      kind: 'zh_alias',
-      normalizedToken: suffix.toUpperCase(),
-      aliasSuffix: suffix,
-      numericIndex: numeric,
-    });
+    const hasOrdinalMarker = Boolean(m[1]);
+    const expr = (m[2] ?? m[3] ?? '').trim();
+    const items = expandOrdinalOrAliasList(expr);
+    for (const item of items) {
+      pushMention(m.index, {
+        raw:
+          items.length === 1
+            ? m[0]
+            : hasOrdinalMarker
+              ? `摘录第${item.suffix}条`
+              : `摘录 ${item.suffix}`,
+        kind: 'zh_alias',
+        normalizedToken: item.suffix.toUpperCase(),
+        aliasSuffix: item.suffix,
+        numericIndex: item.numericIndex,
+      });
+    }
   }
 
   return mentions;
@@ -348,14 +467,36 @@ export function resolveExcerptCitations(
 }
 
 /**
- * Extracts unique canonical `[SLC-*]` / `[SL-*]` slice citation IDs referenced in report text.
+ * Extracts unique slice citation IDs referenced in report text, supporting bare/CJK-adjacent
+ * `[SLC-*]` tokens and natural-language aliases (`Excerpt 1`, `摘录 1`, `第1条摘录`) mapped
+ * deterministically through the shared citation resolver.
  */
-export function extractSliceCitationIds(text: string): string[] {
+export function extractSliceCitationIds(
+  text: string,
+  context?: {
+    validSliceIds?: ReadonlySet<string>;
+    orderedSlices?: ReadonlyArray<{ id: string }>;
+  },
+): string[] {
   if (!text) return [];
-  const matches = text.matchAll(/\[((?:[A-Za-z0-9]{1,16}-)?SLC-[A-Za-z0-9_-]+|SL-\d+)\]/g);
+  if (context && (context.validSliceIds || context.orderedSlices)) {
+    return resolveExcerptCitations(text, context).validSliceIds;
+  }
+
+  const mentions = parseExcerptCitationMentions(text);
   const seen = new Set<string>();
-  for (const m of matches) {
-    if (m[1]) seen.add(m[1]);
+  for (const mention of mentions) {
+    if (mention.kind === 'code') {
+      if (
+        /^(?:(?:[A-Za-z0-9]{1,16}-)?SLC-(?:[A-Za-z0-9]{1,16}-)?\d{1,6}|SL-(?:[A-Za-z0-9]{1,16}-)?\d{1,6})$/i.test(
+          mention.raw,
+        )
+      ) {
+        seen.add(mention.raw);
+      }
+    } else if (mention.numericIndex !== null && mention.numericIndex >= 1) {
+      seen.add(`SLC-${String(mention.numericIndex).padStart(2, '0')}`);
+    }
   }
   return Array.from(seen);
 }

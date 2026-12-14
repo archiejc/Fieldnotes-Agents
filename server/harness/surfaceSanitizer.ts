@@ -54,13 +54,47 @@ const INTERNAL_SURFACE_REPLACEMENTS: ReadonlyArray<{
     replacement: 'graph confirmation history',
   },
   {
-    pattern: /`?\bconfounded\b`?/gi,
+    pattern: /`?\bCONFOUNDED\b`?/g,
     replacement: 'mixed-factor',
+  },
+  {
+    pattern: /`\bconfounded\b`/gi,
+    replacement: 'mixed-factor',
+  },
+  {
+    pattern:
+      /\b(verdict|status|outcome|decision|attribution|flag|gate|state|reason|classification|mode|tag|label)\s*[:=]\s*`?confounded`?\b/gi,
+    replacement: '$1: mixed-factor',
+  },
+  {
+    pattern: /\[`?confounded`?\]/gi,
+    replacement: 'mixed-factor',
+  },
+  {
+    pattern: /`\bunsafe\b`/gi,
+    replacement: 'needs verification',
+  },
+  {
+    pattern:
+      /\b(verdict|status|outcome|decision|attribution|flag|gate|state|reason|classification|mode|tag|label)\s*[:=]\s*`?unsafe`?\b/gi,
+    replacement: '$1: needs verification',
+  },
+  {
+    pattern: /\[`?unsafe`?\]/gi,
+    replacement: 'needs verification',
+  },
+  {
+    pattern: /`?\bNO_ENTRY\b`?/g,
+    replacement: 'no entry recorded',
+  },
+  {
+    pattern: /`?\bcitedEdgeIds\b`?/g,
+    replacement: 'cited links',
   },
 ];
 
 export const INTERNAL_SURFACE_LEAK_RE =
-  /\b(?:KEEP_BASE|UNSAFE|EXPERIENCE\.md|SurfaceSpec|confounded|INV\/DOM|INV_DOM|autotrigger|citedNodeIds|user_graph_overrides)\b/i;
+  /(?:\b(?:KEEP_BASE|UNSAFE|CONFOUNDED|NO_ENTRY|INV\/DOM|INV_DOM)\b|\b(?:[Ss]urface[Ss]pec|EXPERIENCE\.md|experience\.md|[Aa]utotrigger|auto_trigger|citedNodeIds|citedEdgeIds|user_graph_overrides)\b|`\b(?:[Uu][Nn][Ss][Aa][Ff][Ee]|[Cc][Oo][Nn][Ff][Oo][Uu][Nn][Dd][Ee][Dd])\b`|\b(?:[Vv]erdict|[Ss]tatus|[Oo]utcome|[Dd]ecision|[Aa]ttribution|[Ff]lag|[Gg]ate|[Ss]tate|[Rr]eason|[Cc]lassification|[Mm]ode|[Tt]ag|[Ll]abel)\s*[:=]\s*`?(?:[Uu][Nn][Ss][Aa][Ff][Ee]|[Cc][Oo][Nn][Ff][Oo][Uu][Nn][Dd][Ee][Dd])`?\b|\[`?(?:[Uu][Nn][Ss][Aa][Ff][Ee]|[Cc][Oo][Nn][Ff][Oo][Uu][Nn][Dd][Ee][Dd])`?\])/;
 
 export function sanitizeResearcherSurfaceText(text: string): string {
   if (!text) return text;
@@ -96,6 +130,26 @@ export interface StreamingSurfaceSanitizer {
  * (e.g. `KEEP` + `_BASE`, `cit` + `edNodeIds`, `EXPERI` + `ENCE.md`) are
  * caught cleanly before leaving the stream buffer.
  */
+function computeStreamingSafeSplit(buffer: string, holdbackChars: number): number {
+  const baselineEnd = buffer.length - Math.max(0, holdbackChars);
+  if (baselineEnd <= 0) return 0;
+
+  let splitAt = baselineEnd;
+  while (splitAt > 0 && /[A-Za-z0-9_./`:=-]/.test(buffer[splitAt - 1]!)) {
+    splitAt -= 1;
+  }
+
+  const kvTailMatch =
+    /\b(?:verdict|status|outcome|decision|attribution|flag|gate|state|reason|classification|mode|tag|label)\s*[:=]\s*`?[A-Za-z0-9_`'-]*$/i.exec(
+      buffer.slice(0, splitAt),
+    );
+  if (kvTailMatch) {
+    splitAt = kvTailMatch.index;
+  }
+
+  return Math.max(0, adjustUtf16SplitIndex(buffer, splitAt));
+}
+
 export function createStreamingSurfaceSanitizer(
   emitCleanDelta: ((delta: string) => void) | undefined,
 ): StreamingSurfaceSanitizer {
@@ -105,22 +159,12 @@ export function createStreamingSurfaceSanitizer(
     push(chunk: string) {
       if (!emitCleanDelta || !chunk) return;
       tailBuffer += chunk;
-      if (tailBuffer.length <= STREAM_HOLDBACK_CHARS) {
+      const splitAt = computeStreamingSafeSplit(tailBuffer, STREAM_HOLDBACK_CHARS);
+      if (splitAt <= 0) {
         return;
       }
-      const cleaned = sanitizeResearcherSurfaceText(tailBuffer);
-      if (cleaned.length <= STREAM_HOLDBACK_CHARS) {
-        tailBuffer = cleaned;
-        return;
-      }
-      const rawSplit = cleaned.length - STREAM_HOLDBACK_CHARS;
-      const safeSplit = adjustUtf16SplitIndex(cleaned, rawSplit);
-      if (safeSplit <= 0) {
-        tailBuffer = cleaned;
-        return;
-      }
-      const emitPart = cleaned.slice(0, safeSplit);
-      tailBuffer = cleaned.slice(safeSplit);
+      const emitPart = sanitizeResearcherSurfaceText(tailBuffer.slice(0, splitAt));
+      tailBuffer = tailBuffer.slice(splitAt);
       if (emitPart) {
         emitCleanDelta(emitPart);
       }
@@ -137,4 +181,117 @@ export function createStreamingSurfaceSanitizer(
       }
     },
   };
+}
+
+export function sanitizeArtifactSurface<
+  T extends {
+    title?: string | null;
+    subtitle?: string | null;
+    markdownContent?: string | null;
+    sections?: ReadonlyArray<{
+      heading: string;
+      takeaway?: string | null;
+      body: string;
+    }>;
+    evidenceGaps?: ReadonlyArray<unknown> | null;
+  },
+>(artifact: T): T {
+  return {
+    ...artifact,
+    ...(typeof artifact.title === 'string'
+      ? { title: sanitizeResearcherSurfaceText(artifact.title) }
+      : {}),
+    ...(typeof artifact.subtitle === 'string'
+      ? { subtitle: sanitizeResearcherSurfaceText(artifact.subtitle) }
+      : {}),
+    ...(typeof artifact.markdownContent === 'string'
+      ? { markdownContent: sanitizeResearcherSurfaceText(artifact.markdownContent) }
+      : {}),
+    ...(Array.isArray(artifact.sections)
+      ? {
+          sections: artifact.sections.map((sec) => ({
+            ...sec,
+            heading: sanitizeResearcherSurfaceText(sec.heading),
+            ...(typeof sec.takeaway === 'string'
+              ? { takeaway: sanitizeResearcherSurfaceText(sec.takeaway) }
+              : {}),
+            body: sanitizeResearcherSurfaceText(sec.body),
+          })),
+        }
+      : {}),
+    ...(Array.isArray(artifact.evidenceGaps)
+      ? {
+          evidenceGaps: artifact.evidenceGaps.map((gap) =>
+            gap && typeof gap === 'object'
+              ? {
+                  ...(gap as Record<string, unknown>),
+                  ...(typeof (gap as { label?: unknown }).label === 'string'
+                    ? {
+                        label: sanitizeResearcherSurfaceText(
+                          (gap as { label: string }).label,
+                        ),
+                      }
+                    : {}),
+                  ...(typeof (gap as { detail?: unknown }).detail === 'string'
+                    ? {
+                        detail: sanitizeResearcherSurfaceText(
+                          (gap as { detail: string }).detail,
+                        ),
+                      }
+                    : {}),
+                }
+              : gap,
+          ),
+        }
+      : {}),
+  } as T;
+}
+
+export function sanitizeWorkspaceSurface<
+  T extends {
+    generatedArtifact?: Parameters<typeof sanitizeArtifactSurface>[0] | null;
+    artifactHistory?: ReadonlyArray<Parameters<typeof sanitizeArtifactSurface>[0]>;
+    messages?: ReadonlyArray<{
+      text?: string;
+      pageUpdate?: { summary?: string };
+      artifact?: Parameters<typeof sanitizeArtifactSurface>[0];
+      artifactMarkdown?: string | null;
+    }>;
+  },
+>(workspace: T): T {
+  return {
+    ...workspace,
+    ...(workspace.generatedArtifact
+      ? { generatedArtifact: sanitizeArtifactSurface(workspace.generatedArtifact) }
+      : {}),
+    ...(Array.isArray(workspace.artifactHistory)
+      ? {
+          artifactHistory: workspace.artifactHistory.map((item) =>
+            sanitizeArtifactSurface(item),
+          ),
+        }
+      : {}),
+    ...(Array.isArray(workspace.messages)
+      ? {
+          messages: workspace.messages.map((msg) => ({
+            ...msg,
+            ...(typeof msg.text === 'string'
+              ? { text: sanitizeResearcherSurfaceText(msg.text) }
+              : {}),
+            ...(msg.pageUpdate && typeof msg.pageUpdate.summary === 'string'
+              ? {
+                  pageUpdate: {
+                    ...msg.pageUpdate,
+                    summary: sanitizeResearcherSurfaceText(msg.pageUpdate.summary),
+                  },
+                }
+              : {}),
+            ...(msg.artifact ? { artifact: sanitizeArtifactSurface(msg.artifact) } : {}),
+            ...(typeof msg.artifactMarkdown === 'string'
+              ? { artifactMarkdown: sanitizeResearcherSurfaceText(msg.artifactMarkdown) }
+              : {}),
+          })),
+        }
+      : {}),
+  } as T;
 }
