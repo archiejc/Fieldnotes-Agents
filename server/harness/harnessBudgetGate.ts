@@ -5,27 +5,36 @@ import type { StudioState } from '../../src/domain/apiTypes';
 import { validateExperienceStore } from './experienceStore';
 
 export const CODEX_ALWAYS_ON_CHAR_CAP = 8_000;
+export const CODEX_REPO_TARGET_CHAR_CAP = 6_800;
 export const AGY_ALWAYS_ON_CHAR_CAP = 24_000;
 export const EXPERIENCE_INDEX_CHAR_CAP = 2_000;
+export const ON_DEMAND_TURN_EXPERIENCE_CAP_CHARS = 1_800;
 
 export const SCANNED_EXTENSIONS = new Set([
   '.ts',
   '.tsx',
+  '.js',
+  '.mjs',
+  '.cjs',
   '.md',
   '.json',
   '.py',
 ]);
 
-const SKIP_DIRS = new Set([
+const GLOBAL_SKIP_DIRS = new Set([
   'node_modules',
   '.git',
+  '__pycache__',
+  '.venv',
+]);
+
+const ROOT_ARTIFACT_SKIP_DIRS = new Set([
   'dist',
   '.fieldnotes-data',
   'test-results',
   '.pytest_cache',
   'coverage',
-  '__pycache__',
-  '.venv',
+  '.tsc-tmp',
 ]);
 
 // Construct banned patterns from split fragments so this gate module contains zero literal leaked tokens.
@@ -52,7 +61,7 @@ const BANNED_META_WORD_RE = new RegExp(
 );
 
 const META_FIELD_KEY_RE = new RegExp(
-  `(?:${[
+  `(${[
     ['selection', 'lead'].join('_'),
     'selectionLead',
     ['tie', 'breaker'].join('_'),
@@ -112,6 +121,34 @@ const SECRET_RULES: ReadonlyArray<{
   },
 ];
 
+const DIAGNOSTIC_REDACTION_PATTERNS: ReadonlyArray<RegExp> = [
+  new RegExp(`${['AI', 'za'].join('')}[0-9A-Za-z_-]{16,}`, 'g'),
+  new RegExp(`sk-(?:ant-api03-|proj-|live-|test-|svcacct-)?[A-Za-z0-9_-]{10,}`, 'gi'),
+  new RegExp(`(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{12,}`, 'g'),
+  new RegExp(`${['AK', 'IA'].join('')}[0-9A-Z]{12,}`, 'g'),
+  /Bearer\s+[A-Za-z0-9._-]{8,}/gi,
+  /(?:api[_-]?key|secret|token|password)\s*[:=]\s*["']?[A-Za-z0-9._-]{8,}["']?/gi,
+  /-----BEGIN\s+(?:RSA\s+|EC\s+|OPENSSH\s+|PRIVATE\s+)?KEY-----[\s\S]*?(?:-----END[^\n]+KEY-----|$)/g,
+];
+
+export function redactSensitiveDiagnosticText(text: string): string {
+  if (!text) return text;
+  let redacted = text;
+  for (const pat of DIAGNOSTIC_REDACTION_PATTERNS) {
+    pat.lastIndex = 0;
+    redacted = redacted.replace(pat, '[REDACTED]');
+  }
+  return redacted;
+}
+
+export function extractEffectiveExtension(entryName: string): string {
+  const lower = entryName.toLowerCase();
+  if (lower.startsWith('.') && lower.indexOf('.', 1) === -1) {
+    return lower;
+  }
+  return path.extname(lower);
+}
+
 export interface BudgetFinding {
   category:
     | 'budget'
@@ -124,16 +161,23 @@ export interface BudgetFinding {
     | 'secret_leak';
   file?: string;
   line?: number;
+  column?: number;
   message: string;
 }
 
 export interface HarnessBudgetMetrics {
   codexCap: number;
+  codexTargetCap: number;
   agyCap: number;
+  repoRulesChars: number;
   repoRulesAndIndexChars: number;
   experienceIndexChars: number;
   sidekickSystemPromptChars: number;
+  toolSchemaCatalogChars: number;
+  onDemandExperienceCapChars: number;
+  totalOnDemandExperienceCardsChars: number;
   combinedAgyAlwaysOnChars: number;
+  combinedRuntimeSurfaceChars: number;
   skillMdCount: number;
   scannedFileCount: number;
   scannedUnderscoreFileCount: number;
@@ -165,6 +209,19 @@ const VALID_STAGES = new Set([
   'all',
 ]);
 
+function isEmptyOrNullYamlValue(val: string): boolean {
+  const cleaned = val.trim().replace(/^['"]|['"]$/g, '').toLowerCase();
+  return (
+    !cleaned ||
+    cleaned === 'null' ||
+    cleaned === '~' ||
+    cleaned === '[]' ||
+    cleaned === '{}' ||
+    cleaned === 'none' ||
+    cleaned === 'undefined'
+  );
+}
+
 export function parseSkillFrontmatterFields(markdown: string): {
   hasFrontmatter: boolean;
   name: string;
@@ -195,42 +252,69 @@ export function parseSkillFrontmatterFields(markdown: string): {
   let inTriggersList = false;
 
   for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i] ?? '';
-    const trimmed = line.trim();
+    const rawLine = lines[i] ?? '';
+    const trimmed = rawLine.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
 
     if (inTriggersList) {
-      if (trimmed.startsWith('- ')) {
-        const item = trimmed.slice(2).trim().replace(/^['"]|['"]$/g, '');
-        if (item) triggers.push(item);
-        continue;
-      }
-      if (/^[A-Za-z0-9_-]+\s*:/.test(trimmed)) {
+      // Unindented key starts a new frontmatter field and terminates triggers list
+      if (/^[A-Za-z0-9_-]+\s*:/.test(rawLine) && !/^\s/.test(rawLine)) {
         inTriggersList = false;
-      } else {
+      } else if (/^\s*-\s*(.*)$/.test(rawLine)) {
+        const rawItem = rawLine.replace(/^\s*-\s*/, '').replace(/\s+#.*$/, '').trim();
+        const item = rawItem.replace(/^['"]|['"]$/g, '').trim();
+        if (item && !isEmptyOrNullYamlValue(item)) {
+          triggers.push(item);
+        }
         continue;
+      } else {
+        // Non-list line inside indented block ends list cleanly unless continuation
+        if (!/^\s+/.test(rawLine)) {
+          inTriggersList = false;
+        } else {
+          continue;
+        }
       }
     }
 
     const kv = trimmed.match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
     if (!kv) continue;
     const key = kv[1] ?? '';
-    const val = (kv[2] ?? '').trim().replace(/^['"]|['"]$/g, '');
+    // Strip trailing inline YAML comment outside quotes before checking value
+    const valRaw = (kv[2] ?? '').trim();
+    const valUncommented =
+      valRaw.startsWith('"') || valRaw.startsWith("'") || valRaw.startsWith('[')
+        ? valRaw
+        : valRaw.replace(/\s+#.*$/, '').trim();
+    const val = valUncommented.replace(/^['"]|['"]$/g, '').trim();
 
-    if (key === 'name') name = val;
-    else if (key === 'description') description = val;
-    else if (key === 'stage') stage = val;
-    else if (key === 'triggers') {
-      if (val.startsWith('[') && val.endsWith(']')) {
-        const inner = val.slice(1, -1);
-        for (const part of inner.split(',')) {
-          const cleaned = part.trim().replace(/^['"]|['"]$/g, '');
-          if (cleaned) triggers.push(cleaned);
+    if (key === 'name') {
+      name = isEmptyOrNullYamlValue(valUncommented) ? '' : val;
+    } else if (key === 'description') {
+      description = isEmptyOrNullYamlValue(valUncommented) ? '' : val;
+    } else if (key === 'stage') {
+      stage = isEmptyOrNullYamlValue(valUncommented) ? '' : val;
+    } else if (key === 'triggers') {
+      if (valUncommented.startsWith('[') && valUncommented.endsWith(']')) {
+        const inner = valUncommented.slice(1, -1).trim();
+        if (inner) {
+          for (const part of inner.split(',')) {
+            const cleaned = part.trim().replace(/^['"]|['"]$/g, '').trim();
+            if (cleaned && !isEmptyOrNullYamlValue(cleaned)) {
+              triggers.push(cleaned);
+            }
+          }
         }
-      } else if (val) {
-        triggers.push(val);
-      } else {
+      } else if (
+        valUncommented === '|' ||
+        valUncommented === '|-' ||
+        valUncommented === '>' ||
+        valUncommented === '>-' ||
+        valUncommented === ''
+      ) {
         inTriggersList = true;
+      } else if (!isEmptyOrNullYamlValue(valUncommented)) {
+        triggers.push(val);
       }
     }
   }
@@ -245,16 +329,29 @@ export function parseSkillFrontmatterFields(markdown: string): {
   };
 }
 
-function walkRepoFiles(dirPath: string, results: string[]): void {
+function walkRepoFiles(dirPath: string, results: string[], repoRoot: string): void {
   if (!fs.existsSync(dirPath)) return;
-  const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  const resolvedDir = path.resolve(dirPath);
+  const isAtRepoRoot = resolvedDir === repoRoot;
+  const isAtAgentsRoot = resolvedDir === path.join(repoRoot, '.agents');
+  const entries = fs.readdirSync(resolvedDir, { withFileTypes: true });
   for (const entry of entries) {
-    if (SKIP_DIRS.has(entry.name)) continue;
-    const fullPath = path.join(dirPath, entry.name);
+    if (GLOBAL_SKIP_DIRS.has(entry.name)) continue;
+    if (isAtRepoRoot && ROOT_ARTIFACT_SKIP_DIRS.has(entry.name)) continue;
+    if (
+      isAtAgentsRoot &&
+      entry.isDirectory() &&
+      /^(?:m\d+_suite_\d+_[0-9a-f]+|fieldnotes-foundation-[a-z0-9_-]+|seed-case04-[a-z0-9_-]+)$/i.test(
+        entry.name,
+      )
+    ) {
+      continue;
+    }
+    const fullPath = path.join(resolvedDir, entry.name);
     if (entry.isDirectory()) {
-      walkRepoFiles(fullPath, results);
+      walkRepoFiles(fullPath, results, repoRoot);
     } else if (entry.isFile()) {
-      const ext = path.extname(entry.name).toLowerCase();
+      const ext = extractEffectiveExtension(entry.name);
       if (SCANNED_EXTENSIONS.has(ext)) {
         results.push(fullPath);
       }
@@ -311,18 +408,89 @@ function createBudgetCheckWorkspaceFixture(): StudioState {
   } as unknown as StudioState;
 }
 
-async function measureLiveSidekickPromptChars(): Promise<number> {
-  const [{ buildAgentSystemPrompt }, { defaultSkillRegistry }] = await Promise.all([
-    import('../orchestrator/agentHarness'),
-    import('../skills/registry'),
-  ]);
+async function measureLiveSidekickAndToolSurfaceChars(): Promise<{
+  sidekickSystemPromptChars: number;
+  toolSchemaCatalogChars: number;
+}> {
+  const [{ buildAgentSystemPrompt }, { defaultSkillRegistry }, { FIELDNOTES_AGENT_TOOLS }] =
+    await Promise.all([
+      import('../orchestrator/agentHarness'),
+      import('../skills/registry'),
+      import('../agent/skillTools'),
+    ]);
   const prompt = buildAgentSystemPrompt(
     defaultSkillRegistry,
     createBudgetCheckWorkspaceFixture(),
     'studio',
     null,
   );
-  return prompt.length;
+  const toolCatalog = JSON.stringify(
+    FIELDNOTES_AGENT_TOOLS.map((t) => ({
+      name: t.name,
+      description: t.description,
+      schema: t.jsonSchema,
+    })),
+  );
+  return {
+    sidekickSystemPromptChars: prompt.length,
+    toolSchemaCatalogChars: toolCatalog.length,
+  };
+}
+
+function collectMetaFieldBlock(lines: string[], startIndex: number): string {
+  const startLine = lines[startIndex] ?? '';
+  const startIndentMatch = startLine.match(/^(\s*)/);
+  const baseIndent = startIndentMatch?.[1]?.length ?? 0;
+  const collected: string[] = [startLine];
+
+  const isMultilineHeader =
+    /[:=]\s*(?:['"`|>{[]|\[|\(|\\$|$)/.test(startLine.trimEnd()) ||
+    /[{[(]\s*$/.test(startLine.trimEnd());
+  if (!isMultilineHeader) {
+    return startLine;
+  }
+
+  let braceDepth =
+    (startLine.match(/[{[(]/g)?.length ?? 0) - (startLine.match(/[}\])]/g)?.length ?? 0);
+  const backtickOdd = (raw: string) => ((raw.match(/`/g)?.length ?? 0) % 2) === 1;
+  let inBacktick = backtickOdd(startLine);
+
+  for (let j = startIndex + 1; j < lines.length; j += 1) {
+    const nextLine = lines[j] ?? '';
+    const trimmed = nextLine.trim();
+
+    if (!inBacktick && braceDepth <= 0) {
+      if (trimmed === '' && j > startIndex + 1) {
+        break;
+      }
+      const nextIndent = nextLine.match(/^(\s*)/)?.[1]?.length ?? 0;
+      const startsNewSiblingKey =
+        trimmed !== '' &&
+        nextIndent <= baseIndent &&
+        /^[A-Za-z0-9_"'[\]]+\s*[:=]/.test(trimmed) &&
+        !trimmed.startsWith('+') &&
+        !trimmed.startsWith(',');
+      if (startsNewSiblingKey) {
+        break;
+      }
+    }
+
+    collected.push(nextLine);
+    if (backtickOdd(nextLine)) {
+      inBacktick = !inBacktick;
+    }
+    braceDepth +=
+      (nextLine.match(/[{[(]/g)?.length ?? 0) - (nextLine.match(/[}\])]/g)?.length ?? 0);
+
+    if (!inBacktick && braceDepth <= 0 && (trimmed.endsWith('`') || trimmed.endsWith("',") || trimmed.endsWith('",') || trimmed.endsWith('];') || trimmed.endsWith('};'))) {
+      // One trailing closing check is enough to stop multiline literal cleanly
+      if (trimmed === '};' || trimmed === '];' || trimmed === '}' || trimmed === ']') {
+        break;
+      }
+    }
+  }
+
+  return collected.join('\n');
 }
 
 function checkMetaFieldsInContent(
@@ -333,36 +501,22 @@ function checkMetaFieldsInContent(
   const lines = content.split(/\r?\n/);
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i] ?? '';
-    if (!META_FIELD_KEY_RE.test(line)) continue;
-    // Collect this line plus up to 8 continuation lines inside the same literal/object/block
-    const block = lines.slice(i, Math.min(lines.length, i + 9)).join('\n');
-    const blockPreview = lines
-      .slice(i, Math.min(lines.length, i + 4))
-      .join(' ')
-      .trim();
-    const match = blockPreview.match(BANNED_META_WORD_RE);
+    const fieldKeyMatch = META_FIELD_KEY_RE.exec(line);
+    if (!fieldKeyMatch) continue;
+    const matchedKey = fieldKeyMatch[1] ?? 'meta_field';
+    const col = (fieldKeyMatch.index ?? 0) + 1;
+    const block = collectMetaFieldBlock(lines, i);
+    const match = block.match(BANNED_META_WORD_RE);
     if (match && match.length > 0) {
+      const terms = Array.from(new Set(match.map((m) => m.toLowerCase()))).join(', ');
+      // Never include raw line snippets in diagnostic messages so neighboring secrets can never leak to stderr.
       findings.push({
         category: 'banned_meta_word',
         file: relPosix,
         line: i + 1,
-        message: `Banned meta-prompt term (${Array.from(new Set(match)).join(', ')}) found inside meta/selection field (${block.slice(0, 80).replace(/\s+/g, ' ')})`,
+        column: col,
+        message: `Banned meta-prompt term (${terms}) detected in field "${matchedKey}" ([REDACTED])`,
       });
-    } else {
-      const multilineMatch = block.match(BANNED_META_WORD_RE);
-      // Only flag continuation lines if the block starts a string literal or YAML scalar right after the key
-      if (
-        multilineMatch &&
-        multilineMatch.length > 0 &&
-        /[:=]\s*(?:['"`|>{[]|$)/.test(line)
-      ) {
-        findings.push({
-          category: 'banned_meta_word',
-          file: relPosix,
-          line: i + 1,
-          message: `Banned meta-prompt term (${Array.from(new Set(multilineMatch)).join(', ')}) found inside multi-line meta/selection field`,
-        });
-      }
     }
   }
 }
@@ -378,8 +532,8 @@ export async function runHarnessBudgetGate(
   const agyCap = options.agyCap ?? AGY_ALWAYS_ON_CHAR_CAP;
   const findings: BudgetFinding[] = [];
 
-  // 1. Always-on character budgets
-  let repoRulesAndIndexChars = 0;
+  // 1. Measure separated surface character budgets
+  let repoRulesChars = 0;
   let experienceIndexChars = 0;
 
   const rulesDir = path.join(repoRoot, '.agents', 'rules');
@@ -388,7 +542,7 @@ export async function runHarnessBudgetGate(
       if (!file.endsWith('.md')) continue;
       const fullPath = path.join(rulesDir, file);
       if (fs.statSync(fullPath).isFile()) {
-        repoRulesAndIndexChars += fs.readFileSync(fullPath, 'utf8').length;
+        repoRulesChars += fs.readFileSync(fullPath, 'utf8').length;
       }
     }
   }
@@ -396,14 +550,13 @@ export async function runHarnessBudgetGate(
   for (const rootAlwaysOn of ['AGENTS.md', 'CLAUDE.md']) {
     const p = path.join(repoRoot, rootAlwaysOn);
     if (fs.existsSync(p) && fs.statSync(p).isFile()) {
-      repoRulesAndIndexChars += fs.readFileSync(p, 'utf8').length;
+      repoRulesChars += fs.readFileSync(p, 'utf8').length;
     }
   }
 
   const indexPath = path.join(repoRoot, '.agents', 'experiences', 'INDEX.md');
   if (fs.existsSync(indexPath) && fs.statSync(indexPath).isFile()) {
     experienceIndexChars = fs.readFileSync(indexPath, 'utf8').length;
-    repoRulesAndIndexChars += experienceIndexChars;
     if (experienceIndexChars > EXPERIENCE_INDEX_CHAR_CAP) {
       findings.push({
         category: 'budget',
@@ -413,13 +566,22 @@ export async function runHarnessBudgetGate(
     }
   }
 
+  const repoRulesAndIndexChars = repoRulesChars + experienceIndexChars;
+
+  const liveSidekick = await measureLiveSidekickAndToolSurfaceChars();
   const sidekickSystemPromptChars =
     typeof options.sidekickPromptCharsOverride === 'number'
       ? options.sidekickPromptCharsOverride
-      : await measureLiveSidekickPromptChars();
+      : liveSidekick.sidekickSystemPromptChars;
+  const toolSchemaCatalogChars = liveSidekick.toolSchemaCatalogChars;
 
   const combinedAgyAlwaysOnChars =
     repoRulesAndIndexChars + sidekickSystemPromptChars;
+  const combinedRuntimeSurfaceChars =
+    repoRulesAndIndexChars +
+    sidekickSystemPromptChars +
+    toolSchemaCatalogChars +
+    ON_DEMAND_TURN_EXPERIENCE_CAP_CHARS;
 
   if (repoRulesAndIndexChars > codexCap) {
     findings.push({
@@ -445,23 +607,28 @@ export async function runHarnessBudgetGate(
   // 2. Experience Store integrity + fingerprint validation
   const experiencesDir = path.join(repoRoot, '.agents', 'experiences');
   let experienceFingerprint: string | null = null;
+  let totalOnDemandExperienceCardsChars = 0;
   if (fs.existsSync(experiencesDir) || options.requireExperienceStore) {
     const storeResult = validateExperienceStore(experiencesDir);
     experienceFingerprint = storeResult.fingerprint;
+    totalOnDemandExperienceCardsChars = storeResult.summary.domains.reduce(
+      (sum, d) => sum + d.cardChars,
+      0,
+    );
     if (!storeResult.ok) {
       for (const err of storeResult.errors) {
         findings.push({
           category: 'experience_store',
           file: '.agents/experiences',
-          message: err,
+          message: redactSensitiveDiagnosticText(err),
         });
       }
     }
   }
 
-  // 3. Walk all matching files (including dot-folders & `_`-prefixed files!)
+  // 3. Walk all matching files (including dot-folders, dotfiles, `_`-prefixed files, and nested `coverage/` dirs)
   const allFiles: string[] = [];
-  walkRepoFiles(repoRoot, allFiles);
+  walkRepoFiles(repoRoot, allFiles, repoRoot);
   allFiles.sort();
 
   let skillMdCount = 0;
@@ -525,7 +692,7 @@ export async function runHarnessBudgetGate(
       }
     }
 
-    // 3b. GRADER_VERDICT_MARKERS across ALL scanned extensions (incl. `.ts` & `_*`)
+    // 3b. GRADER_VERDICT_MARKERS across ALL scanned extensions (incl. `.ts`, `.js`, & `_*`)
     for (const marker of GRADER_VERDICT_MARKERS) {
       const idx = content.indexOf(marker.needle);
       if (idx !== -1) {
@@ -573,7 +740,6 @@ export async function runHarnessBudgetGate(
     }
 
     // 3e. Banned meta-prompt vocabulary
-    //     1) Every meta-prompt surface file (SKILL.md, rules, experiences, harness prompts)
     if (isMetaPromptSurfaceFile(relPosix)) {
       BANNED_META_WORD_RE.lastIndex = 0;
       const m = BANNED_META_WORD_RE.exec(content);
@@ -586,7 +752,6 @@ export async function runHarnessBudgetGate(
         });
       }
     }
-    //     2) Every selection/meta field across ALL `.ts/.tsx/.md/.json/.py` (incl. `_*.py`, `_*.ts`)
     checkMetaFieldsInContent(content, relPosix, findings);
 
     // 3f. Live secret signatures (exempting only baseline `firebase-applet-config.json`)
@@ -599,26 +764,37 @@ export async function runHarnessBudgetGate(
           category: 'secret_leak',
           file: relPosix,
           line: computeLineNumber(content, m.index),
-          message: `Potential ${secretRule.label} signature detected`,
+          message: `Potential ${secretRule.label} signature detected ([REDACTED])`,
         });
       }
     }
   }
 
+  const sanitizedFindings = findings.map((f) => ({
+    ...f,
+    message: redactSensitiveDiagnosticText(f.message),
+  }));
+
   return {
-    ok: findings.length === 0,
+    ok: sanitizedFindings.length === 0,
     metrics: {
       codexCap,
+      codexTargetCap: CODEX_REPO_TARGET_CHAR_CAP,
       agyCap,
+      repoRulesChars,
       repoRulesAndIndexChars,
       experienceIndexChars,
       sidekickSystemPromptChars,
+      toolSchemaCatalogChars,
+      onDemandExperienceCapChars: ON_DEMAND_TURN_EXPERIENCE_CAP_CHARS,
+      totalOnDemandExperienceCardsChars,
       combinedAgyAlwaysOnChars,
+      combinedRuntimeSurfaceChars,
       skillMdCount,
       scannedFileCount: allFiles.length,
       scannedUnderscoreFileCount,
       experienceFingerprint,
     },
-    findings,
+    findings: sanitizedFindings,
   };
 }

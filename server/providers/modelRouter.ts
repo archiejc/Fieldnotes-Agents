@@ -137,6 +137,7 @@ export interface AgentTurnDispatchInput {
   mcpServer?: CodexAgentMcpServerConfig;
   maxSteps?: number;
   signal?: AbortSignal;
+  hasExternalSideEffects?: () => boolean;
   onToolCall: (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
   onTextDelta?: (delta: string) => void;
   onExternalToolUpdate?: (info: { toolName: string; status: string; title?: string }) => void;
@@ -1573,6 +1574,7 @@ export class ModelRouter implements ManageableModelRouter {
         modelId: target.modelId,
         mcpServers: input.mcpServer ? [input.mcpServer] : [],
         signal: input.signal,
+        hasExternalSideEffects: input.hasExternalSideEffects,
         onTextDelta: input.onTextDelta,
       });
       return {

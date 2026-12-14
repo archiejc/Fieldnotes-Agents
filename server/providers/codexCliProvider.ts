@@ -326,8 +326,37 @@ export interface CodexAgentTurnInput {
   cwd?: string;
   mcpServers?: CodexAgentMcpServerConfig[];
   signal?: AbortSignal;
+  hasExternalSideEffects?: () => boolean;
   onTextDelta?: (delta: string) => void;
   onItemCompleted?: (text: string) => void;
+}
+
+export function isControlledLocalFieldnotesMcpOnly(
+  mcpServers?: CodexAgentMcpServerConfig[],
+): boolean {
+  if (!Array.isArray(mcpServers) || mcpServers.length === 0) {
+    return false;
+  }
+  return mcpServers.every((srv) => {
+    if (!srv || srv.name !== 'fieldnotes') {
+      return false;
+    }
+    const token = srv.env?.FIELDNOTES_MCP_TOKEN?.trim() ?? '';
+    const rawUrl = srv.env?.FIELDNOTES_MCP_URL?.trim() ?? '';
+    if (!token || !rawUrl) {
+      return false;
+    }
+    try {
+      const parsed = new URL(rawUrl);
+      return (
+        parsed.protocol === 'http:' &&
+        parsed.hostname === '127.0.0.1' &&
+        parsed.pathname === '/mcp'
+      );
+    } catch {
+      return false;
+    }
+  });
 }
 
 export interface CodexAgentTurnResult {
@@ -453,30 +482,45 @@ export class CodexCliProviderAdapter {
   async runAgentTurn(input: CodexAgentTurnInput): Promise<CodexAgentTurnResult> {
     let activeModel = this.normalizeRequestedModel(input.modelId);
     let activeReasoningEffort = this.resolveReasoningEffort('agent');
-    let includeNonInteractiveMcpOverrides = Boolean(
-      input.mcpServers && Object.keys(input.mcpServers).length > 0,
-    );
+    const controlledLocalFieldnotes = isControlledLocalFieldnotesMcpOnly(input.mcpServers);
+    let includeDisableApps = controlledLocalFieldnotes;
+    let includeApprovalNever = controlledLocalFieldnotes;
     while (true) {
       try {
         return await this.runAgentTurnOnce(
           input,
           activeModel,
           activeReasoningEffort,
-          includeNonInteractiveMcpOverrides,
+          { includeDisableApps, includeApprovalNever },
         );
       } catch (err) {
         if (input.signal?.aborted || (err as { name?: string } | null)?.name === 'AbortError') {
           throw err;
         }
+        const alreadyExecuted =
+          Boolean((err as { enteredExecutionPhase?: boolean } | null)?.enteredExecutionPhase) ||
+          Boolean(input.hasExternalSideEffects?.());
+        if (alreadyExecuted) {
+          throw err;
+        }
         const msg = err instanceof Error ? err.message : String(err);
-        if (
-          includeNonInteractiveMcpOverrides &&
-          /(?:features\.apps|approval_policy|unknown\s+field|unrecognized\s+option|unknown\s+key)/i.test(
+        const isConfigParseFailure =
+          /(?:unknown\s+(?:config\s+)?(?:field|key)|unrecognized\s+(?:option|argument|key)|invalid\s+(?:config|configuration|toml|value)|failed\s+to\s+parse|unsupported\s+(?:config|option|flag))/i.test(
             msg,
-          )
-        ) {
-          includeNonInteractiveMcpOverrides = false;
-          continue;
+          ) || /\b(?:features\.apps|approval_policy)\b/i.test(msg);
+        if (isConfigParseFailure) {
+          let degraded = false;
+          if (/\bfeatures\.apps\b/i.test(msg) && includeDisableApps) {
+            includeDisableApps = false;
+            degraded = true;
+          }
+          if (/\bapproval_policy\b/i.test(msg) && includeApprovalNever) {
+            includeApprovalNever = false;
+            degraded = true;
+          }
+          if (degraded) {
+            continue;
+          }
         }
         if (activeReasoningEffort && this.isUnsupportedReasoningEffortError(msg)) {
           activeReasoningEffort = '';
@@ -495,7 +539,10 @@ export class CodexCliProviderAdapter {
     input: CodexAgentTurnInput,
     cleanModel: string,
     reasoningEffort = '',
-    includeNonInteractiveMcpOverrides = false,
+    nonInteractiveOverrides: { includeDisableApps: boolean; includeApprovalNever: boolean } = {
+      includeDisableApps: false,
+      includeApprovalNever: false,
+    },
   ): Promise<CodexAgentTurnResult> {
     if (input.signal?.aborted) {
       throw makeAbortError('Codex CLI agent turn aborted.');
@@ -515,9 +562,13 @@ export class CodexCliProviderAdapter {
 
     const effectiveCwd = input.cwd || turnDir;
     const mcpConfigArgs = buildCodexMcpConfigArgs(input.mcpServers);
-    const nonInteractiveMcpArgs = includeNonInteractiveMcpOverrides
-      ? ['-c', 'features.apps=false', '-c', 'approval_policy="never"']
-      : [];
+    const nonInteractiveMcpArgs: string[] = [];
+    if (nonInteractiveOverrides.includeDisableApps) {
+      nonInteractiveMcpArgs.push('-c', 'features.apps=false');
+    }
+    if (nonInteractiveOverrides.includeApprovalNever) {
+      nonInteractiveMcpArgs.push('-c', 'approval_policy="never"');
+    }
     const args: string[] = [
       'exec',
       '--skip-git-repo-check',
@@ -545,6 +596,7 @@ export class CodexCliProviderAdapter {
       let lastAgentMessage = '';
       let turnFailureMessage = '';
       let usedJsonEvents = false;
+      let enteredExecutionPhase = false;
 
       await new Promise<void>((resolve, reject) => {
         const execChildEnv = buildSafeChildEnv(turnDir, this.options.env);
@@ -639,6 +691,13 @@ export class CodexCliProviderAdapter {
               };
               usedJsonEvents = true;
               if (
+                evt.type === 'turn.completed' ||
+                (typeof evt.type === 'string' && evt.type.startsWith('item.')) ||
+                Boolean(evt.delta)
+              ) {
+                enteredExecutionPhase = true;
+              }
+              if (
                 evt.type === 'item.completed' &&
                 evt.item?.type === 'agent_message' &&
                 typeof evt.item.text === 'string'
@@ -678,7 +737,12 @@ export class CodexCliProviderAdapter {
           }
           if (!settled) {
             settled = true;
-            reject(new Error(`Failed to launch Codex CLI (${codexBin}): ${err.message}`));
+            reject(
+              Object.assign(
+                new Error(`Failed to launch Codex CLI (${codexBin}): ${err.message}`),
+                { enteredExecutionPhase },
+              ),
+            );
           }
         });
 
@@ -699,15 +763,30 @@ export class CodexCliProviderAdapter {
               stdoutAccum,
               turnFailureMessage,
             );
-            reject(new Error(`Codex CLI exited with code ${code}: ${detail}`));
+            reject(
+              Object.assign(
+                new Error(`Codex CLI exited with code ${code}: ${detail}`),
+                { enteredExecutionPhase },
+              ),
+            );
             return;
           }
           if (turnFailureMessage && !lastAgentMessage.trim()) {
-            reject(new Error(`Codex CLI turn failed: ${turnFailureMessage}`));
+            reject(
+              Object.assign(
+                new Error(`Codex CLI turn failed: ${turnFailureMessage}`),
+                { enteredExecutionPhase },
+              ),
+            );
             return;
           }
           if (stdinError) {
-            reject(new Error(`Failed to send prompt to Codex CLI: ${stdinError.message}`));
+            reject(
+              Object.assign(
+                new Error(`Failed to send prompt to Codex CLI: ${stdinError.message}`),
+                { enteredExecutionPhase },
+              ),
+            );
             return;
           }
           resolve();

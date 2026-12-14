@@ -31,6 +31,11 @@ import {
   selectBestSafeCandidate,
   type SynthesisCandidateInput,
 } from '../../harness/referenceFreeGuard';
+import { sanitizeResearcherSurfaceText } from '../../harness/surfaceSanitizer';
+import {
+  hasNegatedDirective,
+  isReportExplanationOrReadOnlyInquiry,
+} from '../../orchestrator/stageIntentDetectors';
 import {
   buildSourceCoverageManifest,
   orderGraphItemsBalancedAcrossSources,
@@ -206,7 +211,9 @@ export function resolveTargetSectionIndices(params: {
   }
 
   const prompt = (params.prompt ?? '').trim();
-  if (!prompt) return [];
+  if (!prompt || hasNegatedDirective(prompt) || isReportExplanationOrReadOnlyInquiry(prompt)) {
+    return [];
+  }
 
   // Chinese ordinal pattern e.g. "把第 2 节改得更聚焦硬件根因", "重写第一部分"
   const cjkMatch = prompt.match(/第\s*([1-9]\d*|[一二两三四五六七八九十]+)\s*(?:节|部分|章|段|条)/);
@@ -791,7 +798,10 @@ export async function runGroundedSynthesizer(
       taskKind: 'synthesis',
       hypothesisPriorsBlock: experienceCtx.injectedPromptBlock || null,
     });
-    const validSliceIds = new Set(
+    const focusedSliceIds = new Set(
+      focusedSlices.map((sl) => sl.id.trim()).filter(Boolean),
+    );
+    const allWorkspaceSliceIds = new Set(
       hydrated.slices.map((sl) => sl.id.trim()).filter(Boolean),
     );
 
@@ -811,7 +821,6 @@ export async function runGroundedSynthesizer(
             citedNodeIds: sec.citedNodeIds,
             citedEdgeIds: sec.citedEdgeIds,
           })),
-          markdownContent: baselineArtifactRow.markdownContent,
         }
       : null;
 
@@ -819,11 +828,16 @@ export async function runGroundedSynthesizer(
       candidate: SynthesisCandidateInput;
       draftTitle: string;
       sections: ArtifactSection[];
+      validation: ReturnType<typeof validateAndStripCitations>;
       evidenceGaps: LlmEvidenceGap[] | null;
       replyText: string;
       providerId: string | null;
       modelId: string | null;
+      rawSafe: boolean;
     }
+
+    const sameStringList = (a: ReadonlyArray<string> = [], b: ReadonlyArray<string> = []) =>
+      a.length === b.length && a.every((v, idx) => v === b[idx]);
 
     const attempts: GeneratedSynthAttempt[] = [];
     let repairDirective = '';
@@ -835,6 +849,8 @@ export async function runGroundedSynthesizer(
       let attemptReply = '';
       let attemptProviderId: string | null = rawProviderId;
       let attemptModelId: string | null = usedModelId;
+      let rawSafe = true;
+      const rawFailureDetails: string[] = [];
 
       if (isInlineSectionRewrite && parentRow) {
         ctx.emitStep?.(
@@ -877,69 +893,124 @@ export async function runGroundedSynthesizer(
 
         attemptProviderId = llmRewrite.providerId;
         attemptModelId = llmRewrite.modelId;
-        attemptTitle = llmRewrite.data.updatedTitle?.trim() || parentRow.title;
+        const resolvedTitle = llmRewrite.data.updatedTitle?.trim() || parentRow.title;
+        attemptTitle = resolvedTitle;
         attemptGaps = llmRewrite.data.evidenceGaps;
         attemptReply = llmRewrite.data.replyText;
 
-        const rewriteMap = new Map<number, ArtifactSection>();
+        const rawRewriteMap = new Map<number, ArtifactSection>();
         for (const item of llmRewrite.data.rewrittenSections) {
           if (targetSectionIndices.includes(item.sectionIndex)) {
-            rewriteMap.set(
-              item.sectionIndex,
-              ensureEpistemicProseFraming(
-                {
-                  heading: item.heading.trim() || parentSections[item.sectionIndex]!.heading,
-                  takeaway: item.takeaway.trim(),
-                  body: item.body.trim(),
-                  citedNodeIds: item.citedNodeIds,
-                  citedEdgeIds: item.citedEdgeIds,
-                },
-                edgeNatureById,
-              ),
-            );
+            rawRewriteMap.set(item.sectionIndex, {
+              heading: item.heading.trim() || parentSections[item.sectionIndex]!.heading,
+              takeaway: item.takeaway.trim(),
+              body: item.body.trim(),
+              citedNodeIds: item.citedNodeIds,
+              citedEdgeIds: item.citedEdgeIds,
+            });
           }
         }
 
         if (
-          rewriteMap.size === 0 &&
+          rawRewriteMap.size === 0 &&
           targetSectionIndices.length === 1 &&
           llmRewrite.data.rewrittenSections.length >= 1
         ) {
           const targetIdx = targetSectionIndices[0]!;
           const firstRewritten = llmRewrite.data.rewrittenSections[0]!;
-          rewriteMap.set(
-            targetIdx,
-            ensureEpistemicProseFraming(
-              {
-                heading: firstRewritten.heading.trim() || parentSections[targetIdx]!.heading,
-                takeaway: firstRewritten.takeaway.trim(),
-                body: firstRewritten.body.trim(),
-                citedNodeIds: firstRewritten.citedNodeIds,
-                citedEdgeIds: firstRewritten.citedEdgeIds,
-              },
-              edgeNatureById,
-            ),
+          if (firstRewritten.body.trim().length > 0) {
+            rawRewriteMap.set(targetIdx, {
+              heading: firstRewritten.heading.trim() || parentSections[targetIdx]!.heading,
+              takeaway: firstRewritten.takeaway.trim(),
+              body: firstRewritten.body.trim(),
+              citedNodeIds: firstRewritten.citedNodeIds,
+              citedEdgeIds: firstRewritten.citedEdgeIds,
+            });
+          }
+        }
+
+        // Validate raw LLM output BEFORE framing and BEFORE inheriting parentSections
+        if (
+          rawRewriteMap.size === 0 ||
+          targetSectionIndices.some((idx) => !rawRewriteMap.has(idx))
+        ) {
+          rawSafe = false;
+          rawFailureDetails.push(
+            'Section rewrite returned empty or omitted the requested target section.',
           );
         }
 
-        attemptSections = parentSections.map((origSec, idx) => {
-          const updated = rewriteMap.get(idx);
-          if (updated) {
-            return updated;
+        const rawTargetSections = targetSectionIndices
+          .map((idx) => rawRewriteMap.get(idx))
+          .filter((s): s is ArtifactSection => Boolean(s));
+
+        if (rawTargetSections.length > 0) {
+          const rawCheck = inspectSynthesisCandidate(
+            {
+              id: `raw-rewrite-${attemptNo}`,
+              title: resolvedTitle,
+              sections: rawTargetSections,
+            },
+            {
+              validSliceIds: focusedSliceIds,
+              orderedSlices: hydrated.slices,
+            },
+          );
+          if (rawCheck.verdict !== 'SAFE') {
+            rawSafe = false;
+            rawFailureDetails.push(...rawCheck.details);
           }
-          return {
-            heading: origSec.heading,
-            takeaway: origSec.takeaway,
-            body: origSec.body,
-            citedEdgeIds: [...origSec.citedEdgeIds],
-            citedNodeIds: [...origSec.citedNodeIds],
-          };
-        });
+        }
+
+        if (rawSafe) {
+          const titleChanged = resolvedTitle !== parentRow.title;
+          const anySubstantiveChange =
+            titleChanged ||
+            targetSectionIndices.some((idx) => {
+              const prev = parentSections[idx];
+              const next = rawRewriteMap.get(idx);
+              if (!next || next.body.trim().length === 0) return false;
+              if (!prev) return true;
+              return (
+                prev.heading.trim() !== next.heading.trim() ||
+                prev.takeaway.trim() !== next.takeaway.trim() ||
+                prev.body.trim() !== next.body.trim() ||
+                !sameStringList(prev.citedNodeIds, next.citedNodeIds) ||
+                !sameStringList(prev.citedEdgeIds, next.citedEdgeIds)
+              );
+            });
+          if (!anySubstantiveChange) {
+            rawSafe = false;
+            rawFailureDetails.push(
+              'Section rewrite produced no substantive changes compared to the existing section.',
+            );
+          }
+        }
+
+        if (rawSafe) {
+          const framedRewriteMap = new Map<number, ArtifactSection>();
+          for (const [idx, rawSec] of rawRewriteMap.entries()) {
+            framedRewriteMap.set(idx, ensureEpistemicProseFraming(rawSec, edgeNatureById));
+          }
+          attemptSections = parentSections.map((origSec, idx) => {
+            const updated = framedRewriteMap.get(idx);
+            if (updated) {
+              return updated;
+            }
+            return {
+              heading: origSec.heading,
+              takeaway: origSec.takeaway,
+              body: origSec.body,
+              citedEdgeIds: [...origSec.citedEdgeIds],
+              citedNodeIds: [...origSec.citedNodeIds],
+            };
+          });
+        }
       } else {
         ctx.emitStep?.(
           attemptNo === 1
             ? `Synthesizing grounded "${resolvedKind}" deliverable…`
-            : `Retrying grounded "${resolvedKind}" draft (${attemptNo}/${MAX_STAGE_ATTEMPTS}) after safety checks…`,
+            : `Retrying grounded "${resolvedKind}" draft (${attemptNo}/${MAX_STAGE_ATTEMPTS}) after integrity checks…`,
         );
 
         const fullPrompt = [
@@ -977,60 +1048,117 @@ export async function runGroundedSynthesizer(
         attemptGaps = llmSynth.data.evidenceGaps;
         attemptReply = llmSynth.data.replyText;
 
-        attemptSections = llmSynth.data.sections.map((sec) =>
-          ensureEpistemicProseFraming(
-            {
-              heading: sec.heading.trim(),
-              takeaway: sec.takeaway.trim(),
-              body: sec.body.trim(),
-              citedNodeIds: sec.citedNodeIds,
-              citedEdgeIds: sec.citedEdgeIds,
-            },
-            edgeNatureById,
-          ),
-        );
-      }
-
-      const candidateObj: SynthesisCandidateInput = {
-        id: `attempt-${attemptNo}`,
-        title: attemptTitle,
-        sections: attemptSections.map((sec) => ({
-          heading: sec.heading,
-          takeaway: sec.takeaway,
-          body: sec.body,
+        const rawSynthSections: ArtifactSection[] = llmSynth.data.sections.map((sec) => ({
+          heading: sec.heading.trim(),
+          takeaway: sec.takeaway.trim(),
+          body: sec.body.trim(),
           citedNodeIds: sec.citedNodeIds,
           citedEdgeIds: sec.citedEdgeIds,
-        })),
-        attemptNo,
-      };
+        }));
+
+        // Inspect RAW sections BEFORE framing adds explanatory caveats
+        const rawFullCheck = inspectSynthesisCandidate(
+          {
+            id: `raw-full-${attemptNo}`,
+            title: attemptTitle,
+            sections: rawSynthSections,
+          },
+          {
+            validSliceIds: focusedSliceIds,
+            orderedSlices: hydrated.slices,
+          },
+        );
+        if (rawFullCheck.verdict !== 'SAFE') {
+          rawSafe = false;
+          rawFailureDetails.push(...rawFullCheck.details);
+        } else {
+          attemptSections = rawSynthSections.map((sec) =>
+            ensureEpistemicProseFraming(sec, edgeNatureById),
+          );
+        }
+      }
+
+      // Deterministic citation validation BEFORE candidate comparison so unverified IDs never inflate evidence counts
+      const attemptValidation = validateAndStripCitations(attemptSections, activeGraph, {
+        extraExcludedNodeIds,
+        extraExcludedEdgeIds,
+      });
+
+      const candidateObj: SynthesisCandidateInput = rawSafe
+        ? {
+            id: `attempt-${attemptNo}`,
+            title: attemptTitle,
+            sections: attemptValidation.sections.map((sec) => ({
+              heading: sec.heading,
+              takeaway: sec.takeaway,
+              body: sec.body,
+              citedNodeIds: sec.citedNodeIds,
+              citedEdgeIds: sec.citedEdgeIds,
+            })),
+            attemptNo,
+          }
+        : {
+            id: `attempt-${attemptNo}`,
+            title: '',
+            sections: [],
+            attemptNo,
+          };
+
       attempts.push({
         candidate: candidateObj,
         draftTitle: attemptTitle,
         sections: attemptSections,
+        validation: attemptValidation,
         evidenceGaps: attemptGaps,
         replyText: attemptReply,
         providerId: attemptProviderId,
         modelId: attemptModelId,
+        rawSafe,
       });
 
-      const quickCheck = inspectSynthesisCandidate(candidateObj, { validSliceIds });
-      if (quickCheck.verdict === 'SAFE') {
-        break;
+      const effectiveValidSlices = isInlineSectionRewrite ? allWorkspaceSliceIds : focusedSliceIds;
+      const quickCheck = rawSafe
+        ? inspectSynthesisCandidate(candidateObj, {
+            validSliceIds: effectiveValidSlices,
+            orderedSlices: hydrated.slices,
+          })
+        : null;
+
+      if (rawSafe && quickCheck && quickCheck.verdict === 'SAFE') {
+        const previewSelection = selectBestSafeCandidate({
+          base: baseCandidate,
+          candidates: [candidateObj],
+          validSliceIds: effectiveValidSlices,
+          baseValidSliceIds: allWorkspaceSliceIds,
+          orderedSlices: hydrated.slices,
+          allowFocusedRedraft: isInlineSectionRewrite,
+        });
+        if (previewSelection.decision === 'ACCEPT_CANDIDATE') {
+          break;
+        }
+        repairDirective =
+          'Preserve multi-section structural completeness and grounded node, edge, and excerpt coverage relative to the existing report version.';
+      } else {
+        repairDirective =
+          rawFailureDetails.join('; ') || quickCheck?.details.join('; ') || 'Fix empty or ungrounded sections.';
       }
-      repairDirective = quickCheck.details.join('; ');
     }
 
+    const selectionValidSlices = isInlineSectionRewrite ? allWorkspaceSliceIds : focusedSliceIds;
     const selection = selectBestSafeCandidate({
       base: baseCandidate,
       candidates: attempts.map((a) => a.candidate),
-      validSliceIds,
-      allowFocusedRedraft: true,
+      validSliceIds: selectionValidSlices,
+      baseValidSliceIds: allWorkspaceSliceIds,
+      orderedSlices: hydrated.slices,
+      allowFocusedRedraft: isInlineSectionRewrite,
     });
 
     if (selection.decision === 'KEEP_BASE') {
       const lastAttempt = attempts[attempts.length - 1];
       rawProviderId = lastAttempt?.providerId ?? rawProviderId;
       usedModelId = lastAttempt?.modelId ?? usedModelId;
+      const synthesisOutcome = baselineArtifactRow ? ('retained_base' as const) : ('no_output' as const);
 
       await recordSkillRun(ctx.db, {
         skillRunId,
@@ -1048,6 +1176,8 @@ export async function runGroundedSynthesizer(
         },
         outputSummary: {
           preservedBaseline: true,
+          mutated: false,
+          synthesisOutcome,
           artifactId: baselineArtifactRow?.id ?? '',
           versionNo: baselineArtifactRow?.versionNo ?? 0,
         },
@@ -1061,16 +1191,20 @@ export async function runGroundedSynthesizer(
         hydrated.caseDossierTitle ??
         hydrated.projectTitle ??
         'FieldNotes Deliverable';
-      const safeFallbackReply = baselineArtifactRow
-        ? isZhPrompt
-          ? `本次合成草稿存在空章节、占位文字或未核实的摘录编号，已自动保留原有版本「${baselineTitle}」（v${baselineArtifactRow.versionNo}）未作覆盖。`
-          : `The generated draft contained incomplete sections, placeholder text, or unverified excerpt references, so the existing deliverable "${baselineTitle}" (v${baselineArtifactRow.versionNo}) was preserved unchanged.`
-        : isZhPrompt
-          ? `本次合成草稿存在空章节、占位文字或未核实的摘录编号，未写入交付物。请核对资料摘录后重试。`
-          : `The generated draft contained incomplete sections, placeholder text, or unverified excerpt references, so no incomplete deliverable was saved. Please verify your source excerpts and retry.`;
-      const safePageSummary = baselineArtifactRow
-        ? `Retained existing deliverable "${baselineTitle}" (v${baselineArtifactRow.versionNo}).`
-        : 'Retained empty deliverable baseline after completeness check.';
+      const safeFallbackReply = sanitizeResearcherSurfaceText(
+        baselineArtifactRow
+          ? isZhPrompt
+            ? `本次合成草稿未能通过完整性和依据核验，已保留原有版本「${baselineTitle}」（v${baselineArtifactRow.versionNo}）未作覆盖。`
+            : `The generated draft did not pass completeness or grounding verification, so the existing deliverable "${baselineTitle}" (v${baselineArtifactRow.versionNo}) was preserved unchanged.`
+          : isZhPrompt
+            ? `本次合成草稿存在空章节、占位文字或未核实的摘录编号，未写入交付物。请核对资料摘录后重试。`
+            : `The generated draft contained incomplete sections, placeholder text, or unverified excerpt references, so no incomplete deliverable was saved. Please verify your source excerpts and retry.`,
+      );
+      const safePageSummary = sanitizeResearcherSurfaceText(
+        baselineArtifactRow
+          ? `Retained existing deliverable "${baselineTitle}" (v${baselineArtifactRow.versionNo}).`
+          : 'No incomplete deliverable was saved after verification.',
+      );
 
       const retainedArtifact: GeneratedArtifact = baselineArtifactRow
         ? (workspace.artifactHistory?.find((a) => a.id === baselineArtifactRow.id) ??
@@ -1118,6 +1252,8 @@ export async function runGroundedSynthesizer(
         strippedNodeIds: [],
         strippedEdgeIds: [],
         strippedCitationCount: 0,
+        mutated: false,
+        synthesisOutcome,
         replyText: safeFallbackReply,
         pageUpdate: {
           stage: ctx.stage === 'synthesis' ? 'synthesis' : 'studio',
@@ -1135,17 +1271,12 @@ export async function runGroundedSynthesizer(
     rawProviderId = chosenAttempt.providerId;
     usedModelId = chosenAttempt.modelId;
     const draftTitle = chosenAttempt.draftTitle;
-    const rawMergedSections = chosenAttempt.sections;
     const rawCandidateGaps = chosenAttempt.evidenceGaps;
     const replyText = chosenAttempt.replyText;
 
     ctx.emitStep?.('Running deterministic citation validator & persisting new artifact version…');
 
-    // Deterministic citation validation against active projected subgraph
-    const validation = validateAndStripCitations(rawMergedSections, activeGraph, {
-      extraExcludedNodeIds,
-      extraExcludedEdgeIds,
-    });
+    const validation = chosenAttempt.validation;
 
     // Sanitize EvidenceGapAction[]
     const validLeadIds = new Set(
@@ -1270,9 +1401,11 @@ export async function runGroundedSynthesizer(
       });
 
       const prevUi = project.uiStateJson ?? {};
-      const noticeSummary = isInlineSectionRewrite
-        ? `Updated section ${targetSectionIndices.map((i) => i + 1).join(', ')} -> "${draftTitle}" (v${nextVersionNo}).`
-        : `Synthesized "${draftTitle}" (v${nextVersionNo}, ${validation.groundedNodeCount} entities, ${validation.groundedEdgeCount} links).`;
+      const noticeSummary = sanitizeResearcherSurfaceText(
+        isInlineSectionRewrite
+          ? `Updated section ${targetSectionIndices.map((i) => i + 1).join(', ')} -> "${draftTitle}" (v${nextVersionNo}).`
+          : `Synthesized "${draftTitle}" (v${nextVersionNo}, ${validation.groundedNodeCount} entities, ${validation.groundedEdgeCount} links).`,
+      );
 
       await tx
         .update(schema.projects)
@@ -1311,6 +1444,8 @@ export async function runGroundedSynthesizer(
       outputSummary: {
         artifactId,
         versionNo: nextVersionNo,
+        mutated: true,
+        synthesisOutcome: 'created_or_updated',
         groundedNodeCount: validation.groundedNodeCount,
         groundedEdgeCount: validation.groundedEdgeCount,
         strippedNodeIds: validation.strippedNodeIds,
@@ -1325,9 +1460,11 @@ export async function runGroundedSynthesizer(
       workspace.generatedArtifact ??
       assembledArtifact;
 
-    const pageSummary = isInlineSectionRewrite
-      ? `Rewrote section ${targetSectionIndices.map((i) => i + 1).join(', ')} of "${draftTitle}" (v${nextVersionNo}).`
-      : `Generated "${draftTitle}" (v${nextVersionNo}) grounded in ${validation.groundedNodeCount} entities & ${validation.groundedEdgeCount} links.`;
+    const pageSummary = sanitizeResearcherSurfaceText(
+      isInlineSectionRewrite
+        ? `Rewrote section ${targetSectionIndices.map((i) => i + 1).join(', ')} of "${draftTitle}" (v${nextVersionNo}).`
+        : `Generated "${draftTitle}" (v${nextVersionNo}) grounded in ${validation.groundedNodeCount} entities & ${validation.groundedEdgeCount} links.`,
+    );
 
     const actions: AgentActionChip[] = [
       {
@@ -1354,7 +1491,9 @@ export async function runGroundedSynthesizer(
       strippedNodeIds: validation.strippedNodeIds,
       strippedEdgeIds: validation.strippedEdgeIds,
       strippedCitationCount,
-      replyText: replyText.trim() || pageSummary,
+      mutated: true,
+      synthesisOutcome: 'created_or_updated',
+      replyText: sanitizeResearcherSurfaceText(replyText.trim()) || pageSummary,
       pageUpdate: {
         stage: ctx.stage === 'synthesis' ? 'synthesis' : 'studio',
         summary: pageSummary,

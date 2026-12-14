@@ -1,18 +1,28 @@
-import { runHarnessBudgetGate } from '../server/harness/harnessBudgetGate';
+import {
+  redactSensitiveDiagnosticText,
+  runHarnessBudgetGate,
+} from '../server/harness/harnessBudgetGate';
 
 async function main(): Promise<void> {
-  const report = await runHarnessBudgetGate();
+  const report = await runHarnessBudgetGate({
+    ...(process.env.HARNESS_BUDGET_REPO_ROOT
+      ? { repoRoot: process.env.HARNESS_BUDGET_REPO_ROOT }
+      : {}),
+  });
 
+  const m = report.metrics;
   console.log(
     [
       '[check:harness-budget]',
-      `rules+index=${report.metrics.repoRulesAndIndexChars}/${report.metrics.codexCap}`,
-      `sidekick=${report.metrics.sidekickSystemPromptChars}/${report.metrics.codexCap}`,
-      `agy_total=${report.metrics.combinedAgyAlwaysOnChars}/${report.metrics.agyCap}`,
-      `skills=${report.metrics.skillMdCount}`,
-      `files=${report.metrics.scannedFileCount}`,
-      `underscore_files=${report.metrics.scannedUnderscoreFileCount}`,
-      `xp_fp=${report.metrics.experienceFingerprint?.slice(0, 12) ?? 'none'}`,
+      `repo_rules+index=${m.repoRulesAndIndexChars}/${m.codexCap}(target<=${m.codexTargetCap})`,
+      `sidekick_prompt=${m.sidekickSystemPromptChars}/${m.codexCap}`,
+      `tool_catalog=${m.toolSchemaCatalogChars}`,
+      `on_demand_cap=${m.onDemandExperienceCapChars}(cards=${m.totalOnDemandExperienceCardsChars})`,
+      `agy_combined=${m.combinedAgyAlwaysOnChars}/${m.agyCap}`,
+      `skills=${m.skillMdCount}`,
+      `files=${m.scannedFileCount}`,
+      `underscore_files=${m.scannedUnderscoreFileCount}`,
+      `xp_fp=${m.experienceFingerprint?.slice(0, 12) ?? 'none'}`,
     ].join(' '),
   );
 
@@ -20,9 +30,10 @@ async function main(): Promise<void> {
     console.error(`[check:harness-budget] FAILED (${report.findings.length} finding(s)):`);
     for (const finding of report.findings) {
       const loc = finding.file
-        ? `${finding.file}${finding.line ? `:${finding.line}` : ''}`
+        ? `${finding.file}${finding.line ? `:${finding.line}` : ''}${finding.column ? `:${finding.column}` : ''}`
         : 'global';
-      console.error(`  - [${finding.category}] ${loc}: ${finding.message}`);
+      const safeMsg = redactSensitiveDiagnosticText(finding.message);
+      console.error(`  - [${finding.category}] ${loc}: ${safeMsg}`);
     }
     process.exit(1);
   }
@@ -31,6 +42,9 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error('[check:harness-budget] Unexpected error:', err);
+  const safeErr = redactSensitiveDiagnosticText(
+    err instanceof Error ? err.message : String(err),
+  );
+  console.error(`[check:harness-budget] Unexpected error: ${safeErr}`);
   process.exit(1);
 });

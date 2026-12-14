@@ -52,12 +52,20 @@ import {
 } from '../skills/types';
 import type { BlobStorageAdapter } from '../storage/blobStorage';
 import {
+  createStreamingSurfaceSanitizer,
+  sanitizeResearcherSurfaceText,
+} from '../harness/surfaceSanitizer';
+import {
   detectStage03KgBuildIntent,
   runAutonomousAgentTurn,
 } from './agentHarness';
 import {
   detectStage03GovernanceAdjudicationIntent,
   detectStage04SynthesisIntent,
+  hasConditionalOrDeferredQualifier,
+  hasNegatedDirective,
+  isReportExplanationOrReadOnlyInquiry,
+  isUnpunctuatedOrExplicitQuestion,
 } from './stageIntentDetectors';
 
 export class SidekickValidationError extends Error {
@@ -2049,11 +2057,20 @@ function detectDeliverableIntent(
   const head = sliceClassifierHead(prompt);
   if (!head) return null;
 
+  if (
+    hasNegatedDirective(head) ||
+    hasConditionalOrDeferredQualifier(head) ||
+    isReportExplanationOrReadOnlyInquiry(head) ||
+    isUnpunctuatedOrExplicitQuestion(head, stage)
+  ) {
+    return null;
+  }
+
   const enSecMatch = head.match(
-    /\b(?:rewrite|revise|update|refine|expand)\s+section\s+(?:#?(\d{1,3})|"([^"\n]{1,120})")/i,
+    /\b(?:rewrite|revise|update|refine|expand|tighten)\s+(?:section|chapter|part)\s+(?:#?(\d{1,3})|"([^"\n]{1,120})")/i,
   );
   const zhSecMatch = head.match(
-    /(?:改写|重写|修改|润色|扩写)\s*第\s*([0-9一二三四五六七八九十]{1,4})\s*[节章段]/,
+    /(?:改写|重写|修改|润色|扩写)\s*第\s*([0-9一二三四五六七八九十]{1,4})\s*[节章段部分]/,
   );
 
   if (enSecMatch || zhSecMatch) {
@@ -2097,7 +2114,7 @@ function detectDeliverableIntent(
   }
 
   if (
-    isDiagnosticOrInterrogativeGraphPrompt(head) ||
+    isDiagnosticOrInterrogativeGraphPrompt(head, stage) ||
     isOntologyInductionPrompt(head) ||
     isKnowledgeGraphBuildPrompt(head) ||
     isOntologyEvolutionPrompt(head) ||
@@ -2114,6 +2131,15 @@ function detectDeliverableIntent(
     return null;
   }
 
+  const stage04 = detectStage04SynthesisIntent(head, stage, latestArtifact);
+  if (stage04) {
+    return {
+      kind: stage04.kind,
+      isSectionRewrite: stage04.isSectionRewrite,
+      inferredSectionIndex: stage04.inferredSectionIndex,
+    };
+  }
+
   const isSynthesisPrompt =
     (/\b(?:draft|generate|synthesize|write|compose|produce|create|build|consolidate|combine|unify|compile|summarize|summarise|distill)\b[\s\S]{0,70}\b(?:research\s+framework|analytical\s+framework|framework|design\s+brief|intervention\s+brief|action\s+brief|contradictions?\s+(?:report|brief|summary)|tensions?\s*(?:&|and)\s*blindspots?|tensions?\s+(?:report|brief|summary)|chronological\s+timeline|event\s+timeline|timeline|field\s+memo|synthesis\s+memo|deliverables?|report|brief|memo)\b/i.test(
       head,
@@ -2124,14 +2150,6 @@ function detectDeliverableIntent(
     ZH_OV_DELIVERABLE_SYNTHESIS_RE.test(head);
 
   if (!isSynthesisPrompt) {
-    const stage04 = detectStage04SynthesisIntent(head, stage);
-    if (stage04) {
-      return {
-        kind: stage04.kind,
-        isSectionRewrite: stage04.isSectionRewrite,
-        inferredSectionIndex: null,
-      };
-    }
     return null;
   }
 
@@ -2764,7 +2782,7 @@ function isOtherNonGovernanceCommand(head: string): boolean {
 // R17 (R16-2-F2, C2-R16-F1, C1-R16-F1, R16-1-F1): negated, wh-interrogative, deliberative, or conditional governance phrasing
 // (`Please don't delete REL-06`, `不要确认这条假设`, `谁删除了REL-06？`, `我们是否应该删除REL-06？`, `如果确认这条假设，…？`)
 // is a read-only question/statement — NEVER a graph mutation.
-function isNonImperativeGovernanceForm(head: string): boolean {
+function isNonImperativeGovernanceForm(head: string, stage: StageId = 'studio'): boolean {
   if (!head) return false;
   const unquoted = stripQuotedSpans(head);
   const hasEnVerb = EN_GOVERNANCE_GUARD_VERB_RE.test(unquoted);
@@ -2779,6 +2797,15 @@ function isNonImperativeGovernanceForm(head: string): boolean {
     )
   ) {
     return false;
+  }
+
+  if (
+    hasNegatedDirective(unquoted) ||
+    hasConditionalOrDeferredQualifier(unquoted) ||
+    isReportExplanationOrReadOnlyInquiry(unquoted) ||
+    isUnpunctuatedOrExplicitQuestion(unquoted, stage)
+  ) {
+    return true;
   }
 
   if (
@@ -2852,7 +2879,10 @@ function hasBoundedZhDiagnosticComplement(
   return false;
 }
 
-function isDiagnosticOrInterrogativeGraphPrompt(prompt: string): boolean {
+function isDiagnosticOrInterrogativeGraphPrompt(
+  prompt: string,
+  stage: StageId = 'studio',
+): boolean {
   const trimmed = prompt.trim();
   if (!trimmed) return false;
 
@@ -2865,6 +2895,16 @@ function isDiagnosticOrInterrogativeGraphPrompt(prompt: string): boolean {
   }
 
   const head = sliceClassifierHead(trimmed);
+
+  // Unified read-only guard: negation, conditional/deferred, report explanation, unpunctuated questions
+  if (
+    hasNegatedDirective(head) ||
+    hasConditionalOrDeferredQualifier(head) ||
+    isReportExplanationOrReadOnlyInquiry(head) ||
+    isUnpunctuatedOrExplicitQuestion(head, stage)
+  ) {
+    return true;
+  }
 
   // Branch 1: Explicit interrogative/declarative complementizers ("if/whether/which/what/why/how/that <S>", "是否/有没有"), direct diagnostic audit/inspect heads, & pure auxiliary/wh starts
   if (
@@ -2893,7 +2933,7 @@ function isDiagnosticOrInterrogativeGraphPrompt(prompt: string): boolean {
         ZH_CLAUSE_INITIAL_INTERROGATIVE_RE.test(stripChineseCommandLead(clause)),
     ) ||
     // R17 (R16-2-F2, C2-R16-F1): negated / wh / deliberative / conditional governance phrasing is read-only
-    (isNonImperativeGovernanceForm(head) && !isOtherNonGovernanceCommand(head))
+    (isNonImperativeGovernanceForm(head, stage) && !isOtherNonGovernanceCommand(head))
   ) {
     return true;
   }
@@ -3271,7 +3311,7 @@ function isNonMutatingAckOrRefusalPrompt(prompt: string): boolean {
     return true;
   }
   if (
-    /(?:\b(?:please\s+)?do\s+not\s+(?:generate|induce|create|add|evolve|run|build|modify)\b[^\n]{0,80}\byet\b|先不要(?:生成|归纳|创建|添加|演化|修改)|暂不要?(?:生成|归纳|创建|添加|演化|修改))/i.test(
+    /(?:\b(?:please\s+)?(?:do\s+not|don['\u2019]?t)\s+(?:generate|induce|create|add|evolve|run|build|modify|confirm|adjudicate|approve|verify|delete|remove|merge|rename|retype|rewrite|revise|synthesize|synthesise|draft)\b[^\n]{0,80}\byet\b|先不要(?:生成|归纳|创建|添加|演化|修改|确认|裁决|采纳|核准|删除|合并|改写|重写|合成)|暂不要?(?:生成|归纳|创建|添加|演化|修改|确认|裁决|采纳|核准|删除|合并|改写|重写|合成))/i.test(
       trimmed,
     )
   ) {
@@ -4171,7 +4211,15 @@ export function createSidekickOrchestrator(
     artifactMarkdown?: string | null;
     modelSetupCard?: boolean;
   }): Promise<{ message: AgentMessage; workspace: StudioState }> {
-    const cleanText = sanitizeWellFormedUtf16(params.text);
+    const cleanText = sanitizeWellFormedUtf16(
+      sanitizeResearcherSurfaceText(params.text),
+    );
+    const cleanPageUpdate = params.pageUpdate
+      ? {
+          ...params.pageUpdate,
+          summary: sanitizeResearcherSurfaceText(params.pageUpdate.summary),
+        }
+      : null;
 
     const { assistantMsgId, assistantCreatedAt } = await db.transaction(
       async (tx) => {
@@ -4257,7 +4305,7 @@ export function createSidekickOrchestrator(
           text: cleanText,
           actionsJson:
             params.actions && params.actions.length > 0 ? params.actions : null,
-          pageUpdateJson: params.pageUpdate ?? null,
+          pageUpdateJson: cleanPageUpdate,
           artifactId: params.artifactId ?? null,
           artifactSnapshotJson: params.artifact ?? null,
           artifactMarkdown: params.artifactMarkdown ?? null,
@@ -4300,7 +4348,7 @@ export function createSidekickOrchestrator(
       ...(params.actions && params.actions.length > 0
         ? { actions: params.actions }
         : {}),
-      ...(params.pageUpdate ? { pageUpdate: params.pageUpdate } : {}),
+      ...(cleanPageUpdate ? { pageUpdate: cleanPageUpdate } : {}),
       ...(params.artifact ? { artifact: params.artifact } : {}),
       ...(params.artifactId ? { artifactId: params.artifactId } : {}),
       ...(params.artifactMarkdown
@@ -4320,9 +4368,78 @@ export function createSidekickOrchestrator(
   ): Promise<void> {
     const { projectId, request, emit, signal } = params;
 
-    const safeEmit: SidekickSseEmitter = (event, data) => {
+    const rawEmit: SidekickSseEmitter = (event, data) => {
       if (signal?.aborted) return;
       emit(event, data);
+    };
+
+    const turnStreamSanitizer = createStreamingSurfaceSanitizer((cleanDelta) =>
+      rawEmit('token_delta', { delta: cleanDelta }),
+    );
+
+    const safeEmit: SidekickSseEmitter = (event, data) => {
+      if (signal?.aborted) return;
+      if (event === 'token_delta') {
+        const d = data as SidekickSseEventMap['token_delta'];
+        turnStreamSanitizer.push(d.delta);
+        return;
+      }
+      if (event === 'step_plan') {
+        const p = data as SidekickSseEventMap['step_plan'];
+        rawEmit('step_plan', {
+          ...p,
+          steps: p.steps.map((s) => sanitizeResearcherSurfaceText(s)),
+        });
+        return;
+      }
+      if (event === 'step_progress') {
+        const p = data as SidekickSseEventMap['step_progress'];
+        rawEmit('step_progress', {
+          ...p,
+          stepLabel: sanitizeResearcherSurfaceText(p.stepLabel),
+        });
+        return;
+      }
+      if (event === 'page_update') {
+        const p = data as SidekickSseEventMap['page_update'];
+        rawEmit('page_update', {
+          ...p,
+          summary: sanitizeResearcherSurfaceText(p.summary),
+        });
+        return;
+      }
+      if (event === 'message_final') {
+        turnStreamSanitizer.flush();
+        const f = data as SidekickSseEventMap['message_final'];
+        rawEmit('message_final', {
+          ...f,
+          message: {
+            ...f.message,
+            text: sanitizeResearcherSurfaceText(f.message.text),
+            ...(f.message.pageUpdate
+              ? {
+                  pageUpdate: {
+                    ...f.message.pageUpdate,
+                    summary: sanitizeResearcherSurfaceText(
+                      f.message.pageUpdate.summary,
+                    ),
+                  },
+                }
+              : {}),
+          },
+        });
+        return;
+      }
+      if (event === 'error') {
+        turnStreamSanitizer.flush();
+        const e = data as SidekickSseEventMap['error'];
+        rawEmit('error', {
+          ...e,
+          message: sanitizeResearcherSurfaceText(e.message),
+        });
+        return;
+      }
+      rawEmit(event, data);
     };
 
     let stepIdxCounter = -1;
@@ -4347,8 +4464,10 @@ export function createSidekickOrchestrator(
 
     const emitReplyPreviewDelta = (replyText: string): void => {
       if (!replyText || signal?.aborted) return;
-      const preview = sliceWellFormedUtf16(replyText, 480);
-      safeEmit('token_delta', { delta: preview });
+      const cleaned = sanitizeResearcherSurfaceText(replyText);
+      const preview = sliceWellFormedUtf16(cleaned, 480);
+      turnStreamSanitizer.push(preview);
+      turnStreamSanitizer.flush();
     };
 
     const turnStartDate = new Date();
@@ -4528,7 +4647,7 @@ export function createSidekickOrchestrator(
             request.stage,
             initialWorkspace,
           )) &&
-        !isDiagnosticOrInterrogativeGraphPrompt(promptHead);
+        !isDiagnosticOrInterrogativeGraphPrompt(promptHead, request.stage);
 
       const isDirectDeliverableSynthesis =
         !request.explicitAction &&
@@ -4543,7 +4662,7 @@ export function createSidekickOrchestrator(
         !request.explicitAction &&
         !isCompoundMultiStagePrompt(request.prompt) &&
         detectStage03GovernanceAdjudicationIntent(request.prompt, request.stage) &&
-        !isDiagnosticOrInterrogativeGraphPrompt(promptHead);
+        !isDiagnosticOrInterrogativeGraphPrompt(promptHead, request.stage);
 
       const tryRunAutonomousAgent = async (): Promise<boolean> => {
         if (!manageableRouter) {
@@ -5098,7 +5217,7 @@ export function createSidekickOrchestrator(
             targetSectionIndex !== null
               ? `Rewriting section ${targetSectionIndex + 1} with grounded KG citations…`
               : `Synthesizing grounded ${artifactKind} deliverable…`,
-            'Validating citedNodeIds & citedEdgeIds deterministically…',
+            'Validating graph concept & source excerpt provenance deterministically…',
           ],
           skillChain: ['grounded-synthesizer'],
         });
@@ -5123,12 +5242,18 @@ export function createSidekickOrchestrator(
           makeSkillCtx('grounded-synthesizer'),
         );
 
+        const synthDidMutate =
+          typeof (synthOut as { mutated?: boolean }).mutated === 'boolean'
+            ? Boolean((synthOut as { mutated?: boolean }).mutated)
+            : Boolean(synthOut.artifactId && synthOut.versionNo > 0);
         const enrichedWs = await enrichWorkspaceNonSeedSlices(
           db,
           synthOut.workspace,
         );
         safeEmit('state_patch', { workspace: enrichedWs });
-        safeEmit('page_update', synthOut.pageUpdate);
+        if (synthDidMutate) {
+          safeEmit('page_update', synthOut.pageUpdate);
+        }
         emitReplyPreviewDelta(synthOut.replyText);
 
         const finalized = await persistAssistantAndHydrate({
@@ -5137,10 +5262,11 @@ export function createSidekickOrchestrator(
           stage: synthOut.pageUpdate.stage,
           text: synthOut.replyText,
           actions: synthOut.actions,
-          pageUpdate: synthOut.pageUpdate,
-          artifactId: synthOut.artifactId || null,
-          artifact: synthOut.artifactId ? synthOut.artifact : null,
-          artifactMarkdown: synthOut.artifactId ? synthOut.artifactMarkdown : null,
+          pageUpdate: synthDidMutate ? synthOut.pageUpdate : null,
+          artifactId: synthDidMutate && synthOut.artifactId ? synthOut.artifactId : null,
+          artifact: synthDidMutate && synthOut.artifactId ? synthOut.artifact : null,
+          artifactMarkdown:
+            synthDidMutate && synthOut.artifactId ? synthOut.artifactMarkdown : null,
         });
 
         safeEmit('message_final', {
@@ -5731,7 +5857,7 @@ export function createSidekickOrchestrator(
           steps: [
             'Loading governed Stage 03 knowledge graph & ontology pool…',
             'Compiling natural-language graph governance instruction…',
-            'Recording immutable user_graph_overrides & syncing base graph…',
+            'Recording researcher graph confirmations & syncing base graph…',
           ],
           skillChain: ['graph-curator'],
         });
@@ -6055,7 +6181,7 @@ export function createSidekickOrchestrator(
           steps: [
             'Loading governed base graph, slices & staged field presets…',
             'Auditing cross-source contradictions, causal hypotheses & field blind spots…',
-            'Validating inferred leads against Domain -> Range & user_graph_overrides…',
+            'Validating inferred leads against schema bounds & researcher confirmations…',
           ],
           skillChain: ['epistemic-auditor'],
         });

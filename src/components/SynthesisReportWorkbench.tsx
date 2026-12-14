@@ -585,7 +585,11 @@ export function SynthesisReportWorkbench({
                       ...extractSliceCitationIds(`${sec.takeaway}\n${sec.body}`),
                       ...citedEdges.flatMap((e) => e.sliceIds).slice(0, 4),
                     ]),
-                  ).filter((sid) => sliceMap.has(sid) || /^(?:SLC|SL)-/.test(sid));
+                  ).filter((sid) =>
+                    sliceMap.size > 0
+                      ? sliceMap.has(sid)
+                      : /^(?:[A-Za-z0-9]{1,16}-)?SLC-\d+$/.test(sid),
+                  );
 
                   const cleanHeading = stripLeadingSectionNumber(sec.heading);
 

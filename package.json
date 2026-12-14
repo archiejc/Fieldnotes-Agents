@@ -18,10 +18,10 @@
     "parser:down:gpu": "docker compose -f docker-compose.gpu.yml stop pp-structure",
     "parser:health": "curl -fsS http://127.0.0.1:8080/health",
     "preview": "vite preview",
-    "test": "tsx --test 'src/**/*.test.ts' 'src/**/*.test.tsx' 'server/**/*.test.ts'",
+    "test": "tsx --test 'src/**/*.test.ts' 'src/**/*.test.tsx' 'server/**/*.test.ts' 'server/**/*.test.tsx'",
     "test:e2e": "playwright test",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit",
+    "lint": "npm run check:harness-budget && tsc --noEmit",
     "check:harness-budget": "tsx scripts/check-harness-budget.ts"
   },
   "dependencies": {

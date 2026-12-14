@@ -18,8 +18,17 @@ import {
 } from '../harness/invDomContracts';
 import { retrieveDomainExperiencesForTurn } from '../harness/experienceStore';
 import {
+  createStreamingSurfaceSanitizer,
+  sanitizeResearcherSurfaceText,
+} from '../harness/surfaceSanitizer';
+import {
+  classifyTurnWritePolicy,
   detectStage03GovernanceAdjudicationIntent,
   detectStage04SynthesisIntent,
+  hasConditionalOrDeferredQualifier,
+  hasNegatedDirective,
+  isReportExplanationOrReadOnlyInquiry,
+  isUnpunctuatedOrExplicitQuestion,
 } from './stageIntentDetectors';
 
 export const CLI_HARNESS_RUNTIME_LABELS: Readonly<
@@ -67,20 +76,11 @@ export function detectStage03KgBuildIntent(
     return false;
   }
 
-  // Reject negations ("do not build ... yet", "先不要构建知识图谱", "暂不建图")
   if (
-    /\b(?:do\s+not|don['\u2019]?t|does\s+not|did\s+not|can\s*not|can['\u2019]t|should\s+not|shouldn['\u2019]?t|would\s+not|will\s+not|won['\u2019]t|must\s+not|never|not\s+yet|no\s+need\s+to)\b|不要|不用|不必|先别|请勿|切勿|暂不/i.test(
-      head,
-    )
-  ) {
-    return false;
-  }
-
-  // Reject wh-interrogative & analytical diagnostic questions
-  if (
-    /\b(?:what|why|how|where|which|who|when|whether)\b|\b(?:verify|confirm|see|determine|check)\s+if\b|什么|哪些|哪个|哪儿|哪里|谁|多少|为什么|怎么|如何|是否|有没有|是不是|存不存在/i.test(
-      head,
-    )
+    hasNegatedDirective(head) ||
+    hasConditionalOrDeferredQualifier(head) ||
+    isReportExplanationOrReadOnlyInquiry(head) ||
+    isUnpunctuatedOrExplicitQuestion(head, stage)
   ) {
     return false;
   }
@@ -227,15 +227,19 @@ export function buildAgentSystemPrompt(
   const lensNames = (initialWorkspace.lenses ?? [])
     .map((l) => `${l.name} (${l.slug ?? l.id})`)
     .join(', ');
-  const isKgBuildRequest = currentPrompt
-    ? detectStage03KgBuildIntent(currentPrompt, stage, initialWorkspace)
-    : false;
-  const stage04Match = currentPrompt
-    ? detectStage04SynthesisIntent(currentPrompt, stage)
-    : null;
-  const isStage03Adjudication = currentPrompt
-    ? detectStage03GovernanceAdjudicationIntent(currentPrompt, stage)
-    : false;
+  const turnPolicy = classifyTurnWritePolicy(currentPrompt ?? '', stage, false);
+  const isKgBuildRequest =
+    !turnPolicy.readOnly && currentPrompt
+      ? detectStage03KgBuildIntent(currentPrompt, stage, initialWorkspace)
+      : false;
+  const stage04Match =
+    !turnPolicy.readOnly && currentPrompt
+      ? detectStage04SynthesisIntent(currentPrompt, stage, initialWorkspace.latestArtifact)
+      : null;
+  const isStage03Adjudication =
+    !turnPolicy.readOnly && currentPrompt
+      ? detectStage03GovernanceAdjudicationIntent(currentPrompt, stage)
+      : false;
   const needsColdStart =
     initialWorkspace.ontologyColdStart ||
     initialWorkspace.entityTypes.length === 0 ||
@@ -277,27 +281,33 @@ export function buildAgentSystemPrompt(
     `- Stage 02 (\`ontology\`${stage === 'ontology' ? ' — CURRENT' : ''}): Use \`run_ontology_architect\` then chain \`run_kg_extractor_resolver\` -> \`run_epistemic_auditor\`.`,
     `- Stage 03 (\`studio\`${stage === 'studio' ? ' — CURRENT' : ''}): Use \`run_kg_extractor_resolver\` (preceded by \`run_ontology_architect\` if cold-start) for KG builds, \`run_graph_curator\` for entity/edge edits & confirmations, \`run_epistemic_auditor\` for gap/contradiction queries, and \`run_grounded_synthesizer\` for deliverables — NEVER misroute KG build requests to \`run_curation_scoper\`.`,
     `- Stage 04 (\`synthesis\`${stage === 'synthesis' ? ' — CURRENT' : ''}): Use \`run_grounded_synthesizer\` directly for drafting/rewriting grounded reports, briefs, and deliverables; read-only \`run_epistemic_auditor\` only for audit questions.`,
-    ...(isKgBuildRequest
+    ...(turnPolicy.readOnly
       ? [
           '',
-          '### Active Turn Routing Override (KG Build Intent Detected)',
-          needsColdStart
-            ? '- Cold-start KG build requested: execute `run_ontology_architect` (`mode="induce_lenses"`) -> `run_kg_extractor_resolver` (`mode="full"`) -> `run_epistemic_auditor` (`readOnly=false`).'
-            : '- KG build requested: execute `run_kg_extractor_resolver` (`mode="full"`) -> `run_epistemic_auditor` (`readOnly=false`). Do NOT stop at read-only `run_epistemic_auditor`.',
+          `### Active Turn Read-Only Guard (${turnPolicy.reason ?? 'read_only_inquiry'})`,
+          '- This turn is a read-only, diagnostic, conditional, or negated request. Call ONLY read-only tools (`inspect_workspace`, `list_curated_slices`, `inspect_ontology_and_graph`, `run_epistemic_auditor` with `readOnly=true`). Do NOT invoke any workspace mutation tool.',
         ]
-      : stage04Match
+      : isKgBuildRequest
         ? [
             '',
-            '### Active Turn Routing Override (Deliverable Synthesis)',
-            `- Deliverable synthesis detected: invoke \`run_grounded_synthesizer\` (\`artifactKind="${stage04Match.kind}"\`) directly via local \`fieldnotes\` MCP. NEVER invoke external connectors or stop after read-only audit tools.`,
+            '### Active Turn Routing Override (KG Build Intent Detected)',
+            needsColdStart
+              ? '- Cold-start KG build requested: execute `run_ontology_architect` (`mode="induce_lenses"`) -> `run_kg_extractor_resolver` (`mode="full"`) -> `run_epistemic_auditor` (`readOnly=false`).'
+              : '- KG build requested: execute `run_kg_extractor_resolver` (`mode="full"`) -> `run_epistemic_auditor` (`readOnly=false`). Do NOT stop at read-only `run_epistemic_auditor`.',
           ]
-        : isStage03Adjudication
+        : stage04Match
           ? [
               '',
-              '### Active Turn Routing Override (Edge Governance)',
-              '- Edge confirmation/adjudication detected: invoke `run_graph_curator` directly to record state in `user_graph_overrides`. NEVER misroute to read-only `run_epistemic_auditor`.',
+              '### Active Turn Routing Override (Deliverable Synthesis)',
+              `- Deliverable synthesis detected: invoke \`run_grounded_synthesizer\` (\`artifactKind="${stage04Match.kind}"\`) directly via local \`fieldnotes\` studio tools. NEVER invoke external connectors or stop after read-only audit tools.`,
             ]
-          : []),
+          : isStage03Adjudication
+            ? [
+                '',
+                '### Active Turn Routing Override (Edge Governance)',
+                '- Edge confirmation/adjudication detected: invoke `run_graph_curator` directly to record researcher adjudication. NEVER misroute to `run_epistemic_auditor`.',
+              ]
+            : []),
     '',
     invBlock,
     '',
@@ -357,6 +367,23 @@ export async function runAutonomousAgentTurn(
   } = params;
 
   const isZh = /[\u4e00-\u9fff]/.test(prompt);
+  const turnWritePolicy = classifyTurnWritePolicy(prompt, stage, false);
+  const streamSanitizer = createStreamingSurfaceSanitizer((cleanDelta) =>
+    emitTokenDelta(cleanDelta),
+  );
+  const safeEmitStepPlan = (steps: string[], skillChain: string[]) =>
+    emitStepPlan(
+      steps.map((s) => sanitizeResearcherSurfaceText(s)),
+      skillChain,
+    );
+  const safeEmitStepProgress = (stepLabel: string, skill: string) =>
+    emitStepProgress(sanitizeResearcherSurfaceText(stepLabel), skill);
+  const safeEmitPageUpdate = (pageUpdate: PageUpdateNotice) =>
+    emitPageUpdate({
+      ...pageUpdate,
+      summary: sanitizeResearcherSurfaceText(pageUpdate.summary),
+    });
+
   const dispatcher = createSkillToolDispatcher({
     db,
     blobStorage,
@@ -365,12 +392,14 @@ export async function runAutonomousAgentTurn(
     projectId,
     stage,
     userMsgId,
+    readOnlyTurn: turnWritePolicy.readOnly,
+    readOnlyReason: turnWritePolicy.reason,
     signal,
     callbacks: {
-      onStepProgress: (stepLabel, skill) => emitStepProgress(stepLabel, skill),
+      onStepProgress: (stepLabel, skill) => safeEmitStepProgress(stepLabel, skill),
       onStatePatch: (ws) => emitStatePatch(ws),
-      onPageUpdate: (pu) => emitPageUpdate(pu),
-      onTokenDelta: (delta) => emitTokenDelta(delta),
+      onPageUpdate: (pu) => safeEmitPageUpdate(pu),
+      onTokenDelta: (delta) => streamSanitizer.push(delta),
     },
   });
 
@@ -380,6 +409,7 @@ export async function runAutonomousAgentTurn(
     deepKind ?? (await modelRouter.getSlotProviderKind('fast_extract'));
 
   if (!activeKind) {
+    streamSanitizer.flush();
     return {
       handled: false,
       replyText: '',
@@ -396,57 +426,99 @@ export async function runAutonomousAgentTurn(
     ? CLI_HARNESS_RUNTIME_LABELS[activeKind]
     : 'agent-harness';
 
-  emitStepPlan(
+  safeEmitStepPlan(
     isZh
       ? [
           `初始化 Sidekick 自主 Agent 运行时（${runtimeLabel}）…`,
-          '按需调度 FieldNotes Skills & MCP 工具链执行…',
+          '按需调度 FieldNotes 研究技能链执行…',
         ]
       : [
           `Initializing autonomous Sidekick agent runtime (${runtimeLabel})…`,
-          'Selecting & executing FieldNotes Skill tools cleanly…',
+          'Selecting & executing FieldNotes research skills cleanly…',
         ],
     [runtimeLabel],
   );
-  emitStepProgress(
+  safeEmitStepProgress(
     isZh
-      ? `正在通过 ${runtimeLabel} 分析任务并选择 Skills…`
+      ? `正在通过 ${runtimeLabel} 分析任务并选择研究技能…`
       : `Reasoning with ${runtimeLabel} to select FieldNotes skills…`,
     runtimeLabel,
   );
 
-  const stage04Match = detectStage04SynthesisIntent(prompt, stage);
-  const isStage03Adjudication = detectStage03GovernanceAdjudicationIntent(
-    prompt,
-    stage,
-  );
+  const stage04Match = turnWritePolicy.readOnly
+    ? null
+    : detectStage04SynthesisIntent(prompt, stage, initialWorkspace.latestArtifact);
+  const isStage03Adjudication = turnWritePolicy.readOnly
+    ? false
+    : detectStage03GovernanceAdjudicationIntent(prompt, stage);
+
+  const buildCommittedOutcome = (
+    committedResult: Record<string, unknown>,
+    fallbackSummary: string,
+  ): AutonomousAgentOutcome => {
+    const cleanReply = sanitizeResearcherSurfaceText(
+      (typeof committedResult.replyText === 'string' && committedResult.replyText.trim()) ||
+        dispatcher.state.executedTools.map((t) => `- ${t.summary}`).join('\n') ||
+        fallbackSummary,
+    );
+    const cleanPageUpdate = dispatcher.state.latestPageUpdate
+      ? {
+          ...dispatcher.state.latestPageUpdate,
+          summary: sanitizeResearcherSurfaceText(dispatcher.state.latestPageUpdate.summary),
+        }
+      : null;
+    return {
+      handled: true,
+      providerKind: activeKind,
+      replyText: cleanReply,
+      latestWorkspace: dispatcher.state.latestWorkspace,
+      latestPageUpdate: cleanPageUpdate,
+      latestArtifact: dispatcher.state.latestArtifact,
+      actions: dispatcher.state.collectedActions,
+      executedSkills: dispatcher.state.executedSkills,
+      toolCallCount: dispatcher.state.executedTools.length,
+    };
+  };
 
   const executeDirectStage03Or04Fallback = async (): Promise<AutonomousAgentOutcome | null> => {
+    if (turnWritePolicy.readOnly) {
+      return null;
+    }
     if (stage04Match) {
+      const priorCommitted = dispatcher.getCommittedWrite('run_grounded_synthesizer');
+      if (priorCommitted) {
+        return buildCommittedOutcome(
+          priorCommitted.outcome.result,
+          'Completed grounded deliverable synthesis.',
+        );
+      }
+      if (dispatcher.hasExecutedTool('run_grounded_synthesizer')) {
+        return buildCommittedOutcome({}, 'Retained existing deliverable baseline.');
+      }
       const toolRes = await dispatcher.executeTool('run_grounded_synthesizer', {
         artifactKind: stage04Match.kind,
         instruction: prompt,
+        targetSectionIndex: stage04Match.inferredSectionIndex ?? null,
       });
       if (!toolRes.ok) {
         return null;
       }
-      const payload = (toolRes.result ?? {}) as { replyText?: string };
-      return {
-        handled: true,
-        providerKind: activeKind,
-        replyText:
-          payload.replyText?.trim() ||
-          dispatcher.state.executedTools.map((t) => `- ${t.summary}`).join('\n') ||
-          'Completed grounded deliverable synthesis.',
-        latestWorkspace: dispatcher.state.latestWorkspace,
-        latestPageUpdate: dispatcher.state.latestPageUpdate,
-        latestArtifact: dispatcher.state.latestArtifact,
-        actions: dispatcher.state.collectedActions,
-        executedSkills: dispatcher.state.executedSkills,
-        toolCallCount: dispatcher.state.executedTools.length,
-      };
+      return buildCommittedOutcome(
+        toolRes.result ?? {},
+        'Completed grounded deliverable synthesis.',
+      );
     }
     if (isStage03Adjudication) {
+      const priorCommitted = dispatcher.getCommittedWrite('run_graph_curator');
+      if (priorCommitted) {
+        return buildCommittedOutcome(
+          priorCommitted.outcome.result,
+          'Completed graph governance update.',
+        );
+      }
+      if (dispatcher.hasExecutedTool('run_graph_curator')) {
+        return buildCommittedOutcome({}, 'Completed graph governance check.');
+      }
       const toolRes = await dispatcher.executeTool('run_graph_curator', {
         instruction: prompt,
         selectedGraphItemId,
@@ -454,21 +526,10 @@ export async function runAutonomousAgentTurn(
       if (!toolRes.ok) {
         return null;
       }
-      const payload = (toolRes.result ?? {}) as { replyText?: string };
-      return {
-        handled: true,
-        providerKind: activeKind,
-        replyText:
-          payload.replyText?.trim() ||
-          dispatcher.state.executedTools.map((t) => `- ${t.summary}`).join('\n') ||
-          'Completed graph governance update.',
-        latestWorkspace: dispatcher.state.latestWorkspace,
-        latestPageUpdate: dispatcher.state.latestPageUpdate,
-        latestArtifact: dispatcher.state.latestArtifact,
-        actions: dispatcher.state.collectedActions,
-        executedSkills: dispatcher.state.executedSkills,
-        toolCallCount: dispatcher.state.executedTools.length,
-      };
+      return buildCommittedOutcome(
+        toolRes.result ?? {},
+        'Completed graph governance update.',
+      );
     }
     return null;
   };
@@ -514,23 +575,28 @@ export async function runAutonomousAgentTurn(
           : undefined,
         maxSteps: 6,
         signal,
+        hasExternalSideEffects: () =>
+          (mcpBridge ? mcpBridge.mcpCallCount() > 0 : false) ||
+          dispatcher.hasCommittedWrite() ||
+          dispatcher.state.executedTools.length > 0,
         onToolCall: async (name, args) => {
           const res = await dispatcher.executeTool(name, args);
           return res.result;
         },
-        onTextDelta: (delta) => emitTokenDelta(delta),
+        onTextDelta: (delta) => streamSanitizer.push(delta),
         onExternalToolUpdate: (info) => {
-          emitStepProgress(`${info.toolName} (${info.status})`, info.toolName);
+          safeEmitStepProgress(`${info.toolName} (${info.status})`, info.toolName);
         },
         onExternalPlanUpdate: (steps) => {
           if (steps.length > 0) {
-            emitStepPlan(steps, [runtimeLabel]);
+            safeEmitStepPlan(steps, [runtimeLabel]);
           }
         },
       });
     } catch (turnErr) {
       const errMsg = turnErr instanceof Error ? turnErr.message : String(turnErr);
       if (
+        !turnWritePolicy.readOnly &&
         !signal?.aborted &&
         /(?:interactive\s+approval|couldn['\u2019]?t\s+get\s+interactive\s+approval|approval\s+required)/i.test(
           errMsg,
@@ -560,6 +626,8 @@ export async function runAutonomousAgentTurn(
     }
 
     if (
+      !turnWritePolicy.readOnly &&
+      !dispatcher.hasCommittedWrite() &&
       dispatcher.state.executedSkills.length === 0 &&
       (stage04Match || isStage03Adjudication)
     ) {
@@ -573,22 +641,32 @@ export async function runAutonomousAgentTurn(
       dispatchRes.toolCallCount +
       (mcpBridge ? mcpBridge.mcpCallCount() : dispatcher.state.executedTools.length);
 
+    const rawReply =
+      dispatchRes.replyText.trim() ||
+      (dispatcher.state.executedTools.length > 0
+        ? dispatcher.state.executedTools.map((t) => `- ${t.summary}`).join('\n')
+        : 'Completed.');
+
+    const sanitizedPageUpdate = dispatcher.state.latestPageUpdate
+      ? {
+          ...dispatcher.state.latestPageUpdate,
+          summary: sanitizeResearcherSurfaceText(dispatcher.state.latestPageUpdate.summary),
+        }
+      : null;
+
     return {
       handled: true,
       providerKind: dispatchRes.providerKind,
-      replyText:
-        dispatchRes.replyText.trim() ||
-        (dispatcher.state.executedTools.length > 0
-          ? dispatcher.state.executedTools.map((t) => `- ${t.summary}`).join('\n')
-          : 'Completed.'),
+      replyText: sanitizeResearcherSurfaceText(rawReply),
       latestWorkspace: dispatcher.state.latestWorkspace,
-      latestPageUpdate: dispatcher.state.latestPageUpdate,
+      latestPageUpdate: sanitizedPageUpdate,
       latestArtifact: dispatcher.state.latestArtifact,
       actions: dispatcher.state.collectedActions,
       executedSkills: dispatcher.state.executedSkills,
       toolCallCount: totalToolCalls,
     };
   } finally {
+    streamSanitizer.flush();
     if (mcpBridge) {
       await mcpBridge.close().catch(() => undefined);
     }

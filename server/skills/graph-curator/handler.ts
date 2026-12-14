@@ -309,8 +309,18 @@ function resolveGovernedEdge(params: {
   prompt: string;
   relations: ReadonlyArray<RelationTriple>;
   nodes: ReadonlyArray<CanonicalNodeMeta>;
+  relationTypes?: ReadonlyArray<{ id: string; name: string; label?: string | null }>;
+  slices?: ReadonlyArray<{
+    id: string;
+    headline?: string | null;
+    summary?: string | null;
+    rawQuote?: string | null;
+    locator?: string | null;
+  }>;
   relationTypeLookup: (ref: string) => string | null;
   selectedGraphItemId: string | null;
+  isMultiOperationBatch?: boolean;
+  operationKind?: 'delete_edge' | 'set_edge_nature';
 }): EdgeLookupOutcome {
   const {
     targetEdgeRef,
@@ -320,21 +330,348 @@ function resolveGovernedEdge(params: {
     prompt,
     relations,
     nodes,
+    relationTypes = [],
+    slices = [],
     relationTypeLookup,
     selectedGraphItemId,
+    isMultiOperationBatch = false,
+    operationKind,
   } = params;
 
   const trimmedEdgeRef = (targetEdgeRef ?? '').trim();
 
-  // 1. Exact edge ID match
+  const stripDestinationAndLensClauses = (raw: string): string =>
+    (raw || '')
+      .replace(
+        /\b(?:switch(?:ing)?|change)\s+(?:to\s+)?(?:the\s+)?[^\n,.!?]{1,36}\s+lens(?:\s+(?:and|,|then))?/gi,
+        ' ',
+      )
+      .replace(
+        /\b(?:in|under|on)\s+(?:the\s+)?[^\n,.!?]{1,36}\s+lens\b(?:\s*,)?/gi,
+        ' ',
+      )
+      .replace(
+        /\s+\b(?:as|to|into)\s+(?:an?\s+)?(?:observed|confirmed|verified|fact|solid|solidified|tension|conflict|contradiction|hypothesis|pending|dashed|rejected|dismissed|suggested)\b[\s\S]*$/i,
+        '',
+      )
+      .replace(
+        /\s+\b(?:using|with|via|citing|backed\s+by|based\s+on)\b[\s\S]*$/i,
+        '',
+      )
+      .replace(
+        /\s*(?:为|成|标为|设为|标记为|升格为|采信为|确认为)\s*(?:已确认(?:的)?\s*)?(?:实线|事实|观察事实|已确认|张力|冲突|矛盾|假设|待核|虚线|驳回)[\s\S]*$/,
+        '',
+      )
+      .replace(/\s*[（(]?(?:基于|引用|根据|结合|使用)[^\n。！？]*$/, '')
+      .trim();
+
+  const strippedPromptSelector = stripDestinationAndLensClauses(prompt);
+  const hasExplicitOpSelector = Boolean(
+    trimmedEdgeRef || fromNodeRef?.trim() || toNodeRef?.trim() || relationTypeRef?.trim(),
+  );
+  const selectorCueParts =
+    isMultiOperationBatch && hasExplicitOpSelector
+      ? [
+          trimmedEdgeRef,
+          fromNodeRef?.trim() ?? '',
+          toNodeRef?.trim() ?? '',
+          relationTypeRef?.trim() ?? '',
+        ].filter(Boolean)
+      : [
+          trimmedEdgeRef && !isDeicticEdgePhrase(trimmedEdgeRef) ? trimmedEdgeRef : '',
+          strippedPromptSelector,
+        ].filter(Boolean);
+  const selectorCue = selectorCueParts.join(' ').trim();
+  const selectorCueLower = selectorCue.toLowerCase();
+
+  const explicitEdgeIdMatches = Array.from(
+    selectorCue.matchAll(/(?:^|[^A-Za-z0-9])((?:REL|TR)-\d+)(?![A-Za-z0-9])/gi),
+  ).map((m) => m[1]!.toUpperCase());
+
+  const asksConflictTension =
+    /(?:tension|contradict(?:ion)?|conflict(?:ing)?|张力|冲突|矛盾)/i.test(selectorCueLower);
+  const asksCausalHypothesis = /(?:causal|cause|hypothesis|hypotheses|假设|因果|机制|猜想)/i.test(
+    selectorCueLower,
+  );
+  const asksDashedPending =
+    /(?:dashed|pending|unconfirmed|suggested|provisional|tentative|虚线|待核|待考|未确认)/i.test(
+      selectorCueLower,
+    );
+
+  const selectorStopWords = new Set([
+    ...EN_EDGE_VOCAB,
+    ...EN_NODE_VOCAB,
+    'confirm',
+    'verify',
+    'adjudicate',
+    'adopt',
+    'approve',
+    'uphold',
+    'ratify',
+    'accept',
+    'promote',
+    'solidify',
+    'reject',
+    'dismiss',
+    'overrule',
+    'veto',
+    'drop',
+    'delete',
+    'remove',
+    'mark',
+    'set',
+    'change',
+    'please',
+    'kindly',
+    'help',
+    'can',
+    'could',
+    'would',
+    'will',
+    'may',
+    'you',
+    'now',
+    'then',
+    'just',
+    'also',
+    'only',
+    'still',
+    'between',
+    'from',
+    'into',
+    'with',
+    'and',
+    'for',
+    'under',
+    'using',
+    'based',
+    'lens',
+    'conflicting',
+    'hypotheses',
+    'tensions',
+    'conflicts',
+    'contradictions',
+    'edges',
+    'links',
+    'relations',
+    'relationships',
+    'triples',
+    'connections',
+    'pending',
+    'facts',
+    'fact',
+    'leads',
+    'claims',
+    'our',
+    'their',
+    'your',
+    'its',
+    'some',
+    'any',
+    'every',
+    'each',
+    'all',
+    'both',
+    'go',
+    'ahead',
+    'let',
+    'make',
+    'sure',
+    'really',
+    'simply',
+    'merely',
+    'actually',
+    'maybe',
+    'probably',
+    'already',
+    'here',
+    'there',
+    'then',
+    'into',
+    'onto',
+    'about',
+    'around',
+    'through',
+    'within',
+    'without',
+    'shown',
+    'visible',
+    'studio',
+    'ontology',
+    'canvas',
+    'workspace',
+    'overview',
+    'panel',
+    'card',
+    'view',
+    'should',
+    'might',
+    'must',
+    'does',
+    'did',
+    'has',
+    'have',
+    'had',
+    'was',
+    'were',
+    'been',
+    'being',
+    'are',
+    'not',
+    'after',
+    'before',
+    'until',
+    'unless',
+    'once',
+    'well',
+    'lock',
+    'locked',
+    'unlock',
+    'override',
+    'overrides',
+    'govern',
+    'governance',
+    'retype',
+    'reclassify',
+    'rename',
+    'merge',
+    'add',
+    'create',
+    'update',
+    'modify',
+    'apply',
+    'preserve',
+    'audit',
+    'balanced',
+  ]);
+
+  const rawQualifierTokens = (
+    selectorCueLower.match(/(?:#?[a-z0-9][a-z0-9_-]{1,}|[a-z]{3,})/g) ?? []
+  ).filter((tok) => {
+    const bare = tok.replace(/^#/, '');
+    if (selectorStopWords.has(tok) || selectorStopWords.has(bare)) return false;
+    if (/^(?:rel|tr)-\d+$/i.test(bare)) return false;
+    return /\d/.test(bare) || bare.length >= 3;
+  });
+  const requiredQualifierTokens = Array.from(new Set(rawQualifierTokens));
+
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  const relTypeById = new Map(relationTypes.map((rt) => [rt.id, rt]));
+  const sliceById = new Map(slices.map((sl) => [sl.id, sl]));
+
+  const buildEdgeSearchableText = (edge: RelationTriple): string => {
+    const fromNode = nodeById.get(edge.fromNodeId);
+    const toNode = nodeById.get(edge.toNodeId);
+    const relType = relTypeById.get(edge.relationTypeId);
+    const linkedSlicesText = (edge.sliceIds ?? [])
+      .map((sid) => sliceById.get(sid))
+      .filter((sl): sl is NonNullable<typeof sl> => Boolean(sl))
+      .map((sl) =>
+        [sl.id, sl.headline ?? '', sl.summary ?? '', sl.rawQuote ?? '', sl.locator ?? ''].join(' '),
+      )
+      .join(' ');
+    return [
+      edge.id,
+      edge.evidenceNote,
+      edge.relationTypeId,
+      relType?.name ?? '',
+      relType?.label ?? '',
+      fromNode?.canonicalName ?? '',
+      ...(fromNode?.aliases ?? []),
+      fromNode?.description ?? '',
+      toNode?.canonicalName ?? '',
+      ...(toNode?.aliases ?? []),
+      toNode?.description ?? '',
+      linkedSlicesText,
+    ]
+      .join(' ')
+      .normalize('NFKC')
+      .toLowerCase();
+  };
+
+  const matchesSelectorConstraints = (edge: RelationTriple): boolean => {
+    if (
+      explicitEdgeIdMatches.length > 0 &&
+      !explicitEdgeIdMatches.includes(edge.id.toUpperCase())
+    ) {
+      return false;
+    }
+    if (asksConflictTension && !asksCausalHypothesis && edge.edgeNature !== 'tension') {
+      return false;
+    }
+    if (asksCausalHypothesis && !asksConflictTension && edge.edgeNature !== 'hypothesis') {
+      return false;
+    }
+    if (
+      asksDashedPending &&
+      edge.edgeNature !== 'hypothesis' &&
+      edge.edgeNature !== 'tension' &&
+      edge.status !== 'suggested'
+    ) {
+      return false;
+    }
+    if (requiredQualifierTokens.length > 0) {
+      const searchable = buildEdgeSearchableText(edge);
+      for (const tok of requiredQualifierTokens) {
+        if (!searchable.includes(tok)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  };
+
+  const isPureDeicticSelectedLeadDismissal = (edge: RelationTriple): boolean =>
+    operationKind === 'delete_edge' &&
+    !isMultiOperationBatch &&
+    Boolean(selectedGraphItemId && edge.id === selectedGraphItemId) &&
+    !/(?:^|[^A-Za-z0-9])(?:REL|TR)-\d+(?![A-Za-z0-9])/i.test(strippedPromptSelector) &&
+    explicitEdgeIdMatches.every((id) =>
+      Boolean(selectedGraphItemId && id === selectedGraphItemId.toUpperCase()),
+    ) &&
+    requiredQualifierTokens.length === 0 &&
+    !fromNodeRef?.trim() &&
+    !toNodeRef?.trim() &&
+    !relationTypeRef?.trim() &&
+    /\b(?:this|that|selected|current|highlighted|active)\b|这[条根段个]|那[条根段个]|当前|选中|所选/i.test(
+      strippedPromptSelector,
+    ) &&
+    (edge.status === 'suggested' || edge.edgeNature !== 'observed');
+
+  const finalizeCandidates = (
+    candidates: ReadonlyArray<RelationTriple>,
+  ): EdgeLookupOutcome | null => {
+    const constrained = candidates.filter(matchesSelectorConstraints);
+    if (constrained.length === 0) {
+      return null;
+    }
+    return pickSelectedOrAmbiguousEdge(constrained, selectedGraphItemId);
+  };
+
+  // 1. Exact edge ID match (subject to selector constraints when explicit qualifiers exist)
   if (trimmedEdgeRef && !isDeicticEdgePhrase(trimmedEdgeRef)) {
     const exact = relations.find(
       (r) => r.id === trimmedEdgeRef || r.id.toLowerCase() === trimmedEdgeRef.toLowerCase(),
     );
-    if (exact) return { kind: 'found', edge: exact };
+    if (exact) {
+      return matchesSelectorConstraints(exact) || isPureDeicticSelectedLeadDismissal(exact)
+        ? { kind: 'found', edge: exact }
+        : { kind: 'not_found' };
+    }
+    if (/^(?:REL|TR)-\d+$/i.test(trimmedEdgeRef)) {
+      return { kind: 'not_found' };
+    }
   }
 
-  // 2. Deictic selectedGraphItemId match if it points to an edge
+  // If the prompt explicitly named an edge ID like REL-999 that does not exist, fail closed
+  if (
+    explicitEdgeIdMatches.length > 0 &&
+    !relations.some((r) => explicitEdgeIdMatches.includes(r.id.toUpperCase()))
+  ) {
+    return { kind: 'not_found' };
+  }
+
+  // 2. Deictic selectedGraphItemId match if it points to an edge AND satisfies all selector constraints
   if (
     (!trimmedEdgeRef || isDeicticEdgePhrase(trimmedEdgeRef)) &&
     selectedGraphItemId &&
@@ -342,16 +679,12 @@ function resolveGovernedEdge(params: {
     !toNodeRef
   ) {
     const selectedEdge = relations.find((r) => r.id === selectedGraphItemId);
-    if (selectedEdge) {
-      const refLower = trimmedEdgeRef.toLowerCase();
-      const asksSpecificHyp = /(causal|cause|hypothesis|因果|机制|假设)/.test(refLower);
-      const asksSpecificTen = /(tension|contradict|conflict|张力|冲突|矛盾)/.test(refLower);
-      const natureMatches =
-        (!asksSpecificHyp || selectedEdge.edgeNature === 'hypothesis') &&
-        (!asksSpecificTen || selectedEdge.edgeNature === 'tension');
-      if (natureMatches) {
-        return { kind: 'found', edge: selectedEdge };
-      }
+    if (
+      selectedEdge &&
+      (matchesSelectorConstraints(selectedEdge) ||
+        isPureDeicticSelectedLeadDismissal(selectedEdge))
+    ) {
+      return { kind: 'found', edge: selectedEdge };
     }
   }
 
@@ -369,6 +702,9 @@ function resolveGovernedEdge(params: {
   const fromId = fromOutcome?.kind === 'found' ? fromOutcome.node.id : null;
   const toId = toOutcome?.kind === 'found' ? toOutcome.node.id : null;
   const relTypeId = relationTypeRef ? relationTypeLookup(relationTypeRef) : null;
+  if (relationTypeRef?.trim() && !relTypeId) {
+    return { kind: 'not_found' };
+  }
 
   if (fromId || toId || relTypeId) {
     let candidates = relations.filter((r) => {
@@ -387,25 +723,15 @@ function resolveGovernedEdge(params: {
 
     if (candidates.length > 1 && fromId && toId) {
       const directed = candidates.filter((r) => r.fromNodeId === fromId && r.toNodeId === toId);
-      if (directed.length === 1) return { kind: 'found', edge: directed[0]! };
-      if (directed.length > 1) candidates = directed;
+      if (directed.length > 0) candidates = directed;
     }
 
-    if (candidates.length >= 1) {
-      return pickSelectedOrAmbiguousEdge(candidates, selectedGraphItemId);
+    const constrainedOutcome = finalizeCandidates(candidates);
+    if (constrainedOutcome) {
+      return constrainedOutcome;
     }
+    return { kind: 'not_found' };
   }
-
-  // Helper: match edges incident to canonical/alias node names inside a specific cue text
-  const combinedCue = `${trimmedEdgeRef} ${prompt}`.toLowerCase();
-  const mentionsCausalHypothesis =
-    /(causal|cause|hypothesis|因果|机制|假设)/.test(combinedCue);
-  const mentionsTension = /(tension|contradict|conflict|张力|冲突|矛盾)/.test(combinedCue);
-  const mentionsDashed = /(dashed|lead|虚线|待考|牵强)/.test(combinedCue);
-  const mentionsAdjudication =
-    /(confirm|adjudicate|adopt|approve|uphold|pending|reject|dismiss|确认|裁决|采纳|核准|驳回|待核)/.test(
-      combinedCue,
-    );
 
   const genericNodeStopWords = new Set([
     ...EN_EDGE_VOCAB,
@@ -468,28 +794,10 @@ function resolveGovernedEdge(params: {
         incident = connectingBoth;
       }
     }
-    if (incident.length > 1 && mentionsTension) {
-      const tensionIncident = incident.filter((r) => r.edgeNature === 'tension');
-      if (tensionIncident.length > 0) incident = tensionIncident;
-    } else if (incident.length > 1 && mentionsCausalHypothesis) {
-      const hypIncident = incident.filter((r) => r.edgeNature === 'hypothesis');
-      if (hypIncident.length > 0) incident = hypIncident;
-    } else if (incident.length > 1 && (mentionsAdjudication || mentionsDashed)) {
-      const pendingIncident = incident.filter(
-        (r) =>
-          r.edgeNature === 'tension' ||
-          r.edgeNature === 'hypothesis' ||
-          r.status === 'suggested',
-      );
-      if (pendingIncident.length > 0) incident = pendingIncident;
-    }
-    if (incident.length >= 1) {
-      return pickSelectedOrAmbiguousEdge(incident, selectedGraphItemId);
-    }
-    return null;
+    return finalizeCandidates(incident);
   };
 
-  // 3b. Match named node entities referenced directly in targetEdgeRef (never pollution from multi-op prompts)
+  // 3b. Match named node entities referenced directly in targetEdgeRef
   if (trimmedEdgeRef && !isDeicticEdgePhrase(trimmedEdgeRef)) {
     const directRefMatch = lookupEdgesByNodeCue(trimmedEdgeRef);
     if (directRefMatch) {
@@ -499,31 +807,26 @@ function resolveGovernedEdge(params: {
 
   // 4. Contextual qualifier match on dashed hypothesis/tension edges (e.g. "删掉这条牵强的因果虚线")
   let qualifierMatch: EdgeLookupOutcome | null = null;
-  if (mentionsCausalHypothesis) {
-    const hypEdges = relations.filter((r) => r.edgeNature === 'hypothesis');
-    if (hypEdges.length >= 1) {
-      qualifierMatch = pickSelectedOrAmbiguousEdge(hypEdges, selectedGraphItemId);
-    }
-  } else if (mentionsTension) {
-    const tenEdges = relations.filter((r) => r.edgeNature === 'tension');
-    if (tenEdges.length >= 1) {
-      qualifierMatch = pickSelectedOrAmbiguousEdge(tenEdges, selectedGraphItemId);
-    }
-  } else if (mentionsDashed) {
-    const dashed = relations.filter(
-      (r) => r.edgeNature === 'hypothesis' || r.edgeNature === 'tension' || r.status === 'suggested',
+  if (asksCausalHypothesis && !asksConflictTension) {
+    qualifierMatch = finalizeCandidates(relations.filter((r) => r.edgeNature === 'hypothesis'));
+  } else if (asksConflictTension && !asksCausalHypothesis) {
+    qualifierMatch = finalizeCandidates(relations.filter((r) => r.edgeNature === 'tension'));
+  } else if (asksDashedPending) {
+    qualifierMatch = finalizeCandidates(
+      relations.filter(
+        (r) => r.edgeNature === 'hypothesis' || r.edgeNature === 'tension' || r.status === 'suggested',
+      ),
     );
-    if (dashed.length >= 1) {
-      qualifierMatch = pickSelectedOrAmbiguousEdge(dashed, selectedGraphItemId);
-    }
   }
 
   if (qualifierMatch?.kind === 'found') {
     return qualifierMatch;
   }
 
-  // 4b. Prompt-level node-name fallback when Step 4 was ambiguous/not_found (e.g. generic targetEdgeRef in `"Confirm the Helios conflict edge"`)
-  const promptNodeMatch = lookupEdgesByNodeCue(prompt);
+  // 4b. Prompt-level node-name match strictly subject to edgeNature & attribute qualifiers
+  const promptNodeMatch = lookupEdgesByNodeCue(
+    isMultiOperationBatch && hasExplicitOpSelector ? selectorCue : strippedPromptSelector || prompt,
+  );
   if (promptNodeMatch?.kind === 'found') {
     return promptNodeMatch;
   }
@@ -1309,8 +1612,12 @@ export async function runGraphCurator(
           prompt,
           relations: governedRelations,
           nodes: getSurvivingNodes(),
+          relationTypes: poolRelationTypes,
+          slices: hydrated.slices,
           relationTypeLookup: (ref) => resolveRelationType(ref)?.id ?? null,
           selectedGraphItemId: selectedItemId ?? null,
+          isMultiOperationBatch: compiledOps.length > 1,
+          operationKind: 'delete_edge',
         });
         if (edgeOut.kind === 'ambiguous') {
           return returnClarification(
@@ -1342,8 +1649,12 @@ export async function runGraphCurator(
           prompt,
           relations: governedRelations,
           nodes: getSurvivingNodes(),
+          relationTypes: poolRelationTypes,
+          slices: hydrated.slices,
           relationTypeLookup: (ref) => resolveRelationType(ref)?.id ?? null,
           selectedGraphItemId: selectedItemId ?? null,
+          isMultiOperationBatch: compiledOps.length > 1,
+          operationKind: 'set_edge_nature',
         });
         if (edgeOut.kind === 'ambiguous') {
           return returnClarification(

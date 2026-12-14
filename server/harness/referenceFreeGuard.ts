@@ -1,3 +1,5 @@
+import { resolveExcerptCitations } from '../../src/domain/reportHelpers';
+
 export const MAX_STAGE_ATTEMPTS = 2;
 export const MAX_CANDIDATES_K = 2;
 
@@ -72,24 +74,17 @@ const EXACT_STUB_RE =
 const INLINE_PLACEHOLDER_RE =
   /\b(?:TODO|TBD|FIXME|Lorem\s+ipsum)\b|\[(?:placeholder|insert\s+[^\]]{1,40}|todo|tbd|待补充|待填写|占位符)\]|\{\{(?:placeholder|todo|tbd)[^}]*\}\}|(?:占位符|此处待补充|内容待补充|待填写)/i;
 
-const EXCERPT_SLICE_REF_RE =
-  /(?:^|[\s(\["'`,;:])((?:[A-Za-z0-9]{1,16}-)?SLC-(?:\d+|DOES-NOT-EXIST|UNKNOWN(?:-\d+)?|[A-Z0-9]{2,}-\d+))(?=$|[\s)\]"'`,;:.!?])/gi;
-
 export function extractCitedSliceRefs(text: string): string[] {
-  if (!text) return [];
-  const refs = new Set<string>();
-  EXCERPT_SLICE_REF_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = EXCERPT_SLICE_REF_RE.exec(text)) !== null) {
-    const token = (match[1] ?? '').trim();
-    if (token) refs.add(token);
-  }
-  return Array.from(refs);
+  const res = resolveExcerptCitations(text);
+  return res.mentions.map((m) => m.raw);
 }
 
 export function inspectSynthesisCandidate(
   candidate: SynthesisCandidateInput,
-  context: { validSliceIds?: ReadonlySet<string> } = {},
+  context: {
+    validSliceIds?: ReadonlySet<string>;
+    orderedSlices?: ReadonlyArray<{ id: string }>;
+  } = {},
 ): CandidateInspectionResult {
   const reasons = new Set<UnsafeReasonCode>();
   const details: string[] = [];
@@ -148,17 +143,18 @@ export function inspectSynthesisCandidate(
       candidate.markdownContent ?? '',
     ].join('\n');
 
-    const citedRefs = extractCitedSliceRefs(combinedText);
-    for (const ref of citedRefs) {
-      if (!context.validSliceIds.has(ref)) {
-        danglingSliceIds.push(ref);
-      }
+    const resolved = resolveExcerptCitations(combinedText, {
+      validSliceIds: context.validSliceIds,
+      orderedSlices: context.orderedSlices,
+    });
+    for (const ref of resolved.danglingRefs) {
+      danglingSliceIds.push(ref);
     }
 
     if (danglingSliceIds.length > 0) {
       reasons.add('DANGLING_EXCERPT_REF');
       details.push(
-        `Dangling excerpt citation(s) outside active workspace slices: ${danglingSliceIds.join(', ')}.`,
+        `Dangling or unverified excerpt citation(s): ${danglingSliceIds.join(', ')}.`,
       );
     }
   }
@@ -176,7 +172,10 @@ export function inspectSynthesisCandidate(
 
 export function inspectStage03GraphCandidate(
   candidate: Stage03GraphCandidateInput,
-  context: { validSliceIds: ReadonlySet<string> },
+  context: {
+    validSliceIds: ReadonlySet<string>;
+    orderedSlices?: ReadonlyArray<{ id: string }>;
+  },
 ): CandidateInspectionResult {
   const reasons = new Set<UnsafeReasonCode>();
   const details: string[] = [];
@@ -196,7 +195,7 @@ export function inspectStage03GraphCandidate(
   for (const m of candidate.mentions) {
     const sid = (m.sliceId ?? '').trim();
     if (!sid || !context.validSliceIds.has(sid)) {
-      if (sid) danglingSliceIds.push(sid);
+      danglingSliceIds.push(sid || '(missing-sliceId)');
       reasons.add('DANGLING_EXCERPT_REF');
     }
     const name = (m.canonicalName || m.surfaceName || '').trim();
@@ -204,12 +203,26 @@ export function inspectStage03GraphCandidate(
       reasons.add('PLACEHOLDER_CONTENT');
       placeholderHits.push(name || '(empty-entity)');
     }
+    if (m.excerpt) {
+      const resolvedExcerpt = resolveExcerptCitations(m.excerpt, {
+        validSliceIds: context.validSliceIds,
+        orderedSlices: context.orderedSlices,
+      });
+      for (const bad of resolvedExcerpt.danglingRefs) {
+        danglingSliceIds.push(bad);
+        reasons.add('DANGLING_EXCERPT_REF');
+      }
+    }
   }
 
   for (const t of candidate.observedTriples) {
-    for (const rawSid of t.sliceIds ?? []) {
-      const sid = rawSid.trim();
-      if (sid && !context.validSliceIds.has(sid)) {
+    const sids = (t.sliceIds ?? []).map((s) => s.trim()).filter(Boolean);
+    if (sids.length === 0) {
+      danglingSliceIds.push('(empty-triple-sliceIds)');
+      reasons.add('DANGLING_EXCERPT_REF');
+    }
+    for (const sid of sids) {
+      if (!context.validSliceIds.has(sid)) {
         danglingSliceIds.push(sid);
         reasons.add('DANGLING_EXCERPT_REF');
       }
@@ -218,6 +231,16 @@ export function inspectStage03GraphCandidate(
     if (note && (EXACT_STUB_RE.test(note) || INLINE_PLACEHOLDER_RE.test(note))) {
       reasons.add('PLACEHOLDER_CONTENT');
       placeholderHits.push(`triple:${note}`);
+    }
+    if (note) {
+      const resolvedNote = resolveExcerptCitations(note, {
+        validSliceIds: context.validSliceIds,
+        orderedSlices: context.orderedSlices,
+      });
+      for (const bad of resolvedNote.danglingRefs) {
+        danglingSliceIds.push(bad);
+        reasons.add('DANGLING_EXCERPT_REF');
+      }
     }
   }
 
@@ -249,7 +272,10 @@ export function inspectStage03GraphCandidate(
  */
 export function projectCandidateForSelection(
   candidate: SynthesisCandidateInput,
-  context: { validSliceIds?: ReadonlySet<string> } = {},
+  context: {
+    validSliceIds?: ReadonlySet<string>;
+    orderedSlices?: ReadonlyArray<{ id: string }>;
+  } = {},
 ): ProjectedSynthesisCandidate {
   const inspection = inspectSynthesisCandidate(candidate, context);
   const nodeSet = new Set<string>();
@@ -270,8 +296,15 @@ export function projectCandidateForSelection(
 
   const combinedText = [
     candidate.title ?? '',
-    ...(candidate.sections ?? []).map((s) => `${s.heading}\n${s.body}`),
+    ...(candidate.sections ?? []).map((s) => `${s.heading}\n${s.takeaway ?? ''}\n${s.body}`),
   ].join('\n');
+
+  const citedCount = context.validSliceIds
+    ? resolveExcerptCitations(combinedText, {
+        validSliceIds: context.validSliceIds,
+        orderedSlices: context.orderedSlices,
+      }).validSliceIds.length
+    : extractCitedSliceRefs(combinedText).length;
 
   return {
     id: candidate.id ?? 'candidate',
@@ -279,7 +312,7 @@ export function projectCandidateForSelection(
     sectionCount: candidate.sections?.length ?? 0,
     distinctGroundedNodes: nodeSet.size,
     distinctGroundedEdges: edgeSet.size,
-    citedSliceRefCount: extractCitedSliceRefs(combinedText).length,
+    citedSliceRefCount: citedCount,
     totalProseChars,
     inspection,
   };
@@ -334,6 +367,50 @@ function compareProjectedQuality(a: ProjectedSynthesisCandidate, b: ProjectedSyn
   return 0;
 }
 
+function isDegradedAgainstBaseline(
+  cand: ProjectedSynthesisCandidate,
+  candRaw: SynthesisCandidateInput,
+  base: ProjectedSynthesisCandidate,
+): boolean {
+  if (base.sectionCount === 0) return false;
+  const baseGraphEvidence = base.distinctGroundedNodes + base.distinctGroundedEdges;
+  const candGraphEvidence = cand.distinctGroundedNodes + cand.distinctGroundedEdges;
+  const baseEvidence = baseGraphEvidence + base.citedSliceRefCount;
+  const candEvidence = candGraphEvidence + cand.citedSliceRefCount;
+
+  // Reject ungrounded replacements when the current baseline carries real graph/excerpt evidence
+  if (
+    (baseEvidence > 0 && candEvidence === 0) ||
+    (baseGraphEvidence > 0 && candGraphEvidence === 0)
+  ) {
+    return true;
+  }
+  if (
+    (baseEvidence >= 2 && candEvidence < Math.min(3, Math.ceil(baseEvidence * 0.5))) ||
+    (baseGraphEvidence >= 2 && candGraphEvidence < Math.min(2, baseGraphEvidence))
+  ) {
+    return true;
+  }
+  // Reject section collapse (e.g. a 3-section grounded v3 baseline overwritten by a 1-section draft)
+  if (base.sectionCount >= 2 && cand.sectionCount < Math.max(2, Math.ceil(base.sectionCount * 0.66))) {
+    return true;
+  }
+  // Reject stub sections such as "OK" when overwriting an existing multi-sentence baseline
+  if (
+    base.totalProseChars >= 40 &&
+    candRaw.sections.some((sec) => (sec.body ?? '').trim().length < 15)
+  ) {
+    return true;
+  }
+  if (
+    base.totalProseChars >= 100 &&
+    cand.totalProseChars < Math.floor(base.totalProseChars * 0.35)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Selects the strongest `SAFE` candidate while strictly preserving `base` (`KEEP_BASE`)
  * as a first-class fallback in the pool for any `k = 1..2`.
@@ -342,17 +419,25 @@ export function selectBestSafeCandidate<T extends SynthesisCandidateInput>(param
   base: T | null;
   candidates: ReadonlyArray<T>;
   validSliceIds?: ReadonlySet<string>;
+  baseValidSliceIds?: ReadonlySet<string>;
+  orderedSlices?: ReadonlyArray<{ id: string }>;
   allowFocusedRedraft?: boolean;
 }): CandidateSelectionResult<T> {
   const boundedCandidates = params.candidates.slice(0, MAX_CANDIDATES_K);
   const baseProjected = params.base
-    ? projectCandidateForSelection(params.base, { validSliceIds: params.validSliceIds })
+    ? projectCandidateForSelection(params.base, {
+        validSliceIds: params.baseValidSliceIds ?? params.validSliceIds,
+        orderedSlices: params.orderedSlices,
+      })
     : null;
 
   const inspectedCandidates = boundedCandidates.map((cand, idx) => ({
     raw: cand,
     id: cand.id ?? `candidate-${idx + 1}`,
-    projected: projectCandidateForSelection(cand, { validSliceIds: params.validSliceIds }),
+    projected: projectCandidateForSelection(cand, {
+      validSliceIds: params.validSliceIds,
+      orderedSlices: params.orderedSlices,
+    }),
   }));
 
   const safeCandidates = inspectedCandidates.filter(
@@ -384,8 +469,9 @@ export function selectBestSafeCandidate<T extends SynthesisCandidateInput>(param
   if (
     !params.allowFocusedRedraft &&
     baseProjected &&
-    baseProjected.inspection.verdict === 'SAFE' &&
-    compareProjectedQuality(bestSafe.projected, baseProjected) < 0
+    baseProjected.sectionCount > 0 &&
+    baseProjected.inspection.emptySectionIndices.length === 0 &&
+    isDegradedAgainstBaseline(bestSafe.projected, bestSafe.raw, baseProjected)
   ) {
     return {
       decision: 'KEEP_BASE',

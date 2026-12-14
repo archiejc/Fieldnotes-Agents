@@ -57,6 +57,8 @@ export const GroundedSynthesizerOutputSchema = z.object({
   strippedNodeIds: z.array(z.string()),
   strippedEdgeIds: z.array(z.string()),
   strippedCitationCount: z.number().int(),
+  mutated: z.boolean().optional(),
+  synthesisOutcome: z.enum(['created_or_updated', 'retained_base', 'no_output']).optional(),
   replyText: z.string(),
   pageUpdate: PageUpdateNoticeSchema,
   actions: z.array(AgentActionChipSchema),

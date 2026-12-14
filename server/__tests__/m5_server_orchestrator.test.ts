@@ -104,6 +104,7 @@ async function bootTestServer(
   const cleanEnv: Record<string, string | undefined> = {
     NODE_ENV: 'development',
     DISABLE_HMR: 'true',
+    HOME: path.join(serverDir, 'home'),
     TMPDIR: path.join(serverDir, 'tmp'),
     FIELDNOTES_DATA_DIR: path.join(serverDir, 'data'),
     DATA_DIR: path.join(serverDir, 'data'),
@@ -115,9 +116,15 @@ async function bootTestServer(
     OPENAI_API_KEY: '',
     GOOGLE_APPLICATION_CREDENTIALS: '',
     GOOGLE_CLOUD_PROJECT: '',
+    KAPITSA_BASE_URL: '',
+    LOCAL_DEPLOY_BASE_URL: '',
+    FIELDNOTES_LOCAL_BASE_URL: '',
+    FIELDNOTES_CLI_HARNESS: '',
     ...(overrides.env ?? {}),
   };
+  fs.mkdirSync(cleanEnv.HOME!, { recursive: true, mode: 0o700 });
   fs.mkdirSync(cleanEnv.TMPDIR!, { recursive: true, mode: 0o700 });
+  const isolatedBinDir = path.join(serverDir, 'isolated-bin');
 
   const appInstance = await createApp({
     dataDir: path.join(serverDir, 'data'),
@@ -125,6 +132,14 @@ async function bootTestServer(
     masterKey: TEST_MASTER_KEY,
     enableFrontend: false,
     seedOnBoot: true,
+    codexPath: path.join(isolatedBinDir, 'missing-codex'),
+    agyPath: path.join(isolatedBinDir, 'missing-agy'),
+    piPath: path.join(isolatedBinDir, 'missing-pi'),
+    claudePath: path.join(isolatedBinDir, 'missing-claude'),
+    dshPath: path.join(isolatedBinDir, 'missing-dsh'),
+    localFetchFn: (async () => {
+      throw new Error('Isolated test local Kapitsa probe disabled');
+    }) as typeof fetch,
     ...overrides,
     env: cleanEnv,
   });
