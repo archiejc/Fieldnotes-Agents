@@ -453,14 +453,31 @@ export class CodexCliProviderAdapter {
   async runAgentTurn(input: CodexAgentTurnInput): Promise<CodexAgentTurnResult> {
     let activeModel = this.normalizeRequestedModel(input.modelId);
     let activeReasoningEffort = this.resolveReasoningEffort('agent');
+    let includeNonInteractiveMcpOverrides = Boolean(
+      input.mcpServers && Object.keys(input.mcpServers).length > 0,
+    );
     while (true) {
       try {
-        return await this.runAgentTurnOnce(input, activeModel, activeReasoningEffort);
+        return await this.runAgentTurnOnce(
+          input,
+          activeModel,
+          activeReasoningEffort,
+          includeNonInteractiveMcpOverrides,
+        );
       } catch (err) {
         if (input.signal?.aborted || (err as { name?: string } | null)?.name === 'AbortError') {
           throw err;
         }
         const msg = err instanceof Error ? err.message : String(err);
+        if (
+          includeNonInteractiveMcpOverrides &&
+          /(?:features\.apps|approval_policy|unknown\s+field|unrecognized\s+option|unknown\s+key)/i.test(
+            msg,
+          )
+        ) {
+          includeNonInteractiveMcpOverrides = false;
+          continue;
+        }
         if (activeReasoningEffort && this.isUnsupportedReasoningEffortError(msg)) {
           activeReasoningEffort = '';
           continue;
@@ -478,6 +495,7 @@ export class CodexCliProviderAdapter {
     input: CodexAgentTurnInput,
     cleanModel: string,
     reasoningEffort = '',
+    includeNonInteractiveMcpOverrides = false,
   ): Promise<CodexAgentTurnResult> {
     if (input.signal?.aborted) {
       throw makeAbortError('Codex CLI agent turn aborted.');
@@ -497,6 +515,9 @@ export class CodexCliProviderAdapter {
 
     const effectiveCwd = input.cwd || turnDir;
     const mcpConfigArgs = buildCodexMcpConfigArgs(input.mcpServers);
+    const nonInteractiveMcpArgs = includeNonInteractiveMcpOverrides
+      ? ['-c', 'features.apps=false', '-c', 'approval_policy="never"']
+      : [];
     const args: string[] = [
       'exec',
       '--skip-git-repo-check',
@@ -510,6 +531,7 @@ export class CodexCliProviderAdapter {
         : []),
       '-C',
       effectiveCwd,
+      ...nonInteractiveMcpArgs,
       ...mcpConfigArgs,
       ...(this.options.extraExecArgs ?? []),
       '-o',

@@ -10,6 +10,10 @@ allowed-tools:
   - "Read"
   - "Write"
   - "web_fetch"
+stage: design
+triggers:
+  - stitch_to_react
+  - sync_react_components
 ---
 
 # Stitch to React Components

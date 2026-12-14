@@ -30,6 +30,15 @@ import {
   type SkillExecutionContext,
   type SkillModule,
 } from '../types';
+import {
+  buildDomainProtocolPrompt,
+  buildInvariantContractPrompt,
+} from '../../harness/invDomContracts';
+import { retrieveDomainExperiencesForTurn } from '../../harness/experienceStore';
+import {
+  inspectStage03GraphCandidate,
+  MAX_STAGE_ATTEMPTS,
+} from '../../harness/referenceFreeGuard';
 import { partitionBalancedKgBatches } from '../balancedSampler';
 import { computeLayeredGraphLayout } from './layoutEngine';
 import {
@@ -1198,8 +1207,33 @@ export async function runKgExtractorResolver(
 
       const suppressedLines = Array.from(preLocks.suppressedSemanticEdges);
 
+      const batchExperienceCtx = retrieveDomainExperiencesForTurn({
+        prompt: batchSlices.map((sl) => `${sl.headline} ${sl.summary}`).join(' '),
+        stage: ctx.stage ?? 'studio',
+        skillName: 'kg-extractor-resolver',
+        workspace: {
+          projectTitle: project.title,
+          caseDossierTitle: project.title,
+          sources: allSources as unknown as [],
+          slices: allSlices as unknown as [],
+        },
+      });
+      const batchInvContract = buildInvariantContractPrompt({
+        stage: ctx.stage ?? 'studio',
+        maxStageAttempts: MAX_STAGE_ATTEMPTS,
+      });
+      const batchDomProtocol = buildDomainProtocolPrompt({
+        stage: ctx.stage ?? 'studio',
+        taskKind: 'kg_extraction',
+        hypothesisPriorsBlock: batchExperienceCtx.injectedPromptBlock || null,
+      });
+
       const batchPrompt = [
         `Extraction Mode: ${mode}`,
+        batchInvContract,
+        '',
+        batchDomProtocol,
+        '',
         `Target Entity Types (${targetEntityTypes.length}):`,
         ...targetEntityTypes.map((et) => `- [${et.id}] ${et.name}: ${et.description}`),
         '',
@@ -1310,8 +1344,60 @@ export async function runKgExtractorResolver(
         rawProviderId = batchRes.providerId;
         usedModelId = batchRes.modelId;
 
-        const batchExtractedMentions = batchRes.data.mentions;
-        const batchExtractedTriples = batchRes.data.observedTriples;
+        const validBatchSliceIds = new Set(targetSlices.map((sl) => sl.id));
+        const rawBatchCheck = inspectStage03GraphCandidate(
+          {
+            mode,
+            focusedSliceCount: batchSlices.length,
+            mentions: batchRes.data.mentions,
+            observedTriples: batchRes.data.observedTriples,
+          },
+          { validSliceIds: validBatchSliceIds },
+        );
+
+        const batchExtractedMentions =
+          rawBatchCheck.verdict === 'SAFE'
+            ? batchRes.data.mentions
+            : batchRes.data.mentions.filter(
+                (m) =>
+                  inspectStage03GraphCandidate(
+                    {
+                      mode: 'incremental',
+                      focusedSliceCount: batchSlices.length,
+                      mentions: [m],
+                      observedTriples: [],
+                    },
+                    { validSliceIds: validBatchSliceIds },
+                  ).verdict === 'SAFE',
+              );
+
+        const batchExtractedTriples =
+          rawBatchCheck.verdict === 'SAFE'
+            ? batchRes.data.observedTriples
+            : batchRes.data.observedTriples.filter(
+                (t) =>
+                  inspectStage03GraphCandidate(
+                    {
+                      mode: 'incremental',
+                      focusedSliceCount: batchSlices.length,
+                      mentions: [],
+                      observedTriples: [t],
+                    },
+                    { validSliceIds: validBatchSliceIds },
+                  ).verdict === 'SAFE',
+              );
+
+        if (
+          rawBatchCheck.verdict === 'UNSAFE' &&
+          batchExtractedMentions.length === 0 &&
+          batchExtractedTriples.length === 0
+        ) {
+          warnings.push(
+            `KG batch ${batchLabel}: omitted ungrounded or empty extraction batch while retaining baseline graph.`,
+          );
+          batchesSucceeded++;
+          continue;
+        }
 
         // Stage candidate working node mutations on a batch clone so failed transactions never taint working state
         const batchWorkingNodes = new Map<string, WorkingCanonicalNode>();

@@ -21,6 +21,17 @@ import {
   type SkillModule,
 } from '../types';
 import {
+  buildDomainProtocolPrompt,
+  buildInvariantContractPrompt,
+} from '../../harness/invDomContracts';
+import { retrieveDomainExperiencesForTurn } from '../../harness/experienceStore';
+import {
+  inspectSynthesisCandidate,
+  MAX_STAGE_ATTEMPTS,
+  selectBestSafeCandidate,
+  type SynthesisCandidateInput,
+} from '../../harness/referenceFreeGuard';
+import {
   buildSourceCoverageManifest,
   orderGraphItemsBalancedAcrossSources,
   sampleSlicesBalancedAcrossSources,
@@ -765,150 +776,368 @@ export async function runGroundedSynthesizer(
     }
 
     const skillDoc = loadSkillMarkdown(SKILL_MD_PATH);
+    const experienceCtx = retrieveDomainExperiencesForTurn({
+      prompt: input.prompt ?? '',
+      stage: ctx.stage ?? 'synthesis',
+      skillName: 'grounded-synthesizer',
+      workspace: hydrated,
+    });
+    const invContractBlock = buildInvariantContractPrompt({
+      stage: ctx.stage ?? 'synthesis',
+      maxStageAttempts: MAX_STAGE_ATTEMPTS,
+    });
+    const domProtocolBlock = buildDomainProtocolPrompt({
+      stage: ctx.stage ?? 'synthesis',
+      taskKind: 'synthesis',
+      hypothesisPriorsBlock: experienceCtx.injectedPromptBlock || null,
+    });
+    const validSliceIds = new Set(
+      hydrated.slices.map((sl) => sl.id.trim()).filter(Boolean),
+    );
 
-    let draftTitle = '';
-    let rawMergedSections: ArtifactSection[] = [];
-    let rawCandidateGaps: LlmEvidenceGap[] | null = null;
-    let replyText = '';
+    const baselineArtifactRow =
+      parentRow ??
+      existingArtifactRows.find((a) => a.kind === resolvedKind) ??
+      null;
+    const baseCandidate: SynthesisCandidateInput | null = baselineArtifactRow
+      ? {
+          id: baselineArtifactRow.id,
+          title: baselineArtifactRow.title,
+          subtitle: baselineArtifactRow.subtitle,
+          sections: (baselineArtifactRow.sectionsJson ?? []).map((sec) => ({
+            heading: sec.heading,
+            takeaway: sec.takeaway,
+            body: sec.body,
+            citedNodeIds: sec.citedNodeIds,
+            citedEdgeIds: sec.citedEdgeIds,
+          })),
+          markdownContent: baselineArtifactRow.markdownContent,
+        }
+      : null;
 
-    if (isInlineSectionRewrite && parentRow) {
-      ctx.emitStep?.(
-        `Rewriting section ${targetSectionIndices.map((i) => i + 1).join(', ')} of "${parentRow.title}"…`,
-      );
+    interface GeneratedSynthAttempt {
+      candidate: SynthesisCandidateInput;
+      draftTitle: string;
+      sections: ArtifactSection[];
+      evidenceGaps: LlmEvidenceGap[] | null;
+      replyText: string;
+      providerId: string | null;
+      modelId: string | null;
+    }
 
-      const parentSections = parentRow.sectionsJson ?? [];
-      const rewritePrompt = [
-        subgraphContextBlock,
-        '',
-        `PARENT DELIVERABLE [${parentRow.id}] (kind=${parentRow.kind}, v${parentRow.versionNo}): "${parentRow.title}"`,
-        `Existing Sections (${parentSections.length}):`,
-        ...parentSections.map(
-          (sec, idx) =>
-            `[Section index=${idx}] Heading: "${sec.heading}"\n  Takeaway: ${sec.takeaway}\n  Body: ${sec.body}\n  citedNodeIds=${JSON.stringify(sec.citedNodeIds)}, citedEdgeIds=${JSON.stringify(sec.citedEdgeIds)}`,
-        ),
-        '',
-        `TARGET SECTION INDEX(ES) TO REWRITE (0-based): [${targetSectionIndices.join(', ')}]`,
-        `Researcher Refinement Request: ${input.prompt ?? 'Refine the targeted section with deeper grounding.'}`,
-        '',
-        'Rewrite ONLY the targeted section index(es). Untouched sections will be preserved verbatim.',
-      ].join('\n');
+    const attempts: GeneratedSynthAttempt[] = [];
+    let repairDirective = '';
 
-      const llmRewrite = await ctx.modelRouter.generateStructured({
-        slot: 'deep_reasoning',
-        schemaName: 'artifact_section_rewrite',
-        outputSchema: SectionRewriteLlmSchema,
-        systemInstruction: skillDoc.body,
-        userPrompt: rewritePrompt,
-      });
+    for (let attemptNo = 1; attemptNo <= MAX_STAGE_ATTEMPTS; attemptNo += 1) {
+      let attemptTitle = '';
+      let attemptSections: ArtifactSection[] = [];
+      let attemptGaps: LlmEvidenceGap[] | null = null;
+      let attemptReply = '';
+      let attemptProviderId: string | null = rawProviderId;
+      let attemptModelId: string | null = usedModelId;
 
-      rawProviderId = llmRewrite.providerId;
-      usedModelId = llmRewrite.modelId;
-      draftTitle = llmRewrite.data.updatedTitle?.trim() || parentRow.title;
-      rawCandidateGaps = llmRewrite.data.evidenceGaps;
-      replyText = llmRewrite.data.replyText;
+      if (isInlineSectionRewrite && parentRow) {
+        ctx.emitStep?.(
+          attemptNo === 1
+            ? `Rewriting section ${targetSectionIndices.map((i) => i + 1).join(', ')} of "${parentRow.title}"…`
+            : `Retrying section rewrite (${attemptNo}/${MAX_STAGE_ATTEMPTS}) to satisfy grounding checks…`,
+        );
 
-      const rewriteMap = new Map<number, ArtifactSection>();
-      for (const item of llmRewrite.data.rewrittenSections) {
-        if (targetSectionIndices.includes(item.sectionIndex)) {
+        const parentSections = parentRow.sectionsJson ?? [];
+        const rewritePrompt = [
+          subgraphContextBlock,
+          '',
+          invContractBlock,
+          '',
+          domProtocolBlock,
+          '',
+          `PARENT DELIVERABLE [${parentRow.id}] (kind=${parentRow.kind}, v${parentRow.versionNo}): "${parentRow.title}"`,
+          `Existing Sections (${parentSections.length}):`,
+          ...parentSections.map(
+            (sec, idx) =>
+              `[Section index=${idx}] Heading: "${sec.heading}"\n  Takeaway: ${sec.takeaway}\n  Body: ${sec.body}\n  citedNodeIds=${JSON.stringify(sec.citedNodeIds)}, citedEdgeIds=${JSON.stringify(sec.citedEdgeIds)}`,
+          ),
+          '',
+          `TARGET SECTION INDEX(ES) TO REWRITE (0-based): [${targetSectionIndices.join(', ')}]`,
+          `Researcher Refinement Request: ${input.prompt ?? 'Refine the targeted section with deeper grounding.'}`,
+          repairDirective ? `\nIntegrity Repair Note: ${repairDirective}` : null,
+          '',
+          'Rewrite ONLY the targeted section index(es). Untouched sections will be preserved verbatim.',
+        ]
+          .filter((line): line is string => line !== null)
+          .join('\n');
+
+        const llmRewrite = await ctx.modelRouter.generateStructured({
+          slot: 'deep_reasoning',
+          schemaName: 'artifact_section_rewrite',
+          outputSchema: SectionRewriteLlmSchema,
+          systemInstruction: skillDoc.body,
+          userPrompt: rewritePrompt,
+        });
+
+        attemptProviderId = llmRewrite.providerId;
+        attemptModelId = llmRewrite.modelId;
+        attemptTitle = llmRewrite.data.updatedTitle?.trim() || parentRow.title;
+        attemptGaps = llmRewrite.data.evidenceGaps;
+        attemptReply = llmRewrite.data.replyText;
+
+        const rewriteMap = new Map<number, ArtifactSection>();
+        for (const item of llmRewrite.data.rewrittenSections) {
+          if (targetSectionIndices.includes(item.sectionIndex)) {
+            rewriteMap.set(
+              item.sectionIndex,
+              ensureEpistemicProseFraming(
+                {
+                  heading: item.heading.trim() || parentSections[item.sectionIndex]!.heading,
+                  takeaway: item.takeaway.trim(),
+                  body: item.body.trim(),
+                  citedNodeIds: item.citedNodeIds,
+                  citedEdgeIds: item.citedEdgeIds,
+                },
+                edgeNatureById,
+              ),
+            );
+          }
+        }
+
+        if (
+          rewriteMap.size === 0 &&
+          targetSectionIndices.length === 1 &&
+          llmRewrite.data.rewrittenSections.length >= 1
+        ) {
+          const targetIdx = targetSectionIndices[0]!;
+          const firstRewritten = llmRewrite.data.rewrittenSections[0]!;
           rewriteMap.set(
-            item.sectionIndex,
+            targetIdx,
             ensureEpistemicProseFraming(
               {
-                heading: item.heading.trim() || parentSections[item.sectionIndex]!.heading,
-                takeaway: item.takeaway.trim(),
-                body: item.body.trim(),
-                citedNodeIds: item.citedNodeIds,
-                citedEdgeIds: item.citedEdgeIds,
+                heading: firstRewritten.heading.trim() || parentSections[targetIdx]!.heading,
+                takeaway: firstRewritten.takeaway.trim(),
+                body: firstRewritten.body.trim(),
+                citedNodeIds: firstRewritten.citedNodeIds,
+                citedEdgeIds: firstRewritten.citedEdgeIds,
               },
               edgeNatureById,
             ),
           );
         }
-      }
 
-      // Fallback if LLM returned exactly 1 rewritten section with mismatched index (e.g. 1-based vs 0-based)
-      if (
-        rewriteMap.size === 0 &&
-        targetSectionIndices.length === 1 &&
-        llmRewrite.data.rewrittenSections.length >= 1
-      ) {
-        const targetIdx = targetSectionIndices[0]!;
-        const firstRewritten = llmRewrite.data.rewrittenSections[0]!;
-        rewriteMap.set(
-          targetIdx,
+        attemptSections = parentSections.map((origSec, idx) => {
+          const updated = rewriteMap.get(idx);
+          if (updated) {
+            return updated;
+          }
+          return {
+            heading: origSec.heading,
+            takeaway: origSec.takeaway,
+            body: origSec.body,
+            citedEdgeIds: [...origSec.citedEdgeIds],
+            citedNodeIds: [...origSec.citedNodeIds],
+          };
+        });
+      } else {
+        ctx.emitStep?.(
+          attemptNo === 1
+            ? `Synthesizing grounded "${resolvedKind}" deliverable…`
+            : `Retrying grounded "${resolvedKind}" draft (${attemptNo}/${MAX_STAGE_ATTEMPTS}) after safety checks…`,
+        );
+
+        const fullPrompt = [
+          subgraphContextBlock,
+          '',
+          invContractBlock,
+          '',
+          domProtocolBlock,
+          '',
+          `Requested Deliverable Kind: "${resolvedKind}"`,
+          input.prompt ? `Researcher Prompt / Custom Focus: ${input.prompt}` : null,
+          parentRow
+            ? `Prior Deliverable Version [${parentRow.id}] (v${parentRow.versionNo}): "${parentRow.title}"`
+            : null,
+          repairDirective ? `Integrity Repair Note: ${repairDirective}` : null,
+          '',
+          'Draft 3 to 4 structured sections strictly grounded in the active subgraph IDs, citing entities and edges balanced across ALL active source clusters in the manifest (never anchoring solely on the earliest source), and explicitly distinguishing solid observed facts from dashed tension contradictions and dashed causal hypotheses.',
+        ]
+          .filter((line): line is string => line !== null)
+          .join('\n');
+
+        const llmSynth = await ctx.modelRouter.generateStructured({
+          slot: 'deep_reasoning',
+          schemaName: 'deliverable_synthesis',
+          outputSchema: DeliverableSynthesisLlmSchema,
+          systemInstruction: skillDoc.body,
+          userPrompt: fullPrompt,
+        });
+
+        attemptProviderId = llmSynth.providerId;
+        attemptModelId = llmSynth.modelId;
+        attemptTitle =
+          llmSynth.data.title.trim() ||
+          `${hydrated.caseDossierTitle} · ${resolvedKind[0]!.toUpperCase()}${resolvedKind.slice(1)} Synthesis`;
+        attemptGaps = llmSynth.data.evidenceGaps;
+        attemptReply = llmSynth.data.replyText;
+
+        attemptSections = llmSynth.data.sections.map((sec) =>
           ensureEpistemicProseFraming(
             {
-              heading: firstRewritten.heading.trim() || parentSections[targetIdx]!.heading,
-              takeaway: firstRewritten.takeaway.trim(),
-              body: firstRewritten.body.trim(),
-              citedNodeIds: firstRewritten.citedNodeIds,
-              citedEdgeIds: firstRewritten.citedEdgeIds,
+              heading: sec.heading.trim(),
+              takeaway: sec.takeaway.trim(),
+              body: sec.body.trim(),
+              citedNodeIds: sec.citedNodeIds,
+              citedEdgeIds: sec.citedEdgeIds,
             },
             edgeNatureById,
           ),
         );
       }
 
-      // Deterministic verbatim copy of untouched sections!
-      rawMergedSections = parentSections.map((origSec, idx) => {
-        const updated = rewriteMap.get(idx);
-        if (updated) {
-          return updated;
-        }
-        return {
-          heading: origSec.heading,
-          takeaway: origSec.takeaway,
-          body: origSec.body,
-          citedEdgeIds: [...origSec.citedEdgeIds],
-          citedNodeIds: [...origSec.citedNodeIds],
-        };
-      });
-    } else {
-      ctx.emitStep?.(`Synthesizing grounded "${resolvedKind}" deliverable…`);
-
-      const fullPrompt = [
-        subgraphContextBlock,
-        '',
-        `Requested Deliverable Kind: "${resolvedKind}"`,
-        input.prompt ? `Researcher Prompt / Custom Focus: ${input.prompt}` : null,
-        parentRow
-          ? `Prior Deliverable Version [${parentRow.id}] (v${parentRow.versionNo}): "${parentRow.title}"`
-          : null,
-        '',
-        'Draft 3 to 4 structured sections strictly grounded in the active subgraph IDs, citing entities and edges balanced across ALL active source clusters in the manifest (never anchoring solely on the earliest source), and explicitly distinguishing solid observed facts from dashed tension contradictions and dashed causal hypotheses.',
-      ]
-        .filter((line): line is string => line !== null)
-        .join('\n');
-
-      const llmSynth = await ctx.modelRouter.generateStructured({
-        slot: 'deep_reasoning',
-        schemaName: 'deliverable_synthesis',
-        outputSchema: DeliverableSynthesisLlmSchema,
-        systemInstruction: skillDoc.body,
-        userPrompt: fullPrompt,
+      const candidateObj: SynthesisCandidateInput = {
+        id: `attempt-${attemptNo}`,
+        title: attemptTitle,
+        sections: attemptSections.map((sec) => ({
+          heading: sec.heading,
+          takeaway: sec.takeaway,
+          body: sec.body,
+          citedNodeIds: sec.citedNodeIds,
+          citedEdgeIds: sec.citedEdgeIds,
+        })),
+        attemptNo,
+      };
+      attempts.push({
+        candidate: candidateObj,
+        draftTitle: attemptTitle,
+        sections: attemptSections,
+        evidenceGaps: attemptGaps,
+        replyText: attemptReply,
+        providerId: attemptProviderId,
+        modelId: attemptModelId,
       });
 
-      rawProviderId = llmSynth.providerId;
-      usedModelId = llmSynth.modelId;
-      draftTitle =
-        llmSynth.data.title.trim() ||
-        `${hydrated.caseDossierTitle} · ${resolvedKind[0]!.toUpperCase()}${resolvedKind.slice(1)} Synthesis`;
-      rawCandidateGaps = llmSynth.data.evidenceGaps;
-      replyText = llmSynth.data.replyText;
-
-      rawMergedSections = llmSynth.data.sections.map((sec) =>
-        ensureEpistemicProseFraming(
-          {
-            heading: sec.heading.trim(),
-            takeaway: sec.takeaway.trim(),
-            body: sec.body.trim(),
-            citedNodeIds: sec.citedNodeIds,
-            citedEdgeIds: sec.citedEdgeIds,
-          },
-          edgeNatureById,
-        ),
-      );
+      const quickCheck = inspectSynthesisCandidate(candidateObj, { validSliceIds });
+      if (quickCheck.verdict === 'SAFE') {
+        break;
+      }
+      repairDirective = quickCheck.details.join('; ');
     }
+
+    const selection = selectBestSafeCandidate({
+      base: baseCandidate,
+      candidates: attempts.map((a) => a.candidate),
+      validSliceIds,
+      allowFocusedRedraft: true,
+    });
+
+    if (selection.decision === 'KEEP_BASE') {
+      const lastAttempt = attempts[attempts.length - 1];
+      rawProviderId = lastAttempt?.providerId ?? rawProviderId;
+      usedModelId = lastAttempt?.modelId ?? usedModelId;
+
+      await recordSkillRun(ctx.db, {
+        skillRunId,
+        projectExists,
+        projectId: ctx.projectId,
+        rawMessageId,
+        rawProviderId,
+        modelId: usedModelId,
+        status: 'succeeded',
+        inputSummary: {
+          artifactKind: resolvedKind,
+          isInlineSectionRewrite,
+          parentArtifactId: parentRow?.id ?? baselineArtifactRow?.parentArtifactId ?? null,
+          targetSectionIndices,
+        },
+        outputSummary: {
+          preservedBaseline: true,
+          artifactId: baselineArtifactRow?.id ?? '',
+          versionNo: baselineArtifactRow?.versionNo ?? 0,
+        },
+        startedAt,
+      });
+
+      const workspace = await hydrateWorkspaceState(ctx.db, ctx.projectId);
+      const isZhPrompt = /[\u4e00-\u9fff]/.test(input.prompt ?? '');
+      const baselineTitle =
+        baselineArtifactRow?.title ??
+        hydrated.caseDossierTitle ??
+        hydrated.projectTitle ??
+        'FieldNotes Deliverable';
+      const safeFallbackReply = baselineArtifactRow
+        ? isZhPrompt
+          ? `本次合成草稿存在空章节、占位文字或未核实的摘录编号，已自动保留原有版本「${baselineTitle}」（v${baselineArtifactRow.versionNo}）未作覆盖。`
+          : `The generated draft contained incomplete sections, placeholder text, or unverified excerpt references, so the existing deliverable "${baselineTitle}" (v${baselineArtifactRow.versionNo}) was preserved unchanged.`
+        : isZhPrompt
+          ? `本次合成草稿存在空章节、占位文字或未核实的摘录编号，未写入交付物。请核对资料摘录后重试。`
+          : `The generated draft contained incomplete sections, placeholder text, or unverified excerpt references, so no incomplete deliverable was saved. Please verify your source excerpts and retry.`;
+      const safePageSummary = baselineArtifactRow
+        ? `Retained existing deliverable "${baselineTitle}" (v${baselineArtifactRow.versionNo}).`
+        : 'Retained empty deliverable baseline after completeness check.';
+
+      const retainedArtifact: GeneratedArtifact = baselineArtifactRow
+        ? (workspace.artifactHistory?.find((a) => a.id === baselineArtifactRow.id) ??
+            workspace.generatedArtifact ?? {
+              id: baselineArtifactRow.id,
+              kind: baselineArtifactRow.kind as DeliverableKind,
+              versionNo: baselineArtifactRow.versionNo,
+              parentArtifactId: baselineArtifactRow.parentArtifactId,
+              title: baselineArtifactRow.title,
+              subtitle: baselineArtifactRow.subtitle,
+              generatedAtVersion: baselineArtifactRow.generatedAtVersion,
+              groundedNodeCount: baselineArtifactRow.groundedNodeCount,
+              groundedEdgeCount: baselineArtifactRow.groundedEdgeCount,
+              sections: baselineArtifactRow.sectionsJson ?? [],
+              evidenceGaps: baselineArtifactRow.evidenceGapsJson ?? [],
+              markdownContent: baselineArtifactRow.markdownContent,
+              createdAt:
+                baselineArtifactRow.createdAt instanceof Date
+                  ? baselineArtifactRow.createdAt.toISOString()
+                  : new Date().toISOString(),
+            })
+        : {
+            id: '',
+            kind: resolvedKind,
+            versionNo: 0,
+            parentArtifactId: null,
+            title: baselineTitle,
+            subtitle: 'No grounded deliverable saved yet',
+            generatedAtVersion: hydrated.schemaVersion,
+            groundedNodeCount: 0,
+            groundedEdgeCount: 0,
+            sections: [],
+            evidenceGaps: [],
+            markdownContent: '',
+            createdAt: new Date().toISOString(),
+          };
+
+      return {
+        artifact: retainedArtifact,
+        artifactId: baselineArtifactRow?.id ?? '',
+        artifactMarkdown: retainedArtifact.markdownContent ?? '',
+        versionNo: baselineArtifactRow?.versionNo ?? 0,
+        parentArtifactId: baselineArtifactRow?.parentArtifactId ?? null,
+        rewrittenSectionIndices: [],
+        strippedNodeIds: [],
+        strippedEdgeIds: [],
+        strippedCitationCount: 0,
+        replyText: safeFallbackReply,
+        pageUpdate: {
+          stage: ctx.stage === 'synthesis' ? 'synthesis' : 'studio',
+          summary: safePageSummary,
+        },
+        actions: [],
+        skillRunId,
+        workspace,
+      };
+    }
+
+    const chosenAttempt =
+      attempts.find((a) => a.candidate.id === selection.winnerId) ??
+      attempts[attempts.length - 1]!;
+    rawProviderId = chosenAttempt.providerId;
+    usedModelId = chosenAttempt.modelId;
+    const draftTitle = chosenAttempt.draftTitle;
+    const rawMergedSections = chosenAttempt.sections;
+    const rawCandidateGaps = chosenAttempt.evidenceGaps;
+    const replyText = chosenAttempt.replyText;
 
     ctx.emitStep?.('Running deterministic citation validator & persisting new artifact version…');
 

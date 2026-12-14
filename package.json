@@ -21,7 +21,8 @@
     "test": "tsx --test 'src/**/*.test.ts' 'src/**/*.test.tsx' 'server/**/*.test.ts'",
     "test:e2e": "playwright test",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "check:harness-budget": "tsx scripts/check-harness-budget.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1181.0",

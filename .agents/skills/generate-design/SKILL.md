@@ -11,6 +11,10 @@ allowed-tools:
   - "Read"
   - "Write"
   - "web_fetch"
+stage: design
+triggers:
+  - generate_design
+  - edit_stitch_screen
 ---
 
 # Generate Design

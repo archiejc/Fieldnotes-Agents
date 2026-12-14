@@ -55,6 +55,10 @@ import {
   detectStage03KgBuildIntent,
   runAutonomousAgentTurn,
 } from './agentHarness';
+import {
+  detectStage03GovernanceAdjudicationIntent,
+  detectStage04SynthesisIntent,
+} from './stageIntentDetectors';
 
 export class SidekickValidationError extends Error {
   public readonly statusCode: number;
@@ -2036,6 +2040,7 @@ function matchCanvasHighlightFilter(
 function detectDeliverableIntent(
   prompt: string,
   latestArtifact: GeneratedArtifact | null | undefined,
+  stage: StageId = 'studio',
 ): {
   kind: DeliverableKind;
   isSectionRewrite: boolean;
@@ -2119,6 +2124,14 @@ function detectDeliverableIntent(
     ZH_OV_DELIVERABLE_SYNTHESIS_RE.test(head);
 
   if (!isSynthesisPrompt) {
+    const stage04 = detectStage04SynthesisIntent(head, stage);
+    if (stage04) {
+      return {
+        kind: stage04.kind,
+        isSectionRewrite: stage04.isSectionRewrite,
+        inferredSectionIndex: null,
+      };
+    }
     return null;
   }
 
@@ -2157,13 +2170,13 @@ const ZH_BA_CONFIRM_GOVERNANCE_RE =
 
 // Governance mutation verb tokens (scope gate for the non-imperative guard)
 const EN_GOVERNANCE_GUARD_VERB_RE =
-  /\b(?:merge|combine|unify|consolidate|deduplicate|rename|relabel|retype|reclassify|delete|remove|dismiss|drop|reject|promote|solidify|confirm|verify|mark|set|change|connect|link)\b/i;
+  /\b(?:merge|combine|unify|consolidate|deduplicate|rename|relabel|retype|reclassify|delete|remove|dismiss|drop|reject|promote|solidify|confirm|adjudicate|adopt|approve|uphold|overrule|verify|mark|set|change|connect|link)\b/i;
 const ZH_GOVERNANCE_GUARD_VERB_RE =
-  /确认|采信|升格|删|移除|剔除|忽略|驳回|合并|归并|重命名|改名|改类|转为|改为|设为|标为|标记为|添加关系|新增连线|建立连线/;
+  /确认|裁决|采纳|核准|批准|否决|采信|升格|删|移除|剔除|忽略|驳回|合并|归并|重命名|改名|改类|转为|改为|设为|标为|标记为|添加关系|新增连线|建立连线/;
 
 // Governance mutation verb tokens that may head an English imperative clause (scan set for left-hand anchoring)
 const EN_IMPERATIVE_GOVERNANCE_VERB_RE =
-  /\b(?:merge|combine|unify|consolidate|deduplicate|rename|relabel|retype|reclassify|change|delete|remove|dismiss|drop|reject|promote|solidify|confirm|verify|mark|set|add|create|build|connect|link)\b/i;
+  /\b(?:merge|combine|unify|consolidate|deduplicate|rename|relabel|retype|reclassify|change|delete|remove|dismiss|drop|reject|promote|solidify|confirm|adjudicate|adopt|approve|uphold|overrule|verify|mark|set|add|create|build|connect|link)\b/i;
 
 // Allowed English imperative lead-ins before a governance verb (polite / sequencing / 2nd-person request frames)
 const EN_COMMAND_LEAD_RE =
@@ -2175,9 +2188,9 @@ const ZH_COMMAND_LEAD_RE =
 
 // Negated governance (`do not / don't / cannot / never ... <verb>`, `不要/先别/请勿/不能/无法 ... <verb>`)
 const EN_NEGATED_GOVERNANCE_RE =
-  /\b(?:do\s{1,4}not|don['\u2019]?t|does\s{1,4}not|doesn['\u2019]?t|did\s{1,4}not|didn['\u2019]?t|can\s{0,4}not|can['\u2019]t|could\s{1,4}not|couldn['\u2019]?t|should\s{1,4}not|shouldn['\u2019]?t|would\s{1,4}not|wouldn['\u2019]?t|will\s{1,4}not|won['\u2019]t|must\s{1,4}not|mustn['\u2019]?t|need\s{1,4}not|needn['\u2019]?t|never|not\s{1,4}to|no\s{1,4}need\s{1,4}to)\s{1,4}(?:(?:please|yet|ever|just|actually|really|now|go\s{1,4}ahead\s{1,4}and|be\s{1,4}able\s{1,4}to|able\s{1,4}to|(?:want|wish|intend|plan|mean|need|have|try)\s{1,4}to)\s{1,4}){0,2}(?:confirm|verify|promote|solidify|delete|remove|dismiss|drop|reject|merge|combine|unify|consolidate|deduplicate|rename|relabel|retype|reclassify|mark|set|change|link|connect)\b/i;
+  /\b(?:do\s{1,4}not|don['\u2019]?t|does\s{1,4}not|doesn['\u2019]?t|did\s{1,4}not|didn['\u2019]?t|can\s{0,4}not|can['\u2019]t|could\s{1,4}not|couldn['\u2019]?t|should\s{1,4}not|shouldn['\u2019]?t|would\s{1,4}not|wouldn['\u2019]?t|will\s{1,4}not|won['\u2019]t|must\s{1,4}not|mustn['\u2019]?t|need\s{1,4}not|needn['\u2019]?t|never|not\s{1,4}to|no\s{1,4}need\s{1,4}to)\s{1,4}(?:(?:please|yet|ever|just|actually|really|now|go\s{1,4}ahead\s{1,4}and|be\s{1,4}able\s{1,4}to|able\s{1,4}to|(?:want|wish|intend|plan|mean|need|have|try)\s{1,4}to)\s{1,4}){0,2}(?:confirm|adjudicate|adopt|approve|uphold|overrule|verify|promote|solidify|delete|remove|dismiss|drop|reject|merge|combine|unify|consolidate|deduplicate|rename|relabel|retype|reclassify|mark|set|change|link|connect)\b/i;
 const ZH_NEGATED_GOVERNANCE_RE =
-  /(?:(?<![能可要用需该应])(?:不要|不用|不必|不需要|不能|不可以|不可|不该|不应该|不应|不准|不得)|无需|无须|毋须|无法|没法|没办法|(?<![识区类分特个级性差辨告派鉴])别|请勿|切勿|勿|禁止|(?<!有)没有|并未|尚未|还未|未曾|暂不|暂时不|(?<![能可要用需该应是有存])不)\s{0,2}(?:(?:再|先|急着|着急|直接|马上|立即|立刻|随便|轻易|贸然|去|想|打算|准备|会|愿意|希望|要)\s{0,2}){0,2}(?:(?:把|将)\s{0,2}[^\n，,。！？]{1,40}?\s{0,2})?(?:确认|核实|验证|采信|升格|删除|删掉|删了|删去|删|移除|剔除|忽略|驳回|合并|归并|重命名|改名|改类|转为|改为|设为|标为|标记为)/;
+  /(?:(?<![能可要用需该应])(?:不要|不用|不必|不需要|不能|不可以|不可|不该|不应该|不应|不准|不得)|无需|无须|毋须|无法|没法|没办法|(?<![识区类分特个级性差辨告派鉴])别|请勿|切勿|勿|禁止|(?<!有)没有|并未|尚未|还未|未曾|暂不|暂时不|(?<![能可要用需该应是有存])不)\s{0,2}(?:(?:再|先|急着|着急|直接|马上|立即|立刻|随便|轻易|贸然|去|想|打算|准备|会|愿意|希望|要)\s{0,2}){0,2}(?:(?:把|将)\s{0,2}[^\n，,。！？]{1,40}?\s{0,2})?(?:确认|裁决|采纳|核准|批准|否决|核实|验证|采信|升格|删除|删掉|删了|删去|删|移除|剔除|忽略|驳回|合并|归并|重命名|改名|改类|转为|改为|设为|标为|标记为)/;
 
 // Unquoted wh-interrogative words (questions about governance are read-only)
 const EN_WH_INTERROGATIVE_WORD_RE =
@@ -2335,7 +2348,8 @@ function isCoreDeliverableSynthesisPrompt(head: string): boolean {
       !EN_EPISTEMIC_SOURCE_REPORT_SUMMARY_RE.test(head)) ||
     ZH_VO_DELIVERABLE_SYNTHESIS_RE.test(head) ||
     ZH_VO_SHULI_DELIVERABLE_RE.test(head) ||
-    ZH_OV_DELIVERABLE_SYNTHESIS_RE.test(head)
+    ZH_OV_DELIVERABLE_SYNTHESIS_RE.test(head) ||
+    detectStage04SynthesisIntent(head, 'studio') !== null
   );
 }
 
@@ -2397,7 +2411,8 @@ function isCoreGraphGovernanceMutationPrompt(head: string): boolean {
     isAnchoredEnVerifyGovernance(head) ||
     (matchesChineseGovernanceMutationPatterns(head) &&
       hasChineseGovernanceCommandHead(head)) ||
-    isAnchoredZhConfirmGovernance(head)
+    isAnchoredZhConfirmGovernance(head) ||
+    detectStage03GovernanceAdjudicationIntent(head, 'studio')
   );
 }
 
@@ -4515,6 +4530,21 @@ export function createSidekickOrchestrator(
           )) &&
         !isDiagnosticOrInterrogativeGraphPrompt(promptHead);
 
+      const isDirectDeliverableSynthesis =
+        !request.explicitAction &&
+        !isCompoundMultiStagePrompt(request.prompt) &&
+        detectDeliverableIntent(
+          request.prompt,
+          initialWorkspace.latestArtifact,
+          request.stage,
+        ) !== null;
+
+      const isDirectStage03Governance =
+        !request.explicitAction &&
+        !isCompoundMultiStagePrompt(request.prompt) &&
+        detectStage03GovernanceAdjudicationIntent(request.prompt, request.stage) &&
+        !isDiagnosticOrInterrogativeGraphPrompt(promptHead);
+
       const tryRunAutonomousAgent = async (): Promise<boolean> => {
         if (!manageableRouter) {
           return false;
@@ -4597,11 +4627,13 @@ export function createSidekickOrchestrator(
       }
 
       // 1b. Autonomous Agent Mode:
-      // - Whenever an MCP-first CLI harness (`antigravity_acp`, `claude_cli`, `dsh_cli`, `pi_cli`) is active, delegate general NL turns to MCP Skills (except direct deterministic KG builds).
+      // - Whenever an MCP-first CLI harness (`antigravity_acp`, `claude_cli`, `dsh_cli`, `pi_cli`) is active, delegate general NL turns to MCP Skills (except direct deterministic Stage 03/04 skills).
       // - For other runtimes (`codex_cli`, `gemini_api`, `vertex_adc`, `openai_compatible`), delegate explicit compound multi-stage prompts to the tool-calling agent harness.
       if (
         !request.explicitAction &&
         !isDirectStage03KgBuild &&
+        !isDirectDeliverableSynthesis &&
+        !isDirectStage03Governance &&
         (isAutonomousCliHarnessActive || isCompoundMultiStagePrompt(request.prompt))
       ) {
         if (await tryRunAutonomousAgent()) {
@@ -5025,7 +5057,11 @@ export function createSidekickOrchestrator(
 
       // Determine primary skill route for remaining explicit actions & natural-language prompts
       const nlDeliverable = !request.explicitAction
-        ? detectDeliverableIntent(request.prompt, initialWorkspace.latestArtifact)
+        ? detectDeliverableIntent(
+            request.prompt,
+            initialWorkspace.latestArtifact,
+            request.stage,
+          )
         : null;
 
       // 6. Deliverable Synthesis & Inline Section Rewrite (Skill 7: grounded-synthesizer)
@@ -5102,9 +5138,9 @@ export function createSidekickOrchestrator(
           text: synthOut.replyText,
           actions: synthOut.actions,
           pageUpdate: synthOut.pageUpdate,
-          artifactId: synthOut.artifactId,
-          artifact: synthOut.artifact,
-          artifactMarkdown: synthOut.artifactMarkdown,
+          artifactId: synthOut.artifactId || null,
+          artifact: synthOut.artifactId ? synthOut.artifact : null,
+          artifactMarkdown: synthOut.artifactId ? synthOut.artifactMarkdown : null,
         });
 
         safeEmit('message_final', {

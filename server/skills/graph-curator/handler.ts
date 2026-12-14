@@ -396,35 +396,139 @@ function resolveGovernedEdge(params: {
     }
   }
 
-  // 4. Contextual qualifier match on dashed hypothesis/tension edges (e.g. "删掉这条牵强的因果虚线")
+  // Helper: match edges incident to canonical/alias node names inside a specific cue text
   const combinedCue = `${trimmedEdgeRef} ${prompt}`.toLowerCase();
   const mentionsCausalHypothesis =
     /(causal|cause|hypothesis|因果|机制|假设)/.test(combinedCue);
   const mentionsTension = /(tension|contradict|conflict|张力|冲突|矛盾)/.test(combinedCue);
   const mentionsDashed = /(dashed|lead|虚线|待考|牵强)/.test(combinedCue);
+  const mentionsAdjudication =
+    /(confirm|adjudicate|adopt|approve|uphold|pending|reject|dismiss|确认|裁决|采纳|核准|驳回|待核)/.test(
+      combinedCue,
+    );
 
+  const genericNodeStopWords = new Set([
+    ...EN_EDGE_VOCAB,
+    ...EN_NODE_VOCAB,
+    'main',
+    'power',
+    'system',
+    'unit',
+    'line',
+    'zone',
+    'site',
+    'data',
+    'report',
+    'audit',
+  ]);
+
+  const lookupEdgesByNodeCue = (cueText: string): EdgeLookupOutcome | null => {
+    const normalizedCue = cueText.normalize('NFKC').trim().toLowerCase();
+    if (!normalizedCue) return null;
+
+    const exactMatchedNodeIds = new Set<string>();
+    const tokenMatchedNodeIds = new Set<string>();
+
+    for (const node of nodes) {
+      const names = [node.canonicalName, ...(node.aliases ?? [])];
+      let exactHit = false;
+      let tokenHit = false;
+      for (const rawName of names) {
+        const lower = rawName.normalize('NFKC').trim().toLowerCase();
+        if (lower.length < 3) continue;
+        if (normalizedCue.includes(lower)) {
+          exactHit = true;
+          break;
+        }
+        const tokens = lower.split(/[^a-z0-9\u4e00-\u9fff]+/).filter((tok) => tok.length >= 4);
+        if (
+          tokens.some(
+            (tok) => !genericNodeStopWords.has(tok) && normalizedCue.includes(tok),
+          )
+        ) {
+          tokenHit = true;
+        }
+      }
+      if (exactHit) exactMatchedNodeIds.add(node.id);
+      else if (tokenHit) tokenMatchedNodeIds.add(node.id);
+    }
+
+    const matchedNodeIds =
+      exactMatchedNodeIds.size > 0 ? exactMatchedNodeIds : tokenMatchedNodeIds;
+    if (matchedNodeIds.size === 0) return null;
+
+    let incident = relations.filter(
+      (r) => matchedNodeIds.has(r.fromNodeId) || matchedNodeIds.has(r.toNodeId),
+    );
+    if (matchedNodeIds.size >= 2) {
+      const connectingBoth = incident.filter(
+        (r) => matchedNodeIds.has(r.fromNodeId) && matchedNodeIds.has(r.toNodeId),
+      );
+      if (connectingBoth.length > 0) {
+        incident = connectingBoth;
+      }
+    }
+    if (incident.length > 1 && mentionsTension) {
+      const tensionIncident = incident.filter((r) => r.edgeNature === 'tension');
+      if (tensionIncident.length > 0) incident = tensionIncident;
+    } else if (incident.length > 1 && mentionsCausalHypothesis) {
+      const hypIncident = incident.filter((r) => r.edgeNature === 'hypothesis');
+      if (hypIncident.length > 0) incident = hypIncident;
+    } else if (incident.length > 1 && (mentionsAdjudication || mentionsDashed)) {
+      const pendingIncident = incident.filter(
+        (r) =>
+          r.edgeNature === 'tension' ||
+          r.edgeNature === 'hypothesis' ||
+          r.status === 'suggested',
+      );
+      if (pendingIncident.length > 0) incident = pendingIncident;
+    }
+    if (incident.length >= 1) {
+      return pickSelectedOrAmbiguousEdge(incident, selectedGraphItemId);
+    }
+    return null;
+  };
+
+  // 3b. Match named node entities referenced directly in targetEdgeRef (never pollution from multi-op prompts)
+  if (trimmedEdgeRef && !isDeicticEdgePhrase(trimmedEdgeRef)) {
+    const directRefMatch = lookupEdgesByNodeCue(trimmedEdgeRef);
+    if (directRefMatch) {
+      return directRefMatch;
+    }
+  }
+
+  // 4. Contextual qualifier match on dashed hypothesis/tension edges (e.g. "删掉这条牵强的因果虚线")
+  let qualifierMatch: EdgeLookupOutcome | null = null;
   if (mentionsCausalHypothesis) {
     const hypEdges = relations.filter((r) => r.edgeNature === 'hypothesis');
     if (hypEdges.length >= 1) {
-      return pickSelectedOrAmbiguousEdge(hypEdges, selectedGraphItemId);
+      qualifierMatch = pickSelectedOrAmbiguousEdge(hypEdges, selectedGraphItemId);
     }
-  }
-  if (mentionsTension) {
+  } else if (mentionsTension) {
     const tenEdges = relations.filter((r) => r.edgeNature === 'tension');
     if (tenEdges.length >= 1) {
-      return pickSelectedOrAmbiguousEdge(tenEdges, selectedGraphItemId);
+      qualifierMatch = pickSelectedOrAmbiguousEdge(tenEdges, selectedGraphItemId);
     }
-  }
-  if (mentionsDashed) {
+  } else if (mentionsDashed) {
     const dashed = relations.filter(
       (r) => r.edgeNature === 'hypothesis' || r.edgeNature === 'tension' || r.status === 'suggested',
     );
     if (dashed.length >= 1) {
-      return pickSelectedOrAmbiguousEdge(dashed, selectedGraphItemId);
+      qualifierMatch = pickSelectedOrAmbiguousEdge(dashed, selectedGraphItemId);
     }
   }
 
-  return { kind: 'not_found' };
+  if (qualifierMatch?.kind === 'found') {
+    return qualifierMatch;
+  }
+
+  // 4b. Prompt-level node-name fallback when Step 4 was ambiguous/not_found (e.g. generic targetEdgeRef in `"Confirm the Helios conflict edge"`)
+  const promptNodeMatch = lookupEdgesByNodeCue(prompt);
+  if (promptNodeMatch?.kind === 'found') {
+    return promptNodeMatch;
+  }
+
+  return qualifierMatch ?? promptNodeMatch ?? { kind: 'not_found' };
 }
 
 function wouldMergeCreateCycle(

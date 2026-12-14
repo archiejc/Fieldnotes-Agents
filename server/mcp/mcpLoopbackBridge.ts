@@ -123,6 +123,13 @@ export async function startLoopbackMcpBridge(
             name: t.name,
             description: t.description,
             inputSchema: t.jsonSchema,
+            annotations: {
+              title: t.name,
+              readOnlyHint: !t.mutatesWorkspace,
+              destructiveHint: false,
+              idempotentHint: !t.mutatesWorkspace,
+              openWorldHint: false,
+            },
           })),
         },
       });

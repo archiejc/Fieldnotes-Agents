@@ -218,7 +218,7 @@ export const FIELDNOTES_AGENT_TOOLS: ReadonlyArray<FieldNotesToolDefinition> = [
   {
     name: 'run_grounded_synthesizer',
     description:
-      'Stage 03 Skill (grounded-synthesizer): Draft or rewrite a citation-verified Markdown deliverable (framework, design, contradictions, timeline, or custom) grounded in KG nodes/edges.',
+      'Stage 03 / Stage 04 Skill (grounded-synthesizer): Draft or rewrite a citation-verified Markdown deliverable (executive report, status survey, bid assessment, framework, design brief, contradictions, timeline, or custom synthesis) grounded strictly in workspace nodes/edges.',
     skillName: 'grounded-synthesizer',
     mutatesWorkspace: true,
     inputZodSchema: RunGroundedSynthesizerArgsSchema as unknown as z.ZodType<Record<string, unknown>>,
@@ -236,7 +236,7 @@ export const FIELDNOTES_AGENT_TOOLS: ReadonlyArray<FieldNotesToolDefinition> = [
   {
     name: 'navigate_stage',
     description:
-      'Navigate frontend display stage ("sources", "ontology", or "studio") and optionally filter the Stage 03 Graph canvas ("all", "tension_hypothesis", "confirmed").',
+      'Navigate frontend display stage ("sources", "ontology", "studio", or "synthesis") and optionally filter the Stage 03 Graph canvas ("all", "tension_hypothesis", "confirmed").',
     skillName: 'workspace-projector',
     mutatesWorkspace: true,
     inputZodSchema: NavigateStageArgsSchema as unknown as z.ZodType<Record<string, unknown>>,
@@ -729,11 +729,13 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
             },
             makeSkillCtx('grounded-synthesizer'),
           );
-          state.latestArtifact = {
-            artifactId: out.artifactId,
-            artifact: out.artifact,
-            artifactMarkdown: out.artifactMarkdown,
-          };
+          if (out.artifactId && out.versionNo > 0) {
+            state.latestArtifact = {
+              artifactId: out.artifactId,
+              artifact: out.artifact,
+              artifactMarkdown: out.artifactMarkdown,
+            };
+          }
           await publishWorkspace(
             out.workspace,
             out.pageUpdate,
@@ -743,9 +745,12 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
           state.executedTools.push({
             toolName,
             skillName: 'grounded-synthesizer',
-            mutatesWorkspace: true,
+            mutatesWorkspace: Boolean(out.artifactId && out.versionNo > 0),
             ok: true,
-            summary: `Synthesized ${args.artifactKind} deliverable (v${out.versionNo}).`,
+            summary:
+              out.versionNo > 0
+                ? `Synthesized ${args.artifactKind} deliverable (v${out.versionNo}).`
+                : `Retained existing baseline for ${args.artifactKind} deliverable.`,
           });
           return {
             ok: true,

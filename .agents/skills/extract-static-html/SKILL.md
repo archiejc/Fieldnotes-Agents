@@ -8,6 +8,10 @@ allowed-tools:
   - "Read"
   - "Write"
   - "web_fetch"
+stage: design
+triggers:
+  - extract_static_html
+  - capture_ui_snapshot
 ---
 
 # Extract Static HTML
