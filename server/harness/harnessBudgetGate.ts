@@ -168,12 +168,33 @@ export interface BudgetFinding {
     | 'banned_meta_word'
     | 'dangerous_flag'
     | 'defect_pattern'
-    | 'secret_leak';
+    | 'secret_leak'
+    | 'file_read_error';
   file?: string;
   line?: number;
   column?: number;
   message: string;
   snippet?: string;
+}
+
+export function createSanitizedHarnessGateError(rawErr: unknown): Error {
+  const rawMsg =
+    rawErr instanceof Error ? rawErr.message : String(rawErr ?? 'Unexpected harness gate error');
+  const sanitized = new Error(redactSensitiveDiagnosticText(rawMsg));
+  sanitized.name = rawErr instanceof Error && rawErr.name ? rawErr.name : 'Error';
+  const code = (rawErr as NodeJS.ErrnoException | undefined)?.code;
+  if (typeof code === 'string' && code) {
+    (sanitized as NodeJS.ErrnoException).code = code;
+  }
+  if (rawErr instanceof Error && typeof rawErr.stack === 'string') {
+    sanitized.stack = redactSensitiveDiagnosticText(rawErr.stack);
+  } else if (typeof sanitized.stack === 'string') {
+    sanitized.stack = redactSensitiveDiagnosticText(sanitized.stack);
+  }
+  delete (sanitized as unknown as Record<string, unknown>).path;
+  delete (sanitized as unknown as Record<string, unknown>).dest;
+  delete (sanitized as unknown as Record<string, unknown>).cause;
+  return sanitized;
 }
 
 export interface HarnessBudgetMetrics {
@@ -209,6 +230,8 @@ export interface HarnessBudgetGateOptions {
   sidekickPromptCharsOverride?: number;
   /** Require `.agents/experiences` directory to exist and validate cleanly. Defaults to true when present. */
   requireExperienceStore?: boolean;
+  /** Optional file reader override for deterministic EACCES testing (including root containers). */
+  readFileSyncFn?: (filePath: string, encoding: BufferEncoding) => string;
 }
 
 const VALID_STAGES = new Set([
@@ -372,17 +395,80 @@ export function parseSkillFrontmatterFields(markdown: string): {
   };
 }
 
-function walkRepoFiles(dirPath: string, results: string[], repoRoot: string): void {
-  if (!fs.existsSync(dirPath)) return;
+function checkFilePathSecretRules(
+  relPosix: string,
+  findings: BudgetFinding[],
+): void {
+  for (const secretRule of SECRET_RULES) {
+    if (secretRule.exemptRelativePaths?.has(relPosix)) continue;
+    secretRule.regex.lastIndex = 0;
+    const pathHit = secretRule.regex.exec(relPosix);
+    if (pathHit) {
+      findings.push({
+        category: 'secret_leak',
+        file: redactSensitiveDiagnosticText(relPosix),
+        line: 1,
+        message: `Potential ${secretRule.label} signature detected in file path ([REDACTED])`,
+        snippet: redactSensitiveDiagnosticText(relPosix),
+      });
+    }
+  }
+}
+
+function walkRepoFiles(
+  dirPath: string,
+  results: string[],
+  repoRoot: string,
+  findings: BudgetFinding[],
+): void {
+  let exists = false;
+  try {
+    exists = fs.existsSync(dirPath);
+  } catch (existsErr) {
+    const relDirPosix =
+      path.relative(repoRoot, path.resolve(dirPath)).split(path.sep).join('/') || '.';
+    if (relDirPosix !== '.') {
+      checkFilePathSecretRules(relDirPosix, findings);
+    }
+    const rawMsg = existsErr instanceof Error ? existsErr.message : String(existsErr);
+    findings.push({
+      category: 'file_read_error',
+      file: redactSensitiveDiagnosticText(relDirPosix),
+      line: 1,
+      message: redactSensitiveDiagnosticText(`Failed to inspect path: ${rawMsg}`),
+    });
+    return;
+  }
+  if (!exists) return;
+
   const resolvedDir = path.resolve(dirPath);
   const isAtRepoRoot = resolvedDir === repoRoot;
-  const entries = fs.readdirSync(resolvedDir, { withFileTypes: true });
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(resolvedDir, { withFileTypes: true });
+  } catch (dirErr) {
+    const relDirPosix = path.relative(repoRoot, resolvedDir).split(path.sep).join('/') || '.';
+    if (relDirPosix !== '.') {
+      checkFilePathSecretRules(relDirPosix, findings);
+    }
+    const errObj = dirErr as NodeJS.ErrnoException | undefined;
+    const errCode = typeof errObj?.code === 'string' && errObj.code ? ` (${errObj.code})` : '';
+    const rawMsg = dirErr instanceof Error ? dirErr.message : String(dirErr);
+    findings.push({
+      category: 'file_read_error',
+      file: redactSensitiveDiagnosticText(relDirPosix),
+      line: 1,
+      message: redactSensitiveDiagnosticText(`Failed to read directory${errCode}: ${rawMsg}`),
+    });
+    return;
+  }
+
   for (const entry of entries) {
     if (GLOBAL_SKIP_DIRS.has(entry.name)) continue;
     if (isAtRepoRoot && ROOT_ARTIFACT_SKIP_DIRS.has(entry.name)) continue;
     const fullPath = path.join(resolvedDir, entry.name);
     if (entry.isDirectory()) {
-      walkRepoFiles(fullPath, results, repoRoot);
+      walkRepoFiles(fullPath, results, repoRoot, findings);
     } else if (entry.isFile()) {
       const ext = extractEffectiveExtension(entry.name);
       if (SCANNED_EXTENSIONS.has(ext)) {
@@ -556,289 +642,332 @@ function checkMetaFieldsInContent(
 export async function runHarnessBudgetGate(
   options: HarnessBudgetGateOptions = {},
 ): Promise<HarnessBudgetGateReport> {
-  const defaultRoot = path.resolve(
-    fileURLToPath(new URL('../..', import.meta.url)),
-  );
-  const repoRoot = path.resolve(options.repoRoot ?? defaultRoot);
-  const codexCap = options.codexCap ?? CODEX_ALWAYS_ON_CHAR_CAP;
-  const agyCap = options.agyCap ?? AGY_ALWAYS_ON_CHAR_CAP;
-  const findings: BudgetFinding[] = [];
+  try {
+    const defaultRoot = path.resolve(
+      fileURLToPath(new URL('../..', import.meta.url)),
+    );
+    const repoRoot = path.resolve(options.repoRoot ?? defaultRoot);
+    const codexCap = options.codexCap ?? CODEX_ALWAYS_ON_CHAR_CAP;
+    const agyCap = options.agyCap ?? AGY_ALWAYS_ON_CHAR_CAP;
+    const readFileUtf8 =
+      options.readFileSyncFn ?? ((filePath: string, encoding: BufferEncoding) => fs.readFileSync(filePath, encoding));
+    const findings: BudgetFinding[] = [];
 
-  // 1. Measure separated surface character budgets via single shared calculator
-  const experiencesDir = path.join(repoRoot, '.agents', 'experiences');
-  const repoBudget = evaluateAlwaysOnRepoBudget({
-    repoRoot,
-    rulesDir: path.join(repoRoot, '.agents', 'rules'),
-    experiencesDir,
-    codexCap,
-    indexCap: EXPERIENCE_INDEX_CHAR_CAP,
-  });
-  const repoRulesChars = repoBudget.repoRulesChars;
-  const experienceIndexChars = repoBudget.experienceIndexChars;
-  const repoRulesAndIndexChars = repoBudget.repoRulesAndIndexChars;
+    // 1. Measure separated surface character budgets via single shared calculator
+    const experiencesDir = path.join(repoRoot, '.agents', 'experiences');
+    let repoRulesChars = 0;
+    let experienceIndexChars = 0;
+    let repoRulesAndIndexChars = 0;
+    try {
+      const repoBudget = evaluateAlwaysOnRepoBudget({
+        repoRoot,
+        rulesDir: path.join(repoRoot, '.agents', 'rules'),
+        experiencesDir,
+        codexCap,
+        indexCap: EXPERIENCE_INDEX_CHAR_CAP,
+      });
+      repoRulesChars = repoBudget.repoRulesChars;
+      experienceIndexChars = repoBudget.experienceIndexChars;
+      repoRulesAndIndexChars = repoBudget.repoRulesAndIndexChars;
 
-  if (experienceIndexChars > EXPERIENCE_INDEX_CHAR_CAP) {
-    findings.push({
-      category: 'budget',
-      file: '.agents/experiences/INDEX.md',
-      message: `Experience INDEX.md exceeds cap: ${experienceIndexChars} > ${EXPERIENCE_INDEX_CHAR_CAP} chars`,
-    });
-  }
+      if (experienceIndexChars > EXPERIENCE_INDEX_CHAR_CAP) {
+        findings.push({
+          category: 'budget',
+          file: '.agents/experiences/INDEX.md',
+          message: `Experience INDEX.md exceeds cap: ${experienceIndexChars} > ${EXPERIENCE_INDEX_CHAR_CAP} chars`,
+        });
+      }
 
-  for (const budgetViolation of repoBudget.violations) {
-    if (
-      !budgetViolation.includes('INDEX.md exceeds cap') &&
-      !budgetViolation.includes('Atomic always-on budget gate exceeded') &&
-      !budgetViolation.includes('experience store')
-    ) {
+      for (const budgetViolation of repoBudget.violations) {
+        if (
+          !budgetViolation.includes('INDEX.md exceeds cap') &&
+          !budgetViolation.includes('Atomic always-on budget gate exceeded') &&
+          !budgetViolation.includes('experience store')
+        ) {
+          findings.push({
+            category: 'budget',
+            file: '.agents/rules',
+            message: redactSensitiveDiagnosticText(budgetViolation),
+          });
+        }
+      }
+    } catch (budgetErr) {
+      const errObj = budgetErr as NodeJS.ErrnoException | undefined;
+      const errCode = typeof errObj?.code === 'string' && errObj.code ? ` (${errObj.code})` : '';
+      const rawMsg = budgetErr instanceof Error ? budgetErr.message : String(budgetErr);
+      findings.push({
+        category: 'file_read_error',
+        file: '.agents/rules',
+        line: 1,
+        message: redactSensitiveDiagnosticText(
+          `Failed to evaluate always-on repository budget${errCode}: ${rawMsg}`,
+        ),
+      });
+    }
+
+    const liveSidekick = await measureLiveSidekickAndToolSurfaceChars();
+    const sidekickSystemPromptChars =
+      typeof options.sidekickPromptCharsOverride === 'number'
+        ? options.sidekickPromptCharsOverride
+        : liveSidekick.sidekickSystemPromptChars;
+    const toolSchemaCatalogChars = liveSidekick.toolSchemaCatalogChars;
+
+    const combinedRuntimeSurfaceChars =
+      repoRulesAndIndexChars +
+      sidekickSystemPromptChars +
+      toolSchemaCatalogChars +
+      ON_DEMAND_TURN_EXPERIENCE_CAP_CHARS;
+    const combinedAgyAlwaysOnChars = combinedRuntimeSurfaceChars;
+
+    if (repoRulesAndIndexChars > codexCap) {
       findings.push({
         category: 'budget',
         file: '.agents/rules',
-        message: redactSensitiveDiagnosticText(budgetViolation),
+        message: `Always-on rules + INDEX.md exceed Codex ${codexCap}-char hard cap: ${repoRulesAndIndexChars} chars`,
       });
     }
-  }
+    if (sidekickSystemPromptChars > codexCap) {
+      findings.push({
+        category: 'budget',
+        file: 'server/orchestrator/agentHarness.ts',
+        message: `Sidekick base system prompt exceeds Codex ${codexCap}-char hard cap: ${sidekickSystemPromptChars} chars`,
+      });
+    }
+    if (combinedAgyAlwaysOnChars > agyCap) {
+      findings.push({
+        category: 'budget',
+        message: `Combined always-on surfaces (rules+INDEX=${repoRulesAndIndexChars}, sidekickPrompt=${sidekickSystemPromptChars}, toolCatalog=${toolSchemaCatalogChars}, onDemandCap=${ON_DEMAND_TURN_EXPERIENCE_CAP_CHARS}) exceed AGY ${agyCap}-char hard cap: ${combinedAgyAlwaysOnChars} chars`,
+      });
+    }
 
-  const liveSidekick = await measureLiveSidekickAndToolSurfaceChars();
-  const sidekickSystemPromptChars =
-    typeof options.sidekickPromptCharsOverride === 'number'
-      ? options.sidekickPromptCharsOverride
-      : liveSidekick.sidekickSystemPromptChars;
-  const toolSchemaCatalogChars = liveSidekick.toolSchemaCatalogChars;
-
-  const combinedRuntimeSurfaceChars =
-    repoRulesAndIndexChars +
-    sidekickSystemPromptChars +
-    toolSchemaCatalogChars +
-    ON_DEMAND_TURN_EXPERIENCE_CAP_CHARS;
-  const combinedAgyAlwaysOnChars = combinedRuntimeSurfaceChars;
-
-  if (repoRulesAndIndexChars > codexCap) {
-    findings.push({
-      category: 'budget',
-      file: '.agents/rules',
-      message: `Always-on rules + INDEX.md exceed Codex ${codexCap}-char hard cap: ${repoRulesAndIndexChars} chars`,
-    });
-  }
-  if (sidekickSystemPromptChars > codexCap) {
-    findings.push({
-      category: 'budget',
-      file: 'server/orchestrator/agentHarness.ts',
-      message: `Sidekick base system prompt exceeds Codex ${codexCap}-char hard cap: ${sidekickSystemPromptChars} chars`,
-    });
-  }
-  if (combinedAgyAlwaysOnChars > agyCap) {
-    findings.push({
-      category: 'budget',
-      message: `Combined always-on surfaces (rules+INDEX=${repoRulesAndIndexChars}, sidekickPrompt=${sidekickSystemPromptChars}, toolCatalog=${toolSchemaCatalogChars}, onDemandCap=${ON_DEMAND_TURN_EXPERIENCE_CAP_CHARS}) exceed AGY ${agyCap}-char hard cap: ${combinedAgyAlwaysOnChars} chars`,
-    });
-  }
-
-  // 2. Experience Store integrity + fingerprint validation
-  let experienceFingerprint: string | null = null;
-  let totalOnDemandExperienceCardsChars = 0;
-  if (fs.existsSync(experiencesDir) || options.requireExperienceStore) {
-    const storeResult = validateExperienceStore(experiencesDir);
-    experienceFingerprint = storeResult.fingerprint;
-    totalOnDemandExperienceCardsChars = storeResult.summary.domains.reduce(
-      (sum, d) => sum + d.cardChars,
-      0,
-    );
-    if (!storeResult.ok) {
-      for (const err of storeResult.errors) {
+    // 2. Experience Store integrity + fingerprint validation
+    let experienceFingerprint: string | null = null;
+    let totalOnDemandExperienceCardsChars = 0;
+    if (fs.existsSync(experiencesDir) || options.requireExperienceStore) {
+      try {
+        const storeResult = validateExperienceStore(experiencesDir);
+        experienceFingerprint = storeResult.fingerprint;
+        totalOnDemandExperienceCardsChars = storeResult.summary.domains.reduce(
+          (sum, d) => sum + d.cardChars,
+          0,
+        );
+        if (!storeResult.ok) {
+          for (const err of storeResult.errors) {
+            findings.push({
+              category: 'experience_store',
+              file: '.agents/experiences',
+              message: redactSensitiveDiagnosticText(err),
+            });
+          }
+        }
+      } catch (storeErr) {
+        const errObj = storeErr as NodeJS.ErrnoException | undefined;
+        const errCode = typeof errObj?.code === 'string' && errObj.code ? ` (${errObj.code})` : '';
+        const rawMsg = storeErr instanceof Error ? storeErr.message : String(storeErr);
         findings.push({
-          category: 'experience_store',
+          category: 'file_read_error',
           file: '.agents/experiences',
-          message: redactSensitiveDiagnosticText(err),
-        });
-      }
-    }
-  }
-
-  // 3. Walk all matching files (including dot-folders, dotfiles, `_`-prefixed files, and nested `coverage/` dirs)
-  const allFiles: string[] = [];
-  walkRepoFiles(repoRoot, allFiles, repoRoot);
-  allFiles.sort();
-
-  let skillMdCount = 0;
-  let scannedUnderscoreFileCount = 0;
-
-  for (const fullPath of allFiles) {
-    const relPath = path.relative(repoRoot, fullPath);
-    const relPosix = relPath.split(path.sep).join('/');
-    const baseName = path.basename(fullPath);
-
-    if (baseName.startsWith('_')) {
-      scannedUnderscoreFileCount += 1;
-    }
-
-    const content = fs.readFileSync(fullPath, 'utf8');
-
-    // 3a. SKILL.md frontmatter stage/triggers contract
-    if (baseName === 'SKILL.md') {
-      skillMdCount += 1;
-      const fm = parseSkillFrontmatterFields(content);
-      if (!fm.hasFrontmatter) {
-        findings.push({
-          category: 'skill_contract',
-          file: relPosix,
           line: 1,
-          message: 'SKILL.md missing YAML frontmatter block',
+          message: redactSensitiveDiagnosticText(
+            `Failed to validate experience store${errCode}: ${rawMsg}`,
+          ),
         });
-      } else {
-        if (!fm.name) {
-          findings.push({
-            category: 'skill_contract',
-            file: relPosix,
-            line: 1,
-            message: 'SKILL.md frontmatter missing `name`',
-          });
-        }
-        if (!fm.description) {
-          findings.push({
-            category: 'skill_contract',
-            file: relPosix,
-            line: 1,
-            message: 'SKILL.md frontmatter missing `description`',
-          });
-        }
-        if (!fm.stage || !VALID_STAGES.has(fm.stage)) {
-          findings.push({
-            category: 'skill_contract',
-            file: relPosix,
-            line: 1,
-            message: `SKILL.md frontmatter missing valid \`stage\` (got "${fm.stage || 'empty'}")`,
-          });
-        }
-        if (fm.triggers.length === 0) {
-          findings.push({
-            category: 'skill_contract',
-            file: relPosix,
-            line: 1,
-            message: 'SKILL.md frontmatter missing non-empty `triggers` list',
-          });
-        }
       }
     }
 
-    // 3b. GRADER_VERDICT_MARKERS across ALL scanned extensions (incl. `.ts`, `.js`, & `_*`)
-    for (const marker of GRADER_VERDICT_MARKERS) {
-      const idx = content.indexOf(marker.needle);
-      if (idx !== -1) {
+    // 3. Walk all matching files (including dot-folders, dotfiles, `_`-prefixed files, and nested `coverage/` dirs)
+    const allFiles: string[] = [];
+    walkRepoFiles(repoRoot, allFiles, repoRoot, findings);
+    allFiles.sort();
+
+    let skillMdCount = 0;
+    let scannedUnderscoreFileCount = 0;
+
+    for (const fullPath of allFiles) {
+      const relPath = path.relative(repoRoot, fullPath);
+      const relPosix = relPath.split(path.sep).join('/');
+      const baseName = path.basename(fullPath);
+
+      if (baseName.startsWith('_')) {
+        scannedUnderscoreFileCount += 1;
+      }
+
+      // Check path-level live secret signatures BEFORE reading file contents so unreadable paths still report safely.
+      checkFilePathSecretRules(relPosix, findings);
+
+      let content = '';
+      try {
+        content = readFileUtf8(fullPath, 'utf8');
+      } catch (readErr) {
+        const errObj = readErr as NodeJS.ErrnoException | undefined;
+        const errCode = typeof errObj?.code === 'string' && errObj.code ? ` (${errObj.code})` : '';
+        const rawMsg = readErr instanceof Error ? readErr.message : String(readErr);
         findings.push({
-          category: 'grader_marker',
+          category: 'file_read_error',
+          file: redactSensitiveDiagnosticText(relPosix),
+          line: 1,
+          message: redactSensitiveDiagnosticText(`Failed to read file${errCode}: ${rawMsg}`),
+        });
+        continue;
+      }
+
+      // 3a. SKILL.md frontmatter stage/triggers contract
+      if (baseName === 'SKILL.md') {
+        skillMdCount += 1;
+        const fm = parseSkillFrontmatterFields(content);
+        if (!fm.hasFrontmatter) {
+          findings.push({
+            category: 'skill_contract',
+            file: relPosix,
+            line: 1,
+            message: 'SKILL.md missing YAML frontmatter block',
+          });
+        } else {
+          if (!fm.name) {
+            findings.push({
+              category: 'skill_contract',
+              file: relPosix,
+              line: 1,
+              message: 'SKILL.md frontmatter missing `name`',
+            });
+          }
+          if (!fm.description) {
+            findings.push({
+              category: 'skill_contract',
+              file: relPosix,
+              line: 1,
+              message: 'SKILL.md frontmatter missing `description`',
+            });
+          }
+          if (!fm.stage || !VALID_STAGES.has(fm.stage)) {
+            findings.push({
+              category: 'skill_contract',
+              file: relPosix,
+              line: 1,
+              message: `SKILL.md frontmatter missing valid \`stage\` (got "${fm.stage || 'empty'}")`,
+            });
+          }
+          if (fm.triggers.length === 0) {
+            findings.push({
+              category: 'skill_contract',
+              file: relPosix,
+              line: 1,
+              message: 'SKILL.md frontmatter missing non-empty `triggers` list',
+            });
+          }
+        }
+      }
+
+      // 3b. GRADER_VERDICT_MARKERS across ALL scanned extensions (incl. `.ts`, `.js`, & `_*`)
+      for (const marker of GRADER_VERDICT_MARKERS) {
+        const idx = content.indexOf(marker.needle);
+        if (idx !== -1) {
+          findings.push({
+            category: 'grader_marker',
+            file: relPosix,
+            line: computeLineNumber(content, idx),
+            message: `Disallowed verdict leakage marker [${marker.label}] detected`,
+          });
+        }
+      }
+
+      // 3c. Disallowed CLI approval-bypass flag
+      const flagIdx = content.indexOf(DANGEROUS_CLI_FLAG);
+      if (flagIdx !== -1) {
+        findings.push({
+          category: 'dangerous_flag',
           file: relPosix,
-          line: computeLineNumber(content, idx),
-          message: `Disallowed verdict leakage marker [${marker.label}] detected`,
+          line: computeLineNumber(content, flagIdx),
+          message: 'Disallowed CLI approval bypass flag detected',
         });
       }
-    }
 
-    // 3c. Disallowed CLI approval-bypass flag
-    const flagIdx = content.indexOf(DANGEROUS_CLI_FLAG);
-    if (flagIdx !== -1) {
-      findings.push({
-        category: 'dangerous_flag',
-        file: relPosix,
-        line: computeLineNumber(content, flagIdx),
-        message: 'Disallowed CLI approval bypass flag detected',
-      });
-    }
-
-    // 3d. Known original-repo defects (anti-laundering typo & `2/1` count splicing bug)
-    const lowerContent = content.toLowerCase();
-    const typoIdx = lowerContent.indexOf(ANTI_LAUNDERING_TYPO);
-    if (typoIdx !== -1) {
-      findings.push({
-        category: 'defect_pattern',
-        file: relPosix,
-        line: computeLineNumber(content, typoIdx),
-        message: 'Anti-laundering inverted phrase detected',
-      });
-    }
-    for (const countBug of COUNT_SPLICING_BUGS) {
-      const bugIdx = content.indexOf(countBug);
-      if (bugIdx !== -1) {
+      // 3d. Known original-repo defects (anti-laundering typo & `2/1` count splicing bug)
+      const lowerContent = content.toLowerCase();
+      const typoIdx = lowerContent.indexOf(ANTI_LAUNDERING_TYPO);
+      if (typoIdx !== -1) {
         findings.push({
           category: 'defect_pattern',
           file: relPosix,
-          line: computeLineNumber(content, bugIdx),
-          message: 'Unclamped quorum denominator bug detected',
+          line: computeLineNumber(content, typoIdx),
+          message: 'Anti-laundering inverted phrase detected',
         });
+      }
+      for (const countBug of COUNT_SPLICING_BUGS) {
+        const bugIdx = content.indexOf(countBug);
+        if (bugIdx !== -1) {
+          findings.push({
+            category: 'defect_pattern',
+            file: relPosix,
+            line: computeLineNumber(content, bugIdx),
+            message: 'Unclamped quorum denominator bug detected',
+          });
+        }
+      }
+
+      // 3e. Banned meta-prompt vocabulary
+      if (isMetaPromptSurfaceFile(relPosix)) {
+        BANNED_META_WORD_RE.lastIndex = 0;
+        const m = BANNED_META_WORD_RE.exec(content);
+        if (m) {
+          findings.push({
+            category: 'banned_meta_word',
+            file: relPosix,
+            line: computeLineNumber(content, m.index),
+            message: `Banned meta-prompt word "${m[0]}" found in governance/skill/harness surface`,
+          });
+        }
+      }
+      checkMetaFieldsInContent(content, relPosix, findings);
+
+      // 3f. Live secret signatures in file content (exempting only baseline `firebase-applet-config.json`)
+      for (const secretRule of SECRET_RULES) {
+        if (secretRule.exemptRelativePaths?.has(relPosix)) continue;
+        secretRule.regex.lastIndex = 0;
+        const m = secretRule.regex.exec(content);
+        if (m) {
+          findings.push({
+            category: 'secret_leak',
+            file: relPosix,
+            line: computeLineNumber(content, m.index),
+            message: `Potential ${secretRule.label} signature detected ([REDACTED])`,
+          });
+        }
       }
     }
 
-    // 3e. Banned meta-prompt vocabulary
-    if (isMetaPromptSurfaceFile(relPosix)) {
-      BANNED_META_WORD_RE.lastIndex = 0;
-      const m = BANNED_META_WORD_RE.exec(content);
-      if (m) {
-        findings.push({
-          category: 'banned_meta_word',
-          file: relPosix,
-          line: computeLineNumber(content, m.index),
-          message: `Banned meta-prompt word "${m[0]}" found in governance/skill/harness surface`,
-        });
-      }
-    }
-    checkMetaFieldsInContent(content, relPosix, findings);
+    const sanitizedFindings = findings.map((f) => ({
+      ...f,
+      ...(f.file !== undefined ? { file: redactSensitiveDiagnosticText(f.file) } : {}),
+      message: redactSensitiveDiagnosticText(f.message),
+      ...(f.snippet !== undefined
+        ? { snippet: redactSensitiveDiagnosticText(f.snippet) }
+        : {}),
+    }));
 
-    // 3f. Live secret signatures in file path or content (exempting only baseline `firebase-applet-config.json`)
-    for (const secretRule of SECRET_RULES) {
-      if (secretRule.exemptRelativePaths?.has(relPosix)) continue;
-      secretRule.regex.lastIndex = 0;
-      const pathHit = secretRule.regex.exec(relPosix);
-      if (pathHit) {
-        findings.push({
-          category: 'secret_leak',
-          file: relPosix,
-          line: 1,
-          message: `Potential ${secretRule.label} signature detected in file path ([REDACTED])`,
-          snippet: relPosix,
-        });
-      }
-      secretRule.regex.lastIndex = 0;
-      const m = secretRule.regex.exec(content);
-      if (m) {
-        findings.push({
-          category: 'secret_leak',
-          file: relPosix,
-          line: computeLineNumber(content, m.index),
-          message: `Potential ${secretRule.label} signature detected ([REDACTED])`,
-        });
-      }
-    }
+    return {
+      ok: sanitizedFindings.length === 0,
+      metrics: {
+        codexCap,
+        codexTargetCap: CODEX_REPO_TARGET_CHAR_CAP,
+        agyCap,
+        repoRulesChars,
+        repoRulesAndIndexChars,
+        experienceIndexChars,
+        sidekickSystemPromptChars,
+        toolSchemaCatalogChars,
+        onDemandExperienceCapChars: ON_DEMAND_TURN_EXPERIENCE_CAP_CHARS,
+        totalOnDemandExperienceCardsChars,
+        combinedAgyAlwaysOnChars,
+        combinedRuntimeSurfaceChars,
+        skillMdCount,
+        scannedFileCount: allFiles.length,
+        scannedUnderscoreFileCount,
+        experienceFingerprint,
+      },
+      findings: sanitizedFindings,
+    };
+  } catch (rawErr) {
+    throw createSanitizedHarnessGateError(rawErr);
   }
-
-  const sanitizedFindings = findings.map((f) => ({
-    ...f,
-    ...(f.file !== undefined ? { file: redactSensitiveDiagnosticText(f.file) } : {}),
-    message: redactSensitiveDiagnosticText(f.message),
-    ...(f.snippet !== undefined
-      ? { snippet: redactSensitiveDiagnosticText(f.snippet) }
-      : {}),
-  }));
-
-  return {
-    ok: sanitizedFindings.length === 0,
-    metrics: {
-      codexCap,
-      codexTargetCap: CODEX_REPO_TARGET_CHAR_CAP,
-      agyCap,
-      repoRulesChars,
-      repoRulesAndIndexChars,
-      experienceIndexChars,
-      sidekickSystemPromptChars,
-      toolSchemaCatalogChars,
-      onDemandExperienceCapChars: ON_DEMAND_TURN_EXPERIENCE_CAP_CHARS,
-      totalOnDemandExperienceCardsChars,
-      combinedAgyAlwaysOnChars,
-      combinedRuntimeSurfaceChars,
-      skillMdCount,
-      scannedFileCount: allFiles.length,
-      scannedUnderscoreFileCount,
-      experienceFingerprint,
-    },
-    findings: sanitizedFindings,
-  };
 }

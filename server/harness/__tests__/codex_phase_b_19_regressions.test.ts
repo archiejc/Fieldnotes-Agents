@@ -7,6 +7,8 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
+import { PGlite } from '@electric-sql/pglite';
+import { vector } from '@electric-sql/pglite-pgvector';
 import { eq } from 'drizzle-orm';
 import type { StageId } from '../../../src/domain/apiTypes';
 import {
@@ -42,12 +44,14 @@ import { groundedSynthesizerSkill } from '../../skills/grounded-synthesizer/hand
 import { kgExtractorResolverSkill } from '../../skills/kg-extractor-resolver/handler';
 import {
   clearExperienceSummaryCache,
+  evaluateContrastiveEvidencePolarity,
   getExperienceStoreSummary,
   ingestExperienceEntry,
   removeExperienceEntry,
   retrieveDomainExperiencesForTurn,
   syncExperienceIndex,
   validateDomainSlugStrict,
+  validateExperienceEntry,
   validateExperienceStore,
 } from '../experienceStore';
 import {
@@ -2154,47 +2158,61 @@ describe('Codex Phase-B 19 Finding Regressions (#1..#19)', () => {
       assert.equal(r.ok, true, `Domain ${dIdx} failed unexpectedly: ${r.errors.join('; ')}`);
       dIdx += 1;
     }
+    const domain8Entry = {
+      id: 'exp-d-8',
+      domainSlug: 'domain-8',
+      domainTitle: 'Domain Title Number 8 Overflow Check',
+      cue: `Cue number 8 ${'word '.repeat(39).trim()}`,
+      lesson: 'Overflow domain check keeps index bounded.',
+      evidence:
+        'Compared with baseline greedy matching, strict schema checks reduced invalid outputs from 14% to 0%.',
+      attribution: 'clean_win',
+      relatedSkills: ['graph-curator'],
+    };
+    assert.equal(validateExperienceEntry(domain8Entry).ok, true);
     const domain8Res = ingestExperienceEntry({
       experiencesDir: bExp,
       rulesDir: bRules,
       domainSlug: 'domain-8',
-      entry: {
-        id: 'exp-d-8',
-        domainSlug: 'domain-8',
-        domainTitle: 'Domain Title Number 8 Overflow Check',
-        cue: `Cue number 8 ${'word '.repeat(28).trim()}`,
-        lesson: 'Overflow domain check.',
-        evidence: 'Versus baseline, clean win.',
-        attribution: 'clean_win',
-        relatedSkills: ['graph-curator'],
-      },
+      entry: domain8Entry,
     });
     const idxCharsIfAdded = fs.readFileSync(path.join(bExp, 'INDEX.md'), 'utf8').length;
     assert.ok(idxCharsIfAdded <= 2_000);
     assert.equal(domain8Res.ok, false, '8th domain exceeding INDEX 2000 char cap must fail pre-write');
+    assert.ok(
+      domain8Res.errors.some((e) => /INDEX\.md exceeds cap/i.test(e)),
+      `Expected INDEX.md exceeds cap error, got: ${domain8Res.errors.join('; ')}`,
+    );
 
     // Root AGENTS.md parity check
     const agentsRoot = createTempDir('r3-budget-agents-');
     tempRoots.push(agentsRoot);
     fs.writeFileSync(path.join(agentsRoot, 'AGENTS.md'), 'A'.repeat(7_600), 'utf8');
     writeFileRecursive(path.join(agentsRoot, '.agents', 'rules', 'r.md'), 'B'.repeat(200));
+    const overAgentsEntry = {
+      id: 'exp-ag-1',
+      domainSlug: 'agent-overflow',
+      domainTitle: 'Overflow Check',
+      cue: 'Verify root AGENTS.md counts in repo budget pre-write',
+      lesson: 'Match gate calculation accurately across rules.',
+      evidence:
+        'Compared with baseline blind writes, shared pre-write budget checks prevented cap overflows and preserved valid index state.',
+      attribution: 'clean_win',
+      relatedSkills: ['graph-curator'],
+    };
+    assert.equal(validateExperienceEntry(overAgentsEntry).ok, true);
     const overAgents = ingestExperienceEntry({
       experiencesDir: path.join(agentsRoot, '.agents', 'experiences'),
       rulesDir: path.join(agentsRoot, '.agents', 'rules'),
       repoRoot: agentsRoot,
       domainSlug: 'agent-overflow',
-      entry: {
-        id: 'exp-ag-1',
-        domainSlug: 'agent-overflow',
-        domainTitle: 'Overflow Check',
-        cue: 'Verify root AGENTS.md counts in repo budget pre-write',
-        lesson: 'Match gate calculation exactly.',
-        evidence: 'Versus blind write, shared helper caught cap.',
-        attribution: 'clean_win',
-        relatedSkills: ['graph-curator'],
-      },
+      entry: overAgentsEntry,
     });
     assert.equal(overAgents.ok, false);
+    assert.ok(
+      overAgents.errors.some((e) => /always-on budget gate exceeded/i.test(e)),
+      `Expected always-on budget gate exceeded error, got: ${overAgents.errors.join('; ')}`,
+    );
 
     // AGY 4-component cap includes toolSchemaCatalogChars + onDemandExperienceCapChars (~17,761 > 12,000)
     const agyReport = await runHarnessBudgetGate({ agyCap: 12_000 });
@@ -2942,5 +2960,665 @@ describe('Codex Phase-B 19 Finding Regressions (#1..#19)', () => {
     } finally {
       await dbCtx.close();
     }
+  });
+
+  it('Round-4 Fix 1: legacy disk PGlite DB with duplicate (project_id, kind, version_no) migrates idempotently to uq_artifacts_project_kind_ver with zero data loss', async () => {
+    const legacyDir = createTempDir('r4-legacy-artifacts-db-');
+    tempRoots.push(legacyDir);
+
+    const rawLegacy = await PGlite.create(legacyDir, { extensions: { vector } });
+    try {
+      await rawLegacy.exec(`
+        CREATE TABLE IF NOT EXISTS projects (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          case_dossier_title TEXT NOT NULL,
+          is_case04_seed BOOLEAN NOT NULL DEFAULT FALSE,
+          is_active BOOLEAN NOT NULL DEFAULT FALSE,
+          active_stage TEXT NOT NULL DEFAULT 'sources',
+          active_lens_id TEXT,
+          ontology_cold_start BOOLEAN NOT NULL DEFAULT TRUE,
+          schema_version INTEGER NOT NULL DEFAULT 1,
+          embedding_model_id TEXT,
+          ui_state_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE TABLE IF NOT EXISTS artifacts (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          kind TEXT NOT NULL,
+          version_no INTEGER NOT NULL DEFAULT 1,
+          parent_artifact_id TEXT REFERENCES artifacts(id) ON DELETE SET NULL,
+          custom_prompt TEXT,
+          title TEXT NOT NULL,
+          subtitle TEXT NOT NULL DEFAULT '',
+          generated_at_version INTEGER NOT NULL DEFAULT 1,
+          grounded_node_count INTEGER NOT NULL DEFAULT 0,
+          grounded_edge_count INTEGER NOT NULL DEFAULT 0,
+          sections_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+          evidence_gaps_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+          markdown_content TEXT NOT NULL DEFAULT '',
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX IF NOT EXISTS idx_artifacts_project_created ON artifacts(project_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_artifacts_project_kind_ver ON artifacts(project_id, kind, version_no);
+      `);
+      await rawLegacy.exec(`
+        INSERT INTO projects (id, title, case_dossier_title) VALUES ('p', 'Legacy Project', 'Legacy Project');
+        INSERT INTO artifacts (id, project_id, kind, version_no, parent_artifact_id, title, sections_json, evidence_gaps_json, markdown_content, created_at)
+        VALUES
+          ('a', 'p', 'framework', 1, NULL, 'Framework Alpha', '[{"heading":"Sec A","body":"Body A [SLC-01]","citedNodeIds":[],"citedEdgeIds":[]}]'::jsonb, '[{"id":"gap-a","label":"Gap A","detail":"Check A","actionType":"open_add_source","payload":"modal"}]'::jsonb, '# Alpha Content', '2026-01-01T00:00:00Z'),
+          ('b', 'p', 'framework', 1, 'a', 'Framework Beta', '[{"heading":"Sec B","body":"Body B [SLC-02]","citedNodeIds":[],"citedEdgeIds":[]}]'::jsonb, '[{"id":"gap-b","label":"Gap B","detail":"Check B","actionType":"open_add_source","payload":"modal"}]'::jsonb, '# Beta Content', '2026-01-02T00:00:00Z');
+      `);
+    } finally {
+      await rawLegacy.close();
+    }
+
+    // First default open migrates duplicates deterministically without throwing 23505
+    const ctx1 = await createDatabase({ dataDir: legacyDir });
+    try {
+      const rows1 = await ctx1.db
+        .select()
+        .from(schema.artifacts)
+        .where(eq(schema.artifacts.projectId, 'p'));
+      const rowA = rows1.find((r) => r.id === 'a');
+      const rowB = rows1.find((r) => r.id === 'b');
+      assert.ok(rowA);
+      assert.ok(rowB);
+      assert.equal(rowA.versionNo, 1);
+      assert.equal(rowB.versionNo, 2);
+      assert.equal(rowA.parentArtifactId, null);
+      assert.equal(rowB.parentArtifactId, 'a');
+      assert.equal(rowA.title, 'Framework Alpha');
+      assert.equal(rowB.title, 'Framework Beta');
+      assert.equal(rowA.markdownContent, '# Alpha Content');
+      assert.equal(rowB.markdownContent, '# Beta Content');
+      assert.deepEqual(rowA.sectionsJson, [{ heading: 'Sec A', body: 'Body A [SLC-01]', citedNodeIds: [], citedEdgeIds: [] }]);
+      assert.deepEqual(rowB.evidenceGapsJson, [{ id: 'gap-b', label: 'Gap B', detail: 'Check B', actionType: 'open_add_source', payload: 'modal' }]);
+    } finally {
+      await ctx1.close();
+    }
+
+    // Second open verifies idempotency and active unique index enforcement (23505)
+    const ctx2 = await createDatabase({ dataDir: legacyDir });
+    try {
+      const rows2 = await ctx2.db
+        .select()
+        .from(schema.artifacts)
+        .where(eq(schema.artifacts.projectId, 'p'));
+      assert.equal(rows2.length, 2);
+      assert.equal(rows2.find((r) => r.id === 'a')?.versionNo, 1);
+      assert.equal(rows2.find((r) => r.id === 'b')?.versionNo, 2);
+
+      await assert.rejects(
+        () =>
+          ctx2.db.insert(schema.artifacts).values({
+            id: 'c',
+            projectId: 'p',
+            kind: 'framework',
+            versionNo: 1,
+            title: 'Duplicate Collision',
+            markdownContent: '# Collision',
+          }),
+        (err: unknown) => {
+          const errObj = err as { code?: string; message?: string; cause?: { code?: string } };
+          const code = errObj?.code ?? errObj?.cause?.code;
+          return code === '23505' || /uq_artifacts_project_kind_ver|duplicate key/i.test(errObj?.message ?? '');
+        },
+      );
+    } finally {
+      await ctx2.close();
+    }
+  });
+
+  it('Round-4 Fix 3 (#3 P0): runHarnessBudgetGate redacts EACCES/FS read errors across findings and caught Error objects', async () => {
+    const tmpRepo = createTempDir('r4-p0-eacces-');
+    tempRoots.push(tmpRepo);
+    const r4SecretSuffix = 'R4SecretKey9876543210abcdef';
+    const r4Token = makeFakeSecretCanary(r4SecretSuffix);
+    const secretFilePath = path.join(tmpRepo, 'src', `${r4Token}.ts`);
+
+    writeFileRecursive(path.join(tmpRepo, '.agents', 'rules', 'clean.md'), '# Clean\nStay factual.\n');
+    writeFileRecursive(secretFilePath, 'export const canary = 1;\n');
+    fs.chmodSync(secretFilePath, 0o000);
+
+    try {
+      // (a) Real chmod 000 secret-named file via direct library call
+      const realReport = await runHarnessBudgetGate({
+        repoRoot: tmpRepo,
+        requireExperienceStore: false,
+        sidekickPromptCharsOverride: 1000,
+      });
+      assert.equal(realReport.ok, false);
+      const serializedReal = JSON.stringify(realReport);
+      assert.equal(serializedReal.includes(r4SecretSuffix), false);
+      assert.ok(serializedReal.includes('[REDACTED]'));
+      assert.ok(realReport.findings.some((f) => f.category === 'secret_leak'));
+
+      // (b1) Deterministic EACCES injection (guaranteed to fire even when container runs as root)
+      const hookReport = await runHarnessBudgetGate({
+        repoRoot: tmpRepo,
+        requireExperienceStore: false,
+        sidekickPromptCharsOverride: 1000,
+        readFileSyncFn: (targetPath, enc) => {
+          if (path.resolve(targetPath) === path.resolve(secretFilePath)) {
+            const rawFsErr = Object.assign(
+              new Error(`EACCES: permission denied, open '${targetPath}'`),
+              {
+                code: 'EACCES',
+                errno: -13,
+                syscall: 'open',
+                path: targetPath,
+                dest: `${targetPath}.bak`,
+              },
+            );
+            rawFsErr.stack = `Error: EACCES: permission denied, open '${targetPath}'\n    at Object.readFileSync (node:fs:448:20)`;
+            throw rawFsErr;
+          }
+          return fs.readFileSync(targetPath, enc);
+        },
+      });
+      assert.equal(hookReport.ok, false);
+      const serializedHook = JSON.stringify(hookReport);
+      assert.equal(serializedHook.includes(r4SecretSuffix), false);
+      assert.ok(serializedHook.includes('[REDACTED]'));
+      assert.ok(hookReport.findings.some((f) => f.category === 'file_read_error'));
+      assert.ok(hookReport.findings.some((f) => f.category === 'secret_leak'));
+
+      // (b2) Outer catch sanitization strips path/dest/cause and redacts message & stack on any escaped error
+      let caughtErr: unknown = null;
+      try {
+        await runHarnessBudgetGate({
+          repoRoot: tmpRepo,
+          get codexCap(): number {
+            const escapedErr = Object.assign(
+              new Error(`EACCES: permission denied, open '${secretFilePath}'`),
+              {
+                code: 'EACCES',
+                path: secretFilePath,
+                dest: `${secretFilePath}.tmp`,
+                cause: new Error(`inner cause ${secretFilePath}`),
+              },
+            );
+            escapedErr.stack = `Error: EACCES: permission denied, open '${secretFilePath}'\n    at test:1:1`;
+            throw escapedErr;
+          },
+        });
+      } catch (err) {
+        caughtErr = err;
+      }
+      assert.ok(caughtErr instanceof Error);
+      const errAsErrno = caughtErr as NodeJS.ErrnoException & { dest?: unknown; cause?: unknown };
+      assert.equal(errAsErrno.path, undefined);
+      assert.equal(errAsErrno.dest, undefined);
+      assert.equal(errAsErrno.cause, undefined);
+      assert.equal(errAsErrno.message.includes(r4SecretSuffix), false);
+      assert.ok(errAsErrno.message.includes('[REDACTED]'));
+      assert.equal((errAsErrno.stack ?? '').includes(r4SecretSuffix), false);
+      assert.equal(JSON.stringify(errAsErrno).includes(r4SecretSuffix), false);
+    } finally {
+      fs.chmodSync(secretFilePath, 0o600);
+    }
+  });
+
+  it('Round-4 Fix 4 (#4 P1): codexCliProvider blocks unsupported-model process replay after any JSONL event while keeping startup fallback', async () => {
+    const shimRoot = createTempDir('r4-p4-codex-model-');
+    tempRoots.push(shimRoot);
+    const countFile = path.join(shimRoot, 'spawn_count.txt');
+    const modeFile = path.join(shimRoot, 'mode.txt');
+    const shimPath = path.join(shimRoot, 'codex-shim.mjs');
+
+    writeFileRecursive(
+      shimPath,
+      [
+        '#!/usr/bin/env node',
+        "import fs from 'node:fs';",
+        `const countPath = ${JSON.stringify(countFile)};`,
+        `const modePath = ${JSON.stringify(modeFile)};`,
+        "if (process.argv.includes('--version')) { console.log('codex 1.0.0'); process.exit(0); }",
+        "if (process.argv.includes('login')) { console.log('Logged in'); process.exit(0); }",
+        "const prev = fs.existsSync(countPath) ? Number(fs.readFileSync(countPath, 'utf8')) : 0;",
+        "fs.writeFileSync(countPath, String(prev + 1), 'utf8');",
+        "const mode = fs.existsSync(modePath) ? fs.readFileSync(modePath, 'utf8').trim() : 'thread_stderr';",
+        "if (mode === 'thread_stderr') {",
+        "  console.log(JSON.stringify({ type: 'thread.started', thread_id: 't-1' }));",
+        "  console.error('ERROR: unsupported model');",
+        '  process.exit(1);',
+        "} else if (mode === 'thread_turn_failed') {",
+        "  console.log(JSON.stringify({ type: 'thread.started', thread_id: 't-1' }));",
+        "  console.log(JSON.stringify({ type: 'turn.failed', error: { message: 'unsupported model' } }));",
+        '  process.exit(1);',
+        "} else if (mode === 'startup_zero_jsonl') {",
+        "  if (process.argv.includes('--model')) {",
+        "    console.error('ERROR: unsupported model');",
+        '    process.exit(1);',
+        '  }',
+        "  console.log(JSON.stringify({ type: 'thread.started', thread_id: 't-2' }));",
+        "  console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'Startup fallback succeeded.' } }));",
+        '  process.exit(0);',
+        '}',
+      ].join('\n'),
+    );
+    fs.chmodSync(shimPath, 0o755);
+
+    const adapter = new CodexCliProviderAdapter({
+      codexPath: shimPath,
+      scratchDir: path.join(shimRoot, 'scratch'),
+      execTimeoutMs: 5_000,
+    });
+
+    for (const mode of ['thread_stderr', 'thread_turn_failed'] as const) {
+      fs.writeFileSync(countFile, '0', 'utf8');
+      fs.writeFileSync(modeFile, mode, 'utf8');
+      await assert.rejects(() =>
+        adapter.runAgentTurn({
+          systemInstruction: 'System prompt.',
+          userPrompt: 'Run task.',
+          modelId: 'gpt-5-unsupported',
+        }),
+      );
+      assert.equal(
+        Number(fs.readFileSync(countFile, 'utf8')),
+        1,
+        `Expected spawnCount === 1 after JSONL event for ${mode}`,
+      );
+    }
+
+    fs.writeFileSync(countFile, '0', 'utf8');
+    fs.writeFileSync(modeFile, 'startup_zero_jsonl', 'utf8');
+    const fallbackRes = await adapter.runAgentTurn({
+      systemInstruction: 'System prompt.',
+      userPrompt: 'Run task.',
+      modelId: 'gpt-5-unsupported',
+    });
+    assert.equal(Number(fs.readFileSync(countFile, 'utf8')), 2);
+    assert.equal(fallbackRes.replyText, 'Startup fallback succeeded.');
+  });
+
+  it('Round-4 Fix 5 (#6 & #8 P1): enforces general conditional approval guard and verb-driven Stage 04 write policy across MCP and orchestrator', async () => {
+    const app = await createApp({
+      inMemory: true,
+      dataDir: createTempDir('r4-policy-verbs-'),
+      enableEnvFallback: false,
+      enableCliAutoDetect: false,
+      seedOnBoot: true,
+      enableFrontend: false,
+      mode: 'api_only',
+    });
+    tempRoots.push(app.paths.baseDataDir);
+
+    try {
+      const blockedPrompts = [
+        'Confirm this edge only with my approval',
+        'Draft a report if my supervisor approves',
+        'Please just explain the report',
+        '只读这份报告',
+        '这份报告',
+        'The report',
+      ];
+      for (const promptText of blockedPrompts) {
+        assert.equal(
+          classifyTurnWritePolicy(promptText, 'studio', false).readOnly,
+          true,
+          `Expected studio readOnly for "${promptText}"`,
+        );
+        assert.equal(
+          classifyTurnWritePolicy(promptText, 'synthesis', false).readOnly,
+          true,
+          `Expected synthesis readOnly for "${promptText}"`,
+        );
+        assert.equal(
+          detectStage04SynthesisIntent(promptText, 'synthesis'),
+          null,
+          `Expected null Stage 04 intent for "${promptText}"`,
+        );
+        assert.equal(
+          detectStage03GovernanceAdjudicationIntent(promptText, 'studio'),
+          false,
+          `Expected false Stage 03 governance intent for "${promptText}"`,
+        );
+      }
+
+      // Loopback MCP enforcement on the new Round-4 blocked prompts
+      const ws = await hydrateWorkspaceState(app.dbCtx.db, CASE_04_PROJECT_ID);
+      for (const [toolName, args, promptText, stage] of [
+        ['run_graph_curator', { instruction: 'Confirm REL-05 as observed', selectedGraphItemId: 'REL-05' }, 'Confirm this edge only with my approval', 'studio'],
+        ['run_grounded_synthesizer', { artifactKind: 'framework', instruction: 'Draft a report if my supervisor approves' }, 'Draft a report if my supervisor approves', 'synthesis'],
+        ['run_grounded_synthesizer', { artifactKind: 'framework', instruction: 'Please just explain the report' }, 'Please just explain the report', 'synthesis'],
+        ['run_grounded_synthesizer', { artifactKind: 'framework', instruction: '只读这份报告' }, '只读这份报告', 'synthesis'],
+        ['run_grounded_synthesizer', { artifactKind: 'framework', instruction: '这份报告' }, '这份报告', 'synthesis'],
+      ] as const) {
+        let mcpWasError = false;
+        const mcpOnlyRouter = {
+          ...app.modelRouter,
+          isSlotConfigured: async () => true,
+          getSlotProviderKind: async () => 'codex_cli' as const,
+          generateStructured: async () => ({
+            providerId: 'mock',
+            modelId: 'mock-fast',
+            data: {
+              inferredTriples: [],
+              isolatedClaimNodeIds: [],
+              brokenChainNotes: [],
+              evidenceGaps: [],
+              replyText: 'Read-only answer.',
+            },
+          }),
+          runAgentTurn: async (turnIn: { mcpServer?: { env?: Record<string, string> } }) => {
+            const url = turnIn.mcpServer?.env?.FIELDNOTES_MCP_URL ?? '';
+            const token = turnIn.mcpServer?.env?.FIELDNOTES_MCP_TOKEN ?? '';
+            const res = await callMcpJsonRpc(url, token, 'tools/call', {
+              name: toolName,
+              arguments: args,
+            });
+            mcpWasError = Boolean((res.body.result as { isError?: boolean })?.isError);
+            return {
+              handled: true,
+              providerKind: 'codex_cli' as const,
+              replyText: 'Read-only reply.',
+              toolCallCount: 0,
+            };
+          },
+        } as unknown as ManageableModelRouter;
+
+        await runAutonomousAgentTurn({
+          db: app.dbCtx.db,
+          blobStorage: app.blobStorage,
+          modelRouter: mcpOnlyRouter,
+          skillRegistry: defaultSkillRegistry,
+          projectId: CASE_04_PROJECT_ID,
+          userMsgId: `msg-r4-mcp-${Math.random().toString(36).slice(2, 8)}`,
+          prompt: promptText,
+          stage,
+          selectedGraphItemId: 'REL-05',
+          initialWorkspace: ws,
+          emitStepPlan: () => undefined,
+          emitStepProgress: () => undefined,
+          emitStatePatch: () => undefined,
+          emitPageUpdate: () => undefined,
+          emitTokenDelta: () => undefined,
+        });
+        assert.equal(mcpWasError, true, `Expected Loopback MCP rejection for "${promptText}"`);
+      }
+
+      // Orchestrator runStream(..., stage: 'synthesis') MUST NOT create new artifact versions on read-only prompts,
+      // while explicit creation verb prompts ("Please just draft a report", etc.) succeed cleanly.
+      const synthRouter = {
+        ...app.modelRouter,
+        isSlotConfigured: async () => true,
+        getSlotProviderKind: async () => 'openai_compatible' as const,
+        generateStructured: async (req: { schemaName: string }) => {
+          if (req.schemaName === 'deliverable_synthesis') {
+            return {
+              providerId: 'mock',
+              modelId: 'mock-deep',
+              data: {
+                title: 'Just Drafted Grounded Report',
+                sections: [
+                  {
+                    heading: '1 · Hardware State',
+                    takeaway: 'Lamp evidence [SLC-01].',
+                    body: 'Confirmed field observation [SLC-01] near Lamp #07.',
+                    citedNodeIds: ['node-lamp-07'],
+                    citedEdgeIds: ['REL-01'],
+                  },
+                  {
+                    heading: '2 · Relay Tension',
+                    takeaway: 'Log discrepancy [SLC-02].',
+                    body: 'Repair ticket diverges from field readings [SLC-02].',
+                    citedNodeIds: ['node-relay-r04'],
+                    citedEdgeIds: ['REL-05'],
+                  },
+                ],
+                evidenceGaps: [],
+                replyText: 'Drafted grounded report.',
+              },
+            };
+          }
+          return {
+            providerId: 'mock',
+            modelId: 'mock-deep',
+            data: {
+              replyText: 'Read-only explanation without modifying artifacts.',
+            },
+          };
+        },
+      } as unknown as ManageableModelRouter;
+
+      const orchestrator = createSidekickOrchestrator({
+        db: app.dbCtx.db,
+        blobStorage: app.blobStorage,
+        modelRouter: synthRouter,
+        skillRegistry: defaultSkillRegistry,
+      });
+
+      const beforeArtifacts = await app.dbCtx.db
+        .select()
+        .from(schema.artifacts)
+        .where(eq(schema.artifacts.projectId, CASE_04_PROJECT_ID));
+
+      for (const roPrompt of [
+        '只读这份报告',
+        '这份报告',
+        'Please just explain the report',
+        'Draft a report if my supervisor approves',
+      ]) {
+        const req = await orchestrator.validateRequest(CASE_04_PROJECT_ID, {
+          prompt: roPrompt,
+          stage: 'synthesis',
+          selectedGraphItemId: null,
+        });
+        await orchestrator.runStream({
+          projectId: CASE_04_PROJECT_ID,
+          request: req,
+          emit: () => undefined,
+        });
+        const afterRoArtifacts = await app.dbCtx.db
+          .select()
+          .from(schema.artifacts)
+          .where(eq(schema.artifacts.projectId, CASE_04_PROJECT_ID));
+        assert.equal(
+          afterRoArtifacts.length,
+          beforeArtifacts.length,
+          `Read-only prompt "${roPrompt}" must not create new artifact versions`,
+        );
+      }
+
+      // Allowed positive prompts
+      assert.equal(classifyTurnWritePolicy('确认该冲突边已核实', 'studio', false).readOnly, false);
+      assert.equal(detectStage03GovernanceAdjudicationIntent('确认该冲突边已核实', 'studio'), true);
+
+      const uiPrefill = buildSectionRefinementPrompt('East Alley Study', 0, 'Hardware State', 'en');
+      for (const allowedSynth of [
+        'Draft a report and explain the evidence',
+        'Please just draft a report',
+        uiPrefill,
+      ]) {
+        assert.equal(classifyTurnWritePolicy(allowedSynth, 'synthesis', false).readOnly, false);
+        assert.ok(
+          detectStage04SynthesisIntent(allowedSynth, 'synthesis', ws.generatedArtifact),
+          `Expected Stage 04 intent match for "${allowedSynth}"`,
+        );
+      }
+
+      const draftReq = await orchestrator.validateRequest(CASE_04_PROJECT_ID, {
+        prompt: 'Please just draft a report',
+        stage: 'synthesis',
+        selectedGraphItemId: null,
+      });
+      await orchestrator.runStream({
+        projectId: CASE_04_PROJECT_ID,
+        request: draftReq,
+        emit: () => undefined,
+      });
+      const afterDraftArtifacts = await app.dbCtx.db
+        .select()
+        .from(schema.artifacts)
+        .where(eq(schema.artifacts.projectId, CASE_04_PROJECT_ID));
+      assert.equal(afterDraftArtifacts.length, beforeArtifacts.length + 1);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('Round-4 Fix 6 & Fix 7 (#9 & #10 P1): rejects short paired quotes, general first-person prose, and inverted evidence metric polarity', () => {
+    const tmpRoot = createTempDir('r4-p1-quotes-polarity-');
+    tempRoots.push(tmpRoot);
+    const expDir = path.join(tmpRoot, '.agents', 'experiences');
+    const rulesDir = path.join(tmpRoot, '.agents', 'rules');
+    fs.mkdirSync(expDir, { recursive: true });
+    writeFileRecursive(path.join(rulesDir, 'core.md'), '# Core\nStay factual.\n');
+
+    const baseValid = {
+      id: 'exp-r4-check',
+      domainSlug: 'polarity-check',
+      domainTitle: 'Polarity Check',
+      cue: 'cross-source verification',
+      lesson: 'Cross-check device logs before confirming causal hypotheses.',
+      evidence:
+        'Compared with baseline, accuracy improved from 60% to 92% and dangling errors dropped from 12% to 0%.',
+      attribution: 'clean_win',
+      relatedSkills: ['graph-curator'],
+    };
+
+    // #9 Short paired quote in domainTitle / cue & first-person Chinese prose in cue / lesson
+    for (const [label, patch] of [
+      ['short quote in domainTitle', { domainTitle: 'Domain \u201c这里每晚都停电\u201d' }],
+      ['short quote in cue', { cue: 'outage cue \u201c这里每晚都停电\u201d' }],
+      ['first-person ZH in cue', { cue: '我每天都从这条路回家，天黑以后很害怕。' }],
+      ['first-person ZH in lesson', { lesson: '我每天都从这条路回家，天黑以后很害怕。' }],
+    ] as Array<[string, Partial<typeof baseValid>]>) {
+      const res = ingestExperienceEntry({
+        experiencesDir: expDir,
+        rulesDir,
+        domainSlug: 'polarity-check',
+        domainTitle: patch.domainTitle ?? baseValid.domainTitle,
+        entry: { ...baseValid, ...patch },
+      });
+      assert.equal(res.ok, false, `Expected rejection for ${label}`);
+    }
+
+    // #10 Inverted polarity & negated-improvement cases
+    const badEvidences = [
+      'Compared with baseline, this change reduced accuracy from 90% to 60%.',
+      'Compared with baseline, errors were not reduced at all.',
+      'Compared with baseline, accuracy dropped from 85% to 70%.',
+      'Compared with baseline, hallucination errors increased from 2% to 9%.',
+      '与基线相比，准确率下降了15%。',
+    ];
+    for (const badEvidence of badEvidences) {
+      assert.equal(
+        evaluateContrastiveEvidencePolarity(badEvidence).ok,
+        false,
+        `Expected polarity rejection for "${badEvidence}"`,
+      );
+      const valRes = validateExperienceEntry({ ...baseValid, evidence: badEvidence });
+      assert.equal(valRes.ok, false, `Expected validateExperienceEntry rejection for "${badEvidence}"`);
+      const ingRes = ingestExperienceEntry({
+        experiencesDir: expDir,
+        rulesDir,
+        domainSlug: 'polarity-check',
+        domainTitle: baseValid.domainTitle,
+        entry: { ...baseValid, evidence: badEvidence },
+      });
+      assert.equal(ingRes.ok, false, `Expected ingestExperienceEntry rejection for "${badEvidence}"`);
+    }
+
+    // Live 3 seed cards & valid multi-clause positive gain pass cleanly
+    const repoStore = validateExperienceStore(path.resolve('.agents/experiences'));
+    assert.equal(repoStore.ok, true, `Seed store failed: ${repoStore.errors.join('; ')}`);
+
+    assert.equal(evaluateContrastiveEvidencePolarity(baseValid.evidence).ok, true);
+    assert.equal(validateExperienceEntry(baseValid).ok, true);
+    const goodIngest = ingestExperienceEntry({
+      experiencesDir: expDir,
+      rulesDir,
+      domainSlug: 'polarity-check',
+      domainTitle: baseValid.domainTitle,
+      entry: baseValid,
+    });
+    assert.equal(goodIngest.ok, true, `Expected valid gain ingest to succeed: ${goodIngest.errors.join('; ')}`);
+  });
+
+  it('Round-4 Fix 8 (#19 P2): uses single byte source so updating a 69-char domainTitle with domainTitle="Short" atomically rejects >8000 budget', async () => {
+    const r4BudgetRoot = createTempDir('r4-p2-69char-title-');
+    tempRoots.push(r4BudgetRoot);
+    const rulesDir = path.join(r4BudgetRoot, '.agents', 'rules');
+    const expDir = path.join(r4BudgetRoot, '.agents', 'experiences');
+    const ruleFile = path.join(rulesDir, 'r.md');
+    writeFileRecursive(ruleFile, '# R\n');
+
+    const long69Title = 'Urban Corridor Infrastructure Maintenance Telemetry Reference Study X';
+    assert.equal(long69Title.length, 69);
+
+    const seedRes = ingestExperienceEntry({
+      experiencesDir: expDir,
+      rulesDir,
+      repoRoot: r4BudgetRoot,
+      domainSlug: 'long-title-domain',
+      domainTitle: long69Title,
+      entry: {
+        id: 'exp-r4-long-1',
+        domainSlug: 'long-title-domain',
+        domainTitle: long69Title,
+        cue: 'daytime repair log',
+        lesson: 'Verify daytime repair closures against field photos cleanly.',
+        evidence:
+          'Compared with baseline greedy matching, strict log pairing improved grounding accuracy from 65% to 92%.',
+        attribution: 'clean_win',
+        relatedSkills: ['graph-curator'],
+      },
+    });
+    assert.equal(seedRes.ok, true, `Initial seed failed: ${seedRes.errors.join('; ')}`);
+
+    const indexPath = path.join(expDir, 'INDEX.md');
+    const beforeIndex = fs.readFileSync(indexPath, 'utf8');
+    const targetRuleChars = 7_980 - beforeIndex.length;
+    assert.ok(targetRuleChars > 0);
+    fs.writeFileSync(ruleFile, 'R'.repeat(targetRuleChars), 'utf8');
+
+    const gateBefore = await runHarnessBudgetGate({
+      repoRoot: r4BudgetRoot,
+      sidekickPromptCharsOverride: 1000,
+    });
+    assert.equal(gateBefore.ok, true, `Pre-update gate should pass: ${JSON.stringify(gateBefore.findings)}`);
+
+    // Update same domain passing domainTitle="Short" while adding a 39-char cue:
+    // Using "Short" would appear < 8000 (7980 - 64 + 41 = 7957), but preserving the 69-char canonical title yields ~8021 > 8000.
+    const updateEntry = {
+      id: 'exp-r4-long-2',
+      domainSlug: 'long-title-domain',
+      domainTitle: 'Short',
+      cue: 'nighttime outage relay voltage mismatch',
+      lesson: 'Separate nighttime relay draw telemetry from daytime log assertions.',
+      evidence:
+        'Compared with baseline unverified notes, cross-checking relay logs dropped false errors from 18% to 0%.',
+      attribution: 'clean_win',
+      relatedSkills: ['graph-curator'],
+    };
+    assert.equal(validateExperienceEntry(updateEntry).ok, true);
+
+    const updateRes = ingestExperienceEntry({
+      experiencesDir: expDir,
+      rulesDir,
+      repoRoot: r4BudgetRoot,
+      domainSlug: 'long-title-domain',
+      domainTitle: 'Short',
+      entry: updateEntry,
+    });
+    assert.equal(updateRes.ok, false, 'Update preserving 69-char canonical title over 8000 cap must fail atomically');
+    assert.ok(
+      updateRes.errors.some((e) => /always-on budget gate exceeded/i.test(e)),
+      `Expected always-on budget gate exceeded error, got: ${updateRes.errors.join('; ')}`,
+    );
+    assert.equal(fs.readFileSync(indexPath, 'utf8'), beforeIndex, 'INDEX.md must remain untouched on rejected write');
+
+    const gateAfter = await runHarnessBudgetGate({
+      repoRoot: r4BudgetRoot,
+      sidekickPromptCharsOverride: 1000,
+    });
+    assert.equal(gateAfter.ok, true);
   });
 });

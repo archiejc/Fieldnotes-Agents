@@ -153,23 +153,21 @@ describe('PDF multi-slice embedding & Agent/Codex connection regressions', () =>
     }
   });
 
-  it('3. detects Codex JSONL turn.failed (exit 0) on unsupported ChatGPT model and retries without --model', async () => {
+  it('3. retries unsupported ChatGPT model at startup (0 JSONL events) without --model and blocks replay after JSONL thread.started + turn.failed (exit 0)', async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fn-codex-retry-'));
     const fakeCodexPath = path.join(tmpDir, 'codex');
     const logPath = path.join(tmpDir, 'invocations.log');
+    const postEventLogPath = path.join(tmpDir, 'post-event-invocations.log');
+    const fakePostEventCodexPath = path.join(tmpDir, 'codex-post-event');
 
-    const script = `#!/usr/bin/env node
+    const startupRetryScript = `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(args) + '\\n');
 const modelIdx = args.indexOf('--model');
 if (modelIdx !== -1 && args[modelIdx + 1] === 'gpt-5-codex') {
-  console.log(JSON.stringify({ type: 'thread.started', thread_id: 't1' }));
-  console.log(JSON.stringify({
-    type: 'turn.failed',
-    error: { message: "The 'gpt-5-codex' model is not supported when using Codex with a ChatGPT account." },
-  }));
-  process.exit(0);
+  console.error("ERROR: The 'gpt-5-codex' model is not supported when using Codex with a ChatGPT account.");
+  process.exit(1);
 }
 console.log(JSON.stringify({ type: 'thread.started', thread_id: 't2' }));
 console.log(JSON.stringify({
@@ -178,15 +176,27 @@ console.log(JSON.stringify({
 }));
 process.exit(0);
 `;
-    await fs.writeFile(fakeCodexPath, script, { mode: 0o755 });
+    const postEventScript = `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(postEventLogPath)}, JSON.stringify(args) + '\\n');
+console.log(JSON.stringify({ type: 'thread.started', thread_id: 't1' }));
+console.log(JSON.stringify({
+  type: 'turn.failed',
+  error: { message: "The 'gpt-5-codex' model is not supported when using Codex with a ChatGPT account." },
+}));
+process.exit(0);
+`;
+    await fs.writeFile(fakeCodexPath, startupRetryScript, { mode: 0o755 });
+    await fs.writeFile(fakePostEventCodexPath, postEventScript, { mode: 0o755 });
 
     try {
-      const adapter = new CodexCliProviderAdapter({
+      const startupAdapter = new CodexCliProviderAdapter({
         codexPath: fakeCodexPath,
         scratchDir: path.join(tmpDir, 'scratch'),
       });
 
-      const result = await adapter.runAgentTurn({
+      const result = await startupAdapter.runAgentTurn({
         modelId: 'gpt-5-codex',
         systemInstruction: 'You are a field researcher.',
         userPrompt: 'Say ok.',
@@ -197,9 +207,32 @@ process.exit(0);
         .trim()
         .split('\n')
         .map((line) => JSON.parse(line) as string[]);
-      assert.equal(invocations.length, 2, 'should retry once without --model');
+      assert.equal(invocations.length, 2, 'should retry once without --model on startup rejection');
       assert.ok(invocations[0]!.includes('--model'));
       assert.equal(invocations[1]!.includes('--model'), false);
+
+      const postEventAdapter = new CodexCliProviderAdapter({
+        codexPath: fakePostEventCodexPath,
+        scratchDir: path.join(tmpDir, 'scratch-post'),
+      });
+      await assert.rejects(
+        () =>
+          postEventAdapter.runAgentTurn({
+            modelId: 'gpt-5-codex',
+            systemInstruction: 'You are a field researcher.',
+            userPrompt: 'Say ok.',
+          }),
+        /not supported when using Codex with a ChatGPT account/i,
+      );
+      const postEventInvocations = (await fs.readFile(postEventLogPath, 'utf8'))
+        .trim()
+        .split('\n')
+        .filter(Boolean);
+      assert.equal(
+        postEventInvocations.length,
+        1,
+        'must NOT spawn a second process after receiving JSONL thread.started + turn.failed',
+      );
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }

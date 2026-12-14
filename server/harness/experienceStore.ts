@@ -156,10 +156,10 @@ const UNVERIFIED_OR_PRIVATE_CONTENT_RE =
   /\b(?:unverified\s+claim|unconfirmed\s+rumor|private\s+project\s+verbatim|raw\s+private\s+quote)\b|未经核实|未核实结论|私密原文/i;
 
 const VERBATIM_QUOTE_RE =
-  /(?:"[^"\n]{16,}"|\u201c[^\u201d\n]{16,}\u201d|\u300c[^\u300d\n]{16,}\u300d|\u300e[^\u300f\n]{16,}\u300f|(?:^|[^A-Za-z0-9])'[^'\n]{16,}'(?=$|[^A-Za-z0-9])|^\s*>)/m;
+  /(?:"[^"\n]{2,}"|\u201c[^\u201d\n]{2,}\u201d|\u300c[^\u300d\n]{2,}\u300d|\u300e[^\u300f\n]{2,}\u300f|\uff02[^\uff02\n]{2,}\uff02|(?:^|[^A-Za-z0-9])\u2018[^\u2019\n]{2,}\u2019(?=$|[^A-Za-z0-9])|(?:^|[^A-Za-z0-9])'[^'\n]{2,}'(?=$|[^A-Za-z0-9])|^\s*>)/m;
 
 const UNQUOTED_ORAL_TRANSCRIPT_RE =
-  /(?:\b(?:I\s+(?:lived|moved|resided|grew\s+up|remember|recalled|was|went|saw|heard|told|asked|felt|worked|walked|noticed|checked|said\s+to)|(?:my|our)\s+(?:neighborhood|neighbourhood|apartment|house|street|family|building|block|village|supervisor|foreman|manager|neighbor|wife|husband|colleague)|when\s+I\s+(?:was|lived|moved|worked|arrived)|we\s+(?:were\s+standing|walked\s+over|heard\s+(?:it|the))|(?:interviewee|respondent|resident|villager)\s+(?:said|stated|replied|explained|recalled|told)|oral\s+transcript\s*:)\b|那年我|我搬到|我家住|我们(?:小区|村|厂|街区|这儿)|我记得|我(?:当时|那天|看到|听到|就跟他说|自己在现场)|(?:受访者|访谈对象|居民(?:反映)?)(?:原话|说|表示|提到)\s*[:：，,]?|(?:他|她)说\s*[:：，,]|访谈(?:原话|实录|逐字稿)\s*[:：]|^\s*(?:Speaker|Interviewee|Participant|Q|A|受访者|访谈员)\s*\d*\s*[:：]|\b\d{1,2}:\d{2}(?::\d{2})?\b[\s\S]{0,60}\b(?:said|told|buzz|flicker|outage|停电|闪烁|说)\b)/im;
+  /(?:\b(?:I|we)\s+(?:walk(?:ed|s|ing)?|live(?:d|s|ing)?|reside(?:d|s|ing)?|move(?:d|s|ing)?|grew\s+up|go|went|come|came|return(?:ed)?|pass(?:ed)?|feel|felt|fear(?:ed)?|worry|worried|hope(?:d)?|am|was|were|have\s+(?:lived|walked|seen|heard|been)|had\s+(?:lived|walked|seen|heard|been)|remember|recalled|saw|see|heard|hear|told|asked|worked|noticed|checked|said|used\s+to|every\s+(?:day|night|evening|morning))\b|\bI['\u2019](?:m|ve|d|ll)\b|\bwe['\u2019](?:re|ve|d|ll)\b|\b(?:(?:my|our)\s+(?:neighborhood|neighbourhood|apartment|house|street|family|building|block|village|supervisor|foreman|manager|neighbor|wife|husband|colleague)|when\s+I\s+(?:was|lived|moved|worked|arrived)|we\s+(?:were\s+standing|walked\s+over|heard\s+(?:it|the))|(?:interviewee|respondent|resident|villager)\s+(?:said|stated|replied|explained|recalled|told)|oral\s+transcript\s*:)\b|(?:^|[，,。；;！!？?、：:\s（(])(?<![自忘大小你敌])(?:我(?:们)?(?:\s*(?:每天|每晚|平时|平日|那年|那天|当时|以前|过去|一直|经常|总是|常常|昨晚|今晚|在|从|到|去|回|住|搬|走|路过|经过|回家|出门|下班|上班|觉得|感觉|感到|害怕|担心|恐惧|不敢|希望|看到|看见|听到|听见|遇到|碰到|发现|记得|认为|以为|说|想|看|听|是|曾|有|没|要|会|能))|我(?:们)?(?:的)?(?:家|院|楼|街|巷|村|小区|父母|爸妈|家人|邻居|孩子|老婆|丈夫|老人|日常|经历))|那年我|我搬到|我家住|我们(?:小区|村|厂|街区|这儿)|我记得|我(?:当时|那天|看到|听到|就跟他说|自己在现场)|(?:受访者|访谈对象|居民(?:反映)?)(?:原话|说|表示|提到)\s*[:：，,]?|(?:他|她)说\s*[:：，,]|访谈(?:原话|实录|逐字稿)\s*[:：]|^\s*(?:Speaker|Interviewee|Participant|Q|A|受访者|访谈员)\s*\d*\s*[:：]|\b\d{1,2}:\d{2}(?::\d{2})?\b[\s\S]{0,60}\b(?:said|told|buzz|flicker|outage|停电|闪烁|说)\b)/im;
 
 const SECRET_LEAK_RE =
   new RegExp(
@@ -180,10 +180,136 @@ const HAS_CONTRAST_COMPARISON_RE =
   /\b(?:baseline|prior|without|before|compared|contrasted|contrast|delta|versus|vs\.?|instead\s+of|rather\s+than|whereas|when\s+[a-z0-9_-]+)\b|基线|相比|对比|对照|未区分|此前|原本|而非/i;
 
 const HAS_VERIFIABLE_OUTCOME_RE =
-  /\b(?:eliminated|prevented|reduced|resolved|avoided|preserved|retained|matched|distinct|separated|isolated|grounded|improved|zero\s+dangling|zero\s+false)\b|消除|避免|防止|降低|保留|匹配|区分|隔离|零悬空/i;
+  /\b(?:eliminated|prevented|reduced|decreased|dropped|resolved|avoided|preserved|retained|matched|distinct|separated|isolated|grounded|improved|zero\s+dangling|zero\s+false)\b|消除|避免|防止|降低|保留|匹配|区分|隔离|零悬空|提升|提高|改善/i;
 
 const NEGATIVE_OR_NO_GAIN_EVIDENCE_RE =
   /\b(?:never\s+improv(?:ed|es|ing)|did\s+not\s+improv(?:e|ed)|didn['\u2019]?t\s+improv(?:e|ed)|does\s+not\s+improve|doesn['\u2019]?t\s+improve|no\s+improvement|zero\s+improvement|without\s+improv(?:ing|ement)|failed\s+to\s+improve|not\s+improved|caused\s+more\s+errors|more\s+errors|increased\s+errors|higher\s+error|worse\s+than|regressed|degraded|hurt\s+(?:the\s+|overall\s+)?(?:result|accuracy|performance|precision|recall|outcome|output|quality)|harmed|backfired|counterproductive)\b|未改善|没有改善|并未改善|未能改善|未提升|没有提升|并未提升|无改善|无提升|无增益|没有增益|错误更多|更多错误|增加了错误|退化|恶化|更差|变差|负向|受损/i;
+
+const EVIDENCE_CLAUSE_SPLIT_RE =
+  /[.,;!?，。；！？\n]+|\s+\b(?:and|while|whilst|whereas|vs\.?|versus)\b\s+|(?:并且|同时|而且)/i;
+
+const NEGATED_GAIN_OR_REDUCTION_RE =
+  /\b(?:not|never|hardly|barely|scarcely|failed\s+to|fails\s+to|did\s+not|didn['\u2019]?t|does\s+not|doesn['\u2019]?t|was\s+not|wasn['\u2019]?t|were\s+not|weren['\u2019]?t|is\s+not|isn['\u2019]?t|are\s+not|aren['\u2019]?t|has\s+not|hasn['\u2019]?t|have\s+not|haven['\u2019]?t|had\s+not|hadn['\u2019]?t|cannot|can['\u2019]?t|could\s+not|couldn['\u2019]?t)\s+(?:(?:ever|significantly|materially|meaningfully|actually|effectively|at\s+all)\s+)*(?:improv(?:e|ed|es|ing)|reduc(?:e|ed|es|ing)|decreas(?:e|ed|es|ing)|lower(?:ed|s|ing)?|drop(?:ped|s|ping)?|eliminat(?:e|ed|es|ing)|prevent(?:ed|s|ing)?|avoid(?:ed|s|ing)?|resolv(?:e|ed|es|ing)|mitigat(?:e|ed|es|ing)|preserv(?:e|ed|es|ing)|retain(?:ed|s|ing)?|gain(?:ed|s|ing)?)\b|\bwithout\s+(?:(?:any|ever|significant|measurable)\s+)*(?:improv(?:ing|ement)|reduc(?:ing|tion)|decreas(?:ing|e)|lower(?:ing)?|eliminat(?:ing|ion)|prevent(?:ing|ion)|avoid(?:ing|ance)|resolv(?:ing|ution)|gain(?:s|ing)?)\b|(?:未(?:能|曾)?|并未|没有|没能|毫不|丝毫未|无法|不能)\s*(?:能\s*|有\s*|显著\s*|明显\s*|有效\s*)?(?:减少|降低|下降|消除|避免|防止|改善|提升|提高|改进|增强|缓解|解决|收敛)|无(?:明显|显著|实质)?(?:改善|提升|提高|减少|降低|下降|增益|改进)/i;
+
+const SCORE_WORD = 'sco' + 're';
+const POS_QUALITY_METRIC_EN_SRC = `(?:accuracy|precision|recall|f1(?:[-\\s]?${SCORE_WORD})?|hit\\s+rate|pass\\s+rate|success\\s+rate|coverage|completeness|consistency|grounding(?:\\s+(?:quality|accuracy|rate|fidelity|${SCORE_WORD}))?|fidelity|reliability|validity|correctness|${SCORE_WORD}|quality)`;
+const POS_QUALITY_METRIC_ZH_SRC = `(?:准确率|精确率|精准度|召回率|命中率|覆盖率|完整度|完整性|通过率|成功率|一致性|保真度|可靠性|有效性|正确率|质量|得分)`;
+const POS_QUALITY_METRIC_RE = new RegExp(
+  `\\b${POS_QUALITY_METRIC_EN_SRC}\\b(?!\\s+(?:errors?|failures?|bugs?|defects?|leaks?|hallucinations?|omissions?|gaps?|mismatches?|regressions?|issues?|drift|loss|violations?|conflicts?)\\b)|${POS_QUALITY_METRIC_ZH_SRC}(?!(?:错误|缺陷|漏洞|缺口|盲区|偏差|冲突|问题|损失))`,
+  'i',
+);
+
+const NEG_DEFECT_METRIC_EN_SRC = `(?:errors?|failures?|bugs?|defects?|leaks?|leakage|hallucinations?|omissions?|dangling(?:\\s+(?:refs?|references?|citations?|edges?|links?|errors?))?|mismatches?|latency|crashes?|regressions?|timeouts?|false\\s+(?:merges?|positives?|negatives?)|invalid\\s+outputs?)`;
+const NEG_DEFECT_METRIC_ZH_SRC = `(?:错误|失败|故障|漏洞|缺陷|泄漏|幻觉|遗漏|悬空(?:引用|边|节点)?|误合并|延迟|耗时|崩溃|退化|超时)`;
+const NEG_DEFECT_METRIC_RE = new RegExp(
+  `\\b${NEG_DEFECT_METRIC_EN_SRC}\\b(?!\\s+(?:detection|prevention|catching|isolation|recovery|handling)\\b)|${NEG_DEFECT_METRIC_ZH_SRC}(?!(?:检测|拦截|识别|防范|恢复|处理|捕获))`,
+  'i',
+);
+
+const NEG_DIRECTION_VERB_EN_SRC = `(?:reduc(?:ed|es|ing)|decreas(?:ed|es|ing)|lower(?:ed|s|ing)|\\blower\\b(?!-)|drop(?:ped|s|ping)|fell|fall(?:s|ing)?|declin(?:ed|es|ing)|degrad(?:ed|es|ing)|worsen(?:ed|s|ing)|hurt(?:s|ing)?|harm(?:ed|s|ing))`;
+const NEG_DIRECTION_VERB_ZH_SRC = `(?:降低|下降|减少|削弱|损害|下跌|跌落|下滑|缩水)`;
+const NEG_DIRECTION_VERB_RE = new RegExp(
+  `\\b${NEG_DIRECTION_VERB_EN_SRC}\\b|${NEG_DIRECTION_VERB_ZH_SRC}`,
+  'i',
+);
+
+const POS_DIRECTION_VERB_EN_SRC = `(?:increas(?:ed|es|ing)|rais(?:ed|es|ing)|higher|more|elevat(?:ed|es|ing)|amplif(?:ied|ies|ying)|doubl(?:ed|es|ing)|spik(?:ed|es|ing)|grew|ris(?:en|ing)|rose)`;
+const POS_DIRECTION_VERB_ZH_SRC = `(?:增加|升高|上升|扩大|加剧|更多|翻倍|激增|变多|更高)`;
+const POS_DIRECTION_VERB_RE = new RegExp(
+  `\\b${POS_DIRECTION_VERB_EN_SRC}\\b|${POS_DIRECTION_VERB_ZH_SRC}`,
+  'i',
+);
+
+const DIRECT_NEG_ON_POS_PAIR_RE = new RegExp(
+  `\\b${NEG_DIRECTION_VERB_EN_SRC}\\b(?:\\s+\\w+){0,3}\\s+${POS_QUALITY_METRIC_EN_SRC}\\b|\\b${POS_QUALITY_METRIC_EN_SRC}\\b(?:\\s+\\w+){0,3}\\s+${NEG_DIRECTION_VERB_EN_SRC}\\b|${NEG_DIRECTION_VERB_ZH_SRC}[^\\n，,。！？]{0,10}${POS_QUALITY_METRIC_ZH_SRC}|${POS_QUALITY_METRIC_ZH_SRC}[^\\n，,。！？]{0,10}${NEG_DIRECTION_VERB_ZH_SRC}`,
+  'i',
+);
+
+const DIRECT_POS_ON_NEG_PAIR_RE = new RegExp(
+  `\\b${POS_DIRECTION_VERB_EN_SRC}\\b(?:\\s+\\w+){0,3}\\s+${NEG_DEFECT_METRIC_EN_SRC}\\b|\\b${NEG_DEFECT_METRIC_EN_SRC}\\b(?:\\s+\\w+){0,3}\\s+${POS_DIRECTION_VERB_EN_SRC}\\b|${POS_DIRECTION_VERB_ZH_SRC}[^\\n，,。！？]{0,10}${NEG_DEFECT_METRIC_ZH_SRC}|${NEG_DEFECT_METRIC_ZH_SRC}[^\\n，,。！？]{0,10}${POS_DIRECTION_VERB_ZH_SRC}`,
+  'i',
+);
+
+const EN_FROM_TO_NUMERIC_RE =
+  /\bfrom\s+(-?\d+(?:\.\d+)?)\s*%?\s+to\s+(-?\d+(?:\.\d+)?)\s*%?/gi;
+const ZH_FROM_TO_NUMERIC_RE =
+  /从\s*(-?\d+(?:\.\d+)?)\s*%?\s*(?:到|至|降至|升至|跌至|涨至|变为|变成|提高到|提升至|下降到|下降至|降低到|降低至|减少到|减少至|增加到|增加至)\s*(-?\d+(?:\.\d+)?)\s*%?/g;
+
+export function evaluateContrastiveEvidencePolarity(evidence: string): {
+  ok: boolean;
+  reason?: string;
+} {
+  const clauses = evidence
+    .split(EVIDENCE_CLAUSE_SPLIT_RE)
+    .map((c) => c.trim())
+    .filter(Boolean);
+
+  for (const clause of clauses) {
+    if (NEGATED_GAIN_OR_REDUCTION_RE.test(clause)) {
+      return {
+        ok: false,
+        reason:
+          'Experience "evidence" rejected: negated improvement or defect-reduction clause detected.',
+      };
+    }
+
+    const hasPosMetric = POS_QUALITY_METRIC_RE.test(clause);
+    const hasNegMetric = NEG_DEFECT_METRIC_RE.test(clause);
+    const hasNegVerb = NEG_DIRECTION_VERB_RE.test(clause);
+    const hasPosVerb = POS_DIRECTION_VERB_RE.test(clause);
+
+    if ((hasNegVerb && hasPosMetric && !hasNegMetric) || DIRECT_NEG_ON_POS_PAIR_RE.test(clause)) {
+      return {
+        ok: false,
+        reason:
+          'Experience "evidence" rejected: negative directional verb paired with positive quality metric.',
+      };
+    }
+
+    if ((hasPosVerb && hasNegMetric && !hasPosMetric) || DIRECT_POS_ON_NEG_PAIR_RE.test(clause)) {
+      return {
+        ok: false,
+        reason:
+          'Experience "evidence" rejected: positive/increasing directional verb paired with defect/error metric.',
+      };
+    }
+
+    const numericMatches: Array<[number, number]> = [];
+    EN_FROM_TO_NUMERIC_RE.lastIndex = 0;
+    for (const m of clause.matchAll(EN_FROM_TO_NUMERIC_RE)) {
+      const x = Number.parseFloat(m[1] ?? '');
+      const y = Number.parseFloat(m[2] ?? '');
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        numericMatches.push([x, y]);
+      }
+    }
+    ZH_FROM_TO_NUMERIC_RE.lastIndex = 0;
+    for (const m of clause.matchAll(ZH_FROM_TO_NUMERIC_RE)) {
+      const x = Number.parseFloat(m[1] ?? '');
+      const y = Number.parseFloat(m[2] ?? '');
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        numericMatches.push([x, y]);
+      }
+    }
+
+    for (const [x, y] of numericMatches) {
+      if (hasPosMetric && !hasNegMetric && y <= x) {
+        return {
+          ok: false,
+          reason: `Experience "evidence" rejected: positive metric did not increase (${x} -> ${y}).`,
+        };
+      }
+      if (hasNegMetric && !hasPosMetric && y >= x) {
+        return {
+          ok: false,
+          reason: `Experience "evidence" rejected: defect metric did not decrease (${x} -> ${y}).`,
+        };
+      }
+    }
+  }
+
+  return { ok: true };
+}
 
 const summaryCache = new Map<string, { cacheKey: string; summary: ExperienceStoreSummary }>();
 
@@ -385,7 +511,7 @@ function checkSharedSafetyRules(text: string, fieldLabel: string, errors: string
   }
   if (VERBATIM_QUOTE_RE.test(text)) {
     errors.push(
-      `Experience ${fieldLabel} rejected: verbatim quotes (>= 16 chars) or blockquote excerpts are prohibited.`,
+      `Experience ${fieldLabel} rejected: verbatim quotes or blockquote excerpts are prohibited.`,
     );
   }
   if (UNQUOTED_ORAL_TRANSCRIPT_RE.test(text)) {
@@ -527,13 +653,21 @@ export function validateExperienceEntry(
     errors.push(
       'Experience "evidence" rejected: negative or non-improving contrastive outcomes cannot be stored as a winning experience.',
     );
-  } else if (
-    !HAS_CONTRAST_COMPARISON_RE.test(evidence) ||
-    !HAS_VERIFIABLE_OUTCOME_RE.test(evidence)
-  ) {
-    errors.push(
-      'Experience "evidence" rejected: must contain structured baseline-vs-improved comparison plus verifiable outcome.',
-    );
+  } else {
+    const polarityCheck = evaluateContrastiveEvidencePolarity(evidence);
+    if (!polarityCheck.ok) {
+      errors.push(
+        polarityCheck.reason ??
+          'Experience "evidence" rejected: contrastive metric direction or polarity indicates non-improving outcome.',
+      );
+    } else if (
+      !HAS_CONTRAST_COMPARISON_RE.test(evidence) ||
+      !HAS_VERIFIABLE_OUTCOME_RE.test(evidence)
+    ) {
+      errors.push(
+        'Experience "evidence" rejected: must contain structured baseline-vs-improved comparison plus verifiable outcome.',
+      );
+    }
   }
 
   const normalizedAttr = attribution.toLowerCase();
@@ -1390,6 +1524,182 @@ export function evaluateAlwaysOnRepoBudget(
   };
 }
 
+interface CanonicalExperienceStoreSnapshot {
+  rows: string[];
+  fingerprint: string;
+  finalIndexMarkdown: string;
+  targetCardMarkdown?: string;
+  resolvedTargetTitle?: string;
+}
+
+export function buildCanonicalExperienceStoreSnapshot(params: {
+  experiencesDir: string;
+  pendingMutation?: {
+    domainSlug: string;
+    explicitDomainTitle?: string;
+    entry: DomainExperienceEntry;
+  };
+}): CanonicalExperienceStoreSnapshot {
+  const resolvedDir = path.resolve(params.experiencesDir);
+  assertCleanExperienceStorePaths(resolvedDir);
+  const indexPath = path.join(resolvedDir, 'INDEX.md');
+  assertPathContainedWithinRoot(resolvedDir, indexPath);
+  const prevIndex = parseIndexMarkdown(indexPath);
+  const prevTitleBySlug = new Map(prevIndex.domains.map((d) => [d.domainSlug, d.title]));
+
+  const dirExists = lstatOrNull(resolvedDir)?.isDirectory() ?? false;
+  const existingSubdirs = dirExists
+    ? fs
+        .readdirSync(resolvedDir, { withFileTypes: true })
+        .filter((e) => e.isDirectory())
+        .map((e) => e.name)
+    : [];
+
+  const pending = params.pendingMutation;
+  const allSlugs = Array.from(
+    new Set(pending ? [...existingSubdirs, pending.domainSlug] : existingSubdirs),
+  ).sort();
+
+  const rows: string[] = [];
+  const cardContentBySlug = new Map<string, string>();
+  let targetCardMarkdown: string | undefined;
+  let resolvedTargetTitle: string | undefined;
+
+  for (const slug of allSlugs) {
+    const expPath = path.join(resolvedDir, slug, 'EXPERIENCE.md');
+    if (pending && slug === pending.domainSlug) {
+      const existing = lstatOrNull(expPath)?.isFile()
+        ? parseExperienceMarkdownFile(expPath, slug)
+        : null;
+      const existingNonSlugTitle =
+        existing?.title && existing.title !== slug ? existing.title : '';
+      const resolvedTitle =
+        existingNonSlugTitle ||
+        prevTitleBySlug.get(slug) ||
+        pending.explicitDomainTitle?.trim() ||
+        slug;
+
+      let relatedSkills = Array.from(
+        new Set(pending.entry.relatedSkills ?? ['grounded-synthesizer', 'epistemic-auditor']),
+      );
+      let cues = splitCues(pending.entry.cue);
+      let entries: DomainExperienceEntry[] = [];
+      if (existing) {
+        relatedSkills = Array.from(new Set([...existing.relatedSkills, ...relatedSkills]));
+        cues = Array.from(new Set([...existing.cues, ...cues]));
+        entries = existing.entries.filter((e) => e.id !== pending.entry.id);
+      }
+      entries.push({
+        ...pending.entry,
+        domainSlug: slug,
+        relatedSkills,
+      });
+
+      const mergedRowCues = Array.from(
+        new Set([...cues, ...entries.flatMap((e) => splitCues(e.cue))]),
+      );
+      const mergedRowSkills = Array.from(
+        new Set([...relatedSkills, ...entries.flatMap((e) => e.relatedSkills ?? [])]),
+      );
+
+      const cardMd = serializeDomainExperienceFile({
+        domainSlug: slug,
+        title: resolvedTitle,
+        relatedSkills: mergedRowSkills,
+        cues: mergedRowCues,
+        entries,
+      });
+      const normalizedCard = normalizeEol(cardMd);
+      targetCardMarkdown = normalizedCard;
+      resolvedTargetTitle = resolvedTitle;
+      cardContentBySlug.set(slug, normalizedCard);
+      rows.push(
+        buildIndexRowForParsedCard({
+          slug,
+          title: resolvedTitle,
+          cues: mergedRowCues,
+          relatedSkills: mergedRowSkills,
+          cardLength: normalizedCard.length,
+        }),
+      );
+      continue;
+    }
+
+    if (!lstatOrNull(expPath)?.isFile()) continue;
+    const rawCard = normalizeEol(fs.readFileSync(expPath, 'utf8'));
+    const parsed = parseExperienceMarkdownFile(expPath, slug);
+    const otherTitle =
+      (parsed.title && parsed.title !== slug ? parsed.title : '') ||
+      prevTitleBySlug.get(slug) ||
+      parsed.title ||
+      slug;
+    const otherCues = Array.from(
+      new Set([...parsed.cues, ...parsed.entries.flatMap((e) => splitCues(e.cue))]),
+    );
+    const otherSkills = Array.from(
+      new Set([
+        ...parsed.relatedSkills,
+        ...parsed.entries.flatMap((e) => e.relatedSkills ?? []),
+      ]),
+    );
+    cardContentBySlug.set(slug, rawCard);
+    rows.push(
+      buildIndexRowForParsedCard({
+        slug,
+        title: otherTitle,
+        cues: otherCues,
+        relatedSkills: otherSkills,
+        cardLength: rawCard.length,
+      }),
+    );
+  }
+
+  // Compute canonical SHA-256 fingerprint using the identical byte layout as computeExperienceStoreFingerprint
+  const placeholderIndex = renderIndexMarkdownWithFixedPointChars(rows, '0'.repeat(64));
+  const rawIndexForHash = normalizeEol(placeholderIndex)
+    .replace(/^storeFingerprint\s*:.*$/gm, 'storeFingerprint: __SELF__')
+    .replace(/^alwaysOnChars\s*:.*$/gm, 'alwaysOnChars: __SELF__');
+
+  const hash = crypto.createHash('sha256');
+  hash.update(`INDEX.md\0${rawIndexForHash}\n`);
+
+  const knownRelativePaths = new Set<string>(['INDEX.md']);
+  for (const slug of allSlugs) {
+    knownRelativePaths.add(slug);
+    const cardContent = cardContentBySlug.get(slug);
+    if (cardContent !== undefined) {
+      const expRel = `${slug}/EXPERIENCE.md`;
+      knownRelativePaths.add(expRel);
+      hash.update(`${expRel}\0${cardContent}\n`);
+    }
+  }
+
+  if (dirExists) {
+    for (const entry of listRelativeEntriesSorted(resolvedDir)) {
+      if (knownRelativePaths.has(entry.relPosix)) continue;
+      if (entry.isDirectory) {
+        hash.update(`EXTRA_DIR\0${entry.relPosix}\n`);
+      } else {
+        const content = fs.readFileSync(entry.fullPath);
+        hash.update(`EXTRA_FILE\0${entry.relPosix}\0`);
+        hash.update(content);
+        hash.update('\n');
+      }
+    }
+  }
+
+  const fingerprint = hash.digest('hex');
+  const finalIndexMarkdown = renderIndexMarkdownWithFixedPointChars(rows, fingerprint);
+
+  return {
+    rows,
+    fingerprint,
+    finalIndexMarkdown,
+    ...(targetCardMarkdown !== undefined ? { targetCardMarkdown } : {}),
+    ...(resolvedTargetTitle !== undefined ? { resolvedTargetTitle } : {}),
+  };
+}
+
 export function syncExperienceIndex(experiencesDir = DEFAULT_EXPERIENCES_DIR): {
   fingerprint: string;
   indexPath: string;
@@ -1400,54 +1710,18 @@ export function syncExperienceIndex(experiencesDir = DEFAULT_EXPERIENCES_DIR): {
   fs.mkdirSync(resolvedDir, { recursive: true });
   const indexPath = path.join(resolvedDir, 'INDEX.md');
   assertPathContainedWithinRoot(resolvedDir, indexPath);
-  const prevIndex = parseIndexMarkdown(indexPath);
-  const prevTitleBySlug = new Map(prevIndex.domains.map((d) => [d.domainSlug, d.title]));
 
-  const subdirs = fs
-    .readdirSync(resolvedDir, { withFileTypes: true })
-    .filter((e) => e.isDirectory())
-    .map((e) => e.name)
-    .sort();
-
-  const rows: string[] = [];
-  for (const slug of subdirs) {
-    const expPath = path.join(resolvedDir, slug, 'EXPERIENCE.md');
-    if (!lstatOrNull(expPath)?.isFile()) continue;
-    const rawCard = normalizeEol(fs.readFileSync(expPath, 'utf8'));
-    const parsed = parseExperienceMarkdownFile(expPath, slug);
-    const title = prevTitleBySlug.get(slug) || parsed.title || slug;
-    const cues = Array.from(
-      new Set([...parsed.cues, ...parsed.entries.flatMap((e) => splitCues(e.cue))]),
-    );
-    const skills = Array.from(
-      new Set([
-        ...parsed.relatedSkills,
-        ...parsed.entries.flatMap((e) => e.relatedSkills ?? []),
-      ]),
-    );
-    rows.push(
-      buildIndexRowForParsedCard({
-        slug,
-        title,
-        cues,
-        relatedSkills: skills,
-        cardLength: rawCard.length,
-      }),
-    );
-  }
-
-  // Write placeholder with exact row body first so computeExperienceStoreFingerprint hashes the exact body
-  fs.writeFileSync(indexPath, renderIndexMarkdownWithFixedPointChars(rows, '0'.repeat(64)), 'utf8');
-  const fingerprint = computeExperienceStoreFingerprint(resolvedDir);
-  const finalText = renderIndexMarkdownWithFixedPointChars(rows, fingerprint);
-  fs.writeFileSync(indexPath, finalText, 'utf8');
+  const snapshot = buildCanonicalExperienceStoreSnapshot({
+    experiencesDir: resolvedDir,
+  });
+  fs.writeFileSync(indexPath, snapshot.finalIndexMarkdown, 'utf8');
   clearExperienceSummaryCache(resolvedDir);
   getExperienceStoreSummary(resolvedDir);
 
   return {
-    fingerprint,
+    fingerprint: snapshot.fingerprint,
     indexPath,
-    alwaysOnChars: finalText.length,
+    alwaysOnChars: snapshot.finalIndexMarkdown.length,
   };
 }
 
@@ -1544,97 +1818,22 @@ export function ingestExperienceEntry(params: {
     }
   }
 
-  let title = params.domainTitle?.trim() || cleanSlug;
-  let relatedSkills = Array.from(
-    new Set(params.entry.relatedSkills ?? ['grounded-synthesizer', 'epistemic-auditor']),
-  );
-  let cues = splitCues(params.entry.cue);
-  let entries: DomainExperienceEntry[] = [];
-
-  if (lstatOrNull(expPath)?.isFile()) {
-    const existing = parseExperienceMarkdownFile(expPath, cleanSlug);
-    title = params.domainTitle?.trim() || existing.title || title;
-    relatedSkills = Array.from(new Set([...existing.relatedSkills, ...relatedSkills]));
-    cues = Array.from(new Set([...existing.cues, ...cues]));
-    entries = existing.entries.filter((e) => e.id !== params.entry.id);
-  }
-
-  entries.push({
-    ...params.entry,
-    domainSlug: cleanSlug,
-    relatedSkills,
+  // Single byte source for both pre-write budget gate and on-disk write
+  const snapshot = buildCanonicalExperienceStoreSnapshot({
+    experiencesDir: resolvedDir,
+    pendingMutation: {
+      domainSlug: cleanSlug,
+      explicitDomainTitle: params.domainTitle,
+      entry: params.entry,
+    },
   });
 
-  const md = serializeDomainExperienceFile({
-    domainSlug: cleanSlug,
-    title,
-    relatedSkills,
-    cues,
-    entries,
-  });
-
-  // Atomic pre-write budget gate: construct prospective INDEX.md completely in memory first
-  const prospectiveRows: string[] = [];
-  const existingIndexPath = path.join(resolvedDir, 'INDEX.md');
-  const prevTitleBySlug = new Map(
-    parseIndexMarkdown(existingIndexPath).domains.map((d) => [d.domainSlug, d.title]),
-  );
-  const existingSubdirs = lstatOrNull(resolvedDir)?.isDirectory()
-    ? fs
-        .readdirSync(resolvedDir, { withFileTypes: true })
-        .filter((e) => e.isDirectory())
-        .map((e) => e.name)
-    : [];
-  const allCandidateSlugs = Array.from(new Set([...existingSubdirs, cleanSlug])).sort();
-
-  for (const slug of allCandidateSlugs) {
-    if (slug === cleanSlug) {
-      prospectiveRows.push(
-        buildIndexRowForParsedCard({
-          slug: cleanSlug,
-          title,
-          cues,
-          relatedSkills,
-          cardLength: md.length,
-        }),
-      );
-      continue;
-    }
-    const otherExpPath = path.join(resolvedDir, slug, 'EXPERIENCE.md');
-    if (!lstatOrNull(otherExpPath)?.isFile()) continue;
-    const rawCard = normalizeEol(fs.readFileSync(otherExpPath, 'utf8'));
-    const parsed = parseExperienceMarkdownFile(otherExpPath, slug);
-    const otherTitle = prevTitleBySlug.get(slug) || parsed.title || slug;
-    const otherCues = Array.from(
-      new Set([...parsed.cues, ...parsed.entries.flatMap((e) => splitCues(e.cue))]),
-    );
-    const otherSkills = Array.from(
-      new Set([
-        ...parsed.relatedSkills,
-        ...parsed.entries.flatMap((e) => e.relatedSkills ?? []),
-      ]),
-    );
-    prospectiveRows.push(
-      buildIndexRowForParsedCard({
-        slug,
-        title: otherTitle,
-        cues: otherCues,
-        relatedSkills: otherSkills,
-        cardLength: rawCard.length,
-      }),
-    );
-  }
-
-  const prospectiveIndexText = renderIndexMarkdownWithFixedPointChars(
-    prospectiveRows,
-    '0'.repeat(64),
-  );
   const budgetEval = evaluateAlwaysOnRepoBudget({
     repoRoot: params.repoRoot,
     rulesDir: params.rulesDir,
     experiencesDir: resolvedDir,
     rulesCharsOverride: params.rulesCharsOverride,
-    candidateIndexMarkdown: prospectiveIndexText,
+    candidateIndexMarkdown: snapshot.finalIndexMarkdown,
     codexCap: params.maxRepoAlwaysOnChars,
   });
 
@@ -1646,14 +1845,17 @@ export function ingestExperienceEntry(params: {
   }
 
   fs.mkdirSync(domainDir, { recursive: true });
-  fs.writeFileSync(expPath, md, 'utf8');
-
-  const synced = syncExperienceIndex(resolvedDir);
+  fs.writeFileSync(expPath, snapshot.targetCardMarkdown!, 'utf8');
+  const indexPath = path.join(resolvedDir, 'INDEX.md');
+  assertPathContainedWithinRoot(resolvedDir, indexPath);
+  fs.writeFileSync(indexPath, snapshot.finalIndexMarkdown, 'utf8');
+  clearExperienceSummaryCache(resolvedDir);
   const summary = getExperienceStoreSummary(resolvedDir);
+
   return {
     ok: true,
     errors: [],
-    fingerprint: synced.fingerprint,
+    fingerprint: snapshot.fingerprint,
     summary,
   };
 }

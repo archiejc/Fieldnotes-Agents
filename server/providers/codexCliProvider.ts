@@ -497,12 +497,13 @@ export class CodexCliProviderAdapter {
         if (input.signal?.aborted || (err as { name?: string } | null)?.name === 'AbortError') {
           throw err;
         }
-        const allowConfigFallback =
-          (err as { allowConfigFallback?: boolean } | null)?.allowConfigFallback !== false;
-        const alreadyExecuted =
-          Boolean((err as { enteredExecutionPhase?: boolean } | null)?.enteredExecutionPhase) ||
-          Boolean(input.hasExternalSideEffects?.());
-        if (alreadyExecuted) {
+        const canRetryBeforeSessionStart =
+          (err as { canRetryBeforeSessionStart?: boolean } | null)?.canRetryBeforeSessionStart !==
+            false &&
+          (err as { allowConfigFallback?: boolean } | null)?.allowConfigFallback !== false &&
+          !Boolean((err as { enteredExecutionPhase?: boolean } | null)?.enteredExecutionPhase) &&
+          !Boolean(input.hasExternalSideEffects?.());
+        if (!canRetryBeforeSessionStart) {
           throw err;
         }
         const msg = err instanceof Error ? err.message : String(err);
@@ -511,9 +512,6 @@ export class CodexCliProviderAdapter {
             msg,
           ) || /\b(?:features\.apps|approval_policy)\b/i.test(msg);
         if (isConfigParseFailure) {
-          if (!allowConfigFallback) {
-            throw err;
-          }
           let degraded = false;
           if (/\bfeatures\.apps\b/i.test(msg) && includeDisableApps) {
             includeDisableApps = false;
@@ -528,7 +526,7 @@ export class CodexCliProviderAdapter {
           }
         }
         if (this.isUnsupportedReasoningEffortError(msg)) {
-          if (!allowConfigFallback || !activeReasoningEffort) {
+          if (!activeReasoningEffort) {
             throw err;
           }
           activeReasoningEffort = '';
@@ -606,6 +604,7 @@ export class CodexCliProviderAdapter {
       let usedJsonEvents = false;
       let enteredExecutionPhase = false;
       let allowConfigFallback = true;
+      let canRetryBeforeSessionStart = true;
 
       await new Promise<void>((resolve, reject) => {
         const execChildEnv = buildSafeChildEnv(turnDir, this.options.env);
@@ -658,7 +657,7 @@ export class CodexCliProviderAdapter {
               reject(
                 Object.assign(
                   new Error(`Codex CLI agent turn timed out after ${execTimeoutMs}ms.`),
-                  { enteredExecutionPhase, allowConfigFallback },
+                  { enteredExecutionPhase, allowConfigFallback, canRetryBeforeSessionStart },
                 ),
               ),
             );
@@ -690,11 +689,16 @@ export class CodexCliProviderAdapter {
             };
             usedJsonEvents = true;
             if (
-              (typeof evt.type === 'string' && evt.type.trim().length > 0) ||
-              Boolean(evt.delta) ||
-              Boolean(evt.item) ||
-              Boolean(evt.error)
+              evt &&
+              typeof evt === 'object' &&
+              !Array.isArray(evt) &&
+              ((typeof evt.type === 'string' && evt.type.trim().length > 0) ||
+                Boolean(evt.delta) ||
+                Boolean(evt.item) ||
+                Boolean(evt.error) ||
+                (typeof evt.message === 'string' && evt.message.trim().length > 0))
             ) {
+              canRetryBeforeSessionStart = false;
               allowConfigFallback = false;
             }
             if (
@@ -769,7 +773,7 @@ export class CodexCliProviderAdapter {
             reject(
               Object.assign(
                 new Error(`Failed to launch Codex CLI (${codexBin}): ${err.message}`),
-                { enteredExecutionPhase, allowConfigFallback },
+                { enteredExecutionPhase, allowConfigFallback, canRetryBeforeSessionStart },
               ),
             );
           }
@@ -799,7 +803,7 @@ export class CodexCliProviderAdapter {
             reject(
               Object.assign(
                 new Error(`Codex CLI exited with code ${code}: ${detail}`),
-                { enteredExecutionPhase, allowConfigFallback },
+                { enteredExecutionPhase, allowConfigFallback, canRetryBeforeSessionStart },
               ),
             );
             return;
@@ -808,7 +812,7 @@ export class CodexCliProviderAdapter {
             reject(
               Object.assign(
                 new Error(`Codex CLI turn failed: ${turnFailureMessage}`),
-                { enteredExecutionPhase, allowConfigFallback },
+                { enteredExecutionPhase, allowConfigFallback, canRetryBeforeSessionStart },
               ),
             );
             return;
@@ -817,7 +821,7 @@ export class CodexCliProviderAdapter {
             reject(
               Object.assign(
                 new Error(`Failed to send prompt to Codex CLI: ${stdinError.message}`),
-                { enteredExecutionPhase, allowConfigFallback },
+                { enteredExecutionPhase, allowConfigFallback, canRetryBeforeSessionStart },
               ),
             );
             return;

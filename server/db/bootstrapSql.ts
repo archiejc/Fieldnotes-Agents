@@ -356,6 +356,36 @@ CREATE TABLE IF NOT EXISTS artifacts (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_artifacts_project_created ON artifacts(project_id, created_at);
+WITH ranked_artifacts AS (
+  SELECT
+    id,
+    project_id,
+    kind,
+    version_no,
+    created_at,
+    ROW_NUMBER() OVER (
+      PARTITION BY project_id, kind, version_no
+      ORDER BY created_at ASC, id ASC
+    ) AS dup_rank,
+    MAX(version_no) OVER (
+      PARTITION BY project_id, kind
+    ) AS max_ver
+  FROM artifacts
+),
+duplicate_artifacts AS (
+  SELECT
+    id,
+    GREATEST(max_ver, 0) + ROW_NUMBER() OVER (
+      PARTITION BY project_id, kind
+      ORDER BY created_at ASC, version_no ASC, id ASC
+    ) AS next_version_no
+  FROM ranked_artifacts
+  WHERE dup_rank > 1
+)
+UPDATE artifacts AS a
+SET version_no = d.next_version_no
+FROM duplicate_artifacts AS d
+WHERE a.id = d.id;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_artifacts_project_kind_ver ON artifacts(project_id, kind, version_no);
 
 -- 18. agent_messages

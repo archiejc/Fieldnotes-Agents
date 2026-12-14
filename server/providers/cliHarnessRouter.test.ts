@@ -65,6 +65,33 @@ function cosineSim(a: ReadonlyArray<number>, b: ReadonlyArray<number>): number {
   return dot / (Math.sqrt(normA) * Math.sqrt(normB));
 }
 
+function resolveCanonicalPathEvenIfDeleted(targetPath: string): string {
+  const resolved = path.resolve(targetPath);
+  const tailSegments: string[] = [];
+  let current = resolved;
+  while (true) {
+    try {
+      const canonicalBase = fsSync.realpathSync(current);
+      return tailSegments.length > 0
+        ? path.join(canonicalBase, ...[...tailSegments].reverse())
+        : canonicalBase;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        throw err;
+      }
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return tailSegments.length > 0
+          ? path.join(current, ...[...tailSegments].reverse())
+          : current;
+      }
+      tailSegments.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
 describe('Workstream A: Host CLI Harness Auto-Detection, Zero-API-Key Routing, Local Embeddings & Gemini Hardening', () => {
   let suiteRoot = '';
   let fakeBinDir = '';
@@ -594,9 +621,11 @@ process.exit(0);
         );
       }
       if (entry.cwd) {
+        const realActual = resolveCanonicalPathEvenIfDeleted(entry.cwd);
+        const realTmp = fsSync.realpathSync(os.tmpdir());
         assert.ok(
-          entry.cwd.startsWith(os.tmpdir()),
-          `CLI cwd (${entry.cwd}) must be isolated inside os.tmpdir()`,
+          realActual === realTmp || realActual.startsWith(realTmp + path.sep),
+          `CLI cwd (${entry.cwd} -> ${realActual}) must be isolated inside os.tmpdir() (${realTmp})`,
         );
         assert.equal(
           fsSync.existsSync(entry.cwd),
@@ -1894,6 +1923,56 @@ process.stdin.on('end', () => {
       srv2.closeAllConnections?.();
       await new Promise<void>((resolve) => srv2.close(() => resolve()));
       await db2.close();
+    }
+  });
+
+  it('10. canonicalizes deleted isolated CLI cwd under symlinked TMPDIR (macOS /var/folders -> /private/var/folders parity)', async () => {
+    const realBackingTmp = path.join(suiteRoot, 'real-backing-tmp');
+    const symlinkTmp = path.join(suiteRoot, 'symlink-var-folders');
+    const pwdProbeBin = path.join(fakeBinDir, 'pwd-probe');
+    await fs.mkdir(realBackingTmp, { recursive: true, mode: 0o700 });
+    fsSync.symlinkSync(realBackingTmp, symlinkTmp, 'dir');
+    await fs.writeFile(
+      pwdProbeBin,
+      '#!/usr/bin/env node\nconsole.log(process.cwd());\n',
+      { mode: 0o755 },
+    );
+
+    const prevTmpdir = process.env.TMPDIR;
+    const prevTmp = process.env.TMP;
+    const prevTemp = process.env.TEMP;
+    try {
+      process.env.TMPDIR = symlinkTmp;
+      process.env.TMP = symlinkTmp;
+      process.env.TEMP = symlinkTmp;
+
+      const activeTmp = os.tmpdir();
+      assert.equal(activeTmp, symlinkTmp);
+      const realTmp = fsSync.realpathSync(activeTmp);
+      assert.equal(realTmp, fsSync.realpathSync(realBackingTmp));
+
+      const probeRes = await runSafeCliCommand({
+        executablePath: pwdProbeBin,
+        args: [],
+        timeoutMs: 5_000,
+      });
+      assert.equal(probeRes.ok, true);
+      const reportedCwd = probeRes.stdout.trim();
+      assert.ok(reportedCwd.length > 0);
+      assert.equal(fsSync.existsSync(reportedCwd), false);
+
+      const realActual = resolveCanonicalPathEvenIfDeleted(reportedCwd);
+      assert.ok(
+        realActual === realTmp || realActual.startsWith(realTmp + path.sep),
+        `Canonical deleted cwd (${reportedCwd} -> ${realActual}) must reside within ${realTmp}`,
+      );
+    } finally {
+      if (prevTmpdir === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = prevTmpdir;
+      if (prevTmp === undefined) delete process.env.TMP;
+      else process.env.TMP = prevTmp;
+      if (prevTemp === undefined) delete process.env.TEMP;
+      else process.env.TEMP = prevTemp;
     }
   });
 });
