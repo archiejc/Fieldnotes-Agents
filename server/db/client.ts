@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { PGlite } from '@electric-sql/pglite';
 import { vector } from '@electric-sql/pglite-pgvector';
 import pg from 'pg';
@@ -29,6 +30,79 @@ export interface CreateDatabaseOptions {
   pool?: pg.Pool;
   /** Run idempotent BOOTSTRAP_SQL on initialization (default: true) */
   runBootstrap?: boolean;
+}
+
+interface PgliteWasmAssets {
+  pgliteWasmModule: WebAssembly.Module;
+  fsBundle: Blob;
+}
+
+interface PgliteMemoryTemplate extends PgliteWasmAssets {
+  bootstrappedDataDir: File | Blob;
+}
+
+let wasmAssetsPromise: Promise<PgliteWasmAssets | null> | null = null;
+let memoryTemplatePromise: Promise<PgliteMemoryTemplate | null> | null = null;
+
+async function getPgliteWasmAssets(): Promise<PgliteWasmAssets | null> {
+  if (wasmAssetsPromise) {
+    return wasmAssetsPromise;
+  }
+  const pending = (async (): Promise<PgliteWasmAssets | null> => {
+    try {
+      const req = createRequire(import.meta.url);
+      const distDir = path.dirname(req.resolve('@electric-sql/pglite'));
+      const wasmBytes = await fs.promises.readFile(path.join(distDir, 'pglite.wasm'));
+      const dataRaw = await fs.promises.readFile(path.join(distDir, 'pglite.data'));
+      const dataCopy = new Uint8Array(dataRaw.byteLength);
+      dataCopy.set(dataRaw);
+      const pgliteWasmModule = await WebAssembly.compile(wasmBytes);
+      const fsBundle = new Blob([dataCopy]);
+      return { pgliteWasmModule, fsBundle };
+    } catch {
+      wasmAssetsPromise = null;
+      return null;
+    }
+  })();
+  wasmAssetsPromise = pending;
+  return pending;
+}
+
+async function getBootstrappedMemoryTemplate(): Promise<PgliteMemoryTemplate | null> {
+  if (memoryTemplatePromise) {
+    return memoryTemplatePromise;
+  }
+  const pending = (async (): Promise<PgliteMemoryTemplate | null> => {
+    const assets = await getPgliteWasmAssets();
+    if (!assets) {
+      memoryTemplatePromise = null;
+      return null;
+    }
+    let tmpl: PGlite | null = null;
+    try {
+      tmpl = await PGlite.create('memory://', {
+        extensions: { vector },
+        pgliteWasmModule: assets.pgliteWasmModule,
+        fsBundle: assets.fsBundle,
+        relaxedDurability: true,
+      });
+      await tmpl.exec(BOOTSTRAP_SQL);
+      const bootstrappedDataDir = await tmpl.dumpDataDir('none');
+      return {
+        ...assets,
+        bootstrappedDataDir,
+      };
+    } catch {
+      memoryTemplatePromise = null;
+      return null;
+    } finally {
+      if (tmpl && !tmpl.closed) {
+        await tmpl.close().catch(() => undefined);
+      }
+    }
+  })();
+  memoryTemplatePromise = pending;
+  return pending;
 }
 
 export function isPgliteVirtualUri(value: string | undefined): boolean {
@@ -124,7 +198,31 @@ export async function createDatabase(opts: CreateDatabaseOptions = {}): Promise<
     targetUri = resolvedDir;
   }
 
-  const pglite = await PGlite.create(targetUri, { extensions: { vector } });
+  const isVirtualMemoryTarget =
+    useVirtualPglite && targetUri.toLowerCase().startsWith('memory://');
+  const template =
+    isVirtualMemoryTarget && runBootstrap
+      ? await getBootstrappedMemoryTemplate()
+      : null;
+  const wasmAssets = template ? null : await getPgliteWasmAssets();
+
+  const pglite = template
+    ? await PGlite.create(targetUri, {
+        extensions: { vector },
+        pgliteWasmModule: template.pgliteWasmModule,
+        fsBundle: template.fsBundle,
+        loadDataDir: template.bootstrappedDataDir,
+        relaxedDurability: true,
+      })
+    : await PGlite.create(targetUri, {
+        extensions: { vector },
+        ...(wasmAssets
+          ? {
+              pgliteWasmModule: wasmAssets.pgliteWasmModule,
+              fsBundle: wasmAssets.fsBundle,
+            }
+          : {}),
+      });
   let closed = false;
 
   const execRaw = async (sqlText: string): Promise<void> => {
@@ -139,7 +237,7 @@ export async function createDatabase(opts: CreateDatabaseOptions = {}): Promise<
   };
 
   try {
-    if (runBootstrap) {
+    if (runBootstrap && !template) {
       await execRaw(BOOTSTRAP_SQL);
     }
     const db: AppDatabase = drizzlePglite(pglite, { schema });

@@ -2270,7 +2270,7 @@ describe('Codex Phase-B 19 Finding Regressions (#1..#19)', () => {
     assert.ok(cliRes.stderr.includes('[REDACTED]'));
   });
 
-  it('Round-3 #4: codexCliProvider never spawns a second process after turn.started or turn.failed events', async () => {
+  it('Round-3 #4: codexCliProvider never spawns a second process after thread.started, turn.started, or turn.failed events', async () => {
     const shimRoot = createTempDir('r3-p4-codex-');
     tempRoots.push(shimRoot);
     const countFile = path.join(shimRoot, 'spawn_count.txt');
@@ -2289,7 +2289,9 @@ describe('Codex Phase-B 19 Finding Regressions (#1..#19)', () => {
         "if (process.argv.includes('--version')) { console.log('codex 1.0.0'); process.exit(0); }",
         "if (process.argv.includes('login')) { console.log('Logged in'); process.exit(0); }",
         "const mode = fs.existsSync(modePath) ? fs.readFileSync(modePath, 'utf8').trim() : 'started';",
-        "console.log(JSON.stringify({ type: mode === 'failed' ? 'turn.failed' : 'turn.started', error: { message: 'failed' } }));",
+        "const evtType = mode === 'failed' ? 'turn.failed' : mode === 'thread' ? 'thread.started' : 'turn.started';",
+        "console.log(JSON.stringify({ type: evtType, error: { message: 'failed' } }));",
+        "console.error('ERROR: unknown config key: features.apps');",
         "console.error('error: unexpected argument --ask-for-approval');",
         'process.exit(1);',
       ].join('\n'),
@@ -2302,7 +2304,17 @@ describe('Codex Phase-B 19 Finding Regressions (#1..#19)', () => {
       execTimeoutMs: 5_000,
     });
 
-    for (const mode of ['started', 'failed'] as const) {
+    const controlledMcpServer = {
+      name: 'fieldnotes',
+      command: 'node',
+      args: ['-e', ''],
+      env: {
+        FIELDNOTES_MCP_URL: 'http://127.0.0.1:43210/mcp',
+        FIELDNOTES_MCP_TOKEN: 'tok-local-r3-p4',
+      },
+    };
+
+    for (const mode of ['thread', 'started', 'failed'] as const) {
       fs.writeFileSync(countFile, '0', 'utf8');
       fs.writeFileSync(eventModeFile, mode, 'utf8');
       await assert.rejects(() =>
@@ -2310,12 +2322,13 @@ describe('Codex Phase-B 19 Finding Regressions (#1..#19)', () => {
           systemInstruction: 'System prompt.',
           userPrompt: 'Run task.',
           modelId: 'gpt-5',
+          mcpServers: [controlledMcpServer],
         }),
       );
       assert.equal(
         Number(fs.readFileSync(countFile, 'utf8')),
         1,
-        `Expected zero process replay after turn.${mode}`,
+        `Expected zero process replay after ${mode} event`,
       );
     }
   });
