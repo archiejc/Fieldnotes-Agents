@@ -400,8 +400,8 @@ describe('hq13 Phase B 17-Defect Regression Suite (#1-#17)', () => {
     // Lock must be released strictly after close() finishes
     assert.equal(inspectPgdataLock(pgdataDir).locked, false);
 
-    // Now start a healthy FieldNotes instance on random port and register instance.json
-    const liveDataDir = path.join(workRoot, 'live-data');
+    // Now start a healthy FieldNotes instance on random port reusing workRoot pgdata and register instance.json
+    const liveDataDir = workRoot;
     const liveApp = await createApp({
       dataDir: liveDataDir,
       enableFrontend: false,
@@ -580,10 +580,7 @@ describe('hq13 Phase B 17-Defect Regression Suite (#1-#17)', () => {
       assert.equal(healthBody.ok, true);
       assert.equal(healthBody.app, 'fieldnotes');
 
-      const stopRes = await stopChildSafely(serveChild, 'SIGTERM');
-      assert.equal(stopRes.code, 0);
-
-      // `fieldnotes mcp` handshake test on clean empty data dir
+      // `fieldnotes mcp` handshake test reusing the live serveDataDir instance before shutting it down
       const mcpRes = await runMcpStdioExchange({
         command: process.execPath,
         args: [fieldnotesBin, 'mcp'],
@@ -592,7 +589,7 @@ describe('hq13 Phase B 17-Defect Regression Suite (#1-#17)', () => {
           ...process.env,
           DISABLE_HMR: 'true',
           FIELDNOTES_APP_ROOT: sharedBuildRoot,
-          FIELDNOTES_DATA_DIR: path.join(serveDataDir, 'mcp-only'),
+          FIELDNOTES_DATA_DIR: serveDataDir,
         },
         requests: [{ jsonrpc: '2.0', id: 1, method: 'initialize' }],
       });
@@ -603,6 +600,9 @@ describe('hq13 Phase B 17-Defect Regression Suite (#1-#17)', () => {
           .result.serverInfo.name),
         'fieldnotes-mcp',
       );
+
+      const stopRes = await stopChildSafely(serveChild, 'SIGTERM');
+      assert.equal(stopRes.code, 0);
     } finally {
       await stopChildSafely(serveChild);
       await fs.rm(serveDataDir, { recursive: true, force: true });
@@ -1891,6 +1891,16 @@ describe('hq13 Phase B 17-Defect Regression Suite (#1-#17)', () => {
   it('#16 [P2] runs scripts/run-mcp.mjs cleanly via public tsx/cli export when dist-cli/ is absent', async () => {
     const srcCopy = await fs.mkdtemp(path.join(os.tmpdir(), 'fn-r16-src-'));
     const dataDir = path.join(srcCopy, 'data');
+    const appInstance = await createApp({
+      inMemory: true,
+      dataDir,
+      enableFrontend: false,
+      seedOnBoot: false,
+    });
+    const httpServer = http.createServer(appInstance.app);
+    await new Promise<void>((r) => httpServer.listen(0, '127.0.0.1', r));
+    const origin = `http://127.0.0.1:${(httpServer.address() as AddressInfo).port}`;
+
     try {
       await fs.symlink(
         path.join(REPO_ROOT, 'node_modules'),
@@ -1933,6 +1943,7 @@ describe('hq13 Phase B 17-Defect Regression Suite (#1-#17)', () => {
           ...process.env,
           FIELDNOTES_APP_ROOT: srcCopy,
           FIELDNOTES_DATA_DIR: dataDir,
+          FIELDNOTES_URL: origin,
           DISABLE_HMR: 'true',
         },
         requests: [
@@ -1949,6 +1960,11 @@ describe('hq13 Phase B 17-Defect Regression Suite (#1-#17)', () => {
         11,
       );
     } finally {
+      await new Promise<void>((resolve) => {
+        httpServer.close(() => resolve());
+        httpServer.closeAllConnections?.();
+      });
+      await appInstance.close();
       await fs.rm(srcCopy, { recursive: true, force: true });
     }
   });

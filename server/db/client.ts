@@ -645,8 +645,17 @@ export async function createDatabase(opts: CreateDatabaseOptions = {}): Promise<
   try {
     const isVirtualMemoryTarget =
       useVirtualPglite && targetUri.toLowerCase().startsWith('memory://');
+    const isEmptyDiskPgdata =
+      !useVirtualPglite &&
+      (() => {
+        try {
+          return fs.readdirSync(targetUri).length === 0;
+        } catch {
+          return false;
+        }
+      })();
     const template =
-      isVirtualMemoryTarget && runBootstrap
+      (isVirtualMemoryTarget || isEmptyDiskPgdata) && runBootstrap
         ? await getBootstrappedMemoryTemplate()
         : null;
     const wasmAssets = template ? null : await getPgliteWasmAssets();
@@ -657,7 +666,7 @@ export async function createDatabase(opts: CreateDatabaseOptions = {}): Promise<
           pgliteWasmModule: template.pgliteWasmModule,
           fsBundle: template.fsBundle,
           loadDataDir: template.bootstrappedDataDir,
-          relaxedDurability: true,
+          ...(isVirtualMemoryTarget ? { relaxedDurability: true } : {}),
         })
       : await PGlite.create(targetUri, {
           extensions: { vector },

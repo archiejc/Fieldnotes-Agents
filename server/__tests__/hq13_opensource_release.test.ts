@@ -814,6 +814,17 @@ describe('hq#13 Open-Source Desktop + Zero-tsx MCP + Cross-Platform Release Veri
     const fakeHome = path.join(tmpSetupRoot, 'home');
     const fakeData = path.join(tmpSetupRoot, 'data');
     const fakeScratch = path.join(tmpSetupRoot, 'scratch');
+    const appInstance = await createApp({
+      inMemory: true,
+      dataDir: fakeData,
+      scratchDir: fakeScratch,
+      enableFrontend: false,
+      seedOnBoot: false,
+    });
+    const httpServer = http.createServer(appInstance.app);
+    await new Promise<void>((r) => httpServer.listen(0, '127.0.0.1', r));
+    const origin = `http://127.0.0.1:${(httpServer.address() as AddressInfo).port}`;
+
     const svc = createHostSetupService({
       repoRoot: REPO_ROOT,
       baseDataDir: fakeData,
@@ -821,14 +832,19 @@ describe('hq#13 Open-Source Desktop + Zero-tsx MCP + Cross-Platform Release Veri
       homeDir: fakeHome,
     });
     try {
-      const cindySetup = await svc.setupHost('cindy', 'http://127.0.0.1:3000');
+      const cindySetup = await svc.setupHost('cindy', origin);
       assert.equal(cindySetup.ok, true);
       assert.equal(cindySetup.host.ready, true);
-      const cursorSetup = await svc.setupHost('cursor', 'http://127.0.0.1:3000');
+      const cursorSetup = await svc.setupHost('cursor', origin);
       assert.equal(cursorSetup.ok, true);
       assert.equal(cursorSetup.host.ready, true);
     } finally {
       svc.closeAllSessions();
+      await new Promise<void>((resolve) => {
+        httpServer.close(() => resolve());
+        httpServer.closeAllConnections?.();
+      });
+      await appInstance.close();
       await fs.rm(tmpSetupRoot, { recursive: true, force: true });
     }
   });
