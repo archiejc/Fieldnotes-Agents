@@ -9,6 +9,8 @@ import { drizzle as drizzleNodePg } from 'drizzle-orm/node-postgres';
 import type { PgDatabase } from 'drizzle-orm/pg-core';
 import * as schema from './schema';
 import { BOOTSTRAP_SQL } from './bootstrapSql';
+import { resolveDefaultRuntimeDataDir } from '../listenOptions';
+import { preferUnpackedPath, resolvePackageRoot } from '../runtimePaths';
 
 export type AppDatabase = PgDatabase<any, typeof schema>;
 
@@ -20,7 +22,7 @@ export interface DatabaseContext {
 }
 
 export interface CreateDatabaseOptions {
-  /** Local PGlite directory. Default: path.resolve(process.cwd(), '.fieldnotes-data/pgdata') */
+  /** Local PGlite directory. Default: resolved via resolveDefaultRuntimeDataDir() + '/pgdata' */
   dataDir?: string;
   /** Ephemeral in-memory PGlite ('memory://') for isolated unit/integration tests */
   inMemory?: boolean;
@@ -44,6 +46,17 @@ interface PgliteMemoryTemplate extends PgliteWasmAssets {
 let wasmAssetsPromise: Promise<PgliteWasmAssets | null> | null = null;
 let memoryTemplatePromise: Promise<PgliteMemoryTemplate | null> | null = null;
 
+export function resolvePgliteDistAssetsPaths(
+  resolvedEntryPath: string,
+  existsSyncFn: (p: string) => boolean = fs.existsSync,
+): { distDir: string; wasmPath: string; dataPath: string } {
+  const rawDistDir = path.dirname(resolvedEntryPath);
+  const distDir = preferUnpackedPath(rawDistDir, existsSyncFn);
+  const wasmPath = preferUnpackedPath(path.join(distDir, 'pglite.wasm'), existsSyncFn);
+  const dataPath = preferUnpackedPath(path.join(distDir, 'pglite.data'), existsSyncFn);
+  return { distDir, wasmPath, dataPath };
+}
+
 async function getPgliteWasmAssets(): Promise<PgliteWasmAssets | null> {
   if (wasmAssetsPromise) {
     return wasmAssetsPromise;
@@ -51,9 +64,11 @@ async function getPgliteWasmAssets(): Promise<PgliteWasmAssets | null> {
   const pending = (async (): Promise<PgliteWasmAssets | null> => {
     try {
       const req = createRequire(import.meta.url);
-      const distDir = path.dirname(req.resolve('@electric-sql/pglite'));
-      const wasmBytes = await fs.promises.readFile(path.join(distDir, 'pglite.wasm'));
-      const dataRaw = await fs.promises.readFile(path.join(distDir, 'pglite.data'));
+      const { wasmPath, dataPath } = resolvePgliteDistAssetsPaths(
+        req.resolve('@electric-sql/pglite'),
+      );
+      const wasmBytes = await fs.promises.readFile(wasmPath);
+      const dataRaw = await fs.promises.readFile(dataPath);
       const dataCopy = new Uint8Array(dataRaw.byteLength);
       dataCopy.set(dataRaw);
       const pgliteWasmModule = await WebAssembly.compile(wasmBytes);
@@ -192,7 +207,13 @@ export async function createDatabase(opts: CreateDatabaseOptions = {}): Promise<
     const rawDiskDir =
       opts.dataDir?.trim() ||
       process.env.FIELDNOTES_PGDATA_DIR?.trim() ||
-      './.fieldnotes-data/pgdata';
+      path.join(
+        resolveDefaultRuntimeDataDir(
+          resolvePackageRoot(import.meta.url),
+          process.env,
+        ),
+        'pgdata',
+      );
     const resolvedDir = path.resolve(rawDiskDir);
     fs.mkdirSync(resolvedDir, { recursive: true });
     targetUri = resolvedDir;

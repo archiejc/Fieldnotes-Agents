@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 import {
   and,
   arrayOverlaps,
@@ -28,6 +27,7 @@ import {
   ProjectNotFoundError,
   hydrateWorkspaceState,
 } from '../../db/workspaceHydrator';
+import { resolveSkillMarkdownPath } from '../../runtimePaths';
 import {
   ModelNotConfiguredError,
   loadSkillMarkdown,
@@ -46,7 +46,7 @@ import {
   type ExplicitCurationFilters,
 } from './schema';
 
-const SKILL_MD_PATH = fileURLToPath(new URL('./SKILL.md', import.meta.url));
+const SKILL_MD_PATH = resolveSkillMarkdownPath('curation-scoper', import.meta.url);
 
 function formatHHMM(date = new Date()): string {
   const hh = String(date.getHours()).padStart(2, '0');

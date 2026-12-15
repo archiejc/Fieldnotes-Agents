@@ -1,6 +1,4 @@
 import crypto from 'node:crypto';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { and, asc, cosineDistance, desc, eq, isNotNull, sql } from 'drizzle-orm';
 import type {
   UserGraphOverrideKind,
@@ -23,6 +21,7 @@ import {
   ProjectNotFoundError,
   type OverrideRuleInput,
 } from '../../db/workspaceHydrator';
+import { resolveSkillMarkdownPath } from '../../runtimePaths';
 import {
   loadSkillMarkdown,
   ModelNotConfiguredError,
@@ -53,8 +52,7 @@ import {
 
 export { computeLayeredGraphLayout };
 
-const SKILL_DIR = path.dirname(fileURLToPath(import.meta.url));
-export const SKILL_MD_PATH = path.join(SKILL_DIR, 'SKILL.md');
+export const SKILL_MD_PATH = resolveSkillMarkdownPath('kg-extractor-resolver', import.meta.url);
 
 export const DEFAULT_KG_BATCH_TIMEOUT_MS = 240_000;
 

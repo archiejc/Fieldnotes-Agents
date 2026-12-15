@@ -508,6 +508,11 @@ export interface HealthResponse {
   blobMode: 'local' | 's3';
   activeProjectId: string | null;
   modelConfigured: boolean;
+  app?: 'fieldnotes';
+  instanceId?: string;
+  pid?: number;
+  dataDirHash?: string;
+  frontendEnabled?: boolean;
   parserAccelerator?: {
     requestedMode: ParserAcceleratorMode;
     ppStructureConfigured: boolean;

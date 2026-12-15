@@ -1280,6 +1280,96 @@ export function SidekickModelSetupCard({
         </div>
       )}
 
+      {!modelStatus?.configured &&
+        !cliHarnesses.some(
+          (h) => h.ready || h.loggedIn || (h.id === 'pi' && Boolean(localDeployStatus?.healthy)),
+        ) && (
+          <div
+            data-testid="zero-cli-quickstart-guide"
+            className="rounded-[8px] border border-[#E8EAEE] bg-[#FAFAFB] p-3 space-y-2.5"
+          >
+            <div className="space-y-0.5">
+              <p className="text-[12px] font-semibold text-[#111318]">
+                {isEn
+                  ? 'Three Ways to Activate Your Research Assistant'
+                  : '三种开箱即用方式 · 无需终端也可开始研究'}
+              </p>
+              <p className="text-[11px] text-[#5A606D] leading-snug">
+                {isEn
+                  ? 'You can explore the built-in sample project right away, or choose any path below when you are ready to analyze your own files.'
+                  : '示例项目无需配置即可直接浏览；准备分析自己的研究资料时，可任选下方一种方式接入。'}
+              </p>
+            </div>
+            <div className="grid grid-cols-1 gap-2">
+              <button
+                type="button"
+                data-testid="quickstart-path-local"
+                onClick={() => {
+                  const el = document.getElementById('fn-local-deploy-base-url');
+                  el?.focus();
+                }}
+                className="rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:border-[#1A4BE0] px-2.5 py-2 text-left space-y-0.5 cursor-pointer transition-colors"
+              >
+                <span className="block text-[11.5px] font-semibold text-[#111318]">
+                  {isEn ? 'Connect Local Service' : '连接本机模型服务'}
+                </span>
+                <span className="block text-[10.5px] text-[#5A606D] leading-snug">
+                  {isEn
+                    ? 'Use Ollama, LM Studio, or another local service with no API key required.'
+                    : '直连 Ollama、LM Studio 或本地推理端点，免密钥可用。'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="quickstart-path-apikey"
+                onClick={() => {
+                  setActiveChannel('google');
+                  setFeedbackError(null);
+                  setFeedbackSuccess(null);
+                  const el = document.getElementById('fn-google-api-key');
+                  el?.focus();
+                }}
+                className="rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:border-[#1A4BE0] px-2.5 py-2 text-left space-y-0.5 cursor-pointer transition-colors"
+              >
+                <span className="block text-[11.5px] font-semibold text-[#111318]">
+                  {isEn ? 'Enter Model API Key' : '填入模型密钥'}
+                </span>
+                <span className="block text-[10.5px] text-[#5A606D] leading-snug">
+                  {isEn
+                    ? 'Paste a Gemini or OpenAI-compatible key to enable all analysis stages.'
+                    : '填入 Gemini 或 OpenAI 兼容服务密钥，立即开启整理与推理。'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="quickstart-path-cli"
+                onClick={() => {
+                  if (onOpenPlugins || onOpenPluginConnect) {
+                    (onOpenPlugins ?? onOpenPluginConnect)?.();
+                    return;
+                  }
+                  const el = document.querySelector('[data-testid="host-cli-harnesses-panel"]');
+                  if (el && 'scrollIntoView' in el) {
+                    (el as HTMLElement).scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                  }
+                }}
+                className="rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:border-[#1A4BE0] px-2.5 py-2 text-left space-y-0.5 cursor-pointer transition-colors"
+              >
+                <span className="block text-[11.5px] font-semibold text-[#111318]">
+                  {isEn ? 'Sign In to Local Assistant' : '登录本地研究助手'}
+                </span>
+                <span className="block text-[10.5px] text-[#5A606D] leading-snug">
+                  {isEn
+                    ? 'Reuse your Codex, Claude Code, Antigravity, or DeepSeek account on this device.'
+                    : '连接本机已登录的 Codex、Claude Code、Antigravity 或 DeepSeek 账号。'}
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
+
       {/* Zero-API-Key Local Runtime Panel: Host CLI Harnesses + Local Document Parser + Local 768-d Embeddings */}
       <div
         data-testid="host-cli-harnesses-panel"

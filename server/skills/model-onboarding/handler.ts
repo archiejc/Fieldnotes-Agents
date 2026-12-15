@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 import { eq, sql } from 'drizzle-orm';
 import type { AgentMessage, StageId } from '../../../src/domain/data';
 import {
@@ -16,6 +15,7 @@ import {
   InvalidSlotBindingError,
   type ManageableModelRouter,
 } from '../../providers/modelRouter';
+import { resolveSkillMarkdownPath } from '../../runtimePaths';
 import {
   loadSkillMarkdown,
   type ModelRouterInterface,
@@ -32,7 +32,7 @@ import {
 
 export { isModelOnboardingIntent };
 
-const SKILL_MD_PATH = fileURLToPath(new URL('./SKILL.md', import.meta.url));
+const SKILL_MD_PATH = resolveSkillMarkdownPath('model-onboarding', import.meta.url);
 
 function isManageableModelRouter(router: ModelRouterInterface): router is ManageableModelRouter {
   return (

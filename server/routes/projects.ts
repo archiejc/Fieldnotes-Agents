@@ -252,6 +252,11 @@ export interface ProjectsRouterDeps {
   blobStorage: BlobStorageAdapter;
   modelRouter: ManageableModelRouter;
   env?: Record<string, string | undefined>;
+  instanceIdentity?: {
+    instanceId: string;
+    dataDirHash: string;
+    frontendEnabled: boolean;
+  };
 }
 
 export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
@@ -270,6 +275,15 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
         ]);
       const payload: HealthResponse = {
         ok: true,
+        app: 'fieldnotes',
+        ...(deps.instanceIdentity
+          ? {
+              instanceId: deps.instanceIdentity.instanceId,
+              dataDirHash: deps.instanceIdentity.dataDirHash,
+              frontendEnabled: deps.instanceIdentity.frontendEnabled,
+            }
+          : {}),
+        pid: process.pid,
         storageMode: dbCtx.storageMode,
         blobMode: blobStorage.mode,
         activeProjectId,

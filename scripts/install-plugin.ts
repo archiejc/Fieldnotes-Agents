@@ -3,6 +3,8 @@
  * - OpenAI Codex CLI (`--host=codex`)
  * - Google Antigravity (`--host=antigravity`)
  * - Claude Code (`--host=claude_code`)
+ * - Cindy (`--host=cindy`)
+ * - Cursor (`--host=cursor`)
  * - DeepSeek Harness (`--host=deepseek_harness`)
  * - All hosts (`--host=all`)
  *
@@ -12,25 +14,40 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
+  ALL_SUPPORTED_PLUGIN_HOST_IDS,
   buildPluginInstallGuide,
   type SupportedPluginHostId,
 } from '../server/mcp/hostConfigs';
+import { resolvePackageRoot } from '../server/runtimePaths';
 
-const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
-const VALID_HOSTS: ReadonlyArray<SupportedPluginHostId> = [
-  'codex',
-  'antigravity',
-  'claude_code',
-  'deepseek_harness',
-];
+const REPO_ROOT = resolvePackageRoot(import.meta.url, process.env);
+const VALID_HOSTS: ReadonlyArray<SupportedPluginHostId> =
+  ALL_SUPPORTED_PLUGIN_HOST_IDS;
 
 function expandHome(p: string): string {
   if (p.startsWith('~/')) {
     return path.join(os.homedir(), p.slice(2));
   }
+  if (/^%USERPROFILE%[\\/]/i.test(p)) {
+    const winHome = process.env.USERPROFILE?.trim() || os.homedir();
+    return path.join(winHome, p.slice('%USERPROFILE%/'.length).replace(/\\/g, path.sep));
+  }
   return path.isAbsolute(p) ? p : path.resolve(process.cwd(), p);
+}
+
+async function readSkillContent(guide: {
+  skillSourcePath: string;
+  repoRoot: string;
+}): Promise<string> {
+  try {
+    return await fs.readFile(guide.skillSourcePath, 'utf8');
+  } catch {
+    return await fs.readFile(
+      path.join(guide.repoRoot, 'plugins', 'fieldnotes-skill', 'SKILL.md'),
+      'utf8',
+    );
+  }
 }
 
 async function mergeJsonFile(
@@ -148,7 +165,7 @@ async function main(): Promise<void> {
     ppStructureUrl: process.env.FIELDNOTES_PP_STRUCTURE_URL?.trim() || null,
   });
 
-  const skillContent = await fs.readFile(guide.skillSourcePath, 'utf8');
+  const skillContent = await readSkillContent(guide);
 
   for (const hostId of targets) {
     const spec = guide.hosts.find((h) => h.id === hostId);
@@ -174,7 +191,7 @@ async function main(): Promise<void> {
   }
 
   process.stdout.write(
-    `\nDone. Open ${guide.serverOrigin} in your IDE browser or Chrome to view live updates.\n`,
+    `\nDone. Open ${guide.serverOrigin} in your IDE browser, Chrome, or FieldNotes Desktop to view live updates.\n`,
   );
 }
 

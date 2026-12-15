@@ -1,6 +1,4 @@
 import crypto from 'node:crypto';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import type { UserGraphOverrideRecord } from '../../../src/domain/apiTypes';
 import type {
@@ -22,6 +20,7 @@ import {
   ProjectNotFoundError,
   recordUserGraphOverride,
 } from '../../db/workspaceHydrator';
+import { resolveSkillMarkdownPath } from '../../runtimePaths';
 import {
   loadSkillMarkdown,
   ModelNotConfiguredError,
@@ -37,8 +36,7 @@ import {
   type LlmGovernanceOperation,
 } from './schema';
 
-const SKILL_DIR = path.dirname(fileURLToPath(import.meta.url));
-export const SKILL_MD_PATH = path.join(SKILL_DIR, 'SKILL.md');
+export const SKILL_MD_PATH = resolveSkillMarkdownPath('graph-curator', import.meta.url);
 
 let skillRunSeq = 0;
 

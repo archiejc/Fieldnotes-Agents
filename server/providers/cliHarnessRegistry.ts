@@ -14,6 +14,11 @@ import type {
 } from '../../src/domain/apiTypes';
 import { zodToStrictJsonSchema, type StructuredGenerateInput } from '../skills/types';
 import {
+  applyEnrichedPathToEnv,
+  resolveCliBinaryPath,
+  resolveCliSpawnTarget,
+} from './cliExecutableResolver';
+import {
   AntigravityAcpProviderAdapter,
   getAntigravityAcpStatus,
 } from './antigravityAcpProvider';
@@ -175,50 +180,14 @@ export interface CliHarnessOptions {
 }
 
 /**
- * Safely resolves an executable path by scanning `env.PATH` directories with
- * `fs.statSync(candidate).isFile()` + `fs.accessSync(candidate, fs.constants.X_OK)`.
- * NEVER invokes a shell or `which`.
+ * Safely resolves an executable path by scanning `env.PATH` (plus GUI installation
+ * directories) with Windows `PATHEXT` awareness and `X_OK` checks. NEVER invokes a shell.
  */
 export function resolveExecutableInPath(
   binarySpec: string,
   env?: NodeJS.ProcessEnv | Record<string, string | undefined>,
 ): string | null {
-  const trimmed = (binarySpec ?? '').trim();
-  if (!trimmed) return null;
-
-  if (trimmed.includes('/') || trimmed.includes(path.sep)) {
-    const candidate = path.resolve(trimmed);
-    try {
-      const st = fsSync.statSync(candidate);
-      if (st.isFile()) {
-        fsSync.accessSync(candidate, fsSync.constants.X_OK);
-        return candidate;
-      }
-    } catch {
-      return null;
-    }
-    return null;
-  }
-
-  const rawPath = env !== undefined ? (env.PATH ?? '') : (process.env.PATH ?? '');
-  if (!rawPath) return null;
-
-  for (const rawDir of rawPath.split(path.delimiter)) {
-    const dir = rawDir.trim();
-    if (!dir) continue;
-    const candidate = path.join(dir, trimmed);
-    try {
-      const st = fsSync.statSync(candidate);
-      if (st.isFile()) {
-        fsSync.accessSync(candidate, fsSync.constants.X_OK);
-        return candidate;
-      }
-    } catch {
-      // continue scanning PATH directories
-    }
-  }
-
-  return null;
+  return resolveCliBinaryPath(binarySpec, { env });
 }
 
 export function buildIsolatedChildEnv(
@@ -226,9 +195,17 @@ export function buildIsolatedChildEnv(
   baseEnv?: NodeJS.ProcessEnv | Record<string, string | undefined>,
 ): NodeJS.ProcessEnv {
   const source = baseEnv ?? process.env;
+  const rawBasePath =
+    source.PATH !== undefined
+      ? source.PATH
+      : source.Path !== undefined
+        ? source.Path
+        : process.env.PATH;
+  const envWithPath =
+    rawBasePath !== undefined ? { ...source, PATH: rawBasePath } : source;
+  const enriched = applyEnrichedPathToEnv(envWithPath);
   const childEnv: NodeJS.ProcessEnv = {
-    ...(source as NodeJS.ProcessEnv),
-    PATH: source.PATH || process.env.PATH,
+    ...enriched,
     TMPDIR: tempDir,
   };
   delete childEnv.NODE_OPTIONS;
@@ -306,8 +283,21 @@ export async function runSafeCliCommand(
     };
   }
 
+  const spawnTarget = resolveCliSpawnTarget(input.executablePath, input.args, {
+    env: input.env,
+  }) ?? {
+    command: input.executablePath,
+    args: input.args,
+    shell: false as const,
+    resolvedBinaryPath: input.executablePath,
+    shimKind: 'direct_executable' as const,
+  };
+
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fieldnotes-cli-'));
-  const childEnv = buildIsolatedChildEnv(tempDir, input.env);
+  const childEnv: NodeJS.ProcessEnv = {
+    ...buildIsolatedChildEnv(tempDir, input.env),
+    ...(spawnTarget.extraEnv ?? {}),
+  };
   const timeoutMs = input.timeoutMs ?? DEFAULT_CLI_EXEC_TIMEOUT_MS;
   const graceMs = input.killGraceMs ?? CLI_KILL_GRACE_MS;
   const maxStdout = input.maxStdoutBytes ?? MAX_CLI_STDOUT_BYTES;
@@ -315,7 +305,7 @@ export async function runSafeCliCommand(
 
   try {
     return await new Promise<SafeCliExecResult>((resolve) => {
-      const child = spawn(input.executablePath, input.args, {
+      const child = spawn(spawnTarget.command, spawnTarget.args, {
         cwd: tempDir,
         env: childEnv,
         shell: false,
@@ -1844,13 +1834,24 @@ export async function runDshAcpTurn(
     throw new Error(`DeepSeek Harness binary not found (${binSpec}).`);
   }
 
+  const spawnTarget = resolveCliSpawnTarget(binaryPath, ['--profile', 'acp'], {
+    env: options?.env,
+  }) ?? {
+    command: binaryPath,
+    args: ['--profile', 'acp'],
+    shell: false as const,
+  };
+
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fieldnotes-dsh-acp-'));
-  const childEnv = buildIsolatedChildEnv(tempDir, options?.env);
+  const childEnv: NodeJS.ProcessEnv = {
+    ...buildIsolatedChildEnv(tempDir, options?.env),
+    ...(spawnTarget && 'extraEnv' in spawnTarget && spawnTarget.extraEnv ? spawnTarget.extraEnv : {}),
+  };
   const timeoutMs =
     input.timeoutMs ?? options?.execTimeoutMs ?? DEFAULT_CLI_EXEC_TIMEOUT_MS;
   const graceMs = options?.killGraceMs ?? CLI_KILL_GRACE_MS;
 
-  const child = spawn(binaryPath, ['--profile', 'acp'], {
+  const child = spawn(spawnTarget.command, spawnTarget.args, {
     cwd: tempDir,
     env: childEnv,
     shell: false,

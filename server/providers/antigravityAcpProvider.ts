@@ -9,6 +9,11 @@ import type {
   TestProviderResponse,
 } from '../../src/domain/apiTypes';
 import { zodToStrictJsonSchema, type StructuredGenerateInput } from '../skills/types';
+import {
+  applyEnrichedPathToEnv,
+  resolveCliBinaryPath,
+  resolveCliSpawnTarget,
+} from './cliExecutableResolver';
 import { extractJsonPayload } from './crypto';
 
 export const ANTIGRAVITY_ELIGIBLE_SLOTS: ReadonlyArray<TaskModelSlot> = [
@@ -97,41 +102,7 @@ function resolveExecutablePath(
   binarySpec: string,
   env?: NodeJS.ProcessEnv,
 ): string | null {
-  const trimmed = binarySpec.trim();
-  if (!trimmed) return null;
-
-  if (trimmed.includes('/') || trimmed.includes(path.sep)) {
-    const candidate = path.resolve(trimmed);
-    try {
-      const st = fsSync.statSync(candidate);
-      if (st.isFile()) {
-        fsSync.accessSync(candidate, fsSync.constants.X_OK);
-        return candidate;
-      }
-    } catch {
-      return null;
-    }
-    return null;
-  }
-
-  const rawPath = env !== undefined ? (env.PATH ?? '') : (process.env.PATH ?? '');
-  if (!rawPath) return null;
-
-  for (const rawDir of rawPath.split(path.delimiter)) {
-    const dir = rawDir.trim();
-    if (!dir) continue;
-    const candidate = path.join(dir, trimmed);
-    try {
-      const st = fsSync.statSync(candidate);
-      if (st.isFile()) {
-        fsSync.accessSync(candidate, fsSync.constants.X_OK);
-        return candidate;
-      }
-    } catch {
-      // keep scanning PATH entries
-    }
-  }
-  return null;
+  return resolveCliBinaryPath(binarySpec, { env });
 }
 
 async function createIsolatedTurnDir(
@@ -151,9 +122,12 @@ function buildSafeChildEnv(
   baseEnv?: NodeJS.ProcessEnv,
 ): NodeJS.ProcessEnv {
   const source = baseEnv ?? process.env;
+  const rawBasePath = source.PATH !== undefined ? source.PATH : process.env.PATH;
+  const envWithPath =
+    rawBasePath !== undefined ? { ...source, PATH: rawBasePath } : source;
+  const enriched = applyEnrichedPathToEnv(envWithPath);
   const childEnv: NodeJS.ProcessEnv = {
-    ...source,
-    PATH: source.PATH || process.env.PATH,
+    ...enriched,
     TMPDIR: tempDir,
   };
   delete childEnv.NODE_OPTIONS;
@@ -207,11 +181,18 @@ async function runProbeSubprocess(
 }> {
   const tempDir = await createIsolatedTurnDir(options);
   const env = buildSafeChildEnv(tempDir, options?.env);
+  const spawnTarget = resolveCliSpawnTarget(resolvedBin, args, { env });
+  const command = spawnTarget ? spawnTarget.command : resolvedBin;
+  const finalArgs = spawnTarget ? spawnTarget.args : args;
+  const mergedEnv = spawnTarget?.extraEnv
+    ? { ...env, ...spawnTarget.extraEnv }
+    : env;
+
   try {
     return await new Promise((resolve) => {
-      const child = spawn(resolvedBin, args, {
+      const child = spawn(command, finalArgs, {
         cwd: tempDir,
-        env,
+        env: mergedEnv,
         shell: false,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -407,11 +388,18 @@ class AcpStdioSession {
     onNotification?: (method: string, params: Record<string, unknown>) => void,
   ) {
     this.onNotification = onNotification;
-    this.child = spawn(agyBin, ['acp', ...extraArgs], {
+    const rawArgs = ['acp', ...extraArgs];
+    const spawnTarget = resolveCliSpawnTarget(agyBin, rawArgs, { env });
+    const command = spawnTarget ? spawnTarget.command : agyBin;
+    const finalArgs = spawnTarget ? spawnTarget.args : rawArgs;
+    const mergedEnv = spawnTarget?.extraEnv
+      ? { ...env, ...spawnTarget.extraEnv }
+      : env;
+    this.child = spawn(command, finalArgs, {
       cwd: sessionTempDir,
       stdio: ['pipe', 'pipe', 'pipe'],
       shell: false,
-      env,
+      env: mergedEnv,
     });
 
     this.child.stdout?.setEncoding('utf8');

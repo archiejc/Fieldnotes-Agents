@@ -1,6 +1,4 @@
 import crypto from 'node:crypto';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { asc, eq } from 'drizzle-orm';
 import type {
   UserGraphOverrideKind,
@@ -20,6 +18,7 @@ import {
   ProjectNotFoundError,
   type OverrideRuleInput,
 } from '../../db/workspaceHydrator';
+import { resolveSkillMarkdownPath } from '../../runtimePaths';
 import {
   loadSkillMarkdown,
   ModelNotConfiguredError,
@@ -38,8 +37,7 @@ import {
   type EpistemicAuditorOutput,
 } from './schema';
 
-const SKILL_DIR = path.dirname(fileURLToPath(import.meta.url));
-export const SKILL_MD_PATH = path.join(SKILL_DIR, 'SKILL.md');
+export const SKILL_MD_PATH = resolveSkillMarkdownPath('epistemic-auditor', import.meta.url);
 
 const MAX_AUDIT_NODES = 60;
 const MAX_AUDIT_EDGES = 60;

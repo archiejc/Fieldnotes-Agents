@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { StudioState } from '../../src/domain/apiTypes';
+import { resolvePackageRoot } from '../runtimePaths';
 import {
   AGY_ALWAYS_ON_CHAR_CAP,
   CODEX_ALWAYS_ON_CHAR_CAP,
@@ -40,6 +40,9 @@ const GLOBAL_SKIP_DIRS = new Set([
 
 const ROOT_ARTIFACT_SKIP_DIRS = new Set([
   'dist',
+  'dist-cli',
+  'release',
+  'build',
   '.fieldnotes-data',
   'test-results',
   '.pytest_cache',
@@ -88,6 +91,7 @@ const META_FIELD_KEY_RE = new RegExp(
 
 const DANGEROUS_CLI_FLAG = ['--dangerously', 'bypass', 'approvals', 'and', 'sandbox'].join('-');
 const ANTI_LAUNDERING_TYPO = ['merging', 'an', 'edit', 'launders', 'it'].join(' ');
+const LEGACY_DEAD_CONTAINER_PATH = ['', 'app', 'applet'].join('/');
 const COUNT_SPLICING_BUGS = [
   ['max(k-1,', '2)/k'].join(''),
   ['max(k - 1,', '2)/k'].join(''),
@@ -101,8 +105,10 @@ const SECRET_RULES: ReadonlyArray<{
 }> = [
   {
     label: 'Google API key',
-    regex: new RegExp(`${['AI', 'za'].join('')}[0-9A-Za-z_-]{35}`, 'g'),
-    exemptRelativePaths: new Set(['firebase-applet-config.json']),
+    regex: new RegExp(
+      `${['AI', 'za'].join('')}(?!Sy-test-|Sy-timeout-|Sy-fallback-|SyTestSecretKey_|SyMockGeminiSecretKey_|SyRealFallbackGoogleKey_)[0-9A-Za-z_-]{20,}`,
+      'g',
+    ),
   },
   {
     label: 'OpenAI/Anthropic token',
@@ -643,9 +649,7 @@ export async function runHarnessBudgetGate(
   options: HarnessBudgetGateOptions = {},
 ): Promise<HarnessBudgetGateReport> {
   try {
-    const defaultRoot = path.resolve(
-      fileURLToPath(new URL('../..', import.meta.url)),
-    );
+    const defaultRoot = resolvePackageRoot(import.meta.url);
     const repoRoot = path.resolve(options.repoRoot ?? defaultRoot);
     const codexCap = options.codexCap ?? CODEX_ALWAYS_ON_CHAR_CAP;
     const agyCap = options.agyCap ?? AGY_ALWAYS_ON_CHAR_CAP;
@@ -772,6 +776,52 @@ export async function runHarnessBudgetGate(
             `Failed to validate experience store${errCode}: ${rawMsg}`,
           ),
         });
+      }
+    }
+
+    // 2b. Single-source-of-truth SKILL.md byte-identity check
+    const canonicalSkillPath = path.join(repoRoot, 'skills', 'fieldnotes', 'SKILL.md');
+    const pluginSkillPath = path.join(repoRoot, 'plugins', 'fieldnotes-skill', 'SKILL.md');
+    const claudeSkillPath = path.join(repoRoot, '.claude', 'skills', 'fieldnotes', 'SKILL.md');
+    const hasCanonicalSkill = fs.existsSync(canonicalSkillPath);
+    const hasPluginSkill = fs.existsSync(pluginSkillPath);
+    if (hasCanonicalSkill || hasPluginSkill) {
+      if (!hasCanonicalSkill) {
+        findings.push({
+          category: 'skill_contract',
+          file: 'skills/fieldnotes/SKILL.md',
+          line: 1,
+          message: 'Canonical skills/fieldnotes/SKILL.md is missing while plugins/fieldnotes-skill/SKILL.md exists',
+        });
+      } else if (!hasPluginSkill) {
+        findings.push({
+          category: 'skill_contract',
+          file: 'plugins/fieldnotes-skill/SKILL.md',
+          line: 1,
+          message: 'Mirror plugins/fieldnotes-skill/SKILL.md is missing while skills/fieldnotes/SKILL.md exists',
+        });
+      } else {
+        const canonicalBuf = fs.readFileSync(canonicalSkillPath);
+        const pluginBuf = fs.readFileSync(pluginSkillPath);
+        if (Buffer.compare(canonicalBuf, pluginBuf) !== 0) {
+          findings.push({
+            category: 'skill_contract',
+            file: 'plugins/fieldnotes-skill/SKILL.md',
+            line: 1,
+            message: 'plugins/fieldnotes-skill/SKILL.md is not byte-identical to canonical skills/fieldnotes/SKILL.md',
+          });
+        }
+        if (fs.existsSync(claudeSkillPath)) {
+          const claudeBuf = fs.readFileSync(claudeSkillPath);
+          if (Buffer.compare(canonicalBuf, claudeBuf) !== 0) {
+            findings.push({
+              category: 'skill_contract',
+              file: '.claude/skills/fieldnotes/SKILL.md',
+              line: 1,
+              message: '.claude/skills/fieldnotes/SKILL.md is not byte-identical to canonical skills/fieldnotes/SKILL.md',
+            });
+          }
+        }
       }
     }
 
@@ -904,6 +954,15 @@ export async function runHarnessBudgetGate(
           });
         }
       }
+      const deadPathIdx = content.indexOf(LEGACY_DEAD_CONTAINER_PATH);
+      if (deadPathIdx !== -1) {
+        findings.push({
+          category: 'defect_pattern',
+          file: relPosix,
+          line: computeLineNumber(content, deadPathIdx),
+          message: 'Legacy dead container path detected',
+        });
+      }
 
       // 3e. Banned meta-prompt vocabulary
       if (isMetaPromptSurfaceFile(relPosix)) {
@@ -920,7 +979,7 @@ export async function runHarnessBudgetGate(
       }
       checkMetaFieldsInContent(content, relPosix, findings);
 
-      // 3f. Live secret signatures in file content (exempting only baseline `firebase-applet-config.json`)
+      // 3f. Live secret signatures in file content (zero file exemptions)
       for (const secretRule of SECRET_RULES) {
         if (secretRule.exemptRelativePaths?.has(relPosix)) continue;
         secretRule.regex.lastIndex = 0;

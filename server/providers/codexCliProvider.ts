@@ -1,15 +1,25 @@
-import { spawn } from 'node:child_process';
+import {
+  spawn,
+  type ChildProcess,
+  type ChildProcessByStdio,
+} from 'node:child_process';
 import crypto from 'node:crypto';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import type { Readable, Writable } from 'node:stream';
 import type {
   CodexCliStatus,
   TaskModelSlot,
   TestProviderResponse,
 } from '../../src/domain/apiTypes';
 import { zodToStrictJsonSchema, type StructuredGenerateInput } from '../skills/types';
+import {
+  applyEnrichedPathToEnv,
+  resolveCliBinaryPath,
+  resolveCliSpawnTarget,
+} from './cliExecutableResolver';
 import { extractJsonPayload } from './crypto';
 
 export const CODEX_ELIGIBLE_SLOTS: ReadonlyArray<TaskModelSlot> = [
@@ -44,41 +54,7 @@ function resolveExecutablePath(
   binarySpec: string,
   env?: NodeJS.ProcessEnv,
 ): string | null {
-  const trimmed = binarySpec.trim();
-  if (!trimmed) return null;
-
-  if (trimmed.includes('/') || trimmed.includes(path.sep)) {
-    const candidate = path.resolve(trimmed);
-    try {
-      const st = fsSync.statSync(candidate);
-      if (st.isFile()) {
-        fsSync.accessSync(candidate, fsSync.constants.X_OK);
-        return candidate;
-      }
-    } catch {
-      return null;
-    }
-    return null;
-  }
-
-  const rawPath = env !== undefined ? (env.PATH ?? '') : (process.env.PATH ?? '');
-  if (!rawPath) return null;
-
-  for (const rawDir of rawPath.split(path.delimiter)) {
-    const dir = rawDir.trim();
-    if (!dir) continue;
-    const candidate = path.join(dir, trimmed);
-    try {
-      const st = fsSync.statSync(candidate);
-      if (st.isFile()) {
-        fsSync.accessSync(candidate, fsSync.constants.X_OK);
-        return candidate;
-      }
-    } catch {
-      // keep scanning PATH entries
-    }
-  }
-  return null;
+  return resolveCliBinaryPath(binarySpec, { env });
 }
 
 async function createIsolatedTurnDir(
@@ -98,13 +74,51 @@ function buildSafeChildEnv(
   baseEnv?: NodeJS.ProcessEnv,
 ): NodeJS.ProcessEnv {
   const source = baseEnv ?? process.env;
+  const rawBasePath = source.PATH !== undefined ? source.PATH : process.env.PATH;
+  const envWithPath =
+    rawBasePath !== undefined ? { ...source, PATH: rawBasePath } : source;
+  const enriched = applyEnrichedPathToEnv(envWithPath);
   const childEnv: NodeJS.ProcessEnv = {
-    ...source,
-    PATH: source.PATH || process.env.PATH,
+    ...enriched,
     TMPDIR: tempDir,
   };
   delete childEnv.NODE_OPTIONS;
   return childEnv;
+}
+
+function spawnResolvedCli(
+  binOrSpec: string,
+  args: string[],
+  cwd: string,
+  childEnv: NodeJS.ProcessEnv,
+  stdio: ['pipe', 'pipe', 'pipe'],
+): ChildProcessByStdio<Writable, Readable, Readable>;
+function spawnResolvedCli(
+  binOrSpec: string,
+  args: string[],
+  cwd: string,
+  childEnv: NodeJS.ProcessEnv,
+  stdio: ['ignore', 'pipe', 'pipe'],
+): ChildProcessByStdio<null, Readable, Readable>;
+function spawnResolvedCli(
+  binOrSpec: string,
+  args: string[],
+  cwd: string,
+  childEnv: NodeJS.ProcessEnv,
+  stdio: ['ignore' | 'pipe', 'pipe', 'pipe'],
+): ChildProcess {
+  const target = resolveCliSpawnTarget(binOrSpec, args, { env: childEnv });
+  const command = target ? target.command : binOrSpec;
+  const finalArgs = target ? target.args : args;
+  const mergedEnv = target?.extraEnv
+    ? { ...childEnv, ...target.extraEnv }
+    : childEnv;
+  return spawn(command, finalArgs, {
+    cwd,
+    env: mergedEnv,
+    shell: false,
+    stdio: stdio as ['pipe', 'pipe', 'pipe'],
+  });
 }
 
 function terminateChildWithGrace(
@@ -197,12 +211,13 @@ export async function getCodexCliStatus(
 
   try {
     return await new Promise<CodexCliStatus>((resolve) => {
-      const child = spawn(resolvedBin, ['login', 'status'], {
-        cwd: tempDir,
-        env: childEnv,
-        shell: false,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
+      const child = spawnResolvedCli(
+        resolvedBin,
+        ['login', 'status'],
+        tempDir,
+        childEnv,
+        ['ignore', 'pipe', 'pipe'],
+      );
 
       let stdout = '';
       let stdoutBytes = 0;
@@ -608,12 +623,13 @@ export class CodexCliProviderAdapter {
 
       await new Promise<void>((resolve, reject) => {
         const execChildEnv = buildSafeChildEnv(turnDir, this.options.env);
-        const child = spawn(codexBin, args, {
-          cwd: turnDir,
-          stdio: ['pipe', 'pipe', 'pipe'],
-          shell: false,
-          env: execChildEnv,
-        });
+        const child = spawnResolvedCli(
+          codexBin,
+          args,
+          turnDir,
+          execChildEnv,
+          ['pipe', 'pipe', 'pipe'],
+        );
 
         let lineBuf = '';
         let stderr = '';
@@ -925,12 +941,13 @@ export class CodexCliProviderAdapter {
     try {
       const stdoutText = await new Promise<string>((resolve, reject) => {
         const execChildEnv = buildSafeChildEnv(turnDir, this.options.env);
-        const child = spawn(codexBin, args, {
-          cwd: turnDir,
-          stdio: ['pipe', 'pipe', 'pipe'],
-          shell: false,
-          env: execChildEnv,
-        });
+        const child = spawnResolvedCli(
+          codexBin,
+          args,
+          turnDir,
+          execChildEnv,
+          ['pipe', 'pipe', 'pipe'],
+        );
 
         let stdout = '';
         let stdoutBytes = 0;
@@ -1166,12 +1183,13 @@ export class CodexCliProviderAdapter {
 
       const stdoutText = await new Promise<string>((resolve, reject) => {
         const execChildEnv = buildSafeChildEnv(turnDir, this.options.env);
-        const child = spawn(codexBin, args, {
-          cwd: turnDir,
-          stdio: ['pipe', 'pipe', 'pipe'],
-          shell: false,
-          env: execChildEnv,
-        });
+        const child = spawnResolvedCli(
+          codexBin,
+          args,
+          turnDir,
+          execChildEnv,
+          ['pipe', 'pipe', 'pipe'],
+        );
 
         let stdout = '';
         let stdoutBytes = 0;

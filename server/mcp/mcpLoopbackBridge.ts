@@ -1,17 +1,45 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { SkillToolDispatcher } from '../agent/skillTools';
+import { resolvePackageAssetPath } from '../runtimePaths';
 
-const MCP_SERVER_SCRIPT_PATH = path.resolve(
-  fileURLToPath(new URL('./fieldnotesMcpServer.ts', import.meta.url)),
-);
-
-// Load tsx in the MCP process itself. The CLI opens an additional IPC socket
-// under TMPDIR, which can exceed the OS path limit inside a nested agent turn.
-const TSX_LOADER_URL = import.meta.resolve('tsx');
+function resolveLoopbackStdioLaunchSpec(
+  url: string,
+  token: string,
+): { command: string; args: string[]; env: Record<string, string> } {
+  const compiledMcpServer = resolvePackageAssetPath(
+    'dist-cli',
+    'fieldnotes-mcp-server.mjs',
+  );
+  const baseEnv: Record<string, string> = {
+    FIELDNOTES_MCP_URL: url,
+    FIELDNOTES_MCP_TOKEN: token,
+  };
+  if (fs.existsSync(compiledMcpServer)) {
+    return {
+      command: process.execPath,
+      args: [compiledMcpServer],
+      env: {
+        ...baseEnv,
+        ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
+      },
+    };
+  }
+  const sourceMcpServer = resolvePackageAssetPath(
+    'server',
+    'mcp',
+    'fieldnotesMcpServer.ts',
+  );
+  const tsxLoaderUrl = import.meta.resolve('tsx');
+  return {
+    command: process.execPath,
+    args: ['--import', tsxLoaderUrl, sourceMcpServer],
+    env: baseEnv,
+  };
+}
 
 export interface LoopbackMcpHandle {
   url: string;
@@ -186,14 +214,7 @@ export async function startLoopbackMcpBridge(
     url,
     token,
     mcpCallCount: () => callCount,
-    stdioCommand: {
-      command: process.execPath,
-      args: ['--import', TSX_LOADER_URL, MCP_SERVER_SCRIPT_PATH],
-      env: {
-        FIELDNOTES_MCP_URL: url,
-        FIELDNOTES_MCP_TOKEN: token,
-      },
-    },
+    stdioCommand: resolveLoopbackStdioLaunchSpec(url, token),
     close: () =>
       new Promise<void>((resolve) => {
         server.close(() => resolve());

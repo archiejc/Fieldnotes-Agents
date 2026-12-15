@@ -1,22 +1,28 @@
+import fsSync from 'node:fs';
 import path from 'node:path';
 
 export type SupportedPluginHostId =
   | 'codex'
   | 'antigravity'
   | 'claude_code'
+  | 'cindy'
+  | 'cursor'
   | 'deepseek_harness';
 
-export interface HostPluginConfigSpec {
-  id: SupportedPluginHostId;
-  name: string;
-  shortName: string;
-  tagline: string;
-  configPath: string;
-  skillInstallPath: string;
-  configFormat: 'toml' | 'json';
-  configSnippet: string;
-  quickCommand: string;
-  notes: string[];
+export const ALL_SUPPORTED_PLUGIN_HOST_IDS: ReadonlyArray<SupportedPluginHostId> = [
+  'codex',
+  'antigravity',
+  'claude_code',
+  'cindy',
+  'cursor',
+  'deepseek_harness',
+];
+
+export function isValidPluginHostId(raw: unknown): raw is SupportedPluginHostId {
+  return (
+    typeof raw === 'string' &&
+    (ALL_SUPPORTED_PLUGIN_HOST_IDS as readonly string[]).includes(raw)
+  );
 }
 
 export interface HostLoginSessionSnapshot {
@@ -87,6 +93,19 @@ export interface HostLoginResponse {
   host: HostAgentLiveState;
 }
 
+export interface HostPluginConfigSpec {
+  id: SupportedPluginHostId;
+  name: string;
+  shortName: string;
+  tagline: string;
+  configPath: string;
+  skillInstallPath: string;
+  configFormat: 'toml' | 'json';
+  configSnippet: string;
+  quickCommand: string;
+  notes: string[];
+}
+
 export interface PluginInstallGuide {
   serverOrigin: string;
   mcpEndpointUrl: string;
@@ -95,6 +114,10 @@ export interface PluginInstallGuide {
   mcpCliPath: string;
   ppStructureDefaultUrl: string;
   ppStructureConfiguredUrl: string | null;
+  githubRepoUrl: string;
+  npxMcpCommand: string;
+  npxPublishedCommand: string;
+  pasteUrlAgentPrompt: string;
   stdioCommand: {
     command: string;
     args: string[];
@@ -104,13 +127,36 @@ export interface PluginInstallGuide {
 }
 
 function escapeTomlString(value: string): string {
-  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  return value
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n');
+}
+
+function resolveCanonicalSkillDirAndFile(
+  repoRoot: string,
+  pathMod: typeof path.posix | typeof path.win32,
+  allowDiskProbe: boolean,
+): { skillDir: string; skillFile: string } {
+  const canonicalDir = pathMod.join(repoRoot, 'skills', 'fieldnotes');
+  const canonicalFile = pathMod.join(canonicalDir, 'SKILL.md');
+  if (!allowDiskProbe || fsSync.existsSync(canonicalFile)) {
+    return { skillDir: canonicalDir, skillFile: canonicalFile };
+  }
+  const legacyDir = pathMod.join(repoRoot, 'plugins', 'fieldnotes-skill');
+  const legacyFile = pathMod.join(legacyDir, 'SKILL.md');
+  if (fsSync.existsSync(legacyFile)) {
+    return { skillDir: legacyDir, skillFile: legacyFile };
+  }
+  return { skillDir: canonicalDir, skillFile: canonicalFile };
 }
 
 /**
  * Generates copy-pasteable MCP + SKILL.md configuration snippets for
- * Codex CLI, Antigravity CLI (`agy`), Claude Code, and DeepSeek Harness.
- * Pure deterministic function — safe for unit tests and HTTP `/api/mcp/install-guide`.
+ * Codex CLI, Antigravity (`agy`), Claude Code, Cindy, Cursor, and DeepSeek Harness.
+ * Supports deterministic cross-platform path rendering (`platform: 'win32' | 'darwin' | 'linux'`)
+ * with zero-tsx compiled entrypoint preference (`dist-cli/fieldnotes-mcp.mjs` -> `scripts/run-mcp.mjs`).
  */
 export function buildPluginInstallGuide(params: {
   serverOrigin: string;
@@ -118,18 +164,38 @@ export function buildPluginInstallGuide(params: {
   nodeExecPath?: string;
   ppStructureUrl?: string | null;
   includeTokenPlaceholder?: boolean;
+  platform?: NodeJS.Platform;
+  homeDir?: string;
 }): PluginInstallGuide {
+  const platform = params.platform ?? process.platform;
+  const isWin32 = platform === 'win32';
+  const pathMod = isWin32 ? path.win32 : path;
+
   const cleanOrigin = params.serverOrigin.replace(/\/+$/, '');
   const localLoopbackUrl = cleanOrigin.replace(
     /^https:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i,
     'http://$1$2',
   );
-  const repoRoot = path.resolve(params.repoRoot);
+  const repoRoot = pathMod.isAbsolute(params.repoRoot)
+    ? pathMod.normalize(params.repoRoot)
+    : pathMod.resolve(params.repoRoot);
   const mcpEndpointUrl = `${cleanOrigin}/api/mcp`;
-  const skillSourcePath = path.join(repoRoot, 'plugins', 'fieldnotes-skill', 'SKILL.md');
-  const mcpCliPath = path.join(repoRoot, 'server', 'mcp', 'fieldnotesMcpCli.ts');
-  const tsxCliPath = path.join(repoRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-  const nodeExec = params.nodeExecPath?.trim() || 'node';
+
+  const allowDiskProbe = platform === process.platform;
+  const { skillDir, skillFile: skillSourcePath } =
+    resolveCanonicalSkillDirAndFile(repoRoot, pathMod, allowDiskProbe);
+
+  const compiledMcpPath = pathMod.join(repoRoot, 'dist-cli', 'fieldnotes-mcp.mjs');
+  const runMcpPath = pathMod.join(repoRoot, 'scripts', 'run-mcp.mjs');
+  const useCompiledCli = allowDiskProbe && fsSync.existsSync(compiledMcpPath);
+  const mcpCliPath = useCompiledCli ? compiledMcpPath : runMcpPath;
+
+  const rawNode = params.nodeExecPath?.trim() || 'node';
+  const nodeExec =
+    !isWin32 && process.versions.electron && rawNode === process.execPath
+      ? 'node'
+      : rawNode;
+
   const ppDefault = 'http://127.0.0.1:8080';
   const ppConfigured = params.ppStructureUrl?.trim() || null;
 
@@ -143,12 +209,23 @@ export function buildPluginInstallGuide(params: {
 
   const stdioCommand = {
     command: nodeExec,
-    args: [tsxCliPath, mcpCliPath],
+    args: [mcpCliPath],
     env: baseEnv,
   };
 
+  const formatUserPath = (winRel: string, posixRel: string): string => {
+    if (!isWin32) {
+      return `~/${posixRel}`;
+    }
+    const cleanHome = params.homeDir?.trim();
+    if (cleanHome) {
+      return path.win32.join(path.win32.normalize(cleanHome), winRel);
+    }
+    return `%USERPROFILE%\\${winRel}`;
+  };
+
   const codexToml = [
-    '# ~/.codex/config.toml',
+    `# ${formatUserPath('.codex\\config.toml', '.codex/config.toml')}`,
     '[mcp_servers.fieldnotes]',
     `command = "${escapeTomlString(stdioCommand.command)}"`,
     `args = [${stdioCommand.args.map((a) => `"${escapeTomlString(a)}"`).join(', ')}]`,
@@ -159,7 +236,7 @@ export function buildPluginInstallGuide(params: {
     ),
   ].join('\n');
 
-  const antigravityJson = JSON.stringify(
+  const standardMcpJson = JSON.stringify(
     {
       mcpServers: {
         fieldnotes: {
@@ -199,11 +276,17 @@ export function buildPluginInstallGuide(params: {
           http_fallback_url: mcpEndpointUrl,
         },
       },
-      skills: [path.join(repoRoot, 'plugins', 'fieldnotes-skill')],
+      skills: [skillDir],
     },
     null,
     2,
   );
+
+  const githubRepoUrl = 'https://github.com/archiejc/Fieldnotes-Agents';
+  const npxMcpCommand =
+    'npx -y -p github:archiejc/Fieldnotes-Agents fieldnotes-mcp';
+  const npxPublishedCommand = 'npx -y fieldnotes mcp';
+  const pasteUrlAgentPrompt = `Install FieldNotes MCP (${npxMcpCommand}) and load ${githubRepoUrl}/blob/main/skills/fieldnotes/SKILL.md so you can curate my research files, induce ontologies, and update the FieldNotes Knowledge Graph.`;
 
   const hosts: HostPluginConfigSpec[] = [
     {
@@ -211,14 +294,17 @@ export function buildPluginInstallGuide(params: {
       name: 'OpenAI Codex CLI',
       shortName: 'Codex',
       tagline: 'Zero-API-key: reuses your Codex / ChatGPT session via stdio MCP + SKILL.md',
-      configPath: '~/.codex/config.toml',
-      skillInstallPath: '~/.codex/skills/fieldnotes/SKILL.md',
+      configPath: formatUserPath('.codex\\config.toml', '.codex/config.toml'),
+      skillInstallPath: formatUserPath(
+        '.codex\\skills\\fieldnotes\\SKILL.md',
+        '.codex/skills/fieldnotes/SKILL.md',
+      ),
       configFormat: 'toml',
       configSnippet: codexToml,
       quickCommand: 'npm run plugin:install -- --host=codex',
       notes: [
         'Codex reads your field files, runs reasoning with its own session, and writes slices/ontology/graph directly to FieldNotes via MCP.',
-        `Open ${cleanOrigin} in your IDE browser or Chrome to inspect 01 Curate, 02 Ontology, and 03 Graph live.`,
+        `Open ${cleanOrigin} in your IDE browser or FieldNotes Desktop to inspect 01 Curate, 02 Ontology, and 03 Graph live.`,
       ],
     },
     {
@@ -226,14 +312,20 @@ export function buildPluginInstallGuide(params: {
       name: 'Google Antigravity (agy)',
       shortName: 'Antigravity',
       tagline: 'Official unmodified Antigravity IDE / ACP MCP server + local skill bundle',
-      configPath: '~/.gemini/antigravity/mcp_config.json',
-      skillInstallPath: '~/.gemini/antigravity/skills/fieldnotes/SKILL.md',
+      configPath: formatUserPath(
+        '.gemini\\antigravity\\mcp_config.json',
+        '.gemini/antigravity/mcp_config.json',
+      ),
+      skillInstallPath: formatUserPath(
+        '.gemini\\antigravity\\skills\\fieldnotes\\SKILL.md',
+        '.gemini/antigravity/skills/fieldnotes/SKILL.md',
+      ),
       configFormat: 'json',
-      configSnippet: antigravityJson,
+      configSnippet: standardMcpJson,
       quickCommand: 'npm run plugin:install -- --host=antigravity',
       notes: [
         'No OAuth token extraction or API key needed — Antigravity calls FieldNotes MCP tools directly.',
-        `Open ${cleanOrigin} inside Antigravity’s built-in browser panel to follow live updates.`,
+        `Open ${cleanOrigin} inside Antigravity’s built-in browser panel or FieldNotes Desktop to follow live updates.`,
       ],
     },
     {
@@ -242,7 +334,9 @@ export function buildPluginInstallGuide(params: {
       shortName: 'Claude Code',
       tagline: 'Project or global .mcp.json + .claude/skills/fieldnotes/SKILL.md',
       configPath: '.mcp.json',
-      skillInstallPath: '.claude/skills/fieldnotes/SKILL.md',
+      skillInstallPath: isWin32
+        ? '.claude\\skills\\fieldnotes\\SKILL.md'
+        : '.claude/skills/fieldnotes/SKILL.md',
       configFormat: 'json',
       configSnippet: claudeCodeJson,
       quickCommand: 'npm run plugin:install -- --host=claude_code',
@@ -252,18 +346,60 @@ export function buildPluginInstallGuide(params: {
       ],
     },
     {
+      id: 'cindy',
+      name: 'Cindy',
+      shortName: 'Cindy',
+      tagline: 'Drop-in FieldNotes MCP + SKILL.md integration for Cindy workspaces',
+      configPath: formatUserPath('.cindy\\mcp.json', '.cindy/mcp.json'),
+      skillInstallPath: formatUserPath(
+        '.cindy\\skills\\fieldnotes\\SKILL.md',
+        '.cindy/skills/fieldnotes/SKILL.md',
+      ),
+      configFormat: 'json',
+      configSnippet: standardMcpJson,
+      quickCommand: 'npm run plugin:install -- --host=cindy',
+      notes: [
+        'Paste the FieldNotes GitHub URL into Cindy or run one-click deploy to load `skills/fieldnotes/SKILL.md` and `fieldnotes-mcp`.',
+        `Automatically shares the OS data directory with FieldNotes Desktop (${cleanOrigin}).`,
+      ],
+    },
+    {
+      id: 'cursor',
+      name: 'Cursor',
+      shortName: 'Cursor',
+      tagline: 'Standard ~/.cursor/mcp.json stdio server + local research SKILL.md',
+      configPath: formatUserPath('.cursor\\mcp.json', '.cursor/mcp.json'),
+      skillInstallPath: formatUserPath(
+        '.cursor\\skills\\fieldnotes\\SKILL.md',
+        '.cursor/skills/fieldnotes/SKILL.md',
+      ),
+      configFormat: 'json',
+      configSnippet: standardMcpJson,
+      quickCommand: 'npm run plugin:install -- --host=cursor',
+      notes: [
+        'Restart Cursor MCP settings after clicking deploy to expose all 11 FieldNotes workflow tools to Composer/Agent.',
+        `Automatically syncs live to FieldNotes Desktop (${cleanOrigin}).`,
+      ],
+    },
+    {
       id: 'deepseek_harness',
       name: 'DeepSeek Harness',
       shortName: 'DeepSeek',
       tagline: 'Stdio MCP server + Streamable HTTP JSON-RPC fallback + Skill directory',
-      configPath: '~/.deepseek/mcp_servers.json',
-      skillInstallPath: '~/.deepseek/skills/fieldnotes/SKILL.md',
+      configPath: formatUserPath(
+        '.deepseek\\mcp_servers.json',
+        '.deepseek/mcp_servers.json',
+      ),
+      skillInstallPath: formatUserPath(
+        '.deepseek\\skills\\fieldnotes\\SKILL.md',
+        '.deepseek/skills/fieldnotes/SKILL.md',
+      ),
       configFormat: 'json',
       configSnippet: deepseekHarnessJson,
       quickCommand: 'npm run plugin:install -- --host=deepseek_harness',
       notes: [
-        'Supports both stdio JSON-RPC 2.0 and direct HTTP POST to /api/mcp (127.0.0.1 loopback).',
-        'Pair with a local PP-Structure service (http://127.0.0.1:8080) for offline PDF/table/image layout slicing.',
+        'Works with both stdio MCP harnesses and HTTP JSON-RPC clients.',
+        `Compatible with \`${npxMcpCommand}\` without requiring any runtime TypeScript compilation.`,
       ],
     },
   ];
@@ -276,6 +412,10 @@ export function buildPluginInstallGuide(params: {
     mcpCliPath,
     ppStructureDefaultUrl: ppDefault,
     ppStructureConfiguredUrl: ppConfigured,
+    githubRepoUrl,
+    npxMcpCommand,
+    npxPublishedCommand,
+    pasteUrlAgentPrompt,
     stdioCommand,
     hosts,
   };

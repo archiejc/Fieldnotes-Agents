@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { StageId, StudioState } from '../../src/domain/apiTypes';
+import { resolvePackageAssetPath } from '../runtimePaths';
 
 export const POSITIVE_ATTRIBUTION_KINDS = [
   'clean_win',
@@ -79,12 +79,8 @@ export const MAX_CUE_CHARS = 220;
 export const MAX_LESSON_CHARS = 360;
 export const MAX_EVIDENCE_CHARS = 360;
 
-const DEFAULT_EXPERIENCES_DIR = path.resolve(
-  fileURLToPath(new URL('../../.agents/experiences', import.meta.url)),
-);
-const DEFAULT_RULES_DIR = path.resolve(
-  fileURLToPath(new URL('../../.agents/rules', import.meta.url)),
-);
+const DEFAULT_EXPERIENCES_DIR = resolvePackageAssetPath('.agents', 'experiences');
+const DEFAULT_RULES_DIR = resolvePackageAssetPath('.agents', 'rules');
 export const EXPERIENCE_INDEX_CHAR_CAP = 2_000;
 export const CODEX_ALWAYS_ON_CHAR_CAP = 8_000;
 export const CODEX_REPO_TARGET_CHAR_CAP = 6_800;

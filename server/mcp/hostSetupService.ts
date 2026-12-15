@@ -2,6 +2,11 @@ import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import {
+  applyEnrichedPathToEnv,
+  resolveCliBinaryPath,
+  resolveCliSpawnTarget,
+} from '../providers/cliExecutableResolver';
 import type { ManageableModelRouter } from '../providers/modelRouter';
 import {
   buildPluginInstallGuide,
@@ -19,6 +24,8 @@ export const SUPPORTED_PLUGIN_HOSTS: ReadonlyArray<SupportedPluginHostId> = [
   'codex',
   'antigravity',
   'claude_code',
+  'cindy',
+  'cursor',
   'deepseek_harness',
 ];
 
@@ -94,13 +101,21 @@ function defaultExecFileRunner(
   args: string[],
   options: { timeoutMs: number; env: NodeJS.ProcessEnv; stdinText?: string },
 ): Promise<ExecResult> {
+  const spawnTarget = resolveCliSpawnTarget(bin, args, { env: options.env });
+  const command = spawnTarget ? spawnTarget.command : bin;
+  const finalArgs = spawnTarget ? spawnTarget.args : args;
+  const mergedEnv = spawnTarget?.extraEnv
+    ? { ...options.env, ...spawnTarget.extraEnv }
+    : options.env;
+
   return new Promise((resolve) => {
     const child = execFile(
-      bin,
-      args,
+      command,
+      finalArgs,
       {
         timeout: options.timeoutMs,
-        env: options.env,
+        env: mergedEnv,
+        shell: false,
         maxBuffer: 1024 * 1024,
       },
       (err, stdout, stderr) => {
@@ -174,8 +189,11 @@ function resolveConfinedPath(
   const normalizedHome = path.resolve(homeDir);
   const normalizedRepo = path.resolve(repoRoot);
 
-  if (targetSpecPath.startsWith('~/')) {
-    const resolved = path.resolve(normalizedHome, targetSpecPath.slice(2));
+  if (targetSpecPath.startsWith('~/') || /^%USERPROFILE%[\\/]/i.test(targetSpecPath)) {
+    const rel = targetSpecPath.startsWith('~/')
+      ? targetSpecPath.slice(2)
+      : targetSpecPath.slice('%USERPROFILE%/'.length).replace(/\\/g, path.sep);
+    const resolved = path.resolve(normalizedHome, rel);
     if (
       resolved !== normalizedHome &&
       !resolved.startsWith(normalizedHome + path.sep)
@@ -185,7 +203,8 @@ function resolveConfinedPath(
     return resolved;
   }
 
-  const resolved = path.resolve(normalizedRepo, targetSpecPath);
+  const normalizedRel = targetSpecPath.replace(/\\/g, path.sep);
+  const resolved = path.resolve(normalizedRepo, normalizedRel);
   if (
     resolved !== normalizedRepo &&
     !resolved.startsWith(normalizedRepo + path.sep)
@@ -303,15 +322,25 @@ export function createHostSetupService(
   );
 
   function buildChildEnv(): NodeJS.ProcessEnv {
-    const basePath = envSource.PATH || process.env.PATH || '';
-    const childEnv: NodeJS.ProcessEnv = {
-      ...(process.env as NodeJS.ProcessEnv),
-      ...(envSource as NodeJS.ProcessEnv),
+    const rawBasePath =
+      envSource.PATH !== undefined ? envSource.PATH : process.env.PATH;
+    const baseMerged: Record<string, string | undefined> = {
+      ...(process.env as Record<string, string | undefined>),
+      ...(envSource as Record<string, string | undefined>),
       HOME: homeDir,
-      PATH: `${localCliBinDir}${path.delimiter}${basePath}`,
       TMPDIR: scratchDir,
       NO_COLOR: '1',
+      PATH:
+        rawBasePath === ''
+          ? localCliBinDir
+          : rawBasePath
+            ? `${localCliBinDir}${path.delimiter}${rawBasePath}`
+            : localCliBinDir,
     };
+    const childEnv =
+      rawBasePath === ''
+        ? (baseMerged as NodeJS.ProcessEnv)
+        : applyEnrichedPathToEnv(baseMerged);
     delete childEnv.NODE_OPTIONS;
     return childEnv;
   }
@@ -319,26 +348,39 @@ export function createHostSetupService(
   async function resolveBinaryPath(
     hostId: SupportedPluginHostId,
   ): Promise<string> {
+    const childEnv = buildChildEnv();
+    const resolveWithFallback = (spec: string): string =>
+      resolveCliBinaryPath(spec, { env: childEnv }) ?? spec;
+
     if (hostId === 'codex') {
       const custom = envSource.FIELDNOTES_CODEX_PATH?.trim();
-      if (custom) return custom;
-      const localBin = path.join(localCliBinDir, 'codex');
-      if (await fileExistsNonEmpty(localBin)) return localBin;
-      return 'codex';
+      if (custom) return resolveWithFallback(custom);
+      const localBin = resolveCliBinaryPath(
+        path.join(localCliBinDir, 'codex'),
+        { env: childEnv },
+      );
+      if (localBin) return localBin;
+      return resolveWithFallback('codex');
     }
     if (hostId === 'antigravity') {
       const custom = envSource.FIELDNOTES_AGY_PATH?.trim();
-      if (custom) return custom;
-      const localBin = path.join(localCliBinDir, 'agy');
-      if (await fileExistsNonEmpty(localBin)) return localBin;
-      return 'agy';
+      if (custom) return resolveWithFallback(custom);
+      const localBin = resolveCliBinaryPath(
+        path.join(localCliBinDir, 'agy'),
+        { env: childEnv },
+      );
+      if (localBin) return localBin;
+      return resolveWithFallback('agy');
     }
     if (hostId === 'claude_code') {
       const custom = envSource.FIELDNOTES_CLAUDE_PATH?.trim();
-      if (custom) return custom;
-      const localBin = path.join(localCliBinDir, 'claude');
-      if (await fileExistsNonEmpty(localBin)) return localBin;
-      return 'claude';
+      if (custom) return resolveWithFallback(custom);
+      const localBin = resolveCliBinaryPath(
+        path.join(localCliBinDir, 'claude'),
+        { env: childEnv },
+      );
+      if (localBin) return localBin;
+      return resolveWithFallback('claude');
     }
     return '';
   }
@@ -408,7 +450,15 @@ export function createHostSetupService(
       throw new Error(`Unsupported host "${hostId}".`);
     }
 
-    const skillContent = await fs.readFile(guide.skillSourcePath, 'utf8');
+    let skillContent: string;
+    try {
+      skillContent = await fs.readFile(guide.skillSourcePath, 'utf8');
+    } catch {
+      skillContent = await fs.readFile(
+        path.join(repoRoot, 'plugins', 'fieldnotes-skill', 'SKILL.md'),
+        'utf8',
+      );
+    }
     const skillDest = resolveConfinedPath(
       spec.skillInstallPath,
       homeDir,
@@ -969,6 +1019,42 @@ export function createHostSetupService(
       };
     }
 
+    if (spec.id === 'cindy' || spec.id === 'cursor') {
+      const isCindy = spec.id === 'cindy';
+      const displayName = isCindy ? 'Cindy' : 'Cursor';
+      const ready = pluginConfigured;
+      return {
+        id: spec.id,
+        name: displayName,
+        shortName: displayName,
+        accountProviderName: isCindy ? 'Cindy Agent' : 'Cursor Agent',
+        tagline: isCindy
+          ? '一键配置 Cindy MCP 与研究技能包，共享本地数据目录，零命令行接入。'
+          : '一键配置 Cursor 工作区 MCP 与研究技能包，即刻在 Agent 面板联动研究。',
+        pluginConfigured,
+        cliInstalled: true,
+        loggedIn: pluginConfigured,
+        boundInRouter: false,
+        ready,
+        statusLabel: ready ? '已就绪 · MCP + Skill 已部署' : '点击一键部署',
+        detailMessage: ready
+          ? `${displayName} 配置文件与 SKILL.md 已写入，${displayName} 会话可直接调用全部 11 项 FieldNotes 研究工具。`
+          : `支持一键写入 ${spec.configPath} 与研究 SKILL.md，无需安装独立命令行客户端。`,
+        supportsAutoCliInstall: false,
+        supportsBrowserLogin: false,
+        supportsApiKeyLogin: false,
+        apiKeyLabel: `${displayName} API Key`,
+        apiKeyPlaceholder: 'sk-...',
+        apiKeyPortalUrl: null,
+        defaultModel: 'host-agent-session',
+        fallbackInstallCommand: `npx -y -p github:archiejc/Fieldnotes-Agents fieldnotes-mcp`,
+        fallbackLoginCommand: `npm run plugin:install -- --host=${spec.id}`,
+        configPath: spec.configPath,
+        skillInstallPath: spec.skillInstallPath,
+        loginSession: null,
+      };
+    }
+
     // deepseek_harness
     const dsProvider = providers.find(
       (p) =>
@@ -1053,11 +1139,20 @@ export function createHostSetupService(
 
       let child: ChildProcess;
       try {
-        child = spawnFn(bin, chosenArgs, {
-          env: {
-            ...childEnv,
-            BROWSER: 'true',
-          },
+        const spawnTarget =
+          spawnFn === spawn
+            ? resolveCliSpawnTarget(bin, chosenArgs, { env: childEnv })
+            : null;
+        const command = spawnTarget ? spawnTarget.command : bin;
+        const finalArgs = spawnTarget ? spawnTarget.args : chosenArgs;
+        const mergedEnv = {
+          ...childEnv,
+          ...(spawnTarget?.extraEnv ?? {}),
+          BROWSER: 'true',
+        };
+        child = spawnFn(command, finalArgs, {
+          env: mergedEnv,
+          shell: false,
           stdio: ['pipe', 'pipe', 'pipe'],
         });
       } catch (err) {
@@ -1267,6 +1362,16 @@ export function createHostSetupService(
       await fs.mkdir(scratchDir, { recursive: true, mode: 0o700 }).catch(() => undefined);
       const spec = await deployPluginFiles(hostId, serverOrigin);
       const childEnv = buildChildEnv();
+
+      if (hostId === 'cindy' || hostId === 'cursor') {
+        const state = await buildHostState(spec);
+        return {
+          ok: true,
+          fallbackRequired: false,
+          message: `${state.shortName} MCP 与研究技能包已自动配置完成，可直接开始使用。`,
+          host: state,
+        };
+      }
 
       // 1. Submit verification/authorization code to an active waiting CLI process
       if (req.mode === 'code') {

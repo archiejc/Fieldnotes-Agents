@@ -1,7 +1,14 @@
 node_modules/
 build/
 dist/
+dist-cli/
+release/
 coverage/
+*.dmg
+*.exe
+*.tgz
+*.AppImage
+*.blockmap
 .DS_Store
 *.log
 .env*
@@ -16,4 +23,5 @@ test-results/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+
 

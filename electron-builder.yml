@@ -1,0 +1,72 @@
+appId: app.fieldnotes.desktop
+productName: FieldNotes
+copyright: Copyright © 2026 FieldNotes Contributors
+asar: true
+npmRebuild: false
+
+directories:
+  output: release
+
+files:
+  - electron/**/*
+  - dist/**/*
+  - dist-cli/**/*
+  - .agents/rules/**/*
+  - .agents/skills/**/*
+  - .agents/experiences/**/*
+  - server/skills/**/SKILL.md
+  - skills/fieldnotes/**/*
+  - plugins/fieldnotes-skill/**/*
+  - .claude/skills/fieldnotes/**/*
+  - scripts/run-mcp.mjs
+  - scripts/prepare-build.mjs
+  - LICENSE
+  - package.json
+  - "!node_modules/vite/**"
+  - "!node_modules/@vitejs/**"
+  - "!node_modules/@tailwindcss/**"
+  - "!node_modules/@fontsource/**"
+  - "!node_modules/esbuild/**"
+  - "!node_modules/@esbuild/**"
+  - "!node_modules/rollup/**"
+  - "!node_modules/@rollup/**"
+  - "!node_modules/@playwright/**"
+  - "!node_modules/playwright/**"
+  - "!node_modules/playwright-core/**"
+  - "!node_modules/typescript/**"
+  - "!node_modules/tsx/**"
+  - "!release/**"
+  - "!tests/**"
+  - "!services/**"
+
+asarUnpack:
+  - node_modules/@electric-sql/**
+  - dist/**
+  - dist-cli/**
+  - .agents/**
+  - server/skills/**/SKILL.md
+  - skills/**
+  - plugins/**
+  - .claude/**
+
+mac:
+  category: public.app-category.productivity
+  target:
+    - target: dmg
+      arch:
+        - universal
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+
+linux:
+  target:
+    - dir

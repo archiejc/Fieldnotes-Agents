@@ -3,6 +3,11 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createApp, formatSafePrimitive, type AppInstance } from './app';
 import {
+  isStrictLoopbackHost,
+  removeInstanceRecordIfOwned,
+  writeInstanceRecord,
+} from './instanceRegistry';
+import {
   resolveServerListenOptions,
   validateEarlyDatabaseUrl,
 } from './listenOptions';
@@ -70,6 +75,24 @@ async function main(): Promise<void> {
   const appReadyPromise = createApp({ httpServer }).then(
     (instance) => {
       readyApp = instance;
+      if (isStrictLoopbackHost(host) || host === '0.0.0.0') {
+        try {
+          writeInstanceRecord(instance.paths.baseDataDir, {
+            app: 'fieldnotes',
+            instanceId: instance.instanceId,
+            pid: process.pid,
+            host: '127.0.0.1',
+            port: boundPort,
+            origin: `http://127.0.0.1:${boundPort}`,
+            dataDirHash: instance.dataDirHash,
+            role: 'server',
+            frontendEnabled: instance.frontendEnabled,
+            startedAt: new Date().toISOString(),
+          });
+        } catch {
+          // Ignore best-effort instance registry write error
+        }
+      }
       return instance;
     },
     (err: unknown) => {
@@ -85,6 +108,10 @@ async function main(): Promise<void> {
 
     const instance =
       readyApp ?? (await appReadyPromise.catch(() => null));
+
+    if (instance) {
+      removeInstanceRecordIfOwned(instance.paths.baseDataDir, instance.instanceId);
+    }
 
     try {
       const serverClosed = new Promise<void>((resolve) => {

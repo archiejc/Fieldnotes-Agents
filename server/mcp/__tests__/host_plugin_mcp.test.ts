@@ -62,8 +62,8 @@ function parseToolResult(rpcBody: Record<string, unknown>): {
   };
 }
 
-describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, DeepSeek Harness)', () => {
-  it('1. builds accurate MCP + SKILL.md configs for all 4 hosts & local PP-Structure default', () => {
+describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, Cindy, Cursor, DeepSeek Harness)', () => {
+  it('1. builds accurate MCP + SKILL.md configs for all 6 hosts & local PP-Structure default', () => {
     const guide = buildPluginInstallGuide({
       serverOrigin: 'http://127.0.0.1:3000/',
       repoRoot: REPO_ROOT,
@@ -74,7 +74,7 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
     assert.equal(guide.ppStructureDefaultUrl, 'http://127.0.0.1:8080');
     assert.deepEqual(
       guide.hosts.map((h) => h.id),
-      ['codex', 'antigravity', 'claude_code', 'deepseek_harness'],
+      ['codex', 'antigravity', 'claude_code', 'cindy', 'cursor', 'deepseek_harness'],
     );
 
     const codex = guide.hosts.find((h) => h.id === 'codex')!;
@@ -91,6 +91,14 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
       mcpServers: { fieldnotes: { type: string } };
     };
     assert.equal(claudeParsed.mcpServers.fieldnotes.type, 'stdio');
+
+    const cindy = guide.hosts.find((h) => h.id === 'cindy')!;
+    assert.equal(cindy.configFormat, 'json');
+    assert.doesNotThrow(() => JSON.parse(cindy.configSnippet));
+
+    const cursor = guide.hosts.find((h) => h.id === 'cursor')!;
+    assert.equal(cursor.configFormat, 'json');
+    assert.doesNotThrow(() => JSON.parse(cursor.configSnippet));
 
     const deepseek = guide.hosts.find((h) => h.id === 'deepseek_harness')!;
     const dsParsed = JSON.parse(deepseek.configSnippet) as {
@@ -122,7 +130,7 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
       const guideRes = await fetch(`${origin}/api/mcp/install-guide`);
       assert.equal(guideRes.status, 200);
       const guide = (await guideRes.json()) as { hosts: Array<{ id: string }> };
-      assert.equal(guide.hosts.length, 4);
+      assert.equal(guide.hosts.length, 6);
 
       const skillRes = await fetch(`${origin}/api/mcp/skill`);
       assert.equal(skillRes.status, 200);
@@ -509,6 +517,8 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
     assert.match(html, /data-testid="plugin-host-tab-codex"/);
     assert.match(html, /data-testid="plugin-host-tab-antigravity"/);
     assert.match(html, /data-testid="plugin-host-tab-claude_code"/);
+    assert.match(html, /data-testid="plugin-host-tab-cindy"/);
+    assert.match(html, /data-testid="plugin-host-tab-cursor"/);
     assert.match(html, /data-testid="plugin-host-tab-deepseek_harness"/);
     assert.match(html, /本机文档版面解析服务/);
     assert.doesNotMatch(html, /127\.0\.0\.1:8080/);

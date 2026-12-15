@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { Router, type Request, type Response } from 'express';
 import type { AppDatabase } from '../db/client';
 import type { WorkspaceEventBus } from '../events/workspaceBus';
@@ -13,11 +13,20 @@ import {
 } from '../mcp/hostSetupService';
 import type { ManageableModelRouter } from '../providers/modelRouter';
 import { resolveDefaultRuntimeDataDir } from '../listenOptions';
+import {
+  resolvePackageAssetPath,
+  resolvePackageRoot,
+} from '../runtimePaths';
 
-const REPO_ROOT = path.resolve(
-  fileURLToPath(new URL('../..', import.meta.url)),
-);
-const SKILL_MD_PATH = path.join(REPO_ROOT, 'plugins', 'fieldnotes-skill', 'SKILL.md');
+const REPO_ROOT = resolvePackageRoot(import.meta.url, process.env);
+
+function resolveSkillMarkdownFile(): string {
+  const canonical = resolvePackageAssetPath('skills', 'fieldnotes', 'SKILL.md');
+  if (fsSync.existsSync(canonical)) {
+    return canonical;
+  }
+  return resolvePackageAssetPath('plugins', 'fieldnotes-skill', 'SKILL.md');
+}
 
 export interface CreateMcpRouterDeps {
   db: AppDatabase;
@@ -229,8 +238,8 @@ export function createMcpRouter(deps: CreateMcpRouterDeps): Router {
       envSource.FIELDNOTES_PUBLIC_URL?.trim() || resolveRequestOrigin(req);
     const guide = buildPluginInstallGuide({
       serverOrigin,
-      repoRoot: REPO_ROOT,
-      nodeExecPath: process.execPath,
+      repoRoot: resolvePackageRoot(import.meta.url, envSource),
+      nodeExecPath: process.versions.electron ? 'node' : process.execPath,
       ppStructureUrl: envSource.FIELDNOTES_PP_STRUCTURE_URL?.trim() || null,
       includeTokenPlaceholder: Boolean(envSource.FIELDNOTES_MCP_TOKEN?.trim()),
     });
@@ -243,7 +252,7 @@ export function createMcpRouter(deps: CreateMcpRouterDeps): Router {
    */
   router.get('/mcp/skill', async (_req: Request, res: Response) => {
     try {
-      const content = await fs.readFile(SKILL_MD_PATH, 'utf8');
+      const content = await fs.readFile(resolveSkillMarkdownFile(), 'utf8');
       res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
       res.send(content);
     } catch {
@@ -378,7 +387,7 @@ export function createMcpRouter(deps: CreateMcpRouterDeps): Router {
     if (method === 'resources/read') {
       const uri = typeof rpc.params?.uri === 'string' ? rpc.params.uri : '';
       if (uri === 'fieldnotes://skill/SKILL.md') {
-        const text = await fs.readFile(SKILL_MD_PATH, 'utf8').catch(() => '# FieldNotes Skill');
+        const text = await fs.readFile(resolveSkillMarkdownFile(), 'utf8').catch(() => '# FieldNotes Skill');
         res.json({
           jsonrpc: '2.0',
           id,

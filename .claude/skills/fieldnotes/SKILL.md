@@ -18,11 +18,13 @@ triggers:
 
 # FieldNotes MCP + Skill Protocol
 
-You are operating **FieldNotes** as a local MCP plugin from **Codex CLI**,
-**Google Antigravity (`agy`)**, **Claude Code**, or **DeepSeek Harness**.
+You are operating **FieldNotes** as a local MCP plugin from **Claude Code**,
+**OpenAI Codex CLI**, **Cindy**, **Cursor**, **Google Antigravity (`agy`)**,
+or **DeepSeek Harness**.
 
 - **Reasoning lives in YOU (the host agent).** No LLM API key needs to be configured inside FieldNotes.
 - **Persistence & Visual Projection live in FieldNotes.** Every write tool commits to the local PGlite/PostgreSQL workspace and immediately pushes a live SSE refresh to the open browser viewer (`01 Curate` / `02 Ontology` / `03 Graph`).
+- **One-Line Stdio MCP Attach:** If FieldNotes MCP is not yet mounted in your host config, start or attach via `npx -y -p github:archiejc/Fieldnotes-Agents fieldnotes-mcp` (or `npx -y fieldnotes mcp`). When FieldNotes Desktop is already running on the same OS user data directory, MCP automatically connects to the active desktop viewer instead of opening a second database handle.
 - **Local Document Parsing (Optional):** If the user has a local **PP-Structure** service running (default `http://127.0.0.1:8080`, no cloud model required), parse scanned PDFs/images locally first and store the extracted paragraphs, `markdownTable`, `latex`, and `bbox` coordinates via `fieldnotes_add_source_and_slices`.
 
 ## 3-Stage Research Workflow (Curate-First)
@@ -52,4 +54,4 @@ Always call `fieldnotes_list_projects` or `fieldnotes_get_workspace` first to in
 ## Live Browser Viewer Sync
 
 - After completing a stage, call **`fieldnotes_navigate_viewer`** (`sources` | `ontology` | `studio`, optional `selectedGraphItemId`, `highlightedSliceId`, `graphFilter`: `all` | `observed` | `hypothesis`).
-- Always include the returned `viewerUrl` (e.g., `http://127.0.0.1:3000/?project=...&stage=studio`) in your final reply so the researcher can open or view it directly in their IDE built-in browser or Chrome.
+- Always include the returned `viewerUrl` (e.g., `http://127.0.0.1:3000/?project=...&stage=studio`) in your final reply so the researcher can open or view it directly in their IDE built-in browser, Chrome, or FieldNotes Desktop.

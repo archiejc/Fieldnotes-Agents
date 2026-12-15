@@ -1,11 +1,10 @@
 import crypto from 'node:crypto';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { asc, eq, inArray } from 'drizzle-orm';
 import type { AgentActionChip, EntityColorKey } from '../../../src/domain/data';
 import type { AppDatabase } from '../../db/client';
 import * as schema from '../../db/schema';
 import { hydrateWorkspaceState, ProjectNotFoundError } from '../../db/workspaceHydrator';
+import { resolveSkillMarkdownPath } from '../../runtimePaths';
 import {
   loadSkillMarkdown,
   ModelNotConfiguredError,
@@ -28,8 +27,7 @@ import {
   type OntologyArchitectOutput,
 } from './schema';
 
-const SKILL_DIR = path.dirname(fileURLToPath(import.meta.url));
-export const SKILL_MD_PATH = path.join(SKILL_DIR, 'SKILL.md');
+export const SKILL_MD_PATH = resolveSkillMarkdownPath('ontology-architect', import.meta.url);
 
 let skillRunSeq = 0;
 
