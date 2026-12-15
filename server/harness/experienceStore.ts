@@ -164,11 +164,45 @@ const ROMAN_NUMERAL_ONE_PREFIX_RE =
 const ORAL_TRANSCRIPT_MARKER_RE =
   /(?:\b(?:interviewee|respondent|resident|villager)\s+(?:said|stated|replied|explained|recalled|told)\b|\boral\s+transcript\s*:|(?:受访者|访谈对象|居民(?:反映)?)(?:原话|说|表示|提到)\s*[:：，,]?|(?:他|她)说\s*[:：，,]|访谈(?:原话|实录|逐字稿)\s*[:：]|^\s*(?:Speaker|Interviewee|Participant|Q|A|受访者|访谈员)\s*\d*\s*[:：])/im;
 
+const UPPERCASE_US_PRONOUN_GOVERNOR_PREFIX_RE =
+  /(?:^|[^A-Za-z0-9_-])(?:TELL|TOLD|GIVE|GAVE|LEFT|LEAVE|LET|LED|HELP|HELPED|SHOW|SHOWED|ASK|ASKED|SEND|SENT|BRING|BROUGHT|KEEP|KEPT|MADE|MAKE|ALLOW|ALLOWED|WARN|WARNED|FORCED|FORCE|WITH|WITHOUT|FOR|FROM|TO|NEAR|AROUND|BEFORE|AFTER|BETWEEN|AMONG)\s+$/;
+
+function isAllCapsProseContext(sample: string): boolean {
+  const asciiLetters = sample.match(/[A-Za-z]/g);
+  if (!asciiLetters || asciiLetters.length < 6) return false;
+  const upperLetters = sample.match(/[A-Z]/g) ?? [];
+  return upperLetters.length / asciiLetters.length >= 0.7;
+}
+
 function hasFirstPersonPronoun(text: string): boolean {
   if (/[我咱]/.test(text)) return true;
-  if (/\b(?:me|my|mine|myself|we|us|our|ours|ourselves)\b/i.test(text)) return true;
-  if (/\bi['\u2019](?:m|ve|d|ll)\b/i.test(text)) return true;
-  for (const match of text.matchAll(/\bI\b/g)) {
+  if (
+    /(?<![A-Za-z0-9_-])(?:me|my|mine|myself|we|our|ours|ourselves)(?![A-Za-z0-9_-])/i.test(
+      text,
+    )
+  ) {
+    return true;
+  }
+  if (/(?<![A-Za-z0-9_-])(?:us|Us|uS)(?![A-Za-z0-9_-])/.test(text)) {
+    return true;
+  }
+  const wholeTextAllCaps = isAllCapsProseContext(text);
+  for (const match of text.matchAll(/(?<![A-Za-z0-9_-])US(?![A-Za-z0-9_-])/g)) {
+    if (wholeTextAllCaps) return true;
+    const idx = match.index ?? 0;
+    const lineStart = idx === 0 ? 0 : text.lastIndexOf('\n', idx - 1) + 1;
+    const nextNewline = text.indexOf('\n', idx);
+    const localLine = text.slice(lineStart, nextNewline === -1 ? text.length : nextNewline);
+    if (isAllCapsProseContext(localLine)) return true;
+    const prefix = text.slice(Math.max(0, idx - 64), idx);
+    if (UPPERCASE_US_PRONOUN_GOVERNOR_PREFIX_RE.test(prefix)) {
+      return true;
+    }
+  }
+  if (/(?<![A-Za-z0-9_-])i['\u2019](?:m|ve|d|ll)(?![A-Za-z0-9_-])/i.test(text)) {
+    return true;
+  }
+  for (const match of text.matchAll(/(?<![A-Za-z0-9_-])I(?![A-Za-z0-9_-])/g)) {
     const idx = match.index ?? 0;
     const prefix = text.slice(Math.max(0, idx - 24), idx);
     if (!ROMAN_NUMERAL_ONE_PREFIX_RE.test(prefix)) {
@@ -507,7 +541,12 @@ function assertPathContainedWithinRoot(rootDir: string, candidatePath: string): 
   }
 }
 
-function checkSharedSafetyRules(text: string, fieldLabel: string, errors: string[]): void {
+function checkSharedSafetyRules(
+  text: string,
+  fieldLabel: string,
+  errors: string[],
+  options?: { skipFirstPerson?: boolean },
+): void {
   if (SECRET_LEAK_RE.test(text)) {
     errors.push(`Experience ${fieldLabel} rejected: credential or API key pattern detected.`);
   }
@@ -532,7 +571,10 @@ function checkSharedSafetyRules(text: string, fieldLabel: string, errors: string
     );
   }
   const skipFirstPersonForIdOnly =
-    fieldLabel === 'id' || fieldLabel === 'domainSlug' || fieldLabel === 'relatedSkills';
+    options?.skipFirstPerson === true ||
+    fieldLabel === 'id' ||
+    fieldLabel === 'domainSlug' ||
+    fieldLabel === 'relatedSkills';
   if ((!skipFirstPersonForIdOnly && hasFirstPersonPronoun(text)) || ORAL_TRANSCRIPT_MARKER_RE.test(text)) {
     errors.push(
       `Experience ${fieldLabel} rejected: first-person pronouns or raw oral interview transcript text are prohibited.`,
@@ -763,8 +805,8 @@ export function validateExperienceEntry(
   };
 }
 
-function parseExperienceMarkdownFile(
-  filePath: string,
+function parseExperienceMarkdownContent(
+  rawInput: string,
   expectedSlug: string,
 ): {
   domainSlug: string;
@@ -775,7 +817,7 @@ function parseExperienceMarkdownFile(
   entries: DomainExperienceEntry[];
   unknownFields: string[];
 } {
-  const raw = normalizeEol(fs.readFileSync(filePath, 'utf8'));
+  const raw = normalizeEol(rawInput);
   let headerDomainSlug: string | null = null;
   let title = expectedSlug;
   const relatedSkills: string[] = [];
@@ -890,30 +932,40 @@ function parseExperienceMarkdownFile(
   };
 }
 
-function parseIndexMarkdown(indexPath: string): {
+function parseExperienceMarkdownFile(
+  filePath: string,
+  expectedSlug: string,
+): ReturnType<typeof parseExperienceMarkdownContent> {
+  return parseExperienceMarkdownContent(fs.readFileSync(filePath, 'utf8'), expectedSlug);
+}
+
+interface ParsedExperienceIndexRow extends ExperienceIndexRecord {
+  rawTitle: string;
+  rawCues: string;
+  rawSkills: string;
+  rawCardChars: string;
+  hasCardChars: boolean;
+  unknownSegments: string[];
+}
+
+function parseIndexMarkdownContent(rawInput: string): {
   recordedFingerprint: string | null;
   recordedAlwaysOnChars: number | null;
   alwaysOnIndexChars: number;
   rawContent: string;
-  domains: ExperienceIndexRecord[];
+  nonRowLines: string[];
+  domains: ParsedExperienceIndexRow[];
 } {
-  if (!fs.existsSync(indexPath)) {
-    return {
-      recordedFingerprint: null,
-      recordedAlwaysOnChars: null,
-      alwaysOnIndexChars: 0,
-      rawContent: '',
-      domains: [],
-    };
-  }
-  const raw = normalizeEol(fs.readFileSync(indexPath, 'utf8'));
+  const raw = normalizeEol(rawInput);
   let recordedFingerprint: string | null = null;
   let recordedAlwaysOnChars: number | null = null;
   let body = raw;
+  const nonRowLines: string[] = [];
 
   const fmMatch = /^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)([\s\S]*)$/.exec(raw);
   if (fmMatch) {
     body = fmMatch[2] ?? '';
+    nonRowLines.push('---', ...fmMatch[1]!.split('\n'), '---');
     for (const line of fmMatch[1]!.split('\n')) {
       const fpMatch = /^storeFingerprint\s*:\s*(.+)$/.exec(line.trim());
       if (fpMatch) {
@@ -929,32 +981,60 @@ function parseIndexMarkdown(indexPath: string): {
     }
   }
 
-  const domains: ExperienceIndexRecord[] = [];
+  const domains: ParsedExperienceIndexRow[] = [];
   for (const line of body.split('\n')) {
     const rowMatch = /^-\s*\*\*([^\s*]+)\*\*\s*\|\s*(.+)$/.exec(line.trim());
-    if (!rowMatch) continue;
+    if (!rowMatch) {
+      nonRowLines.push(line);
+      continue;
+    }
     const domainSlug = rowMatch[1]!.trim();
     const parts = rowMatch[2]!.split('|').map((p) => p.trim());
     let title = domainSlug;
     let cues: string[] = [];
     let relatedSkills: string[] = [];
     let cardChars = 0;
+    let rawTitle = '';
+    let rawCues = '';
+    let rawSkills = '';
+    let rawCardChars = '';
+    let hasCardChars = false;
+    const unknownSegments: string[] = [];
+    const seenKeys = new Set<string>();
 
     for (const part of parts) {
       const sepIdx = part.indexOf(':');
-      if (sepIdx < 0) continue;
+      if (sepIdx < 0) {
+        unknownSegments.push(part);
+        continue;
+      }
       const k = part.slice(0, sepIdx).trim().toLowerCase();
       const v = part.slice(sepIdx + 1).trim();
-      if (k === 'title') title = v;
-      else if (k === 'cues') cues = splitCues(v);
-      else if (k === 'skills') {
-        relatedSkills = v
-          .split(/[,，]+/)
-          .map((s) => s.trim())
-          .filter(Boolean);
-      } else if (k === 'cardchars') {
-        const parsed = Number.parseInt(v, 10);
-        if (Number.isFinite(parsed) && parsed >= 0) cardChars = parsed;
+      if (
+        (k === 'title' || k === 'cues' || k === 'skills' || k === 'cardchars') &&
+        !seenKeys.has(k)
+      ) {
+        seenKeys.add(k);
+        if (k === 'title') {
+          rawTitle = v;
+          title = v;
+        } else if (k === 'cues') {
+          rawCues = v;
+          cues = splitCues(v);
+        } else if (k === 'skills') {
+          rawSkills = v;
+          relatedSkills = v
+            .split(/[,，]+/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+        } else if (k === 'cardchars') {
+          rawCardChars = v;
+          hasCardChars = true;
+          const parsed = Number.parseInt(v, 10);
+          if (Number.isFinite(parsed) && parsed >= 0) cardChars = parsed;
+        }
+      } else {
+        unknownSegments.push(part);
       }
     }
 
@@ -964,6 +1044,12 @@ function parseIndexMarkdown(indexPath: string): {
       cues,
       relatedSkills,
       cardChars,
+      rawTitle,
+      rawCues,
+      rawSkills,
+      rawCardChars,
+      hasCardChars,
+      unknownSegments,
     });
   }
 
@@ -972,8 +1058,84 @@ function parseIndexMarkdown(indexPath: string): {
     recordedAlwaysOnChars,
     alwaysOnIndexChars: raw.length,
     rawContent: raw,
+    nonRowLines,
     domains,
   };
+}
+
+function parseIndexMarkdown(indexPath: string): ReturnType<typeof parseIndexMarkdownContent> {
+  if (!fs.existsSync(indexPath)) {
+    return {
+      recordedFingerprint: null,
+      recordedAlwaysOnChars: null,
+      alwaysOnIndexChars: 0,
+      rawContent: '',
+      nonRowLines: [],
+      domains: [],
+    };
+  }
+  return parseIndexMarkdownContent(fs.readFileSync(indexPath, 'utf8'));
+}
+
+function validateIndexMarkdownContent(
+  indexRaw: string,
+  parsedIndex: ReturnType<typeof parseIndexMarkdownContent>,
+  errors: string[],
+): void {
+  checkSharedSafetyRules(indexRaw, 'INDEX.md', errors, { skipFirstPerson: true });
+  if (parsedIndex.nonRowLines.length > 0) {
+    checkSharedSafetyRules(parsedIndex.nonRowLines.join('\n'), 'INDEX.md', errors);
+  }
+
+  const seenSlugs = new Set<string>();
+  for (const row of parsedIndex.domains) {
+    if (seenSlugs.has(row.domainSlug)) {
+      errors.push(`INDEX.md contains duplicate row for domainSlug "${row.domainSlug}".`);
+    }
+    seenSlugs.add(row.domainSlug);
+
+    checkSharedSafetyRules(row.domainSlug, 'domainSlug', errors);
+    const slugCheck = validateDomainSlugStrict(row.domainSlug);
+    if (!slugCheck.ok && slugCheck.error) {
+      errors.push(`INDEX.md row slug invalid: ${slugCheck.error}`);
+    }
+
+    checkSharedSafetyRules(row.rawSkills, 'relatedSkills', errors);
+    if (
+      row.rawSkills.length > 0 &&
+      (row.relatedSkills.length === 0 ||
+        row.rawSkills.split(/[,，]/).some((token) => !token.trim()))
+    ) {
+      errors.push(
+        `INDEX.md row "${row.domainSlug}" contains malformed skills segment "${row.rawSkills}".`,
+      );
+    }
+    for (const skill of row.relatedSkills) {
+      if (!SAFE_SKILL_IDENTIFIER_RE.test(skill) || skill.length > MAX_SKILL_IDENTIFIER_CHARS) {
+        errors.push(`INDEX.md row "${row.domainSlug}" contains invalid skill "${skill}".`);
+      }
+      checkSharedSafetyRules(skill, 'relatedSkills', errors);
+    }
+
+    checkSharedSafetyRules(row.rawTitle, 'INDEX.md', errors);
+    checkSharedSafetyRules(row.rawCues, 'INDEX.md', errors);
+
+    if (!row.hasCardChars || !/^\d+$/.test(row.rawCardChars)) {
+      if (row.rawCardChars) {
+        checkSharedSafetyRules(row.rawCardChars, 'INDEX.md', errors);
+      }
+      errors.push(
+        `INDEX.md row "${row.domainSlug}" has invalid cardChars "${row.rawCardChars}".`,
+      );
+    }
+
+    for (const seg of row.unknownSegments) {
+      checkSharedSafetyRules(seg, 'INDEX.md', errors);
+      errors.push(
+        `INDEX.md row "${row.domainSlug}" contains unsupported segment "${seg}".`,
+      );
+    }
+  }
 }
 
 function listRelativeEntriesSorted(resolvedDir: string): Array<{
@@ -1220,7 +1382,7 @@ export function validateExperienceStore(
       errors.push('INDEX.md cannot be a symlink.');
     }
     const indexRaw = parsedIndex.rawContent;
-    checkSharedSafetyRules(indexRaw, 'INDEX.md', errors);
+    validateIndexMarkdownContent(indexRaw, parsedIndex, errors);
 
     if (indexRaw.length > EXPERIENCE_INDEX_CHAR_CAP) {
       errors.push(
@@ -1250,10 +1412,6 @@ export function validateExperienceStore(
     const indexedBySlug = new Map(parsedIndex.domains.map((d) => [d.domainSlug, d]));
 
     for (const row of parsedIndex.domains) {
-      const slugCheck = validateDomainSlugStrict(row.domainSlug);
-      if (!slugCheck.ok && slugCheck.error) {
-        errors.push(`INDEX.md row slug invalid: ${slugCheck.error}`);
-      }
       if (!diskSlugs.has(row.domainSlug)) {
         errors.push(`INDEX.md references missing domain card "${row.domainSlug}/EXPERIENCE.md".`);
       } else {
@@ -1262,11 +1420,6 @@ export function validateExperienceStore(
           errors.push(
             `INDEX.md cardChars mismatch for "${row.domainSlug}": recorded=${row.cardChars}, actual=${computed.cardChars}.`,
           );
-        }
-      }
-      for (const skill of row.relatedSkills) {
-        if (!SAFE_SKILL_IDENTIFIER_RE.test(skill) || skill.length > MAX_SKILL_IDENTIFIER_CHARS) {
-          errors.push(`INDEX.md row "${row.domainSlug}" contains invalid skill "${skill}".`);
         }
       }
     }
@@ -1561,6 +1714,7 @@ interface CanonicalExperienceStoreSnapshot {
   rows: string[];
   fingerprint: string;
   finalIndexMarkdown: string;
+  cardContentBySlug: ReadonlyMap<string, string>;
   targetCardMarkdown?: string;
   resolvedTargetTitle?: string;
 }
@@ -1606,10 +1760,14 @@ export function buildCanonicalExperienceStoreSnapshot(params: {
         : null;
       const existingNonSlugTitle =
         existing?.title && existing.title !== slug ? existing.title : '';
+      const prevIndexedTitle = prevTitleBySlug.get(slug);
+      const prevNonSlugTitle =
+        prevIndexedTitle && prevIndexedTitle !== slug ? prevIndexedTitle : '';
       const resolvedTitle =
         existingNonSlugTitle ||
-        prevTitleBySlug.get(slug) ||
+        prevNonSlugTitle ||
         pending.explicitDomainTitle?.trim() ||
+        pending.entry.domainTitle?.trim() ||
         slug;
 
       let relatedSkills = Array.from(
@@ -1728,9 +1886,101 @@ export function buildCanonicalExperienceStoreSnapshot(params: {
     rows,
     fingerprint,
     finalIndexMarkdown,
+    cardContentBySlug,
     ...(targetCardMarkdown !== undefined ? { targetCardMarkdown } : {}),
     ...(resolvedTargetTitle !== undefined ? { resolvedTargetTitle } : {}),
   };
+}
+
+function validateCanonicalSnapshotIntegrity(params: {
+  indexRaw: string;
+  cardContentBySlug: ReadonlyMap<string, string>;
+  expectedFingerprint: string;
+}): string[] {
+  const errors: string[] = [];
+  const indexRaw = normalizeEol(params.indexRaw);
+  const parsedIndex = parseIndexMarkdownContent(indexRaw);
+  validateIndexMarkdownContent(indexRaw, parsedIndex, errors);
+
+  if (indexRaw.length > EXPERIENCE_INDEX_CHAR_CAP) {
+    errors.push(
+      `Experience INDEX.md exceeds cap: ${indexRaw.length} > ${EXPERIENCE_INDEX_CHAR_CAP} chars.`,
+    );
+  }
+
+  if (!parsedIndex.recordedFingerprint) {
+    errors.push('INDEX.md frontmatter is missing "storeFingerprint".');
+  } else if (!/^[0-9a-f]{64}$/i.test(parsedIndex.recordedFingerprint)) {
+    errors.push(`INDEX.md storeFingerprint format invalid: "${parsedIndex.recordedFingerprint}".`);
+  } else if (parsedIndex.recordedFingerprint !== params.expectedFingerprint) {
+    errors.push(
+      `INDEX.md storeFingerprint mismatch: recorded=${parsedIndex.recordedFingerprint}, live=${params.expectedFingerprint}.`,
+    );
+  }
+
+  if (parsedIndex.recordedAlwaysOnChars === null) {
+    errors.push('INDEX.md frontmatter is missing integer "alwaysOnChars".');
+  } else if (parsedIndex.recordedAlwaysOnChars !== indexRaw.length) {
+    errors.push(
+      `INDEX.md alwaysOnChars mismatch: recorded=${parsedIndex.recordedAlwaysOnChars}, actual=${indexRaw.length}.`,
+    );
+  }
+
+  const snapshotSlugs = new Set(params.cardContentBySlug.keys());
+  const indexedBySlug = new Map(parsedIndex.domains.map((d) => [d.domainSlug, d]));
+
+  for (const row of parsedIndex.domains) {
+    const rawCard = params.cardContentBySlug.get(row.domainSlug);
+    if (rawCard === undefined) {
+      errors.push(`INDEX.md references missing domain card "${row.domainSlug}/EXPERIENCE.md".`);
+    } else if (row.cardChars !== rawCard.length) {
+      errors.push(
+        `INDEX.md cardChars mismatch for "${row.domainSlug}": recorded=${row.cardChars}, actual=${rawCard.length}.`,
+      );
+    }
+  }
+
+  for (const slug of snapshotSlugs) {
+    if (!indexedBySlug.has(slug)) {
+      errors.push(
+        `On-disk experience card "${slug}/EXPERIENCE.md" is missing from INDEX.md whitelist.`,
+      );
+    }
+  }
+
+  for (const [slug, rawCardContent] of params.cardContentBySlug.entries()) {
+    const slugCheck = validateDomainSlugStrict(slug);
+    if (!slugCheck.ok && slugCheck.error) {
+      errors.push(`Invalid domain directory "${slug}": ${slugCheck.error}`);
+    }
+    const rawCard = normalizeEol(rawCardContent);
+    const parsedFile = parseExperienceMarkdownContent(rawCard, slug);
+    for (const unknownErr of parsedFile.unknownFields) {
+      errors.push(`[${slug}] ${unknownErr}`);
+    }
+    if (parsedFile.headerDomainSlug && parsedFile.headerDomainSlug !== slug) {
+      errors.push(
+        `Domain header "${parsedFile.headerDomainSlug}" inside "${slug}/EXPERIENCE.md" does not match directory slug "${slug}".`,
+      );
+    }
+    if (parsedFile.entries.length === 0) {
+      errors.push(`Domain "${slug}/EXPERIENCE.md" contains zero structured experience cards.`);
+      continue;
+    }
+    for (const entry of parsedFile.entries) {
+      const check = validateExperienceEntry({
+        ...entry,
+        domainTitle: parsedFile.title,
+      });
+      if (!check.ok) {
+        for (const err of check.errors) {
+          errors.push(`[${slug}/${entry.id}] ${err}`);
+        }
+      }
+    }
+  }
+
+  return errors;
 }
 
 export function syncExperienceIndex(experiencesDir = DEFAULT_EXPERIENCES_DIR): {
@@ -1740,13 +1990,24 @@ export function syncExperienceIndex(experiencesDir = DEFAULT_EXPERIENCES_DIR): {
 } {
   const resolvedDir = path.resolve(experiencesDir);
   assertCleanExperienceStorePaths(resolvedDir);
-  fs.mkdirSync(resolvedDir, { recursive: true });
   const indexPath = path.join(resolvedDir, 'INDEX.md');
   assertPathContainedWithinRoot(resolvedDir, indexPath);
 
   const snapshot = buildCanonicalExperienceStoreSnapshot({
     experiencesDir: resolvedDir,
   });
+  const snapshotErrors = validateCanonicalSnapshotIntegrity({
+    indexRaw: snapshot.finalIndexMarkdown,
+    cardContentBySlug: snapshot.cardContentBySlug,
+    expectedFingerprint: snapshot.fingerprint,
+  });
+  if (snapshotErrors.length > 0) {
+    throw new Error(
+      `Refusing syncExperienceIndex on invalid experience snapshot: ${snapshotErrors.join('; ')}`,
+    );
+  }
+
+  fs.mkdirSync(resolvedDir, { recursive: true });
   fs.writeFileSync(indexPath, snapshot.finalIndexMarkdown, 'utf8');
   clearExperienceSummaryCache(resolvedDir);
   getExperienceStoreSummary(resolvedDir);
@@ -1856,7 +2117,7 @@ export function ingestExperienceEntry(params: {
     experiencesDir: resolvedDir,
     pendingMutation: {
       domainSlug: cleanSlug,
-      explicitDomainTitle: params.domainTitle,
+      explicitDomainTitle: params.domainTitle ?? params.entry.domainTitle,
       entry: params.entry,
     },
   });
@@ -1874,6 +2135,18 @@ export function ingestExperienceEntry(params: {
     return {
       ok: false,
       errors: budgetEval.violations,
+    };
+  }
+
+  const snapshotErrors = validateCanonicalSnapshotIntegrity({
+    indexRaw: snapshot.finalIndexMarkdown,
+    cardContentBySlug: snapshot.cardContentBySlug,
+    expectedFingerprint: snapshot.fingerprint,
+  });
+  if (snapshotErrors.length > 0) {
+    return {
+      ok: false,
+      errors: snapshotErrors,
     };
   }
 

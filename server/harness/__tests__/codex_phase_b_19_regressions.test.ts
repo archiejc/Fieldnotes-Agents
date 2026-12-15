@@ -4121,4 +4121,237 @@ describe('Codex Phase-B 19 Finding Regressions (#1..#19)', () => {
       await app.close();
     }
   });
+
+  it('Round-6 (#9): ingests hyphenated us-grid slug and us-*/we-*/my-*/me-* relatedSkills cleanly without locking experienceStore while still rejecting first-person prose', async () => {
+    const repoRoot = createTempDir('r6-p1-us-grid-closed-loop-');
+    tempRoots.push(repoRoot);
+    const expDir = path.join(repoRoot, '.agents', 'experiences');
+    const rulesDir = path.join(repoRoot, '.agents', 'rules');
+    fs.cpSync(path.resolve('.agents', 'experiences'), expDir, { recursive: true });
+    writeFileRecursive(path.join(rulesDir, 'core.md'), '# Core\nStay factual.\n');
+
+    const seedBaseline = validateExperienceStore(expDir);
+    assert.equal(
+      seedBaseline.ok,
+      true,
+      `Seed store baseline failed: ${seedBaseline.errors.join('; ')}`,
+    );
+
+    const usGridIngest = ingestExperienceEntry({
+      experiencesDir: expDir,
+      rulesDir,
+      repoRoot,
+      domainSlug: 'us-grid',
+      domainTitle: 'US Grid Substation Telemetry',
+      entry: {
+        id: 'exp-us-grid-01',
+        domainSlug: 'us-grid',
+        cue: 'feeder voltage sag, transformer tap',
+        lesson:
+          'Cross-check substation tap logs against feeder telemetry before attributing sag to weather.',
+        evidence:
+          'Compared with baseline unverified weather assumptions, tap-log pairing improved fault attribution accuracy from 61.5% to 94.0%.',
+        attribution: 'clean_win',
+        relatedSkills: [
+          'grounded-synthesizer',
+          'us-grid-helper',
+          'we-check',
+          'my-tool',
+          'me-audit',
+        ],
+      },
+    });
+    assert.equal(
+      usGridIngest.ok,
+      true,
+      `Expected us-grid ingest to succeed: ${usGridIngest.errors.join('; ')}`,
+    );
+
+    const postUsGridValidation = validateExperienceStore(expDir);
+    assert.equal(
+      postUsGridValidation.ok,
+      true,
+      `Expected valid store after us-grid ingest: ${postUsGridValidation.errors.join('; ')}`,
+    );
+    assert.equal(postUsGridValidation.errors.length, 0);
+
+    const gateAfterUsGrid = await runHarnessBudgetGate({
+      repoRoot,
+      sidekickPromptCharsOverride: 1000,
+    });
+    assert.equal(
+      gateAfterUsGrid.ok,
+      true,
+      `Expected harness budget gate to pass after us-grid ingest: ${JSON.stringify(gateAfterUsGrid.findings)}`,
+    );
+    assert.equal(gateAfterUsGrid.findings.length, 0);
+
+    // Separate copy omitting domainTitle so title falls back to slug 'us-grid'
+    const fallbackRepoRoot = createTempDir('r6-p1-us-grid-fallback-title-');
+    tempRoots.push(fallbackRepoRoot);
+    const fallbackExpDir = path.join(fallbackRepoRoot, '.agents', 'experiences');
+    const fallbackRulesDir = path.join(fallbackRepoRoot, '.agents', 'rules');
+    fs.cpSync(path.resolve('.agents', 'experiences'), fallbackExpDir, { recursive: true });
+    writeFileRecursive(path.join(fallbackRulesDir, 'core.md'), '# Core\nStay factual.\n');
+
+    const fallbackIngest = ingestExperienceEntry({
+      experiencesDir: fallbackExpDir,
+      rulesDir: fallbackRulesDir,
+      repoRoot: fallbackRepoRoot,
+      domainSlug: 'us-grid',
+      entry: {
+        id: 'exp-us-grid-fallback-01',
+        domainSlug: 'us-grid',
+        cue: 'feeder voltage sag, transformer tap',
+        lesson:
+          'Cross-check substation tap logs against feeder telemetry before attributing sag to weather.',
+        evidence:
+          'Compared with baseline unverified weather assumptions, tap-log pairing improved fault attribution accuracy from 61.5% to 94.0%.',
+        attribution: 'clean_win',
+        relatedSkills: [
+          'grounded-synthesizer',
+          'us-grid-helper',
+          'we-check',
+          'my-tool',
+          'me-audit',
+        ],
+      },
+    });
+    assert.equal(
+      fallbackIngest.ok,
+      true,
+      `Expected fallback-title us-grid ingest to succeed: ${fallbackIngest.errors.join('; ')}`,
+    );
+    const fallbackStore = validateExperienceStore(fallbackExpDir);
+    assert.equal(
+      fallbackStore.ok,
+      true,
+      `Expected valid store with fallback title 'us-grid': ${fallbackStore.errors.join('; ')}`,
+    );
+    assert.equal(
+      fallbackStore.summary.domains.find((d) => d.domainSlug === 'us-grid')?.title,
+      'us-grid',
+    );
+
+    // Existing seed card retrieval remains unlocked
+    const seedRetrieval = retrieveDomainExperiencesForTurn({
+      experiencesDir: expDir,
+      prompt: 'Inspect street lighting relay cabinet',
+      skillName: 'grounded-synthesizer',
+      workspace: {
+        projectTitle: 'East Alley Study',
+        caseDossierTitle: 'Alley Lighting',
+        sources: [{ id: 'S1' }] as never,
+        slices: [{ id: 'SL1' }] as never,
+      },
+    });
+    assert.equal(seedRetrieval.storeValid, true);
+    assert.ok(seedRetrieval.entries.length >= 1);
+    assert.ok(seedRetrieval.matchedDomains.includes('urban-renewal-morphology'));
+
+    // Subsequent domain ingest succeeds cleanly
+    const anotherGridIngest = ingestExperienceEntry({
+      experiencesDir: expDir,
+      rulesDir,
+      repoRoot,
+      domainSlug: 'another-grid',
+      domainTitle: 'Another Grid Substation Diagnostics',
+      entry: {
+        id: 'exp-another-grid-01',
+        domainSlug: 'another-grid',
+        cue: 'substation breaker timing, busbar load',
+        lesson: 'Compare breaker trip timestamps against busbar telemetry before isolating faults.',
+        evidence:
+          'Compared with baseline isolated breaker logs, busbar timing alignment improved fault localization accuracy from 64.0% to 93.5%.',
+        attribution: 'clean_win',
+        relatedSkills: ['grounded-synthesizer', 'us-grid-helper'],
+      },
+    });
+    assert.equal(
+      anotherGridIngest.ok,
+      true,
+      `Expected another-grid ingest to succeed: ${anotherGridIngest.errors.join('; ')}`,
+    );
+    assert.equal(validateExperienceStore(expDir).ok, true);
+
+    // Removing us-grid entry leaves store valid and budget gate green
+    const removed = removeExperienceEntry({
+      experiencesDir: expDir,
+      domainSlug: 'us-grid',
+      entryId: 'exp-us-grid-01',
+    });
+    assert.equal(removed.removed, true);
+    assert.equal(validateExperienceStore(expDir).ok, true);
+
+    const gateAfterRemove = await runHarnessBudgetGate({
+      repoRoot,
+      sidekickPromptCharsOverride: 1000,
+    });
+    assert.equal(
+      gateAfterRemove.ok,
+      true,
+      `Expected harness budget gate to pass after removal: ${JSON.stringify(gateAfterRemove.findings)}`,
+    );
+    assert.equal(gateAfterRemove.findings.length, 0);
+
+    // Negative guardrails: real first-person prose across domainTitle / cue / lesson / evidence remains rejected
+    const baseCleanEntry = {
+      id: 'exp-pronoun-guard-01',
+      domainSlug: 'pronoun-guard-check',
+      cue: 'feeder voltage sag, transformer tap',
+      lesson: 'Verify substation tap logs against feeder telemetry before attributing sag.',
+      evidence:
+        'Compared with baseline unverified weather assumptions, tap-log pairing improved fault attribution accuracy from 61.5% to 94.0%.',
+      attribution: 'clean_win',
+      relatedSkills: ['grounded-synthesizer'],
+    };
+    const prohibitedFirstPersonSamples = [
+      'tell us about the substation',
+      'TELL US ABOUT THE RELAY',
+      'our team checked relays',
+      'we walked past the feeder',
+      'my street lamp flickered',
+    ];
+    for (const prose of prohibitedFirstPersonSamples) {
+      for (const [fieldName, domainTitleOverride, entryPatch] of [
+        ['domainTitle', prose, {}],
+        ['cue', 'Pronoun Guard Check', { cue: prose }],
+        ['lesson', 'Pronoun Guard Check', { lesson: prose }],
+        [
+          'evidence',
+          'Pronoun Guard Check',
+          {
+            evidence: `Compared with baseline logs, accuracy improved from 60.0% to 90.0%: ${prose}`,
+          },
+        ],
+      ] as Array<[string, string, Partial<typeof baseCleanEntry>]>) {
+        const rejected = ingestExperienceEntry({
+          experiencesDir: expDir,
+          rulesDir,
+          repoRoot,
+          domainSlug: 'pronoun-guard-check',
+          domainTitle: domainTitleOverride,
+          entry: {
+            ...baseCleanEntry,
+            domainTitle: domainTitleOverride,
+            ...entryPatch,
+          },
+        });
+        assert.equal(
+          rejected.ok,
+          false,
+          `Expected first-person rejection in ${fieldName} for "${prose}"`,
+        );
+        assert.ok(
+          rejected.errors.some((e) => /first-person pronouns/i.test(e)),
+          `Expected first-person pronoun error in ${fieldName} for "${prose}", got: ${rejected.errors.join('; ')}`,
+        );
+        assert.equal(
+          validateExperienceStore(expDir).ok,
+          true,
+          `Store must stay valid after rejecting ${fieldName}="${prose}"`,
+        );
+      }
+    }
+  });
 });
