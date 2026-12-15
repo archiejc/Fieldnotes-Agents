@@ -158,8 +158,25 @@ const UNVERIFIED_OR_PRIVATE_CONTENT_RE =
 const VERBATIM_QUOTE_RE =
   /(?:"[^"\n]{2,}"|\u201c[^\u201d\n]{2,}\u201d|\u300c[^\u300d\n]{2,}\u300d|\u300e[^\u300f\n]{2,}\u300f|\uff02[^\uff02\n]{2,}\uff02|(?:^|[^A-Za-z0-9])\u2018[^\u2019\n]{2,}\u2019(?=$|[^A-Za-z0-9])|(?:^|[^A-Za-z0-9])'[^'\n]{2,}'(?=$|[^A-Za-z0-9])|^\s*>)/m;
 
-const UNQUOTED_ORAL_TRANSCRIPT_RE =
-  /(?:\b(?:I|we)\s+(?:walk(?:ed|s|ing)?|live(?:d|s|ing)?|reside(?:d|s|ing)?|move(?:d|s|ing)?|grew\s+up|go|went|come|came|return(?:ed)?|pass(?:ed)?|feel|felt|fear(?:ed)?|worry|worried|hope(?:d)?|am|was|were|have\s+(?:lived|walked|seen|heard|been)|had\s+(?:lived|walked|seen|heard|been)|remember|recalled|saw|see|heard|hear|told|asked|worked|noticed|checked|said|used\s+to|every\s+(?:day|night|evening|morning))\b|\bI['\u2019](?:m|ve|d|ll)\b|\bwe['\u2019](?:re|ve|d|ll)\b|\b(?:(?:my|our)\s+(?:neighborhood|neighbourhood|apartment|house|street|family|building|block|village|supervisor|foreman|manager|neighbor|wife|husband|colleague)|when\s+I\s+(?:was|lived|moved|worked|arrived)|we\s+(?:were\s+standing|walked\s+over|heard\s+(?:it|the))|(?:interviewee|respondent|resident|villager)\s+(?:said|stated|replied|explained|recalled|told)|oral\s+transcript\s*:)\b|(?:^|[，,。；;！!？?、：:\s（(])(?<![自忘大小你敌])(?:我(?:们)?(?:\s*(?:每天|每晚|平时|平日|那年|那天|当时|以前|过去|一直|经常|总是|常常|昨晚|今晚|在|从|到|去|回|住|搬|走|路过|经过|回家|出门|下班|上班|觉得|感觉|感到|害怕|担心|恐惧|不敢|希望|看到|看见|听到|听见|遇到|碰到|发现|记得|认为|以为|说|想|看|听|是|曾|有|没|要|会|能))|我(?:们)?(?:的)?(?:家|院|楼|街|巷|村|小区|父母|爸妈|家人|邻居|孩子|老婆|丈夫|老人|日常|经历))|那年我|我搬到|我家住|我们(?:小区|村|厂|街区|这儿)|我记得|我(?:当时|那天|看到|听到|就跟他说|自己在现场)|(?:受访者|访谈对象|居民(?:反映)?)(?:原话|说|表示|提到)\s*[:：，,]?|(?:他|她)说\s*[:：，,]|访谈(?:原话|实录|逐字稿)\s*[:：]|^\s*(?:Speaker|Interviewee|Participant|Q|A|受访者|访谈员)\s*\d*\s*[:：]|\b\d{1,2}:\d{2}(?::\d{2})?\b[\s\S]{0,60}\b(?:said|told|buzz|flicker|outage|停电|闪烁|说)\b)/im;
+const ROMAN_NUMERAL_ONE_PREFIX_RE =
+  /\b(?:section|phase|part|annex|appendix|tier|type|class|stage|level|table|figure|chapter|volume)\s+$/i;
+
+const ORAL_TRANSCRIPT_MARKER_RE =
+  /(?:\b(?:interviewee|respondent|resident|villager)\s+(?:said|stated|replied|explained|recalled|told)\b|\boral\s+transcript\s*:|(?:受访者|访谈对象|居民(?:反映)?)(?:原话|说|表示|提到)\s*[:：，,]?|(?:他|她)说\s*[:：，,]|访谈(?:原话|实录|逐字稿)\s*[:：]|^\s*(?:Speaker|Interviewee|Participant|Q|A|受访者|访谈员)\s*\d*\s*[:：])/im;
+
+function hasFirstPersonPronoun(text: string): boolean {
+  if (/[我咱]/.test(text)) return true;
+  if (/\b(?:me|my|mine|myself|we|us|our|ours|ourselves)\b/i.test(text)) return true;
+  if (/\bi['\u2019](?:m|ve|d|ll)\b/i.test(text)) return true;
+  for (const match of text.matchAll(/\bI\b/g)) {
+    const idx = match.index ?? 0;
+    const prefix = text.slice(Math.max(0, idx - 24), idx);
+    if (!ROMAN_NUMERAL_ONE_PREFIX_RE.test(prefix)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 const SECRET_LEAK_RE =
   new RegExp(
@@ -186,7 +203,7 @@ const NEGATIVE_OR_NO_GAIN_EVIDENCE_RE =
   /\b(?:never\s+improv(?:ed|es|ing)|did\s+not\s+improv(?:e|ed)|didn['\u2019]?t\s+improv(?:e|ed)|does\s+not\s+improve|doesn['\u2019]?t\s+improve|no\s+improvement|zero\s+improvement|without\s+improv(?:ing|ement)|failed\s+to\s+improve|not\s+improved|caused\s+more\s+errors|more\s+errors|increased\s+errors|higher\s+error|worse\s+than|regressed|degraded|hurt\s+(?:the\s+|overall\s+)?(?:result|accuracy|performance|precision|recall|outcome|output|quality)|harmed|backfired|counterproductive)\b|未改善|没有改善|并未改善|未能改善|未提升|没有提升|并未提升|无改善|无提升|无增益|没有增益|错误更多|更多错误|增加了错误|退化|恶化|更差|变差|负向|受损/i;
 
 const EVIDENCE_CLAUSE_SPLIT_RE =
-  /[.,;!?，。；！？\n]+|\s+\b(?:and|while|whilst|whereas|vs\.?|versus)\b\s+|(?:并且|同时|而且)/i;
+  /(?:(?<!\d)\.(?!\d)|(?<=\d)\.(?=\s|$)|[,;!?，。；！？\n])+|\s+\b(?:and|while|whilst|whereas|vs\.?|versus)\b\s+|(?:并且|同时|而且)/i;
 
 const NEGATED_GAIN_OR_REDUCTION_RE =
   /\b(?:not|never|hardly|barely|scarcely|failed\s+to|fails\s+to|did\s+not|didn['\u2019]?t|does\s+not|doesn['\u2019]?t|was\s+not|wasn['\u2019]?t|were\s+not|weren['\u2019]?t|is\s+not|isn['\u2019]?t|are\s+not|aren['\u2019]?t|has\s+not|hasn['\u2019]?t|have\s+not|haven['\u2019]?t|had\s+not|hadn['\u2019]?t|cannot|can['\u2019]?t|could\s+not|couldn['\u2019]?t)\s+(?:(?:ever|significantly|materially|meaningfully|actually|effectively|at\s+all)\s+)*(?:improv(?:e|ed|es|ing)|reduc(?:e|ed|es|ing)|decreas(?:e|ed|es|ing)|lower(?:ed|s|ing)?|drop(?:ped|s|ping)?|eliminat(?:e|ed|es|ing)|prevent(?:ed|s|ing)?|avoid(?:ed|s|ing)?|resolv(?:e|ed|es|ing)|mitigat(?:e|ed|es|ing)|preserv(?:e|ed|es|ing)|retain(?:ed|s|ing)?|gain(?:ed|s|ing)?)\b|\bwithout\s+(?:(?:any|ever|significant|measurable)\s+)*(?:improv(?:ing|ement)|reduc(?:ing|tion)|decreas(?:ing|e)|lower(?:ing)?|eliminat(?:ing|ion)|prevent(?:ing|ion)|avoid(?:ing|ance)|resolv(?:ing|ution)|gain(?:s|ing)?)\b|(?:未(?:能|曾)?|并未|没有|没能|毫不|丝毫未|无法|不能)\s*(?:能\s*|有\s*|显著\s*|明显\s*|有效\s*)?(?:减少|降低|下降|消除|避免|防止|改善|提升|提高|改进|增强|缓解|解决|收敛)|无(?:明显|显著|实质)?(?:改善|提升|提高|减少|降低|下降|增益|改进)/i;
@@ -233,7 +250,7 @@ const DIRECT_POS_ON_NEG_PAIR_RE = new RegExp(
 const EN_FROM_TO_NUMERIC_RE =
   /\bfrom\s+(-?\d+(?:\.\d+)?)\s*%?\s+to\s+(-?\d+(?:\.\d+)?)\s*%?/gi;
 const ZH_FROM_TO_NUMERIC_RE =
-  /从\s*(-?\d+(?:\.\d+)?)\s*%?\s*(?:到|至|降至|升至|跌至|涨至|变为|变成|提高到|提升至|下降到|下降至|降低到|降低至|减少到|减少至|增加到|增加至)\s*(-?\d+(?:\.\d+)?)\s*%?/g;
+  /从\s*(-?\d+(?:\.\d+)?)\s*%?\s*(?:到|至|降至|降到|升至|升到|跌至|跌到|涨至|涨到|变为|变成|提高到|提高至|提升到|提升至|上升到|上升至|增长到|增长至|改善到|改善至|下降到|下降至|降低到|降低至|减少到|减少至|增加到|增加至)\s*(-?\d+(?:\.\d+)?)\s*%?/g;
 
 export function evaluateContrastiveEvidencePolarity(evidence: string): {
   ok: boolean;
@@ -514,9 +531,11 @@ function checkSharedSafetyRules(text: string, fieldLabel: string, errors: string
       `Experience ${fieldLabel} rejected: verbatim quotes or blockquote excerpts are prohibited.`,
     );
   }
-  if (UNQUOTED_ORAL_TRANSCRIPT_RE.test(text)) {
+  const skipFirstPersonForIdOnly =
+    fieldLabel === 'id' || fieldLabel === 'domainSlug' || fieldLabel === 'relatedSkills';
+  if ((!skipFirstPersonForIdOnly && hasFirstPersonPronoun(text)) || ORAL_TRANSCRIPT_MARKER_RE.test(text)) {
     errors.push(
-      `Experience ${fieldLabel} rejected: raw oral interview testimony or first-person transcript text is prohibited.`,
+      `Experience ${fieldLabel} rejected: first-person pronouns or raw oral interview transcript text are prohibited.`,
     );
   }
   if (BANNED_META_VOCAB_RE.test(text)) {
@@ -715,14 +734,28 @@ export function validateExperienceEntry(
     );
   }
 
-  const textFields = [entryId, entry.domainSlug ?? '', domainTitle, cue, lesson, evidence].join('\n');
+  const textFields = [
+    entryId,
+    typeof entry.domainSlug === 'string' ? entry.domainSlug : '',
+    domainTitle,
+    cue,
+    lesson,
+    evidence,
+  ].join('\n');
   if (/\bconfounded\b|\bno_entry\b|混杂归因|无干净对照/i.test(textFields)) {
     errors.push(
       'Experience content rejected: confounded or NO_ENTRY attribution markers must never enter EXPERIENCE.md.',
     );
   }
 
-  checkSharedSafetyRules(textFields, 'fields', errors);
+  if (entryId) {
+    checkSharedSafetyRules(entryId, 'id', errors);
+  }
+  if (typeof entry.domainSlug === 'string' && entry.domainSlug) {
+    checkSharedSafetyRules(entry.domainSlug, 'domainSlug', errors);
+  }
+  const bodyFields = [domainTitle, cue, lesson, evidence].join('\n');
+  checkSharedSafetyRules(bodyFields, 'fields', errors);
 
   return {
     ok: errors.length === 0,

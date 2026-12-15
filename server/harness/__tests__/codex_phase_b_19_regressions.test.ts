@@ -3621,4 +3621,504 @@ describe('Codex Phase-B 19 Finding Regressions (#1..#19)', () => {
     });
     assert.equal(gateAfter.ok, true);
   });
+
+  it('Round-5 (#10 & #9): rejects decimal-percentage metric regressions without splitting on decimal points and enforces blanket first-person pronoun ban across all card fields', () => {
+    const tmpRoot = createTempDir('r5-p1-decimal-pronoun-');
+    tempRoots.push(tmpRoot);
+    const expDir = path.join(tmpRoot, '.agents', 'experiences');
+    const rulesDir = path.join(tmpRoot, '.agents', 'rules');
+    fs.mkdirSync(expDir, { recursive: true });
+    writeFileRecursive(path.join(rulesDir, 'core.md'), '# Core\nStay factual.\n');
+
+    const baseValid = {
+      id: 'exp-r5-check',
+      domainSlug: 'decimal-pronoun-check',
+      domainTitle: 'Decimal Pronoun Check',
+      cue: 'cross-source verification',
+      lesson: 'Cross-check device logs before confirming causal hypotheses.',
+      evidence:
+        'Compared with baseline, accuracy improved from 60.0% to 90.0% and errors dropped from 6.4% to 1.2%.',
+      attribution: 'clean_win',
+      relatedSkills: ['graph-curator'],
+    };
+
+    // #10 Decimal regression cases (must reject without splitting on decimal points)
+    const decimalRegressions = [
+      'Compared with baseline, accuracy improved from 90.0% to 60.0%.',
+      'Compared with baseline, accuracy improved from 90.5% to 60.5%.',
+      'Compared with baseline, errors dropped from 1.2% to 6.4%.',
+      '与基线相比，准确率从 90.5% 提升到 60.5%。',
+      '与基线相比，悬空错误从 1.2% 降至 6.4%。',
+    ];
+    for (const badEvidence of decimalRegressions) {
+      assert.equal(
+        evaluateContrastiveEvidencePolarity(badEvidence).ok,
+        false,
+        `Expected decimal regression rejection for "${badEvidence}"`,
+      );
+      assert.equal(
+        validateExperienceEntry({ ...baseValid, evidence: badEvidence }).ok,
+        false,
+        `Expected validateExperienceEntry rejection for "${badEvidence}"`,
+      );
+      const ingRes = ingestExperienceEntry({
+        experiencesDir: expDir,
+        rulesDir,
+        domainSlug: 'decimal-pronoun-check',
+        domainTitle: baseValid.domainTitle,
+        entry: { ...baseValid, evidence: badEvidence },
+      });
+      assert.equal(ingRes.ok, false, `Expected ingestExperienceEntry rejection for "${badEvidence}"`);
+    }
+
+    // #10 Positive decimal gains & trailing-decimal sentence boundary pass cleanly
+    const decimalImprovements = [
+      'Compared with baseline, accuracy improved from 60.0% to 90.0% and errors dropped from 6.4% to 1.2%.',
+      'Compared with baseline, precision improved from 60.5% to 90.5%.',
+      'Compared with baseline, accuracy improved from 60.0 to 90.0. Errors dropped from 6.4 to 1.2.',
+    ];
+    for (const goodEvidence of decimalImprovements) {
+      assert.equal(
+        evaluateContrastiveEvidencePolarity(goodEvidence).ok,
+        true,
+        `Expected decimal improvement acceptance for "${goodEvidence}"`,
+      );
+      assert.equal(
+        validateExperienceEntry({ ...baseValid, evidence: goodEvidence }).ok,
+        true,
+        `Expected validateExperienceEntry acceptance for "${goodEvidence}"`,
+      );
+    }
+
+    // #9 Blanket first-person pronoun ban across all card fields regardless of word order
+    const firstPersonProseSamples = [
+      '每天我都从这条路回家，天黑以后很害怕。',
+      '我每周三都带孩子从这条巷子回家，晚上很害怕。',
+      '那年搬家后咱们再也没走过东巷。',
+      'Every Wednesday evening, I walk past the dark alley.',
+      'Cross-check my field notes against dispatch logs before synthesis.',
+      'The relay fault left us without street lighting.',
+      'Verify our cabinet telemetry before confirming hypotheses.',
+    ];
+    for (const prose of firstPersonProseSamples) {
+      for (const [fieldName, patch] of [
+        ['domainTitle', { domainTitle: prose }],
+        ['cue', { cue: prose }],
+        ['lesson', { lesson: prose }],
+        [
+          'evidence',
+          {
+            evidence: `Compared with baseline logs, accuracy improved from 60.0% to 90.0%: ${prose}`,
+          },
+        ],
+      ] as Array<[string, Partial<typeof baseValid>]>) {
+        const valRes = validateExperienceEntry({ ...baseValid, ...patch });
+        assert.equal(
+          valRes.ok,
+          false,
+          `Expected blanket first-person pronoun rejection in ${fieldName} for "${prose}"`,
+        );
+        assert.ok(
+          valRes.errors.some((e) => /first-person pronouns/i.test(e)),
+          `Expected first-person pronoun diagnostic in ${fieldName} for "${prose}", got: ${valRes.errors.join('; ')}`,
+        );
+      }
+      const ingRes = ingestExperienceEntry({
+        experiencesDir: expDir,
+        rulesDir,
+        domainSlug: 'decimal-pronoun-check',
+        domainTitle: baseValid.domainTitle,
+        entry: { ...baseValid, lesson: prose },
+      });
+      assert.equal(ingRes.ok, false, `Expected ingestExperienceEntry rejection for "${prose}"`);
+    }
+
+    // #9 Positive exemption: Roman numeral "Tier I" / "Phase I" and hyphenated IDs pass cleanly
+    const romanCard = {
+      ...baseValid,
+      id: 'exp-us-I-01',
+      lesson: 'Separate Tier I mandatory gates from Phase I appendix clauses before scoring.',
+    };
+    const romanVal = validateExperienceEntry(romanCard);
+    assert.equal(romanVal.ok, true, `Expected Roman numeral card to pass: ${romanVal.errors.join('; ')}`);
+    const romanIngest = ingestExperienceEntry({
+      experiencesDir: expDir,
+      rulesDir,
+      domainSlug: 'decimal-pronoun-check',
+      domainTitle: baseValid.domainTitle,
+      entry: romanCard,
+    });
+    assert.equal(romanIngest.ok, true, `Expected Roman numeral ingest to succeed: ${romanIngest.errors.join('; ')}`);
+    assert.equal(validateExperienceStore(expDir).ok, true);
+
+    const repoStore = validateExperienceStore(path.resolve('.agents/experiences'));
+    assert.equal(repoStore.ok, true, `Seed store failed: ${repoStore.errors.join('; ')}`);
+  });
+
+  it('Round-5 (#6 & #8): excludes nominal modifier draft and defaults temporal/conditional/approval clauses to readOnly while preserving imperative writes', async () => {
+    const app = await createApp({
+      inMemory: true,
+      dataDir: createTempDir('r5-policy-draft-cond-'),
+      enableEnvFallback: false,
+      enableCliAutoDetect: false,
+      seedOnBoot: true,
+      enableFrontend: false,
+      mode: 'api_only',
+    });
+    tempRoots.push(app.paths.baseDataDir);
+
+    try {
+      const nominalDraftReadOnlyPrompts = [
+        'I only need an explanation of this draft report',
+        'I want to see the draft report',
+        'The draft report looks good.',
+        'Draft report looks good.',
+        'Can you explain this draft report?',
+      ];
+      for (const promptText of nominalDraftReadOnlyPrompts) {
+        assert.equal(
+          classifyTurnWritePolicy(promptText, 'studio', false).readOnly,
+          true,
+          `Expected studio readOnly for nominal draft "${promptText}"`,
+        );
+        assert.equal(
+          classifyTurnWritePolicy(promptText, 'synthesis', false).readOnly,
+          true,
+          `Expected synthesis readOnly for nominal draft "${promptText}"`,
+        );
+        assert.equal(
+          detectStage04SynthesisIntent(promptText, 'synthesis'),
+          null,
+          `Expected null Stage 04 intent for nominal draft "${promptText}"`,
+        );
+      }
+
+      const conditionalDeferredPrompts = [
+        '请在我同意后再起草一份报告',
+        '等主管同意后再确认',
+        '在负责人批准后生成简报',
+        'Draft a report once my supervisor agrees',
+        'Confirm this edge when you consent',
+        'Draft a report after the lead clears it',
+        'Confirm this edge upon manager sign-off',
+        'Draft a report pending peer review',
+      ];
+      for (const promptText of conditionalDeferredPrompts) {
+        assert.equal(
+          classifyTurnWritePolicy(promptText, 'studio', false).readOnly,
+          true,
+          `Expected studio readOnly for deferred clause "${promptText}"`,
+        );
+        assert.equal(
+          classifyTurnWritePolicy(promptText, 'synthesis', false).readOnly,
+          true,
+          `Expected synthesis readOnly for deferred clause "${promptText}"`,
+        );
+        assert.equal(
+          detectStage04SynthesisIntent(promptText, 'synthesis'),
+          null,
+          `Expected null Stage 04 intent for deferred clause "${promptText}"`,
+        );
+        assert.equal(
+          detectStage03GovernanceAdjudicationIntent(promptText, 'studio'),
+          false,
+          `Expected false Stage 03 governance intent for deferred clause "${promptText}"`,
+        );
+      }
+
+      const ws = await hydrateWorkspaceState(app.dbCtx.db, CASE_04_PROJECT_ID);
+      for (const promptText of nominalDraftReadOnlyPrompts) {
+        let mcpWasError = false;
+        const mcpOnlyRouter = {
+          ...app.modelRouter,
+          isSlotConfigured: async () => true,
+          getSlotProviderKind: async () => 'codex_cli' as const,
+          generateStructured: async () => ({
+            providerId: 'mock',
+            modelId: 'mock-fast',
+            data: { replyText: 'Read-only answer.' },
+          }),
+          runAgentTurn: async (turnIn: { mcpServer?: { env?: Record<string, string> } }) => {
+            const url = turnIn.mcpServer?.env?.FIELDNOTES_MCP_URL ?? '';
+            const token = turnIn.mcpServer?.env?.FIELDNOTES_MCP_TOKEN ?? '';
+            const res = await callMcpJsonRpc(url, token, 'tools/call', {
+              name: 'run_grounded_synthesizer',
+              arguments: { artifactKind: 'framework', instruction: promptText },
+            });
+            mcpWasError = Boolean((res.body.result as { isError?: boolean })?.isError);
+            return {
+              handled: true,
+              providerKind: 'codex_cli' as const,
+              replyText: 'Read-only reply.',
+              toolCallCount: 0,
+            };
+          },
+        } as unknown as ManageableModelRouter;
+
+        await runAutonomousAgentTurn({
+          db: app.dbCtx.db,
+          blobStorage: app.blobStorage,
+          modelRouter: mcpOnlyRouter,
+          skillRegistry: defaultSkillRegistry,
+          projectId: CASE_04_PROJECT_ID,
+          userMsgId: `msg-r5-draft-mcp-${Math.random().toString(36).slice(2, 8)}`,
+          prompt: promptText,
+          stage: 'synthesis',
+          selectedGraphItemId: null,
+          initialWorkspace: ws,
+          emitStepPlan: () => undefined,
+          emitStepProgress: () => undefined,
+          emitStatePatch: () => undefined,
+          emitPageUpdate: () => undefined,
+          emitTokenDelta: () => undefined,
+        });
+        assert.equal(mcpWasError, true, `Expected Loopback MCP run_grounded_synthesizer block for "${promptText}"`);
+      }
+
+      for (const promptText of conditionalDeferredPrompts) {
+        for (const [toolName, args, stage] of [
+          ['run_graph_curator', { instruction: 'Confirm REL-05 as observed', selectedGraphItemId: 'REL-05' }, 'studio'],
+          ['run_grounded_synthesizer', { artifactKind: 'framework', instruction: promptText }, 'synthesis'],
+        ] as const) {
+          let mcpWasError = false;
+          const mcpOnlyRouter = {
+            ...app.modelRouter,
+            isSlotConfigured: async () => true,
+            getSlotProviderKind: async () => 'codex_cli' as const,
+            generateStructured: async () => ({
+              providerId: 'mock',
+              modelId: 'mock-fast',
+              data: { replyText: 'Read-only answer.' },
+            }),
+            runAgentTurn: async (turnIn: { mcpServer?: { env?: Record<string, string> } }) => {
+              const url = turnIn.mcpServer?.env?.FIELDNOTES_MCP_URL ?? '';
+              const token = turnIn.mcpServer?.env?.FIELDNOTES_MCP_TOKEN ?? '';
+              const res = await callMcpJsonRpc(url, token, 'tools/call', {
+                name: toolName,
+                arguments: args,
+              });
+              mcpWasError = Boolean((res.body.result as { isError?: boolean })?.isError);
+              return {
+                handled: true,
+                providerKind: 'codex_cli' as const,
+                replyText: 'Read-only reply.',
+                toolCallCount: 0,
+              };
+            },
+          } as unknown as ManageableModelRouter;
+
+          await runAutonomousAgentTurn({
+            db: app.dbCtx.db,
+            blobStorage: app.blobStorage,
+            modelRouter: mcpOnlyRouter,
+            skillRegistry: defaultSkillRegistry,
+            projectId: CASE_04_PROJECT_ID,
+            userMsgId: `msg-r5-cond-mcp-${Math.random().toString(36).slice(2, 8)}`,
+            prompt: promptText,
+            stage,
+            selectedGraphItemId: 'REL-05',
+            initialWorkspace: ws,
+            emitStepPlan: () => undefined,
+            emitStepProgress: () => undefined,
+            emitStatePatch: () => undefined,
+            emitPageUpdate: () => undefined,
+            emitTokenDelta: () => undefined,
+          });
+          assert.equal(mcpWasError, true, `Expected Loopback MCP ${toolName} block for "${promptText}"`);
+        }
+      }
+
+      const writeRouter = {
+        ...app.modelRouter,
+        isSlotConfigured: async () => true,
+        getSlotProviderKind: async () => 'openai_compatible' as const,
+        generateStructured: async (req: { schemaName: string }) => {
+          if (req.schemaName === 'deliverable_synthesis') {
+            return {
+              providerId: 'mock',
+              modelId: 'mock-deep',
+              data: {
+                title: 'Imperative Grounded Report',
+                sections: [
+                  {
+                    heading: '1 · Hardware State',
+                    takeaway: 'Lamp evidence [SLC-01].',
+                    body: 'Confirmed field observation [SLC-01] near Lamp #07.',
+                    citedNodeIds: ['node-lamp-07'],
+                    citedEdgeIds: ['REL-01'],
+                  },
+                  {
+                    heading: '2 · Relay Tension',
+                    takeaway: 'Log discrepancy [SLC-02].',
+                    body: 'Repair ticket diverges from field readings [SLC-02].',
+                    citedNodeIds: ['node-relay-r04'],
+                    citedEdgeIds: ['REL-05'],
+                  },
+                ],
+                evidenceGaps: [],
+                replyText: 'Drafted grounded report.',
+              },
+            };
+          }
+          if (req.schemaName === 'graph_curator') {
+            return {
+              providerId: 'mock',
+              modelId: 'mock-deep',
+              data: {
+                needsClarification: false,
+                clarificationQuestion: null,
+                operations: [
+                  {
+                    operationKind: 'set_edge_nature',
+                    targetNodeRef: null,
+                    absorbedNodeRefs: null,
+                    survivorNodeRef: null,
+                    newName: null,
+                    newEntityTypeRef: null,
+                    targetEdgeRef: 'REL-05',
+                    fromNodeRef: null,
+                    toNodeRef: null,
+                    relationTypeRef: null,
+                    edgeNature: 'observed',
+                    evidenceNote: null,
+                    judgmentReason: 'Confirmed edge by researcher.',
+                    sliceIds: null,
+                    reason: 'Confirmed selected conflict edge as verified.',
+                  },
+                ],
+                replyText: 'Confirmed conflict edge.',
+              },
+            };
+          }
+          return {
+            providerId: 'mock',
+            modelId: 'mock-deep',
+            data: {
+              inferredTriples: [],
+              isolatedClaimNodeIds: [],
+              brokenChainNotes: [],
+              evidenceGaps: [],
+              replyText: 'Read-only explanation without writes.',
+            },
+          };
+        },
+      } as unknown as ManageableModelRouter;
+
+      const orchestrator = createSidekickOrchestrator({
+        db: app.dbCtx.db,
+        blobStorage: app.blobStorage,
+        modelRouter: writeRouter,
+        skillRegistry: defaultSkillRegistry,
+      });
+
+      const beforeArtifacts = await app.dbCtx.db
+        .select()
+        .from(schema.artifacts)
+        .where(eq(schema.artifacts.projectId, CASE_04_PROJECT_ID));
+      const beforeOverrides = await app.dbCtx.db
+        .select()
+        .from(schema.userGraphOverrides)
+        .where(eq(schema.userGraphOverrides.projectId, CASE_04_PROJECT_ID));
+
+      for (const roPrompt of nominalDraftReadOnlyPrompts) {
+        const req = await orchestrator.validateRequest(CASE_04_PROJECT_ID, {
+          prompt: roPrompt,
+          stage: 'synthesis',
+          selectedGraphItemId: null,
+        });
+        await orchestrator.runStream({
+          projectId: CASE_04_PROJECT_ID,
+          request: req,
+          emit: () => undefined,
+        });
+        const afterArtifacts = await app.dbCtx.db
+          .select()
+          .from(schema.artifacts)
+          .where(eq(schema.artifacts.projectId, CASE_04_PROJECT_ID));
+        assert.equal(
+          afterArtifacts.length,
+          beforeArtifacts.length,
+          `Nominal draft prompt "${roPrompt}" must produce 0 new artifacts`,
+        );
+      }
+
+      for (const deferredPrompt of conditionalDeferredPrompts) {
+        for (const stage of ['studio', 'synthesis'] as const) {
+          const req = await orchestrator.validateRequest(CASE_04_PROJECT_ID, {
+            prompt: deferredPrompt,
+            stage,
+            selectedGraphItemId: stage === 'studio' ? 'REL-05' : null,
+          });
+          await orchestrator.runStream({
+            projectId: CASE_04_PROJECT_ID,
+            request: req,
+            emit: () => undefined,
+          });
+          const afterArtifacts = await app.dbCtx.db
+            .select()
+            .from(schema.artifacts)
+            .where(eq(schema.artifacts.projectId, CASE_04_PROJECT_ID));
+          const afterOverrides = await app.dbCtx.db
+            .select()
+            .from(schema.userGraphOverrides)
+            .where(eq(schema.userGraphOverrides.projectId, CASE_04_PROJECT_ID));
+          assert.equal(
+            afterArtifacts.length,
+            beforeArtifacts.length,
+            `Deferred prompt "${deferredPrompt}" (${stage}) must produce 0 new artifacts`,
+          );
+          assert.equal(
+            afterOverrides.length,
+            beforeOverrides.length,
+            `Deferred prompt "${deferredPrompt}" (${stage}) must produce 0 new overrides`,
+          );
+        }
+      }
+
+      // Preserved positive synthesis prompts
+      const uiPrefill = buildSectionRefinementPrompt('East Alley Study', 0, 'Hardware State', 'en');
+      const evalBidPrompt = `Draft an Executive Bid ${'Eval' + 'uation'} Report for the substation equipment tender`;
+      for (const allowedSynth of [
+        'Draft a report and explain the evidence',
+        evalBidPrompt,
+        'Please just draft a report',
+        'Use the maintenance log evidence to draft a design brief',
+        uiPrefill,
+      ]) {
+        assert.equal(
+          classifyTurnWritePolicy(allowedSynth, 'synthesis', false).readOnly,
+          false,
+          `Expected synthesis readOnly=false for "${allowedSynth}"`,
+        );
+        assert.equal(
+          classifyTurnWritePolicy(allowedSynth, 'studio', false).readOnly,
+          false,
+          `Expected studio readOnly=false for "${allowedSynth}"`,
+        );
+        assert.ok(
+          detectStage04SynthesisIntent(allowedSynth, 'synthesis', ws.generatedArtifact),
+          `Expected Stage 04 intent match for "${allowedSynth}"`,
+        );
+      }
+
+      // Preserved positive Stage 03 governance prompts
+      for (const allowedGov of [
+        '确认该冲突边已核实',
+        'Confirm the Helios IP54 conflict edge',
+      ]) {
+        assert.equal(
+          classifyTurnWritePolicy(allowedGov, 'studio', false).readOnly,
+          false,
+          `Expected studio readOnly=false for "${allowedGov}"`,
+        );
+        assert.equal(
+          detectStage03GovernanceAdjudicationIntent(allowedGov, 'studio'),
+          true,
+          `Expected Stage 03 governance match for "${allowedGov}"`,
+        );
+      }
+    } finally {
+      await app.close();
+    }
+  });
 });
