@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { StageId, StudioState } from '../../src/domain/apiTypes';
+import { resolveDefaultRuntimeDataDir } from '../listenOptions';
+import { resolvePackageAssetPath, resolvePackageRoot } from '../runtimePaths';
 
 export const POSITIVE_ATTRIBUTION_KINDS = [
   'clean_win',
@@ -79,12 +80,108 @@ export const MAX_CUE_CHARS = 220;
 export const MAX_LESSON_CHARS = 360;
 export const MAX_EVIDENCE_CHARS = 360;
 
-const DEFAULT_EXPERIENCES_DIR = path.resolve(
-  fileURLToPath(new URL('../../.agents/experiences', import.meta.url)),
-);
-const DEFAULT_RULES_DIR = path.resolve(
-  fileURLToPath(new URL('../../.agents/rules', import.meta.url)),
-);
+const ASAR_SEGMENT_PATH_RE = /\.asar(?:\.unpacked)?(?:[/\\]|$)/i;
+
+function isExperienceDirWritable(dirPath: string): boolean {
+  try {
+    const resolved = path.resolve(dirPath);
+    const dirStat = fs.lstatSync(resolved);
+    if (!dirStat.isDirectory()) return false;
+    fs.accessSync(resolved, fs.constants.W_OK);
+    const indexPath = path.join(resolved, 'INDEX.md');
+    try {
+      const idxStat = fs.lstatSync(indexPath);
+      if (idxStat.isFile()) {
+        fs.accessSync(indexPath, fs.constants.W_OK);
+      }
+    } catch {
+      // No INDEX.md yet; parent dir writability suffices
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function seedWritableExperienceDir(seedDir: string, targetDir: string): void {
+  const resolvedSeed = path.resolve(seedDir);
+  const resolvedTarget = path.resolve(targetDir);
+  if (resolvedSeed === resolvedTarget) return;
+
+  fs.mkdirSync(resolvedTarget, { recursive: true, mode: 0o755 });
+  try {
+    fs.chmodSync(resolvedTarget, 0o755);
+  } catch {
+    // ignore if restricted
+  }
+
+  let seedExists = false;
+  try {
+    seedExists = fs.lstatSync(resolvedSeed).isDirectory();
+  } catch {
+    seedExists = false;
+  }
+  if (!seedExists) return;
+
+  const copyRecursive = (srcDir: string, destDir: string) => {
+    fs.mkdirSync(destDir, { recursive: true, mode: 0o755 });
+    try {
+      fs.chmodSync(destDir, 0o755);
+    } catch {
+      // ignore
+    }
+    for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) continue;
+      const srcPath = path.join(srcDir, entry.name);
+      const destPath = path.join(destDir, entry.name);
+      if (entry.isDirectory()) {
+        copyRecursive(srcPath, destPath);
+      } else if (entry.isFile() && !fs.existsSync(destPath)) {
+        // Read + write with explicit writable 0o644 permissions so 0o444 from read-only mounts never persists
+        const bytes = fs.readFileSync(srcPath);
+        fs.writeFileSync(destPath, bytes, { mode: 0o644 });
+        try {
+          fs.chmodSync(destPath, 0o644);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  };
+
+  copyRecursive(resolvedSeed, resolvedTarget);
+}
+
+export function resolveDefaultExperiencesDir(
+  options: { seedIfNeeded?: boolean } = {},
+): string {
+  const explicitEnv = process.env.FIELDNOTES_EXPERIENCES_DIR?.trim();
+  if (explicitEnv) {
+    return path.resolve(explicitEnv);
+  }
+
+  const packageRoot = resolvePackageRoot(import.meta.url, process.env);
+  const seedDir = path.resolve(resolvePackageAssetPath('.agents', 'experiences'));
+  const isPackagedEnv =
+    process.env.FIELDNOTES_DESKTOP_PACKAGED?.trim() === '1' ||
+    ASAR_SEGMENT_PATH_RE.test(packageRoot) ||
+    ASAR_SEGMENT_PATH_RE.test(seedDir);
+
+  if (!isPackagedEnv && isExperienceDirWritable(seedDir)) {
+    return seedDir;
+  }
+
+  const runtimeDataDir = resolveDefaultRuntimeDataDir(packageRoot, process.env);
+  const writableDir = path.resolve(runtimeDataDir, 'experiences');
+  if (options.seedIfNeeded && !fs.existsSync(path.join(writableDir, 'INDEX.md'))) {
+    seedWritableExperienceDir(seedDir, writableDir);
+  }
+  return writableDir;
+}
+
+function resolveDefaultRulesDir(): string {
+  return resolvePackageAssetPath('.agents', 'rules');
+}
 export const EXPERIENCE_INDEX_CHAR_CAP = 2_000;
 export const CODEX_ALWAYS_ON_CHAR_CAP = 8_000;
 export const CODEX_REPO_TARGET_CHAR_CAP = 6_800;
@@ -1186,9 +1283,11 @@ function computeLiveDiskCacheKey(resolvedDir: string): string {
 }
 
 export function computeExperienceStoreFingerprint(
-  experiencesDir = DEFAULT_EXPERIENCES_DIR,
+  experiencesDir?: string,
 ): string {
-  const resolvedDir = path.resolve(experiencesDir);
+  const resolvedDir = path.resolve(
+    experiencesDir ?? resolveDefaultExperiencesDir({ seedIfNeeded: true }),
+  );
   assertCleanExperienceStorePaths(resolvedDir);
   if (!lstatOrNull(resolvedDir)) {
     return crypto.createHash('sha256').update('missing-experiences-dir').digest('hex');
@@ -1286,9 +1385,11 @@ function buildExperienceStoreSummary(experiencesDir: string): ExperienceStoreSum
 }
 
 export function getExperienceStoreSummary(
-  experiencesDir = DEFAULT_EXPERIENCES_DIR,
+  experiencesDir?: string,
 ): ExperienceStoreSummary {
-  const resolvedDir = path.resolve(experiencesDir);
+  const resolvedDir = path.resolve(
+    experiencesDir ?? resolveDefaultExperiencesDir({ seedIfNeeded: true }),
+  );
   assertCleanExperienceStorePaths(resolvedDir);
   const cacheKey = computeLiveDiskCacheKey(resolvedDir);
   const cached = summaryCache.get(resolvedDir);
@@ -1304,9 +1405,11 @@ export function getExperienceStoreSummary(
 }
 
 export function validateExperienceStore(
-  experiencesDir = DEFAULT_EXPERIENCES_DIR,
+  experiencesDir?: string,
 ): ExperienceStoreValidationResult {
-  const resolvedDir = path.resolve(experiencesDir);
+  const resolvedDir = path.resolve(
+    experiencesDir ?? resolveDefaultExperiencesDir({ seedIfNeeded: true }),
+  );
   const emptySummary: ExperienceStoreSummary = {
     experiencesDir: resolvedDir,
     fingerprint: '',
@@ -1608,7 +1711,9 @@ export function evaluateAlwaysOnRepoBudget(
   } = {},
 ): AlwaysOnBudgetEvaluation {
   const violations: string[] = [];
-  const resolvedExpDir = path.resolve(params.experiencesDir ?? DEFAULT_EXPERIENCES_DIR);
+  const resolvedExpDir = path.resolve(
+    params.experiencesDir ?? resolveDefaultExperiencesDir({ seedIfNeeded: true }),
+  );
   const resolvedRulesDirExplicit = params.rulesDir ? path.resolve(params.rulesDir) : null;
 
   let inferredRepoRoot: string | null = params.repoRoot ? path.resolve(params.repoRoot) : null;
@@ -1651,11 +1756,16 @@ export function evaluateAlwaysOnRepoBudget(
     if (!rulesDirToMeasure && inferredRepoRoot) {
       rulesDirToMeasure = path.join(inferredRepoRoot, '.agents', 'rules');
     } else if (!rulesDirToMeasure && !params.experiencesDir) {
-      rulesDirToMeasure = DEFAULT_RULES_DIR;
+      rulesDirToMeasure = resolveDefaultRulesDir();
     } else if (!rulesDirToMeasure) {
       const siblingRules = path.resolve(resolvedExpDir, '../rules');
       if (lstatOrNull(siblingRules)?.isDirectory()) {
         rulesDirToMeasure = siblingRules;
+      } else {
+        const packageRules = resolveDefaultRulesDir();
+        if (lstatOrNull(packageRules)?.isDirectory()) {
+          rulesDirToMeasure = packageRules;
+        }
       }
     }
     if (rulesDirToMeasure) {
@@ -1983,12 +2093,14 @@ function validateCanonicalSnapshotIntegrity(params: {
   return errors;
 }
 
-export function syncExperienceIndex(experiencesDir = DEFAULT_EXPERIENCES_DIR): {
+export function syncExperienceIndex(experiencesDir?: string): {
   fingerprint: string;
   indexPath: string;
   alwaysOnChars: number;
 } {
-  const resolvedDir = path.resolve(experiencesDir);
+  const resolvedDir = path.resolve(
+    experiencesDir ?? resolveDefaultExperiencesDir({ seedIfNeeded: true }),
+  );
   assertCleanExperienceStorePaths(resolvedDir);
   const indexPath = path.join(resolvedDir, 'INDEX.md');
   assertPathContainedWithinRoot(resolvedDir, indexPath);
@@ -2007,8 +2119,11 @@ export function syncExperienceIndex(experiencesDir = DEFAULT_EXPERIENCES_DIR): {
     );
   }
 
-  fs.mkdirSync(resolvedDir, { recursive: true });
-  fs.writeFileSync(indexPath, snapshot.finalIndexMarkdown, 'utf8');
+  fs.mkdirSync(resolvedDir, { recursive: true, mode: 0o755 });
+  fs.writeFileSync(indexPath, snapshot.finalIndexMarkdown, {
+    encoding: 'utf8',
+    mode: 0o644,
+  });
   clearExperienceSummaryCache(resolvedDir);
   getExperienceStoreSummary(resolvedDir);
 
@@ -2064,7 +2179,9 @@ export function ingestExperienceEntry(params: {
     };
   }
 
-  const resolvedDir = path.resolve(params.experiencesDir ?? DEFAULT_EXPERIENCES_DIR);
+  const resolvedDir = path.resolve(
+    params.experiencesDir ?? resolveDefaultExperiencesDir({ seedIfNeeded: true }),
+  );
   const domainDir = path.join(resolvedDir, cleanSlug);
   const expPath = path.join(domainDir, 'EXPERIENCE.md');
 
@@ -2150,11 +2267,17 @@ export function ingestExperienceEntry(params: {
     };
   }
 
-  fs.mkdirSync(domainDir, { recursive: true });
-  fs.writeFileSync(expPath, snapshot.targetCardMarkdown!, 'utf8');
+  fs.mkdirSync(domainDir, { recursive: true, mode: 0o755 });
+  fs.writeFileSync(expPath, snapshot.targetCardMarkdown!, {
+    encoding: 'utf8',
+    mode: 0o644,
+  });
   const indexPath = path.join(resolvedDir, 'INDEX.md');
   assertPathContainedWithinRoot(resolvedDir, indexPath);
-  fs.writeFileSync(indexPath, snapshot.finalIndexMarkdown, 'utf8');
+  fs.writeFileSync(indexPath, snapshot.finalIndexMarkdown, {
+    encoding: 'utf8',
+    mode: 0o644,
+  });
   clearExperienceSummaryCache(resolvedDir);
   const summary = getExperienceStoreSummary(resolvedDir);
 
@@ -2180,7 +2303,9 @@ export function removeExperienceEntry(params: {
     throw new Error(slugCheck.error ?? `Unsafe domainSlug "${params.domainSlug}" rejected.`);
   }
   const cleanSlug = slugCheck.slug;
-  const resolvedDir = path.resolve(params.experiencesDir ?? DEFAULT_EXPERIENCES_DIR);
+  const resolvedDir = path.resolve(
+    params.experiencesDir ?? resolveDefaultExperiencesDir({ seedIfNeeded: true }),
+  );
   const domainDir = path.join(resolvedDir, cleanSlug);
   const expPath = path.join(domainDir, 'EXPERIENCE.md');
 
@@ -2232,7 +2357,7 @@ export function removeExperienceEntry(params: {
         cues: remainingCues,
         entries: remaining,
       }),
-      'utf8',
+      { encoding: 'utf8', mode: 0o644 },
     );
   }
 
@@ -2267,7 +2392,9 @@ export function retrieveDomainExperiencesForTurn(params: {
   maxEntries?: number;
   maxChars?: number;
 }): RetrievedExperienceContext {
-  const resolvedDir = path.resolve(params.experiencesDir ?? DEFAULT_EXPERIENCES_DIR);
+  const resolvedDir = path.resolve(
+    params.experiencesDir ?? resolveDefaultExperiencesDir({ seedIfNeeded: true }),
+  );
   const sourcesCount = params.workspace?.sources?.length ?? 0;
   const slicesCount = params.workspace?.slices?.length ?? 0;
   const isColdStart = sourcesCount === 0 && slicesCount === 0;

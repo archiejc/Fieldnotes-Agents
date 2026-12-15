@@ -1,15 +1,43 @@
 {
-  "name": "react-example",
-  "private": true,
-  "version": "0.0.0",
+  "name": "fieldnotes",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "private": false,
+  "description": "Local-first multimodal qualitative research, multi-lens ontology, and grounded knowledge graph studio with MCP and desktop support.",
+  "author": "FieldNotes Contributors",
   "type": "module",
+  "main": "electron/main.cjs",
+  "bin": {
+    "fieldnotes": "./dist-cli/fieldnotes.mjs",
+    "fieldnotes-mcp": "./dist-cli/fieldnotes-mcp.mjs"
+  },
+  "files": [
+    "dist",
+    "dist-cli",
+    "electron",
+    ".agents/rules",
+    ".agents/skills",
+    ".agents/experiences",
+    "server/skills/**/SKILL.md",
+    "skills/fieldnotes",
+    "plugins/fieldnotes-skill",
+    ".claude/skills/fieldnotes",
+    "scripts/run-mcp.mjs",
+    "scripts/prepare-build.mjs",
+    "LICENSE",
+    "README.md"
+  ],
   "allowScripts": {
-    "esbuild": true
+    "esbuild": true,
+    "electron": true
   },
   "scripts": {
-    "dev": "sh -c 'if [ -f server/index.ts ]; then exec tsx server/index.ts \"$@\"; else exec vite --port=3000 --host=0.0.0.0 \"$@\"; fi' --",
-    "build": "vite build",
-    "start": "sh -c 'if [ -f server/index.ts ]; then exec env NODE_ENV=production tsx server/index.ts \"$@\"; else exec vite preview --port=3000 --host=0.0.0.0 \"$@\"; fi' --",
+    "dev": "sh -c 'if [ -f server/index.ts ]; then exec tsx server/index.ts \"$@\"; else exec vite --port=3000 --host=127.0.0.1 \"$@\"; fi' --",
+    "build": "vite build && npm run build:cli",
+    "build:cli": "node scripts/build-cli.mjs",
+    "prepack": "npm run build",
+    "prepare": "node scripts/prepare-build.mjs",
+    "start": "sh -c 'if [ -f server/index.ts ]; then exec env NODE_ENV=production tsx server/index.ts \"$@\"; elif [ -f dist-cli/fieldnotes.mjs ]; then exec env NODE_ENV=production node dist-cli/fieldnotes.mjs \"$@\"; else exec vite preview --port=3000 --host=127.0.0.1 \"$@\"; fi' --",
     "mcp": "tsx server/mcp/fieldnotesMcpCli.ts",
     "plugin:install": "tsx scripts/install-plugin.ts",
     "parser:up": "docker compose up -d --build pp-structure",
@@ -20,7 +48,7 @@
     "preview": "vite preview",
     "test": "tsx --test 'src/**/*.test.ts' 'src/**/*.test.tsx' 'server/**/*.test.ts' 'server/**/*.test.tsx'",
     "test:e2e": "playwright test",
-    "clean": "rm -rf dist server.js",
+    "clean": "rm -rf dist dist-cli release server.js",
     "lint": "npm run check:harness-budget && tsc --noEmit",
     "check:harness-budget": "tsx scripts/check-harness-budget.ts"
   },
@@ -50,6 +78,7 @@
     "pg": "^8.23.1",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
+    "smol-toml": "^1.9.1",
     "vite": "^8.3.0",
     "zod": "^4.6.7"
   },
@@ -63,6 +92,8 @@
     "@types/react-dom": "^19.3.0",
     "@types/supertest": "^7.2.1",
     "autoprefixer": "^10.4.21",
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0",
     "esbuild": "^0.28.0",
     "supertest": "^7.3.2",
     "tailwindcss": "^4.3.3",

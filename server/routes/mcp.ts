@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { Router, type Request, type Response } from 'express';
 import type { AppDatabase } from '../db/client';
 import type { WorkspaceEventBus } from '../events/workspaceBus';
@@ -13,11 +13,31 @@ import {
 } from '../mcp/hostSetupService';
 import type { ManageableModelRouter } from '../providers/modelRouter';
 import { resolveDefaultRuntimeDataDir } from '../listenOptions';
+import {
+  resolvePackageAssetPathFrom,
+  resolvePackageRoot,
+} from '../runtimePaths';
 
-const REPO_ROOT = path.resolve(
-  fileURLToPath(new URL('../..', import.meta.url)),
-);
-const SKILL_MD_PATH = path.join(REPO_ROOT, 'plugins', 'fieldnotes-skill', 'SKILL.md');
+function resolveSkillMarkdownFile(
+  envSource: Record<string, string | undefined>,
+): string {
+  const root = resolvePackageRoot(import.meta.url, envSource);
+  const canonical = resolvePackageAssetPathFrom(
+    { root },
+    'skills',
+    'fieldnotes',
+    'SKILL.md',
+  );
+  if (fsSync.existsSync(canonical)) {
+    return canonical;
+  }
+  return resolvePackageAssetPathFrom(
+    { root },
+    'plugins',
+    'fieldnotes-skill',
+    'SKILL.md',
+  );
+}
 
 export interface CreateMcpRouterDeps {
   db: AppDatabase;
@@ -63,18 +83,21 @@ function resolveRequestOrigin(req: Request): string {
 export function createMcpRouter(deps: CreateMcpRouterDeps): Router {
   const router = Router();
   const envSource = deps.env ?? process.env;
+  const packageRoot = resolvePackageRoot(import.meta.url, envSource);
+  const resolvedHomeDir =
+    deps.homeDir?.trim() || envSource.HOME?.trim() || undefined;
   const fallbackDataDir =
-    deps.baseDataDir ?? resolveDefaultRuntimeDataDir(REPO_ROOT, envSource);
+    deps.baseDataDir ?? resolveDefaultRuntimeDataDir(packageRoot, envSource);
   const fallbackScratchDir =
     deps.scratchDir ?? path.join(fallbackDataDir, 'tmp', 'mcp_hosts');
 
   const hostSetup =
     deps.hostSetupService ??
     createHostSetupService({
-      repoRoot: REPO_ROOT,
+      repoRoot: packageRoot,
       baseDataDir: fallbackDataDir,
       scratchDir: fallbackScratchDir,
-      homeDir: deps.homeDir,
+      homeDir: resolvedHomeDir,
       env: envSource,
       modelRouter: deps.modelRouter,
     });
@@ -158,7 +181,7 @@ export function createMcpRouter(deps: CreateMcpRouterDeps): Router {
           autoInstallCli,
           activateInRouter,
         });
-        res.json(result);
+        res.status(result.handshakeVerified === false ? 502 : 200).json(result);
       } catch (err) {
         next(err);
       }
@@ -212,7 +235,7 @@ export function createMcpRouter(deps: CreateMcpRouterDeps): Router {
           serverOrigin,
           loginReq,
         );
-        res.json(result);
+        res.status(result.handshakeVerified === false ? 502 : 200).json(result);
       } catch (err) {
         next(err);
       }
@@ -229,10 +252,15 @@ export function createMcpRouter(deps: CreateMcpRouterDeps): Router {
       envSource.FIELDNOTES_PUBLIC_URL?.trim() || resolveRequestOrigin(req);
     const guide = buildPluginInstallGuide({
       serverOrigin,
-      repoRoot: REPO_ROOT,
-      nodeExecPath: process.execPath,
+      repoRoot: packageRoot,
+      baseDataDir: fallbackDataDir,
+      homeDir: resolvedHomeDir,
+      nodeExecPath:
+        envSource.FIELDNOTES_ELECTRON_EXEC_PATH?.trim() || process.execPath,
+      electronExecPath: envSource.FIELDNOTES_ELECTRON_EXEC_PATH?.trim(),
       ppStructureUrl: envSource.FIELDNOTES_PP_STRUCTURE_URL?.trim() || null,
       includeTokenPlaceholder: Boolean(envSource.FIELDNOTES_MCP_TOKEN?.trim()),
+      env: envSource,
     });
     res.json(guide);
   });
@@ -243,7 +271,7 @@ export function createMcpRouter(deps: CreateMcpRouterDeps): Router {
    */
   router.get('/mcp/skill', async (_req: Request, res: Response) => {
     try {
-      const content = await fs.readFile(SKILL_MD_PATH, 'utf8');
+      const content = await fs.readFile(resolveSkillMarkdownFile(envSource), 'utf8');
       res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
       res.send(content);
     } catch {
@@ -378,7 +406,7 @@ export function createMcpRouter(deps: CreateMcpRouterDeps): Router {
     if (method === 'resources/read') {
       const uri = typeof rpc.params?.uri === 'string' ? rpc.params.uri : '';
       if (uri === 'fieldnotes://skill/SKILL.md') {
-        const text = await fs.readFile(SKILL_MD_PATH, 'utf8').catch(() => '# FieldNotes Skill');
+        const text = await fs.readFile(resolveSkillMarkdownFile(envSource), 'utf8').catch(() => '# FieldNotes Skill');
         res.json({
           jsonrpc: '2.0',
           id,

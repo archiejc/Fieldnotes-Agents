@@ -1,6 +1,4 @@
 import crypto from 'node:crypto';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { asc, desc, eq } from 'drizzle-orm';
 import type {
   AgentActionChip,
@@ -14,6 +12,7 @@ import { deriveKnowledgeGraph } from '../../../src/domain/workspace';
 import type { AppDatabase } from '../../db/client';
 import * as schema from '../../db/schema';
 import { hydrateWorkspaceState, ProjectNotFoundError } from '../../db/workspaceHydrator';
+import { resolveSkillMarkdownPath } from '../../runtimePaths';
 import {
   loadSkillMarkdown,
   ModelNotConfiguredError,
@@ -58,8 +57,7 @@ import {
 
 export { renderArtifactMarkdown, validateAndStripCitations };
 
-const SKILL_DIR = path.dirname(fileURLToPath(import.meta.url));
-export const SKILL_MD_PATH = path.join(SKILL_DIR, 'SKILL.md');
+export const SKILL_MD_PATH = resolveSkillMarkdownPath('grounded-synthesizer', import.meta.url);
 
 const MAX_SYNTH_NODES = 60;
 const MAX_SYNTH_OBSERVED_EDGES = 60;

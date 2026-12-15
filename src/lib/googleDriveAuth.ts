@@ -7,7 +7,49 @@ import {
   type Auth,
   type User,
 } from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
+
+export interface OptionalFirebaseConfig {
+  apiKey: string;
+  authDomain?: string;
+  projectId: string;
+  storageBucket?: string;
+  messagingSenderId?: string;
+  appId?: string;
+}
+
+export function resolveOptionalFirebaseConfig(
+  envOverride?: Record<string, string | undefined>,
+): OptionalFirebaseConfig | null {
+  const viteEnv =
+    typeof import.meta !== 'undefined' &&
+    (import.meta as { env?: Record<string, string | undefined> }).env
+      ? (import.meta as { env: Record<string, string | undefined> }).env
+      : undefined;
+  const nodeEnv = typeof process !== 'undefined' ? process.env : undefined;
+  const source = envOverride ?? viteEnv ?? nodeEnv ?? {};
+
+  const apiKey = (source.VITE_FIREBASE_API_KEY ?? '').trim();
+  const projectId = (source.VITE_FIREBASE_PROJECT_ID ?? '').trim();
+  if (!apiKey || !projectId) {
+    return null;
+  }
+
+  const authDomain = (source.VITE_FIREBASE_AUTH_DOMAIN ?? '').trim();
+  const storageBucket = (source.VITE_FIREBASE_STORAGE_BUCKET ?? '').trim();
+  const messagingSenderId = (
+    source.VITE_FIREBASE_MESSAGING_SENDER_ID ?? ''
+  ).trim();
+  const appId = (source.VITE_FIREBASE_APP_ID ?? '').trim();
+
+  return {
+    apiKey,
+    projectId,
+    ...(authDomain ? { authDomain } : {}),
+    ...(storageBucket ? { storageBucket } : {}),
+    ...(messagingSenderId ? { messagingSenderId } : {}),
+    ...(appId ? { appId } : {}),
+  };
+}
 
 /**
  * Exact Google Drive OAuth scopes provisioned via `set_up_oauth`.
@@ -84,6 +126,7 @@ function ensureFirebaseAuth(): { auth: Auth; provider: GoogleAuthProvider } | nu
   if (typeof window === 'undefined') {
     return null;
   }
+  const firebaseConfig = resolveOptionalFirebaseConfig();
   if (!firebaseConfig?.apiKey || !firebaseConfig?.projectId) {
     return null;
   }

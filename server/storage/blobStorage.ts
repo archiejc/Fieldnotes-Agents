@@ -14,6 +14,7 @@ import {
   type S3ClientConfig,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { resolveDefaultRuntimeDataDir } from '../listenOptions';
 
 export interface BlobPutInput {
   projectId: string;
@@ -973,7 +974,11 @@ export function createBlobStorage(opts: CreateBlobStorageOptions = {}): BlobStor
   if (s3Bucket) {
     return new S3PresignedBlobStorage({ ...opts, s3Bucket });
   }
-  const baseDataDir = opts.dataDir ?? process.env.DATA_DIR ?? './.fieldnotes-data';
+  const baseDataDir =
+    opts.dataDir ??
+    process.env.FIELDNOTES_DATA_DIR?.trim() ??
+    process.env.DATA_DIR?.trim() ??
+    resolveDefaultRuntimeDataDir(undefined, process.env);
   const blobsDir = opts.blobsDir ?? path.join(baseDataDir, 'blobs');
   return new LocalFsBlobStorage(blobsDir);
 }

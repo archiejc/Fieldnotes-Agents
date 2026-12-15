@@ -1,7 +1,7 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import type { Server as HttpServer } from 'node:http';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import express, {
   Router,
   type Express,
@@ -32,6 +32,7 @@ import {
   sliceWellFormedUtf16,
   type SidekickOrchestrator,
 } from './orchestrator/sidekickOrchestrator';
+import { applyEnrichedPathToEnv } from './providers/cliExecutableResolver';
 import {
   createModelRouter,
   InvalidSlotBindingError,
@@ -63,9 +64,11 @@ import {
   createBlobStorage,
   type BlobStorageAdapter,
 } from './storage/blobStorage';
+import { computeDataDirHash } from './instanceRegistry';
 import { resolveDefaultRuntimeDataDir } from './listenOptions';
+import { resolvePackageAssetPath, resolvePackageRoot } from './runtimePaths';
 
-const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const REPO_ROOT = resolvePackageRoot(import.meta.url);
 
 const prodBuildCache = new Map<string, Promise<string>>();
 
@@ -110,6 +113,8 @@ export interface CreateAppOptions {
   mode?: AppServeMode;
   distDir?: string;
   skillRegistry?: SkillRegistry;
+  instanceId?: string;
+  homeDir?: string;
 }
 
 export interface AppInstance {
@@ -121,6 +126,9 @@ export interface AppInstance {
   sidekickOrchestrator: SidekickOrchestrator;
   eventBus: WorkspaceEventBus;
   mode: AppServeMode;
+  instanceId: string;
+  dataDirHash: string;
+  frontendEnabled: boolean;
   paths: {
     baseDataDir: string;
     pgDataDir: string;
@@ -367,14 +375,20 @@ export async function createApp(
   let viteServer: ViteDevServer | null = null;
 
   const managedCliBinDir = path.join(baseDataDir, 'cli-bin', 'node_modules', '.bin');
-  const baseEnvPath = env.PATH || process.env.PATH || '';
+  const rawEnvPath = env.PATH !== undefined ? env.PATH : process.env.PATH;
   const cliAutoDetectEnabled =
     options.enableCliAutoDetect ?? options.enableEnvFallback ?? true;
+  const enrichedRouterEnv =
+    rawEnvPath === ''
+      ? { ...env, PATH: managedCliBinDir }
+      : applyEnrichedPathToEnv({
+          ...env,
+          PATH: rawEnvPath
+            ? `${managedCliBinDir}${path.delimiter}${rawEnvPath}`
+            : managedCliBinDir,
+        });
   const routerEnv: Record<string, string | undefined> = {
-    ...env,
-    PATH: baseEnvPath
-      ? `${managedCliBinDir}${path.delimiter}${baseEnvPath}`
-      : managedCliBinDir,
+    ...enrichedRouterEnv,
     ...(!cliAutoDetectEnabled && !env.FIELDNOTES_HOST_CLI_VISION
       ? { FIELDNOTES_HOST_CLI_VISION: 'disabled' }
       : {}),
@@ -465,6 +479,9 @@ export async function createApp(
         ((env.NODE_ENV ?? '').trim() === 'production'
           ? 'production'
           : 'development');
+  const instanceId = options.instanceId?.trim() || crypto.randomUUID();
+  const dataDirHash = computeDataDirHash(baseDataDir);
+  const frontendEnabled = resolvedMode !== 'api_only';
 
   const app = express();
   app.disable('x-powered-by');
@@ -566,6 +583,11 @@ export async function createApp(
       blobStorage,
       modelRouter,
       env: routerEnv,
+      instanceIdentity: {
+        instanceId,
+        dataDirHash,
+        frontendEnabled,
+      },
     }),
   );
   apiRouter.use(
@@ -588,11 +610,15 @@ export async function createApp(
   );
   apiRouter.use(createArtifactsRouter({ db: dbCtx.db }));
   const eventBus = createWorkspaceEventBus();
+  const appPackageRoot = resolvePackageRoot(import.meta.url, routerEnv);
+  const resolvedHomeDir =
+    options.homeDir?.trim() || env.HOME?.trim() || undefined;
   const hostSetupService = createHostSetupService({
-    repoRoot: REPO_ROOT,
+    repoRoot: appPackageRoot,
     baseDataDir,
     scratchDir,
-    env,
+    homeDir: resolvedHomeDir,
+    env: routerEnv,
     modelRouter,
   });
   apiRouter.use(createSidekickRouter({ orchestrator: sidekickOrchestrator }));
@@ -603,8 +629,9 @@ export async function createApp(
       modelRouter,
       baseDataDir,
       scratchDir,
+      homeDir: resolvedHomeDir,
       hostSetupService,
-      env,
+      env: routerEnv,
     }),
   );
 
@@ -731,7 +758,11 @@ export async function createApp(
   );
 
   // 5. Unbundled Case #04 static assets (/src/assets/images/*) with strict 404 on missing files
-  const srcAssetsDir = path.join(REPO_ROOT, 'src', 'assets');
+  const repoSrcAssetsDir = resolvePackageAssetPath('src', 'assets');
+  const distSrcAssetsDir = path.join(resolvePackageAssetPath('dist'), 'src', 'assets');
+  const srcAssetsDir = fs.existsSync(repoSrcAssetsDir)
+    ? repoSrcAssetsDir
+    : distSrcAssetsDir;
   app.use(
     '/src/assets',
     express.static(srcAssetsDir, {
@@ -774,7 +805,7 @@ export async function createApp(
     if (resolvedMode === 'production') {
       const configuredDist = options.distDir
         ? path.resolve(options.distDir)
-        : path.join(REPO_ROOT, 'dist');
+        : resolvePackageAssetPath('dist');
 
       let activeDistDir: string;
       if (fs.existsSync(path.join(configuredDist, 'index.html'))) {
@@ -871,6 +902,9 @@ export async function createApp(
     sidekickOrchestrator,
     eventBus,
     mode: resolvedMode,
+    instanceId,
+    dataDirHash,
+    frontendEnabled,
     paths: {
       baseDataDir,
       pgDataDir,

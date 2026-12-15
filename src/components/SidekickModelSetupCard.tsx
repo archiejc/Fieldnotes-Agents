@@ -796,8 +796,8 @@ export function SidekickModelSetupCard({
       onStatusUpdated?.(nextStatus);
       setFeedbackSuccess(
         isEn
-          ? `Saved "${req.label}" and updated task model slot bindings.`
-          : `已保存“${req.label}”并更新任务模型槽位绑定。`,
+          ? `Saved "${req.label}" and updated model bindings across all research stages.`
+          : `已保存“${req.label}”并更新各研究环节模型绑定。`,
       );
     } catch (err) {
       setFeedbackError(
@@ -1068,16 +1068,16 @@ export function SidekickModelSetupCard({
       onStatusUpdated?.(nextStatus);
       setFeedbackSuccess(
         isEn
-          ? 'Updated 4-slot task model bindings.'
-          : '已更新 4 槽位任务模型绑定。',
+          ? 'Updated model bindings across all research stages.'
+          : '已更新全部研究环节的模型绑定。',
       );
     } catch (err) {
       setFeedbackError(
         err instanceof Error
           ? err.message
           : isEn
-            ? 'Failed to update slot bindings.'
-            : '更新槽位绑定失败。',
+            ? 'Failed to update research stage bindings.'
+            : '更新研究环节绑定失败。',
       );
     } finally {
       setBusyAction(null);
@@ -1222,8 +1222,8 @@ export function SidekickModelSetupCard({
               <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
               <span>
                 {isEn
-                  ? `Required slot: ${SLOT_META[requiredSlot].enTitle} (${requiredSlot})`
-                  : `需配置槽位：${SLOT_META[requiredSlot].zhTitle} (${requiredSlot})`}
+                  ? `Required research stage: ${SLOT_META[requiredSlot].enTitle} (${requiredSlot})`
+                  : `需配置研究环节：${SLOT_META[requiredSlot].zhTitle} (${requiredSlot})`}
               </span>
             </span>
           )}
@@ -1279,6 +1279,96 @@ export function SidekickModelSetupCard({
           <span>{resetConfirmation}</span>
         </div>
       )}
+
+      {!modelStatus?.configured &&
+        !cliHarnesses.some(
+          (h) => h.ready || h.loggedIn || (h.id === 'pi' && Boolean(localDeployStatus?.healthy)),
+        ) && (
+          <div
+            data-testid="zero-cli-quickstart-guide"
+            className="rounded-[8px] border border-[#E8EAEE] bg-[#FAFAFB] p-3 space-y-2.5"
+          >
+            <div className="space-y-0.5">
+              <p className="text-[12px] font-semibold text-[#111318]">
+                {isEn
+                  ? 'Three Ways to Activate Your Research Assistant'
+                  : '三种开箱即用方式 · 无需终端也可开始研究'}
+              </p>
+              <p className="text-[11px] text-[#5A606D] leading-snug">
+                {isEn
+                  ? 'You can explore the built-in sample project right away, or choose any path below when you are ready to analyze your own files.'
+                  : '示例项目无需配置即可直接浏览；准备分析自己的研究资料时，可任选下方一种方式接入。'}
+              </p>
+            </div>
+            <div className="grid grid-cols-1 gap-2">
+              <button
+                type="button"
+                data-testid="quickstart-path-local"
+                onClick={() => {
+                  const el = document.getElementById('fn-local-deploy-base-url');
+                  el?.focus();
+                }}
+                className="rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:border-[#1A4BE0] px-2.5 py-2 text-left space-y-0.5 cursor-pointer transition-colors"
+              >
+                <span className="block text-[11.5px] font-semibold text-[#111318]">
+                  {isEn ? 'Connect Local Service' : '连接本机模型服务'}
+                </span>
+                <span className="block text-[10.5px] text-[#5A606D] leading-snug">
+                  {isEn
+                    ? 'Use Ollama, LM Studio, or another local service with no API key required.'
+                    : '直连 Ollama、LM Studio 或本地推理端点，免密钥可用。'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="quickstart-path-apikey"
+                onClick={() => {
+                  setActiveChannel('google');
+                  setFeedbackError(null);
+                  setFeedbackSuccess(null);
+                  const el = document.getElementById('fn-google-api-key');
+                  el?.focus();
+                }}
+                className="rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:border-[#1A4BE0] px-2.5 py-2 text-left space-y-0.5 cursor-pointer transition-colors"
+              >
+                <span className="block text-[11.5px] font-semibold text-[#111318]">
+                  {isEn ? 'Enter Model API Key' : '填入模型密钥'}
+                </span>
+                <span className="block text-[10.5px] text-[#5A606D] leading-snug">
+                  {isEn
+                    ? 'Paste a Gemini or OpenAI-compatible key to enable all analysis stages.'
+                    : '填入 Gemini 或 OpenAI 兼容服务密钥，立即开启整理与推理。'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="quickstart-path-cli"
+                onClick={() => {
+                  if (onOpenPlugins || onOpenPluginConnect) {
+                    (onOpenPlugins ?? onOpenPluginConnect)?.();
+                    return;
+                  }
+                  const el = document.querySelector('[data-testid="host-cli-harnesses-panel"]');
+                  if (el && 'scrollIntoView' in el) {
+                    (el as HTMLElement).scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                  }
+                }}
+                className="rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:border-[#1A4BE0] px-2.5 py-2 text-left space-y-0.5 cursor-pointer transition-colors"
+              >
+                <span className="block text-[11.5px] font-semibold text-[#111318]">
+                  {isEn ? 'Sign In to Local Assistant' : '登录本地研究助手'}
+                </span>
+                <span className="block text-[10.5px] text-[#5A606D] leading-snug">
+                  {isEn
+                    ? 'Reuse your Codex, Claude Code, Antigravity, or DeepSeek account on this device.'
+                    : '连接本机已登录的 Codex、Claude Code、Antigravity 或 DeepSeek 账号。'}
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
 
       {/* Zero-API-Key Local Runtime Panel: Host CLI Harnesses + Local Document Parser + Local 768-d Embeddings */}
       <div
@@ -1946,11 +2036,11 @@ export function SidekickModelSetupCard({
         <summary className="cursor-pointer select-none text-[11.5px] font-medium text-[#5A606D] hover:text-[#111318] flex items-center justify-between gap-2">
           <span>
             {isEn
-              ? 'Advanced · 4-Slot Task Model Routing (Optional)'
-              : '高级设置 · 按任务拆分 4 槽位模型路由（可选）'}
+              ? 'Advanced · Task Model Routing by Research Stage (Optional)'
+              : '高级设置 · 按研究环节拆分模型路由（可选）'}
           </span>
           <span className="text-[10.5px] tabular-nums opacity-75">
-            {isEn ? '4 slots' : '4 个槽位'}
+            {isEn ? '4 stages' : '4 个研究环节'}
           </span>
         </summary>
         <div className="space-y-2 pt-2.5">
@@ -2072,7 +2162,7 @@ export function SidekickModelSetupCard({
               ) : (
                 <Check className="w-3 h-3" aria-hidden="true" />
               )}
-              <span>{isEn ? 'Save Slot Bindings' : '保存槽位绑定'}</span>
+              <span>{isEn ? 'Save Stage Bindings' : '保存研究环节绑定'}</span>
             </button>
           </div>
         )}
@@ -2403,7 +2493,7 @@ export function SidekickModelSetupCard({
               type="submit"
               data-testid="save-google-provider-btn"
               disabled={busyAction !== null}
-              className="min-h-[30px] px-4 rounded-[6px] bg-[#1A4BE0] hover:bg-[#153DB8] text-[#FFFFFF] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              className="min-h-[30px] px-4 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F7F8FA] text-[#111318] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
             >
               {busyAction === 'save-google' || busyAction === 'save-vertex' ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
@@ -2411,7 +2501,7 @@ export function SidekickModelSetupCard({
                 <Check className="w-3.5 h-3.5" aria-hidden="true" />
               )}
               <span>
-                {isEn ? 'Save & Bind All 4 Slots' : '保存并绑定全部 4 个槽位'}
+                {isEn ? 'Save & Bind All Research Stages' : '保存并绑定全部研究环节'}
               </span>
             </button>
           </div>
@@ -2506,8 +2596,8 @@ export function SidekickModelSetupCard({
           <div className="space-y-1.5 text-[11.5px]">
             <span className="block font-semibold text-[#111318]">
               {isEn
-                ? 'Slot Eligibility (`codex_cli`):'
-                : '槽位适用范围（`codex_cli`）：'}
+                ? 'Eligible Research Stages (`codex_cli`):'
+                : '适用研究环节（`codex_cli`）：'}
             </span>
 
             <label
@@ -2629,7 +2719,7 @@ export function SidekickModelSetupCard({
               type="submit"
               data-testid="save-codex-provider-btn"
               disabled={busyAction !== null || (!codexBindFast && !codexBindDeep)}
-              className="min-h-[32px] px-4 rounded-[6px] bg-[#1A4BE0] hover:bg-[#153DB8] text-[#FFFFFF] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              className="min-h-[32px] px-4 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F7F8FA] text-[#111318] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
             >
               {busyAction === 'save-codex' ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
@@ -2638,8 +2728,8 @@ export function SidekickModelSetupCard({
               )}
               <span>
                 {isEn
-                  ? 'Bind Codex CLI to Text Slots'
-                  : '绑定 Codex CLI 到文本槽位'}
+                  ? 'Bind Codex CLI to Text Research Stages'
+                  : '绑定 Codex CLI 到文本研究环节'}
               </span>
             </button>
           </div>
@@ -2757,7 +2847,7 @@ export function SidekickModelSetupCard({
 
           <div className="flex flex-wrap items-center gap-2 text-[11px]">
             <span className="font-medium text-[#5A606D]">
-              {isEn ? 'Bind slots:' : '绑定槽位：'}
+              {isEn ? 'Bind research stages:' : '绑定研究环节：'}
             </span>
             {ALL_TASK_MODEL_SLOTS.map((slot) => (
               <label
@@ -2812,7 +2902,7 @@ export function SidekickModelSetupCard({
               type="submit"
               data-testid="save-openai-provider-btn"
               disabled={busyAction !== null}
-              className="min-h-[30px] px-4 rounded-[6px] bg-[#1A4BE0] hover:bg-[#153DB8] text-[#FFFFFF] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              className="min-h-[30px] px-4 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F7F8FA] text-[#111318] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
             >
               {busyAction === 'save-oai' ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
@@ -2947,8 +3037,8 @@ export function SidekickModelSetupCard({
           <div className="space-y-1.5 text-[11.5px]">
             <span className="block font-semibold text-[#111318]">
               {isEn
-                ? 'Slot Eligibility (`antigravity_acp`):'
-                : '槽位适用范围（`antigravity_acp`）：'}
+                ? 'Eligible Research Stages (`antigravity_acp`):'
+                : '适用研究环节（`antigravity_acp`）：'}
             </span>
 
             <label
@@ -3093,7 +3183,7 @@ export function SidekickModelSetupCard({
                 type="submit"
                 data-testid="save-agy-provider-btn"
                 disabled={busyAction !== null || (!agyBindFast && !agyBindDeep)}
-                className="min-h-[30px] px-4 rounded-[6px] bg-[#1A4BE0] hover:bg-[#153DB8] text-[#FFFFFF] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                className="min-h-[30px] px-4 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F7F8FA] text-[#111318] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
               >
                 {busyAction === 'save-agy' ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />

@@ -1,5 +1,6 @@
 import type { z } from 'zod';
 import type { StageId } from '../../src/domain/data';
+import { resolveSkillMarkdownPathWithFallback } from '../runtimePaths';
 import {
   loadSkillMarkdown,
   type SkillExecutionContext,
@@ -153,11 +154,12 @@ function defaultStageForSkill(name: SkillName): StageId | 'all' {
 function wrapSkillModule<TIn, TOut>(
   name: SkillName,
   mod: SkillModule<TIn, TOut>,
+  resolvedSkillMdPath: string,
 ): RegisteredSkillModule {
   return {
     name,
     slot: mod.slot,
-    skillMdPath: mod.skillMdPath,
+    skillMdPath: resolvedSkillMdPath,
     inputSchema: mod.inputSchema,
     outputSchema: mod.outputSchema,
     async run(input: unknown, ctx: SkillExecutionContext): Promise<unknown> {
@@ -172,7 +174,11 @@ function buildSkillEntry<TIn, TOut>(
   name: SkillName,
   mod: SkillModule<TIn, TOut>,
 ): RegisteredSkillEntry {
-  const markdown = loadSkillMarkdown(mod.skillMdPath);
+  const effectiveSkillMdPath = resolveSkillMarkdownPathWithFallback(
+    mod.skillMdPath,
+    name,
+  );
+  const markdown = loadSkillMarkdown(effectiveSkillMdPath);
   const fm = markdown.frontmatter;
   const requiredSlots: ReadonlyArray<TaskModelSlot> =
     mod.slot === 'none' ? [] : [mod.slot];
@@ -205,7 +211,7 @@ function buildSkillEntry<TIn, TOut>(
   return {
     index,
     name,
-    module: wrapSkillModule(name, mod),
+    module: wrapSkillModule(name, mod, effectiveSkillMdPath),
     markdown,
     metadata,
   };

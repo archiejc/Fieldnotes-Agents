@@ -1,0 +1,152 @@
+name: Release Desktop & CLI
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  quality-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          pip install pytest
+
+      - name: Run quality gates
+        run: |
+          npm run check:harness-budget
+          npm run lint
+          npm test
+          pytest -o cache_dir=/tmp/pytest_cache services/pp-structure
+          npm run build
+
+      - name: Package npm tarball
+        run: |
+          mkdir -p artifacts/npm
+          TARBALL=$(npm pack --pack-destination artifacts/npm)
+          echo "Packed $TARBALL"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fieldnotes-npm-package
+          path: artifacts/npm/*.tgz
+          if-no-files-found: error
+
+  desktop-build:
+    needs: quality-gate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            platform: mac
+            arch: arm64
+            artifact_name: fieldnotes-macos-arm64-dmg
+          - os: macos-latest
+            platform: mac
+            arch: x64
+            artifact_name: fieldnotes-macos-x64-dmg
+          - os: windows-latest
+            platform: win
+            arch: x64
+            artifact_name: fieldnotes-windows-x64-exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Build web bundle & zero-tsx CLI entrypoints
+        run: npm run build
+
+      - name: Build & stage desktop installer
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: node scripts/ci-build-desktop.mjs --platform=${{ matrix.platform }} --arch=${{ matrix.arch }} --stage-dir=artifacts/desktop
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: artifacts/desktop/*
+          if-no-files-found: error
+
+  publish-release:
+    needs:
+      - quality-gate
+      - desktop-build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist-assets
+          merge-multiple: true
+
+      - name: Compute SHA256 checksums
+        shell: bash
+        run: |
+          cd dist-assets
+          sha256sum *.dmg *.exe *.tgz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fieldnotes-checksums
+          path: dist-assets/SHA256SUMS.txt
+
+      - name: Create Release Notes body
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          cat <<'EOF' > release-notes.md
+          ## FieldNotes Desktop & Zero-`tsx` MCP Release
+
+          ### Downloads
+          - **macOS Apple Silicon (`arm64` `.dmg`)**, **macOS Intel (`x64` `.dmg`)**, & **Windows (`x64` `.exe`)**: double-click installer — no Node.js or Python installation required. Shares your OS user data folder (`~/Library/Application Support/FieldNotes`, `%APPDATA%\FieldNotes`, `~/.local/share/fieldnotes`) with external MCP clients.
+          - **MCP / Skill One-Line Attach**:
+            `npx -y -p github:archiejc/Fieldnotes-Agents fieldnotes-mcp` (or `npx -y fieldnotes mcp`)
+          - Verify integrity against `SHA256SUMS.txt`.
+
+          ### First-Launch Notes for Unsigned Desktop Builds
+          - **macOS Gatekeeper**: If macOS warns about an unidentified developer, go to **System Settings -> Privacy & Security -> Open Anyway**, or run `xattr -cr /Applications/FieldNotes.app` after dragging the app into Applications.
+          - **Windows SmartScreen**: Click **More info -> Run anyway** when opening the unsigned NSIS installer.
+          EOF
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: release-notes.md
+          files: |
+            dist-assets/*.dmg
+            dist-assets/*.exe
+            dist-assets/*.tgz
+            dist-assets/SHA256SUMS.txt

@@ -40,6 +40,8 @@ export interface PluginConnectModalProps {
   activeStage?: StageId;
   initialGuide?: PluginInstallGuide | null;
   initialMode?: UnifiedConnectMode;
+  initialHostsData?: HostsStatusResponse | null;
+  initialActiveHostId?: SupportedPluginHostId;
   modelStatus?: ModelOnboardingStatus | null;
   onModelStatusUpdated?: (next: ModelOnboardingStatus) => void;
 }
@@ -83,6 +85,8 @@ const HOST_TABS: ReadonlyArray<{
   { id: 'codex', label: 'Codex CLI', subtitle: 'OpenAI / ChatGPT' },
   { id: 'antigravity', label: 'Antigravity', subtitle: 'Google ACP' },
   { id: 'claude_code', label: 'Claude Code', subtitle: 'Anthropic' },
+  { id: 'cindy', label: 'Cindy', subtitle: 'Cindy Agent' },
+  { id: 'cursor', label: 'Cursor', subtitle: 'Cursor Agent' },
   { id: 'deepseek_harness', label: 'DeepSeek', subtitle: 'DeepSeek V3 / R1' },
 ];
 
@@ -139,7 +143,7 @@ function buildFallbackHostsFromGuide(
       name: 'Claude Code',
       shortName: 'Claude Code',
       accountProviderName: 'Anthropic Claude',
-      tagline: '一键部署项目级 MCP 与 `/fieldnotes` 技能，并在页面内登录 Claude 账号',
+      tagline: '一键部署项目级 MCP 与 /fieldnotes 技能，并在页面内登录 Claude 账号',
       supportsAutoCliInstall: true,
       supportsBrowserLogin: true,
       supportsApiKeyLogin: true,
@@ -149,6 +153,38 @@ function buildFallbackHostsFromGuide(
       defaultModel: 'claude-sonnet-4-20250514',
       fallbackInstallCommand:
         'npm install -g @anthropic-ai/claude-code && claude auth login',
+    },
+    {
+      id: 'cindy',
+      name: 'Cindy',
+      shortName: 'Cindy',
+      accountProviderName: 'Cindy Agent',
+      tagline: '一键部署 Cindy MCP 与研究技能包，零命令行接入本地工作区',
+      supportsAutoCliInstall: false,
+      supportsBrowserLogin: false,
+      supportsApiKeyLogin: false,
+      apiKeyLabel: 'Cindy API Key',
+      apiKeyPlaceholder: 'sk-...',
+      apiKeyPortalUrl: null,
+      defaultModel: 'host-agent-session',
+      fallbackInstallCommand:
+        'npx -y -p github:archiejc/Fieldnotes-Agents fieldnotes-mcp',
+    },
+    {
+      id: 'cursor',
+      name: 'Cursor',
+      shortName: 'Cursor',
+      accountProviderName: 'Cursor Agent',
+      tagline: '一键部署 Cursor MCP 与研究技能包，直接在编辑器中联动研究',
+      supportsAutoCliInstall: false,
+      supportsBrowserLogin: false,
+      supportsApiKeyLogin: false,
+      apiKeyLabel: 'Cursor API Key',
+      apiKeyPlaceholder: 'sk-...',
+      apiKeyPortalUrl: null,
+      defaultModel: 'host-agent-session',
+      fallbackInstallCommand:
+        'npx -y -p github:archiejc/Fieldnotes-Agents fieldnotes-mcp',
     },
     {
       id: 'deepseek_harness',
@@ -182,6 +218,8 @@ function buildFallbackHostsFromGuide(
       configPath: g?.configPath ?? '',
       skillInstallPath: g?.skillInstallPath ?? '',
       loginSession: null,
+      handshakeVerified: false,
+      handshakeError: null,
     };
   });
 }
@@ -190,7 +228,34 @@ function localizeHostForUi(
   host: HostAgentLiveState,
   isEn: boolean,
 ): HostAgentLiveState {
-  if (!isEn) return host;
+  const forbiddenReadyTextRe = /插件已自动就绪|已就绪|Plugin ready/i;
+  const rawDetail = (host.detailMessage || '').trim();
+  const hasCjkDetail = /[\u4e00-\u9fff]/.test(rawDetail);
+
+  if (!isEn) {
+    if (host.pluginConfigured && !host.handshakeVerified) {
+      const statusLabel = host.handshakeError
+        ? 'MCP 自检未通过'
+        : 'MCP 待自检验证';
+      const safeRawDetail =
+        rawDetail && !forbiddenReadyTextRe.test(rawDetail) ? rawDetail : '';
+      const detailMessage = host.handshakeError
+        ? safeRawDetail
+          ? safeRawDetail.includes(host.handshakeError)
+            ? safeRawDetail
+            : `${safeRawDetail}：${host.handshakeError}`
+          : `本地 MCP stdio initialize 握手自检未通过：${host.handshakeError}`
+        : safeRawDetail ||
+          '配置文件已存在，请重新执行一键部署完成 MCP stdio 握手验证。';
+      return {
+        ...host,
+        ready: false,
+        statusLabel,
+        detailMessage,
+      };
+    }
+    return host;
+  }
 
   const enMetaByHost: Record<
     SupportedPluginHostId,
@@ -218,6 +283,18 @@ function localizeHostForUi(
         'One-click project MCP & /fieldnotes skill setup with in-page Claude account sign-in.',
       apiKeyLabel: 'Anthropic API Key (Optional direct login)',
     },
+    cindy: {
+      accountProviderName: 'Cindy Agent',
+      tagline:
+        'One-click Cindy MCP & SKILL.md workspace setup with zero CLI steps.',
+      apiKeyLabel: 'Cindy API Key',
+    },
+    cursor: {
+      accountProviderName: 'Cursor Agent',
+      tagline:
+        'One-click Cursor MCP & SKILL.md workspace setup for composer research workflows.',
+      apiKeyLabel: 'Cursor API Key',
+    },
     deepseek_harness: {
       accountProviderName: 'DeepSeek Platform',
       tagline:
@@ -229,18 +306,42 @@ function localizeHostForUi(
   const enMeta = enMetaByHost[host.id];
   const statusLabel = host.ready
     ? 'Ready'
-    : host.pluginConfigured
-      ? 'Plugin ready · Optional in cloud'
-      : 'Preparing';
-  const hasCjkDetail = /[\u4e00-\u9fff]/.test(host.detailMessage || '');
-  const detailMessage = hasCjkDetail
-    ? host.ready
-      ? `${host.shortName} plugin and account authorization are active.`
-      : enMeta.tagline
-    : host.detailMessage || enMeta.tagline;
+    : host.pluginConfigured && !host.handshakeVerified
+      ? host.handshakeError
+        ? 'MCP self-check failed'
+        : 'MCP verification pending'
+      : host.pluginConfigured
+        ? 'Plugin ready · Sign in required'
+        : 'Preparing';
+
+  let detailMessage: string;
+  if (host.pluginConfigured && !host.handshakeVerified) {
+    const safeEnDetail =
+      !hasCjkDetail && rawDetail && !forbiddenReadyTextRe.test(rawDetail)
+        ? rawDetail
+        : '';
+    if (host.handshakeError) {
+      detailMessage = safeEnDetail
+        ? safeEnDetail.includes(host.handshakeError)
+          ? safeEnDetail
+          : `${safeEnDetail} (${host.handshakeError})`
+        : `MCP stdio initialize handshake failed: ${host.handshakeError}`;
+    } else {
+      detailMessage =
+        safeEnDetail ||
+        'Configuration exists on disk. Run one-click setup again to verify the local MCP stdio handshake.';
+    }
+  } else {
+    detailMessage = hasCjkDetail
+      ? host.ready
+        ? `${host.shortName} plugin and account authorization are active.`
+        : enMeta.tagline
+      : rawDetail || enMeta.tagline;
+  }
 
   return {
     ...host,
+    ready: host.pluginConfigured && !host.handshakeVerified ? false : host.ready,
     accountProviderName: enMeta.accountProviderName,
     tagline: enMeta.tagline,
     apiKeyLabel: enMeta.apiKeyLabel || host.apiKeyLabel,
@@ -255,6 +356,8 @@ export function PluginConnectModal({
   activeStage,
   initialGuide = null,
   initialMode,
+  initialHostsData = null,
+  initialActiveHostId,
   modelStatus = null,
   onModelStatusUpdated,
 }: PluginConnectModalProps) {
@@ -318,14 +421,16 @@ export function PluginConnectModal({
   };
 
   const [mode, setMode] = useState<UnifiedConnectMode>(() =>
-    resolveDefaultMode(initialMode, modelStatus, null),
+    resolveDefaultMode(initialMode, modelStatus, initialHostsData ?? null),
   );
   const userPickedModeRef = useRef<boolean>(Boolean(initialMode));
   const [activeHostId, setActiveHostId] = useState<SupportedPluginHostId>(
-    () => detectBoundHostFromStatus(modelStatus) ?? 'codex',
+    () =>
+      initialActiveHostId ?? detectBoundHostFromStatus(modelStatus) ?? 'codex',
   );
   const [hostsData, setHostsData] = useState<HostsStatusResponse | null>(() =>
-    initialGuide
+    initialHostsData ??
+    (initialGuide
       ? {
           serverOrigin: initialGuide.serverOrigin,
           mcpEndpointUrl: initialGuide.mcpEndpointUrl,
@@ -335,7 +440,7 @@ export function PluginConnectModal({
           ppStructureConfigured: Boolean(initialGuide.ppStructureConfiguredUrl),
           hosts: buildFallbackHostsFromGuide(initialGuide),
         }
-      : null,
+      : null),
   );
   const [loadingHosts, setLoadingHosts] = useState<boolean>(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -392,13 +497,15 @@ export function PluginConnectModal({
     if (!open) return;
     userPickedModeRef.current = Boolean(initialMode);
     const boundHost = detectBoundHostFromStatus(modelStatus);
-    if (boundHost) {
+    if (initialActiveHostId) {
+      setActiveHostId(initialActiveHostId);
+    } else if (boundHost) {
       setActiveHostId(boundHost);
     }
     setMode(resolveDefaultMode(initialMode, modelStatus, hostsData));
     setBuiltinTestRes(null);
     setBannerMessage(null);
-  }, [initialMode, open]);
+  }, [initialActiveHostId, initialMode, open]);
 
   useEffect(() => {
     if (
@@ -534,8 +641,14 @@ export function PluginConnectModal({
       }),
     })
       .then(async (res) => {
+        const payload = (await res
+          .json()
+          .catch(() => null)) as HostSetupResponse | null;
+        if (payload?.host) {
+          return payload;
+        }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return (await res.json()) as HostSetupResponse;
+        throw new Error('Invalid host setup response');
       })
       .then((payload) => {
         if (cancelled) return;
@@ -1394,16 +1507,162 @@ export function PluginConnectModal({
                   : '当前云端 AI Studio 已直接启用内置 Gemini 引擎，可直接开展真实研究；外部本地 CLI（Codex / Antigravity / Claude Code）仅在本地部署时使用，DeepSeek 可在下方直接输入账号密钥连接。'}
               </p>
             )}
-            {/* 4 Selectable Agent Host Buttons */}
+
+            {!hostsList.some((h) => h.ready) && (
+              <div
+                data-testid="plugin-zero-cli-onboarding"
+                className="rounded-[8px] border border-[#E8EAEE] bg-[#FAFAFB] p-3.5 space-y-2.5"
+              >
+                <div className="space-y-0.5">
+                  <p className="text-[12.5px] font-semibold text-[#111318]">
+                    {isEn
+                      ? 'Three ways to start without terminal setup'
+                      : '新手零命令行三条开箱路线'}
+                  </p>
+                  <p className="text-[12px] text-[#5A606D]">
+                    {isEn
+                      ? 'Browse the preloaded research project right away, or choose the connection path that fits your workspace.'
+                      : '无需先配置环境即可浏览预置研究示例，也可以直接选择最顺手的连接方式。'}
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    data-testid="onboarding-path-local-model"
+                    onClick={() => {
+                      userPickedModeRef.current = true;
+                      setMode('api');
+                      setApiProvider('openai_compatible');
+                      setDirectBaseUrl('http://127.0.0.1:11434/v1');
+                      setDirectModel('qwen2.5:14b');
+                      setDirectApiKey('');
+                      setDirectTestRes(null);
+                    }}
+                    className="rounded-[8px] border border-[#E8EAEE] bg-[#FFFFFF] hover:border-[#1A4BE0] px-3 py-2.5 text-left transition-colors cursor-pointer space-y-0.5"
+                  >
+                    <p className="text-[12px] font-semibold text-[#111318]">
+                      {isEn ? 'Connect local model service' : '连接本机模型服务'}
+                    </p>
+                    <p className="text-[11.5px] text-[#5A606D] leading-snug">
+                      {isEn
+                        ? 'Use Ollama or LM Studio on your machine without any cloud API key.'
+                        : '直接使用 Ollama 或 LM Studio 等本地端点，无需填入云端密钥。'}
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="onboarding-path-api-key"
+                    onClick={() => {
+                      userPickedModeRef.current = true;
+                      setMode('api');
+                    }}
+                    className="rounded-[8px] border border-[#E8EAEE] bg-[#FFFFFF] hover:border-[#1A4BE0] px-3 py-2.5 text-left transition-colors cursor-pointer space-y-0.5"
+                  >
+                    <p className="text-[12px] font-semibold text-[#111318]">
+                      {isEn ? 'Enter a model API key' : '填入模型密钥'}
+                    </p>
+                    <p className="text-[11.5px] text-[#5A606D] leading-snug">
+                      {isEn
+                        ? 'Connect Gemini or any OpenAI-compatible provider directly in seconds.'
+                        : '填入 Gemini 或 OpenAI 兼容 API Key，立即开启全流程分析。'}
+                    </p>
+                  </button>
+                  <div className="rounded-[8px] border border-[#E8EAEE] bg-[#FFFFFF] px-3 py-2.5 text-left space-y-0.5">
+                    <p className="text-[12px] font-semibold text-[#111318]">
+                      {isEn
+                        ? 'Sign in with a local research assistant'
+                        : '登录本地研究助手'}
+                    </p>
+                    <p className="text-[11.5px] text-[#5A606D] leading-snug">
+                      {isEn
+                        ? 'Select Codex, Claude Code, Antigravity, Cindy, Cursor, or DeepSeek below.'
+                        : '在下方选择 Codex、Claude Code、Antigravity、Cindy、Cursor 或 DeepSeek 一键接入。'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* One-Line Paste GitHub URL / npx MCP Quick Guide */}
+            <div
+              data-testid="plugin-github-mcp-quickstart"
+              className="rounded-[8px] border border-[#E8EAEE] bg-[#FAFAFB] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+            >
+              <div className="min-w-0 space-y-0.5">
+                <p className="text-[12px] font-semibold text-[#111318]">
+                  {isEn
+                    ? 'Install MCP & Skill via GitHub URL'
+                    : '贴 GitHub 地址或一行命令直装 MCP 与 Skill'}
+                </p>
+                <p className="text-[11.5px] text-[#5A606D] truncate tabular-nums">
+                  {initialGuide?.npxMcpCommand ??
+                    'npx -y -p github:archiejc/Fieldnotes-Agents fieldnotes-mcp'}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  data-testid="copy-npx-mcp-btn"
+                  onClick={() =>
+                    void handleCopy(
+                      'npx-mcp',
+                      initialGuide?.npxMcpCommand ??
+                        'npx -y -p github:archiejc/Fieldnotes-Agents fieldnotes-mcp',
+                    )
+                  }
+                  className="min-h-[30px] px-2.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[11.5px] font-medium text-[#111318] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  {copiedKey === 'npx-mcp' ? (
+                    <>
+                      <Check className="w-3 h-3 text-[#16A34A]" aria-hidden="true" />
+                      <span>{isEn ? 'Copied' : '已复制'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3 text-[#5A606D]" aria-hidden="true" />
+                      <span>{isEn ? 'Copy MCP Command' : '复制 MCP 命令'}</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  data-testid="copy-github-skill-btn"
+                  onClick={() =>
+                    void handleCopy(
+                      'github-skill',
+                      initialGuide?.pasteUrlAgentPrompt ??
+                        'https://github.com/archiejc/Fieldnotes-Agents',
+                    )
+                  }
+                  className="min-h-[30px] px-2.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[11.5px] font-medium text-[#111318] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  {copiedKey === 'github-skill' ? (
+                    <>
+                      <Check className="w-3 h-3 text-[#16A34A]" aria-hidden="true" />
+                      <span>{isEn ? 'Copied' : '已复制'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3 text-[#5A606D]" aria-hidden="true" />
+                      <span>{isEn ? 'Copy GitHub Prompt' : '复制直装指令'}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* 6 Selectable Agent Host Buttons */}
             <div
               role="tablist"
               aria-label={isEn ? 'Supported agent clients' : '支持的 Agent 客户端'}
-              className="grid grid-cols-2 sm:grid-cols-4 gap-2"
+              className="grid grid-cols-2 sm:grid-cols-3 gap-2"
             >
               {HOST_TABS.map((tab) => {
                 const selected = activeHostId === tab.id;
                 const hostItem = hostsList.find((h) => h.id === tab.id);
-                const isReady = Boolean(hostItem?.ready);
+                const isReady = Boolean(
+                  hostItem?.ready && hostItem?.handshakeVerified !== false,
+                );
                 const isBound = Boolean(isReady && hostItem?.boundInRouter);
 
                 return (
@@ -1477,7 +1736,12 @@ export function PluginConnectModal({
                       className={`text-[12px] font-medium inline-flex items-center gap-1 ${
                         activeHost.ready
                           ? 'text-[#16A34A]'
-                          : 'text-[#232730]'
+                          : activeHost.pluginConfigured &&
+                              !activeHost.handshakeVerified
+                            ? activeHost.handshakeError
+                              ? 'text-[#B91C1C]'
+                              : 'text-[#B45309]'
+                            : 'text-[#232730]'
                       }`}
                     >
                       {busyAction === `auto-deploy-${activeHost.id}` ||
@@ -1501,7 +1765,25 @@ export function PluginConnectModal({
                           />
                           <span>{activeHost.statusLabel}</span>
                         </>
-                      ) : activeHost.pluginConfigured ? (
+                      ) : activeHost.pluginConfigured &&
+                        !activeHost.handshakeVerified ? (
+                        <>
+                          <AlertCircle
+                            className="w-3.5 h-3.5 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {activeHost.handshakeError
+                              ? isEn
+                                ? 'MCP self-check failed'
+                                : 'MCP 自检未通过'
+                              : isEn
+                                ? 'MCP verification pending'
+                                : 'MCP 待自检验证'}
+                          </span>
+                        </>
+                      ) : activeHost.pluginConfigured &&
+                        activeHost.handshakeVerified ? (
                         <>
                           <Check
                             className="w-3.5 h-3.5 text-[#1A4BE0] shrink-0"
@@ -1558,6 +1840,51 @@ export function PluginConnectModal({
               {/* In-Page Account Login Section */}
               {showLoginForm && (
                 <div className="space-y-3.5">
+                  {!activeHost.supportsBrowserLogin &&
+                    !activeHost.supportsApiKeyLogin && (
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <button
+                          type="button"
+                          data-testid={`one-click-login-${activeHost.id}`}
+                          disabled={busyAction !== null}
+                          onClick={() => void handleOneClickConnectAndLogin()}
+                          className="min-h-[38px] px-4 rounded-[6px] bg-[#1A4BE0] hover:bg-[#153DB8] text-[#FFFFFF] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
+                        >
+                          {busyAction === `connect-${activeHost.id}` ? (
+                            <Loader2
+                              className="w-4 h-4 animate-spin"
+                              aria-hidden="true"
+                            />
+                          ) : !activeHost.handshakeVerified ? (
+                            <RefreshCw className="w-4 h-4" aria-hidden="true" />
+                          ) : (
+                            <Check className="w-4 h-4" aria-hidden="true" />
+                          )}
+                          <span>
+                            {isEn
+                              ? `One-Click Setup ${activeHost.shortName} MCP + Skill`
+                              : `一键部署 ${activeHost.shortName} MCP 与技能`}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyAction !== null}
+                          onClick={() => void handleRecheckHost(false)}
+                          className="min-h-[38px] px-3.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12.5px] font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+                        >
+                          <RefreshCw
+                            className={`w-3.5 h-3.5 ${
+                              busyAction === `recheck-${activeHost.id}`
+                                ? 'animate-spin'
+                                : ''
+                            }`}
+                            aria-hidden="true"
+                          />
+                          <span>{isEn ? 'Refresh Status' : '刷新状态'}</span>
+                        </button>
+                      </div>
+                    )}
+
                   {/* Browser / OAuth / One-Click Login for Codex, Antigravity, Claude Code */}
                   {activeHost.supportsBrowserLogin && (
                     <div className="space-y-3">
@@ -1975,13 +2302,58 @@ export function PluginConnectModal({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {apiProvider === 'openai_compatible' && (
-                <div className="sm:col-span-2">
-                  <label
-                    htmlFor="direct-api-baseurl"
-                    className="block text-[12px] font-medium text-[#232730] mb-1"
-                  >
-                    {isEn ? 'Endpoint Base URL' : '接口地址 (Base URL)'}
-                  </label>
+                <div className="sm:col-span-2 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label
+                      htmlFor="direct-api-baseurl"
+                      className="block text-[12px] font-medium text-[#232730]"
+                    >
+                      {isEn ? 'Endpoint Base URL' : '接口地址 (Base URL)'}
+                    </label>
+                    <div
+                      data-testid="direct-api-endpoint-presets"
+                      className="flex flex-wrap items-center gap-1.5"
+                    >
+                      <button
+                        type="button"
+                        data-testid="preset-endpoint-ollama"
+                        onClick={() => {
+                          setDirectBaseUrl('http://127.0.0.1:11434/v1');
+                          setDirectModel('qwen2.5:14b');
+                          setDirectApiKey('');
+                          setDirectTestRes(null);
+                        }}
+                        className="px-2 py-0.5 rounded-[6px] border border-[#E8EAEE] bg-[#FAFAFB] hover:bg-[#FFFFFF] text-[11px] font-medium text-[#232730] cursor-pointer transition-colors"
+                      >
+                        Ollama
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="preset-endpoint-lmstudio"
+                        onClick={() => {
+                          setDirectBaseUrl('http://127.0.0.1:1234/v1');
+                          setDirectModel('qwen2.5-14b-instruct');
+                          setDirectApiKey('');
+                          setDirectTestRes(null);
+                        }}
+                        className="px-2 py-0.5 rounded-[6px] border border-[#E8EAEE] bg-[#FAFAFB] hover:bg-[#FFFFFF] text-[11px] font-medium text-[#232730] cursor-pointer transition-colors"
+                      >
+                        LM Studio
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="preset-endpoint-openai"
+                        onClick={() => {
+                          setDirectBaseUrl('https://api.openai.com/v1');
+                          setDirectModel('gpt-4o');
+                          setDirectTestRes(null);
+                        }}
+                        className="px-2 py-0.5 rounded-[6px] border border-[#E8EAEE] bg-[#FAFAFB] hover:bg-[#FFFFFF] text-[11px] font-medium text-[#232730] cursor-pointer transition-colors"
+                      >
+                        OpenAI
+                      </button>
+                    </div>
+                  </div>
                   <input
                     id="direct-api-baseurl"
                     type="url"
@@ -2013,7 +2385,11 @@ export function PluginConnectModal({
                     htmlFor="direct-api-key"
                     className="block text-[12px] font-medium text-[#232730] mb-1"
                   >
-                    API Key
+                    {apiProvider === 'openai_compatible'
+                      ? isEn
+                        ? 'API Key (Optional for local Ollama / LM Studio)'
+                        : 'API Key（本机 Ollama / LM Studio 可留空）'
+                      : 'API Key'}
                   </label>
                   <input
                     id="direct-api-key"

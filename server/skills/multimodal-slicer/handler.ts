@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import type {
   AgentMessage,
@@ -24,6 +23,7 @@ import {
   type ModalityParserAdapter,
   type ParsedAnchorDraft,
 } from '../../parsers/modalityParser';
+import { resolveSkillMarkdownPath } from '../../runtimePaths';
 import {
   ModelNotConfiguredError,
   loadSkillMarkdown,
@@ -40,7 +40,7 @@ import {
   type MultimodalSlicerOutput,
 } from './schema';
 
-const SKILL_MD_PATH = fileURLToPath(new URL('./SKILL.md', import.meta.url));
+const SKILL_MD_PATH = resolveSkillMarkdownPath('multimodal-slicer', import.meta.url);
 
 export interface CreateMultimodalSlicerOptions {
   parser?: ModalityParserAdapter;

@@ -62,8 +62,8 @@ function parseToolResult(rpcBody: Record<string, unknown>): {
   };
 }
 
-describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, DeepSeek Harness)', () => {
-  it('1. builds accurate MCP + SKILL.md configs for all 4 hosts & local PP-Structure default', () => {
+describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, Cindy, Cursor, DeepSeek Harness)', () => {
+  it('1. builds accurate MCP + SKILL.md configs for all 6 hosts & local PP-Structure default', () => {
     const guide = buildPluginInstallGuide({
       serverOrigin: 'http://127.0.0.1:3000/',
       repoRoot: REPO_ROOT,
@@ -74,7 +74,7 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
     assert.equal(guide.ppStructureDefaultUrl, 'http://127.0.0.1:8080');
     assert.deepEqual(
       guide.hosts.map((h) => h.id),
-      ['codex', 'antigravity', 'claude_code', 'deepseek_harness'],
+      ['codex', 'antigravity', 'claude_code', 'cindy', 'cursor', 'deepseek_harness'],
     );
 
     const codex = guide.hosts.find((h) => h.id === 'codex')!;
@@ -91,6 +91,14 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
       mcpServers: { fieldnotes: { type: string } };
     };
     assert.equal(claudeParsed.mcpServers.fieldnotes.type, 'stdio');
+
+    const cindy = guide.hosts.find((h) => h.id === 'cindy')!;
+    assert.equal(cindy.configFormat, 'json');
+    assert.doesNotThrow(() => JSON.parse(cindy.configSnippet));
+
+    const cursor = guide.hosts.find((h) => h.id === 'cursor')!;
+    assert.equal(cursor.configFormat, 'json');
+    assert.doesNotThrow(() => JSON.parse(cursor.configSnippet));
 
     const deepseek = guide.hosts.find((h) => h.id === 'deepseek_harness')!;
     const dsParsed = JSON.parse(deepseek.configSnippet) as {
@@ -122,7 +130,7 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
       const guideRes = await fetch(`${origin}/api/mcp/install-guide`);
       assert.equal(guideRes.status, 200);
       const guide = (await guideRes.json()) as { hosts: Array<{ id: string }> };
-      assert.equal(guide.hosts.length, 4);
+      assert.equal(guide.hosts.length, 6);
 
       const skillRes = await fetch(`${origin}/api/mcp/skill`);
       assert.equal(skillRes.status, 200);
@@ -509,6 +517,8 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
     assert.match(html, /data-testid="plugin-host-tab-codex"/);
     assert.match(html, /data-testid="plugin-host-tab-antigravity"/);
     assert.match(html, /data-testid="plugin-host-tab-claude_code"/);
+    assert.match(html, /data-testid="plugin-host-tab-cindy"/);
+    assert.match(html, /data-testid="plugin-host-tab-cursor"/);
     assert.match(html, /data-testid="plugin-host-tab-deepseek_harness"/);
     assert.match(html, /本机文档版面解析服务/);
     assert.doesNotMatch(html, /127\.0\.0\.1:8080/);
@@ -564,6 +574,9 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
       dataDir: fakeData,
       scratchDir: fakeScratch,
     });
+    const httpServer = http.createServer(appInstance.app);
+    await new Promise<void>((r) => httpServer.listen(0, '127.0.0.1', r));
+    const origin = `http://127.0.0.1:${(httpServer.address() as AddressInfo).port}`;
 
     const service = createHostSetupService({
       repoRoot: REPO_ROOT,
@@ -594,7 +607,7 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
       // 1. One-click Codex plugin deploy succeeds without terminal commands
       const codexSetup = await service.setupHost(
         'codex',
-        'http://127.0.0.1:3000',
+        origin,
         { autoInstallCli: false },
       );
       assert.equal(codexSetup.ok, true);
@@ -610,7 +623,7 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
       // 2. Auto-install failure cleanly sets fallbackRequired = true
       const failedAutoInstall = await service.setupHost(
         'codex',
-        'http://127.0.0.1:3000',
+        origin,
         { autoInstallCli: true },
       );
       assert.equal(failedAutoInstall.ok, false);
@@ -620,7 +633,7 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
       // 3. In-page DeepSeek login deploys MCP + Skill and binds provider in modelRouter
       const dsLogin = await service.loginHost(
         'deepseek_harness',
-        'http://127.0.0.1:3000',
+        origin,
         {
           mode: 'api_key',
           apiKey: 'sk-test-deepseek-token-12345',
@@ -635,6 +648,10 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
       assert.equal(dsLogin.host.boundInRouter, true);
     } finally {
       service.closeAllSessions();
+      await new Promise<void>((resolve) => {
+        httpServer.close(() => resolve());
+        httpServer.closeAllConnections?.();
+      });
       await appInstance.close();
       await fs.rm(isolatedRoot, { recursive: true, force: true });
     }
@@ -710,6 +727,9 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
       dataDir: fakeData,
       scratchDir: fakeScratch,
     });
+    const httpServer = http.createServer(appInstance.app);
+    await new Promise<void>((r) => httpServer.listen(0, '127.0.0.1', r));
+    const origin = `http://127.0.0.1:${(httpServer.address() as AddressInfo).port}`;
 
     const service = createHostSetupService({
       repoRoot: REPO_ROOT,
@@ -766,7 +786,7 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
       // 1. Antigravity one-click connect succeeds with zero terminal fallback when local `agy` is absent
       const agyOneClick = await service.loginHost(
         'antigravity',
-        'http://127.0.0.1:3000',
+        origin,
         { mode: 'device' },
       );
       assert.equal(agyOneClick.ok, true);
@@ -785,7 +805,7 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
       // 2. Claude Code JSON `auth status` with `"analyticsDisabled": false` must report `loggedIn: true`
       const claudeSetup = await service.setupHost(
         'claude_code',
-        'http://127.0.0.1:3000',
+        origin,
         { autoInstallCli: false, activateInRouter: false },
       );
       assert.equal(claudeSetup.ok, true);
@@ -796,7 +816,7 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
       // 3. Claude Code API key login binds normalized https://api.anthropic.com/v1
       const claudeKeyLogin = await service.loginHost(
         'claude_code',
-        'http://127.0.0.1:3000',
+        origin,
         {
           mode: 'api_key',
           apiKey: 'sk-ant-test-token-12345',
@@ -809,13 +829,13 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
       // 4. Switching active engine to Codex CLI via `activateInRouter: true` updates router & unbinds previous host
       const codexActivate = await service.setupHost(
         'codex',
-        'http://127.0.0.1:3000',
+        origin,
         { autoInstallCli: false, activateInRouter: true },
       );
       assert.equal(codexActivate.ok, true);
       assert.equal(codexActivate.host.boundInRouter, true);
 
-      const allStatus = await service.getHostsStatus('http://127.0.0.1:3000');
+      const allStatus = await service.getHostsStatus(origin);
       const codexHost = allStatus.hosts.find((h) => h.id === 'codex')!;
       const agyHost = allStatus.hosts.find((h) => h.id === 'antigravity')!;
       const claudeHost = allStatus.hosts.find((h) => h.id === 'claude_code')!;
@@ -826,6 +846,10 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, D
       assert.equal(claudeHost.boundInRouter, false);
     } finally {
       service.closeAllSessions();
+      await new Promise<void>((resolve) => {
+        httpServer.close(() => resolve());
+        httpServer.closeAllConnections?.();
+      });
       await appInstance.close();
       await fs.rm(isolatedRoot, { recursive: true, force: true });
       if (prevMcpJson === null) {

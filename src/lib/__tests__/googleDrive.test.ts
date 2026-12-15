@@ -6,6 +6,7 @@ import {
   GOOGLE_DRIVE_SCOPES,
   getDriveAuthSnapshot,
   getGoogleDriveAccessToken,
+  resolveOptionalFirebaseConfig,
 } from '../googleDriveAuth';
 import {
   buildDriveListQuery,
@@ -168,3 +169,32 @@ test('AddSourceModal Drive tab and GoogleDriveModal render official Google Sign-
   assert.ok(enDriveModalHtml.includes('gsi-material-button'));
   assert.ok(enDriveModalHtml.includes('Sign in with Google'));
 });
+
+test('resolveOptionalFirebaseConfig returns null when unconfigured and parses VITE_FIREBASE_* safely', () => {
+  assert.equal(resolveOptionalFirebaseConfig({}), null);
+  assert.equal(
+    resolveOptionalFirebaseConfig({
+      VITE_FIREBASE_API_KEY: 'AIzaSy-test-drive-placeholder-key',
+    }),
+    null,
+  );
+  assert.deepEqual(
+    resolveOptionalFirebaseConfig({
+      VITE_FIREBASE_API_KEY: '  AIzaSy-test-drive-placeholder-key  ',
+      VITE_FIREBASE_AUTH_DOMAIN: 'fieldnotes-demo.firebaseapp.com',
+      VITE_FIREBASE_PROJECT_ID: 'fieldnotes-demo',
+      VITE_FIREBASE_STORAGE_BUCKET: 'fieldnotes-demo.appspot.com',
+      VITE_FIREBASE_MESSAGING_SENDER_ID: '1234567890',
+      VITE_FIREBASE_APP_ID: '1:1234567890:web:abcdef',
+    }),
+    {
+      apiKey: 'AIzaSy-test-drive-placeholder-key',
+      authDomain: 'fieldnotes-demo.firebaseapp.com',
+      projectId: 'fieldnotes-demo',
+      storageBucket: 'fieldnotes-demo.appspot.com',
+      messagingSenderId: '1234567890',
+      appId: '1:1234567890:web:abcdef',
+    },
+  );
+});
+
