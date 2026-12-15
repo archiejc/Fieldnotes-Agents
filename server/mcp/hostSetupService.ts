@@ -1,7 +1,10 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import crypto from 'node:crypto';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { parse as parseToml } from 'smol-toml';
 import {
   applyEnrichedPathToEnv,
   resolveCliBinaryPath,
@@ -264,15 +267,6 @@ function resolveConfinedPath(
   return resolved;
 }
 
-async function fileContains(filePath: string, needle: string): Promise<boolean> {
-  try {
-    const raw = await fs.readFile(filePath, 'utf8');
-    return raw.includes(needle);
-  } catch {
-    return false;
-  }
-}
-
 async function fileExistsNonEmpty(filePath: string): Promise<boolean> {
   try {
     const stat = await fs.stat(filePath);
@@ -282,64 +276,58 @@ async function fileExistsNonEmpty(filePath: string): Promise<boolean> {
   }
 }
 
-interface DeployedLaunchSpec {
+export interface DeployedLaunchSpec {
   command: string;
   args: string[];
   env: Record<string, string>;
 }
 
-function unescapeTomlBasicString(rawValue: string): string {
-  return rawValue
-    .replace(/\\n/g, '\n')
-    .replace(/\\r/g, '\r')
-    .replace(/\\t/g, '\t')
-    .replace(/\\"/g, '"')
-    .replace(/\\\\/g, '\\');
+interface HostHandshakeLedgerEntry {
+  verified: boolean;
+  fingerprint: string;
+  verifiedAt: string;
+  error: string | null;
 }
 
-function parseCodexTomlLaunchSpec(rawToml: string): DeployedLaunchSpec | null {
-  const lines = rawToml.split(/\r?\n/);
-  let currentSection = '';
-  let command = '';
-  let args: string[] = [];
+const SCRIPT_ARG_RE = /\.(?:mjs|cjs|js|ts)$/i;
+
+export function parseCodexTomlLaunchSpec(
+  rawToml: string,
+): DeployedLaunchSpec | null {
+  if (!rawToml.trim() || rawToml.includes('\0')) return null;
+  const cleanBom =
+    rawToml.charCodeAt(0) === 0xfeff ? rawToml.slice(1) : rawToml;
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = parseToml(cleanBom) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+
+  const mcpServers = parsed.mcp_servers;
+  if (!mcpServers || typeof mcpServers !== 'object' || Array.isArray(mcpServers)) {
+    return null;
+  }
+  const entry = (mcpServers as Record<string, unknown>).fieldnotes;
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+    return null;
+  }
+  const rec = entry as Record<string, unknown>;
+  if (typeof rec.command !== 'string' || !rec.command.trim()) {
+    return null;
+  }
+  const args = Array.isArray(rec.args)
+    ? rec.args.filter((v): v is string => typeof v === 'string')
+    : [];
   const env: Record<string, string> = {};
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const secMatch = /^\[([^\]]+)\]\s*(?:#.*)?$/.exec(trimmed);
-    if (secMatch) {
-      currentSection = secMatch[1]!.trim();
-      continue;
-    }
-
-    if (currentSection === 'mcp_servers.fieldnotes') {
-      const cmdMatch = /^command\s*=\s*"((?:\\.|[^"\\])*)"/.exec(trimmed);
-      if (cmdMatch) {
-        command = unescapeTomlBasicString(cmdMatch[1]!);
-        continue;
-      }
-      const argsMatch = /^args\s*=\s*(\[.*\])\s*(?:#.*)?$/.exec(trimmed);
-      if (argsMatch) {
-        try {
-          const parsedArgs = JSON.parse(argsMatch[1]!) as unknown;
-          if (Array.isArray(parsedArgs)) {
-            args = parsedArgs.filter((v): v is string => typeof v === 'string');
-          }
-        } catch {
-          // ignore malformed array fallback
-        }
-      }
-    } else if (currentSection === 'mcp_servers.fieldnotes.env') {
-      const kvMatch = /^([A-Za-z0-9_-]+)\s*=\s*"((?:\\.|[^"\\])*)"/.exec(trimmed);
-      if (kvMatch) {
-        env[kvMatch[1]!] = unescapeTomlBasicString(kvMatch[2]!);
+  if (rec.env && typeof rec.env === 'object' && !Array.isArray(rec.env)) {
+    for (const [k, v] of Object.entries(rec.env)) {
+      if (typeof v === 'string') {
+        env[k] = v;
       }
     }
   }
-
-  if (!command) return null;
-  return { command, args, env };
+  return { command: rec.command, args, env };
 }
 
 async function readDeployedLaunchSpec(
@@ -355,7 +343,7 @@ async function readDeployedLaunchSpec(
     spec.id === 'deepseek_harness' ? parsed.mcp_servers : parsed.mcpServers
   ) as Record<string, unknown> | undefined;
   const entry = serverContainer?.fieldnotes as Record<string, unknown> | undefined;
-  if (!entry || typeof entry.command !== 'string') {
+  if (!entry || typeof entry.command !== 'string' || !entry.command.trim()) {
     return null;
   }
   const args = Array.isArray(entry.args)
@@ -370,6 +358,117 @@ async function readDeployedLaunchSpec(
     }
   }
   return { command: entry.command, args, env };
+}
+
+function computeHostLaunchFingerprint(params: {
+  spec: HostPluginConfigSpec;
+  configDest: string;
+  skillDest: string;
+  launchSpec: DeployedLaunchSpec;
+  childEnv: NodeJS.ProcessEnv;
+  repoRoot: string;
+}): { fingerprint: string; executableAndScriptExist: boolean } {
+  const { spec, configDest, skillDest, launchSpec, childEnv, repoRoot } = params;
+  const normalizedLaunchEnv: Record<string, string> = {};
+  for (const key of Object.keys(launchSpec.env).sort()) {
+    normalizedLaunchEnv[key] = launchSpec.env[key]!;
+  }
+
+  let commandExists = false;
+  let commandStat: Record<string, unknown>;
+  const rawCmd = launchSpec.command.trim();
+  const hasPathSep = rawCmd.includes('/') || rawCmd.includes('\\');
+
+  if (!rawCmd) {
+    commandStat = { status: 'MISSING', target: '' };
+  } else {
+    const resolvedCmd = hasPathSep
+      ? path.isAbsolute(rawCmd)
+        ? rawCmd
+        : path.resolve(repoRoot, rawCmd)
+      : resolveCliBinaryPath(rawCmd, { env: childEnv });
+
+    if (!resolvedCmd) {
+      commandStat = { status: 'MISSING', target: rawCmd };
+    } else {
+      try {
+        const st = fsSync.statSync(resolvedCmd);
+        if (!st.isFile()) {
+          commandStat = { status: 'MISSING', target: resolvedCmd };
+        } else {
+          if (process.platform !== 'win32') {
+            fsSync.accessSync(resolvedCmd, fsSync.constants.X_OK);
+          }
+          commandExists = true;
+          commandStat = {
+            status: 'OK',
+            realpath: fsSync.realpathSync(resolvedCmd),
+            size: st.size,
+            mtimeMs: Math.trunc(st.mtimeMs),
+          };
+        }
+      } catch {
+        commandStat = { status: 'MISSING', target: resolvedCmd };
+      }
+    }
+  }
+
+  let scriptsExist = true;
+  const scriptStat: Array<Record<string, unknown>> = [];
+  for (const arg of launchSpec.args) {
+    const trimmedArg = arg.trim();
+    if (
+      !trimmedArg ||
+      trimmedArg.startsWith('-') ||
+      !SCRIPT_ARG_RE.test(trimmedArg)
+    ) {
+      continue;
+    }
+    const candidatePath = path.isAbsolute(trimmedArg)
+      ? trimmedArg
+      : path.resolve(repoRoot, trimmedArg);
+    try {
+      const st = fsSync.statSync(candidatePath);
+      if (st.isFile() && st.size > 0) {
+        scriptStat.push({
+          arg: trimmedArg,
+          status: 'OK',
+          realpath: fsSync.realpathSync(candidatePath),
+          size: st.size,
+          mtimeMs: Math.trunc(st.mtimeMs),
+        });
+      } else {
+        scriptsExist = false;
+        scriptStat.push({ arg: trimmedArg, status: 'MISSING' });
+      }
+    } catch {
+      scriptsExist = false;
+      scriptStat.push({ arg: trimmedArg, status: 'MISSING' });
+    }
+  }
+
+  const fingerprint = crypto
+    .createHash('sha256')
+    .update(
+      JSON.stringify({
+        hostId: spec.id,
+        configFormat: spec.configFormat,
+        configDest,
+        skillDest,
+        command: launchSpec.command,
+        args: launchSpec.args,
+        env: normalizedLaunchEnv,
+        commandStat,
+        scriptStat,
+      }),
+      'utf8',
+    )
+    .digest('hex');
+
+  return {
+    fingerprint,
+    executableAndScriptExist: commandExists && scriptsExist,
+  };
 }
 
 export function createHostSetupService(
@@ -515,28 +614,276 @@ export function createHostSetupService(
     activeSessions.delete(hostId);
   }
 
-  async function isPluginDeployed(spec: HostPluginConfigSpec): Promise<boolean> {
+  const handshakeLedgerPath = path.join(
+    baseDataDir,
+    'mcp-host-handshakes.json',
+  );
+  let ledgerWriteChain: Promise<void> = Promise.resolve();
+
+  async function readHandshakeLedger(): Promise<
+    Partial<Record<SupportedPluginHostId, HostHandshakeLedgerEntry>>
+  > {
+    try {
+      const raw = await fs.readFile(handshakeLedgerPath, 'utf8');
+      if (!raw.trim()) return {};
+      const parsed = JSON.parse(raw) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return {};
+      }
+      return parsed as Partial<
+        Record<SupportedPluginHostId, HostHandshakeLedgerEntry>
+      >;
+    } catch {
+      return {};
+    }
+  }
+
+  async function readHandshakeLedgerEntry(
+    hostId: SupportedPluginHostId,
+  ): Promise<HostHandshakeLedgerEntry | null> {
+    const ledger = await readHandshakeLedger();
+    const entry = ledger[hostId];
+    if (
+      !entry ||
+      typeof entry !== 'object' ||
+      typeof entry.verified !== 'boolean' ||
+      typeof entry.fingerprint !== 'string'
+    ) {
+      return null;
+    }
+    return {
+      verified: entry.verified,
+      fingerprint: entry.fingerprint,
+      verifiedAt:
+        typeof entry.verifiedAt === 'string'
+          ? entry.verifiedAt
+          : new Date(0).toISOString(),
+      error: typeof entry.error === 'string' ? entry.error : null,
+    };
+  }
+
+  async function recordHandshakeOutcome(
+    hostId: SupportedPluginHostId,
+    entry: HostHandshakeLedgerEntry,
+  ): Promise<void> {
+    const op = ledgerWriteChain.then(async () => {
+      const current = await readHandshakeLedger();
+      const next = {
+        ...current,
+        [hostId]: entry,
+      };
+      await writeFileAtomic(
+        handshakeLedgerPath,
+        `${JSON.stringify(next, null, 2)}\n`,
+        0o600,
+      );
+    });
+    ledgerWriteChain = op.catch(() => undefined);
+    await op;
+  }
+
+  async function inspectDeploymentAndHandshake(
+    spec: HostPluginConfigSpec,
+    childEnv: NodeJS.ProcessEnv,
+    anchorRepoRoot = buildGuide('http://127.0.0.1:8787').repoRoot,
+  ): Promise<{
+    pluginConfigured: boolean;
+    handshakeVerified: boolean;
+    handshakeError: string | null;
+  }> {
     const skillDest = resolveConfinedPath(
       spec.skillInstallPath,
       homeDir,
-      repoRoot,
+      anchorRepoRoot,
       options.workspaceDir,
     );
     const configDest = resolveConfinedPath(
       spec.configPath,
       homeDir,
-      repoRoot,
+      anchorRepoRoot,
       options.workspaceDir,
     );
     const hasSkill = await fileExistsNonEmpty(skillDest);
-    const hasMcp = await fileContains(configDest, 'fieldnotes');
-    return hasSkill && hasMcp;
+    let launchSpec: DeployedLaunchSpec | null = null;
+    try {
+      launchSpec = await readDeployedLaunchSpec(configDest, spec);
+    } catch {
+      launchSpec = null;
+    }
+
+    const pluginConfigured = Boolean(
+      hasSkill && launchSpec && launchSpec.command,
+    );
+    if (!pluginConfigured || !launchSpec) {
+      return {
+        pluginConfigured: false,
+        handshakeVerified: false,
+        handshakeError: null,
+      };
+    }
+
+    if (!verifyMcpHandshakeEnabled) {
+      return {
+        pluginConfigured: true,
+        handshakeVerified: true,
+        handshakeError: null,
+      };
+    }
+
+    const { fingerprint, executableAndScriptExist } = computeHostLaunchFingerprint({
+      spec,
+      configDest,
+      skillDest,
+      launchSpec,
+      childEnv,
+      repoRoot: anchorRepoRoot,
+    });
+    const record = await readHandshakeLedgerEntry(spec.id);
+    const handshakeVerified = Boolean(
+      executableAndScriptExist &&
+        record?.verified === true &&
+        record.fingerprint === fingerprint,
+    );
+
+    if (handshakeVerified) {
+      return {
+        pluginConfigured: true,
+        handshakeVerified: true,
+        handshakeError: null,
+      };
+    }
+
+    let handshakeError: string | null = null;
+    if (record && record.verified === false && record.fingerprint === fingerprint) {
+      handshakeError = record.error ?? 'MCP stdio initialize handshake failed';
+    } else if (!executableAndScriptExist) {
+      handshakeError =
+        record?.error ??
+        `Deployed MCP executable or entrypoint script is missing for ${spec.id}.`;
+    } else if (record && record.fingerprint !== fingerprint) {
+      handshakeError =
+        'MCP launch configuration changed since last handshake verification.';
+    }
+
+    return {
+      pluginConfigured: true,
+      handshakeVerified: false,
+      handshakeError,
+    };
+  }
+
+  async function runAndPersistHandshake(params: {
+    hostId: SupportedPluginHostId;
+    spec: HostPluginConfigSpec;
+    configDest: string;
+    skillDest: string;
+    anchorRepoRoot: string;
+    serverOrigin: string;
+    childEnv: NodeJS.ProcessEnv;
+  }): Promise<{ ok: boolean; error: string | null }> {
+    const {
+      hostId,
+      spec,
+      configDest,
+      skillDest,
+      anchorRepoRoot,
+      serverOrigin,
+      childEnv,
+    } = params;
+    const result = await verifyHostMcpHandshake(
+      configDest,
+      spec,
+      serverOrigin,
+      childEnv,
+    );
+    let fingerprint = 'unreadable-launch-spec';
+    try {
+      const launchSpec = await readDeployedLaunchSpec(configDest, spec);
+      if (launchSpec) {
+        fingerprint = computeHostLaunchFingerprint({
+          spec,
+          configDest,
+          skillDest,
+          launchSpec,
+          childEnv,
+          repoRoot: anchorRepoRoot,
+        }).fingerprint;
+      }
+    } catch {
+      // Leave fallback fingerprint so buildHostState marks handshake unverified
+    }
+    const errMsg = result.ok
+      ? null
+      : result.error ?? 'MCP stdio initialize handshake failed';
+    await recordHandshakeOutcome(hostId, {
+      verified: result.ok,
+      fingerprint,
+      verifiedAt: new Date().toISOString(),
+      error: errMsg,
+    });
+    return { ok: result.ok, error: errMsg };
+  }
+
+  function probeExternalEditorHostInstalled(
+    hostId: 'cindy' | 'cursor',
+    childEnv: NodeJS.ProcessEnv,
+  ): boolean {
+    const customEnv =
+      hostId === 'cursor'
+        ? envSource.FIELDNOTES_CURSOR_PATH?.trim()
+        : envSource.FIELDNOTES_CINDY_PATH?.trim();
+    if (customEnv) {
+      return Boolean(resolveCliBinaryPath(customEnv, { env: childEnv }));
+    }
+    const binaryName = hostId === 'cursor' ? 'cursor' : 'cindy';
+    if (resolveCliBinaryPath(binaryName, { env: childEnv })) {
+      return true;
+    }
+    const candidates =
+      hostId === 'cursor'
+        ? process.platform === 'darwin'
+          ? [
+              '/Applications/Cursor.app',
+              path.join(homeDir, 'Applications', 'Cursor.app'),
+            ]
+          : process.platform === 'win32'
+            ? [
+                ...(envSource.LOCALAPPDATA
+                  ? [
+                      path.win32.join(
+                        envSource.LOCALAPPDATA,
+                        'Programs',
+                        'cursor',
+                        'Cursor.exe',
+                      ),
+                    ]
+                  : []),
+              ]
+            : ['/usr/share/cursor', '/opt/Cursor']
+        : process.platform === 'darwin'
+          ? [
+              '/Applications/Cindy.app',
+              path.join(homeDir, 'Applications', 'Cindy.app'),
+            ]
+          : [];
+    return candidates.some((candidate) => {
+      try {
+        return fsSync.existsSync(candidate);
+      } catch {
+        return false;
+      }
+    });
   }
 
   async function deployPluginFiles(
     hostId: SupportedPluginHostId,
     serverOrigin: string,
-  ): Promise<{ spec: HostPluginConfigSpec; configDest: string }> {
+  ): Promise<{
+    spec: HostPluginConfigSpec;
+    configDest: string;
+    skillDest: string;
+    anchorRepoRoot: string;
+  }> {
     const guide = buildGuide(serverOrigin);
 
     const spec = guide.hosts.find((h) => h.id === hostId);
@@ -579,7 +926,7 @@ export function createHostSetupService(
       await mergeMcpJsonConfigFile(configDest, parsed);
     }
 
-    return { spec, configDest };
+    return { spec, configDest, skillDest, anchorRepoRoot: guide.repoRoot };
   }
 
   async function verifyHostMcpHandshake(
@@ -1109,10 +1456,21 @@ export function createHostSetupService(
 
   async function buildHostState(
     spec: HostPluginConfigSpec,
+    anchorRepoRoot?: string,
   ): Promise<HostAgentLiveState> {
     await fs.mkdir(scratchDir, { recursive: true, mode: 0o700 }).catch(() => undefined);
     const childEnv = buildChildEnv();
-    const pluginConfigured = await isPluginDeployed(spec);
+    const {
+      pluginConfigured,
+      handshakeVerified,
+      handshakeError,
+    } = await inspectDeploymentAndHandshake(spec, childEnv, anchorRepoRoot);
+    const unverifiedStatusLabel = handshakeError
+      ? 'MCP 自检失败'
+      : '待握手验证';
+    const unverifiedDetail = handshakeError
+      ? `配置已写入 ${spec.configPath}，但本地 MCP stdio initialize 握手自检未通过：${handshakeError}`
+      : `配置文件 ${spec.configPath} 已存在，请重新执行一键部署完成 MCP stdio 握手验证。`;
     const onboarding = options.modelRouter
       ? await options.modelRouter.getOnboardingStatus().catch(() => null)
       : null;
@@ -1149,7 +1507,7 @@ export function createHostSetupService(
         codexProvider && activeProviderIds.has(codexProvider.id),
       );
       const loggedIn = cli.loggedIn || hasKeyFallback;
-      const ready = pluginConfigured && loggedIn;
+      const ready = pluginConfigured && handshakeVerified && loggedIn;
 
       if (cli.loggedIn && sessionSnap?.active) {
         if (!boundInRouter) {
@@ -1164,7 +1522,9 @@ export function createHostSetupService(
           ? '已就绪 · 当前引擎'
           : '已就绪 · 账号已连接'
         : pluginConfigured
-          ? '已部署 · 待登录账号'
+          ? !handshakeVerified
+            ? unverifiedStatusLabel
+            : '已部署 · 待登录账号'
           : '点击一键部署';
 
       return {
@@ -1178,10 +1538,15 @@ export function createHostSetupService(
         loggedIn,
         boundInRouter,
         ready,
+        handshakeVerified,
+        handshakeError,
         statusLabel,
-        detailMessage: hasKeyFallback && !cli.loggedIn
-          ? '已通过 OpenAI 密钥连接并写入 Codex 插件配置。'
-          : cli.detail,
+        detailMessage:
+          pluginConfigured && !handshakeVerified
+            ? unverifiedDetail
+            : hasKeyFallback && !cli.loggedIn
+              ? '已通过 OpenAI 密钥连接并写入 Codex 插件配置。'
+              : cli.detail,
         supportsAutoCliInstall: true,
         supportsBrowserLogin: true,
         supportsApiKeyLogin: true,
@@ -1219,7 +1584,7 @@ export function createHostSetupService(
           (agyGeminiProvider && activeProviderIds.has(agyGeminiProvider.id)),
       );
       const loggedIn = cli.loggedIn || hasGeminiEngine;
-      const ready = pluginConfigured && loggedIn;
+      const ready = pluginConfigured && handshakeVerified && loggedIn;
 
       if (loggedIn && sessionSnap?.active) {
         clearSession('antigravity');
@@ -1230,21 +1595,25 @@ export function createHostSetupService(
           ? '已就绪 · 当前引擎'
           : '已就绪 · Antigravity 已连接'
         : pluginConfigured
-          ? builtInGeminiAvailable
-            ? '插件已就绪 · 可一键启用'
-            : cli.installed
-              ? '已部署 · 待登录账号'
-              : '插件已就绪 · 待连接密钥或客户端'
+          ? !handshakeVerified
+            ? unverifiedStatusLabel
+            : builtInGeminiAvailable
+              ? '插件已就绪 · 可一键启用'
+              : cli.installed
+                ? '已部署 · 待登录账号'
+                : '插件已就绪 · 待连接密钥或客户端'
           : '点击一键部署';
 
       const detailMessage =
-        hasGeminiEngine && !cli.loggedIn
-          ? agyGeminiProvider?.hasApiKey
-            ? '已通过 Google Gemini 密钥直连，并自动部署好 Antigravity MCP 与研究技能。'
-            : '已自动部署 Antigravity MCP 与研究技能，并启用内置 Gemini 深度推理引擎。'
-          : !cli.installed && builtInGeminiAvailable
-            ? '点击下方一键按钮即可自动部署 Antigravity 配置并启用 Google Gemini 引擎（无需安装本机客户端）。'
-            : cli.detail;
+        pluginConfigured && !handshakeVerified
+          ? unverifiedDetail
+          : hasGeminiEngine && !cli.loggedIn
+            ? agyGeminiProvider?.hasApiKey
+              ? '已通过 Google Gemini 密钥直连，并自动部署好 Antigravity MCP 与研究技能。'
+              : '已自动部署 Antigravity MCP 与研究技能，并启用内置 Gemini 深度推理引擎。'
+            : !cli.installed && builtInGeminiAvailable
+              ? '点击下方一键按钮即可自动部署 Antigravity 配置并启用 Google Gemini 引擎（无需安装本机客户端）。'
+              : cli.detail;
 
       return {
         id: 'antigravity',
@@ -1257,6 +1626,8 @@ export function createHostSetupService(
         loggedIn,
         boundInRouter,
         ready,
+        handshakeVerified,
+        handshakeError,
         statusLabel,
         detailMessage,
         supportsAutoCliInstall: false,
@@ -1287,7 +1658,7 @@ export function createHostSetupService(
         claudeProvider && activeProviderIds.has(claudeProvider.id),
       );
       const loggedIn = cli.loggedIn || hasKeyLogin;
-      const ready = pluginConfigured && loggedIn;
+      const ready = pluginConfigured && handshakeVerified && loggedIn;
 
       if (cli.loggedIn && sessionSnap?.active) {
         clearSession('claude_code');
@@ -1298,7 +1669,9 @@ export function createHostSetupService(
           ? '已就绪 · 当前引擎'
           : '已就绪 · Claude 已连接'
         : pluginConfigured
-          ? '已部署 · 待登录账号'
+          ? !handshakeVerified
+            ? unverifiedStatusLabel
+            : '已部署 · 待登录账号'
           : '点击一键部署';
 
       return {
@@ -1312,10 +1685,15 @@ export function createHostSetupService(
         loggedIn,
         boundInRouter,
         ready,
+        handshakeVerified,
+        handshakeError,
         statusLabel,
-        detailMessage: hasKeyLogin && !cli.loggedIn
-          ? '已通过 Anthropic 账号密钥完成连接，并部署好 Claude Code 插件。'
-          : cli.detail,
+        detailMessage:
+          pluginConfigured && !handshakeVerified
+            ? unverifiedDetail
+            : hasKeyLogin && !cli.loggedIn
+              ? '已通过 Anthropic 账号密钥完成连接，并部署好 Claude Code 插件。'
+              : cli.detail,
         supportsAutoCliInstall: true,
         supportsBrowserLogin: true,
         supportsApiKeyLogin: true,
@@ -1335,7 +1713,15 @@ export function createHostSetupService(
     if (spec.id === 'cindy' || spec.id === 'cursor') {
       const isCindy = spec.id === 'cindy';
       const displayName = isCindy ? 'Cindy' : 'Cursor';
-      const ready = pluginConfigured;
+      const cliInstalled = probeExternalEditorHostInstalled(spec.id, childEnv);
+      const explicitHostProvider = providers.find(
+        (p) =>
+          p.enabled &&
+          Boolean(p.hasApiKey) &&
+          p.id === (isCindy ? 'prov-host-cindy' : 'prov-host-cursor'),
+      );
+      const loggedIn = Boolean(explicitHostProvider);
+      const ready = pluginConfigured && handshakeVerified;
       return {
         id: spec.id,
         name: displayName,
@@ -1345,14 +1731,22 @@ export function createHostSetupService(
           ? '一键配置 Cindy MCP 与研究技能包，共享本地数据目录，零命令行接入。'
           : '一键配置 Cursor 工作区 MCP 与研究技能包，即刻在 Agent 面板联动研究。',
         pluginConfigured,
-        cliInstalled: true,
-        loggedIn: pluginConfigured,
+        cliInstalled,
+        loggedIn,
         boundInRouter: false,
         ready,
-        statusLabel: ready ? '已部署 · MCP + Skill（重启宿主生效）' : '点击一键部署',
+        handshakeVerified,
+        handshakeError,
+        statusLabel: ready
+          ? '已部署 · MCP + Skill（重启宿主生效）'
+          : pluginConfigured
+            ? unverifiedStatusLabel
+            : '点击一键部署',
         detailMessage: ready
-          ? `${displayName} 配置文件与 SKILL.md 已写入，重启/刷新 ${displayName} 后即可调用全部 11 项 FieldNotes 研究工具。`
-          : `支持一键写入 ${spec.configPath} 与研究 SKILL.md，无需安装独立命令行客户端。`,
+          ? `${displayName} 配置文件与 SKILL.md 已写入且 MCP 握手自检通过，重启/刷新 ${displayName} 后即可调用全部 11 项 FieldNotes 研究工具。`
+          : pluginConfigured
+            ? unverifiedDetail
+            : `支持一键写入 ${spec.configPath} 与研究 SKILL.md，无需安装独立命令行客户端。`,
         supportsAutoCliInstall: false,
         supportsBrowserLogin: false,
         supportsApiKeyLogin: false,
@@ -1380,7 +1774,7 @@ export function createHostSetupService(
     const boundInRouter = Boolean(
       dsProvider && activeProviderIds.has(dsProvider.id),
     );
-    const ready = pluginConfigured && loggedIn;
+    const ready = pluginConfigured && handshakeVerified && loggedIn;
 
     return {
       id: 'deepseek_harness',
@@ -1393,16 +1787,23 @@ export function createHostSetupService(
       loggedIn,
       boundInRouter,
       ready,
+      handshakeVerified,
+      handshakeError,
       statusLabel: ready
         ? boundInRouter
           ? '已就绪 · 当前引擎'
           : '已就绪 · DeepSeek 已连接'
         : pluginConfigured
-          ? '已部署 · 待绑定账号'
+          ? !handshakeVerified
+            ? unverifiedStatusLabel
+            : '已部署 · 待绑定账号'
           : '点击一键部署',
-      detailMessage: ready
-        ? `DeepSeek 账号已连接（${dsProvider?.defaultModel ?? 'deepseek-chat'}），插件与内置引擎均已生效。`
-        : '插件支持零命令行一键部署，输入你的 DeepSeek 账号密钥即可完成登录。',
+      detailMessage:
+        pluginConfigured && !handshakeVerified
+          ? unverifiedDetail
+          : ready
+            ? `DeepSeek 账号已连接（${dsProvider?.defaultModel ?? 'deepseek-chat'}），插件与内置引擎均已生效。`
+            : '插件支持零命令行一键部署，输入你的 DeepSeek 账号密钥即可完成登录。',
       supportsAutoCliInstall: false,
       supportsBrowserLogin: false,
       supportsApiKeyLogin: true,
@@ -1544,7 +1945,7 @@ export function createHostSetupService(
       const guide = buildGuide(serverOrigin);
 
       const [hosts, onboarding] = await Promise.all([
-        Promise.all(guide.hosts.map((spec) => buildHostState(spec))),
+        Promise.all(guide.hosts.map((spec) => buildHostState(spec, guide.repoRoot))),
         options.modelRouter
           ? options.modelRouter.getOnboardingStatus().catch(() => null)
           : Promise.resolve(null),
@@ -1571,7 +1972,7 @@ export function createHostSetupService(
       if (!spec) {
         throw new Error(`Unsupported host "${hostId}".`);
       }
-      return buildHostState(spec);
+      return buildHostState(spec, guide.repoRoot);
     },
 
     async setupHost(
@@ -1580,17 +1981,21 @@ export function createHostSetupService(
       opts?: { autoInstallCli?: boolean; activateInRouter?: boolean },
     ): Promise<HostSetupResponse> {
       await fs.mkdir(scratchDir, { recursive: true, mode: 0o700 }).catch(() => undefined);
-      const { spec, configDest } = await deployPluginFiles(hostId, serverOrigin);
+      const { spec, configDest, skillDest, anchorRepoRoot } =
+        await deployPluginFiles(hostId, serverOrigin);
       const childEnv = buildChildEnv();
 
       let handshakeResult: { ok: boolean; error: string | null } | null = null;
       if (verifyMcpHandshakeEnabled) {
-        handshakeResult = await verifyHostMcpHandshake(
-          configDest,
+        handshakeResult = await runAndPersistHandshake({
+          hostId,
           spec,
+          configDest,
+          skillDest,
+          anchorRepoRoot,
           serverOrigin,
           childEnv,
-        );
+        });
       }
 
       let installFailedMessage: string | null = null;
@@ -1623,7 +2028,7 @@ export function createHostSetupService(
         }
       }
 
-      const stateAfter = await buildHostState(spec);
+      const stateAfter = await buildHostState(spec, anchorRepoRoot);
       if (!handshakeResult || handshakeResult.ok) {
         if (opts?.activateInRouter === true) {
           await autoBindInRouterIfEligible(hostId);
@@ -1640,7 +2045,7 @@ export function createHostSetupService(
           await autoBindInRouterIfEligible(hostId);
         }
       }
-      const finalState = await buildHostState(spec);
+      const finalState = await buildHostState(spec, anchorRepoRoot);
 
       if (handshakeResult && !handshakeResult.ok) {
         const errMsg =
@@ -1667,7 +2072,7 @@ export function createHostSetupService(
 
       const verifiedHost: HostAgentLiveState = {
         ...finalState,
-        ...(verifyMcpHandshakeEnabled ? { handshakeVerified: true } : {}),
+        handshakeVerified: finalState.handshakeVerified,
         restartRequired: true,
         handshakeError: null,
       };
@@ -1676,7 +2081,7 @@ export function createHostSetupService(
         return {
           ok: false,
           fallbackRequired: true,
-          ...(verifyMcpHandshakeEnabled ? { handshakeVerified: true } : {}),
+          handshakeVerified: verifiedHost.handshakeVerified,
           restartRequired: true,
           handshakeError: null,
           message: installFailedMessage,
@@ -1688,7 +2093,7 @@ export function createHostSetupService(
         return {
           ok: false,
           fallbackRequired: true,
-          ...(verifyMcpHandshakeEnabled ? { handshakeVerified: true } : {}),
+          handshakeVerified: verifiedHost.handshakeVerified,
           restartRequired: true,
           handshakeError: null,
           message:
@@ -1700,7 +2105,7 @@ export function createHostSetupService(
       return {
         ok: true,
         fallbackRequired: false,
-        ...(verifyMcpHandshakeEnabled ? { handshakeVerified: true } : {}),
+        handshakeVerified: verifiedHost.handshakeVerified,
         restartRequired: true,
         handshakeError: null,
         message: verifiedHost.ready
@@ -1718,14 +2123,59 @@ export function createHostSetupService(
       req: HostLoginRequest,
     ): Promise<HostLoginResponse> {
       await fs.mkdir(scratchDir, { recursive: true, mode: 0o700 }).catch(() => undefined);
-      const { spec } = await deployPluginFiles(hostId, serverOrigin);
+      const { spec, configDest, skillDest, anchorRepoRoot } =
+        await deployPluginFiles(hostId, serverOrigin);
       const childEnv = buildChildEnv();
 
+      if (verifyMcpHandshakeEnabled) {
+        const inspect = await inspectDeploymentAndHandshake(
+          spec,
+          childEnv,
+          anchorRepoRoot,
+        );
+        if (!inspect.handshakeVerified) {
+          const hs = await runAndPersistHandshake({
+            hostId,
+            spec,
+            configDest,
+            skillDest,
+            anchorRepoRoot,
+            serverOrigin,
+            childEnv,
+          });
+          if (!hs.ok) {
+            const failedState = await buildHostState(spec, anchorRepoRoot);
+            const errMsg =
+              hs.error ?? 'MCP stdio initialize handshake failed';
+            return {
+              ok: false,
+              fallbackRequired: true,
+              handshakeVerified: false,
+              restartRequired: true,
+              handshakeError: errMsg,
+              message: `${failedState.shortName} 配置已写入，但本地 MCP stdio initialize 握手自检失败（${errMsg}）。`,
+              host: {
+                ...failedState,
+                ready: false,
+                statusLabel: 'MCP 自检失败',
+                detailMessage: `配置已写入 ${spec.configPath}，但本地 MCP stdio initialize 握手自检失败：${errMsg}`,
+                handshakeVerified: false,
+                restartRequired: true,
+                handshakeError: errMsg,
+              },
+            };
+          }
+        }
+      }
+
       if (hostId === 'cindy' || hostId === 'cursor') {
-        const state = await buildHostState(spec);
+        const state = await buildHostState(spec, anchorRepoRoot);
         return {
-          ok: true,
-          fallbackRequired: false,
+          ok: state.ready,
+          fallbackRequired: !state.ready,
+          handshakeVerified: state.handshakeVerified,
+          restartRequired: true,
+          handshakeError: state.handshakeError,
           message: `${state.shortName} MCP 与研究技能包已自动配置完成（重启/刷新宿主客户端后生效）。`,
           host: state,
         };

@@ -39,6 +39,12 @@ files:
   - "!release/**"
   - "!tests/**"
   - "!services/**"
+  - "!src/**"
+  - "!server/__tests__/**"
+  - "!server/**/*.ts"
+  - "!server/**/*.tsx"
+  - "!node_modules/tailwindcss/**"
+  - "!docs/**"
 
 asarUnpack:
   - node_modules/@electric-sql/**

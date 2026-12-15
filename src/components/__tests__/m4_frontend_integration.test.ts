@@ -3338,7 +3338,7 @@ describe('Suite 16 — Bilingual (zh / en) Switcher & Stage 01 线索整理 Loca
       ),
     );
     assert.match(enSetupCardHtml, /Model Setup/);
-    assert.match(enSetupCardHtml, /Required slot:.*multimodal_ingest/);
+    assert.match(enSetupCardHtml, /Required research stage:.*multimodal_ingest/);
     assert.match(enSetupCardHtml, /Clause 6/);
     assert.match(enSetupCardHtml, /account suspension/i);
   });

@@ -60,9 +60,9 @@ export interface HostAgentLiveState {
   configPath: string;
   skillInstallPath: string;
   loginSession: HostLoginSessionSnapshot | null;
-  handshakeVerified?: boolean;
+  handshakeVerified: boolean;
   restartRequired?: boolean;
-  handshakeError?: string | null;
+  handshakeError: string | null;
 }
 
 export interface HostsStatusResponse {
@@ -97,6 +97,9 @@ export interface HostLoginResponse {
   fallbackRequired: boolean;
   message: string;
   host: HostAgentLiveState;
+  handshakeVerified?: boolean;
+  restartRequired?: boolean;
+  handshakeError?: string | null;
 }
 
 export interface HostPluginConfigSpec {
@@ -144,8 +147,14 @@ function escapeTomlString(value: string): string {
   return value
     .replace(/\\/g, '\\\\')
     .replace(/"/g, '\\"')
+    .replace(/\x08/g, '\\b')
+    .replace(/\t/g, '\\t')
+    .replace(/\n/g, '\\n')
+    .replace(/\f/g, '\\f')
     .replace(/\r/g, '\\r')
-    .replace(/\n/g, '\\n');
+    .replace(/[\x00-\x1f\x7f]/g, (ch) =>
+      `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`,
+    );
 }
 
 function escapePosixSingleQuoted(value: string): string {

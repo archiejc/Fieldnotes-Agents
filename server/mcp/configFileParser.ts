@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { parse as parseToml, TomlDate } from 'smol-toml';
 
 /**
  * Atomically writes `content` to `filePath` via a same-directory temp file + rename.
@@ -194,7 +196,13 @@ export function parseJsoncObjectOrThrow(
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+  return Boolean(
+    value &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      !(value instanceof Date) &&
+      !(value instanceof TomlDate),
+  );
 }
 
 export async function mergeMcpJsonConfigFile(
@@ -255,166 +263,355 @@ export async function mergeMcpJsonConfigFile(
 }
 
 /**
- * Validates TOML structural integrity enough to catch corrupt/truncated configs
- * (NUL bytes, unclosed `[section` headers, unclosed strings, unclosed arrays, or invalid non-key/value lines)
- * before attempting an update.
+ * Validates TOML v1.0 syntax using `smol-toml` before attempting any update
+ * and returns the parsed object tree (or `{}` for empty/whitespace-only files).
  */
-export function validateTomlSyntaxOrThrow(raw: string, filePath: string): void {
+export function validateTomlSyntaxOrThrow(
+  raw: string,
+  filePath: string,
+): Record<string, unknown> {
   if (raw.includes('\0')) {
     throw new Error(`Invalid NUL byte detected in TOML file: ${filePath}`);
   }
   const cleanBom = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
   if (!cleanBom.trim()) {
-    return;
+    return {};
   }
 
-  const lines = cleanBom.split(/\r?\n/);
-  let arrayBracketDepth = 0;
-  let multilineQuote: '"""' | "'''" | null = null;
-
-  for (let idx = 0; idx < lines.length; idx += 1) {
-    let line = lines[idx]!;
-    const lineNo = idx + 1;
-
-    if (multilineQuote) {
-      let searchIdx = 0;
-      while (searchIdx < line.length) {
-        const endPos = line.indexOf(multilineQuote, searchIdx);
-        if (endPos === -1) {
-          searchIdx = line.length;
-          break;
-        }
-        if (multilineQuote === '"""' && endPos > 0 && line[endPos - 1] === '\\') {
-          searchIdx = endPos + 1;
-          continue;
-        }
-        multilineQuote = null;
-        line = line.slice(endPos + 3);
-        break;
-      }
-      if (multilineQuote) {
-        continue;
-      }
-    }
-
-    // Strip inline comments outside quotes and validate quote closures
-    let stripped = '';
-    let quote: '"' | "'" | null = null;
-    let escaped = false;
-    let openMultilineOnLine = false;
-
-    for (let i = 0; i < line.length; i += 1) {
-      const ch = line[i]!;
-      if (quote) {
-        stripped += ch;
-        if (quote === '"' && escaped) {
-          escaped = false;
-        } else if (quote === '"' && ch === '\\') {
-          escaped = true;
-        } else if (ch === quote) {
-          quote = null;
-        }
-        continue;
-      }
-
-      if (ch === '#') {
-        break;
-      }
-
-      if (
-        (ch === '"' && line.slice(i, i + 3) === '"""') ||
-        (ch === "'" && line.slice(i, i + 3) === "'''")
-      ) {
-        const marker = ch === '"' ? '"""' : "'''";
-        const restIdx = line.indexOf(marker, i + 3);
-        if (restIdx === -1) {
-          multilineQuote = marker;
-          openMultilineOnLine = true;
-          stripped += line.slice(i);
-          break;
-        }
-        stripped += line.slice(i, restIdx + 3);
-        i = restIdx + 2;
-        continue;
-      }
-
-      if (ch === '"' || ch === "'") {
-        quote = ch;
-        stripped += ch;
-        continue;
-      }
-
-      if (ch === '[') {
-        arrayBracketDepth += 1;
-      } else if (ch === ']') {
-        arrayBracketDepth -= 1;
-        if (arrayBracketDepth < 0) {
-          throw new Error(
-            `Refusing to overwrite invalid TOML config (${filePath}): unmatched "]" at line ${lineNo}.`,
-          );
-        }
-      }
-      stripped += ch;
-    }
-
-    if (quote !== null && !openMultilineOnLine) {
-      throw new Error(
-        `Refusing to overwrite invalid TOML config (${filePath}): unterminated string literal at line ${lineNo}.`,
-      );
-    }
-
-    const trimmed = stripped.trim();
-    if (!trimmed || openMultilineOnLine) {
-      continue;
-    }
-
-    // Inside multiline array value: elements don't require `=`
-    if (arrayBracketDepth > 0 && !trimmed.startsWith('[')) {
-      continue;
-    }
-
-    if (trimmed.startsWith('[')) {
-      const isArrayTable = trimmed.startsWith('[[');
-      const validClose = isArrayTable
-        ? trimmed.endsWith(']]') && trimmed.length > 4
-        : trimmed.endsWith(']') && trimmed.length > 2;
-      if (!validClose) {
-        throw new Error(
-          `Refusing to overwrite invalid TOML config (${filePath}): unclosed section header at line ${lineNo}.`,
-        );
-      }
-      // Section header closes its own brackets on the same line
-      if (arrayBracketDepth !== 0) {
-        throw new Error(
-          `Refusing to overwrite invalid TOML config (${filePath}): malformed section header brackets at line ${lineNo}.`,
-        );
-      }
-      continue;
-    }
-
-    if (arrayBracketDepth === 0 && !trimmed.includes('=')) {
-      throw new Error(
-        `Refusing to overwrite invalid TOML config (${filePath}): expected key = value at line ${lineNo}.`,
-      );
-    }
-  }
-
-  if (multilineQuote) {
+  try {
+    return parseToml(cleanBom) as Record<string, unknown>;
+  } catch (err) {
     throw new Error(
-      `Refusing to overwrite invalid TOML config (${filePath}): unterminated multiline string.`,
-    );
-  }
-  if (arrayBracketDepth !== 0) {
-    throw new Error(
-      `Refusing to overwrite invalid TOML config (${filePath}): unclosed array bracket "[".`,
+      `Refusing to overwrite invalid TOML config (${filePath}): ${
+        err instanceof Error ? err.message : String(err)
+      }`,
     );
   }
 }
 
+export interface ScannedTomlTable {
+  headerLineStart: number;
+  endOffset: number;
+  isArrayOfTables: boolean;
+  segments: string[];
+}
+
+function skipHorizontalSpace(source: string, idx: number): number {
+  let cursor = idx;
+  while (
+    cursor < source.length &&
+    (source[cursor] === ' ' || source[cursor] === '\t')
+  ) {
+    cursor += 1;
+  }
+  return cursor;
+}
+
+function decodeTomlQuotedKeySegment(rawQuoted: string): string {
+  const parsed = parseToml(`${rawQuoted} = 1`) as Record<string, unknown>;
+  const keys = Object.keys(parsed);
+  if (keys.length !== 1) {
+    throw new Error(`Malformed TOML quoted table key segment: ${rawQuoted}`);
+  }
+  return keys[0]!;
+}
+
+function parseTopLevelTableHeaderAt(
+  source: string,
+  bracketOffset: number,
+): {
+  isArrayOfTables: boolean;
+  segments: string[];
+  nextOffset: number;
+} {
+  const isArrayOfTables = source[bracketOffset + 1] === '[';
+  let cursor = bracketOffset + (isArrayOfTables ? 2 : 1);
+  const segments: string[] = [];
+
+  while (cursor < source.length) {
+    cursor = skipHorizontalSpace(source, cursor);
+    const ch = source[cursor];
+    if (ch === '"') {
+      const start = cursor;
+      cursor += 1;
+      let escaped = false;
+      let closed = false;
+      while (cursor < source.length) {
+        const c = source[cursor]!;
+        if (escaped) {
+          escaped = false;
+          cursor += 1;
+          continue;
+        }
+        if (c === '\\') {
+          escaped = true;
+          cursor += 1;
+          continue;
+        }
+        if (c === '"') {
+          cursor += 1;
+          closed = true;
+          break;
+        }
+        cursor += 1;
+      }
+      if (!closed) {
+        throw new Error('Unterminated double-quoted TOML table key.');
+      }
+      segments.push(decodeTomlQuotedKeySegment(source.slice(start, cursor)));
+    } else if (ch === "'") {
+      const start = cursor + 1;
+      const closeIdx = source.indexOf("'", start);
+      if (closeIdx === -1) {
+        throw new Error('Unterminated single-quoted TOML table key.');
+      }
+      segments.push(source.slice(start, closeIdx));
+      cursor = closeIdx + 1;
+    } else {
+      const start = cursor;
+      while (
+        cursor < source.length &&
+        /[A-Za-z0-9_-]/.test(source[cursor]!)
+      ) {
+        cursor += 1;
+      }
+      if (cursor === start) {
+        throw new Error(`Invalid TOML table header segment near offset ${start}.`);
+      }
+      segments.push(source.slice(start, cursor));
+    }
+
+    cursor = skipHorizontalSpace(source, cursor);
+    if (source[cursor] === '.') {
+      cursor += 1;
+      continue;
+    }
+    break;
+  }
+
+  cursor = skipHorizontalSpace(source, cursor);
+  if (isArrayOfTables) {
+    if (source[cursor] !== ']' || source[cursor + 1] !== ']') {
+      throw new Error('Unclosed TOML array-of-tables header "]]".');
+    }
+    cursor += 2;
+  } else {
+    if (source[cursor] !== ']') {
+      throw new Error('Unclosed TOML table header "]".');
+    }
+    cursor += 1;
+  }
+
+  cursor = skipHorizontalSpace(source, cursor);
+  if (source[cursor] === '#') {
+    while (cursor < source.length && source[cursor] !== '\n') {
+      cursor += 1;
+    }
+  } else {
+    if (source[cursor] === '\r') cursor += 1;
+    if (cursor < source.length && source[cursor] !== '\n') {
+      throw new Error('Unexpected trailing tokens after TOML table header.');
+    }
+  }
+
+  return {
+    isArrayOfTables,
+    segments,
+    nextOffset: cursor,
+  };
+}
+
+/**
+ * Lexical scanner for top-level TOML `[table]` and `[[array.of.tables]]` headers.
+ * Tracks multiline basic/literal strings, single-line strings, comments, multiline array depth,
+ * inline table depth, and quoted path segments (e.g. `[projects."/p/[abc]"]`).
+ */
+export function scanTopLevelTomlTables(source: string): ScannedTomlTable[] {
+  const tables: ScannedTomlTable[] = [];
+  const n = source.length;
+  let i = 0;
+  let currentLineStart = 0;
+  let atLineStart = true;
+  let arrayDepth = 0;
+  let inlineTableDepth = 0;
+
+  while (i < n) {
+    const ch = source[i]!;
+
+    if (ch === '\n') {
+      i += 1;
+      currentLineStart = i;
+      atLineStart = true;
+      continue;
+    }
+
+    if (ch === ' ' || ch === '\t' || ch === '\r') {
+      i += 1;
+      continue;
+    }
+
+    if (ch === '#') {
+      atLineStart = false;
+      while (i < n && source[i] !== '\n') {
+        i += 1;
+      }
+      continue;
+    }
+
+    if (source[i] === '"' && source[i + 1] === '"' && source[i + 2] === '"') {
+      atLineStart = false;
+      i += 3;
+      while (i < n) {
+        if (source[i] === '\\') {
+          i += i + 1 < n ? 2 : 1;
+          continue;
+        }
+        if (source[i] === '"' && source[i + 1] === '"' && source[i + 2] === '"') {
+          let run = 3;
+          while (run < 5 && source[i + run] === '"') {
+            run += 1;
+          }
+          i += run;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+
+    if (source[i] === "'" && source[i + 1] === "'" && source[i + 2] === "'") {
+      atLineStart = false;
+      i += 3;
+      while (i < n) {
+        if (source[i] === "'" && source[i + 1] === "'" && source[i + 2] === "'") {
+          let run = 3;
+          while (run < 5 && source[i + run] === "'") {
+            run += 1;
+          }
+          i += run;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      atLineStart = false;
+      i += 1;
+      while (i < n) {
+        if (source[i] === '\\') {
+          i += i + 1 < n ? 2 : 1;
+          continue;
+        }
+        if (source[i] === '"') {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === "'") {
+      atLineStart = false;
+      i += 1;
+      while (i < n) {
+        if (source[i] === "'") {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+
+    if (
+      atLineStart &&
+      arrayDepth === 0 &&
+      inlineTableDepth === 0 &&
+      ch === '['
+    ) {
+      const header = parseTopLevelTableHeaderAt(source, i);
+      tables.push({
+        headerLineStart: currentLineStart,
+        endOffset: n,
+        isArrayOfTables: header.isArrayOfTables,
+        segments: header.segments,
+      });
+      atLineStart = false;
+      i = header.nextOffset;
+      continue;
+    }
+
+    atLineStart = false;
+    if (ch === '[') {
+      arrayDepth += 1;
+    } else if (ch === ']') {
+      if (arrayDepth > 0) arrayDepth -= 1;
+    } else if (ch === '{') {
+      inlineTableDepth += 1;
+    } else if (ch === '}') {
+      if (inlineTableDepth > 0) inlineTableDepth -= 1;
+    }
+    i += 1;
+  }
+
+  for (let idx = 0; idx < tables.length - 1; idx += 1) {
+    tables[idx]!.endOffset = tables[idx + 1]!.headerLineStart;
+  }
+
+  return tables;
+}
+
+function normalizeTomlValue(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (value instanceof TomlDate || value instanceof Date) {
+    return `date:${value.toISOString()}`;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => normalizeTomlValue(item));
+  }
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+    out[key] = normalizeTomlValue((value as Record<string, unknown>)[key]);
+  }
+  return out;
+}
+
+function stripFieldnotesMcpSubtree(
+  tree: Record<string, unknown>,
+): Record<string, unknown> {
+  const normalized = normalizeTomlValue(tree) as Record<string, unknown>;
+  const mcpServers = normalized.mcp_servers;
+  if (
+    isPlainObject(mcpServers) &&
+    Object.prototype.hasOwnProperty.call(mcpServers, 'fieldnotes')
+  ) {
+    delete mcpServers.fieldnotes;
+    if (Object.keys(mcpServers).length === 0) {
+      delete normalized.mcp_servers;
+    }
+  }
+  return normalized;
+}
+
+function isFieldnotesMcpTable(table: ScannedTomlTable): boolean {
+  return (
+    !table.isArrayOfTables &&
+    table.segments.length >= 2 &&
+    table.segments[0] === 'mcp_servers' &&
+    table.segments[1] === 'fieldnotes'
+  );
+}
+
 /**
  * Updates or appends `[mcp_servers.fieldnotes]` (and `[mcp_servers.fieldnotes.env]`)
- * inside Codex `config.toml` while preserving all other TOML sections and settings.
- * Throws without modifying disk if the existing file is malformed.
+ * inside Codex `config.toml` while losslessly preserving all other TOML tables, array-of-tables,
+ * quoted section keys, multiline arrays, and comments.
+ * Throws without modifying disk if existing TOML is malformed or round-trip verification fails.
  */
 export async function upsertValidatedCodexTomlFile(
   filePath: string,
@@ -434,46 +631,77 @@ export async function upsertValidatedCodexTomlFile(
     }
   }
 
-  validateTomlSyntaxOrThrow(existing, filePath);
+  const existingParsed = validateTomlSyntaxOrThrow(existing, filePath);
+  const cleanExisting =
+    existing.charCodeAt(0) === 0xfeff ? existing.slice(1) : existing;
 
-  const body = tomlSnippet.replace(/^#.*\n/, '').trim();
-  const hasFieldnotesSection = /^\s*\[mcp_servers\.fieldnotes(?:\.env)?\]\s*(?:#.*)?$/m.test(
-    existing,
-  );
+  const body = tomlSnippet.replace(/^(?:#[^\n]*\r?\n)+/, '').trim();
+  const snippetParsed = validateTomlSyntaxOrThrow(body, `${filePath}#snippet`);
+
+  const tables = cleanExisting.trim() ? scanTopLevelTomlTables(cleanExisting) : [];
+  const existingMcpServers = isPlainObject(existingParsed.mcp_servers)
+    ? existingParsed.mcp_servers
+    : undefined;
+  const hasFieldnotesSection =
+    tables.some((t) => isFieldnotesMcpTable(t)) ||
+    Boolean(existingMcpServers && Object.prototype.hasOwnProperty.call(existingMcpServers, 'fieldnotes'));
 
   if (hasFieldnotesSection && opts.preserveExistingSection) {
     return 'skipped';
   }
 
   let next: string;
-  if (hasFieldnotesSection) {
-    const lines = existing.split(/\r?\n/);
-    const keptLines: string[] = [];
-    let skippingFieldnotes = false;
-
-    for (const line of lines) {
-      const sectionMatch = /^\s*\[([^\]]+)\]\s*(?:#.*)?$/.exec(line);
-      if (sectionMatch) {
-        const secName = sectionMatch[1]!.trim();
-        if (
-          secName === 'mcp_servers.fieldnotes' ||
-          secName.startsWith('mcp_servers.fieldnotes.')
-        ) {
-          skippingFieldnotes = true;
-          continue;
-        }
-        skippingFieldnotes = false;
+  if (tables.length > 0) {
+    const parts: string[] = [];
+    const preamble = cleanExisting.slice(0, tables[0]!.headerLineStart).trimEnd();
+    if (preamble.trim()) {
+      parts.push(preamble);
+    }
+    for (const table of tables) {
+      if (isFieldnotesMcpTable(table)) {
+        continue;
       }
-      if (!skippingFieldnotes) {
-        keptLines.push(line);
+      const rawSlice = cleanExisting
+        .slice(table.headerLineStart, table.endOffset)
+        .trimEnd();
+      if (rawSlice.trim()) {
+        parts.push(rawSlice);
       }
     }
-
-    const prefix = keptLines.join('\n').trimEnd();
-    next = prefix ? `${prefix}\n\n${body}\n` : `${body}\n`;
+    const preservedText = parts.join('\n\n').trimEnd();
+    next = preservedText ? `${preservedText}\n\n${body}\n` : `${body}\n`;
   } else {
-    next = existing.trim()
-      ? `${existing.trimEnd()}\n\n${body}\n` : `${body}\n`;
+    next = cleanExisting.trim()
+      ? `${cleanExisting.trimEnd()}\n\n${body}\n`
+      : `${body}\n`;
+  }
+
+  // Round-trip verification via spec-compliant `smol-toml` before writing disk:
+  // 1) next TOML must parse cleanly;
+  // 2) `mcp_servers.fieldnotes` must match the intended snippet;
+  // 3) every unrelated key, table, and `[[array.of.tables]]` must remain 100% intact.
+  const nextParsed = validateTomlSyntaxOrThrow(next, filePath);
+  const expectedFieldnotes = normalizeTomlValue(
+    isPlainObject(snippetParsed.mcp_servers)
+      ? snippetParsed.mcp_servers.fieldnotes
+      : undefined,
+  );
+  const actualFieldnotes = normalizeTomlValue(
+    isPlainObject(nextParsed.mcp_servers)
+      ? nextParsed.mcp_servers.fieldnotes
+      : undefined,
+  );
+  if (!isDeepStrictEqual(actualFieldnotes, expectedFieldnotes)) {
+    throw new Error(
+      `Refusing to write Codex TOML config (${filePath}): round-trip check failed for [mcp_servers.fieldnotes].`,
+    );
+  }
+  const expectedRest = stripFieldnotesMcpSubtree(existingParsed);
+  const actualRest = stripFieldnotesMcpSubtree(nextParsed);
+  if (!isDeepStrictEqual(actualRest, expectedRest)) {
+    throw new Error(
+      `Refusing to write Codex TOML config (${filePath}): round-trip check detected unintended modification to existing sections.`,
+    );
   }
 
   if (opts.dryRun) {

@@ -206,8 +206,7 @@ function buildFallbackHostsFromGuide(
     return {
       ...d,
       pluginConfigured: false,
-      cliInstalled:
-        d.id === 'deepseek_harness' || d.id === 'cindy' || d.id === 'cursor',
+      cliInstalled: d.id === 'deepseek_harness',
       loggedIn: false,
       boundInRouter: false,
       ready: false,
@@ -217,6 +216,8 @@ function buildFallbackHostsFromGuide(
       configPath: g?.configPath ?? '',
       skillInstallPath: g?.skillInstallPath ?? '',
       loginSession: null,
+      handshakeVerified: false,
+      handshakeError: null,
     };
   });
 }
@@ -276,15 +277,24 @@ function localizeHostForUi(
   const enMeta = enMetaByHost[host.id];
   const statusLabel = host.ready
     ? 'Ready'
-    : host.pluginConfigured
-      ? 'Plugin ready · Optional in cloud'
-      : 'Preparing';
+    : host.pluginConfigured && !host.handshakeVerified
+      ? host.handshakeError
+        ? 'MCP self-check failed'
+        : 'Pending MCP handshake'
+      : host.pluginConfigured
+        ? 'Plugin ready · Sign in required'
+        : 'Preparing';
   const hasCjkDetail = /[\u4e00-\u9fff]/.test(host.detailMessage || '');
-  const detailMessage = hasCjkDetail
-    ? host.ready
-      ? `${host.shortName} plugin and account authorization are active.`
-      : enMeta.tagline
-    : host.detailMessage || enMeta.tagline;
+  const detailMessage =
+    host.pluginConfigured && !host.handshakeVerified && host.handshakeError
+      ? hasCjkDetail
+        ? `MCP stdio initialize handshake failed: ${host.handshakeError}`
+        : host.detailMessage
+      : hasCjkDetail
+        ? host.ready
+          ? `${host.shortName} plugin and account authorization are active.`
+          : enMeta.tagline
+        : host.detailMessage || enMeta.tagline;
 
   return {
     ...host,

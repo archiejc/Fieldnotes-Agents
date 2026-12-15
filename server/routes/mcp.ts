@@ -235,7 +235,7 @@ export function createMcpRouter(deps: CreateMcpRouterDeps): Router {
           serverOrigin,
           loginReq,
         );
-        res.json(result);
+        res.status(result.handshakeVerified === false ? 502 : 200).json(result);
       } catch (err) {
         next(err);
       }

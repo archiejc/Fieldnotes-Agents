@@ -8,11 +8,122 @@ import { fileURLToPath } from 'node:url';
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
 
+export function buildMergedElectronBuilderConfig({
+  baseConfigPath = path.join(ROOT_DIR, 'electron-builder.yml'),
+  platform,
+  arch,
+  unsigned = false,
+}) {
+  const yaml = require('js-yaml');
+  const raw = fs.readFileSync(baseConfigPath, 'utf8');
+  const parsed = yaml.load(raw);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`Invalid electron-builder config at ${baseConfigPath}`);
+  }
+
+  const merged = JSON.parse(JSON.stringify(parsed));
+  const files = Array.isArray(merged.files) ? [...merged.files] : [];
+
+  if (platform === 'mac') {
+    const otherArch = arch === 'arm64' ? 'x64' : 'arm64';
+    const exclusion = `!node_modules/@napi-rs/canvas-darwin-${otherArch}/**`;
+    if (!files.includes(exclusion)) {
+      files.push(exclusion);
+    }
+    if (unsigned) {
+      merged.mac = {
+        ...(merged.mac && typeof merged.mac === 'object' ? merged.mac : {}),
+        identity: null,
+      };
+    }
+  }
+
+  merged.files = files;
+  return merged;
+}
+
+export function writeMergedElectronBuilderConfig({
+  baseConfigPath = path.join(ROOT_DIR, 'electron-builder.yml'),
+  platform,
+  arch,
+  unsigned = false,
+  outDir = os.tmpdir(),
+}) {
+  const config = buildMergedElectronBuilderConfig({
+    baseConfigPath,
+    platform,
+    arch,
+    unsigned,
+  });
+  fs.mkdirSync(outDir, { recursive: true });
+  const filename = `fieldnotes-eb-${platform}-${arch}-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`;
+  const configPath = path.join(outDir, filename);
+  fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
+  return { configPath, config };
+}
+
+export function listAsarEntries(asarFilePath) {
+  const fd = fs.openSync(asarFilePath, 'r');
+  try {
+    const sizeBuf = Buffer.alloc(8);
+    if (fs.readSync(fd, sizeBuf, 0, 8, 0) !== 8) {
+      throw new Error(`Unable to read ASAR size header from ${asarFilePath}`);
+    }
+    const headerSize = sizeBuf.readUInt32LE(4);
+    if (headerSize < 8 || headerSize > 64 * 1024 * 1024) {
+      throw new Error(`Unexpected ASAR headerSize=${headerSize} in ${asarFilePath}`);
+    }
+    const headerBuf = Buffer.alloc(headerSize);
+    if (fs.readSync(fd, headerBuf, 0, headerSize, 8) !== headerSize) {
+      throw new Error(`Unable to read ASAR header body from ${asarFilePath}`);
+    }
+    const jsonByteLength = headerBuf.readInt32LE(4);
+    if (jsonByteLength <= 0 || 8 + jsonByteLength > headerBuf.length) {
+      throw new Error(
+        `Unexpected ASAR header JSON length=${jsonByteLength} in ${asarFilePath}`,
+      );
+    }
+    const headerJson = headerBuf.subarray(8, 8 + jsonByteLength).toString('utf8');
+    const parsed = JSON.parse(headerJson);
+    const entries = [];
+    const walk = (node, prefix) => {
+      if (
+        !node ||
+        typeof node !== 'object' ||
+        !node.files ||
+        typeof node.files !== 'object'
+      ) {
+        return;
+      }
+      for (const [name, child] of Object.entries(node.files)) {
+        const rel = prefix ? `${prefix}/${name}` : name;
+        if (
+          child &&
+          typeof child === 'object' &&
+          child.files &&
+          typeof child.files === 'object'
+        ) {
+          entries.push(`${rel}/`);
+          walk(child, rel);
+        } else {
+          entries.push(rel);
+        }
+      }
+    };
+    walk(parsed, '');
+    entries.sort();
+    return entries;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 export function planDesktopBuild({
   platform,
   arch,
   env = process.env,
   hostArch = process.arch,
+  configPath = null,
   extraArgs = [],
 }) {
   if (platform !== 'mac' && platform !== 'win') {
@@ -32,10 +143,14 @@ export function planDesktopBuild({
   let notarized = false;
   let excludedCanvasArch = null;
 
+  const configArgs =
+    typeof configPath === 'string' && configPath.trim()
+      ? ['--config', configPath.trim()]
+      : [];
+
   if (platform === 'mac') {
     const otherArch = arch === 'arm64' ? 'x64' : 'arm64';
     excludedCanvasArch = otherArch;
-    const excludeOtherCanvasArg = `-c.files=!node_modules/@napi-rs/canvas-darwin-${otherArch}/**`;
 
     const cscLink = (nextEnv.CSC_LINK ?? '').trim();
     const cscKeyPassword = (nextEnv.CSC_KEY_PASSWORD ?? '').trim();
@@ -59,7 +174,7 @@ export function planDesktopBuild({
         '--publish',
         'never',
         '-c.mac.identity=null',
-        excludeOtherCanvasArg,
+        ...configArgs,
         ...extraArgs,
       );
     } else if (!appleId || !appleAppPassword || !appleTeamId) {
@@ -76,7 +191,7 @@ export function planDesktopBuild({
         `--${arch}`,
         '--publish',
         'never',
-        excludeOtherCanvasArg,
+        ...configArgs,
         ...extraArgs,
       );
     } else {
@@ -93,7 +208,7 @@ export function planDesktopBuild({
         `--${arch}`,
         '--publish',
         'never',
-        excludeOtherCanvasArg,
+        ...configArgs,
         ...extraArgs,
       );
     }
@@ -116,7 +231,15 @@ export function planDesktopBuild({
       nextEnv.CSC_KEY_PASSWORD = winCscKeyPassword;
     }
 
-    args.push('--win', 'nsis', `--${arch}`, '--publish', 'never', ...extraArgs);
+    args.push(
+      '--win',
+      'nsis',
+      `--${arch}`,
+      '--publish',
+      'never',
+      ...configArgs,
+      ...extraArgs,
+    );
   }
 
   return {
@@ -266,51 +389,75 @@ function parseCliArgs(argv) {
 
 function runCli() {
   const { platform, arch, stageDir, dryRun } = parseCliArgs(process.argv.slice(2));
-  const plan = planDesktopBuild({ platform, arch, env: process.env });
-
-  process.stdout.write(
-    `[ci-build-desktop] platform=${plan.platform} arch=${plan.arch} unsigned=${plan.unsigned} notarized=${plan.notarized} args=${JSON.stringify(plan.args)}\n`,
-  );
-
-  if (dryRun) {
-    return;
-  }
-
-  if (plan.platform === 'mac') {
-    ensureTargetDarwinCanvasPackage({ rootDir: ROOT_DIR, arch: plan.arch });
-  }
-
-  const ebCliPath = require.resolve('electron-builder/cli.js', { paths: [ROOT_DIR] });
-  const result = spawnSync(process.execPath, [ebCliPath, ...plan.args], {
-    cwd: ROOT_DIR,
-    env: plan.env,
-    stdio: 'inherit',
-    shell: false,
+  const preliminaryPlan = planDesktopBuild({ platform, arch, env: process.env });
+  const { configPath: mergedConfigPath } = writeMergedElectronBuilderConfig({
+    platform: preliminaryPlan.platform,
+    arch: preliminaryPlan.arch,
+    unsigned: preliminaryPlan.unsigned,
   });
 
-  if (result.error) {
-    throw result.error;
-  }
-  if (typeof result.status === 'number' && result.status !== 0) {
-    process.exit(result.status);
-  }
-  if (result.signal) {
-    process.stderr.write(`[ci-build-desktop] electron-builder terminated by signal ${result.signal}\n`);
-    process.exit(1);
-  }
-
-  if (stageDir) {
-    const resolvedStageDir = path.isAbsolute(stageDir)
-      ? stageDir
-      : path.resolve(ROOT_DIR, stageDir);
-    const copied = stageDesktopArtifacts({
-      releaseDir: path.join(ROOT_DIR, 'release'),
-      stageDir: resolvedStageDir,
-      platform: plan.platform,
+  try {
+    const plan = planDesktopBuild({
+      platform,
+      arch,
+      env: process.env,
+      configPath: mergedConfigPath,
     });
+
     process.stdout.write(
-      `[ci-build-desktop] Staged ${copied.length} artifact(s) into ${resolvedStageDir}\n`,
+      `[ci-build-desktop] platform=${plan.platform} arch=${plan.arch} unsigned=${plan.unsigned} notarized=${plan.notarized} args=${JSON.stringify(plan.args)}\n`,
     );
+
+    if (dryRun) {
+      return;
+    }
+
+    if (plan.platform === 'mac') {
+      ensureTargetDarwinCanvasPackage({ rootDir: ROOT_DIR, arch: plan.arch });
+    }
+
+    const ebCliPath = require.resolve('electron-builder/cli.js', {
+      paths: [ROOT_DIR],
+    });
+    const result = spawnSync(process.execPath, [ebCliPath, ...plan.args], {
+      cwd: ROOT_DIR,
+      env: plan.env,
+      stdio: 'inherit',
+      shell: false,
+    });
+
+    if (result.error) {
+      throw result.error;
+    }
+    if (typeof result.status === 'number' && result.status !== 0) {
+      process.exit(result.status);
+    }
+    if (result.signal) {
+      process.stderr.write(
+        `[ci-build-desktop] electron-builder terminated by signal ${result.signal}\n`,
+      );
+      process.exit(1);
+    }
+
+    if (stageDir) {
+      const resolvedStageDir = path.isAbsolute(stageDir)
+        ? stageDir
+        : path.resolve(ROOT_DIR, stageDir);
+      const copied = stageDesktopArtifacts({
+        releaseDir: path.join(ROOT_DIR, 'release'),
+        stageDir: resolvedStageDir,
+        platform: plan.platform,
+      });
+      process.stdout.write(
+        `[ci-build-desktop] Staged ${copied.length} artifact(s) into ${resolvedStageDir}\n`,
+      );
+    }
+  } finally {
+    try {
+      fs.rmSync(mergedConfigPath, { force: true });
+    } catch {
+      // ignore temp cleanup error
+    }
   }
 }
 

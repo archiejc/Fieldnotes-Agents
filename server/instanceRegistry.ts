@@ -1,6 +1,10 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  acquireExclusiveFileLock,
+  isPidAlive as isFileLockPidAlive,
+} from './fileLock';
 
 export type FieldnotesInstanceRole = 'desktop' | 'server' | 'cli' | 'mcp';
 
@@ -69,14 +73,7 @@ export function isStrictLoopbackHost(rawHost: unknown): boolean {
 }
 
 export function isPidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException | null)?.code;
-    return code === 'EPERM';
-  }
+  return isFileLockPidAlive(pid);
 }
 
 export function getInstanceRecordPath(baseDataDir: string): string {
@@ -216,73 +213,6 @@ export function removeInstanceRecordIfOwned(
   }
 }
 
-function tryCleanupStaleLock(lockPath: string, staleMs: number): boolean {
-  let lstat: fs.Stats;
-  try {
-    lstat = fs.lstatSync(lockPath);
-  } catch {
-    return false;
-  }
-
-  if (lstat.isSymbolicLink() || !lstat.isFile()) {
-    return false;
-  }
-
-  let parsed: { lockId?: unknown; pid?: unknown; createdAt?: unknown } | null = null;
-  try {
-    const raw = fs.readFileSync(lockPath, 'utf8');
-    if (raw.trim()) {
-      parsed = JSON.parse(raw) as { lockId?: unknown; pid?: unknown; createdAt?: unknown };
-    }
-  } catch {
-    parsed = null;
-  }
-
-  // When a valid integer PID is present, NEVER evict a lock owned by a living process,
-  // regardless of how long startup has been running.
-  if (
-    parsed &&
-    typeof parsed.pid === 'number' &&
-    Number.isInteger(parsed.pid) &&
-    parsed.pid > 0
-  ) {
-    if (parsed.pid === process.pid || isPidAlive(parsed.pid)) {
-      return false;
-    }
-    try {
-      const recheck = fs.lstatSync(lockPath);
-      if (recheck.isSymbolicLink() || !recheck.isFile() || recheck.ino !== lstat.ino) {
-        return false;
-      }
-      const currentRaw = fs.readFileSync(lockPath, 'utf8');
-      const current = JSON.parse(currentRaw) as { lockId?: unknown } | null;
-      if (current?.lockId === parsed.lockId) {
-        fs.unlinkSync(lockPath);
-        return true;
-      }
-    } catch {
-      return false;
-    }
-    return false;
-  }
-
-  // Empty or malformed lock file without a valid PID: only evict after staleMs grace window
-  // so we never clobber a concurrent process between openSync('wx') and writeSync().
-  const ageMs = Date.now() - lstat.mtimeMs;
-  if (ageMs > staleMs) {
-    try {
-      const recheck = fs.lstatSync(lockPath);
-      if (!recheck.isSymbolicLink() && recheck.isFile() && recheck.ino === lstat.ino) {
-        fs.unlinkSync(lockPath);
-        return true;
-      }
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
-
 export async function withStartupLock<T>(
   baseDataDir: string,
   fn: () => Promise<T>,
@@ -291,79 +221,40 @@ export async function withStartupLock<T>(
     timeoutMs?: number;
     waitTimeoutMs?: number;
     pollMs?: number;
+    onBeforeEvictDeadLock?: () => Promise<void> | void;
   } = {},
 ): Promise<T> {
   const resolvedDir = path.resolve(baseDataDir);
   fs.mkdirSync(resolvedDir, { recursive: true, mode: 0o700 });
 
   const lockPath = getStartupLockPath(resolvedDir);
-  const lockId = crypto.randomUUID();
   const staleMs = opts.staleMs ?? DEFAULT_STALE_LOCK_MS;
   const timeoutMs =
     opts.waitTimeoutMs ?? opts.timeoutMs ?? DEFAULT_LOCK_WAIT_TIMEOUT_MS;
   const pollMs = opts.pollMs ?? 50;
-  const deadline = Date.now() + timeoutMs;
 
-  while (true) {
-    try {
-      const preStat = fs.lstatSync(lockPath);
-      if (preStat.isSymbolicLink() || !preStat.isFile()) {
-        throw new Error(
-          `Refusing FieldNotes startup lock because "${lockPath}" is a symbolic link or invalid file.`,
-        );
-      }
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
-        throw err;
-      }
-    }
+  const acquired = await acquireExclusiveFileLock(lockPath, {
+    corruptGraceMs: staleMs,
+    waitTimeoutMs: Math.max(0, timeoutMs),
+    pollMs,
+    onBeforeEvictDeadLock: opts.onBeforeEvictDeadLock,
+  });
 
-    try {
-      const fd = fs.openSync(lockPath, 'wx', 0o600);
-      try {
-        const payload = JSON.stringify({
-          lockId,
-          pid: process.pid,
-          createdAt: Date.now(),
-        });
-        fs.writeSync(fd, Buffer.from(`${payload}\n`, 'utf8'));
-        fs.fsyncSync(fd);
-      } finally {
-        fs.closeSync(fd);
-      }
-      break;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException | null)?.code;
-      if (code !== 'EEXIST') {
-        throw err;
-      }
-      if (tryCleanupStaleLock(lockPath, staleMs)) {
-        continue;
-      }
-      if (Date.now() >= deadline) {
-        throw new Error(
-          `Timed out waiting for FieldNotes startup lock (${lockPath}).`,
-        );
-      }
-      await new Promise((resolve) => setTimeout(resolve, pollMs));
+  if (!acquired.acquired) {
+    if (acquired.reason === 'invalid_lock') {
+      throw new Error(
+        `Refusing FieldNotes startup lock because "${lockPath}" is a symbolic link or invalid file.`,
+      );
     }
+    throw new Error(
+      `Timed out waiting for FieldNotes startup lock (${lockPath}).`,
+    );
   }
 
   try {
     return await fn();
   } finally {
-    try {
-      const st = fs.lstatSync(lockPath);
-      if (!st.isSymbolicLink() && st.isFile()) {
-        const raw = fs.readFileSync(lockPath, 'utf8');
-        const parsed = JSON.parse(raw) as { lockId?: unknown } | null;
-        if (parsed?.lockId === lockId) {
-          fs.unlinkSync(lockPath);
-        }
-      }
-    } catch {
-      // ignore if already removed
-    }
+    await acquired.handle.release();
   }
 }
 

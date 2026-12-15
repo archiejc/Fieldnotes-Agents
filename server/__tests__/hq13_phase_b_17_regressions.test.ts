@@ -12,6 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { sql } from 'drizzle-orm';
 import { createApp } from '../app';
 import {
   createDatabase,
@@ -350,6 +351,9 @@ describe('hq13 Phase B 17-Defect Regression Suite (#1-#17)', () => {
     const db1 = await createDatabase({ dataDir: pgdataDir, inMemory: false });
     let liveChild: ChildProcess | null = null;
     try {
+      await db1.db.execute(
+        sql`INSERT INTO projects (id, title, case_dossier_title) VALUES ('proj_round3_persist', 'Persist Across Restart', 'Persist Dossier')`,
+      );
       const lockInfo = inspectPgdataLock(pgdataDir);
       assert.equal(lockInfo.locked, true);
       assert.equal(lockInfo.holderPid, process.pid);
@@ -400,14 +404,57 @@ describe('hq13 Phase B 17-Defect Regression Suite (#1-#17)', () => {
     // Lock must be released strictly after close() finishes
     assert.equal(inspectPgdataLock(pgdataDir).locked, false);
 
-    // Now start a healthy FieldNotes instance on random port reusing workRoot pgdata and register instance.json
-    const liveDataDir = workRoot;
+    // Scenario 2: Reopen the exact same pgdata directory cleanly and verify committed row survives
+    const dbReopened = await createDatabase({
+      dataDir: pgdataDir,
+      inMemory: false,
+    });
+    try {
+      const persisted = await dbReopened.db.execute(
+        sql`SELECT id, title FROM projects WHERE id = 'proj_round3_persist'`,
+      );
+      const persistedRows = persisted.rows as Array<{
+        id: string;
+        title: string;
+      }>;
+      assert.equal(persistedRows.length, 1);
+      assert.equal(persistedRows[0]?.title, 'Persist Across Restart');
+    } finally {
+      await dbReopened.close();
+    }
+
+    // Scenario 3: Seed dead-PID lock + leftover partial init staging dir before liveApp reopens the exact same pgdata
+    const staleStagingDir = path.join(dataDir, '.pgdata.init.2147483647.partial');
+    await fs.mkdir(staleStagingDir, { recursive: true });
+    await fs.writeFile(path.join(staleStagingDir, 'PG_VERSION'), '17\n', 'utf8');
+    await fs.writeFile(
+      expectedLockPath,
+      `${JSON.stringify({ lockId: 'dead-before-reopen', pid: 2147483647, createdAt: Date.now() })}\n`,
+      'utf8',
+    );
+
+    // Now start a healthy FieldNotes instance on random port reusing dataDir/pgdata and register instance.json
+    const liveDataDir = dataDir;
     const liveApp = await createApp({
       dataDir: liveDataDir,
       enableFrontend: false,
       seedOnBoot: false,
       mode: 'api_only',
     });
+    assert.equal(
+      path.resolve(liveApp.paths.pgDataDir),
+      path.resolve(pgdataDir),
+    );
+    await assert.rejects(() => fs.access(staleStagingDir));
+    const persistedAfterTakeover = await liveApp.dbCtx.db.execute(
+      sql`SELECT id, title FROM projects WHERE id = 'proj_round3_persist'`,
+    );
+    const takeoverRows = persistedAfterTakeover.rows as Array<{
+      id: string;
+      title: string;
+    }>;
+    assert.equal(takeoverRows.length, 1);
+    assert.equal(takeoverRows[0]?.title, 'Persist Across Restart');
     const httpServer = http.createServer(liveApp.app);
     await new Promise<void>((r) => httpServer.listen(0, '127.0.0.1', r));
     const port = (httpServer.address() as AddressInfo).port;
@@ -802,6 +849,11 @@ describe('hq13 Phase B 17-Defect Regression Suite (#1-#17)', () => {
         arch: 'arm64' | 'x64';
         env: Record<string, string | undefined>;
       }): { args: string[]; excludedCanvasArch: string | null };
+      buildMergedElectronBuilderConfig(input: {
+        platform: 'mac' | 'win';
+        arch: 'arm64' | 'x64';
+        unsigned?: boolean;
+      }): { files: string[] };
     };
     const armPlan = ciBuildMod.planDesktopBuild({
       platform: 'mac',
@@ -809,9 +861,21 @@ describe('hq13 Phase B 17-Defect Regression Suite (#1-#17)', () => {
       env: {},
     });
     assert.equal(armPlan.excludedCanvasArch, 'x64');
+    assert.equal(
+      armPlan.args.some((arg) => arg.startsWith('-c.files')),
+      false,
+    );
+    const mergedArmConfig = ciBuildMod.buildMergedElectronBuilderConfig({
+      platform: 'mac',
+      arch: 'arm64',
+      unsigned: true,
+    });
+    assert.ok(mergedArmConfig.files.includes('dist/**/*'));
+    assert.ok(mergedArmConfig.files.includes('!src/**'));
+    assert.ok(mergedArmConfig.files.includes('!tests/**'));
     assert.ok(
-      armPlan.args.includes(
-        '-c.files=!node_modules/@napi-rs/canvas-darwin-x64/**',
+      mergedArmConfig.files.includes(
+        '!node_modules/@napi-rs/canvas-darwin-x64/**',
       ),
     );
   });

@@ -796,7 +796,7 @@ export function SidekickModelSetupCard({
       onStatusUpdated?.(nextStatus);
       setFeedbackSuccess(
         isEn
-          ? `Saved "${req.label}" and updated task model slot bindings.`
+          ? `Saved "${req.label}" and updated model bindings across all research stages.`
           : `已保存“${req.label}”并更新各研究环节模型绑定。`,
       );
     } catch (err) {
@@ -1068,7 +1068,7 @@ export function SidekickModelSetupCard({
       onStatusUpdated?.(nextStatus);
       setFeedbackSuccess(
         isEn
-          ? 'Updated 4-slot task model bindings.'
+          ? 'Updated model bindings across all research stages.'
           : '已更新全部研究环节的模型绑定。',
       );
     } catch (err) {
@@ -1076,7 +1076,7 @@ export function SidekickModelSetupCard({
         err instanceof Error
           ? err.message
           : isEn
-            ? 'Failed to update slot bindings.'
+            ? 'Failed to update research stage bindings.'
             : '更新研究环节绑定失败。',
       );
     } finally {
@@ -1222,7 +1222,7 @@ export function SidekickModelSetupCard({
               <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
               <span>
                 {isEn
-                  ? `Required slot: ${SLOT_META[requiredSlot].enTitle} (${requiredSlot})`
+                  ? `Required research stage: ${SLOT_META[requiredSlot].enTitle} (${requiredSlot})`
                   : `需配置研究环节：${SLOT_META[requiredSlot].zhTitle} (${requiredSlot})`}
               </span>
             </span>
@@ -2036,7 +2036,7 @@ export function SidekickModelSetupCard({
         <summary className="cursor-pointer select-none text-[11.5px] font-medium text-[#5A606D] hover:text-[#111318] flex items-center justify-between gap-2">
           <span>
             {isEn
-              ? 'Advanced · 4-Slot Task Model Routing (Optional)'
+              ? 'Advanced · Task Model Routing by Research Stage (Optional)'
               : '高级设置 · 按研究环节拆分模型路由（可选）'}
           </span>
           <span className="text-[10.5px] tabular-nums opacity-75">
@@ -2501,7 +2501,7 @@ export function SidekickModelSetupCard({
                 <Check className="w-3.5 h-3.5" aria-hidden="true" />
               )}
               <span>
-                {isEn ? 'Save & Bind All 4 Slots' : '保存并绑定全部研究环节'}
+                {isEn ? 'Save & Bind All Research Stages' : '保存并绑定全部研究环节'}
               </span>
             </button>
           </div>
@@ -2596,7 +2596,7 @@ export function SidekickModelSetupCard({
           <div className="space-y-1.5 text-[11.5px]">
             <span className="block font-semibold text-[#111318]">
               {isEn
-                ? 'Slot Eligibility (`codex_cli`):'
+                ? 'Eligible Research Stages (`codex_cli`):'
                 : '适用研究环节（`codex_cli`）：'}
             </span>
 
@@ -2728,7 +2728,7 @@ export function SidekickModelSetupCard({
               )}
               <span>
                 {isEn
-                  ? 'Bind Codex CLI to Text Slots'
+                  ? 'Bind Codex CLI to Text Research Stages'
                   : '绑定 Codex CLI 到文本研究环节'}
               </span>
             </button>
@@ -2847,7 +2847,7 @@ export function SidekickModelSetupCard({
 
           <div className="flex flex-wrap items-center gap-2 text-[11px]">
             <span className="font-medium text-[#5A606D]">
-              {isEn ? 'Bind slots:' : '绑定研究环节：'}
+              {isEn ? 'Bind research stages:' : '绑定研究环节：'}
             </span>
             {ALL_TASK_MODEL_SLOTS.map((slot) => (
               <label
@@ -3037,7 +3037,7 @@ export function SidekickModelSetupCard({
           <div className="space-y-1.5 text-[11.5px]">
             <span className="block font-semibold text-[#111318]">
               {isEn
-                ? 'Slot Eligibility (`antigravity_acp`):'
+                ? 'Eligible Research Stages (`antigravity_acp`):'
                 : '适用研究环节（`antigravity_acp`）：'}
             </span>
 
