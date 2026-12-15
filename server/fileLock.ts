@@ -44,6 +44,10 @@ export interface AcquireExclusiveFileLockOptions {
   pollMs?: number;
   mutexTimeoutMs?: number;
   onBeforeEvictDeadLock?: () => Promise<void> | void;
+  onAfterDoorwayEnterSync?: () => void;
+  onBeforeDoorwayExitSync?: () => void;
+  onBeforeMirrorReleaseSync?: () => void;
+  onBeforeTicketReleaseSync?: () => void;
 }
 
 export type AcquireExclusiveFileLockResult =
@@ -57,19 +61,9 @@ export type AcquireExclusiveFileLockResult =
       holderPid: number | null;
     };
 
-const DEAD_MUTEX_COOLDOWN_MS = 200;
-const CORRUPT_MUTEX_GRACE_MS = 2_000;
-const DEAD_RECLAIM_GUARD_COOLDOWN_MS = 500;
-const DEFAULT_MUTEX_TIMEOUT_MS = 15_000;
-const DEFAULT_MUTEX_POLL_MS = 10;
-
-const ACTIVE_IN_PROCESS_MUTEXES = new Set<string>();
-const SLEEP_INT32 = new Int32Array(new SharedArrayBuffer(4));
-
-function sleepSyncMs(ms: number): void {
-  const clamped = Math.max(1, Math.min(50, Math.trunc(ms)));
-  Atomics.wait(SLEEP_INT32, 0, 0, clamped);
-}
+const DEFAULT_DOORWAY_FENCE_TIMEOUT_MS = 15_000;
+const TICKET_FILE_RE = /^ticket-(\d{24})-(.+)\.json$/;
+const ENTER_FILE_RE = /^enter-(.+)\.json$/;
 
 function sleepAsyncMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, Math.max(1, ms)));
@@ -84,6 +78,42 @@ export function isPidAlive(pid: number): boolean {
     const code = (err as NodeJS.ErrnoException | null)?.code;
     return code === 'EPERM';
   }
+}
+
+export function getCurrentProcessStartToken(pid = process.pid): string | null {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  if (process.platform !== 'linux') return null;
+  try {
+    const raw = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const closeParenIdx = raw.lastIndexOf(')');
+    if (closeParenIdx === -1) return null;
+    const afterComm = raw.slice(closeParenIdx + 1).trim();
+    if (!afterComm) return null;
+    const fields = afterComm.split(/\s+/);
+    const startTime = fields[19];
+    return typeof startTime === 'string' && startTime.length > 0
+      ? startTime
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isProcessInstanceAlive(
+  pid: number,
+  expectedStartToken?: string | null,
+): boolean {
+  if (!isPidAlive(pid)) return false;
+  if (
+    typeof expectedStartToken === 'string' &&
+    expectedStartToken.length > 0
+  ) {
+    const actual = getCurrentProcessStartToken(pid);
+    if (actual !== null && actual !== expectedStartToken) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function inspectLockFile(lockPath: string): LockInspectionResult {
@@ -220,285 +250,296 @@ export function publishLockFileAtomic(
   }
 }
 
-function unlinkIfOwnedByInodeAndId(
-  filePath: string,
-  expectedIno: number,
-  expectedLockId: string,
-): boolean {
-  try {
-    const current = inspectLockFile(filePath);
-    if (current.state !== 'valid') {
-      return false;
-    }
-    if (current.ino !== expectedIno) {
-      return false;
-    }
-    if (current.lockId !== expectedLockId) {
-      return false;
-    }
-    fs.unlinkSync(filePath);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function verifyLinkMatchesInode(filePath: string, expectedIno: number): boolean {
-  try {
-    const st = fs.lstatSync(filePath);
-    return !st.isSymbolicLink() && st.isFile() && st.ino === expectedIno;
-  } catch {
-    return false;
-  }
-}
-
-function tryReclaimStaleAcquireMutex(
-  acquireMutexPath: string,
-  observed: LockInspectionResult,
-): boolean {
-  if (observed.state === 'missing' || observed.state === 'invalid') {
-    return false;
-  }
-
-  if (observed.state === 'valid') {
-    if (observed.pid === process.pid || isPidAlive(observed.pid)) {
-      return false;
-    }
-    if (Date.now() - observed.lstat.mtimeMs < DEAD_MUTEX_COOLDOWN_MS) {
-      return false;
-    }
-  } else {
-    if (Date.now() - observed.lstat.mtimeMs < CORRUPT_MUTEX_GRACE_MS) {
-      return false;
-    }
-  }
-
-  const reclaimGuardPath = `${acquireMutexPath}.reclaim`;
-  const reclaimId = crypto.randomUUID();
+function writeAtomicJsonSync(
+  dirPath: string,
+  targetFileName: string,
+  payloadObj: Record<string, unknown>,
+): { filePath: string; ino: number } {
+  const finalPath = path.join(dirPath, targetFileName);
+  const tmpPath = path.join(dirPath, `.tmp-${crypto.randomUUID()}`);
+  const buf = Buffer.from(`${JSON.stringify(payloadObj)}\n`, 'utf8');
+  let tmpCreated = false;
 
   try {
-    const existingReclaimStat = fs.lstatSync(reclaimGuardPath);
-    if (existingReclaimStat.isSymbolicLink() || !existingReclaimStat.isFile()) {
-      return false;
-    }
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
-      return false;
-    }
-  }
-
-  const guardClaim = publishLockFileAtomic(reclaimGuardPath, {
-    lockId: reclaimId,
-    pid: process.pid,
-    createdAt: Date.now(),
-  });
-
-  if (!guardClaim.ok) {
-    // Another contender is actively reclaiming; check only if that reclaimer died past cooldown
-    const reclaimInfo = inspectLockFile(reclaimGuardPath);
-    if (reclaimInfo.state === 'valid') {
-      if (
-        reclaimInfo.pid !== process.pid &&
-        !isPidAlive(reclaimInfo.pid) &&
-        Date.now() - reclaimInfo.lstat.mtimeMs >= DEAD_RECLAIM_GUARD_COOLDOWN_MS
-      ) {
-        try {
-          const recheck = inspectLockFile(reclaimGuardPath);
-          if (
-            recheck.state === 'valid' &&
-            recheck.ino === reclaimInfo.ino &&
-            !isPidAlive(recheck.pid)
-          ) {
-            fs.unlinkSync(reclaimGuardPath);
-          }
-        } catch {
-          // ignore race
-        }
+    const fd = fs.openSync(tmpPath, 'wx', 0o600);
+    tmpCreated = true;
+    try {
+      let offset = 0;
+      while (offset < buf.length) {
+        offset += fs.writeSync(fd, buf, offset, buf.length - offset);
       }
-    } else if (
-      reclaimInfo.state === 'corrupt' &&
-      Date.now() - reclaimInfo.lstat.mtimeMs >= CORRUPT_MUTEX_GRACE_MS
-    ) {
-      try {
-        const recheck = inspectLockFile(reclaimGuardPath);
-        if (recheck.state === 'corrupt' && recheck.ino === reclaimInfo.ino) {
-          fs.unlinkSync(reclaimGuardPath);
-        }
-      } catch {
-        // ignore race
-      }
+      fs.fchmodSync(fd, 0o600);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
     }
-    return false;
-  }
-
-  try {
-    if (!verifyLinkMatchesInode(reclaimGuardPath, guardClaim.ino)) {
-      return false;
-    }
-    const recheckMutex = inspectLockFile(acquireMutexPath);
-    if (observed.state === 'valid') {
-      if (
-        recheckMutex.state === 'valid' &&
-        recheckMutex.ino === observed.ino &&
-        recheckMutex.pid === observed.pid &&
-        recheckMutex.lockId === observed.lockId &&
-        !isPidAlive(recheckMutex.pid) &&
-        Date.now() - recheckMutex.lstat.mtimeMs >= DEAD_MUTEX_COOLDOWN_MS
-      ) {
-        fs.unlinkSync(acquireMutexPath);
-        return true;
-      }
-      return false;
-    }
-
-    if (
-      recheckMutex.state === 'corrupt' &&
-      recheckMutex.ino === observed.ino &&
-      Date.now() - recheckMutex.lstat.mtimeMs >= CORRUPT_MUTEX_GRACE_MS
-    ) {
-      fs.unlinkSync(acquireMutexPath);
-      return true;
-    }
-    return false;
-  } catch {
-    return false;
+    fs.renameSync(tmpPath, finalPath);
+    tmpCreated = false;
+    return {
+      filePath: finalPath,
+      ino: fs.lstatSync(finalPath).ino,
+    };
   } finally {
-    unlinkIfOwnedByInodeAndId(reclaimGuardPath, guardClaim.ino, reclaimId);
+    if (tmpCreated) {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore cleanup failure
+      }
+    }
   }
 }
 
-function tryAcquireMutexStep(
-  acquireMutexPath: string,
-  mutexId: string,
-): { acquired: true; ino: number } | { acquired: false; retryNow: boolean } {
-  if (ACTIVE_IN_PROCESS_MUTEXES.has(acquireMutexPath)) {
-    return { acquired: false, retryNow: false };
-  }
-
+function safeUnlinkOwnFile(filePath: string): void {
   try {
-    const pre = fs.lstatSync(acquireMutexPath);
-    if (pre.isSymbolicLink() || !pre.isFile()) {
-      throw new Error(
-        `Refusing file lock because mutex "${acquireMutexPath}" is a symbolic link or invalid file.`,
-      );
-    }
+    fs.unlinkSync(filePath);
   } catch (err) {
     if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
       throw err;
     }
   }
-
-  const published = publishLockFileAtomic(acquireMutexPath, {
-    lockId: mutexId,
-    pid: process.pid,
-    createdAt: Date.now(),
-  });
-
-  if (published.ok) {
-    if (verifyLinkMatchesInode(acquireMutexPath, published.ino)) {
-      ACTIVE_IN_PROCESS_MUTEXES.add(acquireMutexPath);
-      return { acquired: true, ino: published.ino };
-    }
-    return { acquired: false, retryNow: true };
-  }
-
-  const observed = inspectLockFile(acquireMutexPath);
-  if (observed.state === 'missing') {
-    return { acquired: false, retryNow: true };
-  }
-  if (observed.state === 'invalid') {
-    throw new Error(
-      `Refusing file lock because mutex "${acquireMutexPath}" is a symbolic link or invalid file.`,
-    );
-  }
-  if (tryReclaimStaleAcquireMutex(acquireMutexPath, observed)) {
-    return { acquired: false, retryNow: true };
-  }
-  return { acquired: false, retryNow: false };
 }
 
-/**
- * Serializes lock inspection, dead-lock eviction, new-lock creation, and release
- * across concurrent processes and in-process async tasks using a short-lived
- * atomic hard-link mutex `${targetLockPath}.acquire.mutex`.
- */
-export async function withAcquireMutex<T>(
-  targetLockPath: string,
-  fn: () => Promise<T> | T,
-  opts: { timeoutMs?: number; pollMs?: number } = {},
-): Promise<T> {
-  const acquireMutexPath = `${path.resolve(targetLockPath)}.acquire.mutex`;
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_MUTEX_TIMEOUT_MS;
-  const pollMs = opts.pollMs ?? DEFAULT_MUTEX_POLL_MS;
-  const deadline = Date.now() + timeoutMs;
-
-  while (true) {
-    const mutexId = crypto.randomUUID();
-    const step = tryAcquireMutexStep(acquireMutexPath, mutexId);
-    if (step.acquired) {
-      try {
-        return await fn();
-      } finally {
-        ACTIVE_IN_PROCESS_MUTEXES.delete(acquireMutexPath);
-        unlinkIfOwnedByInodeAndId(acquireMutexPath, step.ino, mutexId);
-      }
+function unlinkIfNonSymlinkFile(filePath: string): void {
+  try {
+    const st = fs.lstatSync(filePath);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      return;
     }
-
-    if (step.retryNow) {
-      continue;
+    fs.unlinkSync(filePath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+      throw err;
     }
-
-    if (Date.now() >= deadline) {
-      throw new Error(
-        `Timed out waiting for acquire mutex (${acquireMutexPath}).`,
-      );
-    }
-    await sleepAsyncMs(pollMs);
   }
 }
 
-/**
- * Synchronous variant of `withAcquireMutex` for `process.on('exit')` cleanup.
- */
-export function withAcquireMutexSync<T>(
-  targetLockPath: string,
-  fn: () => T,
-  opts: { timeoutMs?: number; pollMs?: number } = {},
-): T {
-  const acquireMutexPath = `${path.resolve(targetLockPath)}.acquire.mutex`;
-  // During synchronous process shutdown, if the current thread already holds this
-  // in-process mutex, run directly without spinning on our own single-threaded lock.
-  if (ACTIVE_IN_PROCESS_MUTEXES.has(acquireMutexPath)) {
-    return fn();
+type LockDirJsonReadResult =
+  | { status: 'missing' }
+  | { status: 'invalid_type' }
+  | { status: 'corrupt' }
+  | {
+      status: 'parsed';
+      pid: number;
+      procStartToken: string | null;
+      payload: Record<string, unknown>;
+    };
+
+function readLockDirJsonFile(filePath: string): LockDirJsonReadResult {
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(filePath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+      return { status: 'missing' };
+    }
+    throw err;
   }
 
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_MUTEX_TIMEOUT_MS;
-  const pollMs = opts.pollMs ?? DEFAULT_MUTEX_POLL_MS;
-  const deadline = Date.now() + timeoutMs;
+  if (st.isSymbolicLink() || !st.isFile()) {
+    return { status: 'invalid_type' };
+  }
 
-  while (true) {
-    const mutexId = crypto.randomUUID();
-    const step = tryAcquireMutexStep(acquireMutexPath, mutexId);
-    if (step.acquired) {
-      try {
-        return fn();
-      } finally {
-        ACTIVE_IN_PROCESS_MUTEXES.delete(acquireMutexPath);
-        unlinkIfOwnedByInodeAndId(acquireMutexPath, step.ino, mutexId);
+  let raw = '';
+  try {
+    raw = fs.readFileSync(filePath, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+      return { status: 'missing' };
+    }
+    return { status: 'corrupt' };
+  }
+
+  if (!raw.trim()) {
+    return { status: 'corrupt' };
+  }
+
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { status: 'corrupt' };
+    }
+    if (
+      typeof parsed.pid !== 'number' ||
+      !Number.isInteger(parsed.pid) ||
+      parsed.pid <= 0
+    ) {
+      return { status: 'corrupt' };
+    }
+    const procStartToken =
+      typeof parsed.procStartToken === 'string' &&
+      parsed.procStartToken.length > 0
+        ? parsed.procStartToken
+        : null;
+    return {
+      status: 'parsed',
+      pid: parsed.pid,
+      procStartToken,
+      payload: parsed,
+    };
+  } catch {
+    return { status: 'corrupt' };
+  }
+}
+
+interface LiveBakeryTicket {
+  filePath: string;
+  num: bigint;
+  numStr: string;
+  lockId: string;
+  pid: number;
+  procStartToken: string | null;
+}
+
+function compareBakeryTickets(
+  a: Pick<LiveBakeryTicket, 'num' | 'lockId'>,
+  b: Pick<LiveBakeryTicket, 'num' | 'lockId'>,
+): number {
+  if (a.num < b.num) return -1;
+  if (a.num > b.num) return 1;
+  return a.lockId.localeCompare(b.lockId);
+}
+
+export function inspectExclusiveLockState(
+  lockPath: string,
+  corruptGraceMs: number,
+): { locked: boolean; holderPid: number | null; lockId: string | null } {
+  const resolvedLockPath = path.resolve(lockPath);
+  const lockDir = `${resolvedLockPath}.d`;
+
+  try {
+    const st = fs.lstatSync(resolvedLockPath);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      return { locked: true, holderPid: null, lockId: null };
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+      return { locked: true, holderPid: null, lockId: null };
+    }
+  }
+
+  let dirExists = false;
+  try {
+    const dirSt = fs.lstatSync(lockDir);
+    if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) {
+      return { locked: true, holderPid: null, lockId: null };
+    }
+    dirExists = true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+      return { locked: true, holderPid: null, lockId: null };
+    }
+  }
+
+  if (dirExists) {
+    try {
+      const entries = fs.readdirSync(lockDir);
+      const liveTickets: LiveBakeryTicket[] = [];
+      const liveEnters: Array<{ claimId: string; pid: number }> = [];
+
+      for (const entryName of entries) {
+        const ticketMatch = TICKET_FILE_RE.exec(entryName);
+        if (ticketMatch) {
+          const filePath = path.join(lockDir, entryName);
+          const entry = readLockDirJsonFile(filePath);
+          if (entry.status !== 'parsed') {
+            continue;
+          }
+          if (!isProcessInstanceAlive(entry.pid, entry.procStartToken)) {
+            continue;
+          }
+          const ticketLockId =
+            typeof entry.payload.lockId === 'string' &&
+            entry.payload.lockId.trim()
+              ? entry.payload.lockId.trim()
+              : ticketMatch[2]!;
+          liveTickets.push({
+            filePath,
+            num: BigInt(ticketMatch[1]!),
+            numStr: ticketMatch[1]!,
+            lockId: ticketLockId,
+            pid: entry.pid,
+            procStartToken: entry.procStartToken,
+          });
+          continue;
+        }
+
+        const enterMatch = ENTER_FILE_RE.exec(entryName);
+        if (enterMatch) {
+          const filePath = path.join(lockDir, entryName);
+          const entry = readLockDirJsonFile(filePath);
+          if (entry.status !== 'parsed') {
+            continue;
+          }
+          if (!isProcessInstanceAlive(entry.pid, entry.procStartToken)) {
+            continue;
+          }
+          const claimId =
+            typeof entry.payload.claimId === 'string' &&
+            entry.payload.claimId.trim()
+              ? entry.payload.claimId.trim()
+              : enterMatch[1]!;
+          liveEnters.push({
+            claimId,
+            pid: entry.pid,
+          });
+        }
       }
-    }
 
-    if (step.retryNow) {
-      continue;
-    }
+      if (liveTickets.length > 0) {
+        liveTickets.sort(compareBakeryTickets);
+        return {
+          locked: true,
+          holderPid: liveTickets[0]!.pid,
+          lockId: liveTickets[0]!.lockId,
+        };
+      }
 
-    if (Date.now() >= deadline) {
-      throw new Error(
-        `Timed out waiting for acquire mutex (${acquireMutexPath}).`,
-      );
+      if (liveEnters.length > 0) {
+        liveEnters.sort((a, b) => a.claimId.localeCompare(b.claimId));
+        return {
+          locked: true,
+          holderPid: liveEnters[0]!.pid,
+          lockId: liveEnters[0]!.claimId,
+        };
+      }
+    } catch {
+      return { locked: true, holderPid: null, lockId: null };
     }
-    sleepSyncMs(pollMs);
   }
+
+  let info: LockInspectionResult;
+  try {
+    info = inspectLockFile(resolvedLockPath);
+  } catch {
+    return { locked: true, holderPid: null, lockId: null };
+  }
+
+  if (info.state === 'missing') {
+    return { locked: false, holderPid: null, lockId: null };
+  }
+  if (info.state === 'invalid') {
+    return { locked: true, holderPid: null, lockId: null };
+  }
+  if (info.state === 'corrupt') {
+    if (Date.now() - info.lstat.mtimeMs <= corruptGraceMs) {
+      return { locked: true, holderPid: null, lockId: info.lockId };
+    }
+    return { locked: false, holderPid: null, lockId: null };
+  }
+
+  if (info.payload.managedBy === 'bakery-v2') {
+    return { locked: false, holderPid: null, lockId: null };
+  }
+
+  const procStartToken =
+    typeof info.payload.procStartToken === 'string'
+      ? info.payload.procStartToken
+      : null;
+  if (isProcessInstanceAlive(info.pid, procStartToken)) {
+    return { locked: true, holderPid: info.pid, lockId: info.lockId };
+  }
+  return { locked: false, holderPid: null, lockId: null };
 }
 
 export async function acquireExclusiveFileLock(
@@ -506,180 +547,414 @@ export async function acquireExclusiveFileLock(
   opts: AcquireExclusiveFileLockOptions,
 ): Promise<AcquireExclusiveFileLockResult> {
   const resolvedLockPath = path.resolve(targetLockPath);
-  const waitTimeoutMs = Math.max(0, opts.waitTimeoutMs ?? 0);
-  const pollMs = Math.max(5, opts.pollMs ?? 50);
-  const mutexTimeoutMs = opts.mutexTimeoutMs ?? DEFAULT_MUTEX_TIMEOUT_MS;
-  const lockId = opts.lockId?.trim() || crypto.randomUUID();
-  const deadline = Date.now() + waitTimeoutMs;
+  const lockDir = `${resolvedLockPath}.d`;
 
-  const tryAcquireOnceInMutex = async (): Promise<
-    | { status: 'acquired'; handle: ExclusiveFileLockHandle }
-    | {
-        status: 'busy';
-        reason: 'live_holder' | 'corrupt_unexpired' | 'invalid_lock';
-        holderPid: number | null;
+  // Symlink & directory guard on target mirror path before touching lockDir
+  try {
+    const st = fs.lstatSync(resolvedLockPath);
+    if (st.isSymbolicLink() || st.isDirectory() || !st.isFile()) {
+      return { acquired: false, reason: 'invalid_lock', holderPid: null };
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+      throw err;
+    }
+  }
+
+  // Ensure lockDir is neither a symlink nor a non-directory file
+  try {
+    const preDirSt = fs.lstatSync(lockDir);
+    if (preDirSt.isSymbolicLink() || !preDirSt.isDirectory()) {
+      return { acquired: false, reason: 'invalid_lock', holderPid: null };
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+      throw err;
+    }
+  }
+
+  fs.mkdirSync(path.dirname(resolvedLockPath), { recursive: true });
+  try {
+    fs.mkdirSync(lockDir, { recursive: true, mode: 0o700 });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code !== 'EEXIST') {
+      throw err;
+    }
+  }
+
+  const dirSt = fs.lstatSync(lockDir);
+  if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) {
+    return { acquired: false, reason: 'invalid_lock', holderPid: null };
+  }
+
+  const claimId = `${process.pid}-${crypto.randomUUID()}`;
+  const myStartToken = getCurrentProcessStartToken();
+  const enterFileName = `enter-${claimId}.json`;
+  const enterPath = path.join(lockDir, enterFileName);
+  let ticketFileName = '';
+  let ticketPath = '';
+  let num24 = '';
+
+  // Synchronous Lamport Doorway (Phases 1-3, zero awaits)
+  try {
+    // Phase 1: Announce doorway entry
+    writeAtomicJsonSync(lockDir, enterFileName, {
+      claimId,
+      pid: process.pid,
+      procStartToken: myStartToken,
+      createdAt: Date.now(),
+    });
+    opts.onAfterDoorwayEnterSync?.();
+
+    // Phase 2: Choose strictly monotonic ticket number
+    let maxNum = 0n;
+    for (const entryName of fs.readdirSync(lockDir)) {
+      const m = TICKET_FILE_RE.exec(entryName);
+      if (m) {
+        const parsedNum = BigInt(m[1]!);
+        if (parsedNum > maxNum) {
+          maxNum = parsedNum;
+        }
       }
-  > => {
-    return await withAcquireMutex(
-      resolvedLockPath,
-      async () => {
-        const current = inspectLockFile(resolvedLockPath);
-        if (current.state === 'invalid') {
+    }
+    const baseNum = BigInt(Math.max(0, Date.now())) * 1_000_000n;
+    const myNum = maxNum >= baseNum ? maxNum + 1n : baseNum;
+    num24 = myNum.toString().padStart(24, '0');
+    ticketFileName = `ticket-${num24}-${claimId}.json`;
+    ticketPath = path.join(lockDir, ticketFileName);
+
+    writeAtomicJsonSync(lockDir, ticketFileName, {
+      ...(opts.payload ?? {}),
+      lockId: claimId,
+      num: num24,
+      pid: process.pid,
+      procStartToken: myStartToken,
+      createdAt: Date.now(),
+      managedBy: 'bakery-v2',
+    });
+    opts.onBeforeDoorwayExitSync?.();
+
+    // Phase 3: Exit doorway
+    safeUnlinkOwnFile(enterPath);
+  } catch (err) {
+    try {
+      safeUnlinkOwnFile(enterPath);
+    } catch {
+      // ignore cleanup failure
+    }
+    if (ticketPath) {
+      try {
+        safeUnlinkOwnFile(ticketPath);
+      } catch {
+        // ignore cleanup failure
+      }
+    }
+    throw err;
+  }
+
+  // Phases 4a-4b: Async doorway fence, precedence arbitration, and sole-owner mirror publication
+  try {
+    // Phase 4a: Mandatory async doorway fence (even when waitTimeoutMs === 0)
+    const snapshotEnters = fs
+      .readdirSync(lockDir)
+      .filter(
+        (name) =>
+          ENTER_FILE_RE.test(name) && name !== enterFileName,
+      );
+    const fenceDeadline =
+      Date.now() +
+      Math.max(opts.mutexTimeoutMs ?? DEFAULT_DOORWAY_FENCE_TIMEOUT_MS, DEFAULT_DOORWAY_FENCE_TIMEOUT_MS);
+
+    for (const otherEnterName of snapshotEnters) {
+      const otherEnterPath = path.join(lockDir, otherEnterName);
+      while (true) {
+        const entry = readLockDirJsonFile(otherEnterPath);
+        if (
+          entry.status === 'missing' ||
+          entry.status === 'invalid_type' ||
+          entry.status === 'corrupt' ||
+          !isProcessInstanceAlive(entry.pid, entry.procStartToken)
+        ) {
+          break;
+        }
+        if (Date.now() >= fenceDeadline) {
+          safeUnlinkOwnFile(ticketPath);
           return {
-            status: 'busy',
-            reason: 'invalid_lock',
+            acquired: false,
+            reason: 'timeout',
+            holderPid: entry.pid,
+          };
+        }
+        await sleepAsyncMs(2);
+      }
+    }
+
+    // Phase 4b: Precedence arbitration & sole-owner mirror publication
+    const waitTimeoutMs = Math.max(0, opts.waitTimeoutMs ?? 0);
+    const pollMs = Math.max(2, opts.pollMs ?? 15);
+    const deadline = Date.now() + waitTimeoutMs;
+
+    while (true) {
+      // 1. Verify target mirror path is not symlink/directory
+      try {
+        const lockSt = fs.lstatSync(resolvedLockPath);
+        if (lockSt.isSymbolicLink() || lockSt.isDirectory() || !lockSt.isFile()) {
+          safeUnlinkOwnFile(ticketPath);
+          return { acquired: false, reason: 'invalid_lock', holderPid: null };
+        }
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+          throw err;
+        }
+      }
+
+      // 2. Scan lockDir for live/dead tickets and dead enters
+      const loopDirSt = fs.lstatSync(lockDir);
+      if (loopDirSt.isSymbolicLink() || !loopDirSt.isDirectory()) {
+        safeUnlinkOwnFile(ticketPath);
+        return { acquired: false, reason: 'invalid_lock', holderPid: null };
+      }
+
+      const liveTickets: LiveBakeryTicket[] = [];
+      const deadTicketPaths: string[] = [];
+      const deadEnterPaths: string[] = [];
+
+      for (const entryName of fs.readdirSync(lockDir)) {
+        const ticketMatch = TICKET_FILE_RE.exec(entryName);
+        if (ticketMatch) {
+          const filePath = path.join(lockDir, entryName);
+          const entry = readLockDirJsonFile(filePath);
+          if (entry.status === 'missing' || entry.status === 'invalid_type') {
+            continue;
+          }
+          if (
+            entry.status === 'corrupt' ||
+            !isProcessInstanceAlive(entry.pid, entry.procStartToken)
+          ) {
+            deadTicketPaths.push(filePath);
+            continue;
+          }
+          const ticketLockId =
+            typeof entry.payload.lockId === 'string' &&
+            entry.payload.lockId.trim()
+              ? entry.payload.lockId.trim()
+              : ticketMatch[2]!;
+          liveTickets.push({
+            filePath,
+            num: BigInt(ticketMatch[1]!),
+            numStr: ticketMatch[1]!,
+            lockId: ticketLockId,
+            pid: entry.pid,
+            procStartToken: entry.procStartToken,
+          });
+          continue;
+        }
+
+        if (ENTER_FILE_RE.test(entryName)) {
+          const filePath = path.join(lockDir, entryName);
+          const entry = readLockDirJsonFile(filePath);
+          if (entry.status === 'missing' || entry.status === 'invalid_type') {
+            continue;
+          }
+          if (
+            entry.status === 'corrupt' ||
+            !isProcessInstanceAlive(entry.pid, entry.procStartToken)
+          ) {
+            deadEnterPaths.push(filePath);
+          }
+        }
+      }
+
+      // 3. Sort liveTickets ascending & verify own ticket is present
+      liveTickets.sort(compareBakeryTickets);
+      if (!liveTickets.some((t) => t.lockId === claimId)) {
+        throw new Error(
+          `Own Bakery lock ticket disappeared during arbitration (${ticketPath}).`,
+        );
+      }
+
+      // 4. Yield if another live contender holds precedence
+      if (liveTickets[0]!.lockId !== claimId) {
+        if (waitTimeoutMs === 0) {
+          safeUnlinkOwnFile(ticketPath);
+          return {
+            acquired: false,
+            reason: 'live_holder',
+            holderPid: liveTickets[0]!.pid,
+          };
+        }
+        if (Date.now() >= deadline) {
+          safeUnlinkOwnFile(ticketPath);
+          return {
+            acquired: false,
+            reason: 'timeout',
+            holderPid: liveTickets[0]!.pid,
+          };
+        }
+        await sleepAsyncMs(pollMs);
+        continue;
+      }
+
+      // 5. Sole Bakery leader: inspect mirror path & legacy artifacts
+      const leg = inspectLockFile(resolvedLockPath);
+      if (leg.state === 'invalid') {
+        safeUnlinkOwnFile(ticketPath);
+        return { acquired: false, reason: 'invalid_lock', holderPid: null };
+      }
+
+      if (
+        leg.state === 'corrupt' &&
+        Date.now() - leg.lstat.mtimeMs <= opts.corruptGraceMs
+      ) {
+        if (waitTimeoutMs === 0 || Date.now() >= deadline) {
+          safeUnlinkOwnFile(ticketPath);
+          return {
+            acquired: false,
+            reason: waitTimeoutMs === 0 ? 'corrupt_unexpired' : 'timeout',
             holderPid: null,
           };
         }
+        await sleepAsyncMs(pollMs);
+        continue;
+      }
 
-        if (current.state === 'valid') {
-          if (current.pid === process.pid || isPidAlive(current.pid)) {
-            return {
-              status: 'busy',
-              reason: 'live_holder',
-              holderPid: current.pid,
-            };
-          }
-
-          await opts.onBeforeEvictDeadLock?.();
-
-          const recheck = inspectLockFile(resolvedLockPath);
-          if (recheck.state === 'invalid') {
-            return {
-              status: 'busy',
-              reason: 'invalid_lock',
-              holderPid: null,
-            };
-          }
-          if (
-            recheck.state === 'valid' &&
-            recheck.ino === current.ino &&
-            recheck.lockId === current.lockId &&
-            !isPidAlive(recheck.pid)
-          ) {
-            fs.unlinkSync(resolvedLockPath);
-          } else if (recheck.state !== 'missing') {
-            return {
-              status: 'busy',
-              reason: 'live_holder',
-              holderPid: recheck.pid,
-            };
-          }
-        } else if (current.state === 'corrupt') {
-          if (Date.now() - current.lstat.mtimeMs <= opts.corruptGraceMs) {
-            return {
-              status: 'busy',
-              reason: 'corrupt_unexpired',
-              holderPid: null,
-            };
-          }
-
-          await opts.onBeforeEvictDeadLock?.();
-
-          const recheck = inspectLockFile(resolvedLockPath);
-          if (
-            recheck.state === 'corrupt' &&
-            recheck.ino === current.ino
-          ) {
-            fs.unlinkSync(resolvedLockPath);
-          } else if (recheck.state !== 'missing') {
-            return {
-              status: 'busy',
-              reason:
-                recheck.state === 'valid' ? 'live_holder' : 'invalid_lock',
-              holderPid: recheck.state === 'valid' ? recheck.pid : null,
-            };
-          }
-        }
-
-        const published = publishLockFileAtomic(resolvedLockPath, {
-          ...(opts.payload ?? {}),
-          lockId,
-          pid: process.pid,
-          createdAt: Date.now(),
-        });
-
-        if (!published.ok || !verifyLinkMatchesInode(resolvedLockPath, published.ino)) {
-          const post = inspectLockFile(resolvedLockPath);
+      if (
+        leg.state === 'valid' &&
+        leg.payload.managedBy !== 'bakery-v2' &&
+        isProcessInstanceAlive(
+          leg.pid,
+          typeof leg.payload.procStartToken === 'string'
+            ? leg.payload.procStartToken
+            : null,
+        )
+      ) {
+        if (waitTimeoutMs === 0 || Date.now() >= deadline) {
+          safeUnlinkOwnFile(ticketPath);
           return {
-            status: 'busy',
-            reason:
-              post.state === 'invalid'
-                ? 'invalid_lock'
-                : post.state === 'corrupt'
-                  ? 'corrupt_unexpired'
-                  : 'live_holder',
-            holderPid: post.state === 'valid' ? post.pid : null,
+            acquired: false,
+            reason: waitTimeoutMs === 0 ? 'live_holder' : 'timeout',
+            holderPid: leg.pid,
           };
         }
+        await sleepAsyncMs(pollMs);
+        continue;
+      }
 
-        let released = false;
-        const handle: ExclusiveFileLockHandle = {
-          lockPath: resolvedLockPath,
-          lockId,
-          ino: published.ino,
-          async release(): Promise<void> {
-            if (released) return;
-            released = true;
-            await withAcquireMutex(
-              resolvedLockPath,
-              () => {
-                unlinkIfOwnedByInodeAndId(resolvedLockPath, published.ino, lockId);
-              },
-              { timeoutMs: mutexTimeoutMs },
-            ).catch(() => {
-              unlinkIfOwnedByInodeAndId(resolvedLockPath, published.ino, lockId);
-            });
-          },
-          releaseSync(): void {
-            if (released) return;
-            released = true;
-            try {
-              withAcquireMutexSync(
-                resolvedLockPath,
-                () => {
-                  unlinkIfOwnedByInodeAndId(resolvedLockPath, published.ino, lockId);
-                },
-                { timeoutMs: mutexTimeoutMs },
-              );
-            } catch {
-              unlinkIfOwnedByInodeAndId(resolvedLockPath, published.ino, lockId);
+      const legacyMutexFiles: string[] = [];
+      for (const legacyPath of [
+        `${resolvedLockPath}.acquire.mutex`,
+        `${resolvedLockPath}.acquire.mutex.reclaim`,
+      ]) {
+        try {
+          const legacySt = fs.lstatSync(legacyPath);
+          if (!legacySt.isSymbolicLink() && legacySt.isFile()) {
+            legacyMutexFiles.push(legacyPath);
+          }
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+            throw err;
+          }
+        }
+      }
+
+      const hasDeadArtifacts =
+        deadTicketPaths.length > 0 ||
+        deadEnterPaths.length > 0 ||
+        leg.state === 'valid' ||
+        leg.state === 'corrupt' ||
+        legacyMutexFiles.length > 0;
+
+      if (hasDeadArtifacts) {
+        await opts.onBeforeEvictDeadLock?.();
+      }
+
+      for (const p of deadTicketPaths) {
+        unlinkIfNonSymlinkFile(p);
+      }
+      for (const p of deadEnterPaths) {
+        unlinkIfNonSymlinkFile(p);
+      }
+      for (const p of legacyMutexFiles) {
+        unlinkIfNonSymlinkFile(p);
+      }
+
+      // Re-verify resolvedLockPath is not symlink/directory before atomic mirror write
+      try {
+        const preMirrorSt = fs.lstatSync(resolvedLockPath);
+        if (
+          preMirrorSt.isSymbolicLink() ||
+          preMirrorSt.isDirectory() ||
+          !preMirrorSt.isFile()
+        ) {
+          safeUnlinkOwnFile(ticketPath);
+          return { acquired: false, reason: 'invalid_lock', holderPid: null };
+        }
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+          throw err;
+        }
+      }
+
+      const mirror = writeAtomicJsonSync(
+        path.dirname(resolvedLockPath),
+        path.basename(resolvedLockPath),
+        {
+          ...(opts.payload ?? {}),
+          lockId: claimId,
+          num: num24,
+          pid: process.pid,
+          procStartToken: myStartToken,
+          createdAt: Date.now(),
+          managedBy: 'bakery-v2',
+        },
+      );
+      const mirrorIno = mirror.ino;
+
+      let released = false;
+      const releaseSync = (): void => {
+        if (released) return;
+        released = true;
+        try {
+          opts.onBeforeMirrorReleaseSync?.();
+        } finally {
+          try {
+            const cur = inspectLockFile(resolvedLockPath);
+            if (
+              cur.state === 'valid' &&
+              cur.ino === mirrorIno &&
+              cur.lockId === claimId
+            ) {
+              safeUnlinkOwnFile(resolvedLockPath);
             }
-          },
-        };
+          } finally {
+            try {
+              opts.onBeforeTicketReleaseSync?.();
+            } finally {
+              safeUnlinkOwnFile(ticketPath);
+            }
+          }
+        }
+      };
 
-        return { status: 'acquired', handle };
-      },
-      { timeoutMs: mutexTimeoutMs },
-    );
-  };
+      const handle: ExclusiveFileLockHandle = {
+        lockPath: resolvedLockPath,
+        lockId: claimId,
+        ino: mirrorIno,
+        async release(): Promise<void> {
+          releaseSync();
+        },
+        releaseSync,
+      };
 
-  while (true) {
-    const attempt = await tryAcquireOnceInMutex();
-    if (attempt.status === 'acquired') {
-      return { acquired: true, handle: attempt.handle };
+      return { acquired: true, handle };
     }
-    if (attempt.reason === 'invalid_lock') {
-      return {
-        acquired: false,
-        reason: 'invalid_lock',
-        holderPid: null,
-      };
+  } catch (err) {
+    try {
+      safeUnlinkOwnFile(ticketPath);
+    } catch {
+      // ignore cleanup failure
     }
-    if (waitTimeoutMs === 0) {
-      return {
-        acquired: false,
-        reason: attempt.reason,
-        holderPid: attempt.holderPid,
-      };
-    }
-    if (Date.now() >= deadline) {
-      return {
-        acquired: false,
-        reason: 'timeout',
-        holderPid: attempt.holderPid,
-      };
-    }
-    await sleepAsyncMs(pollMs);
+    throw err;
   }
 }
+

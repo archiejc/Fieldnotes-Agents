@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -58,8 +58,47 @@ export function writeMergedElectronBuilderConfig({
   fs.mkdirSync(outDir, { recursive: true });
   const filename = `fieldnotes-eb-${platform}-${arch}-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`;
   const configPath = path.join(outDir, filename);
-  fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
-  return { configPath, config };
+
+  let cleaned = false;
+  const onExit = () => {
+    cleanup();
+  };
+  const onSigInt = () => {
+    cleanup();
+    process.exit(130);
+  };
+  const onSigTerm = () => {
+    cleanup();
+    process.exit(143);
+  };
+
+  function cleanup() {
+    if (cleaned) {
+      return;
+    }
+    cleaned = true;
+    process.removeListener('exit', onExit);
+    process.removeListener('SIGINT', onSigInt);
+    process.removeListener('SIGTERM', onSigTerm);
+    try {
+      fs.rmSync(configPath, { force: true });
+    } catch {
+      // ignore temp cleanup error
+    }
+  }
+
+  process.on('exit', onExit);
+  process.on('SIGINT', onSigInt);
+  process.on('SIGTERM', onSigTerm);
+
+  try {
+    fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
+
+  return { configPath, config, cleanup };
 }
 
 export function listAsarEntries(asarFilePath) {
@@ -387,15 +426,66 @@ function parseCliArgs(argv) {
   return { platform, arch, stageDir, dryRun };
 }
 
-function runCli() {
-  const { platform, arch, stageDir, dryRun } = parseCliArgs(process.argv.slice(2));
-  const preliminaryPlan = planDesktopBuild({ platform, arch, env: process.env });
-  const { configPath: mergedConfigPath } = writeMergedElectronBuilderConfig({
-    platform: preliminaryPlan.platform,
-    arch: preliminaryPlan.arch,
-    unsigned: preliminaryPlan.unsigned,
-  });
+function runElectronBuilder(ebCliPath, args, { cwd, env }) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const child = spawn(process.execPath, [ebCliPath, ...args], {
+      cwd,
+      env,
+      stdio: 'inherit',
+      shell: false,
+    });
 
+    const forwardSignal = (sig) => {
+      if (!child.killed) {
+        try {
+          child.kill(sig);
+        } catch {
+          // ignore if child already exited
+        }
+      }
+    };
+    const onSigInt = () => forwardSignal('SIGINT');
+    const onSigTerm = () => forwardSignal('SIGTERM');
+    process.prependListener('SIGINT', onSigInt);
+    process.prependListener('SIGTERM', onSigTerm);
+
+    const cleanupChildListeners = () => {
+      process.removeListener('SIGINT', onSigInt);
+      process.removeListener('SIGTERM', onSigTerm);
+    };
+
+    child.once('error', (error) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanupChildListeners();
+      resolve({ status: null, signal: null, error });
+    });
+
+    child.once('close', (status, signal) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanupChildListeners();
+      resolve({ status, signal, error: null });
+    });
+  });
+}
+
+export async function runCli(argv = process.argv.slice(2)) {
+  const { platform, arch, stageDir, dryRun } = parseCliArgs(argv);
+  const preliminaryPlan = planDesktopBuild({ platform, arch, env: process.env });
+  const { configPath: mergedConfigPath, cleanup: cleanupMergedConfig } =
+    writeMergedElectronBuilderConfig({
+      platform: preliminaryPlan.platform,
+      arch: preliminaryPlan.arch,
+      unsigned: preliminaryPlan.unsigned,
+    });
+
+  let exitCode = 0;
   try {
     const plan = planDesktopBuild({
       platform,
@@ -412,34 +502,34 @@ function runCli() {
       return;
     }
 
-    if (plan.platform === 'mac') {
+    const testEbCliPath = process.env.FIELDNOTES_TEST_EB_CLI_PATH?.trim();
+    if (plan.platform === 'mac' && !testEbCliPath) {
       ensureTargetDarwinCanvasPackage({ rootDir: ROOT_DIR, arch: plan.arch });
     }
 
-    const ebCliPath = require.resolve('electron-builder/cli.js', {
-      paths: [ROOT_DIR],
-    });
-    const result = spawnSync(process.execPath, [ebCliPath, ...plan.args], {
+    const ebCliPath = testEbCliPath
+      ? fs.existsSync(testEbCliPath)
+        ? path.resolve(testEbCliPath)
+        : testEbCliPath
+      : require.resolve('electron-builder/cli.js', {
+          paths: [ROOT_DIR],
+        });
+    const result = await runElectronBuilder(ebCliPath, plan.args, {
       cwd: ROOT_DIR,
       env: plan.env,
-      stdio: 'inherit',
-      shell: false,
     });
 
     if (result.error) {
       throw result.error;
     }
     if (typeof result.status === 'number' && result.status !== 0) {
-      process.exit(result.status);
-    }
-    if (result.signal) {
+      exitCode = result.status;
+    } else if (result.signal) {
       process.stderr.write(
         `[ci-build-desktop] electron-builder terminated by signal ${result.signal}\n`,
       );
-      process.exit(1);
-    }
-
-    if (stageDir) {
+      exitCode = 1;
+    } else if (stageDir) {
       const resolvedStageDir = path.isAbsolute(stageDir)
         ? stageDir
         : path.resolve(ROOT_DIR, stageDir);
@@ -453,11 +543,11 @@ function runCli() {
       );
     }
   } finally {
-    try {
-      fs.rmSync(mergedConfigPath, { force: true });
-    } catch {
-      // ignore temp cleanup error
-    }
+    cleanupMergedConfig();
+  }
+
+  if (exitCode !== 0) {
+    process.exitCode = exitCode;
   }
 }
 
@@ -467,11 +557,11 @@ const isMainModule =
 
 if (isMainModule) {
   try {
-    runCli();
+    await runCli();
   } catch (err) {
     process.stderr.write(
       `[ci-build-desktop] Failed: ${err instanceof Error ? err.stack || err.message : String(err)}\n`,
     );
-    process.exit(1);
+    process.exitCode = 1;
   }
 }

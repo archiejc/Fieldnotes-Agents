@@ -222,6 +222,17 @@ export async function withStartupLock<T>(
     waitTimeoutMs?: number;
     pollMs?: number;
     onBeforeEvictDeadLock?: () => Promise<void> | void;
+    onAfterDoorwayEnterSync?: () => void;
+    onBeforeDoorwayExitSync?: () => void;
+    onBeforeMirrorReleaseSync?: () => void;
+    onBeforeTicketReleaseSync?: () => void;
+    _lockTestHooks?: {
+      onBeforeEvictDeadLock?: () => Promise<void> | void;
+      onAfterDoorwayEnterSync?: () => void;
+      onBeforeDoorwayExitSync?: () => void;
+      onBeforeMirrorReleaseSync?: () => void;
+      onBeforeTicketReleaseSync?: () => void;
+    };
   } = {},
 ): Promise<T> {
   const resolvedDir = path.resolve(baseDataDir);
@@ -237,7 +248,20 @@ export async function withStartupLock<T>(
     corruptGraceMs: staleMs,
     waitTimeoutMs: Math.max(0, timeoutMs),
     pollMs,
-    onBeforeEvictDeadLock: opts.onBeforeEvictDeadLock,
+    onBeforeEvictDeadLock:
+      opts.onBeforeEvictDeadLock ?? opts._lockTestHooks?.onBeforeEvictDeadLock,
+    onAfterDoorwayEnterSync:
+      opts.onAfterDoorwayEnterSync ??
+      opts._lockTestHooks?.onAfterDoorwayEnterSync,
+    onBeforeDoorwayExitSync:
+      opts.onBeforeDoorwayExitSync ??
+      opts._lockTestHooks?.onBeforeDoorwayExitSync,
+    onBeforeMirrorReleaseSync:
+      opts.onBeforeMirrorReleaseSync ??
+      opts._lockTestHooks?.onBeforeMirrorReleaseSync,
+    onBeforeTicketReleaseSync:
+      opts.onBeforeTicketReleaseSync ??
+      opts._lockTestHooks?.onBeforeTicketReleaseSync,
   });
 
   if (!acquired.acquired) {

@@ -195,6 +195,11 @@ export interface HostSetupServiceOptions {
   electronExecPath?: string;
   handshakeTimeoutMs?: number;
   verifyMcpHandshake?: boolean;
+  onHandshakeChildSpawned?: (ctx: {
+    hostId: SupportedPluginHostId;
+    configDest: string;
+    pid: number | undefined;
+  }) => Promise<void> | void;
 }
 
 export interface HostSetupService {
@@ -360,6 +365,50 @@ async function readDeployedLaunchSpec(
   return { command: entry.command, args, env };
 }
 
+function readRegularFileDigest(filePath: string): {
+  status: 'OK' | 'MISSING' | 'SYMLINK' | 'INVALID';
+  sha256: string | null;
+  size: number | null;
+} {
+  try {
+    const lst = fsSync.lstatSync(filePath);
+    if (lst.isSymbolicLink()) {
+      return { status: 'SYMLINK', sha256: null, size: null };
+    }
+    if (!lst.isFile()) {
+      return { status: 'INVALID', sha256: null, size: null };
+    }
+    const noFollow =
+      typeof fsSync.constants.O_NOFOLLOW === 'number'
+        ? fsSync.constants.O_NOFOLLOW
+        : 0;
+    const fd = fsSync.openSync(filePath, fsSync.constants.O_RDONLY | noFollow);
+    try {
+      const fst = fsSync.fstatSync(fd);
+      if (!fst.isFile()) {
+        return { status: 'INVALID', sha256: null, size: null };
+      }
+      const bytes = fsSync.readFileSync(fd);
+      return {
+        status: 'OK',
+        sha256: crypto.createHash('sha256').update(bytes).digest('hex'),
+        size: bytes.length,
+      };
+    } finally {
+      fsSync.closeSync(fd);
+    }
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT') {
+      return { status: 'MISSING', sha256: null, size: null };
+    }
+    if (code === 'ELOOP') {
+      return { status: 'SYMLINK', sha256: null, size: null };
+    }
+    return { status: 'INVALID', sha256: null, size: null };
+  }
+}
+
 function computeHostLaunchFingerprint(params: {
   spec: HostPluginConfigSpec;
   configDest: string;
@@ -404,7 +453,9 @@ function computeHostLaunchFingerprint(params: {
             status: 'OK',
             realpath: fsSync.realpathSync(resolvedCmd),
             size: st.size,
-            mtimeMs: Math.trunc(st.mtimeMs),
+            ino: st.ino,
+            mtimeMs: st.mtimeMs,
+            ctimeMs: st.ctimeMs,
           };
         }
       } catch {
@@ -435,7 +486,9 @@ function computeHostLaunchFingerprint(params: {
           status: 'OK',
           realpath: fsSync.realpathSync(candidatePath),
           size: st.size,
-          mtimeMs: Math.trunc(st.mtimeMs),
+          ino: st.ino,
+          mtimeMs: st.mtimeMs,
+          ctimeMs: st.ctimeMs,
         });
       } else {
         scriptsExist = false;
@@ -447,6 +500,9 @@ function computeHostLaunchFingerprint(params: {
     }
   }
 
+  const configFileDigest = readRegularFileDigest(configDest);
+  const skillFileDigest = readRegularFileDigest(skillDest);
+
   const fingerprint = crypto
     .createHash('sha256')
     .update(
@@ -455,6 +511,8 @@ function computeHostLaunchFingerprint(params: {
         configFormat: spec.configFormat,
         configDest,
         skillDest,
+        configFileDigest,
+        skillFileDigest,
         command: launchSpec.command,
         args: launchSpec.args,
         env: normalizedLaunchEnv,
@@ -790,34 +848,105 @@ export function createHostSetupService(
       serverOrigin,
       childEnv,
     } = params;
-    const result = await verifyHostMcpHandshake(
-      configDest,
+
+    // Step A: Pre-Handshake Immutable Snapshot & Fingerprint
+    let preLaunchRaw: DeployedLaunchSpec | null = null;
+    let preReadError: string | null = null;
+    try {
+      preLaunchRaw = await readDeployedLaunchSpec(configDest, spec);
+    } catch (err) {
+      preReadError = err instanceof Error ? err.message : String(err);
+      preLaunchRaw = null;
+    }
+    if (!preLaunchRaw || !preLaunchRaw.command) {
+      const errMsg =
+        preReadError ??
+        `Deployed MCP config (${configDest}) is missing command.`;
+      await recordHandshakeOutcome(hostId, {
+        verified: false,
+        fingerprint: 'unreadable-launch-spec',
+        verifiedAt: new Date().toISOString(),
+        error: errMsg,
+      });
+      return { ok: false, error: errMsg };
+    }
+
+    const preLaunch: DeployedLaunchSpec = {
+      command: preLaunchRaw.command,
+      args: [...preLaunchRaw.args],
+      env: { ...preLaunchRaw.env },
+    };
+
+    const preFp = computeHostLaunchFingerprint({
       spec,
+      configDest,
+      skillDest,
+      launchSpec: preLaunch,
+      childEnv,
+      repoRoot: anchorRepoRoot,
+    });
+    if (!preFp.executableAndScriptExist) {
+      const errMsg = `Deployed MCP executable or entrypoint script is missing for ${spec.id}.`;
+      await recordHandshakeOutcome(hostId, {
+        verified: false,
+        fingerprint: preFp.fingerprint,
+        verifiedAt: new Date().toISOString(),
+        error: errMsg,
+      });
+      return { ok: false, error: errMsg };
+    }
+
+    // Step B: Execute Handshake Against Frozen preLaunch
+    const result = await verifyHostMcpHandshake({
+      hostId,
+      configDest,
+      preLaunch,
       serverOrigin,
       childEnv,
-    );
-    let fingerprint = 'unreadable-launch-spec';
+    });
+
+    // Step C: Post-Handshake Tamper Gate BEFORE Persisting Ledger
+    let postLaunch: DeployedLaunchSpec | null = null;
     try {
-      const launchSpec = await readDeployedLaunchSpec(configDest, spec);
-      if (launchSpec) {
-        fingerprint = computeHostLaunchFingerprint({
-          spec,
-          configDest,
-          skillDest,
-          launchSpec,
-          childEnv,
-          repoRoot: anchorRepoRoot,
-        }).fingerprint;
-      }
+      postLaunch = await readDeployedLaunchSpec(configDest, spec);
     } catch {
-      // Leave fallback fingerprint so buildHostState marks handshake unverified
+      postLaunch = null;
     }
+
+    const postFp = computeHostLaunchFingerprint({
+      spec,
+      configDest,
+      skillDest,
+      launchSpec: postLaunch ?? { command: '', args: [], env: {} },
+      childEnv,
+      repoRoot: anchorRepoRoot,
+    });
+
+    if (
+      !postLaunch ||
+      !postFp.executableAndScriptExist ||
+      postFp.fingerprint !== preFp.fingerprint
+    ) {
+      const tamperErr =
+        'MCP configuration or executable changed during handshake verification.';
+      await recordHandshakeOutcome(hostId, {
+        verified: false,
+        fingerprint: postFp.fingerprint,
+        verifiedAt: new Date().toISOString(),
+        error: tamperErr,
+      });
+      return { ok: false, error: tamperErr };
+    }
+
     const errMsg = result.ok
       ? null
       : result.error ?? 'MCP stdio initialize handshake failed';
     await recordHandshakeOutcome(hostId, {
-      verified: result.ok,
-      fingerprint,
+      verified:
+        result.ok &&
+        postFp.executableAndScriptExist &&
+        postFp.fingerprint === preFp.fingerprint,
+      fingerprint: postFp.fingerprint,
       verifiedAt: new Date().toISOString(),
       error: errMsg,
     });
@@ -929,23 +1058,15 @@ export function createHostSetupService(
     return { spec, configDest, skillDest, anchorRepoRoot: guide.repoRoot };
   }
 
-  async function verifyHostMcpHandshake(
-    configDest: string,
-    spec: HostPluginConfigSpec,
-    serverOrigin: string,
-    childEnv: NodeJS.ProcessEnv,
-  ): Promise<{ ok: boolean; error: string | null }> {
-    let launch: DeployedLaunchSpec | null;
-    try {
-      launch = await readDeployedLaunchSpec(configDest, spec);
-    } catch (err) {
-      return {
-        ok: false,
-        error: err instanceof Error ? err.message : String(err),
-      };
-    }
-
-    if (!launch || !launch.command) {
+  async function verifyHostMcpHandshake(params: {
+    hostId: SupportedPluginHostId;
+    configDest: string;
+    preLaunch: DeployedLaunchSpec;
+    serverOrigin: string;
+    childEnv: NodeJS.ProcessEnv;
+  }): Promise<{ ok: boolean; error: string | null }> {
+    const { hostId, configDest, preLaunch, serverOrigin, childEnv } = params;
+    if (!preLaunch.command) {
       return {
         ok: false,
         error: `Deployed MCP config (${configDest}) is missing command.`,
@@ -954,16 +1075,16 @@ export function createHostSetupService(
 
     const probeEnv: NodeJS.ProcessEnv = {
       ...childEnv,
-      ...launch.env,
+      ...preLaunch.env,
       DISABLE_HMR: 'true',
       FIELDNOTES_MCP_BIND_PORT: '0',
-      FIELDNOTES_DATA_DIR: launch.env.FIELDNOTES_DATA_DIR || baseDataDir,
-      ...(launch.env.FIELDNOTES_URL ? {} : { FIELDNOTES_URL: serverOrigin }),
+      FIELDNOTES_DATA_DIR: preLaunch.env.FIELDNOTES_DATA_DIR || baseDataDir,
+      ...(preLaunch.env.FIELDNOTES_URL ? {} : { FIELDNOTES_URL: serverOrigin }),
     };
 
     let child: ChildProcess;
     try {
-      child = spawnFn(launch.command, launch.args, {
+      child = spawnFn(preLaunch.command, preLaunch.args, {
         cwd: os.tmpdir(),
         env: probeEnv,
         shell: false,
@@ -981,19 +1102,110 @@ export function createHostSetupService(
       stderrBuf = `${stderrBuf}${chunk.toString()}`.slice(-2_048);
     });
 
+    let settled = false;
+    let earlyOutcome: { ok: boolean; error: string | null } | null = null;
+    let resolveOutcome:
+      | ((res: { ok: boolean; error: string | null }) => void)
+      | null = null;
+    let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const finish = (res: { ok: boolean; error: string | null }) => {
+      if (settled) return;
+      settled = true;
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = null;
+      }
+      if (resolveOutcome) {
+        resolveOutcome(res);
+      } else {
+        earlyOutcome = res;
+      }
+    };
+
+    const parser = createMcpFrameParser(
+      (frame) => {
+        const payload = frame.payload as {
+          id?: unknown;
+          result?: { protocolVersion?: unknown; serverInfo?: unknown };
+          error?: { message?: unknown };
+        } | null;
+        if (!payload || typeof payload !== 'object') return;
+        if (payload.id !== 1) return;
+        if (payload.error) {
+          finish({
+            ok: false,
+            error:
+              typeof payload.error.message === 'string'
+                ? payload.error.message
+                : 'MCP initialize returned JSON-RPC error.',
+          });
+          return;
+        }
+        if (
+          payload.result &&
+          typeof payload.result === 'object' &&
+          (typeof payload.result.protocolVersion === 'string' ||
+            typeof payload.result.serverInfo === 'object')
+        ) {
+          finish({ ok: true, error: null });
+        } else {
+          finish({
+            ok: false,
+            error: 'Invalid MCP initialize response payload.',
+          });
+        }
+      },
+      () => {
+        // ignore partial/non-JSON frame errors; exit/timeout handles failure
+      },
+    );
+
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      parser.push(chunk);
+    });
+
+    child.once('error', (err) => {
+      finish({
+        ok: false,
+        error: err.message,
+      });
+    });
+
+    child.once('exit', (code, signal) => {
+      parser.flush();
+      if (!settled) {
+        finish({
+          ok: false,
+          error: `MCP server exited (code=${String(code)}, signal=${String(signal)}) before completing initialize handshake${
+            stderrBuf.trim() ? `: ${stderrBuf.trim()}` : ''
+          }`,
+        });
+      }
+    });
+
+    try {
+      await options.onHandshakeChildSpawned?.({
+        hostId,
+        configDest,
+        pid: child.pid,
+      });
+    } catch (err) {
+      finish({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+
     const outcome = await new Promise<{ ok: boolean; error: string | null }>(
       (resolve) => {
-        let settled = false;
-        let exitTimer: ReturnType<typeof setTimeout> | null = null;
-        const finish = (res: { ok: boolean; error: string | null }) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timeoutTimer);
-          if (exitTimer) clearTimeout(exitTimer);
-          resolve(res);
-        };
+        if (earlyOutcome) {
+          resolve(earlyOutcome);
+          return;
+        }
+        resolveOutcome = resolve;
 
-        const timeoutTimer = setTimeout(() => {
+        timeoutTimer = setTimeout(() => {
           try {
             child.kill('SIGTERM');
           } catch {
@@ -1007,67 +1219,6 @@ export function createHostSetupService(
           });
         }, handshakeTimeoutMs);
         timeoutTimer.unref?.();
-
-        const parser = createMcpFrameParser(
-          (frame) => {
-            const payload = frame.payload as {
-              id?: unknown;
-              result?: { protocolVersion?: unknown; serverInfo?: unknown };
-              error?: { message?: unknown };
-            } | null;
-            if (!payload || typeof payload !== 'object') return;
-            if (payload.id !== 1) return;
-            if (payload.error) {
-              finish({
-                ok: false,
-                error:
-                  typeof payload.error.message === 'string'
-                    ? payload.error.message
-                    : 'MCP initialize returned JSON-RPC error.',
-              });
-              return;
-            }
-            if (
-              payload.result &&
-              typeof payload.result === 'object' &&
-              (typeof payload.result.protocolVersion === 'string' ||
-                typeof payload.result.serverInfo === 'object')
-            ) {
-              finish({ ok: true, error: null });
-            } else {
-              finish({
-                ok: false,
-                error: 'Invalid MCP initialize response payload.',
-              });
-            }
-          },
-          () => {
-            // ignore partial/non-JSON frame errors; exit/timeout handles failure
-          },
-        );
-
-        child.stdout?.on('data', (chunk: Buffer | string) => {
-          parser.push(chunk);
-        });
-
-        child.once('error', (err) => {
-          finish({
-            ok: false,
-            error: err.message,
-          });
-        });
-
-        child.once('exit', (code, signal) => {
-          parser.flush();
-          if (!settled) {
-            finish({
-              ok: false,
-              error: `MCP server exited (code=${String(code)}, signal=${String(signal)}) before completing initialize handshake${
-                stderrBuf.trim() ? `: ${stderrBuf.trim()}` : ''
-              }`,
-            });
-          }
-        });
 
         const initReq = encodeMcpFrame(
           {
@@ -1104,7 +1255,7 @@ export function createHostSetupService(
         const killFallback = setTimeout(
           () => {
             try {
-              child.kill('SIGTERM');
+              child.kill(outcome.ok ? 'SIGTERM' : 'SIGKILL');
             } catch {
               // ignore
             }
@@ -1466,8 +1617,8 @@ export function createHostSetupService(
       handshakeError,
     } = await inspectDeploymentAndHandshake(spec, childEnv, anchorRepoRoot);
     const unverifiedStatusLabel = handshakeError
-      ? 'MCP 自检失败'
-      : '待握手验证';
+      ? 'MCP 自检未通过'
+      : 'MCP 待自检验证';
     const unverifiedDetail = handshakeError
       ? `配置已写入 ${spec.configPath}，但本地 MCP stdio initialize 握手自检未通过：${handshakeError}`
       : `配置文件 ${spec.configPath} 已存在，请重新执行一键部署完成 MCP stdio 握手验证。`;
@@ -2053,8 +2204,8 @@ export function createHostSetupService(
         const failedHost: HostAgentLiveState = {
           ...finalState,
           ready: false,
-          statusLabel: 'MCP 自检失败',
-          detailMessage: `配置已写入 ${spec.configPath}，但本地 MCP stdio initialize 握手自检失败：${errMsg}`,
+          statusLabel: 'MCP 自检未通过',
+          detailMessage: `配置已写入 ${spec.configPath}，但本地 MCP stdio initialize 握手自检未通过：${errMsg}`,
           handshakeVerified: false,
           restartRequired: true,
           handshakeError: errMsg,
@@ -2065,7 +2216,7 @@ export function createHostSetupService(
           handshakeVerified: false,
           restartRequired: true,
           handshakeError: errMsg,
-          message: `${finalState.shortName} 配置已写入，但本地 MCP stdio initialize 握手自检失败（${errMsg}）。`,
+          message: `${finalState.shortName} 配置已写入，但本地 MCP stdio initialize 握手自检未通过（${errMsg}）。`,
           host: failedHost,
         };
       }
@@ -2074,7 +2225,7 @@ export function createHostSetupService(
         ...finalState,
         handshakeVerified: finalState.handshakeVerified,
         restartRequired: true,
-        handshakeError: null,
+        handshakeError: finalState.handshakeError,
       };
 
       if (installFailedMessage) {
@@ -2153,12 +2304,12 @@ export function createHostSetupService(
               handshakeVerified: false,
               restartRequired: true,
               handshakeError: errMsg,
-              message: `${failedState.shortName} 配置已写入，但本地 MCP stdio initialize 握手自检失败（${errMsg}）。`,
+              message: `${failedState.shortName} 配置已写入，但本地 MCP stdio initialize 握手自检未通过（${errMsg}）。`,
               host: {
                 ...failedState,
                 ready: false,
-                statusLabel: 'MCP 自检失败',
-                detailMessage: `配置已写入 ${spec.configPath}，但本地 MCP stdio initialize 握手自检失败：${errMsg}`,
+                statusLabel: 'MCP 自检未通过',
+                detailMessage: `配置已写入 ${spec.configPath}，但本地 MCP stdio initialize 握手自检未通过：${errMsg}`,
                 handshakeVerified: false,
                 restartRequired: true,
                 handshakeError: errMsg,
@@ -2176,7 +2327,9 @@ export function createHostSetupService(
           handshakeVerified: state.handshakeVerified,
           restartRequired: true,
           handshakeError: state.handshakeError,
-          message: `${state.shortName} MCP 与研究技能包已自动配置完成（重启/刷新宿主客户端后生效）。`,
+          message: state.ready
+            ? `${state.shortName} MCP 与研究技能包已自动配置完成（重启/刷新宿主客户端后生效）。`
+            : `${state.shortName} MCP 配置已写入，但尚未完成握手自检验证。`,
           host: state,
         };
       }

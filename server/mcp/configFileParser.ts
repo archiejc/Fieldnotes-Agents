@@ -292,6 +292,7 @@ export function validateTomlSyntaxOrThrow(
 export interface ScannedTomlTable {
   headerLineStart: number;
   endOffset: number;
+  ownEndOffset: number;
   isArrayOfTables: boolean;
   segments: string[];
 }
@@ -432,6 +433,7 @@ export function scanTopLevelTomlTables(source: string): ScannedTomlTable[] {
   let i = 0;
   let currentLineStart = 0;
   let atLineStart = true;
+  let lineHasContent = false;
   let arrayDepth = 0;
   let inlineTableDepth = 0;
 
@@ -439,9 +441,18 @@ export function scanTopLevelTomlTables(source: string): ScannedTomlTable[] {
     const ch = source[i]!;
 
     if (ch === '\n') {
+      if (
+        tables.length > 0 &&
+        lineHasContent &&
+        arrayDepth === 0 &&
+        inlineTableDepth === 0
+      ) {
+        tables[tables.length - 1]!.ownEndOffset = i + 1;
+      }
       i += 1;
       currentLineStart = i;
       atLineStart = true;
+      lineHasContent = false;
       continue;
     }
 
@@ -460,6 +471,7 @@ export function scanTopLevelTomlTables(source: string): ScannedTomlTable[] {
 
     if (source[i] === '"' && source[i + 1] === '"' && source[i + 2] === '"') {
       atLineStart = false;
+      lineHasContent = true;
       i += 3;
       while (i < n) {
         if (source[i] === '\\') {
@@ -481,6 +493,7 @@ export function scanTopLevelTomlTables(source: string): ScannedTomlTable[] {
 
     if (source[i] === "'" && source[i + 1] === "'" && source[i + 2] === "'") {
       atLineStart = false;
+      lineHasContent = true;
       i += 3;
       while (i < n) {
         if (source[i] === "'" && source[i + 1] === "'" && source[i + 2] === "'") {
@@ -498,6 +511,7 @@ export function scanTopLevelTomlTables(source: string): ScannedTomlTable[] {
 
     if (ch === '"') {
       atLineStart = false;
+      lineHasContent = true;
       i += 1;
       while (i < n) {
         if (source[i] === '\\') {
@@ -515,6 +529,7 @@ export function scanTopLevelTomlTables(source: string): ScannedTomlTable[] {
 
     if (ch === "'") {
       atLineStart = false;
+      lineHasContent = true;
       i += 1;
       while (i < n) {
         if (source[i] === "'") {
@@ -533,18 +548,25 @@ export function scanTopLevelTomlTables(source: string): ScannedTomlTable[] {
       ch === '['
     ) {
       const header = parseTopLevelTableHeaderAt(source, i);
+      const headerEndWithBreak =
+        header.nextOffset < n && source[header.nextOffset] === '\n'
+          ? header.nextOffset + 1
+          : header.nextOffset;
       tables.push({
         headerLineStart: currentLineStart,
         endOffset: n,
+        ownEndOffset: headerEndWithBreak,
         isArrayOfTables: header.isArrayOfTables,
         segments: header.segments,
       });
       atLineStart = false;
+      lineHasContent = false;
       i = header.nextOffset;
       continue;
     }
 
     atLineStart = false;
+    lineHasContent = true;
     if (ch === '[') {
       arrayDepth += 1;
     } else if (ch === ']') {
@@ -555,6 +577,15 @@ export function scanTopLevelTomlTables(source: string): ScannedTomlTable[] {
       if (inlineTableDepth > 0) inlineTableDepth -= 1;
     }
     i += 1;
+  }
+
+  if (
+    tables.length > 0 &&
+    lineHasContent &&
+    arrayDepth === 0 &&
+    inlineTableDepth === 0
+  ) {
+    tables[tables.length - 1]!.ownEndOffset = n;
   }
 
   for (let idx = 0; idx < tables.length - 1; idx += 1) {
@@ -586,11 +617,10 @@ function stripFieldnotesMcpSubtree(
 ): Record<string, unknown> {
   const normalized = normalizeTomlValue(tree) as Record<string, unknown>;
   const mcpServers = normalized.mcp_servers;
-  if (
-    isPlainObject(mcpServers) &&
-    Object.prototype.hasOwnProperty.call(mcpServers, 'fieldnotes')
-  ) {
-    delete mcpServers.fieldnotes;
+  if (isPlainObject(mcpServers)) {
+    if (Object.prototype.hasOwnProperty.call(mcpServers, 'fieldnotes')) {
+      delete mcpServers.fieldnotes;
+    }
     if (Object.keys(mcpServers).length === 0) {
       delete normalized.mcp_servers;
     }
@@ -607,10 +637,251 @@ function isFieldnotesMcpTable(table: ScannedTomlTable): boolean {
   );
 }
 
+function findInlineOrDottedFieldnotesRangesInSlice(
+  source: string,
+  rangeStart: number,
+  rangeEnd: number,
+  matchRoot: 'preamble' | 'mcp_servers',
+  allowWholeMcpServersRemoval: boolean,
+): Array<{ start: number; end: number }> {
+  const ranges: Array<{ start: number; end: number }> = [];
+  let i = rangeStart;
+  let currentLineStart = rangeStart;
+
+  while (i < rangeEnd) {
+    while (
+      i < rangeEnd &&
+      (source[i] === ' ' || source[i] === '\t' || source[i] === '\r')
+    ) {
+      i += 1;
+    }
+    if (i >= rangeEnd) {
+      break;
+    }
+    if (source[i] === '\n') {
+      i += 1;
+      currentLineStart = i;
+      continue;
+    }
+    if (source[i] === '#') {
+      while (i < rangeEnd && source[i] !== '\n') {
+        i += 1;
+      }
+      if (i < rangeEnd && source[i] === '\n') {
+        i += 1;
+        currentLineStart = i;
+      }
+      continue;
+    }
+
+    const stmtStart = currentLineStart;
+    const segments: string[] = [];
+    let keyValid = true;
+
+    while (i < rangeEnd) {
+      i = skipHorizontalSpace(source, i);
+      const ch = source[i];
+      if (ch === '"') {
+        const start = i;
+        i += 1;
+        let escaped = false;
+        let closed = false;
+        while (i < rangeEnd) {
+          const c = source[i]!;
+          if (escaped) {
+            escaped = false;
+            i += 1;
+            continue;
+          }
+          if (c === '\\') {
+            escaped = true;
+            i += 1;
+            continue;
+          }
+          if (c === '"') {
+            i += 1;
+            closed = true;
+            break;
+          }
+          i += 1;
+        }
+        if (!closed) {
+          keyValid = false;
+          break;
+        }
+        segments.push(decodeTomlQuotedKeySegment(source.slice(start, i)));
+      } else if (ch === "'") {
+        const start = i + 1;
+        const closeIdx = source.indexOf("'", start);
+        if (closeIdx === -1 || closeIdx >= rangeEnd) {
+          keyValid = false;
+          break;
+        }
+        segments.push(source.slice(start, closeIdx));
+        i = closeIdx + 1;
+      } else {
+        const start = i;
+        while (i < rangeEnd && /[A-Za-z0-9_-]/.test(source[i]!)) {
+          i += 1;
+        }
+        if (i === start) {
+          keyValid = false;
+          break;
+        }
+        segments.push(source.slice(start, i));
+      }
+
+      i = skipHorizontalSpace(source, i);
+      if (i < rangeEnd && source[i] === '.') {
+        i += 1;
+        continue;
+      }
+      break;
+    }
+
+    i = skipHorizontalSpace(source, i);
+    if (i < rangeEnd && source[i] === '=') {
+      i += 1;
+    } else {
+      keyValid = false;
+    }
+
+    let arrayDepth = 0;
+    let inlineTableDepth = 0;
+    let stmtEnd = rangeEnd;
+
+    while (i < rangeEnd) {
+      const ch = source[i]!;
+      if (ch === '\n') {
+        i += 1;
+        if (arrayDepth === 0 && inlineTableDepth === 0) {
+          stmtEnd = i;
+          currentLineStart = i;
+          break;
+        }
+        continue;
+      }
+      if (ch === '#') {
+        while (i < rangeEnd && source[i] !== '\n') {
+          i += 1;
+        }
+        continue;
+      }
+      if (
+        i + 2 < rangeEnd &&
+        source[i] === '"' &&
+        source[i + 1] === '"' &&
+        source[i + 2] === '"'
+      ) {
+        i += 3;
+        while (i < rangeEnd) {
+          if (source[i] === '\\') {
+            i += i + 1 < rangeEnd ? 2 : 1;
+            continue;
+          }
+          if (
+            i + 2 < rangeEnd &&
+            source[i] === '"' &&
+            source[i + 1] === '"' &&
+            source[i + 2] === '"'
+          ) {
+            let run = 3;
+            while (run < 5 && i + run < rangeEnd && source[i + run] === '"') {
+              run += 1;
+            }
+            i += run;
+            break;
+          }
+          i += 1;
+        }
+        continue;
+      }
+      if (
+        i + 2 < rangeEnd &&
+        source[i] === "'" &&
+        source[i + 1] === "'" &&
+        source[i + 2] === "'"
+      ) {
+        i += 3;
+        while (i < rangeEnd) {
+          if (
+            i + 2 < rangeEnd &&
+            source[i] === "'" &&
+            source[i + 1] === "'" &&
+            source[i + 2] === "'"
+          ) {
+            let run = 3;
+            while (run < 5 && i + run < rangeEnd && source[i + run] === "'") {
+              run += 1;
+            }
+            i += run;
+            break;
+          }
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        i += 1;
+        while (i < rangeEnd) {
+          if (source[i] === '\\') {
+            i += i + 1 < rangeEnd ? 2 : 1;
+            continue;
+          }
+          if (source[i] === '"') {
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === "'") {
+        i += 1;
+        while (i < rangeEnd) {
+          if (source[i] === "'") {
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === '[') {
+        arrayDepth += 1;
+      } else if (ch === ']') {
+        if (arrayDepth > 0) arrayDepth -= 1;
+      } else if (ch === '{') {
+        inlineTableDepth += 1;
+      } else if (ch === '}') {
+        if (inlineTableDepth > 0) inlineTableDepth -= 1;
+      }
+      i += 1;
+    }
+
+    if (keyValid) {
+      const matches =
+        matchRoot === 'preamble'
+          ? (segments.length >= 2 &&
+              segments[0] === 'mcp_servers' &&
+              segments[1] === 'fieldnotes') ||
+            (allowWholeMcpServersRemoval &&
+              segments.length === 1 &&
+              segments[0] === 'mcp_servers')
+          : segments.length >= 1 && segments[0] === 'fieldnotes';
+      if (matches) {
+        ranges.push({ start: stmtStart, end: stmtEnd });
+      }
+    }
+  }
+
+  return ranges;
+}
+
 /**
  * Updates or appends `[mcp_servers.fieldnotes]` (and `[mcp_servers.fieldnotes.env]`)
- * inside Codex `config.toml` while losslessly preserving all other TOML tables, array-of-tables,
- * quoted section keys, multiline arrays, and comments.
+ * inside Codex `config.toml` while losslessly preserving UTF-8 BOM, EOL style (CRLF/LF),
+ * inter-section comments, all other TOML tables, array-of-tables, quoted section keys, and multiline arrays.
  * Throws without modifying disk if existing TOML is malformed or round-trip verification fails.
  */
 export async function upsertValidatedCodexTomlFile(
@@ -632,10 +903,12 @@ export async function upsertValidatedCodexTomlFile(
   }
 
   const existingParsed = validateTomlSyntaxOrThrow(existing, filePath);
-  const cleanExisting =
-    existing.charCodeAt(0) === 0xfeff ? existing.slice(1) : existing;
+  const bom = existing.charCodeAt(0) === 0xfeff ? '\uFEFF' : '';
+  const cleanExisting = bom ? existing.slice(1) : existing;
 
-  const body = tomlSnippet.replace(/^(?:#[^\n]*\r?\n)+/, '').trim();
+  const eol = cleanExisting.includes('\r\n') ? '\r\n' : '\n';
+  const rawBody = tomlSnippet.replace(/^(?:#[^\n]*\r?\n)+/, '').trim();
+  const body = rawBody.replace(/\r?\n/g, eol);
   const snippetParsed = validateTomlSyntaxOrThrow(body, `${filePath}#snippet`);
 
   const tables = cleanExisting.trim() ? scanTopLevelTomlTables(cleanExisting) : [];
@@ -644,36 +917,121 @@ export async function upsertValidatedCodexTomlFile(
     : undefined;
   const hasFieldnotesSection =
     tables.some((t) => isFieldnotesMcpTable(t)) ||
-    Boolean(existingMcpServers && Object.prototype.hasOwnProperty.call(existingMcpServers, 'fieldnotes'));
+    Boolean(
+      existingMcpServers &&
+        Object.prototype.hasOwnProperty.call(existingMcpServers, 'fieldnotes'),
+    );
 
   if (hasFieldnotesSection && opts.preserveExistingSection) {
     return 'skipped';
   }
 
-  let next: string;
-  if (tables.length > 0) {
-    const parts: string[] = [];
-    const preamble = cleanExisting.slice(0, tables[0]!.headerLineStart).trimEnd();
-    if (preamble.trim()) {
-      parts.push(preamble);
+  const fieldnotesRuns: Array<{ start: number; end: number }> = [];
+  for (let idx = 0; idx < tables.length; idx += 1) {
+    if (!isFieldnotesMcpTable(tables[idx]!)) {
+      continue;
     }
+    const startIdx = idx;
+    while (idx + 1 < tables.length && isFieldnotesMcpTable(tables[idx + 1]!)) {
+      idx += 1;
+    }
+    fieldnotesRuns.push({
+      start: tables[startIdx]!.headerLineStart,
+      end: tables[idx]!.ownEndOffset,
+    });
+  }
+
+  const inlineOrDottedRemovals: Array<{ start: number; end: number }> = [];
+  if (hasFieldnotesSection) {
+    const allowWholeMcpServersRemoval = Boolean(
+      existingMcpServers &&
+        Object.keys(existingMcpServers).length === 1 &&
+        Object.prototype.hasOwnProperty.call(existingMcpServers, 'fieldnotes'),
+    );
+    const preambleEnd =
+      tables.length > 0 ? tables[0]!.headerLineStart : cleanExisting.length;
+    inlineOrDottedRemovals.push(
+      ...findInlineOrDottedFieldnotesRangesInSlice(
+        cleanExisting,
+        0,
+        preambleEnd,
+        'preamble',
+        allowWholeMcpServersRemoval,
+      ),
+    );
     for (const table of tables) {
-      if (isFieldnotesMcpTable(table)) {
-        continue;
-      }
-      const rawSlice = cleanExisting
-        .slice(table.headerLineStart, table.endOffset)
-        .trimEnd();
-      if (rawSlice.trim()) {
-        parts.push(rawSlice);
+      if (
+        !table.isArrayOfTables &&
+        table.segments.length === 1 &&
+        table.segments[0] === 'mcp_servers'
+      ) {
+        const nlIdx = cleanExisting.indexOf('\n', table.headerLineStart);
+        const tableBodyStart =
+          nlIdx === -1
+            ? table.ownEndOffset
+            : Math.min(nlIdx + 1, table.ownEndOffset);
+        inlineOrDottedRemovals.push(
+          ...findInlineOrDottedFieldnotesRangesInSlice(
+            cleanExisting,
+            tableBodyStart,
+            table.ownEndOffset,
+            'mcp_servers',
+            false,
+          ),
+        );
       }
     }
-    const preservedText = parts.join('\n\n').trimEnd();
-    next = preservedText ? `${preservedText}\n\n${body}\n` : `${body}\n`;
+  }
+
+  let next: string;
+  if (fieldnotesRuns.length > 0) {
+    const edits: Array<{ start: number; end: number; replacement: string }> = [
+      {
+        start: fieldnotesRuns[0]!.start,
+        end: fieldnotesRuns[0]!.end,
+        replacement: `${body}${eol}`,
+      },
+      ...fieldnotesRuns.slice(1).map((run) => ({
+        start: run.start,
+        end: run.end,
+        replacement: '',
+      })),
+      ...inlineOrDottedRemovals.map((rem) => ({
+        start: rem.start,
+        end: rem.end,
+        replacement: '',
+      })),
+    ].sort((a, b) => b.start - a.start);
+
+    let nextBody = cleanExisting;
+    for (const edit of edits) {
+      nextBody =
+        nextBody.slice(0, edit.start) +
+        edit.replacement +
+        nextBody.slice(edit.end);
+    }
+    next = `${bom}${nextBody}`;
   } else {
-    next = cleanExisting.trim()
-      ? `${cleanExisting.trimEnd()}\n\n${body}\n`
-      : `${body}\n`;
+    let working = cleanExisting;
+    if (inlineOrDottedRemovals.length > 0) {
+      const sortedRemovals = [...inlineOrDottedRemovals].sort(
+        (a, b) => b.start - a.start,
+      );
+      for (const rem of sortedRemovals) {
+        working = working.slice(0, rem.start) + working.slice(rem.end);
+      }
+    }
+    if (!working.trim()) {
+      next = `${bom}${body}${eol}`;
+    } else {
+      const sep =
+        working.endsWith('\r\n\r\n') || working.endsWith('\n\n')
+          ? ''
+          : working.endsWith('\r\n') || working.endsWith('\n')
+            ? eol
+            : `${eol}${eol}`;
+      next = `${bom}${working}${sep}${body}${eol}`;
+    }
   }
 
   // Round-trip verification via spec-compliant `smol-toml` before writing disk:

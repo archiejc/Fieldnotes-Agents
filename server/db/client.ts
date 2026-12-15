@@ -12,8 +12,10 @@ import * as schema from './schema';
 import { BOOTSTRAP_SQL } from './bootstrapSql';
 import {
   acquireExclusiveFileLock,
-  inspectLockFile,
+  getCurrentProcessStartToken,
+  inspectExclusiveLockState,
   isPidAlive,
+  isProcessInstanceAlive,
 } from '../fileLock';
 import { resolveDefaultRuntimeDataDir } from '../listenOptions';
 import { preferUnpackedPath, resolvePackageRoot } from '../runtimePaths';
@@ -41,6 +43,10 @@ export interface CreateDatabaseOptions {
   /** Internal deterministic lock hooks for concurrent contention regression tests */
   _lockTestHooks?: {
     onBeforeEvictDeadLock?: () => Promise<void> | void;
+    onAfterDoorwayEnterSync?: () => void;
+    onBeforeDoorwayExitSync?: () => void;
+    onBeforeMirrorReleaseSync?: () => void;
+    onBeforeTicketReleaseSync?: () => void;
   };
 }
 
@@ -220,62 +226,184 @@ export function getPgdataLockPath(pgdataDir: string): string {
 }
 
 export function inspectPgdataLock(pgdataDir: string): PgdataLockInspection {
-  const canonical = canonicalizePgdataPath(pgdataDir);
-  const lockPath = getPgdataLockPath(canonical);
-
-  if (ACTIVE_IN_PROCESS_PGDATA_LOCKS.has(canonical)) {
-    const info = inspectLockFile(lockPath);
-    return {
-      locked: true,
-      holderPid: process.pid,
-      lockId: info.state === 'valid' || info.state === 'corrupt' ? info.lockId : null,
-    };
-  }
-
-  let info: ReturnType<typeof inspectLockFile>;
   try {
-    info = inspectLockFile(lockPath);
+    const canonical = canonicalizePgdataPath(pgdataDir);
+    const lockPath = getPgdataLockPath(canonical);
+
+    if (ACTIVE_IN_PROCESS_PGDATA_LOCKS.has(canonical)) {
+      const ext = inspectExclusiveLockState(
+        lockPath,
+        CORRUPT_PGDATA_LOCK_GRACE_MS,
+      );
+      return {
+        locked: true,
+        holderPid: process.pid,
+        lockId: ext.lockId,
+      };
+    }
+
+    return inspectExclusiveLockState(lockPath, CORRUPT_PGDATA_LOCK_GRACE_MS);
   } catch {
     return { locked: true, holderPid: null, lockId: null };
   }
+}
 
-  if (info.state === 'missing') {
-    return { locked: false, holderPid: null, lockId: null };
-  }
-  if (info.state === 'invalid') {
-    return { locked: true, holderPid: null, lockId: null };
-  }
-  if (info.state === 'valid') {
-    if (info.pid === process.pid || isPidAlive(info.pid)) {
-      return {
-        locked: true,
-        holderPid: info.pid,
-        lockId: info.lockId,
-      };
+export const PGDATA_STAGING_INIT_MARKER = '.fieldnotes-staging-init.json';
+const PGDATA_STAGING_INIT_MARKER_MAGIC = 'fieldnotes-pgdata-staging-init';
+const PGDATA_STAGING_INIT_MARKER_VERSION = 1;
+const STAGING_SUFFIX_RE =
+  /^(\d+)\.([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+export interface WritePgdataStagingInitMarkerParams {
+  canonicalPgdataDir: string;
+  pid: number;
+  procStartToken?: string | null;
+  stagingId: string;
+}
+
+export function writePgdataStagingInitMarker(
+  stageDir: string,
+  params: WritePgdataStagingInitMarkerParams,
+): string {
+  fs.mkdirSync(stageDir, { recursive: true, mode: 0o700 });
+  const targetCanonicalPathHash = crypto
+    .createHash('sha256')
+    .update(canonicalizePgdataPath(params.canonicalPgdataDir))
+    .digest('hex');
+  const markerPath = path.join(stageDir, PGDATA_STAGING_INIT_MARKER);
+  const tmpPath = path.join(
+    stageDir,
+    `.${PGDATA_STAGING_INIT_MARKER}.tmp.${process.pid}.${crypto.randomUUID()}`,
+  );
+  const serialized = `${JSON.stringify({
+    magic: PGDATA_STAGING_INIT_MARKER_MAGIC,
+    version: PGDATA_STAGING_INIT_MARKER_VERSION,
+    targetCanonicalPathHash,
+    pid: params.pid,
+    procStartToken: params.procStartToken ?? null,
+    stagingId: params.stagingId,
+    createdAt: Date.now(),
+  })}\n`;
+
+  let tmpCreated = false;
+  try {
+    const fd = fs.openSync(tmpPath, 'wx', 0o600);
+    tmpCreated = true;
+    try {
+      fs.writeSync(fd, Buffer.from(serialized, 'utf8'));
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
     }
-    return { locked: false, holderPid: null, lockId: null };
+    fs.renameSync(tmpPath, markerPath);
+    tmpCreated = false;
+    return markerPath;
+  } finally {
+    if (tmpCreated) {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore temp file cleanup failure
+      }
+    }
   }
-
-  const ageMs = Date.now() - info.lstat.mtimeMs;
-  if (ageMs <= CORRUPT_PGDATA_LOCK_GRACE_MS) {
-    return { locked: true, holderPid: null, lockId: info.lockId };
-  }
-  return { locked: false, holderPid: null, lockId: null };
 }
 
 function cleanupStaleInitStagingDirs(canonicalPgdataDir: string): void {
-  const parentDir = path.dirname(canonicalPgdataDir);
-  const prefix = `.${path.basename(canonicalPgdataDir)}.init.`;
+  const canonicalTarget = canonicalizePgdataPath(canonicalPgdataDir);
+  const parentDir = path.dirname(canonicalTarget);
+  const prefix = `.${path.basename(canonicalTarget)}.init.`;
+  const expectedTargetHash = crypto
+    .createHash('sha256')
+    .update(canonicalTarget)
+    .digest('hex');
+
   let entries: string[];
   try {
     entries = fs.readdirSync(parentDir);
-  } catch {
-    return;
-  }
-  for (const entry of entries) {
-    if (entry.startsWith(prefix)) {
-      fs.rmSync(path.join(parentDir, entry), { recursive: true, force: true });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+      return;
     }
+    throw err;
+  }
+
+  for (const entry of entries) {
+    if (!entry.startsWith(prefix)) {
+      continue;
+    }
+    const suffix = entry.slice(prefix.length);
+    const match = STAGING_SUFFIX_RE.exec(suffix);
+    if (!match) {
+      continue;
+    }
+
+    const dirPid = Number(match[1]);
+    const dirStagingId = match[2]!;
+    if (!Number.isSafeInteger(dirPid) || dirPid <= 0) {
+      continue;
+    }
+
+    const candidatePath = path.join(parentDir, entry);
+    let candidateStat: fs.Stats;
+    try {
+      candidateStat = fs.lstatSync(candidatePath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+        continue;
+      }
+      throw err;
+    }
+    if (candidateStat.isSymbolicLink() || !candidateStat.isDirectory()) {
+      continue;
+    }
+
+    const markerPath = path.join(candidatePath, PGDATA_STAGING_INIT_MARKER);
+    let markerStat: fs.Stats;
+    try {
+      markerStat = fs.lstatSync(markerPath);
+    } catch {
+      continue;
+    }
+    if (markerStat.isSymbolicLink() || !markerStat.isFile()) {
+      continue;
+    }
+
+    let parsed: Record<string, unknown> | null = null;
+    try {
+      const raw = fs.readFileSync(markerPath, 'utf8');
+      const data = JSON.parse(raw) as unknown;
+      if (data && typeof data === 'object' && !Array.isArray(data)) {
+        parsed = data as Record<string, unknown>;
+      }
+    } catch {
+      continue;
+    }
+
+    if (
+      !parsed ||
+      parsed.magic !== PGDATA_STAGING_INIT_MARKER_MAGIC ||
+      parsed.version !== PGDATA_STAGING_INIT_MARKER_VERSION ||
+      parsed.targetCanonicalPathHash !== expectedTargetHash ||
+      typeof parsed.pid !== 'number' ||
+      parsed.pid !== dirPid ||
+      typeof parsed.stagingId !== 'string' ||
+      parsed.stagingId !== dirStagingId
+    ) {
+      continue;
+    }
+
+    const procStartToken =
+      typeof parsed.procStartToken === 'string' ? parsed.procStartToken : null;
+    if (
+      parsed.pid === process.pid ||
+      isProcessInstanceAlive(parsed.pid, procStartToken)
+    ) {
+      continue;
+    }
+
+    // All 4 conditions proven: propagate fs.rmSync errors (e.g. EACCES on 0o555)
+    fs.rmSync(candidatePath, { recursive: true, force: true });
   }
 }
 
@@ -288,7 +416,7 @@ interface PgdataLockHandle {
 
 async function acquirePgdataExclusiveLock(
   resolvedDir: string,
-  lockTestHooks?: { onBeforeEvictDeadLock?: () => Promise<void> | void },
+  lockTestHooks?: CreateDatabaseOptions['_lockTestHooks'],
 ): Promise<PgdataLockHandle> {
   const parentInputDir = path.dirname(resolvedDir);
   fs.mkdirSync(parentInputDir, { recursive: true });
@@ -328,9 +456,6 @@ async function acquirePgdataExclusiveLock(
     );
   }
 
-  // Reserve in-process synchronously before any await so concurrent createDatabase() calls cannot race.
-  ACTIVE_IN_PROCESS_PGDATA_LOCKS.add(canonicalPgdataDir);
-
   let released = false;
   let diskHandle:
     | {
@@ -352,8 +477,8 @@ async function acquirePgdataExclusiveLock(
   const releaseSync = (): void => {
     if (released) return;
     released = true;
-    process.off('exit', onProcessExit);
     try {
+      process.off('exit', onProcessExit);
       diskHandle?.releaseSync();
     } finally {
       ACTIVE_IN_PROCESS_PGDATA_LOCKS.delete(canonicalPgdataDir);
@@ -363,13 +488,22 @@ async function acquirePgdataExclusiveLock(
   const releaseAsync = async (): Promise<void> => {
     if (released) return;
     released = true;
-    process.off('exit', onProcessExit);
     try {
-      await diskHandle?.release();
+      process.off('exit', onProcessExit);
+      if (diskHandle) {
+        try {
+          await diskHandle.release();
+        } catch {
+          diskHandle.releaseSync();
+        }
+      }
     } finally {
       ACTIVE_IN_PROCESS_PGDATA_LOCKS.delete(canonicalPgdataDir);
     }
   };
+
+  // Reserve in-process synchronously before any await so concurrent createDatabase() calls cannot race.
+  ACTIVE_IN_PROCESS_PGDATA_LOCKS.add(canonicalPgdataDir);
 
   try {
     const acquired = await acquireExclusiveFileLock(lockPath, {
@@ -380,6 +514,10 @@ async function acquirePgdataExclusiveLock(
         startedAt: new Date().toISOString(),
       },
       onBeforeEvictDeadLock: lockTestHooks?.onBeforeEvictDeadLock,
+      onAfterDoorwayEnterSync: lockTestHooks?.onAfterDoorwayEnterSync,
+      onBeforeDoorwayExitSync: lockTestHooks?.onBeforeDoorwayExitSync,
+      onBeforeMirrorReleaseSync: lockTestHooks?.onBeforeMirrorReleaseSync,
+      onBeforeTicketReleaseSync: lockTestHooks?.onBeforeTicketReleaseSync,
     });
 
     if (!acquired.acquired) {
@@ -409,9 +547,7 @@ async function acquirePgdataExclusiveLock(
     process.on('exit', onProcessExit);
     return { canonicalPgdataDir, lockPath, releaseAsync, releaseSync };
   } catch (err) {
-    await releaseAsync().catch(() => {
-      releaseSync();
-    });
+    releaseSync();
     throw err;
   }
 }
@@ -468,34 +604,9 @@ export async function createDatabase(opts: CreateDatabaseOptions = {}): Promise<
   // Default Local-First Mode: @electric-sql/pglite@0.6.1 + @electric-sql/pglite-pgvector@0.1.1
   let targetUri = 'memory://';
   let pgdataLock: PgdataLockHandle | null = null;
-
-  if (useVirtualPglite) {
-    targetUri = opts.inMemory
-      ? 'memory://'
-      : normalizePgliteVirtualUri(opts.dataDir ?? process.env.FIELDNOTES_PGDATA_DIR);
-  } else {
-    const rawDiskDir =
-      opts.dataDir?.trim() ||
-      process.env.FIELDNOTES_PGDATA_DIR?.trim() ||
-      path.join(
-        resolveDefaultRuntimeDataDir(
-          resolvePackageRoot(import.meta.url),
-          process.env,
-        ),
-        'pgdata',
-      );
-    const resolvedDir = path.resolve(rawDiskDir);
-    const lockHandle = await acquirePgdataExclusiveLock(
-      resolvedDir,
-      opts._lockTestHooks,
-    );
-    pgdataLock = lockHandle;
-    targetUri = lockHandle.canonicalPgdataDir;
-    cleanupStaleInitStagingDirs(targetUri);
-  }
-
   let pglite: PGlite | null = null;
   let closed = false;
+
   const releaseLockAsync = async (): Promise<void> => {
     if (pgdataLock) {
       const handle = pgdataLock;
@@ -524,6 +635,31 @@ export async function createDatabase(opts: CreateDatabaseOptions = {}): Promise<
   };
 
   try {
+    if (useVirtualPglite) {
+      targetUri = opts.inMemory
+        ? 'memory://'
+        : normalizePgliteVirtualUri(opts.dataDir ?? process.env.FIELDNOTES_PGDATA_DIR);
+    } else {
+      const rawDiskDir =
+        opts.dataDir?.trim() ||
+        process.env.FIELDNOTES_PGDATA_DIR?.trim() ||
+        path.join(
+          resolveDefaultRuntimeDataDir(
+            resolvePackageRoot(import.meta.url),
+            process.env,
+          ),
+          'pgdata',
+        );
+      const resolvedDir = path.resolve(rawDiskDir);
+      const lockHandle = await acquirePgdataExclusiveLock(
+        resolvedDir,
+        opts._lockTestHooks,
+      );
+      pgdataLock = lockHandle;
+      targetUri = lockHandle.canonicalPgdataDir;
+      cleanupStaleInitStagingDirs(targetUri);
+    }
+
     const isVirtualMemoryTarget =
       useVirtualPglite && targetUri.toLowerCase().startsWith('memory://');
 
@@ -605,9 +741,10 @@ export async function createDatabase(opts: CreateDatabaseOptions = {}): Promise<
     if (needsAtomicInit) {
       const parentDir = path.dirname(targetUri);
       const baseName = path.basename(targetUri);
+      const stagingId = crypto.randomUUID();
       const stageDir = path.join(
         parentDir,
-        `.${baseName}.init.${process.pid}.${crypto.randomUUID()}`,
+        `.${baseName}.init.${process.pid}.${stagingId}`,
       );
       fs.mkdirSync(stageDir, { recursive: true, mode: 0o700 });
 
@@ -620,22 +757,36 @@ export async function createDatabase(opts: CreateDatabaseOptions = {}): Promise<
         : await getPgliteWasmAssets();
 
       try {
-        stagePglite = stageTemplate
-          ? await PGlite.create(stageDir, {
-              extensions: { vector },
-              pgliteWasmModule: stageTemplate.pgliteWasmModule,
-              fsBundle: stageTemplate.fsBundle,
-              loadDataDir: stageTemplate.bootstrappedDataDir,
-            })
-          : await PGlite.create(stageDir, {
-              extensions: { vector },
-              ...(stageWasmAssets
-                ? {
-                    pgliteWasmModule: stageWasmAssets.pgliteWasmModule,
-                    fsBundle: stageWasmAssets.fsBundle,
-                  }
-                : {}),
-            });
+        if (stageTemplate) {
+          writePgdataStagingInitMarker(stageDir, {
+            canonicalPgdataDir: targetUri,
+            pid: process.pid,
+            procStartToken: getCurrentProcessStartToken(),
+            stagingId,
+          });
+          stagePglite = await PGlite.create(stageDir, {
+            extensions: { vector },
+            pgliteWasmModule: stageTemplate.pgliteWasmModule,
+            fsBundle: stageTemplate.fsBundle,
+            loadDataDir: stageTemplate.bootstrappedDataDir,
+          });
+        } else {
+          stagePglite = await PGlite.create(stageDir, {
+            extensions: { vector },
+            ...(stageWasmAssets
+              ? {
+                  pgliteWasmModule: stageWasmAssets.pgliteWasmModule,
+                  fsBundle: stageWasmAssets.fsBundle,
+                }
+              : {}),
+          });
+          writePgdataStagingInitMarker(stageDir, {
+            canonicalPgdataDir: targetUri,
+            pid: process.pid,
+            procStartToken: getCurrentProcessStartToken(),
+            stagingId,
+          });
+        }
 
         if (runBootstrap && !stageTemplate) {
           await stagePglite.exec(BOOTSTRAP_SQL);
@@ -669,6 +820,9 @@ export async function createDatabase(opts: CreateDatabaseOptions = {}): Promise<
         if (targetExistsEmpty) {
           fs.rmdirSync(targetUri);
         }
+        fs.rmSync(path.join(stageDir, PGDATA_STAGING_INIT_MARKER), {
+          force: true,
+        });
         fs.renameSync(stageDir, targetUri);
       } catch (err) {
         if (stagePglite && !stagePglite.closed) {
@@ -719,9 +873,8 @@ export async function createDatabase(opts: CreateDatabaseOptions = {}): Promise<
     const db: AppDatabase = drizzlePglite(pglite, { schema });
     return { db, storageMode: 'pglite', execRaw, close };
   } catch (err) {
-    await close().catch(() => {
-      releaseLockSync();
-    });
+    await close().catch(() => {});
+    releaseLockSync();
     throw err;
   }
 }

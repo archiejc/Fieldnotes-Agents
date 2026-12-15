@@ -19,6 +19,7 @@ import {
   getPgdataLockPath,
   inspectPgdataLock,
   PgdataLockError,
+  writePgdataStagingInitMarker,
 } from '../db/client';
 import {
   createDesktopBackendController,
@@ -424,8 +425,18 @@ describe('hq13 Phase B 17-Defect Regression Suite (#1-#17)', () => {
     }
 
     // Scenario 3: Seed dead-PID lock + leftover partial init staging dir before liveApp reopens the exact same pgdata
-    const staleStagingDir = path.join(dataDir, '.pgdata.init.2147483647.partial');
+    const staleStagingUuid = '00000000-0000-4000-8000-000000000002';
+    const staleStagingDir = path.join(
+      dataDir,
+      `.pgdata.init.2147483647.${staleStagingUuid}`,
+    );
     await fs.mkdir(staleStagingDir, { recursive: true });
+    writePgdataStagingInitMarker(staleStagingDir, {
+      canonicalPgdataDir: pgdataDir,
+      pid: 2147483647,
+      procStartToken: null,
+      stagingId: staleStagingUuid,
+    });
     await fs.writeFile(path.join(staleStagingDir, 'PG_VERSION'), '17\n', 'utf8');
     await fs.writeFile(
       expectedLockPath,

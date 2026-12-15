@@ -21,6 +21,7 @@ import {
   getPgdataLockPath,
   inspectPgdataLock,
   PgdataLockError,
+  writePgdataStagingInitMarker,
 } from '../db/client';
 import {
   getStartupLockPath,
@@ -1113,8 +1114,19 @@ describe('hq13 Phase B Round-3 Regression Suite (B2-01..B2-06 + 2 Cleanups)', ()
     }
 
     // Stage 3: Seed dead-PID lock + stale init staging dir + reopen
-    await fs.mkdir(path.join(dataDir, '.pgdata.init.2147483647.orphan'), {
+    const orphanStagingUuid = '00000000-0000-4000-8000-000000000003';
+    const orphanStagingDir = path.join(
+      dataDir,
+      `.pgdata.init.2147483647.${orphanStagingUuid}`,
+    );
+    await fs.mkdir(orphanStagingDir, {
       recursive: true,
+    });
+    writePgdataStagingInitMarker(orphanStagingDir, {
+      canonicalPgdataDir: pgdataDir,
+      pid: 2147483647,
+      procStartToken: null,
+      stagingId: orphanStagingUuid,
     });
     await fs.writeFile(
       getPgdataLockPath(pgdataDir),
@@ -1128,7 +1140,7 @@ describe('hq13 Phase B Round-3 Regression Suite (B2-01..B2-06 + 2 Cleanups)', ()
       );
       assert.equal((r3.rows[0] as { title?: string } | undefined)?.title, 'Cleanup Persisted Project');
       assert.equal(
-        fsSync.existsSync(path.join(dataDir, '.pgdata.init.2147483647.orphan')),
+        fsSync.existsSync(orphanStagingDir),
         false,
       );
     } finally {

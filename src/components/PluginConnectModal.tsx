@@ -40,6 +40,8 @@ export interface PluginConnectModalProps {
   activeStage?: StageId;
   initialGuide?: PluginInstallGuide | null;
   initialMode?: UnifiedConnectMode;
+  initialHostsData?: HostsStatusResponse | null;
+  initialActiveHostId?: SupportedPluginHostId;
   modelStatus?: ModelOnboardingStatus | null;
   onModelStatusUpdated?: (next: ModelOnboardingStatus) => void;
 }
@@ -226,7 +228,34 @@ function localizeHostForUi(
   host: HostAgentLiveState,
   isEn: boolean,
 ): HostAgentLiveState {
-  if (!isEn) return host;
+  const forbiddenReadyTextRe = /插件已自动就绪|已就绪|Plugin ready/i;
+  const rawDetail = (host.detailMessage || '').trim();
+  const hasCjkDetail = /[\u4e00-\u9fff]/.test(rawDetail);
+
+  if (!isEn) {
+    if (host.pluginConfigured && !host.handshakeVerified) {
+      const statusLabel = host.handshakeError
+        ? 'MCP 自检未通过'
+        : 'MCP 待自检验证';
+      const safeRawDetail =
+        rawDetail && !forbiddenReadyTextRe.test(rawDetail) ? rawDetail : '';
+      const detailMessage = host.handshakeError
+        ? safeRawDetail
+          ? safeRawDetail.includes(host.handshakeError)
+            ? safeRawDetail
+            : `${safeRawDetail}：${host.handshakeError}`
+          : `本地 MCP stdio initialize 握手自检未通过：${host.handshakeError}`
+        : safeRawDetail ||
+          '配置文件已存在，请重新执行一键部署完成 MCP stdio 握手验证。';
+      return {
+        ...host,
+        ready: false,
+        statusLabel,
+        detailMessage,
+      };
+    }
+    return host;
+  }
 
   const enMetaByHost: Record<
     SupportedPluginHostId,
@@ -280,24 +309,39 @@ function localizeHostForUi(
     : host.pluginConfigured && !host.handshakeVerified
       ? host.handshakeError
         ? 'MCP self-check failed'
-        : 'Pending MCP handshake'
+        : 'MCP verification pending'
       : host.pluginConfigured
         ? 'Plugin ready · Sign in required'
         : 'Preparing';
-  const hasCjkDetail = /[\u4e00-\u9fff]/.test(host.detailMessage || '');
-  const detailMessage =
-    host.pluginConfigured && !host.handshakeVerified && host.handshakeError
-      ? hasCjkDetail
-        ? `MCP stdio initialize handshake failed: ${host.handshakeError}`
-        : host.detailMessage
-      : hasCjkDetail
-        ? host.ready
-          ? `${host.shortName} plugin and account authorization are active.`
-          : enMeta.tagline
-        : host.detailMessage || enMeta.tagline;
+
+  let detailMessage: string;
+  if (host.pluginConfigured && !host.handshakeVerified) {
+    const safeEnDetail =
+      !hasCjkDetail && rawDetail && !forbiddenReadyTextRe.test(rawDetail)
+        ? rawDetail
+        : '';
+    if (host.handshakeError) {
+      detailMessage = safeEnDetail
+        ? safeEnDetail.includes(host.handshakeError)
+          ? safeEnDetail
+          : `${safeEnDetail} (${host.handshakeError})`
+        : `MCP stdio initialize handshake failed: ${host.handshakeError}`;
+    } else {
+      detailMessage =
+        safeEnDetail ||
+        'Configuration exists on disk. Run one-click setup again to verify the local MCP stdio handshake.';
+    }
+  } else {
+    detailMessage = hasCjkDetail
+      ? host.ready
+        ? `${host.shortName} plugin and account authorization are active.`
+        : enMeta.tagline
+      : rawDetail || enMeta.tagline;
+  }
 
   return {
     ...host,
+    ready: host.pluginConfigured && !host.handshakeVerified ? false : host.ready,
     accountProviderName: enMeta.accountProviderName,
     tagline: enMeta.tagline,
     apiKeyLabel: enMeta.apiKeyLabel || host.apiKeyLabel,
@@ -312,6 +356,8 @@ export function PluginConnectModal({
   activeStage,
   initialGuide = null,
   initialMode,
+  initialHostsData = null,
+  initialActiveHostId,
   modelStatus = null,
   onModelStatusUpdated,
 }: PluginConnectModalProps) {
@@ -375,14 +421,16 @@ export function PluginConnectModal({
   };
 
   const [mode, setMode] = useState<UnifiedConnectMode>(() =>
-    resolveDefaultMode(initialMode, modelStatus, null),
+    resolveDefaultMode(initialMode, modelStatus, initialHostsData ?? null),
   );
   const userPickedModeRef = useRef<boolean>(Boolean(initialMode));
   const [activeHostId, setActiveHostId] = useState<SupportedPluginHostId>(
-    () => detectBoundHostFromStatus(modelStatus) ?? 'codex',
+    () =>
+      initialActiveHostId ?? detectBoundHostFromStatus(modelStatus) ?? 'codex',
   );
   const [hostsData, setHostsData] = useState<HostsStatusResponse | null>(() =>
-    initialGuide
+    initialHostsData ??
+    (initialGuide
       ? {
           serverOrigin: initialGuide.serverOrigin,
           mcpEndpointUrl: initialGuide.mcpEndpointUrl,
@@ -392,7 +440,7 @@ export function PluginConnectModal({
           ppStructureConfigured: Boolean(initialGuide.ppStructureConfiguredUrl),
           hosts: buildFallbackHostsFromGuide(initialGuide),
         }
-      : null,
+      : null),
   );
   const [loadingHosts, setLoadingHosts] = useState<boolean>(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -449,13 +497,15 @@ export function PluginConnectModal({
     if (!open) return;
     userPickedModeRef.current = Boolean(initialMode);
     const boundHost = detectBoundHostFromStatus(modelStatus);
-    if (boundHost) {
+    if (initialActiveHostId) {
+      setActiveHostId(initialActiveHostId);
+    } else if (boundHost) {
       setActiveHostId(boundHost);
     }
     setMode(resolveDefaultMode(initialMode, modelStatus, hostsData));
     setBuiltinTestRes(null);
     setBannerMessage(null);
-  }, [initialMode, open]);
+  }, [initialActiveHostId, initialMode, open]);
 
   useEffect(() => {
     if (
@@ -591,8 +641,14 @@ export function PluginConnectModal({
       }),
     })
       .then(async (res) => {
+        const payload = (await res
+          .json()
+          .catch(() => null)) as HostSetupResponse | null;
+        if (payload?.host) {
+          return payload;
+        }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return (await res.json()) as HostSetupResponse;
+        throw new Error('Invalid host setup response');
       })
       .then((payload) => {
         if (cancelled) return;
@@ -1604,7 +1660,9 @@ export function PluginConnectModal({
               {HOST_TABS.map((tab) => {
                 const selected = activeHostId === tab.id;
                 const hostItem = hostsList.find((h) => h.id === tab.id);
-                const isReady = Boolean(hostItem?.ready);
+                const isReady = Boolean(
+                  hostItem?.ready && hostItem?.handshakeVerified !== false,
+                );
                 const isBound = Boolean(isReady && hostItem?.boundInRouter);
 
                 return (
@@ -1678,7 +1736,12 @@ export function PluginConnectModal({
                       className={`text-[12px] font-medium inline-flex items-center gap-1 ${
                         activeHost.ready
                           ? 'text-[#16A34A]'
-                          : 'text-[#232730]'
+                          : activeHost.pluginConfigured &&
+                              !activeHost.handshakeVerified
+                            ? activeHost.handshakeError
+                              ? 'text-[#B91C1C]'
+                              : 'text-[#B45309]'
+                            : 'text-[#232730]'
                       }`}
                     >
                       {busyAction === `auto-deploy-${activeHost.id}` ||
@@ -1702,7 +1765,25 @@ export function PluginConnectModal({
                           />
                           <span>{activeHost.statusLabel}</span>
                         </>
-                      ) : activeHost.pluginConfigured ? (
+                      ) : activeHost.pluginConfigured &&
+                        !activeHost.handshakeVerified ? (
+                        <>
+                          <AlertCircle
+                            className="w-3.5 h-3.5 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {activeHost.handshakeError
+                              ? isEn
+                                ? 'MCP self-check failed'
+                                : 'MCP 自检未通过'
+                              : isEn
+                                ? 'MCP verification pending'
+                                : 'MCP 待自检验证'}
+                          </span>
+                        </>
+                      ) : activeHost.pluginConfigured &&
+                        activeHost.handshakeVerified ? (
                         <>
                           <Check
                             className="w-3.5 h-3.5 text-[#1A4BE0] shrink-0"
@@ -1774,6 +1855,8 @@ export function PluginConnectModal({
                               className="w-4 h-4 animate-spin"
                               aria-hidden="true"
                             />
+                          ) : !activeHost.handshakeVerified ? (
+                            <RefreshCw className="w-4 h-4" aria-hidden="true" />
                           ) : (
                             <Check className="w-4 h-4" aria-hidden="true" />
                           )}
