@@ -114,6 +114,7 @@ export interface CreateAppOptions {
   distDir?: string;
   skillRegistry?: SkillRegistry;
   instanceId?: string;
+  homeDir?: string;
 }
 
 export interface AppInstance {
@@ -609,10 +610,14 @@ export async function createApp(
   );
   apiRouter.use(createArtifactsRouter({ db: dbCtx.db }));
   const eventBus = createWorkspaceEventBus();
+  const appPackageRoot = resolvePackageRoot(import.meta.url, routerEnv);
+  const resolvedHomeDir =
+    options.homeDir?.trim() || env.HOME?.trim() || undefined;
   const hostSetupService = createHostSetupService({
-    repoRoot: REPO_ROOT,
+    repoRoot: appPackageRoot,
     baseDataDir,
     scratchDir,
+    homeDir: resolvedHomeDir,
     env: routerEnv,
     modelRouter,
   });
@@ -624,8 +629,9 @@ export async function createApp(
       modelRouter,
       baseDataDir,
       scratchDir,
+      homeDir: resolvedHomeDir,
       hostSetupService,
-      env,
+      env: routerEnv,
     }),
   );
 

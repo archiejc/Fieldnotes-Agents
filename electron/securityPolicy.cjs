@@ -11,23 +11,24 @@ function isStrictLoopbackHost(hostname) {
 
 /**
  * Evaluates a navigation / window-open target URL inside Electron BrowserWindow:
+ * - Only `http:` / `https:` schemes may proceed past scheme pre-validation
  * - Same origin as the active local loopback FieldNotes origin -> 'allow'
  * - External http:// or https:// URL -> 'open_external' (caller uses shell.openExternal)
- * - Dangerous/unsupported schemes (file:, javascript:, data:, vbscript:, blob:, etc.) -> 'block'
+ * - Dangerous/unsupported schemes (blob:, file:, javascript:, data:, vbscript:, etc.) -> 'deny'
  */
 function evaluateDesktopNavigation(targetUrl, allowedOrigin) {
   if (typeof targetUrl !== 'string' || typeof allowedOrigin !== 'string') {
-    return { action: 'block', normalizedUrl: null, reason: 'Invalid URL argument type.' };
+    return { action: 'deny', normalizedUrl: null, reason: 'Invalid URL argument type.' };
   }
 
   const trimmedTarget = targetUrl.trim();
   const trimmedAllowed = allowedOrigin.trim();
   if (!trimmedTarget || !trimmedAllowed) {
-    return { action: 'block', normalizedUrl: null, reason: 'Empty navigation URL.' };
+    return { action: 'deny', normalizedUrl: null, reason: 'Empty navigation URL.' };
   }
   if (CONTROL_CHAR_RE.test(trimmedTarget) || CONTROL_CHAR_RE.test(trimmedAllowed)) {
     return {
-      action: 'block',
+      action: 'deny',
       normalizedUrl: null,
       reason: 'Control characters are forbidden in navigation URLs.',
     };
@@ -37,14 +38,14 @@ function evaluateDesktopNavigation(targetUrl, allowedOrigin) {
   try {
     parsedAllowed = new URL(trimmedAllowed);
   } catch {
-    return { action: 'block', normalizedUrl: null, reason: 'Invalid allowed origin.' };
+    return { action: 'deny', normalizedUrl: null, reason: 'Invalid allowed origin.' };
   }
   if (
     parsedAllowed.protocol !== 'http:' ||
     !isStrictLoopbackHost(parsedAllowed.hostname)
   ) {
     return {
-      action: 'block',
+      action: 'deny',
       normalizedUrl: null,
       reason: 'Allowed desktop origin must be a local http:// loopback URL.',
     };
@@ -54,24 +55,31 @@ function evaluateDesktopNavigation(targetUrl, allowedOrigin) {
   try {
     parsedTarget = new URL(trimmedTarget);
   } catch {
-    return { action: 'block', normalizedUrl: null, reason: 'Malformed target URL.' };
+    return { action: 'deny', normalizedUrl: null, reason: 'Malformed target URL.' };
+  }
+
+  // Strictly enforce scheme allowlist BEFORE checking `.origin`, because
+  // `new URL('blob:http://127.0.0.1:3000/abc').origin` inherits `'http://127.0.0.1:3000'`.
+  if (parsedTarget.protocol !== 'http:' && parsedTarget.protocol !== 'https:') {
+    return {
+      action: 'deny',
+      normalizedUrl: null,
+      reason: `Blocked unsupported navigation scheme "${parsedTarget.protocol}".`,
+    };
   }
 
   if (parsedTarget.origin === parsedAllowed.origin) {
     return { action: 'allow', normalizedUrl: parsedTarget.href };
   }
 
-  if (
-    (parsedTarget.protocol === 'http:' || parsedTarget.protocol === 'https:') &&
-    Boolean(parsedTarget.hostname)
-  ) {
+  if (parsedTarget.hostname) {
     return { action: 'open_external', normalizedUrl: parsedTarget.href };
   }
 
   return {
-    action: 'block',
+    action: 'deny',
     normalizedUrl: null,
-    reason: `Blocked unsupported navigation scheme "${parsedTarget.protocol}".`,
+    reason: 'Missing target hostname.',
   };
 }
 

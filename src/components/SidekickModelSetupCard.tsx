@@ -797,7 +797,7 @@ export function SidekickModelSetupCard({
       setFeedbackSuccess(
         isEn
           ? `Saved "${req.label}" and updated task model slot bindings.`
-          : `已保存“${req.label}”并更新任务模型槽位绑定。`,
+          : `已保存“${req.label}”并更新各研究环节模型绑定。`,
       );
     } catch (err) {
       setFeedbackError(
@@ -1069,7 +1069,7 @@ export function SidekickModelSetupCard({
       setFeedbackSuccess(
         isEn
           ? 'Updated 4-slot task model bindings.'
-          : '已更新 4 槽位任务模型绑定。',
+          : '已更新全部研究环节的模型绑定。',
       );
     } catch (err) {
       setFeedbackError(
@@ -1077,7 +1077,7 @@ export function SidekickModelSetupCard({
           ? err.message
           : isEn
             ? 'Failed to update slot bindings.'
-            : '更新槽位绑定失败。',
+            : '更新研究环节绑定失败。',
       );
     } finally {
       setBusyAction(null);
@@ -1223,7 +1223,7 @@ export function SidekickModelSetupCard({
               <span>
                 {isEn
                   ? `Required slot: ${SLOT_META[requiredSlot].enTitle} (${requiredSlot})`
-                  : `需配置槽位：${SLOT_META[requiredSlot].zhTitle} (${requiredSlot})`}
+                  : `需配置研究环节：${SLOT_META[requiredSlot].zhTitle} (${requiredSlot})`}
               </span>
             </span>
           )}
@@ -2037,10 +2037,10 @@ export function SidekickModelSetupCard({
           <span>
             {isEn
               ? 'Advanced · 4-Slot Task Model Routing (Optional)'
-              : '高级设置 · 按任务拆分 4 槽位模型路由（可选）'}
+              : '高级设置 · 按研究环节拆分模型路由（可选）'}
           </span>
           <span className="text-[10.5px] tabular-nums opacity-75">
-            {isEn ? '4 slots' : '4 个槽位'}
+            {isEn ? '4 stages' : '4 个研究环节'}
           </span>
         </summary>
         <div className="space-y-2 pt-2.5">
@@ -2162,7 +2162,7 @@ export function SidekickModelSetupCard({
               ) : (
                 <Check className="w-3 h-3" aria-hidden="true" />
               )}
-              <span>{isEn ? 'Save Slot Bindings' : '保存槽位绑定'}</span>
+              <span>{isEn ? 'Save Stage Bindings' : '保存研究环节绑定'}</span>
             </button>
           </div>
         )}
@@ -2493,7 +2493,7 @@ export function SidekickModelSetupCard({
               type="submit"
               data-testid="save-google-provider-btn"
               disabled={busyAction !== null}
-              className="min-h-[30px] px-4 rounded-[6px] bg-[#1A4BE0] hover:bg-[#153DB8] text-[#FFFFFF] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              className="min-h-[30px] px-4 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F7F8FA] text-[#111318] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
             >
               {busyAction === 'save-google' || busyAction === 'save-vertex' ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
@@ -2501,7 +2501,7 @@ export function SidekickModelSetupCard({
                 <Check className="w-3.5 h-3.5" aria-hidden="true" />
               )}
               <span>
-                {isEn ? 'Save & Bind All 4 Slots' : '保存并绑定全部 4 个槽位'}
+                {isEn ? 'Save & Bind All 4 Slots' : '保存并绑定全部研究环节'}
               </span>
             </button>
           </div>
@@ -2597,7 +2597,7 @@ export function SidekickModelSetupCard({
             <span className="block font-semibold text-[#111318]">
               {isEn
                 ? 'Slot Eligibility (`codex_cli`):'
-                : '槽位适用范围（`codex_cli`）：'}
+                : '适用研究环节（`codex_cli`）：'}
             </span>
 
             <label
@@ -2719,7 +2719,7 @@ export function SidekickModelSetupCard({
               type="submit"
               data-testid="save-codex-provider-btn"
               disabled={busyAction !== null || (!codexBindFast && !codexBindDeep)}
-              className="min-h-[32px] px-4 rounded-[6px] bg-[#1A4BE0] hover:bg-[#153DB8] text-[#FFFFFF] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              className="min-h-[32px] px-4 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F7F8FA] text-[#111318] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
             >
               {busyAction === 'save-codex' ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
@@ -2729,7 +2729,7 @@ export function SidekickModelSetupCard({
               <span>
                 {isEn
                   ? 'Bind Codex CLI to Text Slots'
-                  : '绑定 Codex CLI 到文本槽位'}
+                  : '绑定 Codex CLI 到文本研究环节'}
               </span>
             </button>
           </div>
@@ -2847,7 +2847,7 @@ export function SidekickModelSetupCard({
 
           <div className="flex flex-wrap items-center gap-2 text-[11px]">
             <span className="font-medium text-[#5A606D]">
-              {isEn ? 'Bind slots:' : '绑定槽位：'}
+              {isEn ? 'Bind slots:' : '绑定研究环节：'}
             </span>
             {ALL_TASK_MODEL_SLOTS.map((slot) => (
               <label
@@ -2902,7 +2902,7 @@ export function SidekickModelSetupCard({
               type="submit"
               data-testid="save-openai-provider-btn"
               disabled={busyAction !== null}
-              className="min-h-[30px] px-4 rounded-[6px] bg-[#1A4BE0] hover:bg-[#153DB8] text-[#FFFFFF] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              className="min-h-[30px] px-4 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F7F8FA] text-[#111318] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
             >
               {busyAction === 'save-oai' ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
@@ -3038,7 +3038,7 @@ export function SidekickModelSetupCard({
             <span className="block font-semibold text-[#111318]">
               {isEn
                 ? 'Slot Eligibility (`antigravity_acp`):'
-                : '槽位适用范围（`antigravity_acp`）：'}
+                : '适用研究环节（`antigravity_acp`）：'}
             </span>
 
             <label
@@ -3183,7 +3183,7 @@ export function SidekickModelSetupCard({
                 type="submit"
                 data-testid="save-agy-provider-btn"
                 disabled={busyAction !== null || (!agyBindFast && !agyBindDeep)}
-                className="min-h-[30px] px-4 rounded-[6px] bg-[#1A4BE0] hover:bg-[#153DB8] text-[#FFFFFF] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                className="min-h-[30px] px-4 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F7F8FA] text-[#111318] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
               >
                 {busyAction === 'save-agy' ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />

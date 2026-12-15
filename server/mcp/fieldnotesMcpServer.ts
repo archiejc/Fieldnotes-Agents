@@ -47,6 +47,7 @@ export async function startFieldnotesMcpLoopbackServer(): Promise<void> {
       if (req.method === 'notifications/initialized') {
         await fetch(mcpUrl, {
           method: 'POST',
+          redirect: 'error',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${mcpToken}`,
@@ -60,6 +61,7 @@ export async function startFieldnotesMcpLoopbackServer(): Promise<void> {
     try {
       const res = await fetch(mcpUrl, {
         method: 'POST',
+        redirect: 'error',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${mcpToken}`,

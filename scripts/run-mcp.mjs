@@ -37,7 +37,7 @@ async function main() {
 
   // Source checkout fallback when dist-cli/ has not been built yet.
   const req = createRequire(import.meta.url);
-  const tsxCliPath = req.resolve('tsx/dist/cli.mjs', { paths: [rootDir] });
+  const tsxCliPath = req.resolve('tsx/cli', { paths: [rootDir] });
   const tsSourceEntry = path.join(rootDir, 'server', 'mcp', 'fieldnotesMcpCli.ts');
 
   const child = spawn(

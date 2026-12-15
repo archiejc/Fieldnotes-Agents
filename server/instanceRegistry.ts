@@ -27,7 +27,7 @@ export interface DiscoveredFieldnotesInstance {
 const INSTANCE_FILENAME = 'instance.json';
 const STARTUP_LOCK_FILENAME = 'startup.lock';
 const DEFAULT_STALE_LOCK_MS = 30_000;
-const DEFAULT_LOCK_WAIT_TIMEOUT_MS = 15_000;
+const DEFAULT_LOCK_WAIT_TIMEOUT_MS = 45_000;
 const DEFAULT_HEALTH_TIMEOUT_MS = 1_500;
 
 function canonicalizePath(targetPath: string): string {
@@ -68,7 +68,7 @@ export function isStrictLoopbackHost(rawHost: unknown): boolean {
   );
 }
 
-function isPidAlive(pid: number): boolean {
+export function isPidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
@@ -83,9 +83,17 @@ export function getInstanceRecordPath(baseDataDir: string): string {
   return path.join(path.resolve(baseDataDir), INSTANCE_FILENAME);
 }
 
+export function getStartupLockPath(baseDataDir: string): string {
+  return path.join(path.resolve(baseDataDir), STARTUP_LOCK_FILENAME);
+}
+
 export function readInstanceRecord(baseDataDir: string): FieldnotesInstanceRecord | null {
   const recordPath = getInstanceRecordPath(baseDataDir);
   try {
+    const lstat = fs.lstatSync(recordPath);
+    if (lstat.isSymbolicLink() || !lstat.isFile()) {
+      return null;
+    }
     const raw = fs.readFileSync(recordPath, 'utf8');
     const parsed = JSON.parse(raw) as Partial<FieldnotesInstanceRecord> | null;
     if (!parsed || typeof parsed !== 'object') return null;
@@ -139,6 +147,18 @@ export function writeInstanceRecord(
   const resolvedDir = path.resolve(baseDataDir);
   fs.mkdirSync(resolvedDir, { recursive: true, mode: 0o700 });
   const targetPath = getInstanceRecordPath(resolvedDir);
+
+  try {
+    const existingStat = fs.lstatSync(targetPath);
+    if (existingStat.isSymbolicLink() || existingStat.isDirectory()) {
+      throw new Error(`Refusing to overwrite non-regular file at ${targetPath}.`);
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+      throw err;
+    }
+  }
+
   const tmpPath = path.join(
     resolvedDir,
     `.instance.${process.pid}.${crypto.randomUUID()}.tmp`,
@@ -152,10 +172,16 @@ export function writeInstanceRecord(
   };
 
   try {
-    fs.writeFileSync(tmpPath, `${JSON.stringify(normalized, null, 2)}\n`, {
-      encoding: 'utf8',
-      mode: 0o600,
-    });
+    const fd = fs.openSync(tmpPath, 'wx', 0o600);
+    try {
+      fs.writeSync(
+        fd,
+        Buffer.from(`${JSON.stringify(normalized, null, 2)}\n`, 'utf8'),
+      );
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
     fs.chmodSync(tmpPath, 0o600);
     fs.renameSync(tmpPath, targetPath);
     fs.chmodSync(targetPath, 0o600);
@@ -179,6 +205,10 @@ export function removeInstanceRecordIfOwned(
     return false;
   }
   try {
+    const lstat = fs.lstatSync(targetPath);
+    if (lstat.isSymbolicLink() || !lstat.isFile()) {
+      return false;
+    }
     fs.unlinkSync(targetPath);
     return true;
   } catch {
@@ -187,10 +217,14 @@ export function removeInstanceRecordIfOwned(
 }
 
 function tryCleanupStaleLock(lockPath: string, staleMs: number): boolean {
-  let stat: fs.Stats;
+  let lstat: fs.Stats;
   try {
-    stat = fs.statSync(lockPath);
+    lstat = fs.lstatSync(lockPath);
   } catch {
+    return false;
+  }
+
+  if (lstat.isSymbolicLink() || !lstat.isFile()) {
     return false;
   }
 
@@ -204,27 +238,22 @@ function tryCleanupStaleLock(lockPath: string, staleMs: number): boolean {
     parsed = null;
   }
 
-  const ageMs = Date.now() - stat.mtimeMs;
-  if (!parsed || typeof parsed.pid !== 'number') {
-    // Allow brief grace for a concurrent holder between openSync('wx') and writeFileSync
-    if (ageMs > 500) {
-      try {
-        fs.unlinkSync(lockPath);
-        return true;
-      } catch {
+  // When a valid integer PID is present, NEVER evict a lock owned by a living process,
+  // regardless of how long startup has been running.
+  if (
+    parsed &&
+    typeof parsed.pid === 'number' &&
+    Number.isInteger(parsed.pid) &&
+    parsed.pid > 0
+  ) {
+    if (parsed.pid === process.pid || isPidAlive(parsed.pid)) {
+      return false;
+    }
+    try {
+      const recheck = fs.lstatSync(lockPath);
+      if (recheck.isSymbolicLink() || !recheck.isFile() || recheck.ino !== lstat.ino) {
         return false;
       }
-    }
-    return false;
-  }
-
-  const deadPid = !isPidAlive(parsed.pid);
-  const createdAgeMs =
-    typeof parsed.createdAt === 'number' ? Date.now() - parsed.createdAt : ageMs;
-  const expired = createdAgeMs > staleMs && ageMs > 500;
-
-  if (deadPid || expired) {
-    try {
       const currentRaw = fs.readFileSync(lockPath, 'utf8');
       const current = JSON.parse(currentRaw) as { lockId?: unknown } | null;
       if (current?.lockId === parsed.lockId) {
@@ -232,7 +261,23 @@ function tryCleanupStaleLock(lockPath: string, staleMs: number): boolean {
         return true;
       }
     } catch {
-      // ignore race
+      return false;
+    }
+    return false;
+  }
+
+  // Empty or malformed lock file without a valid PID: only evict after staleMs grace window
+  // so we never clobber a concurrent process between openSync('wx') and writeSync().
+  const ageMs = Date.now() - lstat.mtimeMs;
+  if (ageMs > staleMs) {
+    try {
+      const recheck = fs.lstatSync(lockPath);
+      if (!recheck.isSymbolicLink() && recheck.isFile() && recheck.ino === lstat.ino) {
+        fs.unlinkSync(lockPath);
+        return true;
+      }
+    } catch {
+      return false;
     }
   }
   return false;
@@ -241,19 +286,38 @@ function tryCleanupStaleLock(lockPath: string, staleMs: number): boolean {
 export async function withStartupLock<T>(
   baseDataDir: string,
   fn: () => Promise<T>,
-  opts: { staleMs?: number; timeoutMs?: number; pollMs?: number } = {},
+  opts: {
+    staleMs?: number;
+    timeoutMs?: number;
+    waitTimeoutMs?: number;
+    pollMs?: number;
+  } = {},
 ): Promise<T> {
   const resolvedDir = path.resolve(baseDataDir);
   fs.mkdirSync(resolvedDir, { recursive: true, mode: 0o700 });
 
-  const lockPath = path.join(resolvedDir, STARTUP_LOCK_FILENAME);
+  const lockPath = getStartupLockPath(resolvedDir);
   const lockId = crypto.randomUUID();
   const staleMs = opts.staleMs ?? DEFAULT_STALE_LOCK_MS;
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_LOCK_WAIT_TIMEOUT_MS;
+  const timeoutMs =
+    opts.waitTimeoutMs ?? opts.timeoutMs ?? DEFAULT_LOCK_WAIT_TIMEOUT_MS;
   const pollMs = opts.pollMs ?? 50;
   const deadline = Date.now() + timeoutMs;
 
   while (true) {
+    try {
+      const preStat = fs.lstatSync(lockPath);
+      if (preStat.isSymbolicLink() || !preStat.isFile()) {
+        throw new Error(
+          `Refusing FieldNotes startup lock because "${lockPath}" is a symbolic link or invalid file.`,
+        );
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+        throw err;
+      }
+    }
+
     try {
       const fd = fs.openSync(lockPath, 'wx', 0o600);
       try {
@@ -262,7 +326,8 @@ export async function withStartupLock<T>(
           pid: process.pid,
           createdAt: Date.now(),
         });
-        fs.writeFileSync(fd, `${payload}\n`, 'utf8');
+        fs.writeSync(fd, Buffer.from(`${payload}\n`, 'utf8'));
+        fs.fsyncSync(fd);
       } finally {
         fs.closeSync(fd);
       }
@@ -288,14 +353,163 @@ export async function withStartupLock<T>(
     return await fn();
   } finally {
     try {
-      const raw = fs.readFileSync(lockPath, 'utf8');
-      const parsed = JSON.parse(raw) as { lockId?: unknown } | null;
-      if (parsed?.lockId === lockId) {
-        fs.unlinkSync(lockPath);
+      const st = fs.lstatSync(lockPath);
+      if (!st.isSymbolicLink() && st.isFile()) {
+        const raw = fs.readFileSync(lockPath, 'utf8');
+        const parsed = JSON.parse(raw) as { lockId?: unknown } | null;
+        if (parsed?.lockId === lockId) {
+          fs.unlinkSync(lockPath);
+        }
       }
     } catch {
       // ignore if already removed
     }
+  }
+}
+
+export interface ProbeInstanceOptions {
+  expectedDataDirHash?: string;
+  expectedInstanceId?: string;
+  timeoutMs?: number;
+  fetchFn?: typeof fetch;
+}
+
+export interface ProbeFieldnotesInstanceResult {
+  ok: boolean;
+  origin: string;
+  healthUrl: string;
+  instanceId?: string;
+  dataDirHash?: string | null;
+  frontendEnabled?: boolean;
+  reason?: string;
+}
+
+/**
+ * Probes `<baseUrl>/api/health` with `redirect: 'error'` and strictly validates
+ * FieldNotes instance identity (`ok === true`, `app === 'fieldnotes'`, non-empty `instanceId`,
+ * plus optional `expectedInstanceId` and `expectedDataDirHash`).
+ */
+export async function probeFieldnotesInstance(
+  baseUrl: string,
+  opts: ProbeInstanceOptions = {},
+): Promise<ProbeFieldnotesInstanceResult> {
+  let parsed: URL;
+  try {
+    parsed = new URL(baseUrl);
+  } catch {
+    return {
+      ok: false,
+      origin: '',
+      healthUrl: '',
+      reason: 'Malformed base URL.',
+    };
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return {
+      ok: false,
+      origin: '',
+      healthUrl: '',
+      reason: `Unsupported protocol "${parsed.protocol}".`,
+    };
+  }
+
+  const origin = parsed.origin;
+  const healthUrl = `${origin}/api/health`;
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_HEALTH_TIMEOUT_MS;
+  const fetchFn = opts.fetchFn ?? fetch;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref?.();
+
+  try {
+    const res = await fetchFn(healthUrl, {
+      method: 'GET',
+      redirect: 'error',
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        origin,
+        healthUrl,
+        reason: `Health endpoint returned HTTP ${res.status}.`,
+      };
+    }
+
+    const health = (await res.json()) as {
+      ok?: unknown;
+      app?: unknown;
+      instanceId?: unknown;
+      dataDirHash?: unknown;
+      frontendEnabled?: unknown;
+    } | null;
+
+    if (
+      !health ||
+      typeof health !== 'object' ||
+      health.ok !== true ||
+      health.app !== 'fieldnotes' ||
+      typeof health.instanceId !== 'string' ||
+      !health.instanceId.trim()
+    ) {
+      return {
+        ok: false,
+        origin,
+        healthUrl,
+        reason: 'Target endpoint did not pass FieldNotes identity verification.',
+      };
+    }
+
+    if (
+      opts.expectedInstanceId !== undefined &&
+      health.instanceId !== opts.expectedInstanceId
+    ) {
+      return {
+        ok: false,
+        origin,
+        healthUrl,
+        reason: 'Target instanceId does not match expected instance.',
+      };
+    }
+
+    const returnedHash =
+      typeof health.dataDirHash === 'string' && health.dataDirHash.trim()
+        ? health.dataDirHash.trim()
+        : null;
+
+    if (
+      opts.expectedDataDirHash !== undefined &&
+      returnedHash !== opts.expectedDataDirHash
+    ) {
+      return {
+        ok: false,
+        origin,
+        healthUrl,
+        reason: 'Target dataDirHash does not match expected data directory.',
+      };
+    }
+
+    return {
+      ok: true,
+      origin,
+      healthUrl,
+      instanceId: health.instanceId.trim(),
+      dataDirHash: returnedHash,
+      frontendEnabled:
+        typeof health.frontendEnabled === 'boolean'
+          ? health.frontendEnabled
+          : true,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      origin,
+      healthUrl,
+      reason: err instanceof Error ? err.message : String(err),
+    };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -306,7 +520,8 @@ export interface DiscoverInstanceOptions {
 
 /**
  * Discovers an existing healthy FieldNotes instance sharing `baseDataDir`.
- * Strictly enforces loopback-only probing (anti-SSRF) and verifies `app`,
+ * Strictly rejects symlinks, rejects dead PIDs before issuing any HTTP request,
+ * enforces loopback-only probing (anti-SSRF), and verifies `app`,
  * `instanceId`, and `dataDirHash` against `/api/health`.
  */
 export async function discoverActiveInstance(
@@ -324,65 +539,38 @@ export async function discoverActiveInstance(
     return null;
   }
 
+  // Reject dead PIDs immediately BEFORE sending any HTTP probe (prevents forged dead-PID port hijacking)
+  if (!isPidAlive(record.pid)) {
+    removeInstanceRecordIfOwned(baseDataDir, record.instanceId);
+    return null;
+  }
+
   // Always construct target URL strictly from validated integer port on 127.0.0.1
   const origin = `http://127.0.0.1:${record.port}`;
-  const healthUrl = `${origin}/api/health`;
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_HEALTH_TIMEOUT_MS;
-  const fetchFn = opts.fetchFn ?? fetch;
+  const probe = await probeFieldnotesInstance(origin, {
+    expectedDataDirHash: expectedHash,
+    expectedInstanceId: record.instanceId,
+    timeoutMs: opts.timeoutMs ?? DEFAULT_HEALTH_TIMEOUT_MS,
+    fetchFn: opts.fetchFn,
+  });
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  timer.unref?.();
-
-  try {
-    const res = await fetchFn(healthUrl, {
-      method: 'GET',
-      redirect: 'error',
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      if (!isPidAlive(record.pid)) {
-        removeInstanceRecordIfOwned(baseDataDir, record.instanceId);
-      }
-      return null;
-    }
-
-    const health = (await res.json()) as {
-      ok?: unknown;
-      app?: unknown;
-      instanceId?: unknown;
-      dataDirHash?: unknown;
-      frontendEnabled?: unknown;
-    } | null;
-
-    if (
-      !health ||
-      health.ok !== true ||
-      health.app !== 'fieldnotes' ||
-      health.instanceId !== record.instanceId ||
-      health.dataDirHash !== expectedHash
-    ) {
-      return null;
-    }
-
-    return {
-      record: {
-        ...record,
-        frontendEnabled:
-          typeof health.frontendEnabled === 'boolean'
-            ? health.frontendEnabled
-            : record.frontendEnabled,
-      },
-      origin,
-      mcpUrl: `${origin}/api/mcp`,
-      healthUrl,
-    };
-  } catch {
+  if (!probe.ok) {
     if (!isPidAlive(record.pid)) {
       removeInstanceRecordIfOwned(baseDataDir, record.instanceId);
     }
     return null;
-  } finally {
-    clearTimeout(timer);
   }
+
+  return {
+    record: {
+      ...record,
+      frontendEnabled:
+        typeof probe.frontendEnabled === 'boolean'
+          ? probe.frontendEnabled
+          : record.frontendEnabled,
+    },
+    origin,
+    mcpUrl: `${origin}/api/mcp`,
+    healthUrl: probe.healthUrl,
+  };
 }

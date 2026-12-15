@@ -6,8 +6,16 @@ import {
   applyEnrichedPathToEnv,
   resolveCliBinaryPath,
   resolveCliSpawnTarget,
+  UnsafeWindowsBatchArgumentError,
 } from '../providers/cliExecutableResolver';
 import type { ManageableModelRouter } from '../providers/modelRouter';
+import { resolvePackageAssetPathFrom } from '../runtimePaths';
+import {
+  mergeMcpJsonConfigFile,
+  parseJsoncObjectOrThrow,
+  upsertValidatedCodexTomlFile,
+  writeFileAtomic,
+} from './configFileParser';
 import {
   buildPluginInstallGuide,
   type HostAgentLiveState,
@@ -19,6 +27,7 @@ import {
   type HostsStatusResponse,
   type SupportedPluginHostId,
 } from './hostConfigs';
+import { createMcpFrameParser, encodeMcpFrame } from './mcpStdioFraming';
 
 export const SUPPORTED_PLUGIN_HOSTS: ReadonlyArray<SupportedPluginHostId> = [
   'codex',
@@ -101,12 +110,31 @@ function defaultExecFileRunner(
   args: string[],
   options: { timeoutMs: number; env: NodeJS.ProcessEnv; stdinText?: string },
 ): Promise<ExecResult> {
-  const spawnTarget = resolveCliSpawnTarget(bin, args, { env: options.env });
-  const command = spawnTarget ? spawnTarget.command : bin;
-  const finalArgs = spawnTarget ? spawnTarget.args : args;
-  const mergedEnv = spawnTarget?.extraEnv
-    ? { ...options.env, ...spawnTarget.extraEnv }
-    : options.env;
+  let command = bin;
+  let finalArgs = args;
+  let mergedEnv = options.env;
+
+  try {
+    const spawnTarget = resolveCliSpawnTarget(bin, args, { env: options.env });
+    if (spawnTarget) {
+      command = spawnTarget.command;
+      finalArgs = spawnTarget.args;
+      if (spawnTarget.extraEnv) {
+        mergedEnv = { ...options.env, ...spawnTarget.extraEnv };
+      }
+    }
+  } catch (err) {
+    if (err instanceof UnsafeWindowsBatchArgumentError) {
+      return Promise.resolve({
+        ok: false,
+        code: 1,
+        errnoCode: 'EUNSAFEBATCHARG',
+        stdout: '',
+        stderr: err.message,
+      });
+    }
+    throw err;
+  }
 
   return new Promise((resolve) => {
     const child = execFile(
@@ -155,10 +183,15 @@ export interface HostSetupServiceOptions {
   baseDataDir: string;
   scratchDir: string;
   homeDir?: string;
+  workspaceDir?: string | null;
   env?: Record<string, string | undefined>;
   modelRouter?: ManageableModelRouter;
   execRunner?: ExecFileRunner;
   spawnImpl?: typeof spawn;
+  nodeExecPath?: string;
+  electronExecPath?: string;
+  handshakeTimeoutMs?: number;
+  verifyMcpHandshake?: boolean;
 }
 
 export interface HostSetupService {
@@ -181,35 +214,52 @@ export interface HostSetupService {
   closeAllSessions(): void;
 }
 
+function isContainedWithin(targetPath: string, rootDir: string): boolean {
+  const normRoot = path.resolve(rootDir);
+  const normTarget = path.resolve(targetPath);
+  return normTarget === normRoot || normTarget.startsWith(normRoot + path.sep);
+}
+
 function resolveConfinedPath(
   targetSpecPath: string,
   homeDir: string,
   repoRoot: string,
+  workspaceDir?: string | null,
 ): string {
   const normalizedHome = path.resolve(homeDir);
   const normalizedRepo = path.resolve(repoRoot);
+  const normalizedWorkspace = workspaceDir?.trim()
+    ? path.resolve(workspaceDir.trim())
+    : null;
 
   if (targetSpecPath.startsWith('~/') || /^%USERPROFILE%[\\/]/i.test(targetSpecPath)) {
     const rel = targetSpecPath.startsWith('~/')
       ? targetSpecPath.slice(2)
       : targetSpecPath.slice('%USERPROFILE%/'.length).replace(/\\/g, path.sep);
     const resolved = path.resolve(normalizedHome, rel);
-    if (
-      resolved !== normalizedHome &&
-      !resolved.startsWith(normalizedHome + path.sep)
-    ) {
+    if (!isContainedWithin(resolved, normalizedHome)) {
       throw new Error('Target home config path escapes home directory boundary.');
     }
     return resolved;
   }
 
+  if (path.isAbsolute(targetSpecPath)) {
+    const resolvedAbs = path.resolve(targetSpecPath);
+    if (
+      isContainedWithin(resolvedAbs, normalizedHome) ||
+      (normalizedWorkspace && isContainedWithin(resolvedAbs, normalizedWorkspace)) ||
+      isContainedWithin(resolvedAbs, normalizedRepo)
+    ) {
+      return resolvedAbs;
+    }
+    throw new Error('Target absolute config path escapes permitted directory boundaries.');
+  }
+
   const normalizedRel = targetSpecPath.replace(/\\/g, path.sep);
-  const resolved = path.resolve(normalizedRepo, normalizedRel);
-  if (
-    resolved !== normalizedRepo &&
-    !resolved.startsWith(normalizedRepo + path.sep)
-  ) {
-    throw new Error('Target project config path escapes repository boundary.');
+  const anchorDir = normalizedWorkspace ?? normalizedRepo;
+  const resolved = path.resolve(anchorDir, normalizedRel);
+  if (!isContainedWithin(resolved, anchorDir)) {
+    throw new Error('Target project config path escapes workspace boundary.');
   }
   return resolved;
 }
@@ -232,72 +282,94 @@ async function fileExistsNonEmpty(filePath: string): Promise<boolean> {
   }
 }
 
-async function mergeJsonConfigFile(
-  filePath: string,
-  patch: Record<string, unknown>,
-): Promise<void> {
-  let current: Record<string, unknown> = {};
-  try {
-    const raw = await fs.readFile(filePath, 'utf8');
-    const parsed = JSON.parse(raw) as unknown;
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      current = parsed as Record<string, unknown>;
-    }
-  } catch {
-    current = {};
-  }
-
-  const next: Record<string, unknown> = { ...current };
-  for (const [key, val] of Object.entries(patch)) {
-    if (
-      val &&
-      typeof val === 'object' &&
-      !Array.isArray(val) &&
-      current[key] &&
-      typeof current[key] === 'object' &&
-      !Array.isArray(current[key])
-    ) {
-      next[key] = {
-        ...(current[key] as Record<string, unknown>),
-        ...(val as Record<string, unknown>),
-      };
-    } else if (Array.isArray(val) && Array.isArray(current[key])) {
-      const merged = [...(current[key] as unknown[])];
-      for (const item of val) {
-        if (!merged.includes(item)) merged.push(item);
-      }
-      next[key] = merged;
-    } else {
-      next[key] = val;
-    }
-  }
-
-  await fs.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
-  await fs.writeFile(filePath, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+interface DeployedLaunchSpec {
+  command: string;
+  args: string[];
+  env: Record<string, string>;
 }
 
-async function upsertCodexTomlFile(
-  filePath: string,
-  tomlSnippet: string,
-): Promise<void> {
-  let existing = '';
-  try {
-    existing = await fs.readFile(filePath, 'utf8');
-  } catch {
-    existing = '';
+function unescapeTomlBasicString(rawValue: string): string {
+  return rawValue
+    .replace(/\\n/g, '\n')
+    .replace(/\\r/g, '\r')
+    .replace(/\\t/g, '\t')
+    .replace(/\\"/g, '"')
+    .replace(/\\\\/g, '\\');
+}
+
+function parseCodexTomlLaunchSpec(rawToml: string): DeployedLaunchSpec | null {
+  const lines = rawToml.split(/\r?\n/);
+  let currentSection = '';
+  let command = '';
+  let args: string[] = [];
+  const env: Record<string, string> = {};
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const secMatch = /^\[([^\]]+)\]\s*(?:#.*)?$/.exec(trimmed);
+    if (secMatch) {
+      currentSection = secMatch[1]!.trim();
+      continue;
+    }
+
+    if (currentSection === 'mcp_servers.fieldnotes') {
+      const cmdMatch = /^command\s*=\s*"((?:\\.|[^"\\])*)"/.exec(trimmed);
+      if (cmdMatch) {
+        command = unescapeTomlBasicString(cmdMatch[1]!);
+        continue;
+      }
+      const argsMatch = /^args\s*=\s*(\[.*\])\s*(?:#.*)?$/.exec(trimmed);
+      if (argsMatch) {
+        try {
+          const parsedArgs = JSON.parse(argsMatch[1]!) as unknown;
+          if (Array.isArray(parsedArgs)) {
+            args = parsedArgs.filter((v): v is string => typeof v === 'string');
+          }
+        } catch {
+          // ignore malformed array fallback
+        }
+      }
+    } else if (currentSection === 'mcp_servers.fieldnotes.env') {
+      const kvMatch = /^([A-Za-z0-9_-]+)\s*=\s*"((?:\\.|[^"\\])*)"/.exec(trimmed);
+      if (kvMatch) {
+        env[kvMatch[1]!] = unescapeTomlBasicString(kvMatch[2]!);
+      }
+    }
   }
 
-  const body = tomlSnippet.replace(/^#.*\n/, '').trim();
-  if (existing.includes('[mcp_servers.fieldnotes]')) {
-    return;
+  if (!command) return null;
+  return { command, args, env };
+}
+
+async function readDeployedLaunchSpec(
+  configDest: string,
+  spec: HostPluginConfigSpec,
+): Promise<DeployedLaunchSpec | null> {
+  const raw = await fs.readFile(configDest, 'utf8');
+  if (spec.configFormat === 'toml') {
+    return parseCodexTomlLaunchSpec(raw);
   }
-
-  const next = existing.trim()
-    ? `${existing.trimEnd()}\n\n${body}\n`
-    : `${body}\n`;
-
-  await fs.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
-  await fs.writeFile(filePath, next, 'utf8');
+  const parsed = parseJsoncObjectOrThrow(raw, configDest);
+  const serverContainer = (
+    spec.id === 'deepseek_harness' ? parsed.mcp_servers : parsed.mcpServers
+  ) as Record<string, unknown> | undefined;
+  const entry = serverContainer?.fieldnotes as Record<string, unknown> | undefined;
+  if (!entry || typeof entry.command !== 'string') {
+    return null;
+  }
+  const args = Array.isArray(entry.args)
+    ? entry.args.filter((v): v is string => typeof v === 'string')
+    : [];
+  const env: Record<string, string> = {};
+  if (entry.env && typeof entry.env === 'object' && !Array.isArray(entry.env)) {
+    for (const [k, v] of Object.entries(entry.env)) {
+      if (typeof v === 'string') {
+        env[k] = v;
+      }
+    }
+  }
+  return { command: entry.command, args, env };
 }
 
 export function createHostSetupService(
@@ -310,6 +382,8 @@ export function createHostSetupService(
   const envSource = options.env ?? process.env;
   const execRunner = options.execRunner ?? defaultExecFileRunner;
   const spawnFn = options.spawnImpl ?? spawn;
+  const handshakeTimeoutMs = options.handshakeTimeoutMs ?? 25_000;
+  const verifyMcpHandshakeEnabled = options.verifyMcpHandshake !== false;
   const localCliPrefix = path.join(baseDataDir, 'cli-bin');
   const localCliBinDir = path.join(localCliPrefix, 'node_modules', '.bin');
 
@@ -320,6 +394,26 @@ export function createHostSetupService(
       envSource.CLOUD_RUN_TIMEOUT_SECONDS?.trim() ||
       envSource.NGINX_PORT?.trim(),
   );
+
+  function buildGuide(serverOrigin: string) {
+    return buildPluginInstallGuide({
+      serverOrigin,
+      repoRoot,
+      baseDataDir,
+      workspaceDir: options.workspaceDir,
+      nodeExecPath:
+        options.nodeExecPath ??
+        envSource.FIELDNOTES_ELECTRON_EXEC_PATH?.trim() ??
+        process.execPath,
+      electronExecPath:
+        options.electronExecPath ??
+        envSource.FIELDNOTES_ELECTRON_EXEC_PATH?.trim(),
+      ppStructureUrl: envSource.FIELDNOTES_PP_STRUCTURE_URL?.trim() || null,
+      includeTokenPlaceholder: Boolean(envSource.FIELDNOTES_MCP_TOKEN?.trim()),
+      env: envSource,
+      homeDir,
+    });
+  }
 
   function buildChildEnv(): NodeJS.ProcessEnv {
     const rawBasePath =
@@ -426,8 +520,14 @@ export function createHostSetupService(
       spec.skillInstallPath,
       homeDir,
       repoRoot,
+      options.workspaceDir,
     );
-    const configDest = resolveConfinedPath(spec.configPath, homeDir, repoRoot);
+    const configDest = resolveConfinedPath(
+      spec.configPath,
+      homeDir,
+      repoRoot,
+      options.workspaceDir,
+    );
     const hasSkill = await fileExistsNonEmpty(skillDest);
     const hasMcp = await fileContains(configDest, 'fieldnotes');
     return hasSkill && hasMcp;
@@ -436,14 +536,8 @@ export function createHostSetupService(
   async function deployPluginFiles(
     hostId: SupportedPluginHostId,
     serverOrigin: string,
-  ): Promise<HostPluginConfigSpec> {
-    const guide = buildPluginInstallGuide({
-      serverOrigin,
-      repoRoot,
-      nodeExecPath: process.execPath,
-      ppStructureUrl: envSource.FIELDNOTES_PP_STRUCTURE_URL?.trim() || null,
-      includeTokenPlaceholder: Boolean(envSource.FIELDNOTES_MCP_TOKEN?.trim()),
-    });
+  ): Promise<{ spec: HostPluginConfigSpec; configDest: string }> {
+    const guide = buildGuide(serverOrigin);
 
     const spec = guide.hosts.find((h) => h.id === hostId);
     if (!spec) {
@@ -455,27 +549,246 @@ export function createHostSetupService(
       skillContent = await fs.readFile(guide.skillSourcePath, 'utf8');
     } catch {
       skillContent = await fs.readFile(
-        path.join(repoRoot, 'plugins', 'fieldnotes-skill', 'SKILL.md'),
+        resolvePackageAssetPathFrom(
+          { root: guide.repoRoot },
+          'plugins',
+          'fieldnotes-skill',
+          'SKILL.md',
+        ),
         'utf8',
       );
     }
     const skillDest = resolveConfinedPath(
       spec.skillInstallPath,
       homeDir,
-      repoRoot,
+      guide.repoRoot,
+      options.workspaceDir,
     );
-    await fs.mkdir(path.dirname(skillDest), { recursive: true, mode: 0o700 });
-    await fs.writeFile(skillDest, skillContent, 'utf8');
+    await writeFileAtomic(skillDest, skillContent, 0o644);
 
-    const configDest = resolveConfinedPath(spec.configPath, homeDir, repoRoot);
+    const configDest = resolveConfinedPath(
+      spec.configPath,
+      homeDir,
+      guide.repoRoot,
+      options.workspaceDir,
+    );
     if (spec.configFormat === 'toml') {
-      await upsertCodexTomlFile(configDest, spec.configSnippet);
+      await upsertValidatedCodexTomlFile(configDest, spec.configSnippet);
     } else {
-      const parsed = JSON.parse(spec.configSnippet) as Record<string, unknown>;
-      await mergeJsonConfigFile(configDest, parsed);
+      const parsed = parseJsoncObjectOrThrow(spec.configSnippet, configDest);
+      await mergeMcpJsonConfigFile(configDest, parsed);
     }
 
-    return spec;
+    return { spec, configDest };
+  }
+
+  async function verifyHostMcpHandshake(
+    configDest: string,
+    spec: HostPluginConfigSpec,
+    serverOrigin: string,
+    childEnv: NodeJS.ProcessEnv,
+  ): Promise<{ ok: boolean; error: string | null }> {
+    let launch: DeployedLaunchSpec | null;
+    try {
+      launch = await readDeployedLaunchSpec(configDest, spec);
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    if (!launch || !launch.command) {
+      return {
+        ok: false,
+        error: `Deployed MCP config (${configDest}) is missing command.`,
+      };
+    }
+
+    const probeEnv: NodeJS.ProcessEnv = {
+      ...childEnv,
+      ...launch.env,
+      DISABLE_HMR: 'true',
+      FIELDNOTES_MCP_BIND_PORT: '0',
+      FIELDNOTES_DATA_DIR: launch.env.FIELDNOTES_DATA_DIR || baseDataDir,
+      ...(launch.env.FIELDNOTES_URL ? {} : { FIELDNOTES_URL: serverOrigin }),
+    };
+
+    let child: ChildProcess;
+    try {
+      child = spawnFn(launch.command, launch.args, {
+        cwd: os.tmpdir(),
+        env: probeEnv,
+        shell: false,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    let stderrBuf = '';
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      stderrBuf = `${stderrBuf}${chunk.toString()}`.slice(-2_048);
+    });
+
+    const outcome = await new Promise<{ ok: boolean; error: string | null }>(
+      (resolve) => {
+        let settled = false;
+        let exitTimer: ReturnType<typeof setTimeout> | null = null;
+        const finish = (res: { ok: boolean; error: string | null }) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timeoutTimer);
+          if (exitTimer) clearTimeout(exitTimer);
+          resolve(res);
+        };
+
+        const timeoutTimer = setTimeout(() => {
+          try {
+            child.kill('SIGTERM');
+          } catch {
+            // ignore
+          }
+          finish({
+            ok: false,
+            error: `Timed out waiting for MCP initialize handshake after ${handshakeTimeoutMs}ms${
+              stderrBuf.trim() ? `: ${stderrBuf.trim()}` : ''
+            }`,
+          });
+        }, handshakeTimeoutMs);
+        timeoutTimer.unref?.();
+
+        const parser = createMcpFrameParser(
+          (frame) => {
+            const payload = frame.payload as {
+              id?: unknown;
+              result?: { protocolVersion?: unknown; serverInfo?: unknown };
+              error?: { message?: unknown };
+            } | null;
+            if (!payload || typeof payload !== 'object') return;
+            if (payload.id !== 1) return;
+            if (payload.error) {
+              finish({
+                ok: false,
+                error:
+                  typeof payload.error.message === 'string'
+                    ? payload.error.message
+                    : 'MCP initialize returned JSON-RPC error.',
+              });
+              return;
+            }
+            if (
+              payload.result &&
+              typeof payload.result === 'object' &&
+              (typeof payload.result.protocolVersion === 'string' ||
+                typeof payload.result.serverInfo === 'object')
+            ) {
+              finish({ ok: true, error: null });
+            } else {
+              finish({
+                ok: false,
+                error: 'Invalid MCP initialize response payload.',
+              });
+            }
+          },
+          () => {
+            // ignore partial/non-JSON frame errors; exit/timeout handles failure
+          },
+        );
+
+        child.stdout?.on('data', (chunk: Buffer | string) => {
+          parser.push(chunk);
+        });
+
+        child.once('error', (err) => {
+          finish({
+            ok: false,
+            error: err.message,
+          });
+        });
+
+        child.once('exit', (code, signal) => {
+          parser.flush();
+          if (!settled) {
+            finish({
+              ok: false,
+              error: `MCP server exited (code=${String(code)}, signal=${String(signal)}) before completing initialize handshake${
+                stderrBuf.trim() ? `: ${stderrBuf.trim()}` : ''
+              }`,
+            });
+          }
+        });
+
+        const initReq = encodeMcpFrame(
+          {
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'initialize',
+            params: {
+              protocolVersion: '2024-11-05',
+              capabilities: {},
+              clientInfo: {
+                name: 'fieldnotes-host-setup',
+                version: '1.0.0',
+              },
+            },
+          },
+          'content-length',
+        );
+
+        try {
+          child.stdin?.on('error', () => undefined);
+          child.stdin?.write(initReq, 'utf8');
+        } catch (err) {
+          finish({
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      },
+    );
+
+    // Gracefully close stdin and wait briefly for child exit so embedded locks release cleanly
+    if (child.exitCode === null && child.signalCode === null) {
+      await new Promise<void>((resolveExit) => {
+        const killFallback = setTimeout(
+          () => {
+            try {
+              child.kill('SIGTERM');
+            } catch {
+              // ignore
+            }
+            resolveExit();
+          },
+          outcome.ok ? 3_500 : 250,
+        );
+        killFallback.unref?.();
+
+        child.once('exit', () => {
+          clearTimeout(killFallback);
+          resolveExit();
+        });
+        try {
+          if (!outcome.ok) {
+            child.kill('SIGTERM');
+          }
+          child.stdin?.end();
+        } catch {
+          try {
+            child.kill('SIGTERM');
+          } catch {
+            // ignore
+          }
+          clearTimeout(killFallback);
+          resolveExit();
+        }
+      });
+    }
+
+    return outcome;
   }
 
   async function probeClaudeCodeStatus(
@@ -1036,9 +1349,9 @@ export function createHostSetupService(
         loggedIn: pluginConfigured,
         boundInRouter: false,
         ready,
-        statusLabel: ready ? '已就绪 · MCP + Skill 已部署' : '点击一键部署',
+        statusLabel: ready ? '已部署 · MCP + Skill（重启宿主生效）' : '点击一键部署',
         detailMessage: ready
-          ? `${displayName} 配置文件与 SKILL.md 已写入，${displayName} 会话可直接调用全部 11 项 FieldNotes 研究工具。`
+          ? `${displayName} 配置文件与 SKILL.md 已写入，重启/刷新 ${displayName} 后即可调用全部 11 项 FieldNotes 研究工具。`
           : `支持一键写入 ${spec.configPath} 与研究 SKILL.md，无需安装独立命令行客户端。`,
         supportsAutoCliInstall: false,
         supportsBrowserLogin: false,
@@ -1228,12 +1541,7 @@ export function createHostSetupService(
 
     async getHostsStatus(serverOrigin: string): Promise<HostsStatusResponse> {
       const ppConfigured = envSource.FIELDNOTES_PP_STRUCTURE_URL?.trim() || null;
-      const guide = buildPluginInstallGuide({
-        serverOrigin,
-        repoRoot,
-        nodeExecPath: process.execPath,
-        ppStructureUrl: ppConfigured,
-      });
+      const guide = buildGuide(serverOrigin);
 
       const [hosts, onboarding] = await Promise.all([
         Promise.all(guide.hosts.map((spec) => buildHostState(spec))),
@@ -1258,12 +1566,7 @@ export function createHostSetupService(
       hostId: SupportedPluginHostId,
       serverOrigin: string,
     ): Promise<HostAgentLiveState> {
-      const guide = buildPluginInstallGuide({
-        serverOrigin,
-        repoRoot,
-        nodeExecPath: process.execPath,
-        ppStructureUrl: envSource.FIELDNOTES_PP_STRUCTURE_URL?.trim() || null,
-      });
+      const guide = buildGuide(serverOrigin);
       const spec = guide.hosts.find((h) => h.id === hostId);
       if (!spec) {
         throw new Error(`Unsupported host "${hostId}".`);
@@ -1277,13 +1580,27 @@ export function createHostSetupService(
       opts?: { autoInstallCli?: boolean; activateInRouter?: boolean },
     ): Promise<HostSetupResponse> {
       await fs.mkdir(scratchDir, { recursive: true, mode: 0o700 }).catch(() => undefined);
-      const spec = await deployPluginFiles(hostId, serverOrigin);
+      const { spec, configDest } = await deployPluginFiles(hostId, serverOrigin);
       const childEnv = buildChildEnv();
+
+      let handshakeResult: { ok: boolean; error: string | null } | null = null;
+      if (verifyMcpHandshakeEnabled) {
+        handshakeResult = await verifyHostMcpHandshake(
+          configDest,
+          spec,
+          serverOrigin,
+          childEnv,
+        );
+      }
 
       let installFailedMessage: string | null = null;
       const npmPkg = NPM_INSTALLABLE_PACKAGES[hostId];
 
-      if (opts?.autoInstallCli && npmPkg) {
+      if (
+        (!handshakeResult || handshakeResult.ok) &&
+        opts?.autoInstallCli &&
+        npmPkg
+      ) {
         await fs
           .mkdir(localCliPrefix, { recursive: true, mode: 0o700 })
           .catch(() => undefined);
@@ -1307,50 +1624,91 @@ export function createHostSetupService(
       }
 
       const stateAfter = await buildHostState(spec);
-      if (opts?.activateInRouter === true) {
-        await autoBindInRouterIfEligible(hostId);
-      } else if (opts?.activateInRouter === false) {
-        if (stateAfter.loggedIn && options.modelRouter) {
-          const onboarding = await options.modelRouter
-            .getOnboardingStatus()
-            .catch(() => null);
-          if (!onboarding?.configured) {
-            await autoBindInRouterIfEligible(hostId);
+      if (!handshakeResult || handshakeResult.ok) {
+        if (opts?.activateInRouter === true) {
+          await autoBindInRouterIfEligible(hostId);
+        } else if (opts?.activateInRouter === false) {
+          if (stateAfter.loggedIn && options.modelRouter) {
+            const onboarding = await options.modelRouter
+              .getOnboardingStatus()
+              .catch(() => null);
+            if (!onboarding?.configured) {
+              await autoBindInRouterIfEligible(hostId);
+            }
           }
+        } else if (stateAfter.loggedIn) {
+          await autoBindInRouterIfEligible(hostId);
         }
-      } else if (stateAfter.loggedIn) {
-        await autoBindInRouterIfEligible(hostId);
       }
       const finalState = await buildHostState(spec);
+
+      if (handshakeResult && !handshakeResult.ok) {
+        const errMsg =
+          handshakeResult.error ?? 'MCP stdio initialize handshake failed';
+        const failedHost: HostAgentLiveState = {
+          ...finalState,
+          ready: false,
+          statusLabel: 'MCP 自检失败',
+          detailMessage: `配置已写入 ${spec.configPath}，但本地 MCP stdio initialize 握手自检失败：${errMsg}`,
+          handshakeVerified: false,
+          restartRequired: true,
+          handshakeError: errMsg,
+        };
+        return {
+          ok: false,
+          fallbackRequired: true,
+          handshakeVerified: false,
+          restartRequired: true,
+          handshakeError: errMsg,
+          message: `${finalState.shortName} 配置已写入，但本地 MCP stdio initialize 握手自检失败（${errMsg}）。`,
+          host: failedHost,
+        };
+      }
+
+      const verifiedHost: HostAgentLiveState = {
+        ...finalState,
+        ...(verifyMcpHandshakeEnabled ? { handshakeVerified: true } : {}),
+        restartRequired: true,
+        handshakeError: null,
+      };
 
       if (installFailedMessage) {
         return {
           ok: false,
           fallbackRequired: true,
+          ...(verifyMcpHandshakeEnabled ? { handshakeVerified: true } : {}),
+          restartRequired: true,
+          handshakeError: null,
           message: installFailedMessage,
-          host: finalState,
+          host: verifiedHost,
         };
       }
 
-      if (opts?.autoInstallCli && !finalState.cliInstalled) {
+      if (opts?.autoInstallCli && !verifiedHost.cliInstalled) {
         return {
           ok: false,
           fallbackRequired: true,
+          ...(verifyMcpHandshakeEnabled ? { handshakeVerified: true } : {}),
+          restartRequired: true,
+          handshakeError: null,
           message:
             '插件与技能已自动配置好，但未检测到本机客户端；请在终端执行下方命令完成安装。',
-          host: finalState,
+          host: verifiedHost,
         };
       }
 
       return {
         ok: true,
         fallbackRequired: false,
-        message: finalState.ready
-          ? finalState.boundInRouter
-            ? `${finalState.shortName} 已完成一键部署并设为当前引擎。`
-            : `${finalState.shortName} 已完成一键部署并连接账号。`
-          : `${finalState.shortName} 插件已自动部署完成，接下来在页面内登录账号即可使用。`,
-        host: finalState,
+        ...(verifyMcpHandshakeEnabled ? { handshakeVerified: true } : {}),
+        restartRequired: true,
+        handshakeError: null,
+        message: verifiedHost.ready
+          ? verifiedHost.boundInRouter
+            ? `${verifiedHost.shortName} 配置已写入且本地 MCP 握手自检通过，已设为当前引擎（重启/刷新宿主客户端后生效 · Configured & MCP handshake verified, restart host to load）。`
+            : `${verifiedHost.shortName} 配置已写入且本地 MCP 握手自检通过（重启/刷新宿主客户端后生效 · Configured & MCP handshake verified, restart host to load）。`
+          : `${verifiedHost.shortName} 插件已写入且本地 MCP 握手自检通过（重启/刷新宿主客户端并在页面登录账号后生效 · Configured & MCP handshake verified, restart host to load）。`,
+        host: verifiedHost,
       };
     },
 
@@ -1360,7 +1718,7 @@ export function createHostSetupService(
       req: HostLoginRequest,
     ): Promise<HostLoginResponse> {
       await fs.mkdir(scratchDir, { recursive: true, mode: 0o700 }).catch(() => undefined);
-      const spec = await deployPluginFiles(hostId, serverOrigin);
+      const { spec } = await deployPluginFiles(hostId, serverOrigin);
       const childEnv = buildChildEnv();
 
       if (hostId === 'cindy' || hostId === 'cursor') {
@@ -1368,7 +1726,7 @@ export function createHostSetupService(
         return {
           ok: true,
           fallbackRequired: false,
-          message: `${state.shortName} MCP 与研究技能包已自动配置完成，可直接开始使用。`,
+          message: `${state.shortName} MCP 与研究技能包已自动配置完成（重启/刷新宿主客户端后生效）。`,
           host: state,
         };
       }

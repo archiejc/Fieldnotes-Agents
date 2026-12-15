@@ -27,7 +27,18 @@ if (!gotLock) {
   });
 }
 
-function attachWindowNavigationGuards(win) {
+const guardedWebContents = new WeakSet();
+
+function getPreloadPath() {
+  return path.join(__dirname, 'preload.cjs');
+}
+
+function attachWebContentsNavigationGuards(contents) {
+  if (!contents || guardedWebContents.has(contents)) {
+    return;
+  }
+  guardedWebContents.add(contents);
+
   const getAllowedOrigin = () =>
     backendController ? backendController.getOrigin() : '';
 
@@ -42,18 +53,23 @@ function attachWindowNavigationGuards(win) {
     }
   };
 
-  win.webContents.on('will-navigate', (event, url) => {
+  contents.on('will-navigate', (event, url) => {
     handleNavigationDecision(url, () => event.preventDefault());
   });
 
-  win.webContents.on('will-redirect', (event, url) => {
+  contents.on('will-redirect', (event, url) => {
     handleNavigationDecision(url, () => event.preventDefault());
   });
 
-  win.webContents.setWindowOpenHandler(({ url }) => {
+  contents.setWindowOpenHandler(({ url }) => {
     const decision = evaluateDesktopNavigation(url, getAllowedOrigin());
     if (decision.action === 'allow') {
-      return { action: 'allow' };
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          webPreferences: buildSecureWebPreferences(getPreloadPath()),
+        },
+      };
     }
     if (decision.action === 'open_external' && decision.normalizedUrl) {
       void shell.openExternal(decision.normalizedUrl).catch(() => undefined);
@@ -61,13 +77,13 @@ function attachWindowNavigationGuards(win) {
     return { action: 'deny' };
   });
 
-  win.webContents.on('will-attach-webview', (event) => {
+  contents.on('will-attach-webview', (event) => {
     event.preventDefault();
   });
 }
 
 function createMainWindow(startUrl) {
-  const preloadPath = path.join(__dirname, 'preload.cjs');
+  const preloadPath = getPreloadPath();
   const win = new BrowserWindow({
     width: 1360,
     height: 880,
@@ -79,7 +95,7 @@ function createMainWindow(startUrl) {
     webPreferences: buildSecureWebPreferences(preloadPath),
   });
 
-  attachWindowNavigationGuards(win);
+  attachWebContentsNavigationGuards(win.webContents);
   win.on('closed', () => {
     if (mainWindow === win) {
       mainWindow = null;
@@ -109,6 +125,10 @@ function resolveDesktopRuntimeModulePath() {
 async function bootDesktopApp() {
   process.env.FIELDNOTES_APP_ROOT =
     process.env.FIELDNOTES_APP_ROOT || app.getAppPath();
+  process.env.FIELDNOTES_ELECTRON_EXEC_PATH = process.execPath;
+  if (app.isPackaged) {
+    process.env.FIELDNOTES_DESKTOP_PACKAGED = '1';
+  }
   process.env.NODE_ENV = process.env.NODE_ENV || 'production';
 
   const runtimeModulePath = resolveDesktopRuntimeModulePath();
@@ -126,6 +146,10 @@ async function bootDesktopApp() {
 }
 
 if (gotLock) {
+  app.on('web-contents-created', (_event, contents) => {
+    attachWebContentsNavigationGuards(contents);
+  });
+
   app.whenReady().then(async () => {
     try {
       await bootDesktopApp();

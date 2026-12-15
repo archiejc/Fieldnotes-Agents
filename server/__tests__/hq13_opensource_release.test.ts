@@ -454,6 +454,7 @@ describe('hq#13 Open-Source Desktop + Zero-tsx MCP + Cross-Platform Release Veri
     );
 
     const dangerousUrls = [
+      'blob:http://127.0.0.1:43120/test-uuid',
       'file:///etc/passwd',
       'javascript:alert(1)',
       'data:text/html,<script>alert(1)</script>',
@@ -465,8 +466,8 @@ describe('hq#13 Open-Source Desktop + Zero-tsx MCP + Cross-Platform Release Veri
     for (const badUrl of dangerousUrls) {
       assert.equal(
         evaluateDesktopNavigation(badUrl, allowedOrigin).action,
-        'block',
-        `Expected dangerous URL to be blocked: ${badUrl}`,
+        'deny',
+        `Expected dangerous URL to be denied: ${badUrl}`,
       );
     }
   });

@@ -3,6 +3,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { createApp, type AppInstance } from '../app';
+import { inspectPgdataLock, isPgliteVirtualUri } from '../db/client';
 import {
   computeDataDirHash,
   discoverActiveInstance,
@@ -12,7 +13,33 @@ import {
   type DiscoveredFieldnotesInstance,
 } from '../instanceRegistry';
 import { resolveDefaultRuntimeDataDir } from '../listenOptions';
+import {
+  derivePackagedElectronExecPath,
+  ensurePackagedMcpLaunchers,
+} from '../mcp/hostConfigs';
 import { resolvePackageRoot } from '../runtimePaths';
+
+export class DesktopDataDirHeadlessBusyError extends Error {
+  readonly code = 'EDATADIR_HEADLESS_BUSY';
+  readonly baseDataDir: string;
+  readonly holderPid: number | null;
+  readonly holderOrigin: string | null;
+
+  constructor(
+    message: string,
+    opts: {
+      baseDataDir: string;
+      holderPid: number | null;
+      holderOrigin: string | null;
+    },
+  ) {
+    super(message);
+    this.name = 'DesktopDataDirHeadlessBusyError';
+    this.baseDataDir = opts.baseDataDir;
+    this.holderPid = opts.holderPid;
+    this.holderOrigin = opts.holderOrigin;
+  }
+}
 
 export interface DesktopBackendControllerOptions {
   baseDataDir?: string;
@@ -20,10 +47,14 @@ export interface DesktopBackendControllerOptions {
   pollIntervalMs?: number;
   discoveryTimeoutMs?: number;
   failoverThreshold?: number;
+  headlessTakeoverWaitMs?: number;
+  headlessTakeoverPollMs?: number;
   onOriginChanged?: (newOrigin: string) => void;
+  onBackendBusy?: (error: DesktopDataDirHeadlessBusyError) => void;
   env?: Record<string, string | undefined>;
   createAppFn?: typeof createApp;
   discoverFn?: typeof discoverActiveInstance;
+  inspectPgdataLockFn?: typeof inspectPgdataLock;
   fetchFn?: typeof fetch;
 }
 
@@ -32,9 +63,21 @@ export interface DesktopBackendController {
   getMode(): 'embedded' | 'reused';
   getOrigin(): string;
   getInstanceId(): string;
+  isWaitingForHeadlessRelease(): boolean;
   /** Runs one health check tick immediately (exposed for deterministic failover tests). */
   checkExternalHealthNow(): Promise<void>;
   stop(): Promise<void>;
+}
+
+function resolveEffectivePgDataDir(
+  baseDataDir: string,
+  envSource: Record<string, string | undefined>,
+): string {
+  const raw = envSource.FIELDNOTES_PGDATA_DIR?.trim() || '';
+  if (!raw) return path.join(baseDataDir, 'pgdata');
+  if (isPgliteVirtualUri(raw)) return raw;
+  if (path.isAbsolute(raw)) return raw;
+  return path.resolve(baseDataDir, raw);
 }
 
 async function listenLoopback(
@@ -55,7 +98,7 @@ async function listenLoopback(
     };
     httpServer.once('error', onInitialError);
     httpServer.listen(preferredPort, '127.0.0.1', () => {
-      httpServer.off('error', onInitialError);
+      httpServer.off('error', reject);
       resolve();
     });
   });
@@ -76,14 +119,49 @@ export async function createDesktopBackendController(
     options.baseDataDir?.trim() ||
       resolveDefaultRuntimeDataDir(packageRoot, envSource),
   );
+  const pgDataDir = resolveEffectivePgDataDir(baseDataDir, envSource);
   const preferredPort = options.preferredPort ?? 3000;
   const pollIntervalMs = options.pollIntervalMs ?? 2_500;
   const discoveryTimeoutMs = options.discoveryTimeoutMs ?? 1_500;
   const failoverThreshold = Math.max(1, options.failoverThreshold ?? 2);
+  const headlessTakeoverWaitMs = Math.max(
+    0,
+    options.headlessTakeoverWaitMs ?? 2_000,
+  );
+  const headlessTakeoverPollMs = Math.max(
+    10,
+    options.headlessTakeoverPollMs ?? 100,
+  );
   const createAppImpl = options.createAppFn ?? createApp;
   const discoverImpl = options.discoverFn ?? discoverActiveInstance;
+  const inspectLockImpl = options.inspectPgdataLockFn ?? inspectPgdataLock;
   const fetchImpl = options.fetchFn ?? fetch;
   const dataDirHash = computeDataDirHash(baseDataDir);
+
+  if (
+    envSource.FIELDNOTES_DESKTOP_PACKAGED?.trim() === '1' ||
+    /\.asar(?:\.unpacked)?(?:[/\\]|$)/i.test(packageRoot)
+  ) {
+    const electronExec =
+      envSource.FIELDNOTES_ELECTRON_EXEC_PATH?.trim() ||
+      derivePackagedElectronExecPath(packageRoot, process.platform, true) ||
+      process.execPath;
+    const unpackedRoot = packageRoot.replace(
+      /([^/\\]+\.asar)([/\\]|$)/i,
+      '$1.unpacked$2',
+    );
+    try {
+      ensurePackagedMcpLaunchers({
+        baseDataDir,
+        electronExecPath: electronExec,
+        mcpCliPath: path.join(unpackedRoot, 'dist-cli', 'fieldnotes-mcp.mjs'),
+        appRoot: packageRoot,
+        ppStructureUrl: envSource.FIELDNOTES_PP_STRUCTURE_URL?.trim() || null,
+      });
+    } catch {
+      // Non-fatal in synthetic environments without writable launcher dirs
+    }
+  }
 
   let mode: 'embedded' | 'reused' = 'embedded';
   let currentOrigin = '';
@@ -95,6 +173,7 @@ export async function createDesktopBackendController(
     port: number;
   } | null = null;
   let reusedTarget: DiscoveredFieldnotesInstance | null = null;
+  let waitingForHeadlessRelease = false;
   let healthTimer: NodeJS.Timeout | null = null;
   let monitorInFlight = false;
   let consecutiveFailures = 0;
@@ -152,6 +231,7 @@ export async function createDesktopBackendController(
 
     embeddedHandle = { httpServer, appInstance, instanceId, port };
     reusedTarget = null;
+    waitingForHeadlessRelease = false;
     mode = 'embedded';
     currentOrigin = origin;
     currentInstanceId = instanceId;
@@ -197,44 +277,134 @@ export async function createDesktopBackendController(
     }
   };
 
-  const handleExternalDisconnect = async () => {
-    if (stopped || mode !== 'reused') return;
-    let nextOrigin: string | null = null;
+  const startHealthMonitor = () => {
+    stopHealthMonitor();
+    if (pollIntervalMs <= 0) return;
+    healthTimer = setInterval(() => {
+      void checkExternalHealthNow();
+    }, pollIntervalMs);
+    healthTimer.unref?.();
+  };
 
-    await withStartupLock(baseDataDir, async () => {
-      if (stopped) return;
-      const rediscovered = await discoverImpl(baseDataDir, {
+  const resolveOrBootWithHeadlessGuard = async (
+    phase: 'cold_start' | 'reconnect',
+  ): Promise<{
+    outcome: 'reused' | 'embedded' | 'busy_waiting' | 'stopped';
+    originChanged: string | null;
+    busyError?: DesktopDataDirHeadlessBusyError;
+  }> => {
+    const deadline = Date.now() + headlessTakeoverWaitMs;
+
+    while (true) {
+      if (stopped) {
+        return { outcome: 'stopped', originChanged: null };
+      }
+
+      const discovered = await discoverImpl(baseDataDir, {
         timeoutMs: discoveryTimeoutMs,
         fetchFn: fetchImpl,
       });
-      if (rediscovered && rediscovered.record.frontendEnabled) {
-        reusedTarget = rediscovered;
+      if (discovered && discovered.record.frontendEnabled !== false) {
+        const prevOrigin = currentOrigin;
+        reusedTarget = discovered;
+        waitingForHeadlessRelease = false;
         mode = 'reused';
-        currentInstanceId = rediscovered.record.instanceId;
+        currentOrigin = discovered.origin;
+        currentInstanceId = discovered.record.instanceId;
         consecutiveFailures = 0;
-        if (rediscovered.origin !== currentOrigin) {
-          currentOrigin = rediscovered.origin;
-          nextOrigin = currentOrigin;
-        }
-        return;
+        startHealthMonitor();
+        return {
+          outcome: 'reused',
+          originChanged:
+            phase === 'reconnect' && discovered.origin !== prevOrigin
+              ? discovered.origin
+              : null,
+        };
       }
 
-      stopHealthMonitor();
-      await bootEmbeddedLocked();
-      nextOrigin = currentOrigin;
+      const pgLock = isPgliteVirtualUri(pgDataDir)
+        ? { locked: false, holderPid: null, lockId: null }
+        : inspectLockImpl(pgDataDir);
+      const headlessActive =
+        Boolean(discovered && discovered.record.frontendEnabled === false) ||
+        pgLock.locked;
+
+      if (!headlessActive) {
+        stopHealthMonitor();
+        await bootEmbeddedLocked();
+        return {
+          outcome: 'embedded',
+          originChanged: phase === 'reconnect' ? currentOrigin : null,
+        };
+      }
+
+      if (Date.now() >= deadline) {
+        const holderPid = discovered?.record.pid ?? pgLock.holderPid ?? null;
+        const holderOrigin = discovered?.origin ?? null;
+        const busyError = new DesktopDataDirHeadlessBusyError(
+          `Another FieldNotes headless process (PID ${holderPid ?? 'unknown'}) is currently holding "${baseDataDir}". Refusing to double-open PGlite.`,
+          {
+            baseDataDir,
+            holderPid,
+            holderOrigin,
+          },
+        );
+        if (phase === 'cold_start') {
+          throw busyError;
+        }
+        reusedTarget = null;
+        waitingForHeadlessRelease = true;
+        mode = 'reused';
+        startHealthMonitor();
+        return {
+          outcome: 'busy_waiting',
+          originChanged: null,
+          busyError,
+        };
+      }
+
+      const remaining = deadline - Date.now();
+      await new Promise((r) =>
+        setTimeout(r, Math.min(headlessTakeoverPollMs, Math.max(1, remaining))),
+      );
+    }
+  };
+
+  const handleExternalDisconnect = async () => {
+    if (stopped || mode !== 'reused') return;
+    let originChanged: string | null = null;
+    let busyError: DesktopDataDirHeadlessBusyError | undefined;
+
+    await withStartupLock(baseDataDir, async () => {
+      const res = await resolveOrBootWithHeadlessGuard('reconnect');
+      originChanged = res.originChanged;
+      busyError = res.busyError;
     });
 
-    if (nextOrigin && !stopped) {
-      options.onOriginChanged?.(nextOrigin);
+    if (busyError && !stopped) {
+      options.onBackendBusy?.(busyError);
+    }
+    if (originChanged && !stopped) {
+      options.onOriginChanged?.(originChanged);
     }
   };
 
   const checkExternalHealthNow = async (): Promise<void> => {
-    if (stopped || mode !== 'reused' || !reusedTarget || monitorInFlight) {
+    if (
+      stopped ||
+      mode !== 'reused' ||
+      (!reusedTarget && !waitingForHeadlessRelease) ||
+      monitorInFlight
+    ) {
       return;
     }
     monitorInFlight = true;
     try {
+      if (waitingForHeadlessRelease) {
+        await handleExternalDisconnect();
+        return;
+      }
+      if (!reusedTarget) return;
       const healthy = await probeReusedTarget(reusedTarget);
       if (healthy) {
         consecutiveFailures = 0;
@@ -249,35 +419,8 @@ export async function createDesktopBackendController(
     }
   };
 
-  const startHealthMonitor = () => {
-    stopHealthMonitor();
-    if (pollIntervalMs <= 0) return;
-    healthTimer = setInterval(() => {
-      void checkExternalHealthNow();
-    }, pollIntervalMs);
-    healthTimer.unref?.();
-  };
-
   await withStartupLock(baseDataDir, async () => {
-    const discovered = await discoverImpl(baseDataDir, {
-      timeoutMs: discoveryTimeoutMs,
-      fetchFn: fetchImpl,
-    });
-    if (discovered) {
-      if (!discovered.record.frontendEnabled) {
-        throw new Error(
-          `Another FieldNotes server (PID ${discovered.record.pid}) is using ${baseDataDir} with frontend disabled.`,
-        );
-      }
-      reusedTarget = discovered;
-      mode = 'reused';
-      currentOrigin = discovered.origin;
-      currentInstanceId = discovered.record.instanceId;
-      startHealthMonitor();
-      return;
-    }
-
-    await bootEmbeddedLocked();
+    await resolveOrBootWithHeadlessGuard('cold_start');
   });
 
   return {
@@ -285,10 +428,12 @@ export async function createDesktopBackendController(
     getMode: () => mode,
     getOrigin: () => currentOrigin,
     getInstanceId: () => currentInstanceId,
+    isWaitingForHeadlessRelease: () => waitingForHeadlessRelease,
     checkExternalHealthNow,
     async stop() {
       if (stopped) return;
       stopped = true;
+      waitingForHeadlessRelease = false;
       stopHealthMonitor();
       reusedTarget = null;
       await stopEmbedded();

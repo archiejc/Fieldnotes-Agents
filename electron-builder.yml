@@ -1,6 +1,7 @@
 appId: app.fieldnotes.desktop
 productName: FieldNotes
 copyright: Copyright © 2026 FieldNotes Contributors
+artifactName: "${productName}-${version}-${os}-${arch}.${ext}"
 asar: true
 npmRebuild: false
 
@@ -41,6 +42,8 @@ files:
 
 asarUnpack:
   - node_modules/@electric-sql/**
+  - node_modules/pdfjs-dist/**
+  - node_modules/@napi-rs/**
   - dist/**
   - dist-cli/**
   - .agents/**
@@ -48,13 +51,15 @@ asarUnpack:
   - skills/**
   - plugins/**
   - .claude/**
+  - package.json
 
 mac:
   category: public.app-category.productivity
   target:
     - target: dmg
       arch:
-        - universal
+        - arm64
+        - x64
 
 win:
   target:

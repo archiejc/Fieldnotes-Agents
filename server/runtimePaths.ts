@@ -84,18 +84,21 @@ export function resolvePackageRoot(
 ): string {
   const envRoot = env.FIELDNOTES_APP_ROOT?.trim();
   if (envRoot) {
-    const candidate = path.resolve(envRoot);
-    try {
-      if (
-        fs.existsSync(candidate) &&
-        (safeIsFieldnotesPackageJson(path.join(candidate, 'package.json')) ||
-          fs.existsSync(path.join(candidate, 'dist-cli')) ||
-          fs.existsSync(path.join(candidate, 'server')))
-      ) {
-        return candidate;
+    const rawCandidate = path.resolve(envRoot);
+    for (const candidate of [rawCandidate, preferUnpackedPath(rawCandidate)]) {
+      try {
+        if (
+          fs.existsSync(candidate) &&
+          (safeIsFieldnotesPackageJson(path.join(candidate, 'package.json')) ||
+            fs.existsSync(path.join(candidate, 'dist-cli')) ||
+            fs.existsSync(path.join(candidate, 'server')) ||
+            fs.existsSync(path.join(candidate, '.agents')))
+        ) {
+          return candidate;
+        }
+      } catch {
+        // Fall through to next candidate / metaUrl discovery
       }
-    } catch {
-      // Fall through to metaUrl discovery
     }
   }
 

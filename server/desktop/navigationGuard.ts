@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import { resolvePackageAssetPath } from '../runtimePaths';
 
 export interface DesktopNavigationDecision {
-  action: 'allow' | 'open_external' | 'block';
+  action: 'allow' | 'open_external' | 'deny';
   normalizedUrl: string | null;
   reason?: string;
 }

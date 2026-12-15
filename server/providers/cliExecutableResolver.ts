@@ -9,6 +9,7 @@ export interface CliResolverFsOps {
   accessSync(targetPath: string, mode?: number): void;
   readdirSync(targetPath: string): string[];
   readFileSync(targetPath: string, encoding: BufferEncoding): string;
+  realpathSync?(targetPath: string): string;
 }
 
 export interface CliResolutionContext {
@@ -50,6 +51,7 @@ const DEFAULT_FS_OPS: CliResolverFsOps = {
   accessSync: (p, mode) => fsSync.accessSync(p, mode),
   readdirSync: (p) => fsSync.readdirSync(p),
   readFileSync: (p, enc) => fsSync.readFileSync(p, enc),
+  realpathSync: (p) => fsSync.realpathSync(p),
 };
 
 // Reject Windows cmd.exe / batch metacharacters & control chars unconditionally
@@ -490,50 +492,253 @@ export function resolveCliBinaryPath(
   return null;
 }
 
-const NODE_CMD_SHIM_LINE_RE =
-  /(?:^|[\s&|@])(?:"?%_prog%"?|"?%~?dp0%?[\\/]?node(?:\.exe)?"?|"?node(?:\.exe)?"?)(?:\s+"?--[A-Za-z0-9._=-]+"?)*\s+["']?((?:%~dp0|%dp0%)[\\/]?[^"'\r\n]+?\.(?:mjs|cjs|js))["']?(?:\s+%\*(?:\s|$)|\s*$)/i;
+const NODE_JS_ENTRY_EXT_RE = /\.(?:mjs|cjs|js)$/i;
+const BATCH_STATIC_SET_RE =
+  /^@?SET\s+(?:"([A-Za-z_][A-Za-z0-9_]*)=([^"]*)"|([A-Za-z_][A-Za-z0-9_]*)=([^\r\n&|><^!]+))$/i;
 
-function isPathInsideOrSiblingNodeModules(
-  resolvedEntry: string,
+function isTargetPathInsideControlledNodeModules(
+  candidateEntry: string,
   shimDir: string,
+  usePosix: boolean,
 ): boolean {
-  const usePosix = shimDir.startsWith('/');
   const p = usePosix ? path.posix : path.win32;
   const sep = usePosix ? '/' : '\\';
-  const normEntry = p.normalize(resolvedEntry).toLowerCase();
-  const normShimDir = p.normalize(shimDir).toLowerCase();
-  const shimPrefix = normShimDir.endsWith(sep) ? normShimDir : `${normShimDir}${sep}`;
-  if (normEntry.startsWith(shimPrefix)) {
+  const cmpNorm = (val: string) =>
+    usePosix ? p.normalize(val) : p.normalize(val).toLowerCase();
+
+  const normEntry = cmpNorm(candidateEntry);
+  const normShimDir = cmpNorm(shimDir);
+  if (!NODE_JS_ENTRY_EXT_RE.test(normEntry)) {
+    return false;
+  }
+
+  const shimBase = p.basename(normShimDir);
+  const shimParentDir = p.dirname(normShimDir);
+  const shimParentBase = p.basename(shimParentDir);
+
+  if (shimBase === '.bin' && shimParentBase === 'node_modules') {
+    const nmPrefix = shimParentDir.endsWith(sep)
+      ? shimParentDir
+      : `${shimParentDir}${sep}`;
+    if (!normEntry.startsWith(nmPrefix)) {
+      return false;
+    }
+    const relFromNm = normEntry.slice(nmPrefix.length);
+    const parts = relFromNm.split(sep).filter(Boolean);
+    if (parts.length < 2) return false;
+    const first = parts[0]!;
+    if (first === '.bin' || first === '..' || first === '.') {
+      return false;
+    }
+    if (first === '.pnpm') {
+      const innerNmIdx = parts.indexOf('node_modules', 1);
+      if (innerNmIdx === -1) return false;
+      const after = parts.slice(innerNmIdx + 1);
+      if (after[0]?.startsWith('@')) {
+        return after.length >= 3;
+      }
+      return after.length >= 2;
+    }
+    if (first.startsWith('@')) {
+      return parts.length >= 3;
+    }
+    return parts.length >= 2;
+  }
+
+  const shimPrefix = normShimDir.endsWith(sep)
+    ? normShimDir
+    : `${normShimDir}${sep}`;
+  if (!normEntry.startsWith(shimPrefix)) {
+    return false;
+  }
+
+  const relFromShimDir = normEntry.slice(shimPrefix.length);
+  const segments = relFromShimDir.split(sep).filter(Boolean);
+  const lastNmIdx = segments.lastIndexOf('node_modules');
+  if (lastNmIdx === -1) {
+    return false;
+  }
+  const afterNm = segments.slice(lastNmIdx + 1);
+  if (afterNm.length === 0) return false;
+  if (afterNm[0] === '.pnpm') {
+    return afterNm.length >= 3;
+  }
+  if (afterNm[0]!.startsWith('@')) {
+    return afterNm.length >= 3;
+  }
+  return afterNm.length >= 2;
+}
+
+function isAllowedWinCmdScriptBoundary(
+  candidateEntry: string,
+  shimDir: string,
+  fsOps: CliResolverFsOps,
+): boolean {
+  const usePosix = shimDir.startsWith('/');
+  if (!isTargetPathInsideControlledNodeModules(candidateEntry, shimDir, usePosix)) {
+    return false;
+  }
+
+  if (fsOps.realpathSync) {
+    try {
+      const realEntry = fsOps.realpathSync(candidateEntry);
+      const realShimDir = fsOps.realpathSync(shimDir);
+      const realUsePosix = realShimDir.startsWith('/');
+      if (!isTargetPathInsideControlledNodeModules(realEntry, realShimDir, realUsePosix)) {
+        return false;
+      }
+    } catch {
+      // Fall back to normalized path check if paths do not yet exist in mock/real FS
+    }
+  }
+
+  return true;
+}
+
+function expandStaticWinCmdVariables(
+  rawExpr: string,
+  vars: ReadonlyMap<string, string>,
+): string | null {
+  let current = rawExpr.trim();
+  if (!current || current.includes('%%') || current.includes('!')) {
+    return null;
+  }
+
+  for (let pass = 0; pass < 4; pass += 1) {
+    let changed = false;
+    let unknownFound = false;
+    current = current.replace(
+      /%([A-Za-z_][A-Za-z0-9_]*)%/g,
+      (full, varName: string) => {
+        const key = varName.toUpperCase();
+        if (key === 'DP0') {
+          return full;
+        }
+        const resolved = vars.get(key);
+        if (resolved === undefined) {
+          unknownFound = true;
+          return full;
+        }
+        changed = true;
+        return resolved;
+      },
+    );
+    if (unknownFound) {
+      return null;
+    }
+    if (!changed) {
+      break;
+    }
+  }
+
+  if (current.includes('%%') || current.includes('!')) {
+    return null;
+  }
+  const withoutDp0 = current.replace(/%~dp0|%dp0%/gi, '');
+  if (withoutDp0.includes('%')) {
+    return null;
+  }
+  return current;
+}
+
+function tokenizeBatchSegment(segment: string): string[] {
+  const tokens: string[] = [];
+  let current = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i]!;
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (!inQuotes && /\s/.test(ch)) {
+      if (current) {
+        tokens.push(current);
+        current = '';
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (inQuotes) {
+    return [];
+  }
+  if (current) {
+    tokens.push(current);
+  }
+  return tokens;
+}
+
+function isRecognizedNodeCmdExecToken(
+  rawToken: string,
+  vars: ReadonlyMap<string, string>,
+): boolean {
+  const clean = rawToken.replace(/^@+/, '').trim();
+  if (!clean) return false;
+  if (/^%(?:_prog|node_exe)%$/i.test(clean)) {
     return true;
   }
-  const parentDir = p.dirname(normShimDir);
-  const parentPrefix = parentDir.endsWith(sep) ? parentDir : `${parentDir}${sep}`;
-  return (
-    normEntry.startsWith(parentPrefix) &&
-    normEntry.includes(`${sep}node_modules${sep}`)
+  const expanded = expandStaticWinCmdVariables(clean, vars);
+  if (!expanded) return false;
+  return /^(?:(?:%~dp0|%dp0%)[\\/]?node(?:\.exe)?|node(?:\.exe)?)$/i.test(
+    expanded,
   );
 }
 
-function extractNodeEntryFromWinCmdShim(
-  shimContent: string,
-  shimPath: string,
-  fsOps: CliResolverFsOps,
+function extractScriptFromBatchLine(
+  trimmedLine: string,
+  shimDir: string,
+  usePosix: boolean,
+  vars: ReadonlyMap<string, string>,
 ): string | null {
-  const usePosix = shimPath.startsWith('/');
-  const shimDir = usePosix ? path.posix.dirname(shimPath) : path.win32.dirname(shimPath);
-  const lines = shimContent.split(/\r?\n/);
+  if (/^(?:@?REM\b|::|@?ECHO\b|GOTO\b|EXIT\b|:|FOR\b|@?FOR\b|CALL\b|@?CALL\b)/i.test(trimmedLine)) {
+    return null;
+  }
 
-  for (const rawLine of lines) {
-    const trimmed = rawLine.trim();
-    if (!trimmed) continue;
-    if (/^(?:@?REM\b|::)/i.test(trimmed)) continue;
+  const segments = trimmedLine
+    .split(/(?:\|\||&&|[&|()])/)
+    .map((s) => s.trim())
+    .filter(Boolean);
 
-    const match = NODE_CMD_SHIM_LINE_RE.exec(trimmed);
-    if (!match?.[1]) continue;
+  for (const segment of segments) {
+    if (/^(?:IF\b|NOT\b|EXIST\b|ELSE\b|SET\b|SETLOCAL\b|ENDLOCAL\b|TITLE\b|GOTO\b|EXIT\b|CALL\b|FOR\b)/i.test(segment)) {
+      continue;
+    }
+    const tokens = tokenizeBatchSegment(segment);
+    if (tokens.length < 2) continue;
 
-    const rawRef = match[1].trim();
-    const relPart = rawRef.replace(/^(?:%~dp0|%dp0%)[\\/]?/i, '');
-    if (!relPart || BATCH_METACHAR_RE.test(relPart)) {
+    if (!isRecognizedNodeCmdExecToken(tokens[0]!, vars)) {
+      continue;
+    }
+
+    let idx = 1;
+    while (idx < tokens.length && /^--[A-Za-z0-9._=-]+$/.test(tokens[idx]!)) {
+      idx += 1;
+    }
+    if (idx >= tokens.length) continue;
+
+    const rawScriptToken = tokens[idx]!;
+    const restTokens = tokens.slice(idx + 1);
+    if (
+      restTokens.length > 0 &&
+      !(restTokens.length === 1 && restTokens[0] === '%*')
+    ) {
+      continue;
+    }
+
+    const expandedScript = expandStaticWinCmdVariables(rawScriptToken, vars);
+    if (!expandedScript) continue;
+    if (!/^(?:%~dp0|%dp0%)[\\/]/i.test(expandedScript)) {
+      continue;
+    }
+
+    const relPart = expandedScript.replace(/^(?:%~dp0|%dp0%)[\\/]?/i, '');
+    if (
+      !relPart ||
+      BATCH_METACHAR_RE.test(relPart) ||
+      !NODE_JS_ENTRY_EXT_RE.test(relPart)
+    ) {
       continue;
     }
 
@@ -543,7 +748,66 @@ function extractNodeEntryFromWinCmdShim(
     if (BATCH_METACHAR_RE.test(candidateEntry)) {
       continue;
     }
-    if (!isPathInsideOrSiblingNodeModules(candidateEntry, shimDir)) {
+    return candidateEntry;
+  }
+
+  return null;
+}
+
+function extractNodeEntryFromWinCmdShim(
+  shimContent: string,
+  shimPath: string,
+  fsOps: CliResolverFsOps,
+): string | null {
+  const usePosix = shimPath.startsWith('/');
+  const shimDir = usePosix
+    ? path.posix.dirname(shimPath)
+    : path.win32.dirname(shimPath);
+  const lines = shimContent.split(/\r?\n/);
+  const vars = new Map<string, string>();
+  let blockDepth = 0;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    if (/^(?:@?REM\b|::)/i.test(trimmed)) continue;
+
+    const setMatch = BATCH_STATIC_SET_RE.exec(trimmed);
+    if (setMatch) {
+      const key = (setMatch[1] ?? setMatch[3] ?? '').trim().toUpperCase();
+      const rawVal = (setMatch[2] ?? setMatch[4] ?? '').trim();
+      const expandedVal = expandStaticWinCmdVariables(rawVal, vars);
+      // Inside `IF ... ( SET "NODE_EXE=node" )` / `FOR ... ( ... )`, do not clobber an already
+      // resolved static `dp0` node path or valid static script assignment with a generic/dynamic fallback.
+      const insideBlock = blockDepth > 0 || rawLine !== trimmed;
+      if (key && expandedVal !== null) {
+        const prev = vars.get(key);
+        const keepPrevOverFallback =
+          insideBlock &&
+          prev !== undefined &&
+          (/^node(?:\.exe)?$/i.test(expandedVal) || !NODE_JS_ENTRY_EXT_RE.test(expandedVal));
+        if (!keepPrevOverFallback) {
+          vars.set(key, expandedVal);
+        }
+      }
+      continue;
+    }
+
+    // Track multiline block depth for `IF (...)` / `FOR ... DO (...)`
+    const openParens = (trimmed.match(/\(/g) ?? []).length;
+    const closeParens = (trimmed.match(/\)/g) ?? []).length;
+
+    const candidateEntry = extractScriptFromBatchLine(
+      trimmed,
+      shimDir,
+      usePosix,
+      vars,
+    );
+
+    blockDepth = Math.max(0, blockDepth + openParens - closeParens);
+
+    if (!candidateEntry) continue;
+    if (!isAllowedWinCmdScriptBoundary(candidateEntry, shimDir, fsOps)) {
       continue;
     }
 
@@ -571,13 +835,11 @@ function resolveNodeExecutableForWinShim(
   shimPath: string,
   ctx: CliResolutionContext,
 ): { command: string; needsElectronRunAsNode: boolean } {
-  if (ctx.nodeExecPath?.trim()) {
-    return { command: ctx.nodeExecPath.trim(), needsElectronRunAsNode: false };
-  }
-
   const fsOps = ctx.fsOps ?? DEFAULT_FS_OPS;
   const usePosix = shimPath.startsWith('/');
-  const shimDir = usePosix ? path.posix.dirname(shimPath) : path.win32.dirname(shimPath);
+  const shimDir = usePosix
+    ? path.posix.dirname(shimPath)
+    : path.win32.dirname(shimPath);
   const siblingNode = usePosix
     ? path.posix.join(shimDir, 'node.exe')
     : path.win32.join(shimDir, 'node.exe');
@@ -587,6 +849,10 @@ function resolveNodeExecutableForWinShim(
     }
   } catch {
     // ignore missing sibling node.exe
+  }
+
+  if (ctx.nodeExecPath?.trim()) {
+    return { command: ctx.nodeExecPath.trim(), needsElectronRunAsNode: false };
   }
 
   const pathNode = resolveCliBinaryPath('node.exe', {

@@ -57,10 +57,16 @@ jobs:
         include:
           - os: macos-latest
             platform: mac
-            artifact_name: fieldnotes-macos-dmg
+            arch: arm64
+            artifact_name: fieldnotes-macos-arm64-dmg
+          - os: macos-latest
+            platform: mac
+            arch: x64
+            artifact_name: fieldnotes-macos-x64-dmg
           - os: windows-latest
             platform: win
-            artifact_name: fieldnotes-windows-exe
+            arch: x64
+            artifact_name: fieldnotes-windows-x64-exe
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -76,62 +82,16 @@ jobs:
       - name: Build web bundle & zero-tsx CLI entrypoints
         run: npm run build
 
-      - name: Build macOS Desktop Installer (.dmg)
-        if: matrix.platform == 'mac'
-        shell: bash
+      - name: Build & stage desktop installer
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          if [ -z "${CSC_LINK:-}" ] || [ -z "${CSC_KEY_PASSWORD:-}" ]; then
-            echo "Apple Developer certificate secrets not configured; building unsigned .dmg."
-            export CSC_IDENTITY_AUTO_DISCOVERY=false
-            unset CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
-            npx electron-builder --mac dmg --publish never -c.mac.identity=null
-          else
-            if [ -z "${APPLE_ID:-}" ] || [ -z "${APPLE_APP_SPECIFIC_PASSWORD:-}" ] || [ -z "${APPLE_TEAM_ID:-}" ]; then
-              echo "Notarization secrets incomplete; signing without notarization."
-              unset APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
-            fi
-            npx electron-builder --mac dmg --publish never
-          fi
-
-      - name: Build Windows Desktop Installer (.exe)
-        if: matrix.platform == 'win'
-        shell: pwsh
-        env:
           WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
-        run: |
-          if ([string]::IsNullOrWhiteSpace($env:WIN_CSC_LINK)) -or ([string]::IsNullOrWhiteSpace($env:WIN_CSC_KEY_PASSWORD))) {
-            Write-Host "Windows code-signing secrets not configured; building unsigned NSIS installer."
-            $env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
-            Remove-Item Env:WIN_CSC_LINK -ErrorAction SilentlyContinue
-            Remove-Item Env:WIN_CSC_KEY_PASSWORD -ErrorAction SilentlyContinue
-            Remove-Item Env:CSC_LINK -ErrorAction SilentlyContinue
-            Remove-Item Env:CSC_KEY_PASSWORD -ErrorAction SilentlyContinue
-          } else {
-            $env:CSC_LINK = $env:WIN_CSC_LINK
-            $env:CSC_KEY_PASSWORD = $env:WIN_CSC_KEY_PASSWORD
-          }
-          npx electron-builder --win nsis --x64 --publish never
-
-      - name: Stage macOS release asset
-        if: matrix.platform == 'mac'
-        shell: bash
-        run: |
-          mkdir -p artifacts/desktop
-          cp release/*.dmg artifacts/desktop/
-
-      - name: Stage Windows release asset
-        if: matrix.platform == 'win'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path artifacts/desktop | Out-Null
-          Copy-Item release/*.exe artifacts/desktop/
+        run: node scripts/ci-build-desktop.mjs --platform=${{ matrix.platform }} --arch=${{ matrix.arch }} --stage-dir=artifacts/desktop
 
       - uses: actions/upload-artifact@v4
         with:
@@ -170,7 +130,7 @@ jobs:
           ## FieldNotes Desktop & Zero-`tsx` MCP Release
 
           ### Downloads
-          - **macOS (Universal `.dmg`)** & **Windows (`x64` `.exe`)**: double-click installer — no Node.js or Python installation required. Shares your OS user data folder (`~/Library/Application Support/FieldNotes`, `%APPDATA%\FieldNotes`, `~/.local/share/fieldnotes`) with external MCP clients.
+          - **macOS Apple Silicon (`arm64` `.dmg`)**, **macOS Intel (`x64` `.dmg`)**, & **Windows (`x64` `.exe`)**: double-click installer — no Node.js or Python installation required. Shares your OS user data folder (`~/Library/Application Support/FieldNotes`, `%APPDATA%\FieldNotes`, `~/.local/share/fieldnotes`) with external MCP clients.
           - **MCP / Skill One-Line Attach**:
             `npx -y -p github:archiejc/Fieldnotes-Agents fieldnotes-mcp` (or `npx -y fieldnotes mcp`)
           - Verify integrity against `SHA256SUMS.txt`.

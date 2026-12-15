@@ -10,8 +10,9 @@
 
 Download the latest release installer for your platform from **GitHub Releases**:
 
-- **macOS (Universal Apple Silicon + Intel):** `FieldNotes-<version>-universal.dmg`
-- **Windows (x64):** `FieldNotes-Setup-<version>.exe`
+- **macOS (Apple Silicon `arm64`):** `FieldNotes-<version>-mac-arm64.dmg`
+- **macOS (Intel `x64`):** `FieldNotes-<version>-mac-x64.dmg`
+- **Windows (`x64`):** `FieldNotes-<version>-win-x64.exe`
 - Verify checksums against `SHA256SUMS.txt`.
 
 No Node.js, Python, or terminal configuration is required. FieldNotes Desktop bundles the web studio, embedded `PGlite` + `pgvector` storage, and automatic instance coordination on `127.0.0.1`.
@@ -66,7 +67,7 @@ Install FieldNotes MCP (npx -y -p github:archiejc/Fieldnotes-Agents fieldnotes-m
   ```
 
 ### Supported Hosts (Single-Source-of-Truth `skills/fieldnotes/SKILL.md`)
-- **Claude Code** (`.mcp.json` + `.claude/skills/fieldnotes/SKILL.md`)
+- **Claude Code** (`~/.claude.json` + `~/.claude/skills/fieldnotes/SKILL.md`; or `--project-dir <dir>` for project `.mcp.json`)
 - **OpenAI Codex CLI** (`~/.codex/config.toml` + `~/.codex/skills/fieldnotes/SKILL.md`)
 - **Cindy** (`~/.cindy/mcp.json` + `~/.cindy/skills/fieldnotes/SKILL.md`)
 - **Cursor** (`~/.cursor/mcp.json` + `~/.cursor/skills/fieldnotes/SKILL.md`)

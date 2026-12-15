@@ -842,7 +842,7 @@ describe('Suite 3 — SidekickModelSetupCard.tsx Compliance & 4-Slot Guardrails'
     ]) {
       assert.match(html, new RegExp(`data-testid="model-slot-${slot}"`));
     }
-    assert.match(html, /需配置槽位：.*multimodal_ingest/);
+    assert.match(html, /需配置研究环节：.*multimodal_ingest/);
 
     // Channel 1: Google Clause 6 `agy` OAuth compliance warning + compliant paths
     assert.match(html, /data-testid="google-agy-compliance-warning"/);
@@ -2540,7 +2540,7 @@ describe('Suite 11 — Round 3 Precision Remediations', () => {
       'Must render strictly 1 SidekickModelSetupCard even when two setup messages share id="MSG-2"',
     );
     assert.match(railOpenHtml, /模型设置/);
-    assert.match(railOpenHtml, /需配置槽位：.*multimodal_ingest/);
+    assert.match(railOpenHtml, /需配置研究环节：.*multimodal_ingest/);
 
     const railClosedHtml = renderToStaticMarkup(
       React.createElement(AgentRail, {
