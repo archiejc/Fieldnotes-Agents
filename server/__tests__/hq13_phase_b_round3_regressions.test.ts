@@ -887,6 +887,19 @@ describe('hq13 Phase B Round-3 Regression Suite (B2-01..B2-06 + 2 Cleanups)', ()
       await fs.rm(tmpRoot, { recursive: true, force: true });
     });
 
+    const rootPkg = JSON.parse(
+      await fs.readFile(path.join(REPO_ROOT, 'package.json'), 'utf8'),
+    ) as {
+      name: string;
+      version: string;
+      description?: string;
+      license?: string;
+      author?: unknown;
+      main?: string;
+      dependencies: Record<string, string>;
+      devDependencies: Record<string, string>;
+    };
+
     await fs.mkdir(projDir, { recursive: true });
     await fs.mkdir(path.join(projDir, 'dist'), { recursive: true });
     await fs.mkdir(path.join(projDir, 'dist-cli'), { recursive: true });
@@ -900,21 +913,21 @@ describe('hq13 Phase B Round-3 Regression Suite (B2-01..B2-06 + 2 Cleanups)', ()
       '#!/usr/bin/env node\nconsole.log("ok");\n',
       'utf8',
     );
-    for (const dirName of [
-      'electron',
-      'skills',
-      'plugins',
-      '.agents',
-      '.claude',
-      'scripts',
-      'tests',
-      'services',
-      'src',
-    ]) {
+
+    for (const dirName of ['electron', 'skills', 'plugins', '.agents', '.claude']) {
       if (fsSync.existsSync(path.join(REPO_ROOT, dirName))) {
         await fs.cp(path.join(REPO_ROOT, dirName), path.join(projDir, dirName), {
           recursive: true,
         });
+      }
+    }
+    await fs.mkdir(path.join(projDir, 'scripts'), { recursive: true });
+    for (const scriptFile of ['run-mcp.mjs', 'prepare-build.mjs']) {
+      if (fsSync.existsSync(path.join(REPO_ROOT, 'scripts', scriptFile))) {
+        await fs.copyFile(
+          path.join(REPO_ROOT, 'scripts', scriptFile),
+          path.join(projDir, 'scripts', scriptFile),
+        );
       }
     }
     await fs.mkdir(path.join(projDir, 'server', 'skills', 'demo'), { recursive: true });
@@ -923,20 +936,97 @@ describe('hq13 Phase B Round-3 Regression Suite (B2-01..B2-06 + 2 Cleanups)', ()
       '# Demo\n',
       'utf8',
     );
+
+    // Populate all forbidden directories & excluded dev/bundler packages adversarially
+    await fs.mkdir(path.join(projDir, 'tests'), { recursive: true });
+    await fs.writeFile(
+      path.join(projDir, 'tests', 'leak.spec.ts'),
+      'export const leak = true;\n',
+      'utf8',
+    );
+    await fs.mkdir(path.join(projDir, 'services', 'pp-structure'), { recursive: true });
+    await fs.writeFile(
+      path.join(projDir, 'services', 'pp-structure', 'app.py'),
+      'print("ok")\n',
+      'utf8',
+    );
+    await fs.mkdir(path.join(projDir, 'src'), { recursive: true });
+    await fs.writeFile(
+      path.join(projDir, 'src', 'App.tsx'),
+      'export default function App() { return null; }\n',
+      'utf8',
+    );
     await fs.mkdir(path.join(projDir, 'server', '__tests__'), { recursive: true });
     await fs.writeFile(
       path.join(projDir, 'server', '__tests__', 'should_exclude.test.ts'),
       'export const x = 1;\n',
       'utf8',
     );
-    await fs.copyFile(path.join(REPO_ROOT, 'package.json'), path.join(projDir, 'package.json'));
+    await fs.writeFile(
+      path.join(projDir, 'server', 'index.ts'),
+      'export const tsSource = true;\n',
+      'utf8',
+    );
+
+    const nmDir = path.join(projDir, 'node_modules');
+    await fs.mkdir(path.join(nmDir, 'vite'), { recursive: true });
+    await fs.writeFile(
+      path.join(nmDir, 'vite', 'package.json'),
+      JSON.stringify({ name: 'vite', version: '8.3.0', main: 'index.js' }),
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(nmDir, 'vite', 'index.js'),
+      'module.exports = {};\n',
+      'utf8',
+    );
+    await fs.mkdir(path.join(nmDir, '@tailwindcss', 'vite'), { recursive: true });
+    await fs.writeFile(
+      path.join(nmDir, '@tailwindcss', 'vite', 'package.json'),
+      JSON.stringify({ name: '@tailwindcss/vite', version: '4.3.3', main: 'index.js' }),
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(nmDir, '@tailwindcss', 'vite', 'index.js'),
+      'module.exports = {};\n',
+      'utf8',
+    );
+    await fs.symlink(
+      path.join(REPO_ROOT, 'node_modules', 'smol-toml'),
+      path.join(nmDir, 'smol-toml'),
+    );
+    await fs.symlink(
+      path.join(REPO_ROOT, 'node_modules', 'electron'),
+      path.join(nmDir, 'electron'),
+    );
+
+    await fs.writeFile(
+      path.join(projDir, 'package.json'),
+      JSON.stringify(
+        {
+          name: rootPkg.name,
+          version: rootPkg.version,
+          description: rootPkg.description,
+          license: rootPkg.license,
+          author: rootPkg.author,
+          main: rootPkg.main,
+          dependencies: {
+            'smol-toml': rootPkg.dependencies['smol-toml'],
+            vite: '8.3.0',
+            '@tailwindcss/vite': '4.3.3',
+          },
+          devDependencies: {
+            electron: rootPkg.devDependencies.electron,
+          },
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
     if (fsSync.existsSync(path.join(REPO_ROOT, 'LICENSE'))) {
       await fs.copyFile(path.join(REPO_ROOT, 'LICENSE'), path.join(projDir, 'LICENSE'));
     }
-    await fs.symlink(
-      path.join(REPO_ROOT, 'node_modules'),
-      path.join(projDir, 'node_modules'),
-    );
 
     const { configPath, config } = ciBuildMod.writeMergedElectronBuilderConfig({
       baseConfigPath: path.join(REPO_ROOT, 'electron-builder.yml'),
@@ -978,6 +1068,7 @@ describe('hq13 Phase B Round-3 Regression Suite (B2-01..B2-06 + 2 Cleanups)', ()
     assert.ok(asarEntries.includes('package.json'));
     assert.ok(asarEntries.includes('dist/index.html'));
     assert.ok(asarEntries.includes('skills/fieldnotes/SKILL.md'));
+    assert.ok(asarEntries.includes('node_modules/smol-toml/package.json'));
 
     for (const forbiddenPrefix of [
       'tests/',
