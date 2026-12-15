@@ -135,6 +135,7 @@ export function buildFakePeExeBuffer(): Buffer {
 export interface MockOpenAiControlState {
   delayMs: number;
   injectHallucinatedCitations: boolean;
+  deliverableSynthesisCalls?: number;
   chatCallCount: number;
   embedCallCount: number;
   lastSchemaNames: string[];
@@ -1528,21 +1529,21 @@ function buildMockStructuredPayload(
           return 'hypothesis';
         }
         if (
-          /\b(?:to|as|into)\s+(?:an?\s+)?(?:confirmed\s+|verified\s+)?(?:observed|fact|solid)\b|(?:转为|改为|设为|升格为|采信为|确认为)\s*(?:已确认)?(?:的)?(?:实线|事实|已确认)/i.test(
+          /\b(?:to|as|into)\s+(?:an?\s+)?(?:confirmed\s+|verified\s+)?(?:observed|fact|solid)\b|(?:转为|改为|设为|升格为|采信为|确认为)\s*(?:已确认)?(?:的)?(?:实线|事实|已确认|已核实|已验证)/i.test(
             cmd,
           )
         ) {
           return 'observed';
         }
         if (
-          /\b(?:promote|confirm|verify|solidify)\b|采信|升格|确认为(?!什么|何)|(?:把|将)\s*(?:(?:这条|这根|这段|那条|那根|那段|它)|(?:(?:这条|这根|这段|这个|那条|那根|那段|那个|该|此|当前|选中|所选)(?:的)?\s*)?(?:(?:待考|牵强|因果|跨源|未确认|已确认|虚线|实线)(?:的)?\s*){0,2}(?:连线|关系|边|三元组|假设|张力|虚线|实线|(?:REL|TR)-\d+))\s*确认(?:\s*一下)?|(?<![已未待])确认(?:\s*一下)?\s*(?:(?:为(?!什么|何)|成)|(?:这条|这根|这段|这个|那条|那根|那段|那个|当前|选中|所选|它)(?=\s*(?:吗)?\s*(?:[，,。！？.!?]|$|[（(]?\s*(?:在|使用|用|结合|基于|通过|引用|根据)))|(?:(?:这条|这根|这段|这个|那条|那根|那段|那个|该|此|当前|选中|所选)(?:的)?\s*)?(?:(?:待考|牵强|因果|跨源|未确认|已确认|虚线|实线)(?:的)?\s*){0,2}(?:连线|关系|边|三元组|假设|张力|虚线|实线|(?:REL|TR)-\d+))/i.test(
+          /\b(?:promote|confirm|verify|solidify)\b|采信|升格|确认为(?!什么|何)|(?:把|将)\s*(?:(?:这条|这根|这段|那条|那根|那段|它)|(?:(?:这条|这根|这段|这个|那条|那根|那段|那个|该|此|当前|选中|所选)(?:的)?\s*)?(?:(?:待考|牵强|因果|跨源|未确认|已确认|虚线|实线|冲突|矛盾|待核|疑似)(?:的)?\s*){0,2}(?:连线|关系|边|三元组|假设|张力|虚线|实线|(?:REL|TR)-\d+))\s*确认(?:\s*一下)?|(?<![已未待])确认(?:\s*一下)?\s*(?:(?:为(?!什么|何)|成)|(?:这条|这根|这段|这个|那条|那根|那段|那个|当前|选中|所选|它)(?=\s*(?:吗)?\s*(?:[，,。！？.!?]|$|[（(]?\s*(?:在|使用|用|结合|基于|通过|引用|根据)))|(?:(?:这条|这根|这段|这个|那条|那根|那段|那个|该|此|当前|选中|所选)(?:的)?\s*)?(?:(?:待考|牵强|因果|跨源|未确认|已确认|虚线|实线|冲突|矛盾|待核|疑似)(?:的)?\s*){0,2}(?:连线|关系|边|三元组|假设|张力|虚线|实线|(?:REL|TR)-\d+))/i.test(
             cmd,
           )
         ) {
           return 'observed';
         }
-        if (/\b(?:mark|set|change|update|convert)\b|改为|转为|设为|标为/i.test(cmd)) {
-          if (/\b(?:observed|confirmed|verified|fact|solid)\b|实线|事实|已确认/i.test(cmd)) {
+        if (/\b(?:mark|set|change|update|convert)\b|改为|转为|设为|标为|标记为/i.test(cmd)) {
+          if (/\b(?:observed|confirmed|verified|fact|solid)\b|实线|事实|已确认|已核实|已验证/i.test(cmd)) {
             return 'observed';
           }
           if (/\btensions?\b|张力|矛盾|冲突/i.test(cmd)) {
@@ -1571,10 +1572,10 @@ function buildMockStructuredPayload(
           /\b(?:this|that|selected|current|active|highlighted|focused|target|it)\b|\b(?:the|our)\s+(?:(?:unconfirmed|suggested|dotted|provisional|tentative|causal|epistemic|weak|dashed|amber|solid|observed)\s+){0,2}(?:edge|link|relation|triple|hypothesis|tension|lead)\b/i.test(
             cmd,
           )) ||
-        (/(?:采信|升格|确认为(?!什么|何)|(?:把|将)\s*(?:(?:这条|这根|这段|那条|那根|那段|它)|(?:(?:这条|这根|这段|这个|那条|那根|那段|那个|该|此|当前|选中|所选)(?:的)?\s*)?(?:(?:待考|牵强|因果|跨源|未确认|已确认|虚线|实线)(?:的)?\s*){0,2}(?:连线|关系|边|三元组|假设|张力|虚线|实线|(?:REL|TR)-\d+))\s*确认(?:\s*一下)?|(?<![已未待])确认(?:\s*一下)?\s*(?:(?:为(?!什么|何)|成)|(?:这条|这根|这段|这个|那条|那根|那段|那个|当前|选中|所选|它)(?=\s*(?:吗)?\s*(?:[，,。！？.!?]|$|[（(]?\s*(?:在|使用|用|结合|基于|通过|引用|根据)))|(?:(?:这条|这根|这段|这个|那条|那根|那段|那个|该|此|当前|选中|所选)(?:的)?\s*)?(?:(?:待考|牵强|因果|跨源|未确认|已确认|虚线|实线)(?:的)?\s*){0,2}(?:连线|关系|边|三元组|假设|张力|虚线|实线))|转为|改为|设为|标为|标记为)/.test(
+        (/(?:采信|升格|确认为(?!什么|何)|(?:把|将)\s*(?:(?:这条|这根|这段|那条|那根|那段|它)|(?:(?:这条|这根|这段|这个|那条|那根|那段|那个|该|此|当前|选中|所选)(?:的)?\s*)?(?:(?:待考|牵强|因果|跨源|未确认|已确认|虚线|实线|冲突|矛盾|待核|疑似)(?:的)?\s*){0,2}(?:连线|关系|边|三元组|假设|张力|虚线|实线|(?:REL|TR)-\d+))\s*确认(?:\s*一下)?|(?<![已未待])确认(?:\s*一下)?\s*(?:(?:为(?!什么|何)|成)|(?:这条|这根|这段|这个|那条|那根|那段|那个|当前|选中|所选|它)(?=\s*(?:吗)?\s*(?:[，,。！？.!?]|$|[（(]?\s*(?:在|使用|用|结合|基于|通过|引用|根据)))|(?:(?:这条|这根|这段|这个|那条|那根|那段|那个|该|此|当前|选中|所选)(?:的)?\s*)?(?:(?:待考|牵强|因果|跨源|未确认|已确认|虚线|实线|冲突|矛盾|待核|疑似)(?:的)?\s*){0,2}(?:连线|关系|边|三元组|假设|张力|虚线|实线))|转为|改为|设为|标为|标记为)/.test(
           cmd,
         ) &&
-          /(?:这条|这根|这段|这个|那条|那根|那段|那个|该|此|当前|选中|所选|它|假设|张力|连线|关系|虚线|实线)/.test(
+          /(?:这条|这根|这段|这个|那条|那根|那段|那个|该|此|当前|选中|所选|它|假设|张力|连线|关系|边|三元组|冲突|矛盾|虚线|实线)/.test(
             cmd,
           ));
 
@@ -1585,9 +1586,9 @@ function buildMockStructuredPayload(
             ? (hintTargetEdgeId ??
               (/\bhypothesis\b|假设|因果/i.test(cmd)
                 ? '这条假设连线'
-                : /\btension\b|张力|矛盾/i.test(cmd)
+                : /\btension\b|张力|矛盾|冲突/i.test(cmd)
                   ? '这条张力连线'
-                  : null))
+                  : '这条边'))
             : null;
 
       if (targetNature && resolvedNatureTargetEdge) {
@@ -1750,22 +1751,31 @@ function buildMockStructuredPayload(
     }
 
     case 'deliverable_synthesis': {
+      const synthSeq = (state.deliverableSynthesisCalls =
+        (state.deliverableSynthesisCalls ?? 0) + 1);
       const nodeSection =
         userText.split('[SOLID OBSERVED FACTS]')[0] ?? userText;
       const nodeIds = parseBracketIdsWithPrefix(nodeSection, /^-\s+\[([^\]]+)\]\s+"/gm);
       const edgeIds = parseBracketIdsWithPrefix(userText, /^-\s+\[(REL-[^\]]+|TR-[^\]]+)\]/gm);
-      const validNodes = nodeIds.slice(0, 2);
-      const validEdges = edgeIds.slice(0, 2);
+      const validNodes = nodeIds.slice(0, 6);
+      const validEdges = edgeIds.slice(0, 4);
+
+      const primaryNodes = validNodes.slice(0, 2);
+      const primaryEdges = validEdges.slice(0, 2);
+      const secondaryNodes =
+        validNodes.slice(1, 3).length > 0 ? validNodes.slice(1, 3) : primaryNodes.slice(0, 1);
+      const secondaryEdges =
+        validEdges.slice(1, 3).length > 0 ? validEdges.slice(1, 3) : primaryEdges.slice(0, 1);
 
       const citedNodes = state.injectHallucinatedCitations
-        ? [...validNodes, 'node-hallucinated-999']
-        : validNodes;
+        ? [...primaryNodes, 'node-hallucinated-999']
+        : primaryNodes;
       const citedEdges = state.injectHallucinatedCitations
-        ? [...validEdges, 'REL-HALLUCINATED-999']
-        : validEdges;
+        ? [...primaryEdges, 'REL-HALLUCINATED-999']
+        : primaryEdges;
 
       return {
-        title: 'East Alley Nighttime Lighting Grounded Synthesis',
+        title: `East Alley Nighttime Lighting Grounded Synthesis (${synthSeq})`,
         sections: [
           {
             heading: '1. Observed Infrastructure & Mobility Baseline',
@@ -1778,8 +1788,15 @@ function buildMockStructuredPayload(
             heading: '2. Cross-Source Tensions & Provisional Hypotheses',
             takeaway: 'Discrepancies remain between ticket closure logs and measured evening lux levels.',
             body: 'Cross-source discrepancies and provisional causal hypotheses highlight unresolved relay contact oxidation.',
-            citedNodeIds: validNodes.slice(0, 1),
-            citedEdgeIds: validEdges.slice(0, 1),
+            citedNodeIds: secondaryNodes,
+            citedEdgeIds: secondaryEdges,
+          },
+          {
+            heading: '3. Field Verification Plan & Operational Controls',
+            takeaway: `Structured follow-up verification criteria scheduled for synthesis revision ${synthSeq}.`,
+            body: `Nighttime voltage load verification and corridor lux logging close open relay inspection leads (revision ${synthSeq}).`,
+            citedNodeIds: validNodes.slice(0, 3),
+            citedEdgeIds: validEdges.slice(0, 2),
           },
         ],
         evidenceGaps: [
@@ -1791,7 +1808,7 @@ function buildMockStructuredPayload(
           },
         ],
         replyText:
-          'Synthesized v1 grounded deliverable with verified knowledge graph citations.',
+          `Synthesized revision ${synthSeq} grounded deliverable with verified knowledge graph citations.`,
       };
     }
 

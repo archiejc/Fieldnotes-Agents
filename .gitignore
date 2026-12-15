@@ -9,6 +9,7 @@ coverage/
 .agents/*
 !.agents/rules/
 !.agents/skills/
+!.agents/experiences/
 .fieldnotes-data/
 playwright-report/
 test-results/

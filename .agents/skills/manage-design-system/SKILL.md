@@ -9,6 +9,10 @@ allowed-tools:
   - "Read"
   - "Write"
   - "web_fetch"
+stage: design
+triggers:
+  - manage_design_system
+  - apply_design_tokens
 ---
 
 # Design-System

@@ -4,6 +4,10 @@ description: Transforms vague UI ideas into polished, Stitch-optimized prompts. 
 allowed-tools:
   - "Read"
   - "Write"
+stage: design
+triggers:
+  - enhance_prompt
+  - refine_ui_prompt
 ---
 
 # Enhance Prompt for Stitch

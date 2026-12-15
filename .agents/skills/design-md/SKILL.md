@@ -6,6 +6,10 @@ allowed-tools:
   - "Read"
   - "Write"
   - "web_fetch"
+stage: design
+triggers:
+  - design_md
+  - synthesize_design_system
 ---
 
 # Stitch DESIGN.md Skill

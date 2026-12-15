@@ -9,6 +9,10 @@ allowed-tools:
   - "Read"
   - "Write"
   - "web_fetch"
+stage: design
+triggers:
+  - code_to_design
+  - migrate_ui_to_stitch
 ---
 
 # Code to Design

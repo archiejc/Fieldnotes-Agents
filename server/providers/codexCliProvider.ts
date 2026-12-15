@@ -326,8 +326,37 @@ export interface CodexAgentTurnInput {
   cwd?: string;
   mcpServers?: CodexAgentMcpServerConfig[];
   signal?: AbortSignal;
+  hasExternalSideEffects?: () => boolean;
   onTextDelta?: (delta: string) => void;
   onItemCompleted?: (text: string) => void;
+}
+
+export function isControlledLocalFieldnotesMcpOnly(
+  mcpServers?: CodexAgentMcpServerConfig[],
+): boolean {
+  if (!Array.isArray(mcpServers) || mcpServers.length === 0) {
+    return false;
+  }
+  return mcpServers.every((srv) => {
+    if (!srv || srv.name !== 'fieldnotes') {
+      return false;
+    }
+    const token = srv.env?.FIELDNOTES_MCP_TOKEN?.trim() ?? '';
+    const rawUrl = srv.env?.FIELDNOTES_MCP_URL?.trim() ?? '';
+    if (!token || !rawUrl) {
+      return false;
+    }
+    try {
+      const parsed = new URL(rawUrl);
+      return (
+        parsed.protocol === 'http:' &&
+        parsed.hostname === '127.0.0.1' &&
+        parsed.pathname === '/mcp'
+      );
+    } catch {
+      return false;
+    }
+  });
 }
 
 export interface CodexAgentTurnResult {
@@ -392,7 +421,7 @@ export class CodexCliProviderAdapter {
   }
 
   private isUnsupportedCodexModelError(message: string): boolean {
-    return /not supported when using codex with a chatgpt account|model metadata for .* not found|unsupported model|model .* not found/i.test(
+    return /not supported when using codex with a chatgpt account|model metadata for .* not found|\bunsupported model\b|model .* not found/i.test(
       message,
     );
   }
@@ -453,15 +482,53 @@ export class CodexCliProviderAdapter {
   async runAgentTurn(input: CodexAgentTurnInput): Promise<CodexAgentTurnResult> {
     let activeModel = this.normalizeRequestedModel(input.modelId);
     let activeReasoningEffort = this.resolveReasoningEffort('agent');
+    const controlledLocalFieldnotes = isControlledLocalFieldnotesMcpOnly(input.mcpServers);
+    let includeDisableApps = controlledLocalFieldnotes;
+    let includeApprovalNever = controlledLocalFieldnotes;
     while (true) {
       try {
-        return await this.runAgentTurnOnce(input, activeModel, activeReasoningEffort);
+        return await this.runAgentTurnOnce(
+          input,
+          activeModel,
+          activeReasoningEffort,
+          { includeDisableApps, includeApprovalNever },
+        );
       } catch (err) {
         if (input.signal?.aborted || (err as { name?: string } | null)?.name === 'AbortError') {
           throw err;
         }
+        const canRetryBeforeSessionStart =
+          (err as { canRetryBeforeSessionStart?: boolean } | null)?.canRetryBeforeSessionStart !==
+            false &&
+          (err as { allowConfigFallback?: boolean } | null)?.allowConfigFallback !== false &&
+          !Boolean((err as { enteredExecutionPhase?: boolean } | null)?.enteredExecutionPhase) &&
+          !Boolean(input.hasExternalSideEffects?.());
+        if (!canRetryBeforeSessionStart) {
+          throw err;
+        }
         const msg = err instanceof Error ? err.message : String(err);
-        if (activeReasoningEffort && this.isUnsupportedReasoningEffortError(msg)) {
+        const isConfigParseFailure =
+          /(?:unknown\s+(?:config\s+)?(?:field|key)|unrecognized\s+(?:option|argument|key)|unexpected\s+argument|invalid\s+(?:config|configuration|toml|value)|failed\s+to\s+parse|unsupported\s+(?:config|option|flag))/i.test(
+            msg,
+          ) || /\b(?:features\.apps|approval_policy)\b/i.test(msg);
+        if (isConfigParseFailure) {
+          let degraded = false;
+          if (/\bfeatures\.apps\b/i.test(msg) && includeDisableApps) {
+            includeDisableApps = false;
+            degraded = true;
+          }
+          if (/\bapproval_policy\b/i.test(msg) && includeApprovalNever) {
+            includeApprovalNever = false;
+            degraded = true;
+          }
+          if (degraded) {
+            continue;
+          }
+        }
+        if (this.isUnsupportedReasoningEffortError(msg)) {
+          if (!activeReasoningEffort) {
+            throw err;
+          }
           activeReasoningEffort = '';
           continue;
         }
@@ -478,6 +545,10 @@ export class CodexCliProviderAdapter {
     input: CodexAgentTurnInput,
     cleanModel: string,
     reasoningEffort = '',
+    nonInteractiveOverrides: { includeDisableApps: boolean; includeApprovalNever: boolean } = {
+      includeDisableApps: false,
+      includeApprovalNever: false,
+    },
   ): Promise<CodexAgentTurnResult> {
     if (input.signal?.aborted) {
       throw makeAbortError('Codex CLI agent turn aborted.');
@@ -497,6 +568,13 @@ export class CodexCliProviderAdapter {
 
     const effectiveCwd = input.cwd || turnDir;
     const mcpConfigArgs = buildCodexMcpConfigArgs(input.mcpServers);
+    const nonInteractiveMcpArgs: string[] = [];
+    if (nonInteractiveOverrides.includeDisableApps) {
+      nonInteractiveMcpArgs.push('-c', 'features.apps=false');
+    }
+    if (nonInteractiveOverrides.includeApprovalNever) {
+      nonInteractiveMcpArgs.push('-c', 'approval_policy="never"');
+    }
     const args: string[] = [
       'exec',
       '--skip-git-repo-check',
@@ -510,6 +588,7 @@ export class CodexCliProviderAdapter {
         : []),
       '-C',
       effectiveCwd,
+      ...nonInteractiveMcpArgs,
       ...mcpConfigArgs,
       ...(this.options.extraExecArgs ?? []),
       '-o',
@@ -523,6 +602,9 @@ export class CodexCliProviderAdapter {
       let lastAgentMessage = '';
       let turnFailureMessage = '';
       let usedJsonEvents = false;
+      let enteredExecutionPhase = false;
+      let allowConfigFallback = true;
+      let canRetryBeforeSessionStart = true;
 
       await new Promise<void>((resolve, reject) => {
         const execChildEnv = buildSafeChildEnv(turnDir, this.options.env);
@@ -572,7 +654,12 @@ export class CodexCliProviderAdapter {
             settled = true;
             terminateChildWithGrace(child, KILL_GRACE_MS);
             waitChildCloseOrFallback(() =>
-              reject(new Error(`Codex CLI agent turn timed out after ${execTimeoutMs}ms.`)),
+              reject(
+                Object.assign(
+                  new Error(`Codex CLI agent turn timed out after ${execTimeoutMs}ms.`),
+                  { enteredExecutionPhase, allowConfigFallback, canRetryBeforeSessionStart },
+                ),
+              ),
             );
           }
         }, execTimeoutMs);
@@ -590,6 +677,60 @@ export class CodexCliProviderAdapter {
           input.signal.addEventListener('abort', onAbort, { once: true });
         }
 
+        const processJsonEventLine = (rawLine: string): void => {
+          if (!rawLine || !rawLine.startsWith('{')) return;
+          try {
+            const evt = JSON.parse(rawLine) as {
+              type?: string;
+              message?: string;
+              error?: { message?: string };
+              item?: { type?: string; text?: string; message?: string };
+              delta?: string;
+            };
+            usedJsonEvents = true;
+            if (
+              evt &&
+              typeof evt === 'object' &&
+              !Array.isArray(evt) &&
+              ((typeof evt.type === 'string' && evt.type.trim().length > 0) ||
+                Boolean(evt.delta) ||
+                Boolean(evt.item) ||
+                Boolean(evt.error) ||
+                (typeof evt.message === 'string' && evt.message.trim().length > 0))
+            ) {
+              canRetryBeforeSessionStart = false;
+              allowConfigFallback = false;
+            }
+            if (
+              (typeof evt.type === 'string' &&
+                (evt.type === 'turn.started' ||
+                  evt.type === 'turn.completed' ||
+                  evt.type.startsWith('item.'))) ||
+              Boolean(evt.delta) ||
+              Boolean(evt.item)
+            ) {
+              enteredExecutionPhase = true;
+            }
+            if (
+              evt.type === 'item.completed' &&
+              evt.item?.type === 'agent_message' &&
+              typeof evt.item.text === 'string'
+            ) {
+              lastAgentMessage = evt.item.text;
+              input.onItemCompleted?.(evt.item.text);
+              input.onTextDelta?.(evt.item.text);
+            } else if (evt.type === 'turn.failed' && typeof evt.error?.message === 'string') {
+              turnFailureMessage = evt.error.message;
+            } else if (evt.type === 'error' && typeof evt.message === 'string') {
+              turnFailureMessage = evt.message;
+            } else if (typeof evt.delta === 'string' && evt.delta) {
+              input.onTextDelta?.(evt.delta);
+            }
+          } catch {
+            // non-JSON line
+          }
+        };
+
         child.stdout.setEncoding('utf8');
         child.stderr.setEncoding('utf8');
 
@@ -606,34 +747,7 @@ export class CodexCliProviderAdapter {
             const rawLine = lineBuf.slice(0, nl).trim();
             lineBuf = lineBuf.slice(nl + 1);
             nl = lineBuf.indexOf('\n');
-            if (!rawLine || !rawLine.startsWith('{')) continue;
-            try {
-              const evt = JSON.parse(rawLine) as {
-                type?: string;
-                message?: string;
-                error?: { message?: string };
-                item?: { type?: string; text?: string; message?: string };
-                delta?: string;
-              };
-              usedJsonEvents = true;
-              if (
-                evt.type === 'item.completed' &&
-                evt.item?.type === 'agent_message' &&
-                typeof evt.item.text === 'string'
-              ) {
-                lastAgentMessage = evt.item.text;
-                input.onItemCompleted?.(evt.item.text);
-                input.onTextDelta?.(evt.item.text);
-              } else if (evt.type === 'turn.failed' && typeof evt.error?.message === 'string') {
-                turnFailureMessage = evt.error.message;
-              } else if (evt.type === 'error' && typeof evt.message === 'string') {
-                turnFailureMessage = evt.message;
-              } else if (typeof evt.delta === 'string' && evt.delta) {
-                input.onTextDelta?.(evt.delta);
-              }
-            } catch {
-              // non-JSON line
-            }
+            processJsonEventLine(rawLine);
           }
         });
 
@@ -656,11 +770,20 @@ export class CodexCliProviderAdapter {
           }
           if (!settled) {
             settled = true;
-            reject(new Error(`Failed to launch Codex CLI (${codexBin}): ${err.message}`));
+            reject(
+              Object.assign(
+                new Error(`Failed to launch Codex CLI (${codexBin}): ${err.message}`),
+                { enteredExecutionPhase, allowConfigFallback, canRetryBeforeSessionStart },
+              ),
+            );
           }
         });
 
         child.on('close', (code) => {
+          if (lineBuf.trim()) {
+            processJsonEventLine(lineBuf.trim());
+            lineBuf = '';
+          }
           input.signal?.removeEventListener('abort', onAbort);
           clearTimeout(timer);
           if (pendingOutcome) {
@@ -677,15 +800,30 @@ export class CodexCliProviderAdapter {
               stdoutAccum,
               turnFailureMessage,
             );
-            reject(new Error(`Codex CLI exited with code ${code}: ${detail}`));
+            reject(
+              Object.assign(
+                new Error(`Codex CLI exited with code ${code}: ${detail}`),
+                { enteredExecutionPhase, allowConfigFallback, canRetryBeforeSessionStart },
+              ),
+            );
             return;
           }
           if (turnFailureMessage && !lastAgentMessage.trim()) {
-            reject(new Error(`Codex CLI turn failed: ${turnFailureMessage}`));
+            reject(
+              Object.assign(
+                new Error(`Codex CLI turn failed: ${turnFailureMessage}`),
+                { enteredExecutionPhase, allowConfigFallback, canRetryBeforeSessionStart },
+              ),
+            );
             return;
           }
           if (stdinError) {
-            reject(new Error(`Failed to send prompt to Codex CLI: ${stdinError.message}`));
+            reject(
+              Object.assign(
+                new Error(`Failed to send prompt to Codex CLI: ${stdinError.message}`),
+                { enteredExecutionPhase, allowConfigFallback, canRetryBeforeSessionStart },
+              ),
+            );
             return;
           }
           resolve();

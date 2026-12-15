@@ -552,7 +552,11 @@ export const artifacts = pgTable(
   },
   (t) => [
     index('idx_artifacts_project_created').on(t.projectId, t.createdAt),
-    index('idx_artifacts_project_kind_ver').on(t.projectId, t.kind, t.versionNo),
+    uniqueIndex('uq_artifacts_project_kind_ver').on(
+      t.projectId,
+      t.kind,
+      t.versionNo,
+    ),
   ],
 );
 

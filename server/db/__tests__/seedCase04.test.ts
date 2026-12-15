@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import request from 'supertest';
@@ -22,9 +23,7 @@ import { CASE_04_PROJECT_ID, seedCase04, seedCase04IfEmpty } from '../seedCase04
 import { createBlankProject, hydrateWorkspaceState } from '../workspaceHydrator';
 
 test('Case #04 can be loaded concurrently after the first PDF without taking its IDs or links', async (t) => {
-  const scratch = path.resolve('.agents');
-  await fsp.mkdir(scratch, { recursive: true });
-  const root = await fsp.mkdtemp(path.join(scratch, 'seed-case04-'));
+  const root = await fsp.mkdtemp(path.join(path.resolve(os.tmpdir()), 'seed-case04-'));
   const instance = await createApp({
     inMemory: true,
     dataDir: path.join(root, 'data'),

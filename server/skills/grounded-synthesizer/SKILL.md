@@ -3,6 +3,9 @@ name: grounded-synthesizer
 description: Stage 03 versioned deliverable synthesis, section-level inline rewrite, deterministic KG citation validation, and traced Markdown rendering.
 slot: deep_reasoning
 stage: studio
+stages:
+  - studio
+  - synthesis
 version: "1.0.0"
 triggers:
   - synthesize_artifact
@@ -13,6 +16,9 @@ triggers:
   - contradictions
   - timeline
   - rewrite
+  - report
+  - brief
+  - synthesis
 ---
 
 # Grounded Synthesizer (`grounded-synthesizer`)

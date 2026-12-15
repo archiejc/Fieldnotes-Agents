@@ -19,6 +19,10 @@ allowed-tools:
   - "Read"
   - "Write"
   - "web_fetch"
+stage: design
+triggers:
+  - extract_design_md
+  - extract_design_tokens
 ---
 
 # Extract Design System from Frontend Code

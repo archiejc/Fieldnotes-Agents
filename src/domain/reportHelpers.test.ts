@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { GeneratedArtifact } from './data';
-import { reportMarkdownFilename, resolveReportSelection } from './reportHelpers';
+import {
+  extractSliceCitationIds,
+  reportMarkdownFilename,
+  resolveExcerptCitations,
+  resolveReportSelection,
+} from './reportHelpers';
 
 function report(kind: GeneratedArtifact['kind'], versionNo: number): GeneratedArtifact {
   const id = `${kind}-${versionNo}`;
@@ -37,4 +42,42 @@ test('report filenames retain the readable title and selected version without pa
   assert.equal(reportMarkdownFilename('Night Walk / Brief', 2), 'night-walk-brief-v2.md');
   assert.equal(reportMarkdownFilename('夜间出行与照明', 1), '夜间出行与照明-v1.md');
   assert.equal(reportMarkdownFilename('...', 3), 'fieldnotes-report-v3.md');
+});
+
+test('shared excerpt citation parser catches Chinese ordinals, coordinated lists, and resolves valid citations', () => {
+  const orderedSlices = [{ id: 'SLC-01' }, { id: 'SLC-02' }];
+  const validSliceIds = new Set(['SLC-01', 'SLC-02']);
+
+  for (const danglingSample of [
+    'See 第99条摘录 for confirmation.',
+    '依据摘录第99条所得结论。',
+    'Grounded in Excerpt 1 and 99 together.',
+    '对比第 1、99 条摘录可知。',
+    'Excerpts 1, 2, and 99 agree here.',
+    'See Excerpt 1-99.',
+  ]) {
+    const res = resolveExcerptCitations(danglingSample, { orderedSlices, validSliceIds });
+    assert.ok(
+      res.danglingRefs.length >= 1,
+      `Expected dangling ref in sample: ${danglingSample}`,
+    );
+  }
+
+  for (const validSample of [
+    'Supported by Excerpt 1.',
+    '参考摘录 1 的观测。',
+    '详见第1条摘录。',
+    '据SLC-01 所述。',
+  ]) {
+    assert.deepEqual(
+      extractSliceCitationIds(validSample, { orderedSlices, validSliceIds }),
+      ['SLC-01'],
+      `Expected workspace-context extractSliceCitationIds -> ['SLC-01'] for: ${validSample}`,
+    );
+    assert.deepEqual(
+      extractSliceCitationIds(validSample),
+      ['SLC-01'],
+      `Expected 1-arg extractSliceCitationIds -> ['SLC-01'] for: ${validSample}`,
+    );
+  }
 });

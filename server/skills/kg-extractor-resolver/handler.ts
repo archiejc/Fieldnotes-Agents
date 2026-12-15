@@ -30,6 +30,16 @@ import {
   type SkillExecutionContext,
   type SkillModule,
 } from '../types';
+import {
+  buildDomainProtocolPrompt,
+  buildInvariantContractPrompt,
+} from '../../harness/invDomContracts';
+import { retrieveDomainExperiencesForTurn } from '../../harness/experienceStore';
+import {
+  inspectStage03GraphCandidate,
+  MAX_STAGE_ATTEMPTS,
+} from '../../harness/referenceFreeGuard';
+import { sanitizeResearcherSurfaceText } from '../../harness/surfaceSanitizer';
 import { partitionBalancedKgBatches } from '../balancedSampler';
 import { computeLayeredGraphLayout } from './layoutEngine';
 import {
@@ -960,6 +970,9 @@ export async function runKgExtractorResolver(
         batchesSucceeded: 0,
         batchesFailed: 0,
         partialSuccess: false,
+        mutated: false,
+        retainedBaseline: false,
+        outcomeStatus: 'no_output',
         warnings: [],
         replyText: 'No focused slices or incremental ontology types required extraction.',
         pageUpdate: {
@@ -1043,7 +1056,13 @@ export async function runKgExtractorResolver(
       }
     }
 
-    // Backfill missing vectors using the same per-vector provenance as newly extracted entities.
+    // Backfill missing vectors in memory first; only persist to DB inside the first committed batch transaction
+    // so an all-rejected KEEP_BASE run executes zero writes against the workspace database.
+    const pendingMissingEmbeddingUpdates: Array<{
+      id: string;
+      embedding: number[];
+      embeddingSpaceId: string;
+    }> = [];
     if (nodesMissingEmbedding.length > 0) {
       const missingTexts = nodesMissingEmbedding.map(
         (n) => `${n.canonicalName} ${n.aliases.join(' ')} ${n.description}`.trim(),
@@ -1054,10 +1073,11 @@ export async function runKgExtractorResolver(
         const { vector, spaceId } = backfilled[i]!;
         node.embedding = vector;
         node.embeddingSpaceId = spaceId;
-        await ctx.db
-          .update(schema.canonicalNodes)
-          .set({ embedding: vector, embeddingSpaceId: spaceId })
-          .where(eq(schema.canonicalNodes.id, node.id));
+        pendingMissingEmbeddingUpdates.push({
+          id: node.id,
+          embedding: vector,
+          embeddingSpaceId: spaceId,
+        });
       }
     }
 
@@ -1072,6 +1092,33 @@ export async function runKgExtractorResolver(
     const sliceById = new Map(targetSlices.map((sl) => [sl.id, sl]));
     const allowedEntityIds = new Set(targetEntityTypes.map((et) => et.id));
     const allowedRelIds = new Set(targetRelationTypes.map((r) => r.id));
+
+    const initialHadBaselineGraph =
+      workingNodes.size > 0 ||
+      rawTriples.some((t) => t.active && !t.isStagedPreset);
+
+    const validEntityTypeKeys = new Set<string>();
+    for (const et of targetEntityTypes) {
+      for (const k of [et.id, et.name]) {
+        const lower = k.trim().toLowerCase();
+        const norm = normalizeSurface(k);
+        if (lower) validEntityTypeKeys.add(lower);
+        if (norm) validEntityTypeKeys.add(norm);
+      }
+    }
+    for (const m of allMemberships) {
+      if (
+        m.memberKind === 'entity' &&
+        m.entityTypeId &&
+        allowedEntityIds.has(m.entityTypeId) &&
+        m.overrideName
+      ) {
+        const lower = m.overrideName.trim().toLowerCase();
+        const norm = normalizeSurface(m.overrideName);
+        if (lower) validEntityTypeKeys.add(lower);
+        if (norm) validEntityTypeKeys.add(norm);
+      }
+    }
 
     const sliceBatches = partitionBalancedKgBatches(targetSlices, {
       sources: includedSources,
@@ -1117,6 +1164,7 @@ export async function runKgExtractorResolver(
 
     let batchesSucceeded = 0;
     let batchesFailed = 0;
+    let unsafeBatchesRejected = 0;
     const warnings: string[] = [];
     let lastBatchError: unknown = null;
 
@@ -1198,8 +1246,33 @@ export async function runKgExtractorResolver(
 
       const suppressedLines = Array.from(preLocks.suppressedSemanticEdges);
 
+      const batchExperienceCtx = retrieveDomainExperiencesForTurn({
+        prompt: batchSlices.map((sl) => `${sl.headline} ${sl.summary}`).join(' '),
+        stage: ctx.stage ?? 'studio',
+        skillName: 'kg-extractor-resolver',
+        workspace: {
+          projectTitle: project.title,
+          caseDossierTitle: project.title,
+          sources: allSources as unknown as [],
+          slices: allSlices as unknown as [],
+        },
+      });
+      const batchInvContract = buildInvariantContractPrompt({
+        stage: ctx.stage ?? 'studio',
+        maxStageAttempts: MAX_STAGE_ATTEMPTS,
+      });
+      const batchDomProtocol = buildDomainProtocolPrompt({
+        stage: ctx.stage ?? 'studio',
+        taskKind: 'kg_extraction',
+        hypothesisPriorsBlock: batchExperienceCtx.injectedPromptBlock || null,
+      });
+
       const batchPrompt = [
         `Extraction Mode: ${mode}`,
+        batchInvContract,
+        '',
+        batchDomProtocol,
+        '',
         `Target Entity Types (${targetEntityTypes.length}):`,
         ...targetEntityTypes.map((et) => `- [${et.id}] ${et.name}: ${et.description}`),
         '',
@@ -1228,55 +1301,127 @@ export async function runKgExtractorResolver(
           ReturnType<typeof ctx.modelRouter.generateStructured<typeof KgExtractionBatchLlmSchema._output>>
         > | null = null;
         let shouldAdaptiveSplit = false;
+        let repairDirective = '';
+        let batchUnsafeRejected = false;
+        let lastBatchRejectReasons: string[] = [];
 
-        for (let attempt = 0; attempt <= maxBatchRetries; attempt++) {
-          const controller = new AbortController();
-          let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
-          try {
-            const generatePromise = ctx.modelRouter.generateStructured({
-              slot: 'fast_extract',
-              schemaName: 'kg_extraction_batch',
-              outputSchema: KgExtractionBatchLlmSchema,
-              systemInstruction: skillDoc.body,
-              userPrompt: batchPrompt,
-              ...({ signal: controller.signal } as Record<string, unknown>),
-            });
-            void generatePromise.catch(() => undefined);
-            const timeoutPromise = new Promise<never>((_resolve, reject) => {
-              timeoutHandle = setTimeout(() => {
-                controller.abort();
-                reject(
-                  new KgBatchTimeoutError(
-                    `KG extraction batch ${batchLabel} timed out after ${batchTimeoutMs}ms.`,
-                  ),
-                );
-              }, batchTimeoutMs);
-            });
-            batchRes = await Promise.race([generatePromise, timeoutPromise]);
-            break;
-          } catch (attemptErr) {
-            if (attemptErr instanceof ModelNotConfiguredError) {
-              throw attemptErr;
-            }
-            if (isKgBatchTimeoutError(attemptErr) && batchSlices.length > 3) {
-              shouldAdaptiveSplit = true;
+        const validBatchSliceIds = new Set(targetSlices.map((sl) => sl.id));
+
+        for (let qualityAttempt = 1; qualityAttempt <= MAX_STAGE_ATTEMPTS; qualityAttempt++) {
+          const attemptPrompt = repairDirective
+            ? `${batchPrompt}\n\nPrevious Draft Validation Defects (retry atomically with ZERO dangling or out-of-focus slice references):\n${repairDirective}`
+            : batchPrompt;
+          batchRes = null;
+          shouldAdaptiveSplit = false;
+
+          for (let attempt = 0; attempt <= maxBatchRetries; attempt++) {
+            const controller = new AbortController();
+            let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+            try {
+              const generatePromise = ctx.modelRouter.generateStructured({
+                slot: 'fast_extract',
+                schemaName: 'kg_extraction_batch',
+                outputSchema: KgExtractionBatchLlmSchema,
+                systemInstruction: skillDoc.body,
+                userPrompt: attemptPrompt,
+                ...({ signal: controller.signal } as Record<string, unknown>),
+              });
+              void generatePromise.catch(() => undefined);
+              const timeoutPromise = new Promise<never>((_resolve, reject) => {
+                timeoutHandle = setTimeout(() => {
+                  controller.abort();
+                  reject(
+                    new KgBatchTimeoutError(
+                      `KG extraction batch ${batchLabel} timed out after ${batchTimeoutMs}ms.`,
+                    ),
+                  );
+                }, batchTimeoutMs);
+              });
+              batchRes = await Promise.race([generatePromise, timeoutPromise]);
               break;
-            }
-            if (attempt < maxBatchRetries && isTransientKgBatchError(attemptErr)) {
-              const retryDelay = retryBaseDelayMs * Math.pow(2, attempt);
-              ctx.emitStep?.(
-                `Transient failure on KG batch ${batchLabel} (attempt ${attempt + 1}/${maxBatchRetries + 1}) — retrying in ${retryDelay}ms…`,
-              );
-              if (retryDelay > 0) {
-                await new Promise<void>((resolve) => setTimeout(resolve, retryDelay));
+            } catch (attemptErr) {
+              if (attemptErr instanceof ModelNotConfiguredError) {
+                throw attemptErr;
               }
-              continue;
+              if (isKgBatchTimeoutError(attemptErr) && batchSlices.length > 3) {
+                shouldAdaptiveSplit = true;
+                break;
+              }
+              if (attempt < maxBatchRetries && isTransientKgBatchError(attemptErr)) {
+                const retryDelay = retryBaseDelayMs * Math.pow(2, attempt);
+                ctx.emitStep?.(
+                  `Transient failure on KG batch ${batchLabel} (attempt ${attempt + 1}/${maxBatchRetries + 1}) — retrying in ${retryDelay}ms…`,
+                );
+                if (retryDelay > 0) {
+                  await new Promise<void>((resolve) => setTimeout(resolve, retryDelay));
+                }
+                continue;
+              }
+              throw attemptErr;
+            } finally {
+              if (timeoutHandle !== null) {
+                clearTimeout(timeoutHandle);
+              }
             }
-            throw attemptErr;
-          } finally {
-            if (timeoutHandle !== null) {
-              clearTimeout(timeoutHandle);
-            }
+          }
+
+          if (shouldAdaptiveSplit) {
+            break;
+          }
+
+          if (!batchRes) {
+            throw new Error(`KG extraction batch ${batchLabel} returned no result.`);
+          }
+
+          rawProviderId = batchRes.providerId;
+          usedModelId = batchRes.modelId;
+
+          const rawBatchCheck = inspectStage03GraphCandidate(
+            {
+              mode,
+              focusedSliceCount: batchSlices.length,
+              mentions: batchRes.data.mentions,
+              observedTriples: batchRes.data.observedTriples,
+            },
+            {
+              validSliceIds: validBatchSliceIds,
+              orderedSlices: allSlices,
+              existingNodeIds: new Set(workingNodes.keys()),
+              existingNodeSurfaces: new Set(
+                Array.from(workingNodes.values()).flatMap((n) => [
+                  n.canonicalName.trim().toLowerCase(),
+                  normalizeSurface(n.canonicalName),
+                  ...n.aliases.flatMap((a) => [a.trim().toLowerCase(), normalizeSurface(a)]),
+                ]),
+              ),
+              validEntityTypeKeys,
+            },
+          );
+
+          const isEmptyIncremental =
+            batchSlices.length > 0 &&
+            batchRes.data.mentions.length === 0 &&
+            batchRes.data.observedTriples.length === 0;
+
+          if (rawBatchCheck.verdict === 'SAFE' && !isEmptyIncremental) {
+            batchUnsafeRejected = false;
+            break;
+          }
+
+          batchUnsafeRejected = true;
+          lastBatchRejectReasons =
+            rawBatchCheck.details.length > 0
+              ? rawBatchCheck.details
+              : ['Extraction batch produced zero grounded mentions or observed triples.'];
+          repairDirective = [
+            ...lastBatchRejectReasons,
+            `Valid focused slice IDs in this workspace: ${Array.from(validBatchSliceIds).join(', ')}`,
+          ].join(' ');
+
+          if (qualityAttempt < MAX_STAGE_ATTEMPTS) {
+            ctx.emitStep?.(
+              `KG batch ${batchLabel} failed grounding check (attempt ${qualityAttempt}/${MAX_STAGE_ATTEMPTS}) — regenerating cleanly…`,
+            );
           }
         }
 
@@ -1307,8 +1452,14 @@ export async function runKgExtractorResolver(
           throw new Error(`KG extraction batch ${batchLabel} returned no result.`);
         }
 
-        rawProviderId = batchRes.providerId;
-        usedModelId = batchRes.modelId;
+        if (batchUnsafeRejected) {
+          unsafeBatchesRejected += 1;
+          batchesFailed += 1;
+          warnings.push(
+            `KG batch ${batchLabel}: rejected entire candidate (${lastBatchRejectReasons.join(' ')}) and preserved the baseline graph.`,
+          );
+          continue;
+        }
 
         const batchExtractedMentions = batchRes.data.mentions;
         const batchExtractedTriples = batchRes.data.observedTriples;
@@ -1684,6 +1835,7 @@ export async function runKgExtractorResolver(
         let batchMentionsInserted = 0;
         let batchObservedTriplesInserted = 0;
         const batchObservedTripleIds: string[] = [];
+        let txUnsafeReason: string | null = null;
 
         // Atomic per-batch persistence inside db.transaction, re-checking fresh user_graph_overrides!
         await ctx.db.transaction(async (tx) => {
@@ -1803,11 +1955,18 @@ export async function runKgExtractorResolver(
           for (const rawTriple of batchExtractedTriples) {
             let fromId = resolveEndpointRef(rawTriple.fromRef);
             let toId = resolveEndpointRef(rawTriple.toRef);
-            if (!fromId || !toId || fromId === toId) continue;
+            if (!fromId || !toId) {
+              txUnsafeReason = `Stage 03 triple referenced unresolved endpoint(s): ${[!fromId ? rawTriple.fromRef : '', !toId ? rawTriple.toRef : ''].filter(Boolean).join(', ')}.`;
+              return;
+            }
+            if (fromId === toId) continue;
 
             const fromNode = batchWorkingNodes.get(fromId);
             const toNode = batchWorkingNodes.get(toId);
-            if (!fromNode || !toNode) continue;
+            if (!fromNode || !toNode) {
+              txUnsafeReason = `Stage 03 triple referenced unavailable endpoint node(s): ${fromId}, ${toId}.`;
+              return;
+            }
 
             const rt =
               relationTypeById.get(rawTriple.relationTypeId.trim()) ??
@@ -2149,9 +2308,45 @@ export async function runKgExtractorResolver(
             batchObservedTriplesInserted++;
             batchObservedTripleIds.push(tripleId);
           }
+
+          if (
+            pendingMissingEmbeddingUpdates.length > 0 &&
+            (batchMentionsInserted > 0 ||
+              batchObservedTriplesInserted > 0 ||
+              batchNodesCreated > 0 ||
+              Array.from(batchWorkingNodes.values()).some((w) => w.isNew || w.dirtyExisting))
+          ) {
+            for (const upd of pendingMissingEmbeddingUpdates) {
+              await tx
+                .update(schema.canonicalNodes)
+                .set({
+                  embedding: upd.embedding,
+                  embeddingSpaceId: upd.embeddingSpaceId,
+                })
+                .where(eq(schema.canonicalNodes.id, upd.id));
+            }
+          }
         });
 
+        if (txUnsafeReason !== null) {
+          unsafeBatchesRejected += 1;
+          batchesFailed += 1;
+          warnings.push(
+            `KG batch ${batchLabel}: rejected entire candidate (${txUnsafeReason}) and preserved the ${initialHadBaselineGraph ? 'baseline graph' : 'clean workspace state'}.`,
+          );
+          continue;
+        }
+
         // Batch transaction succeeded: commit staged workingNodes & counters
+        if (
+          pendingMissingEmbeddingUpdates.length > 0 &&
+          (batchMentionsInserted > 0 ||
+            batchObservedTriplesInserted > 0 ||
+            batchNodesCreated > 0 ||
+            Array.from(batchWorkingNodes.values()).some((w) => w.isNew || w.dirtyExisting))
+        ) {
+          pendingMissingEmbeddingUpdates.length = 0;
+        }
         for (const wNode of batchWorkingNodes.values()) {
           wNode.isNew = false;
           wNode.dirtyExisting = false;
@@ -2183,13 +2378,101 @@ export async function runKgExtractorResolver(
     }
 
     if (batchesSucceeded === 0 && batchesTotal > 0) {
-      throw (
-        lastBatchError ??
-        new Error(`All ${batchesTotal} KG extraction batch(es) failed.`)
+      if (lastBatchError !== null) {
+        throw lastBatchError;
+      }
+      const noBatchOutcomeStatus = initialHadBaselineGraph
+        ? ('retained_base' as const)
+        : ('no_output' as const);
+      await recordSkillRun(ctx.db, {
+        skillRunId,
+        projectExists,
+        projectId: ctx.projectId,
+        rawMessageId,
+        rawProviderId,
+        modelId: usedModelId,
+        status: 'succeeded',
+        inputSummary: {
+          mode,
+          resume,
+          sliceCount: targetSlices.length,
+          entityTypeCount: targetEntityTypes.length,
+          relationTypeCount: targetRelationTypes.length,
+          batchesTotal,
+        },
+        outputSummary: {
+          canonicalNodesCreated: 0,
+          canonicalNodesMerged: 0,
+          mentionsInserted: 0,
+          observedTriplesInserted: 0,
+          batchesTotal,
+          batchesSucceeded: 0,
+          batchesFailed,
+          unsafeBatchesRejected,
+          partialSuccess: false,
+          mutated: false,
+          retainedBaseline: initialHadBaselineGraph,
+          outcomeStatus: noBatchOutcomeStatus,
+          ...(warnings.length > 0 ? { warnings } : {}),
+        },
+        startedAt,
+      });
+
+      const workspace = await hydrateWorkspaceState(ctx.db, ctx.projectId);
+      const retainedSummary = sanitizeResearcherSurfaceText(
+        initialHadBaselineGraph
+          ? `Retained existing baseline knowledge graph without writing ungrounded updates (0/${batchesTotal} batch(es) applied).`
+          : `No grounded knowledge graph entities or relations were saved (0/${batchesTotal} batch(es) applied).`,
       );
+      return {
+        mode,
+        canonicalNodesCreated: 0,
+        canonicalNodesMerged: 0,
+        mentionsInserted: 0,
+        insertedMentionCount: 0,
+        observedTriplesInserted: 0,
+        insertedTripleCount: 0,
+        canonicalNodeIds: [],
+        upsertedNodeIds: [],
+        observedTripleIds: [],
+        batchesTotal,
+        batchesSucceeded: 0,
+        batchesFailed,
+        partialSuccess: false,
+        mutated: false,
+        retainedBaseline: initialHadBaselineGraph,
+        outcomeStatus: noBatchOutcomeStatus,
+        warnings,
+        replyText: retainedSummary,
+        pageUpdate: {
+          stage: 'studio',
+          summary: retainedSummary,
+        },
+        actions: [
+          {
+            id: 'act-kg-goto-studio',
+            label: 'Open Graph Studio',
+            actionType: 'goto_stage',
+            payload: 'studio',
+          },
+        ],
+        skillRunId,
+        workspace,
+      };
     }
 
-    const partialSuccess = batchesFailed > 0;
+    const partialSuccess = batchesSucceeded > 0 && batchesFailed > 0;
+    const didMutate =
+      canonicalNodesCreated > 0 ||
+      canonicalNodesMerged > 0 ||
+      mentionsInserted > 0 ||
+      observedTriplesInserted > 0;
+    const retainedBaseline = !didMutate && initialHadBaselineGraph;
+    const outcomeStatus = didMutate
+      ? 'created_or_updated'
+      : initialHadBaselineGraph
+        ? 'retained_base'
+        : 'no_output';
     const nodeIdList = Array.from(upsertedNodeIds);
 
     await recordSkillRun(ctx.db, {
@@ -2216,7 +2499,11 @@ export async function runKgExtractorResolver(
         batchesTotal,
         batchesSucceeded,
         batchesFailed,
+        unsafeBatchesRejected,
         partialSuccess,
+        mutated: didMutate,
+        retainedBaseline,
+        outcomeStatus,
         ...(warnings.length > 0 ? { warnings } : {}),
       },
       startedAt,
@@ -2226,7 +2513,13 @@ export async function runKgExtractorResolver(
     const partialNote = partialSuccess
       ? ` (${batchesSucceeded}/${batchesTotal} batches succeeded; ${batchesFailed} batch(es) skipped with warnings)`
       : '';
-    const pageSummary = `Extracted ${mentionsInserted} grounded mention(s), ${canonicalNodesCreated} new node(s) (${canonicalNodesMerged} co-referenced), and ${observedTriplesInserted} observed link(s)${partialNote}.`;
+    const pageSummary = sanitizeResearcherSurfaceText(
+      didMutate
+        ? `Extracted ${mentionsInserted} grounded mention(s), ${canonicalNodesCreated} new node(s) (${canonicalNodesMerged} co-referenced), and ${observedTriplesInserted} observed link(s)${partialNote}.`
+        : retainedBaseline
+          ? `Retained existing baseline knowledge graph with no net graph changes${partialNote}.`
+          : `No grounded knowledge graph entities or relations were saved${partialNote}.`,
+    );
     const actions: AgentActionChip[] = [
       {
         id: 'act-kg-goto-studio',
@@ -2251,6 +2544,9 @@ export async function runKgExtractorResolver(
       batchesSucceeded,
       batchesFailed,
       partialSuccess,
+      mutated: didMutate,
+      retainedBaseline,
+      outcomeStatus,
       warnings,
       replyText: pageSummary,
       pageUpdate: {

@@ -11,6 +11,10 @@ allowed-tools:
   - "Read"
   - "Write"
   - "web_fetch"
+stage: design
+triggers:
+  - upload_to_stitch
+  - upload_design_asset
 ---
 
 # Upload-to-Stitch

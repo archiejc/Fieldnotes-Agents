@@ -67,16 +67,38 @@ import {
   type StructuredGenerateInput,
 } from '../types';
 
-const systemTemp = path.resolve(tmpdir());
-// The Codex adapter redirects /tmp scratch paths. Keep the fixture under the
-// test working directory when the default would bypass the configured path.
-const scratchBase = /^\/(?:var\/)?tmp(?:\/|$)/.test(systemTemp)
-  ? path.resolve('.agents')
-  : systemTemp;
 const SUITE_SCRATCH_ROOT = path.join(
-  scratchBase,
+  path.resolve(tmpdir()),
   `m2_suite_${process.pid}_${crypto.randomBytes(4).toString('hex')}`,
 );
+
+function isolatedRouterDefaults(tag: string) {
+  const binRoot = path.join(SUITE_SCRATCH_ROOT, `isolated_${tag}_bin`);
+  return {
+    codexPath: path.join(binRoot, 'missing-codex'),
+    agyPath: path.join(binRoot, 'missing-agy'),
+    piPath: path.join(binRoot, 'missing-pi'),
+    claudePath: path.join(binRoot, 'missing-claude'),
+    dshPath: path.join(binRoot, 'missing-dsh'),
+    localFetchFn: (async () => {
+      throw new Error('Isolated test local Kapitsa probe disabled');
+    }) as typeof fetch,
+  };
+}
+
+function isolatedRouterEnv(
+  tag: string,
+  extra: Record<string, string | undefined> = {},
+): Record<string, string | undefined> {
+  return {
+    HOME: path.join(SUITE_SCRATCH_ROOT, `isolated_${tag}_home`),
+    KAPITSA_BASE_URL: '',
+    LOCAL_DEPLOY_BASE_URL: '',
+    FIELDNOTES_LOCAL_BASE_URL: '',
+    FIELDNOTES_CLI_HARNESS: '',
+    ...extra,
+  };
+}
 
 function buildMinimalPdfBuffer(): Buffer {
   const pdfText = [
@@ -398,9 +420,9 @@ describe('Milestone M2 — Model Providers, Onboarding, Modality Parser & Stage 
     const router = createModelRouter({
       db: dbCtx.db,
       secretKeyPath,
-      codexPath: path.join(SUITE_SCRATCH_ROOT, 'nonexistent-codex-bin'),
+      ...isolatedRouterDefaults('router_gemini'),
       scratchDir: path.join(SUITE_SCRATCH_ROOT, 'router_gemini_scratch'),
-      env: { GEMINI_API_KEY: 'MY_GEMINI_API_KEY' }, // placeholder must be ignored!
+      env: isolatedRouterEnv('router_gemini', { GEMINI_API_KEY: 'MY_GEMINI_API_KEY' }), // placeholder must be ignored!
     });
 
     const initialStatus = await router.getOnboardingStatus();
@@ -874,9 +896,10 @@ process.exit(2);
     const router = createModelRouter({
       db: dbCtx.db,
       secretKeyPath: path.join(codexDir, '.secret.key'),
+      ...isolatedRouterDefaults('codex_stub'),
       codexPath: stubPath,
       scratchDir: codexScratch,
-      env: { HOME: fakeHome },
+      env: isolatedRouterEnv('codex_stub', { HOME: fakeHome }),
     });
 
     await assert.rejects(
@@ -958,9 +981,9 @@ process.exit(2);
     const router = createModelRouter({
       db: dbCtx.db,
       secretKeyPath: path.join(SUITE_SCRATCH_ROOT, 'sk0_keys', '.secret.key'),
-      codexPath: path.join(SUITE_SCRATCH_ROOT, 'missing-codex'),
+      ...isolatedRouterDefaults('sk0'),
       scratchDir: path.join(SUITE_SCRATCH_ROOT, 'sk0_scratch'),
-      env: {},
+      env: isolatedRouterEnv('sk0'),
     });
 
     const ctx = {
@@ -1461,15 +1484,11 @@ process.exit(2);
     const unconfiguredRouter = createModelRouter({
       db: dbCtx.db,
       secretKeyPath: path.join(SUITE_SCRATCH_ROOT, 'sk1_offline_keys', '.secret.key'),
-      codexPath: path.join(SUITE_SCRATCH_ROOT, 'missing-codex'),
-      agyPath: path.join(SUITE_SCRATCH_ROOT, 'missing-agy'),
-      piPath: path.join(SUITE_SCRATCH_ROOT, 'missing-pi'),
-      claudePath: path.join(SUITE_SCRATCH_ROOT, 'missing-claude'),
-      dshPath: path.join(SUITE_SCRATCH_ROOT, 'missing-dsh'),
+      ...isolatedRouterDefaults('sk1_offline'),
       scratchDir: path.join(SUITE_SCRATCH_ROOT, 'sk1_offline_scratch'),
       enableEnvFallback: false,
       enableCliAutoDetect: false,
-      env: {},
+      env: isolatedRouterEnv('sk1_offline'),
     });
 
     const ctx = {
@@ -2187,9 +2206,9 @@ process.exit(2);
     const emptyRouter = createModelRouter({
       db: dbCtx.db,
       secretKeyPath: path.join(SUITE_SCRATCH_ROOT, 'sk2_empty_keys', '.secret.key'),
-      codexPath: path.join(SUITE_SCRATCH_ROOT, 'missing-codex'),
+      ...isolatedRouterDefaults('sk2_empty'),
       scratchDir: path.join(SUITE_SCRATCH_ROOT, 'sk2_empty_scratch'),
-      env: {},
+      env: isolatedRouterEnv('sk2_empty'),
     });
     await assert.rejects(
       () =>
@@ -2409,12 +2428,13 @@ process.exit(0);
     const router = createModelRouter({
       db: dbCtx.db,
       secretKeyPath: path.join(SUITE_SCRATCH_ROOT, 'r2_router_keys', '.secret.key'),
+      ...isolatedRouterDefaults('r2_router'),
       codexPath: codexBin,
       scratchDir: path.join(codexDir, 'scratch'),
-      env: {
+      env: isolatedRouterEnv('r2_router', {
         GEMINI_API_KEY: 'MY_GEMINI_API_KEY',
         GOOGLE_API_KEY: 'AIzaSyRealFallbackGoogleKey_9012',
-      },
+      }),
     });
 
     const fallbackStatus = await router.getOnboardingStatus();
@@ -3613,9 +3633,9 @@ process.exit(0);
     const onboardRouter = createModelRouter({
       db: dbCtx.db,
       secretKeyPath: path.join(SUITE_SCRATCH_ROOT, 'r3_onboard_keys', '.secret.key'),
-      codexPath: path.join(SUITE_SCRATCH_ROOT, 'missing-codex'),
+      ...isolatedRouterDefaults('r3_onboard'),
       scratchDir: path.join(SUITE_SCRATCH_ROOT, 'r3_onboard_scratch'),
-      env: {},
+      env: isolatedRouterEnv('r3_onboard'),
     });
     const onboardCtx = {
       db: dbCtx.db,
@@ -3775,12 +3795,20 @@ process.exit(0);
 
     // Constructing the client must leave the SDK free to discover workload identity at request time.
     assert.doesNotThrow(() => adapter['createClient']());
-    const noCredentials = createModelRouter({ db: dbCtx.db, env });
+    const noCredentials = createModelRouter({
+      db: dbCtx.db,
+      ...isolatedRouterDefaults('vertex_adc_none'),
+      env: isolatedRouterEnv('vertex_adc_none', env),
+    });
     assert.equal(await noCredentials.isSlotConfigured('deep_reasoning'), false);
 
     const optedIn = createModelRouter({
       db: dbCtx.db,
-      env: { ...env, GOOGLE_GENAI_USE_VERTEXAI: 'true' },
+      ...isolatedRouterDefaults('vertex_adc_opt'),
+      env: isolatedRouterEnv('vertex_adc_opt', {
+        ...env,
+        GOOGLE_GENAI_USE_VERTEXAI: 'true',
+      }),
     });
     assert.equal(await optedIn.isSlotConfigured('deep_reasoning'), true);
     assert.equal((await optedIn.embedTexts([])).modelId, 'gemini-embedding-001');

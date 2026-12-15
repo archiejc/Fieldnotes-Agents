@@ -7,6 +7,13 @@ description: >-
   graphs, and citation-verified briefs — projected live in the local FieldNotes
   web viewer (01 Curate, 02 Ontology, 03 Graph). Zero extra API keys required;
   uses the host agent's own reasoning session.
+stage: all
+triggers:
+  - fieldnotes
+  - curate_evidence
+  - induce_ontology
+  - extract_kg
+  - synthesize_deliverable
 ---
 
 # FieldNotes MCP + Skill Protocol

@@ -12,6 +12,11 @@ triggers:
   - delete_edge
   - promote
   - add_edge
+  - confirm
+  - adjudicate
+  - adopt
+  - approve
+  - reject
 ---
 
 # Graph Curator (`graph-curator`)
@@ -31,9 +36,9 @@ Compile the researcher's English or Chinese command (and optional `selectedGraph
 4. **`delete_node`**:
    - Suppress an erroneous node (`targetNodeRef`).
 5. **`delete_edge`**:
-   - Dismiss/remove an erroneous or unconvincing relation (`targetEdgeRef` or `(fromNodeRef, relationTypeRef, toNodeRef)`), locking it against future re-extraction.
+   - Dismiss/reject/remove an erroneous, rejected, or unconvincing relation (`targetEdgeRef` or `(fromNodeRef, relationTypeRef, toNodeRef)` — including `"reject / dismiss / 驳回 / 否决"` commands), locking it against future re-extraction.
 6. **`set_edge_nature`**:
-   - Promote a `hypothesis`/`tension` lead to `'observed'` (when the researcher confirms it) or reclassify an edge's epistemological nature (`'observed' | 'tension' | 'hypothesis'`).
+   - Confirm, adjudicate, adopt, approve, uphold, or promote a `hypothesis`/`tension`/pending lead to `'observed'` (`"confirm / adjudicate / adopt / approve / 确认 / 裁决 / 采纳 / 核准"`), or reclassify an edge's epistemological nature (`'observed' | 'tension' | 'hypothesis'`).
 7. **`add_edge`**:
    - Add a researcher-asserted directed relation `(fromNodeRef, relationTypeRef, toNodeRef)` with `edgeNature` (`'observed' | 'tension' | 'hypothesis'`) and `sliceIds` grounding.
 
