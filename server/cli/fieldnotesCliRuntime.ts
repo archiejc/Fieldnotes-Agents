@@ -56,7 +56,7 @@ function readPackageVersion(): string {
   } catch {
     // fallback below
   }
-  return '0.1.0';
+  return '0.1.1';
 }
 
 function printHelp(version: string): void {
