@@ -45,6 +45,7 @@ files:
   - "!server/**/*.tsx"
   - "!node_modules/tailwindcss/**"
   - "!docs/**"
+  - "!build-resources/**"
 
 asarUnpack:
   - node_modules/@electric-sql/**
@@ -60,6 +61,7 @@ asarUnpack:
   - package.json
 
 mac:
+  icon: build-resources/icon.icns
   category: public.app-category.productivity
   target:
     - target: dmg
@@ -68,6 +70,7 @@ mac:
         - x64
 
 win:
+  icon: build-resources/icon.ico
   target:
     - target: nsis
       arch:
@@ -79,5 +82,6 @@ nsis:
   allowToChangeInstallationDirectory: true
 
 linux:
+  icon: build-resources/icon.png
   target:
     - dir

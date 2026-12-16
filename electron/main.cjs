@@ -8,6 +8,7 @@ const {
   buildSecureWebPreferences,
   evaluateDesktopNavigation,
 } = require('./securityPolicy.cjs');
+const { resolveMainWindowIconPath } = require('./windowIcon.cjs');
 
 let mainWindow = null;
 let backendController = null;
@@ -84,6 +85,7 @@ function attachWebContentsNavigationGuards(contents) {
 
 function createMainWindow(startUrl) {
   const preloadPath = getPreloadPath();
+  const iconPath = resolveMainWindowIconPath();
   const win = new BrowserWindow({
     width: 1360,
     height: 880,
@@ -91,6 +93,7 @@ function createMainWindow(startUrl) {
     minHeight: 700,
     title: 'FieldNotes',
     backgroundColor: '#FFFFFF',
+    ...(iconPath ? { icon: iconPath } : {}),
     show: true,
     webPreferences: buildSecureWebPreferences(preloadPath),
   });

@@ -183,8 +183,8 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
       }
 
       const indexHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
-      assert.match(indexHtml, /rel="icon"[\s\S]*data:image\/svg\+xml/);
-      assert.match(indexHtml, /rel="shortcut icon"[\s\S]*data:image\/svg\+xml/);
+      assert.match(indexHtml, /rel="icon"[^>]*type="image\/svg\+xml"[^>]*href="\/icon-micro\.svg"/);
+      assert.match(indexHtml, /rel="shortcut icon"[^>]*type="image\/svg\+xml"[^>]*href="\/icon-micro\.svg"/);
       assert.match(indexHtml, /content="#ffffff"/i);
       assert.match(indexHtml, /bg-white text-\[#111318\]/);
       assert.equal(/fonts\.googleapis\.com|fonts\.gstatic\.com/i.test(indexHtml), false, 'Zero external Google Fonts links allowed');
