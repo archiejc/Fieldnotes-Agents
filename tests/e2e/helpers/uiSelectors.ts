@@ -64,7 +64,8 @@ export async function assertTopNavSettings(page: Page): Promise<void> {
   await expect(settings).toBeVisible();
   await expect(settings.getByTestId('topnav-settings-status-dot')).toBeVisible();
   await expect(settings.locator('svg')).toHaveCount(1);
-  await expect(header.locator('svg.lucide-settings, svg.lucide-settings-2, svg.lucide-cog')).toHaveCount(0);
+  await expect(header.locator('svg.lucide-settings')).toHaveCount(1);
+  await expect(header.locator('svg.lucide-settings-2, svg.lucide-cog')).toHaveCount(0);
 }
 
 export function getProjectCapsuleButton(page: Page): Locator {

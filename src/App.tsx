@@ -2223,11 +2223,11 @@ export default function App() {
       <div
         key={activeProjectId}
         inert={backendConnected === null || showCover}
-        className="min-h-dvh lg:h-dvh lg:overflow-hidden grid grid-cols-[minmax(0,1fr)] grid-rows-[52px_1fr] gap-0 p-0 bg-[#FFFFFF] text-[#111318]"
+        className="min-h-dvh lg:h-dvh lg:overflow-hidden grid grid-cols-[minmax(0,1fr)] grid-rows-[52px_1fr] gap-0 p-0 bg-[var(--bg)] text-[var(--ink)]"
       >
         <a
           href="#main-stage"
-          className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-3 focus:z-50 focus:px-3.5 focus:py-2 focus:rounded-[6px] focus:bg-[#FFFFFF] focus:text-[#1A4BE0] focus:border focus:border-[#1A4BE0] text-sm font-medium"
+          className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-3 focus:z-50 focus:px-3.5 focus:py-2 focus:rounded-[6px] focus:bg-[var(--surface)] focus:text-[var(--accent-text)] focus:border focus:border-[var(--accent)] text-sm font-medium"
         >
           {locale === 'en' ? 'Skip to main workspace' : '跳转到主工作区'}
         </a>
@@ -2526,41 +2526,41 @@ export default function App() {
       {backendConnected === null && (
         <div
           role="status"
-          className="fixed inset-0 z-50 grid place-items-center bg-[#FFFFFF] text-[#5A606D]"
+          className="fixed inset-0 z-50 grid place-items-center bg-[var(--bg)] text-[var(--ink-secondary)]"
         >
           {locale === 'en' ? 'Loading workspace…' : '正在加载工作台…'}
         </div>
       )}
 
       {projectError && !showCover && (
-        <div role="alert" data-testid="project-error" className="fixed z-[60] bottom-6 left-1/2 -translate-x-1/2 flex items-center gap-3 rounded-lg border border-[#E8EAEE] bg-white p-3 text-sm text-[#AD2C22] shadow-md">
+        <div role="alert" data-testid="project-error" className="fixed z-[60] bottom-6 left-1/2 -translate-x-1/2 flex items-center gap-3 rounded-[8px] border border-[var(--border)] bg-[var(--surface-elevated)] p-3 text-sm text-[var(--danger)] shadow-[var(--shadow-modal)]">
           {projectError}
-          <button type="button" className="underline" onClick={() => setProjectError(null)}>
+          <button type="button" className="underline cursor-pointer" onClick={() => setProjectError(null)}>
             {locale === 'en' ? 'Dismiss' : '关闭'}
           </button>
         </div>
       )}
       {offlineMode && !showCover && (
-        <div role="status" className="bg-[#FFF5E0] text-center px-2 py-1 text-xs text-[#7E4700]">
+        <div role="status" className="bg-[var(--tension-tint)] border-b border-[var(--border)] text-center px-2 py-1 text-xs text-[var(--tension)]">
           {locale === 'en' ? 'Offline · Changes are temporary. Export before reloading.' : '离线模式 · 更改仅保留在当前页面，刷新前请导出。'}
         </div>
       )}
       {backendConnected === false && !offlineMode ? (
-        <main className="min-h-screen grid place-items-center p-6 bg-white text-[#111318]">
+        <main className="min-h-screen grid place-items-center p-6 bg-[var(--bg)] text-[var(--ink)]">
           <div className="space-y-4 max-w-md">
             <h1 role="alert" className="text-xl font-semibold">
               {locale === 'en' ? 'Could not load your projects' : '无法加载项目列表'}
             </h1>
-            <p className="text-sm text-[#5A606D]">
+            <p className="text-sm text-[var(--ink-secondary)]">
               {locale === 'en'
                 ? 'Check the local service and retry. Offline projects are temporary and will be lost on reload.'
                 : '请检查本地服务并重试。离线项目仅暂存在当前页面，刷新后会丢失。'}
             </p>
             <div className="flex gap-4 text-sm">
-              <button type="button" className="rounded-md bg-[#1A4BE0] px-4 py-2 text-white" onClick={() => window.location.reload()}>
+              <button type="button" className="rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] px-4 py-2 text-[var(--accent-ink)] font-semibold cursor-pointer transition-colors" onClick={() => window.location.reload()}>
                 {locale === 'en' ? 'Retry' : '重试'}
               </button>
-              <button type="button" onClick={() => setOfflineMode(true)}>
+              <button type="button" className="text-[var(--ink-body)] hover:text-[var(--ink)] cursor-pointer" onClick={() => setOfflineMode(true)}>
                 {locale === 'en' ? 'Continue offline' : '继续离线使用'}
               </button>
             </div>
@@ -2610,7 +2610,7 @@ export default function App() {
           aria-modal="true"
           aria-label={locale === 'en' ? 'AI Engine Settings' : 'AI 引擎设置'}
           data-testid="engine-settings-dialog"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#111318]/30 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--scrim)] p-4"
           onChangeCapture={() => {
             modelSetupEdited.current = true;
           }}
@@ -2621,7 +2621,7 @@ export default function App() {
             }
           }}
         >
-          <div className="w-full max-w-[780px] max-h-[88vh] overflow-y-auto fn-scroll rounded-[8px] border border-[#E8EAEE] bg-[#FFFFFF] shadow-[0_14px_38px_rgba(17,19,24,0.12)]">
+          <div className="w-full max-w-[780px] max-h-[88vh] overflow-y-auto fn-scroll rounded-[8px] border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-modal)]">
             <SidekickModelSetupCard
               modelStatus={modelStatus}
               requiredSlot={setupRequiredSlot}

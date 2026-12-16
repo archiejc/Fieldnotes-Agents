@@ -3,28 +3,72 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { app, BrowserWindow, dialog, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, shell } = require('electron');
 const {
   buildSecureWebPreferences,
   evaluateDesktopNavigation,
 } = require('./securityPolicy.cjs');
 const { resolveMainWindowIconPath } = require('./windowIcon.cjs');
 
+const LIGHT_WINDOW_BG = '#FFFFFF';
+const DARK_WINDOW_BG = '#0F1115';
+const VALID_THEME_SOURCES = new Set(['light', 'dark', 'system']);
+
 let mainWindow = null;
 let backendController = null;
 let isShuttingDown = false;
+
+function resolveWindowBackgroundColor() {
+  return nativeTheme.shouldUseDarkColors ? DARK_WINDOW_BG : LIGHT_WINDOW_BG;
+}
+
+function applyMainWindowBackground() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.setBackgroundColor(resolveWindowBackgroundColor());
+  }
+}
+
+function focusMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return;
+  }
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function createGoogleDriveSecretProtector() {
+  try {
+    if (
+      !safeStorage ||
+      typeof safeStorage.isEncryptionAvailable !== 'function' ||
+      !safeStorage.isEncryptionAvailable()
+    ) {
+      return undefined;
+    }
+    return {
+      isAvailable: () => safeStorage.isEncryptionAvailable(),
+      encryptString: (plaintext) => safeStorage.encryptString(String(plaintext)),
+      decryptString: (payload) => {
+        const buf = Buffer.isBuffer(payload)
+          ? payload
+          : Buffer.from(String(payload), 'base64');
+        return safeStorage.decryptString(buf);
+      },
+    };
+  } catch {
+    return undefined;
+  }
+}
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) {
-        mainWindow.restore();
-      }
-      mainWindow.focus();
-    }
+    focusMainWindow();
   });
 }
 
@@ -92,7 +136,7 @@ function createMainWindow(startUrl) {
     minWidth: 1024,
     minHeight: 700,
     title: 'FieldNotes',
-    backgroundColor: '#FFFFFF',
+    backgroundColor: resolveWindowBackgroundColor(),
     ...(iconPath ? { icon: iconPath } : {}),
     show: true,
     webPreferences: buildSecureWebPreferences(preloadPath),
@@ -143,6 +187,8 @@ async function bootDesktopApp() {
         void mainWindow.loadURL(newOrigin);
       }
     },
+    onOAuthFocusMainWindow: focusMainWindow,
+    googleDriveSecretProtector: createGoogleDriveSecretProtector(),
   });
 
   mainWindow = createMainWindow(backendController.getOrigin());
@@ -151,6 +197,20 @@ async function bootDesktopApp() {
 if (gotLock) {
   app.on('web-contents-created', (_event, contents) => {
     attachWebContentsNavigationGuards(contents);
+  });
+
+  ipcMain.handle('fieldnotes:set-theme-source', (_event, mode) => {
+    const nextSource = VALID_THEME_SOURCES.has(mode) ? mode : 'system';
+    nativeTheme.themeSource = nextSource;
+    applyMainWindowBackground();
+    return {
+      themeSource: nativeTheme.themeSource,
+      shouldUseDarkColors: nativeTheme.shouldUseDarkColors,
+    };
+  });
+
+  nativeTheme.on('updated', () => {
+    applyMainWindowBackground();
   });
 
   app.whenReady().then(async () => {

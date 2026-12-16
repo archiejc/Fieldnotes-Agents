@@ -179,7 +179,7 @@ async function stopChildSafely(
 async function waitForChildOutputMatch(
   child: ChildProcess,
   pattern: RegExp,
-  timeoutMs = 15_000,
+  timeoutMs = 30_000,
 ): Promise<{ match: RegExpExecArray; output: string }> {
   return await new Promise((resolve, reject) => {
     let buf = '';

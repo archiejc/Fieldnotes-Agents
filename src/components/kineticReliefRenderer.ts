@@ -22,7 +22,9 @@ import {
 } from '../domain/kineticReliefState';
 import {
   KINETIC_RELIEF_TOKENS,
+  KINETIC_RELIEF_TOKENS_DARK,
   SIX_INK_CONTOUR_LAYERS,
+  SIX_INK_CONTOUR_LAYERS_DARK,
 } from '../lib/designTokens';
 
 export const RELIEF_FONT_SPEC = `700 ${RELIEF_WORLD_FONT_SIZE}px "Geist", -apple-system, BlinkMacSystemFont, sans-serif`;
@@ -90,6 +92,7 @@ export interface ReliefRenderParams {
   timeSec: number;
   probe?: PointerProbeState | null;
   keycap?: ReliefKeycapPose;
+  theme?: 'light' | 'dark';
 }
 
 export interface ReliefRenderStats {
@@ -376,6 +379,7 @@ function drawSculptedWordmark(
   ctx: ReliefCanvas2DLike,
   camera: ReliefCamera,
   safeDpr: number,
+  isDark = false,
 ): void {
   const bw = 468;
   const bh = 84;
@@ -418,45 +422,84 @@ function drawSculptedWordmark(
   // 1. Soft directional ground shadow (10 passes) + contact AO
   for (let s = 1; s <= 10; s += 1) {
     const f = s / 10;
-    fillGlyph(3.8 * f, 5.2 * f, 0, 'rgba(15, 23, 42, 0.020)');
+    fillGlyph(
+      3.8 * f,
+      5.2 * f,
+      0,
+      isDark ? 'rgba(0, 0, 0, 0.055)' : 'rgba(15, 23, 42, 0.020)',
+    );
   }
-  fillGlyph(0.7, 1.3, 0, 'rgba(15, 23, 42, 0.12)');
+  fillGlyph(
+    0.7,
+    1.3,
+    0,
+    isDark ? 'rgba(0, 0, 0, 0.36)' : 'rgba(15, 23, 42, 0.12)',
+  );
 
-  // 2. Low-slung, flared 3-directional paper-sculpted light-slate extrusion (27 steps)
+  // 2. Low-slung, flared 3-directional sculpted extrusion (27 steps)
   for (let k = 1; k <= 27; k += 1) {
     const y = Number((k * 0.35).toFixed(2));
     const t = y / RELIEF_WORDMARK_HEIGHT;
     const flare = (1 - t) * 0.5;
-    fillGlyph(
-      1.15 + flare,
-      0.55 + flare * 0.5,
-      y,
-      lerpRgb([140, 152, 173], [166, 178, 197], t),
-    );
-    fillGlyph(
-      0,
-      0.65 + flare * 0.6,
-      y,
-      lerpRgb([178, 190, 209], [203, 213, 228], t),
-    );
-    fillGlyph(
-      -1.15 - flare,
-      -0.35,
-      y,
-      lerpRgb([224, 231, 242], [244, 247, 252], t),
-    );
-    fillGlyph(0, 0, y, lerpRgb([194, 204, 222], [223, 230, 240], t));
+    if (isDark) {
+      fillGlyph(
+        1.15 + flare,
+        0.55 + flare * 0.5,
+        y,
+        lerpRgb([22, 27, 37], [44, 53, 71], t),
+      );
+      fillGlyph(
+        0,
+        0.65 + flare * 0.6,
+        y,
+        lerpRgb([30, 36, 49], [58, 69, 91], t),
+      );
+      fillGlyph(
+        -1.15 - flare,
+        -0.35,
+        y,
+        lerpRgb([48, 58, 78], [92, 107, 134], t),
+      );
+      fillGlyph(0, 0, y, lerpRgb([36, 44, 59], [70, 82, 108], t));
+    } else {
+      fillGlyph(
+        1.15 + flare,
+        0.55 + flare * 0.5,
+        y,
+        lerpRgb([140, 152, 173], [166, 178, 197], t),
+      );
+      fillGlyph(
+        0,
+        0.65 + flare * 0.6,
+        y,
+        lerpRgb([178, 190, 209], [203, 213, 228], t),
+      );
+      fillGlyph(
+        -1.15 - flare,
+        -0.35,
+        y,
+        lerpRgb([224, 231, 242], [244, 247, 252], t),
+      );
+      fillGlyph(0, 0, y, lerpRgb([194, 204, 222], [223, 230, 240], t));
+    }
   }
 
-  // 3. Porcelain-white chamfered top rim collar
+  // 3. Chamfered top rim collar
   for (const y of [9.68, 9.88]) {
-    fillGlyph(0.72, 0.52, y, '#B4C0D3');
-    fillGlyph(-0.82, -0.5, y, '#FFFFFF');
-    fillGlyph(0, 0, y, '#F5F7FB');
+    fillGlyph(0.72, 0.52, y, isDark ? '#3F4A61' : '#B4C0D3');
+    fillGlyph(-0.82, -0.5, y, isDark ? '#8E99AD' : '#FFFFFF');
+    fillGlyph(0, 0, y, isDark ? '#5A657C' : '#F5F7FB');
   }
 
-  // 4. 100% solid matte ink-black top face
-  fillGlyph(0, 0, RELIEF_WORDMARK_HEIGHT, KINETIC_RELIEF_TOKENS.wordmarkTopInk);
+  // 4. 100% solid top face
+  fillGlyph(
+    0,
+    0,
+    RELIEF_WORDMARK_HEIGHT,
+    isDark
+      ? KINETIC_RELIEF_TOKENS_DARK.wordmarkTopInk
+      : KINETIC_RELIEF_TOKENS.wordmarkTopInk,
+  );
 
   ctx.letterSpacing = '0px';
   ctx.setTransform(safeDpr, 0, 0, safeDpr, 0, 0);
@@ -479,6 +522,7 @@ function drawMechanicalEnterKeycap(
   camera: ReliefCamera,
   safeDpr: number,
   pose?: ReliefKeycapPose,
+  isDark = false,
 ): number {
   const hoverMix = clamp(pose?.hoverMix ?? 0, 0, 1);
   const pressMix = clamp(pose?.pressMix ?? 0, 0, 1);
@@ -505,7 +549,9 @@ function drawMechanicalEnterKeycap(
       14 + expand * 0.45,
     );
     traceProjectedRing(ctx, shadowRing, 0, camera);
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.024)';
+    ctx.fillStyle = isDark
+      ? 'rgba(0, 0, 0, 0.065)'
+      : 'rgba(15, 23, 42, 0.024)';
     ctx.fill();
   }
 
@@ -520,7 +566,9 @@ function drawMechanicalEnterKeycap(
     14 + aoExpand * 0.45,
   );
   traceProjectedRing(ctx, aoRing, 0, camera);
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.19)';
+  ctx.fillStyle = isDark
+    ? 'rgba(0, 0, 0, 0.42)'
+    : 'rgba(15, 23, 42, 0.19)';
   ctx.fill();
 
   // 2. Base collar (y: 0 -> hBase) + 42-step tapered rounded PBT skirt (y: hBase -> hKey)
@@ -614,8 +662,8 @@ function drawMechanicalEnterKeycap(
       hBase * f1,
       ring0,
       ring1,
-      [15, 19, 27],
-      [44, 52, 68],
+      isDark ? [11, 14, 20] : [15, 19, 27],
+      isDark ? [38, 46, 62] : [44, 52, 68],
     );
   }
 
@@ -648,7 +696,14 @@ function drawMechanicalEnterKeycap(
 
     const y0 = hBase + skirtSpan * t0 - (k > 0 ? 0.12 : 0);
     const y1 = hBase + skirtSpan * t1;
-    pushBandQuads(y0, y1, ring0, ring1, [19, 24, 34], [64, 76, 98]);
+    pushBandQuads(
+      y0,
+      y1,
+      ring0,
+      ring1,
+      isDark ? [15, 19, 28] : [19, 24, 34],
+      isDark ? [58, 70, 94] : [64, 76, 98],
+    );
   }
 
   quads.sort((a, b) => b.depth - a.depth);
@@ -672,16 +727,22 @@ function drawMechanicalEnterKeycap(
     topGradEnd.x,
     topGradEnd.y,
   );
-  topGrad.addColorStop(0, lerpHex('#3C4659', '#48546B', hoverMix));
-  topGrad.addColorStop(0.52, lerpHex('#252D3B', '#2D3748', hoverMix));
-  topGrad.addColorStop(1, lerpHex('#161B25', '#1A202C', hoverMix));
+  if (isDark) {
+    topGrad.addColorStop(0, lerpHex('#455168', '#4F5E78', hoverMix));
+    topGrad.addColorStop(0.52, lerpHex('#2A3344', '#333E52', hoverMix));
+    topGrad.addColorStop(1, lerpHex('#181E29', '#1E2533', hoverMix));
+  } else {
+    topGrad.addColorStop(0, lerpHex('#3C4659', '#48546B', hoverMix));
+    topGrad.addColorStop(0.52, lerpHex('#252D3B', '#2D3748', hoverMix));
+    topGrad.addColorStop(1, lerpHex('#161B25', '#1A202C', hoverMix));
+  }
 
   traceProjectedRing(ctx, topRing, hKey, camera);
   ctx.fillStyle = topGrad;
   ctx.fill();
 
   traceProjectedRing(ctx, topRing, hKey, camera);
-  ctx.strokeStyle = `rgba(255, 255, 255, ${(0.34 + 0.18 * hoverMix).toFixed(3)})`;
+  ctx.strokeStyle = `rgba(255, 255, 255, ${((isDark ? 0.42 : 0.34) + 0.18 * hoverMix).toFixed(3)})`;
   ctx.lineWidth = 1.05;
   ctx.stroke();
 
@@ -706,16 +767,24 @@ function drawMechanicalEnterKeycap(
     dishEnd.x,
     dishEnd.y,
   );
-  dishGrad.addColorStop(0, '#10141D');
-  dishGrad.addColorStop(0.5, '#161B25');
-  dishGrad.addColorStop(1, '#222A38');
+  if (isDark) {
+    dishGrad.addColorStop(0, '#121722');
+    dishGrad.addColorStop(0.5, '#1A2130');
+    dishGrad.addColorStop(1, '#283245');
+  } else {
+    dishGrad.addColorStop(0, '#10141D');
+    dishGrad.addColorStop(0.5, '#161B25');
+    dishGrad.addColorStop(1, '#222A38');
+  }
 
   traceProjectedRing(ctx, dishRing, hKey - 0.35, camera);
   ctx.fillStyle = dishGrad;
   ctx.fill();
 
   traceProjectedRing(ctx, dishRing, hKey - 0.35, camera);
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.strokeStyle = isDark
+    ? 'rgba(255, 255, 255, 0.18)'
+    : 'rgba(255, 255, 255, 0.14)';
   ctx.lineWidth = 0.85;
   ctx.stroke();
 
@@ -743,8 +812,11 @@ function drawMechanicalEnterKeycap(
   ctx.textBaseline = 'middle';
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
-  ctx.fillStyle = KINETIC_RELIEF_TOKENS.keycapLegendInk;
-  ctx.strokeStyle = KINETIC_RELIEF_TOKENS.keycapLegendInk;
+  const legendColor = isDark
+    ? KINETIC_RELIEF_TOKENS_DARK.keycapLegendInk
+    : KINETIC_RELIEF_TOKENS.keycapLegendInk;
+  ctx.fillStyle = legendColor;
+  ctx.strokeStyle = legendColor;
 
   ctx.lineWidth = 0.7;
   ctx.strokeText('ENTER', dishBw * 0.5 - 13, midY + 0.4);
@@ -781,14 +853,19 @@ export function renderKineticReliefFrame(
   ctx: ReliefCanvas2DLike,
   params: ReliefRenderParams,
 ): ReliefRenderStats {
-  const { camera, dpr, grid, timeSec, probe, keycap } = params;
+  const { camera, dpr, grid, timeSec, probe, keycap, theme = 'light' } = params;
+  const isDark = theme === 'dark';
+  const reliefTokens = isDark ? KINETIC_RELIEF_TOKENS_DARK : KINETIC_RELIEF_TOKENS;
+  const contourLayers = isDark
+    ? SIX_INK_CONTOUR_LAYERS_DARK
+    : SIX_INK_CONTOUR_LAYERS;
   const safeDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
   const keycapHeight = computeKeycapWorldHeight(keycap);
 
-  // Base paper clear
+  // Base gallery ground clear
   ctx.setTransform(safeDpr, 0, 0, safeDpr, 0, 0);
   ctx.globalAlpha = 1;
-  ctx.fillStyle = KINETIC_RELIEF_TOKENS.paperBg;
+  ctx.fillStyle = reliefTokens.paperBg;
   ctx.fillRect(0, 0, camera.vw, camera.vh);
 
   const flatBlocks: ReliefGridBlock[] = [];
@@ -833,11 +910,11 @@ export function renderKineticReliefFrame(
     }
   }
 
-  // Pass 1: Flat word stream printed into the cool white gallery paper
+  // Pass 1: Flat word stream printed into the gallery ground
   ctx.font = RELIEF_FONT_SPEC;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.globalAlpha = 0.92;
+  ctx.globalAlpha = isDark ? 0.94 : 0.92;
 
   for (const block of flatBlocks) {
     const tl = projectReliefPoint(block.wx0, 0, block.wz0, camera);
@@ -860,12 +937,12 @@ export function renderKineticReliefFrame(
     );
     ctx.setTransform(mat.a, mat.b, mat.c, mat.d, mat.e, mat.f);
     ctx.fillStyle = block.isSeparator
-      ? KINETIC_RELIEF_TOKENS.flatSeparatorInk
-      : KINETIC_RELIEF_TOKENS.flatWordInk;
+      ? reliefTokens.flatSeparatorInk
+      : reliefTokens.flatWordInk;
     ctx.fillText(block.token, 0, 0.8);
   }
 
-  // Pass 2: Directional cast shadows on the white paper surface
+  // Pass 2: Directional cast shadows on the ground surface
   ctx.setTransform(safeDpr, 0, 0, safeDpr, 0, 0);
   ctx.globalAlpha = 1;
 
@@ -902,14 +979,11 @@ export function renderKineticReliefFrame(
       continue;
     }
 
-    fillQuad(
-      ctx,
-      sTl,
-      sTr,
-      sBr,
-      sBl,
-      `rgba(15, 23, 42, ${elevation.shadowAlpha.toFixed(4)})`,
-    );
+    const shadowColor = isDark
+      ? `rgba(0, 0, 0, ${Math.min(0.45, elevation.shadowAlpha * 3.1).toFixed(4)})`
+      : `rgba(15, 23, 42, ${elevation.shadowAlpha.toFixed(4)})`;
+
+    fillQuad(ctx, sTl, sTr, sBr, sBl, shadowColor);
   }
 
   // Pass 3: Six-ink contour prisms + sculpted FieldNotes wordmark + mechanical ENTER keycap sorted back-to-front
@@ -956,7 +1030,7 @@ export function renderKineticReliefFrame(
   for (const item of sorted) {
     if (item.kind === 'monument-wordmark') {
       pass3Ids.push(item.id);
-      drawSculptedWordmark(ctx, camera, safeDpr);
+      drawSculptedWordmark(ctx, camera, safeDpr, isDark);
       ctx.font = RELIEF_FONT_SPEC;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -967,7 +1041,7 @@ export function renderKineticReliefFrame(
 
     if (item.kind === 'monument-enter') {
       pass3Ids.push(item.id);
-      drawMechanicalEnterKeycap(ctx, camera, safeDpr, keycap);
+      drawMechanicalEnterKeycap(ctx, camera, safeDpr, keycap, isDark);
       ctx.font = RELIEF_FONT_SPEC;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -1023,7 +1097,7 @@ export function renderKineticReliefFrame(
     });
 
     for (let k = 0; k < levelCount; k += 1) {
-      const ink = SIX_INK_CONTOUR_LAYERS[k]!;
+      const ink = contourLayers[k]!;
       const y0 = k === 0 ? 0 : k * sliceH - 0.35;
       const y1 = (k + 1) * sliceH;
 
@@ -1045,7 +1119,7 @@ export function renderKineticReliefFrame(
       fillQuad(ctx, bFl, bFr, tFr, tFl, ink.front);
     }
 
-    const topInk = SIX_INK_CONTOUR_LAYERS[levelCount - 1]!;
+    const topInk = contourLayers[levelCount - 1]!;
     const tl = projectReliefPoint(
       block.wx0,
       elevation.worldH,
@@ -1086,7 +1160,9 @@ export function renderKineticReliefFrame(
     ctx.beginPath();
     ctx.moveTo(bl.x, bl.y);
     ctx.lineTo(br.x, br.y);
-    ctx.strokeStyle = 'rgba(255,255,255,0.34)';
+    ctx.strokeStyle = isDark
+      ? 'rgba(255,255,255,0.24)'
+      : 'rgba(255,255,255,0.34)';
     ctx.lineWidth = 0.9;
     ctx.stroke();
 

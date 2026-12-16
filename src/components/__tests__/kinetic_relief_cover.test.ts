@@ -784,7 +784,7 @@ describe('hq#8 — Full-Viewport 6-Ink Contour Relief with Inter ExtraBold Field
       assert.match(runningZhHtml, /data-testid="kinetic-relief-canvas"/);
       assert.match(
         runningZhHtml,
-        /<button[^>]*data-testid="kinetic-cover-enter-btn"[^>]*data-keycap-state="rest"[^>]*aria-label="进入工作台"[^>]*title="进入工作台"[^>]*focus-visible:outline-\[#1A4BE0\][^>]*><\/button>/,
+        /<button[^>]*data-testid="kinetic-cover-enter-btn"[^>]*data-keycap-state="rest"[^>]*aria-label="进入工作台"[^>]*title="进入工作台"[^>]*focus-visible:outline-\[var\(--accent\)\][^>]*><\/button>/,
       );
 
       assert.equal(runningZhHtml.includes('kinetic-cover-dock'), false);

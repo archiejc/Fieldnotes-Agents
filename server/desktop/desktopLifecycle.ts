@@ -18,6 +18,7 @@ import {
   ensurePackagedMcpLaunchers,
 } from '../mcp/hostConfigs';
 import { resolvePackageRoot } from '../runtimePaths';
+import type { GoogleDriveSecretProtector } from '../googleDrive/desktopOAuth';
 
 export class DesktopDataDirHeadlessBusyError extends Error {
   readonly code = 'EDATADIR_HEADLESS_BUSY';
@@ -51,6 +52,8 @@ export interface DesktopBackendControllerOptions {
   headlessTakeoverPollMs?: number;
   onOriginChanged?: (newOrigin: string) => void;
   onBackendBusy?: (error: DesktopDataDirHeadlessBusyError) => void;
+  onOAuthFocusMainWindow?: () => void;
+  googleDriveSecretProtector?: GoogleDriveSecretProtector;
   env?: Record<string, string | undefined>;
   createAppFn?: typeof createApp;
   discoverFn?: typeof discoverActiveInstance;
@@ -204,6 +207,8 @@ export async function createDesktopBackendController(
       mode: envSource.NODE_ENV === 'development' ? 'development' : 'production',
       seedOnBoot: true,
       instanceId,
+      onOAuthFocusMainWindow: options.onOAuthFocusMainWindow,
+      googleDriveSecretProtector: options.googleDriveSecretProtector,
     });
     httpServer.on('request', appInstance.app);
 

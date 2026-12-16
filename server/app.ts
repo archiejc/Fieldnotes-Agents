@@ -56,6 +56,11 @@ import {
 } from './events/workspaceBus';
 import { createMcpRouter } from './routes/mcp';
 import { createHostSetupService } from './mcp/hostSetupService';
+import {
+  createGoogleDriveDesktopOAuthService,
+  type GoogleDriveSecretProtector,
+} from './googleDrive/desktopOAuth';
+import { createGoogleDriveRouter } from './routes/googleDrive';
 import { ModelNotConfiguredError } from './skills/types';
 import {
   BlobDeletionError,
@@ -115,6 +120,9 @@ export interface CreateAppOptions {
   skillRegistry?: SkillRegistry;
   instanceId?: string;
   homeDir?: string;
+  onOAuthFocusMainWindow?: () => void;
+  googleDriveSecretProtector?: GoogleDriveSecretProtector;
+  googleDriveFetchFn?: typeof fetch;
 }
 
 export interface AppInstance {
@@ -621,7 +629,17 @@ export async function createApp(
     env: routerEnv,
     modelRouter,
   });
+  const googleDriveOAuth = createGoogleDriveDesktopOAuthService({
+    baseDataDir,
+    env: routerEnv,
+    masterKey: options.masterKey,
+    secretKeyPath,
+    secretProtector: options.googleDriveSecretProtector,
+    onOAuthFocusMainWindow: options.onOAuthFocusMainWindow,
+    fetchFn: options.googleDriveFetchFn,
+  });
   apiRouter.use(createSidekickRouter({ orchestrator: sidekickOrchestrator }));
+  apiRouter.use(createGoogleDriveRouter({ oauthService: googleDriveOAuth }));
   apiRouter.use(
     createMcpRouter({
       db: dbCtx.db,
@@ -874,6 +892,7 @@ export async function createApp(
     if (viteServer) {
       await viteServer.close().catch(() => {});
     }
+    await googleDriveOAuth.close().catch(() => {});
     await dbCtx.close().catch(() => {});
     throw err;
   }
@@ -889,6 +908,7 @@ export async function createApp(
     if (closed) return;
     closed = true;
     hostSetupService.closeAllSessions();
+    await googleDriveOAuth.close().catch(() => {});
     await closeFrontend().catch(() => {});
     await dbCtx.close();
   };

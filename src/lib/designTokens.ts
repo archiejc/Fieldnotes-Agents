@@ -72,6 +72,58 @@ export const WORKBENCH_TOKENS = {
 } as const;
 
 /**
+ * Dark-mode Sheet & Biro workbench tokens (obsidian #0F1115 ground, #15181E rails,
+ * #1A1E26 surfaces, #F3F5F8 ink, calibrated pure blue #2E62E8 / #60A5FA accent, zero purple).
+ */
+export const WORKBENCH_TOKENS_DARK = {
+  bg: '#0F1115',
+  railBg: '#15181E',
+  paper: '#0F1115',
+  topNavBg: '#0F1115',
+  surfaceMuted: '#222731',
+  surfaceTile: '#1A1E26',
+  surfaceActive: '#282E3A',
+  userBubble: '#222731',
+  workingCardBg: '#1A1E26',
+  surface: '#1A1E26',
+  surfaceHover: '#282E3A',
+  border: '#262B35',
+  borderSubtle: '#1D212A',
+  ink: '#F3F5F8',
+  inkDeep: '#F3F5F8',
+  inkBody: '#D8DDE6',
+  inkSecondary: '#9AA3B2',
+  inkMuted: '#9AA3B2',
+  inkFaint: '#6E7787',
+  inkAncestor: '#9AA3B2',
+  accent: '#2E62E8',
+  accentHover: '#4075FF',
+  accentText: '#60A5FA',
+  accentTint: '#162542',
+  accentBorder: '#233B6E',
+  accentInk: '#FFFFFF',
+  disabledBg: '#1D212A',
+  disabledBorder: '#262B35',
+  disabledInk: '#5A6475',
+  cardBorder: '#262B35',
+  cardDivider: '#1D212A',
+  matrixGridLine: '#262B35',
+  matrixCalm: '#3B6FD4',
+  matrixCrest: '#2E62E8',
+  matrixCutout: '#162542',
+  scrollbarThumb: '#333A48',
+  scrollbarThumbHover: '#4B5568',
+  tension: '#F59E0B',
+  tensionStroke: '#FBBF24',
+  tensionTint: '#2A2112',
+  success: '#22C55E',
+  successTint: '#11281B',
+  danger: '#E05263',
+  dangerHover: '#C93B4D',
+  dangerTint: '#2D1519',
+} as const;
+
+/**
  * Post-cover Project Hub & Empty-State Welcome Page tokens (pure #FFFFFF editorial canvas,
  * zero-purple calibrated Royal Cobalt #1A4BE0, and elevated floating cards).
  */
@@ -99,6 +151,30 @@ export const PROJECT_HUB_TOKENS = {
   dangerTintBg: '#FDF2F4',
 } as const;
 
+export const PROJECT_HUB_TOKENS_DARK = {
+  canvasBg: '#0F1115',
+  studioGround: '#15181E',
+  surfaceWhite: '#1A1E26',
+  surfaceSubtle: '#222731',
+  dividerHairline: '#1D212A',
+  borderHairline: '#262B35',
+  borderHover: '#333A48',
+  inlineSeparator: '#333A48',
+  cobaltPrimary: '#2E62E8',
+  cobaltHover: '#4075FF',
+  cobaltTintBg: '#162542',
+  cobaltTintBorder: '#233B6E',
+  cobaltOnInk: '#FFFFFF',
+  readyGreen: '#22C55E',
+  inkPrimary: '#F3F5F8',
+  inkBody: '#D8DDE6',
+  inkMuted: '#9AA3B2',
+  inkFaint: '#6E7787',
+  dangerPrimary: '#E05263',
+  dangerHover: '#C93B4D',
+  dangerTintBg: '#2D1519',
+} as const;
+
 /**
  * White-Gallery 6-Ink Contour Relief Cover tokens (#F8F9FB cool gallery paper,
  * #141922 sculpted wordmark matte ink, #F3F5F8 double-shot keycap legend, zero dock, zero purple).
@@ -110,6 +186,19 @@ export const KINETIC_RELIEF_TOKENS = {
   wordmarkTopInk: '#141922',
   keycapLegendInk: '#F3F5F8',
   focusRing: '#1A4BE0',
+} as const;
+
+/**
+ * Obsidian-Gallery 6-Ink Contour Relief Cover tokens for dark mode (#0F1115 obsidian ground,
+ * #F3F5F8 brushed titanium wordmark top face, zero purple).
+ */
+export const KINETIC_RELIEF_TOKENS_DARK = {
+  paperBg: '#0F1115',
+  flatWordInk: '#3A4354',
+  flatSeparatorInk: '#2B3240',
+  wordmarkTopInk: '#F3F5F8',
+  keycapLegendInk: '#F3F5F8',
+  focusRing: '#2E62E8',
 } as const;
 
 export interface ContourInkLayer {
@@ -187,6 +276,70 @@ export const SIX_INK_CONTOUR_LAYERS: readonly [
     side: '#A42E24',
     text: '#111827',
     border: 'rgba(120,25,20,0.20)',
+  },
+] as const;
+
+export const SIX_INK_CONTOUR_LAYERS_DARK: readonly [
+  ContourInkLayer,
+  ContourInkLayer,
+  ContourInkLayer,
+  ContourInkLayer,
+  ContourInkLayer,
+  ContourInkLayer,
+] = [
+  {
+    id: 'cobalt',
+    level: 1,
+    top: '#3B6FD4',
+    front: '#254B9B',
+    side: '#1A3775',
+    text: '#FFFFFF',
+    border: 'rgba(147,197,253,0.20)',
+  },
+  {
+    id: 'royal',
+    level: 2,
+    top: '#6A94DD',
+    front: '#4B75C2',
+    side: '#355BA2',
+    text: '#FFFFFF',
+    border: 'rgba(191,219,254,0.22)',
+  },
+  {
+    id: 'ice',
+    level: 3,
+    top: '#9AB9EB',
+    front: '#7094D4',
+    side: '#5175B8',
+    text: '#0F1115',
+    border: 'rgba(226,232,240,0.24)',
+  },
+  {
+    id: 'cream',
+    level: 4,
+    top: '#E5DED2',
+    front: '#C4BAA8',
+    side: '#9B907E',
+    text: '#111318',
+    border: 'rgba(255,255,255,0.20)',
+  },
+  {
+    id: 'apricot',
+    level: 5,
+    top: '#E6A084',
+    front: '#C77D60',
+    side: '#A65E44',
+    text: '#111318',
+    border: 'rgba(255,235,220,0.22)',
+  },
+  {
+    id: 'vermilion',
+    level: 6,
+    top: '#E65A4E',
+    front: '#C43C31',
+    side: '#992820',
+    text: '#FFFFFF',
+    border: 'rgba(255,220,215,0.24)',
   },
 ] as const;
 
@@ -270,6 +423,69 @@ export const ENTITY_SEMANTIC_COLORS: Record<EntityColorKey, EntitySemanticStyle>
   },
 };
 
+export const ENTITY_SEMANTIC_COLORS_DARK: Record<EntityColorKey, EntitySemanticStyle> = {
+  teal: {
+    label: '设备与设施',
+    chip: 'bg-[#132D2B] text-[#99F6E4] border-[#262B35]',
+    dot: 'bg-[#2DD4BF]',
+    fill: '#132D2B',
+    stroke: '#2DD4BF',
+    strokeHex: '#2DD4BF',
+    text: '#99F6E4',
+    badgeBg: '#132D2B',
+  },
+  lapis: {
+    label: '人物与群体',
+    chip: 'bg-[#162542] text-[#93C5FD] border-[#233B6E]',
+    dot: 'bg-[#60A5FA]',
+    fill: '#162542',
+    stroke: '#60A5FA',
+    strokeHex: '#60A5FA',
+    text: '#93C5FD',
+    badgeBg: '#162542',
+  },
+  amber: {
+    label: '异常与风险',
+    chip: 'bg-[#2C2314] text-[#FCD34D] border-[#262B35]',
+    dot: 'bg-[#F59E0B]',
+    fill: '#2C2314',
+    stroke: '#F59E0B',
+    strokeHex: '#F59E0B',
+    text: '#FCD34D',
+    badgeBg: '#2C2314',
+  },
+  crimson: {
+    label: '冲突与张力',
+    chip: 'bg-[#301A16] text-[#FDBA74] border-[#262B35]',
+    dot: 'bg-[#F97316]',
+    fill: '#301A16',
+    stroke: '#F97316',
+    strokeHex: '#F97316',
+    text: '#FDBA74',
+    badgeBg: '#301A16',
+  },
+  forest: {
+    label: '空间与路段',
+    chip: 'bg-[#1E2B16] text-[#BEF264] border-[#262B35]',
+    dot: 'bg-[#84CC16]',
+    fill: '#1E2B16',
+    stroke: '#84CC16',
+    strokeHex: '#84CC16',
+    text: '#BEF264',
+    badgeBg: '#1E2B16',
+  },
+  plum: {
+    label: '制度与台账',
+    chip: 'bg-[#2E181D] text-[#FECDD3] border-[#262B35]',
+    dot: 'bg-[#FB7185]',
+    fill: '#2E181D',
+    stroke: '#FB7185',
+    strokeHex: '#FB7185',
+    text: '#FECDD3',
+    badgeBg: '#2E181D',
+  },
+};
+
 export const MODALITY_SEMANTIC_COLORS: Record<SourceModality | 'curation', {
   hex: string;
   tintHex: string;
@@ -305,6 +521,44 @@ export const MODALITY_SEMANTIC_COLORS: Record<SourceModality | 'curation', {
     tintHex: '#FAEDE8',
     borderHex: '#E8EAEE',
     barClass: 'bg-[#B0482B]',
+  },
+};
+
+export const MODALITY_SEMANTIC_COLORS_DARK: Record<SourceModality | 'curation', {
+  hex: string;
+  tintHex: string;
+  borderHex: string;
+  barClass: string;
+}> = {
+  curation: {
+    hex: '#60A5FA',
+    tintHex: '#162542',
+    borderHex: '#233B6E',
+    barClass: 'bg-[#2E62E8]',
+  },
+  document: {
+    hex: '#60A5FA',
+    tintHex: '#162542',
+    borderHex: '#233B6E',
+    barClass: 'bg-[#2E62E8]',
+  },
+  audio: {
+    hex: '#F59E0B',
+    tintHex: '#2C2314',
+    borderHex: '#3D3019',
+    barClass: 'bg-[#F59E0B]',
+  },
+  image: {
+    hex: '#2DD4BF',
+    tintHex: '#132D2B',
+    borderHex: '#1F4743',
+    barClass: 'bg-[#2DD4BF]',
+  },
+  video: {
+    hex: '#F97316',
+    tintHex: '#301A16',
+    borderHex: '#4A2821',
+    barClass: 'bg-[#F97316]',
   },
 };
 
@@ -377,18 +631,34 @@ export function getAllDesignSystemHexTokens(): Array<{ name: string; hex: string
   for (const [k, v] of Object.entries(WORKBENCH_TOKENS)) {
     out.push({ name: `WORKBENCH_TOKENS.${k}`, hex: v });
   }
+  for (const [k, v] of Object.entries(WORKBENCH_TOKENS_DARK)) {
+    out.push({ name: `WORKBENCH_TOKENS_DARK.${k}`, hex: v });
+  }
   for (const [k, v] of Object.entries(PROJECT_HUB_TOKENS)) {
     out.push({ name: `PROJECT_HUB_TOKENS.${k}`, hex: v });
+  }
+  for (const [k, v] of Object.entries(PROJECT_HUB_TOKENS_DARK)) {
+    out.push({ name: `PROJECT_HUB_TOKENS_DARK.${k}`, hex: v });
   }
   for (const [k, style] of Object.entries(ENTITY_SEMANTIC_COLORS)) {
     out.push({ name: `ENTITY_SEMANTIC_COLORS.${k}.fill`, hex: style.fill });
     out.push({ name: `ENTITY_SEMANTIC_COLORS.${k}.strokeHex`, hex: style.strokeHex });
     out.push({ name: `ENTITY_SEMANTIC_COLORS.${k}.text`, hex: style.text });
   }
+  for (const [k, style] of Object.entries(ENTITY_SEMANTIC_COLORS_DARK)) {
+    out.push({ name: `ENTITY_SEMANTIC_COLORS_DARK.${k}.fill`, hex: style.fill });
+    out.push({ name: `ENTITY_SEMANTIC_COLORS_DARK.${k}.strokeHex`, hex: style.strokeHex });
+    out.push({ name: `ENTITY_SEMANTIC_COLORS_DARK.${k}.text`, hex: style.text });
+  }
   for (const [k, style] of Object.entries(MODALITY_SEMANTIC_COLORS)) {
     out.push({ name: `MODALITY_SEMANTIC_COLORS.${k}.hex`, hex: style.hex });
     out.push({ name: `MODALITY_SEMANTIC_COLORS.${k}.tintHex`, hex: style.tintHex });
     out.push({ name: `MODALITY_SEMANTIC_COLORS.${k}.borderHex`, hex: style.borderHex });
+  }
+  for (const [k, style] of Object.entries(MODALITY_SEMANTIC_COLORS_DARK)) {
+    out.push({ name: `MODALITY_SEMANTIC_COLORS_DARK.${k}.hex`, hex: style.hex });
+    out.push({ name: `MODALITY_SEMANTIC_COLORS_DARK.${k}.tintHex`, hex: style.tintHex });
+    out.push({ name: `MODALITY_SEMANTIC_COLORS_DARK.${k}.borderHex`, hex: style.borderHex });
   }
   THEME_DOT_PALETTE_HEX.forEach((hex, idx) => {
     out.push({ name: `THEME_DOT_PALETTE_HEX[${idx}]`, hex });
@@ -396,11 +666,20 @@ export function getAllDesignSystemHexTokens(): Array<{ name: string; hex: string
   for (const [k, v] of Object.entries(KINETIC_RELIEF_TOKENS)) {
     out.push({ name: `KINETIC_RELIEF_TOKENS.${k}`, hex: v });
   }
+  for (const [k, v] of Object.entries(KINETIC_RELIEF_TOKENS_DARK)) {
+    out.push({ name: `KINETIC_RELIEF_TOKENS_DARK.${k}`, hex: v });
+  }
   for (const layer of SIX_INK_CONTOUR_LAYERS) {
     out.push({ name: `SIX_INK_CONTOUR_LAYERS.${layer.id}.top`, hex: layer.top });
     out.push({ name: `SIX_INK_CONTOUR_LAYERS.${layer.id}.front`, hex: layer.front });
     out.push({ name: `SIX_INK_CONTOUR_LAYERS.${layer.id}.side`, hex: layer.side });
     out.push({ name: `SIX_INK_CONTOUR_LAYERS.${layer.id}.text`, hex: layer.text });
+  }
+  for (const layer of SIX_INK_CONTOUR_LAYERS_DARK) {
+    out.push({ name: `SIX_INK_CONTOUR_LAYERS_DARK.${layer.id}.top`, hex: layer.top });
+    out.push({ name: `SIX_INK_CONTOUR_LAYERS_DARK.${layer.id}.front`, hex: layer.front });
+    out.push({ name: `SIX_INK_CONTOUR_LAYERS_DARK.${layer.id}.side`, hex: layer.side });
+    out.push({ name: `SIX_INK_CONTOUR_LAYERS_DARK.${layer.id}.text`, hex: layer.text });
   }
   return out;
 }

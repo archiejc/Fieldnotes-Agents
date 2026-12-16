@@ -1,5 +1,7 @@
-import React from 'react';
-import { Loader2 } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { FileJson, KeyRound, Loader2 } from 'lucide-react';
+import { useLocale } from '../domain/i18n';
+import { saveGoogleDriveClientConfig } from '../lib/googleDriveAuth';
 
 export interface GoogleSignInButtonProps {
   onClick: () => void;
@@ -11,7 +13,7 @@ export interface GoogleSignInButtonProps {
 
 /**
  * Official "Sign in with Google" Material button styling (standard 4-color Google G mark,
- * white/neutral surface, subtle border, medium weight label) implemented with Tailwind classes.
+ * neutral surface, subtle border, medium weight label) adapted with Light/Dark CSS variables.
  */
 export function GoogleSignInButton({
   onClick,
@@ -26,13 +28,13 @@ export function GoogleSignInButton({
       data-testid={testId}
       disabled={disabled || loading}
       onClick={onClick}
-      className="gsi-material-button inline-flex items-center justify-center h-10 px-4 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] active:bg-[#EEF3FE] text-[#111318] text-[14px] font-medium tracking-[0.15px] shadow-xs transition-colors disabled:opacity-55 cursor-pointer select-none"
+      className="gsi-material-button inline-flex items-center justify-center h-10 px-4 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle-hover)] hover:border-[var(--border-hover)] active:bg-[var(--accent-tint)] text-[var(--ink)] text-[14px] font-medium tracking-[0.15px] shadow-xs transition-colors disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed cursor-pointer select-none"
     >
       <span className="inline-flex items-center gap-2.5">
         <span className="w-[18px] h-[18px] shrink-0 flex items-center justify-center">
           {loading ? (
             <Loader2
-              className="w-4 h-4 animate-spin text-[#4285F4]"
+              className="w-4 h-4 animate-spin text-[var(--accent-text)]"
               aria-hidden="true"
             />
           ) : (
@@ -68,5 +70,291 @@ export function GoogleSignInButton({
         </span>
       </span>
     </button>
+  );
+}
+
+export interface DriveAuthWaitingNoticeProps {
+  authUrl: string;
+  isEn: boolean;
+}
+
+export function DriveAuthWaitingNotice({
+  authUrl,
+  isEn,
+}: DriveAuthWaitingNoticeProps) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      data-testid="drive-auth-waiting-notice"
+      className="rounded-[8px] border border-[var(--accent-border)] bg-[var(--accent-tint)] p-3 text-left space-y-1.5"
+    >
+      <div className="flex items-center gap-2 text-[12.5px] font-semibold text-[var(--accent-text)]">
+        <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
+        <span>
+          {isEn
+            ? 'Waiting for Google authorization in your browser…'
+            : '正在等待你在浏览器中完成 Google 授权…'}
+        </span>
+      </div>
+      <p className="text-[12px] leading-relaxed text-[var(--ink-muted)] pl-6">
+        {isEn
+          ? 'If the sign-in tab did not open automatically, '
+          : '如果浏览器未自动弹出登录页，请'}
+        <a
+          href={authUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="drive-auth-fallback-link"
+          className="font-semibold text-[var(--accent-text)] underline hover:opacity-85"
+        >
+          {isEn ? 'open Google Sign-In manually' : '点击此处手动打开授权页'}
+        </a>
+        {isEn ? '.' : '。'}
+      </p>
+    </div>
+  );
+}
+
+export interface GoogleDriveClientSetupCardProps {
+  disabled?: boolean;
+  signingIn?: boolean;
+  authInProgress?: boolean;
+  authUrl?: string | null;
+  externalError?: string | null;
+  onConfiguredAndSignIn: () => Promise<void>;
+  compact?: boolean;
+}
+
+export function GoogleDriveClientSetupCard({
+  disabled = false,
+  signingIn = false,
+  authInProgress = false,
+  authUrl = null,
+  externalError = null,
+  onConfiguredAndSignIn,
+  compact = false,
+}: GoogleDriveClientSetupCardProps) {
+  const { locale } = useLocale();
+  const isEn = locale === 'en';
+
+  const [clientId, setClientId] = useState('');
+  const [clientSecret, setClientSecret] = useState('');
+  const [savingConfig, setSavingConfig] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const jsonInputRef = useRef<HTMLInputElement>(null);
+
+  const busy =
+    disabled || savingConfig || signingIn || (authInProgress && Boolean(authUrl));
+
+  const handleManualSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedId = clientId.trim();
+    const trimmedSecret = clientSecret.trim();
+    if (!trimmedId) {
+      setLocalError(
+        isEn
+          ? 'Enter a Google Desktop OAuth Client ID first.'
+          : '请先填入 Google Desktop OAuth Client ID。',
+      );
+      return;
+    }
+
+    setSavingConfig(true);
+    setLocalError(null);
+    try {
+      await saveGoogleDriveClientConfig({
+        clientId: trimmedId,
+        ...(trimmedSecret ? { clientSecret: trimmedSecret } : {}),
+      });
+      await onConfiguredAndSignIn();
+    } catch (err) {
+      setLocalError(
+        err instanceof Error
+          ? err.message
+          : isEn
+            ? 'Failed to save Google OAuth Client ID.'
+            : '保存 Google OAuth Client ID 失败。',
+      );
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const handleJsonImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setSavingConfig(true);
+    setLocalError(null);
+    try {
+      const rawText = await file.text();
+      const parsed = JSON.parse(rawText) as {
+        installed?: { client_id?: string; client_secret?: string };
+        web?: { client_id?: string; client_secret?: string };
+        client_id?: string;
+        client_secret?: string;
+        clientId?: string;
+        clientSecret?: string;
+      };
+
+      if (parsed?.installed?.client_id || parsed?.web?.client_id) {
+        await saveGoogleDriveClientConfig({ credentialsJson: rawText });
+      } else {
+        const directId = (parsed?.client_id ?? parsed?.clientId ?? '').trim();
+        const directSecret = (
+          parsed?.client_secret ??
+          parsed?.clientSecret ??
+          ''
+        ).trim();
+        if (!directId) {
+          throw new Error(
+            isEn
+              ? 'Invalid OAuth credentials JSON: missing installed/web client_id.'
+              : '无效的 OAuth 凭据 JSON：未找到 installed/web 中的 client_id。',
+          );
+        }
+        await saveGoogleDriveClientConfig({
+          clientId: directId,
+          ...(directSecret ? { clientSecret: directSecret } : {}),
+        });
+      }
+
+      await onConfiguredAndSignIn();
+    } catch (err) {
+      setLocalError(
+        err instanceof Error
+          ? err.message
+          : isEn
+            ? 'Failed to import OAuth credentials JSON.'
+            : '导入 OAuth 凭据 JSON 文件失败。',
+      );
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const activeError = localError || externalError;
+
+  return (
+    <div
+      data-testid="google-drive-client-setup-card"
+      className={`rounded-[8px] border border-[var(--border)] bg-[var(--rail-bg)] ${
+        compact ? 'p-4 space-y-3' : 'p-5 space-y-4'
+      } text-left`}
+    >
+      <div className="flex items-start gap-3">
+        <div className="w-9 h-9 rounded-[8px] border border-[var(--accent-border)] bg-[var(--accent-tint)] text-[var(--accent-text)] flex items-center justify-center shrink-0">
+          <KeyRound className="w-4 h-4" aria-hidden="true" />
+        </div>
+        <div className="space-y-1 min-w-0">
+          <h3 className="text-[14.5px] font-semibold text-[var(--ink)]">
+            {isEn
+              ? 'One-step Google Drive sign-in setup'
+              : '一步完成 Google Drive 登录配置'}
+          </h3>
+          <p className="text-[12.5px] leading-relaxed text-[var(--ink-muted)]">
+            {isEn
+              ? 'Enter a Google Desktop OAuth Client ID or import client_secret_*.json to sign in with one click in your browser.'
+              : '填入 Google Desktop OAuth Client ID 或导入 client_secret_*.json 即可一键网页登录。'}
+          </p>
+        </div>
+      </div>
+
+      <input
+        ref={jsonInputRef}
+        type="file"
+        accept=".json,application/json"
+        data-testid="drive-client-json-input"
+        onChange={(e) => void handleJsonImport(e)}
+        className="sr-only"
+      />
+
+      <form onSubmit={(e) => void handleManualSubmit(e)} className="space-y-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
+            <label
+              htmlFor="drive-client-id-field"
+              className="block text-[11.5px] font-medium text-[var(--ink-muted)] mb-1"
+            >
+              {isEn ? 'Google Desktop OAuth Client ID' : 'Google Desktop OAuth Client ID'}
+            </label>
+            <input
+              id="drive-client-id-field"
+              data-testid="drive-client-id-input"
+              type="text"
+              value={clientId}
+              disabled={busy}
+              onChange={(e) => {
+                setClientId(e.target.value);
+                if (localError) setLocalError(null);
+              }}
+              placeholder="1234567890-xxxx.apps.googleusercontent.com"
+              className="w-full h-9 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 text-[12.5px] text-[var(--ink)] placeholder:text-[var(--ink-faint)] focus:outline-none focus:border-[var(--accent)]"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="drive-client-secret-field"
+              className="block text-[11.5px] font-medium text-[var(--ink-muted)] mb-1"
+            >
+              {isEn ? 'Client Secret (Optional)' : 'Client Secret（可选）'}
+            </label>
+            <input
+              id="drive-client-secret-field"
+              data-testid="drive-client-secret-input"
+              type="password"
+              value={clientSecret}
+              disabled={busy}
+              onChange={(e) => {
+                setClientSecret(e.target.value);
+                if (localError) setLocalError(null);
+              }}
+              placeholder={isEn ? 'Optional for Desktop app' : 'Desktop 应用可选填'}
+              className="w-full h-9 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 text-[12.5px] text-[var(--ink)] placeholder:text-[var(--ink-faint)] focus:outline-none focus:border-[var(--accent)]"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+          <button
+            type="button"
+            data-testid="drive-import-client-json-btn"
+            disabled={busy}
+            onClick={() => jsonInputRef.current?.click()}
+            className="min-h-[34px] px-3.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle-hover)] hover:border-[var(--border-hover)] text-[12.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed cursor-pointer transition-colors"
+          >
+            <FileJson className="w-3.5 h-3.5 text-[var(--accent-text)]" aria-hidden="true" />
+            <span>
+              {isEn ? 'Import client_secret_*.json' : '导入 client_secret_*.json'}
+            </span>
+          </button>
+
+          <button
+            type="submit"
+            data-testid="drive-save-client-config-btn"
+            disabled={busy || !clientId.trim()}
+            className="min-h-[34px] px-4 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-ink)] disabled:bg-[var(--disabled-bg)] disabled:border disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed text-[12.5px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+          >
+            {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
+            <span>
+              {isEn ? 'Save & Sign in with Google' : '保存并一键网页登录'}
+            </span>
+          </button>
+        </div>
+      </form>
+
+      {authInProgress && authUrl && (
+        <DriveAuthWaitingNotice authUrl={authUrl} isEn={isEn} />
+      )}
+
+      {activeError && (
+        <p role="alert" className="text-[12px] text-[var(--danger)]">
+          {activeError}
+        </p>
+      )}
+    </div>
   );
 }

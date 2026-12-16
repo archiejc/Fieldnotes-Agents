@@ -740,7 +740,7 @@ describe('Suite 2 — TopNav.tsx Project Capsule & Zero Settings Gear Invariant'
     assert.match(htmlMulti, /data-testid="topnav-settings-status-dot"/);
     assert.match(
       htmlMulti,
-      /data-testid="topnav-settings-status-dot"[^>]*style="background-color:#16A34A"[^>]*title="AI 引擎设置 · AI 引擎 · 已就绪"/,
+      /data-testid="topnav-settings-status-dot"[^>]*style="background-color:#16A34A"[^>]*title="AI 设置 · AI 引擎 · 已就绪"/,
     );
     assert.equal(/topnav-plugin-connect-btn|dock-cli-switch-|sidekick-cli-harness-switcher/.test(htmlMulti), false);
 
@@ -795,7 +795,7 @@ describe('Suite 2 — TopNav.tsx Project Capsule & Zero Settings Gear Invariant'
     );
     assert.match(
       disconnectedNavHtml,
-      /data-testid="topnav-settings-btn"[^>]*aria-label="AI 引擎设置 · Codex · 未连接"[^>]*title="AI 引擎设置 · Codex · 未连接"/,
+      /data-testid="topnav-settings-btn"[^>]*aria-label="AI 设置 · Codex · 未连接"[^>]*title="AI 设置 · Codex · 未连接"/,
     );
     assert.match(
       disconnectedNavHtml,
@@ -3201,7 +3201,7 @@ describe('Suite 16 — Bilingual (zh / en) Switcher & Stage 01 线索整理 Loca
     assert.match(enNavHtml, /Add source/);
     assert.match(enNavHtml, /data-testid="topnav-settings-btn"/);
     assert.match(enNavHtml, /data-testid="topnav-settings-status-dot"/);
-    assert.match(enNavHtml, /AI Engine Settings ·/);
+    assert.match(enNavHtml, /AI Settings ·/);
     assert.equal(enNavHtml.includes('topnav-plugin-connect-btn'), false);
     assert.match(
       enNavHtml,

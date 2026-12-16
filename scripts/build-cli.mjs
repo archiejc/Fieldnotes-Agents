@@ -83,6 +83,22 @@ async function normalizeBuiltMjsFile(filePath, expectShebang) {
 
 export async function buildCliArtifacts(opts = {}) {
   const outDir = opts.outDir ? path.resolve(opts.outDir) : OUT_DIR;
+  const envSource = opts.env ?? process.env;
+  const hasFieldnotesClientId = Boolean(
+    (envSource.FIELDNOTES_GOOGLE_OAUTH_CLIENT_ID || '').trim(),
+  );
+  const bundledGoogleOAuthClientId = (
+    envSource.FIELDNOTES_GOOGLE_OAUTH_CLIENT_ID ||
+    envSource.GOOGLE_OAUTH_CLIENT_ID ||
+    ''
+  ).trim();
+  const bundledGoogleOAuthClientSecret = (
+    hasFieldnotesClientId
+      ? envSource.FIELDNOTES_GOOGLE_OAUTH_CLIENT_SECRET || ''
+      : envSource.GOOGLE_OAUTH_CLIENT_SECRET ||
+        envSource.FIELDNOTES_GOOGLE_OAUTH_CLIENT_SECRET ||
+        ''
+  ).trim();
   await fs.mkdir(outDir, { recursive: true });
 
   const commonConfig = {
@@ -93,6 +109,14 @@ export async function buildCliArtifacts(opts = {}) {
     external: EXTERNAL_PACKAGES,
     sourcemap: false,
     logLevel: 'info',
+    define: {
+      __FIELDNOTES_GOOGLE_OAUTH_CLIENT_ID__: JSON.stringify(
+        bundledGoogleOAuthClientId,
+      ),
+      __FIELDNOTES_GOOGLE_OAUTH_CLIENT_SECRET__: JSON.stringify(
+        bundledGoogleOAuthClientSecret,
+      ),
+    },
   };
 
   const executableTargets = [

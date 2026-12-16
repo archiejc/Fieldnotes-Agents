@@ -1,4 +1,5 @@
 import type { SourceModality } from '../domain/data';
+import { getGoogleDriveAccessToken } from './googleDriveAuth';
 
 export interface DriveFileItem {
   id: string;
@@ -8,6 +9,15 @@ export interface DriveFileItem {
   modifiedTime?: string;
   webViewLink?: string;
   iconLink?: string;
+  resourceKey?: string;
+  capabilities?: {
+    canDownload?: boolean;
+  };
+}
+
+export interface DriveListResult {
+  files: DriveFileItem[];
+  nextPageToken: string | null;
 }
 
 export interface DriveImportPlan {
@@ -36,6 +46,12 @@ export type DriveMutationAction =
       fileName: string;
     };
 
+const DRIVE_FILE_FIELDS =
+  'files(id,name,mimeType,size,modifiedTime,webViewLink,iconLink,resourceKey,capabilities(canDownload))';
+const DRIVE_LIST_FIELDS = `nextPageToken,${DRIVE_FILE_FIELDS}`;
+const DRIVE_SINGLE_FILE_FIELDS =
+  'id,name,mimeType,size,modifiedTime,webViewLink,iconLink,resourceKey,capabilities(canDownload)';
+
 const GOOGLE_WORKSPACE_EXPORTS: Record<
   string,
   {
@@ -55,7 +71,7 @@ const GOOGLE_WORKSPACE_EXPORTS: Record<
   },
   'application/vnd.google-apps.spreadsheet': {
     exportMimeType: 'text/csv',
-    extension: '.txt',
+    extension: '.csv',
     modality: 'document',
     badgeLabelEn: 'Google Sheet',
     badgeLabelZh: 'Google 表格',
@@ -75,6 +91,27 @@ const GOOGLE_WORKSPACE_EXPORTS: Record<
     badgeLabelZh: 'Google 绘图',
   },
 };
+
+let customDriveClientFetch: typeof fetch | null = null;
+
+export function setDriveClientFetchForTest(fetchImpl: typeof fetch | null): void {
+  customDriveClientFetch = fetchImpl;
+}
+
+export function resetDriveClientForTest(): void {
+  customDriveClientFetch = null;
+}
+
+function driveClientFetch(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): Promise<Response> {
+  const fn = customDriveClientFetch ?? globalThis.fetch;
+  if (typeof fn !== 'function') {
+    throw new Error('Fetch implementation is unavailable for Google Drive client.');
+  }
+  return fn(input, init);
+}
 
 function sanitizeTargetFilename(rawName: string, fallbackBase: string): string {
   const trimmed = rawName.trim().replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '-');
@@ -143,11 +180,22 @@ export function resolveDriveImportPlan(
     };
   }
 
+  if (mime === 'text/csv' || lowerName.endsWith('.csv')) {
+    return {
+      supported: true,
+      mode: 'download',
+      targetMimeType: 'text/csv',
+      targetFilename: ensureExtension(safeName, '.csv'),
+      modality: 'document',
+      badgeLabelEn: 'CSV',
+      badgeLabelZh: 'CSV',
+    };
+  }
+
   if (
     mime.startsWith('text/') ||
     mime === 'application/json' ||
     lowerName.endsWith('.txt') ||
-    lowerName.endsWith('.csv') ||
     lowerName.endsWith('.json')
   ) {
     const targetName =
@@ -160,8 +208,14 @@ export function resolveDriveImportPlan(
       targetMimeType: 'text/plain',
       targetFilename: targetName,
       modality: 'document',
-      badgeLabelEn: lowerName.endsWith('.json') || mime === 'application/json' ? 'JSON' : 'Text',
-      badgeLabelZh: lowerName.endsWith('.json') || mime === 'application/json' ? 'JSON' : '文本',
+      badgeLabelEn:
+        lowerName.endsWith('.json') || mime === 'application/json'
+          ? 'JSON'
+          : 'Text',
+      badgeLabelZh:
+        lowerName.endsWith('.json') || mime === 'application/json'
+          ? 'JSON'
+          : '文本',
     };
   }
 
@@ -179,13 +233,16 @@ export function resolveDriveImportPlan(
     lowerName.endsWith('.m4a') ||
     lowerName.endsWith('.ogg')
   ) {
-    const ext = lowerName.endsWith('.wav') || mime.includes('wav')
-      ? '.wav'
-      : lowerName.endsWith('.m4a') || mime.includes('m4a') || mime === 'audio/mp4'
-        ? '.m4a'
-        : lowerName.endsWith('.ogg') || mime.includes('ogg')
-          ? '.ogg'
-          : '.mp3';
+    const ext =
+      lowerName.endsWith('.wav') || mime.includes('wav')
+        ? '.wav'
+        : lowerName.endsWith('.m4a') ||
+            mime.includes('m4a') ||
+            mime === 'audio/mp4'
+          ? '.m4a'
+          : lowerName.endsWith('.ogg') || mime.includes('ogg')
+            ? '.ogg'
+            : '.mp3';
     return {
       supported: true,
       mode: 'download',
@@ -268,13 +325,19 @@ export function escapeDriveQueryLiteral(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 }
 
-export function buildDriveListQuery(options?: { search?: string }): string {
+export function buildDriveListQuery(options?: {
+  search?: string;
+  exactName?: string;
+}): string {
   const clauses = [
     'trashed = false',
     "mimeType != 'application/vnd.google-apps.folder'",
   ];
+  const exactName = options?.exactName?.trim() ?? '';
   const rawSearch = options?.search?.trim() ?? '';
-  if (rawSearch.length > 0) {
+  if (exactName.length > 0) {
+    clauses.push(`name = '${escapeDriveQueryLiteral(exactName)}'`);
+  } else if (rawSearch.length > 0) {
     clauses.push(`name contains '${escapeDriveQueryLiteral(rawSearch)}'`);
   }
   return clauses.join(' and ');
@@ -296,7 +359,8 @@ export function buildMultipartDrivePayload(params: {
   mimeType: string;
   boundary?: string;
 }): { body: string; contentType: string } {
-  const boundary = params.boundary || `fieldnotes_drive_${Date.now().toString(36)}`;
+  const boundary =
+    params.boundary || `fieldnotes_drive_${Date.now().toString(36)}`;
   const delimiter = `--${boundary}\r\n`;
   const closeDelimiter = `\r\n--${boundary}--`;
   const body =
@@ -313,58 +377,234 @@ export function buildMultipartDrivePayload(params: {
 
 export class GoogleDriveApiError extends Error {
   readonly status: number;
+  readonly reason?: string;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, reason?: string) {
     super(message);
     this.name = 'GoogleDriveApiError';
     this.status = status;
+    if (reason) {
+      this.reason = reason;
+    }
   }
 }
 
-async function parseDriveError(res: Response, fallback: string): Promise<GoogleDriveApiError> {
+export function formatDriveApiError(err: unknown, isEn: boolean): string {
+  if (err instanceof GoogleDriveApiError) {
+    if (err.status === 401) {
+      return isEn
+        ? 'Google Drive session expired or was revoked. Please sign in with Google again.'
+        : 'Google Drive 授权已过期或已撤销，请重新使用 Google 账号登录。';
+    }
+
+    if (err.status === 403) {
+      switch (err.reason) {
+        case 'insufficientPermissions':
+        case 'insufficientFilePermissions':
+          return isEn
+            ? 'Insufficient Google Drive permissions for this file. Request access from the owner or check granted Drive scopes.'
+            : '当前账号缺少操作此 Google Drive 文件的权限（insufficientPermissions），请向文件所有者申请权限或检查授权范围。';
+        case 'domainPolicy':
+          return isEn
+            ? 'Access blocked by your Google Workspace organization policy (domainPolicy).'
+            : '此操作受所属 Google Workspace 组织域策略限制（domainPolicy）。';
+        case 'rateLimitExceeded':
+        case 'userRateLimitExceeded':
+        case 'sharingRateLimitExceeded':
+        case 'quotaExceeded':
+        case 'dailyLimitExceeded':
+          return isEn
+            ? 'Google Drive API rate limit exceeded. Please wait a moment and try again.'
+            : 'Google Drive API 请求频率已达上限，请稍后再试。';
+        case 'cannotDownloadFile':
+        case 'cannotDownloadAbusiveFile':
+          return isEn
+            ? 'The file owner has restricted downloading or exporting this file.'
+            : '文件所有者已禁止下载或导出此文件（cannotDownloadFile）。';
+        case 'accessNotConfigured':
+          return isEn
+            ? 'Google Drive API is not enabled for this OAuth client project.'
+            : '当前 OAuth 项目尚未启用 Google Drive API。';
+        default:
+          return isEn
+            ? `Google Drive access denied (403${err.reason ? ` · ${err.reason}` : ''}): ${err.message}`
+            : `Google Drive 拒绝了该操作（403${err.reason ? ` · ${err.reason}` : ''}）：${err.message}`;
+      }
+    }
+
+    if (err.status === 404) {
+      return isEn
+        ? 'This file could not be found on Google Drive.'
+        : '在 Google Drive 中未找到该文件（可能已被移动或删除）。';
+    }
+
+    if (err.status === 429 || err.status >= 500) {
+      return isEn
+        ? 'Google Drive is temporarily busy. Please try again shortly.'
+        : 'Google Drive 服务暂时繁忙，请稍后重试。';
+    }
+
+    return err.message;
+  }
+
+  if (err instanceof Error && err.message.trim()) {
+    return err.message;
+  }
+
+  return isEn
+    ? 'Google Drive operation failed.'
+    : 'Google Drive 操作失败。';
+}
+
+async function parseDriveError(
+  res: Response,
+  fallback: string,
+): Promise<GoogleDriveApiError> {
   let detail = fallback;
+  let reason: string | undefined;
   try {
     const json = (await res.json()) as {
-      error?: { message?: string };
+      error?: {
+        message?: string;
+        errors?: Array<{ reason?: string; message?: string }>;
+        details?: Array<{ reason?: string }>;
+      };
     };
     if (json?.error?.message) {
       detail = json.error.message;
     }
+    const rawReason =
+      json?.error?.errors?.[0]?.reason ?? json?.error?.details?.[0]?.reason;
+    if (typeof rawReason === 'string' && rawReason.trim()) {
+      reason = rawReason.trim();
+    }
   } catch {
     // Ignore non-JSON error bodies
   }
-  return new GoogleDriveApiError(res.status, detail);
+  return new GoogleDriveApiError(res.status, detail, reason);
+}
+
+function buildResourceKeysHeader(
+  fileId: string,
+  resourceKey?: string,
+): Record<string, string> {
+  const rk = resourceKey?.trim();
+  if (!rk) return {};
+  return {
+    'X-Goog-Drive-Resource-Keys': `${fileId}/${rk}`,
+  };
+}
+
+async function fetchDriveWithAuthRetry(
+  accessToken: string,
+  url: string,
+  buildInit: (token: string) => RequestInit,
+  fallbackError: string,
+  signal?: AbortSignal,
+): Promise<Response> {
+  let res = await driveClientFetch(url, buildInit(accessToken));
+
+  if (res.status === 401 && !signal?.aborted) {
+    const refreshedToken = await getGoogleDriveAccessToken({
+      forceRefresh: true,
+    });
+    if (refreshedToken) {
+      res = await driveClientFetch(url, buildInit(refreshedToken));
+    }
+  }
+
+  if (!res.ok) {
+    throw await parseDriveError(res, `${fallbackError} (${res.status})`);
+  }
+
+  return res;
 }
 
 export async function listGoogleDriveFiles(
   accessToken: string,
-  options?: { search?: string; pageSize?: number; signal?: AbortSignal },
-): Promise<DriveFileItem[]> {
+  options?: {
+    search?: string;
+    pageSize?: number;
+    pageToken?: string;
+    signal?: AbortSignal;
+  },
+): Promise<DriveListResult> {
   const url = new URL('https://www.googleapis.com/drive/v3/files');
   url.searchParams.set('q', buildDriveListQuery({ search: options?.search }));
   url.searchParams.set('pageSize', String(options?.pageSize ?? 25));
+  if (options?.pageToken) {
+    url.searchParams.set('pageToken', options.pageToken);
+  }
   url.searchParams.set('orderBy', 'modifiedTime desc');
   url.searchParams.set('supportsAllDrives', 'true');
   url.searchParams.set('includeItemsFromAllDrives', 'true');
-  url.searchParams.set(
-    'fields',
-    'files(id,name,mimeType,size,modifiedTime,webViewLink,iconLink)',
+  url.searchParams.set('fields', DRIVE_LIST_FIELDS);
+
+  const res = await fetchDriveWithAuthRetry(
+    accessToken,
+    url.toString(),
+    (token) => ({
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      signal: options?.signal,
+    }),
+    'Failed to list Google Drive files',
+    options?.signal,
   );
 
-  const res = await fetch(url.toString(), {
-    method: 'GET',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-    },
-    signal: options?.signal,
-  });
+  const data = (await res.json()) as {
+    files?: DriveFileItem[];
+    nextPageToken?: string;
+  };
+  return {
+    files: Array.isArray(data.files) ? data.files : [],
+    nextPageToken:
+      typeof data.nextPageToken === 'string' && data.nextPageToken.length > 0
+        ? data.nextPageToken
+        : null,
+  };
+}
 
-  if (!res.ok) {
-    throw await parseDriveError(res, `Failed to list Google Drive files (${res.status})`);
-  }
+export async function findGoogleDriveFileByName(
+  accessToken: string,
+  exactName: string,
+  signal?: AbortSignal,
+): Promise<DriveFileItem | null> {
+  const trimmed = exactName.trim();
+  if (!trimmed) return null;
+
+  const url = new URL('https://www.googleapis.com/drive/v3/files');
+  url.searchParams.set('q', buildDriveListQuery({ exactName: trimmed }));
+  url.searchParams.set('pageSize', '10');
+  url.searchParams.set('orderBy', 'modifiedTime desc');
+  url.searchParams.set('supportsAllDrives', 'true');
+  url.searchParams.set('includeItemsFromAllDrives', 'true');
+  url.searchParams.set('fields', DRIVE_FILE_FIELDS);
+
+  const res = await fetchDriveWithAuthRetry(
+    accessToken,
+    url.toString(),
+    (token) => ({
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      signal,
+    }),
+    `Failed to locate "${trimmed}" on Google Drive`,
+    signal,
+  );
 
   const data = (await res.json()) as { files?: DriveFileItem[] };
-  return Array.isArray(data.files) ? data.files : [];
+  const files = Array.isArray(data.files) ? data.files : [];
+  return (
+    files.find((f) => f.name === trimmed) ??
+    files.find((f) => f.name.toLowerCase() === trimmed.toLowerCase()) ??
+    files[0] ??
+    null
+  );
 }
 
 export async function downloadDriveFileAsBrowserFile(
@@ -373,31 +613,36 @@ export async function downloadDriveFileAsBrowserFile(
 ): Promise<{ file: File; suggestedTitle: string }> {
   const plan = resolveDriveImportPlan(item);
   if (!plan.supported) {
-    throw new Error(`Unsupported Google Drive file type: ${item.mimeType || item.name}`);
+    throw new Error(
+      `Unsupported Google Drive file type: ${item.mimeType || item.name}`,
+    );
   }
 
   const endpoint =
     plan.mode === 'export'
       ? `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
           item.id,
-        )}/export?mimeType=${encodeURIComponent(plan.targetMimeType)}`
+        )}/export?mimeType=${encodeURIComponent(
+          plan.targetMimeType,
+        )}&supportsAllDrives=true`
       : `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
           item.id,
         )}?alt=media&supportsAllDrives=true`;
 
-  const res = await fetch(endpoint, {
-    method: 'GET',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-    },
-  });
+  const resourceKeyHeaders = buildResourceKeysHeader(item.id, item.resourceKey);
 
-  if (!res.ok) {
-    throw await parseDriveError(
-      res,
-      `Failed to download "${item.name}" from Google Drive (${res.status})`,
-    );
-  }
+  const res = await fetchDriveWithAuthRetry(
+    accessToken,
+    endpoint,
+    (token) => ({
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...resourceKeyHeaders,
+      },
+    }),
+    `Failed to download "${item.name}" from Google Drive`,
+  );
 
   const blob = await res.blob();
   const file = new File([blob], plan.targetFilename, {
@@ -426,21 +671,21 @@ export async function createGoogleDriveTextFile(
     mimeType: params.mimeType,
   });
 
-  const res = await fetch(
-    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,size,modifiedTime,webViewLink',
-    {
+  const res = await fetchDriveWithAuthRetry(
+    accessToken,
+    `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=${encodeURIComponent(
+      DRIVE_SINGLE_FILE_FIELDS,
+    )}`,
+    (token) => ({
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${accessToken}`,
+        Authorization: `Bearer ${token}`,
         'Content-Type': contentType,
       },
       body,
-    },
+    }),
+    `Failed to upload "${params.name}" to Google Drive`,
   );
-
-  if (!res.ok) {
-    throw await parseDriveError(res, `Failed to upload "${params.name}" to Google Drive`);
-  }
 
   return (await res.json()) as DriveFileItem;
 }
@@ -452,6 +697,7 @@ export async function overwriteGoogleDriveTextFile(
     name: string;
     content: string;
     mimeType: string;
+    resourceKey?: string;
   },
 ): Promise<DriveFileItem> {
   const { body, contentType } = buildMultipartDrivePayload({
@@ -462,23 +708,26 @@ export async function overwriteGoogleDriveTextFile(
     mimeType: params.mimeType,
   });
 
-  const res = await fetch(
+  const resourceKeyHeaders = buildResourceKeysHeader(fileId, params.resourceKey);
+
+  const res = await fetchDriveWithAuthRetry(
+    accessToken,
     `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(
       fileId,
-    )}?uploadType=multipart&supportsAllDrives=true&fields=id,name,mimeType,size,modifiedTime,webViewLink`,
-    {
+    )}?uploadType=multipart&supportsAllDrives=true&fields=${encodeURIComponent(
+      DRIVE_SINGLE_FILE_FIELDS,
+    )}`,
+    (token) => ({
       method: 'PATCH',
       headers: {
-        Authorization: `Bearer ${accessToken}`,
+        Authorization: `Bearer ${token}`,
         'Content-Type': contentType,
+        ...resourceKeyHeaders,
       },
       body,
-    },
+    }),
+    `Failed to update "${params.name}" on Google Drive`,
   );
-
-  if (!res.ok) {
-    throw await parseDriveError(res, `Failed to update "${params.name}" on Google Drive`);
-  }
 
   return (await res.json()) as DriveFileItem;
 }
@@ -486,20 +735,22 @@ export async function overwriteGoogleDriveTextFile(
 export async function deleteGoogleDriveFile(
   accessToken: string,
   fileId: string,
+  options?: { resourceKey?: string },
 ): Promise<void> {
-  const res = await fetch(
+  const resourceKeyHeaders = buildResourceKeysHeader(fileId, options?.resourceKey);
+
+  await fetchDriveWithAuthRetry(
+    accessToken,
     `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
       fileId,
     )}?supportsAllDrives=true`,
-    {
+    (token) => ({
       method: 'DELETE',
       headers: {
-        Authorization: `Bearer ${accessToken}`,
+        Authorization: `Bearer ${token}`,
+        ...resourceKeyHeaders,
       },
-    },
+    }),
+    'Failed to delete file from Google Drive',
   );
-
-  if (!res.ok) {
-    throw await parseDriveError(res, `Failed to delete file from Google Drive (${res.status})`);
-  }
 }

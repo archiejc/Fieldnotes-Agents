@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   GOOGLE_DRIVE_SCOPES,
   getDriveAuthSnapshot,
   getGoogleDriveAccessToken,
-  resolveOptionalFirebaseConfig,
+  resetDriveAuthStateForTest,
 } from '../googleDriveAuth';
 import {
   buildDriveListQuery,
@@ -17,23 +19,31 @@ import {
 } from '../googleDriveClient';
 import { AddSourceModal } from '../../components/AddSourceModal';
 import { GoogleDriveModal } from '../../components/GoogleDriveModal';
+import {
+  DriveAuthWaitingNotice,
+  GoogleDriveClientSetupCard,
+} from '../../components/GoogleSignInButton';
 import { LocaleProvider } from '../../domain/i18n';
 
-test('GOOGLE_DRIVE_SCOPES matches all 13 provisioned Google Drive OAuth scopes and defaults to in-memory unauthenticated state', async () => {
-  assert.equal(GOOGLE_DRIVE_SCOPES.length, 13);
-  assert.ok(GOOGLE_DRIVE_SCOPES.includes('https://www.googleapis.com/auth/drive'));
-  assert.ok(GOOGLE_DRIVE_SCOPES.includes('https://www.googleapis.com/auth/drive.file'));
-  assert.ok(GOOGLE_DRIVE_SCOPES.includes('https://www.googleapis.com/auth/drive.readonly'));
-  assert.ok(GOOGLE_DRIVE_SCOPES.includes('https://www.googleapis.com/auth/drive.metadata'));
-  assert.ok(GOOGLE_DRIVE_SCOPES.includes('https://www.googleapis.com/auth/drive.scripts'));
+test('GOOGLE_DRIVE_SCOPES matches Desktop OAuth scopes and defaults to unauthenticated SSR snapshot', async () => {
+  resetDriveAuthStateForTest();
+  assert.deepEqual(GOOGLE_DRIVE_SCOPES, [
+    'openid',
+    'email',
+    'profile',
+    'https://www.googleapis.com/auth/drive',
+  ]);
 
   const snap = getDriveAuthSnapshot();
+  assert.equal(snap.configured, true);
+  assert.equal(snap.statusLoaded, false);
+  assert.equal(snap.connected, false);
   assert.equal(snap.needsAuth, true);
   assert.equal(snap.hasAccessToken, false);
   assert.equal(await getGoogleDriveAccessToken(), null);
 });
 
-test('resolveDriveImportPlan maps Google Workspace native types and multimodal binaries accurately', () => {
+test('resolveDriveImportPlan maps Google Workspace native types (Sheets -> .csv) and multimodal binaries accurately', () => {
   const docPlan = resolveDriveImportPlan({
     name: 'East Alley Field Notes',
     mimeType: 'application/vnd.google-apps.document',
@@ -43,6 +53,25 @@ test('resolveDriveImportPlan maps Google Workspace native types and multimodal b
   assert.equal(docPlan.targetMimeType, 'text/plain');
   assert.equal(docPlan.targetFilename, 'East Alley Field Notes.txt');
   assert.equal(docPlan.modality, 'document');
+
+  const sheetPlan = resolveDriveImportPlan({
+    name: 'Lighting Telemetry',
+    mimeType: 'application/vnd.google-apps.spreadsheet',
+  });
+  assert.equal(sheetPlan.supported, true);
+  assert.equal(sheetPlan.mode, 'export');
+  assert.equal(sheetPlan.targetMimeType, 'text/csv');
+  assert.equal(sheetPlan.targetFilename, 'Lighting Telemetry.csv');
+  assert.equal(sheetPlan.modality, 'document');
+
+  const csvPlan = resolveDriveImportPlan({
+    name: 'field_measurements.csv',
+    mimeType: 'text/csv',
+  });
+  assert.equal(csvPlan.supported, true);
+  assert.equal(csvPlan.mode, 'download');
+  assert.equal(csvPlan.targetMimeType, 'text/csv');
+  assert.equal(csvPlan.targetFilename, 'field_measurements.csv');
 
   const slidePlan = resolveDriveImportPlan({
     name: 'Audit Presentation',
@@ -84,7 +113,7 @@ test('resolveDriveImportPlan maps Google Workspace native types and multimodal b
   assert.equal(zipPlan.supported, false);
 });
 
-test('buildDriveListQuery safely escapes single quotes and backslashes', () => {
+test('buildDriveListQuery safely escapes single quotes and backslashes for search and exactName', () => {
   assert.equal(
     escapeDriveQueryLiteral("Lin's \\ Night 'Report'"),
     "Lin\\'s \\\\ Night \\'Report\\'",
@@ -93,6 +122,11 @@ test('buildDriveListQuery safely escapes single quotes and backslashes', () => {
   assert.equal(
     q,
     "trashed = false and mimeType != 'application/vnd.google-apps.folder' and name contains 'Lin\\'s Note'",
+  );
+  const exactQ = buildDriveListQuery({ exactName: "Lin's-backup.json" });
+  assert.equal(
+    exactQ,
+    "trashed = false and mimeType != 'application/vnd.google-apps.folder' and name = 'Lin\\'s-backup.json'",
   );
 });
 
@@ -130,7 +164,9 @@ test('buildMultipartDrivePayload and requiresDriveMutationConfirmation enforce D
   );
 });
 
-test('AddSourceModal Drive tab and GoogleDriveModal render official Google Sign-In button cleanly in zh and en', () => {
+test('AddSourceModal Drive tab, GoogleDriveModal, 1-step setup card, and waiting notice render cleanly in zh and en', () => {
+  resetDriveAuthStateForTest();
+
   const zhAddSourceHtml = renderToStaticMarkup(
     React.createElement(
       LocaleProvider,
@@ -168,33 +204,98 @@ test('AddSourceModal Drive tab and GoogleDriveModal render official Google Sign-
   assert.ok(enDriveModalHtml.includes('data-testid="google-drive-modal"'));
   assert.ok(enDriveModalHtml.includes('gsi-material-button'));
   assert.ok(enDriveModalHtml.includes('Sign in with Google'));
+
+  const zhSetupHtml = renderToStaticMarkup(
+    React.createElement(
+      LocaleProvider,
+      { locale: 'zh', setLocale: () => {} },
+      React.createElement(GoogleDriveClientSetupCard, {
+        onConfiguredAndSignIn: async () => {},
+      }),
+    ),
+  );
+  assert.ok(zhSetupHtml.includes('data-testid="google-drive-client-setup-card"'));
+  assert.ok(
+    zhSetupHtml.includes(
+      '填入 Google Desktop OAuth Client ID 或导入 client_secret_*.json 即可一键网页登录',
+    ),
+  );
+  assert.ok(zhSetupHtml.includes('data-testid="drive-client-id-input"'));
+  assert.ok(zhSetupHtml.includes('data-testid="drive-import-client-json-btn"'));
+
+  const enWaitingHtml = renderToStaticMarkup(
+    React.createElement(DriveAuthWaitingNotice, {
+      authUrl: 'https://accounts.google.com/o/oauth2/v2/auth?client_id=test',
+      isEn: true,
+    }),
+  );
+  assert.ok(enWaitingHtml.includes('data-testid="drive-auth-waiting-notice"'));
+  assert.ok(enWaitingHtml.includes('data-testid="drive-auth-fallback-link"'));
+  assert.ok(
+    enWaitingHtml.includes(
+      'href="https://accounts.google.com/o/oauth2/v2/auth?client_id=test"',
+    ),
+  );
+  assert.ok(enWaitingHtml.includes('target="_blank"'));
+  assert.ok(enWaitingHtml.includes('rel="noopener noreferrer"'));
 });
 
-test('resolveOptionalFirebaseConfig returns null when unconfigured and parses VITE_FIREBASE_* safely', () => {
-  assert.equal(resolveOptionalFirebaseConfig({}), null);
+test('Drive components enforce theme CSS variables, zero 403 auth reset, no duplicate fetch on sign-in, AbortController, Load more, and cross-page lookup', () => {
+  const driveFiles = [
+    'src/components/GoogleDriveModal.tsx',
+    'src/components/GoogleDriveSourceTab.tsx',
+    'src/components/GoogleSignInButton.tsx',
+  ];
+  for (const rel of driveFiles) {
+    const src = fs.readFileSync(path.resolve(process.cwd(), rel), 'utf8');
+    assert.equal(
+      /(?:bg|text|border)-\[#(?:FFFFFF|FAFAFB|F4F5F7|E8EAEE|F0F2F5|111318|5A606D|1A4BE0)\]/i.test(
+        src,
+      ),
+      false,
+      `${rel} must use semantic var(--*) theme CSS tokens instead of hardcoded hex surfaces/inks`,
+    );
+    assert.equal(/\bfont-mono\b/.test(src), false, `${rel} must have zero font-mono`);
+    assert.equal(
+      /<(?:button|input)\b[^>]{0,400}\brounded-full\b/.test(src),
+      false,
+      `${rel} must have zero rounded-full buttons/inputs`,
+    );
+    assert.equal(
+      /err\.status\s*===\s*403[\s\S]{0,120}clearExpiredDriveAccessToken/.test(src),
+      false,
+      `${rel} must NEVER reset auth state on HTTP 403`,
+    );
+  }
+
+  const modalSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/GoogleDriveModal.tsx'),
+    'utf8',
+  );
+  assert.match(modalSrc, /AbortController/);
+  assert.match(modalSrc, /nextPageToken/);
+  assert.match(modalSrc, /Load more/);
+  assert.match(modalSrc, /加载更多/);
+  assert.match(modalSrc, /findGoogleDriveFileByName/);
+  assert.match(modalSrc, /formatDriveApiError/);
   assert.equal(
-    resolveOptionalFirebaseConfig({
-      VITE_FIREBASE_API_KEY: 'AIzaSy-test-drive-placeholder-key',
-    }),
-    null,
+    /const handleSignIn = async \(\) => \{[\s\S]{0,300}refreshFiles/.test(modalSrc),
+    false,
+    'GoogleDriveModal handleSignIn must not call refreshFiles directly (avoid duplicate fetch)',
   );
-  assert.deepEqual(
-    resolveOptionalFirebaseConfig({
-      VITE_FIREBASE_API_KEY: '  AIzaSy-test-drive-placeholder-key  ',
-      VITE_FIREBASE_AUTH_DOMAIN: 'fieldnotes-demo.firebaseapp.com',
-      VITE_FIREBASE_PROJECT_ID: 'fieldnotes-demo',
-      VITE_FIREBASE_STORAGE_BUCKET: 'fieldnotes-demo.appspot.com',
-      VITE_FIREBASE_MESSAGING_SENDER_ID: '1234567890',
-      VITE_FIREBASE_APP_ID: '1:1234567890:web:abcdef',
-    }),
-    {
-      apiKey: 'AIzaSy-test-drive-placeholder-key',
-      authDomain: 'fieldnotes-demo.firebaseapp.com',
-      projectId: 'fieldnotes-demo',
-      storageBucket: 'fieldnotes-demo.appspot.com',
-      messagingSenderId: '1234567890',
-      appId: '1:1234567890:web:abcdef',
-    },
+
+  const tabSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/GoogleDriveSourceTab.tsx'),
+    'utf8',
+  );
+  assert.match(tabSrc, /AbortController/);
+  assert.match(tabSrc, /nextPageToken/);
+  assert.match(tabSrc, /Load more/);
+  assert.match(tabSrc, /加载更多/);
+  assert.match(tabSrc, /formatDriveApiError/);
+  assert.equal(
+    /const handleSignIn = async \(\) => \{[\s\S]{0,300}refreshFiles/.test(tabSrc),
+    false,
+    'GoogleDriveSourceTab handleSignIn must not call refreshFiles directly (avoid duplicate fetch)',
   );
 });
-

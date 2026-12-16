@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -24,6 +24,7 @@ import { CASE_04_PROJECT_ID } from '../domain/data';
 import { formatEditorialProjectTitle, useLocale } from '../domain/i18n';
 import {
   clearExpiredDriveAccessToken,
+  clearGoogleDriveClientConfig,
   getDriveAuthSnapshot,
   getGoogleDriveAccessToken,
   googleDriveLogout,
@@ -36,6 +37,8 @@ import {
   createGoogleDriveTextFile,
   deleteGoogleDriveFile,
   downloadDriveFileAsBrowserFile,
+  findGoogleDriveFileByName,
+  formatDriveApiError,
   listGoogleDriveFiles,
   overwriteGoogleDriveTextFile,
   requiresDriveMutationConfirmation,
@@ -44,7 +47,11 @@ import {
   type DriveMutationAction,
 } from '../lib/googleDriveClient';
 import type { ModelSetupRedirectInfo } from './AddSourceModal';
-import { GoogleSignInButton } from './GoogleSignInButton';
+import {
+  DriveAuthWaitingNotice,
+  GoogleDriveClientSetupCard,
+  GoogleSignInButton,
+} from './GoogleSignInButton';
 import { ModalityVisualIcon } from './ModalityVisualIcon';
 
 export interface GoogleDriveModalProps {
@@ -65,6 +72,7 @@ type PendingConfirmation =
       sourceKind: 'brief' | 'backup';
       fileId: string;
       fileName: string;
+      resourceKey?: string;
       content: string;
       mimeType: string;
     }
@@ -72,6 +80,7 @@ type PendingConfirmation =
       kind: 'delete';
       fileId: string;
       fileName: string;
+      resourceKey?: string;
     };
 
 function formatBytes(rawSize?: string): string | null {
@@ -103,6 +112,12 @@ function toSafeFileStem(raw: string, fallback: string): string {
   return cleaned.length > 0 ? cleaned.slice(0, 72) : fallback;
 }
 
+function isAbortError(err: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  if (!err || typeof err !== 'object') return false;
+  return (err as { name?: string }).name === 'AbortError';
+}
+
 export function GoogleDriveModal({
   open,
   projectId,
@@ -122,7 +137,15 @@ export function GoogleDriveModal({
   );
   const [signingIn, setSigningIn] = useState(false);
   const [loadingFiles, setLoadingFiles] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [files, setFiles] = useState<DriveFileItem[]>([]);
+  const [nextPageToken, setNextPageToken] = useState<string | null>(null);
+  const [matchedBriefFile, setMatchedBriefFile] = useState<DriveFileItem | null>(
+    null,
+  );
+  const [matchedBackupFile, setMatchedBackupFile] = useState<DriveFileItem | null>(
+    null,
+  );
   const [searchInput, setSearchInput] = useState('');
   const [appliedSearch, setAppliedSearch] = useState('');
   const [importingFileId, setImportingFileId] = useState<string | null>(null);
@@ -138,6 +161,15 @@ export function GoogleDriveModal({
     null,
   );
 
+  const listAbortRef = useRef<AbortController | null>(null);
+  const listReqSeqRef = useRef(0);
+  const matchAbortRef = useRef<AbortController | null>(null);
+  const matchReqSeqRef = useRef(0);
+
+  const hasReport = exportMarkdown.trim().length > 0;
+  const briefFilename = `${toSafeFileStem(exportTitle || projectTitle, 'fieldnotes-brief')}.md`;
+  const backupFilename = `${toSafeFileStem(projectTitle || projectId, 'fieldnotes-project')}-backup.json`;
+
   useEffect(() => {
     const unsub = initDriveAuth(
       () => {
@@ -152,66 +184,133 @@ export function GoogleDriveModal({
 
   const refreshFiles = useCallback(
     async (query = appliedSearch) => {
-      const token = await getGoogleDriveAccessToken();
-      if (!token) {
-        setAuthSnap(getDriveAuthSnapshot());
-        return;
-      }
+      listAbortRef.current?.abort();
+      const controller = new AbortController();
+      listAbortRef.current = controller;
+      const reqSeq = ++listReqSeqRef.current;
+
       setLoadingFiles(true);
+      setLoadingMore(false);
       setError(null);
+
       try {
-        const listed = await listGoogleDriveFiles(token, {
+        const token = await getGoogleDriveAccessToken();
+        if (controller.signal.aborted || reqSeq !== listReqSeqRef.current) {
+          return;
+        }
+        if (!token) {
+          setAuthSnap(getDriveAuthSnapshot());
+          return;
+        }
+        const res = await listGoogleDriveFiles(token, {
           search: query,
           pageSize: 25,
+          signal: controller.signal,
         });
-        setFiles(listed);
+        if (controller.signal.aborted || reqSeq !== listReqSeqRef.current) {
+          return;
+        }
+        setFiles(res.files);
+        setNextPageToken(res.nextPageToken);
       } catch (err) {
-        if (err instanceof GoogleDriveApiError && (err.status === 401 || err.status === 403)) {
+        if (isAbortError(err, controller.signal) || reqSeq !== listReqSeqRef.current) {
+          return;
+        }
+        if (err instanceof GoogleDriveApiError && err.status === 401) {
           clearExpiredDriveAccessToken();
           setAuthSnap(getDriveAuthSnapshot());
-          setError(
-            isEn
-              ? 'Google Drive session expired or requires permission. Please sign in with Google again.'
-              : 'Google Drive 会话已过期或需要授权，请重新使用 Google 账号登录。',
-          );
-        } else {
-          setError(
-            err instanceof Error
-              ? err.message
-              : isEn
-                ? 'Failed to load Google Drive files.'
-                : '读取 Google Drive 文件列表失败。',
-          );
         }
+        setError(formatDriveApiError(err, isEn));
       } finally {
-        setLoadingFiles(false);
+        if (reqSeq === listReqSeqRef.current) {
+          setLoadingFiles(false);
+        }
       }
     },
     [appliedSearch, isEn],
   );
 
+  const refreshExactMatches = useCallback(async () => {
+    matchAbortRef.current?.abort();
+    const controller = new AbortController();
+    matchAbortRef.current = controller;
+    const reqSeq = ++matchReqSeqRef.current;
+
+    try {
+      const token = await getGoogleDriveAccessToken();
+      if (
+        !token ||
+        controller.signal.aborted ||
+        reqSeq !== matchReqSeqRef.current
+      ) {
+        return;
+      }
+
+      const [briefMatch, backupMatch] = await Promise.all([
+        hasReport
+          ? findGoogleDriveFileByName(token, briefFilename, controller.signal)
+          : Promise.resolve(null),
+        findGoogleDriveFileByName(token, backupFilename, controller.signal),
+      ]);
+
+      if (controller.signal.aborted || reqSeq !== matchReqSeqRef.current) {
+        return;
+      }
+      setMatchedBriefFile(briefMatch);
+      setMatchedBackupFile(backupMatch);
+    } catch (err) {
+      if (isAbortError(err, controller.signal) || reqSeq !== matchReqSeqRef.current) {
+        return;
+      }
+      if (err instanceof GoogleDriveApiError && err.status === 401) {
+        clearExpiredDriveAccessToken();
+        setAuthSnap(getDriveAuthSnapshot());
+      }
+      // Cross-page match probe fails softly without overriding primary list state
+    }
+  }, [hasReport, briefFilename, backupFilename]);
+
   useEffect(() => {
     if (open && !authSnap.needsAuth) {
       void refreshFiles(appliedSearch);
     }
+    return () => {
+      listAbortRef.current?.abort();
+    };
   }, [open, authSnap.needsAuth, appliedSearch, refreshFiles]);
+
+  useEffect(() => {
+    if (open && !authSnap.needsAuth) {
+      void refreshExactMatches();
+    }
+    return () => {
+      matchAbortRef.current?.abort();
+    };
+  }, [open, authSnap.needsAuth, refreshExactMatches]);
 
   if (!open) return null;
 
-  const hasReport = exportMarkdown.trim().length > 0;
-  const briefFilename = `${toSafeFileStem(exportTitle || projectTitle, 'fieldnotes-brief')}.md`;
-  const backupFilename = `${toSafeFileStem(projectTitle || projectId, 'fieldnotes-project')}-backup.json`;
   const existingBriefMatch = hasReport
-    ? files.find((f) => f.name.toLowerCase() === briefFilename.toLowerCase())
+    ? (files.find((f) => f.name.toLowerCase() === briefFilename.toLowerCase()) ??
+        (matchedBriefFile &&
+        matchedBriefFile.name.toLowerCase() === briefFilename.toLowerCase()
+          ? matchedBriefFile
+          : undefined))
     : undefined;
-  const existingBackupMatch = files.find(
-    (f) => f.name.toLowerCase() === backupFilename.toLowerCase(),
-  );
 
-  const isBusy =
-    signingIn || importingFileId !== null || savingKind !== null;
-  const staleBrief = pendingConfirm?.kind === 'overwrite' &&
-    pendingConfirm.sourceKind === 'brief' && (!hasReport || pendingConfirm.content !== exportMarkdown);
+  const existingBackupMatch =
+    files.find((f) => f.name.toLowerCase() === backupFilename.toLowerCase()) ??
+    (matchedBackupFile &&
+    matchedBackupFile.name.toLowerCase() === backupFilename.toLowerCase()
+      ? matchedBackupFile
+      : undefined);
+
+  const isMutatingOrImporting = importingFileId !== null || savingKind !== null;
+  const isBusy = signingIn || isMutatingOrImporting;
+  const staleBrief =
+    pendingConfirm?.kind === 'overwrite' &&
+    pendingConfirm.sourceKind === 'brief' &&
+    (!hasReport || pendingConfirm.content !== exportMarkdown);
 
   const handleSignIn = async () => {
     setSigningIn(true);
@@ -220,39 +319,108 @@ export function GoogleDriveModal({
     try {
       await googleDriveSignIn();
       setAuthSnap(getDriveAuthSnapshot());
-      await refreshFiles(appliedSearch);
     } catch (err) {
-      const code = (err as { code?: string } | null)?.code ?? '';
-      if (code === 'auth/popup-closed-by-user') {
-        setError(
-          isEn ? 'Sign-in window was closed before completing.' : '登录窗口在完成授权前已关闭。',
-        );
-      } else {
-        setError(
-          err instanceof Error
-            ? err.message
-            : isEn
-              ? 'Google Sign-In failed.'
-              : 'Google 登录失败。',
-        );
-      }
+      setError(
+        err instanceof Error
+          ? err.message
+          : isEn
+            ? 'Google Sign-In failed.'
+            : 'Google 登录失败。',
+      );
     } finally {
       setSigningIn(false);
     }
   };
 
   const handleSignOut = async () => {
+    listAbortRef.current?.abort();
+    matchAbortRef.current?.abort();
     setError(null);
     setStatusMessage(null);
     setPendingConfirm(null);
     setFiles([]);
+    setNextPageToken(null);
+    setMatchedBriefFile(null);
+    setMatchedBackupFile(null);
     await googleDriveLogout();
     setAuthSnap(getDriveAuthSnapshot());
+  };
+
+  const handleResetClientConfig = async () => {
+    setError(null);
+    setStatusMessage(null);
+    try {
+      await clearGoogleDriveClientConfig();
+      setAuthSnap(getDriveAuthSnapshot());
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : isEn
+            ? 'Failed to clear Google OAuth configuration.'
+            : '清除 Google OAuth 配置失败。',
+      );
+    }
   };
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setAppliedSearch(searchInput.trim());
+  };
+
+  const handleLoadMore = async () => {
+    if (!nextPageToken || loadingFiles || loadingMore) return;
+    const controller = new AbortController();
+    listAbortRef.current = controller;
+    const reqSeq = ++listReqSeqRef.current;
+
+    setLoadingMore(true);
+    setError(null);
+
+    try {
+      const token = await getGoogleDriveAccessToken();
+      if (controller.signal.aborted || reqSeq !== listReqSeqRef.current) {
+        return;
+      }
+      if (!token) {
+        setAuthSnap(getDriveAuthSnapshot());
+        return;
+      }
+      const res = await listGoogleDriveFiles(token, {
+        search: appliedSearch,
+        pageSize: 25,
+        pageToken: nextPageToken,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted || reqSeq !== listReqSeqRef.current) {
+        return;
+      }
+      setFiles((prev) => {
+        const seen = new Set(prev.map((item) => item.id));
+        const merged = [...prev];
+        for (const item of res.files) {
+          if (!seen.has(item.id)) {
+            seen.add(item.id);
+            merged.push(item);
+          }
+        }
+        return merged;
+      });
+      setNextPageToken(res.nextPageToken);
+    } catch (err) {
+      if (isAbortError(err, controller.signal) || reqSeq !== listReqSeqRef.current) {
+        return;
+      }
+      if (err instanceof GoogleDriveApiError && err.status === 401) {
+        clearExpiredDriveAccessToken();
+        setAuthSnap(getDriveAuthSnapshot());
+      }
+      setError(formatDriveApiError(err, isEn));
+    } finally {
+      if (reqSeq === listReqSeqRef.current) {
+        setLoadingMore(false);
+      }
+    }
   };
 
   const handleSaveNewBrief = async () => {
@@ -272,6 +440,7 @@ export function GoogleDriveModal({
         mimeType: 'text/markdown; charset=UTF-8',
         description: `FieldNotes grounded research brief · ${projectTitle}`,
       });
+      setMatchedBriefFile(created);
       setStatusMessage({
         text: isEn
           ? `Saved "${created.name}" to Google Drive.`
@@ -280,17 +449,11 @@ export function GoogleDriveModal({
       });
       await refreshFiles(appliedSearch);
     } catch (err) {
-      if (err instanceof GoogleDriveApiError && (err.status === 401 || err.status === 403)) {
+      if (err instanceof GoogleDriveApiError && err.status === 401) {
         clearExpiredDriveAccessToken();
         setAuthSnap(getDriveAuthSnapshot());
       }
-      setError(
-        err instanceof Error
-          ? err.message
-          : isEn
-            ? 'Failed to save research brief to Google Drive.'
-            : '保存研究简报到 Google Drive 失败。',
-      );
+      setError(formatDriveApiError(err, isEn));
     } finally {
       setSavingKind(null);
     }
@@ -313,6 +476,7 @@ export function GoogleDriveModal({
         mimeType: 'application/json; charset=UTF-8',
         description: `FieldNotes project snapshot · ${projectTitle}`,
       });
+      setMatchedBackupFile(created);
       setStatusMessage({
         text: isEn
           ? `Saved project snapshot "${created.name}" to Google Drive.`
@@ -321,17 +485,11 @@ export function GoogleDriveModal({
       });
       await refreshFiles(appliedSearch);
     } catch (err) {
-      if (err instanceof GoogleDriveApiError && (err.status === 401 || err.status === 403)) {
+      if (err instanceof GoogleDriveApiError && err.status === 401) {
         clearExpiredDriveAccessToken();
         setAuthSnap(getDriveAuthSnapshot());
       }
-      setError(
-        err instanceof Error
-          ? err.message
-          : isEn
-            ? 'Failed to save project snapshot to Google Drive.'
-            : '保存项目快照到 Google Drive 失败。',
-      );
+      setError(formatDriveApiError(err, isEn));
     } finally {
       setSavingKind(null);
     }
@@ -364,6 +522,7 @@ export function GoogleDriveModal({
         sourceKind,
         fileId: target.id,
         fileName: target.name,
+        resourceKey: target.resourceKey,
         content,
         mimeType,
       });
@@ -390,6 +549,7 @@ export function GoogleDriveModal({
       kind: 'delete',
       fileId: target.id,
       fileName: target.name,
+      resourceKey: target.resourceKey,
     });
   };
 
@@ -412,7 +572,13 @@ export function GoogleDriveModal({
           name: current.fileName,
           content: current.content,
           mimeType: current.mimeType,
+          resourceKey: current.resourceKey,
         });
+        if (current.sourceKind === 'brief') {
+          setMatchedBriefFile(updated);
+        } else {
+          setMatchedBackupFile(updated);
+        }
         setPendingConfirm(null);
         setStatusMessage({
           text: isEn
@@ -421,7 +587,15 @@ export function GoogleDriveModal({
           link: updated.webViewLink,
         });
       } else {
-        await deleteGoogleDriveFile(token, current.fileId);
+        await deleteGoogleDriveFile(token, current.fileId, {
+          resourceKey: current.resourceKey,
+        });
+        if (matchedBriefFile?.id === current.fileId) {
+          setMatchedBriefFile(null);
+        }
+        if (matchedBackupFile?.id === current.fileId) {
+          setMatchedBackupFile(null);
+        }
         setPendingConfirm(null);
         setStatusMessage({
           text: isEn
@@ -430,19 +604,14 @@ export function GoogleDriveModal({
         });
       }
       await refreshFiles(appliedSearch);
+      void refreshExactMatches();
     } catch (err) {
       setPendingConfirm(null);
-      if (err instanceof GoogleDriveApiError && (err.status === 401 || err.status === 403)) {
+      if (err instanceof GoogleDriveApiError && err.status === 401) {
         clearExpiredDriveAccessToken();
         setAuthSnap(getDriveAuthSnapshot());
       }
-      setError(
-        err instanceof Error
-          ? err.message
-          : isEn
-            ? 'Google Drive operation failed.'
-            : 'Google Drive 操作失败。',
-      );
+      setError(formatDriveApiError(err, isEn));
     } finally {
       setSavingKind(null);
     }
@@ -506,33 +675,34 @@ export function GoogleDriveModal({
         return;
       }
 
-      if (err instanceof GoogleDriveApiError && (err.status === 401 || err.status === 403)) {
+      if (err instanceof GoogleDriveApiError && err.status === 401) {
         clearExpiredDriveAccessToken();
         setAuthSnap(getDriveAuthSnapshot());
       }
 
-      setError(
-        err instanceof Error
-          ? err.message
-          : isEn
-            ? 'Failed to import file from Google Drive.'
-            : '从 Google Drive 导入文件失败。',
-      );
+      setError(formatDriveApiError(err, isEn));
     } finally {
       setImportingFileId(null);
     }
   };
 
-  const cleanProjectTitle = formatEditorialProjectTitle(projectTitle, isEn, projectId === CASE_04_PROJECT_ID);
+  const cleanProjectTitle = formatEditorialProjectTitle(
+    projectTitle,
+    isEn,
+    projectId === CASE_04_PROJECT_ID,
+  );
+  const isAuthLoading =
+    signingIn || (authSnap.authInProgress && Boolean(authSnap.authUrl));
+  const activeGateError = error || authSnap.error;
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4">
       <div
         aria-hidden="true"
         onClick={() => {
-          if (!isBusy && !pendingConfirm) onClose();
+          if (!isMutatingOrImporting && !pendingConfirm) onClose();
         }}
-        className="fixed inset-0 bg-[#111318]/30"
+        className="fixed inset-0 bg-[var(--scrim)]"
       />
 
       <div
@@ -540,23 +710,23 @@ export function GoogleDriveModal({
         aria-modal="true"
         aria-labelledby="google-drive-modal-title"
         data-testid="google-drive-modal"
-        className="relative z-10 w-full sm:max-w-2xl max-h-[88dvh] overflow-y-auto fn-scroll rounded-[8px] border border-[#E8EAEE] bg-[#FFFFFF] p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-5 shadow-[0_14px_38px_rgba(17,19,24,0.12)]"
+        className="relative z-10 w-full sm:max-w-2xl max-h-[88dvh] overflow-y-auto fn-scroll rounded-[8px] border border-[var(--border)] bg-[var(--surface)] p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-5 shadow-[var(--shadow-modal)]"
       >
         <div className="flex items-start justify-between gap-3">
           <div className="space-y-0.5 min-w-0">
             <div className="flex items-center gap-2">
               <FolderSync
-                className="w-5 h-5 text-[#1A4BE0] shrink-0"
+                className="w-5 h-5 text-[var(--accent-text)] shrink-0"
                 aria-hidden="true"
               />
               <h2
                 id="google-drive-modal-title"
-                className="text-[20px] font-semibold tracking-[-0.025em] text-[#111318]"
+                className="text-[20px] font-semibold tracking-[-0.025em] text-[var(--ink)]"
               >
                 {isEn ? 'Google Drive Workspace' : 'Google Drive 云端协作'}
               </h2>
             </div>
-            <p className="text-[12.5px] text-[#5A606D]">
+            <p className="text-[12.5px] text-[var(--ink-muted)]">
               {isEn
                 ? `Import research files into "${cleanProjectTitle}" or export deliverables to your Google Drive.`
                 : `从 Google Drive 添加研究资料到「${cleanProjectTitle}」，或将研究简报与项目备份存入云端。`}
@@ -565,58 +735,89 @@ export function GoogleDriveModal({
 
           <button
             type="button"
-            disabled={isBusy}
+            disabled={isMutatingOrImporting}
             onClick={onClose}
             aria-label={isEn ? 'Close Google Drive dialog' : '关闭 Google Drive 弹窗'}
-            className="h-8 w-8 rounded-[6px] inline-flex items-center justify-center text-[#5A606D] hover:text-[#111318] hover:bg-[#F4F5F7] disabled:opacity-45 cursor-pointer transition-colors shrink-0"
+            className="h-8 w-8 rounded-[6px] inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--subtle-hover)] disabled:opacity-45 cursor-pointer transition-colors shrink-0"
           >
             <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 
         {authSnap.needsAuth ? (
-          <div
-            data-testid="google-drive-auth-gate"
-            className="rounded-[8px] border border-[#E8EAEE] bg-[#FAFAFB] p-6 text-center space-y-4"
-          >
-            <div className="mx-auto w-11 h-11 rounded-[8px] border border-[#D8E5FD] bg-[#EEF3FE] text-[#1A4BE0] flex items-center justify-center">
-              <CloudUpload className="w-5 h-5" aria-hidden="true" />
-            </div>
-            <div className="space-y-1.5 max-w-md mx-auto">
-              <h3 className="text-[15.5px] font-semibold text-[#111318]">
-                {isEn
-                  ? 'Connect your Google Drive'
-                  : '连接你的 Google Drive 账号'}
-              </h3>
-              <p className="text-[13px] leading-relaxed text-[#5A606D]">
-                {isEn
-                  ? 'Sign in with Google to browse and import PDFs, Google Docs, audio, photos, or notes into FieldNotes, and save grounded research briefs to Drive with your permission.'
-                  : '使用 Google 账号登录并授权后，可直接浏览并添加 PDF、Google 文档、录音、照片与田野笔记，或将当前项目的研究简报与备份保存到你的 Google Drive。'}
-              </p>
-            </div>
-            <div className="pt-1 flex justify-center">
-              <GoogleSignInButton
-                onClick={() => void handleSignIn()}
-                loading={signingIn}
-                label={isEn ? 'Sign in with Google' : '使用 Google 账号登录'}
-                testId="drive-modal-google-signin-btn"
+          authSnap.statusLoaded && !authSnap.configured ? (
+            <div data-testid="google-drive-auth-gate">
+              <GoogleDriveClientSetupCard
+                disabled={isMutatingOrImporting}
+                signingIn={signingIn}
+                authInProgress={authSnap.authInProgress}
+                authUrl={authSnap.authUrl}
+                externalError={activeGateError}
+                onConfiguredAndSignIn={handleSignIn}
               />
             </div>
-          </div>
+          ) : (
+            <div
+              data-testid="google-drive-auth-gate"
+              className="rounded-[8px] border border-[var(--border)] bg-[var(--rail-bg)] p-6 text-center space-y-4"
+            >
+              <div className="mx-auto w-11 h-11 rounded-[8px] border border-[var(--accent-border)] bg-[var(--accent-tint)] text-[var(--accent-text)] flex items-center justify-center">
+                <CloudUpload className="w-5 h-5" aria-hidden="true" />
+              </div>
+              <div className="space-y-1.5 max-w-md mx-auto">
+                <h3 className="text-[15.5px] font-semibold text-[var(--ink)]">
+                  {isEn
+                    ? 'Connect your Google Drive'
+                    : '连接你的 Google Drive 账号'}
+                </h3>
+                <p className="text-[13px] leading-relaxed text-[var(--ink-muted)]">
+                  {isEn
+                    ? 'Sign in with Google to browse and import PDFs, Google Docs, audio, photos, or notes into FieldNotes, and save grounded research briefs to Drive with your permission.'
+                    : '使用 Google 账号登录并授权后，可直接浏览并添加 PDF、Google 文档、录音、照片与田野笔记，或将当前项目的研究简报与备份保存到你的 Google Drive。'}
+                </p>
+              </div>
+              <div className="pt-1 flex justify-center">
+                <GoogleSignInButton
+                  onClick={() => void handleSignIn()}
+                  loading={isAuthLoading}
+                  label={isEn ? 'Sign in with Google' : '使用 Google 账号登录'}
+                  testId="drive-modal-google-signin-btn"
+                />
+              </div>
+
+              {authSnap.authInProgress && authSnap.authUrl && (
+                <DriveAuthWaitingNotice authUrl={authSnap.authUrl} isEn={isEn} />
+              )}
+
+              {authSnap.configSource === 'user_file' && (
+                <div className="pt-0.5">
+                  <button
+                    type="button"
+                    data-testid="drive-reset-client-config-btn"
+                    disabled={isAuthLoading}
+                    onClick={() => void handleResetClientConfig()}
+                    className="text-[11.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] underline cursor-pointer disabled:opacity-45"
+                  >
+                    {isEn ? 'Change OAuth Client ID' : '更换 OAuth Client ID'}
+                  </button>
+                </div>
+              )}
+            </div>
+          )
         ) : (
           <div className="space-y-4">
             {/* Signed-in account bar */}
-            <div className="rounded-[8px] border border-[#E8EAEE] bg-[#FAFAFB] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="rounded-[8px] border border-[var(--border)] bg-[var(--rail-bg)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
-                <span className="w-2 h-2 rounded-full bg-[#16A34A] shrink-0" />
+                <span className="w-2 h-2 rounded-full bg-[var(--success)] shrink-0" />
                 <div className="min-w-0">
-                  <p className="text-[12.5px] font-semibold text-[#111318] truncate">
+                  <p className="text-[12.5px] font-semibold text-[var(--ink)] truncate">
                     {authSnap.user?.displayName ||
                       authSnap.user?.email ||
                       (isEn ? 'Google Account Connected' : '已连接 Google 账号')}
                   </p>
                   {authSnap.user?.email && authSnap.user?.displayName && (
-                    <p className="text-[11px] text-[#5A606D] truncate">
+                    <p className="text-[11px] text-[var(--ink-muted)] truncate">
                       {authSnap.user.email}
                     </p>
                   )}
@@ -628,7 +829,7 @@ export function GoogleDriveModal({
                 data-testid="drive-signout-btn"
                 disabled={isBusy}
                 onClick={() => void handleSignOut()}
-                className="min-h-[30px] px-3 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#5A606D] hover:text-[#111318] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                className="min-h-[30px] px-3 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle-hover)] hover:border-[var(--border-hover)] text-[12px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
               >
                 <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{isEn ? 'Sign out' : '退出登录'}</span>
@@ -636,9 +837,9 @@ export function GoogleDriveModal({
             </div>
 
             {/* Export Active FieldNotes Deliverables to Google Drive */}
-            <div className="rounded-[8px] border border-[#E8EAEE] bg-[#FAFAFB] p-4 space-y-3">
+            <div className="rounded-[8px] border border-[var(--border)] bg-[var(--rail-bg)] p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[12px] font-semibold text-[#5A606D]">
+                <span className="text-[12px] font-semibold text-[var(--ink-muted)]">
                   {isEn
                     ? 'Save Active Deliverables to Google Drive'
                     : '将当前研究成果保存到 Google Drive'}
@@ -646,19 +847,19 @@ export function GoogleDriveModal({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div className="rounded-[8px] border border-[#E8EAEE] bg-[#FFFFFF] p-3 space-y-2.5 flex flex-col justify-between">
+                <div className="rounded-[8px] border border-[var(--border)] bg-[var(--surface)] p-3 space-y-2.5 flex flex-col justify-between">
                   <div className="space-y-0.5">
-                    <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#111318]">
+                    <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--ink)]">
                       <FileText
-                        className="w-4 h-4 text-[#1A4BE0] shrink-0"
+                        className="w-4 h-4 text-[var(--accent-text)] shrink-0"
                         aria-hidden="true"
                       />
                       <span className="truncate">
                         {isEn ? 'Research Brief (.md)' : '研究简报 (.md)'}
                       </span>
                     </div>
-                    <p className="text-[11.5px] text-[#5A606D] truncate">
-                      {hasReport ? briefFilename : (isEn ? 'No report yet' : '尚未生成报告')}
+                    <p className="text-[11.5px] text-[var(--ink-muted)] truncate">
+                      {hasReport ? briefFilename : isEn ? 'No report yet' : '尚未生成报告'}
                     </p>
                   </div>
 
@@ -668,7 +869,7 @@ export function GoogleDriveModal({
                       data-testid="drive-save-brief-btn"
                       disabled={isBusy || !hasReport}
                       onClick={() => void handleSaveNewBrief()}
-                      className="min-h-[32px] px-3.5 rounded-[6px] bg-[#1A4BE0] hover:bg-[#153DB8] text-[#FFFFFF] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                      className="min-h-[32px] px-3.5 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-ink)] disabled:bg-[var(--disabled-bg)] disabled:border disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                     >
                       {savingKind === 'brief' ? (
                         <Loader2
@@ -697,7 +898,7 @@ export function GoogleDriveModal({
                         onClick={() =>
                           void requestOverwriteFile(existingBriefMatch, 'brief')
                         }
-                        className="min-h-[32px] px-3 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#111318] cursor-pointer transition-colors"
+                        className="min-h-[32px] px-3 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle-hover)] hover:border-[var(--border-hover)] text-[12px] font-medium text-[var(--ink)] cursor-pointer transition-colors"
                       >
                         {isEn ? 'Overwrite Existing' : '覆盖同名文件'}
                       </button>
@@ -705,18 +906,18 @@ export function GoogleDriveModal({
                   </div>
                 </div>
 
-                <div className="rounded-[8px] border border-[#E8EAEE] bg-[#FFFFFF] p-3 space-y-2.5 flex flex-col justify-between">
+                <div className="rounded-[8px] border border-[var(--border)] bg-[var(--surface)] p-3 space-y-2.5 flex flex-col justify-between">
                   <div className="space-y-0.5">
-                    <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#111318]">
+                    <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--ink)]">
                       <FileJson
-                        className="w-4 h-4 text-[#1A4BE0] shrink-0"
+                        className="w-4 h-4 text-[var(--accent-text)] shrink-0"
                         aria-hidden="true"
                       />
                       <span className="truncate">
                         {isEn ? 'Project Backup' : '项目完整备份'}
                       </span>
                     </div>
-                    <p className="text-[11.5px] text-[#5A606D] truncate">
+                    <p className="text-[11.5px] text-[var(--ink-muted)] truncate">
                       {backupFilename}
                     </p>
                   </div>
@@ -727,16 +928,16 @@ export function GoogleDriveModal({
                       data-testid="drive-save-backup-btn"
                       disabled={isBusy}
                       onClick={() => void handleSaveNewBackup()}
-                      className="min-h-[32px] px-3.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                      className="min-h-[32px] px-3.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle-hover)] hover:border-[var(--border-hover)] text-[12px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                     >
                       {savingKind === 'backup' ? (
                         <Loader2
-                          className="w-3.5 h-3.5 animate-spin text-[#1A4BE0]"
+                          className="w-3.5 h-3.5 animate-spin text-[var(--accent-text)]"
                           aria-hidden="true"
                         />
                       ) : (
                         <CloudUpload
-                          className="w-3.5 h-3.5 text-[#1A4BE0]"
+                          className="w-3.5 h-3.5 text-[var(--accent-text)]"
                           aria-hidden="true"
                         />
                       )}
@@ -759,7 +960,7 @@ export function GoogleDriveModal({
                         onClick={() =>
                           void requestOverwriteFile(existingBackupMatch, 'backup')
                         }
-                        className="min-h-[32px] px-3 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#111318] cursor-pointer transition-colors"
+                        className="min-h-[32px] px-3 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle-hover)] hover:border-[var(--border-hover)] text-[12px] font-medium text-[var(--ink)] cursor-pointer transition-colors"
                       >
                         {isEn ? 'Overwrite Existing' : '覆盖同名文件'}
                       </button>
@@ -777,7 +978,7 @@ export function GoogleDriveModal({
               >
                 <div className="relative flex-1 min-w-0">
                   <Search
-                    className="w-3.5 h-3.5 text-[#5A606D] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    className="w-3.5 h-3.5 text-[var(--ink-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
                     aria-hidden="true"
                   />
                   <label htmlFor="drive-modal-search" className="sr-only">
@@ -793,13 +994,13 @@ export function GoogleDriveModal({
                         ? 'Search files in your Google Drive…'
                         : '搜索 Google Drive 中的文档、PDF、录音、图片…'
                     }
-                    className="w-full h-9 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] pl-8.5 pr-3 text-[13px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
+                    className="w-full h-9 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] pl-8.5 pr-3 text-[13px] text-[var(--ink)] placeholder:text-[var(--ink-faint)] focus:outline-none focus:border-[var(--accent)]"
                   />
                 </div>
                 <button
                   type="submit"
                   disabled={loadingFiles}
-                  className="min-h-[36px] px-3.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12.5px] font-medium text-[#111318] cursor-pointer transition-colors"
+                  className="min-h-[36px] px-3.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle-hover)] hover:border-[var(--border-hover)] text-[12.5px] font-medium text-[var(--ink)] cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed transition-colors"
                 >
                   {isEn ? 'Search' : '搜索'}
                 </button>
@@ -810,7 +1011,7 @@ export function GoogleDriveModal({
                   aria-label={
                     isEn ? 'Refresh Google Drive files' : '刷新 Google Drive 文件列表'
                   }
-                  className="h-9 w-9 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] inline-flex items-center justify-center text-[#5A606D] hover:text-[#111318] cursor-pointer shrink-0 transition-colors"
+                  className="h-9 w-9 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle-hover)] hover:border-[var(--border-hover)] inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer shrink-0 transition-colors"
                 >
                   <RefreshCw
                     className={`w-3.5 h-3.5 ${loadingFiles ? 'animate-spin' : ''}`}
@@ -823,7 +1024,7 @@ export function GoogleDriveModal({
                 <div
                   role="status"
                   aria-live="polite"
-                  className="rounded-[8px] border border-[#D8E5FD] bg-[#EEF3FE] p-3 text-[12.5px] text-[#1A4BE0] font-medium flex items-center gap-2"
+                  className="rounded-[8px] border border-[var(--accent-border)] bg-[var(--accent-tint)] p-3 text-[12.5px] text-[var(--accent-text)] font-medium flex items-center gap-2"
                 >
                   <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
                   <span>
@@ -834,9 +1035,9 @@ export function GoogleDriveModal({
                 </div>
               )}
 
-              <div className="rounded-[8px] border border-[#E8EAEE] bg-[#FFFFFF] divide-y divide-[#F0F2F5] max-h-[290px] overflow-y-auto fn-scroll">
+              <div className="rounded-[8px] border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border-subtle)] max-h-[290px] overflow-y-auto fn-scroll">
                 {loadingFiles && files.length === 0 ? (
-                  <div className="p-8 text-center text-[13px] text-[#5A606D] flex items-center justify-center gap-2">
+                  <div className="p-8 text-center text-[13px] text-[var(--ink-muted)] flex items-center justify-center gap-2">
                     <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
                     <span>
                       {isEn ? 'Loading Google Drive files…' : '正在读取 Google Drive 文件…'}
@@ -853,129 +1054,167 @@ export function GoogleDriveModal({
                         : '你的 Google Drive 中暂无可显示的文件。'}
                   </div>
                 ) : (
-                  files.map((item) => {
-                    const plan = resolveDriveImportPlan(item);
-                    const sizeLabel = formatBytes(item.size);
-                    const dateLabel = formatDateShort(item.modifiedTime, isEn);
-                    const isImportingThis = importingFileId === item.id;
-                    const canOverwriteWithBrief =
-                      item.name.toLowerCase().endsWith('.md') ||
-                      item.mimeType === 'text/markdown';
+                  <>
+                    {files.map((item) => {
+                      const plan = resolveDriveImportPlan(item);
+                      const sizeLabel = formatBytes(item.size);
+                      const dateLabel = formatDateShort(item.modifiedTime, isEn);
+                      const isImportingThis = importingFileId === item.id;
+                      const canDownload = item.capabilities?.canDownload !== false;
+                      const canOverwriteWithBrief =
+                        item.name.toLowerCase().endsWith('.md') ||
+                        item.mimeType === 'text/markdown';
 
-                    return (
-                      <div
-                        key={item.id}
-                        className="p-3 flex items-center justify-between gap-3"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <ModalityVisualIcon
-                            kind={plan.supported ? plan.modality : 'curation'}
-                            size="sm"
-                            decorative
-                          />
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <p className="text-[13px] font-semibold text-[var(--ink)] truncate">
-                                {item.name}
-                              </p>
-                              {item.webViewLink && (
-                                <a
-                                  href={item.webViewLink}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  aria-label={
-                                    isEn
-                                      ? `Open '${item.name}' in Google Drive`
-                                      : `在 Google Drive 中打开「${item.name}」`
-                                  }
-                                  className="text-[#5A606D] hover:text-[#1A4BE0] shrink-0"
-                                >
-                                  <ExternalLink className="w-3 h-3" aria-hidden="true" />
-                                </a>
-                              )}
-                            </div>
-                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#5A606D] tabular-nums">
-                              <span>{isEn ? plan.badgeLabelEn : plan.badgeLabelZh}</span>
-                              {sizeLabel && (
-                                <>
-                                  <span>·</span>
-                                  <span>{sizeLabel}</span>
-                                </>
-                              )}
-                              {dateLabel && (
-                                <>
-                                  <span>·</span>
-                                  <span>{dateLabel}</span>
-                                </>
-                              )}
+                      return (
+                        <div
+                          key={item.id}
+                          className="p-3 flex items-center justify-between gap-3"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <ModalityVisualIcon
+                              kind={plan.supported ? plan.modality : 'curation'}
+                              size="sm"
+                              decorative
+                            />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <p className="text-[13px] font-semibold text-[var(--ink)] truncate">
+                                  {item.name}
+                                </p>
+                                {item.webViewLink && (
+                                  <a
+                                    href={item.webViewLink}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    aria-label={
+                                      isEn
+                                        ? `Open '${item.name}' in Google Drive`
+                                        : `在 Google Drive 中打开「${item.name}」`
+                                    }
+                                    className="text-[var(--ink-muted)] hover:text-[var(--accent-text)] shrink-0"
+                                  >
+                                    <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                                  </a>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-muted)] tabular-nums">
+                                <span>{isEn ? plan.badgeLabelEn : plan.badgeLabelZh}</span>
+                                {sizeLabel && (
+                                  <>
+                                    <span>·</span>
+                                    <span>{sizeLabel}</span>
+                                  </>
+                                )}
+                                {dateLabel && (
+                                  <>
+                                    <span>·</span>
+                                    <span>{dateLabel}</span>
+                                  </>
+                                )}
+                                {!canDownload && (
+                                  <>
+                                    <span>·</span>
+                                    <span>
+                                      {isEn ? 'Download restricted' : '限制下载'}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
                             </div>
                           </div>
-                        </div>
 
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {canOverwriteWithBrief && (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {canOverwriteWithBrief && (
+                              <button
+                                type="button"
+                                disabled={isBusy || !hasReport}
+                                onClick={() => void requestOverwriteFile(item, 'brief')}
+                                aria-label={
+                                  isEn
+                                    ? `Update '${item.name}' with active research brief`
+                                    : `用当前研究简报更新「${item.name}」`
+                                }
+                                className="min-h-[30px] px-2.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle-hover)] hover:border-[var(--border-hover)] text-[11.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed transition-colors"
+                              >
+                                {isEn ? 'Update' : '更新内容'}
+                              </button>
+                            )}
+
                             <button
                               type="button"
-                              disabled={isBusy || !hasReport}
-                              onClick={() => void requestOverwriteFile(item, 'brief')}
+                              disabled={!plan.supported || !canDownload || isBusy}
+                              onClick={() => void handleImportDriveItem(item)}
+                              title={
+                                !canDownload
+                                  ? isEn
+                                    ? 'The owner restricted downloading this file.'
+                                    : '文件所有者已限制下载此文件。'
+                                  : undefined
+                              }
                               aria-label={
                                 isEn
-                                  ? `Update '${item.name}' with active research brief`
-                                  : `用当前研究简报更新「${item.name}」`
+                                  ? `Import '${item.name}' into FieldNotes`
+                                  : `将「${item.name}」导入 FieldNotes 并提取`
                               }
-                              className="min-h-[30px] px-2.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[11.5px] font-medium text-[#5A606D] hover:text-[#111318] cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 transition-colors"
+                              className="min-h-[30px] px-3 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-ink)] disabled:bg-[var(--disabled-bg)] disabled:border disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
                             >
-                              {isEn ? 'Update' : '更新内容'}
+                              {isImportingThis ? (
+                                <Loader2
+                                  className="w-3.5 h-3.5 animate-spin"
+                                  aria-hidden="true"
+                                />
+                              ) : (
+                                <UploadCloud className="w-3.5 h-3.5" aria-hidden="true" />
+                              )}
+                              <span>
+                                {isImportingThis
+                                  ? isEn
+                                    ? 'Extracting…'
+                                    : '提取中…'
+                                  : isEn
+                                    ? 'Import'
+                                    : '导入'}
+                              </span>
                             </button>
-                          )}
 
-                          <button
-                            type="button"
-                            disabled={!plan.supported || isBusy}
-                            onClick={() => void handleImportDriveItem(item)}
-                            aria-label={
-                              isEn
-                                ? `Import '${item.name}' into FieldNotes`
-                                : `将「${item.name}」导入 FieldNotes 并提取`
-                            }
-                            className="min-h-[30px] px-3 rounded-[6px] bg-[#1A4BE0] hover:bg-[#153DB8] text-[#FFFFFF] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
-                          >
-                            {isImportingThis ? (
-                              <Loader2
-                                className="w-3.5 h-3.5 animate-spin"
-                                aria-hidden="true"
-                              />
-                            ) : (
-                              <UploadCloud className="w-3.5 h-3.5" aria-hidden="true" />
-                            )}
-                            <span>
-                              {isImportingThis
-                                ? isEn
-                                  ? 'Extracting…'
-                                  : '提取中…'
-                                : isEn
-                                  ? 'Import'
-                                  : '导入'}
-                            </span>
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => requestDeleteFile(item)}
-                            aria-label={
-                              isEn
-                                ? `Delete '${item.name}' from Google Drive`
-                                : `从 Google Drive 删除「${item.name}」`
-                            }
-                            className="h-7 w-7 rounded-[6px] inline-flex items-center justify-center text-[#5A606D] hover:text-[#A63446] hover:bg-[#FAECEE] disabled:opacity-45 cursor-pointer transition-colors"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => requestDeleteFile(item)}
+                              aria-label={
+                                isEn
+                                  ? `Delete '${item.name}' from Google Drive`
+                                  : `从 Google Drive 删除「${item.name}」`
+                              }
+                              className="h-7 w-7 rounded-[6px] inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--danger)] hover:bg-[var(--danger-tint)] disabled:opacity-45 cursor-pointer transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
                         </div>
+                      );
+                    })}
+
+                    {nextPageToken && (
+                      <div className="p-2.5 flex justify-center bg-[var(--rail-bg)]">
+                        <button
+                          type="button"
+                          data-testid="drive-load-more-btn"
+                          disabled={loadingMore || loadingFiles || isBusy}
+                          onClick={() => void handleLoadMore()}
+                          className="min-h-[32px] px-4 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle-hover)] hover:border-[var(--border-hover)] text-[12px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed transition-colors"
+                        >
+                          {loadingMore && (
+                            <Loader2
+                              className="w-3.5 h-3.5 animate-spin"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span>{isEn ? 'Load more' : '加载更多'}</span>
+                        </button>
                       </div>
-                    );
-                  })
+                    )}
+                  </>
                 )}
               </div>
             </div>
@@ -986,10 +1225,10 @@ export function GoogleDriveModal({
           <div
             role="status"
             aria-live="polite"
-            className="rounded-[8px] border border-[#BBF7D0] bg-[#ECFDF3] px-3.5 py-2.5 text-[12.5px] text-[#111318] flex flex-wrap items-center justify-between gap-2"
+            className="rounded-[8px] border border-[var(--success-border)] bg-[var(--success-tint)] px-3.5 py-2.5 text-[12.5px] text-[var(--ink)] flex flex-wrap items-center justify-between gap-2"
           >
             <span className="inline-flex items-center gap-1.5">
-              <Check className="w-4 h-4 text-[#16A34A] shrink-0" aria-hidden="true" />
+              <Check className="w-4 h-4 text-[var(--success)] shrink-0" aria-hidden="true" />
               <span>{statusMessage.text}</span>
             </span>
             {statusMessage.link && (
@@ -997,7 +1236,7 @@ export function GoogleDriveModal({
                 href={statusMessage.link}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-[12px] font-semibold text-[#1A4BE0] hover:underline inline-flex items-center gap-1"
+                className="text-[12px] font-semibold text-[var(--accent-text)] hover:underline inline-flex items-center gap-1"
               >
                 <span>{isEn ? 'Open in Drive' : '在 Drive 查看'}</span>
                 <ExternalLink className="w-3 h-3" aria-hidden="true" />
@@ -1006,14 +1245,18 @@ export function GoogleDriveModal({
           </div>
         )}
 
-        {error && (
-          <p
-            role="alert"
-            className="text-[12.5px] text-[#A63446]"
-          >
+        {!authSnap.needsAuth && error && (
+          <p role="alert" className="text-[12.5px] text-[var(--danger)]">
             {error}
           </p>
         )}
+        {authSnap.needsAuth &&
+          !(authSnap.statusLoaded && !authSnap.configured) &&
+          activeGateError && (
+            <p role="alert" className="text-[12.5px] text-[var(--danger)]">
+              {activeGateError}
+            </p>
+          )}
 
         {/* Explicit User Confirmation Modal for Mutating / Destructive Google Drive Operations */}
         {pendingConfirm && (
@@ -1023,21 +1266,21 @@ export function GoogleDriveModal({
             aria-labelledby="drive-confirm-title"
             aria-describedby="drive-confirm-desc"
             data-testid="drive-confirm-dialog"
-            className="rounded-[8px] border border-[#E8EAEE] bg-[#FAFAFB] p-4 shadow-md space-y-3"
+            className="rounded-[8px] border border-[var(--border)] bg-[var(--rail-bg)] p-4 shadow-[var(--shadow-modal)] space-y-3"
           >
             <div className="flex items-start gap-2.5">
               <AlertTriangle
                 className={`w-5 h-5 shrink-0 mt-0.5 ${
                   pendingConfirm.kind === 'delete'
-                    ? 'text-[#A63446]'
-                    : 'text-[#C27803]'
+                    ? 'text-[var(--danger)]'
+                    : 'text-[var(--tension)]'
                 }`}
                 aria-hidden="true"
               />
               <div className="space-y-1 min-w-0">
                 <h3
                   id="drive-confirm-title"
-                  className="text-[14px] font-semibold text-[#111318]"
+                  className="text-[14px] font-semibold text-[var(--ink)]"
                 >
                   {pendingConfirm.kind === 'delete'
                     ? isEn
@@ -1049,7 +1292,7 @@ export function GoogleDriveModal({
                 </h3>
                 <p
                   id="drive-confirm-desc"
-                  className="text-[12.5px] leading-relaxed text-[#5A606D]"
+                  className="text-[12.5px] leading-relaxed text-[var(--ink-muted)]"
                 >
                   {pendingConfirm.kind === 'delete'
                     ? isEn
@@ -1068,7 +1311,7 @@ export function GoogleDriveModal({
                 data-testid="drive-confirm-cancel-btn"
                 disabled={savingKind === 'confirm'}
                 onClick={() => setPendingConfirm(null)}
-                className="min-h-[34px] px-4 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12.5px] font-medium text-[#5A606D] hover:text-[#111318] cursor-pointer transition-colors"
+                className="min-h-[34px] px-4 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle-hover)] hover:border-[var(--border-hover)] text-[12.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer transition-colors"
               >
                 {isEn ? 'Cancel' : '取消'}
               </button>
@@ -1077,10 +1320,10 @@ export function GoogleDriveModal({
                 data-testid="drive-confirm-proceed-btn"
                 disabled={savingKind === 'confirm' || staleBrief}
                 onClick={() => void handleConfirmMutation()}
-                className={`min-h-[34px] px-4 rounded-[6px] text-[#FFFFFF] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed transition-colors ${
+                className={`min-h-[34px] px-4 rounded-[6px] text-[var(--accent-ink)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed transition-colors ${
                   pendingConfirm.kind === 'delete'
-                    ? 'bg-[#A63446] hover:bg-[#8E2A3A]'
-                    : 'bg-[#1A4BE0] hover:bg-[#153DB8]'
+                    ? 'bg-[var(--danger)] hover:bg-[var(--danger-hover)]'
+                    : 'bg-[var(--accent)] hover:bg-[var(--accent-hover)]'
                 }`}
               >
                 {savingKind === 'confirm' && (

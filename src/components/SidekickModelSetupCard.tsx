@@ -1192,18 +1192,18 @@ export function SidekickModelSetupCard({
   return (
     <div
       data-testid="sidekick-model-setup-card"
-      className="rounded-[8px] p-4 sm:p-5 space-y-4 bg-[#FFFFFF] text-[#111318]"
+      className="rounded-[8px] p-4 sm:p-5 space-y-4 bg-[var(--surface)] text-[var(--ink)]"
     >
       {/* Header Row */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#F0F2F5]">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border-subtle)]">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <span className="inline-flex items-center gap-1.5">
-            <SlidersHorizontal className="w-3.5 h-3.5 text-[#111318] shrink-0" aria-hidden="true" />
-            <span className="text-[13px] font-semibold text-[#111318]">
+            <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--ink)] shrink-0" aria-hidden="true" />
+            <span className="text-[13px] font-semibold text-[var(--ink)]">
               {isEn ? 'AI Engine & Model Setup' : 'AI 引擎与模型设置'}
             </span>
           </span>
-          <span className="text-[11.5px] text-[#5A606D]">
+          <span className="text-[11.5px] text-[var(--ink-secondary)]">
             ·{' '}
             {modelStatus?.allSlotsConfigured || modelStatus?.configured
               ? isEn
@@ -1217,7 +1217,7 @@ export function SidekickModelSetupCard({
           {requiredSlot && (
             <span
               data-testid="required-slot-pill"
-              className="px-2 py-0.5 rounded-[5px] border border-[#E8EAEE] bg-[#F4F5F7] text-[#C27803] text-[11px] font-semibold inline-flex items-center gap-1"
+              className="px-2 py-0.5 rounded-[5px] border border-[var(--border)] bg-[var(--subtle)] text-[var(--tension)] text-[11px] font-semibold inline-flex items-center gap-1"
             >
               <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
               <span>
@@ -1235,7 +1235,7 @@ export function SidekickModelSetupCard({
             data-testid="engine-reset-defaults-btn"
             disabled={busyAction !== null}
             onClick={() => void handleResetDefaults()}
-            className="min-h-[28px] px-2.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[11px] font-medium text-[#232730] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-45 transition-colors"
+            className="min-h-[28px] px-2.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[11px] font-medium text-[var(--ink-body)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-45 transition-colors"
           >
             {busyAction === 'reset-defaults' ? (
               <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
@@ -1249,7 +1249,7 @@ export function SidekickModelSetupCard({
               type="button"
               data-testid="open-plugin-connect-link"
               onClick={() => (onOpenPlugins ?? onOpenPluginConnect)?.()}
-              className="min-h-[28px] px-2.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[11px] font-medium text-[#1A4BE0] hover:underline inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+              className="min-h-[28px] px-2.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[11px] font-medium text-[var(--accent-text)] hover:underline inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
             >
               <span>{isEn ? 'MCP / Plugins' : 'MCP / 插件'}</span>
             </button>
@@ -1260,7 +1260,7 @@ export function SidekickModelSetupCard({
               data-testid="engine-settings-close-btn"
               onClick={onClose}
               aria-label={isEn ? 'Close model setup card' : '关闭模型设置卡片'}
-              className="min-h-[28px] px-2.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[11px] font-medium text-[#5A606D] hover:text-[#111318] inline-flex items-center gap-1 cursor-pointer transition-colors"
+              className="min-h-[28px] px-2.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer transition-colors"
             >
               <span>{isEn ? 'Close' : '关闭'}</span>
               <X className="w-3 h-3" aria-hidden="true" />
@@ -1273,7 +1273,7 @@ export function SidekickModelSetupCard({
         <div
           role="status"
           data-testid="engine-reset-confirmation"
-          className="rounded-[8px] border border-[#BBF7D0] bg-[#ECFDF3] px-3 py-2 text-[11.5px] font-medium text-[#16A34A] flex items-center gap-1.5"
+          className="rounded-[8px] border border-[var(--success-border)] bg-[var(--success-tint)] px-3 py-2 text-[11.5px] font-medium text-[var(--success)] flex items-center gap-1.5"
         >
           <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
           <span>{resetConfirmation}</span>
@@ -1286,15 +1286,15 @@ export function SidekickModelSetupCard({
         ) && (
           <div
             data-testid="zero-cli-quickstart-guide"
-            className="rounded-[8px] border border-[#E8EAEE] bg-[#FAFAFB] p-3 space-y-2.5"
+            className="rounded-[8px] border border-[var(--border)] bg-[var(--rail-bg)] p-3 space-y-2.5"
           >
             <div className="space-y-0.5">
-              <p className="text-[12px] font-semibold text-[#111318]">
+              <p className="text-[12px] font-semibold text-[var(--ink)]">
                 {isEn
                   ? 'Three Ways to Activate Your Research Assistant'
                   : '三种开箱即用方式 · 无需终端也可开始研究'}
               </p>
-              <p className="text-[11px] text-[#5A606D] leading-snug">
+              <p className="text-[11px] text-[var(--ink-secondary)] leading-snug">
                 {isEn
                   ? 'You can explore the built-in sample project right away, or choose any path below when you are ready to analyze your own files.'
                   : '示例项目无需配置即可直接浏览；准备分析自己的研究资料时，可任选下方一种方式接入。'}
@@ -1308,12 +1308,12 @@ export function SidekickModelSetupCard({
                   const el = document.getElementById('fn-local-deploy-base-url');
                   el?.focus();
                 }}
-                className="rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:border-[#1A4BE0] px-2.5 py-2 text-left space-y-0.5 cursor-pointer transition-colors"
+                className="rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--accent)] px-2.5 py-2 text-left space-y-0.5 cursor-pointer transition-colors"
               >
-                <span className="block text-[11.5px] font-semibold text-[#111318]">
+                <span className="block text-[11.5px] font-semibold text-[var(--ink)]">
                   {isEn ? 'Connect Local Service' : '连接本机模型服务'}
                 </span>
-                <span className="block text-[10.5px] text-[#5A606D] leading-snug">
+                <span className="block text-[10.5px] text-[var(--ink-secondary)] leading-snug">
                   {isEn
                     ? 'Use Ollama, LM Studio, or another local service with no API key required.'
                     : '直连 Ollama、LM Studio 或本地推理端点，免密钥可用。'}
@@ -1330,12 +1330,12 @@ export function SidekickModelSetupCard({
                   const el = document.getElementById('fn-google-api-key');
                   el?.focus();
                 }}
-                className="rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:border-[#1A4BE0] px-2.5 py-2 text-left space-y-0.5 cursor-pointer transition-colors"
+                className="rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--accent)] px-2.5 py-2 text-left space-y-0.5 cursor-pointer transition-colors"
               >
-                <span className="block text-[11.5px] font-semibold text-[#111318]">
+                <span className="block text-[11.5px] font-semibold text-[var(--ink)]">
                   {isEn ? 'Enter Model API Key' : '填入模型密钥'}
                 </span>
-                <span className="block text-[10.5px] text-[#5A606D] leading-snug">
+                <span className="block text-[10.5px] text-[var(--ink-secondary)] leading-snug">
                   {isEn
                     ? 'Paste a Gemini or OpenAI-compatible key to enable all analysis stages.'
                     : '填入 Gemini 或 OpenAI 兼容服务密钥，立即开启整理与推理。'}
@@ -1355,12 +1355,12 @@ export function SidekickModelSetupCard({
                     (el as HTMLElement).scrollIntoView({ behavior: 'smooth', block: 'nearest' });
                   }
                 }}
-                className="rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:border-[#1A4BE0] px-2.5 py-2 text-left space-y-0.5 cursor-pointer transition-colors"
+                className="rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--accent)] px-2.5 py-2 text-left space-y-0.5 cursor-pointer transition-colors"
               >
-                <span className="block text-[11.5px] font-semibold text-[#111318]">
+                <span className="block text-[11.5px] font-semibold text-[var(--ink)]">
                   {isEn ? 'Sign In to Local Assistant' : '登录本地研究助手'}
                 </span>
-                <span className="block text-[10.5px] text-[#5A606D] leading-snug">
+                <span className="block text-[10.5px] text-[var(--ink-secondary)] leading-snug">
                   {isEn
                     ? 'Reuse your Codex, Claude Code, Antigravity, or DeepSeek account on this device.'
                     : '连接本机已登录的 Codex、Claude Code、Antigravity 或 DeepSeek 账号。'}
@@ -1373,12 +1373,12 @@ export function SidekickModelSetupCard({
       {/* Zero-API-Key Local Runtime Panel: Host CLI Harnesses + Local Document Parser + Local 768-d Embeddings */}
       <div
         data-testid="host-cli-harnesses-panel"
-        className="rounded-[8px] border border-[#E8EAEE] bg-[#FAFAFB] p-3 space-y-2.5 min-w-0"
+        className="rounded-[8px] border border-[var(--border)] bg-[var(--rail-bg)] p-3 space-y-2.5 min-w-0"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 min-w-0">
-            <Terminal className="w-3.5 h-3.5 text-[#1A4BE0] shrink-0" aria-hidden="true" />
-            <span className="text-[12px] font-semibold text-[#111318]">
+            <Terminal className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" aria-hidden="true" />
+            <span className="text-[12px] font-semibold text-[var(--ink)]">
               {isEn
                 ? 'Host CLI Harnesses (Codex · Antigravity · Local Deploy · Claude Code · DeepSeek Harness)'
                 : '本机 CLI 代理（Codex · Antigravity · 本地部署 · Claude Code · DeepSeek Harness）'}
@@ -1389,7 +1389,7 @@ export function SidekickModelSetupCard({
             data-testid="refresh-local-runtime-btn"
             disabled={checkingRuntime}
             onClick={() => void handleRefreshLocalRuntime()}
-            className="min-h-[26px] px-2.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[11px] font-medium text-[#1A4BE0] inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 transition-colors"
+            className="min-h-[26px] px-2.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[11px] font-medium text-[var(--accent-text)] inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 transition-colors"
           >
             <RefreshCw
               className={`w-3 h-3 ${checkingRuntime ? 'animate-spin' : ''}`}
@@ -1432,17 +1432,17 @@ export function SidekickModelSetupCard({
                 data-testid={`cli-harness-row-${harness.id}`}
                 className={`rounded-[6px] border px-2.5 py-1.5 space-y-0.5 min-w-0 transition-colors ${
                   isActive
-                    ? 'border-[#1A4BE0] bg-[#EEF3FE]'
-                    : 'border-[#E8EAEE] bg-[#FFFFFF]'
+                    ? 'border-[var(--accent)] bg-[var(--accent-tint)]'
+                    : 'border-[var(--border)] bg-[var(--surface)]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-1.5 min-w-0">
-                  <span className="text-[11.5px] font-semibold text-[#111318] truncate">
+                  <span className="text-[11.5px] font-semibold text-[var(--ink)] truncate">
                     {harness.displayName}
                   </span>
                   <div className="flex items-center gap-1.5 shrink-0">
                     {isActive ? (
-                      <span className="px-1.5 py-0.5 rounded-[4px] border border-[#D8E5FD] bg-[#EEF3FE] text-[#1A4BE0] text-[10px] font-semibold">
+                      <span className="px-1.5 py-0.5 rounded-[4px] border border-[var(--accent-border)] bg-[var(--accent-tint)] text-[var(--accent-text)] text-[10px] font-semibold">
                         {isEn ? 'Active' : '当前'}
                       </span>
                     ) : (
@@ -1451,7 +1451,7 @@ export function SidekickModelSetupCard({
                         data-testid={`switch-cli-harness-${harness.id}`}
                         disabled={busyAction !== null}
                         onClick={() => void handleSwitchCliHarness(harness.id)}
-                        className="px-2 py-0.5 rounded-[4px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[10px] font-medium text-[#232730] cursor-pointer disabled:opacity-45 transition-colors"
+                        className="px-2 py-0.5 rounded-[4px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[10px] font-medium text-[var(--ink-body)] cursor-pointer disabled:opacity-45 transition-colors"
                       >
                         {busyAction === `switch-cli-${harness.id}`
                           ? isEn
@@ -1465,10 +1465,10 @@ export function SidekickModelSetupCard({
                     <span
                       className={`px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold ${
                         effectiveReady || harness.loggedIn
-                          ? 'bg-[#ECFDF3] border border-[#BBF7D0] text-[#16A34A]'
+                          ? 'bg-[var(--success-tint)] border border-[var(--success-border)] text-[var(--success)]'
                           : harness.installed
-                            ? 'bg-[#F4F5F7] border border-[#E8EAEE] text-[#C27803]'
-                            : 'bg-[#F4F5F7] text-[#5A606D]'
+                            ? 'bg-[var(--subtle)] border border-[var(--border)] text-[var(--tension)]'
+                            : 'bg-[var(--subtle)] text-[var(--ink-secondary)]'
                       }`}
                     >
                       {statusPillText}
@@ -1476,7 +1476,7 @@ export function SidekickModelSetupCard({
                   </div>
                 </div>
                 {localSubline && (
-                  <p className="text-[10.5px] text-[#5A606D] truncate">
+                  <p className="text-[10.5px] text-[var(--ink-secondary)] truncate">
                     {localSubline}
                   </p>
                 )}
@@ -1561,20 +1561,20 @@ export function SidekickModelSetupCard({
               <div className="flex flex-wrap items-center gap-2 pt-0.5">
                 <div
                   data-testid="local-parser-status-badge"
-                  className="inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-[5px] border border-[#E8EAEE] bg-[#FFFFFF] text-[11px]"
+                  className="inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-[5px] border border-[var(--border)] bg-[var(--surface)] text-[11px]"
                 >
                   <FileText
-                    className="w-3 h-3 text-[#1A4BE0] shrink-0"
+                    className="w-3 h-3 text-[var(--accent-text)] shrink-0"
                     aria-hidden="true"
                   />
-                  <span className="font-medium text-[#111318]">
+                  <span className="font-medium text-[var(--ink)]">
                     {isEn ? 'Local Document Parser:' : '本地文档解析：'}
                   </span>
                   <span
                     className={`font-semibold ${
                       isHealthyAccelerator
-                        ? 'text-[#16A34A]'
-                        : 'text-[#232730]'
+                        ? 'text-[var(--success)]'
+                        : 'text-[var(--ink-body)]'
                     }`}
                   >
                     {activeParserLabel}
@@ -1582,7 +1582,7 @@ export function SidekickModelSetupCard({
                   {hwDetail && (
                     <span
                       data-testid="local-parser-hardware-pill"
-                      className="text-[10px] text-[#5A606D] tabular-nums"
+                      className="text-[10px] text-[var(--ink-secondary)] tabular-nums"
                     >
                       ({hwDetail})
                     </span>
@@ -1591,18 +1591,18 @@ export function SidekickModelSetupCard({
 
                 <div
                   data-testid="local-embedding-fallback-badge"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[5px] border border-[#E8EAEE] bg-[#FFFFFF] text-[11px]"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[5px] border border-[var(--border)] bg-[var(--surface)] text-[11px]"
                 >
                   <Cpu
-                    className="w-3 h-3 text-[#16A34A] shrink-0"
+                    className="w-3 h-3 text-[var(--success)] shrink-0"
                     aria-hidden="true"
                   />
-                  <span className="font-medium text-[#111318]">
+                  <span className="font-medium text-[var(--ink)]">
                     {isEn
                       ? 'Local Semantic Search'
                       : '本地语义向量检索'}
                   </span>
-                  <span className="text-[10.5px] text-[#5A606D]">
+                  <span className="text-[10.5px] text-[var(--ink-secondary)]">
                     {localEmbeddingEnabled
                       ? isEn
                         ? 'Built-in · Works offline'
@@ -1619,7 +1619,7 @@ export function SidekickModelSetupCard({
                   data-testid="parser-acceleration-channels"
                   className="flex flex-wrap items-center gap-1.5 pt-1 text-[10.5px]"
                 >
-                  <span className="text-[#5A606D] font-medium">
+                  <span className="text-[var(--ink-secondary)] font-medium">
                     {isEn ? 'Acceleration Channels:' : '加速通道：'}
                   </span>
 
@@ -1629,18 +1629,18 @@ export function SidekickModelSetupCard({
                       title={channels.ppStructure.statusText}
                       className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] border ${
                         channels.ppStructure.healthy
-                          ? 'border-[#BBF7D0] bg-[#ECFDF3] text-[#16A34A]'
-                          : 'border-[#E8EAEE] bg-[#FFFFFF] text-[#5A606D]'
+                          ? 'border-[var(--success-border)] bg-[var(--success-tint)] text-[var(--success)]'
+                          : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)]'
                       }`}
                     >
                       <span
                         aria-hidden="true"
                         className={`w-1.5 h-1.5 rounded-full ${
                           channels.ppStructure.healthy
-                            ? 'bg-[#16A34A]'
+                            ? 'bg-[var(--success)]'
                             : channels.ppStructure.reachable
-                              ? 'bg-[#C27803]'
-                              : 'bg-[#9AA1AE]'
+                              ? 'bg-[var(--tension)]'
+                              : 'bg-[var(--ink-faint)]'
                         }`}
                       />
                       <span>
@@ -1659,18 +1659,18 @@ export function SidekickModelSetupCard({
                       title={channels.localVlm.statusText}
                       className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] border ${
                         channels.localVlm.healthy
-                          ? 'border-[#BBF7D0] bg-[#ECFDF3] text-[#16A34A]'
-                          : 'border-[#E8EAEE] bg-[#FFFFFF] text-[#5A606D]'
+                          ? 'border-[var(--success-border)] bg-[var(--success-tint)] text-[var(--success)]'
+                          : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)]'
                       }`}
                     >
                       <span
                         aria-hidden="true"
                         className={`w-1.5 h-1.5 rounded-full ${
                           channels.localVlm.healthy
-                            ? 'bg-[#16A34A]'
+                            ? 'bg-[var(--success)]'
                             : channels.localVlm.configured
-                              ? 'bg-[#C27803]'
-                              : 'bg-[#9AA1AE]'
+                              ? 'bg-[var(--tension)]'
+                              : 'bg-[var(--ink-faint)]'
                         }`}
                       />
                       <span>
@@ -1687,16 +1687,16 @@ export function SidekickModelSetupCard({
                       title={channels.hostCliVision.statusText}
                       className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] border ${
                         channels.hostCliVision.ready
-                          ? 'border-[#BBF7D0] bg-[#ECFDF3] text-[#16A34A]'
-                          : 'border-[#E8EAEE] bg-[#FFFFFF] text-[#5A606D]'
+                          ? 'border-[var(--success-border)] bg-[var(--success-tint)] text-[var(--success)]'
+                          : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)]'
                       }`}
                     >
                       <span
                         aria-hidden="true"
                         className={`w-1.5 h-1.5 rounded-full ${
                           channels.hostCliVision.ready
-                            ? 'bg-[#16A34A]'
-                            : 'bg-[#9AA1AE]'
+                            ? 'bg-[var(--success)]'
+                            : 'bg-[var(--ink-faint)]'
                         }`}
                       />
                       <span>
@@ -1712,11 +1712,11 @@ export function SidekickModelSetupCard({
                     <span
                       data-testid="parser-channel-builtin"
                       title={channels.builtin.statusText}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] border border-[#E8EAEE] bg-[#FFFFFF] text-[#5A606D]"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] border border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)]"
                     >
                       <span
                         aria-hidden="true"
-                        className="w-1.5 h-1.5 rounded-full bg-[#16A34A]"
+                        className="w-1.5 h-1.5 rounded-full bg-[var(--success)]"
                       />
                       <span>{isEn ? 'Built-in Fallback' : '内置保底'}</span>
                     </span>
@@ -1732,18 +1732,18 @@ export function SidekickModelSetupCard({
       <form
         onSubmit={(e) => void handleSaveLocalDeploy(e)}
         data-testid="local-deploy-config-panel"
-        className="rounded-[8px] border border-[#E8EAEE] bg-[#FAFAFB] p-3 space-y-2.5 min-w-0"
+        className="rounded-[8px] border border-[var(--border)] bg-[var(--rail-bg)] p-3 space-y-2.5 min-w-0"
       >
         <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
-              <Cpu className="w-3.5 h-3.5 text-[#1A4BE0] shrink-0" aria-hidden="true" />
-              <span className="text-[12px] font-semibold text-[#111318]">
+              <Cpu className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" aria-hidden="true" />
+              <span className="text-[12px] font-semibold text-[var(--ink)]">
                 {isEn ? 'Local Deploy' : '本地部署'}
               </span>
               <span
                 data-testid="local-deploy-service-subtitle"
-                className="text-[11px] text-[#5A606D] truncate"
+                className="text-[11px] text-[var(--ink-secondary)] truncate"
               >
                 · {localDeployStatus?.serviceName || 'Kapitsa'} ·{' '}
                 {localDeployStatus?.healthy
@@ -1755,7 +1755,7 @@ export function SidekickModelSetupCard({
                     : '待检测'}
               </span>
             </div>
-            <p className="text-[10.5px] text-[#5A606D] mt-0.5">
+            <p className="text-[10.5px] text-[var(--ink-secondary)] mt-0.5">
               {isEn
                 ? 'Connect local OpenAI-compatible inference endpoints (Kapitsa, vLLM-MLX, Ollama, LM Studio). API Key can be left blank.'
                 : '直连本地 OpenAI 兼容推理服务（Kapitsa / vLLM-MLX / Ollama / LM Studio）；API Key 可留空直接连通。'}
@@ -1774,7 +1774,7 @@ export function SidekickModelSetupCard({
                     setLocalModel(localDeployStatus.autoDetectedModel);
                   }
                 }}
-                className="h-6 px-2 rounded-[5px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[10.5px] font-medium text-[#1A4BE0] cursor-pointer shrink-0 transition-colors"
+                className="h-6 px-2 rounded-[5px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[10.5px] font-medium text-[var(--accent-text)] cursor-pointer shrink-0 transition-colors"
               >
                 {isEn
                   ? `Use detected (${localDeployStatus.autoDetectedBaseUrl})`
@@ -1788,7 +1788,7 @@ export function SidekickModelSetupCard({
           <div className="flex items-center justify-between gap-2">
             <label
               htmlFor="fn-local-deploy-base-url"
-              className="text-[11px] font-medium text-[#111318]"
+              className="text-[11px] font-medium text-[var(--ink)]"
             >
               Base URL
             </label>
@@ -1796,7 +1796,7 @@ export function SidekickModelSetupCard({
               type="button"
               data-testid="local-deploy-reset-url-btn"
               onClick={() => setLocalBaseUrl(DEFAULT_LOCAL_DEPLOY_BASE_URL)}
-              className="text-[10.5px] text-[#1A4BE0] hover:underline cursor-pointer"
+              className="text-[10.5px] text-[var(--accent-text)] hover:underline cursor-pointer"
             >
               {isEn ? 'Default URL' : '默认地址'}
             </button>
@@ -1808,7 +1808,7 @@ export function SidekickModelSetupCard({
             value={localBaseUrl}
             placeholder={DEFAULT_LOCAL_DEPLOY_BASE_URL}
             onChange={(e) => setLocalBaseUrl(e.target.value)}
-            className="w-full h-8 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2.5 text-[11.5px] text-[#111318] min-w-0 focus:outline-none focus:border-[#1A4BE0]"
+            className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] text-[var(--ink)] min-w-0 focus:outline-none focus:border-[var(--accent)]"
           />
           <div className="flex flex-wrap items-center gap-1 pt-0.5">
             {(
@@ -1825,8 +1825,8 @@ export function SidekickModelSetupCard({
                 onClick={() => setLocalBaseUrl(preset.url)}
                 className={`h-5 px-1.5 rounded-[4px] border text-[10px] tabular-nums cursor-pointer transition-colors ${
                   localBaseUrl.trim() === preset.url
-                    ? 'border-[#1A4BE0] bg-[#EEF3FE] text-[#1A4BE0] font-semibold'
-                    : 'border-[#E8EAEE] bg-[#FFFFFF] text-[#5A606D] hover:text-[#111318]'
+                    ? 'border-[var(--accent)] bg-[var(--accent-tint)] text-[var(--accent-text)] font-semibold'
+                    : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)]'
                 }`}
               >
                 {preset.label}
@@ -1841,7 +1841,7 @@ export function SidekickModelSetupCard({
             <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
               <label
                 htmlFor="fn-local-deploy-api-key"
-                className="text-[11px] font-medium text-[#111318] whitespace-nowrap"
+                className="text-[11px] font-medium text-[var(--ink)] whitespace-nowrap"
               >
                 {isEn ? 'API Key (Optional)' : 'API Key（可选）'}
               </label>
@@ -1849,7 +1849,7 @@ export function SidekickModelSetupCard({
                 <div className="inline-flex items-center gap-1.5 shrink-0">
                   <span
                     data-testid="local-deploy-key-saved-badge"
-                    className="text-[10px] font-medium text-[#16A34A] whitespace-nowrap"
+                    className="text-[10px] font-medium text-[var(--success)] whitespace-nowrap"
                   >
                     {isEn ? 'Saved' : '已安全保存'}
                   </span>
@@ -1858,7 +1858,7 @@ export function SidekickModelSetupCard({
                     data-testid="local-deploy-clear-key-btn"
                     disabled={busyAction !== null}
                     onClick={() => void handleClearLocalApiKey()}
-                    className="text-[10px] text-[#A63446] hover:underline cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                    className="text-[10px] text-[var(--danger)] hover:underline cursor-pointer disabled:opacity-45 whitespace-nowrap"
                   >
                     {isEn ? 'Clear' : '清空密钥'}
                   </button>
@@ -1881,14 +1881,14 @@ export function SidekickModelSetupCard({
                     : '留空即可直接连接（可选）'
               }
               onChange={(e) => setLocalApiKey(e.target.value)}
-              className="w-full h-8 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2.5 text-[11.5px] text-[#111318] min-w-0 focus:outline-none focus:border-[#1A4BE0]"
+              className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] text-[var(--ink)] min-w-0 focus:outline-none focus:border-[var(--accent)]"
             />
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
             <label
               htmlFor="fn-local-deploy-timeout"
-              className="text-[11px] font-medium text-[#111318] whitespace-nowrap"
+              className="text-[11px] font-medium text-[var(--ink)] whitespace-nowrap"
             >
               {isEn ? 'Timeout (s)' : '超时时间（秒）'}
             </label>
@@ -1902,9 +1902,9 @@ export function SidekickModelSetupCard({
                 step={1}
                 value={localTimeoutSec}
                 onChange={(e) => setLocalTimeoutSec(e.target.value)}
-                className="w-24 h-8 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2.5 text-[11.5px] text-[#111318] tabular-nums focus:outline-none focus:border-[#1A4BE0]"
+                className="w-24 h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] text-[var(--ink)] tabular-nums focus:outline-none focus:border-[var(--accent)]"
               />
-              <span className="text-[10.5px] text-[#5A606D] whitespace-nowrap">
+              <span className="text-[10.5px] text-[var(--ink-secondary)] whitespace-nowrap">
                 {isEn ? 'sec (5–600)' : '秒（5–600）'}
               </span>
             </div>
@@ -1915,7 +1915,7 @@ export function SidekickModelSetupCard({
         <div className="space-y-1">
           <label
             htmlFor="fn-local-deploy-model"
-            className="text-[11px] font-medium text-[#111318] block"
+            className="text-[11px] font-medium text-[var(--ink)] block"
           >
             {isEn ? 'Model (Optional / Auto-detected)' : '模型（可选 / 自动检测）'}
           </label>
@@ -1930,7 +1930,7 @@ export function SidekickModelSetupCard({
               (isEn ? 'Auto-detect or enter model ID' : '留空自动选用检测到的首个模型')
             }
             onChange={(e) => setLocalModel(e.target.value)}
-            className="w-full h-8 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2.5 text-[11.5px] text-[#111318] min-w-0 focus:outline-none focus:border-[#1A4BE0]"
+            className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] text-[var(--ink)] min-w-0 focus:outline-none focus:border-[var(--accent)]"
           />
           {localDetectedModels.length > 0 && (
             <div className="flex flex-wrap items-center gap-1 pt-0.5">
@@ -1941,8 +1941,8 @@ export function SidekickModelSetupCard({
                   onClick={() => setLocalModel(m)}
                   className={`h-5 px-1.5 rounded-[4px] border text-[10px] tabular-nums cursor-pointer transition-colors ${
                     localModel.trim() === m
-                      ? 'border-[#1A4BE0] bg-[#EEF3FE] text-[#1A4BE0] font-semibold'
-                      : 'border-[#E8EAEE] bg-[#FFFFFF] text-[#5A606D] hover:text-[#111318]'
+                      ? 'border-[var(--accent)] bg-[var(--accent-tint)] text-[var(--accent-text)] font-semibold'
+                      : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)]'
                   }`}
                 >
                   {m}
@@ -1959,7 +1959,7 @@ export function SidekickModelSetupCard({
             data-testid="engine-test-connection-btn"
             disabled={busyAction !== null}
             onClick={() => void handleTestLocalDeploy()}
-            className="h-8 px-3 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[11.5px] font-semibold text-[#111318] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 transition-colors"
+            className="h-8 px-3 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[11.5px] font-semibold text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 transition-colors"
           >
             {busyAction === 'test-local-deploy' ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
@@ -1981,7 +1981,7 @@ export function SidekickModelSetupCard({
             type="submit"
             data-testid="local-deploy-save-btn"
             disabled={busyAction !== null}
-            className="h-8 px-3.5 rounded-[6px] bg-[#1A4BE0] hover:bg-[#153DB8] text-[#FFFFFF] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            className="h-8 px-3.5 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-ink)] disabled:bg-[var(--disabled-bg)] disabled:border disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
           >
             {busyAction === 'save-local-deploy' ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
@@ -2007,8 +2007,8 @@ export function SidekickModelSetupCard({
                 data-error-kind={diag.errorKind}
                 className={`rounded-[6px] border px-2.5 py-2 text-[11px] space-y-0.5 ${
                   localTestResult.ok
-                    ? 'border-[#BBF7D0] bg-[#ECFDF3] text-[#16A34A]'
-                    : 'border-[#F3CBD0] bg-[#FAECEE] text-[#A63446]'
+                    ? 'border-[var(--success-border)] bg-[var(--success-tint)] text-[var(--success)]'
+                    : 'border-[var(--danger-border)] bg-[var(--danger-tint)] text-[var(--danger)]'
                 }`}
               >
                 <div className="flex items-center gap-1.5 font-semibold">
@@ -2019,7 +2019,7 @@ export function SidekickModelSetupCard({
                   )}
                   <span>{diag.title}</span>
                 </div>
-                <p className="text-[10.5px] text-[#232730] break-words">
+                <p className="text-[10.5px] text-[var(--ink-body)] break-words">
                   {diag.detail}
                 </p>
               </div>
@@ -2031,9 +2031,9 @@ export function SidekickModelSetupCard({
       <details
         open={Boolean(requiredSlot)}
         data-testid="advanced-model-routing-disclosure"
-        className="rounded-[8px] border border-[#E8EAEE] bg-[#FAFAFB] px-3 py-2"
+        className="rounded-[8px] border border-[var(--border)] bg-[var(--rail-bg)] px-3 py-2"
       >
-        <summary className="cursor-pointer select-none text-[11.5px] font-medium text-[#5A606D] hover:text-[#111318] flex items-center justify-between gap-2">
+        <summary className="cursor-pointer select-none text-[11.5px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)] flex items-center justify-between gap-2">
           <span>
             {isEn
               ? 'Advanced · Task Model Routing by Research Stage (Optional)'
@@ -2058,10 +2058,10 @@ export function SidekickModelSetupCard({
               <div
                 key={slot}
                 data-testid={`model-slot-${slot}`}
-                className={`rounded-[6px] border p-2.5 space-y-1.5 bg-[#FFFFFF] ${
+                className={`rounded-[6px] border p-2.5 space-y-1.5 bg-[var(--surface)] ${
                   isHighlighted
-                    ? 'border-[#C27803] ring-1 ring-[#C27803]/25'
-                    : 'border-[#E8EAEE]'
+                    ? 'border-[var(--tension)] ring-1 ring-[var(--tension)]/25'
+                    : 'border-[var(--border)]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-1.5">
@@ -2069,14 +2069,14 @@ export function SidekickModelSetupCard({
                     <span
                       aria-hidden="true"
                       className={`w-2 h-2 rounded-full shrink-0 ${
-                        isConfigured ? 'bg-[#16A34A]' : 'bg-[#C27803]'
+                        isConfigured ? 'bg-[var(--success)]' : 'bg-[var(--tension)]'
                       }`}
                     />
-                    <span className="text-[12px] font-semibold text-[#111318] truncate">
+                    <span className="text-[12px] font-semibold text-[var(--ink)] truncate">
                       {slotTitle}
                     </span>
                   </span>
-                  <span className="text-[10.5px] text-[#5A606D] shrink-0">
+                  <span className="text-[10.5px] text-[var(--ink-secondary)] shrink-0">
                     {isConfigured
                       ? isEn
                         ? 'Configured'
@@ -2087,7 +2087,7 @@ export function SidekickModelSetupCard({
                   </span>
                 </div>
 
-                <p className="text-[11px] text-[#5A606D] leading-snug">
+                <p className="text-[11px] text-[var(--ink-secondary)] leading-snug">
                   {formatSlotBindingSummary(binding, slotDesc, isEn)}
                 </p>
 
@@ -2107,7 +2107,7 @@ export function SidekickModelSetupCard({
                           [slot]: { ...prev[slot], providerId: e.target.value },
                         }))
                       }
-                      className="h-7 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2 text-[11px] text-[#111318] min-w-0"
+                      className="h-7 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2 text-[11px] text-[var(--ink)] min-w-0"
                     >
                       <option value="">{isEn ? 'Unbound' : '未绑定'}</option>
                       {providers.map((p) => {
@@ -2139,7 +2139,7 @@ export function SidekickModelSetupCard({
                           [slot]: { ...prev[slot], modelId: e.target.value },
                         }))
                       }
-                      className="h-7 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2 text-[11px] text-[#111318] min-w-0 focus:outline-none focus:border-[#1A4BE0]"
+                      className="h-7 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2 text-[11px] text-[var(--ink)] min-w-0 focus:outline-none focus:border-[var(--accent)]"
                     />
                   </div>
                 )}
@@ -2155,7 +2155,7 @@ export function SidekickModelSetupCard({
               data-testid="save-slot-bindings-btn"
               disabled={busyAction !== null}
               onClick={handleSaveSlotBindings}
-              className="min-h-[28px] px-3 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[11.5px] font-semibold text-[#111318] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 transition-colors"
+              className="min-h-[28px] px-3 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[11.5px] font-semibold text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 transition-colors"
             >
               {busyAction === 'save-bindings' ? (
                 <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
@@ -2170,11 +2170,11 @@ export function SidekickModelSetupCard({
       </details>
 
       {/* Section B: Pure API Model Channels (CLI agent channels moved to unified AI Connect modal; kept hidden unless explicitly selected) */}
-      <div className="space-y-3 pt-2 border-t border-[#E8EAEE]">
+      <div className="space-y-3 pt-2 border-t border-[var(--border)]">
         <div
           role="tablist"
           aria-label={isEn ? 'Model API channels' : '模型接口通道'}
-          className="inline-flex flex-wrap items-center gap-1 p-1 rounded-[8px] bg-[#F4F5F7] border border-[#E8EAEE]"
+          className="inline-flex flex-wrap items-center gap-1 p-1 rounded-[8px] bg-[var(--subtle)] border border-[var(--border)]"
         >
           {(
             [
@@ -2212,8 +2212,8 @@ export function SidekickModelSetupCard({
                     ? 'hidden'
                     : `min-h-[28px] px-3 rounded-[6px] text-[12px] transition-colors cursor-pointer ${
                         active
-                          ? 'bg-[#FFFFFF] text-[#111318] font-semibold shadow-xs'
-                          : 'text-[#5A606D] hover:text-[#111318] font-medium'
+                          ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-xs'
+                          : 'text-[var(--ink-secondary)] hover:text-[var(--ink)] font-medium'
                       }`
                 }
               >
@@ -2230,8 +2230,8 @@ export function SidekickModelSetupCard({
           aria-hidden={activeChannel !== 'google'}
           className={activeChannel === 'google' ? 'space-y-3' : 'hidden'}
         >
-          <details className="text-[11.5px] text-[#5A606D]">
-            <summary className="cursor-pointer select-none hover:text-[#111318]">
+          <details className="text-[11.5px] text-[var(--ink-secondary)]">
+            <summary className="cursor-pointer select-none hover:text-[var(--ink)]">
               {isEn
                 ? 'Official Endpoint Notes (AI Studio Key / Vertex AI ADC)'
                 : '官方接口说明（AI Studio Key / Vertex AI ADC）'}
@@ -2239,18 +2239,18 @@ export function SidekickModelSetupCard({
             <div
               role="note"
               data-testid="google-agy-compliance-warning"
-              className="mt-2 rounded-[8px] border border-[#E8EAEE] bg-[#FAFAFB] p-3 space-y-1.5 text-[11.5px]"
+              className="mt-2 rounded-[8px] border border-[var(--border)] bg-[var(--rail-bg)] p-3 space-y-1.5 text-[11.5px]"
             >
-              <div className="flex items-center gap-1.5 font-semibold text-[#111318]">
-                <ShieldAlert className="w-3.5 h-3.5 shrink-0 text-[#C27803]" aria-hidden="true" />
+              <div className="flex items-center gap-1.5 font-semibold text-[var(--ink)]">
+                <ShieldAlert className="w-3.5 h-3.5 shrink-0 text-[var(--tension)]" aria-hidden="true" />
                 <span>{compliance.headline}</span>
               </div>
-              <p className="text-[#232730] leading-relaxed">
+              <p className="text-[var(--ink-body)] leading-relaxed">
                 {compliance.prohibitedChannelWarning}
               </p>
               {(!/clause\s*6/i.test(compliance.prohibitedChannelWarning) ||
                 !/\bagy\b/i.test(compliance.prohibitedChannelWarning)) && (
-                <p className="text-[#232730] leading-relaxed">
+                <p className="text-[var(--ink-body)] leading-relaxed">
                   {isEn ? (
                     <>
                       Consumer Google One AI Pro / AI Ultra uses a closed{' '}
@@ -2265,21 +2265,21 @@ export function SidekickModelSetupCard({
                   )}
                 </p>
               )}
-              <p className="pt-0.5 text-[11px] text-[#5A606D]">
+              <p className="pt-0.5 text-[11px] text-[var(--ink-secondary)]">
                 {isEn ? 'Compliant channels: ' : '合规接入方式：'}
                 {compliance.recommendedChannels.join(' · ')}
               </p>
             </div>
           </details>
 
-          <div className="inline-flex items-center gap-1 p-0.5 rounded-[6px] border border-[#E8EAEE] bg-[#F4F5F7] text-[11.5px]">
+          <div className="inline-flex items-center gap-1 p-0.5 rounded-[6px] border border-[var(--border)] bg-[var(--subtle)] text-[11.5px]">
             <button
               type="button"
               onClick={() => setGoogleMode('gemini_api')}
               className={`px-2.5 py-1 rounded-[5px] cursor-pointer transition-colors ${
                 googleMode === 'gemini_api'
-                  ? 'bg-[#FFFFFF] text-[#111318] font-semibold shadow-xs'
-                  : 'text-[#5A606D] hover:text-[#111318]'
+                  ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-xs'
+                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink)]'
               }`}
             >
               AI Studio API Key
@@ -2289,8 +2289,8 @@ export function SidekickModelSetupCard({
               onClick={() => setGoogleMode('vertex_adc')}
               className={`px-2.5 py-1 rounded-[5px] cursor-pointer transition-colors ${
                 googleMode === 'vertex_adc'
-                  ? 'bg-[#FFFFFF] text-[#111318] font-semibold shadow-xs'
-                  : 'text-[#5A606D] hover:text-[#111318]'
+                  ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-xs'
+                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink)]'
               }`}
             >
               Vertex AI ADC / Cloud Credits
@@ -2301,7 +2301,7 @@ export function SidekickModelSetupCard({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div className="sm:col-span-2">
                 {modelStatus?.envDetected?.geminiApiKey ? (
-                  <div className="h-8 rounded-[6px] border border-[#BBF7D0] bg-[#ECFDF3] px-2.5 flex items-center gap-1.5 text-[11.5px] text-[#16A34A] font-medium">
+                  <div className="h-8 rounded-[6px] border border-[var(--success-border)] bg-[var(--success-tint)] px-2.5 flex items-center gap-1.5 text-[11.5px] text-[var(--success)] font-medium">
                     <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span>
                       {isEn
@@ -2313,7 +2313,7 @@ export function SidekickModelSetupCard({
                   <>
                     <label
                       htmlFor="fn-google-api-key"
-                      className="block text-[11px] font-medium text-[#5A606D] mb-1"
+                      className="block text-[11px] font-medium text-[var(--ink-secondary)] mb-1"
                     >
                       Google AI Studio API Key{' '}
                       <span className="font-normal opacity-80">
@@ -2328,7 +2328,7 @@ export function SidekickModelSetupCard({
                       value={geminiApiKey}
                       onChange={(e) => setGeminiApiKey(e.target.value)}
                       placeholder="AIzaSy..."
-                      className="w-full h-8 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2.5 text-[12px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
+                      className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
                     />
                   </>
                 )}
@@ -2336,7 +2336,7 @@ export function SidekickModelSetupCard({
               <div>
                 <label
                   htmlFor="fn-google-chat-model"
-                  className="block text-[11px] font-medium text-[#5A606D] mb-1"
+                  className="block text-[11px] font-medium text-[var(--ink-secondary)] mb-1"
                 >
                   {isEn
                     ? 'Multimodal & Fast Extraction Model'
@@ -2347,13 +2347,13 @@ export function SidekickModelSetupCard({
                   type="text"
                   value={geminiChatModel}
                   onChange={(e) => setGeminiChatModel(e.target.value)}
-                  className="w-full h-8 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2.5 text-[11.5px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
+                  className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
                 />
               </div>
               <div>
                 <label
                   htmlFor="fn-google-deep-model"
-                  className="block text-[11px] font-medium text-[#5A606D] mb-1"
+                  className="block text-[11px] font-medium text-[var(--ink-secondary)] mb-1"
                 >
                   {isEn
                     ? 'Deep Reasoning & Embedding Models'
@@ -2370,7 +2370,7 @@ export function SidekickModelSetupCard({
                         ? 'Gemini deep reasoning model'
                         : 'Gemini 深度推理模型'
                     }
-                    className="h-8 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2 text-[11px] text-[#111318] min-w-0 focus:outline-none focus:border-[#1A4BE0]"
+                    className="h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2 text-[11px] text-[var(--ink)] min-w-0 focus:outline-none focus:border-[var(--accent)]"
                   />
                   <input
                     id="fn-google-embed-model"
@@ -2382,7 +2382,7 @@ export function SidekickModelSetupCard({
                         ? 'Gemini vector embedding model'
                         : 'Gemini 向量嵌入模型'
                     }
-                    className="h-8 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2 text-[11px] text-[#111318] min-w-0 focus:outline-none focus:border-[#1A4BE0]"
+                    className="h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2 text-[11px] text-[var(--ink)] min-w-0 focus:outline-none focus:border-[var(--accent)]"
                   />
                 </div>
               </div>
@@ -2392,7 +2392,7 @@ export function SidekickModelSetupCard({
               <div>
                 <label
                   htmlFor="fn-vertex-project"
-                  className="block text-[11px] font-medium text-[#5A606D] mb-1"
+                  className="block text-[11px] font-medium text-[var(--ink-secondary)] mb-1"
                 >
                   {isEn ? 'GCP Project ID ' : 'GCP 项目 ID '}
                   {modelStatus?.envDetected?.vertexAdc
@@ -2407,13 +2407,13 @@ export function SidekickModelSetupCard({
                   value={vertexProject}
                   onChange={(e) => setVertexProject(e.target.value)}
                   placeholder="my-research-gcp-project"
-                  className="w-full h-8 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2.5 text-[12px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
+                  className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
                 />
               </div>
               <div>
                 <label
                   htmlFor="fn-vertex-location"
-                  className="block text-[11px] font-medium text-[#5A606D] mb-1"
+                  className="block text-[11px] font-medium text-[var(--ink-secondary)] mb-1"
                 >
                   {isEn ? 'Vertex Region' : 'Vertex 区域'}
                 </label>
@@ -2423,13 +2423,13 @@ export function SidekickModelSetupCard({
                   value={vertexLocation}
                   onChange={(e) => setVertexLocation(e.target.value)}
                   placeholder="us-central1"
-                  className="w-full h-8 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2.5 text-[12px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
+                  className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
                 />
               </div>
               <div className="sm:col-span-2">
                 <label
                   htmlFor="fn-vertex-sa"
-                  className="block text-[11px] font-medium text-[#5A606D] mb-1"
+                  className="block text-[11px] font-medium text-[var(--ink-secondary)] mb-1"
                 >
                   {isEn
                     ? 'Optional Service Account JSON (Leave blank to use `gcloud auth application-default login`)'
@@ -2441,7 +2441,7 @@ export function SidekickModelSetupCard({
                   value={vertexCredentialsJson}
                   onChange={(e) => setVertexCredentialsJson(e.target.value)}
                   placeholder='{"type":"service_account", ...}'
-                  className="w-full rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] p-2 text-[11px] text-[#111318] resize-none focus:outline-none focus:border-[#1A4BE0]"
+                  className="w-full rounded-[6px] border border-[var(--border)] bg-[var(--surface)] p-2 text-[11px] text-[var(--ink)] resize-none focus:outline-none focus:border-[var(--accent)]"
                 />
               </div>
             </div>
@@ -2479,7 +2479,7 @@ export function SidekickModelSetupCard({
                   'test-google',
                 )
               }
-              className="min-h-[30px] px-3 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[11.5px] font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 transition-colors"
+              className="min-h-[30px] px-3 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[11.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 transition-colors"
             >
               {busyAction === 'test-google' && (
                 <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
@@ -2493,7 +2493,7 @@ export function SidekickModelSetupCard({
               type="submit"
               data-testid="save-google-provider-btn"
               disabled={busyAction !== null}
-              className="min-h-[30px] px-4 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F7F8FA] text-[#111318] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              className="min-h-[30px] px-4 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[var(--ink)] disabled:bg-[var(--disabled-bg)] disabled:border disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
             >
               {busyAction === 'save-google' || busyAction === 'save-vertex' ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
@@ -2511,8 +2511,8 @@ export function SidekickModelSetupCard({
               role="status"
               className={`rounded-[6px] border px-3 py-2 text-[11.5px] flex items-center justify-between gap-2 ${
                 testResult.res.ok
-                  ? 'border-[#BBF7D0] bg-[#ECFDF3] text-[#16A34A]'
-                  : 'border-[#F3CBD0] bg-[#FAECEE] text-[#A63446]'
+                  ? 'border-[var(--success-border)] bg-[var(--success-tint)] text-[var(--success)]'
+                  : 'border-[var(--danger-border)] bg-[var(--danger-tint)] text-[var(--danger)]'
               }`}
             >
               <span>{testResult.res.message}</span>
@@ -2532,11 +2532,11 @@ export function SidekickModelSetupCard({
           aria-hidden={activeChannel !== 'codex_cli'}
           className={activeChannel === 'codex_cli' ? 'space-y-3' : 'hidden'}
         >
-          <div className="rounded-[8px] border border-[#E8EAEE] bg-[#FAFAFB] p-3 space-y-2">
+          <div className="rounded-[8px] border border-[var(--border)] bg-[var(--rail-bg)] p-3 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                <Terminal className="w-4 h-4 text-[#1A4BE0] shrink-0" aria-hidden="true" />
-                <span className="text-[12px] font-semibold text-[#111318]">
+                <Terminal className="w-4 h-4 text-[var(--accent-text)] shrink-0" aria-hidden="true" />
+                <span className="text-[12px] font-semibold text-[var(--ink)]">
                   {isEn
                     ? 'Local Official Codex CLI Session (`codex login`)'
                     : '本机官方 Codex CLI 会话（`codex login`）'}
@@ -2544,8 +2544,8 @@ export function SidekickModelSetupCard({
                 <span
                   className={`px-2 py-0.5 rounded-[5px] text-[10.5px] font-semibold ${
                     codexStatus.loggedIn
-                      ? 'border border-[#BBF7D0] bg-[#ECFDF3] text-[#16A34A]'
-                      : 'bg-[#F4F5F7] text-[#5A606D]'
+                      ? 'border border-[var(--success-border)] bg-[var(--success-tint)] text-[var(--success)]'
+                      : 'bg-[var(--subtle)] text-[var(--ink-secondary)]'
                   }`}
                 >
                   {codexStatus.loggedIn
@@ -2567,7 +2567,7 @@ export function SidekickModelSetupCard({
                 data-testid="check-codex-status-btn"
                 disabled={checkingCodex}
                 onClick={() => void handleCheckCodex()}
-                className="min-h-[28px] px-3 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[11.5px] font-medium text-[#1A4BE0] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 transition-colors"
+                className="min-h-[28px] px-3 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[11.5px] font-medium text-[var(--accent-text)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 transition-colors"
               >
                 <RefreshCw
                   className={`w-3 h-3 ${checkingCodex ? 'animate-spin' : ''}`}
@@ -2579,13 +2579,13 @@ export function SidekickModelSetupCard({
               </button>
             </div>
 
-            <p className="text-[11.5px] text-[#232730]">
+            <p className="text-[11.5px] text-[var(--ink-body)]">
               {isEn && /[\u4e00-\u9fff]/.test(codexStatus.statusText)
                 ? 'Click "Check Local Codex Login" to inspect `codex login status`.'
                 : codexStatus.statusText}
             </p>
             {codexStatus.loginHint && (
-              <p className="text-[11px] text-[#5A606D]">
+              <p className="text-[11px] text-[var(--ink-secondary)]">
                 {isEn && /[\u4e00-\u9fff]/.test(codexStatus.loginHint)
                   ? 'Run `codex login` in terminal to sign in with ChatGPT Plus/Pro.'
                   : codexStatus.loginHint}
@@ -2594,7 +2594,7 @@ export function SidekickModelSetupCard({
           </div>
 
           <div className="space-y-1.5 text-[11.5px]">
-            <span className="block font-semibold text-[#111318]">
+            <span className="block font-semibold text-[var(--ink)]">
               {isEn
                 ? 'Eligible Research Stages (`codex_cli`):'
                 : '适用研究环节（`codex_cli`）：'}
@@ -2602,7 +2602,7 @@ export function SidekickModelSetupCard({
 
             <label
               htmlFor="fn-codex-slot-fast"
-              className="flex items-start gap-2 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-3 py-2 cursor-pointer"
+              className="flex items-start gap-2 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 cursor-pointer"
             >
               <input
                 id="fn-codex-slot-fast"
@@ -2613,7 +2613,7 @@ export function SidekickModelSetupCard({
                 className="mt-0.5"
               />
               <span>
-                <strong className="font-semibold text-[#111318]">
+                <strong className="font-semibold text-[var(--ink)]">
                   fast_extract
                 </strong>{' '}
                 {isEn
@@ -2624,7 +2624,7 @@ export function SidekickModelSetupCard({
 
             <label
               htmlFor="fn-codex-slot-deep"
-              className="flex items-start gap-2 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-3 py-2 cursor-pointer"
+              className="flex items-start gap-2 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 cursor-pointer"
             >
               <input
                 id="fn-codex-slot-deep"
@@ -2635,7 +2635,7 @@ export function SidekickModelSetupCard({
                 className="mt-0.5"
               />
               <span>
-                <strong className="font-semibold text-[#111318]">
+                <strong className="font-semibold text-[var(--ink)]">
                   deep_reasoning
                 </strong>{' '}
                 {isEn
@@ -2647,7 +2647,7 @@ export function SidekickModelSetupCard({
             <label
               htmlFor="fn-codex-slot-multimodal"
               data-testid="codex-disabled-multimodal_ingest"
-              className="flex items-start gap-2 rounded-[6px] border border-[#E8EAEE] bg-[#F4F5F7] px-3 py-2 opacity-75 cursor-not-allowed"
+              className="flex items-start gap-2 rounded-[6px] border border-[var(--border)] bg-[var(--subtle)] px-3 py-2 opacity-75 cursor-not-allowed"
             >
               <input
                 id="fn-codex-slot-multimodal"
@@ -2659,8 +2659,8 @@ export function SidekickModelSetupCard({
                 readOnly
                 className="mt-0.5"
               />
-              <span className="text-[#5A606D]">
-                <strong className="font-semibold text-[#111318]">
+              <span className="text-[var(--ink-secondary)]">
+                <strong className="font-semibold text-[var(--ink)]">
                   {isEn
                     ? 'multimodal_ingest — Unavailable'
                     : 'multimodal_ingest — 不可用'}
@@ -2674,7 +2674,7 @@ export function SidekickModelSetupCard({
             <label
               htmlFor="fn-codex-slot-embedding"
               data-testid="codex-disabled-embedding"
-              className="flex items-start gap-2 rounded-[6px] border border-[#E8EAEE] bg-[#F4F5F7] px-3 py-2 opacity-75 cursor-not-allowed"
+              className="flex items-start gap-2 rounded-[6px] border border-[var(--border)] bg-[var(--subtle)] px-3 py-2 opacity-75 cursor-not-allowed"
             >
               <input
                 id="fn-codex-slot-embedding"
@@ -2686,8 +2686,8 @@ export function SidekickModelSetupCard({
                 readOnly
                 className="mt-0.5"
               />
-              <span className="text-[#5A606D]">
-                <strong className="font-semibold text-[#111318]">
+              <span className="text-[var(--ink-secondary)]">
+                <strong className="font-semibold text-[var(--ink)]">
                   {isEn ? 'embedding — Unavailable' : 'embedding — 不可用'}
                 </strong>{' '}
                 {isEn
@@ -2701,7 +2701,7 @@ export function SidekickModelSetupCard({
             <div className="flex-1 min-w-[180px]">
               <label
                 htmlFor="fn-codex-model"
-                className="block text-[11px] font-medium text-[#5A606D] mb-1"
+                className="block text-[11px] font-medium text-[var(--ink-secondary)] mb-1"
               >
                 {isEn ? 'Codex Model ID' : 'Codex 模型 ID'}
               </label>
@@ -2711,7 +2711,7 @@ export function SidekickModelSetupCard({
                 value={codexModel}
                 onChange={(e) => setCodexModel(e.target.value)}
                 placeholder="gpt-5-codex"
-                className="w-full h-8 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2.5 text-[12px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
+                className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
               />
             </div>
 
@@ -2719,7 +2719,7 @@ export function SidekickModelSetupCard({
               type="submit"
               data-testid="save-codex-provider-btn"
               disabled={busyAction !== null || (!codexBindFast && !codexBindDeep)}
-              className="min-h-[32px] px-4 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F7F8FA] text-[#111318] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              className="min-h-[32px] px-4 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[var(--ink)] disabled:bg-[var(--disabled-bg)] disabled:border disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
             >
               {busyAction === 'save-codex' ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
@@ -2746,7 +2746,7 @@ export function SidekickModelSetupCard({
             <div>
               <label
                 htmlFor="fn-oai-label"
-                className="block text-[11px] font-medium text-[#5A606D] mb-1"
+                className="block text-[11px] font-medium text-[var(--ink-secondary)] mb-1"
               >
                 {isEn ? 'Provider Label' : '接口名称'}
               </label>
@@ -2760,14 +2760,14 @@ export function SidekickModelSetupCard({
                     ? 'OpenAI / DeepSeek / Local endpoint'
                     : 'OpenAI / DeepSeek / 本地兼容服务'
                 }
-                className="w-full h-8 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2.5 text-[12px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
+                className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
               />
             </div>
 
             <div>
               <label
                 htmlFor="fn-oai-base-url"
-                className="block text-[11px] font-medium text-[#5A606D] mb-1"
+                className="block text-[11px] font-medium text-[var(--ink-secondary)] mb-1"
               >
                 {isEn ? 'OpenAI-Compatible Base URL' : 'OpenAI 兼容 Base URL'}
               </label>
@@ -2778,14 +2778,14 @@ export function SidekickModelSetupCard({
                 value={oaiBaseUrl}
                 onChange={(e) => setOaiBaseUrl(e.target.value)}
                 placeholder="https://api.openai.com/v1"
-                className="w-full h-8 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2.5 text-[11.5px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
+                className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
               />
             </div>
 
             <div>
               <label
                 htmlFor="fn-oai-api-key"
-                className="block text-[11px] font-medium text-[#5A606D] mb-1"
+                className="block text-[11px] font-medium text-[var(--ink-secondary)] mb-1"
               >
                 API Key{' '}
                 {modelStatus?.envDetected?.openaiApiKey
@@ -2803,7 +2803,7 @@ export function SidekickModelSetupCard({
                 value={oaiApiKey}
                 onChange={(e) => setOaiApiKey(e.target.value)}
                 placeholder="sk-..."
-                className="w-full h-8 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2.5 text-[12px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
+                className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
               />
             </div>
 
@@ -2811,7 +2811,7 @@ export function SidekickModelSetupCard({
               <div>
                 <label
                   htmlFor="fn-oai-model"
-                  className="block text-[11px] font-medium text-[#5A606D] mb-1"
+                  className="block text-[11px] font-medium text-[var(--ink-secondary)] mb-1"
                 >
                   {isEn ? 'Chat Model' : '对话模型'}
                 </label>
@@ -2822,14 +2822,14 @@ export function SidekickModelSetupCard({
                   value={oaiModel}
                   onChange={(e) => setOaiModel(e.target.value)}
                   placeholder="gpt-4o / deepseek-chat"
-                  className="w-full h-8 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2 text-[11.5px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
+                  className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2 text-[11.5px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
                 />
               </div>
 
               <div>
                 <label
                   htmlFor="fn-oai-embed-model"
-                  className="block text-[11px] font-medium text-[#5A606D] mb-1"
+                  className="block text-[11px] font-medium text-[var(--ink-secondary)] mb-1"
                 >
                   {isEn ? 'Embedding Model' : '向量模型'}
                 </label>
@@ -2839,21 +2839,21 @@ export function SidekickModelSetupCard({
                   value={oaiEmbedModel}
                   onChange={(e) => setOaiEmbedModel(e.target.value)}
                   placeholder="text-embedding-3-small"
-                  className="w-full h-8 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2 text-[11px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
+                  className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2 text-[11px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
                 />
               </div>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-[11px]">
-            <span className="font-medium text-[#5A606D]">
+            <span className="font-medium text-[var(--ink-secondary)]">
               {isEn ? 'Bind research stages:' : '绑定研究环节：'}
             </span>
             {ALL_TASK_MODEL_SLOTS.map((slot) => (
               <label
                 key={slot}
                 htmlFor={`fn-oai-bind-${slot}`}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] border border-[#E8EAEE] bg-[#FFFFFF] cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] border border-[var(--border)] bg-[var(--surface)] cursor-pointer"
               >
                 <input
                   id={`fn-oai-bind-${slot}`}
@@ -2866,7 +2866,7 @@ export function SidekickModelSetupCard({
                     }))
                   }
                 />
-                <span className="text-[#111318]">
+                <span className="text-[var(--ink)]">
                   {isEn ? SLOT_META[slot].enTitle : SLOT_META[slot].zhTitle}
                 </span>
               </label>
@@ -2890,7 +2890,7 @@ export function SidekickModelSetupCard({
                   'test-oai',
                 )
               }
-              className="min-h-[30px] px-3 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[11.5px] font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 transition-colors"
+              className="min-h-[30px] px-3 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[11.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 transition-colors"
             >
               {busyAction === 'test-oai' && (
                 <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
@@ -2902,7 +2902,7 @@ export function SidekickModelSetupCard({
               type="submit"
               data-testid="save-openai-provider-btn"
               disabled={busyAction !== null}
-              className="min-h-[30px] px-4 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F7F8FA] text-[#111318] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              className="min-h-[30px] px-4 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[var(--ink)] disabled:bg-[var(--disabled-bg)] disabled:border disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
             >
               {busyAction === 'save-oai' ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
@@ -2919,8 +2919,8 @@ export function SidekickModelSetupCard({
               data-testid="openai-test-result"
               className={`rounded-[6px] border px-3 py-2 text-[11.5px] space-y-1.5 ${
                 testResult.res.ok
-                  ? 'border-[#BBF7D0] bg-[#ECFDF3] text-[#16A34A]'
-                  : 'border-[#F3CBD0] bg-[#FAECEE] text-[#A63446]'
+                  ? 'border-[var(--success-border)] bg-[var(--success-tint)] text-[var(--success)]'
+                  : 'border-[var(--danger-border)] bg-[var(--danger-tint)] text-[var(--danger)]'
               }`}
             >
               <div className="flex items-center justify-between gap-2">
@@ -2940,7 +2940,7 @@ export function SidekickModelSetupCard({
                         key={m}
                         type="button"
                         onClick={() => setOaiModel(m)}
-                        className="px-2 py-0.5 rounded-[4px] bg-[#FFFFFF] border border-[#E8EAEE] text-[10.5px] tabular-nums text-[#111318] cursor-pointer hover:border-[#1A4BE0] hover:text-[#1A4BE0] transition-colors"
+                        className="px-2 py-0.5 rounded-[4px] bg-[var(--surface)] border border-[var(--border)] text-[10.5px] tabular-nums text-[var(--ink)] cursor-pointer hover:border-[var(--accent)] hover:text-[var(--accent-text)] transition-colors"
                       >
                         {m}
                       </button>
@@ -2958,11 +2958,11 @@ export function SidekickModelSetupCard({
           aria-hidden={activeChannel !== 'antigravity_acp'}
           className={activeChannel === 'antigravity_acp' ? 'space-y-3' : 'hidden'}
         >
-          <div className="rounded-[8px] border border-[#E8EAEE] bg-[#FAFAFB] p-3 space-y-2">
+          <div className="rounded-[8px] border border-[var(--border)] bg-[var(--rail-bg)] p-3 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                <Terminal className="w-4 h-4 text-[#1A4BE0] shrink-0" aria-hidden="true" />
-                <span className="text-[12px] font-semibold text-[#111318]">
+                <Terminal className="w-4 h-4 text-[var(--accent-text)] shrink-0" aria-hidden="true" />
+                <span className="text-[12px] font-semibold text-[var(--ink)]">
                   {isEn
                     ? 'Local Official Antigravity CLI ACP (`agy acp` + MCP)'
                     : '本机官方 Antigravity CLI ACP（`agy acp` + MCP）'}
@@ -2970,8 +2970,8 @@ export function SidekickModelSetupCard({
                 <span
                   className={`px-2 py-0.5 rounded-[5px] text-[10.5px] font-semibold ${
                     agyStatus.loggedIn && agyStatus.acpSupported
-                      ? 'border border-[#BBF7D0] bg-[#ECFDF3] text-[#16A34A]'
-                      : 'bg-[#F4F5F7] text-[#5A606D]'
+                      ? 'border border-[var(--success-border)] bg-[var(--success-tint)] text-[var(--success)]'
+                      : 'bg-[var(--subtle)] text-[var(--ink-secondary)]'
                   }`}
                 >
                   {agyStatus.loggedIn && agyStatus.acpSupported
@@ -2997,7 +2997,7 @@ export function SidekickModelSetupCard({
                 data-testid="check-agy-status-btn"
                 disabled={checkingAgy}
                 onClick={() => void handleCheckAgy()}
-                className="min-h-[28px] px-3 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[11.5px] font-medium text-[#1A4BE0] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 transition-colors"
+                className="min-h-[28px] px-3 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[11.5px] font-medium text-[var(--accent-text)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 transition-colors"
               >
                 <RefreshCw
                   className={`w-3 h-3 ${checkingAgy ? 'animate-spin' : ''}`}
@@ -3007,13 +3007,13 @@ export function SidekickModelSetupCard({
               </button>
             </div>
 
-            <p className="text-[11.5px] text-[#232730]">
+            <p className="text-[11.5px] text-[var(--ink-body)]">
               {isEn && /[\u4e00-\u9fff]/.test(agyStatus.statusText)
                 ? 'Click "Check Local ACP" to inspect local `agy acp` session status.'
                 : agyStatus.statusText}
               {agyStatus.versionText ? ` (${agyStatus.versionText})` : ''}
             </p>
-            <p className="text-[11px] text-[#5A606D] leading-relaxed">
+            <p className="text-[11px] text-[var(--ink-secondary)] leading-relaxed">
               {isEn ? (
                 <>
                   Invokes FieldNotes skills through native <code>agy acp</code>{' '}
@@ -3026,7 +3026,7 @@ export function SidekickModelSetupCard({
               )}
             </p>
             {agyStatus.loginHint && (
-              <p className="text-[11px] text-[#5A606D]">
+              <p className="text-[11px] text-[var(--ink-secondary)]">
                 {isEn && /[\u4e00-\u9fff]/.test(agyStatus.loginHint)
                   ? 'Run `agy acp --login` in terminal or sign in to local Antigravity CLI.'
                   : agyStatus.loginHint}
@@ -3035,7 +3035,7 @@ export function SidekickModelSetupCard({
           </div>
 
           <div className="space-y-1.5 text-[11.5px]">
-            <span className="block font-semibold text-[#111318]">
+            <span className="block font-semibold text-[var(--ink)]">
               {isEn
                 ? 'Eligible Research Stages (`antigravity_acp`):'
                 : '适用研究环节（`antigravity_acp`）：'}
@@ -3043,7 +3043,7 @@ export function SidekickModelSetupCard({
 
             <label
               htmlFor="fn-agy-slot-fast"
-              className="flex items-start gap-2 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-3 py-2 cursor-pointer"
+              className="flex items-start gap-2 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 cursor-pointer"
             >
               <input
                 id="fn-agy-slot-fast"
@@ -3054,7 +3054,7 @@ export function SidekickModelSetupCard({
                 className="mt-0.5"
               />
               <span>
-                <strong className="font-semibold text-[#111318]">
+                <strong className="font-semibold text-[var(--ink)]">
                   fast_extract
                 </strong>{' '}
                 {isEn
@@ -3065,7 +3065,7 @@ export function SidekickModelSetupCard({
 
             <label
               htmlFor="fn-agy-slot-deep"
-              className="flex items-start gap-2 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-3 py-2 cursor-pointer"
+              className="flex items-start gap-2 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 cursor-pointer"
             >
               <input
                 id="fn-agy-slot-deep"
@@ -3076,7 +3076,7 @@ export function SidekickModelSetupCard({
                 className="mt-0.5"
               />
               <span>
-                <strong className="font-semibold text-[#111318]">
+                <strong className="font-semibold text-[var(--ink)]">
                   deep_reasoning
                 </strong>{' '}
                 {isEn
@@ -3088,7 +3088,7 @@ export function SidekickModelSetupCard({
             <label
               htmlFor="fn-agy-slot-multimodal"
               data-testid="agy-disabled-multimodal_ingest"
-              className="flex items-start gap-2 rounded-[6px] border border-[#E8EAEE] bg-[#F4F5F7] px-3 py-2 opacity-75 cursor-not-allowed"
+              className="flex items-start gap-2 rounded-[6px] border border-[var(--border)] bg-[var(--subtle)] px-3 py-2 opacity-75 cursor-not-allowed"
             >
               <input
                 id="fn-agy-slot-multimodal"
@@ -3100,8 +3100,8 @@ export function SidekickModelSetupCard({
                 readOnly
                 className="mt-0.5"
               />
-              <span className="text-[#5A606D]">
-                <strong className="font-semibold text-[#111318]">
+              <span className="text-[var(--ink-secondary)]">
+                <strong className="font-semibold text-[var(--ink)]">
                   {isEn
                     ? 'multimodal_ingest — Unavailable'
                     : 'multimodal_ingest — 不可用'}
@@ -3115,7 +3115,7 @@ export function SidekickModelSetupCard({
             <label
               htmlFor="fn-agy-slot-embedding"
               data-testid="agy-disabled-embedding"
-              className="flex items-start gap-2 rounded-[6px] border border-[#E8EAEE] bg-[#F4F5F7] px-3 py-2 opacity-75 cursor-not-allowed"
+              className="flex items-start gap-2 rounded-[6px] border border-[var(--border)] bg-[var(--subtle)] px-3 py-2 opacity-75 cursor-not-allowed"
             >
               <input
                 id="fn-agy-slot-embedding"
@@ -3127,8 +3127,8 @@ export function SidekickModelSetupCard({
                 readOnly
                 className="mt-0.5"
               />
-              <span className="text-[#5A606D]">
-                <strong className="font-semibold text-[#111318]">
+              <span className="text-[var(--ink-secondary)]">
+                <strong className="font-semibold text-[var(--ink)]">
                   {isEn ? 'embedding — Unavailable' : 'embedding — 不可用'}
                 </strong>{' '}
                 {isEn
@@ -3142,7 +3142,7 @@ export function SidekickModelSetupCard({
             <div className="flex-1 min-w-[180px]">
               <label
                 htmlFor="fn-agy-model"
-                className="block text-[11px] font-medium text-[#5A606D] mb-1"
+                className="block text-[11px] font-medium text-[var(--ink-secondary)] mb-1"
               >
                 {isEn ? 'Antigravity Model ID' : 'Antigravity 模型标识'}
               </label>
@@ -3152,7 +3152,7 @@ export function SidekickModelSetupCard({
                 value={agyModel}
                 onChange={(e) => setAgyModel(e.target.value)}
                 placeholder="gemini-3.5-pro"
-                className="w-full h-8 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2.5 text-[12px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
+                className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
               />
             </div>
 
@@ -3171,7 +3171,7 @@ export function SidekickModelSetupCard({
                     'test-agy',
                   )
                 }
-                className="min-h-[30px] px-3 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[11.5px] font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 transition-colors"
+                className="min-h-[30px] px-3 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[11.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 transition-colors"
               >
                 {busyAction === 'test-agy' && (
                   <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
@@ -3183,7 +3183,7 @@ export function SidekickModelSetupCard({
                 type="submit"
                 data-testid="save-agy-provider-btn"
                 disabled={busyAction !== null || (!agyBindFast && !agyBindDeep)}
-                className="min-h-[30px] px-4 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F7F8FA] text-[#111318] disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                className="min-h-[30px] px-4 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[var(--ink)] disabled:bg-[var(--disabled-bg)] disabled:border disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
               >
                 {busyAction === 'save-agy' ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
@@ -3203,8 +3203,8 @@ export function SidekickModelSetupCard({
               data-testid="agy-test-result"
               className={`rounded-[6px] border px-3 py-2 text-[11.5px] flex items-center justify-between gap-2 ${
                 testResult.res.ok
-                  ? 'border-[#BBF7D0] bg-[#ECFDF3] text-[#16A34A]'
-                  : 'border-[#F3CBD0] bg-[#FAECEE] text-[#A63446]'
+                  ? 'border-[var(--success-border)] bg-[var(--success-tint)] text-[var(--success)]'
+                  : 'border-[var(--danger-border)] bg-[var(--danger-tint)] text-[var(--danger)]'
               }`}
             >
               <span>{testResult.res.message}</span>
@@ -3222,7 +3222,7 @@ export function SidekickModelSetupCard({
       {feedbackError && (
         <p
           role="alert"
-          className="rounded-[8px] border border-[#F3CBD0] bg-[#FAECEE] px-3 py-2 text-[11.5px] text-[#A63446]"
+          className="rounded-[8px] border border-[var(--danger-border)] bg-[var(--danger-tint)] px-3 py-2 text-[11.5px] text-[var(--danger)]"
         >
           {feedbackError}
         </p>
@@ -3230,7 +3230,7 @@ export function SidekickModelSetupCard({
       {feedbackSuccess && (
         <div
           role="status"
-          className="rounded-[8px] border border-[#BBF7D0] bg-[#ECFDF3] px-3 py-2 text-[11.5px] text-[#16A34A] flex items-center gap-1.5"
+          className="rounded-[8px] border border-[var(--success-border)] bg-[var(--success-tint)] px-3 py-2 text-[11.5px] text-[var(--success)] flex items-center gap-1.5"
         >
           <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
           <span>{feedbackSuccess}</span>

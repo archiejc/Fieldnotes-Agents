@@ -352,8 +352,8 @@ describe('hq#9 — Post-Cover ProjectHub, Empty Welcome State, Delete-to-Zero & 
         assert.match(
           html,
           locale === 'zh'
-            ? /title="系统设置 · 本地服务已就绪"/
-            : /title="Settings · Local service ready"/,
+            ? /title="AI 设置 · AI 引擎 · 已就绪"/
+            : /title="AI Settings · AI Engine · Ready"/,
         );
         assert.match(
           html,
@@ -696,8 +696,8 @@ describe('hq#9 — Post-Cover ProjectHub, Empty Welcome State, Delete-to-Zero & 
             ? /「东巷夜间出行与照明审计」/
             : /(?:&quot;|")East Alley Nighttime Mobility &amp; Lighting Audit(?:&quot;|")/,
         );
-        assert.match(lastHtml, /bg-\[#A63446\]/);
-        assert.match(lastHtml, /hover:bg-\[#8E2A3A\]/);
+        assert.match(lastHtml, /bg-\[var\(--danger\)\]/);
+        assert.match(lastHtml, /hover:bg-\[var\(--danger-hover\)\]/);
         assert.match(
           lastHtml,
           locale === 'zh'
@@ -912,9 +912,12 @@ describe('hq#9 — Post-Cover ProjectHub, Empty Welcome State, Delete-to-Zero & 
 
       assert.match(cssSrc, /\.fn-hub-wrap\s*\{[^}]*max-width:\s*1120px;[^}]*padding:\s*0 48px;/s);
       assert.match(cssSrc, /\.fn-hub-topbar\s*\{[^}]*height:\s*52px;/s);
-      assert.match(cssSrc, /\.fn-hub-dot-ready\s*\{[^}]*width:\s*7px;[^}]*height:\s*7px;[^}]*background-color:\s*#16a34a;/s);
-      assert.match(cssSrc, /\.fn-hub-float-card\s*\{[^}]*box-shadow:\s*0 10px 28px rgba\(17,\s*19,\s*24,\s*0\.08\)/s);
-      assert.match(cssSrc, /\.fn-hub-cobalt-card\s*\{[^}]*box-shadow:\s*0 12px 30px rgba\(26,\s*75,\s*224,\s*0\.20\)/s);
+      assert.match(cssSrc, /:root\s*\{[\s\S]*--success:\s*#16a34a;/s);
+      assert.match(cssSrc, /:root\s*\{[\s\S]*--shadow-card:\s*0 10px 28px rgba\(17,\s*19,\s*24,\s*0\.08\);/s);
+      assert.match(cssSrc, /:root\s*\{[\s\S]*--cobalt-card-shadow:\s*0 12px 30px rgba\(26,\s*75,\s*224,\s*0\.2/s);
+      assert.match(cssSrc, /\.fn-hub-dot-ready\s*\{[^}]*width:\s*7px;[^}]*height:\s*7px;[^}]*background-color:\s*var\(--success\);/s);
+      assert.match(cssSrc, /\.fn-hub-float-card\s*\{[^}]*box-shadow:\s*var\(--shadow-card\);/s);
+      assert.match(cssSrc, /\.fn-hub-cobalt-card\s*\{[^}]*box-shadow:\s*var\(--cobalt-card-shadow\);/s);
       assert.match(
         cssSrc,
         /@media\s*\(max-width:\s*820px\)\s*\{[\s\S]*\.fn-hub-wrap\s*\{\s*padding:\s*0 24px;/,
