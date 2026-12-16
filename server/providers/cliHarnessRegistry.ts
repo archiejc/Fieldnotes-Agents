@@ -10,6 +10,7 @@ import type {
   CliHarnessStatus,
   CodexCliStatus,
   TaskModelSlot,
+  TestProviderErrorKind,
   TestProviderResponse,
 } from '../../src/domain/apiTypes';
 import { zodToStrictJsonSchema, type StructuredGenerateInput } from '../skills/types';
@@ -32,11 +33,15 @@ import {
   DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC,
   normalizeLocalBaseUrl,
   normalizeLocalTimeoutSec,
+  normalizeOrigin,
   probeLocalDeployEndpoint,
   readLocalDeployAutoConfig,
   resolveAndProbeLocalDeploy,
+  resolvePiAgentDir,
+  scrubSecretFromMessage,
   type ResolvedLocalDeployProbe,
 } from './localDeployConfig';
+import { OpenAICompatibleProviderAdapter } from './openaiCompatibleProvider';
 
 export const ALL_CLI_HARNESS_IDS: ReadonlyArray<CliHarnessId> = [
   'codex',
@@ -494,6 +499,7 @@ function toAgyHarnessStatus(
   options?: CliHarnessOptions,
 ): CliHarnessStatus {
   const meta = HARNESS_META.agy;
+  const checkedAt = new Date().toISOString();
   const binaryPath =
     agyStatus.binaryPath !== undefined
       ? agyStatus.binaryPath
@@ -517,6 +523,8 @@ function toAgyHarnessStatus(
     statusText: agyStatus.statusText,
     loginHint: agyStatus.loginHint || meta.loginHint,
     eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
+    checkedAt,
+    probeError: agyStatus.installed && !ready ? agyStatus.statusText : null,
   };
 }
 
@@ -525,6 +533,7 @@ function toCodexHarnessStatus(
   options?: CliHarnessOptions,
 ): CliHarnessStatus {
   const meta = HARNESS_META.codex;
+  const checkedAt = new Date().toISOString();
   const binaryPath =
     codexStatus.binaryPath !== undefined
       ? codexStatus.binaryPath
@@ -546,7 +555,119 @@ function toCodexHarnessStatus(
     statusText: codexStatus.statusText,
     loginHint: codexStatus.loginHint || meta.loginHint,
     eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
+    checkedAt,
+    probeError: codexStatus.installed && !ready ? codexStatus.statusText : null,
   };
+}
+
+function hasNonEmptyCredentialPayload(obj: unknown): boolean {
+  if (!obj || typeof obj !== 'object') {
+    return typeof obj === 'string' && obj.trim().length > 0;
+  }
+  if (Array.isArray(obj)) {
+    return obj.some((item) => hasNonEmptyCredentialPayload(item));
+  }
+  for (const val of Object.values(obj as Record<string, unknown>)) {
+    if (typeof val === 'string' && val.trim().length > 0) return true;
+    if (val && typeof val === 'object' && hasNonEmptyCredentialPayload(val)) return true;
+  }
+  return false;
+}
+
+function inspectAuthFileNonEmpty(filePath: string): boolean {
+  let st: fsSync.Stats;
+  try {
+    st = fsSync.statSync(filePath);
+  } catch {
+    return false;
+  }
+  if (!st.isFile() || st.size === 0) {
+    return false;
+  }
+  try {
+    const raw = fsSync.readFileSync(filePath, 'utf8').trim();
+    if (!raw) return false;
+    if (filePath.endsWith('.json')) {
+      const parsed = JSON.parse(raw) as unknown;
+      return hasNonEmptyCredentialPayload(parsed);
+    }
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    // Unreadable canary/secret file (e.g. mode 0o000): statSync already proved size > 0 without reading contents
+    if (code === 'EACCES' || code === 'EPERM') {
+      return true;
+    }
+    return false;
+  }
+}
+
+function detectClaudeConfigPresence(
+  env?: NodeJS.ProcessEnv | Record<string, string | undefined>,
+): { hasAuth: boolean; authMode: string } {
+  const source = env ?? process.env;
+  if (source.ANTHROPIC_API_KEY?.trim()) {
+    return { hasAuth: true, authMode: 'api_key' };
+  }
+  const homeDir = source.HOME?.trim() || os.homedir();
+  const candidates = [
+    path.join(homeDir, '.claude.json'),
+    path.join(homeDir, '.claude', '.credentials.json'),
+    path.join(homeDir, '.claude', 'credentials.json'),
+  ];
+  for (const candidate of candidates) {
+    if (inspectAuthFileNonEmpty(candidate)) {
+      return { hasAuth: true, authMode: 'claude_oauth' };
+    }
+  }
+  return { hasAuth: false, authMode: 'none' };
+}
+
+function detectPiAuthPresence(
+  env?: NodeJS.ProcessEnv | Record<string, string | undefined>,
+): { hasAuth: boolean; authMode: string } {
+  const source = env ?? process.env;
+  if (
+    source.PI_API_KEY?.trim() ||
+    source.OPENAI_API_KEY?.trim() ||
+    source.ANTHROPIC_API_KEY?.trim()
+  ) {
+    return { hasAuth: true, authMode: 'api_key' };
+  }
+  const piAgentDir = resolvePiAgentDir(source);
+  const homeDir = source.HOME?.trim() || os.homedir();
+  const authCandidates = [
+    path.join(piAgentDir, 'auth.json'),
+    path.join(piAgentDir, 'oauth.json'),
+    path.join(piAgentDir, 'credentials.json'),
+    path.join(homeDir, '.pi', 'auth.json'),
+  ];
+  for (const candidate of authCandidates) {
+    if (inspectAuthFileNonEmpty(candidate)) {
+      return { hasAuth: true, authMode: 'pi_cli' };
+    }
+  }
+  // Check models.json only if a provider has a non-empty apiKey
+  const modelsPath = path.join(piAgentDir, 'models.json');
+  try {
+    const st = fsSync.statSync(modelsPath);
+    if (st.isFile() && st.size > 2) {
+      const parsed = JSON.parse(fsSync.readFileSync(modelsPath, 'utf8')) as {
+        providers?: Record<string, { apiKey?: unknown }>;
+      };
+      const providers = parsed?.providers;
+      if (providers && typeof providers === 'object') {
+        for (const p of Object.values(providers)) {
+          if (typeof p?.apiKey === 'string' && p.apiKey.trim().length > 0) {
+            return { hasAuth: true, authMode: 'pi_cli' };
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return { hasAuth: false, authMode: 'none' };
 }
 
 function classifyClaudeAuthStatus(text: string): {
@@ -580,6 +701,7 @@ function classifyClaudeAuthStatus(text: string): {
 
 async function probeClaudeCli(options?: CliHarnessOptions): Promise<CliHarnessStatus> {
   const meta = HARNESS_META.claude;
+  const checkedAt = new Date().toISOString();
   const binSpec = resolveBinarySpecForHarness('claude', options);
   const binaryPath = resolveExecutableInPath(binSpec, options?.env);
   const probeTimeoutMs = options?.probeTimeoutMs ?? DEFAULT_CLI_PROBE_TIMEOUT_MS;
@@ -598,6 +720,8 @@ async function probeClaudeCli(options?: CliHarnessOptions): Promise<CliHarnessSt
       statusText: `Claude CLI binary not found (${binSpec}).`,
       loginHint: meta.loginHint,
       eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
+      checkedAt,
+      probeError: null,
     };
   }
 
@@ -610,6 +734,7 @@ async function probeClaudeCli(options?: CliHarnessOptions): Promise<CliHarnessSt
   });
 
   if (versionProbe.errnoCode === 'ENOENT' || versionProbe.errnoCode === 'EACCES') {
+    const msg = `Claude CLI binary not executable (${binSpec}).`;
     return {
       id: 'claude',
       providerKind: 'claude_cli',
@@ -620,9 +745,11 @@ async function probeClaudeCli(options?: CliHarnessOptions): Promise<CliHarnessSt
       loggedIn: false,
       ready: false,
       authMode: 'none',
-      statusText: `Claude CLI binary not executable (${binSpec}).`,
+      statusText: msg,
       loginHint: meta.loginHint,
       eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
+      checkedAt,
+      probeError: msg,
     };
   }
 
@@ -642,6 +769,9 @@ async function probeClaudeCli(options?: CliHarnessOptions): Promise<CliHarnessSt
 
   const jsonAuth = classifyClaudeAuthStatus(authProbe.stdout.trim() || authCombined);
   if (jsonAuth.parsedJson && typeof jsonAuth.loggedIn === 'boolean') {
+    const statusText = jsonAuth.loggedIn
+      ? `Claude Code CLI ready (${versionText ?? jsonAuth.authMode ?? 'authenticated'}).`
+      : 'Claude Code CLI installed, but no active login session was detected.';
     return {
       id: 'claude',
       providerKind: 'claude_cli',
@@ -653,11 +783,11 @@ async function probeClaudeCli(options?: CliHarnessOptions): Promise<CliHarnessSt
       ready: jsonAuth.loggedIn,
       authMode: jsonAuth.loggedIn ? (jsonAuth.authMode ?? 'claude_oauth') : 'none',
       ...(versionText ? { versionText } : {}),
-      statusText: jsonAuth.loggedIn
-        ? `Claude Code CLI ready (${versionText ?? jsonAuth.authMode ?? 'authenticated'}).`
-        : 'Claude Code CLI installed, but no active login session was detected.',
+      statusText,
       loginHint: meta.loginHint,
       eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
+      checkedAt,
+      probeError: jsonAuth.loggedIn ? null : statusText,
     };
   }
 
@@ -665,6 +795,8 @@ async function probeClaudeCli(options?: CliHarnessOptions): Promise<CliHarnessSt
     EXPLICIT_UNAUTHENTICATED_RE.test(authCombined) ||
     /"loggedIn"\s*:\s*false/i.test(authCombined)
   ) {
+    const statusText =
+      authCombined || 'Claude Code CLI installed, but not logged in.';
     return {
       id: 'claude',
       providerKind: 'claude_cli',
@@ -676,10 +808,11 @@ async function probeClaudeCli(options?: CliHarnessOptions): Promise<CliHarnessSt
       ready: false,
       authMode: 'none',
       ...(versionText ? { versionText } : {}),
-      statusText:
-        authCombined || 'Claude Code CLI installed, but not logged in.',
+      statusText,
       loginHint: meta.loginHint,
       eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
+      checkedAt,
+      probeError: statusText,
     };
   }
 
@@ -705,20 +838,20 @@ async function probeClaudeCli(options?: CliHarnessOptions): Promise<CliHarnessSt
         : authCombined || 'Claude Code CLI ready.',
       loginHint: meta.loginHint,
       eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
+      checkedAt,
+      probeError: null,
     };
   }
 
-  // Fallback to `claude --help` when `claude auth status` subcommand is unsupported
+  // Older Claude CLIs without `auth status`: check real local credential/env config ONLY —
+  // NEVER classify `--help` exit 0 as `loggedIn: true` or `ready: true`.
   if (/unknown command|unrecognized|invalid|unknown option|usage:/i.test(authCombined)) {
-    const helpProbe = await runSafeCliCommand({
-      executablePath: binaryPath,
-      args: ['--help'],
-      timeoutMs: probeTimeoutMs,
-      killGraceMs: options?.killGraceMs,
-      env: options?.env,
-    });
-    const helpCombined = `${helpProbe.stdout}\n${helpProbe.stderr}`.trim();
-    const unauth = !helpProbe.ok || EXPLICIT_UNAUTHENTICATED_RE.test(helpCombined);
+    const cfg = detectClaudeConfigPresence(options?.env);
+    const statusText = cfg.hasAuth
+      ? versionText
+        ? `Claude Code CLI ready (${versionText}).`
+        : 'Claude Code CLI ready.'
+      : 'Claude Code CLI installed, but no active login session or credentials were detected.';
     return {
       id: 'claude',
       providerKind: 'claude_cli',
@@ -726,20 +859,20 @@ async function probeClaudeCli(options?: CliHarnessOptions): Promise<CliHarnessSt
       binaryName: meta.binaryName,
       binaryPath,
       installed: true,
-      loggedIn: !unauth,
-      ready: !unauth,
-      authMode: unauth ? 'none' : 'claude_cli',
+      loggedIn: cfg.hasAuth,
+      ready: cfg.hasAuth,
+      authMode: cfg.authMode,
       ...(versionText ? { versionText } : {}),
-      statusText: unauth
-        ? helpCombined || 'Claude Code CLI installed, but not authenticated.'
-        : versionText
-          ? `Claude Code CLI ready (${versionText}).`
-          : 'Claude Code CLI ready.',
+      statusText,
       loginHint: meta.loginHint,
       eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
+      checkedAt,
+      probeError: cfg.hasAuth ? null : statusText,
     };
   }
 
+  const fallbackErr =
+    authCombined || 'Claude Code CLI installed, but no active login session found.';
   return {
     id: 'claude',
     providerKind: 'claude_cli',
@@ -751,16 +884,17 @@ async function probeClaudeCli(options?: CliHarnessOptions): Promise<CliHarnessSt
     ready: false,
     authMode: 'none',
     ...(versionText ? { versionText } : {}),
-    statusText:
-      authCombined || 'Claude Code CLI installed, but no active login session found.',
+    statusText: fallbackErr,
     loginHint: meta.loginHint,
     eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
+    checkedAt,
+    probeError: fallbackErr,
   };
 }
 
 /**
- * Detects whether host `~/.dsh` config / login state exists via `statSync`/`readdirSync` ONLY.
- * SECURITY INVARIANT: NEVER opens, reads, parses, or logs `.credentials.yaml` or any secret file.
+ * Detects whether host `~/.dsh` config / login state exists via `statSync` + non-empty check.
+ * SECURITY INVARIANT: NEVER opens, reads, parses, or logs unreadable `0o000` secret files.
  */
 export function detectDshConfigPresence(
   env?: NodeJS.ProcessEnv | Record<string, string | undefined>,
@@ -770,6 +904,10 @@ export function detectDshConfigPresence(
   const dshDir = source.DSH_HOME?.trim()
     ? path.resolve(source.DSH_HOME.trim())
     : path.join(homeDir, '.dsh');
+
+  if (source.DEEPSEEK_API_KEY?.trim()) {
+    return { dshDirExists: true, hasLoginState: true, dshDir };
+  }
 
   try {
     const dirStat = fsSync.statSync(dshDir);
@@ -781,36 +919,37 @@ export function detectDshConfigPresence(
   }
 
   let hasLoginState = false;
-  const loginIndicators = [
+  const fileIndicators = [
     '.credentials.yaml',
     '.credentials.yml',
     'credentials.yaml',
     'credentials.json',
-    'profiles',
-    'llm-deepseek',
     'config.yaml',
     'config.yml',
     'config.json',
   ];
 
-  for (const name of loginIndicators) {
-    try {
-      const st = fsSync.statSync(path.join(dshDir, name));
-      if (st.isDirectory() || (st.isFile() && st.size > 0)) {
-        hasLoginState = true;
-        break;
-      }
-    } catch {
-      // continue
+  for (const name of fileIndicators) {
+    if (inspectAuthFileNonEmpty(path.join(dshDir, name))) {
+      hasLoginState = true;
+      break;
     }
   }
 
   if (!hasLoginState) {
-    try {
-      const entries = fsSync.readdirSync(dshDir);
-      hasLoginState = entries.some((entry) => !entry.startsWith('.DS_Store'));
-    } catch {
-      // ignore
+    for (const dirName of ['profiles', 'llm-deepseek']) {
+      try {
+        const subDir = path.join(dshDir, dirName);
+        if (fsSync.statSync(subDir).isDirectory()) {
+          const entries = fsSync.readdirSync(subDir);
+          if (entries.some((e) => !e.startsWith('.DS_Store') && inspectAuthFileNonEmpty(path.join(subDir, e)))) {
+            hasLoginState = true;
+            break;
+          }
+        }
+      } catch {
+        // ignore
+      }
     }
   }
 
@@ -821,6 +960,7 @@ async function probeLocalDeployCli(
   options?: CliHarnessOptions,
 ): Promise<CliHarnessStatus> {
   const meta = HARNESS_META.pi;
+  const checkedAt = new Date().toISOString();
   const binSpec = resolveBinarySpecForHarness('pi', options);
   const binaryPath = resolveExecutableInPath(binSpec, options?.env);
   const probeTimeoutMs = options?.probeTimeoutMs ?? DEFAULT_CLI_PROBE_TIMEOUT_MS;
@@ -861,13 +1001,18 @@ async function probeLocalDeployCli(
       baseUrl: httpProbe.baseUrl,
       availableModels: httpProbe.availableModels,
       hasApiKey: Boolean(options?.localApiKey?.trim()),
+      checkedAt,
+      probeError: null,
     };
   }
 
-  // Otherwise check if underlying local CLI binary is installed & ready (CLI-only fallback)
+  // Otherwise check if underlying local CLI binary is installed & has real auth/credentials (CLI-only fallback)
   if (!binaryPath) {
     const effectiveBase =
       httpProbe?.baseUrl ?? autoConfig.baseUrl ?? DEFAULT_LOCAL_DEPLOY_BASE_URL;
+    const statusText =
+      httpProbe?.statusText ||
+      `Local deployment service not reachable (${effectiveBase}).`;
     return {
       id: 'pi',
       providerKind: 'pi_cli',
@@ -878,14 +1023,14 @@ async function probeLocalDeployCli(
       loggedIn: false,
       ready: false,
       authMode: 'none',
-      statusText:
-        httpProbe?.statusText ||
-        `Local deployment service not reachable (${effectiveBase}).`,
+      statusText,
       loginHint: meta.loginHint,
       eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
       baseUrl: effectiveBase,
       availableModels: httpProbe?.availableModels ?? autoConfig.configuredModels,
       hasApiKey: Boolean(options?.localApiKey?.trim()),
+      checkedAt,
+      probeError: httpProbe?.error ?? null,
     };
   }
 
@@ -898,6 +1043,7 @@ async function probeLocalDeployCli(
   });
 
   if (versionProbe.errnoCode === 'ENOENT' || versionProbe.errnoCode === 'EACCES') {
+    const msg = 'Local deployment CLI binary not executable.';
     return {
       id: 'pi',
       providerKind: 'pi_cli',
@@ -908,11 +1054,13 @@ async function probeLocalDeployCli(
       loggedIn: false,
       ready: false,
       authMode: 'none',
-      statusText: 'Local deployment CLI binary not executable.',
+      statusText: msg,
       loginHint: meta.loginHint,
       eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
       baseUrl: httpProbe?.baseUrl ?? autoConfig.baseUrl,
       availableModels: httpProbe?.availableModels ?? autoConfig.configuredModels,
+      checkedAt,
+      probeError: msg,
     };
   }
 
@@ -921,22 +1069,16 @@ async function probeLocalDeployCli(
     .map((l) => l.trim())
     .find(Boolean);
 
-  const helpProbe = await runSafeCliCommand({
-    executablePath: binaryPath,
-    args: ['--help'],
-    timeoutMs: probeTimeoutMs,
-    killGraceMs: options?.killGraceMs,
-    env: options?.env,
-  });
-
-  const combined = `${versionProbe.stdout}\n${versionProbe.stderr}\n${helpProbe.stdout}\n${helpProbe.stderr}`.trim();
-  const failedBoth = !versionProbe.ok && !helpProbe.ok;
+  const piAuth = detectPiAuthPresence(options?.env);
+  const versionCombined = `${versionProbe.stdout}\n${versionProbe.stderr}`.trim();
   const explicitlyUnauthenticated =
-    failedBoth ||
-    (!helpProbe.ok && combined.length > 0) ||
-    EXPLICIT_UNAUTHENTICATED_RE.test(combined);
+    !versionProbe.ok || EXPLICIT_UNAUTHENTICATED_RE.test(versionCombined);
 
-  if (explicitlyUnauthenticated) {
+  if (explicitlyUnauthenticated || !piAuth.hasAuth) {
+    const statusText =
+      httpProbe?.error ||
+      (explicitlyUnauthenticated && versionCombined ? versionCombined : null) ||
+      'Local deployment runtime installed, but neither a live HTTP endpoint nor ~/.pi/agent auth credentials were detected.';
     return {
       id: 'pi',
       providerKind: 'pi_cli',
@@ -948,13 +1090,13 @@ async function probeLocalDeployCli(
       ready: false,
       authMode: 'none',
       ...(versionText ? { versionText } : {}),
-      statusText:
-        `${helpProbe.stdout}\n${helpProbe.stderr}`.trim() ||
-        'Local deployment runtime installed, but not authenticated.',
+      statusText,
       loginHint: meta.loginHint,
       eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
       baseUrl: httpProbe?.baseUrl ?? autoConfig.baseUrl,
       availableModels: httpProbe?.availableModels ?? autoConfig.configuredModels,
+      checkedAt,
+      probeError: httpProbe?.error ?? statusText,
     };
   }
 
@@ -967,7 +1109,7 @@ async function probeLocalDeployCli(
     installed: true,
     loggedIn: true,
     ready: true,
-    authMode: 'pi_cli',
+    authMode: piAuth.authMode,
     ...(versionText ? { versionText } : {}),
     statusText: autoConfig.serviceName
       ? `${autoConfig.serviceName} local runtime ready.`
@@ -976,6 +1118,8 @@ async function probeLocalDeployCli(
     eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
     baseUrl: httpProbe?.baseUrl ?? autoConfig.baseUrl,
     availableModels: httpProbe?.availableModels ?? autoConfig.configuredModels,
+    checkedAt,
+    probeError: null,
   };
 }
 
@@ -983,6 +1127,7 @@ async function probeDshCli(
   options?: CliHarnessOptions,
 ): Promise<CliHarnessStatus> {
   const meta = HARNESS_META.dsh;
+  const checkedAt = new Date().toISOString();
   const binSpec = resolveBinarySpecForHarness('dsh', options);
   const binaryPath = resolveExecutableInPath(binSpec, options?.env);
   const probeTimeoutMs = options?.probeTimeoutMs ?? DEFAULT_CLI_PROBE_TIMEOUT_MS;
@@ -1002,6 +1147,8 @@ async function probeDshCli(
       statusText: `DeepSeek Harness binary not found (${binSpec}).`,
       loginHint: meta.loginHint,
       eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
+      checkedAt,
+      probeError: null,
     };
   }
 
@@ -1014,6 +1161,7 @@ async function probeDshCli(
   });
 
   if (versionProbe.errnoCode === 'ENOENT' || versionProbe.errnoCode === 'EACCES') {
+    const msg = `DeepSeek Harness binary not executable (${binSpec}).`;
     return {
       id: 'dsh',
       providerKind: 'dsh_cli',
@@ -1024,9 +1172,11 @@ async function probeDshCli(
       loggedIn: false,
       ready: false,
       authMode: 'none',
-      statusText: `DeepSeek Harness binary not executable (${binSpec}).`,
+      statusText: msg,
       loginHint: meta.loginHint,
       eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
+      checkedAt,
+      probeError: msg,
     };
   }
 
@@ -1051,6 +1201,9 @@ async function probeDshCli(
     EXPLICIT_UNAUTHENTICATED_RE.test(combined);
 
   if (explicitlyUnauthenticated) {
+    const statusText =
+      `${helpProbe.stdout}\n${helpProbe.stderr}`.trim() ||
+      'DeepSeek Harness installed, but no active login session detected.';
     return {
       id: 'dsh',
       providerKind: 'dsh_cli',
@@ -1062,15 +1215,22 @@ async function probeDshCli(
       ready: false,
       authMode: 'none',
       ...(versionText ? { versionText } : {}),
-      statusText:
-        `${helpProbe.stdout}\n${helpProbe.stderr}`.trim() ||
-        'DeepSeek Harness installed, but no active login session detected.',
+      statusText,
       loginHint: meta.loginHint,
       eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
+      checkedAt,
+      probeError: statusText,
     };
   }
 
-  const loggedIn = dshConfig.hasLoginState || helpProbe.ok;
+  // NEVER classify `--help` exit 0 alone as `loggedIn: true` or `ready: true`;
+  // require real ~/.dsh login/config state or DEEPSEEK_API_KEY.
+  const loggedIn = dshConfig.hasLoginState;
+  const statusText = loggedIn
+    ? versionText
+      ? `DeepSeek Harness ready (${versionText} · ~/.dsh session detected).`
+      : 'DeepSeek Harness ready (~/.dsh session detected).'
+    : 'DeepSeek Harness installed, but no ~/.dsh login session or API key was detected.';
   return {
     id: 'dsh',
     providerKind: 'dsh_cli',
@@ -1080,17 +1240,13 @@ async function probeDshCli(
     installed: true,
     loggedIn,
     ready: loggedIn,
-    authMode: dshConfig.hasLoginState ? 'dsh_session' : 'dsh_cli',
+    authMode: loggedIn ? 'dsh_session' : 'none',
     ...(versionText ? { versionText } : {}),
-    statusText: dshConfig.hasLoginState
-      ? versionText
-        ? `DeepSeek Harness ready (${versionText} · ~/.dsh session detected).`
-        : 'DeepSeek Harness ready (~/.dsh session detected).'
-      : versionText
-        ? `DeepSeek Harness ready (${versionText}).`
-        : 'DeepSeek Harness ready.',
+    statusText,
     loginHint: meta.loginHint,
     eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
+    checkedAt,
+    probeError: loggedIn ? null : statusText,
   };
 }
 
@@ -1354,11 +1510,18 @@ export class GenericCliHarnessAdapter {
     }
   }
 
-  private async executePromptSubprocess(
+  private async executePromptSubprocessDetailed(
     modelId: string | undefined,
     fullPrompt: string,
     signal?: AbortSignal,
-  ): Promise<string> {
+    exactModelRequired = false,
+  ): Promise<{
+    text: string;
+    requestedModel: string | null;
+    effectiveModel: string;
+    downgraded: boolean;
+    downgradeReason: string | null;
+  }> {
     if (signal?.aborted) {
       const abortErr = new Error(`${HARNESS_META[this.harnessId].displayName} execution aborted.`);
       abortErr.name = 'AbortError';
@@ -1373,6 +1536,7 @@ export class GenericCliHarnessAdapter {
       );
     }
 
+    const requestedRaw = modelId?.trim() || null;
     const cleanModel = normalizeCliRequestedModel(modelId);
     const timeoutMs = this.options.execTimeoutMs ?? DEFAULT_CLI_EXEC_TIMEOUT_MS;
 
@@ -1415,7 +1579,14 @@ export class GenericCliHarnessAdapter {
     };
 
     try {
-      return await invokeOnce(cleanModel, false);
+      const text = await invokeOnce(cleanModel, false);
+      return {
+        text,
+        requestedModel: requestedRaw,
+        effectiveModel: cleanModel || 'default',
+        downgraded: false,
+        downgradeReason: null,
+      };
     } catch (err) {
       if (signal?.aborted || (err as { name?: string } | null)?.name === 'AbortError') {
         throw err;
@@ -1423,18 +1594,54 @@ export class GenericCliHarnessAdapter {
       const msg = err instanceof Error ? err.message : String(err);
 
       if (cleanModel && isUnsupportedModelFailure(msg)) {
-        return invokeOnce('', false);
+        if (exactModelRequired) {
+          throw Object.assign(
+            new Error(
+              `Requested model "${cleanModel}" is unsupported by ${HARNESS_META[this.harnessId].displayName}: ${msg}`,
+            ),
+            { code: 'MODEL_NOT_FOUND' },
+          );
+        }
+        const text = await invokeOnce('', false);
+        return {
+          text,
+          requestedModel: requestedRaw,
+          effectiveModel: 'default',
+          downgraded: true,
+          downgradeReason: `Requested model "${cleanModel}" is unsupported; fell back to ${HARNESS_META[this.harnessId].displayName} default.`,
+        };
       }
 
       if (
         this.harnessId === 'claude' &&
         /output-format|unknown option/i.test(msg)
       ) {
-        return invokeOnce('', true);
+        const text = await invokeOnce(cleanModel, true);
+        return {
+          text,
+          requestedModel: requestedRaw,
+          effectiveModel: cleanModel || 'default',
+          downgraded: false,
+          downgradeReason: null,
+        };
       }
 
       throw err;
     }
+  }
+
+  private async executePromptSubprocess(
+    modelId: string | undefined,
+    fullPrompt: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const detailed = await this.executePromptSubprocessDetailed(
+      modelId,
+      fullPrompt,
+      signal,
+      false,
+    );
+    return detailed.text;
   }
 
   async runAgentTurn(
@@ -1556,15 +1763,31 @@ export class GenericCliHarnessAdapter {
     apiKey?: string | null;
     timeoutSec?: number | null;
     timeoutMs?: number | null;
+    exactModelRequired?: boolean;
   }): Promise<TestProviderResponse> {
     const started = Date.now();
+    const checkedAt = new Date().toISOString();
     const meta = HARNESS_META[this.harnessId];
+    const requestedModel = opts?.modelId?.trim() || null;
 
     if (opts?.slot && !CLI_ELIGIBLE_SLOTS.includes(opts.slot)) {
+      const msg = `${meta.displayName} only supports text slots (${CLI_ELIGIBLE_SLOTS.join(', ')}); slot "${opts.slot}" requires Gemini, an OpenAI-compatible endpoint, or local deterministic embedding.`;
       return {
         ok: false,
         latencyMs: Math.max(1, Date.now() - started),
-        message: `${meta.displayName} only supports text slots (${CLI_ELIGIBLE_SLOTS.join(', ')}); slot "${opts.slot}" requires Gemini, an OpenAI-compatible endpoint, or local deterministic embedding.`,
+        message: msg,
+        error: msg,
+        errorKind: 'unknown',
+        serviceReachable: false,
+        modelInCatalog: null,
+        inferenceVerified: false,
+        embeddingVerified: false,
+        capability: 'cli_text',
+        checkedAt,
+        requestedModel,
+        effectiveModel: null,
+        catalogModels: [...meta.defaultModels],
+        detectedModels: [...meta.defaultModels],
       };
     }
 
@@ -1575,7 +1798,11 @@ export class GenericCliHarnessAdapter {
         statusTimeoutMs: this.options.probeTimeoutMs,
         env: this.options.env as NodeJS.ProcessEnv | undefined,
       });
-      return adapter.testConnection({ slot: opts?.slot });
+      return adapter.testConnection({
+        slot: opts?.slot,
+        modelId: opts?.modelId,
+        exactModelRequired: opts?.exactModelRequired,
+      });
     }
 
     if (this.harnessId === 'codex') {
@@ -1585,7 +1812,11 @@ export class GenericCliHarnessAdapter {
         statusTimeoutMs: this.options.probeTimeoutMs,
         env: this.options.env as NodeJS.ProcessEnv | undefined,
       });
-      return adapter.testConnection({ slot: opts?.slot });
+      return adapter.testConnection({
+        slot: opts?.slot,
+        modelId: opts?.modelId,
+        exactModelRequired: opts?.exactModelRequired,
+      });
     }
 
     if (this.harnessId === 'pi') {
@@ -1596,13 +1827,25 @@ export class GenericCliHarnessAdapter {
             ? this.options.localBaseUrl.trim()
             : '';
 
-      if (rawRequestedBase && !normalizeLocalBaseUrl(rawRequestedBase)) {
+      if (rawRequestedBase && !normalizeOrigin(rawRequestedBase)) {
+        const msg =
+          'Invalid Base URL (expected http:// or https://, e.g. http://127.0.0.1:8000/v1).';
         return {
           ok: false,
           latencyMs: Math.max(1, Date.now() - started),
           errorKind: 'invalid_url',
-          message:
-            'Invalid Base URL (expected http:// or https://, e.g. http://127.0.0.1:8000/v1).',
+          error: msg,
+          message: msg,
+          serviceReachable: false,
+          modelInCatalog: null,
+          inferenceVerified: false,
+          embeddingVerified: false,
+          capability: opts?.slot === 'embedding' ? 'embedding' : 'chat',
+          checkedAt,
+          requestedModel,
+          effectiveModel: null,
+          catalogModels: [],
+          detectedModels: [],
         };
       }
 
@@ -1635,86 +1878,210 @@ export class GenericCliHarnessAdapter {
           timeoutMs: effectiveTimeoutMs,
           fetchFn: this.options.localFetchFn,
         });
-        if (probe.ok) {
+        if (!probe.ok) {
+          if (explicitBase || !this.options.piPath) {
+            return {
+              ok: false,
+              latencyMs: probe.latencyMs,
+              message: probe.statusText,
+              error: probe.statusText,
+              errorKind: probe.errorKind ?? 'network_unreachable',
+              serviceReachable: probe.reachable,
+              modelInCatalog: null,
+              inferenceVerified: false,
+              embeddingVerified: false,
+              capability: opts?.slot === 'embedding' ? 'embedding' : 'chat',
+              checkedAt,
+              requestedModel,
+              effectiveModel: null,
+              catalogModels: probe.detectedModels,
+              ...(probe.httpStatus !== undefined ? { httpStatus: probe.httpStatus } : {}),
+              timeoutSec: probe.timeoutSec ?? effectiveTimeoutSec,
+              ...(probe.detectedModels.length > 0
+                ? { detectedModels: probe.detectedModels }
+                : {}),
+            };
+          }
+        } else {
+          // Stage 3: Execute minimal inference/embedding against the local OpenAI endpoint —
+          // NEVER mark ok: true or inferenceVerified: true solely from /models or /health!
+          const targetInferenceModel =
+            (requestedModel && requestedModel !== 'default' ? requestedModel : null) ||
+            probe.detectedModels[0] ||
+            autoConfig.defaultModel ||
+            meta.defaultModels[0] ||
+            'default';
+          const openaiAdapter = new OpenAICompatibleProviderAdapter({
+            baseUrl: targetUrl,
+            apiKey: effectiveApiKey,
+            timeoutMs: effectiveTimeoutMs,
+            fetchFn: this.options.localFetchFn,
+          });
+          const inferenceRes = await openaiAdapter.testConnection({
+            modelId: targetInferenceModel,
+            slot: opts?.slot,
+            exactModelRequired: opts?.exactModelRequired,
+          });
+          const mergedCatalog = Array.from(
+            new Set([
+              ...(inferenceRes.catalogModels ?? []),
+              ...probe.detectedModels,
+            ]),
+          ).slice(0, 20);
           return {
-            ok: true,
-            latencyMs: probe.latencyMs,
-            message: probe.statusText,
-            httpStatus: probe.httpStatus,
+            ...inferenceRes,
+            requestedModel,
             timeoutSec: effectiveTimeoutSec,
-            detectedModels:
-              probe.detectedModels.length > 0
-                ? probe.detectedModels
-                : [...meta.defaultModels],
-          };
-        }
-        // Surface exact structured probe diagnostics when an HTTP endpoint was targeted
-        if (explicitBase || !this.options.piPath) {
-          return {
-            ok: false,
-            latencyMs: probe.latencyMs,
-            message: probe.statusText,
-            errorKind: probe.errorKind ?? 'network_unreachable',
-            ...(probe.httpStatus !== undefined ? { httpStatus: probe.httpStatus } : {}),
-            ...(probe.timeoutSec !== undefined
-              ? { timeoutSec: probe.timeoutSec }
-              : { timeoutSec: effectiveTimeoutSec }),
-            ...(probe.detectedModels.length > 0
-              ? { detectedModels: probe.detectedModels }
-              : {}),
+            catalogModels: mergedCatalog,
+            ...(mergedCatalog.length > 0 ? { detectedModels: mergedCatalog } : {}),
           };
         }
       } else if (this.options.localFetchFn) {
         const resolved = await resolveAndProbeLocalDeploy({
           env: this.options.env,
-          overrideModel: opts?.modelId,
           apiKey: effectiveApiKey,
           timeoutMs: effectiveTimeoutMs,
           fetchFn: this.options.localFetchFn,
         });
-        if (resolved.healthy) {
+        if (resolved.healthy && resolved.baseUrl) {
+          const targetInferenceModel =
+            (requestedModel && requestedModel !== 'default' ? requestedModel : null) ||
+            resolved.availableModels[0] ||
+            resolved.defaultModel ||
+            'default';
+          const openaiAdapter = new OpenAICompatibleProviderAdapter({
+            baseUrl: resolved.baseUrl,
+            apiKey: effectiveApiKey,
+            timeoutMs: effectiveTimeoutMs,
+            fetchFn: this.options.localFetchFn,
+          });
+          const inferenceRes = await openaiAdapter.testConnection({
+            modelId: targetInferenceModel,
+            slot: opts?.slot,
+            exactModelRequired: opts?.exactModelRequired,
+          });
+          const mergedCatalog = Array.from(
+            new Set([
+              ...(inferenceRes.catalogModels ?? []),
+              ...resolved.availableModels,
+            ]),
+          ).slice(0, 20);
           return {
-            ok: true,
-            latencyMs: Math.max(1, Date.now() - started),
-            message: resolved.statusText,
+            ...inferenceRes,
+            requestedModel,
             timeoutSec: effectiveTimeoutSec,
-            detectedModels:
-              resolved.availableModels.length > 0
-                ? resolved.availableModels
-                : [...meta.defaultModels],
+            catalogModels: mergedCatalog,
+            ...(mergedCatalog.length > 0 ? { detectedModels: mergedCatalog } : {}),
           };
         }
       }
     }
 
     const status = await this.getStatus();
-    const latencyMs = Math.max(1, Date.now() - started);
+    const knownModels =
+      status.availableModels && status.availableModels.length > 0
+        ? [...status.availableModels]
+        : [...meta.defaultModels];
 
     if (!status.installed) {
       return {
         ok: false,
-        latencyMs,
+        latencyMs: Math.max(1, Date.now() - started),
         message: status.statusText,
+        error: status.statusText,
+        errorKind: 'network_unreachable',
+        serviceReachable: false,
+        modelInCatalog: null,
+        inferenceVerified: false,
+        embeddingVerified: false,
+        capability: 'cli_text',
+        checkedAt,
+        requestedModel,
+        effectiveModel: null,
+        catalogModels: [],
+        detectedModels: [],
       };
     }
 
     if (!status.ready) {
       return {
         ok: false,
-        latencyMs,
+        latencyMs: Math.max(1, Date.now() - started),
         message: `${status.statusText} (${status.loginHint})`,
+        error: status.statusText,
+        errorKind: 'cli_not_logged_in',
+        serviceReachable: true,
+        modelInCatalog: null,
+        inferenceVerified: false,
+        embeddingVerified: false,
+        capability: 'cli_text',
+        checkedAt,
+        requestedModel,
+        effectiveModel: null,
+        catalogModels: knownModels,
+        detectedModels: knownModels,
       };
     }
 
-    return {
-      ok: true,
-      latencyMs,
-      message: `${meta.displayName} ready (${status.authMode}): ${status.statusText}`,
-      detectedModels:
-        status.availableModels && status.availableModels.length > 0
-          ? [...status.availableModels]
-          : [...meta.defaultModels],
-    };
+    try {
+      const execOut = await this.executePromptSubprocessDetailed(
+        requestedModel ?? undefined,
+        'Connectivity probe. Reply with OK.',
+        undefined,
+        Boolean(opts?.exactModelRequired),
+      );
+      const latencyMs = Math.max(1, Date.now() - started);
+      return {
+        ok: true,
+        latencyMs,
+        message: `${meta.displayName} ready (${status.authMode}, ${execOut.effectiveModel}): ${status.statusText}`,
+        serviceReachable: true,
+        modelInCatalog: null,
+        inferenceVerified: true,
+        embeddingVerified: false,
+        capability: 'cli_text',
+        checkedAt,
+        requestedModel,
+        effectiveModel: execOut.effectiveModel,
+        downgradeReason: execOut.downgradeReason,
+        error: null,
+        catalogModels: knownModels,
+        detectedModels: knownModels,
+      };
+    } catch (err) {
+      const latencyMs = Math.max(1, Date.now() - started);
+      const rawMessage = scrubSecretFromMessage(
+        err instanceof Error ? err.message : String(err),
+        opts?.apiKey,
+      );
+      const code = (err as { code?: string } | null)?.code;
+      const errorKind: TestProviderErrorKind =
+        code === 'MODEL_NOT_FOUND' || isUnsupportedModelFailure(rawMessage)
+          ? 'model_not_found'
+          : /timed?\s*out/i.test(rawMessage)
+            ? 'timeout'
+            : EXPLICIT_UNAUTHENTICATED_RE.test(rawMessage)
+              ? 'cli_not_logged_in'
+              : 'inference_failed';
+      return {
+        ok: false,
+        latencyMs,
+        message: `${meta.displayName} verification failed: ${rawMessage}`,
+        error: rawMessage,
+        errorKind,
+        serviceReachable: true,
+        modelInCatalog: errorKind === 'model_not_found' ? false : null,
+        inferenceVerified: false,
+        embeddingVerified: false,
+        capability: 'cli_text',
+        checkedAt,
+        requestedModel,
+        effectiveModel: null,
+        downgradeReason: null,
+        catalogModels: knownModels,
+        detectedModels: knownModels,
+      };
+    }
   }
 }
 

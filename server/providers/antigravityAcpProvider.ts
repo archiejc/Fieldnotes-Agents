@@ -55,6 +55,7 @@ export interface AcpAgentTurnInput {
   preferFastVision?: boolean;
   cwd?: string;
   modelId?: string;
+  exactModelRequired?: boolean;
   slot?: TaskModelSlot;
   disableDefaultCustomizations?: boolean;
   mcpServers?: AcpMcpServerLaunchSpec[];
@@ -84,6 +85,10 @@ export interface AcpAgentTurnResult {
   replyText: string;
   stopReason: string;
   sessionId: string;
+  effectiveModel?: string;
+  availableModels?: string[];
+  modelInCatalog?: boolean | null;
+  downgradeReason?: string | null;
 }
 
 const DEFAULT_AGY_LOGIN_HINT =
@@ -1006,6 +1011,8 @@ export class AntigravityAcpProviderAdapter {
       // ONLY invoke session/set_model if session/new explicitly advertised availableModels,
       // and ONLY invoke session/set_config_option if configOptions explicitly advertised thought_level.
       const { availableModels, currentModelId } = parseAcpAvailableModels(newSessionRes);
+      const availableModelIds = availableModels.map((m) => m.modelId);
+      let selectedModelId: string | undefined;
       if (availableModels.length > 0) {
         const targetModelId = resolveAcpModelSelection({
           availableModels,
@@ -1013,6 +1020,15 @@ export class AntigravityAcpProviderAdapter {
           explicitRequested,
           slot: effectiveSlot,
         });
+        if (input.exactModelRequired && explicitRequested && !targetModelId) {
+          throw Object.assign(
+            new Error(
+              `Requested model "${explicitRequested}" is not available in Antigravity ACP (${availableModelIds.join(', ')}).`,
+            ),
+            { code: 'MODEL_NOT_FOUND' },
+          );
+        }
+        selectedModelId = targetModelId;
         if (targetModelId && targetModelId !== currentModelId) {
           try {
             await session.request(
@@ -1111,11 +1127,31 @@ export class AntigravityAcpProviderAdapter {
           ? promptRes.text
           : extractTextContentBlock(promptRes?.message) || accumulatedText;
 
+      const effectiveModel =
+        selectedModelId || currentModelId || explicitRequested || 'default';
+      const modelInCatalog =
+        availableModelIds.length > 0 && explicitRequested
+          ? Boolean(selectedModelId)
+          : null;
+      const downgradeReason =
+        explicitRequested &&
+        selectedModelId &&
+        selectedModelId.toLowerCase() !== explicitRequested.toLowerCase() &&
+        !selectedModelId.toLowerCase().startsWith(`${explicitRequested.toLowerCase()}-`)
+          ? `Requested model "${explicitRequested}" resolved to "${selectedModelId}".`
+          : explicitRequested && !selectedModelId && currentModelId
+            ? `Requested model "${explicitRequested}" was not matched; used "${currentModelId}".`
+            : null;
+
       return {
         replyText: resultText.trim() || accumulatedText.trim(),
         stopReason:
           typeof promptRes?.stopReason === 'string' ? promptRes.stopReason : 'end_turn',
         sessionId,
+        effectiveModel,
+        availableModels: availableModelIds,
+        modelInCatalog,
+        downgradeReason,
       };
     } finally {
       await session.closeAndWait();
@@ -1166,29 +1202,54 @@ export class AntigravityAcpProviderAdapter {
   async testConnection(opts?: {
     slot?: TaskModelSlot;
     verifyHandshake?: boolean;
+    modelId?: string | null;
+    exactModelRequired?: boolean;
   }): Promise<TestProviderResponse> {
     const started = Date.now();
+    const checkedAt = new Date().toISOString();
+    const requestedModel = opts?.modelId?.trim() || null;
+    const capability: TestProviderResponse['capability'] = 'cli_text';
+    const defaultKnownModels = ['gemini-3.5-pro', 'gemini-3.5-flash', 'claude-sonnet-4'];
+
     if (opts?.slot && !ANTIGRAVITY_ELIGIBLE_SLOTS.includes(opts.slot)) {
+      const msg = `Antigravity ACP only supports text slots (${ANTIGRAVITY_ELIGIBLE_SLOTS.join(', ')}); slot "${opts.slot}" requires Gemini or an OpenAI-compatible multimodal/embedding endpoint.`;
       return {
         ok: false,
         latencyMs: Math.max(1, Date.now() - started),
-        message: `Antigravity ACP only supports text slots (${ANTIGRAVITY_ELIGIBLE_SLOTS.join(', ')}); slot "${opts.slot}" requires Gemini or an OpenAI-compatible multimodal/embedding endpoint.`,
+        message: msg,
+        error: msg,
+        errorKind: 'unknown',
+        serviceReachable: false,
+        modelInCatalog: null,
+        inferenceVerified: false,
+        embeddingVerified: false,
+        capability,
+        checkedAt,
+        requestedModel,
+        effectiveModel: null,
+        catalogModels: defaultKnownModels,
+        detectedModels: defaultKnownModels,
       };
     }
 
     const status = await this.getStatus();
-    if (!status.installed) {
+    if (!status.installed || !status.acpSupported) {
       return {
         ok: false,
         latencyMs: Math.max(1, Date.now() - started),
         message: status.statusText,
-      };
-    }
-    if (!status.acpSupported) {
-      return {
-        ok: false,
-        latencyMs: Math.max(1, Date.now() - started),
-        message: status.statusText,
+        error: status.statusText,
+        errorKind: 'network_unreachable',
+        serviceReachable: false,
+        modelInCatalog: null,
+        inferenceVerified: false,
+        embeddingVerified: false,
+        capability,
+        checkedAt,
+        requestedModel,
+        effectiveModel: null,
+        catalogModels: [],
+        detectedModels: [],
       };
     }
     if (!status.loggedIn) {
@@ -1196,49 +1257,84 @@ export class AntigravityAcpProviderAdapter {
         ok: false,
         latencyMs: Math.max(1, Date.now() - started),
         message: `${status.statusText} (${status.loginHint})`,
+        error: status.statusText,
+        errorKind: 'cli_not_logged_in',
+        serviceReachable: true,
+        modelInCatalog: null,
+        inferenceVerified: false,
+        embeddingVerified: false,
+        capability,
+        checkedAt,
+        requestedModel,
+        effectiveModel: null,
+        catalogModels: defaultKnownModels,
+        detectedModels: defaultKnownModels,
       };
     }
 
-    if (opts?.verifyHandshake) {
-      const agyBin = status.binaryPath ?? resolveAgyBinarySpec(this.options);
-      const turnTempDir = await createIsolatedTurnDir(this.options);
-      const childEnv = buildSafeChildEnv(turnTempDir, this.options.env);
-      const session = new AcpStdioSession(
-        agyBin,
-        this.options.extraAcpArgs ?? [],
-        turnTempDir,
-        childEnv,
-      );
-      try {
-        await session.request(
-          'initialize',
-          {
-            protocolVersion: 1,
-            clientInfo: { name: 'fieldnotes-probe', version: '1.0.0' },
-            clientCapabilities: {},
-          },
-          DEFAULT_PROBE_TIMEOUT_MS,
-        );
-      } catch (err) {
-        return {
-          ok: false,
-          latencyMs: Math.max(1, Date.now() - started),
-          message: `Antigravity ACP initialize handshake failed: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        };
-      } finally {
-        await session.closeAndWait();
-        await fs.rm(turnTempDir, { recursive: true, force: true }).catch(() => undefined);
-      }
+    try {
+      const turnRes = await this.runAgentTurn({
+        modelId: requestedModel ?? undefined,
+        exactModelRequired: opts?.exactModelRequired,
+        slot: opts?.slot ?? 'fast_extract',
+        disableDefaultCustomizations: true,
+        systemInstruction: 'Connectivity probe.',
+        userPrompt: 'ACP connectivity probe. Reply with {"ok":true}.',
+        mcpServers: [],
+      });
+      const catalogModels =
+        turnRes.availableModels && turnRes.availableModels.length > 0
+          ? turnRes.availableModels
+          : defaultKnownModels;
+      const effectiveModel = turnRes.effectiveModel || 'default';
+      const latencyMs = Math.max(1, Date.now() - started);
+      return {
+        ok: true,
+        latencyMs,
+        message: `Antigravity ACP ready (${status.authMode}, ${effectiveModel}): ${status.statusText}`,
+        serviceReachable: true,
+        modelInCatalog: turnRes.modelInCatalog ?? null,
+        inferenceVerified: true,
+        embeddingVerified: false,
+        capability,
+        checkedAt,
+        requestedModel,
+        effectiveModel,
+        downgradeReason: turnRes.downgradeReason ?? null,
+        error: null,
+        catalogModels,
+        detectedModels: catalogModels,
+      };
+    } catch (err) {
+      const latencyMs = Math.max(1, Date.now() - started);
+      const rawMessage = err instanceof Error ? err.message : String(err);
+      const code = (err as { code?: string } | null)?.code;
+      const errorKind =
+        code === 'MODEL_NOT_FOUND' || /not in Antigravity ACP|model.*not found/i.test(rawMessage)
+          ? 'model_not_found'
+          : /timed?\s*out/i.test(rawMessage)
+            ? 'timeout'
+            : /not logged in|unauthenticated|login/i.test(rawMessage)
+              ? 'cli_not_logged_in'
+              : 'inference_failed';
+      return {
+        ok: false,
+        latencyMs,
+        message: `Antigravity ACP verification failed: ${rawMessage}`,
+        error: rawMessage,
+        errorKind,
+        serviceReachable: true,
+        modelInCatalog: errorKind === 'model_not_found' ? false : null,
+        inferenceVerified: false,
+        embeddingVerified: false,
+        capability,
+        checkedAt,
+        requestedModel,
+        effectiveModel: null,
+        downgradeReason: null,
+        catalogModels: defaultKnownModels,
+        detectedModels: defaultKnownModels,
+      };
     }
-
-    const latencyMs = Math.max(1, Date.now() - started);
-    return {
-      ok: true,
-      latencyMs,
-      message: `Antigravity ACP ready (${status.authMode}): ${status.statusText}`,
-      detectedModels: ['gemini-3.5-pro', 'gemini-3.5-flash', 'claude-sonnet-4'],
-    };
   }
 }

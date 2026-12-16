@@ -181,7 +181,13 @@ export function createMcpRouter(deps: CreateMcpRouterDeps): Router {
           autoInstallCli,
           activateInRouter,
         });
-        res.status(result.handshakeVerified === false ? 502 : 200).json(result);
+        const setupStatus =
+          result.handshakeVerified === false
+            ? 502
+            : result.ok === false && activateInRouter === true
+              ? 422
+              : 200;
+        res.status(setupStatus).json(result);
       } catch (err) {
         next(err);
       }
@@ -235,7 +241,30 @@ export function createMcpRouter(deps: CreateMcpRouterDeps): Router {
           serverOrigin,
           loginReq,
         );
-        res.status(result.handshakeVerified === false ? 502 : 200).json(result);
+        let loginStatus = 200;
+        if (result.handshakeVerified === false) {
+          loginStatus = 502;
+        } else if (!result.ok) {
+          if (loginReq.mode === 'code') {
+            loginStatus = /请输入/.test(result.message) ? 400 : 200;
+          } else if (
+            loginReq.mode === 'api_key' ||
+            rawHost === 'deepseek_harness'
+          ) {
+            if (/请输入|格式无效/.test(result.message)) {
+              loginStatus = 400;
+            } else if (
+              /\b401\b|unauthorized|invalid.*key|authentication/i.test(
+                result.message,
+              )
+            ) {
+              loginStatus = 401;
+            } else {
+              loginStatus = 422;
+            }
+          }
+        }
+        res.status(loginStatus).json(result);
       } catch (err) {
         next(err);
       }
@@ -261,6 +290,7 @@ export function createMcpRouter(deps: CreateMcpRouterDeps): Router {
       ppStructureUrl: envSource.FIELDNOTES_PP_STRUCTURE_URL?.trim() || null,
       includeTokenPlaceholder: Boolean(envSource.FIELDNOTES_MCP_TOKEN?.trim()),
       env: envSource,
+      ensureLaunchers: false,
     });
     res.json(guide);
   });

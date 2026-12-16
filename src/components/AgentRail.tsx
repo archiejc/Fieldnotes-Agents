@@ -39,6 +39,10 @@ import {
   sanitizeAgentUiText,
   useLocale,
 } from '../domain/i18n';
+import {
+  resolveActiveConversationEngine,
+  resolveEmbeddingDisplay,
+} from '../domain/aiReadiness';
 import { useTheme } from '../domain/theme';
 import { WORKBENCH_TOKENS_DARK } from '../lib/designTokens';
 import { SidekickModelSetupCard } from './SidekickModelSetupCard';
@@ -794,136 +798,16 @@ export function formatActiveEngineSummary(
   modelStatus: ModelOnboardingStatus | null | undefined,
   locale: 'zh' | 'en',
 ): ActiveEngineSummary {
-  const isEn = locale === 'en';
-  if (!modelStatus) {
-    return {
-      compactLabel: isEn ? 'Models' : '模型',
-      shortLabel: isEn ? 'Models' : '模型',
-      fullLabel: isEn ? 'AI Engine & Agent Setup' : 'AI 引擎与 Agent 设置',
-      configured: true,
-    };
-  }
-
-  const slot = modelStatus.slots?.deep_reasoning?.configured
-    ? modelStatus.slots.deep_reasoning
-    : modelStatus.slots?.fast_extract?.configured
-      ? modelStatus.slots.fast_extract
-      : null;
-
-  if (!modelStatus.configured || !slot) {
-    return {
-      compactLabel: isEn ? 'Setup AI' : '待配置',
-      shortLabel: isEn ? 'Configure AI' : '配置 AI 引擎',
-      fullLabel: isEn ? 'Click to configure AI engine' : '点击配置 AI 引擎',
-      configured: false,
-    };
-  }
-
-  const modelId = (slot.modelId ?? '').trim();
-  const providerId = slot.providerId ?? '';
-  const providerKind = slot.providerKind ?? '';
-  const providerLabel = slot.providerLabel ?? '';
-
-  if (providerKind === 'codex_cli' || providerId === 'prov-host-codex') {
-    const suffix = modelId && modelId !== 'default' ? ` · ${modelId}` : '';
-    return {
-      compactLabel: 'Codex CLI',
-      shortLabel: `Codex CLI${suffix}`,
-      fullLabel: `OpenAI Codex CLI${suffix}`,
-      configured: true,
-    };
-  }
-
-  if (providerId === 'prov-host-codex-key') {
-    return {
-      compactLabel: 'Codex',
-      shortLabel: `Codex · ${modelId || 'gpt-4o'}`,
-      fullLabel: `OpenAI Codex · ${modelId || 'gpt-4o'}`,
-      configured: true,
-    };
-  }
-
-  if (
-    providerKind === 'antigravity_acp' ||
-    providerId === 'prov-host-agy' ||
-    providerId === 'prov-host-agy-gemini'
-  ) {
-    return {
-      compactLabel: 'Antigravity',
-      shortLabel: `Antigravity · ${modelId || 'gemini-4-hydrogen'}`,
-      fullLabel: `Google Antigravity · ${modelId || 'gemini-4-hydrogen'}`,
-      configured: true,
-    };
-  }
-
-  if (
-    providerKind === 'pi_cli' ||
-    providerId === 'cli:pi' ||
-    providerId.startsWith('prov-pi-cli')
-  ) {
-    const localLabel = isEn ? 'Local Deploy' : '本地部署';
-    const suffix = modelId && modelId !== 'default' ? ` · ${modelId}` : '';
-    return {
-      compactLabel: localLabel,
-      shortLabel: `${localLabel}${suffix}`,
-      fullLabel: `${localLabel}${suffix}`,
-      configured: true,
-    };
-  }
-
-  if (
-    providerKind === 'claude_cli' ||
-    providerId === 'prov-host-claude' ||
-    /anthropic|claude/i.test(providerLabel)
-  ) {
-    const cleanClaude = (modelId || 'default').replace(/-\d{8}$/, '');
-    const suffix = cleanClaude && cleanClaude !== 'default' ? ` · ${cleanClaude}` : '';
-    return {
-      compactLabel: 'Claude Code',
-      shortLabel: `Claude Code${suffix}`,
-      fullLabel: `Claude Code${suffix}`,
-      configured: true,
-    };
-  }
-
-  if (providerKind === 'dsh_cli' || providerId === 'cli:dsh') {
-    const suffix = modelId && modelId !== 'default' ? ` · ${modelId}` : '';
-    return {
-      compactLabel: 'DeepSeek Harness',
-      shortLabel: `DeepSeek Harness${suffix}`,
-      fullLabel: `DeepSeek Harness${suffix}`,
-      configured: true,
-    };
-  }
-
-  if (
-    providerId === 'prov-host-deepseek' ||
-    /deepseek/i.test(providerLabel)
-  ) {
-    return {
-      compactLabel: 'DeepSeek',
-      shortLabel: `DeepSeek · ${modelId || 'deepseek-chat'}`,
-      fullLabel: `DeepSeek · ${modelId || 'deepseek-chat'}`,
-      configured: true,
-    };
-  }
-
-  if (providerKind === 'gemini_api' || providerKind === 'vertex_adc') {
-    const tag = providerKind === 'vertex_adc' ? 'Vertex AI' : 'Gemini';
-    return {
-      compactLabel: tag,
-      shortLabel: `${tag} · ${modelId || 'gemini-3.1-flash-lite'}`,
-      fullLabel: `${providerLabel || tag} · ${modelId || 'gemini-3.1-flash-lite'}`,
-      configured: true,
-    };
-  }
-
-  const cleanProvider = providerLabel || (isEn ? 'Custom API' : '自定义模型');
+  const resolved = resolveActiveConversationEngine(
+    modelStatus,
+    modelStatus ? Boolean(modelStatus.configured) : true,
+    locale,
+  );
   return {
-    compactLabel: cleanProvider,
-    shortLabel: modelId ? `${cleanProvider} · ${modelId}` : cleanProvider,
-    fullLabel: modelId ? `${cleanProvider} · ${modelId}` : cleanProvider,
-    configured: true,
+    compactLabel: resolved.compactLabel,
+    shortLabel: resolved.shortLabel,
+    fullLabel: resolved.fullLabel,
+    configured: resolved.configured && resolved.isReady,
   };
 }
 
@@ -1557,6 +1441,10 @@ export function AgentRail({
     () => formatActiveEngineSummary(modelStatus, locale),
     [modelStatus, locale],
   );
+  const embeddingDisplay = useMemo(
+    () => resolveEmbeddingDisplay(modelStatus, locale),
+    [modelStatus, locale],
+  );
   const stageMeta = getStagesForLocale(locale).find((s) => s.id === stage);
   const headerStageLabel = stageMeta
     ? `${stageMeta.step} ${stageMeta.label}`
@@ -1638,6 +1526,11 @@ export function AgentRail({
                 {modelStatus && engineSummary.configured && (
                   <span data-testid="sidekick-active-model-badge" className="sr-only">
                     {engineSummary.shortLabel}
+                  </span>
+                )}
+                {modelStatus && (
+                  <span data-testid="sidekick-embedding-status" className="sr-only">
+                    {embeddingDisplay.badgeLabel}
                   </span>
                 )}
               </div>

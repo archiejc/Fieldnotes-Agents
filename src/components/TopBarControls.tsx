@@ -1,7 +1,7 @@
 import React from 'react';
 import { Monitor, Moon, Settings, Sun } from 'lucide-react';
 import type { ModelOnboardingStatus } from '../domain/apiTypes';
-import { resolveAiEngineReadiness } from '../domain/aiReadiness';
+import { resolveActiveConversationEngine } from '../domain/aiReadiness';
 import type { AppLocale } from '../domain/i18n';
 import { useTheme, type ThemeMode } from '../domain/theme';
 
@@ -10,6 +10,7 @@ export interface TopBarControlsProps {
   onToggleLocale: () => void;
   modelConfigured: boolean;
   modelStatus?: ModelOnboardingStatus | null;
+  offline?: boolean;
   onOpenModelSetup: () => void;
   langTestId: string;
   settingsTestId: string;
@@ -32,6 +33,7 @@ export function TopBarControls({
   onToggleLocale,
   modelConfigured,
   modelStatus,
+  offline = false,
   onOpenModelSetup,
   langTestId,
   settingsTestId,
@@ -39,7 +41,22 @@ export function TopBarControls({
 }: TopBarControlsProps) {
   const isEn = locale === 'en';
   const { mode, setMode } = useTheme();
-  const readiness = resolveAiEngineReadiness(modelStatus, modelConfigured, locale);
+  const activeEngine = resolveActiveConversationEngine(
+    offline ? null : modelStatus,
+    offline ? false : modelConfigured,
+    locale,
+  );
+  const readiness = offline
+    ? {
+        engineLabel: isEn ? 'Offline' : '离线模式',
+        isReady: false,
+        title: isEn ? 'AI Settings · Offline' : 'AI 设置 · 离线模式',
+      }
+    : {
+        engineLabel: activeEngine.serviceLabel,
+        isReady: activeEngine.isReady,
+        title: activeEngine.title,
+      };
   const activeOption = THEME_OPTIONS.find((opt) => opt.mode === mode) ?? THEME_OPTIONS[2]!;
   const nextMode: ThemeMode =
     mode === 'light' ? 'dark' : mode === 'dark' ? 'system' : 'light';

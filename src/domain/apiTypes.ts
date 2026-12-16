@@ -112,6 +112,44 @@ export type ProviderKind =
   | CliHarnessProviderKind
   | 'local_deterministic';
 
+export type ProviderAuthMode = 'saved' | 'anonymous' | 'replace';
+
+export type SlotBindingMode = 'auto' | 'explicit' | 'disabled';
+
+export type ModelResetMode = 'routing_only' | 'full_local_reset';
+
+export interface ActiveConversationEngineDTO {
+  configured: boolean;
+  sourceSlot: 'deep_reasoning' | 'fast_extract' | null;
+  providerId: string | null;
+  providerKind: ProviderKind | null;
+  serviceLabel: string;
+  modelId: string | null;
+  lastVerifiedAt: string | null;
+  lastTestOk: boolean | null;
+  requestedModel?: string | null;
+  effectiveModel?: string | null;
+  downgradeReason?: string | null;
+}
+
+export interface EmbeddingStatusDTO {
+  mode: 'external' | 'builtin_keyword_hash';
+  providerId: string | null;
+  providerLabel: string;
+  modelId: string;
+  spaceId: string;
+  dimensions: number;
+  fallbackReason?: string | null;
+}
+
+export interface ModelProbeDiagnosticsDTO {
+  checkedAt: string;
+  stale: boolean;
+  localDeployError?: string | null;
+  cliProbeErrors?: Record<string, string>;
+  parserProbeError?: string | null;
+}
+
 export interface LocalDeployStatusDTO {
   serviceName: string | null;
   baseUrl: string | null;
@@ -129,6 +167,11 @@ export interface LocalDeployStatusDTO {
   probeKind: 'openai_models' | 'health_endpoint' | 'cli_only' | 'none';
   configSource: 'override' | 'pi_config' | 'kapitsa_default' | 'none';
   statusText: string;
+  checkedAt?: string | null;
+  stale?: boolean;
+  probeState?: 'online' | 'timeout' | 'offline' | 'unchecked';
+  latencyMs?: number | null;
+  error?: string | null;
 }
 
 export interface CliHarnessStatus {
@@ -149,6 +192,11 @@ export interface CliHarnessStatus {
   baseUrl?: string | null;
   availableModels?: string[];
   hasApiKey?: boolean;
+  requestedModel?: string | null;
+  effectiveModel?: string | null;
+  downgradeReason?: string | null;
+  probeError?: string | null;
+  checkedAt?: string | null;
 }
 
 export type ParserAcceleratorMode =
@@ -229,6 +277,15 @@ export interface ParserServiceStatus {
   maxConcurrency?: number;
   authRequired?: boolean;
   channels?: ParserServiceChannels;
+  availableAccelerators?: Array<Exclude<ParserAcceleratorMode, 'auto'>>;
+  plannedRoute?: {
+    mode: ParserServiceStatus['mode'];
+    isGuaranteedOffline: boolean;
+    label: string;
+    mayUseRemoteModel: boolean;
+    reason?: string | null;
+  };
+  probeError?: string | null;
 }
 
 export interface ProviderExtraConfigJson {
@@ -237,6 +294,9 @@ export interface ProviderExtraConfigJson {
   credentialsJsonEncrypted?: string;
   headers?: Record<string, string>;
   timeoutSec?: number;
+  credentialOrigin?: string | null;
+  lastTestError?: string | null;
+  verifiedModels?: string[];
 }
 
 export interface ProviderProfileDTO {
@@ -260,6 +320,9 @@ export interface ProviderProfileDTO {
   eligibleSlots: TaskModelSlot[];
   lastTestedAt: string | null;
   lastTestOk: boolean | null;
+  credentialOrigin?: string | null;
+  lastTestError?: string | null;
+  verifiedModels?: string[];
 }
 
 export type ProviderProfileSummary = ProviderProfileDTO;
@@ -271,6 +334,8 @@ export interface TaskModelBindingDTO {
   providerLabel: string | null;
   modelId: string | null;
   configured: boolean;
+  bindingMode?: SlotBindingMode;
+  isVirtualFallback?: boolean;
 }
 
 export interface CodexCliStatus {
@@ -329,6 +394,24 @@ export interface ModelOnboardingStatus {
     vertexAdc: boolean;
   };
   complianceNotice: GoogleComplianceNotice;
+  activeConversationEngine?: ActiveConversationEngineDTO;
+  embeddingStatus?: EmbeddingStatusDTO;
+  probeDiagnostics?: ModelProbeDiagnosticsDTO;
+}
+
+export interface DeleteProviderResponse extends ModelOnboardingStatus {
+  deletedProviderId: string;
+  affectedSlots: TaskModelSlot[];
+}
+
+export interface ResetModelsRequest {
+  mode: ModelResetMode;
+}
+
+export interface ResetModelsResponse extends ModelOnboardingStatus {
+  resetMode: ModelResetMode;
+  clearedSlots: TaskModelSlot[];
+  clearedProviderIds: string[];
 }
 
 // --- Granular Anchors, Themes, Lenses & Governance DTOs ---
@@ -361,8 +444,10 @@ export interface AnchorStructuredPayloadJson {
   accelerator?: string;
   elapsedMs?: number;
   fallbackUsed?: boolean;
+  fallbackOccurred?: boolean;
   fallbackReason?: string | null;
   attemptedChain?: string[];
+  actualParserSource?: string;
   [key: string]: unknown;
 }
 
@@ -645,6 +730,10 @@ export interface UpsertProviderRequest {
   label: string;
   baseUrl?: string | null;
   apiKey?: string | null;
+  authMode?: ProviderAuthMode;
+  clearApiKeyOnly?: boolean;
+  saveAsDraft?: boolean;
+  createNew?: boolean;
   defaultModel?: string | null;
   timeoutSec?: number;
   extraConfig?: {
@@ -656,13 +745,15 @@ export interface UpsertProviderRequest {
   };
   enabled?: boolean;
   bindSlots?: Partial<Record<TaskModelSlot, string>>;
+  slotModes?: Partial<Record<TaskModelSlot, SlotBindingMode>>;
 }
 
 export interface UpdateBindingsRequest {
   bindings: Array<{
     slot: TaskModelSlot;
-    providerId: string | null;
-    modelId: string | null;
+    providerId?: string | null;
+    modelId?: string | null;
+    mode?: SlotBindingMode;
   }>;
 }
 
@@ -671,6 +762,8 @@ export interface TestProviderRequest {
   kind: ProviderKind;
   baseUrl?: string | null;
   apiKey?: string | null;
+  authMode?: ProviderAuthMode;
+  exactModelRequired?: boolean;
   modelId?: string | null;
   slot?: TaskModelSlot;
   timeoutSec?: number;
@@ -678,6 +771,7 @@ export interface TestProviderRequest {
     project?: string;
     location?: string;
     credentialsJson?: string;
+    headers?: Record<string, string>;
     timeoutSec?: number;
   };
 }
@@ -689,6 +783,11 @@ export type TestProviderErrorKind =
   | 'invalid_url'
   | 'endpoint_not_found'
   | 'server_error'
+  | 'invalid_credentials_json'
+  | 'model_not_found'
+  | 'cli_not_logged_in'
+  | 'inference_failed'
+  | 'origin_mismatch'
   | 'unknown';
 
 export interface TestProviderResponse {
@@ -696,6 +795,17 @@ export interface TestProviderResponse {
   latencyMs: number;
   message: string;
   detectedModels?: string[];
+  catalogModels?: string[];
+  serviceReachable?: boolean;
+  modelInCatalog?: boolean | null;
+  inferenceVerified?: boolean;
+  embeddingVerified?: boolean;
+  capability?: 'chat' | 'embedding' | 'multimodal' | 'cli_text';
+  checkedAt?: string;
+  requestedModel?: string | null;
+  effectiveModel?: string | null;
+  downgradeReason?: string | null;
+  error?: string | null;
   errorKind?: TestProviderErrorKind;
   httpStatus?: number;
   timeoutSec?: number;

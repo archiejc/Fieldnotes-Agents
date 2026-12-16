@@ -11,6 +11,10 @@ import {
   resolveCliSpawnTarget,
   UnsafeWindowsBatchArgumentError,
 } from '../providers/cliExecutableResolver';
+import type {
+  ModelOnboardingStatus,
+  ProviderProfileDTO,
+} from '../../src/domain/apiTypes';
 import type { ManageableModelRouter } from '../providers/modelRouter';
 import { resolvePackageAssetPathFrom } from '../runtimePaths';
 import {
@@ -294,6 +298,144 @@ interface HostHandshakeLedgerEntry {
   error: string | null;
 }
 
+interface HostApiAuthLedgerEntry {
+  verified: boolean;
+  providerId: string;
+  maskedApiKey: string | null;
+  normalizedOrigin: string | null;
+  modelId: string | null;
+  verifiedAt: string;
+}
+
+function normalizeOrigin(rawUrl: string | null | undefined): string | null {
+  const trimmed = (rawUrl ?? '').trim();
+  if (!trimmed) return null;
+  try {
+    return new URL(trimmed).origin.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+function buildRestartHint(
+  displayName: string,
+  mcpOnly: boolean,
+  pluginConfigured: boolean,
+  handshakeVerified: boolean,
+): string | null {
+  if (!pluginConfigured || !handshakeVerified) {
+    return null;
+  }
+  if (mcpOnly) {
+    return `重启或重新加载 ${displayName} 后即可在 Agent 中调用 FieldNotes MCP 工具（仅 MCP 接入）。 / Restart or reload ${displayName} to load FieldNotes MCP tools.`;
+  }
+  return `如已打开 ${displayName} 客户端，请重启或重新加载以读取最新 MCP 配置。 / Restart or reload ${displayName} if running to pick up the updated MCP config.`;
+}
+
+function isHostApiProfileVerified(
+  hostId: SupportedPluginHostId,
+  profile: ProviderProfileDTO | undefined,
+  apiAuthLedger: Partial<Record<SupportedPluginHostId, HostApiAuthLedgerEntry>>,
+  opts?: { allowKeylessBuiltIn?: boolean },
+): boolean {
+  if (!profile || !profile.enabled) return false;
+  if (!profile.hasApiKey && !opts?.allowKeylessBuiltIn) return false;
+  if (profile.lastTestOk === false) return false;
+  if (profile.lastTestOk === true) return true;
+  const entry = apiAuthLedger[hostId];
+  if (!entry || !entry.verified || entry.providerId !== profile.id) {
+    return false;
+  }
+  if (
+    entry.maskedApiKey &&
+    profile.maskedApiKey &&
+    entry.maskedApiKey !== profile.maskedApiKey
+  ) {
+    return false;
+  }
+  const profileOrigin = normalizeOrigin(profile.baseUrl);
+  if (entry.normalizedOrigin && profileOrigin && entry.normalizedOrigin !== profileOrigin) {
+    return false;
+  }
+  return true;
+}
+
+function findCodexProfiles(providers: ReadonlyArray<ProviderProfileDTO>): {
+  cliProfile: ProviderProfileDTO | undefined;
+  keyProfile: ProviderProfileDTO | undefined;
+} {
+  const enabled = providers.filter((p) => p.enabled);
+  const cliProfile =
+    enabled.find((p) => p.id === 'prov-host-codex') ??
+    enabled.find((p) => p.kind === 'codex_cli');
+  const keyProfile =
+    enabled.find((p) => p.id === 'prov-host-codex-key' && Boolean(p.hasApiKey)) ??
+    enabled.find(
+      (p) =>
+        p.kind === 'openai_compatible' &&
+        Boolean(p.hasApiKey) &&
+        normalizeOrigin(p.baseUrl) === 'https://api.openai.com',
+    );
+  return { cliProfile, keyProfile };
+}
+
+function findAntigravityProfiles(
+  providers: ReadonlyArray<ProviderProfileDTO>,
+  builtInGeminiAvailable: boolean,
+): {
+  cliProfile: ProviderProfileDTO | undefined;
+  geminiProfile: ProviderProfileDTO | undefined;
+} {
+  const enabled = providers.filter((p) => p.enabled);
+  const cliProfile =
+    enabled.find((p) => p.id === 'prov-host-agy') ??
+    enabled.find((p) => p.kind === 'antigravity_acp');
+  const geminiProfile = enabled.find(
+    (p) =>
+      p.id === 'prov-host-agy-gemini' &&
+      (Boolean(p.hasApiKey) || p.kind === 'vertex_adc' || builtInGeminiAvailable),
+  );
+  return { cliProfile, geminiProfile };
+}
+
+function findClaudeProfiles(providers: ReadonlyArray<ProviderProfileDTO>): {
+  cliProfile: ProviderProfileDTO | undefined;
+  keyProfile: ProviderProfileDTO | undefined;
+} {
+  const enabled = providers.filter((p) => p.enabled);
+  const cliProfile =
+    enabled.find((p) => p.id === 'prov-host-claude-cli') ??
+    enabled.find((p) => p.kind === 'claude_cli');
+  const keyProfile =
+    enabled.find((p) => p.id === 'prov-host-claude' && Boolean(p.hasApiKey)) ??
+    enabled.find(
+      (p) =>
+        p.kind === 'openai_compatible' &&
+        Boolean(p.hasApiKey) &&
+        normalizeOrigin(p.baseUrl) === 'https://api.anthropic.com',
+    );
+  return { cliProfile, keyProfile };
+}
+
+function findDeepSeekProfiles(providers: ReadonlyArray<ProviderProfileDTO>): {
+  cliProfile: ProviderProfileDTO | undefined;
+  keyProfile: ProviderProfileDTO | undefined;
+} {
+  const enabled = providers.filter((p) => p.enabled);
+  const cliProfile =
+    enabled.find((p) => p.id === 'prov-host-dsh-cli') ??
+    enabled.find((p) => p.kind === 'dsh_cli');
+  const keyProfile =
+    enabled.find((p) => p.id === 'prov-host-deepseek' && Boolean(p.hasApiKey)) ??
+    enabled.find(
+      (p) =>
+        p.kind === 'openai_compatible' &&
+        Boolean(p.hasApiKey) &&
+        normalizeOrigin(p.baseUrl) === 'https://api.deepseek.com',
+    );
+  return { cliProfile, keyProfile };
+}
+
 const SCRIPT_ARG_RE = /\.(?:mjs|cjs|js|ts)$/i;
 
 export function parseCodexTomlLaunchSpec(
@@ -552,7 +694,7 @@ export function createHostSetupService(
       envSource.NGINX_PORT?.trim(),
   );
 
-  function buildGuide(serverOrigin: string) {
+  function buildGuide(serverOrigin: string, opts?: { ensureLaunchers?: boolean }) {
     return buildPluginInstallGuide({
       serverOrigin,
       repoRoot,
@@ -569,6 +711,7 @@ export function createHostSetupService(
       includeTokenPlaceholder: Boolean(envSource.FIELDNOTES_MCP_TOKEN?.trim()),
       env: envSource,
       homeDir,
+      ensureLaunchers: opts?.ensureLaunchers,
     });
   }
 
@@ -676,7 +819,12 @@ export function createHostSetupService(
     baseDataDir,
     'mcp-host-handshakes.json',
   );
+  const apiAuthLedgerPath = path.join(
+    baseDataDir,
+    'mcp-host-api-auth.json',
+  );
   let ledgerWriteChain: Promise<void> = Promise.resolve();
+  let apiAuthWriteChain: Promise<void> = Promise.resolve();
 
   async function readHandshakeLedger(): Promise<
     Partial<Record<SupportedPluginHostId, HostHandshakeLedgerEntry>>
@@ -694,6 +842,46 @@ export function createHostSetupService(
     } catch {
       return {};
     }
+  }
+
+  async function readApiAuthLedger(): Promise<
+    Partial<Record<SupportedPluginHostId, HostApiAuthLedgerEntry>>
+  > {
+    try {
+      const raw = await fs.readFile(apiAuthLedgerPath, 'utf8');
+      if (!raw.trim()) return {};
+      const parsed = JSON.parse(raw) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return {};
+      }
+      return parsed as Partial<
+        Record<SupportedPluginHostId, HostApiAuthLedgerEntry>
+      >;
+    } catch {
+      return {};
+    }
+  }
+
+  async function recordApiAuthOutcome(
+    hostId: SupportedPluginHostId,
+    entry: HostApiAuthLedgerEntry | null,
+  ): Promise<void> {
+    const op = apiAuthWriteChain.then(async () => {
+      const current = await readApiAuthLedger();
+      const next = { ...current };
+      if (entry) {
+        next[hostId] = entry;
+      } else {
+        delete next[hostId];
+      }
+      await writeFileAtomic(
+        apiAuthLedgerPath,
+        `${JSON.stringify(next, null, 2)}\n`,
+        0o600,
+      );
+    });
+    apiAuthWriteChain = op.catch(() => undefined);
+    await op;
   }
 
   async function readHandshakeLedgerEntry(
@@ -743,10 +931,11 @@ export function createHostSetupService(
   async function inspectDeploymentAndHandshake(
     spec: HostPluginConfigSpec,
     childEnv: NodeJS.ProcessEnv,
-    anchorRepoRoot = buildGuide('http://127.0.0.1:8787').repoRoot,
+    anchorRepoRoot = buildGuide('http://127.0.0.1:8787', { ensureLaunchers: false }).repoRoot,
   ): Promise<{
     pluginConfigured: boolean;
     handshakeVerified: boolean;
+    verifiedAt: string | null;
     handshakeError: string | null;
   }> {
     const skillDest = resolveConfinedPath(
@@ -776,14 +965,17 @@ export function createHostSetupService(
       return {
         pluginConfigured: false,
         handshakeVerified: false,
+        verifiedAt: null,
         handshakeError: null,
       };
     }
 
     if (!verifyMcpHandshakeEnabled) {
+      const record = await readHandshakeLedgerEntry(spec.id);
       return {
         pluginConfigured: true,
         handshakeVerified: true,
+        verifiedAt: record?.verified ? record.verifiedAt : null,
         handshakeError: null,
       };
     }
@@ -807,6 +999,7 @@ export function createHostSetupService(
       return {
         pluginConfigured: true,
         handshakeVerified: true,
+        verifiedAt: record?.verifiedAt ?? null,
         handshakeError: null,
       };
     }
@@ -826,6 +1019,7 @@ export function createHostSetupService(
     return {
       pluginConfigured: true,
       handshakeVerified: false,
+      verifiedAt: null,
       handshakeError,
     };
   }
@@ -1385,11 +1579,13 @@ export function createHostSetupService(
 
   async function probeAntigravityCli(
     childEnv: NodeJS.ProcessEnv,
+    preloadedAgy?: ModelOnboardingStatus['antigravityAcp'],
   ): Promise<{ installed: boolean; loggedIn: boolean; detail: string }> {
     if (options.modelRouter && envSource.FIELDNOTES_AGY_PATH === undefined) {
       const localBin = path.join(localCliBinDir, 'agy');
       if (!(await fileExistsNonEmpty(localBin))) {
-        const agyStatus = await options.modelRouter.getAntigravityAcpStatus();
+        const agyStatus =
+          preloadedAgy ?? (await options.modelRouter.getAntigravityAcpStatus());
         return {
           installed: agyStatus.installed,
           loggedIn: Boolean(agyStatus.loggedIn && agyStatus.acpSupported),
@@ -1433,14 +1629,30 @@ export function createHostSetupService(
 
   async function autoBindInRouterIfEligible(
     hostId: SupportedPluginHostId,
-  ): Promise<void> {
-    if (!options.modelRouter) return;
+    opts?: { prefer?: 'cli' | 'api' },
+  ): Promise<{ ok: boolean; providerId: string | null; error?: string }> {
+    if (hostId === 'cindy' || hostId === 'cursor') {
+      return { ok: false, providerId: null };
+    }
+    if (!options.modelRouter) {
+      return { ok: false, providerId: null, error: '模型路由服务未初始化。' };
+    }
     try {
       const childEnv = buildChildEnv();
       const onboarding = await options.modelRouter
         .getOnboardingStatus()
         .catch(() => null);
       const providers = onboarding?.providers ?? [];
+      const activeSlotIds = new Set(
+        [
+          onboarding?.slots?.deep_reasoning?.configured
+            ? onboarding.slots.deep_reasoning.providerId
+            : null,
+          onboarding?.slots?.fast_extract?.configured
+            ? onboarding.slots.fast_extract.providerId
+            : null,
+        ].filter((v): v is string => Boolean(v)),
+      );
 
       const ensureCompanionGeminiSlots = async () => {
         if (!options.modelRouter) return;
@@ -1472,9 +1684,28 @@ export function createHostSetupService(
         }
       };
 
+      let targetProviderId: string | null = null;
+
       if (hostId === 'codex') {
+        const { keyProfile } = findCodexProfiles(providers);
         const cli = await probeCodexCli(childEnv);
-        if (cli.loggedIn) {
+        const preferKey =
+          Boolean(keyProfile) &&
+          (opts?.prefer === 'api' ||
+            (opts?.prefer !== 'cli' &&
+              (activeSlotIds.has(keyProfile!.id) || !cli.loggedIn)));
+
+        if (preferKey && keyProfile) {
+          const modelId = keyProfile.defaultModel || 'gpt-4o';
+          await options.modelRouter.updateSlotBindings({
+            bindings: [
+              { slot: 'fast_extract', providerId: keyProfile.id, modelId },
+              { slot: 'deep_reasoning', providerId: keyProfile.id, modelId },
+            ],
+          });
+          await ensureCompanionGeminiSlots();
+          targetProviderId = keyProfile.id;
+        } else if (cli.loggedIn) {
           await options.modelRouter.upsertProviderProfile({
             id: 'prov-host-codex',
             kind: 'codex_cli',
@@ -1487,29 +1718,39 @@ export function createHostSetupService(
             },
           });
           await ensureCompanionGeminiSlots();
-          return;
-        }
-        const codexKeyProv = providers.find(
-          (p) =>
-            p.enabled &&
-            (p.id === 'prov-host-codex-key' ||
-              (p.kind === 'openai_compatible' &&
-                Boolean(p.hasApiKey) &&
-                /openai\.com/i.test(p.baseUrl ?? ''))),
-        );
-        if (codexKeyProv) {
-          const modelId = codexKeyProv.defaultModel || 'gpt-4o';
+          targetProviderId = 'prov-host-codex';
+        } else if (keyProfile) {
+          const modelId = keyProfile.defaultModel || 'gpt-4o';
           await options.modelRouter.updateSlotBindings({
             bindings: [
-              { slot: 'fast_extract', providerId: codexKeyProv.id, modelId },
-              { slot: 'deep_reasoning', providerId: codexKeyProv.id, modelId },
+              { slot: 'fast_extract', providerId: keyProfile.id, modelId },
+              { slot: 'deep_reasoning', providerId: keyProfile.id, modelId },
             ],
           });
           await ensureCompanionGeminiSlots();
+          targetProviderId = keyProfile.id;
+        } else {
+          return {
+            ok: false,
+            providerId: null,
+            error: 'Codex 尚未登录账号或绑定有效 OpenAI 密钥。',
+          };
         }
       } else if (hostId === 'antigravity') {
-        const cli = await probeAntigravityCli(childEnv);
-        if (cli.installed && cli.loggedIn) {
+        const cli = await probeAntigravityCli(
+          childEnv,
+          onboarding?.antigravityAcp,
+        );
+        const builtInGeminiAvailable = Boolean(
+          onboarding?.envDetected?.geminiApiKey ||
+            envSource.GEMINI_API_KEY?.trim() ||
+            onboarding?.envDetected?.vertexAdc,
+        );
+        const { geminiProfile } = findAntigravityProfiles(
+          providers,
+          builtInGeminiAvailable,
+        );
+        if (opts?.prefer !== 'api' && cli.installed && cli.loggedIn) {
           await options.modelRouter.upsertProviderProfile({
             id: 'prov-host-agy',
             kind: 'antigravity_acp',
@@ -1522,149 +1763,253 @@ export function createHostSetupService(
             },
           });
           await ensureCompanionGeminiSlots();
-          return;
-        }
-        const existingAgyGemini = providers.find(
-          (p) => p.enabled && p.id === 'prov-host-agy-gemini',
-        );
-        const hasGeminiKey = Boolean(
-          existingAgyGemini?.hasApiKey ||
-            onboarding?.envDetected?.geminiApiKey ||
-            envSource.GEMINI_API_KEY?.trim(),
-        );
-        if (hasGeminiKey) {
-          const deepModel = existingAgyGemini?.defaultModel || 'gemini-4-hydrogen';
-          await options.modelRouter.upsertProviderProfile({
-            id: 'prov-host-agy-gemini',
-            kind: 'gemini_api',
-            label: 'Google Antigravity (Gemini)',
-            defaultModel: deepModel,
-            enabled: true,
-            bindSlots: {
-              multimodal_ingest: deepModel,
-              fast_extract: 'gemini-3.1-flash-lite',
-              deep_reasoning: deepModel,
-              embedding: 'gemini-embedding-2',
-            },
-          });
-          return;
-        }
-        if (onboarding?.envDetected?.vertexAdc) {
-          await options.modelRouter.upsertProviderProfile({
-            id: 'prov-host-agy-gemini',
-            kind: 'vertex_adc',
-            label: 'Google Antigravity (Vertex AI)',
-            defaultModel: 'gemini-4-hydrogen',
-            enabled: true,
-            bindSlots: {
-              multimodal_ingest: 'gemini-4-hydrogen',
-              fast_extract: 'gemini-3.1-flash-lite',
-              deep_reasoning: 'gemini-4-hydrogen',
-              embedding: 'gemini-embedding-2',
-            },
-          });
+          targetProviderId = 'prov-host-agy';
+        } else {
+          const hasGeminiKey = Boolean(
+            geminiProfile?.hasApiKey ||
+              onboarding?.envDetected?.geminiApiKey ||
+              envSource.GEMINI_API_KEY?.trim(),
+          );
+          if (hasGeminiKey) {
+            const deepModel = geminiProfile?.defaultModel || 'gemini-4-hydrogen';
+            await options.modelRouter.upsertProviderProfile({
+              id: 'prov-host-agy-gemini',
+              kind: 'gemini_api',
+              label: 'Google Antigravity (Gemini)',
+              defaultModel: deepModel,
+              enabled: true,
+              bindSlots: {
+                multimodal_ingest: deepModel,
+                fast_extract: 'gemini-3.1-flash-lite',
+                deep_reasoning: deepModel,
+                embedding: 'gemini-embedding-2',
+              },
+            });
+            targetProviderId = 'prov-host-agy-gemini';
+          } else if (onboarding?.envDetected?.vertexAdc) {
+            await options.modelRouter.upsertProviderProfile({
+              id: 'prov-host-agy-gemini',
+              kind: 'vertex_adc',
+              label: 'Google Antigravity (Vertex AI)',
+              defaultModel: 'gemini-4-hydrogen',
+              enabled: true,
+              bindSlots: {
+                multimodal_ingest: 'gemini-4-hydrogen',
+                fast_extract: 'gemini-3.1-flash-lite',
+                deep_reasoning: 'gemini-4-hydrogen',
+                embedding: 'gemini-embedding-2',
+              },
+            });
+            targetProviderId = 'prov-host-agy-gemini';
+          } else {
+            return {
+              ok: false,
+              providerId: null,
+              error: 'Google Antigravity 尚未连接 ACP 或 Gemini 密钥。',
+            };
+          }
         }
       } else if (hostId === 'claude_code') {
-        const claudeProv = providers.find(
-          (p) =>
-            p.enabled &&
-            (p.id === 'prov-host-claude' ||
-              (/anthropic|claude/i.test(p.label) && Boolean(p.hasApiKey))),
-        );
-        if (claudeProv) {
-          const modelId = claudeProv.defaultModel || 'claude-sonnet-4-20250514';
+        const { keyProfile } = findClaudeProfiles(providers);
+        const cli = await probeClaudeCodeStatus(childEnv);
+        const preferKey =
+          Boolean(keyProfile) &&
+          (opts?.prefer === 'api' ||
+            (opts?.prefer !== 'cli' &&
+              (activeSlotIds.has(keyProfile!.id) || !cli.loggedIn)));
+
+        if (preferKey && keyProfile) {
+          const modelId = keyProfile.defaultModel || 'claude-sonnet-4-20250514';
           await options.modelRouter.updateSlotBindings({
             bindings: [
-              { slot: 'fast_extract', providerId: claudeProv.id, modelId },
-              { slot: 'deep_reasoning', providerId: claudeProv.id, modelId },
+              { slot: 'fast_extract', providerId: keyProfile.id, modelId },
+              { slot: 'deep_reasoning', providerId: keyProfile.id, modelId },
             ],
           });
           await ensureCompanionGeminiSlots();
+          targetProviderId = keyProfile.id;
+        } else if (cli.loggedIn) {
+          await options.modelRouter.upsertProviderProfile({
+            id: 'prov-host-claude-cli',
+            kind: 'claude_cli',
+            label: 'Claude Code CLI',
+            defaultModel: 'default',
+            enabled: true,
+            bindSlots: {
+              fast_extract: 'default',
+              deep_reasoning: 'default',
+            },
+          });
+          await ensureCompanionGeminiSlots();
+          targetProviderId = 'prov-host-claude-cli';
+        } else if (keyProfile) {
+          const modelId = keyProfile.defaultModel || 'claude-sonnet-4-20250514';
+          await options.modelRouter.updateSlotBindings({
+            bindings: [
+              { slot: 'fast_extract', providerId: keyProfile.id, modelId },
+              { slot: 'deep_reasoning', providerId: keyProfile.id, modelId },
+            ],
+          });
+          await ensureCompanionGeminiSlots();
+          targetProviderId = keyProfile.id;
+        } else {
+          return {
+            ok: false,
+            providerId: null,
+            error: 'Claude Code 尚未登录账号或绑定 Anthropic 密钥。',
+          };
         }
       } else if (hostId === 'deepseek_harness') {
-        const dsProv = providers.find(
-          (p) =>
-            p.enabled &&
-            (p.id === 'prov-host-deepseek' ||
-              /deepseek/i.test(p.label) ||
-              /deepseek\.com/i.test(p.baseUrl ?? '')),
-        );
-        if (dsProv && dsProv.hasApiKey) {
-          const modelId = dsProv.defaultModel || 'deepseek-chat';
+        const { keyProfile } = findDeepSeekProfiles(providers);
+        const dshHarness = onboarding?.cliHarnesses?.find((h) => h.id === 'dsh');
+        if (keyProfile && keyProfile.hasApiKey) {
+          const modelId = keyProfile.defaultModel || 'deepseek-chat';
           await options.modelRouter.updateSlotBindings({
             bindings: [
-              { slot: 'fast_extract', providerId: dsProv.id, modelId },
-              { slot: 'deep_reasoning', providerId: dsProv.id, modelId },
+              { slot: 'fast_extract', providerId: keyProfile.id, modelId },
+              { slot: 'deep_reasoning', providerId: keyProfile.id, modelId },
             ],
           });
           await ensureCompanionGeminiSlots();
+          targetProviderId = keyProfile.id;
+        } else if (dshHarness?.loggedIn && dshHarness?.ready) {
+          await options.modelRouter.upsertProviderProfile({
+            id: 'prov-host-dsh-cli',
+            kind: 'dsh_cli',
+            label: 'DeepSeek Harness CLI',
+            defaultModel: 'default',
+            enabled: true,
+            bindSlots: {
+              fast_extract: 'default',
+              deep_reasoning: 'default',
+            },
+          });
+          await ensureCompanionGeminiSlots();
+          targetProviderId = 'prov-host-dsh-cli';
+        } else {
+          return {
+            ok: false,
+            providerId: null,
+            error: 'DeepSeek 尚未配置有效 API 密钥。',
+          };
         }
       }
-    } catch {
-      // Non-fatal if router slot validation skips
+
+      const readBack = await options.modelRouter
+        .getOnboardingStatus()
+        .catch(() => null);
+      const fastSlot = readBack?.slots?.fast_extract;
+      const deepSlot = readBack?.slots?.deep_reasoning;
+      const boundMatches = Boolean(
+        targetProviderId &&
+          deepSlot?.configured &&
+          deepSlot.providerId === targetProviderId &&
+          fastSlot?.configured &&
+          fastSlot.providerId === targetProviderId,
+      );
+      if (!boundMatches) {
+        return {
+          ok: false,
+          providerId: null,
+          error: `模型路由未确认绑定 ${targetProviderId ?? hostId}，请检查对应凭据或 CLI 就绪状态。`,
+        };
+      }
+      return { ok: true, providerId: targetProviderId };
+    } catch (err) {
+      return {
+        ok: false,
+        providerId: null,
+        error: err instanceof Error ? err.message : String(err),
+      };
     }
   }
 
   async function buildHostState(
     spec: HostPluginConfigSpec,
     anchorRepoRoot?: string,
+    opts?: { preloadedOnboarding?: ModelOnboardingStatus | null },
   ): Promise<HostAgentLiveState> {
-    await fs.mkdir(scratchDir, { recursive: true, mode: 0o700 }).catch(() => undefined);
     const childEnv = buildChildEnv();
+    const [deployment, apiAuthLedger, onboarding] = await Promise.all([
+      inspectDeploymentAndHandshake(spec, childEnv, anchorRepoRoot),
+      readApiAuthLedger(),
+      opts?.preloadedOnboarding !== undefined
+        ? Promise.resolve(opts.preloadedOnboarding)
+        : options.modelRouter
+          ? options.modelRouter.getOnboardingStatus().catch(() => null)
+          : Promise.resolve(null),
+    ]);
     const {
       pluginConfigured,
       handshakeVerified,
+      verifiedAt,
       handshakeError,
-    } = await inspectDeploymentAndHandshake(spec, childEnv, anchorRepoRoot);
+    } = deployment;
     const unverifiedStatusLabel = handshakeError
       ? 'MCP 自检未通过'
       : 'MCP 待自检验证';
     const unverifiedDetail = handshakeError
       ? `配置已写入 ${spec.configPath}，但本地 MCP stdio initialize 握手自检未通过：${handshakeError}`
       : `配置文件 ${spec.configPath} 已存在，请重新执行一键部署完成 MCP stdio 握手验证。`;
-    const onboarding = options.modelRouter
-      ? await options.modelRouter.getOnboardingStatus().catch(() => null)
-      : null;
     const providers = onboarding?.providers ?? [];
-    const primarySlotProviderIds = [
-      onboarding?.slots?.deep_reasoning?.providerId,
-      onboarding?.slots?.fast_extract?.providerId,
-    ].filter((v): v is string => Boolean(v));
-    const activeProviderIds = new Set(
-      primarySlotProviderIds.length > 0
-        ? primarySlotProviderIds
+    const orderedConfiguredSlotProviders: string[] = [];
+    if (
+      onboarding?.slots?.deep_reasoning?.configured &&
+      onboarding.slots.deep_reasoning.providerId
+    ) {
+      orderedConfiguredSlotProviders.push(onboarding.slots.deep_reasoning.providerId);
+    }
+    if (
+      onboarding?.slots?.fast_extract?.configured &&
+      onboarding.slots.fast_extract.providerId
+    ) {
+      orderedConfiguredSlotProviders.push(onboarding.slots.fast_extract.providerId);
+    }
+    const configuredSlotProviderIds = new Set(
+      orderedConfiguredSlotProviders.length > 0
+        ? orderedConfiguredSlotProviders
         : Object.values(onboarding?.slots ?? {})
-            .map((s) => s?.providerId)
-            .filter((v): v is string => Boolean(v)),
+            .filter((s) => Boolean(s?.configured && s?.providerId))
+            .map((s) => s!.providerId!),
     );
+    const pickActiveProviderId = (
+      candidates: ReadonlyArray<string | null | undefined>,
+    ): string | null => {
+      for (const slotProvId of orderedConfiguredSlotProviders) {
+        if (candidates.includes(slotProvId)) {
+          return slotProvId;
+        }
+      }
+      for (const candidate of candidates) {
+        if (candidate && configuredSlotProviderIds.has(candidate)) {
+          return candidate;
+        }
+      }
+      return null;
+    };
 
     const sessionSnap = getSessionSnapshot(spec.id);
 
     if (spec.id === 'codex') {
       const cli = await probeCodexCli(childEnv);
-      const codexProvider = providers.find(
-        (p) =>
-          p.enabled &&
-          (p.kind === 'codex_cli' ||
-            p.id === 'prov-host-codex-key' ||
-            (p.kind === 'openai_compatible' &&
-              Boolean(p.hasApiKey) &&
-              /openai\.com/i.test(p.baseUrl ?? ''))),
+      const { cliProfile, keyProfile } = findCodexProfiles(providers);
+      const apiVerified = isHostApiProfileVerified(
+        'codex',
+        keyProfile,
+        apiAuthLedger,
       );
-      const hasKeyFallback = Boolean(
-        codexProvider && codexProvider.kind === 'openai_compatible' && codexProvider.hasApiKey,
-      );
-      let boundInRouter = Boolean(
-        codexProvider && activeProviderIds.has(codexProvider.id),
-      );
-      const loggedIn = cli.loggedIn || hasKeyFallback;
+      const hasKeyLogin = Boolean(keyProfile?.hasApiKey);
+      const activeProviderId = pickActiveProviderId([
+        keyProfile?.id,
+        cliProfile?.id,
+        'cli:codex',
+      ]);
+      const boundInRouter = Boolean(activeProviderId);
+      const cliLoggedIn = Boolean(cli.loggedIn);
+      const loggedIn = cliLoggedIn || hasKeyLogin;
       const ready = pluginConfigured && handshakeVerified && loggedIn;
 
-      if (cli.loggedIn && sessionSnap?.active) {
-        if (!boundInRouter) {
-          await autoBindInRouterIfEligible('codex');
-          boundInRouter = true;
-        }
+      if (cliLoggedIn && sessionSnap?.active) {
         clearSession('codex');
       }
 
@@ -1678,6 +2023,10 @@ export function createHostSetupService(
             : '已部署 · 待登录账号'
           : '点击一键部署';
 
+      const usingKeyDetails =
+        Boolean(keyProfile) &&
+        (activeProviderId === keyProfile!.id || (!cliLoggedIn && hasKeyLogin));
+
       return {
         id: 'codex',
         name: 'OpenAI Codex CLI',
@@ -1690,51 +2039,73 @@ export function createHostSetupService(
         boundInRouter,
         ready,
         handshakeVerified,
+        mcpHandshakeVerified: handshakeVerified,
+        verifiedAt,
+        cliLoggedIn,
+        apiVerified,
+        activeProviderId,
+        restartHint: buildRestartHint(
+          'Codex CLI',
+          false,
+          pluginConfigured,
+          handshakeVerified,
+        ),
         handshakeError,
         statusLabel,
         detailMessage:
           pluginConfigured && !handshakeVerified
             ? unverifiedDetail
-            : hasKeyFallback && !cli.loggedIn
+            : usingKeyDetails
               ? '已通过 OpenAI 密钥连接并写入 Codex 插件配置。'
               : cli.detail,
         supportsAutoCliInstall: true,
         supportsBrowserLogin: true,
         supportsApiKeyLogin: true,
+        supportsRouterBinding: true,
+        supportsAccountLogin: true,
         apiKeyLabel: 'OpenAI API Key（可选免终端直连）',
         apiKeyPlaceholder: 'sk-proj-...',
         apiKeyPortalUrl: 'https://platform.openai.com/api-keys',
-        defaultModel: 'default',
+        defaultModel:
+          usingKeyDetails && keyProfile?.defaultModel
+            ? keyProfile.defaultModel
+            : 'default',
         fallbackInstallCommand: 'npm install -g @openai/codex && codex login',
         fallbackLoginCommand: 'codex login',
         configPath: spec.configPath,
         skillInstallPath: spec.skillInstallPath,
-        loginSession: cli.loggedIn ? null : getSessionSnapshot('codex'),
+        loginSession: cliLoggedIn ? null : getSessionSnapshot('codex'),
       };
     }
 
     if (spec.id === 'antigravity') {
-      const cli = await probeAntigravityCli(childEnv);
+      const cli = await probeAntigravityCli(
+        childEnv,
+        onboarding?.antigravityAcp,
+      );
       const builtInGeminiAvailable = Boolean(
         onboarding?.envDetected?.geminiApiKey ||
           envSource.GEMINI_API_KEY?.trim() ||
           onboarding?.envDetected?.vertexAdc,
       );
-      const agyProvider = providers.find(
-        (p) => p.enabled && p.kind === 'antigravity_acp',
+      const { cliProfile, geminiProfile } = findAntigravityProfiles(
+        providers,
+        builtInGeminiAvailable,
       );
-      const agyGeminiProvider = providers.find(
-        (p) =>
-          p.enabled &&
-          p.id === 'prov-host-agy-gemini' &&
-          (p.hasApiKey || builtInGeminiAvailable),
+      const hasGeminiEngine = Boolean(geminiProfile);
+      const apiVerified = isHostApiProfileVerified(
+        'antigravity',
+        geminiProfile,
+        apiAuthLedger,
       );
-      const hasGeminiEngine = Boolean(agyGeminiProvider);
-      const boundInRouter = Boolean(
-        (agyProvider && activeProviderIds.has(agyProvider.id)) ||
-          (agyGeminiProvider && activeProviderIds.has(agyGeminiProvider.id)),
-      );
-      const loggedIn = cli.loggedIn || hasGeminiEngine;
+      const activeProviderId = pickActiveProviderId([
+        geminiProfile?.id,
+        cliProfile?.id,
+        'cli:agy',
+      ]);
+      const boundInRouter = Boolean(activeProviderId);
+      const cliLoggedIn = Boolean(cli.loggedIn);
+      const loggedIn = cliLoggedIn || hasGeminiEngine;
       const ready = pluginConfigured && handshakeVerified && loggedIn;
 
       if (loggedIn && sessionSnap?.active) {
@@ -1758,8 +2129,8 @@ export function createHostSetupService(
       const detailMessage =
         pluginConfigured && !handshakeVerified
           ? unverifiedDetail
-          : hasGeminiEngine && !cli.loggedIn
-            ? agyGeminiProvider?.hasApiKey
+          : hasGeminiEngine && !cliLoggedIn
+            ? geminiProfile?.hasApiKey
               ? '已通过 Google Gemini 密钥直连，并自动部署好 Antigravity MCP 与研究技能。'
               : '已自动部署 Antigravity MCP 与研究技能，并启用内置 Gemini 深度推理引擎。'
             : !cli.installed && builtInGeminiAvailable
@@ -1778,16 +2149,29 @@ export function createHostSetupService(
         boundInRouter,
         ready,
         handshakeVerified,
+        mcpHandshakeVerified: handshakeVerified,
+        verifiedAt,
+        cliLoggedIn,
+        apiVerified,
+        activeProviderId,
+        restartHint: buildRestartHint(
+          'Antigravity',
+          false,
+          pluginConfigured,
+          handshakeVerified,
+        ),
         handshakeError,
         statusLabel,
         detailMessage,
         supportsAutoCliInstall: false,
         supportsBrowserLogin: true,
         supportsApiKeyLogin: true,
+        supportsRouterBinding: true,
+        supportsAccountLogin: true,
         apiKeyLabel: 'Google Gemini API Key（可选免客户端直连）',
         apiKeyPlaceholder: 'AIzaSy...',
         apiKeyPortalUrl: 'https://aistudio.google.com/apikey',
-        defaultModel: agyGeminiProvider?.defaultModel || 'gemini-4-hydrogen',
+        defaultModel: geminiProfile?.defaultModel || 'gemini-4-hydrogen',
         fallbackInstallCommand: 'agy acp --login',
         fallbackLoginCommand: 'agy acp --login',
         configPath: spec.configPath,
@@ -1798,20 +2182,24 @@ export function createHostSetupService(
 
     if (spec.id === 'claude_code') {
       const cli = await probeClaudeCodeStatus(childEnv);
-      const claudeProvider = providers.find(
-        (p) =>
-          p.enabled &&
-          (p.id === 'prov-host-claude' ||
-            (/anthropic|claude/i.test(p.label) && p.hasApiKey)),
+      const { cliProfile, keyProfile } = findClaudeProfiles(providers);
+      const hasKeyLogin = Boolean(keyProfile?.hasApiKey);
+      const apiVerified = isHostApiProfileVerified(
+        'claude_code',
+        keyProfile,
+        apiAuthLedger,
       );
-      const hasKeyLogin = Boolean(claudeProvider?.hasApiKey);
-      const boundInRouter = Boolean(
-        claudeProvider && activeProviderIds.has(claudeProvider.id),
-      );
-      const loggedIn = cli.loggedIn || hasKeyLogin;
+      const activeProviderId = pickActiveProviderId([
+        keyProfile?.id,
+        cliProfile?.id,
+        'cli:claude',
+      ]);
+      const boundInRouter = Boolean(activeProviderId);
+      const cliLoggedIn = Boolean(cli.loggedIn);
+      const loggedIn = cliLoggedIn || hasKeyLogin;
       const ready = pluginConfigured && handshakeVerified && loggedIn;
 
-      if (cli.loggedIn && sessionSnap?.active) {
+      if (cliLoggedIn && sessionSnap?.active) {
         clearSession('claude_code');
       }
 
@@ -1825,6 +2213,10 @@ export function createHostSetupService(
             : '已部署 · 待登录账号'
           : '点击一键部署';
 
+      const usingKeyDetails =
+        Boolean(keyProfile) &&
+        (activeProviderId === keyProfile!.id || (!cliLoggedIn && hasKeyLogin));
+
       return {
         id: 'claude_code',
         name: 'Claude Code',
@@ -1837,27 +2229,45 @@ export function createHostSetupService(
         boundInRouter,
         ready,
         handshakeVerified,
+        mcpHandshakeVerified: handshakeVerified,
+        verifiedAt,
+        cliLoggedIn,
+        apiVerified,
+        activeProviderId,
+        restartHint: buildRestartHint(
+          'Claude Code',
+          false,
+          pluginConfigured,
+          handshakeVerified,
+        ),
         handshakeError,
         statusLabel,
         detailMessage:
           pluginConfigured && !handshakeVerified
             ? unverifiedDetail
-            : hasKeyLogin && !cli.loggedIn
+            : usingKeyDetails
               ? '已通过 Anthropic 账号密钥完成连接，并部署好 Claude Code 插件。'
               : cli.detail,
         supportsAutoCliInstall: true,
         supportsBrowserLogin: true,
         supportsApiKeyLogin: true,
+        supportsRouterBinding: true,
+        supportsAccountLogin: true,
         apiKeyLabel: 'Anthropic API Key（可选直接登录）',
         apiKeyPlaceholder: 'sk-ant-...',
         apiKeyPortalUrl: 'https://console.anthropic.com/settings/keys',
-        defaultModel: claudeProvider?.defaultModel || 'claude-sonnet-4-20250514',
+        defaultModel:
+          usingKeyDetails && keyProfile?.defaultModel
+            ? keyProfile.defaultModel
+            : cliLoggedIn
+              ? 'default'
+              : keyProfile?.defaultModel || 'claude-sonnet-4-20250514',
         fallbackInstallCommand:
           'npm install -g @anthropic-ai/claude-code && claude auth login',
         fallbackLoginCommand: 'claude auth login',
         configPath: spec.configPath,
         skillInstallPath: spec.skillInstallPath,
-        loginSession: cli.loggedIn ? null : getSessionSnapshot('claude_code'),
+        loginSession: cliLoggedIn ? null : getSessionSnapshot('claude_code'),
       };
     }
 
@@ -1865,13 +2275,6 @@ export function createHostSetupService(
       const isCindy = spec.id === 'cindy';
       const displayName = isCindy ? 'Cindy' : 'Cursor';
       const cliInstalled = probeExternalEditorHostInstalled(spec.id, childEnv);
-      const explicitHostProvider = providers.find(
-        (p) =>
-          p.enabled &&
-          Boolean(p.hasApiKey) &&
-          p.id === (isCindy ? 'prov-host-cindy' : 'prov-host-cursor'),
-      );
-      const loggedIn = Boolean(explicitHostProvider);
       const ready = pluginConfigured && handshakeVerified;
       return {
         id: spec.id,
@@ -1879,28 +2282,41 @@ export function createHostSetupService(
         shortName: displayName,
         accountProviderName: isCindy ? 'Cindy Agent' : 'Cursor Agent',
         tagline: isCindy
-          ? '一键配置 Cindy MCP 与研究技能包，共享本地数据目录，零命令行接入。'
+          ? '一键配置 Cindy MCP 与研究技能包，共享本地数据目录，仅 MCP 接入。'
           : '一键配置 Cursor 工作区 MCP 与研究技能包，即刻在 Agent 面板联动研究。',
         pluginConfigured,
         cliInstalled,
-        loggedIn,
+        loggedIn: false,
         boundInRouter: false,
         ready,
         handshakeVerified,
+        mcpHandshakeVerified: handshakeVerified,
+        verifiedAt,
+        cliLoggedIn: false,
+        apiVerified: false,
+        activeProviderId: null,
+        restartHint: buildRestartHint(
+          displayName,
+          true,
+          pluginConfigured,
+          handshakeVerified,
+        ),
         handshakeError,
         statusLabel: ready
-          ? '已部署 · MCP + Skill（重启宿主生效）'
+          ? '已部署 · MCP + Skill（仅 MCP 接入）'
           : pluginConfigured
             ? unverifiedStatusLabel
             : '点击一键部署',
         detailMessage: ready
-          ? `${displayName} 配置文件与 SKILL.md 已写入且 MCP 握手自检通过，重启/刷新 ${displayName} 后即可调用全部 11 项 FieldNotes 研究工具。`
+          ? `${displayName} 配置文件与 SKILL.md 已写入且 MCP 握手自检通过（仅 MCP 接入，重启/刷新 ${displayName} 后即可调用全部 FieldNotes 研究工具）。`
           : pluginConfigured
             ? unverifiedDetail
-            : `支持一键写入 ${spec.configPath} 与研究 SKILL.md，无需安装独立命令行客户端。`,
+            : `支持一键写入 ${spec.configPath} 与研究 SKILL.md（仅 MCP 接入），无需账号登录。`,
         supportsAutoCliInstall: false,
         supportsBrowserLogin: false,
         supportsApiKeyLogin: false,
+        supportsRouterBinding: false,
+        supportsAccountLogin: false,
         apiKeyLabel: `${displayName} API Key`,
         apiKeyPlaceholder: 'sk-...',
         apiKeyPortalUrl: null,
@@ -1914,17 +2330,22 @@ export function createHostSetupService(
     }
 
     // deepseek_harness
-    const dsProvider = providers.find(
-      (p) =>
-        p.enabled &&
-        (p.id === 'prov-host-deepseek' ||
-          /deepseek/i.test(p.label) ||
-          /deepseek\.com/i.test(p.baseUrl ?? '')),
+    const { cliProfile: dshCliProfile, keyProfile: dsKeyProfile } =
+      findDeepSeekProfiles(providers);
+    const dshHarness = onboarding?.cliHarnesses?.find((h) => h.id === 'dsh');
+    const cliLoggedIn = Boolean(dshHarness?.loggedIn && dshHarness?.ready);
+    const apiVerified = isHostApiProfileVerified(
+      'deepseek_harness',
+      dsKeyProfile,
+      apiAuthLedger,
     );
-    const loggedIn = Boolean(dsProvider?.hasApiKey);
-    const boundInRouter = Boolean(
-      dsProvider && activeProviderIds.has(dsProvider.id),
-    );
+    const activeProviderId = pickActiveProviderId([
+      dsKeyProfile?.id,
+      dshCliProfile?.id,
+      'cli:dsh',
+    ]);
+    const boundInRouter = Boolean(activeProviderId);
+    const loggedIn = Boolean(dsKeyProfile?.hasApiKey || cliLoggedIn);
     const ready = pluginConfigured && handshakeVerified && loggedIn;
 
     return {
@@ -1934,11 +2355,22 @@ export function createHostSetupService(
       accountProviderName: 'DeepSeek 开放平台',
       tagline: '一键部署 DeepSeek Harness 插件并连接你的 DeepSeek 账号，无需命令行配置',
       pluginConfigured,
-      cliInstalled: true,
+      cliInstalled: Boolean(dshHarness?.installed ?? true),
       loggedIn,
       boundInRouter,
       ready,
       handshakeVerified,
+      mcpHandshakeVerified: handshakeVerified,
+      verifiedAt,
+      cliLoggedIn,
+      apiVerified,
+      activeProviderId,
+      restartHint: buildRestartHint(
+        'DeepSeek',
+        false,
+        pluginConfigured,
+        handshakeVerified,
+      ),
       handshakeError,
       statusLabel: ready
         ? boundInRouter
@@ -1953,15 +2385,17 @@ export function createHostSetupService(
         pluginConfigured && !handshakeVerified
           ? unverifiedDetail
           : ready
-            ? `DeepSeek 账号已连接（${dsProvider?.defaultModel ?? 'deepseek-chat'}），插件与内置引擎均已生效。`
+            ? `DeepSeek 账号已连接（${dsKeyProfile?.defaultModel ?? 'deepseek-chat'}），插件与内置引擎均已生效。`
             : '插件支持零命令行一键部署，输入你的 DeepSeek 账号密钥即可完成登录。',
       supportsAutoCliInstall: false,
       supportsBrowserLogin: false,
       supportsApiKeyLogin: true,
+      supportsRouterBinding: true,
+      supportsAccountLogin: true,
       apiKeyLabel: 'DeepSeek 账号密钥 (API Key)',
       apiKeyPlaceholder: 'sk-...',
       apiKeyPortalUrl: 'https://platform.deepseek.com/api_keys',
-      defaultModel: dsProvider?.defaultModel || 'deepseek-chat',
+      defaultModel: dsKeyProfile?.defaultModel || 'deepseek-chat',
       fallbackInstallCommand: 'npm run plugin:install -- --host=deepseek_harness',
       fallbackLoginCommand: 'npm run plugin:install -- --host=deepseek_harness',
       configPath: spec.configPath,
@@ -2052,7 +2486,7 @@ export function createHostSetupService(
       child.on('exit', (code) => {
         state.exited = true;
         if (code === 0) {
-          void autoBindInRouterIfEligible(hostId);
+          void autoBindInRouterIfEligible(hostId, { prefer: 'cli' });
         } else if (
           code !== 0 &&
           argsList.length > 1 &&
@@ -2093,14 +2527,18 @@ export function createHostSetupService(
 
     async getHostsStatus(serverOrigin: string): Promise<HostsStatusResponse> {
       const ppConfigured = envSource.FIELDNOTES_PP_STRUCTURE_URL?.trim() || null;
-      const guide = buildGuide(serverOrigin);
+      const guide = buildGuide(serverOrigin, { ensureLaunchers: false });
 
-      const [hosts, onboarding] = await Promise.all([
-        Promise.all(guide.hosts.map((spec) => buildHostState(spec, guide.repoRoot))),
-        options.modelRouter
-          ? options.modelRouter.getOnboardingStatus().catch(() => null)
-          : Promise.resolve(null),
-      ]);
+      const onboarding = options.modelRouter
+        ? await options.modelRouter.getOnboardingStatus().catch(() => null)
+        : null;
+      const hosts = await Promise.all(
+        guide.hosts.map((spec) =>
+          buildHostState(spec, guide.repoRoot, {
+            preloadedOnboarding: onboarding,
+          }),
+        ),
+      );
 
       return {
         serverOrigin: guide.serverOrigin,
@@ -2118,7 +2556,7 @@ export function createHostSetupService(
       hostId: SupportedPluginHostId,
       serverOrigin: string,
     ): Promise<HostAgentLiveState> {
-      const guide = buildGuide(serverOrigin);
+      const guide = buildGuide(serverOrigin, { ensureLaunchers: false });
       const spec = guide.hosts.find((h) => h.id === hostId);
       if (!spec) {
         throw new Error(`Unsupported host "${hostId}".`);
@@ -2179,19 +2617,19 @@ export function createHostSetupService(
         }
       }
 
+      const isMcpOnlyHost = hostId === 'cindy' || hostId === 'cursor';
       const stateAfter = await buildHostState(spec, anchorRepoRoot);
-      if (!handshakeResult || handshakeResult.ok) {
+      let explicitBindResult: {
+        ok: boolean;
+        providerId: string | null;
+        error?: string;
+      } | null = null;
+
+      if ((!handshakeResult || handshakeResult.ok) && !isMcpOnlyHost) {
         if (opts?.activateInRouter === true) {
-          await autoBindInRouterIfEligible(hostId);
+          explicitBindResult = await autoBindInRouterIfEligible(hostId);
         } else if (opts?.activateInRouter === false) {
-          if (stateAfter.loggedIn && options.modelRouter) {
-            const onboarding = await options.modelRouter
-              .getOnboardingStatus()
-              .catch(() => null);
-            if (!onboarding?.configured) {
-              await autoBindInRouterIfEligible(hostId);
-            }
-          }
+          // Strict B11: never perform silent fallback router binding when activateInRouter === false.
         } else if (stateAfter.loggedIn) {
           await autoBindInRouterIfEligible(hostId);
         }
@@ -2207,6 +2645,8 @@ export function createHostSetupService(
           statusLabel: 'MCP 自检未通过',
           detailMessage: `配置已写入 ${spec.configPath}，但本地 MCP stdio initialize 握手自检未通过：${errMsg}`,
           handshakeVerified: false,
+          mcpHandshakeVerified: false,
+          verifiedAt: null,
           restartRequired: true,
           handshakeError: errMsg,
         };
@@ -2216,6 +2656,9 @@ export function createHostSetupService(
           handshakeVerified: false,
           restartRequired: true,
           handshakeError: errMsg,
+          boundInRouter: isMcpOnlyHost ? false : failedHost.boundInRouter,
+          providerId: isMcpOnlyHost ? null : (failedHost.activeProviderId ?? null),
+          verifiedAt: null,
           message: `${finalState.shortName} 配置已写入，但本地 MCP stdio initialize 握手自检未通过（${errMsg}）。`,
           host: failedHost,
         };
@@ -2223,10 +2666,35 @@ export function createHostSetupService(
 
       const verifiedHost: HostAgentLiveState = {
         ...finalState,
+        boundInRouter: isMcpOnlyHost ? false : finalState.boundInRouter,
+        activeProviderId: isMcpOnlyHost ? null : (finalState.activeProviderId ?? null),
         handshakeVerified: finalState.handshakeVerified,
+        mcpHandshakeVerified: finalState.handshakeVerified,
         restartRequired: true,
         handshakeError: finalState.handshakeError,
       };
+
+      if (
+        !isMcpOnlyHost &&
+        opts?.activateInRouter === true &&
+        explicitBindResult &&
+        (!explicitBindResult.ok || !verifiedHost.boundInRouter)
+      ) {
+        return {
+          ok: false,
+          fallbackRequired: false,
+          handshakeVerified: verifiedHost.handshakeVerified,
+          restartRequired: true,
+          handshakeError: null,
+          boundInRouter: false,
+          providerId: null,
+          verifiedAt: verifiedHost.verifiedAt ?? null,
+          message:
+            explicitBindResult.error ||
+            `无法将 ${verifiedHost.shortName} 设为当前引擎，请先完成账号登录或密钥验证。`,
+          host: verifiedHost,
+        };
+      }
 
       if (installFailedMessage) {
         return {
@@ -2235,6 +2703,9 @@ export function createHostSetupService(
           handshakeVerified: verifiedHost.handshakeVerified,
           restartRequired: true,
           handshakeError: null,
+          boundInRouter: verifiedHost.boundInRouter,
+          providerId: isMcpOnlyHost ? null : (verifiedHost.activeProviderId ?? null),
+          verifiedAt: verifiedHost.verifiedAt ?? null,
           message: installFailedMessage,
           host: verifiedHost,
         };
@@ -2247,6 +2718,9 @@ export function createHostSetupService(
           handshakeVerified: verifiedHost.handshakeVerified,
           restartRequired: true,
           handshakeError: null,
+          boundInRouter: verifiedHost.boundInRouter,
+          providerId: isMcpOnlyHost ? null : (verifiedHost.activeProviderId ?? null),
+          verifiedAt: verifiedHost.verifiedAt ?? null,
           message:
             '插件与技能已自动配置好，但未检测到本机客户端；请在终端执行下方命令完成安装。',
           host: verifiedHost,
@@ -2259,11 +2733,16 @@ export function createHostSetupService(
         handshakeVerified: verifiedHost.handshakeVerified,
         restartRequired: true,
         handshakeError: null,
-        message: verifiedHost.ready
-          ? verifiedHost.boundInRouter
-            ? `${verifiedHost.shortName} 配置已写入且本地 MCP 握手自检通过，已设为当前引擎（重启/刷新宿主客户端后生效 · Configured & MCP handshake verified, restart host to load）。`
-            : `${verifiedHost.shortName} 配置已写入且本地 MCP 握手自检通过（重启/刷新宿主客户端后生效 · Configured & MCP handshake verified, restart host to load）。`
-          : `${verifiedHost.shortName} 插件已写入且本地 MCP 握手自检通过（重启/刷新宿主客户端并在页面登录账号后生效 · Configured & MCP handshake verified, restart host to load）。`,
+        boundInRouter: isMcpOnlyHost ? false : verifiedHost.boundInRouter,
+        providerId: isMcpOnlyHost ? null : (verifiedHost.activeProviderId ?? null),
+        verifiedAt: verifiedHost.verifiedAt ?? null,
+        message: isMcpOnlyHost
+          ? `${verifiedHost.shortName} MCP 与研究技能已写入且本地 MCP 握手自检通过（仅 MCP 接入，重启/刷新宿主客户端后生效 · Configured & MCP handshake verified, restart host to load）。`
+          : verifiedHost.ready
+            ? verifiedHost.boundInRouter
+              ? `${verifiedHost.shortName} 配置已写入且本地 MCP 握手自检通过，已设为当前引擎（重启/刷新宿主客户端后生效 · Configured & MCP handshake verified, restart host to load）。`
+              : `${verifiedHost.shortName} 配置已写入且本地 MCP 握手自检通过（重启/刷新宿主客户端后生效 · Configured & MCP handshake verified, restart host to load）。`
+            : `${verifiedHost.shortName} 插件已写入且本地 MCP 握手自检通过（重启/刷新宿主客户端并在页面登录账号后生效 · Configured & MCP handshake verified, restart host to load）。`,
         host: verifiedHost,
       };
     },
@@ -2300,6 +2779,12 @@ export function createHostSetupService(
               hs.error ?? 'MCP stdio initialize handshake failed';
             return {
               ok: false,
+              verified: false,
+              boundInRouter: false,
+              providerId: null,
+              cliLoggedIn: Boolean(failedState.cliLoggedIn),
+              apiVerified: false,
+              mcpHandshakeVerified: false,
               fallbackRequired: true,
               handshakeVerified: false,
               restartRequired: true,
@@ -2311,6 +2796,8 @@ export function createHostSetupService(
                 statusLabel: 'MCP 自检未通过',
                 detailMessage: `配置已写入 ${spec.configPath}，但本地 MCP stdio initialize 握手自检未通过：${errMsg}`,
                 handshakeVerified: false,
+                mcpHandshakeVerified: false,
+                verifiedAt: null,
                 restartRequired: true,
                 handshakeError: errMsg,
               },
@@ -2323,92 +2810,162 @@ export function createHostSetupService(
         const state = await buildHostState(spec, anchorRepoRoot);
         return {
           ok: state.ready,
+          verified: state.ready,
+          boundInRouter: false,
+          providerId: null,
+          cliLoggedIn: false,
+          apiVerified: false,
+          mcpHandshakeVerified: state.handshakeVerified,
           fallbackRequired: !state.ready,
           handshakeVerified: state.handshakeVerified,
           restartRequired: true,
           handshakeError: state.handshakeError,
           message: state.ready
-            ? `${state.shortName} MCP 与研究技能包已自动配置完成（重启/刷新宿主客户端后生效）。`
+            ? `${state.shortName} MCP 与研究技能包已自动配置完成（仅 MCP 接入，重启/刷新宿主客户端后生效）。`
             : `${state.shortName} MCP 配置已写入，但尚未完成握手自检验证。`,
           host: state,
         };
       }
 
+      const buildFailedLoginResponse = async (params: {
+        message: string;
+        cliLoggedIn: boolean;
+        fallbackRequired?: boolean;
+      }): Promise<HostLoginResponse> => {
+        const preservedState = await buildHostState(spec, anchorRepoRoot);
+        return {
+          ok: false,
+          verified: false,
+          boundInRouter: false,
+          providerId: null,
+          cliLoggedIn: params.cliLoggedIn,
+          apiVerified: false,
+          mcpHandshakeVerified: preservedState.handshakeVerified,
+          fallbackRequired: params.fallbackRequired ?? false,
+          handshakeVerified: preservedState.handshakeVerified,
+          restartRequired: preservedState.pluginConfigured,
+          handshakeError: preservedState.handshakeError,
+          message: params.message,
+          host: preservedState,
+        };
+      };
+
+      const runSafeTestConnection = async (
+        input: Parameters<NonNullable<typeof options.modelRouter>['testProviderConnection']>[0],
+      ): Promise<{ ok: boolean; latencyMs: number; message: string }> => {
+        if (!options.modelRouter) {
+          return { ok: false, latencyMs: 0, message: '模型路由服务未初始化。' };
+        }
+        try {
+          const res = await options.modelRouter.testProviderConnection(input);
+          return {
+            ok: Boolean(res.ok),
+            latencyMs: res.latencyMs ?? 0,
+            message: res.message || (res.ok ? 'OK' : '连通性或凭据验证失败。'),
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            latencyMs: 0,
+            message: err instanceof Error ? err.message : String(err),
+          };
+        }
+      };
+
       // 1. Submit verification/authorization code to an active waiting CLI process
       if (req.mode === 'code') {
         const cleanCode = (req.authCode ?? '').trim();
         if (!cleanCode || CONTROL_CHAR_RE.test(cleanCode)) {
-          return {
-            ok: false,
-            fallbackRequired: false,
+          const st = await buildHostState(spec, anchorRepoRoot);
+          return buildFailedLoginResponse({
             message: '请输入有效的授权验证码。',
-            host: await buildHostState(spec),
-          };
+            cliLoggedIn: Boolean(st.cliLoggedIn),
+          });
         }
         const session = activeSessions.get(hostId);
         if (session?.child?.stdin && !session.exited) {
           session.child.stdin.write(`${cleanCode}\n`);
           await new Promise((r) => setTimeout(r, 1_200));
         }
-        const nextState = await buildHostState(spec);
-        if (nextState.loggedIn) {
-          await autoBindInRouterIfEligible(hostId);
+        const nextState = await buildHostState(spec, anchorRepoRoot);
+        if (nextState.cliLoggedIn) {
+          await autoBindInRouterIfEligible(hostId, { prefer: 'cli' });
         }
-        const refreshed = await buildHostState(spec);
+        const refreshed = await buildHostState(spec, anchorRepoRoot);
+        const verified = Boolean(refreshed.cliLoggedIn);
         return {
-          ok: refreshed.loggedIn,
+          ok: verified,
+          verified,
+          boundInRouter: verified ? refreshed.boundInRouter : false,
+          providerId: verified ? (refreshed.activeProviderId ?? null) : null,
+          cliLoggedIn: Boolean(refreshed.cliLoggedIn),
+          apiVerified: Boolean(refreshed.apiVerified),
+          mcpHandshakeVerified: refreshed.handshakeVerified,
           fallbackRequired: false,
-          message: refreshed.loggedIn
+          handshakeVerified: refreshed.handshakeVerified,
+          restartRequired: true,
+          handshakeError: refreshed.handshakeError,
+          message: verified
             ? `${refreshed.shortName} 账号授权成功！`
             : '已提交授权码，正在等待客户端确认登录状态…',
           host: refreshed,
         };
       }
 
-      // 2. Direct in-page API Key / Account Token login (DeepSeek, Claude Code, Codex)
+      // 2. Direct in-page API Key / Account Token login (DeepSeek, Antigravity, Claude Code, Codex)
       if (req.mode === 'api_key' || hostId === 'deepseek_harness') {
         const trimmedKey = (req.apiKey ?? '').trim();
         if (trimmedKey && CONTROL_CHAR_RE.test(trimmedKey)) {
-          return {
-            ok: false,
-            fallbackRequired: false,
+          const st = await buildHostState(spec, anchorRepoRoot);
+          return buildFailedLoginResponse({
             message: '密钥格式无效（仅支持可打印 ASCII 字符）。',
-            host: await buildHostState(spec),
-          };
+            cliLoggedIn: Boolean(st.cliLoggedIn),
+          });
         }
 
         if (!options.modelRouter) {
-          return {
-            ok: false,
-            fallbackRequired: false,
+          const st = await buildHostState(spec, anchorRepoRoot);
+          return buildFailedLoginResponse({
             message: '模型路由服务未初始化。',
-            host: await buildHostState(spec),
-          };
+            cliLoggedIn: Boolean(st.cliLoggedIn),
+          });
         }
 
         if (hostId === 'deepseek_harness') {
+          const onboarding = await options.modelRouter
+            .getOnboardingStatus()
+            .catch(() => null);
+          const dshCliLoggedIn = Boolean(
+            onboarding?.cliHarnesses?.find((h) => h.id === 'dsh')?.loggedIn,
+          );
+          const { keyProfile: existingDs } = findDeepSeekProfiles(
+            onboarding?.providers ?? [],
+          );
           const chosenModel = (req.modelId ?? '').trim() || 'deepseek-chat';
-          if (!trimmedKey) {
-            const existingState = await buildHostState(spec);
-            if (!existingState.loggedIn) {
-              return {
-                ok: false,
-                fallbackRequired: false,
-                message: '请输入你的 DeepSeek 账号密钥 (sk-...)。',
-                host: existingState,
-              };
-            }
+          if (!trimmedKey && !existingDs?.hasApiKey) {
+            return buildFailedLoginResponse({
+              message: '请输入你的 DeepSeek 账号密钥 (sk-...)。',
+              cliLoggedIn: dshCliLoggedIn,
+            });
           }
 
-          const testRes = await options.modelRouter.testProviderConnection({
-            providerId: trimmedKey ? undefined : 'prov-host-deepseek',
+          const testRes = await runSafeTestConnection({
+            ...(trimmedKey ? {} : { providerId: existingDs!.id }),
             kind: 'openai_compatible',
-            baseUrl: 'https://api.deepseek.com',
+            baseUrl: existingDs?.baseUrl ?? 'https://api.deepseek.com',
             apiKey: trimmedKey || undefined,
+            authMode: trimmedKey ? 'replace' : 'saved',
+            exactModelRequired: true,
             modelId: chosenModel,
           });
+          if (!testRes.ok) {
+            return buildFailedLoginResponse({
+              message: `DeepSeek 账号密钥验证失败：${testRes.message}`,
+              cliLoggedIn: dshCliLoggedIn,
+            });
+          }
 
-          await options.modelRouter.upsertProviderProfile({
+          const savedStatus = await options.modelRouter.upsertProviderProfile({
             id: 'prov-host-deepseek',
             kind: 'openai_compatible',
             label: 'DeepSeek',
@@ -2421,43 +2978,69 @@ export function createHostSetupService(
               deep_reasoning: chosenModel,
             },
           });
-          await autoBindInRouterIfEligible('deepseek_harness');
+          const savedProfile = savedStatus.providers.find(
+            (p) => p.id === 'prov-host-deepseek',
+          );
+          await recordApiAuthOutcome('deepseek_harness', {
+            verified: true,
+            providerId: 'prov-host-deepseek',
+            maskedApiKey: savedProfile?.maskedApiKey ?? null,
+            normalizedOrigin: normalizeOrigin('https://api.deepseek.com'),
+            modelId: chosenModel,
+            verifiedAt: new Date().toISOString(),
+          });
+          await autoBindInRouterIfEligible('deepseek_harness', { prefer: 'api' });
 
-          const hostState = await buildHostState(spec);
+          const hostState = await buildHostState(spec, anchorRepoRoot);
           return {
             ok: true,
+            verified: true,
+            boundInRouter: hostState.boundInRouter,
+            providerId: hostState.activeProviderId ?? 'prov-host-deepseek',
+            cliLoggedIn: Boolean(hostState.cliLoggedIn),
+            apiVerified: true,
+            mcpHandshakeVerified: hostState.handshakeVerified,
             fallbackRequired: false,
-            message: testRes.ok
-              ? `DeepSeek 账号已连接并验证通过（${testRes.latencyMs}ms）。`
-              : `已保存 DeepSeek 配置与插件（连通性提示：${testRes.message}）。`,
+            handshakeVerified: hostState.handshakeVerified,
+            restartRequired: true,
+            handshakeError: hostState.handshakeError,
+            message: `DeepSeek 账号已连接并验证通过（${testRes.latencyMs}ms）。`,
             host: hostState,
           };
         }
 
         if (hostId === 'antigravity') {
-          const onboarding = await options.modelRouter
-            .getOnboardingStatus()
-            .catch(() => null);
+          const [onboarding, cli] = await Promise.all([
+            options.modelRouter.getOnboardingStatus().catch(() => null),
+            probeAntigravityCli(childEnv),
+          ]);
           const hasBuiltInGemini = Boolean(
             onboarding?.envDetected?.geminiApiKey ||
               envSource.GEMINI_API_KEY?.trim(),
           );
           if (!trimmedKey && !hasBuiltInGemini) {
-            return {
-              ok: false,
-              fallbackRequired: false,
+            return buildFailedLoginResponse({
               message: '请输入 Google Gemini API Key (AIzaSy...)。',
-              host: await buildHostState(spec),
-            };
+              cliLoggedIn: cli.loggedIn,
+            });
           }
           const chosenModel =
             (req.modelId ?? '').trim() || 'gemini-4-hydrogen';
-          const testRes = await options.modelRouter.testProviderConnection({
+          const testRes = await runSafeTestConnection({
             kind: 'gemini_api',
             apiKey: trimmedKey || undefined,
+            authMode: trimmedKey ? 'replace' : 'saved',
+            exactModelRequired: true,
             modelId: chosenModel,
           });
-          await options.modelRouter.upsertProviderProfile({
+          if (!testRes.ok) {
+            return buildFailedLoginResponse({
+              message: `Google Gemini 密钥验证失败：${testRes.message}`,
+              cliLoggedIn: cli.loggedIn,
+            });
+          }
+
+          const savedStatus = await options.modelRouter.upsertProviderProfile({
             id: 'prov-host-agy-gemini',
             kind: 'gemini_api',
             label: 'Google Antigravity (Gemini)',
@@ -2471,34 +3054,62 @@ export function createHostSetupService(
               embedding: 'gemini-embedding-2',
             },
           });
+          const savedProfile = savedStatus.providers.find(
+            (p) => p.id === 'prov-host-agy-gemini',
+          );
+          await recordApiAuthOutcome('antigravity', {
+            verified: true,
+            providerId: 'prov-host-agy-gemini',
+            maskedApiKey: savedProfile?.maskedApiKey ?? null,
+            normalizedOrigin: null,
+            modelId: chosenModel,
+            verifiedAt: new Date().toISOString(),
+          });
+
+          const hostState = await buildHostState(spec, anchorRepoRoot);
           return {
             ok: true,
+            verified: true,
+            boundInRouter: hostState.boundInRouter,
+            providerId: hostState.activeProviderId ?? 'prov-host-agy-gemini',
+            cliLoggedIn: Boolean(hostState.cliLoggedIn),
+            apiVerified: true,
+            mcpHandshakeVerified: hostState.handshakeVerified,
             fallbackRequired: false,
-            message: testRes.ok
-              ? `Google Antigravity 已连接并设为当前引擎（${testRes.latencyMs}ms）。`
-              : 'Google Antigravity 插件与密钥配置已保存并启用。',
-            host: await buildHostState(spec),
+            handshakeVerified: hostState.handshakeVerified,
+            restartRequired: true,
+            handshakeError: hostState.handshakeError,
+            message: `Google Antigravity 已连接并设为当前引擎（${testRes.latencyMs}ms）。`,
+            host: hostState,
           };
         }
 
         if (hostId === 'claude_code') {
+          const cli = await probeClaudeCodeStatus(childEnv);
           if (!trimmedKey) {
-            return {
-              ok: false,
-              fallbackRequired: false,
+            return buildFailedLoginResponse({
               message: '请输入 Anthropic API Key (sk-ant-...)，或使用浏览器授权登录。',
-              host: await buildHostState(spec),
-            };
+              cliLoggedIn: cli.loggedIn,
+            });
           }
           const chosenModel =
             (req.modelId ?? '').trim() || 'claude-sonnet-4-20250514';
-          const testRes = await options.modelRouter.testProviderConnection({
+          const testRes = await runSafeTestConnection({
             kind: 'openai_compatible',
             baseUrl: 'https://api.anthropic.com/v1',
             apiKey: trimmedKey,
+            authMode: 'replace',
+            exactModelRequired: true,
             modelId: chosenModel,
           });
-          await options.modelRouter.upsertProviderProfile({
+          if (!testRes.ok) {
+            return buildFailedLoginResponse({
+              message: `Anthropic Claude 密钥验证失败：${testRes.message}`,
+              cliLoggedIn: cli.loggedIn,
+            });
+          }
+
+          const savedStatus = await options.modelRouter.upsertProviderProfile({
             id: 'prov-host-claude',
             kind: 'openai_compatible',
             label: 'Anthropic Claude',
@@ -2511,30 +3122,63 @@ export function createHostSetupService(
               deep_reasoning: chosenModel,
             },
           });
-          await autoBindInRouterIfEligible('claude_code');
+          const savedProfile = savedStatus.providers.find(
+            (p) => p.id === 'prov-host-claude',
+          );
+          await recordApiAuthOutcome('claude_code', {
+            verified: true,
+            providerId: 'prov-host-claude',
+            maskedApiKey: savedProfile?.maskedApiKey ?? null,
+            normalizedOrigin: normalizeOrigin('https://api.anthropic.com/v1'),
+            modelId: chosenModel,
+            verifiedAt: new Date().toISOString(),
+          });
+          await autoBindInRouterIfEligible('claude_code', { prefer: 'api' });
 
+          const hostState = await buildHostState(spec, anchorRepoRoot);
           return {
             ok: true,
+            verified: true,
+            boundInRouter: hostState.boundInRouter,
+            providerId: hostState.activeProviderId ?? 'prov-host-claude',
+            cliLoggedIn: Boolean(hostState.cliLoggedIn),
+            apiVerified: true,
+            mcpHandshakeVerified: hostState.handshakeVerified,
             fallbackRequired: false,
-            message: testRes.ok
-              ? `Claude 账号密钥已验证并连接（${testRes.latencyMs}ms），Claude Code 插件已自动部署就绪。`
-              : 'Claude 账号密钥已绑定，且 Claude Code 插件已自动部署就绪。',
-            host: await buildHostState(spec),
+            handshakeVerified: hostState.handshakeVerified,
+            restartRequired: true,
+            handshakeError: hostState.handshakeError,
+            message: `Claude 账号密钥已验证并连接（${testRes.latencyMs}ms），Claude Code 插件已自动部署就绪。`,
+            host: hostState,
           };
         }
 
         if (hostId === 'codex') {
+          const cliProbe = await probeCodexCli(childEnv);
           if (!trimmedKey) {
-            return {
-              ok: false,
-              fallbackRequired: false,
+            return buildFailedLoginResponse({
               message: '请输入 OpenAI API Key (sk-...)，或使用上方浏览器登录按钮。',
-              host: await buildHostState(spec),
-            };
+              cliLoggedIn: cliProbe.loggedIn,
+            });
+          }
+
+          const chosenModel = (req.modelId ?? '').trim() || 'gpt-4o';
+          const testRes = await runSafeTestConnection({
+            kind: 'openai_compatible',
+            baseUrl: 'https://api.openai.com/v1',
+            apiKey: trimmedKey,
+            authMode: 'replace',
+            exactModelRequired: true,
+            modelId: chosenModel,
+          });
+          if (!testRes.ok) {
+            return buildFailedLoginResponse({
+              message: `OpenAI 账号密钥验证失败：${testRes.message}`,
+              cliLoggedIn: cliProbe.loggedIn,
+            });
           }
 
           const codexBin = await resolveBinaryPath('codex');
-          const cliProbe = await probeCodexCli(childEnv);
           if (cliProbe.installed) {
             await execRunner(codexBin, ['login', '--with-api-key'], {
               timeoutMs: 8_000,
@@ -2543,8 +3187,7 @@ export function createHostSetupService(
             });
           }
 
-          const chosenModel = (req.modelId ?? '').trim() || 'gpt-4o';
-          await options.modelRouter.upsertProviderProfile({
+          const savedStatus = await options.modelRouter.upsertProviderProfile({
             id: 'prov-host-codex-key',
             kind: 'openai_compatible',
             label: 'OpenAI (Codex Direct)',
@@ -2558,31 +3201,78 @@ export function createHostSetupService(
               deep_reasoning: chosenModel,
             },
           });
-          await autoBindInRouterIfEligible('codex');
+          const savedProfile = savedStatus.providers.find(
+            (p) => p.id === 'prov-host-codex-key',
+          );
+          await recordApiAuthOutcome('codex', {
+            verified: true,
+            providerId: 'prov-host-codex-key',
+            maskedApiKey: savedProfile?.maskedApiKey ?? null,
+            normalizedOrigin: normalizeOrigin('https://api.openai.com/v1'),
+            modelId: chosenModel,
+            verifiedAt: new Date().toISOString(),
+          });
+          await autoBindInRouterIfEligible('codex', { prefer: 'api' });
 
-          const afterCli = await probeCodexCli(childEnv);
-          if (afterCli.loggedIn) {
-            await autoBindInRouterIfEligible('codex');
-          }
-
+          const hostState = await buildHostState(spec, anchorRepoRoot);
           return {
             ok: true,
+            verified: true,
+            boundInRouter: hostState.boundInRouter,
+            providerId: hostState.activeProviderId ?? 'prov-host-codex-key',
+            cliLoggedIn: Boolean(hostState.cliLoggedIn),
+            apiVerified: true,
+            mcpHandshakeVerified: hostState.handshakeVerified,
             fallbackRequired: false,
-            message: 'OpenAI 账号密钥已完成登录绑定，Codex 插件与引擎均已就绪。',
-            host: await buildHostState(spec),
+            handshakeVerified: hostState.handshakeVerified,
+            restartRequired: true,
+            handshakeError: hostState.handshakeError,
+            message: `OpenAI 账号密钥已验证并完成绑定（${testRes.latencyMs}ms），Codex 插件与引擎均已就绪。`,
+            host: hostState,
           };
         }
       }
 
       // 3. Interactive Browser / OAuth / Device-Auth CLI Login
-      const preState = await buildHostState(spec);
-      if (preState.loggedIn) {
-        await autoBindInRouterIfEligible(hostId);
+      const preState = await buildHostState(spec, anchorRepoRoot);
+      if (preState.cliLoggedIn) {
+        const bindRes = await autoBindInRouterIfEligible(hostId, {
+          prefer: 'cli',
+        });
+        const refreshed = await buildHostState(spec, anchorRepoRoot);
+        if (options.modelRouter && (!bindRes.ok || !refreshed.boundInRouter)) {
+          return {
+            ok: false,
+            verified: false,
+            boundInRouter: false,
+            providerId: null,
+            cliLoggedIn: Boolean(refreshed.cliLoggedIn),
+            apiVerified: Boolean(refreshed.apiVerified),
+            mcpHandshakeVerified: refreshed.handshakeVerified,
+            fallbackRequired: false,
+            handshakeVerified: refreshed.handshakeVerified,
+            restartRequired: true,
+            handshakeError: refreshed.handshakeError,
+            message:
+              bindRes.error ||
+              `${refreshed.shortName} CLI 已登录，但未能确认绑定到模型路由。`,
+            host: refreshed,
+          };
+        }
         return {
           ok: true,
+          verified: true,
+          boundInRouter: refreshed.boundInRouter,
+          providerId: refreshed.activeProviderId ?? bindRes.providerId,
+          cliLoggedIn: Boolean(refreshed.cliLoggedIn),
+          apiVerified: Boolean(refreshed.apiVerified),
+          mcpHandshakeVerified: refreshed.handshakeVerified,
           fallbackRequired: false,
-          message: `${preState.shortName} 已就绪并设为当前引擎。`,
-          host: await buildHostState(spec),
+          handshakeVerified: refreshed.handshakeVerified,
+          restartRequired: true,
+          handshakeError: refreshed.handshakeError,
+          message: `${refreshed.shortName} 已就绪并设为当前引擎。`,
+          host: refreshed,
         };
       }
 
@@ -2597,12 +3287,22 @@ export function createHostSetupService(
               onboarding?.envDetected?.vertexAdc,
           );
           if (canUseBuiltInGemini) {
-            await autoBindInRouterIfEligible('antigravity');
-            const boundState = await buildHostState(spec);
-            if (boundState.ready) {
+            const bindRes = await autoBindInRouterIfEligible('antigravity');
+            const boundState = await buildHostState(spec, anchorRepoRoot);
+            if (bindRes.ok && boundState.ready) {
               return {
                 ok: true,
+                verified: true,
+                boundInRouter: boundState.boundInRouter,
+                providerId:
+                  boundState.activeProviderId ?? bindRes.providerId,
+                cliLoggedIn: Boolean(boundState.cliLoggedIn),
+                apiVerified: Boolean(boundState.apiVerified),
+                mcpHandshakeVerified: boundState.handshakeVerified,
                 fallbackRequired: false,
+                handshakeVerified: boundState.handshakeVerified,
+                restartRequired: true,
+                handshakeError: boundState.handshakeError,
                 message:
                   'Google Antigravity 插件已一键部署，并已自动连接内置 Gemini 深度推理引擎！',
                 host: boundState,
@@ -2611,7 +3311,16 @@ export function createHostSetupService(
           }
           return {
             ok: false,
+            verified: false,
+            boundInRouter: false,
+            providerId: null,
+            cliLoggedIn: false,
+            apiVerified: Boolean(preState.apiVerified),
+            mcpHandshakeVerified: preState.handshakeVerified,
             fallbackRequired: true,
+            handshakeVerified: preState.handshakeVerified,
+            restartRequired: true,
+            handshakeError: preState.handshakeError,
             message:
               '尚未检测到本机 Antigravity 客户端；你可以直接在下方输入 Google Gemini API Key 一键直连，或在终端运行安装命令。',
             host: preState,
@@ -2620,7 +3329,16 @@ export function createHostSetupService(
 
         return {
           ok: false,
+          verified: false,
+          boundInRouter: false,
+          providerId: null,
+          cliLoggedIn: false,
+          apiVerified: Boolean(preState.apiVerified),
+          mcpHandshakeVerified: preState.handshakeVerified,
           fallbackRequired: true,
+          handshakeVerified: preState.handshakeVerified,
+          restartRequired: true,
+          handshakeError: preState.handshakeError,
           message: preState.supportsAutoCliInstall
             ? `尚未检测到本机 ${preState.shortName}，可点击“自动安装 CLI”或使用密钥直接连接；若安装受限可在终端运行下方命令。`
             : `尚未检测到本机 ${preState.shortName} 客户端，请在终端运行下方命令完成安装与登录。`,
@@ -2651,21 +3369,42 @@ export function createHostSetupService(
         );
       }
 
-      const postState = await buildHostState(spec);
-      if (postState.loggedIn) {
-        await autoBindInRouterIfEligible(hostId);
+      const postState = await buildHostState(spec, anchorRepoRoot);
+      if (postState.cliLoggedIn) {
+        const bindRes = await autoBindInRouterIfEligible(hostId, {
+          prefer: 'cli',
+        });
+        const refreshed = await buildHostState(spec, anchorRepoRoot);
         return {
           ok: true,
+          verified: true,
+          boundInRouter: refreshed.boundInRouter,
+          providerId: refreshed.activeProviderId ?? bindRes.providerId,
+          cliLoggedIn: Boolean(refreshed.cliLoggedIn),
+          apiVerified: Boolean(refreshed.apiVerified),
+          mcpHandshakeVerified: refreshed.handshakeVerified,
           fallbackRequired: false,
-          message: `${postState.shortName} 账号登录成功！`,
-          host: await buildHostState(spec),
+          handshakeVerified: refreshed.handshakeVerified,
+          restartRequired: true,
+          handshakeError: refreshed.handshakeError,
+          message: `${refreshed.shortName} 账号登录成功！`,
+          host: refreshed,
         };
       }
 
       if (postState.loginSession?.authUrl) {
         return {
           ok: true,
+          verified: false,
+          boundInRouter: false,
+          providerId: null,
+          cliLoggedIn: false,
+          apiVerified: Boolean(postState.apiVerified),
+          mcpHandshakeVerified: postState.handshakeVerified,
           fallbackRequired: false,
+          handshakeVerified: postState.handshakeVerified,
+          restartRequired: true,
+          handshakeError: postState.handshakeError,
           message: '已生成官方登录链接，请点击下方按钮在浏览器完成账号授权。',
           host: postState,
         };
@@ -2673,7 +3412,16 @@ export function createHostSetupService(
 
       return {
         ok: false,
+        verified: false,
+        boundInRouter: false,
+        providerId: null,
+        cliLoggedIn: false,
+        apiVerified: Boolean(postState.apiVerified),
+        mcpHandshakeVerified: postState.handshakeVerified,
         fallbackRequired: true,
+        handshakeVerified: postState.handshakeVerified,
+        restartRequired: true,
+        handshakeError: postState.handshakeError,
         message:
           '当前环境无法直接拉起交互式登录窗口，可使用密钥直接连接或在终端执行下方登录命令。',
         host: postState,

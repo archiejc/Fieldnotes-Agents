@@ -3,6 +3,7 @@ import { Check, Loader2, Plus, UploadCloud, X } from 'lucide-react';
 import type { ProjectSource, SourceModality } from '../domain/data';
 import type {
   ModelOnboardingStatus,
+  ParserServiceStatus,
   TaskModelSlot,
 } from '../domain/apiTypes';
 import { case04TemplateId } from '../domain/case04Ids';
@@ -29,6 +30,8 @@ export interface AddSourceModalProps {
   initialTab?: AddSourceTabId;
   /** Optional initial uploading state for deterministic SSR testing */
   defaultUploading?: boolean;
+  parserStatus?: ParserServiceStatus | null;
+  modelStatus?: ModelOnboardingStatus | null;
   onClose: () => void;
   onUploadFile?: (file: File, customTitle?: string) => Promise<void>;
   onAddPreset: (presetId: string) => void | Promise<void>;
@@ -38,6 +41,187 @@ export interface AddSourceModalProps {
     content: string,
   ) => (string | null) | Promise<string | null>;
   onRequireModelSetup?: (info: ModelSetupRedirectInfo) => void;
+}
+
+function isLoopbackEndpointUrl(endpoint: string | null | undefined): boolean {
+  if (!endpoint) return false;
+  try {
+    const parsed = new URL(endpoint);
+    const host = parsed.hostname.toLowerCase();
+    return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
+export interface UploadParsingBadgeInfo {
+  mode: string;
+  isGuaranteedOffline: boolean;
+  mayUseRemoteModel: boolean;
+  tone: 'offline_safe' | 'remote_or_vision' | 'neutral';
+  text: string;
+}
+
+export function resolveUploadParsingBadgeInfo(
+  parserStatus: ParserServiceStatus | null | undefined,
+  modelStatus: ModelOnboardingStatus | null | undefined,
+  isEn: boolean,
+): UploadParsingBadgeInfo {
+  const effectiveParser = parserStatus ?? modelStatus?.parserService ?? null;
+  const planned = effectiveParser?.plannedRoute;
+
+  if (planned) {
+    const cleanLabel = planned.label?.trim() || effectiveParser?.mode || 'Local Parser';
+    const cleanReason = planned.reason?.trim() || null;
+    if (planned.isGuaranteedOffline === true) {
+      return {
+        mode: planned.mode,
+        isGuaranteedOffline: true,
+        mayUseRemoteModel: Boolean(planned.mayUseRemoteModel),
+        tone: 'offline_safe',
+        text: isEn
+          ? `Local offline parsing · ${cleanLabel}${cleanReason ? ` (${cleanReason})` : ''}`
+          : `本地离线解析 · ${cleanLabel}${cleanReason ? `（${cleanReason}）` : ''}`,
+      };
+    }
+
+    if (planned.mayUseRemoteModel) {
+      return {
+        mode: planned.mode,
+        isGuaranteedOffline: false,
+        mayUseRemoteModel: true,
+        tone: 'remote_or_vision',
+        text: isEn
+          ? `Upload route: ${cleanLabel} · May use configured remote/vision model${cleanReason ? ` (${cleanReason})` : ''}`
+          : `上传解析路线：${cleanLabel} · 可能调用已配置的多模态/远程模型${cleanReason ? `（${cleanReason}）` : ''}`,
+      };
+    }
+
+    return {
+      mode: planned.mode,
+      isGuaranteedOffline: false,
+      mayUseRemoteModel: false,
+      tone: 'neutral',
+      text: isEn
+        ? `Upload route: ${cleanLabel}${cleanReason ? ` (${cleanReason})` : ''}`
+        : `上传解析路线：${cleanLabel}${cleanReason ? `（${cleanReason}）` : ''}`,
+    };
+  }
+
+  const multimodalSlot = modelStatus?.slots?.multimodal_ingest;
+  const hasCloudOrExternalMultimodal = Boolean(
+    multimodalSlot?.configured &&
+      (multimodalSlot.providerKind === 'gemini_api' ||
+        multimodalSlot.providerKind === 'vertex_adc' ||
+        multimodalSlot.providerKind === 'openai_compatible'),
+  );
+
+  if (effectiveParser) {
+    if (effectiveParser.mode === 'pp_structure_v3_remote') {
+      return {
+        mode: effectiveParser.mode,
+        isGuaranteedOffline: false,
+        mayUseRemoteModel: true,
+        tone: 'remote_or_vision',
+        text: isEn
+          ? 'Upload route: PP-StructureV3 Remote · Uses remote parser service'
+          : '上传解析路线：PP-StructureV3 远程服务 · 将调用远端版面解析',
+      };
+    }
+    if (effectiveParser.mode === 'host_cli_vision') {
+      return {
+        mode: effectiveParser.mode,
+        isGuaranteedOffline: false,
+        mayUseRemoteModel: true,
+        tone: 'remote_or_vision',
+        text: isEn
+          ? 'Upload route: Host CLI Vision · Uses configured host vision assistant'
+          : '上传解析路线：宿主机 CLI 视觉 · 将调用已配置的视觉助手',
+      };
+    }
+    if (effectiveParser.mode === 'local_vlm_openai') {
+      const localOnly =
+        isLoopbackEndpointUrl(effectiveParser.endpoint) && !hasCloudOrExternalMultimodal;
+      return {
+        mode: effectiveParser.mode,
+        isGuaranteedOffline: localOnly,
+        mayUseRemoteModel: !localOnly,
+        tone: localOnly ? 'offline_safe' : 'remote_or_vision',
+        text: localOnly
+          ? isEn
+            ? 'Local offline parsing · Local VLM'
+            : '本地离线解析 · 本机视觉模型'
+          : isEn
+            ? 'Upload route: Vision Model · May call remote or configured vision endpoint'
+            : '上传解析路线：视觉模型 · 可能调用远程或已配置的视觉接口',
+      };
+    }
+
+    const parserLabel =
+      effectiveParser.mode === 'pp_structure_v3_gpu'
+        ? 'PP-StructureV3 GPU'
+        : effectiveParser.mode === 'pp_structure_v3_docker'
+          ? 'PP-StructureV3 Docker'
+          : isEn
+            ? 'Built-in Local Parser'
+            : '内置本地解析';
+
+    if (hasCloudOrExternalMultimodal) {
+      return {
+        mode: effectiveParser.mode,
+        isGuaranteedOffline: false,
+        mayUseRemoteModel: true,
+        tone: 'remote_or_vision',
+        text: isEn
+          ? `Upload route: ${parserLabel} + configured ${multimodalSlot?.providerLabel || 'vision'} model`
+          : `上传解析路线：${parserLabel} + 已配置的${multimodalSlot?.providerLabel || '视觉'}模型协同`,
+      };
+    }
+
+    return {
+      mode: effectiveParser.mode,
+      isGuaranteedOffline: true,
+      mayUseRemoteModel: false,
+      tone: 'offline_safe',
+      text: isEn
+        ? `Local offline parsing · ${parserLabel}`
+        : `本地离线解析 · ${parserLabel}`,
+    };
+  }
+
+  if (hasCloudOrExternalMultimodal && multimodalSlot) {
+    return {
+      mode: 'hybrid_configured',
+      isGuaranteedOffline: false,
+      mayUseRemoteModel: true,
+      tone: 'remote_or_vision',
+      text: isEn
+        ? `Upload route: ${multimodalSlot.providerLabel || 'Configured vision model'} with local layout fallback`
+        : `上传解析路线：${multimodalSlot.providerLabel || '已配置视觉模型'}（含本地版面保底）`,
+    };
+  }
+
+  if (modelStatus) {
+    return {
+      mode: 'builtin_local',
+      isGuaranteedOffline: true,
+      mayUseRemoteModel: false,
+      tone: 'offline_safe',
+      text: isEn
+        ? 'Local offline parsing · PP-StructureV3 Docker or built-in local layout parser'
+        : '本地离线解析 · PP-StructureV3 Docker 或内置本地版面解析',
+    };
+  }
+
+  return {
+    mode: 'auto',
+    isGuaranteedOffline: false,
+    mayUseRemoteModel: false,
+    tone: 'neutral',
+    text: isEn
+      ? 'Local layout parser (PP-StructureV3 Docker or built-in fallback) · Uses configured vision model if enabled'
+      : '本地版面解析（PP-StructureV3 Docker 或内置保底解析）· 若已配置视觉模型将按需协同',
+  };
 }
 
 export function inferModalityFromFile(
@@ -96,6 +280,8 @@ export function AddSourceModal({
   isCase04Seed,
   initialTab,
   defaultUploading = false,
+  parserStatus = null,
+  modelStatus = null,
   onClose,
   onUploadFile,
   onAddPreset,
@@ -106,6 +292,11 @@ export function AddSourceModal({
   const isEn = locale === 'en';
   const showPresets = isCase04Seed !== false;
   const stagedPresets = getStagedPresetSourcesForLocale(locale);
+  const uploadBadge = resolveUploadParsingBadgeInfo(
+    parserStatus,
+    modelStatus,
+    isEn,
+  );
   const [tab, setTab] = useState<AddSourceTabId>(initialTab ?? 'upload');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [uploadTitle, setUploadTitle] = useState('');
@@ -474,17 +665,21 @@ export function AddSourceModal({
 
             <div
               data-testid="local-parser-zero-key-badge"
+              data-planned-mode={uploadBadge.mode}
+              data-guaranteed-offline={uploadBadge.isGuaranteedOffline ? 'true' : 'false'}
               className="rounded-[6px] border border-[var(--border)] bg-[var(--rail-bg)] px-3 py-2 flex items-center gap-2 text-[11.5px] text-[var(--ink-secondary)]"
             >
               <span
                 aria-hidden="true"
-                className="w-1.5 h-1.5 rounded-full bg-[var(--success)] shrink-0"
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  uploadBadge.tone === 'offline_safe'
+                    ? 'bg-[var(--success)]'
+                    : uploadBadge.tone === 'remote_or_vision'
+                      ? 'bg-[var(--tension)]'
+                      : 'bg-[var(--ink-muted)]'
+                }`}
               />
-              <span>
-                {isEn
-                  ? 'Local parsing · Zero paid API keys required (PP-StructureV3 Docker or built-in local layout parser)'
-                  : '本地解析 · 无需付费 API Key（内置本地版面与多模态解析）'}
-              </span>
+              <span>{uploadBadge.text}</span>
             </div>
 
             <div>

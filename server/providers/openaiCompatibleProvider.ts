@@ -10,7 +10,11 @@ import type {
   ChatCompletionMessageParam,
 } from 'openai/resources/chat/completions';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
-import type { TaskModelSlot, TestProviderResponse } from '../../src/domain/apiTypes';
+import type {
+  TaskModelSlot,
+  TestProviderErrorKind,
+  TestProviderResponse,
+} from '../../src/domain/apiTypes';
 import {
   normalizeEmbeddingTo768,
   zodToStrictJsonSchema,
@@ -19,6 +23,7 @@ import {
 import { renderPdfPagesToPng } from '../parsers/pdfPageRenderer';
 import { extractJsonPayload } from './crypto';
 import {
+  normalizeOrigin,
   probeLocalDeployEndpoint,
   scrubSecretFromMessage,
 } from './localDeployConfig';
@@ -29,6 +34,7 @@ export interface OpenAICompatibleProviderConfig {
   headers?: Record<string, string>;
   timeoutMs?: number;
   maxRetries?: number;
+  fetchFn?: typeof fetch;
 }
 
 const EMBED_BATCH_LIMIT = 100;
@@ -434,9 +440,71 @@ export class OpenAICompatibleProviderAdapter {
       apiKey,
       ...(baseURL ? { baseURL } : {}),
       ...(defaultHeaders ? { defaultHeaders } : {}),
+      ...(this.config.fetchFn ? { fetch: this.config.fetchFn } : {}),
       maxRetries: this.config.maxRetries ?? 1,
       timeout: this.config.timeoutMs ?? 60_000,
     });
+  }
+
+  private classifyTestError(
+    err: unknown,
+    opts: {
+      duringInference: boolean;
+      requestedModel: string | null;
+      modelInCatalog: boolean | null;
+    },
+  ): {
+    errorKind: TestProviderErrorKind;
+    httpStatus?: number;
+    serviceReachable: boolean;
+  } {
+    const httpStatus = getErrorStatus(err);
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const errName = err instanceof Error ? err.name : '';
+    const causeCode = (err as { cause?: { code?: string }; code?: string } | null)?.cause?.code
+      ?? (err as { code?: string } | null)?.code;
+
+    if (httpStatus === 401 || httpStatus === 403) {
+      return { errorKind: 'auth_failed', httpStatus, serviceReachable: true };
+    }
+    if (
+      errName === 'AbortError' ||
+      errName === 'APIConnectionTimeoutError' ||
+      causeCode === 'ETIMEDOUT' ||
+      /timed?\s*out|timeout/i.test(rawMsg)
+    ) {
+      return { errorKind: 'timeout', httpStatus, serviceReachable: false };
+    }
+    if (
+      errName === 'APIConnectionError' ||
+      causeCode === 'ECONNREFUSED' ||
+      causeCode === 'ENOTFOUND' ||
+      causeCode === 'EHOSTUNREACH' ||
+      causeCode === 'ECONNRESET' ||
+      /ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ECONNRESET|fetch failed|network/i.test(rawMsg)
+    ) {
+      return { errorKind: 'network_unreachable', httpStatus, serviceReachable: false };
+    }
+    if (
+      /model.*not\s*found|unknown\s*model|does\s*not\s*exist|no\s*such\s*model|invalid\s*model/i.test(
+        rawMsg,
+      ) ||
+      (opts.duringInference && httpStatus === 404 && opts.requestedModel !== null) ||
+      (opts.duringInference && opts.modelInCatalog === false && (httpStatus === 400 || httpStatus === 404))
+    ) {
+      return { errorKind: 'model_not_found', httpStatus, serviceReachable: true };
+    }
+    if (httpStatus === 404) {
+      return { errorKind: 'endpoint_not_found', httpStatus, serviceReachable: true };
+    }
+    if (httpStatus !== undefined && httpStatus >= 500) {
+      return { errorKind: 'server_error', httpStatus, serviceReachable: true };
+    }
+    return {
+      errorKind: opts.duringInference ? 'inference_failed' : 'unknown',
+      httpStatus,
+      serviceReachable: opts.duringInference || httpStatus !== undefined,
+    };
   }
 
   async generateStructured<T>(modelId: string, input: StructuredGenerateInput<T>): Promise<T> {
@@ -645,86 +713,237 @@ export class OpenAICompatibleProviderAdapter {
   async testConnection(opts?: {
     modelId?: string | null;
     slot?: TaskModelSlot;
+    exactModelRequired?: boolean;
   }): Promise<TestProviderResponse> {
     const started = Date.now();
+    const checkedAt = new Date().toISOString();
+    const requestedModel = opts?.modelId?.trim() || null;
+    const isEmbeddingProbe =
+      opts?.slot === 'embedding' ||
+      Boolean(requestedModel && requestedModel.toLowerCase().includes('embed'));
+    const capability: TestProviderResponse['capability'] = isEmbeddingProbe
+      ? 'embedding'
+      : 'chat';
+
+    if (this.config.baseUrl?.trim() && !normalizeOrigin(this.config.baseUrl)) {
+      const msg = 'Invalid Base URL (expected http:// or https://).';
+      return {
+        ok: false,
+        latencyMs: Math.max(1, Date.now() - started),
+        message: msg,
+        error: msg,
+        errorKind: 'invalid_url',
+        serviceReachable: false,
+        modelInCatalog: null,
+        inferenceVerified: false,
+        embeddingVerified: false,
+        capability,
+        checkedAt,
+        requestedModel,
+        effectiveModel: null,
+        catalogModels: [],
+        detectedModels: [],
+      };
+    }
+
+    let serviceReachable = false;
+    let modelsListed = false;
+    const catalogModels: string[] = [];
+    let modelInCatalog: boolean | null = null;
+
     try {
       const client = this.createClient();
-      const detectedModels: string[] = [];
-      let modelsListed = false;
       let listStatus: number | undefined;
+      let listError: unknown = null;
 
       try {
         const listPage = await client.models.list();
         for (const item of listPage.data ?? []) {
-          if (item.id) {
-            detectedModels.push(item.id);
+          if (item.id && !catalogModels.includes(item.id)) {
+            catalogModels.push(item.id);
           }
         }
         modelsListed = true;
+        serviceReachable = true;
       } catch (listErr) {
-        const status = getErrorStatus(listErr);
-        listStatus = status;
-        if (status === 401 || status === 403) {
+        listStatus = getErrorStatus(listErr);
+        listError = listErr;
+        if (listStatus === 401 || listStatus === 403) {
+          throw listErr;
+        }
+        const classifiedListErr = this.classifyTestError(listErr, {
+          duringInference: false,
+          requestedModel,
+          modelInCatalog: null,
+        });
+        if (
+          classifiedListErr.errorKind === 'network_unreachable' ||
+          classifiedListErr.errorKind === 'timeout'
+        ) {
           throw listErr;
         }
       }
 
-      const explicitModel = opts?.modelId?.trim();
-      if (!modelsListed && (listStatus === 404 || listStatus === 405 || listStatus === 501) && this.config.baseUrl?.trim()) {
+      if (
+        !modelsListed &&
+        (listStatus === 404 || listStatus === 405 || listStatus === 501) &&
+        this.config.baseUrl?.trim()
+      ) {
         const healthProbe = await probeLocalDeployEndpoint({
           baseUrl: this.config.baseUrl.trim(),
           apiKey: this.config.apiKey,
-          configuredModels: explicitModel ? [explicitModel] : [],
+          configuredModels: [],
+          timeoutMs: this.config.timeoutMs,
+          fetchFn: this.config.fetchFn,
         });
-        if (healthProbe.ok) {
+        if (healthProbe.errorKind === 'auth_failed') {
+          const safeMsg = scrubSecretFromMessage(healthProbe.statusText, this.config.apiKey);
           return {
-            ok: true,
-            latencyMs: healthProbe.latencyMs,
-            message: healthProbe.statusText,
-            ...(healthProbe.detectedModels.length > 0
-              ? { detectedModels: healthProbe.detectedModels.slice(0, 20) }
-              : {}),
+            ok: false,
+            latencyMs: Math.max(1, Date.now() - started),
+            message: safeMsg,
+            error: safeMsg,
+            errorKind: 'auth_failed',
+            httpStatus: healthProbe.httpStatus,
+            serviceReachable: true,
+            modelInCatalog: null,
+            inferenceVerified: false,
+            embeddingVerified: false,
+            capability,
+            checkedAt,
+            requestedModel,
+            effectiveModel: null,
+            catalogModels: [],
+            detectedModels: [],
           };
         }
+        if (
+          healthProbe.errorKind === 'network_unreachable' ||
+          healthProbe.errorKind === 'timeout'
+        ) {
+          const safeMsg = scrubSecretFromMessage(healthProbe.statusText, this.config.apiKey);
+          return {
+            ok: false,
+            latencyMs: Math.max(1, Date.now() - started),
+            message: safeMsg,
+            error: safeMsg,
+            errorKind: healthProbe.errorKind,
+            serviceReachable: false,
+            modelInCatalog: null,
+            inferenceVerified: false,
+            embeddingVerified: false,
+            capability,
+            checkedAt,
+            requestedModel,
+            effectiveModel: null,
+            catalogModels: [],
+            detectedModels: [],
+          };
+        }
+        if (healthProbe.ok) {
+          serviceReachable = true;
+          for (const m of healthProbe.detectedModels) {
+            if (m && !catalogModels.includes(m)) {
+              catalogModels.push(m);
+            }
+          }
+        }
+      } else if (!modelsListed && listStatus !== undefined) {
+        serviceReachable = true;
+      } else if (!modelsListed && listError && !this.config.baseUrl?.trim()) {
+        throw listError;
       }
 
-      if (explicitModel || !modelsListed) {
-        const probeModel =
-          explicitModel ||
-          detectedModels[0] ||
-          (opts?.slot === 'embedding' ? 'text-embedding-3-small' : 'gpt-4o-mini');
-        const isEmbeddingProbe =
-          opts?.slot === 'embedding' || probeModel.toLowerCase().includes('embed');
+      const cleanCatalog = catalogModels.slice(0, 20);
+      const effectiveTarget =
+        (requestedModel && requestedModel !== 'default' ? requestedModel : null) ||
+        cleanCatalog[0] ||
+        (isEmbeddingProbe ? 'text-embedding-3-small' : 'gpt-4o-mini');
 
-        if (isEmbeddingProbe) {
-          await this.embedTexts(probeModel, ['connectivity check']);
-        } else {
-          await client.chat.completions.create({
-            model: probeModel,
-            messages: [{ role: 'user', content: 'Reply with OK' }],
-            max_tokens: 8,
-          });
+      modelInCatalog =
+        modelsListed && cleanCatalog.length > 0
+          ? cleanCatalog.includes(effectiveTarget)
+          : null;
+
+      let effectiveModel = effectiveTarget;
+      let inferenceVerified = false;
+      let embeddingVerified = false;
+
+      if (isEmbeddingProbe) {
+        const vectors = await this.embedTexts(effectiveTarget, ['connectivity check']);
+        if (vectors.length !== 1 || !vectors[0] || vectors[0].length === 0) {
+          throw new Error('Embedding probe returned empty vector output.');
         }
-        if (!detectedModels.includes(probeModel)) {
-          detectedModels.unshift(probeModel);
+        embeddingVerified = true;
+      } else {
+        const completion = await client.chat.completions.create({
+          model: effectiveTarget,
+          messages: [{ role: 'user', content: 'Reply with OK' }],
+          max_tokens: 8,
+        });
+        if (!Array.isArray(completion.choices) || completion.choices.length === 0) {
+          throw new Error('Chat completion probe returned empty choices.');
         }
+        if (typeof completion.model === 'string' && completion.model.trim()) {
+          effectiveModel = completion.model.trim();
+        }
+        inferenceVerified = true;
       }
+
+      serviceReachable = true;
+      const downgradeReason =
+        requestedModel &&
+        requestedModel !== 'default' &&
+        effectiveModel !== requestedModel
+          ? `Requested model "${requestedModel}" resolved to "${effectiveModel}".`
+          : null;
 
       const latencyMs = Math.max(1, Date.now() - started);
       return {
         ok: true,
         latencyMs,
-        message: `Connected to OpenAI-compatible endpoint (${latencyMs}ms).`,
-        ...(detectedModels.length > 0 ? { detectedModels: detectedModels.slice(0, 20) } : {}),
+        message: `Connected and verified ${capability} on ${effectiveModel} (${latencyMs}ms).`,
+        serviceReachable,
+        modelInCatalog,
+        inferenceVerified,
+        embeddingVerified,
+        capability,
+        checkedAt,
+        requestedModel,
+        effectiveModel,
+        downgradeReason,
+        error: null,
+        catalogModels: cleanCatalog,
+        ...(cleanCatalog.length > 0 ? { detectedModels: cleanCatalog } : {}),
       };
     } catch (err) {
       const latencyMs = Math.max(1, Date.now() - started);
       const rawMessage = err instanceof Error ? err.message : String(err);
       const safeMessage = scrubSecretFromMessage(rawMessage, this.config.apiKey);
+      const classified = this.classifyTestError(err, {
+        duringInference: serviceReachable,
+        requestedModel,
+        modelInCatalog,
+      });
+      const cleanCatalog = catalogModels.slice(0, 20);
       return {
         ok: false,
         latencyMs,
         message: `OpenAI-compatible connection failed: ${safeMessage}`,
+        error: safeMessage,
+        errorKind: classified.errorKind,
+        ...(classified.httpStatus !== undefined ? { httpStatus: classified.httpStatus } : {}),
+        serviceReachable: serviceReachable || classified.serviceReachable,
+        modelInCatalog,
+        inferenceVerified: false,
+        embeddingVerified: false,
+        capability,
+        checkedAt,
+        requestedModel,
+        effectiveModel: null,
+        downgradeReason: null,
+        catalogModels: cleanCatalog,
+        ...(cleanCatalog.length > 0 ? { detectedModels: cleanCatalog } : {}),
       };
     }
   }

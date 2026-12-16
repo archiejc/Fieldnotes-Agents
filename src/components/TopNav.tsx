@@ -30,13 +30,14 @@ import {
   getStagesForLocale,
   useLocale,
 } from '../domain/i18n';
-import { resolveAiEngineReadiness } from '../domain/aiReadiness';
+import { resolveActiveConversationEngine } from '../domain/aiReadiness';
 import { TopBarControls } from './TopBarControls';
 
 export interface TopNavProps {
   stage: StageId;
   onSelectStage: (stage: StageId) => void;
   onOpenAddSource: () => void;
+  offline?: boolean;
   modelConfigured?: boolean;
   modelStatus?: ModelOnboardingStatus | null;
   onOpenModelSetup?: () => void;
@@ -70,18 +71,33 @@ export function getTopNavSettingsInfo(
   modelStatus: ModelOnboardingStatus | null | undefined,
   modelConfigured: boolean,
   isEn: boolean,
+  offline = false,
 ): { engineLabel: string; isReady: boolean; title: string } {
-  return resolveAiEngineReadiness(
+  if (offline) {
+    return {
+      engineLabel: isEn ? 'Offline' : '离线模式',
+      isReady: false,
+      title: isEn ? 'AI Settings · Offline' : 'AI 设置 · 离线模式',
+    };
+  }
+  const locale = isEn ? 'en' : 'zh';
+  const resolved = resolveActiveConversationEngine(
     modelStatus,
     modelConfigured,
-    isEn ? 'en' : 'zh',
+    locale,
   );
+  return {
+    engineLabel: resolved.serviceLabel,
+    isReady: resolved.isReady,
+    title: resolved.title,
+  };
 }
 
 export function TopNav({
   stage,
   onSelectStage,
   onOpenAddSource,
+  offline = false,
   modelConfigured = true,
   modelStatus,
   onOpenModelSetup,
@@ -658,8 +674,9 @@ export function TopNav({
             <TopBarControls
               locale={locale}
               onToggleLocale={toggleLocale}
-              modelConfigured={Boolean(modelConfigured)}
-              modelStatus={modelStatus}
+              offline={offline}
+              modelConfigured={offline ? false : Boolean(modelConfigured)}
+              modelStatus={offline ? null : modelStatus}
               onOpenModelSetup={openSettings}
               langTestId="language-toggle-btn"
               settingsTestId="topnav-settings-btn"

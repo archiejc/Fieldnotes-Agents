@@ -8546,7 +8546,7 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
           'GET /api/health must spawn 0 codex subprocesses when slots are bound to openai_compatible',
         );
 
-        // (iv) When codex_cli IS bound to fast_extract & deep_reasoning, /api/health accurately reflects logged_in vs logged_out
+        // (iv) When codex_cli IS bound to fast_extract & deep_reasoning, /api/health MUST still spawn 0 codex subprocesses (B06) and reflects cached readiness (refreshable via /api/models/status?refresh=1)
         const codexProvRes = await fetch(
           `${healthProbeSrv.origin}/api/models/providers`,
           {
@@ -8572,13 +8572,20 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
           await fetch(`${healthProbeSrv.origin}/api/health`)
         ).json()) as HealthResponse;
         assert.equal(hCodexIn.modelConfigured, true);
-        assert.ok(readCodexSpawnCount() >= 1);
+        assert.equal(
+          readCodexSpawnCount(),
+          0,
+          'GET /api/health must spawn 0 codex subprocesses even when codex_cli is bound (B06)',
+        );
 
         fs.writeFileSync(codexStateFile, 'logged_out', { mode: 0o600 });
+        await fetch(`${healthProbeSrv.origin}/api/models/status?refresh=1`);
+        fs.writeFileSync(codexCountLog, '', { mode: 0o600 });
         const hCodexOut = (await (
           await fetch(`${healthProbeSrv.origin}/api/health`)
         ).json()) as HealthResponse;
         assert.equal(hCodexOut.modelConfigured, false);
+        assert.equal(readCodexSpawnCount(), 0);
       } finally {
         await healthProbeSrv.close();
       }

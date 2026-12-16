@@ -81,7 +81,10 @@ function resolveEffectivePgDataDir(
     : path.resolve(rawPgDataDir);
 }
 
-async function probeExplicitFieldnotesUrl(rawUrl: string): Promise<{
+export async function probeExplicitFieldnotesUrl(
+  rawUrl: string,
+  opts?: { timeoutMs?: number; fetchFn?: typeof fetch },
+): Promise<{
   ok: boolean;
   isLoopback: boolean;
   origin: string;
@@ -105,10 +108,34 @@ async function probeExplicitFieldnotesUrl(rawUrl: string): Promise<{
     );
   }
 
+  const timeoutMs = opts?.timeoutMs ?? 1_000;
   const isLoopback = isStrictLoopbackHost(parsed.hostname);
-  const directProbe = await probeFieldnotesInstance(parsed.origin, {
-    timeoutMs: 1_200,
-  });
+  let altLoopback: string | null = null;
+  if (isLoopback) {
+    const port = parsed.port
+      ? Number(parsed.port)
+      : parsed.protocol === 'https:'
+        ? 443
+        : 3000;
+    const candidate = `http://127.0.0.1:${port}`;
+    if (candidate !== parsed.origin) {
+      altLoopback = candidate;
+    }
+  }
+
+  const [directProbe, altProbe] = await Promise.all([
+    probeFieldnotesInstance(parsed.origin, {
+      timeoutMs,
+      fetchFn: opts?.fetchFn,
+    }),
+    altLoopback
+      ? probeFieldnotesInstance(altLoopback, {
+          timeoutMs,
+          fetchFn: opts?.fetchFn,
+        })
+      : Promise.resolve(null),
+  ]);
+
   if (directProbe.ok) {
     return {
       ok: true,
@@ -118,26 +145,13 @@ async function probeExplicitFieldnotesUrl(rawUrl: string): Promise<{
     };
   }
 
-  if (isLoopback) {
-    const port = parsed.port
-      ? Number(parsed.port)
-      : parsed.protocol === 'https:'
-        ? 443
-        : 3000;
-    const altLoopback = `http://127.0.0.1:${port}`;
-    if (altLoopback !== parsed.origin) {
-      const altProbe = await probeFieldnotesInstance(altLoopback, {
-        timeoutMs: 1_200,
-      });
-      if (altProbe.ok) {
-        return {
-          ok: true,
-          isLoopback: true,
-          origin: altProbe.origin,
-          mcpUrl: `${altProbe.origin}/api/mcp`,
-        };
-      }
-    }
+  if (altProbe?.ok) {
+    return {
+      ok: true,
+      isLoopback: true,
+      origin: altProbe.origin,
+      mcpUrl: `${altProbe.origin}/api/mcp`,
+    };
   }
 
   return {
@@ -185,6 +199,7 @@ export async function startFieldnotesMcpStdio(
       !isPgliteVirtualUri(pgDataDir) && !(envSource.DATABASE_URL ?? '').trim();
 
     let activeMcpUrl = `${fallbackBaseUrl}/api/mcp`;
+    let verifiedExternalMcpUrl: string | null = null;
     let embeddedClose: (() => Promise<void>) | null = null;
     let cleaningUp = false;
     let fatalStartupError: FatalMcpStartupError | null = null;
@@ -200,7 +215,9 @@ export async function startFieldnotesMcpStdio(
     const ensureBackendReady = async (): Promise<string> => {
       // 1. If explicit FIELDNOTES_URL was provided, probe and verify FieldNotes identity.
       if (explicitBaseUrl) {
-        const explicitProbe = await probeExplicitFieldnotesUrl(explicitBaseUrl);
+        const explicitProbe = await probeExplicitFieldnotesUrl(explicitBaseUrl, {
+          timeoutMs: 1_000,
+        });
         if (explicitProbe.ok) {
           activeMcpUrl = explicitProbe.mcpUrl;
           return activeMcpUrl;
@@ -216,21 +233,25 @@ export async function startFieldnotesMcpStdio(
         }
         // Loopback FIELDNOTES_URL unreachable (e.g. Desktop moved to dynamic port):
         // ALWAYS re-discover same-baseDataDir instance BEFORE attempting to start a second DB!
-        const discovered = await discoverActiveInstance(baseDataDir);
+        const discovered = await discoverActiveInstance(baseDataDir, {
+          timeoutMs: 1_000,
+        });
         if (discovered) {
           activeMcpUrl = discovered.mcpUrl;
           return activeMcpUrl;
         }
       } else {
         // 2. Discover running FieldNotes desktop/CLI instance sharing the same data dir.
-        const discovered = await discoverActiveInstance(baseDataDir);
+        const discovered = await discoverActiveInstance(baseDataDir, {
+          timeoutMs: 1_000,
+        });
         if (discovered) {
           activeMcpUrl = discovered.mcpUrl;
           return activeMcpUrl;
         }
         const defaultProbe = await probeFieldnotesInstance(fallbackBaseUrl, {
           expectedDataDirHash,
-          timeoutMs: 1_200,
+          timeoutMs: 1_000,
         });
         if (defaultProbe.ok) {
           activeMcpUrl = `${defaultProbe.origin}/api/mcp`;
@@ -242,7 +263,9 @@ export async function startFieldnotesMcpStdio(
         const preLock = inspectPgdataLock(pgDataDir);
         if (preLock.locked) {
           // Give a concurrent peer that holds pgdata lock a brief chance if instance.json just appeared
-          const retryDiscovered = await discoverActiveInstance(baseDataDir);
+          const retryDiscovered = await discoverActiveInstance(baseDataDir, {
+            timeoutMs: 1_000,
+          });
           if (retryDiscovered) {
             activeMcpUrl = retryDiscovered.mcpUrl;
             return activeMcpUrl;
@@ -429,15 +452,37 @@ export async function startFieldnotesMcpStdio(
       };
 
       try {
-        const endpoint = embeddedClose
+        let endpoint = embeddedClose
           ? activeMcpUrl
-          : await ensureBackendReady();
-        const res = await fetch(endpoint, {
-          method: 'POST',
-          redirect: 'error',
-          headers,
-          body: JSON.stringify(req),
-        });
+          : (verifiedExternalMcpUrl ?? (await ensureBackendReady()));
+        if (!embeddedClose) {
+          verifiedExternalMcpUrl = endpoint;
+        }
+        let res: Response;
+        try {
+          res = await fetch(endpoint, {
+            method: 'POST',
+            redirect: 'error',
+            headers,
+            body: JSON.stringify(req),
+          });
+        } catch (fetchErr) {
+          if (!embeddedClose && verifiedExternalMcpUrl) {
+            verifiedExternalMcpUrl = null;
+            endpoint = await ensureBackendReady();
+            if (!embeddedClose) {
+              verifiedExternalMcpUrl = endpoint;
+            }
+            res = await fetch(endpoint, {
+              method: 'POST',
+              redirect: 'error',
+              headers,
+              body: JSON.stringify(req),
+            });
+          } else {
+            throw fetchErr;
+          }
+        }
 
         if (isNotification) return;
 

@@ -1,18 +1,24 @@
 import { Router } from 'express';
-import type {
-  ParserServiceStatus,
-  ProviderKind,
-  TaskModelSlot,
-  TestProviderResponse,
-  UpdateBindingsRequest,
-  UpsertProviderRequest,
+import {
+  ALL_TASK_MODEL_SLOTS,
+  type ModelResetMode,
+  type ParserServiceStatus,
+  type ProviderAuthMode,
+  type ProviderKind,
+  type SlotBindingMode,
+  type TaskModelSlot,
+  type TestProviderResponse,
+  type UpdateBindingsRequest,
+  type UpsertProviderRequest,
 } from '../../src/domain/apiTypes';
 import {
   formatSafePrimitive,
   scrubSafeErrorMessage,
 } from '../orchestrator/sidekickOrchestrator';
+import { computePlannedParserRoute } from '../parsers/ppStructureV3Parser';
 import {
   InvalidSlotBindingError,
+  isVirtualProviderId,
   type ManageableModelRouter,
   type TestProviderConnectionInput,
 } from '../providers/modelRouter';
@@ -29,6 +35,23 @@ const VALID_PROVIDER_KINDS: ReadonlySet<ProviderKind> = new Set([
   'claude_cli',
   'dsh_cli',
   'local_deterministic',
+]);
+
+const VALID_AUTH_MODES: ReadonlySet<ProviderAuthMode> = new Set([
+  'saved',
+  'anonymous',
+  'replace',
+]);
+
+const VALID_BINDING_MODES: ReadonlySet<SlotBindingMode> = new Set([
+  'auto',
+  'explicit',
+  'disabled',
+]);
+
+const VALID_RESET_MODES: ReadonlySet<ModelResetMode> = new Set([
+  'routing_only',
+  'full_local_reset',
 ]);
 
 const CONTROL_OR_DEL_ASCII_RE = /[\x00-\x08\x0A-\x1F\x7F]/;
@@ -82,6 +105,18 @@ function validateOptionalTimeoutSec(raw: unknown): number | undefined {
     );
   }
   return Math.round(num);
+}
+
+function validateOptionalAuthMode(raw: unknown): ProviderAuthMode | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'string' || !VALID_AUTH_MODES.has(raw as ProviderAuthMode)) {
+    throw new HttpRequestError(
+      400,
+      'INVALID_AUTH_MODE',
+      `Invalid authMode "${formatSafePrimitive(raw)}". Expected "saved", "anonymous", or "replace".`,
+    );
+  }
+  return raw as ProviderAuthMode;
 }
 
 function parseAndValidateExtraHeaders(
@@ -155,16 +190,62 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
   const router = Router();
   const { modelRouter, getParserStatus } = deps;
 
-  const handleGetModelAndProviderStatus = asyncHandler(async (_req, res) => {
-    const [status, parserService] = await Promise.all([
-      modelRouter.getOnboardingStatus(),
-      getParserStatus
-        ? getParserStatus().catch(() => undefined)
-        : Promise.resolve(undefined),
-    ]);
-    const enriched = parserService
-      ? { ...status, parserService }
-      : status;
+  const handleGetModelAndProviderStatus = asyncHandler(async (req, res) => {
+    const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const status = await modelRouter.getOnboardingStatus({ refresh });
+
+    let parserService = status.parserService;
+    let parserProbeError = status.probeDiagnostics?.parserProbeError ?? null;
+
+    if (getParserStatus && (refresh || !parserService)) {
+      try {
+        const freshParser = await getParserStatus();
+        parserService = freshParser;
+        parserProbeError = freshParser.probeError ?? null;
+      } catch (err) {
+        parserProbeError = scrubSecretFromMessage(
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    }
+
+    if (
+      parserService &&
+      (parserService.channels !== undefined || parserService.plannedRoute !== undefined)
+    ) {
+      const mmSlot = status.slots.multimodal_ingest;
+      const mmProvider =
+        mmSlot.providerId && !isVirtualProviderId(mmSlot.providerId)
+          ? status.providers.find((p) => p.id === mmSlot.providerId)
+          : undefined;
+      const mmEndpoint = mmProvider?.baseUrl?.trim() || null;
+      const mmIsLocal = mmEndpoint
+        ? /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(mmEndpoint)
+        : false;
+      parserService = {
+        ...parserService,
+        plannedRoute: computePlannedParserRoute(parserService, {
+          configured: mmSlot.configured,
+          providerLabel: mmSlot.providerLabel,
+          isRemote: mmSlot.configured ? !mmIsLocal : false,
+        }),
+      };
+    }
+
+    const enriched = {
+      ...status,
+      ...(parserService ? { parserService } : {}),
+      ...(status.probeDiagnostics || parserProbeError
+        ? {
+            probeDiagnostics: {
+              checkedAt: status.probeDiagnostics?.checkedAt ?? new Date().toISOString(),
+              stale: status.probeDiagnostics?.stale ?? false,
+              ...(status.probeDiagnostics ?? {}),
+              parserProbeError,
+            },
+          }
+        : {}),
+    };
     res.status(200).json(enriched);
   });
 
@@ -173,12 +254,13 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
 
   router.get(
     '/models/cli-status',
-    asyncHandler(async (_req, res) => {
-      const status = await modelRouter.getOnboardingStatus();
+    asyncHandler(async (req, res) => {
+      const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      const status = await modelRouter.getOnboardingStatus({ refresh });
       const harnesses =
         status.cliHarnesses ??
         (typeof modelRouter.getCliHarnessesStatus === 'function'
-          ? await modelRouter.getCliHarnessesStatus()
+          ? await modelRouter.getCliHarnessesStatus({ refresh })
           : []);
       const activeHarnessId = status.activeCliHarnessId ?? null;
       res.status(200).json({
@@ -227,13 +309,26 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
         );
       }
 
-      if (typeof req.body.label !== 'string') {
+      const clearApiKeyOnly = req.body.clearApiKeyOnly === true;
+      if (req.body.clearApiKeyOnly !== undefined && typeof req.body.clearApiKeyOnly !== 'boolean') {
+        throw new HttpRequestError(400, 'BAD_REQUEST', 'Field "clearApiKeyOnly" must be a boolean.');
+      }
+      if (req.body.saveAsDraft !== undefined && typeof req.body.saveAsDraft !== 'boolean') {
+        throw new HttpRequestError(400, 'BAD_REQUEST', 'Field "saveAsDraft" must be a boolean.');
+      }
+      if (req.body.createNew !== undefined && typeof req.body.createNew !== 'boolean') {
+        throw new HttpRequestError(400, 'BAD_REQUEST', 'Field "createNew" must be a boolean.');
+      }
+
+      if (!clearApiKeyOnly && typeof req.body.label !== 'string') {
         throw new HttpRequestError(
           400,
           'INVALID_PROVIDER_LABEL',
           'Provider "label" must be a non-empty string.',
         );
       }
+
+      const validatedAuthMode = validateOptionalAuthMode(req.body.authMode);
 
       if (req.body.bindSlots !== undefined && req.body.bindSlots !== null) {
         if (!isPlainObject(req.body.bindSlots)) {
@@ -255,6 +350,35 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
               `Field "bindSlots.${formatSafePrimitive(slotKey)}" must be a string or null.`,
             );
           }
+        }
+      }
+
+      let validatedSlotModes: Partial<Record<TaskModelSlot, SlotBindingMode>> | undefined;
+      if (req.body.slotModes !== undefined && req.body.slotModes !== null) {
+        if (!isPlainObject(req.body.slotModes)) {
+          throw new HttpRequestError(
+            400,
+            'INVALID_SLOT_BINDING',
+            'Field "slotModes" must be an object mapping task slots to binding modes.',
+          );
+        }
+        validatedSlotModes = {};
+        for (const [slotKey, modeVal] of Object.entries(req.body.slotModes)) {
+          if (!ALL_TASK_MODEL_SLOTS.includes(slotKey as TaskModelSlot)) {
+            throw new HttpRequestError(
+              400,
+              'INVALID_SLOT_BINDING',
+              `Unknown slot "${formatSafePrimitive(slotKey)}" in "slotModes".`,
+            );
+          }
+          if (typeof modeVal !== 'string' || !VALID_BINDING_MODES.has(modeVal as SlotBindingMode)) {
+            throw new HttpRequestError(
+              400,
+              'INVALID_SLOT_BINDING',
+              `Invalid slotModes.${formatSafePrimitive(slotKey)}: expected "auto", "explicit", or "disabled".`,
+            );
+          }
+          validatedSlotModes[slotKey as TaskModelSlot] = modeVal as SlotBindingMode;
         }
       }
 
@@ -285,7 +409,7 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
         const payload: UpsertProviderRequest = {
           id: typeof req.body.id === 'string' ? req.body.id : undefined,
           kind: rawKind as ProviderKind,
-          label: req.body.label,
+          label: typeof req.body.label === 'string' ? req.body.label : '',
           baseUrl:
             req.body.baseUrl === null
               ? null
@@ -293,6 +417,10 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
                 ? req.body.baseUrl
                 : undefined,
           apiKey: validatedApiKey,
+          ...(validatedAuthMode ? { authMode: validatedAuthMode } : {}),
+          ...(clearApiKeyOnly ? { clearApiKeyOnly: true } : {}),
+          ...(req.body.saveAsDraft === true ? { saveAsDraft: true } : {}),
+          ...(req.body.createNew === true ? { createNew: true } : {}),
           defaultModel:
             req.body.defaultModel === null
               ? null
@@ -330,10 +458,73 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
           bindSlots: isPlainObject(req.body.bindSlots)
             ? (req.body.bindSlots as Partial<Record<TaskModelSlot, string>>)
             : undefined,
+          ...(validatedSlotModes ? { slotModes: validatedSlotModes } : {}),
         };
 
         const updatedStatus = await modelRouter.upsertProviderProfile(payload);
         res.status(200).json(updatedStatus);
+      } catch (err: unknown) {
+        if (err instanceof InvalidSlotBindingError) {
+          throw new HttpRequestError(err.statusCode, err.code, err.message);
+        }
+        throw err;
+      }
+    }),
+  );
+
+  router.delete(
+    '/models/providers/:providerId/credential',
+    asyncHandler(async (req, res) => {
+      const providerId = String(req.params.providerId ?? '').trim();
+      if (!providerId) {
+        throw new HttpRequestError(400, 'BAD_REQUEST', 'Provider ID is required.');
+      }
+      try {
+        const updatedStatus = await modelRouter.clearProviderCredential(providerId);
+        res.status(200).json(updatedStatus);
+      } catch (err: unknown) {
+        if (err instanceof InvalidSlotBindingError) {
+          throw new HttpRequestError(err.statusCode, err.code, err.message);
+        }
+        throw err;
+      }
+    }),
+  );
+
+  router.delete(
+    '/models/providers/:providerId',
+    asyncHandler(async (req, res) => {
+      const providerId = String(req.params.providerId ?? '').trim();
+      if (!providerId) {
+        throw new HttpRequestError(400, 'BAD_REQUEST', 'Provider ID is required.');
+      }
+      try {
+        const deleted = await modelRouter.deleteProviderProfileWithImpact(providerId);
+        res.status(200).json(deleted);
+      } catch (err: unknown) {
+        if (err instanceof InvalidSlotBindingError) {
+          throw new HttpRequestError(err.statusCode, err.code, err.message);
+        }
+        throw err;
+      }
+    }),
+  );
+
+  router.post(
+    '/models/reset',
+    asyncHandler(async (req, res) => {
+      if (!isPlainObject(req.body) || typeof req.body.mode !== 'string' || !VALID_RESET_MODES.has(req.body.mode as ModelResetMode)) {
+        throw new HttpRequestError(
+          400,
+          'BAD_REQUEST',
+          'Field "mode" must be "routing_only" or "full_local_reset".',
+        );
+      }
+      try {
+        const result = await modelRouter.resetModels({
+          mode: req.body.mode as ModelResetMode,
+        });
+        res.status(200).json(result);
       } catch (err: unknown) {
         if (err instanceof InvalidSlotBindingError) {
           throw new HttpRequestError(err.statusCode, err.code, err.message);
@@ -385,6 +576,17 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
             'Each binding entry "modelId" must be a string or null.',
           );
         }
+        if (
+          item.mode !== undefined &&
+          item.mode !== null &&
+          (typeof item.mode !== 'string' || !VALID_BINDING_MODES.has(item.mode as SlotBindingMode))
+        ) {
+          throw new HttpRequestError(
+            400,
+            'INVALID_SLOT_BINDING',
+            'Each binding entry "mode" must be "auto", "explicit", or "disabled".',
+          );
+        }
         normalizedBindings.push({
           slot: item.slot as TaskModelSlot,
           providerId:
@@ -395,6 +597,9 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
             item.modelId === null || item.modelId === undefined
               ? null
               : item.modelId,
+          ...(typeof item.mode === 'string'
+            ? { mode: item.mode as SlotBindingMode }
+            : {}),
         });
       }
 
@@ -432,6 +637,18 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
           400,
           'INVALID_PROVIDER_KIND',
           `Invalid provider kind "${formatSafePrimitive(req.body.kind)}".`,
+        );
+      }
+
+      const validatedTestAuthMode = validateOptionalAuthMode(req.body.authMode);
+      if (
+        req.body.exactModelRequired !== undefined &&
+        typeof req.body.exactModelRequired !== 'boolean'
+      ) {
+        throw new HttpRequestError(
+          400,
+          'BAD_REQUEST',
+          'Field "exactModelRequired" must be a boolean.',
         );
       }
 
@@ -473,6 +690,10 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
                 ? req.body.baseUrl
                 : undefined,
           apiKey: validatedTestApiKey,
+          ...(validatedTestAuthMode ? { authMode: validatedTestAuthMode } : {}),
+          ...(typeof req.body.exactModelRequired === 'boolean'
+            ? { exactModelRequired: req.body.exactModelRequired }
+            : {}),
           modelId:
             req.body.modelId === null
               ? null
@@ -522,6 +743,7 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
           ok: false,
           latencyMs: Math.max(1, Date.now() - startMs),
           errorKind: 'unknown',
+          error: scrubSafeErrorMessage(rawErrMsg, 'Provider connectivity test failed.'),
           message: scrubSafeErrorMessage(
             rawErrMsg,
             'Provider connectivity test failed.',

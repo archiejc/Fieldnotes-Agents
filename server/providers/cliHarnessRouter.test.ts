@@ -111,10 +111,11 @@ describe('Workstream A: Host CLI Harness Auto-Detection, Zero-API-Key Routing, L
       path.join('.codex', 'auth.json'),
       path.join('.dsh', '.credentials.yaml'),
       '.claude.json',
+      path.join('.pi', 'agent', 'auth.json'),
     ]) {
       const full = path.join(fakeHomeDir, rel);
       await fs.mkdir(path.dirname(full), { recursive: true, mode: 0o700 });
-      await fs.writeFile(full, 'FORBIDDEN_RAW_OAUTH_SECRET', { mode: 0o000 });
+      await fs.writeFile(full, '{"token":"FORBIDDEN_RAW_OAUTH_SECRET"}', { mode: 0o000 });
     }
 
     // 1. Mock `agy` (Antigravity ACP)
@@ -1792,6 +1793,23 @@ process.stdin.on('end', () => {
       if (url === 'http://127.0.0.1:8000/v1/models') {
         return new Response(
           JSON.stringify({ data: [{ id: 'kapitsa-persisted-model' }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === 'http://127.0.0.1:8000/v1/chat/completions') {
+        return new Response(
+          JSON.stringify({
+            id: 'chatcmpl-restart-test',
+            object: 'chat.completion',
+            model: 'kapitsa-persisted-model',
+            choices: [
+              {
+                index: 0,
+                message: { role: 'assistant', content: 'OK' },
+                finish_reason: 'stop',
+              },
+            ],
+          }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }

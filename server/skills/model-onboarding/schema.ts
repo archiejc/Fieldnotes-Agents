@@ -97,6 +97,12 @@ export const ProviderKindSchema = z.enum([
   'local_deterministic',
 ]);
 
+export const ProviderAuthModeSchema = z.enum(['saved', 'anonymous', 'replace']);
+
+export const SlotBindingModeSchema = z.enum(['auto', 'explicit', 'disabled']);
+
+export const ModelResetModeSchema = z.enum(['routing_only', 'full_local_reset']);
+
 export const ModelOnboardingActionSchema = z.enum([
   'status',
   'upsert_provider',
@@ -116,6 +122,7 @@ export const ProviderExtraConfigInputSchema = z.object({
   location: z.string().nullish(),
   credentialsJson: z.string().nullish(),
   headers: z.array(ProviderHeaderEntrySchema).nullish(),
+  timeoutSec: z.number().nullish(),
 });
 
 export const BindSlotsInputSchema = z.object({
@@ -131,7 +138,12 @@ export const UpsertProviderOnboardingInputSchema = z.object({
   label: z.string(),
   baseUrl: z.string().nullish(),
   apiKey: z.string().nullish(),
+  authMode: ProviderAuthModeSchema.nullish(),
+  clearApiKeyOnly: z.boolean().nullish(),
+  saveAsDraft: z.boolean().nullish(),
+  createNew: z.boolean().nullish(),
   defaultModel: z.string().nullish(),
+  timeoutSec: z.number().nullish(),
   project: z.string().nullish(),
   location: z.string().nullish(),
   credentialsJson: z.string().nullish(),
@@ -142,8 +154,9 @@ export const UpsertProviderOnboardingInputSchema = z.object({
 
 export const SlotBindingUpdateEntrySchema = z.object({
   slot: TaskModelSlotSchema,
-  providerId: z.string().nullable(),
-  modelId: z.string().nullable(),
+  providerId: z.string().nullable().optional(),
+  modelId: z.string().nullable().optional(),
+  mode: SlotBindingModeSchema.optional(),
 });
 
 export const TestProviderOnboardingInputSchema = z.object({
@@ -151,8 +164,11 @@ export const TestProviderOnboardingInputSchema = z.object({
   kind: ProviderKindSchema,
   baseUrl: z.string().nullish(),
   apiKey: z.string().nullish(),
+  authMode: ProviderAuthModeSchema.nullish(),
+  exactModelRequired: z.boolean().nullish(),
   modelId: z.string().nullish(),
   slot: TaskModelSlotSchema.nullish(),
+  timeoutSec: z.number().nullish(),
   project: z.string().nullish(),
   location: z.string().nullish(),
   credentialsJson: z.string().nullish(),
@@ -192,6 +208,9 @@ export const ProviderProfileDTOSchema = z.object({
   eligibleSlots: z.array(TaskModelSlotSchema),
   lastTestedAt: z.string().nullable(),
   lastTestOk: z.boolean().nullable(),
+  credentialOrigin: z.string().nullable().optional(),
+  lastTestError: z.string().nullable().optional(),
+  verifiedModels: z.array(z.string()).optional(),
 });
 
 export const TaskModelBindingDTOSchema = z.object({
@@ -201,6 +220,8 @@ export const TaskModelBindingDTOSchema = z.object({
   providerLabel: z.string().nullable(),
   modelId: z.string().nullable(),
   configured: z.boolean(),
+  bindingMode: SlotBindingModeSchema.optional(),
+  isVirtualFallback: z.boolean().optional(),
 });
 
 export const CodexCliStatusSchema = z.object({
@@ -242,6 +263,11 @@ export const LocalDeployStatusSchema = z.object({
   probeKind: z.enum(['openai_models', 'health_endpoint', 'cli_only', 'none']),
   configSource: z.enum(['override', 'pi_config', 'kapitsa_default', 'none']),
   statusText: z.string(),
+  checkedAt: z.string().nullable().optional(),
+  stale: z.boolean().optional(),
+  probeState: z.enum(['online', 'timeout', 'offline', 'unchecked']).optional(),
+  latencyMs: z.number().nullable().optional(),
+  error: z.string().nullable().optional(),
 });
 
 export const CliHarnessStatusSchema = z.object({
@@ -261,6 +287,11 @@ export const CliHarnessStatusSchema = z.object({
   baseUrl: z.string().nullable().optional(),
   availableModels: z.array(z.string()).optional(),
   hasApiKey: z.boolean().optional(),
+  requestedModel: z.string().nullable().optional(),
+  effectiveModel: z.string().nullable().optional(),
+  downgradeReason: z.string().nullable().optional(),
+  probeError: z.string().nullable().optional(),
+  checkedAt: z.string().nullable().optional(),
 });
 
 export const ParserAcceleratorModeSchema = z.enum([
@@ -272,6 +303,32 @@ export const ParserAcceleratorModeSchema = z.enum([
   'pp_structure_cpu',
   'builtin',
 ]);
+
+export const ConcreteParserAcceleratorSchema = z.enum([
+  'pp_structure_gpu',
+  'pp_structure_remote',
+  'local_vlm',
+  'host_cli_vision',
+  'pp_structure_cpu',
+  'builtin',
+]);
+
+export const ParserServiceModeSchema = z.enum([
+  'pp_structure_v3_docker',
+  'pp_structure_v3_gpu',
+  'pp_structure_v3_remote',
+  'local_vlm_openai',
+  'host_cli_vision',
+  'builtin_local',
+]);
+
+export const ParserPlannedRouteSchema = z.object({
+  mode: ParserServiceModeSchema,
+  isGuaranteedOffline: z.boolean(),
+  label: z.string(),
+  mayUseRemoteModel: z.boolean(),
+  reason: z.string().nullable().optional(),
+});
 
 export const ParserServiceChannelsSchema = z.object({
   ppStructure: z
@@ -322,14 +379,7 @@ export const ParserServiceChannelsSchema = z.object({
 });
 
 export const ParserServiceStatusSchema = z.object({
-  mode: z.enum([
-    'pp_structure_v3_docker',
-    'pp_structure_v3_gpu',
-    'pp_structure_v3_remote',
-    'local_vlm_openai',
-    'host_cli_vision',
-    'builtin_local',
-  ]),
+  mode: ParserServiceModeSchema,
   endpoint: z.string().nullable(),
   healthy: z.boolean(),
   reachable: z.boolean(),
@@ -343,16 +393,7 @@ export const ParserServiceStatusSchema = z.object({
   }),
   statusText: z.string(),
   requestedAccelerator: ParserAcceleratorModeSchema.optional(),
-  activeAccelerator: z
-    .enum([
-      'pp_structure_gpu',
-      'pp_structure_remote',
-      'local_vlm',
-      'host_cli_vision',
-      'pp_structure_cpu',
-      'builtin',
-    ])
-    .optional(),
+  activeAccelerator: ConcreteParserAcceleratorSchema.optional(),
   device: z.enum(['gpu', 'cpu', 'vlm', 'cli_vision', 'builtin']).optional(),
   gpuAvailable: z.boolean().optional(),
   gpuName: z.string().nullable().optional(),
@@ -360,6 +401,9 @@ export const ParserServiceStatusSchema = z.object({
   maxConcurrency: z.number().int().optional(),
   authRequired: z.boolean().optional(),
   channels: ParserServiceChannelsSchema.optional(),
+  availableAccelerators: z.array(ConcreteParserAcceleratorSchema).optional(),
+  plannedRoute: ParserPlannedRouteSchema.optional(),
+  probeError: z.string().nullable().optional(),
 });
 
 export const LocalEmbeddingFallbackSchema = z.object({
@@ -374,6 +418,46 @@ export const GoogleComplianceNoticeSchema = z.object({
   summary: z.string(),
   prohibitedChannelWarning: z.string(),
   recommendedChannels: z.array(z.string()),
+});
+
+export const ActiveConversationEngineDTOSchema = z.object({
+  configured: z.boolean(),
+  sourceSlot: z.enum(['deep_reasoning', 'fast_extract']).nullable(),
+  providerId: z.string().nullable(),
+  providerKind: ProviderKindSchema.nullable(),
+  serviceLabel: z.string(),
+  modelId: z.string().nullable(),
+  lastVerifiedAt: z.string().nullable(),
+  lastTestOk: z.boolean().nullable(),
+  requestedModel: z.string().nullable().optional(),
+  effectiveModel: z.string().nullable().optional(),
+  downgradeReason: z.string().nullable().optional(),
+});
+
+export const EmbeddingStatusDTOSchema = z.object({
+  mode: z.enum(['external', 'builtin_keyword_hash']),
+  providerId: z.string().nullable(),
+  providerLabel: z.string(),
+  modelId: z.string(),
+  spaceId: z.string(),
+  dimensions: z.number().int(),
+  fallbackReason: z.string().nullable().optional(),
+});
+
+export const ModelProbeDiagnosticsDTOSchema = z.object({
+  checkedAt: z.string(),
+  stale: z.boolean(),
+  localDeployError: z.string().nullable().optional(),
+  cliProbeErrors: z
+    .object({
+      codex: z.string().optional(),
+      agy: z.string().optional(),
+      pi: z.string().optional(),
+      claude: z.string().optional(),
+      dsh: z.string().optional(),
+    })
+    .optional(),
+  parserProbeError: z.string().nullable().optional(),
 });
 
 export const ModelOnboardingStatusSchema = z.object({
@@ -399,6 +483,9 @@ export const ModelOnboardingStatusSchema = z.object({
     vertexAdc: z.boolean(),
   }),
   complianceNotice: GoogleComplianceNoticeSchema,
+  activeConversationEngine: ActiveConversationEngineDTOSchema.optional(),
+  embeddingStatus: EmbeddingStatusDTOSchema.optional(),
+  probeDiagnostics: ModelProbeDiagnosticsDTOSchema.optional(),
 });
 
 export const TestProviderErrorKindSchema = z.enum([
@@ -408,6 +495,11 @@ export const TestProviderErrorKindSchema = z.enum([
   'invalid_url',
   'endpoint_not_found',
   'server_error',
+  'invalid_credentials_json',
+  'model_not_found',
+  'cli_not_logged_in',
+  'inference_failed',
+  'origin_mismatch',
   'unknown',
 ]);
 
@@ -416,6 +508,17 @@ export const TestProviderResponseSchema = z.object({
   latencyMs: z.number(),
   message: z.string(),
   detectedModels: z.array(z.string()).optional(),
+  catalogModels: z.array(z.string()).optional(),
+  serviceReachable: z.boolean().optional(),
+  modelInCatalog: z.boolean().nullable().optional(),
+  inferenceVerified: z.boolean().optional(),
+  embeddingVerified: z.boolean().optional(),
+  capability: z.enum(['chat', 'embedding', 'multimodal', 'cli_text']).optional(),
+  checkedAt: z.string().optional(),
+  requestedModel: z.string().nullable().optional(),
+  effectiveModel: z.string().nullable().optional(),
+  downgradeReason: z.string().nullable().optional(),
+  error: z.string().nullable().optional(),
   errorKind: TestProviderErrorKindSchema.optional(),
   httpStatus: z.number().int().optional(),
   timeoutSec: z.number().optional(),
@@ -512,8 +615,10 @@ export const AnchorStructuredPayloadSchema = z.object({
   accelerator: z.string().optional(),
   elapsedMs: z.number().optional(),
   fallbackUsed: z.boolean().optional(),
+  fallbackOccurred: z.boolean().optional(),
   fallbackReason: z.string().nullable().optional(),
   attemptedChain: z.array(z.string()).optional(),
+  actualParserSource: z.string().optional(),
 });
 
 export const DataSliceSchema = z.object({

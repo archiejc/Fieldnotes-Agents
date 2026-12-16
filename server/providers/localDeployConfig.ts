@@ -107,6 +107,20 @@ export function inferLocalServiceName(
   return cleanUrl ? 'Local OpenAI-Compatible' : null;
 }
 
+export function normalizeOrigin(rawUrl: string | null | undefined): string | null {
+  const trimmed = (rawUrl ?? '').trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return parsed.origin.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
 export function normalizeLocalBaseUrl(raw: string | null | undefined): string | null {
   const trimmed = (raw ?? '').trim();
   if (!trimmed) return null;
@@ -383,15 +397,26 @@ export async function probeLocalDeployEndpoint(
 
   const fetchWithTimeout = async (url: string): Promise<Response> => {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        const err = new Error(`Local endpoint probe timed out after ${timeoutMs}ms.`);
+        err.name = 'AbortError';
+        reject(err);
+      }, timeoutMs);
+    });
     try {
-      return await fetchImpl(url, {
-        method: 'GET',
-        headers: buildHeaders(),
-        signal: controller.signal,
-      });
+      return await Promise.race([
+        fetchImpl(url, {
+          method: 'GET',
+          headers: buildHeaders(),
+          signal: controller.signal,
+        }),
+        timeoutPromise,
+      ]);
     } finally {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
     }
   };
 
@@ -639,6 +664,10 @@ export interface ResolvedLocalDeployProbe {
   probeKind: 'openai_models' | 'health_endpoint' | 'none';
   configSource: 'override' | 'pi_config' | 'kapitsa_default' | 'none';
   statusText: string;
+  checkedAt: string;
+  probeState: 'online' | 'timeout' | 'offline';
+  latencyMs: number;
+  error: string | null;
 }
 
 /**
@@ -663,10 +692,7 @@ export async function resolveAndProbeLocalDeploy(
   if (customUrl) {
     const isSameAsAuto = customUrl === autoConfig.baseUrl;
     const isSameAsDefault = customUrl === defaultPrimary;
-    const configuredModels = mergeUniqueModels(
-      opts?.overrideModel ? [opts.overrideModel] : [],
-      isSameAsAuto ? autoConfig.configuredModels : [],
-    );
+    const configuredModels = isSameAsAuto ? autoConfig.configuredModels : [];
     const probe = await probeLocalDeployEndpoint({
       baseUrl: customUrl,
       apiKey: opts?.apiKey,
@@ -696,14 +722,20 @@ export async function resolveAndProbeLocalDeploy(
       probeKind: probe.probeKind,
       configSource: isSameAsAuto ? 'pi_config' : 'override',
       statusText: probe.statusText,
+      checkedAt: new Date().toISOString(),
+      probeState: probe.ok
+        ? 'online'
+        : probe.errorKind === 'timeout'
+          ? 'timeout'
+          : 'offline',
+      latencyMs: probe.latencyMs,
+      error: probe.ok ? null : probe.statusText,
     };
   }
 
   // No user override: probe default primary (`http://127.0.0.1:8000/v1`) first
-  const primaryConfiguredModels = mergeUniqueModels(
-    opts?.overrideModel ? [opts.overrideModel] : [],
-    autoConfig.baseUrl === defaultPrimary ? autoConfig.configuredModels : [],
-  );
+  const primaryConfiguredModels =
+    autoConfig.baseUrl === defaultPrimary ? autoConfig.configuredModels : [];
   const primaryProbe = await probeLocalDeployEndpoint({
     baseUrl: defaultPrimary,
     apiKey: opts?.apiKey,
@@ -736,15 +768,17 @@ export async function resolveAndProbeLocalDeploy(
       configSource:
         autoConfig.baseUrl === defaultPrimary ? 'pi_config' : 'kapitsa_default',
       statusText: primaryProbe.statusText,
+      checkedAt: new Date().toISOString(),
+      probeState: 'online',
+      latencyMs: primaryProbe.latencyMs,
+      error: null,
     };
   }
 
   // Secondary check: host `~/.pi/agent/models.json` Base URL (e.g. Kapitsa 18012/v1)
+  let autoProbeError: LocalDeployProbeResult | null = null;
   if (autoConfig.baseUrl && autoConfig.baseUrl !== defaultPrimary) {
-    const autoConfiguredModels = mergeUniqueModels(
-      opts?.overrideModel ? [opts.overrideModel] : [],
-      autoConfig.configuredModels,
-    );
+    const autoConfiguredModels = autoConfig.configuredModels;
     const autoProbe = await probeLocalDeployEndpoint({
       baseUrl: autoConfig.baseUrl,
       apiKey: opts?.apiKey,
@@ -776,8 +810,13 @@ export async function resolveAndProbeLocalDeploy(
         probeKind: autoProbe.probeKind,
         configSource: 'pi_config',
         statusText: autoProbe.statusText,
+        checkedAt: new Date().toISOString(),
+        probeState: 'online',
+        latencyMs: autoProbe.latencyMs,
+        error: null,
       };
     }
+    autoProbeError = autoProbe;
   }
 
   // Tertiary check: remaining Kapitsa fallback candidates (e.g. 18012/v1 if not already checked)
@@ -795,7 +834,7 @@ export async function resolveAndProbeLocalDeploy(
     const probe = await probeLocalDeployEndpoint({
       baseUrl: normalized,
       apiKey: opts?.apiKey,
-      configuredModels: opts?.overrideModel ? [opts.overrideModel] : [],
+      configuredModels: [],
       timeoutMs: fallbackTimeoutMs,
       fetchFn: opts?.fetchFn,
     });
@@ -822,11 +861,23 @@ export async function resolveAndProbeLocalDeploy(
         probeKind: probe.probeKind,
         configSource: 'kapitsa_default',
         statusText: probe.statusText,
+        checkedAt: new Date().toISOString(),
+        probeState: 'online',
+        latencyMs: probe.latencyMs,
+        error: null,
       };
     }
   }
 
   // Default offline state: prefill `http://127.0.0.1:8000/v1`, while exposing auto-detected config
+  // Surface non-trivial probe failures (timeout, auth failure, 5xx, or configured ~/.pi/agent URL failure)
+  const failingProbe = autoProbeError ?? primaryProbe;
+  const isNonTrivialFailure =
+    failingProbe.errorKind === 'timeout' ||
+    failingProbe.errorKind === 'auth_failed' ||
+    failingProbe.errorKind === 'server_error' ||
+    failingProbe.errorKind === 'invalid_url' ||
+    Boolean(autoProbeError);
   return {
     serviceName: 'Kapitsa',
     baseUrl: defaultPrimary,
@@ -835,15 +886,18 @@ export async function resolveAndProbeLocalDeploy(
     defaultModel:
       opts?.overrideModel?.trim() || autoConfig.defaultModel || null,
     autoDetectedModel: autoConfig.defaultModel,
-    availableModels: mergeUniqueModels(
-      opts?.overrideModel?.trim() ? [opts.overrideModel.trim()] : [],
-      autoConfig.configuredModels,
-    ),
-    reachable: false,
+    availableModels: [...autoConfig.configuredModels],
+    reachable: failingProbe.reachable,
     healthy: false,
     probeKind: 'none',
     configSource: 'kapitsa_default',
-    statusText: `Kapitsa local service not detected at ${defaultPrimary}.`,
+    statusText: isNonTrivialFailure
+      ? failingProbe.statusText
+      : `Kapitsa local service not detected at ${defaultPrimary}.`,
+    checkedAt: new Date().toISOString(),
+    probeState: failingProbe.errorKind === 'timeout' ? 'timeout' : 'offline',
+    latencyMs: failingProbe.latencyMs,
+    error: isNonTrivialFailure ? failingProbe.statusText : null,
   };
 }
 

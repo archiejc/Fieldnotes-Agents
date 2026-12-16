@@ -87,13 +87,22 @@ const CASE04_THEME_TAKEAWAY_EN: Record<Exclude<SliceFocusThemeId, 'all'>, string
 };
 
 function getParserProvenanceLabel(sl: DataSlice, isEn: boolean): string | null {
-  const raw =
+  const actual =
+    typeof sl.structuredPayload?.actualParserSource === 'string' &&
+    sl.structuredPayload.actualParserSource.trim().length > 0
+      ? sl.structuredPayload.actualParserSource.trim()
+      : '';
+  const mode =
     typeof sl.structuredPayload?.parserMode === 'string' &&
     sl.structuredPayload.parserMode.trim().length > 0
       ? sl.structuredPayload.parserMode.trim()
-      : typeof sl.structuredPayload?.parserProvenance === 'string'
-        ? sl.structuredPayload.parserProvenance.trim()
-        : '';
+      : '';
+  const prov =
+    typeof sl.structuredPayload?.parserProvenance === 'string' &&
+    sl.structuredPayload.parserProvenance.trim().length > 0
+      ? sl.structuredPayload.parserProvenance.trim()
+      : '';
+  const raw = actual || mode || prov;
   if (!raw) return null;
   if (raw === 'pp_structure_v3_docker') return 'PP-StructureV3 Docker';
   if (raw === 'pp_structure_v3_gpu') {
@@ -108,13 +117,34 @@ function getParserProvenanceLabel(sl: DataSlice, isEn: boolean): string | null {
   if (raw === 'host_cli_vision') {
     return isEn ? 'Host CLI Vision' : '宿主机 CLI 视觉';
   }
-  if (raw === 'builtin_local') {
+  if (raw === 'builtin_local' || raw === 'builtin') {
     return isEn ? 'Local Parser' : '本地解析器';
   }
   if (raw === 'hybrid_vlm') {
     return isEn ? 'Hybrid VLM' : '混合视觉解析';
   }
+  if (raw === 'gemini_multimodal') {
+    return isEn ? 'Gemini Multimodal' : 'Gemini 多模态';
+  }
+  if (raw === 'openai_vlm' || raw === 'openai_compatible_vlm') {
+    return isEn ? 'Vision Model' : '视觉模型';
+  }
   return raw;
+}
+
+function getParserFallbackInfo(sl: DataSlice): {
+  occurred: boolean;
+  reason: string | null;
+} {
+  const occurred = Boolean(
+    sl.structuredPayload?.fallbackOccurred || sl.structuredPayload?.fallbackUsed,
+  );
+  const reason =
+    typeof sl.structuredPayload?.fallbackReason === 'string' &&
+    sl.structuredPayload.fallbackReason.trim().length > 0
+      ? sl.structuredPayload.fallbackReason.trim()
+      : null;
+  return { occurred, reason };
 }
 
 function getSliceTypeTag(
@@ -930,6 +960,7 @@ export function SourcesStage({
         ? sl.structuredPayload.figureCaption
         : null;
     const parserProvenanceLabel = getParserProvenanceLabel(sl, isEn);
+    const parserFallback = getParserFallbackInfo(sl);
 
     // Strictly only mount PdfAnchorPreview when backed by an actual uploaded PDF blob/key
     const isPdfBlobBacked = Boolean(
@@ -1366,6 +1397,22 @@ export function SourcesStage({
                     {parserProvenanceLabel}
                   </span>
                 )}
+                {parserFallback.occurred && (
+                  <span
+                    data-testid={`slice-parser-fallback-${sl.id}`}
+                    className="inline-flex items-center px-2 py-0.5 rounded-[4px] bg-[var(--tension-tint)] border border-[var(--border)] text-[11.5px] font-medium text-[var(--tension)]"
+                  >
+                    {isEn ? 'Fallback' : '已切换保底解析'}
+                  </span>
+                )}
+                {parserFallback.occurred && parserFallback.reason && (
+                  <span
+                    data-testid={`slice-parser-fallback-reason-${sl.id}`}
+                    className="text-[12px] text-[var(--ink-secondary)]"
+                  >
+                    {parserFallback.reason}
+                  </span>
+                )}
               </dd>
             </div>
 
@@ -1765,16 +1812,35 @@ export function SourcesStage({
       {visibleSlices.map((sl) => {
         if (drilledSlice?.id === sl.id) return null;
         const provenanceLabel = getParserProvenanceLabel(sl, isEn);
-        if (!provenanceLabel) return null;
+        const parserFallback = getParserFallbackInfo(sl);
+        if (!provenanceLabel && !parserFallback.occurred) return null;
         return (
-          <span
-            key={`provenance-pool-${sl.id}`}
-            data-testid={`slice-parser-provenance-${sl.id}`}
-            aria-hidden="true"
-            className="sr-only"
-          >
-            {provenanceLabel}
-          </span>
+          <React.Fragment key={`provenance-pool-${sl.id}`}>
+            {provenanceLabel && (
+              <span
+                data-testid={`slice-parser-provenance-${sl.id}`}
+                aria-hidden="true"
+                className="sr-only"
+              >
+                {provenanceLabel}
+              </span>
+            )}
+            {parserFallback.occurred && (
+              <span
+                data-testid={`slice-parser-fallback-${sl.id}`}
+                aria-hidden="true"
+                className="sr-only"
+              >
+                {parserFallback.reason
+                  ? isEn
+                    ? `Fallback: ${parserFallback.reason}`
+                    : `已切换保底解析：${parserFallback.reason}`
+                  : isEn
+                    ? 'Fallback'
+                    : '已切换保底解析'}
+              </span>
+            )}
+          </React.Fragment>
         );
       })}
 

@@ -13,6 +13,7 @@ import type {
   CreateProjectResponse,
   CurationPatchRequest,
   DeleteProjectResponse,
+  DeleteProviderResponse,
   HealthResponse,
   ListArtifactsResponse,
   ListProjectsResponse,
@@ -20,6 +21,8 @@ import type {
   ModelOnboardingStatus,
   ParserServiceStatus,
   ProjectExportBundle,
+  ResetModelsRequest,
+  ResetModelsResponse,
   SeedCase04Response,
   SidekickErrorPayload,
   SidekickMessageFinalPayload,
@@ -41,6 +44,7 @@ import type {
   UpsertProviderRequest,
   WorkspaceResponse,
 } from '../domain/apiTypes';
+import type { PluginInstallGuide } from '../../server/mcp/hostConfigs';
 
 export interface CliHarnessesStatusResponse {
   harnesses: CliHarnessStatus[];
@@ -1255,9 +1259,9 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
         },
         opts,
       ),
-    getModelStatus: (opts?: ApiRequestOptions) =>
+    getModelStatus: (opts?: ApiRequestOptions & { refresh?: boolean }) =>
       requestJson<ModelOnboardingStatus>(
-        '/api/models/status',
+        opts?.refresh ? '/api/models/status?refresh=1' : '/api/models/status',
         { method: 'GET' },
         opts,
       ),
@@ -1285,9 +1289,15 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
         { method: 'GET', headers: { Accept: 'application/json' } },
         opts,
       ),
-    getProvidersStatus: (opts?: ApiRequestOptions) =>
+    getProvidersStatus: (opts?: ApiRequestOptions & { refresh?: boolean }) =>
       requestJson<ModelOnboardingStatus>(
-        '/api/providers/status',
+        opts?.refresh ? '/api/providers/status?refresh=1' : '/api/providers/status',
+        { method: 'GET', headers: { Accept: 'application/json' } },
+        opts,
+      ),
+    getMcpInstallGuide: (opts?: ApiRequestOptions) =>
+      requestJson<PluginInstallGuide>(
+        '/api/mcp/install-guide',
         { method: 'GET', headers: { Accept: 'application/json' } },
         opts,
       ),
@@ -1297,6 +1307,37 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
     ) =>
       requestJson<ModelOnboardingStatus>(
         '/api/models/providers',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(req),
+        },
+        opts,
+      ),
+    clearModelProviderCredential: (
+      providerId: string,
+      opts?: ApiRequestOptions,
+    ) =>
+      requestJson<ModelOnboardingStatus>(
+        `/api/models/providers/${enc(providerId)}/credential`,
+        { method: 'DELETE' },
+        opts,
+      ),
+    deleteModelProvider: (
+      providerId: string,
+      opts?: ApiRequestOptions,
+    ) =>
+      requestJson<DeleteProviderResponse>(
+        `/api/models/providers/${enc(providerId)}`,
+        { method: 'DELETE' },
+        opts,
+      ),
+    resetModelConfig: (
+      req: ResetModelsRequest,
+      opts?: ApiRequestOptions,
+    ) =>
+      requestJson<ResetModelsResponse>(
+        '/api/models/reset',
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1368,7 +1409,11 @@ export const getAntigravityAcpStatus = defaultClient.getAntigravityAcpStatus;
 export const getCliHarnessesStatus = defaultClient.getCliHarnessesStatus;
 export const getParserServiceStatus = defaultClient.getParserServiceStatus;
 export const getProvidersStatus = defaultClient.getProvidersStatus;
+export const getMcpInstallGuide = defaultClient.getMcpInstallGuide;
 export const upsertModelProvider = defaultClient.upsertModelProvider;
+export const clearModelProviderCredential = defaultClient.clearModelProviderCredential;
+export const deleteModelProvider = defaultClient.deleteModelProvider;
+export const resetModelConfig = defaultClient.resetModelConfig;
 export const updateModelBindings = defaultClient.updateModelBindings;
 export const testModelProvider = defaultClient.testModelProvider;
 export const listArtifacts = defaultClient.listArtifacts;

@@ -520,7 +520,8 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, C
     assert.match(html, /data-testid="plugin-host-tab-cindy"/);
     assert.match(html, /data-testid="plugin-host-tab-cursor"/);
     assert.match(html, /data-testid="plugin-host-tab-deepseek_harness"/);
-    assert.match(html, /本机文档版面解析服务/);
+    assert.match(html, /data-testid="plugin-host-panel-codex"/);
+    assert.doesNotMatch(html, /本机离线版面解析/);
     assert.doesNotMatch(html, /127\.0\.0\.1:8080/);
     // Terminal fallback box must NOT be visible on initial render before any failure
     assert.equal(/data-testid="terminal-fallback-/.test(html), false);
@@ -578,12 +579,39 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, C
     await new Promise<void>((r) => httpServer.listen(0, '127.0.0.1', r));
     const origin = `http://127.0.0.1:${(httpServer.address() as AddressInfo).port}`;
 
+    const verifiedRouterProxy: typeof appInstance.modelRouter = Object.assign(
+      Object.create(Object.getPrototypeOf(appInstance.modelRouter)),
+      appInstance.modelRouter,
+      {
+        async testProviderConnection(
+          req: Parameters<typeof appInstance.modelRouter.testProviderConnection>[0],
+        ) {
+          if (
+            req.kind === 'openai_compatible' &&
+            req.apiKey === 'test-fixture-token-deepseek'
+          ) {
+            return {
+              ok: true,
+              latencyMs: 12,
+              message: 'Verified mock DeepSeek endpoint',
+            };
+          }
+          return {
+            ok: false,
+            latencyMs: 8,
+            message: '401 Unauthorized: invalid fixture token',
+            errorKind: 'auth_failed' as const,
+          };
+        },
+      },
+    );
+
     const service = createHostSetupService({
       repoRoot: REPO_ROOT,
       baseDataDir: fakeData,
       scratchDir: fakeScratch,
       homeDir: fakeHome,
-      modelRouter: appInstance.modelRouter,
+      modelRouter: verifiedRouterProxy,
       execRunner: async (bin, args) => {
         if (bin === 'npm' && args[0] === 'install') {
           return {
@@ -608,11 +636,12 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, C
       const codexSetup = await service.setupHost(
         'codex',
         origin,
-        { autoInstallCli: false },
+        { autoInstallCli: false, activateInRouter: false },
       );
       assert.equal(codexSetup.ok, true);
       assert.equal(codexSetup.fallbackRequired, false);
       assert.equal(codexSetup.host.pluginConfigured, true);
+      assert.equal(codexSetup.host.boundInRouter, false);
 
       const codexToml = await fs.readFile(
         path.join(fakeHome, '.codex', 'config.toml'),
@@ -624,28 +653,46 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, C
       const failedAutoInstall = await service.setupHost(
         'codex',
         origin,
-        { autoInstallCli: true },
+        { autoInstallCli: true, activateInRouter: false },
       );
       assert.equal(failedAutoInstall.ok, false);
       assert.equal(failedAutoInstall.fallbackRequired, true);
       assert.equal(failedAutoInstall.host.pluginConfigured, true);
 
-      // 3. In-page DeepSeek login deploys MCP + Skill and binds provider in modelRouter
+      // 3. Invalid DeepSeek key fails verification cleanly and does NOT bind router
+      const badDsLogin = await service.loginHost(
+        'deepseek_harness',
+        origin,
+        {
+          mode: 'api_key',
+          apiKey: 'test-fixture-bad-token',
+          modelId: 'deepseek-reasoner',
+        },
+      );
+      assert.equal(badDsLogin.ok, false);
+      assert.equal(badDsLogin.verified, false);
+      assert.equal(badDsLogin.apiVerified, false);
+      assert.equal(badDsLogin.boundInRouter, false);
+
+      // 4. Verified DeepSeek login deploys MCP + Skill and binds provider in modelRouter
       const dsLogin = await service.loginHost(
         'deepseek_harness',
         origin,
         {
           mode: 'api_key',
-          apiKey: 'sk-test-deepseek-token-12345',
+          apiKey: 'test-fixture-token-deepseek',
           modelId: 'deepseek-reasoner',
         },
       );
       assert.equal(dsLogin.ok, true);
+      assert.equal(dsLogin.verified, true);
+      assert.equal(dsLogin.apiVerified, true);
       assert.equal(dsLogin.fallbackRequired, false);
       assert.equal(dsLogin.host.pluginConfigured, true);
       assert.equal(dsLogin.host.loggedIn, true);
       assert.equal(dsLogin.host.ready, true);
       assert.equal(dsLogin.host.boundInRouter, true);
+      assert.equal(dsLogin.host.activeProviderId, 'prov-host-deepseek');
     } finally {
       service.closeAllSessions();
       await new Promise<void>((resolve) => {
@@ -716,6 +763,30 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, C
     const fakeHome = path.join(isolatedRoot, 'home');
     const fakeData = path.join(isolatedRoot, 'data');
     const fakeScratch = path.join(isolatedRoot, 'scratch');
+    const fakeBinDir = path.join(isolatedRoot, 'bin');
+    await fs.mkdir(fakeBinDir, { recursive: true });
+    const fakeCodexBin = path.join(fakeBinDir, 'codex');
+    const fakeClaudeBin = path.join(fakeBinDir, 'claude');
+    await fs.writeFile(
+      fakeCodexBin,
+      [
+        '#!/usr/bin/env sh',
+        'if [ "$1" = "--version" ]; then echo "codex 0.1.0"; exit 0; fi',
+        'if [ "$1" = "login" ] && [ "$2" = "status" ]; then echo "Logged in using ChatGPT"; exit 0; fi',
+        'exit 0',
+      ].join('\n') + '\n',
+      { encoding: 'utf8', mode: 0o755 },
+    );
+    await fs.writeFile(
+      fakeClaudeBin,
+      [
+        '#!/usr/bin/env sh',
+        'if [ "$1" = "--version" ]; then echo "2.1.337 (Claude Code)"; exit 0; fi',
+        'if [ "$1" = "auth" ] && [ "$2" = "status" ]; then echo \'{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","analyticsDisabled":false}\'; exit 0; fi',
+        'exit 0',
+      ].join('\n') + '\n',
+      { encoding: 'utf8', mode: 0o755 },
+    );
 
     const mcpJsonPath = path.join(REPO_ROOT, '.mcp.json');
     const prevMcpJson = await fs.readFile(mcpJsonPath, 'utf8').catch(() => null);
@@ -726,10 +797,34 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, C
       seedOnBoot: false,
       dataDir: fakeData,
       scratchDir: fakeScratch,
+      codexPath: fakeCodexBin,
+      claudePath: fakeClaudeBin,
     });
     const httpServer = http.createServer(appInstance.app);
     await new Promise<void>((r) => httpServer.listen(0, '127.0.0.1', r));
     const origin = `http://127.0.0.1:${(httpServer.address() as AddressInfo).port}`;
+
+    const verifiedRouterProxy: typeof appInstance.modelRouter = Object.assign(
+      Object.create(Object.getPrototypeOf(appInstance.modelRouter)),
+      appInstance.modelRouter,
+      {
+        async testProviderConnection(
+          req: Parameters<typeof appInstance.modelRouter.testProviderConnection>[0],
+        ) {
+          if (
+            req.kind === 'openai_compatible' &&
+            req.apiKey === 'test-fixture-token-claude'
+          ) {
+            return {
+              ok: true,
+              latencyMs: 14,
+              message: 'Verified mock Anthropic endpoint',
+            };
+          }
+          return appInstance.modelRouter.testProviderConnection(req);
+        },
+      },
+    );
 
     const service = createHostSetupService({
       repoRoot: REPO_ROOT,
@@ -739,8 +834,10 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, C
       env: {
         ...process.env,
         GEMINI_API_KEY: 'AIzaSy-test-antigravity-oneclick-key',
+        FIELDNOTES_CODEX_PATH: fakeCodexBin,
+        FIELDNOTES_CLAUDE_PATH: fakeClaudeBin,
       },
-      modelRouter: appInstance.modelRouter,
+      modelRouter: verifiedRouterProxy,
       execRunner: async (bin, args) => {
         if (bin.includes('claude') && args[0] === '--version') {
           return {
@@ -803,6 +900,7 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, C
       assert.match(agyMcpRaw, /"fieldnotes"/);
 
       // 2. Claude Code JSON `auth status` with `"analyticsDisabled": false` must report `loggedIn: true`
+      //    and `activateInRouter: false` MUST NOT overwrite the active Antigravity engine
       const claudeSetup = await service.setupHost(
         'claude_code',
         origin,
@@ -810,21 +908,26 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, C
       );
       assert.equal(claudeSetup.ok, true);
       assert.equal(claudeSetup.host.cliInstalled, true);
+      assert.equal(claudeSetup.host.cliLoggedIn, true);
       assert.equal(claudeSetup.host.loggedIn, true);
       assert.equal(claudeSetup.host.ready, true);
+      assert.equal(claudeSetup.host.boundInRouter, false);
 
-      // 3. Claude Code API key login binds normalized https://api.anthropic.com/v1
+      // 3. Claude Code API key login verifies key & binds normalized https://api.anthropic.com/v1
       const claudeKeyLogin = await service.loginHost(
         'claude_code',
         origin,
         {
           mode: 'api_key',
-          apiKey: 'sk-ant-test-token-12345',
+          apiKey: 'test-fixture-token-claude',
           modelId: 'claude-sonnet-4-20250514',
         },
       );
       assert.equal(claudeKeyLogin.ok, true);
+      assert.equal(claudeKeyLogin.verified, true);
+      assert.equal(claudeKeyLogin.apiVerified, true);
       assert.equal(claudeKeyLogin.host.boundInRouter, true);
+      assert.equal(claudeKeyLogin.host.activeProviderId, 'prov-host-claude');
 
       // 4. Switching active engine to Codex CLI via `activateInRouter: true` updates router & unbinds previous host
       const codexActivate = await service.setupHost(
@@ -834,6 +937,7 @@ describe('Host-Agent MCP + Skill Plugin Mode (Codex, Antigravity, Claude Code, C
       );
       assert.equal(codexActivate.ok, true);
       assert.equal(codexActivate.host.boundInRouter, true);
+      assert.equal(codexActivate.host.activeProviderId, 'prov-host-codex');
 
       const allStatus = await service.getHostsStatus(origin);
       const codexHost = allStatus.hosts.find((h) => h.id === 'codex')!;

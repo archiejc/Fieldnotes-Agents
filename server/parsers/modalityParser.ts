@@ -64,8 +64,10 @@ export interface ModalityParseResult {
   accelerator?: string;
   elapsedMs?: number;
   fallbackUsed?: boolean;
+  fallbackOccurred?: boolean;
   fallbackReason?: string | null;
   attemptedChain?: string[];
+  actualParserSource?: string;
 }
 
 export interface ModalityParserContext {
@@ -966,6 +968,12 @@ export class GeminiNativeModalityParser implements ModalityParserAdapter {
       providerId: generated.providerId,
       modelId: generated.modelId,
       provenance: 'hybrid_vlm',
+      parserMode: 'hybrid_vlm',
+      accelerator: 'hybrid_vlm',
+      fallbackUsed: false,
+      fallbackOccurred: false,
+      fallbackReason: null,
+      actualParserSource: 'hybrid_vlm',
     };
   }
 }
@@ -1260,6 +1268,12 @@ export class DeterministicTextParser implements ModalityParserAdapter {
       providerId: null,
       modelId: null,
       provenance: 'builtin_local',
+      parserMode: 'builtin_local',
+      accelerator: 'builtin',
+      fallbackUsed: false,
+      fallbackOccurred: false,
+      fallbackReason: null,
+      actualParserSource: 'builtin_local',
     };
   }
 }

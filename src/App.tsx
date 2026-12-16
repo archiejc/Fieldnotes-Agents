@@ -58,6 +58,7 @@ import {
   deleteProject,
   downloadProjectExport,
   getBootstrap,
+  getMcpInstallGuide,
   ingestSourcePreset,
   isModelNotConfiguredError,
   listProjects,
@@ -68,6 +69,10 @@ import {
   switchOntologyLens,
   uploadSourceFile,
 } from './api/client';
+import type {
+  PluginInstallGuide,
+  SupportedPluginHostId,
+} from '../server/mcp/hostConfigs';
 import { TopNav } from './components/TopNav';
 import { ProjectHub } from './components/ProjectHub';
 import { DeleteProjectConfirmModal } from './components/DeleteProjectConfirmModal';
@@ -91,8 +96,14 @@ import {
   type ModelSetupRedirectInfo,
 } from './components/AddSourceModal';
 import { GoogleDriveModal } from './components/GoogleDriveModal';
-import { PluginConnectModal } from './components/PluginConnectModal';
-import { SidekickModelSetupCard } from './components/SidekickModelSetupCard';
+import {
+  PluginConnectModal,
+  type UnifiedConnectMode,
+} from './components/PluginConnectModal';
+import {
+  SidekickModelSetupCard,
+  type SetupChannelTab,
+} from './components/SidekickModelSetupCard';
 import {
   getDriveAuthSnapshot,
   initDriveAuth,
@@ -313,7 +324,21 @@ export default function App() {
   const [modelStatus, setModelStatus] =
     useState<ModelOnboardingStatus | null>(null);
   const [modelSetupOpen, setModelSetupOpen] = useState<boolean>(false);
+  const [modelSetupInitialChannel, setModelSetupInitialChannel] = useState<
+    SetupChannelTab | undefined
+  >(undefined);
+  const [modelSetupFocusTarget, setModelSetupFocusTarget] = useState<
+    'google-key' | 'openai-key' | 'local-url' | null
+  >(null);
   const [pluginModalOpen, setPluginModalOpen] = useState<boolean>(false);
+  const [pluginModalInitialMode, setPluginModalInitialMode] = useState<
+    UnifiedConnectMode | undefined
+  >(undefined);
+  const [pluginModalInitialHostId, setPluginModalInitialHostId] = useState<
+    SupportedPluginHostId | undefined
+  >(undefined);
+  const [mcpInstallGuide, setMcpInstallGuide] =
+    useState<PluginInstallGuide | null>(null);
   const [driveModalOpen, setDriveModalOpen] = useState<boolean>(false);
   const [driveConnected, setDriveConnected] = useState<boolean>(
     () => !getDriveAuthSnapshot().needsAuth,
@@ -351,8 +376,23 @@ export default function App() {
   // A stray backdrop click should not discard credentials being entered.
   const modelSetupEdited = useRef(false);
   useEffect(() => {
-    if (!modelSetupOpen) modelSetupEdited.current = false;
+    modelSetupEdited.current = false;
   }, [modelSetupOpen]);
+
+  useEffect(() => {
+    if (!pluginModalOpen || offlineMode || !backendConnected) return;
+    let cancelled = false;
+    void getMcpInstallGuide()
+      .then((guide) => {
+        if (!cancelled) {
+          setMcpInstallGuide(guide);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [pluginModalOpen, offlineMode, backendConnected]);
 
   const streamAbortRef = useRef<AbortController | null>(null);
   const updateBannerTimerRef = useRef<number | null>(null);
@@ -444,9 +484,52 @@ export default function App() {
         setProjects(res.projects);
         setModelStatus(res.modelStatus);
         const shouldOpenSetup = searchParams?.get('setup') === '1';
+        const setupChannelParam = searchParams?.get('channel');
+        const setupFocusParam = searchParams?.get('focus');
+        const setupModeParam = searchParams?.get('mode');
+        const setupHostParam = searchParams?.get('host');
         if (shouldOpenSetup) {
-          setModelSetupOpen(false);
-          setPluginModalOpen(true);
+          modelSetupEdited.current = false;
+          if (
+            setupChannelParam === 'google' ||
+            setupChannelParam === 'openai_compatible' ||
+            setupChannelParam === 'codex_cli' ||
+            setupChannelParam === 'antigravity_acp' ||
+            setupChannelParam === 'local_deploy'
+          ) {
+            setModelSetupInitialChannel(setupChannelParam);
+            if (
+              setupFocusParam === 'google-key' ||
+              setupFocusParam === 'openai-key' ||
+              setupFocusParam === 'local-url'
+            ) {
+              setModelSetupFocusTarget(setupFocusParam);
+            } else {
+              setModelSetupFocusTarget(null);
+            }
+            setPluginModalOpen(false);
+            setModelSetupOpen(true);
+          } else {
+            setModelSetupOpen(false);
+            if (
+              setupModeParam === 'builtin' ||
+              setupModeParam === 'agent' ||
+              setupModeParam === 'api'
+            ) {
+              setPluginModalInitialMode(setupModeParam);
+            }
+            if (
+              setupHostParam === 'codex' ||
+              setupHostParam === 'antigravity' ||
+              setupHostParam === 'claude_code' ||
+              setupHostParam === 'cindy' ||
+              setupHostParam === 'cursor' ||
+              setupHostParam === 'deepseek_harness'
+            ) {
+              setPluginModalInitialHostId(setupHostParam);
+            }
+            setPluginModalOpen(true);
+          }
         }
 
         if (res.activeProjectId && res.workspace && res.projects.length > 0) {
@@ -572,8 +655,17 @@ export default function App() {
       if (showCover || pendingDeleteProject) return;
       if (e.key === 'Escape') {
         if (modelSetupOpen) {
+          modelSetupEdited.current = false;
           setModelSetupOpen(false);
           setSetupRequiredSlot(null);
+          setModelSetupInitialChannel(undefined);
+          setModelSetupFocusTarget(null);
+          return;
+        }
+        if (pluginModalOpen) {
+          setPluginModalOpen(false);
+          setPluginModalInitialMode(undefined);
+          setPluginModalInitialHostId(undefined);
           return;
         }
         if (effectiveView !== 'workbench') return;
@@ -826,8 +918,11 @@ export default function App() {
       MODEL_SETUP_INTENT_RE.test(prompt);
 
     if (wantsModelSetup) {
+      modelSetupEdited.current = false;
       setPluginModalOpen(false);
       setSetupRequiredSlot(null);
+      setModelSetupInitialChannel(undefined);
+      setModelSetupFocusTarget(null);
       setModelSetupOpen(true);
       return;
     }
@@ -1018,6 +1113,7 @@ export default function App() {
                 setModelStatus(payload.modelStatus);
               }
               if (payload.message.modelSetupCard && !payload.modelStatus?.configured) {
+                modelSetupEdited.current = false;
                 setModelSetupOpen(false);
                 setPluginModalOpen(true);
               }
@@ -1051,6 +1147,7 @@ export default function App() {
                 Boolean(payload.onboardingRequired) ||
                 payload.code === 'MODEL_NOT_CONFIGURED';
               if (needsSetup) {
+                modelSetupEdited.current = false;
                 setModelSetupOpen(false);
                 setPluginModalOpen(true);
               }
@@ -1075,6 +1172,7 @@ export default function App() {
           if (err.modelStatus) {
             setModelStatus(err.modelStatus);
           }
+          modelSetupEdited.current = false;
           setModelSetupOpen(false);
           setPluginModalOpen(true);
         }
@@ -1543,7 +1641,10 @@ export default function App() {
       setModelStatus(info.modelStatus);
     }
     setSetupRequiredSlot(info.requiredSlot);
+    modelSetupEdited.current = false;
     setModelSetupOpen(false);
+    setPluginModalInitialMode(undefined);
+    setPluginModalInitialHostId(undefined);
     setPluginModalOpen(true);
     setState((prev) => ({
       ...prev,
@@ -1906,8 +2007,11 @@ export default function App() {
   };
 
   const handleOpenModelSetup = () => {
+    modelSetupEdited.current = false;
     setPluginModalOpen(false);
     setSetupRequiredSlot(null);
+    setModelSetupInitialChannel(undefined);
+    setModelSetupFocusTarget(null);
     setModelSetupOpen(true);
   };
 
@@ -1920,8 +2024,13 @@ export default function App() {
 
   const handleReturnToCover = () => {
     resetCoverInSession();
+    modelSetupEdited.current = false;
     setModelSetupOpen(false);
+    setModelSetupInitialChannel(undefined);
+    setModelSetupFocusTarget(null);
     setPluginModalOpen(false);
+    setPluginModalInitialMode(undefined);
+    setPluginModalInitialHostId(undefined);
     setDriveModalOpen(false);
     setPendingDeleteProject(null);
     setSetupRequiredSlot(null);
@@ -1933,8 +2042,13 @@ export default function App() {
   };
 
   const handleReturnToHub = () => {
+    modelSetupEdited.current = false;
     setModelSetupOpen(false);
+    setModelSetupInitialChannel(undefined);
+    setModelSetupFocusTarget(null);
     setPluginModalOpen(false);
+    setPluginModalInitialMode(undefined);
+    setPluginModalInitialHostId(undefined);
     setDriveModalOpen(false);
     setPendingDeleteProject(null);
     setSetupRequiredSlot(null);
@@ -2247,10 +2361,11 @@ export default function App() {
             setGraphFocusRequest(null);
             setState((prev) => ({ ...prev, stage }));
           }}
+          offline={offlineMode}
           modelConfigured={
-            Boolean(modelStatus?.configured)
+            offlineMode ? false : Boolean(modelStatus?.configured)
           }
-          modelStatus={modelStatus}
+          modelStatus={offlineMode ? null : modelStatus}
           onOpenModelSetup={handleOpenModelSetup}
           onOpenPluginConnect={handleOpenModelSetup}
           driveConnected={driveConnected}
@@ -2461,12 +2576,18 @@ export default function App() {
           }}
           onOpenModelSetup={handleOpenModelSetup}
           onOpenPluginConnect={() => {
+            modelSetupEdited.current = false;
             setModelSetupOpen(false);
+            setModelSetupInitialChannel(undefined);
+            setModelSetupFocusTarget(null);
             setPluginModalOpen(true);
           }}
           onCloseModelSetup={() => {
+            modelSetupEdited.current = false;
             setModelSetupOpen(false);
             setSetupRequiredSlot(null);
+            setModelSetupInitialChannel(undefined);
+            setModelSetupFocusTarget(null);
           }}
           onModelStatusUpdated={(next) => {
             setModelStatus(next);
@@ -2491,6 +2612,8 @@ export default function App() {
         existingSources={displayState.sources}
         projectId={activeProjectId}
         isCase04Seed={displayState.isCase04Seed}
+        modelStatus={modelStatus}
+        parserStatus={modelStatus?.parserService ?? null}
         onClose={() =>
           setState((prev) => ({ ...prev, addSourceModalOpen: false }))
         }
@@ -2575,9 +2698,9 @@ export default function App() {
             projects={displayProjects}
             activeProjectId={activeProjectId}
             modelConfigured={
-              Boolean(modelStatus?.configured)
+              offlineMode ? false : Boolean(modelStatus?.configured)
             }
-            modelStatus={modelStatus}
+            modelStatus={offlineMode ? null : modelStatus}
             busy={projectBusy}
             onOpenProject={handleOpenProjectFromHub}
             onCreateProject={handleCreateProject}
@@ -2592,13 +2715,21 @@ export default function App() {
 
       <PluginConnectModal
         open={pluginModalOpen}
-        onClose={() => setPluginModalOpen(false)}
+        onClose={() => {
+          setPluginModalOpen(false);
+          setPluginModalInitialMode(undefined);
+          setPluginModalInitialHostId(undefined);
+        }}
         activeStage={displayState.stage}
+        initialGuide={mcpInstallGuide}
+        initialMode={pluginModalInitialMode}
+        initialActiveHostId={pluginModalInitialHostId}
         modelStatus={modelStatus}
         onModelStatusUpdated={(next) => {
           setModelStatus(next);
           if (next.configured) {
             setSetupRequiredSlot(null);
+            modelSetupEdited.current = false;
             setModelSetupOpen(false);
           }
         }}
@@ -2616,8 +2747,11 @@ export default function App() {
           }}
           onClick={(e) => {
             if (e.target === e.currentTarget && !modelSetupEdited.current) {
+              modelSetupEdited.current = false;
               setModelSetupOpen(false);
               setSetupRequiredSlot(null);
+              setModelSetupInitialChannel(undefined);
+              setModelSetupFocusTarget(null);
             }
           }}
         >
@@ -2625,23 +2759,35 @@ export default function App() {
             <SidekickModelSetupCard
               modelStatus={modelStatus}
               requiredSlot={setupRequiredSlot}
+              initialChannel={modelSetupInitialChannel}
+              focusTarget={modelSetupFocusTarget}
               onStatusUpdated={(next) => {
+                modelSetupEdited.current = false;
                 setModelStatus(next);
                 if (next.configured) {
                   setSetupRequiredSlot(null);
                 }
               }}
               onOpenPlugins={() => {
+                modelSetupEdited.current = false;
                 setModelSetupOpen(false);
+                setModelSetupInitialChannel(undefined);
+                setModelSetupFocusTarget(null);
                 setPluginModalOpen(true);
               }}
               onOpenPluginConnect={() => {
+                modelSetupEdited.current = false;
                 setModelSetupOpen(false);
+                setModelSetupInitialChannel(undefined);
+                setModelSetupFocusTarget(null);
                 setPluginModalOpen(true);
               }}
               onClose={() => {
+                modelSetupEdited.current = false;
                 setModelSetupOpen(false);
                 setSetupRequiredSlot(null);
+                setModelSetupInitialChannel(undefined);
+                setModelSetupFocusTarget(null);
               }}
             />
           </div>
