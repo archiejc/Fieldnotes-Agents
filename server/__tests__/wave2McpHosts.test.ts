@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { createApp } from '../app';
 import type {
   HostAgentLiveState,
@@ -62,8 +63,36 @@ describe('Wave 2 MCP Hosts & Discovery (W2-03, W2-04, W2-05, W2-06)', () => {
     const fakeData = path.join(tmpRoot, 'data');
     const fakeScratch = path.join(tmpRoot, 'scratch');
     const fakeBin = path.join(tmpRoot, 'bin');
+    const fakeAppRoot = path.join(tmpRoot, 'packaged-app');
     await fs.mkdir(fakeHome, { recursive: true });
     await fs.mkdir(fakeData, { recursive: true });
+    await fs.mkdir(path.join(fakeAppRoot, 'dist-cli'), { recursive: true });
+    await fs.mkdir(path.join(fakeAppRoot, 'skills', 'fieldnotes'), {
+      recursive: true,
+    });
+    await fs.mkdir(path.join(fakeAppRoot, 'server'), { recursive: true });
+    await fs.copyFile(
+      path.join(REPO_ROOT, 'package.json'),
+      path.join(fakeAppRoot, 'package.json'),
+    );
+    await fs.copyFile(
+      path.join(REPO_ROOT, 'skills', 'fieldnotes', 'SKILL.md'),
+      path.join(fakeAppRoot, 'skills', 'fieldnotes', 'SKILL.md'),
+    );
+    await fs.symlink(
+      path.join(REPO_ROOT, 'node_modules'),
+      path.join(fakeAppRoot, 'node_modules'),
+    );
+    await fs.symlink(
+      path.join(REPO_ROOT, 'server', 'skills'),
+      path.join(fakeAppRoot, 'server', 'skills'),
+    );
+    const buildCliMod = (await import(
+      pathToFileURL(path.join(REPO_ROOT, 'scripts', 'build-cli.mjs')).href
+    )) as { buildCliArtifacts(opts?: { outDir?: string }): Promise<string[]> };
+    await buildCliMod.buildCliArtifacts({
+      outDir: path.join(fakeAppRoot, 'dist-cli'),
+    });
 
     const fakeClaudeBin = path.join(fakeBin, 'claude');
     await createExecutableStub(
@@ -89,6 +118,7 @@ describe('Wave 2 MCP Hosts & Discovery (W2-03, W2-04, W2-05, W2-06)', () => {
         HOME: fakeHome,
         FIELDNOTES_DATA_DIR: fakeData,
         FIELDNOTES_CLAUDE_PATH: fakeClaudeBin,
+        FIELDNOTES_APP_ROOT: fakeAppRoot,
         FIELDNOTES_DESKTOP_PACKAGED: '1',
         FIELDNOTES_ELECTRON_EXEC_PATH: process.execPath,
       },
