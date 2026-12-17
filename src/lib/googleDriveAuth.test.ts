@@ -411,4 +411,203 @@ describe('googleDriveAuth — Desktop Loopback PKCE OAuth Client', () => {
       ),
     );
   });
+
+  it('B01 regression: keeps connecting across delayed exchanging_token poll ticks when window.open returns null and transitions once to connected', async () => {
+    setDriveAuthPollIntervalForTest(15);
+    const origWindow = (globalThis as Record<string, unknown>).window;
+    let windowOpenCount = 0;
+    (globalThis as Record<string, unknown>).window = {
+      open: () => {
+        windowOpenCount += 1;
+        return null;
+      },
+    };
+
+    const snapshotsSeen: DriveAuthSnapshot[] = [];
+    const unsub = subscribeDriveAuth((snap) => snapshotsSeen.push(snap));
+
+    const attemptId = 'att-b01-1850ms';
+    let pollCount = 0;
+
+    try {
+      setDriveAuthFetchForTest(async (input) => {
+        const url = String(input);
+        if (url === '/api/google-drive/auth/start') {
+          return jsonResponse({
+            authUrl: 'https://accounts.google.com/o/oauth2/v2/auth?state=b01',
+            attemptId,
+            redirectUri: 'http://127.0.0.1:44123/oauth2callback',
+            expiresAt: Date.now() + 180_000,
+          });
+        }
+        if (url === '/api/google-drive/auth/status') {
+          pollCount += 1;
+          // Tick 1 (~800ms): waiting_callback
+          if (pollCount === 1) {
+            return jsonResponse({
+              configured: true,
+              connected: false,
+              authInProgress: true,
+              attemptId,
+              authStage: 'waiting_callback',
+              errorCode: null,
+              user: null,
+              scopes: [],
+              configSource: 'bundled',
+            });
+          }
+          // Ticks 2-3 (~800ms + ~1600ms inside 1,850ms token exchange + userinfo delay): exchanging_token
+          if (pollCount <= 3) {
+            return jsonResponse({
+              configured: true,
+              connected: false,
+              authInProgress: true,
+              attemptId,
+              authStage: 'exchanging_token',
+              errorCode: null,
+              user: null,
+              scopes: [],
+              configSource: 'bundled',
+            });
+          }
+          // Tick 4 (~2400ms after 1,850ms delay completes): succeeded
+          return jsonResponse({
+            configured: true,
+            connected: true,
+            authInProgress: false,
+            attemptId,
+            authStage: 'succeeded',
+            errorCode: null,
+            user: {
+              email: 'researcher@fieldnotes.dev',
+              displayName: 'Field Researcher',
+              photoUrl: null,
+            },
+            scopes: ['openid', 'email', 'profile', 'https://www.googleapis.com/auth/drive'],
+            configSource: 'bundled',
+          });
+        }
+        if (url === '/api/google-drive/auth/token') {
+          return jsonResponse({
+            accessToken: 'ya29.b01-verified-token',
+            expiresAt: Date.now() + 3600_000,
+          });
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      });
+
+      const result = await googleDriveSignIn();
+      assert.equal(windowOpenCount, 1);
+      assert.equal(pollCount, 4);
+      assert.equal(result.accessToken, 'ya29.b01-verified-token');
+      assert.equal(result.user.email, 'researcher@fieldnotes.dev');
+
+      // Must stay in connecting state with fallback authUrl preserved during exchanging_token ticks
+      const exchangingSnapshots = snapshotsSeen.filter(
+        (s) =>
+          s.connected === false &&
+          s.authInProgress === true &&
+          s.authStage === 'exchanging_token' &&
+          s.attemptId === attemptId &&
+          s.authUrl === 'https://accounts.google.com/o/oauth2/v2/auth?state=b01',
+      );
+      assert.equal(exchangingSnapshots.length, 2);
+
+      // Must transition from connected=false to connected=true exactly once
+      let transitionsToConnected = 0;
+      for (let i = 1; i < snapshotsSeen.length; i += 1) {
+        if (!snapshotsSeen[i - 1]!.connected && snapshotsSeen[i]!.connected) {
+          transitionsToConnected += 1;
+        }
+      }
+      assert.equal(transitionsToConnected, 1);
+
+      const finalSnap = getDriveAuthSnapshot();
+      assert.equal(finalSnap.connected, true);
+      assert.equal(finalSnap.authInProgress, false);
+      assert.equal(finalSnap.authStage, 'succeeded');
+      assert.equal(finalSnap.attemptId, attemptId);
+      assert.equal(finalSnap.errorCode, null);
+      assert.equal(finalSnap.authUrl, null);
+      assert.equal(finalSnap.hasAccessToken, true);
+    } finally {
+      unsub();
+      if (origWindow === undefined) {
+        delete (globalThis as Record<string, unknown>).window;
+      } else {
+        (globalThis as Record<string, unknown>).window = origWindow;
+      }
+    }
+  });
+
+  it('keeps polling when attemptId matches waiting_callback/exchanging_token even if authInProgress is false, ignores unrelated active attempt connected flag, and throws on terminal failed stage', async () => {
+    setDriveAuthPollIntervalForTest(5);
+    const attemptId = 'att-target-1';
+    let poll = 0;
+
+    setDriveAuthFetchForTest(async (input) => {
+      const url = String(input);
+      if (url === '/api/google-drive/auth/start') {
+        return jsonResponse({
+          authUrl: 'https://accounts.google.com/o/oauth2/v2/auth?state=target1',
+          attemptId,
+          redirectUri: 'http://127.0.0.1:44124/oauth2callback',
+          expiresAt: Date.now() + 180_000,
+        });
+      }
+      if (url === '/api/google-drive/auth/status') {
+        poll += 1;
+        if (poll === 1) {
+          // Unrelated active attempt must NOT resolve target attempt prematurely
+          return jsonResponse({
+            configured: true,
+            connected: true,
+            authInProgress: true,
+            attemptId: 'att-unrelated-999',
+            authStage: 'waiting_callback',
+            user: { email: 'other@example.org', displayName: 'Other', photoUrl: null },
+            scopes: [],
+            configSource: 'env',
+          });
+        }
+        if (poll === 2) {
+          // Target attempt in exchanging_token must keep polling even if authInProgress=false
+          return jsonResponse({
+            configured: true,
+            connected: false,
+            authInProgress: false,
+            attemptId,
+            authStage: 'exchanging_token',
+            user: null,
+            scopes: [],
+            configSource: 'env',
+          });
+        }
+        return jsonResponse({
+          configured: true,
+          connected: false,
+          authInProgress: false,
+          attemptId,
+          authStage: 'failed',
+          errorCode: 'token_exchange_failed',
+          error: 'Google OAuth token exchange failed.',
+          user: null,
+          scopes: [],
+          configSource: 'env',
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    await assert.rejects(
+      () => googleDriveSignIn(),
+      /Google OAuth token exchange failed/,
+    );
+    assert.equal(poll, 3);
+    const snap = getDriveAuthSnapshot();
+    assert.equal(snap.connected, false);
+    assert.equal(snap.authInProgress, false);
+    assert.equal(snap.authStage, 'failed');
+    assert.equal(snap.errorCode, 'token_exchange_failed');
+  });
 });

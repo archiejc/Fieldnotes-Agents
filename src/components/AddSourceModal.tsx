@@ -494,7 +494,7 @@ export function AddSourceModal({
             disabled={isSlicingActive}
             onClick={onClose}
             aria-label={isEn ? 'Close add source dialog' : '关闭添加资料弹窗'}
-            className="h-8 w-8 rounded-[6px] inline-flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] disabled:opacity-40 cursor-pointer transition-colors"
+            className="h-8 w-8 rounded-[6px] inline-flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed cursor-pointer transition-colors"
           >
             <X className="w-4 h-4" aria-hidden="true" />
           </button>
@@ -701,7 +701,7 @@ export function AddSourceModal({
                     ? 'e.g. East Alley Junction Box Night Patrol Audio'
                     : '例如：东巷配电箱夜间巡检录音')
                 }
-                className="w-full h-10 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 text-[13.5px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+                className="w-full h-10 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 text-[13.5px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
               />
             </div>
 
@@ -734,7 +734,7 @@ export function AddSourceModal({
             {error && (
               <p
                 role="alert"
-                className="text-[12.5px] text-[var(--danger)]"
+                className="text-[12.5px] text-[var(--danger-text)]"
               >
                 {error}
               </p>
@@ -745,7 +745,7 @@ export function AddSourceModal({
                 type="button"
                 disabled={isSlicingActive}
                 onClick={onClose}
-                className="min-h-[36px] px-4 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[13px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)] disabled:opacity-45 cursor-pointer transition-colors"
+                className="min-h-[36px] px-4 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[13px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)] disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed cursor-pointer transition-colors"
               >
                 {isEn ? 'Cancel' : '取消'}
               </button>
@@ -873,7 +873,7 @@ export function AddSourceModal({
                     setTitle(e.target.value);
                     if (error) setError(null);
                   }}
-                  className="w-full h-10 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 text-[13.5px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+                  className="w-full h-10 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 text-[13.5px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
                 />
               </div>
               <div>
@@ -927,14 +927,14 @@ export function AddSourceModal({
                   setContent(e.target.value);
                   if (error) setError(null);
                 }}
-                className="w-full rounded-[6px] border border-[var(--border)] bg-[var(--surface)] p-3 text-[13.5px] text-[var(--ink)] resize-none focus:outline-none focus:border-[var(--accent)]"
+                className="w-full rounded-[6px] border border-[var(--border)] bg-[var(--surface)] p-3 text-[13.5px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 resize-none focus:outline-none focus:border-[var(--accent)]"
               />
             </div>
 
             {error && (
               <p
                 role="alert"
-                className="text-[12.5px] text-[var(--danger)]"
+                className="text-[12.5px] text-[var(--danger-text)]"
               >
                 {error}
               </p>

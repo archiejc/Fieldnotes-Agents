@@ -10,14 +10,21 @@ import {
   Loader2,
   LogOut,
   RefreshCw,
+  RotateCcw,
   Search,
   Trash2,
   UploadCloud,
   X,
 } from 'lucide-react';
-import type {
-  ModelOnboardingStatus,
-  TaskModelSlot,
+import {
+  MAX_PROJECT_BACKUP_BYTES,
+  MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
+  PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
+  type ImportProjectMode,
+  type ImportProjectRequest,
+  type ModelOnboardingStatus,
+  type ProjectExportBundle,
+  type TaskModelSlot,
 } from '../domain/apiTypes';
 import { isModelNotConfiguredError } from '../api/client';
 import { CASE_04_PROJECT_ID } from '../domain/data';
@@ -37,14 +44,18 @@ import {
   createGoogleDriveTextFile,
   deleteGoogleDriveFile,
   downloadDriveFileAsBrowserFile,
+  downloadDriveFileAsText,
   findGoogleDriveFileByName,
   formatDriveApiError,
+  isLikelyFieldNotesBackupFile,
   listGoogleDriveFiles,
   overwriteGoogleDriveTextFile,
+  parseFieldNotesProjectBackup,
   requiresDriveMutationConfirmation,
   resolveDriveImportPlan,
   type DriveFileItem,
   type DriveMutationAction,
+  type FieldNotesProjectBackupPreview,
 } from '../lib/googleDriveClient';
 import type { ModelSetupRedirectInfo } from './AddSourceModal';
 import {
@@ -63,6 +74,7 @@ export interface GoogleDriveModalProps {
   onClose: () => void;
   onUploadFile: (file: File, customTitle?: string) => Promise<void>;
   onBuildProjectBackupJson: () => Promise<string>;
+  onRestoreProjectBackup?: (req: ImportProjectRequest) => Promise<void>;
   onRequireModelSetup?: (info: ModelSetupRedirectInfo) => void;
 }
 
@@ -81,7 +93,104 @@ type PendingConfirmation =
       fileId: string;
       fileName: string;
       resourceKey?: string;
+    }
+  | {
+      kind: 'restore_backup';
+      fileId: string;
+      fileName: string;
+      bundle: ProjectExportBundle;
+      preview: FieldNotesProjectBackupPreview;
     };
+
+const utf8Encoder = new TextEncoder();
+
+function measureUtf8Bytes(str: string): number {
+  return utf8Encoder.encode(str).byteLength;
+}
+
+function compactBackupJsonIfNeeded(raw: string): string {
+  if (!/[\r\n\t]/.test(raw) && !raw.startsWith(' ')) {
+    return raw;
+  }
+  try {
+    return JSON.stringify(JSON.parse(raw));
+  } catch {
+    return raw;
+  }
+}
+
+function formatBackupLimitLabel(limitBytes: number): string {
+  if (limitBytes === PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES) {
+    return '64 KiB';
+  }
+  if (limitBytes === MAX_PROJECT_BACKUP_BYTES) return '50 MiB';
+  if (limitBytes === MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES) {
+    return '50 MiB + 64 KiB';
+  }
+  if (limitBytes > 0 && limitBytes < 1024 * 1024) {
+    return `${Math.round(limitBytes / 1024)} KiB`;
+  }
+  return `${Math.round(limitBytes / (1024 * 1024))} MiB`;
+}
+
+function formatBackupPayloadTooLargeError(
+  actualBytes: number,
+  isEn: boolean,
+  limitBytes: number = MAX_PROJECT_BACKUP_BYTES,
+): string {
+  const normalizedBytes = Math.round(actualBytes);
+  const limitLabel = formatBackupLimitLabel(limitBytes);
+  const excessBytes = Math.max(1, Math.round(actualBytes - limitBytes));
+  if (limitBytes === PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES) {
+    return isEn
+      ? `Restore request outer envelope metadata is ${normalizedBytes} B, exceeding the ${limitLabel} (${limitBytes} B) envelope limit by +${excessBytes} B. Please shorten the project ID or request metadata before continuing.`
+      : `恢复请求外层封装元信息体积为 ${normalizedBytes} B，已超过 ${limitLabel}（${limitBytes} B）封装上限（超出 +${excessBytes} B）。请精简项目 ID 或请求参数后再试。`;
+  }
+  return isEn
+    ? `Backup payload is ${normalizedBytes} B, exceeding the ${limitLabel} (${limitBytes} B) backup limit by +${excessBytes} B. Please reduce oversized text or split the project before continuing.`
+    : `项目备份体积为 ${normalizedBytes} B，已超过 ${limitLabel}（${limitBytes} B）备份上限（超出 +${excessBytes} B）。请精简过大文本内容或拆分项目后再试。`;
+}
+
+function validateBackupForSaveAndRestore(
+  jsonContent: string,
+  projectId: string,
+  isEn: boolean,
+): string | null {
+  const payloadBytes = measureUtf8Bytes(jsonContent);
+  if (payloadBytes > MAX_PROJECT_BACKUP_BYTES) {
+    return formatBackupPayloadTooLargeError(
+      payloadBytes,
+      isEn,
+      MAX_PROJECT_BACKUP_BYTES,
+    );
+  }
+  const worstCaseTargetId =
+    projectId.length >= 128 ? projectId : projectId.padEnd(128, '0');
+  const envelopeTemplate = JSON.stringify({
+    bundle: null,
+    mode: 'overwrite_existing',
+    targetProjectId: worstCaseTargetId,
+    title: 't'.repeat(256),
+    activate: true,
+  });
+  const wrapperOverheadBytes = Math.max(0, measureUtf8Bytes(envelopeTemplate) - 4);
+  if (wrapperOverheadBytes > PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES) {
+    return formatBackupPayloadTooLargeError(
+      wrapperOverheadBytes,
+      isEn,
+      PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
+    );
+  }
+  const worstCaseRestoreBytes = payloadBytes + wrapperOverheadBytes;
+  if (worstCaseRestoreBytes > MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES) {
+    return formatBackupPayloadTooLargeError(
+      worstCaseRestoreBytes,
+      isEn,
+      MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
+    );
+  }
+  return null;
+}
 
 function formatBytes(rawSize?: string): string | null {
   if (!rawSize) return null;
@@ -127,6 +236,7 @@ export function GoogleDriveModal({
   onClose,
   onUploadFile,
   onBuildProjectBackupJson,
+  onRestoreProjectBackup,
   onRequireModelSetup,
 }: GoogleDriveModalProps) {
   const { locale } = useLocale();
@@ -149,6 +259,8 @@ export function GoogleDriveModal({
   const [searchInput, setSearchInput] = useState('');
   const [appliedSearch, setAppliedSearch] = useState('');
   const [importingFileId, setImportingFileId] = useState<string | null>(null);
+  const [restoringFileId, setRestoringFileId] = useState<string | null>(null);
+  const [restoreMode, setRestoreMode] = useState<ImportProjectMode>('create_new');
   const [savingKind, setSavingKind] = useState<'brief' | 'backup' | 'confirm' | null>(
     null,
   );
@@ -161,8 +273,11 @@ export function GoogleDriveModal({
     null,
   );
 
+  const appliedSearchRef = useRef('');
   const listAbortRef = useRef<AbortController | null>(null);
   const listReqSeqRef = useRef(0);
+  const inFlightQueryRef = useRef<string | null>(null);
+  const loadingFilesRef = useRef(false);
   const matchAbortRef = useRef<AbortController | null>(null);
   const matchReqSeqRef = useRef(0);
 
@@ -183,12 +298,18 @@ export function GoogleDriveModal({
   }, []);
 
   const refreshFiles = useCallback(
-    async (query = appliedSearch) => {
+    async (query?: string) => {
+      const targetQuery = (
+        query !== undefined ? query : appliedSearchRef.current
+      ).trim();
+      appliedSearchRef.current = targetQuery;
       listAbortRef.current?.abort();
       const controller = new AbortController();
       listAbortRef.current = controller;
       const reqSeq = ++listReqSeqRef.current;
 
+      inFlightQueryRef.current = targetQuery;
+      loadingFilesRef.current = true;
       setLoadingFiles(true);
       setLoadingMore(false);
       setError(null);
@@ -203,7 +324,7 @@ export function GoogleDriveModal({
           return;
         }
         const res = await listGoogleDriveFiles(token, {
-          search: query,
+          search: targetQuery,
           pageSize: 25,
           signal: controller.signal,
         });
@@ -223,11 +344,13 @@ export function GoogleDriveModal({
         setError(formatDriveApiError(err, isEn));
       } finally {
         if (reqSeq === listReqSeqRef.current) {
+          loadingFilesRef.current = false;
+          inFlightQueryRef.current = null;
           setLoadingFiles(false);
         }
       }
     },
-    [appliedSearch, isEn],
+    [isEn],
   );
 
   const refreshExactMatches = useCallback(async () => {
@@ -272,12 +395,17 @@ export function GoogleDriveModal({
 
   useEffect(() => {
     if (open && !authSnap.needsAuth) {
-      void refreshFiles(appliedSearch);
+      void refreshFiles(appliedSearchRef.current);
     }
     return () => {
       listAbortRef.current?.abort();
+      listReqSeqRef.current += 1;
+      loadingFilesRef.current = false;
+      inFlightQueryRef.current = null;
+      setLoadingFiles(false);
+      setLoadingMore(false);
     };
-  }, [open, authSnap.needsAuth, appliedSearch, refreshFiles]);
+  }, [open, authSnap.needsAuth, refreshFiles]);
 
   useEffect(() => {
     if (open && !authSnap.needsAuth) {
@@ -305,7 +433,8 @@ export function GoogleDriveModal({
       ? matchedBackupFile
       : undefined);
 
-  const isMutatingOrImporting = importingFileId !== null || savingKind !== null;
+  const isMutatingOrImporting =
+    importingFileId !== null || restoringFileId !== null || savingKind !== null;
   const isBusy = signingIn || isMutatingOrImporting;
   const staleBrief =
     pendingConfirm?.kind === 'overwrite' &&
@@ -334,7 +463,12 @@ export function GoogleDriveModal({
 
   const handleSignOut = async () => {
     listAbortRef.current?.abort();
+    listReqSeqRef.current += 1;
+    loadingFilesRef.current = false;
+    inFlightQueryRef.current = null;
     matchAbortRef.current?.abort();
+    setLoadingFiles(false);
+    setLoadingMore(false);
     setError(null);
     setStatusMessage(null);
     setPendingConfirm(null);
@@ -365,11 +499,19 @@ export function GoogleDriveModal({
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    setAppliedSearch(searchInput.trim());
+    const nextQuery = searchInput.trim();
+    if (loadingFilesRef.current && inFlightQueryRef.current === nextQuery) {
+      return;
+    }
+    appliedSearchRef.current = nextQuery;
+    setAppliedSearch(nextQuery);
+    setNextPageToken(null);
+    listAbortRef.current?.abort();
+    void refreshFiles(nextQuery);
   };
 
   const handleLoadMore = async () => {
-    if (!nextPageToken || loadingFiles || loadingMore) return;
+    if (!nextPageToken || loadingFilesRef.current || loadingMore) return;
     const controller = new AbortController();
     listAbortRef.current = controller;
     const reqSeq = ++listReqSeqRef.current;
@@ -387,7 +529,7 @@ export function GoogleDriveModal({
         return;
       }
       const res = await listGoogleDriveFiles(token, {
-        search: appliedSearch,
+        search: appliedSearchRef.current,
         pageSize: 25,
         pageToken: nextPageToken,
         signal: controller.signal,
@@ -447,7 +589,7 @@ export function GoogleDriveModal({
           : `已将「${created.name}」保存至 Google Drive。`,
         link: created.webViewLink,
       });
-      await refreshFiles(appliedSearch);
+      await refreshFiles(appliedSearchRef.current);
     } catch (err) {
       if (err instanceof GoogleDriveApiError && err.status === 401) {
         clearExpiredDriveAccessToken();
@@ -469,7 +611,17 @@ export function GoogleDriveModal({
     setError(null);
     setStatusMessage(null);
     try {
-      const jsonContent = await onBuildProjectBackupJson();
+      const rawJson = await onBuildProjectBackupJson();
+      const jsonContent = compactBackupJsonIfNeeded(rawJson);
+      const budgetError = validateBackupForSaveAndRestore(
+        jsonContent,
+        projectId,
+        isEn,
+      );
+      if (budgetError) {
+        setError(budgetError);
+        return;
+      }
       const created = await createGoogleDriveTextFile(token, {
         name: backupFilename,
         content: jsonContent,
@@ -483,7 +635,7 @@ export function GoogleDriveModal({
           : `已将项目快照「${created.name}」保存至 Google Drive。`,
         link: created.webViewLink,
       });
-      await refreshFiles(appliedSearch);
+      await refreshFiles(appliedSearchRef.current);
     } catch (err) {
       if (err instanceof GoogleDriveApiError && err.status === 401) {
         clearExpiredDriveAccessToken();
@@ -509,10 +661,25 @@ export function GoogleDriveModal({
 
     setError(null);
     try {
-      const content =
+      const rawContent =
         sourceKind === 'brief'
           ? exportMarkdown
           : await onBuildProjectBackupJson();
+      const content =
+        sourceKind === 'backup'
+          ? compactBackupJsonIfNeeded(rawContent)
+          : rawContent;
+      if (sourceKind === 'backup') {
+        const budgetError = validateBackupForSaveAndRestore(
+          content,
+          projectId,
+          isEn,
+        );
+        if (budgetError) {
+          setError(budgetError);
+          return;
+        }
+      }
       const mimeType =
         sourceKind === 'brief'
           ? 'text/markdown; charset=UTF-8'
@@ -553,8 +720,200 @@ export function GoogleDriveModal({
     });
   };
 
+  const handlePrepareRestoreBackup = async (item: DriveFileItem) => {
+    const declaredBytes = item.size ? Number(item.size) : NaN;
+    if (Number.isFinite(declaredBytes) && declaredBytes > MAX_PROJECT_BACKUP_BYTES) {
+      setPendingConfirm(null);
+      setStatusMessage(null);
+      setError(
+        formatBackupPayloadTooLargeError(
+          declaredBytes,
+          isEn,
+          MAX_PROJECT_BACKUP_BYTES,
+        ),
+      );
+      return;
+    }
+
+    const token = await getGoogleDriveAccessToken();
+    if (!token) {
+      setAuthSnap(getDriveAuthSnapshot());
+      return;
+    }
+
+    setRestoringFileId(item.id);
+    setError(null);
+    setStatusMessage(null);
+    setPendingConfirm(null);
+    try {
+      const rawText = await downloadDriveFileAsText(token, item);
+      const rawBytes = measureUtf8Bytes(rawText);
+      if (rawBytes > MAX_PROJECT_BACKUP_BYTES) {
+        setError(
+          formatBackupPayloadTooLargeError(
+            rawBytes,
+            isEn,
+            MAX_PROJECT_BACKUP_BYTES,
+          ),
+        );
+        return;
+      }
+      const parsed = parseFieldNotesProjectBackup(rawText);
+      if (!parsed.valid) {
+        setError(
+          isEn
+            ? `"${item.name}" is not a FieldNotes project backup (${parsed.reason}). Use "Import" if you want to add plain JSON text as a research source.`
+            : `「${item.name}」不是有效的 FieldNotes 项目备份文件（${parsed.reason}）。如需将普通 JSON 作为研究资料添加，请点击「导入」。`,
+        );
+        return;
+      }
+      const bundleBytes = measureUtf8Bytes(JSON.stringify(parsed.bundle));
+      if (bundleBytes > MAX_PROJECT_BACKUP_BYTES) {
+        setError(
+          formatBackupPayloadTooLargeError(
+            bundleBytes,
+            isEn,
+            MAX_PROJECT_BACKUP_BYTES,
+          ),
+        );
+        return;
+      }
+      const createNewReqTemplate = JSON.stringify({
+        bundle: null,
+        mode: 'create_new',
+        activate: true,
+      });
+      const prepareWrapperOverheadBytes = Math.max(
+        0,
+        measureUtf8Bytes(createNewReqTemplate) - 4,
+      );
+      if (
+        prepareWrapperOverheadBytes > PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES
+      ) {
+        setError(
+          formatBackupPayloadTooLargeError(
+            prepareWrapperOverheadBytes,
+            isEn,
+            PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
+          ),
+        );
+        return;
+      }
+      const serializedReqBytes = bundleBytes + prepareWrapperOverheadBytes;
+      if (serializedReqBytes > MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES) {
+        setError(
+          formatBackupPayloadTooLargeError(
+            serializedReqBytes,
+            isEn,
+            MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
+          ),
+        );
+        return;
+      }
+      setRestoreMode('create_new');
+      setPendingConfirm({
+        kind: 'restore_backup',
+        fileId: item.id,
+        fileName: item.name,
+        bundle: parsed.bundle,
+        preview: parsed.preview,
+      });
+    } catch (err) {
+      if (err instanceof GoogleDriveApiError && err.status === 401) {
+        clearExpiredDriveAccessToken();
+        setAuthSnap(getDriveAuthSnapshot());
+      }
+      setError(formatDriveApiError(err, isEn));
+    } finally {
+      setRestoringFileId(null);
+    }
+  };
+
+  const handleConfirmRestoreBackup = async () => {
+    if (!pendingConfirm || pendingConfirm.kind !== 'restore_backup') return;
+    if (!onRestoreProjectBackup) {
+      setError(
+        isEn
+          ? 'Project backup restore is not available in this context.'
+          : '当前上下文暂不支持恢复项目备份。',
+      );
+      return;
+    }
+
+    const bundleBytes = measureUtf8Bytes(JSON.stringify(pendingConfirm.bundle));
+    if (bundleBytes > MAX_PROJECT_BACKUP_BYTES) {
+      setError(
+        formatBackupPayloadTooLargeError(
+          bundleBytes,
+          isEn,
+          MAX_PROJECT_BACKUP_BYTES,
+        ),
+      );
+      return;
+    }
+
+    const restoreRequest: ImportProjectRequest = {
+      bundle: pendingConfirm.bundle,
+      mode: restoreMode,
+      ...(restoreMode === 'overwrite_existing'
+        ? { targetProjectId: projectId }
+        : {}),
+      activate: true,
+    };
+    const envelopeTemplate = JSON.stringify({
+      ...restoreRequest,
+      bundle: null,
+    });
+    const wrapperOverheadBytes = Math.max(
+      0,
+      measureUtf8Bytes(envelopeTemplate) - 4,
+    );
+    if (wrapperOverheadBytes > PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES) {
+      setError(
+        formatBackupPayloadTooLargeError(
+          wrapperOverheadBytes,
+          isEn,
+          PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
+        ),
+      );
+      return;
+    }
+    const restoreBytes = bundleBytes + wrapperOverheadBytes;
+    if (restoreBytes > MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES) {
+      setError(
+        formatBackupPayloadTooLargeError(
+          restoreBytes,
+          isEn,
+          MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
+        ),
+      );
+      return;
+    }
+
+    setSavingKind('confirm');
+    setError(null);
+    setStatusMessage(null);
+    try {
+      await onRestoreProjectBackup(restoreRequest);
+      setPendingConfirm(null);
+      onClose();
+    } catch (err) {
+      setError(
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : isEn
+            ? 'Failed to restore project backup.'
+            : '恢复项目备份失败。',
+      );
+    } finally {
+      setSavingKind(null);
+    }
+  };
+
   const handleConfirmMutation = async () => {
-    if (!pendingConfirm || staleBrief) return;
+    if (!pendingConfirm || pendingConfirm.kind === 'restore_backup' || staleBrief) {
+      return;
+    }
     const token = await getGoogleDriveAccessToken();
     if (!token) {
       setPendingConfirm(null);
@@ -568,6 +927,18 @@ export function GoogleDriveModal({
     setStatusMessage(null);
     try {
       if (current.kind === 'overwrite') {
+        if (current.sourceKind === 'backup') {
+          const budgetError = validateBackupForSaveAndRestore(
+            current.content,
+            projectId,
+            isEn,
+          );
+          if (budgetError) {
+            setPendingConfirm(null);
+            setError(budgetError);
+            return;
+          }
+        }
         const updated = await overwriteGoogleDriveTextFile(token, current.fileId, {
           name: current.fileName,
           content: current.content,
@@ -603,7 +974,7 @@ export function GoogleDriveModal({
             : `已从 Google Drive 删除「${current.fileName}」。`,
         });
       }
-      await refreshFiles(appliedSearch);
+      await refreshFiles(appliedSearchRef.current);
       void refreshExactMatches();
     } catch (err) {
       setPendingConfirm(null);
@@ -694,6 +1065,16 @@ export function GoogleDriveModal({
   const isAuthLoading =
     signingIn || (authSnap.authInProgress && Boolean(authSnap.authUrl));
   const activeGateError = error || authSnap.error;
+  const missingRestoreAttachmentSources =
+    pendingConfirm?.kind === 'restore_backup'
+      ? pendingConfirm.bundle.sources.filter((src) =>
+          Boolean(
+            src.hasBlob ||
+              src.missingOriginalBlob ||
+              (typeof src.blobKey === 'string' && src.blobKey.trim().length > 0),
+          ),
+        )
+      : [];
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4">
@@ -994,20 +1375,19 @@ export function GoogleDriveModal({
                         ? 'Search files in your Google Drive…'
                         : '搜索 Google Drive 中的文档、PDF、录音、图片…'
                     }
-                    className="w-full h-9 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] pl-8.5 pr-3 text-[13px] text-[var(--ink)] placeholder:text-[var(--ink-faint)] focus:outline-none focus:border-[var(--accent)]"
+                    className="w-full h-9 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] pl-8.5 pr-3 text-[13px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
                   />
                 </div>
                 <button
                   type="submit"
-                  disabled={loadingFiles}
-                  className="min-h-[36px] px-3.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle-hover)] hover:border-[var(--border-hover)] text-[12.5px] font-medium text-[var(--ink)] cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed transition-colors"
+                  className="min-h-[36px] px-3.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle-hover)] hover:border-[var(--border-hover)] text-[12.5px] font-medium text-[var(--ink)] cursor-pointer transition-colors"
                 >
                   {isEn ? 'Search' : '搜索'}
                 </button>
                 <button
                   type="button"
                   disabled={loadingFiles}
-                  onClick={() => void refreshFiles(appliedSearch)}
+                  onClick={() => void refreshFiles(appliedSearchRef.current)}
                   aria-label={
                     isEn ? 'Refresh Google Drive files' : '刷新 Google Drive 文件列表'
                   }
@@ -1035,6 +1415,21 @@ export function GoogleDriveModal({
                 </div>
               )}
 
+              {restoringFileId && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="rounded-[8px] border border-[var(--accent-border)] bg-[var(--accent-tint)] p-3 text-[12.5px] text-[var(--accent-text)] font-medium flex items-center gap-2"
+                >
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
+                  <span>
+                    {isEn
+                      ? 'Downloading and verifying FieldNotes project backup…'
+                      : '正在从 Google Drive 读取并校验 FieldNotes 项目备份…'}
+                  </span>
+                </div>
+              )}
+
               <div className="rounded-[8px] border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border-subtle)] max-h-[290px] overflow-y-auto fn-scroll">
                 {loadingFiles && files.length === 0 ? (
                   <div className="p-8 text-center text-[13px] text-[var(--ink-muted)] flex items-center justify-center gap-2">
@@ -1057,9 +1452,11 @@ export function GoogleDriveModal({
                   <>
                     {files.map((item) => {
                       const plan = resolveDriveImportPlan(item);
+                      const isBackupCandidate = isLikelyFieldNotesBackupFile(item);
                       const sizeLabel = formatBytes(item.size);
                       const dateLabel = formatDateShort(item.modifiedTime, isEn);
                       const isImportingThis = importingFileId === item.id;
+                      const isRestoringThis = restoringFileId === item.id;
                       const canDownload = item.capabilities?.canDownload !== false;
                       const canOverwriteWithBrief =
                         item.name.toLowerCase().endsWith('.md') ||
@@ -1098,7 +1495,15 @@ export function GoogleDriveModal({
                                 )}
                               </div>
                               <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-muted)] tabular-nums">
-                                <span>{isEn ? plan.badgeLabelEn : plan.badgeLabelZh}</span>
+                                <span>
+                                  {isBackupCandidate
+                                    ? isEn
+                                      ? 'Project Backup'
+                                      : '项目备份'
+                                    : isEn
+                                      ? plan.badgeLabelEn
+                                      : plan.badgeLabelZh}
+                                </span>
                                 {sizeLabel && (
                                   <>
                                     <span>·</span>
@@ -1137,6 +1542,46 @@ export function GoogleDriveModal({
                                 className="min-h-[30px] px-2.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle-hover)] hover:border-[var(--border-hover)] text-[11.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed transition-colors"
                               >
                                 {isEn ? 'Update' : '更新内容'}
+                              </button>
+                            )}
+
+                            {isBackupCandidate && (
+                              <button
+                                type="button"
+                                data-testid={`drive-restore-backup-${item.id}`}
+                                disabled={!canDownload || isBusy}
+                                onClick={() => void handlePrepareRestoreBackup(item)}
+                                title={
+                                  !canDownload
+                                    ? isEn
+                                      ? 'The owner restricted downloading this file.'
+                                      : '文件所有者已限制下载此文件。'
+                                    : undefined
+                                }
+                                aria-label={
+                                  isEn
+                                    ? `Restore backup '${item.name}' as a FieldNotes project`
+                                    : `将「${item.name}」恢复为项目`
+                                }
+                                className="min-h-[30px] px-3 rounded-[6px] border border-[var(--accent-border)] bg-[var(--surface)] hover:bg-[var(--accent-tint)] text-[var(--accent-text)] disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                              >
+                                {isRestoringThis ? (
+                                  <Loader2
+                                    className="w-3.5 h-3.5 animate-spin"
+                                    aria-hidden="true"
+                                  />
+                                ) : (
+                                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                                )}
+                                <span>
+                                  {isRestoringThis
+                                    ? isEn
+                                      ? 'Checking…'
+                                      : '解析中…'
+                                    : isEn
+                                      ? 'Restore Backup'
+                                      : '恢复为项目'}
+                                </span>
                               </button>
                             )}
 
@@ -1186,7 +1631,7 @@ export function GoogleDriveModal({
                                   ? `Delete '${item.name}' from Google Drive`
                                   : `从 Google Drive 删除「${item.name}」`
                               }
-                              className="h-7 w-7 rounded-[6px] inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--danger)] hover:bg-[var(--danger-tint)] disabled:opacity-45 cursor-pointer transition-colors"
+                              className="h-7 w-7 rounded-[6px] inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--danger-text,var(--danger))] hover:bg-[var(--danger-tint)] disabled:opacity-45 cursor-pointer transition-colors"
                             >
                               <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                             </button>
@@ -1228,7 +1673,7 @@ export function GoogleDriveModal({
             className="rounded-[8px] border border-[var(--success-border)] bg-[var(--success-tint)] px-3.5 py-2.5 text-[12.5px] text-[var(--ink)] flex flex-wrap items-center justify-between gap-2"
           >
             <span className="inline-flex items-center gap-1.5">
-              <Check className="w-4 h-4 text-[var(--success)] shrink-0" aria-hidden="true" />
+              <Check className="w-4 h-4 text-[var(--success-text,var(--success))] shrink-0" aria-hidden="true" />
               <span>{statusMessage.text}</span>
             </span>
             {statusMessage.link && (
@@ -1246,19 +1691,19 @@ export function GoogleDriveModal({
         )}
 
         {!authSnap.needsAuth && error && (
-          <p role="alert" className="text-[12.5px] text-[var(--danger)]">
+          <p role="alert" className="text-[12.5px] text-[var(--danger-text,var(--danger))]">
             {error}
           </p>
         )}
         {authSnap.needsAuth &&
           !(authSnap.statusLoaded && !authSnap.configured) &&
           activeGateError && (
-            <p role="alert" className="text-[12.5px] text-[var(--danger)]">
+            <p role="alert" className="text-[12.5px] text-[var(--danger-text,var(--danger))]">
               {activeGateError}
             </p>
           )}
 
-        {/* Explicit User Confirmation Modal for Mutating / Destructive Google Drive Operations */}
+        {/* Explicit User Confirmation Modal for Mutating / Destructive / Restore Operations */}
         {pendingConfirm && (
           <div
             role="alertdialog"
@@ -1268,78 +1713,236 @@ export function GoogleDriveModal({
             data-testid="drive-confirm-dialog"
             className="rounded-[8px] border border-[var(--border)] bg-[var(--rail-bg)] p-4 shadow-[var(--shadow-modal)] space-y-3"
           >
-            <div className="flex items-start gap-2.5">
-              <AlertTriangle
-                className={`w-5 h-5 shrink-0 mt-0.5 ${
-                  pendingConfirm.kind === 'delete'
-                    ? 'text-[var(--danger)]'
-                    : 'text-[var(--tension)]'
-                }`}
-                aria-hidden="true"
-              />
-              <div className="space-y-1 min-w-0">
-                <h3
-                  id="drive-confirm-title"
-                  className="text-[14px] font-semibold text-[var(--ink)]"
-                >
-                  {pendingConfirm.kind === 'delete'
-                    ? isEn
-                      ? `Delete "${pendingConfirm.fileName}" from Google Drive?`
-                      : `确认从 Google Drive 删除「${pendingConfirm.fileName}」？`
-                    : isEn
-                      ? `Overwrite "${pendingConfirm.fileName}" on Google Drive?`
-                      : `确认覆盖 Google Drive 中的「${pendingConfirm.fileName}」？`}
-                </h3>
-                <p
-                  id="drive-confirm-desc"
-                  className="text-[12.5px] leading-relaxed text-[var(--ink-muted)]"
-                >
-                  {pendingConfirm.kind === 'delete'
-                    ? isEn
-                      ? 'This will permanently delete the file from your Google Drive. This action cannot be undone.'
-                      : '此操作将永久删除你 Google Drive 中的该文件，且无法撤销。'
-                    : isEn
-                      ? 'This will replace the existing file contents in your Google Drive with the active FieldNotes export.'
-                      : '此操作将使用当前 FieldNotes 导出内容替换 Google Drive 中该文件的原有内容。'}
-                </p>
-              </div>
-            </div>
+            {pendingConfirm.kind === 'restore_backup' ? (
+              <>
+                <div className="flex items-start gap-2.5">
+                  <RotateCcw
+                    className="w-5 h-5 shrink-0 mt-0.5 text-[var(--accent-text)]"
+                    aria-hidden="true"
+                  />
+                  <div className="space-y-1.5 min-w-0 flex-1">
+                    <h3
+                      id="drive-confirm-title"
+                      className="text-[14px] font-semibold text-[var(--ink)]"
+                    >
+                      {isEn
+                        ? `Restore project from "${pendingConfirm.fileName}"`
+                        : `从「${pendingConfirm.fileName}」恢复研究项目`}
+                    </h3>
+                    <p
+                      id="drive-confirm-desc"
+                      className="text-[13px] font-medium text-[var(--ink)]"
+                    >
+                      {pendingConfirm.preview.title}
+                    </p>
+                    <p className="text-[12px] text-[var(--ink-muted)] tabular-nums">
+                      {isEn
+                        ? `${pendingConfirm.preview.sourceCount} sources · ${pendingConfirm.preview.sliceCount} excerpts · ${pendingConfirm.preview.nodeCount} nodes · ${pendingConfirm.preview.edgeCount} edges · ${pendingConfirm.preview.artifactCount} deliverables`
+                        : `${pendingConfirm.preview.sourceCount} 份资料 · ${pendingConfirm.preview.sliceCount} 条摘录 · ${pendingConfirm.preview.nodeCount} 个图谱概念 · ${pendingConfirm.preview.edgeCount} 条关联 · ${pendingConfirm.preview.artifactCount} 份报告`}
+                    </p>
 
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                data-testid="drive-confirm-cancel-btn"
-                disabled={savingKind === 'confirm'}
-                onClick={() => setPendingConfirm(null)}
-                className="min-h-[34px] px-4 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle-hover)] hover:border-[var(--border-hover)] text-[12.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer transition-colors"
-              >
-                {isEn ? 'Cancel' : '取消'}
-              </button>
-              <button
-                type="button"
-                data-testid="drive-confirm-proceed-btn"
-                disabled={savingKind === 'confirm' || staleBrief}
-                onClick={() => void handleConfirmMutation()}
-                className={`min-h-[34px] px-4 rounded-[6px] text-[var(--accent-ink)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed transition-colors ${
-                  pendingConfirm.kind === 'delete'
-                    ? 'bg-[var(--danger)] hover:bg-[var(--danger-hover)]'
-                    : 'bg-[var(--accent)] hover:bg-[var(--accent-hover)]'
-                }`}
-              >
-                {savingKind === 'confirm' && (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                )}
-                <span>
-                  {pendingConfirm.kind === 'delete'
-                    ? isEn
-                      ? 'Confirm Delete'
-                      : '确认删除'
-                    : isEn
-                      ? 'Confirm Overwrite'
-                      : '确认覆盖'}
-                </span>
-              </button>
-            </div>
+                    <div className="pt-1.5 space-y-2">
+                      <label className="flex items-start gap-2 text-[12.5px] text-[var(--ink)] cursor-pointer">
+                        <input
+                          type="radio"
+                          name="drive-restore-mode"
+                          value="create_new"
+                          data-testid="drive-restore-mode-create-new"
+                          checked={restoreMode === 'create_new'}
+                          disabled={savingKind === 'confirm'}
+                          onChange={() => setRestoreMode('create_new')}
+                          className="mt-0.5"
+                        />
+                        <span>
+                          {isEn
+                            ? 'Create as new project (keep current workspace untouched)'
+                            : '恢复为新项目（保留当前工作区不变）'}
+                        </span>
+                      </label>
+
+                      <label className="flex items-start gap-2 text-[12.5px] text-[var(--ink)] cursor-pointer">
+                        <input
+                          type="radio"
+                          name="drive-restore-mode"
+                          value="overwrite_existing"
+                          data-testid="drive-restore-mode-overwrite"
+                          checked={restoreMode === 'overwrite_existing'}
+                          disabled={!projectId || savingKind === 'confirm'}
+                          onChange={() => setRestoreMode('overwrite_existing')}
+                          className="mt-0.5"
+                        />
+                        <span>
+                          {isEn
+                            ? `Overwrite current project ("${cleanProjectTitle}")`
+                            : `覆盖当前项目（「${cleanProjectTitle}」）`}
+                        </span>
+                      </label>
+
+                      {restoreMode === 'overwrite_existing' && (
+                        <p className="text-[12px] text-[var(--tension-text,var(--tension))] pl-5">
+                          {isEn
+                            ? `Existing sources, excerpts, graph data, and deliverables in "${cleanProjectTitle}" will be replaced.`
+                            : `当前项目「${cleanProjectTitle}」中的现有资料、摘录、图谱与报告将被全部替换。`}
+                        </p>
+                      )}
+
+                      {missingRestoreAttachmentSources.length > 0 && (
+                        <div
+                          data-testid="drive-restore-missing-blobs-notice"
+                          className="rounded-[6px] border border-[var(--tension)] bg-[var(--tension-tint)] px-3 py-2.5 space-y-1.5"
+                        >
+                          <div className="flex items-start gap-2 text-[12px] font-semibold text-[var(--tension-text)]">
+                            <AlertTriangle
+                              className="w-4 h-4 shrink-0 mt-0.5"
+                              aria-hidden="true"
+                            />
+                            <span>
+                              {isEn
+                                ? `${missingRestoreAttachmentSources.length} source attachment(s) will need re-upload after restore:`
+                                : `以下 ${missingRestoreAttachmentSources.length} 份原始附件未随 JSON 备份打包，恢复后需按需重新上传：`}
+                            </span>
+                          </div>
+                          <ul className="pl-6 space-y-0.5 text-[12px] text-[var(--ink)] list-disc">
+                            {missingRestoreAttachmentSources.map((src, idx) => {
+                              const rawFilename =
+                                (typeof src.filename === 'string' ? src.filename.trim() : '') ||
+                                (typeof (src as { fileName?: unknown }).fileName === 'string'
+                                  ? ((src as { fileName?: string }).fileName ?? '').trim()
+                                  : '');
+                              const rawTitle =
+                                typeof src.title === 'string' ? src.title.trim() : '';
+                              const primaryLabel = rawFilename || rawTitle || src.id;
+                              const secondaryTitle =
+                                rawFilename && rawTitle && rawFilename !== rawTitle
+                                  ? rawTitle
+                                  : null;
+                              return (
+                                <li key={src.id || idx} className="break-words">
+                                  <span className="font-medium text-[var(--ink)]">
+                                    {primaryLabel}
+                                  </span>
+                                  {secondaryTitle && (
+                                    <span className="text-[var(--ink-secondary)]">
+                                      {' '}
+                                      · {secondaryTitle}
+                                    </span>
+                                  )}
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </div>
+                      )}
+
+                      <p className="text-[11.5px] text-[var(--ink-muted)]">
+                        {isEn
+                          ? 'Structured project data and citations restore immediately; any local PDF or media files can be re-uploaded later if needed.'
+                          : '结构化研究数据与溯源记录将完整恢复；如有原始本地 PDF 或音视频文件，后续可按需重新上传。'}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    data-testid="drive-confirm-cancel-btn"
+                    disabled={savingKind === 'confirm'}
+                    onClick={() => setPendingConfirm(null)}
+                    className="min-h-[34px] px-4 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle-hover)] hover:border-[var(--border-hover)] text-[12.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer transition-colors"
+                  >
+                    {isEn ? 'Cancel' : '取消'}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="drive-confirm-restore-btn"
+                    disabled={savingKind === 'confirm'}
+                    onClick={() => void handleConfirmRestoreBackup()}
+                    className="min-h-[34px] px-4 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-ink)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed transition-colors"
+                  >
+                    {savingKind === 'confirm' && (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    )}
+                    <span>{isEn ? 'Confirm Restore' : '确认恢复'}</span>
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle
+                    className={`w-5 h-5 shrink-0 mt-0.5 ${
+                      pendingConfirm.kind === 'delete'
+                        ? 'text-[var(--danger-text,var(--danger))]'
+                        : 'text-[var(--tension-text,var(--tension))]'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <div className="space-y-1 min-w-0">
+                    <h3
+                      id="drive-confirm-title"
+                      className="text-[14px] font-semibold text-[var(--ink)]"
+                    >
+                      {pendingConfirm.kind === 'delete'
+                        ? isEn
+                          ? `Delete "${pendingConfirm.fileName}" from Google Drive?`
+                          : `确认从 Google Drive 删除「${pendingConfirm.fileName}」？`
+                        : isEn
+                          ? `Overwrite "${pendingConfirm.fileName}" on Google Drive?`
+                          : `确认覆盖 Google Drive 中的「${pendingConfirm.fileName}」？`}
+                    </h3>
+                    <p
+                      id="drive-confirm-desc"
+                      className="text-[12.5px] leading-relaxed text-[var(--ink-muted)]"
+                    >
+                      {pendingConfirm.kind === 'delete'
+                        ? isEn
+                          ? 'This will permanently delete the file from your Google Drive. This action cannot be undone.'
+                          : '此操作将永久删除你 Google Drive 中的该文件，且无法撤销。'
+                        : isEn
+                          ? 'This will replace the existing file contents in your Google Drive with the active FieldNotes export.'
+                          : '此操作将使用当前 FieldNotes 导出内容替换 Google Drive 中该文件的原有内容。'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    data-testid="drive-confirm-cancel-btn"
+                    disabled={savingKind === 'confirm'}
+                    onClick={() => setPendingConfirm(null)}
+                    className="min-h-[34px] px-4 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle-hover)] hover:border-[var(--border-hover)] text-[12.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer transition-colors"
+                  >
+                    {isEn ? 'Cancel' : '取消'}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="drive-confirm-proceed-btn"
+                    disabled={savingKind === 'confirm' || staleBrief}
+                    onClick={() => void handleConfirmMutation()}
+                    className={`min-h-[34px] px-4 rounded-[6px] text-[var(--accent-ink)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed transition-colors ${
+                      pendingConfirm.kind === 'delete'
+                        ? 'bg-[var(--danger)] hover:bg-[var(--danger-hover)]'
+                        : 'bg-[var(--accent)] hover:bg-[var(--accent-hover)]'
+                    }`}
+                  >
+                    {savingKind === 'confirm' && (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    )}
+                    <span>
+                      {pendingConfirm.kind === 'delete'
+                        ? isEn
+                          ? 'Confirm Delete'
+                          : '确认删除'
+                        : isEn
+                          ? 'Confirm Overwrite'
+                          : '确认覆盖'}
+                    </span>
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         )}
       </div>

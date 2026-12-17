@@ -1,3 +1,4 @@
+import type { ProjectExportBundle } from '../domain/apiTypes';
 import type { SourceModality } from '../domain/data';
 import { getGoogleDriveAccessToken } from './googleDriveAuth';
 
@@ -29,6 +30,26 @@ export interface DriveImportPlan {
   badgeLabelEn: string;
   badgeLabelZh: string;
 }
+
+export interface FieldNotesProjectBackupPreview {
+  title: string;
+  sourceCount: number;
+  sliceCount: number;
+  nodeCount: number;
+  edgeCount: number;
+  artifactCount: number;
+}
+
+export type ParseFieldNotesProjectBackupResult =
+  | {
+      valid: true;
+      bundle: ProjectExportBundle;
+      preview: FieldNotesProjectBackupPreview;
+    }
+  | {
+      valid: false;
+      reason: string;
+    };
 
 export type DriveMutationAction =
   | {
@@ -605,6 +626,170 @@ export async function findGoogleDriveFileByName(
     files[0] ??
     null
   );
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function isLikelyFieldNotesBackupFile(
+  item: Pick<DriveFileItem, 'name' | 'mimeType'>,
+): boolean {
+  const lowerName = (item.name || '').trim().toLowerCase();
+  const mime = (item.mimeType || '').trim().toLowerCase();
+  if (mime.startsWith('application/vnd.google-apps.')) {
+    return false;
+  }
+  return lowerName.endsWith('-backup.json');
+}
+
+export function isFieldNotesProjectBackupBundle(
+  raw: unknown,
+): raw is ProjectExportBundle {
+  if (!isPlainRecord(raw)) return false;
+  if (raw.formatVersion !== 'fieldnotes-project-export-v1') return false;
+  if (!isPlainRecord(raw.project)) return false;
+  if (
+    typeof raw.project.title !== 'string' ||
+    raw.project.title.trim().length === 0
+  ) {
+    return false;
+  }
+  if (!Array.isArray(raw.sources) || !Array.isArray(raw.slices)) {
+    return false;
+  }
+  if (
+    !isPlainRecord(raw.ontologyPool) ||
+    !Array.isArray(raw.ontologyPool.entityTypes) ||
+    !Array.isArray(raw.ontologyPool.relationTypes) ||
+    !Array.isArray(raw.ontologyPool.lenses)
+  ) {
+    return false;
+  }
+  if (
+    !isPlainRecord(raw.knowledgeGraph) ||
+    !Array.isArray(raw.knowledgeGraph.canonicalNodes) ||
+    !Array.isArray(raw.knowledgeGraph.mentions) ||
+    !Array.isArray(raw.knowledgeGraph.relations)
+  ) {
+    return false;
+  }
+  if (raw.artifacts !== undefined && !Array.isArray(raw.artifacts)) return false;
+  if (raw.themes !== undefined && !Array.isArray(raw.themes)) return false;
+  if (raw.sourceAnchors !== undefined && !Array.isArray(raw.sourceAnchors)) {
+    return false;
+  }
+  if (raw.agentMessages !== undefined && !Array.isArray(raw.agentMessages)) {
+    return false;
+  }
+  return true;
+}
+
+export function parseFieldNotesProjectBackup(
+  raw: unknown,
+): ParseFieldNotesProjectBackupResult {
+  let candidate: unknown = raw;
+  if (typeof raw === 'string') {
+    const cleaned = raw.replace(/^\uFEFF/, '').trim();
+    if (!cleaned) {
+      return { valid: false, reason: 'File is empty.' };
+    }
+    try {
+      candidate = JSON.parse(cleaned);
+    } catch {
+      return { valid: false, reason: 'Invalid JSON syntax.' };
+    }
+  }
+
+  if (!isPlainRecord(candidate)) {
+    return { valid: false, reason: 'JSON root must be an object.' };
+  }
+  if (candidate.formatVersion !== 'fieldnotes-project-export-v1') {
+    return {
+      valid: false,
+      reason: 'Missing or unsupported FieldNotes backup formatVersion.',
+    };
+  }
+  if (
+    !isPlainRecord(candidate.project) ||
+    typeof candidate.project.title !== 'string' ||
+    candidate.project.title.trim().length === 0
+  ) {
+    return {
+      valid: false,
+      reason: 'Backup metadata is missing a valid project title.',
+    };
+  }
+  if (!isFieldNotesProjectBackupBundle(candidate)) {
+    return {
+      valid: false,
+      reason:
+        'Backup structure is incomplete (missing sources, slices, ontologyPool, or knowledgeGraph).',
+    };
+  }
+
+  const nodeCount = candidate.knowledgeGraph.canonicalNodes.filter(
+    (n) => !n?.mergedIntoId,
+  ).length;
+
+  return {
+    valid: true,
+    bundle: candidate,
+    preview: {
+      title: candidate.project.title.trim(),
+      sourceCount: candidate.sources.length,
+      sliceCount: candidate.slices.length,
+      nodeCount,
+      edgeCount: candidate.knowledgeGraph.relations.length,
+      artifactCount: Array.isArray(candidate.artifacts)
+        ? candidate.artifacts.length
+        : 0,
+    },
+  };
+}
+
+export async function downloadDriveFileAsText(
+  accessToken: string,
+  item: DriveFileItem,
+  signal?: AbortSignal,
+): Promise<string> {
+  const mime = (item.mimeType || '').toLowerCase().trim();
+  if (
+    mime.startsWith('application/vnd.google-apps.') &&
+    mime !== 'application/vnd.google-apps.document'
+  ) {
+    throw new Error(
+      `Unsupported Google Workspace type for text download: ${item.mimeType || item.name}`,
+    );
+  }
+
+  const endpoint =
+    mime === 'application/vnd.google-apps.document'
+      ? `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+          item.id,
+        )}/export?mimeType=${encodeURIComponent('text/plain')}&supportsAllDrives=true`
+      : `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+          item.id,
+        )}?alt=media&supportsAllDrives=true`;
+
+  const resourceKeyHeaders = buildResourceKeysHeader(item.id, item.resourceKey);
+
+  const res = await fetchDriveWithAuthRetry(
+    accessToken,
+    endpoint,
+    (token) => ({
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...resourceKeyHeaders,
+      },
+      signal,
+    }),
+    `Failed to download "${item.name}" from Google Drive`,
+    signal,
+  );
+
+  return res.text();
 }
 
 export async function downloadDriveFileAsBrowserFile(

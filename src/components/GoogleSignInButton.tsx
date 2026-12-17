@@ -351,7 +351,7 @@ export function GoogleDriveClientSetupCard({
       )}
 
       {activeError && (
-        <p role="alert" className="text-[12px] text-[var(--danger)]">
+        <p role="alert" className="text-[12px] text-[var(--danger-text,var(--danger))]">
           {activeError}
         </p>
       )}

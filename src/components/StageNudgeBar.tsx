@@ -28,9 +28,9 @@ export function StageNudgeBar({
 
   const iconTone =
     nudge.tone === 'attention'
-      ? 'text-[var(--tension)]'
+      ? 'text-[var(--tension-text)]'
       : nudge.tone === 'settled'
-      ? 'text-[var(--success)]'
+      ? 'text-[var(--success-text)]'
       : 'text-[var(--accent-text)]';
 
   return (

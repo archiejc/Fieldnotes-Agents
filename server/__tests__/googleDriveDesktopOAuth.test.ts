@@ -100,7 +100,7 @@ describe('Google Drive Desktop Loopback PKCE OAuth 2.0 Backend', () => {
           scope: GOOGLE_DRIVE_OAUTH_SCOPES.join(' '),
         });
       }
-      if (url === 'https://oauth2.googleapis.com/oauth2/v3/userinfo') {
+      if (url === 'https://openidconnect.googleapis.com/v1/userinfo') {
         const headers = new Headers(init?.headers);
         userinfoAuthHeaders.push(headers.get('authorization') ?? '');
         return createFetchResponse(200, {
@@ -361,7 +361,7 @@ describe('Google Drive Desktop Loopback PKCE OAuth 2.0 Backend', () => {
           scope: GOOGLE_DRIVE_OAUTH_SCOPES.join(' '),
         });
       }
-      if (url === 'https://oauth2.googleapis.com/oauth2/v3/userinfo') {
+      if (url === 'https://openidconnect.googleapis.com/v1/userinfo') {
         return createFetchResponse(200, {
           email: 'persist@example.com',
           name: 'Persist User',
@@ -527,7 +527,7 @@ describe('Google Drive Desktop Loopback PKCE OAuth 2.0 Backend', () => {
           });
         }
       }
-      if (url === 'https://oauth2.googleapis.com/oauth2/v3/userinfo') {
+      if (url === 'https://openidconnect.googleapis.com/v1/userinfo') {
         return createFetchResponse(200, {
           email: 'refresh@example.com',
           name: 'Refresh Tester',
@@ -641,7 +641,7 @@ describe('Google Drive Desktop Loopback PKCE OAuth 2.0 Backend', () => {
           expires_in: 3600,
         });
       }
-      if (url === 'https://oauth2.googleapis.com/oauth2/v3/userinfo') {
+      if (url === 'https://openidconnect.googleapis.com/v1/userinfo') {
         return createFetchResponse(200, {
           email: 'logout@example.com',
           name: 'Logout User',
@@ -1016,7 +1016,7 @@ describe('Google Drive Desktop Loopback PKCE OAuth 2.0 Backend', () => {
               expires_in: 3600,
             });
           }
-          if (url === 'https://oauth2.googleapis.com/oauth2/v3/userinfo') {
+          if (url === 'https://openidconnect.googleapis.com/v1/userinfo') {
             return createFetchResponse(200, {
               email: 'string-prot@example.com',
               name: 'String Protector',
@@ -1082,6 +1082,13 @@ describe('Google Drive Desktop Loopback PKCE OAuth 2.0 Backend', () => {
       assert.equal(/linear-gradient\s*\(/i.test(html), false);
       assert.equal(/fonts\.googleapis\.com|fonts\.gstatic\.com/i.test(html), false);
       assert.ok(html.includes('prefers-color-scheme: dark'));
+      assert.ok(html.includes('--accent: #1258DC'));
+      assert.ok(html.includes('--ink-muted: #585C64'));
+      assert.ok(html.includes('--accent: #60A5FA'));
+      assert.ok(html.includes('--ink-muted: #9CA0A6'));
+      assert.ok(html.includes('--danger: #F87171'));
+      assert.ok(html.includes('--danger-tint: #2B1717'));
+      assert.ok(html.includes('--danger-border: #5C2828'));
 
       const hexMatches = html.match(/#[0-9a-fA-F]{6}\b/g) ?? [];
       assert.ok(hexMatches.length >= 10);
@@ -1129,4 +1136,585 @@ describe('Google Drive Desktop Loopback PKCE OAuth 2.0 Backend', () => {
       await fs.rm(buildRoot, { recursive: true, force: true });
     }
   });
+
+  it('S2: degrades gracefully when OpenID Connect userinfo fails or omits fields by falling back to id_token claims or null profile fields', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fn-gdrive-s2-'));
+    const dataDirA = path.join(tmpDir, 'a');
+    const dataDirB = path.join(tmpDir, 'b');
+
+    const fakeIdToken = [
+      Buffer.from(JSON.stringify({ alg: 'RS256' })).toString('base64url'),
+      Buffer.from(
+        JSON.stringify({
+          email: 'claims-fallback@example.edu',
+          name: 'Claims Fallback User',
+          picture: 'https://example.edu/avatar.png',
+        }),
+      ).toString('base64url'),
+      'sig',
+    ].join('.');
+
+    // Case A: userinfo returns 500, id_token carries claims
+    const svcA = createGoogleDriveDesktopOAuthService({
+      baseDataDir: dataDirA,
+      env: {
+        ...CLEAN_ENV_BASE,
+        FIELDNOTES_GOOGLE_OAUTH_CLIENT_ID: 's2-a.apps.googleusercontent.com',
+      },
+      fetchFn: async (input) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url === 'https://oauth2.googleapis.com/token') {
+          return createFetchResponse(200, {
+            access_token: 'ya29.s2-a',
+            refresh_token: '1//s2-a',
+            expires_in: 3600,
+            id_token: fakeIdToken,
+          });
+        }
+        if (url === 'https://openidconnect.googleapis.com/v1/userinfo') {
+          return createFetchResponse(500, { error: 'upstream_down' });
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      },
+    });
+
+    // Case B: userinfo throws network error AND id_token is absent -> still connects with null user fields
+    const svcB = createGoogleDriveDesktopOAuthService({
+      baseDataDir: dataDirB,
+      env: {
+        ...CLEAN_ENV_BASE,
+        FIELDNOTES_GOOGLE_OAUTH_CLIENT_ID: 's2-b.apps.googleusercontent.com',
+      },
+      fetchFn: async (input) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url === 'https://oauth2.googleapis.com/token') {
+          return createFetchResponse(200, {
+            access_token: 'ya29.s2-b',
+            refresh_token: '1//s2-b',
+            expires_in: 3600,
+          });
+        }
+        if (url === 'https://openidconnect.googleapis.com/v1/userinfo') {
+          throw new TypeError('network error during userinfo');
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      },
+    });
+
+    try {
+      const startA = await svcA.startAuth();
+      const stateA = new URL(startA.authUrl).searchParams.get('state')!;
+      const cbA = await fetch(`${startA.redirectUri}?code=cA&state=${encodeURIComponent(stateA)}`);
+      assert.equal(cbA.status, 200);
+      const statusA = svcA.getStatus();
+      assert.equal(statusA.connected, true);
+      assert.equal(statusA.authStage, 'succeeded');
+      assert.deepEqual(statusA.user, {
+        email: 'claims-fallback@example.edu',
+        displayName: 'Claims Fallback User',
+        photoUrl: 'https://example.edu/avatar.png',
+      });
+
+      const startB = await svcB.startAuth();
+      const stateB = new URL(startB.authUrl).searchParams.get('state')!;
+      const cbB = await fetch(`${startB.redirectUri}?code=cB&state=${encodeURIComponent(stateB)}`);
+      assert.equal(cbB.status, 200);
+      const statusB = svcB.getStatus();
+      assert.equal(statusB.connected, true);
+      assert.equal(statusB.authStage, 'succeeded');
+      assert.deepEqual(statusB.user, {
+        email: null,
+        displayName: null,
+        photoUrl: null,
+      });
+      assert.equal((await svcB.getAccessToken()).accessToken, 'ya29.s2-b');
+    } finally {
+      await svcA.close();
+      await svcB.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('B01: keeps authInProgress=true & authStage=exchanging_token across 1850ms token exchange + delayed userinfo, rejects duplicate callback with 409, and enforces timeout during exchange', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fn-gdrive-b01-'));
+    const dataDir = path.join(tmpDir, 'data');
+    let focusCalls = 0;
+
+    const delayedFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === 'https://oauth2.googleapis.com/token') {
+        await new Promise((r) => setTimeout(r, 1850));
+        return createFetchResponse(200, {
+          access_token: 'ya29.b01-slow-access',
+          refresh_token: '1//b01-slow-refresh',
+          expires_in: 3600,
+        });
+      }
+      if (url === 'https://openidconnect.googleapis.com/v1/userinfo') {
+        await new Promise((r) => setTimeout(r, 180));
+        return createFetchResponse(200, {
+          email: 'slow-exchange@example.edu',
+          name: 'Slow Exchange User',
+        });
+      }
+      throw new Error(`Unexpected URL ${url}`);
+    };
+
+    const appInstance = await createApp({
+      dataDir,
+      inMemory: true,
+      enableFrontend: false,
+      seedOnBoot: false,
+      mode: 'api_only',
+      masterKey: 'b01-test-key',
+      env: {
+        ...CLEAN_ENV_BASE,
+        FIELDNOTES_GOOGLE_OAUTH_CLIENT_ID: 'b01-client.apps.googleusercontent.com',
+      },
+      onOAuthFocusMainWindow: () => {
+        focusCalls += 1;
+      },
+      googleDriveFetchFn: delayedFetch,
+    });
+    const { origin, closeServer } = await startAppHttpServer(appInstance);
+
+    try {
+      const startRes = await fetch(`${origin}/api/google-drive/auth/start`, { method: 'POST' });
+      const started = (await startRes.json()) as {
+        authUrl: string;
+        attemptId: string;
+        redirectUri: string;
+      };
+      const state = new URL(started.authUrl).searchParams.get('state')!;
+
+      const initialStatus = (await (
+        await fetch(`${origin}/api/google-drive/auth/status`)
+      ).json()) as { authInProgress: boolean; authStage: string; attemptId: string | null };
+      assert.equal(initialStatus.authInProgress, true);
+      assert.equal(initialStatus.authStage, 'waiting_callback');
+      assert.equal(initialStatus.attemptId, started.attemptId);
+
+      // Trigger callback without awaiting yet
+      const cbPromise = fetch(
+        `${started.redirectUri}?code=slow-code&state=${encodeURIComponent(state)}`,
+      );
+
+      // Poll during token exchange (~300ms) and during userinfo (~1900ms)
+      await new Promise((r) => setTimeout(r, 250));
+      const midTokenStatus = (await (
+        await fetch(`${origin}/api/google-drive/auth/status`)
+      ).json()) as {
+        connected: boolean;
+        authInProgress: boolean;
+        authStage: string;
+        attemptId: string | null;
+      };
+      assert.equal(midTokenStatus.connected, false);
+      assert.equal(midTokenStatus.authInProgress, true);
+      assert.equal(midTokenStatus.authStage, 'exchanging_token');
+      assert.equal(midTokenStatus.attemptId, started.attemptId);
+      assert.equal(focusCalls, 0);
+
+      // Duplicate callback hit during exchanging_token must return 409 without cancelling in-flight exchange
+      const dupRes = await fetch(
+        `${started.redirectUri}?code=slow-code&state=${encodeURIComponent(state)}`,
+      );
+      assert.equal(dupRes.status, 409);
+
+      // Poll again near 1920ms (while userinfo is in flight)
+      await new Promise((r) => setTimeout(r, 1660));
+      const midUserinfoStatus = (await (
+        await fetch(`${origin}/api/google-drive/auth/status`)
+      ).json()) as {
+        connected: boolean;
+        authInProgress: boolean;
+        authStage: string;
+        attemptId: string | null;
+      };
+      assert.equal(midUserinfoStatus.connected, false);
+      assert.equal(midUserinfoStatus.authInProgress, true);
+      assert.equal(midUserinfoStatus.authStage, 'exchanging_token');
+      assert.equal(midUserinfoStatus.attemptId, started.attemptId);
+
+      const cbRes = await cbPromise;
+      assert.equal(cbRes.status, 200);
+      assert.equal(focusCalls, 1);
+
+      const doneStatus = (await (
+        await fetch(`${origin}/api/google-drive/auth/status`)
+      ).json()) as {
+        connected: boolean;
+        authInProgress: boolean;
+        authStage: string;
+        attemptId: string | null;
+      };
+      assert.equal(doneStatus.connected, true);
+      assert.equal(doneStatus.authInProgress, false);
+      assert.equal(doneStatus.authStage, 'succeeded');
+      assert.equal(doneStatus.attemptId, started.attemptId);
+
+      // Also verify 180s timer still governs exchanging_token when timeout expires mid-exchange
+      const timeoutDir = path.join(tmpDir, 'timeout');
+      let abortedOnTimeout = false;
+      const svcTimeout = createGoogleDriveDesktopOAuthService({
+        baseDataDir: timeoutDir,
+        attemptTimeoutMs: 120,
+        env: {
+          ...CLEAN_ENV_BASE,
+          FIELDNOTES_GOOGLE_OAUTH_CLIENT_ID: 'b01-timeout.apps.googleusercontent.com',
+        },
+        fetchFn: (_input, init) =>
+          new Promise((resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              abortedOnTimeout = true;
+              reject(new DOMException('Aborted', 'AbortError'));
+            });
+            setTimeout(
+              () =>
+                resolve(
+                  createFetchResponse(200, {
+                    access_token: 'late-token',
+                    refresh_token: 'late-refresh',
+                  }),
+                ),
+              400,
+            );
+          }),
+      });
+      try {
+        const tStart = await svcTimeout.startAuth();
+        const tState = new URL(tStart.authUrl).searchParams.get('state')!;
+        const tCb = await fetch(
+          `${tStart.redirectUri}?code=t-code&state=${encodeURIComponent(tState)}`,
+        );
+        assert.equal(tCb.status, 409);
+        assert.equal(abortedOnTimeout, true);
+        const tStatus = svcTimeout.getStatus();
+        assert.equal(tStatus.connected, false);
+        assert.equal(tStatus.authInProgress, false);
+        assert.equal(tStatus.authStage, 'timed_out');
+        assert.equal(tStatus.errorCode, 'timeout');
+        await assert.rejects(
+          () => fs.access(path.join(timeoutDir, 'google-drive-credentials.enc.json')),
+          (err: NodeJS.ErrnoException) => err.code === 'ENOENT',
+        );
+      } finally {
+        await svcTimeout.close();
+      }
+    } finally {
+      await closeServer();
+      await appInstance.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('B02: aborts mid-exchange token fetch on logout(), leaves ENOENT credentials file, and resolves Login A vs Login B race cleanly', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fn-gdrive-b02-'));
+    const logoutDir = path.join(tmpDir, 'logout-mid');
+    const raceDir = path.join(tmpDir, 'race');
+
+    // Part 1: mid-exchange logout() aborts AbortSignal & leaves ENOENT credentials file
+    let logoutSignalAborted = false;
+    let logoutFocusCalls = 0;
+    const svcLogout = createGoogleDriveDesktopOAuthService({
+      baseDataDir: logoutDir,
+      env: {
+        ...CLEAN_ENV_BASE,
+        FIELDNOTES_GOOGLE_OAUTH_CLIENT_ID: 'b02-logout.apps.googleusercontent.com',
+      },
+      onOAuthFocusMainWindow: () => {
+        logoutFocusCalls += 1;
+      },
+      fetchFn: (input, init) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url === 'https://oauth2.googleapis.com/token') {
+          return new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              logoutSignalAborted = true;
+              reject(new DOMException('Aborted', 'AbortError'));
+            });
+          });
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      },
+    });
+
+    try {
+      const started = await svcLogout.startAuth();
+      const state = new URL(started.authUrl).searchParams.get('state')!;
+      const cbPromise = fetch(
+        `${started.redirectUri}?code=mid-logout&state=${encodeURIComponent(state)}`,
+      );
+      while (svcLogout.getStatus().authStage !== 'exchanging_token') {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+
+      const postLogoutStatus = await svcLogout.logout();
+      assert.equal(logoutSignalAborted, true);
+      assert.equal(postLogoutStatus.connected, false);
+      assert.equal(postLogoutStatus.authInProgress, false);
+      assert.equal(postLogoutStatus.authStage, 'cancelled');
+      assert.equal(logoutFocusCalls, 0);
+
+      const cbRes = await cbPromise;
+      assert.equal(cbRes.status, 409);
+      await assert.rejects(
+        () => fs.access(path.join(logoutDir, 'google-drive-credentials.enc.json')),
+        (err: NodeJS.ErrnoException) => err.code === 'ENOENT',
+      );
+    } finally {
+      await svcLogout.close();
+    }
+
+    // Part 2: Delayed Login A vs Login B race (Login A finishes slow exchange after Login B starts & succeeds)
+    let raceFocusCalls = 0;
+    let releaseLoginA!: () => void;
+    const loginAGate = new Promise<void>((r) => {
+      releaseLoginA = r;
+    });
+    const svcRace = createGoogleDriveDesktopOAuthService({
+      baseDataDir: raceDir,
+      env: {
+        ...CLEAN_ENV_BASE,
+        FIELDNOTES_GOOGLE_OAUTH_CLIENT_ID: 'b02-race.apps.googleusercontent.com',
+      },
+      onOAuthFocusMainWindow: () => {
+        raceFocusCalls += 1;
+      },
+      fetchFn: async (input, init) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url === 'https://oauth2.googleapis.com/token') {
+          const params = new URLSearchParams(typeof init?.body === 'string' ? init.body : '');
+          const code = params.get('code');
+          if (code === 'code-A') {
+            // Intentionally wait for manual gate without failing immediately so checkpoint (a) runs!
+            await loginAGate;
+            return createFetchResponse(200, {
+              access_token: 'ya29.stale-A',
+              refresh_token: '1//stale-A',
+              expires_in: 3600,
+            });
+          }
+          return createFetchResponse(200, {
+            access_token: 'ya29.winner-B',
+            refresh_token: '1//winner-B',
+            expires_in: 3600,
+          });
+        }
+        if (url === 'https://openidconnect.googleapis.com/v1/userinfo') {
+          const auth = new Headers(init?.headers).get('authorization');
+          return createFetchResponse(200, {
+            email: auth === 'Bearer ya29.winner-B' ? 'winner-b@example.edu' : 'stale-a@example.edu',
+            name: auth === 'Bearer ya29.winner-B' ? 'Winner B' : 'Stale A',
+          });
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      },
+    });
+
+    try {
+      const loginA = await svcRace.startAuth();
+      const stateA = new URL(loginA.authUrl).searchParams.get('state')!;
+      const cbAPromise = fetch(
+        `${loginA.redirectUri}?code=code-A&state=${encodeURIComponent(stateA)}`,
+      );
+      while (svcRace.getStatus().authStage !== 'exchanging_token') {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+
+      // Supersede Login A with Login B and complete Login B immediately
+      const loginB = await svcRace.startAuth();
+      assert.notEqual(loginB.attemptId, loginA.attemptId);
+      const stateB = new URL(loginB.authUrl).searchParams.get('state')!;
+      const cbBRes = await fetch(
+        `${loginB.redirectUri}?code=code-B&state=${encodeURIComponent(stateB)}`,
+      );
+      assert.equal(cbBRes.status, 200);
+      assert.equal(raceFocusCalls, 1);
+
+      // Now let Login A's delayed token response resolve -> must hit checkpoint (a), return 409, and NEVER overwrite Login B!
+      releaseLoginA();
+      const cbARes = await cbAPromise;
+      assert.equal(cbARes.status, 409);
+
+      const finalStatus = svcRace.getStatus();
+      assert.equal(finalStatus.connected, true);
+      assert.equal(finalStatus.attemptId, loginB.attemptId);
+      assert.equal(finalStatus.authStage, 'succeeded');
+      assert.equal(finalStatus.user?.email, 'winner-b@example.edu');
+      assert.equal((await svcRace.getAccessToken()).accessToken, 'ya29.winner-B');
+      assert.equal(raceFocusCalls, 1);
+    } finally {
+      await svcRace.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('B03: sets exact CSP & security headers on all callback HTML responses (200/400/409/502) and never leaks raw error_description', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fn-gdrive-b03-'));
+    const assertSecurityHeaders = (res: Response) => {
+      assert.equal(res.headers.get('content-type'), 'text/html; charset=utf-8');
+      assert.equal(
+        res.headers.get('content-security-policy'),
+        "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      );
+      assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(res.headers.get('referrer-policy'), 'no-referrer');
+      assert.equal(res.headers.get('cache-control'), 'no-store');
+      assert.equal(res.headers.get('connection'), 'close');
+    };
+
+    let tokenMode: 'ok' | 'fail' = 'fail';
+    const svc = createGoogleDriveDesktopOAuthService({
+      baseDataDir: tmpDir,
+      env: {
+        ...CLEAN_ENV_BASE,
+        FIELDNOTES_GOOGLE_OAUTH_CLIENT_ID: 'b03-client.apps.googleusercontent.com',
+      },
+      fetchFn: async (input) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url === 'https://oauth2.googleapis.com/token') {
+          if (tokenMode === 'fail') {
+            return createFetchResponse(400, {
+              error: 'invalid_grant',
+              error_description: 'RAW_TOKEN_DESC_LEAK_<script>alert(1)</script>',
+            });
+          }
+          return createFetchResponse(200, {
+            access_token: 'ya29.b03-ok',
+            refresh_token: '1//b03-ok',
+            expires_in: 3600,
+          });
+        }
+        if (url === 'https://openidconnect.googleapis.com/v1/userinfo') {
+          return createFetchResponse(200, { email: 'b03@example.edu' });
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      },
+    });
+
+    try {
+      // 1. 400 state_mismatch
+      const s1 = await svc.startAuth();
+      const state1 = new URL(s1.authUrl).searchParams.get('state')!;
+      const badStateRes = await fetch(`${s1.redirectUri}?code=x&state=wrong-state`);
+      assert.equal(badStateRes.status, 400);
+      assertSecurityHeaders(badStateRes);
+
+      // 2. 400 raw query ?error & ?error_description must NOT leak raw description or injected script
+      const evilErrorRes = await fetch(
+        `${s1.redirectUri}?error=${encodeURIComponent('<script>alert(1)</script>')}&error_description=${encodeURIComponent('RAW_QUERY_DESC_LEAK_<img src=x>')}&state=${encodeURIComponent(state1)}`,
+      );
+      assert.equal(evilErrorRes.status, 400);
+      assertSecurityHeaders(evilErrorRes);
+      const evilHtml = await evilErrorRes.text();
+      assert.equal(evilHtml.includes('RAW_QUERY_DESC_LEAK'), false);
+      assert.equal(evilHtml.includes('<script>alert(1)'), false);
+      const statusAfterQueryErr = svc.getStatus();
+      assert.equal((statusAfterQueryErr.error ?? '').includes('RAW_QUERY_DESC_LEAK'), false);
+      assert.equal(statusAfterQueryErr.errorCode, 'oauth_error');
+
+      // 3. 502 token_exchange_failed must NOT leak raw token error_description
+      const s2 = await svc.startAuth();
+      const state2 = new URL(s2.authUrl).searchParams.get('state')!;
+      const fail502Res = await fetch(
+        `${s2.redirectUri}?code=bad-code&state=${encodeURIComponent(state2)}`,
+      );
+      assert.equal(fail502Res.status, 502);
+      assertSecurityHeaders(fail502Res);
+      const fail502Html = await fail502Res.text();
+      assert.equal(fail502Html.includes('RAW_TOKEN_DESC_LEAK'), false);
+      const statusAfter502 = svc.getStatus();
+      assert.equal((statusAfter502.error ?? '').includes('RAW_TOKEN_DESC_LEAK'), false);
+      assert.equal(statusAfter502.errorCode, 'token_exchange_failed');
+
+      // 4. 400 missing_code
+      const s3 = await svc.startAuth();
+      const state3 = new URL(s3.authUrl).searchParams.get('state')!;
+      const missingCodeRes = await fetch(
+        `${s3.redirectUri}?state=${encodeURIComponent(state3)}`,
+      );
+      assert.equal(missingCodeRes.status, 400);
+      assertSecurityHeaders(missingCodeRes);
+      assert.equal(svc.getStatus().errorCode, 'missing_code');
+
+      // 5. 200 success & 409 on setClientConfig cancel
+      tokenMode = 'ok';
+      const s4 = await svc.startAuth();
+      const state4 = new URL(s4.authUrl).searchParams.get('state')!;
+      const okRes = await fetch(
+        `${s4.redirectUri}?code=good-code&state=${encodeURIComponent(state4)}`,
+      );
+      assert.equal(okRes.status, 200);
+      assertSecurityHeaders(okRes);
+
+      const s5 = await svc.startAuth();
+      await svc.logout();
+      assert.equal(svc.getStatus().authStage, 'cancelled');
+      assert.equal(s5.attemptId.length > 0, true);
+
+      // Verify setClientConfig (save AND clear) mid-userinfo aborts via Checkpoint (b) with 409 & zero credentials written
+      let releaseUserinfo!: () => void;
+      const userinfoGate = new Promise<void>((r) => {
+        releaseUserinfo = r;
+      });
+      const tmpCheckpointDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fn-gdrive-ckpt-b-'));
+      const svcCkptB = createGoogleDriveDesktopOAuthService({
+        baseDataDir: tmpCheckpointDir,
+        env: {
+          ...CLEAN_ENV_BASE,
+          FIELDNOTES_GOOGLE_OAUTH_CLIENT_ID: 'ckpt-b.apps.googleusercontent.com',
+        },
+        fetchFn: async (input) => {
+          const url = typeof input === 'string' ? input : input.toString();
+          if (url === 'https://oauth2.googleapis.com/token') {
+            return createFetchResponse(200, {
+              access_token: 'ya29.ckpt-b',
+              refresh_token: '1//ckpt-b',
+              expires_in: 3600,
+            });
+          }
+          if (url === 'https://openidconnect.googleapis.com/v1/userinfo') {
+            await userinfoGate;
+            return createFetchResponse(200, { email: 'ckpt-b@example.edu' });
+          }
+          throw new Error(`Unexpected URL ${url}`);
+        },
+      });
+      try {
+        const sCkpt = await svcCkptB.startAuth();
+        const stCkpt = new URL(sCkpt.authUrl).searchParams.get('state')!;
+        const cbCkptP = fetch(
+          `${sCkpt.redirectUri}?code=code-ckpt&state=${encodeURIComponent(stCkpt)}`,
+        );
+        // Wait until token exchange finished and userinfo is gated
+        await new Promise((r) => setTimeout(r, 40));
+        assert.equal(svcCkptB.getStatus().authStage, 'exchanging_token');
+
+        // Save new client config mid-userinfo -> aborts active attempt
+        const cfgRes = await svcCkptB.setClientConfig({
+          clientId: 'new-client-after-cancel.apps.googleusercontent.com',
+        });
+        assert.equal(cfgRes.authStage, 'cancelled');
+        assert.equal(cfgRes.connected, false);
+
+        releaseUserinfo();
+        const cbCkptRes = await cbCkptP;
+        assert.equal(cbCkptRes.status, 409);
+        assertSecurityHeaders(cbCkptRes);
+        assert.equal(svcCkptB.getStatus().connected, false);
+        await assert.rejects(
+          () => fs.access(path.join(tmpCheckpointDir, 'google-drive-credentials.enc.json')),
+          (err: NodeJS.ErrnoException) => err.code === 'ENOENT',
+        );
+      } finally {
+        await svcCkptB.close();
+        await fs.rm(tmpCheckpointDir, { recursive: true, force: true });
+      }
+    } finally {
+      await svc.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
+

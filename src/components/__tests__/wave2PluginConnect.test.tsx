@@ -617,4 +617,58 @@ describe('Wave 2 PluginConnectModal — MCP-Only Hosts, Read-Only Browse, Busy M
     assert.match(apiHtml, /data-testid="direct-api-slot-preview"/);
     assert.match(apiHtml, /data-testid="direct-api-multimodal-checkbox"/);
   });
+
+  it('6. PR #8 contrast & visual tokens: enforces semantic status text, disabled tokens, input placeholders, zero purple, and zero backdrop-filter', () => {
+    const src = fs.readFileSync(
+      path.join(process.cwd(), 'src/components/PluginConnectModal.tsx'),
+      'utf8',
+    );
+
+    assert.equal(/<<<<<<<|=======|>>>>>>>/.test(src), false);
+    assert.doesNotMatch(src, /text-\[var\(--(?:success|danger|tension)\)\]/);
+    assert.doesNotMatch(src, /disabled:opacity-(?!100\b)\d+/);
+    assert.doesNotMatch(src, /\bopacity-(?!100\b)\d+/);
+    assert.doesNotMatch(src, /backdrop-(?:filter|blur)/i);
+    assert.doesNotMatch(src, /#1a4be0/i);
+    assert.doesNotMatch(src, /\b(?:indigo|violet|purple)-\d{2,3}\b/);
+
+    for (const match of src.matchAll(/<input\b[\s\S]*?\/>/g)) {
+      const tag = match[0];
+      if (tag.includes('type="checkbox"')) continue;
+      assert.match(tag, /placeholder:text-\[var\(--ink-placeholder\)\]/);
+      assert.match(tag, /placeholder:opacity-100/);
+    }
+
+    const errHtml = renderToStaticMarkup(
+      React.createElement(
+        LocaleProvider,
+        { locale: 'en', setLocale: noop },
+        React.createElement(PluginConnectModal, {
+          open: true,
+          onClose: noop,
+          initialMode: 'agent',
+          initialHostsError: 'HTTP 500 Internal Server Error',
+          initialGuide: buildMockGuide(),
+        }),
+      ),
+    );
+    assert.match(errHtml, /text-\[var\(--danger-text\)\]/);
+    assert.match(errHtml, /disabled:bg-\[var\(--disabled-bg\)\]/);
+    assert.match(errHtml, /disabled:text-\[var\(--disabled-ink\)\]/);
+
+    const apiHtml = renderToStaticMarkup(
+      React.createElement(
+        LocaleProvider,
+        { locale: 'en', setLocale: noop },
+        React.createElement(PluginConnectModal, {
+          open: true,
+          onClose: noop,
+          initialMode: 'api',
+          modelStatus: null,
+        }),
+      ),
+    );
+    assert.match(apiHtml, /placeholder:text-\[var\(--ink-placeholder\)\]/);
+    assert.doesNotMatch(apiHtml, /backdrop-(?:filter|blur)/i);
+  });
 });

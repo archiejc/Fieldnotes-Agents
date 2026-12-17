@@ -13,13 +13,72 @@ const { resolveMainWindowIconPath } = require('./windowIcon.cjs');
 const LIGHT_WINDOW_BG = '#FFFFFF';
 const DARK_WINDOW_BG = '#0F1115';
 const VALID_THEME_SOURCES = new Set(['light', 'dark', 'system']);
+const UI_PREFERENCES_FILENAME = 'ui-preferences.json';
+const SHOW_FALLBACK_TIMEOUT_MS = 1500;
 
 let mainWindow = null;
 let backendController = null;
 let isShuttingDown = false;
+let persistedThemeMode = 'system';
 
-function resolveWindowBackgroundColor() {
-  return nativeTheme.shouldUseDarkColors ? DARK_WINDOW_BG : LIGHT_WINDOW_BG;
+function normalizeThemeMode(mode) {
+  return VALID_THEME_SOURCES.has(mode) ? mode : 'system';
+}
+
+function getUiPreferencesPath() {
+  return path.join(app.getPath('userData'), UI_PREFERENCES_FILENAME);
+}
+
+function readPersistedThemeModeSync() {
+  try {
+    const raw = fs.readFileSync(getUiPreferencesPath(), 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      return normalizeThemeMode(parsed.themeMode);
+    }
+  } catch {
+    // Missing or malformed ui-preferences.json defaults safely to 'system'
+  }
+  return 'system';
+}
+
+function writePersistedThemeModeSync(mode) {
+  const normalized = normalizeThemeMode(mode);
+  const prefsPath = getUiPreferencesPath();
+  const dir = path.dirname(prefsPath);
+  const tmpPath = `${prefsPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      tmpPath,
+      `${JSON.stringify({ themeMode: normalized }, null, 2)}\n`,
+      { encoding: 'utf8', mode: 0o600 },
+    );
+    fs.chmodSync(tmpPath, 0o600);
+    fs.renameSync(tmpPath, prefsPath);
+    fs.chmodSync(prefsPath, 0o600);
+  } catch {
+    try {
+      if (fs.existsSync(tmpPath)) {
+        fs.unlinkSync(tmpPath);
+      }
+    } catch {
+      // Ignore temporary file cleanup errors
+    }
+  }
+  return normalized;
+}
+
+function resolveIsDarkTheme(mode = persistedThemeMode) {
+  const normalized = normalizeThemeMode(mode);
+  return (
+    normalized === 'dark' ||
+    (normalized === 'system' && Boolean(nativeTheme.shouldUseDarkColors))
+  );
+}
+
+function resolveWindowBackgroundColor(mode = persistedThemeMode) {
+  return resolveIsDarkTheme(mode) ? DARK_WINDOW_BG : LIGHT_WINDOW_BG;
 }
 
 function applyMainWindowBackground() {
@@ -112,7 +171,10 @@ function attachWebContentsNavigationGuards(contents) {
       return {
         action: 'allow',
         overrideBrowserWindowOptions: {
-          webPreferences: buildSecureWebPreferences(getPreloadPath()),
+          backgroundColor: resolveWindowBackgroundColor(),
+          webPreferences: {
+            ...buildSecureWebPreferences(getPreloadPath()),
+          },
         },
       };
     }
@@ -130,25 +192,53 @@ function attachWebContentsNavigationGuards(contents) {
 function createMainWindow(startUrl) {
   const preloadPath = getPreloadPath();
   const iconPath = resolveMainWindowIconPath();
+  persistedThemeMode = readPersistedThemeModeSync();
+  nativeTheme.themeSource = persistedThemeMode;
+  const isDark = resolveIsDarkTheme(persistedThemeMode);
   const win = new BrowserWindow({
     width: 1360,
     height: 880,
     minWidth: 1024,
     minHeight: 700,
     title: 'FieldNotes',
-    backgroundColor: resolveWindowBackgroundColor(),
+    backgroundColor: isDark ? DARK_WINDOW_BG : LIGHT_WINDOW_BG,
     ...(iconPath ? { icon: iconPath } : {}),
-    show: true,
-    webPreferences: buildSecureWebPreferences(preloadPath),
+    show: false,
+    webPreferences: {
+      ...buildSecureWebPreferences(preloadPath),
+    },
   });
+
+  let shown = false;
+  let showFallbackTimer = null;
+  const showMainWindowOnce = () => {
+    if (showFallbackTimer !== null) {
+      clearTimeout(showFallbackTimer);
+      showFallbackTimer = null;
+    }
+    if (shown || win.isDestroyed()) {
+      return;
+    }
+    shown = true;
+    win.show();
+  };
+
+  win.once('ready-to-show', showMainWindowOnce);
+  showFallbackTimer = setTimeout(showMainWindowOnce, SHOW_FALLBACK_TIMEOUT_MS);
+  showFallbackTimer.unref?.();
 
   attachWebContentsNavigationGuards(win.webContents);
   win.on('closed', () => {
+    if (showFallbackTimer !== null) {
+      clearTimeout(showFallbackTimer);
+      showFallbackTimer = null;
+    }
     if (mainWindow === win) {
       mainWindow = null;
     }
   });
 
+  mainWindow = win;
   void win.loadURL(startUrl);
   return win;
 }
@@ -178,6 +268,9 @@ async function bootDesktopApp() {
   }
   process.env.NODE_ENV = process.env.NODE_ENV || 'production';
 
+  persistedThemeMode = readPersistedThemeModeSync();
+  nativeTheme.themeSource = persistedThemeMode;
+
   const runtimeModulePath = resolveDesktopRuntimeModulePath();
   const runtimeMod = await import(pathToFileURL(runtimeModulePath).href);
 
@@ -199,9 +292,14 @@ if (gotLock) {
     attachWebContentsNavigationGuards(contents);
   });
 
+  ipcMain.on('fieldnotes:get-theme-mode-sync', (event) => {
+    event.returnValue = persistedThemeMode;
+  });
+
   ipcMain.handle('fieldnotes:set-theme-source', (_event, mode) => {
-    const nextSource = VALID_THEME_SOURCES.has(mode) ? mode : 'system';
-    nativeTheme.themeSource = nextSource;
+    const nextSource = normalizeThemeMode(mode);
+    persistedThemeMode = writePersistedThemeModeSync(nextSource);
+    nativeTheme.themeSource = persistedThemeMode;
     applyMainWindowBackground();
     return {
       themeSource: nativeTheme.themeSource,
@@ -252,3 +350,17 @@ if (gotLock) {
       });
   });
 }
+
+module.exports = {
+  LIGHT_WINDOW_BG,
+  DARK_WINDOW_BG,
+  UI_PREFERENCES_FILENAME,
+  SHOW_FALLBACK_TIMEOUT_MS,
+  normalizeThemeMode,
+  getUiPreferencesPath,
+  readPersistedThemeModeSync,
+  writePersistedThemeModeSync,
+  resolveIsDarkTheme,
+  resolveWindowBackgroundColor,
+  createMainWindow,
+};

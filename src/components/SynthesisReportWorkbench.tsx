@@ -502,7 +502,7 @@ export function SynthesisReportWorkbench({
                 className="h-[30px] px-2 xl:px-2.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors shrink-0"
               >
                 {copied ? (
-                  <Check className="w-3.5 h-3.5 text-[var(--success)] shrink-0" aria-hidden="true" />
+                  <Check className="w-3.5 h-3.5 text-[var(--success-text)] shrink-0" aria-hidden="true" />
                 ) : (
                   <Copy className="w-3.5 h-3.5 text-[var(--ink-secondary)] shrink-0" aria-hidden="true" />
                 )}
@@ -692,7 +692,7 @@ export function SynthesisReportWorkbench({
                                 onClick={() => onTraceGraphItem(edge.id)}
                                 className={`h-[26px] px-2 rounded-[4px] border text-[12px] inline-flex items-center gap-1 cursor-pointer transition-colors ${
                                   isTension
-                                    ? 'border-[var(--border)] border-l-2 border-l-[var(--tension)] bg-transparent hover:bg-[var(--subtle)] text-[var(--tension)]'
+                                    ? 'border-[var(--border)] border-l-2 border-l-[var(--tension)] bg-transparent hover:bg-[var(--subtle)] text-[var(--tension-text)]'
                                     : 'border-[var(--border)] bg-[var(--subtle)] hover:bg-[var(--subtle-hover)] hover:border-[var(--border-hover)] text-[var(--ink-secondary)] hover:text-[var(--ink)]'
                                 }`}
                               >
@@ -822,8 +822,8 @@ export function SynthesisReportWorkbench({
                               ? '#F59E0B'
                               : '#C27803'
                             : isDark
-                              ? '#6E7787'
-                              : '#8A919E'
+                              ? '#7E848E'
+                              : '#70757E'
                         }
                         strokeWidth={isTension ? 2 : 1.5}
                         strokeDasharray={isTension ? '5 4' : undefined}

@@ -4,6 +4,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, X } from 'lucide-react';
 import {
   CASE_04_PROJECT_ID,
   CASE_DOSSIER_TITLE,
@@ -21,6 +22,8 @@ import {
   type StageId,
 } from './domain/data';
 import type {
+  ImportProjectRequest,
+  MissingBlobSourceInfo,
   ModelOnboardingStatus,
   ProjectSummary,
   SidekickExplicitAction,
@@ -59,10 +62,12 @@ import {
   downloadProjectExport,
   getBootstrap,
   getMcpInstallGuide,
+  importProjectBackup,
   ingestSourcePreset,
   isModelNotConfiguredError,
   listProjects,
   patchCuration,
+  rebindSourceBlob,
   resliceSource,
   seedCase04Project,
   streamSidekick,
@@ -137,6 +142,64 @@ function nowHHMM(): string {
   return `${String(now.getHours()).padStart(2, '0')}:${String(
     now.getMinutes(),
   ).padStart(2, '0')}`;
+}
+
+const VALID_URL_STAGES = new Set<StageId>([
+  'sources',
+  'ontology',
+  'studio',
+  'synthesis',
+]);
+
+export function syncProjectUrlParam(
+  projectId: string | null,
+  stage?: StageId | string | null,
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const url = new URL(window.location.href);
+    const trimmedId = typeof projectId === 'string' ? projectId.trim() : '';
+    if (trimmedId.length > 0) {
+      url.searchParams.set('project', trimmedId);
+      if (url.searchParams.get('view') === 'hub') {
+        url.searchParams.delete('view');
+      }
+      if (stage === null) {
+        url.searchParams.delete('stage');
+      } else if (typeof stage === 'string') {
+        const normalizedStage = stage.trim().toLowerCase();
+        if (VALID_URL_STAGES.has(normalizedStage as StageId)) {
+          url.searchParams.set('stage', normalizedStage);
+        } else {
+          url.searchParams.delete('stage');
+        }
+      } else {
+        const existingStage = url.searchParams.get('stage');
+        if (
+          existingStage !== null &&
+          !VALID_URL_STAGES.has(existingStage.trim().toLowerCase() as StageId)
+        ) {
+          url.searchParams.delete('stage');
+        }
+      }
+    } else {
+      url.searchParams.delete('project');
+      url.searchParams.delete('stage');
+    }
+    const nextUrl = url.toString();
+    if (
+      nextUrl !== window.location.href &&
+      typeof window.history?.replaceState === 'function'
+    ) {
+      window.history.replaceState(
+        window.history.state,
+        '',
+        `${url.pathname}${url.search}${url.hash}`,
+      );
+    }
+  } catch {
+    // Ignore restricted history/URL environments
+  }
 }
 
 function buildFallbackProjectSummary(ws: StudioState): ProjectSummary {
@@ -304,6 +367,339 @@ function mergeWorkspaceWithFinalMessage(
 const MODEL_SETUP_INTENT_RE =
   /配置模型|切换接口|模型设置|切换模型|绑定模型|\b(model\s*setup|setup\s*model|configure\s*models?|switch\s*models?)\b/i;
 
+function inferSourceModality(input: {
+  modality?: SourceModality;
+  mimeType?: string | null;
+  fileName?: string;
+  title?: string;
+}): SourceModality {
+  if (
+    input.modality === 'document' ||
+    input.modality === 'audio' ||
+    input.modality === 'image' ||
+    input.modality === 'video'
+  ) {
+    return input.modality;
+  }
+  const cleanMime =
+    (input.mimeType ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+  const lowerName = (input.fileName ?? '').trim().toLowerCase();
+  const lowerTitle = (input.title ?? '').trim().toLowerCase();
+  if (
+    cleanMime.startsWith('image/') ||
+    /\.(png|jpe?g|webp|gif|bmp|svg|avif|heic|heif)$/.test(lowerName) ||
+    /\.(png|jpe?g|webp|gif|bmp)$/.test(lowerTitle)
+  ) {
+    return 'image';
+  }
+  if (
+    cleanMime.startsWith('audio/') ||
+    /\.(mp3|wav|m4a|ogg|flac|aac|opus|wma)$/.test(lowerName) ||
+    /\.(mp3|wav|m4a|ogg|flac)$/.test(lowerTitle)
+  ) {
+    return 'audio';
+  }
+  if (
+    cleanMime.startsWith('video/') ||
+    /\.(mp4|webm|mov|m4v|avi|mkv)$/.test(lowerName) ||
+    /\.(mp4|webm|mov)$/.test(lowerTitle)
+  ) {
+    return 'video';
+  }
+  return 'document';
+}
+
+export function resolveRebindFileAccept(item: MissingBlobSourceInfo): string {
+  const cleanMime =
+    (item.mimeType ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+  const lowerName = (item.fileName ?? '').trim().toLowerCase();
+  const lowerTitle = (item.title ?? '').trim().toLowerCase();
+  const isPdfHint =
+    cleanMime === 'application/pdf' ||
+    lowerName.endsWith('.pdf') ||
+    lowerTitle.endsWith('.pdf');
+
+  if (item.modality === 'image') {
+    return 'image/*,.png,.jpg,.jpeg,.webp';
+  }
+  if (item.modality === 'audio') {
+    return 'audio/*,.mp3,.wav,.m4a,.ogg,.flac';
+  }
+  if (item.modality === 'video') {
+    return 'video/*,.mp4,.webm,.mov';
+  }
+  if (item.modality === 'document') {
+    return isPdfHint
+      ? '.pdf,application/pdf'
+      : '.txt,.md,.markdown,.csv,text/plain,text/markdown,text/csv';
+  }
+
+  if (isPdfHint) {
+    return '.pdf,application/pdf';
+  }
+  const inferred = inferSourceModality({
+    mimeType: item.mimeType,
+    fileName: item.fileName,
+    title: item.title,
+  });
+  if (inferred === 'image') return 'image/*,.png,.jpg,.jpeg,.webp';
+  if (inferred === 'audio') return 'audio/*,.mp3,.wav,.m4a,.ogg,.flac';
+  if (inferred === 'video') return 'video/*,.mp4,.webm,.mov';
+  return '.txt,.md,.markdown,.csv,text/plain,text/markdown,text/csv';
+}
+
+export function deriveActiveMissingBlobSources(params: {
+  activeProjectId: string | null;
+  sources: ReadonlyArray<{
+    id: string;
+    title: string;
+    filename: string;
+    modality?: SourceModality;
+    mimeType?: string | null;
+    hasBlob?: boolean;
+    missingOriginalBlob?: boolean;
+  }>;
+  restoredMissingBlobInfo: {
+    projectId: string;
+    sources: MissingBlobSourceInfo[];
+  } | null;
+  knownRestoredSourceIds?: ReadonlySet<string>;
+}): MissingBlobSourceInfo[] {
+  const { activeProjectId, sources, restoredMissingBlobInfo, knownRestoredSourceIds } = params;
+  if (!activeProjectId) return [];
+
+  const sourceById = new Map(sources.map((s) => [s.id, s]));
+  const infoById = new Map<string, MissingBlobSourceInfo>(
+    restoredMissingBlobInfo && restoredMissingBlobInfo.projectId === activeProjectId
+      ? restoredMissingBlobInfo.sources.map((info) => [info.sourceId, info])
+      : [],
+  );
+  const bySourceId = new Map<string, MissingBlobSourceInfo>();
+
+  for (const s of sources) {
+    if (s.missingOriginalBlob === true && s.hasBlob === false) {
+      const info = infoById.get(s.id);
+      const fileName = s.filename || info?.fileName;
+      const mimeType = s.mimeType ?? info?.mimeType ?? undefined;
+      const title = s.title || info?.title || fileName || s.id;
+      bySourceId.set(s.id, {
+        sourceId: s.id,
+        title,
+        modality: inferSourceModality({
+          modality: s.modality ?? info?.modality,
+          mimeType,
+          fileName,
+          title,
+        }),
+        fileName,
+        mimeType,
+      });
+    }
+  }
+
+  if (
+    restoredMissingBlobInfo &&
+    restoredMissingBlobInfo.projectId === activeProjectId
+  ) {
+    for (const info of restoredMissingBlobInfo.sources) {
+      const hydrated = sourceById.get(info.sourceId);
+      if (hydrated) {
+        if (
+          hydrated.hasBlob === true ||
+          hydrated.missingOriginalBlob === false
+        ) {
+          continue;
+        }
+        if (!bySourceId.has(info.sourceId)) {
+          const fileName = hydrated.filename || info.fileName;
+          const mimeType = hydrated.mimeType ?? info.mimeType;
+          const title = hydrated.title || info.title;
+          bySourceId.set(info.sourceId, {
+            sourceId: info.sourceId,
+            title,
+            modality: inferSourceModality({
+              modality: hydrated.modality ?? info.modality,
+              mimeType,
+              fileName,
+              title,
+            }),
+            fileName,
+            mimeType,
+          });
+        }
+      } else if (!knownRestoredSourceIds || !knownRestoredSourceIds.has(info.sourceId)) {
+        if (!bySourceId.has(info.sourceId)) {
+          bySourceId.set(info.sourceId, {
+            ...info,
+            modality: inferSourceModality({
+              modality: info.modality,
+              mimeType: info.mimeType,
+              fileName: info.fileName,
+              title: info.title,
+            }),
+          });
+        }
+      }
+    }
+  }
+
+  return Array.from(bySourceId.values());
+}
+
+export function MissingBlobRestoreBanner(props: {
+  missingSources: ReadonlyArray<MissingBlobSourceInfo>;
+  locale: AppLocale;
+  rebindingSourceId?: string | null;
+  rebindError?: string | null;
+  onRebindSource: (sourceId: string, file: File) => void | Promise<void>;
+  onDismiss: () => void;
+}) {
+  const {
+    missingSources,
+    locale,
+    rebindingSourceId = null,
+    rebindError = null,
+    onRebindSource,
+    onDismiss,
+  } = props;
+  const fileInputRefs = useRef<Record<string, HTMLInputElement | null>>(
+    Object.create(null) as Record<string, HTMLInputElement | null>,
+  );
+
+  if (missingSources.length === 0) return null;
+  const isEn = locale === 'en';
+  const count = missingSources.length;
+
+  return (
+    <div
+      role="alert"
+      data-testid="missing-blob-restore-banner"
+      className="shrink-0 bg-[var(--tension-tint)] border-b border-[var(--tension)] text-[var(--ink)] px-4 py-2.5 space-y-2"
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+          <AlertTriangle
+            className="w-4 h-4 shrink-0 mt-0.5 text-[var(--tension-text)]"
+            aria-hidden="true"
+          />
+          <div className="min-w-0 flex-1 text-[12.5px] leading-snug whitespace-normal break-words">
+            <span className="font-semibold text-[var(--tension-text)]">
+              {isEn
+                ? `Restored backup is missing ${count} original attachment${count === 1 ? '' : 's'}:`
+                : `已恢复项目缺少 ${count} 份原始附件：`}
+            </span>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          data-testid="missing-blob-dismiss-btn"
+          aria-label={
+            isEn ? 'Dismiss missing attachment notice' : '关闭缺失附件提示'
+          }
+          onClick={onDismiss}
+          className="h-7 w-7 shrink-0 rounded-[6px] inline-flex items-center justify-center border border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--surface)] cursor-pointer transition-colors"
+        >
+          <X className="w-4 h-4" aria-hidden="true" />
+        </button>
+      </div>
+
+      <div className="space-y-1.5 pl-6">
+        {missingSources.map((item) => {
+          const fileLabel = item.fileName?.trim();
+          const titleLabel = item.title?.trim();
+          const primaryLabel = fileLabel || titleLabel || item.sourceId;
+          const secondaryTitle =
+            fileLabel && titleLabel && fileLabel !== titleLabel
+              ? titleLabel
+              : null;
+          const isRebindingThis = rebindingSourceId === item.sourceId;
+
+          return (
+            <div
+              key={item.sourceId}
+              data-testid="missing-blob-reupload-item"
+              data-source-id={item.sourceId}
+              className="flex flex-wrap items-center justify-between gap-2 text-[12.5px] leading-snug"
+            >
+              <div className="min-w-0 flex-1 whitespace-normal break-words">
+                <span className="font-medium text-[var(--ink)]">
+                  {primaryLabel}
+                </span>
+                {secondaryTitle && (
+                  <span className="text-[var(--ink-secondary)]">
+                    {' '}
+                    · {secondaryTitle}
+                  </span>
+                )}
+                {primaryLabel !== item.sourceId && (
+                  <span className="text-[11.5px] text-[var(--ink-secondary)] tabular-nums">
+                    {' '}
+                    · {item.sourceId}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <input
+                  ref={(el) => {
+                    if (el) {
+                      fileInputRefs.current[item.sourceId] = el;
+                    } else {
+                      delete fileInputRefs.current[item.sourceId];
+                    }
+                  }}
+                  type="file"
+                  accept={resolveRebindFileAccept(item)}
+                  data-testid={`missing-blob-file-input-${item.sourceId}`}
+                  aria-label={
+                    isEn
+                      ? `Select replacement file for ${primaryLabel} (${item.sourceId})`
+                      : `为 ${primaryLabel}（${item.sourceId}）选择附件文件`
+                  }
+                  className="sr-only"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (f) {
+                      void onRebindSource(item.sourceId, f);
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  data-testid={`missing-blob-reupload-btn-${item.sourceId}`}
+                  data-rebind-source-id={item.sourceId}
+                  disabled={isRebindingThis}
+                  onClick={() => fileInputRefs.current[item.sourceId]?.click()}
+                  className="min-h-[28px] px-2.5 rounded-[6px] border border-[var(--border-hover)] bg-[var(--surface)] hover:bg-[var(--subtle-hover)] text-[12px] font-medium text-[var(--ink)] whitespace-nowrap cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed transition-colors"
+                >
+                  {isRebindingThis
+                    ? isEn
+                      ? 'Uploading…'
+                      : '正在上传…'
+                    : isEn
+                      ? 'Re-upload Attachment'
+                      : '重新上传附件'}
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {rebindError && (
+        <p
+          data-testid="missing-blob-rebind-error"
+          className="pl-6 text-[12px] text-[var(--danger-text,var(--danger))] whitespace-normal break-words"
+        >
+          {rebindError}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export default function App() {
   const [locale, setLocale] = useState<AppLocale>(() => resolveInitialLocale());
   const [state, setState] = useState<StudioState>(() =>
@@ -358,6 +754,16 @@ export default function App() {
   );
   const [recentPageUpdate, setRecentPageUpdate] =
     useState<PageUpdateNotice | null>(null);
+  const [restoredMissingBlobInfo, setRestoredMissingBlobInfo] = useState<{
+    projectId: string;
+    sources: MissingBlobSourceInfo[];
+  } | null>(null);
+  const [dismissedMissingBlobBannerKey, setDismissedMissingBlobBannerKey] =
+    useState<string | null>(null);
+  const [rebindingSourceId, setRebindingSourceId] = useState<string | null>(
+    null,
+  );
+  const [rebindError, setRebindError] = useState<string | null>(null);
   const [reslicingSourceId, setReslicingSourceId] = useState<string | null>(
     null,
   );
@@ -398,8 +804,15 @@ export default function App() {
   const updateBannerTimerRef = useRef<number | null>(null);
   const projectEpochRef = useRef<number>(0);
   const activeProjectIdRef = useRef<string | null>(null);
+  const stageRef = useRef<StageId>(state.stage);
+  stageRef.current = state.stage;
+  const showCoverRef = useRef<boolean>(showCover);
+  showCoverRef.current = showCover;
+  const addSourceModalOpenRef = useRef<boolean>(state.addSourceModalOpen);
+  addSourceModalOpenRef.current = state.addSourceModalOpen;
   const curationReqSeqRef = useRef<number>(0);
   const lensReqSeqRef = useRef<number>(0);
+  const restoredKnownSourceIdsRef = useRef<Set<string>>(new Set());
 
   const invalidateInFlightProjectRequests = () => {
     projectEpochRef.current += 1;
@@ -414,10 +827,15 @@ export default function App() {
 
   const transitionActiveProject = (nextProjectId: string | null) => {
     invalidateInFlightProjectRequests();
+    setRebindingSourceId(null);
+    setRebindError(null);
     if (nextProjectId !== activeProjectIdRef.current) {
       setReportVersionKey(null);
       setSidekickPrefill(null);
       setRecentPageUpdate(null);
+      setRestoredMissingBlobInfo(null);
+      setDismissedMissingBlobBannerKey(null);
+      restoredKnownSourceIdsRef.current = new Set();
     }
     activeProjectIdRef.current = nextProjectId;
     setActiveProjectId(nextProjectId);
@@ -439,6 +857,8 @@ export default function App() {
     projects.length > 0
       ? 'workbench'
       : 'hub';
+  const effectiveViewRef = useRef<PostCoverSessionView>(effectiveView);
+  effectiveViewRef.current = effectiveView;
 
   useEffect(() => {
     if (offlineMode && activeProjectId && activeProjectId === state.projectId) {
@@ -475,6 +895,7 @@ export default function App() {
           } catch {
             if (bootAbort.signal.aborted) return;
             openFailed = true;
+            syncProjectUrlParam(null);
             setProjectError(locale === 'en' ? 'Could not open the requested project.' : '无法打开链接指定的项目。');
             markProjectHubEnteredInSession();
             setPostCoverView('hub');
@@ -546,15 +967,27 @@ export default function App() {
           const queryView = rawStageParam
             ? resolveLegacySynthesisViewState(rawStageParam)
             : null;
+          const finalBootStage = queryView ? queryView.stage : legacyView.stage;
           setSynthesisGraphPreviewDefault(
             Boolean(queryView?.graphPreviewOpen || legacyView.graphPreviewOpen),
           );
           setState({
             ...hydrated,
-            ...(queryView ? { stage: queryView.stage } : {}),
+            stage: finalBootStage,
           });
+          if (
+            !showCover &&
+            !openFailed &&
+            postCoverView === 'workbench' &&
+            requestedId
+          ) {
+            syncProjectUrlParam(res.activeProjectId, finalBootStage);
+          }
         } else {
           transitionActiveProject(null);
+          if (searchParams?.has('project') || searchParams?.has('stage')) {
+            syncProjectUrlParam(null);
+          }
           if (!showCover) {
             markProjectHubEnteredInSession();
           }
@@ -627,12 +1060,26 @@ export default function App() {
               legacySyncView.stage,
             ),
           );
+          if (
+            !showCoverRef.current &&
+            effectiveViewRef.current === 'workbench' &&
+            activeProjectIdRef.current
+          ) {
+            syncProjectUrlParam(activeProjectIdRef.current, legacySyncView.stage);
+          }
         } else if (payload.stage) {
           const legacyStageView = resolveLegacySynthesisViewState(payload.stage);
           if (legacyStageView.graphPreviewOpen) {
             setSynthesisGraphPreviewDefault(true);
           }
           setState((prev) => ({ ...prev, stage: legacyStageView.stage }));
+          if (
+            !showCoverRef.current &&
+            effectiveViewRef.current === 'workbench' &&
+            activeProjectIdRef.current
+          ) {
+            syncProjectUrlParam(activeProjectIdRef.current, legacyStageView.stage);
+          }
         }
         if (payload.pageUpdate) {
           setRecentPageUpdate(payload.pageUpdate);
@@ -695,18 +1142,23 @@ export default function App() {
         return;
       }
 
+      if (addSourceModalOpenRef.current) return;
+      const idx = STAGES.findIndex((s) => s.id === stageRef.current);
+      if (idx < 0) return;
+      const nextIdx =
+        (idx + (e.key === 'ArrowLeft' ? STAGES.length - 1 : 1)) %
+        STAGES.length;
+      const nextStage = STAGES[nextIdx].id;
       setState((prev) => {
         if (prev.addSourceModalOpen) return prev;
-        const idx = STAGES.findIndex((s) => s.id === prev.stage);
-        if (idx < 0) return prev;
-        const nextIdx =
-          (idx + (e.key === 'ArrowLeft' ? STAGES.length - 1 : 1)) %
-          STAGES.length;
         return {
           ...prev,
-          stage: STAGES[nextIdx].id,
+          stage: nextStage,
         };
       });
+      if (activeProjectIdRef.current) {
+        syncProjectUrlParam(activeProjectIdRef.current, nextStage);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -749,6 +1201,26 @@ export default function App() {
     () => localizeProjectsForLocale(projects, locale),
     [projects, locale],
   );
+  const activeMissingBlobSources = useMemo(
+    () =>
+      deriveActiveMissingBlobSources({
+        activeProjectId,
+        sources: displayState.sources,
+        restoredMissingBlobInfo,
+        knownRestoredSourceIds: restoredKnownSourceIdsRef.current,
+      }),
+    [activeProjectId, displayState.sources, restoredMissingBlobInfo],
+  );
+  const missingBlobBannerKey = useMemo(() => {
+    if (!activeProjectId || activeMissingBlobSources.length === 0) return null;
+    return `${activeProjectId}:${activeMissingBlobSources
+      .map((s) => s.sourceId)
+      .sort()
+      .join(',')}`;
+  }, [activeProjectId, activeMissingBlobSources]);
+  const showMissingBlobBanner =
+    Boolean(missingBlobBannerKey) &&
+    dismissedMissingBlobBannerKey !== missingBlobBannerKey;
 
   const previewGraph = useMemo(
     () => deriveKnowledgeGraph(displayState, true),
@@ -930,23 +1402,28 @@ export default function App() {
     const resolvedAction: SidekickExplicitAction | undefined = explicitAction;
 
     if (!backendConnected) {
-      setState((prev) => {
-        const safeSeq = computeMonotonicSeq(
-          prev.seq,
-          undefined,
-          prev.agentMessages,
-        );
-        const next = sendAgentMessage(
-          { ...prev, seq: safeSeq, agentDrawerOpen: true },
-          prompt,
-          undefined,
-          locale,
-        );
-        const latestUpdate = next.agentMessages.at(-1)?.pageUpdate;
-        showRecentPageUpdate(latestUpdate);
-        syncSummaryFromWorkspace(next);
-        return next;
-      });
+      const safeSeq = computeMonotonicSeq(
+        state.seq,
+        undefined,
+        state.agentMessages,
+      );
+      const next = sendAgentMessage(
+        { ...state, seq: safeSeq, agentDrawerOpen: true },
+        prompt,
+        undefined,
+        locale,
+      );
+      const latestUpdate = next.agentMessages.at(-1)?.pageUpdate;
+      showRecentPageUpdate(latestUpdate);
+      syncSummaryFromWorkspace(next);
+      setState(next);
+      if (
+        !showCoverRef.current &&
+        effectiveViewRef.current === 'workbench' &&
+        activeProjectIdRef.current
+      ) {
+        syncProjectUrlParam(activeProjectIdRef.current, next.stage);
+      }
       return;
     }
 
@@ -1073,15 +1550,26 @@ export default function App() {
               setWorkingState((prev) =>
                 prev ? { ...prev, promptPersisted } : null,
               );
+              const patchedStage = normalizeWorkspaceStage(
+                payload.workspace.stage,
+                payload.workspace as unknown as Record<string, unknown>,
+              );
               setState((prev) => {
                 const merged = mergeWorkspacePreservingUi(
                   prev,
                   payload.workspace,
-                  payload.workspace.stage,
+                  patchedStage,
                 );
                 syncSummaryFromWorkspace(merged);
                 return merged;
               });
+              if (
+                !showCoverRef.current &&
+                effectiveViewRef.current === 'workbench' &&
+                activeProjectIdRef.current === reqProjectId
+              ) {
+                syncProjectUrlParam(reqProjectId, patchedStage);
+              }
             },
             onPageUpdate: (payload) => {
               if (isStaleProjectResponse(reqEpoch, reqProjectId)) return;
@@ -1090,11 +1578,19 @@ export default function App() {
                 prev ? { ...prev, pageUpdate: payload } : null,
               );
               if (payload.stage) {
+                const normalizedStage = normalizeWorkspaceStage(payload.stage);
                 setState((prev) =>
-                  prev.stage === payload.stage
+                  prev.stage === normalizedStage
                     ? prev
-                    : { ...prev, stage: payload.stage },
+                    : { ...prev, stage: normalizedStage },
                 );
+                if (
+                  !showCoverRef.current &&
+                  effectiveViewRef.current === 'workbench' &&
+                  activeProjectIdRef.current === reqProjectId
+                ) {
+                  syncProjectUrlParam(reqProjectId, normalizedStage);
+                }
               }
             },
             onMessageFinal: (payload) => {
@@ -1120,6 +1616,10 @@ export default function App() {
               if (payload.message.pageUpdate) {
                 showRecentPageUpdate(payload.message.pageUpdate);
               }
+              const finalStage = normalizeWorkspaceStage(
+                payload.message.pageUpdate?.stage ?? payload.workspace.stage,
+                payload.workspace as unknown as Record<string, unknown>,
+              );
               setState((prev) => {
                 const merged = mergeWorkspaceWithFinalMessage(
                   prev,
@@ -1129,6 +1629,13 @@ export default function App() {
                 syncSummaryFromWorkspace(merged);
                 return merged;
               });
+              if (
+                !showCoverRef.current &&
+                effectiveViewRef.current === 'workbench' &&
+                activeProjectIdRef.current === reqProjectId
+              ) {
+                syncProjectUrlParam(reqProjectId, finalStage);
+              }
             },
             onError: (payload) => {
               if (
@@ -1210,6 +1717,7 @@ export default function App() {
       state.projectId === projectId &&
       (offlineMode || effectiveView === 'workbench')
     ) {
+      const resolvedStage = targetStage ?? stageRef.current;
       if (targetStage && state.stage !== targetStage) {
         setGraphFocusRequest(null);
         setState((prev) => {
@@ -1218,6 +1726,7 @@ export default function App() {
           return next;
         });
       }
+      syncProjectUrlParam(projectId, resolvedStage);
       return true;
     }
     invalidateInFlightProjectRequests();
@@ -1226,7 +1735,9 @@ export default function App() {
     if (offlineMode) {
       const saved = offlineProjects.current.get(projectId);
       if (!saved) return false;
+      const resolvedStage = targetStage ?? saved.stage;
       transitionActiveProject(projectId);
+      syncProjectUrlParam(projectId, resolvedStage);
       setSynthesisGraphPreviewDefault(false);
       setProjects((prev) =>
         prev.map((p) => ({ ...p, isActive: p.id === projectId })),
@@ -1243,18 +1754,17 @@ export default function App() {
       }
       transitionActiveProject(res.activeProjectId);
       const nextWorkspace = normalizeWorkspaceMessages(res.workspace, 0);
-      const finalStage = targetStage ?? nextWorkspace.stage;
       const legacyView = resolveLegacySynthesisViewState(
-        finalStage,
+        targetStage ?? nextWorkspace.stage,
         res.workspace as unknown as Record<string, unknown>,
       );
+      const resolvedStage = targetStage ?? legacyView.stage;
+      syncProjectUrlParam(res.activeProjectId, resolvedStage);
       setSynthesisGraphPreviewDefault(legacyView.graphPreviewOpen);
       setProjects((prev) =>
         prev.map((p) => ({ ...p, isActive: p.id === res.activeProjectId })),
       );
-      setState(
-        targetStage ? { ...nextWorkspace, stage: targetStage } : nextWorkspace,
-      );
+      setState({ ...nextWorkspace, stage: resolvedStage });
       return true;
     } catch {
       setProjectError(locale === 'en' ? 'Could not open the project. Please try again.' : '无法打开项目，请重试。');
@@ -1263,6 +1773,7 @@ export default function App() {
         setProjects(available);
         if (!available.some((p) => p.id === activeProjectIdRef.current)) {
           transitionActiveProject(null);
+          syncProjectUrlParam(null);
           markProjectHubEnteredInSession();
           setPostCoverView('hub');
         }
@@ -1328,6 +1839,7 @@ export default function App() {
         description: description?.trim() ?? '',
       };
       transitionActiveProject(newId);
+      syncProjectUrlParam(newId, 'sources');
       setProjects((prev) => [
         { ...summary, isActive: true },
         ...prev.map((p) => ({ ...p, isActive: false })),
@@ -1343,6 +1855,7 @@ export default function App() {
       const res = await createProject({ title: cleanTitle, description });
       if (res.project.id !== res.workspace.projectId) return false;
       transitionActiveProject(res.project.id);
+      syncProjectUrlParam(res.project.id, 'sources');
       setProjects((prev) => [
         { ...res.project, isActive: true },
         ...prev.map((p) => ({ ...p, isActive: false })),
@@ -1370,6 +1883,7 @@ export default function App() {
       const seedState = offlineProjects.current.get(CASE_04_PROJECT_ID) ?? createInitialStudioState();
       const summary = buildFallbackProjectSummary(seedState);
       transitionActiveProject(CASE_04_PROJECT_ID);
+      syncProjectUrlParam(CASE_04_PROJECT_ID, seedState.stage);
       setProjects((prev) => {
         const filtered = prev.filter((p) => p.id !== CASE_04_PROJECT_ID);
         return [
@@ -1391,9 +1905,11 @@ export default function App() {
         res.workspace.stage,
         res.workspace as unknown as Record<string, unknown>,
       );
+      const finalStage = legacyView.stage;
+      syncProjectUrlParam(res.activeProjectId, finalStage);
       setSynthesisGraphPreviewDefault(legacyView.graphPreviewOpen);
       const seedEpoch = projectEpochRef.current;
-      setState(normalizeWorkspaceMessages(res.workspace, 0));
+      setState({ ...normalizeWorkspaceMessages(res.workspace, 0), stage: finalStage });
       try {
         const listed = await listProjects();
         if (seedEpoch === projectEpochRef.current) {
@@ -1441,6 +1957,7 @@ export default function App() {
       setSynthesisGraphPreviewDefault(false);
       if (remaining.length === 0) {
         transitionActiveProject(null);
+        syncProjectUrlParam(null);
         setProjects([]);
         markProjectHubEnteredInSession();
         setPostCoverView('hub');
@@ -1449,6 +1966,7 @@ export default function App() {
       const nextActive = remaining.find((p) => p.isActive) ?? remaining[0]!;
       const saved = offlineProjects.current.get(nextActive.id);
       transitionActiveProject(saved ? nextActive.id : null);
+      syncProjectUrlParam(saved ? nextActive.id : null, saved?.stage);
       if (saved) setState(saved);
       setProjects(remaining.map((p) => ({ ...p, isActive: p.id === nextActive.id })));
       return;
@@ -1460,6 +1978,7 @@ export default function App() {
       setPendingDeleteProject(null);
       if (!res.activeProjectId || !res.workspace) {
         transitionActiveProject(null);
+        syncProjectUrlParam(null);
         setSynthesisGraphPreviewDefault(false);
         setProjects([]);
         markProjectHubEnteredInSession();
@@ -1471,9 +1990,11 @@ export default function App() {
         res.workspace.stage,
         res.workspace as unknown as Record<string, unknown>,
       );
+      const finalStage = legacyView.stage;
+      syncProjectUrlParam(res.activeProjectId, finalStage);
       setSynthesisGraphPreviewDefault(legacyView.graphPreviewOpen);
       const deleteEpoch = projectEpochRef.current;
-      setState(normalizeWorkspaceMessages(res.workspace, 0));
+      setState({ ...normalizeWorkspaceMessages(res.workspace, 0), stage: finalStage });
       try {
         const listed = await listProjects();
         if (deleteEpoch === projectEpochRef.current) {
@@ -1499,7 +2020,7 @@ export default function App() {
     const saved = offlineProjects.current.get(projectId);
     if (!saved || saved.projectId !== projectId) throw new Error('Unknown offline project');
     const project = projects.find((item) => item.id === projectId);
-    return JSON.stringify({ project, workspace: saved }, null, 2);
+    return JSON.stringify({ project, workspace: saved });
   };
 
   const handleExportProject = async (projectId?: string) => {
@@ -1529,7 +2050,80 @@ export default function App() {
     if (offlineMode) return offlineSnapshot(targetId);
     const bundle = await fetchProjectExport(targetId);
     if (activeProjectIdRef.current !== targetId) throw new Error('Project changed');
-    return JSON.stringify(bundle, null, 2);
+    return JSON.stringify(bundle);
+  };
+
+  const handleRestoreProjectBackup = async (
+    req: ImportProjectRequest,
+  ): Promise<void> => {
+    if (!backendConnected) {
+      throw new Error(
+        locale === 'en'
+          ? 'Restoring a project backup requires the local service.'
+          : '恢复项目备份需要连接本地服务。',
+      );
+    }
+
+    const res = await importProjectBackup(req);
+    invalidateInFlightProjectRequests();
+    setGraphFocusRequest(null);
+    transitionActiveProject(res.project.id);
+
+    const legacyView = resolveLegacySynthesisViewState(
+      res.workspace.stage,
+      res.workspace as unknown as Record<string, unknown>,
+    );
+    const finalStage = legacyView.stage;
+    syncProjectUrlParam(res.project.id, finalStage);
+    setSynthesisGraphPreviewDefault(legacyView.graphPreviewOpen);
+
+    const hydrated = normalizeWorkspaceMessages(res.workspace, 0);
+    const restoreEpoch = projectEpochRef.current;
+    const missingBlobSources =
+      res.missingBlobSources ?? res.summary.missingBlobSources ?? [];
+    restoredKnownSourceIdsRef.current = new Set(
+      hydrated.sources.map((s) => s.id),
+    );
+    setRestoredMissingBlobInfo(
+      missingBlobSources.length > 0
+        ? { projectId: res.project.id, sources: missingBlobSources }
+        : null,
+    );
+    setDismissedMissingBlobBannerKey(null);
+    setState({ ...hydrated, stage: finalStage });
+
+    try {
+      const listed = await listProjects();
+      if (restoreEpoch === projectEpochRef.current) {
+        setProjects(listed.projects);
+      }
+    } catch {
+      if (restoreEpoch === projectEpochRef.current) {
+        setProjects((prev) => [
+          { ...res.project, isActive: true },
+          ...prev
+            .filter((p) => p.id !== res.project.id)
+            .map((p) => ({ ...p, isActive: false })),
+        ]);
+      }
+    }
+
+    markProjectWorkbenchEnteredInSession();
+    setPostCoverView('workbench');
+    setDriveModalOpen(false);
+
+    const missingCount = res.summary.missingBlobSourceCount;
+    showRecentPageUpdate({
+      stage: finalStage,
+      summary:
+        locale === 'en'
+          ? missingCount > 0
+            ? `Restored "${res.project.title}" (${res.summary.sourceCount} sources, ${res.summary.sliceCount} excerpts; ${missingCount} media file(s) need re-upload)`
+            : `Restored "${res.project.title}" (${res.summary.sourceCount} sources, ${res.summary.sliceCount} excerpts)`
+          : missingCount > 0
+            ? `已恢复项目「${res.project.title}」（${res.summary.sourceCount} 份资料 · ${res.summary.sliceCount} 条摘录；其中 ${missingCount} 份原始附件需按需重传）`
+            : `已恢复项目「${res.project.title}」（${res.summary.sourceCount} 份资料 · ${res.summary.sliceCount} 条摘录）`,
+    });
   };
 
   // --- Stage 01 Multimodal Upload, Presets & Curation Sync (F18) ---
@@ -1581,6 +2175,7 @@ export default function App() {
       sourcesSidebarCollapsed: prev.sourcesSidebarCollapsed,
       addSourceModalOpen: false,
     }));
+    syncProjectUrlParam(reqProjectId, 'sources');
     syncSummaryFromWorkspace(resetHydrated);
     showRecentPageUpdate({
       stage: 'sources',
@@ -1612,6 +2207,7 @@ export default function App() {
         highlightedSliceId:
           res.slices[0]?.id ?? hydrated.highlightedSliceId ?? null,
       }));
+      syncProjectUrlParam(reqProjectId, 'sources');
       syncSummaryFromWorkspace(hydrated);
       showRecentPageUpdate({
         stage: 'sources',
@@ -1633,6 +2229,60 @@ export default function App() {
       }
     } finally {
       setReslicingSourceId((curr) => (curr === sourceId ? null : curr));
+    }
+  };
+
+  const handleRebindSourceBlob = async (sourceId: string, file: File) => {
+    const reqProjectId = activeProjectIdRef.current;
+    if (!reqProjectId) return;
+    if (!backendConnected) {
+      setRebindError(
+        locale === 'en'
+          ? 'Re-uploading attachments requires the local service.'
+          : '重新绑定原始附件需要连接本地服务。',
+      );
+      return;
+    }
+    const reqEpoch = projectEpochRef.current;
+    setRebindingSourceId(sourceId);
+    setRebindError(null);
+    try {
+      const res = await rebindSourceBlob(reqProjectId, sourceId, file);
+      if (isStaleProjectResponse(reqEpoch, reqProjectId, res.workspace)) {
+        return;
+      }
+      curationReqSeqRef.current += 1;
+      setState((prev) =>
+        mergeWorkspacePreservingUi(prev, res.workspace, prev.stage),
+      );
+      setRestoredMissingBlobInfo(
+        res.missingBlobSources.length > 0
+          ? { projectId: reqProjectId, sources: res.missingBlobSources }
+          : null,
+      );
+      syncSummaryFromWorkspace(res.workspace);
+      showRecentPageUpdate({
+        stage: stageRef.current,
+        summary:
+          locale === 'en'
+            ? `Re-uploaded attachment for "${res.source.title}"`
+            : `已为「${res.source.title}」重新绑定原始附件`,
+      });
+    } catch (err) {
+      if (isStaleProjectResponse(reqEpoch, reqProjectId)) {
+        return;
+      }
+      setRebindError(
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : locale === 'en'
+            ? 'Failed to re-upload attachment.'
+            : '重新上传附件失败。',
+      );
+    } finally {
+      if (projectEpochRef.current === reqEpoch) {
+        setRebindingSourceId((curr) => (curr === sourceId ? null : curr));
+      }
     }
   };
 
@@ -1659,6 +2309,9 @@ export default function App() {
       });
       setState(next);
       syncSummaryFromWorkspace(next);
+      if (activeProjectIdRef.current) {
+        syncProjectUrlParam(activeProjectIdRef.current, next.stage);
+      }
       return;
     }
 
@@ -1678,6 +2331,7 @@ export default function App() {
       sourcesSidebarCollapsed: prev.sourcesSidebarCollapsed,
       addSourceModalOpen: false,
     }));
+    syncProjectUrlParam(reqProjectId, hydrated.stage);
     syncSummaryFromWorkspace(hydrated);
   };
 
@@ -1709,6 +2363,9 @@ export default function App() {
         };
         setState(resetLocal);
         syncSummaryFromWorkspace(resetLocal);
+        if (activeProjectIdRef.current) {
+          syncProjectUrlParam(activeProjectIdRef.current, 'sources');
+        }
       }
       return res.error;
     }
@@ -1752,6 +2409,7 @@ export default function App() {
         sourcesSidebarCollapsed: prev.sourcesSidebarCollapsed,
         addSourceModalOpen: false,
       }));
+      syncProjectUrlParam(reqProjectId, 'sources');
       syncSummaryFromWorkspace(resetHydrated);
       showRecentPageUpdate({
         stage: 'sources',
@@ -1817,6 +2475,7 @@ export default function App() {
       setState((prev) =>
         mergeWorkspacePreservingUi(prev, res.workspace, 'studio'),
       );
+      syncProjectUrlParam(reqProjectId, 'studio');
       syncSummaryFromWorkspace(studioWorkspace);
 
       const builtGraph = deriveKnowledgeGraph(studioWorkspace, true);
@@ -2025,6 +2684,7 @@ export default function App() {
   const handleReturnToCover = () => {
     resetCoverInSession();
     modelSetupEdited.current = false;
+    syncProjectUrlParam(null);
     setModelSetupOpen(false);
     setModelSetupInitialChannel(undefined);
     setModelSetupFocusTarget(null);
@@ -2043,6 +2703,7 @@ export default function App() {
 
   const handleReturnToHub = () => {
     modelSetupEdited.current = false;
+    syncProjectUrlParam(null);
     setModelSetupOpen(false);
     setModelSetupInitialChannel(undefined);
     setModelSetupFocusTarget(null);
@@ -2077,6 +2738,9 @@ export default function App() {
 
     if (act.actionType === 'induce_lenses') {
       setState((prev) => ({ ...prev, stage: 'ontology' }));
+      if (activeProjectIdRef.current) {
+        syncProjectUrlParam(activeProjectIdRef.current, 'ontology');
+      }
       handleSendSidekickMessage(
         locale === 'en'
           ? 'Induce analytical lenses from focused slices'
@@ -2132,6 +2796,9 @@ export default function App() {
           sourcesSubPage: 'curation',
         };
       });
+      if (activeProjectIdRef.current) {
+        syncProjectUrlParam(activeProjectIdRef.current, 'sources');
+      }
       const reqProjectId = activeProjectIdRef.current;
       if (backendConnected && reqProjectId) {
         const reqEpoch = projectEpochRef.current;
@@ -2163,6 +2830,9 @@ export default function App() {
         ...applyOntologyLens(prev, act.payload),
         stage: 'ontology',
       }));
+      if (activeProjectIdRef.current) {
+        syncProjectUrlParam(activeProjectIdRef.current, 'ontology');
+      }
       const reqProjectId = activeProjectIdRef.current;
       if (backendConnected && reqProjectId) {
         const reqEpoch = projectEpochRef.current;
@@ -2184,32 +2854,51 @@ export default function App() {
       return;
     }
 
-    setState((prev) => {
-      if (act.actionType === 'goto_stage') {
-        const targetStage = normalizeWorkspaceStage(act.payload);
-        return {
-          ...prev,
-          stage: targetStage,
-        };
+    if (act.actionType === 'goto_stage') {
+      const targetStage = normalizeWorkspaceStage(act.payload);
+      setState((prev) => ({
+        ...prev,
+        stage: targetStage,
+      }));
+      if (activeProjectIdRef.current) {
+        syncProjectUrlParam(activeProjectIdRef.current, targetStage);
       }
-      if (act.actionType === 'inspect_slice') {
-        return {
-          ...jumpToCuratedSlice(prev, act.payload),
-          agentDrawerOpen: false,
-        };
+      return;
+    }
+
+    if (act.actionType === 'inspect_slice') {
+      const targetSlice = state.slices.find((sl) => sl.id === act.payload);
+      const canJump = Boolean(
+        targetSlice && state.sources.some((s) => s.id === targetSlice.sourceId),
+      );
+      setState((prev) => ({
+        ...jumpToCuratedSlice(prev, act.payload),
+        agentDrawerOpen: false,
+      }));
+      if (canJump && activeProjectIdRef.current) {
+        syncProjectUrlParam(activeProjectIdRef.current, 'sources');
       }
-      if (act.actionType === 'inspect_source') {
-        return {
-          ...applyCurateFilters(prev, {
-            sourceFilterId: act.payload,
-            modalityFilter: null,
-            signalFilterId: null,
-            themeFilter: 'all',
-          }),
-          stage: 'sources',
-        };
+      return;
+    }
+
+    if (act.actionType === 'inspect_source') {
+      setState((prev) => ({
+        ...applyCurateFilters(prev, {
+          sourceFilterId: act.payload,
+          modalityFilter: null,
+          signalFilterId: null,
+          themeFilter: 'all',
+        }),
+        stage: 'sources',
+      }));
+      if (activeProjectIdRef.current) {
+        syncProjectUrlParam(activeProjectIdRef.current, 'sources');
       }
-      if (act.actionType === 'approve_lead') {
+      return;
+    }
+
+    if (act.actionType === 'approve_lead') {
+      setState((prev) => {
         const next =
           act.payload === 'all'
             ? approveAllHighStakesLeads(prev)
@@ -2218,15 +2907,21 @@ export default function App() {
           ...next,
           stage: 'studio',
         };
+      });
+      if (activeProjectIdRef.current) {
+        syncProjectUrlParam(activeProjectIdRef.current, 'studio');
       }
-      if (act.actionType === 'open_add_source') {
+      return;
+    }
+
+    if (act.actionType === 'open_add_source') {
+      setState((prev) => {
         if (act.payload === 'modal') {
           return { ...prev, addSourceModalOpen: true };
         }
         return addPresetSource(prev, act.payload, { stayOnStage: true });
-      }
-      return prev;
-    });
+      });
+    }
   };
 
   const handleGapAction = (gap: EvidenceGapAction) => {
@@ -2247,21 +2942,23 @@ export default function App() {
       return;
     }
 
-    setState((prev) => {
-      if (gap.actionType === 'review_lead') {
-        return {
-          ...prev,
-          stage: 'studio',
-          selectedGraphItemId: gap.payload,
-          graphCanvasFilter: null,
-          agentDrawerOpen: false,
-        };
+    if (gap.actionType === 'review_lead') {
+      setState((prev) => ({
+        ...prev,
+        stage: 'studio',
+        selectedGraphItemId: gap.payload,
+        graphCanvasFilter: null,
+        agentDrawerOpen: false,
+      }));
+      if (activeProjectIdRef.current) {
+        syncProjectUrlParam(activeProjectIdRef.current, 'studio');
       }
-      if (gap.actionType === 'open_add_source') {
-        return { ...prev, addSourceModalOpen: true };
-      }
-      return prev;
-    });
+      return;
+    }
+
+    if (gap.actionType === 'open_add_source') {
+      setState((prev) => ({ ...prev, addSourceModalOpen: true }));
+    }
   };
 
   const handleInspectSlice = (sliceId: string) => {
@@ -2290,6 +2987,9 @@ export default function App() {
         highlightedSliceId: sliceId,
       };
     });
+    if (activeProjectIdRef.current) {
+      syncProjectUrlParam(activeProjectIdRef.current, 'sources');
+    }
   };
 
   const handleRequestSectionRefinement = (
@@ -2330,6 +3030,9 @@ export default function App() {
       selectedGraphItemId: itemId,
       graphCanvasFilter: null,
     }));
+    if (activeProjectIdRef.current) {
+      syncProjectUrlParam(activeProjectIdRef.current, 'studio');
+    }
   };
 
   const workspace =
@@ -2360,6 +3063,9 @@ export default function App() {
           onSelectStage={(stage) => {
             setGraphFocusRequest(null);
             setState((prev) => ({ ...prev, stage }));
+            if (activeProjectIdRef.current) {
+              syncProjectUrlParam(activeProjectIdRef.current, stage);
+            }
           }}
           offline={offlineMode}
           modelConfigured={
@@ -2387,9 +3093,23 @@ export default function App() {
       {/* Row 2: Flex Main Workspace (flex-1 min-w-0) + Collapsible Fixed Right Sidekick Dock */}
       <div className="flex flex-1 min-h-0 min-w-0 overflow-hidden pb-[54px] md:pb-0">
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+          {showMissingBlobBanner && (
+            <MissingBlobRestoreBanner
+              missingSources={activeMissingBlobSources}
+              locale={locale}
+              rebindingSourceId={rebindingSourceId}
+              rebindError={rebindError}
+              onRebindSource={(sourceId, file) =>
+                void handleRebindSourceBlob(sourceId, file)
+              }
+              onDismiss={() =>
+                setDismissedMissingBlobBannerKey(missingBlobBannerKey)
+              }
+            />
+          )}
           {displayState.stage === 'sources' ? (
             /* Stage 01: Equal-Height Seamless Left Rail + Video 1 Breadcrumb Drill-Down Canvas */
-            <div className="w-full min-w-0 px-0 py-0 lg:h-full lg:min-h-0 lg:flex-1 lg:overflow-hidden flex flex-col lg:grid lg:grid-cols-[auto_minmax(0,1fr)] lg:items-stretch gap-0">
+            <div className="w-full min-w-0 px-0 py-0 lg:min-h-0 lg:flex-1 lg:overflow-hidden flex flex-col lg:grid lg:grid-cols-[auto_minmax(0,1fr)] lg:items-stretch gap-0">
               <EvidenceLocker
                 sources={displayState.sources}
                 slices={displayState.slices}
@@ -2439,7 +3159,7 @@ export default function App() {
             </div>
           ) : (
             /* Stages 02, 03 & 04: Unified Full-Height Seamless Sheet & Biro Workspace */
-            <div className="w-full min-w-0 px-0 py-0 flex-1 lg:h-full min-h-0 overflow-y-auto lg:overflow-hidden fn-scroll flex flex-col">
+            <div className="w-full min-w-0 px-0 py-0 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden fn-scroll flex flex-col">
               <main
                 id="main-stage"
                 role="tabpanel"
@@ -2470,9 +3190,12 @@ export default function App() {
                     isInducing={Boolean(workingState && displayState.stage === 'ontology')}
                     onApplyLens={handleApplyLens}
                     onInduceLenses={handleInduceLenses}
-                    onGotoCurate={() =>
-                      setState((prev) => ({ ...prev, stage: 'sources' }))
-                    }
+                    onGotoCurate={() => {
+                      setState((prev) => ({ ...prev, stage: 'sources' }));
+                      if (activeProjectIdRef.current) {
+                        syncProjectUrlParam(activeProjectIdRef.current, 'sources');
+                      }
+                    }}
                     onGotoGraph={(focusNodeId) => {
                       if (focusNodeId) {
                         setGraphFocusRequest({
@@ -2488,6 +3211,9 @@ export default function App() {
                           ? { selectedGraphItemId: focusNodeId }
                           : {}),
                       }));
+                      if (activeProjectIdRef.current) {
+                        syncProjectUrlParam(activeProjectIdRef.current, 'studio');
+                      }
                     }}
                   />
                 )}
@@ -2573,6 +3299,9 @@ export default function App() {
           onOpenReportWorkbench={(artifactId) => {
             setReportVersionKey(artifactId ?? null);
             setState((prev) => ({ ...prev, stage: 'synthesis' }));
+            if (activeProjectIdRef.current) {
+              syncProjectUrlParam(activeProjectIdRef.current, 'synthesis');
+            }
           }}
           onOpenModelSetup={handleOpenModelSetup}
           onOpenPluginConnect={() => {
@@ -2636,6 +3365,7 @@ export default function App() {
         onClose={() => setDriveModalOpen(false)}
         onUploadFile={handleUploadSourceFile}
         onBuildProjectBackupJson={handleBuildProjectBackupJson}
+        onRestoreProjectBackup={handleRestoreProjectBackup}
         onRequireModelSetup={handleRequireModelSetup}
       />
 
@@ -2656,7 +3386,7 @@ export default function App() {
       )}
 
       {projectError && !showCover && (
-        <div role="alert" data-testid="project-error" className="fixed z-[60] bottom-6 left-1/2 -translate-x-1/2 flex items-center gap-3 rounded-[8px] border border-[var(--border)] bg-[var(--surface-elevated)] p-3 text-sm text-[var(--danger)] shadow-[var(--shadow-modal)]">
+        <div role="alert" data-testid="project-error" className="fixed z-[60] bottom-6 left-1/2 -translate-x-1/2 flex items-center gap-3 rounded-[8px] border border-[var(--border)] bg-[var(--surface-elevated)] p-3 text-sm text-[var(--danger-text,var(--danger))] shadow-[var(--shadow-modal)]">
           {projectError}
           <button type="button" className="underline cursor-pointer" onClick={() => setProjectError(null)}>
             {locale === 'en' ? 'Dismiss' : '关闭'}
@@ -2664,7 +3394,7 @@ export default function App() {
         </div>
       )}
       {offlineMode && !showCover && (
-        <div role="status" className="bg-[var(--tension-tint)] border-b border-[var(--border)] text-center px-2 py-1 text-xs text-[var(--tension)]">
+        <div role="status" className="bg-[var(--tension-tint)] border-b border-[var(--border)] text-center px-2 py-1 text-xs text-[var(--tension-text,var(--tension))]">
           {locale === 'en' ? 'Offline · Changes are temporary. Export before reloading.' : '离线模式 · 更改仅保留在当前页面，刷新前请导出。'}
         </div>
       )}

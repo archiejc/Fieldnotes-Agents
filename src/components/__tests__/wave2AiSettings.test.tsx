@@ -603,4 +603,66 @@ describe('Wave 2 AI Settings — Client API, Origin Isolation, Builtin Auto & Va
     assert.doesNotMatch(src, /\b(?:indigo|violet|purple)-\d{2,3}\b/);
     assert.doesNotMatch(src, /\bfont-mono\b/);
   });
+
+  it('6. PR #8 contrast & visual tokens: enforces semantic status text, disabled tokens, input placeholders, zero purple, and zero backdrop-filter', () => {
+    const src = fs.readFileSync(
+      path.join(process.cwd(), 'src/components/SidekickModelSetupCard.tsx'),
+      'utf8',
+    );
+
+    assert.equal(/<<<<<<<|=======|>>>>>>>/.test(src), false);
+    assert.doesNotMatch(src, /text-\[var\(--(?:success|danger|tension)\)\]/);
+    assert.doesNotMatch(src, /disabled:opacity-(?!100\b)\d+/);
+    assert.doesNotMatch(src, /\bopacity-(?!100\b)\d+/);
+    assert.doesNotMatch(src, /backdrop-(?:filter|blur)/i);
+    assert.doesNotMatch(src, /#1a4be0/i);
+    assert.doesNotMatch(src, /\b(?:indigo|violet|purple)-\d{2,3}\b/);
+
+    for (const match of src.matchAll(/<(?:input|textarea)\b[\s\S]*?\/>/g)) {
+      const tag = match[0];
+      if (tag.includes('type="checkbox"')) continue;
+      assert.match(tag, /placeholder:text-\[var\(--ink-placeholder\)\]/);
+      assert.match(tag, /placeholder:opacity-100/);
+    }
+
+    const richStatus = buildBaseStatus({
+      activeCliHarnessId: 'codex',
+      cliHarnesses: [
+        {
+          id: 'codex',
+          providerKind: 'codex_cli',
+          displayName: 'Codex',
+          binaryName: 'codex',
+          binaryPath: '/usr/local/bin/codex',
+          installed: true,
+          loggedIn: true,
+          ready: false,
+          authMode: 'chatgpt',
+          statusText: 'Probe error',
+          loginHint: 'codex login',
+          eligibleSlots: ['fast_extract', 'deep_reasoning'],
+          probeError: 'Probe failed',
+          requestedModel: 'gpt-5-codex',
+          effectiveModel: 'gpt-5-mini',
+        },
+      ],
+    });
+    const html = renderToStaticMarkup(
+      React.createElement(
+        LocaleProvider,
+        { locale: 'en', setLocale: noop },
+        React.createElement(SidekickModelSetupCard, {
+          modelStatus: richStatus,
+          requiredSlot: 'deep_reasoning',
+          onOpenPluginConnect: noop,
+        }),
+      ),
+    );
+    assert.match(html, /text-\[var\(--tension-text\)\]/);
+    assert.match(html, /text-\[var\(--danger-text\)\]/);
+    assert.match(html, /disabled:bg-\[var\(--disabled-bg\)\]/);
+    assert.match(html, /disabled:text-\[var\(--disabled-ink\)\]/);
+    assert.match(html, /placeholder:text-\[var\(--ink-placeholder\)\]/);
+    assert.doesNotMatch(html, /backdrop-(?:filter|blur)/i);
+  });
 });

@@ -43,7 +43,7 @@ export const MODALITY_BAR_STYLE: Record<
   video: {
     label: '视频',
     shortLabel: '视频',
-    fillClass: 'bg-[#B0482B] dark:bg-[#F97316]',
+    fillClass: 'bg-[#B0482B] dark:bg-[#F08F42]',
   },
 };
 
@@ -69,9 +69,9 @@ const DYNAMIC_THEME_DOT_PALETTE: ReadonlyArray<string> = [
   'bg-[#2C5877] dark:bg-[#60A5FA]',
   'bg-[#1F6A64] dark:bg-[#2DD4BF]',
   'bg-[#9C6318] dark:bg-[#F59E0B]',
-  'bg-[#B0482B] dark:bg-[#F97316]',
+  'bg-[#B0482B] dark:bg-[#F08F42]',
   'bg-[#4B6935] dark:bg-[#84CC16]',
-  'bg-[#A63446] dark:bg-[#FB7185]',
+  'bg-[#64748B] dark:bg-[#CBD5E1]',
 ];
 
 export function getThemeAccentDotClass(slug: string): string {
@@ -242,7 +242,7 @@ export function SliceDistributionChart({
                     }}
                     className={`w-full flex flex-col justify-start px-3 py-2.5 rounded-[6px] text-left transition-all duration-150 cursor-pointer space-y-1.5 ${
                       selected ? 'lg-pill-active' : 'hover:bg-[var(--subtle)]'
-                    } ${dimmed ? 'opacity-40 hover:opacity-95' : ''}`}
+                    } ${dimmed ? 'opacity-85 hover:opacity-100' : ''}`}
                   >
                     <div className="flex items-baseline justify-between gap-2">
                       <span className="min-w-0 inline-flex items-center gap-2">
@@ -335,7 +335,7 @@ export function SliceDistributionChart({
                       selected
                         ? 'lg-pill-active'
                         : 'hover:bg-[var(--subtle)]'
-                    } ${dimmed ? 'opacity-40 hover:opacity-95' : ''}`}
+                    } ${dimmed ? 'opacity-85 hover:opacity-100' : ''}`}
                   >
                     <span
                       className={`text-[13px] truncate ${

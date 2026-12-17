@@ -86,8 +86,11 @@ export function GoogleDriveSourceTab({
   const [importingFileId, setImportingFileId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const appliedSearchRef = useRef('');
   const listAbortRef = useRef<AbortController | null>(null);
   const listReqSeqRef = useRef(0);
+  const inFlightQueryRef = useRef<string | null>(null);
+  const loadingFilesRef = useRef(false);
 
   useEffect(() => {
     const unsub = initDriveAuth(
@@ -102,12 +105,18 @@ export function GoogleDriveSourceTab({
   }, [importingFileId, onBusyChange]);
 
   const refreshFiles = useCallback(
-    async (query = appliedSearch) => {
+    async (query?: string) => {
+      const targetQuery = (
+        query !== undefined ? query : appliedSearchRef.current
+      ).trim();
+      appliedSearchRef.current = targetQuery;
       listAbortRef.current?.abort();
       const controller = new AbortController();
       listAbortRef.current = controller;
       const reqSeq = ++listReqSeqRef.current;
 
+      inFlightQueryRef.current = targetQuery;
+      loadingFilesRef.current = true;
       setLoadingFiles(true);
       setLoadingMore(false);
       setError(null);
@@ -122,7 +131,7 @@ export function GoogleDriveSourceTab({
           return;
         }
         const res = await listGoogleDriveFiles(token, {
-          search: query,
+          search: targetQuery,
           pageSize: 20,
           signal: controller.signal,
         });
@@ -142,15 +151,30 @@ export function GoogleDriveSourceTab({
         setError(formatDriveApiError(err, isEn));
       } finally {
         if (reqSeq === listReqSeqRef.current) {
+          loadingFilesRef.current = false;
+          inFlightQueryRef.current = null;
           setLoadingFiles(false);
         }
       }
     },
-    [appliedSearch, isEn],
+    [isEn],
   );
 
+  const handleSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const nextQuery = searchInput.trim();
+    if (loadingFilesRef.current && inFlightQueryRef.current === nextQuery) {
+      return;
+    }
+    appliedSearchRef.current = nextQuery;
+    setAppliedSearch(nextQuery);
+    setNextPageToken(null);
+    listAbortRef.current?.abort();
+    void refreshFiles(nextQuery);
+  };
+
   const handleLoadMore = async () => {
-    if (!nextPageToken || loadingFiles || loadingMore) return;
+    if (!nextPageToken || loadingFilesRef.current || loadingMore) return;
     const controller = new AbortController();
     listAbortRef.current = controller;
     const reqSeq = ++listReqSeqRef.current;
@@ -168,7 +192,7 @@ export function GoogleDriveSourceTab({
         return;
       }
       const res = await listGoogleDriveFiles(token, {
-        search: appliedSearch,
+        search: appliedSearchRef.current,
         pageSize: 20,
         pageToken: nextPageToken,
         signal: controller.signal,
@@ -206,12 +230,17 @@ export function GoogleDriveSourceTab({
 
   useEffect(() => {
     if (!authSnap.needsAuth) {
-      void refreshFiles(appliedSearch);
+      void refreshFiles(appliedSearchRef.current);
     }
     return () => {
       listAbortRef.current?.abort();
+      listReqSeqRef.current += 1;
+      loadingFilesRef.current = false;
+      inFlightQueryRef.current = null;
+      setLoadingFiles(false);
+      setLoadingMore(false);
     };
-  }, [authSnap.needsAuth, appliedSearch, refreshFiles]);
+  }, [authSnap.needsAuth, refreshFiles]);
 
   const handleSignIn = async () => {
     setSigningIn(true);
@@ -234,6 +263,11 @@ export function GoogleDriveSourceTab({
 
   const handleSignOut = async () => {
     listAbortRef.current?.abort();
+    listReqSeqRef.current += 1;
+    loadingFilesRef.current = false;
+    inFlightQueryRef.current = null;
+    setLoadingFiles(false);
+    setLoadingMore(false);
     setError(null);
     setFiles([]);
     setNextPageToken(null);
@@ -394,7 +428,7 @@ export function GoogleDriveSourceTab({
         )}
 
         {activeError && (
-          <p role="alert" className="text-[12px] text-[var(--danger)]">
+          <p role="alert" className="text-[12px] text-[var(--danger-text,var(--danger))]">
             {activeError}
           </p>
         )}
@@ -428,10 +462,7 @@ export function GoogleDriveSourceTab({
       </div>
 
       <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          setAppliedSearch(searchInput.trim());
-        }}
+        onSubmit={handleSearchSubmit}
         className="flex items-center gap-2"
       >
         <div className="relative flex-1 min-w-0">
@@ -456,7 +487,7 @@ export function GoogleDriveSourceTab({
         </div>
         <button
           type="submit"
-          disabled={loadingFiles || isImporting || disabled}
+          disabled={isImporting || disabled}
           className="min-h-[36px] px-3.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle-hover)] hover:border-[var(--border-hover)] text-[12.5px] font-medium text-[var(--ink)] cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed transition-colors"
         >
           {isEn ? 'Search' : '搜索'}
@@ -464,7 +495,7 @@ export function GoogleDriveSourceTab({
         <button
           type="button"
           disabled={loadingFiles || isImporting || disabled}
-          onClick={() => void refreshFiles(appliedSearch)}
+          onClick={() => void refreshFiles(appliedSearchRef.current)}
           aria-label={
             isEn ? 'Refresh Google Drive files' : '刷新 Google Drive 文件'
           }
@@ -505,9 +536,13 @@ export function GoogleDriveSourceTab({
           </div>
         ) : files.length === 0 ? (
           <div className="p-6 text-center text-[12.5px] text-[var(--ink-muted)]">
-            {isEn
-              ? 'No matching files found in your Google Drive.'
-              : '未在 Google Drive 中找到匹配的文件。'}
+            {appliedSearch
+              ? isEn
+                ? `No Google Drive files matched "${appliedSearch}".`
+                : `未在 Google Drive 中找到与「${appliedSearch}」匹配的文件。`
+              : isEn
+                ? 'No matching files found in your Google Drive.'
+                : '未在 Google Drive 中找到匹配的文件。'}
           </div>
         ) : (
           <>
@@ -616,7 +651,7 @@ export function GoogleDriveSourceTab({
       </div>
 
       {error && (
-        <p role="alert" className="text-[12.5px] text-[var(--danger)]">
+        <p role="alert" className="text-[12.5px] text-[var(--danger-text,var(--danger))]">
           {error}
         </p>
       )}

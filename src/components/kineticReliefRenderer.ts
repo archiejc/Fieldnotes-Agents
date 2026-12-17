@@ -426,14 +426,14 @@ function drawSculptedWordmark(
       3.8 * f,
       5.2 * f,
       0,
-      isDark ? 'rgba(0, 0, 0, 0.055)' : 'rgba(15, 23, 42, 0.020)',
+      isDark ? 'rgba(0, 0, 0, 0.055)' : 'rgba(17, 17, 19, 0.020)',
     );
   }
   fillGlyph(
     0.7,
     1.3,
     0,
-    isDark ? 'rgba(0, 0, 0, 0.36)' : 'rgba(15, 23, 42, 0.12)',
+    isDark ? 'rgba(0, 0, 0, 0.36)' : 'rgba(17, 17, 19, 0.12)',
   );
 
   // 2. Low-slung, flared 3-directional sculpted extrusion (27 steps)
@@ -446,49 +446,49 @@ function drawSculptedWordmark(
         1.15 + flare,
         0.55 + flare * 0.5,
         y,
-        lerpRgb([22, 27, 37], [44, 53, 71], t),
+        lerpRgb([23, 23, 23], [46, 46, 46], t),
       );
       fillGlyph(
         0,
         0.65 + flare * 0.6,
         y,
-        lerpRgb([30, 36, 49], [58, 69, 91], t),
+        lerpRgb([31, 31, 31], [61, 61, 61], t),
       );
       fillGlyph(
         -1.15 - flare,
         -0.35,
         y,
-        lerpRgb([48, 58, 78], [92, 107, 134], t),
+        lerpRgb([50, 50, 50], [95, 95, 95], t),
       );
-      fillGlyph(0, 0, y, lerpRgb([36, 44, 59], [70, 82, 108], t));
+      fillGlyph(0, 0, y, lerpRgb([38, 38, 38], [73, 73, 73], t));
     } else {
       fillGlyph(
         1.15 + flare,
         0.55 + flare * 0.5,
         y,
-        lerpRgb([140, 152, 173], [166, 178, 197], t),
+        lerpRgb([146, 151, 158], [172, 177, 184], t),
       );
       fillGlyph(
         0,
         0.65 + flare * 0.6,
         y,
-        lerpRgb([178, 190, 209], [203, 213, 228], t),
+        lerpRgb([184, 189, 196], [208, 212, 218], t),
       );
       fillGlyph(
         -1.15 - flare,
         -0.35,
         y,
-        lerpRgb([224, 231, 242], [244, 247, 252], t),
+        lerpRgb([226, 229, 234], [245, 247, 250], t),
       );
-      fillGlyph(0, 0, y, lerpRgb([194, 204, 222], [223, 230, 240], t));
+      fillGlyph(0, 0, y, lerpRgb([198, 202, 208], [225, 228, 232], t));
     }
   }
 
   // 3. Chamfered top rim collar
   for (const y of [9.68, 9.88]) {
-    fillGlyph(0.72, 0.52, y, isDark ? '#3F4A61' : '#B4C0D3');
-    fillGlyph(-0.82, -0.5, y, isDark ? '#8E99AD' : '#FFFFFF');
-    fillGlyph(0, 0, y, isDark ? '#5A657C' : '#F5F7FB');
+    fillGlyph(0.72, 0.52, y, isDark ? '#444444' : '#B8BDC4');
+    fillGlyph(-0.82, -0.5, y, isDark ? '#949494' : '#FFFFFF');
+    fillGlyph(0, 0, y, isDark ? '#5E5E5E' : '#F5F7FA');
   }
 
   // 4. 100% solid top face
@@ -551,7 +551,7 @@ function drawMechanicalEnterKeycap(
     traceProjectedRing(ctx, shadowRing, 0, camera);
     ctx.fillStyle = isDark
       ? 'rgba(0, 0, 0, 0.065)'
-      : 'rgba(15, 23, 42, 0.024)';
+      : 'rgba(17, 17, 19, 0.024)';
     ctx.fill();
   }
 
@@ -568,7 +568,7 @@ function drawMechanicalEnterKeycap(
   traceProjectedRing(ctx, aoRing, 0, camera);
   ctx.fillStyle = isDark
     ? 'rgba(0, 0, 0, 0.42)'
-    : 'rgba(15, 23, 42, 0.19)';
+    : 'rgba(17, 17, 19, 0.19)';
   ctx.fill();
 
   // 2. Base collar (y: 0 -> hBase) + 42-step tapered rounded PBT skirt (y: hBase -> hKey)
@@ -662,8 +662,8 @@ function drawMechanicalEnterKeycap(
       hBase * f1,
       ring0,
       ring1,
-      isDark ? [11, 14, 20] : [15, 19, 27],
-      isDark ? [38, 46, 62] : [44, 52, 68],
+      isDark ? [13, 13, 13] : [16, 17, 19],
+      isDark ? [40, 40, 40] : [44, 45, 48],
     );
   }
 
@@ -701,8 +701,8 @@ function drawMechanicalEnterKeycap(
       y1,
       ring0,
       ring1,
-      isDark ? [15, 19, 28] : [19, 24, 34],
-      isDark ? [58, 70, 94] : [64, 76, 98],
+      isDark ? [17, 17, 17] : [20, 21, 23],
+      isDark ? [59, 59, 59] : [64, 65, 68],
     );
   }
 
@@ -728,13 +728,13 @@ function drawMechanicalEnterKeycap(
     topGradEnd.y,
   );
   if (isDark) {
-    topGrad.addColorStop(0, lerpHex('#455168', '#4F5E78', hoverMix));
-    topGrad.addColorStop(0.52, lerpHex('#2A3344', '#333E52', hoverMix));
-    topGrad.addColorStop(1, lerpHex('#181E29', '#1E2533', hoverMix));
+    topGrad.addColorStop(0, lerpHex('#474747', '#535353', hoverMix));
+    topGrad.addColorStop(0.52, lerpHex('#2C2C2C', '#363636', hoverMix));
+    topGrad.addColorStop(1, lerpHex('#181818', '#202020', hoverMix));
   } else {
-    topGrad.addColorStop(0, lerpHex('#3C4659', '#48546B', hoverMix));
-    topGrad.addColorStop(0.52, lerpHex('#252D3B', '#2D3748', hoverMix));
-    topGrad.addColorStop(1, lerpHex('#161B25', '#1A202C', hoverMix));
+    topGrad.addColorStop(0, lerpHex('#3E3F43', '#4B4C51', hoverMix));
+    topGrad.addColorStop(0.52, lerpHex('#26272A', '#303134', hoverMix));
+    topGrad.addColorStop(1, lerpHex('#161719', '#1C1D20', hoverMix));
   }
 
   traceProjectedRing(ctx, topRing, hKey, camera);
@@ -768,13 +768,13 @@ function drawMechanicalEnterKeycap(
     dishEnd.y,
   );
   if (isDark) {
-    dishGrad.addColorStop(0, '#121722');
-    dishGrad.addColorStop(0.5, '#1A2130');
-    dishGrad.addColorStop(1, '#283245');
+    dishGrad.addColorStop(0, '#131313');
+    dishGrad.addColorStop(0.5, '#1B1B1B');
+    dishGrad.addColorStop(1, '#2A2A2A');
   } else {
-    dishGrad.addColorStop(0, '#10141D');
-    dishGrad.addColorStop(0.5, '#161B25');
-    dishGrad.addColorStop(1, '#222A38');
+    dishGrad.addColorStop(0, '#111214');
+    dishGrad.addColorStop(0.5, '#161719');
+    dishGrad.addColorStop(1, '#222326');
   }
 
   traceProjectedRing(ctx, dishRing, hKey - 0.35, camera);
@@ -981,7 +981,7 @@ export function renderKineticReliefFrame(
 
     const shadowColor = isDark
       ? `rgba(0, 0, 0, ${Math.min(0.45, elevation.shadowAlpha * 3.1).toFixed(4)})`
-      : `rgba(15, 23, 42, ${elevation.shadowAlpha.toFixed(4)})`;
+      : `rgba(17, 17, 19, ${elevation.shadowAlpha.toFixed(4)})`;
 
     fillQuad(ctx, sTl, sTr, sBr, sBl, shadowColor);
   }

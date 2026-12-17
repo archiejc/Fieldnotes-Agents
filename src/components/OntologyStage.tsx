@@ -1060,26 +1060,26 @@ export function OntologyStage({
                           }}
                           className={`w-full min-h-[48px] px-4 py-2.5 border-b border-[var(--border-subtle)] rounded-none flex items-center justify-between gap-3.5 text-left group ${
                             isEmptyRelation
-                              ? 'bg-[var(--rail-bg)] text-[var(--ink-faint)] opacity-55 cursor-not-allowed'
+                              ? 'bg-[var(--disabled-bg)] text-[var(--disabled-ink)] cursor-not-allowed'
                               : 'fn-drill-row cursor-pointer'
                           }`}
                         >
                           <div className="min-w-0 flex items-center gap-3 flex-1">
                             <ArrowRight
                               className={`w-3.5 h-3.5 shrink-0 ${
-                                isEmptyRelation ? 'text-[var(--ink-faint)]' : 'text-[var(--accent-text)]'
+                                isEmptyRelation ? 'text-[var(--disabled-ink)]' : 'text-[var(--accent-text)]'
                               }`}
                               aria-hidden="true"
                             />
                             <span
                               className={`text-[14px] font-normal leading-[1.45] truncate ${
-                                isEmptyRelation ? 'text-[var(--ink-faint)]' : 'text-[var(--ink)]'
+                                isEmptyRelation ? 'text-[var(--disabled-ink)]' : 'text-[var(--ink)]'
                               }`}
                             >
                               {fromEt?.name ?? (isEn ? 'Entity' : '实体')} →{' '}
                               <span
                                 className={`font-medium ${
-                                  isEmptyRelation ? 'text-[var(--ink-faint)]' : 'text-[var(--accent-text)]'
+                                  isEmptyRelation ? 'text-[var(--disabled-ink)]' : 'text-[var(--accent-text)]'
                                 }`}
                               >
                                 {rt.label}
@@ -1280,7 +1280,7 @@ export function OntologyStage({
                           </p>
                           <div className="flex items-center gap-2 shrink-0">
                             {edge.edgeNature === 'tension' && (
-                              <span className="px-2 py-0.5 rounded-[4px] border border-[var(--border)] border-l-2 border-l-[var(--tension)] bg-transparent text-[var(--tension)] text-[11.5px] font-semibold">
+                              <span className="px-2 py-0.5 rounded-[4px] border border-[var(--border)] border-l-2 border-l-[var(--tension)] bg-transparent text-[var(--tension-text)] text-[11.5px] font-semibold">
                                 {isEn ? 'Tension' : '张力冲突'}
                               </span>
                             )}

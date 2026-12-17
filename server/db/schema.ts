@@ -60,6 +60,7 @@ export interface ProjectUiStateJson {
   dismissedNudgeIds?: string[];
   agentDrawerOpen?: boolean;
   addSourceModalOpen?: boolean;
+  missingBlobSourceIds?: string[];
   notice?: string;
   seq?: number;
 }

@@ -16,6 +16,8 @@ export const DEFAULT_THEME_MODE: ThemeMode = 'system';
 export interface DesktopThemeBridge {
   isDesktop?: boolean;
   platform?: string;
+  initialThemeMode?: ThemeMode;
+  getThemeModeSync?: () => ThemeMode | undefined;
   setThemeSource?: (mode: ThemeMode) => Promise<unknown> | unknown;
 }
 
@@ -46,15 +48,56 @@ export function normalizeThemeMode(raw: unknown): ThemeMode {
   return DEFAULT_THEME_MODE;
 }
 
+export function isValidThemeMode(raw: unknown): raw is ThemeMode {
+  return raw === 'light' || raw === 'dark' || raw === 'system';
+}
+
+export function readDesktopInitialThemeMode(
+  bridge?: DesktopThemeBridge | null,
+): ThemeMode | null {
+  const target =
+    bridge !== undefined
+      ? bridge
+      : typeof window !== 'undefined'
+        ? window.fieldnotesDesktop
+        : null;
+  if (!target) return null;
+  if (typeof target.getThemeModeSync === 'function') {
+    try {
+      const liveMode = target.getThemeModeSync();
+      if (isValidThemeMode(liveMode)) {
+        return liveMode;
+      }
+    } catch {
+      // Fall back to initialThemeMode when live sync IPC fails
+    }
+  }
+  return isValidThemeMode(target.initialThemeMode)
+    ? target.initialThemeMode
+    : null;
+}
+
 export function readStoredThemeMode(
-  storage?: Pick<Storage, 'getItem'> | null,
+  storage?: (Pick<Storage, 'getItem'> & Partial<Pick<Storage, 'setItem'>>) | null,
+  bridge?: DesktopThemeBridge | null,
 ): ThemeMode {
+  const desktopInitial = readDesktopInitialThemeMode(bridge);
   const target =
     storage !== undefined
       ? storage
       : typeof window !== 'undefined'
         ? window.localStorage
         : null;
+  if (desktopInitial) {
+    if (target && typeof target.setItem === 'function') {
+      try {
+        target.setItem(THEME_STORAGE_KEY, desktopInitial);
+      } catch {
+        // Ignore restricted storage environments (private mode / sandboxed frames)
+      }
+    }
+    return desktopInitial;
+  }
   if (!target) return DEFAULT_THEME_MODE;
   try {
     return normalizeThemeMode(target.getItem(THEME_STORAGE_KEY));

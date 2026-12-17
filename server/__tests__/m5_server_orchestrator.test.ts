@@ -2998,9 +2998,9 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
           `${cleanSrv.origin}/api/projects/${CASE_04_PROJECT_ID}/export`,
         )
       ).json()) as ProjectExportBundle;
-      assert.equal(exportAfterBadActions.workspace.canonicalNodes?.length, 7);
+      assert.equal(exportAfterBadActions.knowledgeGraph.canonicalNodes.length, 7);
       assert.ok(
-        exportAfterBadActions.workspace.canonicalNodes?.some(
+        exportAfterBadActions.knowledgeGraph.canonicalNodes.some(
           (n) => n.id === 'node-lamp-07',
         ),
       );

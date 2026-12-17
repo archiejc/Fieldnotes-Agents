@@ -505,6 +505,19 @@ export interface ProjectSummary {
   updatedAt: string;
 }
 
+export const MAX_PROJECT_BACKUP_BYTES = 50 * 1024 * 1024;
+export const PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES = 64 * 1024;
+export const MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES =
+  MAX_PROJECT_BACKUP_BYTES + PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES;
+
+export interface MissingBlobSourceInfo {
+  sourceId: string;
+  title: string;
+  modality?: SourceModality;
+  fileName?: string;
+  mimeType?: string;
+}
+
 export interface ProjectExportBundle {
   formatVersion: 'fieldnotes-project-export-v1';
   version: '1.0';
@@ -582,8 +595,8 @@ export interface ProjectExportBundle {
   };
   artifacts: Array<GeneratedArtifact & { markdownContent: string; createdAt: string }>;
   agentMessages: AgentMessage[];
-  workspaceSnapshot: StudioState;
-  workspace: StudioState;
+  workspaceSnapshot?: StudioState;
+  workspace?: StudioState;
 }
 
 // --- REST Endpoint Request & Response Contracts ---
@@ -629,6 +642,36 @@ export interface CreateProjectResponse {
   workspace: StudioState;
 }
 
+export type ImportProjectMode = 'create_new' | 'overwrite_existing';
+
+export interface ImportProjectRequest {
+  bundle: ProjectExportBundle;
+  mode?: ImportProjectMode;
+  targetProjectId?: string;
+  title?: string;
+  activate?: boolean;
+}
+
+export interface ImportProjectSummary {
+  mode: ImportProjectMode;
+  projectId: string;
+  sourceCount: number;
+  sliceCount: number;
+  nodeCount: number;
+  edgeCount: number;
+  artifactCount: number;
+  messageCount: number;
+  missingBlobSourceCount: number;
+  missingBlobSources?: MissingBlobSourceInfo[];
+}
+
+export interface ImportProjectResponse {
+  project: ProjectSummary;
+  workspace: StudioState;
+  summary: ImportProjectSummary;
+  missingBlobSources?: MissingBlobSourceInfo[];
+}
+
 export interface SeedCase04Response {
   seeded: boolean;
   project: ProjectSummary;
@@ -655,6 +698,16 @@ export interface UploadSourceResponse {
   source: ProjectSource;
   slices: DataSlice[];
   workspace: StudioState;
+}
+
+export interface RebindSourceBlobResponse {
+  ok: true;
+  projectId: string;
+  sourceId: string;
+  source: ProjectSource;
+  workspace: StudioState;
+  missingBlobSources: MissingBlobSourceInfo[];
+  missingBlobSourceCount: number;
 }
 
 export interface ModelNotConfiguredHttpError {

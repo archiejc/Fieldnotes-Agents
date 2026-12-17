@@ -6,18 +6,23 @@ import {
   type RequestHandler,
   type Response,
 } from 'express';
-import type {
-  ActivateProjectResponse,
-  BootstrapResponse,
-  CreateProjectResponse,
-  DataSlice,
-  DeleteProjectResponse,
-  HealthResponse,
-  ListProjectsResponse,
-  ProjectExportBundle,
-  SeedCase04Response,
-  StudioState,
-  WorkspaceResponse,
+import {
+  MAX_PROJECT_BACKUP_BYTES,
+  MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
+  PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
+  type ActivateProjectResponse,
+  type BootstrapResponse,
+  type CreateProjectResponse,
+  type DataSlice,
+  type DeleteProjectResponse,
+  type HealthResponse,
+  type ImportProjectMode,
+  type ImportProjectResponse,
+  type ListProjectsResponse,
+  type ProjectExportBundle,
+  type SeedCase04Response,
+  type StudioState,
+  type WorkspaceResponse,
 } from '../../src/domain/apiTypes';
 import { case04TemplateId } from '../../src/domain/case04Ids';
 import { schema, type AppDatabase, type DatabaseContext } from '../db/client';
@@ -29,8 +34,11 @@ import {
   exportProjectBundle,
   getActiveProjectId,
   hydrateWorkspaceState,
+  importProjectBundle,
   listProjects,
+  ProjectBundleValidationError,
 } from '../db/workspaceHydrator';
+import type { ImportPayloadByteRanges } from '../parsers/jsonRawRangeScanner';
 import { getParserAcceleratorHealthSummary } from '../parsers/ppStructureV3Parser';
 import type { ManageableModelRouter } from '../providers/modelRouter';
 import type { BlobStorageAdapter } from '../storage/blobStorage';
@@ -38,12 +46,16 @@ import type { BlobStorageAdapter } from '../storage/blobStorage';
 export class HttpRequestError extends Error {
   public readonly statusCode: number;
   public readonly code: string;
+  public readonly fieldPath?: string;
 
-  constructor(statusCode: number, code: string, message: string) {
+  constructor(statusCode: number, code: string, message: string, fieldPath?: string) {
     super(message);
     this.name = 'HttpRequestError';
     this.statusCode = statusCode;
     this.code = code;
+    if (fieldPath !== undefined) {
+      this.fieldPath = fieldPath;
+    }
   }
 }
 
@@ -76,9 +88,12 @@ export function sanitizeDownloadFilename(raw: string, fallback: string): string 
 const CASE04_SEED_SLICE_ID_RE = /^SLC-(?:0[1-9]|1[0-4])$/;
 const CASE04_SEED_SOURCE_ID_RE = /^SRC-0[1-7]$/;
 
-export function isCase04SeedSlice(workspace: StudioState, slice: DataSlice): boolean {
+export function isCase04SeedSlice(
+  workspaceOrProject: Pick<StudioState, 'isCase04Seed'>,
+  slice: DataSlice,
+): boolean {
   return (
-    Boolean(workspace.isCase04Seed) &&
+    Boolean(workspaceOrProject.isCase04Seed) &&
     CASE04_SEED_SLICE_ID_RE.test(case04TemplateId(slice.id)) &&
     CASE04_SEED_SOURCE_ID_RE.test(case04TemplateId(slice.sourceId))
   );
@@ -183,8 +198,12 @@ export function enrichExportBundleNonSeedSlices(
     return bundle;
   }
 
+  const seedFlag = {
+    isCase04Seed: Boolean(bundle.project?.isCase04Seed ?? bundle.workspace?.isCase04Seed),
+  };
+
   const nonSeedExist = bundle.slices.some(
-    (sl) => !isCase04SeedSlice(bundle.workspace, sl),
+    (sl) => !isCase04SeedSlice(seedFlag, sl),
   );
   if (!nonSeedExist) {
     return bundle;
@@ -192,7 +211,7 @@ export function enrichExportBundleNonSeedSlices(
 
   const anchorMap = new Map(bundle.sourceAnchors.map((a) => [a.id, a]));
   const mapSlice = (sl: DataSlice): DataSlice => {
-    if (isCase04SeedSlice(bundle.workspace, sl)) {
+    if (isCase04SeedSlice(seedFlag, sl)) {
       return sl;
     }
     const anchor = anchorMap.get(sl.anchorId);
@@ -215,20 +234,26 @@ export function enrichExportBundleNonSeedSlices(
   };
 
   const enrichedSlices = bundle.slices.map(mapSlice);
-  const enrichedWorkspace: StudioState = {
-    ...bundle.workspace,
-    slices: bundle.workspace.slices.map(mapSlice),
-  };
-  const enrichedSnapshot: StudioState = {
-    ...bundle.workspaceSnapshot,
-    slices: bundle.workspaceSnapshot.slices.map(mapSlice),
-  };
 
   return {
     ...bundle,
     slices: enrichedSlices,
-    workspace: enrichedWorkspace,
-    workspaceSnapshot: enrichedSnapshot,
+    ...(bundle.workspace
+      ? {
+          workspace: {
+            ...bundle.workspace,
+            slices: bundle.workspace.slices.map(mapSlice),
+          },
+        }
+      : {}),
+    ...(bundle.workspaceSnapshot
+      ? {
+          workspaceSnapshot: {
+            ...bundle.workspaceSnapshot,
+            slices: bundle.workspaceSnapshot.slices.map(mapSlice),
+          },
+        }
+      : {}),
   };
 }
 
@@ -420,6 +445,260 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
   );
 
   router.post(
+    '/projects/import',
+    asyncHandler(async (req, res) => {
+      const importReq = req as Request & {
+        rawBodyByteLength?: number;
+        importPayloadRanges?: ImportPayloadByteRanges | null;
+      };
+      const importPayloadRanges = importReq.importPayloadRanges ?? null;
+      const rawBodyByteLength = importReq.rawBodyByteLength;
+
+      if (typeof rawBodyByteLength === 'number' && importPayloadRanges === null) {
+        throw new HttpRequestError(
+          400,
+          'BAD_REQUEST',
+          'Import request body must be a valid UTF-8 JSON object.',
+        );
+      }
+
+      if (importPayloadRanges?.duplicateBundleKey === true) {
+        throw new HttpRequestError(
+          400,
+          'BAD_REQUEST',
+          'Duplicate top-level "bundle" property is not allowed.',
+        );
+      }
+
+      const rawBody: unknown = req.body;
+      if (
+        rawBody === undefined ||
+        rawBody === null ||
+        typeof rawBody !== 'object' ||
+        Array.isArray(rawBody)
+      ) {
+        throw new HttpRequestError(
+          400,
+          'BAD_REQUEST',
+          'Request body must be a JSON object.',
+        );
+      }
+      const bodyObj = rawBody as Record<string, unknown>;
+      const hasBundleWrapper = 'bundle' in bodyObj;
+      const rawBundle = hasBundleWrapper ? bodyObj.bundle : bodyObj;
+
+      if (hasBundleWrapper) {
+        let bundleBytes: number;
+        let envelopeBytes: number;
+        let totalBytes: number;
+
+        if (importPayloadRanges?.hasBundleWrapper) {
+          bundleBytes = importPayloadRanges.rawBundleBytes;
+          envelopeBytes = importPayloadRanges.rawEnvelopeBytes;
+          totalBytes = importPayloadRanges.rawTotalBytes;
+        } else {
+          if (typeof rawBodyByteLength === 'number') {
+            throw new HttpRequestError(
+              400,
+              'BAD_REQUEST',
+              'Import request body must be a valid UTF-8 JSON object.',
+            );
+          }
+          let fallbackBundleBytes = 0;
+          if (rawBundle === null) {
+            fallbackBundleBytes = 4;
+          } else if (rawBundle !== undefined) {
+            const serializedBundle = JSON.stringify(rawBundle);
+            fallbackBundleBytes =
+              typeof serializedBundle === 'string'
+                ? Buffer.byteLength(serializedBundle, 'utf8')
+                : 0;
+          }
+          const rawDiffEnvelopeBytes = 0;
+          const serializedEnvelopeBytes = Math.max(
+            0,
+            Buffer.byteLength(JSON.stringify({ ...bodyObj, bundle: null }), 'utf8') - 4,
+          );
+          const fallbackEnvelopeBytes = Math.max(
+            rawDiffEnvelopeBytes,
+            serializedEnvelopeBytes,
+          );
+
+          bundleBytes = fallbackBundleBytes;
+          envelopeBytes = fallbackEnvelopeBytes;
+          totalBytes = bundleBytes + envelopeBytes;
+        }
+
+        if (bundleBytes > MAX_PROJECT_BACKUP_BYTES) {
+          const excessBytes = bundleBytes - MAX_PROJECT_BACKUP_BYTES;
+          const message = `Backup bundle (${bundleBytes} bytes) exceeds the 50 MiB (${MAX_PROJECT_BACKUP_BYTES} bytes) limit by +${excessBytes} B.`;
+          res.status(413).json({
+            errorCode: 'PAYLOAD_TOO_LARGE',
+            code: 'PAYLOAD_TOO_LARGE',
+            maxBytes: MAX_PROJECT_BACKUP_BYTES,
+            limitBytes: MAX_PROJECT_BACKUP_BYTES,
+            limitMiB: 50,
+            actualBytes: bundleBytes,
+            excessBytes,
+            error: message,
+            message,
+          });
+          return;
+        }
+
+        if (envelopeBytes > PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES) {
+          const excessBytes =
+            envelopeBytes - PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES;
+          const message = `Import request outer envelope (${envelopeBytes} bytes) exceeds the 64 KiB (${PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES} bytes) outer envelope limit by +${excessBytes} B.`;
+          res.status(413).json({
+            errorCode: 'PAYLOAD_TOO_LARGE',
+            code: 'PAYLOAD_TOO_LARGE',
+            maxBytes: PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
+            limitBytes: PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
+            limitKiB: 64,
+            actualBytes: envelopeBytes,
+            actualEnvelopeBytes: envelopeBytes,
+            excessBytes,
+            error: message,
+            message,
+          });
+          return;
+        }
+
+        if (totalBytes > MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES) {
+          const excessBytes = totalBytes - MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES;
+          const message = `Request payload (${totalBytes} bytes) exceeds the 50 MiB + 64 KiB (${MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES} bytes) import envelope limit by +${excessBytes} B.`;
+          res.status(413).json({
+            errorCode: 'PAYLOAD_TOO_LARGE',
+            code: 'PAYLOAD_TOO_LARGE',
+            maxBytes: MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
+            limitBytes: MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
+            limitMiB: 50,
+            actualBytes: totalBytes,
+            excessBytes,
+            error: message,
+            message,
+          });
+          return;
+        }
+      } else {
+        let bareBytes: number;
+        if (importPayloadRanges && !importPayloadRanges.hasBundleWrapper) {
+          bareBytes = importPayloadRanges.rawBundleBytes;
+        } else {
+          if (typeof rawBodyByteLength === 'number') {
+            throw new HttpRequestError(
+              400,
+              'BAD_REQUEST',
+              'Import request body must be a valid UTF-8 JSON object.',
+            );
+          }
+          const serializedBody = JSON.stringify(bodyObj);
+          const serializedBytes =
+            typeof serializedBody === 'string'
+              ? Buffer.byteLength(serializedBody, 'utf8')
+              : 0;
+          bareBytes = serializedBytes;
+        }
+
+        if (bareBytes > MAX_PROJECT_BACKUP_BYTES) {
+          const excessBytes = bareBytes - MAX_PROJECT_BACKUP_BYTES;
+          const message = `Backup bundle (${bareBytes} bytes) exceeds the 50 MiB (${MAX_PROJECT_BACKUP_BYTES} bytes) limit by +${excessBytes} B.`;
+          res.status(413).json({
+            errorCode: 'PAYLOAD_TOO_LARGE',
+            code: 'PAYLOAD_TOO_LARGE',
+            maxBytes: MAX_PROJECT_BACKUP_BYTES,
+            limitBytes: MAX_PROJECT_BACKUP_BYTES,
+            limitMiB: 50,
+            actualBytes: bareBytes,
+            excessBytes,
+            error: message,
+            message,
+          });
+          return;
+        }
+      }
+
+      let mode: ImportProjectMode | undefined;
+      let targetProjectId: string | undefined;
+      let title: string | undefined;
+      let activate: boolean | undefined;
+
+      if (hasBundleWrapper) {
+        if (bodyObj.mode !== undefined) {
+          if (bodyObj.mode !== 'create_new' && bodyObj.mode !== 'overwrite_existing') {
+            throw new HttpRequestError(
+              400,
+              'BAD_REQUEST',
+              'Import "mode" must be "create_new" or "overwrite_existing".',
+            );
+          }
+          mode = bodyObj.mode;
+        }
+        if (bodyObj.targetProjectId !== undefined && bodyObj.targetProjectId !== null) {
+          if (typeof bodyObj.targetProjectId !== 'string') {
+            throw new HttpRequestError(
+              400,
+              'BAD_REQUEST',
+              'Import "targetProjectId" must be a string.',
+            );
+          }
+          targetProjectId = bodyObj.targetProjectId;
+        }
+        if (bodyObj.title !== undefined && bodyObj.title !== null) {
+          if (typeof bodyObj.title !== 'string') {
+            throw new HttpRequestError(
+              400,
+              'BAD_REQUEST',
+              'Import "title" must be a string.',
+            );
+          }
+          title = bodyObj.title;
+        }
+        if (bodyObj.activate !== undefined) {
+          if (typeof bodyObj.activate !== 'boolean') {
+            throw new HttpRequestError(
+              400,
+              'BAD_REQUEST',
+              'Import "activate" must be a boolean.',
+            );
+          }
+          activate = bodyObj.activate;
+        }
+      }
+
+      let imported: ImportProjectResponse;
+      try {
+        imported = await importProjectBundle(db, rawBundle, {
+          mode,
+          targetProjectId,
+          title,
+          activate,
+        });
+      } catch (err) {
+        if (err instanceof ProjectBundleValidationError) {
+          throw new HttpRequestError(400, err.code, err.message, err.fieldPath);
+        }
+        throw err;
+      }
+
+      const workspace = await enrichWorkspaceNonSeedSlices(db, imported.workspace);
+      const missingBlobSources =
+        imported.missingBlobSources ?? imported.summary.missingBlobSources ?? [];
+      const payload: ImportProjectResponse = {
+        project: imported.project,
+        workspace,
+        summary: {
+          ...imported.summary,
+          missingBlobSources,
+        },
+        missingBlobSources,
+      };
+      res.status(imported.summary.mode === 'overwrite_existing' ? 200 : 201).json(payload);
+    }),
+  );
+
+  router.post(
     '/projects/:projectId/activate',
     asyncHandler(async (req, res) => {
       const { projectId } = req.params;
@@ -473,7 +752,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
 
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-      res.status(200).send(JSON.stringify(bundle, null, 2));
+      res.status(200).send(JSON.stringify(bundle));
     }),
   );
 

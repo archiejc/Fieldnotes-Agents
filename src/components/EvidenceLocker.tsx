@@ -215,7 +215,7 @@ export function EvidenceLocker({
                             ? 'Re-extract document'
                             : '重新提取摘录'
                       }
-                      className={`mt-1.5 h-7 w-7 rounded-[6px] shrink-0 inline-flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--accent-tint)] disabled:opacity-45 cursor-pointer transition-opacity ${
+                      className={`mt-1.5 h-7 w-7 rounded-[6px] shrink-0 inline-flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--accent-text)] hover:bg-[var(--accent-tint)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed cursor-pointer transition-opacity ${
                         isSelected || isReslicing
                           ? 'opacity-100'
                           : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'

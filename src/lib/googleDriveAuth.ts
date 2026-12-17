@@ -12,6 +12,15 @@ export const GOOGLE_DRIVE_SCOPES = [
 
 export type DriveConfigSource = 'env' | 'bundled' | 'user_file' | 'none';
 
+export type DriveAuthStage =
+  | 'idle'
+  | 'waiting_callback'
+  | 'exchanging_token'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled'
+  | 'timed_out';
+
 export interface DriveAuthUserSummary {
   uid: string;
   email: string | null;
@@ -23,6 +32,9 @@ export interface DriveAuthStatusResponse {
   configured: boolean;
   connected: boolean;
   authInProgress: boolean;
+  attemptId?: string | null;
+  authStage?: DriveAuthStage;
+  errorCode?: string | null;
   user: {
     email: string | null;
     displayName: string | null;
@@ -38,6 +50,9 @@ export interface DriveAuthSnapshot {
   configured: boolean;
   connected: boolean;
   authInProgress: boolean;
+  attemptId?: string | null;
+  authStage?: DriveAuthStage;
+  errorCode?: string | null;
   statusLoaded: boolean;
   user: DriveAuthUserSummary | null;
   scopes: string[];
@@ -76,6 +91,9 @@ let configuredState = true;
 let connectedState = false;
 let authInProgressState = false;
 let statusLoadedState = false;
+let cachedAttemptId: string | null = null;
+let cachedAuthStage: DriveAuthStage = 'idle';
+let cachedErrorCode: string | null = null;
 let cachedUser: DriveAuthUserSummary | null = null;
 let cachedScopes: string[] = [];
 let cachedConfigSource: DriveConfigSource = 'none';
@@ -137,6 +155,9 @@ function getSnapshot(): DriveAuthSnapshot {
     configured: configuredState,
     connected: connectedState,
     authInProgress: authInProgressState,
+    attemptId: cachedAttemptId,
+    authStage: cachedAuthStage,
+    errorCode: cachedErrorCode,
     statusLoaded: statusLoadedState,
     user: cachedUser,
     scopes: [...cachedScopes],
@@ -156,11 +177,31 @@ function notifySubscribers(): void {
   }
 }
 
+function isPendingAuthStage(stage: DriveAuthStage | undefined): boolean {
+  return stage === 'waiting_callback' || stage === 'exchanging_token';
+}
+
 function applyStatusResponse(status: DriveAuthStatusResponse): void {
   configuredState = Boolean(status.configured);
   connectedState = Boolean(status.connected);
-  authInProgressState = Boolean(status.authInProgress);
+  authInProgressState = Boolean(
+    status.authInProgress || (!connectedState && isPendingAuthStage(status.authStage)),
+  );
   statusLoadedState = true;
+  cachedAttemptId =
+    status.attemptId !== undefined ? (status.attemptId ?? null) : null;
+  if (status.authStage !== undefined) {
+    cachedAuthStage = status.authStage;
+  } else if (connectedState) {
+    cachedAuthStage = 'succeeded';
+  } else if (authInProgressState) {
+    cachedAuthStage = 'waiting_callback';
+  } else if (status.error) {
+    cachedAuthStage = 'failed';
+  } else {
+    cachedAuthStage = 'idle';
+  }
+  cachedErrorCode = status.errorCode ?? null;
   cachedUser = toUserSummary(status.user);
   cachedScopes = Array.isArray(status.scopes) ? [...status.scopes] : [];
   cachedConfigSource = status.configSource ?? 'none';
@@ -310,6 +351,7 @@ export async function googleDriveSignIn(opts?: {
 
   const gen = ++activeSignInAttemptGen;
   cachedError = null;
+  cachedErrorCode = null;
 
   const startRes = await driveFetch(authEndpoint('/api/google-drive/auth/start'), {
     method: 'POST',
@@ -324,6 +366,9 @@ export async function googleDriveSignIn(opts?: {
       startRes,
       `Failed to start Google Drive sign-in (${startRes.status})`,
     );
+    if (gen !== activeSignInAttemptGen) {
+      throw new Error('Google Sign-In was cancelled.');
+    }
     if (
       startRes.status === 400 &&
       parsed.errorCode === 'GOOGLE_DRIVE_NOT_CONFIGURED'
@@ -332,6 +377,8 @@ export async function googleDriveSignIn(opts?: {
       statusLoadedState = true;
     }
     authInProgressState = false;
+    cachedAuthStage = 'failed';
+    cachedErrorCode = parsed.errorCode ?? null;
     cachedAuthUrl = null;
     cachedError = parsed.message;
     notifySubscribers();
@@ -349,9 +396,13 @@ export async function googleDriveSignIn(opts?: {
     throw new Error('Google Sign-In was cancelled.');
   }
 
+  const targetAttemptId = started.attemptId;
   configuredState = true;
   statusLoadedState = true;
   authInProgressState = true;
+  cachedAttemptId = targetAttemptId ?? null;
+  cachedAuthStage = 'waiting_callback';
+  cachedErrorCode = null;
   cachedAuthUrl = started.authUrl;
   cachedError = null;
   notifySubscribers();
@@ -383,8 +434,12 @@ export async function googleDriveSignIn(opts?: {
   while (true) {
     await sleepMs(pollIntervalMs);
 
-    if (gen !== activeSignInAttemptGen || opts?.signal?.aborted) {
+    if (gen !== activeSignInAttemptGen) {
+      throw new Error('Google Sign-In was cancelled.');
+    }
+    if (opts?.signal?.aborted) {
       authInProgressState = false;
+      cachedAuthStage = 'cancelled';
       cachedAuthUrl = null;
       notifySubscribers();
       throw new Error('Google Sign-In was cancelled.');
@@ -395,9 +450,13 @@ export async function googleDriveSignIn(opts?: {
       status = await fetchStatusPayload();
       consecutivePollErrors = 0;
     } catch (pollErr) {
+      if (gen !== activeSignInAttemptGen) {
+        throw new Error('Google Sign-In was cancelled.');
+      }
       consecutivePollErrors += 1;
       if (consecutivePollErrors >= 3 || Date.now() >= deadline) {
         authInProgressState = false;
+        cachedAuthStage = 'failed';
         cachedAuthUrl = null;
         cachedError =
           pollErr instanceof Error
@@ -409,17 +468,39 @@ export async function googleDriveSignIn(opts?: {
       continue;
     }
 
-    if (gen !== activeSignInAttemptGen || opts?.signal?.aborted) {
+    if (gen !== activeSignInAttemptGen) {
+      throw new Error('Google Sign-In was cancelled.');
+    }
+    if (opts?.signal?.aborted) {
       authInProgressState = false;
+      cachedAuthStage = 'cancelled';
       cachedAuthUrl = null;
       notifySubscribers();
       throw new Error('Google Sign-In was cancelled.');
     }
 
-    applyStatusResponse(status);
+    const isOtherActiveAttempt = Boolean(
+      targetAttemptId &&
+        status.attemptId &&
+        status.attemptId !== targetAttemptId &&
+        (status.authInProgress === true || isPendingAuthStage(status.authStage)),
+    );
 
-    if (status.connected) {
+    if (!isOtherActiveAttempt) {
+      applyStatusResponse(status);
+      if (
+        status.attemptId === undefined &&
+        targetAttemptId &&
+        authInProgressState
+      ) {
+        cachedAttemptId = targetAttemptId;
+      }
+    }
+
+    if (status.connected && !isOtherActiveAttempt) {
       authInProgressState = false;
+      cachedAuthStage = 'succeeded';
+      cachedErrorCode = null;
       cachedAuthUrl = null;
       cachedError = null;
       notifySubscribers();
@@ -439,10 +520,28 @@ export async function googleDriveSignIn(opts?: {
       return { user, accessToken };
     }
 
-    if (!status.authInProgress) {
+    const isSameAttemptPendingStage =
+      Boolean(targetAttemptId) &&
+      status.attemptId === targetAttemptId &&
+      isPendingAuthStage(status.authStage);
+
+    const keepPolling =
+      status.authInProgress === true ||
+      isSameAttemptPendingStage ||
+      isPendingAuthStage(status.authStage);
+
+    if (!keepPolling) {
       const msg =
-        status.error || 'Google Sign-In did not complete. Please try again.';
+        status.error ||
+        (status.authStage === 'timed_out'
+          ? 'Google Sign-In timed out. Please try again.'
+          : status.authStage === 'cancelled'
+            ? 'Google Sign-In was cancelled.'
+            : 'Google Sign-In did not complete. Please try again.');
       authInProgressState = false;
+      if (!status.authStage) {
+        cachedAuthStage = 'failed';
+      }
       cachedAuthUrl = null;
       cachedError = msg;
       notifySubscribers();
@@ -452,6 +551,8 @@ export async function googleDriveSignIn(opts?: {
     if (Date.now() >= deadline) {
       const timeoutMsg = 'Google Sign-In timed out. Please try again.';
       authInProgressState = false;
+      cachedAuthStage = 'timed_out';
+      cachedErrorCode = 'timeout';
       cachedAuthUrl = null;
       cachedError = timeoutMsg;
       notifySubscribers();
@@ -501,6 +602,8 @@ export async function getGoogleDriveAccessToken(opts?: {
         statusLoadedState = true;
         if (parsed.errorCode === 'GOOGLE_DRIVE_TOKEN_REVOKED') {
           cachedError = parsed.message;
+          cachedErrorCode = parsed.errorCode;
+          cachedAuthStage = 'failed';
         }
         notifySubscribers();
         return null;
@@ -532,6 +635,8 @@ export async function getGoogleDriveAccessToken(opts?: {
           : Date.now() + 300_000;
       connectedState = true;
       statusLoadedState = true;
+      cachedAuthStage = 'succeeded';
+      cachedErrorCode = null;
       cachedError = null;
       notifySubscribers();
       return cachedAccessToken;
@@ -615,6 +720,9 @@ export async function clearGoogleDriveClientConfig(): Promise<DriveAuthSnapshot>
   };
   cachedAccessToken = null;
   cachedAccessTokenExpiresAt = 0;
+  cachedAttemptId = null;
+  cachedAuthStage = 'idle';
+  cachedErrorCode = null;
   cachedAuthUrl = null;
   authInProgressState = false;
   if (data?.status) {
@@ -637,6 +745,9 @@ export async function googleDriveLogout(): Promise<void> {
   cachedAccessTokenExpiresAt = 0;
   connectedState = false;
   authInProgressState = false;
+  cachedAttemptId = null;
+  cachedAuthStage = 'idle';
+  cachedErrorCode = null;
   cachedUser = null;
   cachedAuthUrl = null;
   cachedError = null;
@@ -684,6 +795,9 @@ export function resetDriveAuthStateForTest(): void {
   connectedState = false;
   authInProgressState = false;
   statusLoadedState = false;
+  cachedAttemptId = null;
+  cachedAuthStage = 'idle';
+  cachedErrorCode = null;
   cachedUser = null;
   cachedScopes = [];
   cachedConfigSource = 'none';

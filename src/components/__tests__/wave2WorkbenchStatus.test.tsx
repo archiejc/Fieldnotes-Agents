@@ -408,6 +408,14 @@ describe('Wave 2 — Cross-Workbench Status Sync, Planned Route & Parser Provena
       assert.match(detailHtml, /data-testid="slice-parser-fallback-SLC-FALLBACK-1"/);
       assert.match(
         detailHtml,
+        /data-testid="slice-parser-fallback-SLC-FALLBACK-1"[^>]*class="[^"]*text-\[var\(--tension-text\)\]/,
+      );
+      assert.doesNotMatch(
+        detailHtml,
+        /data-testid="slice-parser-fallback-SLC-FALLBACK-1"[^>]*text-\[var\(--tension\)\]/,
+      );
+      assert.match(
+        detailHtml,
         /data-testid="slice-parser-fallback-reason-SLC-FALLBACK-1"[^>]*>Remote vision model timed out after 30s; fell back to local parser</,
       );
     }

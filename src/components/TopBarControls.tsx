@@ -93,7 +93,7 @@ export function TopBarControls({
             : `外观：${activeMobileLabel}（切换为${nextMobileLabel}）`
         }
         onClick={() => setMode(nextMode)}
-        className="sm:hidden h-7 w-7 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[var(--ink-body)] hover:text-[var(--ink)] inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+        className="sm:hidden h-7 w-[26px] rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[var(--ink-body)] hover:text-[var(--ink)] inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
       >
         <ActiveIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
       </button>
@@ -102,7 +102,7 @@ export function TopBarControls({
         role="radiogroup"
         aria-label={isEn ? 'Theme mode' : '外观主题'}
         data-testid="theme-switcher"
-        className="hidden sm:inline-flex items-center h-8 p-0.5 gap-0.5 rounded-[6px] border border-[var(--border)] bg-[var(--subtle)] shrink-0"
+        className="hidden sm:inline-flex items-center h-7 lg:h-8 p-0.5 gap-0.5 rounded-[6px] border border-[var(--border)] bg-[var(--subtle)] shrink-0"
       >
         {THEME_OPTIONS.map((opt) => {
           const active = mode === opt.mode;
@@ -118,13 +118,13 @@ export function TopBarControls({
               title={label}
               data-testid={`theme-option-${opt.mode}`}
               onClick={() => setMode(opt.mode)}
-              className={`h-[26px] w-[22px] xl:w-[26px] rounded-[4px] inline-flex items-center justify-center cursor-pointer transition-colors ${
+              className={`h-[22px] lg:h-[26px] w-[20px] lg:w-[22px] xl:w-[26px] rounded-[4px] inline-flex items-center justify-center cursor-pointer transition-colors ${
                 active
                   ? 'bg-[var(--surface)] text-[var(--ink)] shadow-[var(--sort-pill-shadow)]'
                   : 'bg-transparent text-[var(--ink-muted)] hover:text-[var(--ink)]'
               }`}
             >
-              <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <Icon className="w-3 h-3 lg:w-3.5 lg:h-3.5 shrink-0" aria-hidden="true" />
             </button>
           );
         })}
@@ -138,8 +138,8 @@ export function TopBarControls({
         onClick={onOpenModelSetup}
         className="fn-hub-ctrl-btn"
       >
-        <Settings className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-        <span className="hidden lg:inline whitespace-nowrap">
+        <Settings className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" aria-hidden="true" />
+        <span className="whitespace-nowrap">
           {isEn ? 'AI Settings' : 'AI 设置'}
         </span>
         <span

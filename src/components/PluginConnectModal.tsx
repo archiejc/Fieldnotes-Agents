@@ -2117,7 +2117,7 @@ export function PluginConnectModal({
                   </span>
                   <span
                     data-testid="builtin-gemini-status"
-                    className="text-[12px] font-medium inline-flex items-center gap-1 text-[var(--success)]"
+                    className="text-[12px] font-medium inline-flex items-center gap-1 text-[var(--success-text)]"
                   >
                     <CheckCircle2
                       className="w-3.5 h-3.5 shrink-0"
@@ -2196,7 +2196,7 @@ export function PluginConnectModal({
                   data-testid="test-builtin-gemini-btn"
                   disabled={builtinBusy !== null}
                   onClick={() => void handleTestBuiltinGemini()}
-                  className="min-h-[36px] px-3.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap transition-colors"
+                  className="min-h-[36px] px-3.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed whitespace-nowrap transition-colors"
                 >
                   {builtinBusy === 'test' && (
                     <Loader2
@@ -2234,8 +2234,8 @@ export function PluginConnectModal({
                   data-testid="builtin-gemini-test-result"
                   className={`text-[12px] ${
                     builtinTestRes.ok
-                      ? 'text-[var(--success)]'
-                      : 'text-[var(--danger)]'
+                      ? 'text-[var(--success-text)]'
+                      : 'text-[var(--danger-text)]'
                   }`}
                 >
                   {builtinTestRes.ok
@@ -2356,7 +2356,7 @@ export function PluginConnectModal({
                     {copiedKey === 'npx-mcp' ? (
                       <>
                         <Check
-                          className="w-3 h-3 text-[var(--success)]"
+                          className="w-3 h-3 text-[var(--success-text)]"
                           aria-hidden="true"
                         />
                         <span>{isEn ? 'Copied' : '已复制'}</span>
@@ -2380,7 +2380,7 @@ export function PluginConnectModal({
                     {copiedKey === 'github-skill' ? (
                       <>
                         <Check
-                          className="w-3 h-3 text-[var(--success)]"
+                          className="w-3 h-3 text-[var(--success-text)]"
                           aria-hidden="true"
                         />
                         <span>{isEn ? 'Copied' : '已复制'}</span>
@@ -2414,7 +2414,7 @@ export function PluginConnectModal({
                   data-testid="hosts-status-error-panel"
                   className="rounded-[8px] border border-[var(--danger-border)] bg-[var(--danger-tint)] p-4 space-y-2.5"
                 >
-                  <div className="flex items-start gap-2 text-[var(--danger)]">
+                  <div className="flex items-start gap-2 text-[var(--danger-text)]">
                     <AlertCircle
                       className="w-4 h-4 shrink-0 mt-0.5"
                       aria-hidden="true"
@@ -2436,7 +2436,7 @@ export function PluginConnectModal({
                       data-testid="retry-hosts-status-btn"
                       disabled={loadingHosts}
                       onClick={() => void loadHostsStatus()}
-                      className="min-h-[32px] px-3.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+                      className="min-h-[32px] px-3.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed"
                     >
                       <RefreshCw
                         className={`w-3.5 h-3.5 ${loadingHosts ? 'animate-spin' : ''}`}
@@ -2516,7 +2516,7 @@ export function PluginConnectModal({
                               />
                             ) : isBound ? (
                               <CheckCircle2
-                                className="w-3.5 h-3.5 text-[var(--success)] shrink-0"
+                                className="w-3.5 h-3.5 text-[var(--success-text)] shrink-0"
                                 aria-label={isEn ? 'Active engine' : '当前引擎'}
                               />
                             ) : isReady ? (
@@ -2537,7 +2537,7 @@ export function PluginConnectModal({
                           <p
                             className={`text-[11px] truncate mt-0.5 ${
                               isBound || (mcpOnly && isReady)
-                                ? 'text-[var(--success)] font-medium'
+                                ? 'text-[var(--success-text)] font-medium'
                                 : 'text-[var(--ink-secondary)]'
                             }`}
                           >
@@ -2588,12 +2588,12 @@ export function PluginConnectModal({
                             <span
                               className={`text-[12px] font-medium inline-flex items-center gap-1 ${
                                 activeHost.ready
-                                  ? 'text-[var(--success)]'
+                                  ? 'text-[var(--success-text)]'
                                   : activeHost.pluginConfigured &&
                                       !activeHandshakeOk
                                     ? activeHost.handshakeError
-                                      ? 'text-[var(--danger)]'
-                                      : 'text-[var(--tension)]'
+                                      ? 'text-[var(--danger-text)]'
+                                      : 'text-[var(--tension-text)]'
                                     : 'text-[var(--ink-body)]'
                               }`}
                             >
@@ -2633,7 +2633,7 @@ export function PluginConnectModal({
                                     data-testid={`host-cli-auth-${activeHost.id}`}
                                     className={`px-2 py-0.5 rounded-[5px] border ${
                                       activeHost.cliLoggedIn
-                                        ? 'border-[var(--success-border)] bg-[var(--success-tint)] text-[var(--success)] font-medium'
+                                        ? 'border-[var(--success-border)] bg-[var(--success-tint)] text-[var(--success-text)] font-medium'
                                         : 'border-[var(--border)] bg-[var(--rail-bg)] text-[var(--ink-secondary)]'
                                     }`}
                                   >
@@ -2651,7 +2651,7 @@ export function PluginConnectModal({
                                     data-testid={`host-api-auth-${activeHost.id}`}
                                     className={`px-2 py-0.5 rounded-[5px] border ${
                                       activeHost.apiVerified
-                                        ? 'border-[var(--success-border)] bg-[var(--success-tint)] text-[var(--success)] font-medium'
+                                        ? 'border-[var(--success-border)] bg-[var(--success-tint)] text-[var(--success-text)] font-medium'
                                         : 'border-[var(--border)] bg-[var(--rail-bg)] text-[var(--ink-secondary)]'
                                     }`}
                                   >
@@ -2709,7 +2709,7 @@ export function PluginConnectModal({
                               data-testid={`switch-account-${activeHost.id}`}
                               disabled={isCurrentHostBusy}
                               onClick={() => setShowRelogin(true)}
-                              className="min-h-[30px] px-3 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink)] cursor-pointer shrink-0 whitespace-nowrap transition-colors disabled:opacity-45"
+                              className="min-h-[30px] px-3 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink)] cursor-pointer shrink-0 whitespace-nowrap transition-colors disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed"
                             >
                               {isEn ? 'Switch Account' : '切换账号'}
                             </button>
@@ -2718,7 +2718,7 @@ export function PluginConnectModal({
                               data-testid="refresh-host-status-btn"
                               disabled={isCurrentHostBusy}
                               onClick={() => void handleRefreshHostStatus()}
-                              className="min-h-[30px] px-2.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap transition-colors disabled:opacity-45"
+                              className="min-h-[30px] px-2.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap transition-colors disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed"
                             >
                               <RefreshCw
                                 className={`w-3 h-3 ${
@@ -2802,7 +2802,7 @@ export function PluginConnectModal({
                                   data-testid="refresh-host-status-btn"
                                   disabled={isCurrentHostBusy}
                                   onClick={() => void handleRefreshHostStatus()}
-                                  className="min-h-[38px] px-3.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors disabled:opacity-45"
+                                  className="min-h-[38px] px-3.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed"
                                 >
                                   <RefreshCw
                                     className={`w-3.5 h-3.5 ${
@@ -2912,7 +2912,7 @@ export function PluginConnectModal({
                                     onClick={() =>
                                       void handleDeployOrActivateHost(false)
                                     }
-                                    className="min-h-[38px] px-3.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors disabled:opacity-45"
+                                    className="min-h-[38px] px-3.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed"
                                   >
                                     <span>
                                       {isEn ? 'Deploy MCP' : '仅部署 MCP'}
@@ -2926,7 +2926,7 @@ export function PluginConnectModal({
                                     onClick={() =>
                                       void handleRefreshHostStatus()
                                     }
-                                    className="min-h-[38px] px-3.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors disabled:opacity-45"
+                                    className="min-h-[38px] px-3.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed"
                                   >
                                     <RefreshCw
                                       className={`w-3.5 h-3.5 ${
@@ -3085,7 +3085,7 @@ export function PluginConnectModal({
                                                 ? 'Authorization code'
                                                 : '授权码'
                                             }
-                                            className="flex-1 min-w-0 h-9 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 text-[12.5px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+                                            className="flex-1 min-w-0 h-9 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 text-[12.5px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
                                           />
                                           <button
                                             type="submit"
@@ -3093,7 +3093,7 @@ export function PluginConnectModal({
                                               !authCodeDraft.trim() ||
                                               isCurrentHostBusy
                                             }
-                                            className="min-h-[36px] px-3.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[var(--ink)] disabled:opacity-45 text-[12px] font-semibold cursor-pointer whitespace-nowrap transition-colors"
+                                            className="min-h-[36px] px-3.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[var(--ink)] disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold cursor-pointer whitespace-nowrap transition-colors"
                                           >
                                             {isEn ? 'Verify Code' : '确认授权码'}
                                           </button>
@@ -3151,7 +3151,7 @@ export function PluginConnectModal({
                                         setHostApiKeyDraft(e.target.value)
                                       }
                                       placeholder={activeHost.apiKeyPlaceholder}
-                                      className="w-full h-9 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 text-[12.5px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+                                      className="w-full h-9 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 text-[12.5px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
                                     />
                                   </div>
 
@@ -3186,7 +3186,7 @@ export function PluginConnectModal({
                                         onChange={(e) =>
                                           setHostModelDraft(e.target.value)
                                         }
-                                        className="w-full h-9 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+                                        className="w-full h-9 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
                                       />
                                     )}
                                   </div>
@@ -3200,7 +3200,7 @@ export function PluginConnectModal({
                                     className={
                                       !activeHost.supportsBrowserLogin
                                         ? 'min-h-[36px] px-4 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-ink)] disabled:bg-[var(--disabled-bg)] disabled:border disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors'
-                                        : 'min-h-[36px] px-4 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[var(--ink)] disabled:opacity-45 text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors'
+                                        : 'min-h-[36px] px-4 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[var(--ink)] disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors'
                                     }
                                   >
                                     {activeHostBusy?.action === 'key_login' ? (
@@ -3229,7 +3229,7 @@ export function PluginConnectModal({
                                       onClick={() =>
                                         void handleRefreshHostStatus()
                                       }
-                                      className="min-h-[36px] px-3.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors disabled:opacity-45"
+                                      className="min-h-[36px] px-3.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed"
                                     >
                                       <RefreshCw
                                         className={`w-3.5 h-3.5 ${
@@ -3360,7 +3360,7 @@ export function PluginConnectModal({
                 </div>
 
                 {modelStatus?.configured && (
-                  <span className="text-[12px] text-[var(--success)] font-medium inline-flex items-center gap-1">
+                  <span className="text-[12px] text-[var(--success-text)] font-medium inline-flex items-center gap-1">
                     <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>{isEn ? 'Model active' : '当前模型已生效'}</span>
                   </span>
@@ -3435,7 +3435,7 @@ export function PluginConnectModal({
                         setDirectTestRes(null);
                       }}
                       placeholder="https://api.openai.com/v1"
-                      className="w-full h-9 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 text-[12px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+                      className="w-full h-9 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 text-[12px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
                     />
                   </div>
                 )}
@@ -3445,7 +3445,7 @@ export function PluginConnectModal({
                     <span className="block text-[12px] font-medium text-[var(--ink-body)] mb-1">
                       {isEn ? 'Credentials' : '鉴权状态'}
                     </span>
-                    <div className="h-9 rounded-[6px] border border-[var(--success-border)] bg-[var(--success-tint)] px-3 flex items-center gap-1.5 text-[12px] text-[var(--success)] font-medium">
+                    <div className="h-9 rounded-[6px] border border-[var(--success-border)] bg-[var(--success-tint)] px-3 flex items-center gap-1.5 text-[12px] text-[var(--success-text)] font-medium">
                       <CheckCircle2
                         className="w-3.5 h-3.5 shrink-0"
                         aria-hidden="true"
@@ -3480,7 +3480,7 @@ export function PluginConnectModal({
                       placeholder={
                         apiProvider === 'gemini_api' ? 'AIza...' : 'sk-...'
                       }
-                      className="w-full h-9 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 text-[12.5px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+                      className="w-full h-9 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 text-[12.5px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
                     />
                   </div>
                 )}
@@ -3505,7 +3505,7 @@ export function PluginConnectModal({
                         ? 'gemini-4-hydrogen'
                         : 'qwen2.5-27b-instruct / deepseek-chat / gpt-4o'
                     }
-                    className="w-full h-9 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 text-[12px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+                    className="w-full h-9 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 text-[12px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
                   />
                 </div>
               </div>
@@ -3564,7 +3564,7 @@ export function PluginConnectModal({
                   type="button"
                   disabled={directApiBusy !== null}
                   onClick={() => void handleTestDirectModel()}
-                  className="min-h-[36px] px-3.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap transition-colors"
+                  className="min-h-[36px] px-3.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed whitespace-nowrap transition-colors"
                 >
                   {directApiBusy === 'test' && (
                     <Loader2
@@ -3599,8 +3599,8 @@ export function PluginConnectModal({
                   data-testid="direct-api-test-result"
                   className={`text-[12px] ${
                     directTestRes.ok
-                      ? 'text-[var(--success)]'
-                      : 'text-[var(--danger)]'
+                      ? 'text-[var(--success-text)]'
+                      : 'text-[var(--danger-text)]'
                   }`}
                 >
                   {directTestRes.ok
@@ -3745,9 +3745,9 @@ export function PluginConnectModal({
             role="status"
             className={`rounded-[8px] border px-3.5 py-2.5 text-[12px] flex items-start gap-2 ${
               bannerMessage.tone === 'success'
-                ? 'border-[var(--success-border)] bg-[var(--success-tint)] text-[var(--success)]'
+                ? 'border-[var(--success-border)] bg-[var(--success-tint)] text-[var(--success-text)]'
                 : bannerMessage.tone === 'warning'
-                  ? 'border-[var(--danger-border)] bg-[var(--danger-tint)] text-[var(--danger)]'
+                  ? 'border-[var(--danger-border)] bg-[var(--danger-tint)] text-[var(--danger-text)]'
                   : 'border-[var(--border)] bg-[var(--subtle)] text-[var(--ink-body)]'
             }`}
           >
