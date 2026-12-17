@@ -369,6 +369,11 @@ export class ModelRouter implements ManageableModelRouter {
     parserProbeError?: string | null;
   } | null = null;
   private inflightProbeRefresh: Promise<void> | null = null;
+  private cachedHealthDbSnapshot: {
+    providerRows: Array<typeof schema.providerProfiles.$inferSelect>;
+    bindingRows: Array<typeof schema.taskModelBindings.$inferSelect>;
+  } | null = null;
+  private healthDbSnapshotEpoch = 0;
 
   constructor(options: CreateModelRouterOptions) {
     this.db = options.db;
@@ -389,6 +394,11 @@ export class ModelRouter implements ManageableModelRouter {
     this.enableCliAutoDetect = options.enableCliAutoDetect ?? this.enableEnvFallback;
     this.enableLocalEmbeddingFallback = options.enableLocalEmbeddingFallback ?? true;
     this.getParserStatus = options.getParserStatus;
+  }
+
+  private invalidateHealthDbSnapshot(): void {
+    this.healthDbSnapshotEpoch += 1;
+    this.cachedHealthDbSnapshot = null;
   }
 
   private invalidateProbeCaches(): void {
@@ -783,10 +793,20 @@ export class ModelRouter implements ManageableModelRouter {
    * ZERO HTTP `/models` fetches and ZERO subprocess spawns.
    */
   async getFastHealthConfiguredSummary(): Promise<FastHealthConfiguredSummary> {
-    const [providerRows, bindingRows] = await Promise.all([
-      this.db.select().from(schema.providerProfiles),
-      this.db.select().from(schema.taskModelBindings),
-    ]);
+    let providerRows: Array<typeof schema.providerProfiles.$inferSelect>;
+    let bindingRows: Array<typeof schema.taskModelBindings.$inferSelect>;
+    if (this.cachedHealthDbSnapshot) {
+      ({ providerRows, bindingRows } = this.cachedHealthDbSnapshot);
+    } else {
+      const readEpoch = this.healthDbSnapshotEpoch;
+      [providerRows, bindingRows] = await Promise.all([
+        this.db.select().from(schema.providerProfiles),
+        this.db.select().from(schema.taskModelBindings),
+      ]);
+      if (this.healthDbSnapshotEpoch === readEpoch) {
+        this.cachedHealthDbSnapshot = { providerRows, bindingRows };
+      }
+    }
 
     const activeProviderRows = providerRows.filter(
       (p) => !isLegacyRemovedProviderKind(p.kind),
@@ -1524,15 +1544,20 @@ export class ModelRouter implements ManageableModelRouter {
         : {};
     prevExtra.credentialOrigin = null;
 
-    await this.db
-      .update(schema.providerProfiles)
-      .set({
-        apiKeyEncrypted: null,
-        apiKeyHint: null,
-        extraConfigJson: prevExtra,
-        updatedAt: new Date(),
-      })
-      .where(eq(schema.providerProfiles.id, cleanId));
+    this.invalidateHealthDbSnapshot();
+    try {
+      await this.db
+        .update(schema.providerProfiles)
+        .set({
+          apiKeyEncrypted: null,
+          apiKeyHint: null,
+          extraConfigJson: prevExtra,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.providerProfiles.id, cleanId));
+    } finally {
+      this.invalidateHealthDbSnapshot();
+    }
 
     this.invalidateProbeCaches();
     return this.getOnboardingStatus();
@@ -1817,11 +1842,41 @@ export class ModelRouter implements ManageableModelRouter {
     const allowedSlots = eligibleSlotsForProviderKind(req.kind);
     const disallowedSlots = ALL_TASK_MODEL_SLOTS.filter((s) => !allowedSlots.includes(s));
 
-    await this.db.transaction(async (tx) => {
-      if (existing) {
-        await tx
-          .update(schema.providerProfiles)
-          .set({
+    this.invalidateHealthDbSnapshot();
+    try {
+      await this.db.transaction(async (tx) => {
+        if (existing) {
+          await tx
+            .update(schema.providerProfiles)
+            .set({
+              kind: req.kind,
+              label: cleanLabel,
+              baseUrl,
+              apiKeyEncrypted,
+              apiKeyHint,
+              defaultModel,
+              extraConfigJson: nextExtra,
+              enabled,
+              ...(vertexValidationFailedMsg
+                ? { lastTestOk: false, lastTestedAt: now }
+                : {}),
+              updatedAt: now,
+            })
+            .where(eq(schema.providerProfiles.id, providerId));
+
+          if (disallowedSlots.length > 0 && !req.saveAsDraft) {
+            await tx
+              .delete(schema.taskModelBindings)
+              .where(
+                and(
+                  eq(schema.taskModelBindings.providerId, providerId),
+                  inArray(schema.taskModelBindings.slot, disallowedSlots),
+                ),
+              );
+          }
+        } else {
+          await tx.insert(schema.providerProfiles).values({
+            id: providerId,
             kind: req.kind,
             label: cleanLabel,
             baseUrl,
@@ -1833,83 +1888,58 @@ export class ModelRouter implements ManageableModelRouter {
             ...(vertexValidationFailedMsg
               ? { lastTestOk: false, lastTestedAt: now }
               : {}),
+            createdAt: now,
             updatedAt: now,
-          })
-          .where(eq(schema.providerProfiles.id, providerId));
-
-        if (disallowedSlots.length > 0 && !req.saveAsDraft) {
-          await tx
-            .delete(schema.taskModelBindings)
-            .where(
-              and(
-                eq(schema.taskModelBindings.providerId, providerId),
-                inArray(schema.taskModelBindings.slot, disallowedSlots),
-              ),
-            );
+          });
         }
-      } else {
-        await tx.insert(schema.providerProfiles).values({
-          id: providerId,
-          kind: req.kind,
-          label: cleanLabel,
-          baseUrl,
-          apiKeyEncrypted,
-          apiKeyHint,
-          defaultModel,
-          extraConfigJson: nextExtra,
-          enabled,
-          ...(vertexValidationFailedMsg
-            ? { lastTestOk: false, lastTestedAt: now }
-            : {}),
-          createdAt: now,
-          updatedAt: now,
-        });
-      }
 
-      if (req.bindSlots && !req.saveAsDraft) {
-        for (const [rawSlot, rawModel] of Object.entries(req.bindSlots)) {
-          const slot = rawSlot as TaskModelSlot;
-          const cleanModel = typeof rawModel === 'string' ? rawModel.trim() : '';
-          if (!cleanModel) continue;
-          this.disabledSlots.delete(slot);
+        if (req.bindSlots && !req.saveAsDraft) {
+          for (const [rawSlot, rawModel] of Object.entries(req.bindSlots)) {
+            const slot = rawSlot as TaskModelSlot;
+            const cleanModel = typeof rawModel === 'string' ? rawModel.trim() : '';
+            if (!cleanModel) continue;
+            this.disabledSlots.delete(slot);
 
-          await tx
-            .insert(schema.taskModelBindings)
-            .values({
-              slot,
-              providerId,
-              modelId: cleanModel,
-              createdAt: now,
-              updatedAt: now,
-            })
-            .onConflictDoUpdate({
-              target: schema.taskModelBindings.slot,
-              set: {
+            await tx
+              .insert(schema.taskModelBindings)
+              .values({
+                slot,
                 providerId,
                 modelId: cleanModel,
+                createdAt: now,
                 updatedAt: now,
-              },
-            });
+              })
+              .onConflictDoUpdate({
+                target: schema.taskModelBindings.slot,
+                set: {
+                  providerId,
+                  modelId: cleanModel,
+                  updatedAt: now,
+                },
+              });
+          }
         }
-      }
 
-      if (req.slotModes && !req.saveAsDraft) {
-        for (const [rawSlot, mode] of Object.entries(req.slotModes)) {
-          const slot = rawSlot as TaskModelSlot;
-          if (!ALL_TASK_MODEL_SLOTS.includes(slot)) continue;
-          if (mode === 'auto' || mode === 'disabled') {
-            await tx
-              .delete(schema.taskModelBindings)
-              .where(eq(schema.taskModelBindings.slot, slot));
-            if (mode === 'disabled') {
-              this.disabledSlots.add(slot);
-            } else {
-              this.disabledSlots.delete(slot);
+        if (req.slotModes && !req.saveAsDraft) {
+          for (const [rawSlot, mode] of Object.entries(req.slotModes)) {
+            const slot = rawSlot as TaskModelSlot;
+            if (!ALL_TASK_MODEL_SLOTS.includes(slot)) continue;
+            if (mode === 'auto' || mode === 'disabled') {
+              await tx
+                .delete(schema.taskModelBindings)
+                .where(eq(schema.taskModelBindings.slot, slot));
+              if (mode === 'disabled') {
+                this.disabledSlots.add(slot);
+              } else {
+                this.disabledSlots.delete(slot);
+              }
             }
           }
         }
-      }
-    });
+      });
+    } finally {
+      this.invalidateHealthDbSnapshot();
+    }
 
     this.invalidateProbeCaches();
     return this.getOnboardingStatus();
@@ -2007,33 +2037,38 @@ export class ModelRouter implements ManageableModelRouter {
     }
 
     const now = new Date();
-    await this.db.transaction(async (tx) => {
-      for (const slot of toDelete) {
-        await tx
-          .delete(schema.taskModelBindings)
-          .where(eq(schema.taskModelBindings.slot, slot));
-      }
+    this.invalidateHealthDbSnapshot();
+    try {
+      await this.db.transaction(async (tx) => {
+        for (const slot of toDelete) {
+          await tx
+            .delete(schema.taskModelBindings)
+            .where(eq(schema.taskModelBindings.slot, slot));
+        }
 
-      for (const item of toUpsert) {
-        await tx
-          .insert(schema.taskModelBindings)
-          .values({
-            slot: item.slot,
-            providerId: item.providerId,
-            modelId: item.modelId,
-            createdAt: now,
-            updatedAt: now,
-          })
-          .onConflictDoUpdate({
-            target: schema.taskModelBindings.slot,
-            set: {
+        for (const item of toUpsert) {
+          await tx
+            .insert(schema.taskModelBindings)
+            .values({
+              slot: item.slot,
               providerId: item.providerId,
               modelId: item.modelId,
+              createdAt: now,
               updatedAt: now,
-            },
-          });
-      }
-    });
+            })
+            .onConflictDoUpdate({
+              target: schema.taskModelBindings.slot,
+              set: {
+                providerId: item.providerId,
+                modelId: item.modelId,
+                updatedAt: now,
+              },
+            });
+        }
+      });
+    } finally {
+      this.invalidateHealthDbSnapshot();
+    }
 
     for (const s of nextEnabled) this.disabledSlots.delete(s);
     for (const s of nextDisabled) this.disabledSlots.add(s);
@@ -2051,20 +2086,25 @@ export class ModelRouter implements ManageableModelRouter {
     }
 
     let affectedSlots: TaskModelSlot[] = [];
-    await this.db.transaction(async (tx) => {
-      const boundRows = await tx
-        .select({ slot: schema.taskModelBindings.slot })
-        .from(schema.taskModelBindings)
-        .where(eq(schema.taskModelBindings.providerId, cleanId));
-      affectedSlots = boundRows.map((r) => r.slot);
+    this.invalidateHealthDbSnapshot();
+    try {
+      await this.db.transaction(async (tx) => {
+        const boundRows = await tx
+          .select({ slot: schema.taskModelBindings.slot })
+          .from(schema.taskModelBindings)
+          .where(eq(schema.taskModelBindings.providerId, cleanId));
+        affectedSlots = boundRows.map((r) => r.slot);
 
-      await tx
-        .delete(schema.taskModelBindings)
-        .where(eq(schema.taskModelBindings.providerId, cleanId));
-      await tx
-        .delete(schema.providerProfiles)
-        .where(eq(schema.providerProfiles.id, cleanId));
-    });
+        await tx
+          .delete(schema.taskModelBindings)
+          .where(eq(schema.taskModelBindings.providerId, cleanId));
+        await tx
+          .delete(schema.providerProfiles)
+          .where(eq(schema.providerProfiles.id, cleanId));
+      });
+    } finally {
+      this.invalidateHealthDbSnapshot();
+    }
 
     this.invalidateProbeCaches();
     const status = await this.getOnboardingStatus();
@@ -2095,21 +2135,26 @@ export class ModelRouter implements ManageableModelRouter {
     let clearedSlots: TaskModelSlot[] = [];
     let clearedProviderIds: string[] = [];
 
-    await this.db.transaction(async (tx) => {
-      const bindingRows = await tx
-        .select({ slot: schema.taskModelBindings.slot })
-        .from(schema.taskModelBindings);
-      clearedSlots = bindingRows.map((r) => r.slot);
-      await tx.delete(schema.taskModelBindings);
+    this.invalidateHealthDbSnapshot();
+    try {
+      await this.db.transaction(async (tx) => {
+        const bindingRows = await tx
+          .select({ slot: schema.taskModelBindings.slot })
+          .from(schema.taskModelBindings);
+        clearedSlots = bindingRows.map((r) => r.slot);
+        await tx.delete(schema.taskModelBindings);
 
-      if (mode === 'full_local_reset') {
-        const providerRows = await tx
-          .select({ id: schema.providerProfiles.id })
-          .from(schema.providerProfiles);
-        clearedProviderIds = providerRows.map((r) => r.id);
-        await tx.delete(schema.providerProfiles);
-      }
-    });
+        if (mode === 'full_local_reset') {
+          const providerRows = await tx
+            .select({ id: schema.providerProfiles.id })
+            .from(schema.providerProfiles);
+          clearedProviderIds = providerRows.map((r) => r.id);
+          await tx.delete(schema.providerProfiles);
+        }
+      });
+    } finally {
+      this.invalidateHealthDbSnapshot();
+    }
 
     this.disabledSlots.clear();
     this.invalidateProbeCaches();
@@ -2422,15 +2467,20 @@ export class ModelRouter implements ManageableModelRouter {
           (m) => m !== result.requestedModel,
         );
       }
-      await this.db
-        .update(schema.providerProfiles)
-        .set({
-          lastTestedAt: new Date(),
-          lastTestOk: result.ok,
-          extraConfigJson: nextExtra,
-          updatedAt: new Date(),
-        })
-        .where(eq(schema.providerProfiles.id, stored.id));
+      this.invalidateHealthDbSnapshot();
+      try {
+        await this.db
+          .update(schema.providerProfiles)
+          .set({
+            lastTestedAt: new Date(),
+            lastTestOk: result.ok,
+            extraConfigJson: nextExtra,
+            updatedAt: new Date(),
+          })
+          .where(eq(schema.providerProfiles.id, stored.id));
+      } finally {
+        this.invalidateHealthDbSnapshot();
+      }
     }
 
     return result;

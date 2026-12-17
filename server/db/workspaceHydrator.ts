@@ -1789,14 +1789,50 @@ export async function listProjects(db: AppDatabase): Promise<ProjectSummary[]> {
   return Promise.all(rows.map((row) => buildProjectSummary(db, row)));
 }
 
+const activeProjectIdCache = new WeakMap<AppDatabase, string>();
+const activeProjectIdEpoch = new WeakMap<AppDatabase, number>();
+
+function bumpActiveProjectEpoch(db: AppDatabase): number {
+  const next = (activeProjectIdEpoch.get(db) ?? 0) + 1;
+  activeProjectIdEpoch.set(db, next);
+  return next;
+}
+
+export function invalidateActiveProjectIdCache(db: AppDatabase): void {
+  bumpActiveProjectEpoch(db);
+  activeProjectIdCache.delete(db);
+}
+
+export function setCachedActiveProjectId(
+  db: AppDatabase,
+  projectId: string | null,
+): void {
+  bumpActiveProjectEpoch(db);
+  if (projectId) {
+    activeProjectIdCache.set(db, projectId);
+  } else {
+    activeProjectIdCache.delete(db);
+  }
+}
+
 export async function getActiveProjectId(db: AppDatabase): Promise<string | null> {
+  const cached = activeProjectIdCache.get(db);
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const readEpoch = activeProjectIdEpoch.get(db) ?? 0;
   const activeRows = await db
     .select({ id: schema.projects.id })
     .from(schema.projects)
     .where(eq(schema.projects.isActive, true));
 
   if (activeRows.length > 0) {
-    return activeRows[0]!.id;
+    const activeId = activeRows[0]!.id;
+    if ((activeProjectIdEpoch.get(db) ?? 0) === readEpoch) {
+      activeProjectIdCache.set(db, activeId);
+    }
+    return activeId;
   }
 
   const fallback = await db
@@ -1836,6 +1872,7 @@ export async function createBlankProject(
 
   let insertedRow!: typeof schema.projects.$inferSelect;
 
+  invalidateActiveProjectIdCache(db);
   await db.transaction(async (tx) => {
     await lockProjectLifecycle(tx);
     await tx.update(schema.projects).set({ isActive: false });
@@ -1880,6 +1917,7 @@ export async function createBlankProject(
       .returning();
     insertedRow = created!;
   });
+  setCachedActiveProjectId(db, projectId);
 
   const [project, workspace] = await Promise.all([
     buildProjectSummary(db, insertedRow),
@@ -1893,6 +1931,7 @@ export async function activateProject(
   db: AppDatabase,
   projectId: string,
 ): Promise<{ activeProjectId: string; workspace: StudioState }> {
+  invalidateActiveProjectIdCache(db);
   await db.transaction(async (tx) => {
     await lockProjectLifecycle(tx);
     const [existing] = await tx
@@ -1907,6 +1946,7 @@ export async function activateProject(
       .set({ isActive: true, updatedAt: new Date() })
       .where(eq(schema.projects.id, projectId));
   });
+  setCachedActiveProjectId(db, projectId);
 
   const workspace = await hydrateWorkspaceState(db, projectId);
   return { activeProjectId: projectId, workspace };
@@ -1922,7 +1962,8 @@ export async function deleteProject(
   blobStorage: BlobStorageAdapter,
   projectId: string,
 ): Promise<{ ok: true; activeProjectId: string | null; workspace: StudioState | null }> {
-  return db.transaction(async (tx) => {
+  invalidateActiveProjectIdCache(db);
+  const result = await db.transaction(async (tx) => {
     await lockProjectLifecycle(tx);
     const [deleted] = await tx
       .delete(schema.projects)
@@ -1963,6 +2004,8 @@ export async function deleteProject(
       workspace,
     };
   });
+  setCachedActiveProjectId(db, result.activeProjectId);
+  return result;
 }
 
 /**
@@ -3883,7 +3926,8 @@ export async function importProjectBundle(
   const now = new Date();
   const baseEpoch = now.getTime();
 
-  return db.transaction(async (tx) => {
+  invalidateActiveProjectIdCache(db);
+  const result = await db.transaction(async (tx) => {
     await lockProjectLifecycle(tx);
 
     let targetProjectId = requestedTargetProjectId;
@@ -5331,6 +5375,12 @@ export async function importProjectBundle(
       missingBlobSources,
     };
   });
+  if (result.project.isActive) {
+    setCachedActiveProjectId(db, result.project.id);
+  } else {
+    invalidateActiveProjectIdCache(db);
+  }
+  return result;
 }
 
 export type SourceMediaFamily = 'image' | 'pdf' | 'audio' | 'video' | 'text';
