@@ -97,9 +97,14 @@ describe('hq#14 Ribbon-F Icon Integration & v0.1.1 Release Gate', () => {
       packages?: Record<string, { version?: string }>;
     };
 
-    assert.equal(pkg.version, '0.1.1');
-    assert.equal(lock.version, '0.1.1');
-    assert.equal(lock.packages?.['']?.version, '0.1.1');
+    assert.match(pkg.version ?? '', /^\d+\.\d+\.\d+$/);
+    const [maj, min, pat] = (pkg.version ?? '0.0.0').split('.').map(Number);
+    assert.ok(
+      maj > 0 || min > 1 || (min === 1 && pat >= 1),
+      `Expected package.json version >= 0.1.1, got ${pkg.version}`,
+    );
+    assert.equal(lock.version, pkg.version);
+    assert.equal(lock.packages?.['']?.version, pkg.version);
 
     const pkgFiles = pkg.files ?? [];
     assert.ok(pkgFiles.includes('dist'));
