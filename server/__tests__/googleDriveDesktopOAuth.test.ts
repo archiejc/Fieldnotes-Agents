@@ -1083,9 +1083,9 @@ describe('Google Drive Desktop Loopback PKCE OAuth 2.0 Backend', () => {
       assert.equal(/fonts\.googleapis\.com|fonts\.gstatic\.com/i.test(html), false);
       assert.ok(html.includes('prefers-color-scheme: dark'));
       assert.ok(html.includes('--accent: #1258DC'));
-      assert.ok(html.includes('--ink-muted: #59606E'));
+      assert.ok(html.includes('--ink-muted: #585C64'));
       assert.ok(html.includes('--accent: #60A5FA'));
-      assert.ok(html.includes('--ink-muted: #9AA2B1'));
+      assert.ok(html.includes('--ink-muted: #9CA0A6'));
       assert.ok(html.includes('--danger: #F87171'));
       assert.ok(html.includes('--danger-tint: #2B1717'));
       assert.ok(html.includes('--danger-border: #5C2828'));
