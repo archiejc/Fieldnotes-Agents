@@ -21,17 +21,17 @@ export function StageNudgeBar({
 
   const toneStyle =
     nudge.tone === 'attention'
-      ? 'bg-[#FAFAFB] border-[#E8EAEE] border-l-2 border-l-[#C27803]'
+      ? 'bg-[var(--rail-bg)] border-[var(--border)] border-l-2 border-l-[var(--tension)]'
       : nudge.tone === 'settled'
-      ? 'bg-[#FAFAFB] border-[#E8EAEE] border-l-2 border-l-[#16A34A]'
-      : 'bg-[#FAFAFB] border-[#E8EAEE] border-l-2 border-l-[#1A4BE0]';
+      ? 'bg-[var(--rail-bg)] border-[var(--border)] border-l-2 border-l-[var(--success)]'
+      : 'bg-[var(--rail-bg)] border-[var(--border)] border-l-2 border-l-[var(--accent)]';
 
   const iconTone =
     nudge.tone === 'attention'
-      ? 'text-[#C27803]'
+      ? 'text-[var(--tension-text)]'
       : nudge.tone === 'settled'
-      ? 'text-[#16A34A]'
-      : 'text-[#1A4BE0]';
+      ? 'text-[var(--success-text)]'
+      : 'text-[var(--accent-text)]';
 
   return (
     <div
@@ -42,7 +42,7 @@ export function StageNudgeBar({
     >
       <div className="flex items-center gap-2 min-w-0">
         <Sparkles className={`w-3.5 h-3.5 shrink-0 ${iconTone}`} aria-hidden="true" />
-        <p className="text-[12.5px] font-medium text-[#111318] truncate">
+        <p className="text-[12.5px] font-medium text-[var(--ink)] truncate">
           {nudge.summary}
         </p>
       </div>
@@ -52,7 +52,7 @@ export function StageNudgeBar({
           <button
             type="button"
             onClick={() => onTriggerAction(nudge.primaryAction!)}
-            className="min-h-[28px] px-3 rounded-[6px] border border-[#D8E5FD] bg-[#EEF3FE] text-[#1A4BE0] hover:bg-[#D8E5FD] text-[11.5px] font-semibold whitespace-nowrap transition-colors cursor-pointer"
+            className="min-h-[28px] px-3 rounded-[6px] border border-[var(--accent-border)] bg-[var(--accent-tint)] text-[var(--accent-text)] hover:bg-[var(--accent-border)] text-[11.5px] font-semibold whitespace-nowrap transition-colors cursor-pointer"
           >
             {nudge.primaryAction.label}
           </button>
@@ -61,7 +61,7 @@ export function StageNudgeBar({
           <button
             type="button"
             onClick={() => onTriggerAction(nudge.secondaryAction!)}
-            className="min-h-[28px] px-2.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] text-[#111318] hover:bg-[#F4F5F7] hover:border-[#CBD0DA] text-[11.5px] font-medium whitespace-nowrap transition-colors cursor-pointer"
+            className="min-h-[28px] px-2.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] hover:bg-[var(--subtle)] hover:border-[var(--border-hover)] text-[11.5px] font-medium whitespace-nowrap transition-colors cursor-pointer"
           >
             {nudge.secondaryAction.label}
           </button>
@@ -70,7 +70,7 @@ export function StageNudgeBar({
           type="button"
           onClick={() => onDismiss(nudge.id)}
           aria-label={isEn ? 'Dismiss notice' : '关闭提示'}
-          className="h-6 w-6 rounded-[6px] inline-flex items-center justify-center text-[#5A606D] hover:text-[#111318] hover:bg-[#EFEFF2] transition-colors cursor-pointer"
+          className="h-6 w-6 rounded-[6px] inline-flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--subtle-hover)] transition-colors cursor-pointer"
         >
           <X className="w-3 h-3" aria-hidden="true" />
         </button>

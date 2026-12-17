@@ -30,6 +30,9 @@ jobs:
           pip install pytest
 
       - name: Run quality gates
+        env:
+          FIELDNOTES_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          FIELDNOTES_GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
         run: |
           npm run check:harness-budget
           npm run lint
@@ -38,6 +41,9 @@ jobs:
           npm run build
 
       - name: Package npm tarball
+        env:
+          FIELDNOTES_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          FIELDNOTES_GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
         run: |
           mkdir -p artifacts/npm
           TARBALL=$(npm pack --pack-destination artifacts/npm)
@@ -80,6 +86,9 @@ jobs:
         run: npm ci
 
       - name: Build web bundle & zero-tsx CLI entrypoints
+        env:
+          FIELDNOTES_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          FIELDNOTES_GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
         run: npm run build
 
       - name: Build & stage desktop installer

@@ -62,7 +62,7 @@ export function DeleteProjectConfirmModal({
       aria-labelledby="delete-project-confirm-title"
       aria-describedby="delete-project-confirm-name delete-project-confirm-desc"
       data-testid="delete-project-confirm-modal"
-      className="m-auto w-[calc(100%-2rem)] max-w-[440px] rounded-[8px] border-0 bg-transparent p-0 shadow-[0_16px_40px_rgba(17,19,24,0.14)] backdrop:bg-[#111318]/35"
+      className="m-auto w-[calc(100%-2rem)] max-w-[440px] rounded-[8px] border-0 bg-transparent p-0 shadow-[var(--shadow-modal)] backdrop:bg-[var(--scrim)]"
       onCancel={(event) => {
         event.preventDefault();
         if (!busy) onCancel();
@@ -86,22 +86,22 @@ export function DeleteProjectConfirmModal({
         }
       }}
     >
-      <div className="w-full bg-[#FFFFFF] border border-[#E8EAEE] rounded-[8px] p-5 space-y-4">
+      <div className="w-full bg-[var(--surface)] border border-[var(--border)] rounded-[8px] p-5 space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-[6px] bg-[#FDF2F4] border border-[#E8EAEE] flex items-center justify-center shrink-0 text-[#A63446]">
+            <div className="w-9 h-9 rounded-[6px] bg-[var(--danger-tint)] border border-[var(--border)] flex items-center justify-center shrink-0 text-[var(--danger-text)]">
               <AlertTriangle className="w-4.5 h-4.5" aria-hidden="true" />
             </div>
             <div className="min-w-0 space-y-1">
               <h2
                 id="delete-project-confirm-title"
-                className="text-[15px] font-semibold text-[#111318] leading-snug"
+                className="text-[15px] font-semibold text-[var(--ink)] leading-snug"
               >
                 {isEn ? 'Delete Research Project?' : '确认删除研究项目？'}
               </h2>
               <p
                 id="delete-project-confirm-name"
-                className="text-[13px] font-medium text-[#111318] break-words"
+                className="text-[13px] font-medium text-[var(--ink)] break-words"
               >
                 {isEn ? `"${cleanTitle}"` : `「${cleanTitle}」`}
               </p>
@@ -113,7 +113,7 @@ export function DeleteProjectConfirmModal({
             aria-label={isEn ? 'Close dialog' : '关闭弹窗'}
             disabled={busy}
             onClick={onCancel}
-            className="w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-[#5A606D] hover:text-[#111318] hover:bg-[#F4F5F7] transition-colors shrink-0 cursor-pointer disabled:opacity-50"
+            className="w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] transition-colors shrink-0 cursor-pointer disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed"
           >
             <X className="w-4 h-4" aria-hidden="true" />
           </button>
@@ -121,7 +121,7 @@ export function DeleteProjectConfirmModal({
 
         <p
           id="delete-project-confirm-desc"
-          className="text-[13px] leading-relaxed text-[#5A606D]"
+          className="text-[13px] leading-relaxed text-[var(--ink-muted)]"
         >
           {isLastProject
             ? isEn
@@ -133,7 +133,7 @@ export function DeleteProjectConfirmModal({
         </p>
 
         {failed && !busy && (
-          <p role="alert" className="text-sm text-[#AD2C22]">
+          <p role="alert" className="text-sm text-[var(--danger-text)]">
             {isEn ? 'Could not delete the project. Please try again.' : '项目删除失败，请重试。'}
           </p>
         )}
@@ -144,7 +144,7 @@ export function DeleteProjectConfirmModal({
             data-testid="delete-project-cancel-btn"
             disabled={busy}
             onClick={onCancel}
-            className="h-[36px] px-4 rounded-[6px] bg-[#FFFFFF] hover:bg-[#F4F5F7] border border-[#E8EAEE] text-[13px] font-medium text-[#232730] transition-colors cursor-pointer disabled:opacity-50"
+            className="h-[36px] px-4 rounded-[6px] bg-[var(--surface)] hover:bg-[var(--subtle)] border border-[var(--border)] text-[13px] font-medium text-[var(--ink-body)] transition-colors cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed"
           >
             {isEn ? 'Cancel' : '取消'}
           </button>
@@ -153,7 +153,7 @@ export function DeleteProjectConfirmModal({
             data-testid="delete-project-confirm-btn"
             disabled={busy}
             onClick={onConfirm}
-            className="h-[36px] px-4 rounded-[6px] bg-[#A63446] hover:bg-[#8E2A3A] border border-[#A63446] hover:border-[#8E2A3A] text-[13px] font-semibold text-[#FFFFFF] inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+            className="h-[36px] px-4 rounded-[6px] bg-[var(--danger)] hover:bg-[var(--danger-hover)] border border-[var(--danger)] hover:border-[var(--danger-hover)] text-[13px] font-semibold text-white inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed"
           >
             <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span>

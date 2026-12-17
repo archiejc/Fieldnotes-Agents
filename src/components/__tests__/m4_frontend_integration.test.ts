@@ -740,7 +740,7 @@ describe('Suite 2 — TopNav.tsx Project Capsule & Zero Settings Gear Invariant'
     assert.match(htmlMulti, /data-testid="topnav-settings-status-dot"/);
     assert.match(
       htmlMulti,
-      /data-testid="topnav-settings-status-dot"[^>]*style="background-color:#16A34A"[^>]*title="AI 引擎设置 · AI 引擎 · 已就绪"/,
+      /data-testid="topnav-settings-status-dot"[^>]*style="background-color:#16A34A"[^>]*title="AI 设置 · AI 引擎 · 已就绪"/,
     );
     assert.equal(/topnav-plugin-connect-btn|dock-cli-switch-|sidekick-cli-harness-switcher/.test(htmlMulti), false);
 
@@ -795,7 +795,7 @@ describe('Suite 2 — TopNav.tsx Project Capsule & Zero Settings Gear Invariant'
     );
     assert.match(
       disconnectedNavHtml,
-      /data-testid="topnav-settings-btn"[^>]*aria-label="AI 引擎设置 · Codex · 未连接"[^>]*title="AI 引擎设置 · Codex · 未连接"/,
+      /data-testid="topnav-settings-btn"[^>]*aria-label="AI 设置 · Codex · 未连接"[^>]*title="AI 设置 · Codex · 未连接"/,
     );
     assert.match(
       disconnectedNavHtml,
@@ -1425,13 +1425,13 @@ describe('Suite 7 — GraphStudioStage.tsx Server Coordinates, Epistemic Edges &
     assert.ok(rel05Match);
     assert.equal(/stroke-dasharray/.test(rel05Match[0]), false);
 
-    // REL-01 marked hypothesis -> has stroke-dasharray="5 4" and stroke-[#F59E0B]
+    // REL-01 marked hypothesis -> has stroke-dasharray="5 4" and stroke-[#B45309]
     const rel01Match = html.match(
       /<g data-edge-id="REL-01" data-edge-nature="hypothesis"[\s\S]*?<\/g>/,
     );
     assert.ok(rel01Match);
     assert.match(rel01Match[0], /stroke-dasharray="5 4"/);
-    assert.match(rel01Match[0], /stroke-\[#F59E0B\]/);
+    assert.match(rel01Match[0], /stroke-\[#B45309\]/);
   });
 
   it('7.3 enforces ZERO approval/accept/reject/verify/dismiss buttons anywhere in GraphStudioStage', () => {
@@ -3201,7 +3201,7 @@ describe('Suite 16 — Bilingual (zh / en) Switcher & Stage 01 线索整理 Loca
     assert.match(enNavHtml, /Add source/);
     assert.match(enNavHtml, /data-testid="topnav-settings-btn"/);
     assert.match(enNavHtml, /data-testid="topnav-settings-status-dot"/);
-    assert.match(enNavHtml, /AI Engine Settings ·/);
+    assert.match(enNavHtml, /AI Settings ·/);
     assert.equal(enNavHtml.includes('topnav-plugin-connect-btn'), false);
     assert.match(
       enNavHtml,

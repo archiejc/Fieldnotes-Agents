@@ -39,6 +39,8 @@ import {
   sanitizeAgentUiText,
   useLocale,
 } from '../domain/i18n';
+import { useTheme } from '../domain/theme';
+import { WORKBENCH_TOKENS_DARK } from '../lib/designTokens';
 import { SidekickModelSetupCard } from './SidekickModelSetupCard';
 
 export interface AgentWorkingState {
@@ -444,17 +446,19 @@ const MATRIX_WAVE_MIN_CX = -16;
 const MATRIX_WAVE_MAX_CX = 114;
 const MATRIX_WAVE_SPEED_COLS_PER_SEC = 44;
 
-export function lerpMatrixWaveHex(u: number): string {
+export function lerpMatrixWaveHex(u: number, isDark = false): string {
   const uc = Math.max(0, Math.min(1, Number.isFinite(u) ? u : 0));
   const t = Math.min(1, Math.pow(uc, 1.15));
-  const r = Math.round(0x52 + (0x18 - 0x52) * t);
-  const g = Math.round(0x82 + (0x71 - 0x82) * t);
-  const b = Math.round(0xd1 + (0xff - 0xd1) * t);
+  const [r0, g0, b0] = isDark ? [0x3b, 0x6f, 0xd4] : [0x52, 0x82, 0xd1];
+  const [r1, g1, b1] = isDark ? [0x3b, 0x7b, 0xf2] : [0x18, 0x71, 0xff];
+  const r = Math.round(r0 + (r1 - r0) * t);
+  const g = Math.round(g0 + (g1 - g0) * t);
+  const b = Math.round(b0 + (b1 - b0) * t);
   const toHex = (n: number) => n.toString(16).padStart(2, '0');
   return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
 }
 
-export function computeMatrixWaveCell(u: number): {
+export function computeMatrixWaveCell(u: number, isDark = false): {
   side: number;
   offset: number;
   rx: number;
@@ -467,7 +471,7 @@ export function computeMatrixWaveCell(u: number): {
   const side = Number((MATRIX_WAVE_CELL - thickness).toFixed(3));
   const offset = Number(((MATRIX_WAVE_CELL - side) / 2).toFixed(3));
   const rx = Number(Math.min(1.05, side * 0.24).toFixed(3));
-  const color = lerpMatrixWaveHex(uc);
+  const color = lerpMatrixWaveHex(uc, isDark);
   return { side, offset, rx, color };
 }
 
@@ -491,12 +495,18 @@ const MatrixWaveSvg = React.memo(
   function MatrixWaveSvg({
     colRefs,
     cellRefs,
+    isDark,
   }: {
     colRefs: React.MutableRefObject<Array<SVGRectElement | null>>;
     cellRefs: React.MutableRefObject<Array<SVGRectElement | null>>;
+    isDark: boolean;
   }) {
     const columns: React.ReactNode[] = [];
     const cutouts: React.ReactNode[] = [];
+    const cutoutHex = isDark
+      ? WORKBENCH_TOKENS_DARK.matrixCutout
+      : MATRIX_CUTOUT_HEX;
+    const calmHex = isDark ? WORKBENCH_TOKENS_DARK.matrixCalm : MATRIX_CALM_HEX;
 
     for (let c = 0; c < MATRIX_WAVE_COLS; c += 1) {
       const uCol = computeColumnWaveActivation(c, MATRIX_WAVE_INITIAL_CX);
@@ -510,13 +520,13 @@ const MatrixWaveSvg = React.memo(
           y={0}
           width={10.18}
           height={MATRIX_WAVE_ROWS * MATRIX_WAVE_CELL}
-          fill={lerpMatrixWaveHex(uCol)}
+          fill={lerpMatrixWaveHex(uCol, isDark)}
         />,
       );
 
       for (let r = 0; r < MATRIX_WAVE_ROWS; r += 1) {
         const uCell = computeCellWaveActivation(c, r, MATRIX_WAVE_INITIAL_CX);
-        const cell = computeMatrixWaveCell(uCell);
+        const cell = computeMatrixWaveCell(uCell, isDark);
         const idx = c * MATRIX_WAVE_ROWS + r;
         cutouts.push(
           <rect
@@ -529,7 +539,7 @@ const MatrixWaveSvg = React.memo(
             width={cell.side}
             height={cell.side}
             rx={cell.rx}
-            fill={MATRIX_CUTOUT_HEX}
+            fill={cutoutHex}
           />,
         );
       }
@@ -548,21 +558,23 @@ const MatrixWaveSvg = React.memo(
           y={0}
           width={MATRIX_WAVE_COLS * MATRIX_WAVE_CELL}
           height={MATRIX_WAVE_ROWS * MATRIX_WAVE_CELL}
-          fill={MATRIX_CALM_HEX}
+          fill={calmHex}
         />
         {columns}
         {cutouts}
       </svg>
     );
   },
-  () => true,
+  (prev, next) => prev.isDark === next.isDark,
 );
 
 /**
- * Slender 18px Micro-Grid Wave Strip (98x9 lattice with rounded #EEF7FF cutouts).
+ * Slender 18px Micro-Grid Wave Strip (98x9 lattice with rounded adaptive cutouts).
  * Rendered ONLY when `workingState !== null`; strictly 0 matrix DOM nodes during idle or empty states.
  */
 function SidekickMatrixRipple({ paused }: { paused: boolean }) {
+  const { resolvedTheme } = useTheme();
+  const isDark = resolvedTheme === 'dark';
   const colRefs = useRef<Array<SVGRectElement | null>>(
     new Array(MATRIX_WAVE_COLS).fill(null),
   );
@@ -610,13 +622,13 @@ function SidekickMatrixRipple({ paused }: { paused: boolean }) {
         const colEl = colRefs.current[c];
         if (colEl) {
           const uCol = computeColumnWaveActivation(c, cx);
-          colEl.setAttribute('fill', lerpMatrixWaveHex(uCol));
+          colEl.setAttribute('fill', lerpMatrixWaveHex(uCol, isDark));
         }
         for (let r = 0; r < MATRIX_WAVE_ROWS; r += 1) {
           const cellEl = cellRefs.current[c * MATRIX_WAVE_ROWS + r];
           if (!cellEl) continue;
           const uCell = computeCellWaveActivation(c, r, cx);
-          const cell = computeMatrixWaveCell(uCell);
+          const cell = computeMatrixWaveCell(uCell, isDark);
           cellEl.setAttribute(
             'x',
             String(Number((c * MATRIX_WAVE_CELL + cell.offset).toFixed(3))),
@@ -654,20 +666,24 @@ function SidekickMatrixRipple({ paused }: { paused: boolean }) {
         window.cancelAnimationFrame(rafId);
       }
     };
-  }, [paused, prefersReducedMotion]);
+  }, [paused, prefersReducedMotion, isDark]);
+
+  const cutoutHex = isDark
+    ? WORKBENCH_TOKENS_DARK.matrixCutout
+    : MATRIX_CUTOUT_HEX;
 
   return (
     <div
       data-testid="sidekick-matrix-ripple"
       style={{
         height: '18px',
-        background: MATRIX_CUTOUT_HEX,
+        background: cutoutHex,
         borderBottom: 'none',
         overflow: 'hidden',
       }}
-      className="w-full h-[18px] bg-[#EEF7FF] overflow-hidden shrink-0"
+      className="w-full h-[18px] bg-[var(--accent-tint)] overflow-hidden shrink-0"
     >
-      <MatrixWaveSvg colRefs={colRefs} cellRefs={cellRefs} />
+      <MatrixWaveSvg colRefs={colRefs} cellRefs={cellRefs} isDark={isDark} />
     </div>
   );
 }
@@ -696,21 +712,21 @@ function SidekickThinkingWaveCard({
       aria-live="polite"
       data-testid="sidekick-working-card"
       style={{ width: '242px', maxWidth: '78%', height: '46px' }}
-      className="self-start shrink-0 box-border rounded-[8px] border border-[#E8EAEE] bg-[#FDFDFD] shadow-none overflow-hidden flex flex-col"
+      className="self-start shrink-0 box-border rounded-[8px] border border-[var(--border)] bg-[var(--surface)] shadow-none overflow-hidden flex flex-col"
     >
       {workingState.activeSkill && (
         <span className="sr-only">{workingState.activeSkill}</span>
       )}
       <SidekickMatrixRipple paused={paused} />
       <div
-        style={{ height: '26px', padding: '0 7px 0 9px', background: '#FDFDFD' }}
-        className="w-full h-[26px] bg-[#FDFDFD] flex items-center justify-between gap-1.5 shrink-0"
+        style={{ height: '26px', padding: '0 7px 0 9px' }}
+        className="w-full h-[26px] bg-[var(--surface)] flex items-center justify-between gap-1.5 shrink-0"
       >
         <div className="flex items-center gap-1 min-w-0 flex-1">
-          <span className="text-[11.5px] font-semibold text-[#111318] truncate">
+          <span className="text-[11.5px] font-semibold text-[var(--ink)] truncate">
             {statusTitle}
           </span>
-          <span className="text-[10.5px] text-[#5A606D] shrink-0 max-w-[82px] truncate">
+          <span className="text-[10.5px] text-[var(--ink-secondary)] shrink-0 max-w-[82px] truncate">
             · {engineCompactLabel}
           </span>
         </div>
@@ -738,7 +754,7 @@ function SidekickThinkingWaveCard({
           }
           onClick={() => setPaused((p) => !p)}
           style={{ width: '16px', height: '16px' }}
-          className="w-[16px] h-[16px] rounded-[4px] bg-[#F4F5F7] hover:bg-[#EEF3FE] border border-[#E8EAEE] hover:border-[#D8E5FD] text-[#5A606D] hover:text-[#1A4BE0] inline-flex items-center justify-center shrink-0 cursor-pointer p-0 transition-colors"
+          className="w-[16px] h-[16px] rounded-[4px] bg-[var(--subtle)] hover:bg-[var(--accent-tint)] border border-[var(--border)] hover:border-[var(--accent-border)] text-[var(--ink-secondary)] hover:text-[var(--accent-text)] inline-flex items-center justify-center shrink-0 cursor-pointer p-0 transition-colors"
         >
           {paused ? (
             <Play className="w-2 h-2" aria-hidden="true" />
@@ -1061,13 +1077,13 @@ function SidekickDeliverableCard({
   return (
     <div
       data-testid="sidekick-deliverable-card"
-      className="mt-2 rounded-[8px] border border-[#E8EAEE] bg-[#FFFFFF] p-3 space-y-2.5 text-[#111318]"
+      className="mt-2 rounded-[8px] border border-[var(--border)] bg-[var(--surface)] p-3 space-y-2.5 text-[var(--ink)]"
     >
       {onOpenReportWorkbench && (
         <button
           type="button"
           onClick={() => onOpenReportWorkbench(activeArtifact.id)}
-          className="w-full h-[30px] px-2.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#1A4BE0] inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+          className="w-full h-[30px] px-2.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--accent-text)] inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
         >
           <FileText className="w-3.5 h-3.5" aria-hidden="true" />
           <span>
@@ -1080,7 +1096,7 @@ function SidekickDeliverableCard({
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-[13px] font-semibold leading-snug text-[#111318]">
+            <h3 className="text-[13px] font-semibold leading-snug text-[var(--ink)]">
               {activeArtifact.title}
             </h3>
 
@@ -1089,7 +1105,7 @@ function SidekickDeliverableCard({
                 role="group"
                 aria-label={isEn ? 'Deliverable versions' : '研究产物版本'}
                 data-testid="deliverable-version-switcher"
-                className="inline-flex items-center gap-0.5 p-0.5 rounded-[6px] bg-[#F4F5F7] border border-[#E8EAEE]"
+                className="inline-flex items-center gap-0.5 p-0.5 rounded-[6px] bg-[var(--subtle)] border border-[var(--border)]"
               >
                 {matchingVersions.map((ver, idx) => {
                   const vNum = ver.versionNo ?? idx + 1;
@@ -1103,8 +1119,8 @@ function SidekickDeliverableCard({
                       onClick={() => setSelectedVerIdx(idx)}
                       className={`px-2 py-0.5 rounded-[4px] border text-[10.5px] tabular-nums cursor-pointer transition-colors ${
                         active
-                          ? 'bg-[#EEF3FE] border-[#D8E5FD] font-semibold text-[#1A4BE0]'
-                          : 'border-transparent text-[#5A606D] hover:text-[#111318]'
+                          ? 'bg-[var(--accent-tint)] border-[var(--accent-border)] font-semibold text-[var(--accent-text)]'
+                          : 'border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink)]'
                       }`}
                     >
                       v{vNum}
@@ -1113,13 +1129,13 @@ function SidekickDeliverableCard({
                 })}
               </div>
             ) : (
-              <span className="px-2 py-0.5 rounded-[4px] bg-[#F4F5F7] text-[10.5px] font-medium text-[#5A606D] tabular-nums">
+              <span className="px-2 py-0.5 rounded-[4px] bg-[var(--subtle)] text-[10.5px] font-medium text-[var(--ink-secondary)] tabular-nums">
                 v{versionNo}
               </span>
             )}
           </div>
 
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[#ECFDF3] text-[#16A34A] text-[11px] font-medium">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[var(--success-tint)] text-[var(--success-text)] text-[11px] font-medium">
             <ShieldCheck className="w-3 h-3 shrink-0" aria-hidden="true" />
             <span>
               {isEn
@@ -1133,13 +1149,13 @@ function SidekickDeliverableCard({
           <button
             type="button"
             onClick={() => void handleCopy()}
-            className="min-h-[26px] px-2 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[11px] font-medium text-[#232730] inline-flex items-center gap-1 cursor-pointer transition-colors"
+            className="min-h-[26px] px-2 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[11px] font-medium text-[var(--ink-body)] inline-flex items-center gap-1 cursor-pointer transition-colors"
           >
             {copied ? (
-              <Check className="w-3 h-3 text-[#16A34A]" aria-hidden="true" />
+              <Check className="w-3 h-3 text-[var(--success-text)]" aria-hidden="true" />
             ) : (
               <Copy
-                className="w-3 h-3 text-[#5A606D]"
+                className="w-3 h-3 text-[var(--ink-secondary)]"
                 aria-hidden="true"
               />
             )}
@@ -1169,7 +1185,7 @@ function SidekickDeliverableCard({
                   ? 'Download grounded Markdown'
                   : '下载带溯源的 Markdown'
               }
-              className="min-h-[26px] px-2 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[11px] font-medium text-[#5A606D] hover:text-[#111318] inline-flex items-center gap-1 cursor-pointer transition-colors"
+              className="min-h-[26px] px-2 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer transition-colors"
             >
               <Download className="w-3 h-3" aria-hidden="true" />
               <span>MD</span>
@@ -1181,7 +1197,7 @@ function SidekickDeliverableCard({
               onClick={() => void handleDownload()}
               aria-label={isEn ? 'Download Markdown' : '下载 Markdown'}
               title={isEn ? 'Download Markdown' : '下载 Markdown'}
-              className="min-h-[26px] px-2 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[11px] font-medium text-[#5A606D] hover:text-[#111318] inline-flex items-center gap-1 cursor-pointer transition-colors"
+              className="min-h-[26px] px-2 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer transition-colors"
             >
               <Download className="w-3 h-3" aria-hidden="true" />
               <span>MD</span>
@@ -1198,7 +1214,7 @@ function SidekickDeliverableCard({
                   ? 'Export full project JSON backup'
                   : '导出完整项目 JSON 备份'
               }
-              className="min-h-[26px] px-2 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[11px] font-medium text-[#5A606D] hover:text-[#111318] inline-flex items-center gap-1 cursor-pointer transition-colors"
+              className="min-h-[26px] px-2 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer transition-colors"
             >
               <FileJson className="w-3 h-3" aria-hidden="true" />
               <span>JSON</span>
@@ -1207,7 +1223,7 @@ function SidekickDeliverableCard({
         </div>
       </div>
 
-      <div className="divide-y divide-[#F0F2F5] rounded-[8px] border border-[#E8EAEE] bg-[#FFFFFF] overflow-hidden">
+      <div className="divide-y divide-[var(--border-subtle)] rounded-[8px] border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
         {activeArtifact.sections.map((sec, idx) => {
           const isExp = expandedIdx === idx;
           const isRewriting = rewriteIdx === idx;
@@ -1221,11 +1237,11 @@ function SidekickDeliverableCard({
                   className="flex-1 min-w-0 text-left flex items-start justify-between gap-2 cursor-pointer group"
                 >
                   <div className="min-w-0 space-y-0.5">
-                    <p className="text-[12px] font-semibold text-[#111318] group-hover:text-[#1A4BE0]">
+                    <p className="text-[12px] font-semibold text-[var(--ink)] group-hover:text-[var(--accent-text)]">
                       {sec.heading}
                     </p>
                     <p
-                      className={`text-[11.5px] text-[#5A606D] leading-snug ${
+                      className={`text-[11.5px] text-[var(--ink-secondary)] leading-snug ${
                         !isExp ? 'line-clamp-2' : ''
                       }`}
                     >
@@ -1234,12 +1250,12 @@ function SidekickDeliverableCard({
                   </div>
                   {isExp ? (
                     <ChevronUp
-                      className="w-3.5 h-3.5 text-[#5A606D] shrink-0 mt-0.5"
+                      className="w-3.5 h-3.5 text-[var(--ink-secondary)] shrink-0 mt-0.5"
                       aria-hidden="true"
                     />
                   ) : (
                     <ChevronDown
-                      className="w-3.5 h-3.5 text-[#5A606D] shrink-0 mt-0.5"
+                      className="w-3.5 h-3.5 text-[var(--ink-secondary)] shrink-0 mt-0.5"
                       aria-hidden="true"
                     />
                   )}
@@ -1254,7 +1270,7 @@ function SidekickDeliverableCard({
                       setRewriteDraft('');
                     }}
                     title={isEn ? 'Rewrite this section inline' : '行内改写此章节'}
-                    className="min-h-[22px] px-2 rounded-[5px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[10.5px] font-medium text-[#5A606D] hover:text-[#111318] inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+                    className="min-h-[22px] px-2 rounded-[5px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[10.5px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)] inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
                   >
                     <Edit3 className="w-2.5 h-2.5" aria-hidden="true" />
                     <span>{isEn ? 'Rewrite' : '改写'}</span>
@@ -1264,7 +1280,7 @@ function SidekickDeliverableCard({
 
               <div className="fn-accordion" data-open={isExp ? 'true' : 'false'}>
                 <div className="fn-accordion-inner">
-                  <p className="pt-1.5 border-t border-[#F0F2F5] text-[12px] leading-relaxed text-[#232730]">
+                  <p className="pt-1.5 border-t border-[var(--border-subtle)] text-[12px] leading-relaxed text-[var(--ink-body)]">
                     {sec.body}
                   </p>
                 </div>
@@ -1289,12 +1305,12 @@ function SidekickDeliverableCard({
                         ? `Rewrite instruction for ${sec.heading}`
                         : `改写「${sec.heading}」的要求`
                     }
-                    className="flex-1 min-w-0 h-7 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2.5 text-[11.5px] text-[#111318] focus:outline-none focus:border-[#1A4BE0]"
+                    className="flex-1 min-w-0 h-7 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
                   />
                   <button
                     type="submit"
                     disabled={!rewriteDraft.trim()}
-                    className="min-h-[28px] px-2.5 rounded-[6px] border border-[#D8E5FD] bg-[#EEF3FE] hover:bg-[#D8E5FD] disabled:bg-[#F4F5F7] disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed text-[#1A4BE0] text-[11px] font-semibold cursor-pointer transition-colors"
+                    className="min-h-[28px] px-2.5 rounded-[6px] border border-[var(--accent-border)] bg-[var(--accent-tint)] hover:bg-[var(--accent-border)] disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed text-[var(--accent-text)] text-[11px] font-semibold cursor-pointer transition-colors"
                   >
                     {isEn ? 'Apply' : '应用'}
                   </button>
@@ -1307,8 +1323,8 @@ function SidekickDeliverableCard({
 
       {(uniqueCitedNodes.length > 0 || uniqueCitedEdges.length > 0) && (
         <div data-testid="deliverable-entities-summary">
-          <div className="flex items-center justify-between gap-2 py-1 px-0.5 border-b border-[#F0F2F5]">
-            <span className="text-[11.5px] font-medium text-[#5A606D] truncate">
+          <div className="flex items-center justify-between gap-2 py-1 px-0.5 border-b border-[var(--border-subtle)]">
+            <span className="text-[11.5px] font-medium text-[var(--ink-secondary)] truncate">
               {uniqueCitedNodes.length > 0
                 ? isEn
                   ? `Grounded entities · ${uniqueCitedNodes.length}`
@@ -1322,7 +1338,7 @@ function SidekickDeliverableCard({
               data-testid="deliverable-entities-toggle"
               aria-expanded={entitiesExpanded}
               onClick={() => setEntitiesExpanded((v) => !v)}
-              className="text-[11px] font-medium text-[#1A4BE0] hover:underline shrink-0 cursor-pointer"
+              className="text-[11px] font-medium text-[var(--accent-text)] hover:underline shrink-0 cursor-pointer"
             >
               {entitiesExpanded
                 ? isEn
@@ -1346,7 +1362,7 @@ function SidekickDeliverableCard({
                   data-testid="deliverable-entity-chip"
                   title={node.name}
                   onClick={() => onTraceGraphItem(node.id)}
-                  className="block shrink-0 min-h-[26px] leading-[1.35] w-full text-left truncate px-2 py-1 rounded-[5px] bg-[#FFFFFF] border border-[#E8EAEE] hover:border-[#CBD0DA] hover:bg-[#F4F5F7] text-[11px] font-medium text-[#232730] cursor-pointer transition-colors"
+                  className="block shrink-0 min-h-[26px] leading-[1.35] w-full text-left truncate px-2 py-1 rounded-[5px] bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--border-hover)] hover:bg-[var(--subtle)] text-[11px] font-medium text-[var(--ink-body)] cursor-pointer transition-colors"
                 >
                   {node.name}
                 </button>
@@ -1358,7 +1374,7 @@ function SidekickDeliverableCard({
                   data-testid="deliverable-relation-chip"
                   title={edge.relationLabel}
                   onClick={() => onTraceGraphItem(edge.id)}
-                  className="block shrink-0 min-h-[26px] leading-[1.35] w-full text-left truncate px-2 py-1 rounded-[5px] bg-[#F4F5F7] border border-[#E8EAEE] hover:border-[#1A4BE0] text-[11px] font-medium text-[#1A4BE0] cursor-pointer transition-colors"
+                  className="block shrink-0 min-h-[26px] leading-[1.35] w-full text-left truncate px-2 py-1 rounded-[5px] bg-[var(--subtle)] border border-[var(--border)] hover:border-[var(--accent)] text-[11px] font-medium text-[var(--accent-text)] cursor-pointer transition-colors"
                 >
                   {edge.relationLabel}
                 </button>
@@ -1370,7 +1386,7 @@ function SidekickDeliverableCard({
 
       {activeArtifact.evidenceGaps.length > 0 && (
         <div className="pt-1 space-y-0.5">
-          <span className="block text-[11.5px] font-semibold text-[#5A606D] pb-1 border-b border-[#F0F2F5]">
+          <span className="block text-[11.5px] font-semibold text-[var(--ink-secondary)] pb-1 border-b border-[var(--border-subtle)]">
             {isEn ? 'Next Steps' : '下一步建议'}
           </span>
           {activeArtifact.evidenceGaps.slice(0, 3).map((gap) => (
@@ -1379,9 +1395,9 @@ function SidekickDeliverableCard({
               type="button"
               title={gap.detail}
               onClick={() => onTriggerGapAction(gap)}
-              className="w-full text-left py-1.5 px-1 border-b border-[#F0F2F5] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#232730] hover:text-[#111318] flex items-center gap-1.5 cursor-pointer transition-colors"
+              className="w-full text-left py-1.5 px-1 border-b border-[var(--border-subtle)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink-body)] hover:text-[var(--ink)] flex items-center gap-1.5 cursor-pointer transition-colors"
             >
-              <span aria-hidden="true" className="text-[#5A606D] shrink-0">
+              <span aria-hidden="true" className="text-[var(--ink-secondary)] shrink-0">
                 →
               </span>
               <span className="truncate">{gap.label}</span>
@@ -1573,7 +1589,7 @@ export function AgentRail({
     >
       <div
         ref={dockRef}
-        className="fn-dock-shell lg-dock w-full h-full flex flex-col bg-[#FAFAFB] border-l border-[#E8EAEE] rounded-none overflow-hidden"
+        className="fn-dock-shell lg-dock w-full h-full flex flex-col bg-[var(--rail-bg)] border-l border-[var(--border)] rounded-none overflow-hidden"
       >
         {!isExpanded ? (
           /* Slim Collapsed Right Rail */
@@ -1583,7 +1599,7 @@ export function AgentRail({
               onClick={handleExpandDock}
               aria-label={isEn ? 'Expand Sidekick composer' : '展开 Sidekick 输入栏'}
               title={isEn ? 'Expand Sidekick Dock' : '展开右侧 Sidekick 栏'}
-              className="h-8 w-8 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] inline-flex items-center justify-center text-[#111318] cursor-pointer transition-colors"
+              className="h-8 w-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] inline-flex items-center justify-center text-[var(--ink)] cursor-pointer transition-colors"
             >
               <PanelRightOpen className="w-4 h-4" aria-hidden="true" />
             </button>
@@ -1592,7 +1608,7 @@ export function AgentRail({
               type="button"
               onClick={handleExpandDock}
               aria-label={isEn ? 'Expand Sidekick thread' : '展开 Sidekick 对话记录'}
-              className="flex flex-col items-center gap-1.5 py-2 px-0.5 rounded-[6px] hover:bg-[#EFEFF2] text-[#5A606D] hover:text-[#111318] transition-colors cursor-pointer"
+              className="flex flex-col items-center gap-1.5 py-2 px-0.5 rounded-[6px] hover:bg-[var(--subtle-hover)] text-[var(--ink-secondary)] hover:text-[var(--ink)] transition-colors cursor-pointer"
             >
               <span className="[writing-mode:vertical-rl] text-[11.5px] font-medium tracking-wider">
                 Sidekick
@@ -1600,7 +1616,7 @@ export function AgentRail({
               {userTurnCount > 0 && (
                 <span
                   data-testid="sidekick-collapsed-count-badge"
-                  className="px-1 py-0.5 rounded-[4px] border border-[#D8E5FD] bg-[#EEF3FE] text-[10.5px] leading-none whitespace-nowrap font-semibold text-[#1A4BE0] tabular-nums"
+                  className="px-1 py-0.5 rounded-[4px] border border-[var(--accent-border)] bg-[var(--accent-tint)] text-[10.5px] leading-none whitespace-nowrap font-semibold text-[var(--accent-text)] tabular-nums"
                 >
                   {messages.length}
                 </span>
@@ -1611,12 +1627,12 @@ export function AgentRail({
           /* Expanded Seamless Right Sidekick Dock */
           <div className="fn-reveal flex flex-col h-full min-h-0">
             {/* Dock Header: ONLY Sidekick · 0X 阶段名 + collapse button (plus SR-only test invariant) */}
-            <div className="px-3.5 h-[44px] border-b border-[#E8EAEE] bg-[#FAFAFB] flex items-center justify-between gap-2 shrink-0">
+            <div className="px-3.5 h-[44px] border-b border-[var(--border)] bg-[var(--rail-bg)] flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-1.5 min-w-0">
-                <span className="text-[13px] font-semibold text-[#111318] shrink-0">
+                <span className="text-[13px] font-semibold text-[var(--ink)] shrink-0">
                   Sidekick
                 </span>
-                <span className="text-[12px] text-[#5A606D] truncate">
+                <span className="text-[12px] text-[var(--ink-secondary)] truncate">
                   · {headerStageLabel}
                 </span>
                 {modelStatus && engineSummary.configured && (
@@ -1632,16 +1648,21 @@ export function AgentRail({
                 onClick={handleMinimizeDock}
                 aria-label={isEn ? 'Minimize Sidekick' : '收起 Sidekick'}
                 title={isEn ? 'Collapse Sidekick Dock' : '收起右侧 Sidekick 栏'}
-                className="h-[26px] w-[26px] rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[#5A606D] hover:text-[#111318] inline-flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+                className="h-[26px] w-[26px] rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink)] inline-flex items-center justify-center cursor-pointer shrink-0 transition-colors"
               >
                 <PanelRightClose className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             </div>
 
             {recentPageUpdate && (
-              <div className="px-3.5 py-1.5 border-b border-[#E8EAEE] bg-[#ECFDF3] text-[#16A34A] text-[12px] font-medium flex items-center gap-1.5 shrink-0">
-                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span className="truncate">{recentPageUpdate.summary}</span>
+              <div className="px-3.5 py-1.5 border-b border-[var(--border)] bg-[var(--success-tint)] text-[var(--success-text)] text-[12px] font-medium flex items-start gap-1.5 shrink-0">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                <span
+                  className="min-w-0 flex-1 whitespace-normal break-words leading-snug"
+                  title={recentPageUpdate.summary}
+                >
+                  {recentPageUpdate.summary}
+                </span>
               </div>
             )}
 
@@ -1655,10 +1676,10 @@ export function AgentRail({
                 {graph.nodes.length > 0 && (
                   <div
                     data-testid="sidekick-context-anchors"
-                    className="px-3 py-2 border-b border-[#E8EAEE] bg-[#FAFAFB] space-y-1.5 shrink-0"
+                    className="px-3 py-2 border-b border-[var(--border)] bg-[var(--rail-bg)] space-y-1.5 shrink-0"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11.5px] font-semibold text-[#5A606D]">
+                      <span className="text-[11.5px] font-semibold text-[var(--ink-secondary)]">
                         {isEn
                           ? `Context Anchors · ${graph.nodes.length} ${graph.nodes.length === 1 ? 'entity' : 'entities'}`
                           : `上下文锚点 · ${graph.nodes.length} 个实体`}
@@ -1669,7 +1690,7 @@ export function AgentRail({
                           data-testid="sidekick-context-toggle"
                           aria-expanded={contextExpanded}
                           onClick={() => setContextExpanded((prev) => !prev)}
-                          className="text-[11px] font-medium text-[#1A4BE0] hover:underline cursor-pointer shrink-0 whitespace-nowrap"
+                          className="text-[11px] font-medium text-[var(--accent-text)] hover:underline cursor-pointer shrink-0 whitespace-nowrap"
                         >
                           {contextExpanded
                             ? isEn
@@ -1691,7 +1712,7 @@ export function AgentRail({
                           key={node.id}
                           type="button"
                           onClick={() => onTraceGraphItem(node.id)}
-                          className="px-2 py-0.5 rounded-[5px] bg-[#FFFFFF] border border-[#E8EAEE] hover:border-[#CBD0DA] hover:bg-[#F4F5F7] text-[11px] font-medium text-[#232730] text-left cursor-pointer transition-colors max-w-full truncate"
+                          className="px-2 py-0.5 rounded-[5px] bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--border-hover)] hover:bg-[var(--subtle)] text-[11px] font-medium text-[var(--ink-body)] text-left cursor-pointer transition-colors max-w-full truncate"
                         >
                           {node.name}
                         </button>
@@ -1717,12 +1738,12 @@ export function AgentRail({
                         key={`${idx}-${msg.id}`}
                         className={
                           msg.role === 'user'
-                            ? 'self-end max-w-[88%] rounded-[8px] bg-[#EFEFF2] text-[#111318] px-3 py-2 space-y-1.5 text-[13px] leading-[1.55]'
-                            : 'self-start w-full bg-[#FFFFFF] text-[#111318] border border-[#E8EAEE] rounded-[8px] px-3 py-2.5 space-y-2 text-[13px] leading-[1.58]'
+                            ? 'self-end max-w-[88%] rounded-[8px] bg-[var(--subtle-hover)] text-[var(--ink)] px-3 py-2 space-y-1.5 text-[13px] leading-[1.55]'
+                            : 'self-start w-full bg-[var(--surface)] text-[var(--ink)] border border-[var(--border)] rounded-[8px] px-3 py-2.5 space-y-2 text-[13px] leading-[1.58]'
                         }
                       >
                         {msg.pageUpdate && (
-                          <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] bg-[#ECFDF3] border border-[#BBF7D0] text-[#16A34A] text-[11.5px] font-semibold">
+                          <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] bg-[var(--success-tint)] border border-[var(--success-border)] text-[var(--success-text)] text-[11.5px] font-semibold">
                             <CheckCircle2
                               className="w-3 h-3 shrink-0"
                               aria-hidden="true"
@@ -1771,7 +1792,7 @@ export function AgentRail({
 
                         {visibleActions.length > 0 && (
                           <div className="pt-1 space-y-0.5">
-                            <span className="block text-[11.5px] font-semibold text-[#5A606D] pb-1 border-b border-[#F0F2F5]">
+                            <span className="block text-[11.5px] font-semibold text-[var(--ink-secondary)] pb-1 border-b border-[var(--border-subtle)]">
                               {isEn ? 'Next Steps' : '下一步建议'}
                             </span>
                             {visibleActions.map((act) => (
@@ -1779,11 +1800,11 @@ export function AgentRail({
                                 key={act.id}
                                 type="button"
                                 onClick={() => onTriggerAction(act)}
-                                className="w-full text-left py-1.5 px-1 border-b border-[#F0F2F5] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#232730] hover:text-[#111318] flex items-center gap-1.5 cursor-pointer transition-colors"
+                                className="w-full text-left py-1.5 px-1 border-b border-[var(--border-subtle)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink-body)] hover:text-[var(--ink)] flex items-center gap-1.5 cursor-pointer transition-colors"
                               >
                                 <span
                                   aria-hidden="true"
-                                  className="text-[#5A606D] shrink-0"
+                                  className="text-[var(--ink-secondary)] shrink-0"
                                 >
                                   →
                                 </span>
@@ -1817,7 +1838,7 @@ export function AgentRail({
                       data-testid="sidekick-next-steps"
                       className="pt-1.5 space-y-0.5"
                     >
-                      <div className="text-[11.5px] font-semibold text-[#5A606D] pb-1 border-b border-[#F0F2F5]">
+                      <div className="text-[11.5px] font-semibold text-[var(--ink-secondary)] pb-1 border-b border-[var(--border-subtle)]">
                         {isEn ? 'Next Steps' : '下一步建议'}
                       </div>
                       {nextStepSuggestions.map((step) => (
@@ -1825,9 +1846,9 @@ export function AgentRail({
                           key={step.label}
                           type="button"
                           onClick={() => onSendMessage(step.prompt)}
-                          className="w-full text-left py-1.5 px-1 border-b border-[#F0F2F5] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#232730] hover:text-[#111318] flex items-center gap-1.5 cursor-pointer transition-colors"
+                          className="w-full text-left py-1.5 px-1 border-b border-[var(--border-subtle)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink-body)] hover:text-[var(--ink)] flex items-center gap-1.5 cursor-pointer transition-colors"
                         >
-                          <span aria-hidden="true" className="text-[#5A606D] shrink-0">
+                          <span aria-hidden="true" className="text-[var(--ink-secondary)] shrink-0">
                             →
                           </span>
                           <span>{sanitizeAgentUiText(step.label, isEn)}</span>
@@ -1839,7 +1860,7 @@ export function AgentRail({
                   {workingState && (
                     <>
                       {!workingState.promptPersisted && (
-                        <div className="self-end max-w-[88%] rounded-[8px] bg-[#EFEFF2] text-[#111318] px-3 py-2 text-[13px] leading-[1.55]">
+                        <div className="self-end max-w-[88%] rounded-[8px] bg-[var(--subtle-hover)] text-[var(--ink)] px-3 py-2 text-[13px] leading-[1.55]">
                           <p className="whitespace-pre-wrap break-words">
                             {workingState.prompt}
                           </p>
@@ -1853,9 +1874,9 @@ export function AgentRail({
                       />
 
                       {(workingState.streamingText || workingState.pageUpdate) && (
-                        <div className="self-start w-full bg-[#FFFFFF] text-[#111318] border border-[#E8EAEE] rounded-[8px] px-3 py-2.5 space-y-2 text-[13px] leading-[1.58]">
+                        <div className="self-start w-full bg-[var(--surface)] text-[var(--ink)] border border-[var(--border)] rounded-[8px] px-3 py-2.5 space-y-2 text-[13px] leading-[1.58]">
                           {workingState.pageUpdate && (
-                            <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] bg-[#ECFDF3] border border-[#BBF7D0] text-[#16A34A] text-[11.5px] font-semibold">
+                            <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] bg-[var(--success-tint)] border border-[var(--success-border)] text-[var(--success-text)] text-[11.5px] font-semibold">
                               <CheckCircle2
                                 className="w-3 h-3 shrink-0"
                                 aria-hidden="true"
@@ -1871,7 +1892,7 @@ export function AgentRail({
                           {workingState.streamingText && (
                             <p
                               data-testid="sidekick-streaming-text"
-                              className="text-[13px] leading-[1.58] text-[#111318] whitespace-pre-wrap break-words"
+                              className="text-[13px] leading-[1.58] text-[var(--ink)] whitespace-pre-wrap break-words"
                             >
                               {workingState.streamingText}
                             </p>
@@ -1885,7 +1906,7 @@ export function AgentRail({
             </div>
 
             {/* Clean Bottom Composer: <= 3 concise Quick Chips + Input (zero CLI strip, zero engine footer) */}
-            <div className="border-t border-[#E8EAEE] bg-[#FAFAFB] px-3 py-2.5 space-y-2 shrink-0">
+            <div className="border-t border-[var(--border)] bg-[var(--rail-bg)] px-3 py-2.5 space-y-2 shrink-0">
               <div
                 data-testid="sidekick-quick-actions"
                 className="flex flex-wrap items-center gap-1.5"
@@ -1896,7 +1917,7 @@ export function AgentRail({
                     type="button"
                     disabled={Boolean(workingState)}
                     onClick={() => onSendMessage(item.prompt)}
-                    className="h-[26px] px-2 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] hover:text-[#111318] disabled:opacity-40 text-[11px] font-medium text-[#5A606D] whitespace-nowrap cursor-pointer transition-colors shrink-0"
+                    className="h-[26px] px-2 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] hover:text-[var(--ink)] disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed text-[11px] font-medium text-[var(--ink-secondary)] whitespace-nowrap cursor-pointer transition-colors shrink-0"
                   >
                     {item.label}
                   </button>
@@ -1909,7 +1930,7 @@ export function AgentRail({
                     ? 'Ask Sidekick about the current view'
                     : '向 Sidekick 提问当前页面内容'}
                 </label>
-                <div className="flex items-end gap-2 rounded-[8px] border border-[#E8EAEE] bg-[#FFFFFF] focus-within:border-[#1A4BE0] px-2.5 py-1.5 transition-colors">
+                <div className="flex items-end gap-2 rounded-[8px] border border-[var(--border)] bg-[var(--surface)] focus-within:border-[var(--accent)] px-2.5 py-1.5 transition-colors">
                   <textarea
                     ref={textareaRef}
                     id="sidekick-floating-input"
@@ -1921,7 +1942,7 @@ export function AgentRail({
                     placeholder={
                       (isEn ? STAGE_PLACEHOLDER_EN : STAGE_PLACEHOLDER)[stage]
                     }
-                    className="flex-1 min-w-0 max-h-[96px] bg-transparent border-0 resize-none text-[13px] leading-[1.5] text-[#111318] placeholder:text-[#5A606D] focus:outline-none py-0.5 disabled:opacity-60"
+                    className="flex-1 min-w-0 max-h-[96px] bg-transparent border-0 resize-none text-[13px] leading-[1.5] text-[var(--ink)] placeholder:text-[var(--ink-secondary)] focus:outline-none py-0.5 disabled:text-[var(--disabled-ink)] disabled:opacity-100"
                   />
                   <button
                     type="submit"
@@ -1930,7 +1951,7 @@ export function AgentRail({
                       isEn ? 'Send message to Sidekick' : '发送消息给 Sidekick'
                     }
                     title={isEn ? 'Send (Enter)' : '发送 (Enter)'}
-                    className="h-8 w-8 rounded-[6px] border border-[#D8E5FD] bg-[#EEF3FE] hover:bg-[#D8E5FD] text-[#1A4BE0] disabled:bg-[#F4F5F7] disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                    className="h-8 w-8 rounded-[6px] border border-[var(--accent-border)] bg-[var(--accent-tint)] hover:bg-[var(--accent-border)] text-[var(--accent-text)] disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
                   >
                     {workingState ? (
                       <Loader2

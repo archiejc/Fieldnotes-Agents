@@ -266,7 +266,7 @@ function renderCitationOrGraphChip(
           onClick={() => onClickSliceCitation(rawId)}
           data-testid={`report-slice-citation-${rawId}`}
           title={isEn ? `Jump to ${displayLabel}` : `跳转到原文${displayLabel}`}
-          className="inline mx-0.5 px-1.5 py-0.5 rounded-[4px] bg-[#EEF3FE] hover:bg-[#D8E5FD]/70 border border-[#D8E5FD] text-[#1A4BE0] text-[0.86em] font-medium tabular-nums transition-colors cursor-pointer align-baseline"
+          className="inline mx-0.5 px-1.5 py-0.5 rounded-[4px] bg-[var(--accent-tint)] hover:bg-[var(--accent-border)]/70 border border-[var(--accent-border)] text-[var(--accent-text)] text-[0.86em] font-medium tabular-nums transition-colors cursor-pointer align-baseline"
         >
           {displayLabel}
         </button>
@@ -275,7 +275,7 @@ function renderCitationOrGraphChip(
     return (
       <span
         key={key}
-        className="inline mx-0.5 px-1.5 py-0.5 rounded-[4px] bg-[#EEF3FE] border border-[#D8E5FD] text-[#1A4BE0] text-[0.86em] font-medium tabular-nums align-baseline"
+        className="inline mx-0.5 px-1.5 py-0.5 rounded-[4px] bg-[var(--accent-tint)] border border-[var(--accent-border)] text-[var(--accent-text)] text-[0.86em] font-medium tabular-nums align-baseline"
       >
         {displayLabel}
       </span>
@@ -297,17 +297,17 @@ function renderCitationOrGraphChip(
         display: 'inline',
         background: 'transparent',
         border: 0,
-        borderBottom: '1px solid #C27803',
-        color: '#C27803',
+        borderBottom: '1px solid var(--tension)',
+        color: 'var(--tension-text)',
         padding: '0 3px 1px',
         borderRadius: '2px',
       }
     : {
         display: 'inline',
-        background: 'rgba(26, 75, 224, 0.045)',
+        background: 'var(--inline-cite-bg)',
         border: 0,
-        borderBottom: '1px solid rgba(26, 75, 224, 0.30)',
-        color: '#1A4BE0',
+        borderBottom: '1px solid var(--inline-cite-border)',
+        color: 'var(--accent-text)',
         padding: '0 3px 1px',
         borderRadius: '2px',
       };
@@ -321,12 +321,12 @@ function renderCitationOrGraphChip(
         data-testid={`synthesis-inline-cite-${refItem.id}`}
         title={refItem.tooltip ?? `${refItem.label} (${refItem.id})`}
         style={inlineCiteStyle}
-        className="inline mx-0.5 font-medium transition-colors cursor-pointer align-baseline hover:bg-[#EEF3FE]"
+        className="inline mx-0.5 font-medium transition-colors cursor-pointer align-baseline hover:bg-[var(--accent-tint)]"
       >
         <span data-testid={chipTestId}>{displayLabel}</span>
         <sup
           aria-hidden="true"
-          className="text-[9.5px] leading-none opacity-75 ml-0.5"
+          className="text-[9.5px] leading-none ml-0.5"
         >
           ↗
         </sup>
@@ -345,7 +345,7 @@ function renderCitationOrGraphChip(
       <span data-testid={chipTestId}>{displayLabel}</span>
       <sup
         aria-hidden="true"
-        className="text-[9.5px] leading-none opacity-75 ml-0.5"
+        className="text-[9.5px] leading-none ml-0.5"
       >
         ↗
       </sup>
@@ -400,7 +400,7 @@ function renderInlinePlainSegment(
       return (
         <code
           key={`${keyPrefix}-c-${pIdx}`}
-          className="px-1 py-0.5 rounded-[4px] bg-[#F4F5F7] text-[#111318] font-mono text-[0.9em]"
+          className="px-1 py-0.5 rounded-[4px] bg-[var(--subtle)] text-[var(--ink)] font-mono text-[0.9em]"
         >
           {part.slice(1, -1)}
         </code>
@@ -410,7 +410,7 @@ function renderInlinePlainSegment(
     // Bold **...** (recursively formats citations inside bold text)
     if (allowBold && part.startsWith('**') && part.endsWith('**') && part.length > 4) {
       return (
-        <strong key={`${keyPrefix}-b-${pIdx}`} className="font-semibold text-[#111318]">
+        <strong key={`${keyPrefix}-b-${pIdx}`} className="font-semibold text-[var(--ink)]">
           {renderInlinePlainSegment(
             part.slice(2, -2),
             `${keyPrefix}-bi-${pIdx}`,
@@ -540,7 +540,7 @@ export function FormulaBlock({
   return (
     <div
       data-testid={testId ?? `slice-formula-${id}`}
-      className="relative rounded-[8px] bg-[#F4F5F7] border border-[#E8EAEE] py-[28px] px-[24px] overflow-x-auto fn-scroll"
+      className="relative rounded-[8px] bg-[var(--subtle)] border border-[var(--border)] py-[28px] px-[24px] overflow-x-auto fn-scroll"
     >
       {!hideInlineToggle && (
         <button
@@ -548,7 +548,7 @@ export function FormulaBlock({
           onClick={handleToggle}
           data-testid={`toggle-latex-source-${id}`}
           aria-pressed={effectiveShowSource}
-          className="absolute top-2.5 right-3 h-[26px] px-2.5 rounded-[6px] bg-[#FFFFFF] border border-[#E8EAEE] text-[11.5px] font-medium text-[#5A606D] hover:text-[#111318] inline-flex items-center gap-1 cursor-pointer transition-colors"
+          className="absolute top-2.5 right-3 h-[26px] px-2.5 rounded-[6px] bg-[var(--surface)] border border-[var(--border)] text-[11.5px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer transition-colors"
         >
           <Code2 className="w-3 h-3" aria-hidden="true" />
           {effectiveShowSource
@@ -564,13 +564,13 @@ export function FormulaBlock({
       {effectiveShowSource ? (
         <pre
           data-testid={`latex-source-${id}`}
-          className="m-0 font-mono text-[13.5px] leading-[1.65] text-[#111318] whitespace-pre-wrap break-all text-left"
+          className="m-0 font-mono text-[13.5px] leading-[1.65] text-[var(--ink)] whitespace-pre-wrap break-all text-left"
         >
           {latex}
         </pre>
       ) : (
         <div
-          className="w-full flex justify-center text-center text-[#111318] text-[16px] leading-relaxed"
+          className="w-full flex justify-center text-center text-[var(--ink)] text-[16px] leading-relaxed"
           dangerouslySetInnerHTML={{ __html: renderedHtml }}
         />
       )}
@@ -599,7 +599,7 @@ export function AcademicMarkdownTable({
     return (
       <pre
         data-testid={testId}
-        className="overflow-x-auto fn-scroll rounded-[8px] bg-[#F4F5F7] border border-[#E8EAEE] p-4 font-mono text-[13px] leading-[1.6] text-[#111318] whitespace-pre-wrap"
+        className="overflow-x-auto fn-scroll rounded-[8px] bg-[var(--subtle)] border border-[var(--border)] p-4 font-mono text-[13px] leading-[1.6] text-[var(--ink)] whitespace-pre-wrap"
       >
         {markdown}
       </pre>
@@ -782,14 +782,14 @@ export function AcademicProse({
 }) {
   const blocks = parseMarkdownBlocks(content);
   return (
-    <div className="space-y-4 text-[15.5px] md:text-[16px] leading-[1.88] text-[#232730]">
+    <div className="space-y-4 text-[15.5px] md:text-[16px] leading-[1.88] text-[var(--ink-body)]">
       {blocks.map((block, idx) => {
         if (block.type === 'heading') {
           const HeadingTag = block.level && block.level <= 2 ? 'h3' : 'h4';
           return (
             <HeadingTag
               key={`${idPrefix}-h-${idx}`}
-              className="text-[17px] font-semibold text-[#111318] pt-2"
+              className="text-[17px] font-semibold text-[var(--ink)] pt-2"
             >
               <InlineAcademicText
                 text={block.content}
@@ -825,7 +825,7 @@ export function AcademicProse({
           return (
             <ul
               key={`${idPrefix}-l-${idx}`}
-              className="list-disc pl-5 space-y-1.5 text-[15.5px] md:text-[16px] leading-[1.88] text-[#232730]"
+              className="list-disc pl-5 space-y-1.5 text-[15.5px] md:text-[16px] leading-[1.88] text-[var(--ink-body)]"
             >
               {block.items.map((item, iIdx) => (
                 <li key={`${idPrefix}-li-${idx}-${iIdx}`}>
@@ -844,7 +844,7 @@ export function AcademicProse({
           return (
             <blockquote
               key={`${idPrefix}-q-${idx}`}
-              className="font-serif border-l-2 border-[#1A4BE0] bg-transparent pl-4 py-0.5 text-[15.5px] leading-[1.8] text-[#5A606D]"
+              className="font-serif border-l-2 border-[var(--accent)] bg-transparent pl-4 py-0.5 text-[15.5px] leading-[1.8] text-[var(--ink-secondary)]"
             >
               <InlineAcademicText
                 text={block.content}

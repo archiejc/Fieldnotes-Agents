@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale } from '../domain/i18n';
+import { useTheme } from '../domain/theme';
 import {
   buildReliefWordGrid,
   clamp,
@@ -16,7 +17,10 @@ import {
   type ReliefCamera,
   type ReliefGridBlock,
 } from '../domain/kineticReliefState';
-import { KINETIC_RELIEF_TOKENS } from '../lib/designTokens';
+import {
+  KINETIC_RELIEF_TOKENS,
+  KINETIC_RELIEF_TOKENS_DARK,
+} from '../lib/designTokens';
 import {
   createTokenWidthMeasurer,
   renderKineticReliefFrame,
@@ -44,6 +48,7 @@ export function KineticReliefCover({
   initialReducedMotion,
 }: KineticReliefCoverProps) {
   const { locale } = useLocale();
+  const { resolvedTheme } = useTheme();
   const copy = useMemo(() => getKineticCoverCopy(locale), [locale]);
 
   const [reducedMotion, setReducedMotion] = useState<boolean>(
@@ -71,6 +76,8 @@ export function KineticReliefCover({
     pressMix: 0,
   });
 
+  const themeRef = useRef(resolvedTheme);
+  themeRef.current = resolvedTheme;
   const reducedMotionRef = useRef<boolean>(reducedMotion);
   reducedMotionRef.current = reducedMotion;
   const pointerActiveRef = useRef<boolean>(pointerActive);
@@ -99,7 +106,10 @@ export function KineticReliefCover({
     const cam = cameraRef.current;
     ctx.setTransform(safeDpr, 0, 0, safeDpr, 0, 0);
     ctx.globalAlpha = 1;
-    ctx.fillStyle = KINETIC_RELIEF_TOKENS.paperBg;
+    ctx.fillStyle =
+      themeRef.current === 'dark'
+        ? KINETIC_RELIEF_TOKENS_DARK.paperBg
+        : KINETIC_RELIEF_TOKENS.paperBg;
     ctx.fillRect(0, 0, cam.vw, cam.vh);
   }, []);
 
@@ -120,6 +130,7 @@ export function KineticReliefCover({
       timeSec: elapsedSecRef.current,
       probe: probeRef.current,
       keycap: keycapMixRef.current,
+      theme: themeRef.current,
     });
   }, [paintBlankPaper]);
 
@@ -249,6 +260,11 @@ export function KineticReliefCover({
       window.removeEventListener('resize', onResize);
     };
   }, [syncViewportAndGrid, drawCurrentFrame]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    drawCurrentFrame();
+  }, [resolvedTheme, drawCurrentFrame]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || reducedMotion) {
@@ -406,12 +422,13 @@ export function KineticReliefCover({
     <div
       ref={rootRef}
       data-testid="kinetic-cover-root"
+      data-theme={resolvedTheme}
       data-motion-state={reducedMotion ? 'paused' : 'running'}
       data-reduced-motion={reducedMotion ? 'true' : 'false'}
       data-pointer-active={pointerActive ? 'true' : 'false'}
       onPointerMove={handlePointerMove}
       onPointerLeave={clearPointerProbe}
-      className="fixed inset-0 z-[60] w-screen h-dvh overflow-hidden select-none bg-[#F8F9FB]"
+      className="fixed inset-0 z-[60] w-screen h-dvh overflow-hidden select-none bg-[var(--cover-bg)]"
     >
       <canvas
         ref={canvasRef}
@@ -451,7 +468,7 @@ export function KineticReliefCover({
           width: `${keycapBounds.width}px`,
           height: `${keycapBounds.height}px`,
         }}
-        className="absolute z-20 bg-transparent border-0 p-0 rounded-[16px] cursor-pointer focus-visible:outline-2 focus-visible:outline-[#1A4BE0] focus-visible:outline-offset-4"
+        className="absolute z-20 bg-transparent border-0 p-0 rounded-[16px] cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-4"
       />
     </div>
   );

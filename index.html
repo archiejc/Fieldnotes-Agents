@@ -3,8 +3,72 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="color-scheme" content="light" />
+    <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#ffffff" />
+    <script>
+      (function () {
+        try {
+          var desktop = window.fieldnotesDesktop;
+          var desktopMode = null;
+          if (desktop) {
+            if (typeof desktop.getThemeModeSync === 'function') {
+              try {
+                desktopMode = desktop.getThemeModeSync();
+              } catch (err) {
+                desktopMode = null;
+              }
+            }
+            if (
+              desktopMode !== 'light' &&
+              desktopMode !== 'dark' &&
+              desktopMode !== 'system'
+            ) {
+              desktopMode = desktop.initialThemeMode;
+            }
+          }
+          var mode =
+            desktopMode === 'light' ||
+            desktopMode === 'dark' ||
+            desktopMode === 'system'
+              ? desktopMode
+              : null;
+          if (mode) {
+            try {
+              window.localStorage.setItem('fieldnotes.themeMode', mode);
+            } catch (err) {}
+          } else {
+            try {
+              mode = window.localStorage.getItem('fieldnotes.themeMode');
+            } catch (err) {
+              mode = null;
+            }
+          }
+          if (mode !== 'light' && mode !== 'dark' && mode !== 'system') {
+            mode = 'system';
+          }
+          var prefersDark =
+            typeof window.matchMedia === 'function' &&
+            window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var resolved =
+            mode === 'dark'
+              ? 'dark'
+              : mode === 'light'
+                ? 'light'
+                : prefersDark
+                  ? 'dark'
+                  : 'light';
+          var root = document.documentElement;
+          root.setAttribute('data-theme', resolved);
+          root.setAttribute('data-theme-mode', mode);
+          root.classList.toggle('dark', resolved === 'dark');
+          root.style.colorScheme = resolved;
+          var themeMeta = document.querySelector('meta[name="theme-color"]');
+          if (themeMeta) {
+            themeMeta.setAttribute('content', resolved === 'dark' ? '#0f1115' : '#ffffff');
+          }
+        } catch (e) {}
+      })();
+    </script>
     <link rel="icon" type="image/svg+xml" href="/icon-micro.svg" />
     <link rel="shortcut icon" type="image/svg+xml" href="/icon-micro.svg" />
     <link rel="apple-touch-icon" href="/icon-micro.svg" />
@@ -21,7 +85,7 @@
     />
     <meta name="twitter:card" content="summary" />
   </head>
-  <body class="bg-white text-[#111318] antialiased selection:bg-[#1A4BE0] selection:text-white">
+  <body class="bg-[var(--bg)] text-[var(--ink)] antialiased selection:bg-[var(--accent)] selection:text-white">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

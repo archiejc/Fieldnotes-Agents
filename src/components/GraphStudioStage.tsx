@@ -57,7 +57,12 @@ import type {
 } from '../domain/workspace';
 import { downloadArtifactMarkdown } from '../api/client';
 import { useMediaSegmentPlayer } from '../hooks/useMediaSegmentPlayer';
-import { MODALITY_SEMANTIC_COLORS } from '../lib/designTokens';
+import { useTheme } from '../domain/theme';
+import {
+  ENTITY_SEMANTIC_COLORS_DARK,
+  MODALITY_SEMANTIC_COLORS,
+  MODALITY_SEMANTIC_COLORS_DARK,
+} from '../lib/designTokens';
 
 /** Deprecated alias kept solely for external type compatibility; Stage 03 renders pure graph exploration. */
 export type Stage03ViewMode = 'graph' | 'report' | 'split';
@@ -306,6 +311,17 @@ export function GraphStudioStage({
 }: GraphStudioStageProps) {
   const { locale } = useLocale();
   const isEn = locale === 'en';
+  const { resolvedTheme } = useTheme();
+  const isDark = resolvedTheme === 'dark';
+  const entityPalette = isDark ? ENTITY_SEMANTIC_COLORS_DARK : ENTITY_COLOR_STYLES;
+  const modalityHex: Record<SourceModality, string> = isDark
+    ? {
+        document: MODALITY_SEMANTIC_COLORS_DARK.document.hex,
+        audio: MODALITY_SEMANTIC_COLORS_DARK.audio.hex,
+        image: MODALITY_SEMANTIC_COLORS_DARK.image.hex,
+        video: MODALITY_SEMANTIC_COLORS_DARK.video.hex,
+      }
+    : MODALITY_HEX;
 
   // Large-graph scope: >30 nodes defaults to 'core' (hubs >=2 papers + tensions/hypotheses); <=30 defaults to 'full'
   const [scopeMode, setScopeMode] = useState<GraphScopeMode>(() =>
@@ -1088,7 +1104,7 @@ export function GraphStudioStage({
     return (
       <div
         key={sl.id}
-        className="rounded-[6px] border border-[#E8EAEE] bg-[#FAFAFB] px-3 py-2 space-y-1.5"
+        className="rounded-[6px] border border-[var(--border)] bg-[var(--rail-bg)] px-3 py-2 space-y-1.5"
       >
         <div className="flex items-start justify-between gap-2">
           <button
@@ -1097,10 +1113,10 @@ export function GraphStudioStage({
             onClick={() => setExpandedEvidenceId(isExp ? null : sl.id)}
             className="flex-1 min-w-0 text-left cursor-pointer group"
           >
-            <p className="text-[12.5px] font-medium text-[#111318] group-hover:text-[#1A4BE0] leading-snug">
+            <p className="text-[12.5px] font-medium text-[var(--ink)] group-hover:text-[var(--accent-text)] leading-snug">
               {sl.headline}
             </p>
-            <p className="text-[11px] text-[#5A606D] mt-0.5 truncate tabular-nums">
+            <p className="text-[11px] text-[var(--ink-secondary)] mt-0.5 truncate tabular-nums">
               {formatExcerptChipLabel(sl.id, isEn)} · {spotLabel}
             </p>
           </button>
@@ -1110,7 +1126,7 @@ export function GraphStudioStage({
                 type="button"
                 onClick={() => onInspectSlice(sl.id)}
                 title={isEn ? 'Open original excerpt in Stage 01' : '在 01 线索整理查看原文摘录'}
-                className="h-6 px-1.5 rounded-[6px] border border-[#D8E5FD] bg-[#EEF3FE] text-[#1A4BE0] text-[10.5px] font-medium inline-flex items-center gap-1 cursor-pointer hover:bg-[#D8E5FD]/70"
+                className="h-6 px-1.5 rounded-[6px] border border-[var(--accent-border)] bg-[var(--accent-tint)] text-[var(--accent-text)] text-[10.5px] font-medium inline-flex items-center gap-1 cursor-pointer hover:bg-[var(--accent-border)]/70"
               >
                 <span>{isEn ? 'Source' : '原文'}</span>
                 <ExternalLink className="w-2.5 h-2.5" aria-hidden="true" />
@@ -1120,7 +1136,7 @@ export function GraphStudioStage({
               type="button"
               onClick={() => setExpandedEvidenceId(isExp ? null : sl.id)}
               aria-label={isExp ? 'Collapse evidence' : 'Expand evidence'}
-              className="h-6 w-6 rounded-[4px] inline-flex items-center justify-center text-[#5A606D] hover:bg-[#EFEFF2] cursor-pointer"
+              className="h-6 w-6 rounded-[4px] inline-flex items-center justify-center text-[var(--ink-secondary)] hover:bg-[var(--subtle-hover)] cursor-pointer"
             >
               {isExp ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
             </button>
@@ -1132,7 +1148,7 @@ export function GraphStudioStage({
           data-open={isExp ? 'true' : 'false'}
         >
           <div className="fn-accordion-inner">
-            <div className="pt-1.5 border-t border-[#F0F2F5] space-y-2 text-[12px]">
+            <div className="pt-1.5 border-t border-[var(--border-subtle)] space-y-2 text-[12px]">
               {mod === 'image' && src?.imageUrl && (
                 <div className="relative rounded-[6px] overflow-hidden bg-[#111318] max-h-[150px]">
                   <img
@@ -1164,7 +1180,7 @@ export function GraphStudioStage({
                   ))}
                   <div className="flex items-center gap-2">
                     {player.hasMediaError(src.id) ? (
-                      <span role="status" className="text-[11px] text-[#5A606D]">
+                      <span role="status" className="text-[11px] text-[var(--ink-secondary)]">
                         {isEn ? 'Clip unavailable' : '片段暂时无法播放'}
                       </span>
                     ) : (
@@ -1181,19 +1197,19 @@ export function GraphStudioStage({
                         {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
                       </button>
                     )}
-                    <span className="text-[11px] text-[#5A606D] tabular-nums">
+                    <span className="text-[11px] text-[var(--ink-secondary)] tabular-nums">
                       {sl.locator}
                     </span>
                   </div>
                 </>
               )}
               {sl.rawQuote && (
-                <p className="text-[12.5px] text-[#111318] leading-relaxed">
+                <p className="text-[12.5px] text-[var(--ink)] leading-relaxed">
                   “{sl.rawQuote}”
                 </p>
               )}
               {sl.boundary && (
-                <p className="text-[11.5px] text-[#5A606D] leading-relaxed">
+                <p className="text-[11.5px] text-[var(--ink-secondary)] leading-relaxed">
                   {sl.boundary}
                 </p>
               )}
@@ -1206,10 +1222,10 @@ export function GraphStudioStage({
 
   const renderToolbarActions = () => (
     <div className="flex items-center gap-1.5 shrink-0 flex-nowrap">
-      <span className="hidden xl:inline text-[12px] font-semibold tracking-[-0.01em] text-[#5A606D] whitespace-nowrap">
+      <span className="hidden xl:inline text-[12px] font-semibold tracking-[-0.01em] text-[var(--ink-secondary)] whitespace-nowrap">
         {isEn ? 'Knowledge Graph' : '知识图谱'}
       </span>
-      <span className="hidden xl:inline text-[11px] text-[#8A919E] tabular-nums whitespace-nowrap mr-1">
+      <span className="hidden xl:inline text-[11px] text-[var(--ink-faint)] tabular-nums whitespace-nowrap mr-1">
         {isEn
           ? `${visibleNodes.length} entities · ${visibleEdges.length} relations`
           : `${visibleNodes.length} 个实体 · ${visibleEdges.length} 条关系`}
@@ -1221,12 +1237,12 @@ export function GraphStudioStage({
           data-testid="build-kg-toolbar-btn"
           disabled={buildingGraph}
           onClick={() => void onBuildKnowledgeGraph('full')}
-          className="h-[28px] px-2 xl:px-2.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors whitespace-nowrap"
+          className="h-[28px] px-2 xl:px-2.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
         >
           {buildingGraph ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1A4BE0]" aria-hidden="true" />
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent-text)]" aria-hidden="true" />
           ) : (
-            <RefreshCw className="w-3.5 h-3.5 text-[#1A4BE0]" aria-hidden="true" />
+            <RefreshCw className="w-3.5 h-3.5 text-[var(--accent-text)]" aria-hidden="true" />
           )}
           <span>
             {graph.nodes.length > 0
@@ -1254,12 +1270,12 @@ export function GraphStudioStage({
         disabled={!hasReport}
         title={noReportHint}
         onClick={() => void handleCopyMarkdown()}
-        className="h-[28px] px-2 xl:px-2.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 transition-colors whitespace-nowrap"
+        className="h-[28px] px-2 xl:px-2.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
       >
         {copied ? (
-          <Check className="w-3.5 h-3.5 text-[#16A34A]" aria-hidden="true" />
+          <Check className="w-3.5 h-3.5 text-[var(--success-text)]" aria-hidden="true" />
         ) : (
-          <Copy className="w-3.5 h-3.5 text-[#5A606D]" aria-hidden="true" />
+          <Copy className="w-3.5 h-3.5 text-[var(--ink-secondary)]" aria-hidden="true" />
         )}
         <span className="hidden xl:inline">
           {copied
@@ -1278,9 +1294,9 @@ export function GraphStudioStage({
           data-testid="studio-save-drive-btn"
           aria-label={isEn ? 'Save to Google Drive' : '保存到 Google Drive'}
           onClick={onOpenGoogleDrive}
-          className="h-[28px] px-2 xl:px-2.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+          className="h-[28px] px-2 xl:px-2.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
         >
-          <FolderSync className="w-3.5 h-3.5 text-[#1A4BE0]" aria-hidden="true" />
+          <FolderSync className="w-3.5 h-3.5 text-[var(--accent-text)]" aria-hidden="true" />
           <span className="hidden xl:inline">Drive</span>
         </button>
       )}
@@ -1291,9 +1307,9 @@ export function GraphStudioStage({
         disabled={!hasReport}
         title={noReportHint}
         onClick={handleDownloadMarkdown}
-        className="h-[28px] px-2 xl:px-2.5 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[12px] font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 transition-colors whitespace-nowrap"
+        className="h-[28px] px-2 xl:px-2.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
       >
-        <Download className="w-3.5 h-3.5 text-[#5A606D]" aria-hidden="true" />
+        <Download className="w-3.5 h-3.5 text-[var(--ink-secondary)]" aria-hidden="true" />
         <span className="hidden xl:inline">{isEn ? 'Download' : '下载'}</span>
       </button>
     </div>
@@ -1303,21 +1319,21 @@ export function GraphStudioStage({
     if (graph.nodes.length === 0) {
       return (
         <>
-          <header className="h-[48px] shrink-0 border-b border-[#E8EAEE] bg-[#FFFFFF] px-4 flex items-center justify-between gap-2 flex-nowrap overflow-hidden">
-            <span className="text-[12px] font-semibold tracking-[-0.01em] text-[#5A606D] whitespace-nowrap">
+          <header className="h-[48px] shrink-0 border-b border-[var(--border)] bg-[var(--surface)] px-4 flex items-center justify-between gap-2 flex-nowrap overflow-hidden">
+            <span className="text-[12px] font-semibold tracking-[-0.01em] text-[var(--ink-secondary)] whitespace-nowrap">
               {isEn ? 'Knowledge Graph' : '知识图谱'}
             </span>
             {renderToolbarActions()}
           </header>
           <div className="flex-1 min-h-0 studio-dot-grid p-8 flex flex-col items-center justify-center text-center space-y-4">
-            <div className="w-10 h-10 mx-auto rounded-[8px] bg-[#EEF3FE] border border-[#E8EAEE] text-[#1A4BE0] inline-flex items-center justify-center">
+            <div className="w-10 h-10 mx-auto rounded-[8px] bg-[var(--accent-tint)] border border-[var(--border)] text-[var(--accent-text)] inline-flex items-center justify-center">
               <Network className="w-5 h-5" aria-hidden="true" />
             </div>
             <div className="space-y-1.5 max-w-[44ch] mx-auto">
-              <h2 className="font-serif text-[20px] font-semibold text-[#111318]">
+              <h2 className="font-serif text-[20px] font-semibold text-[var(--ink)]">
                 {isEn ? 'Knowledge Graph Not Built Yet' : '尚未构建知识图谱'}
               </h2>
-              <p className="text-[13.5px] text-[#5A606D] leading-relaxed">
+              <p className="text-[13.5px] text-[var(--ink-secondary)] leading-relaxed">
                 {isEn
                   ? 'Extract cross-source entities, relations, and epistemic tensions from your curated excerpts.'
                   : '从已提取摘录中抽取跨资料实体、关系三元组与张力假设，自动构建交互知识图谱。'}
@@ -1329,7 +1345,7 @@ export function GraphStudioStage({
                 data-testid="build-kg-empty-btn"
                 disabled={buildingGraph}
                 onClick={() => void onBuildKnowledgeGraph('full')}
-                className="lg-btn-primary h-[36px] px-4 rounded-[6px] text-[13px] font-medium inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                className="lg-btn-primary h-[36px] px-4 rounded-[6px] text-[13px] font-medium inline-flex items-center gap-2 cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed"
               >
                 {buildingGraph ? (
                   <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
@@ -1348,7 +1364,7 @@ export function GraphStudioStage({
               </button>
             )}
           </div>
-          <div className="h-[40px] shrink-0 border-t border-[#E8EAEE] bg-[#FFFFFF] px-4 flex items-center justify-between text-[11px] text-[#8A919E] tabular-nums">
+          <div className="h-[40px] shrink-0 border-t border-[var(--border)] bg-[var(--bg)] px-4 flex items-center justify-between text-[11px] text-[var(--ink-faint)] tabular-nums">
             <span>{isEn ? '0 entities · 0 relations' : '0 个实体 · 0 条关系'}</span>
           </div>
         </>
@@ -1361,13 +1377,13 @@ export function GraphStudioStage({
     return (
       <>
         {/* Clean 48px Top Bar (zero wrapping at 1024px & 1440px) */}
-        <header className="h-[48px] shrink-0 border-b border-[#E8EAEE] bg-[#FFFFFF] px-4 flex items-center justify-between gap-2 flex-nowrap overflow-hidden">
+        <header className="h-[48px] shrink-0 border-b border-[var(--border)] bg-[var(--bg)] px-4 flex items-center justify-between gap-2 flex-nowrap overflow-hidden">
           <div className="flex items-center gap-1.5 min-w-0 flex-nowrap">
             {/* Core Skeleton vs Full Graph Segmented Toggle */}
             <div
               role="group"
               aria-label={isEn ? 'Graph scope mode' : '图谱视图范围'}
-              className="inline-flex items-center p-0.5 rounded-[6px] bg-[#F4F5F7] border border-[#E8EAEE] shrink-0"
+              className="inline-flex items-center p-0.5 rounded-[6px] bg-[var(--subtle)] border border-[var(--border)] shrink-0"
             >
               <button
                 type="button"
@@ -1380,8 +1396,8 @@ export function GraphStudioStage({
                 }}
                 className={`h-[24px] px-2 rounded-[4px] text-[11.5px] tabular-nums cursor-pointer transition-colors whitespace-nowrap ${
                   scopeMode === 'core'
-                    ? 'bg-[#EEF3FE] text-[#1A4BE0] font-semibold'
-                    : 'text-[#5A606D] hover:text-[#111318] font-medium'
+                    ? 'bg-[var(--accent-tint)] text-[var(--accent-text)] font-semibold'
+                    : 'text-[var(--ink-secondary)] hover:text-[var(--ink)] font-medium'
                 }`}
               >
                 {isEn
@@ -1399,8 +1415,8 @@ export function GraphStudioStage({
                 }}
                 className={`h-[24px] px-2 rounded-[4px] text-[11.5px] tabular-nums cursor-pointer transition-colors whitespace-nowrap ${
                   scopeMode === 'full'
-                    ? 'bg-[#EEF3FE] text-[#1A4BE0] font-semibold'
-                    : 'text-[#5A606D] hover:text-[#111318] font-medium'
+                    ? 'bg-[var(--accent-tint)] text-[var(--accent-text)] font-semibold'
+                    : 'text-[var(--ink-secondary)] hover:text-[var(--ink)] font-medium'
                 }`}
               >
                 {isEn
@@ -1418,7 +1434,7 @@ export function GraphStudioStage({
                 setSourceFilterId(e.target.value || null);
                 handleResetView();
               }}
-              className="h-[28px] w-[90px] xl:w-[134px] shrink min-w-0 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2 text-[12px] text-[#111318] truncate"
+              className="h-[28px] w-[90px] xl:w-[134px] shrink min-w-0 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2 text-[12px] text-[var(--ink)] truncate"
             >
               <option value="">{isEn ? 'All Sources' : '全部资料'}</option>
               {sources.map((s) => (
@@ -1437,7 +1453,7 @@ export function GraphStudioStage({
                 setEntityTypeFilterId(e.target.value || null);
                 handleResetView();
               }}
-              className="h-[28px] w-[88px] xl:w-[128px] shrink min-w-0 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-2 text-[12px] text-[#111318] truncate"
+              className="h-[28px] w-[88px] xl:w-[128px] shrink min-w-0 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2 text-[12px] text-[var(--ink)] truncate"
             >
               <option value="">{isEn ? 'All Types' : '全部实体类'}</option>
               {graphEntityTypes.map((et) => (
@@ -1451,16 +1467,16 @@ export function GraphStudioStage({
             {focusNodeId && (
               <div
                 data-testid="graph-hop-focus-banner"
-                className="inline-flex items-center gap-0.5 px-1.5 h-[28px] rounded-[6px] bg-[#F4F5F7] border border-[#E8EAEE] text-[11.5px] text-[#111318] shrink-0 whitespace-nowrap"
+                className="inline-flex items-center gap-0.5 px-1.5 h-[28px] rounded-[6px] bg-[var(--subtle)] border border-[var(--border)] text-[11.5px] text-[var(--ink)] shrink-0 whitespace-nowrap"
               >
-                <Crosshair className="w-3 h-3 shrink-0 text-[#1A4BE0] mr-0.5" aria-hidden="true" />
+                <Crosshair className="w-3 h-3 shrink-0 text-[var(--accent-text)] mr-0.5" aria-hidden="true" />
                 <button
                   type="button"
                   onClick={() => setFocusHops(1)}
                   className={`px-1.5 py-0.5 rounded-[4px] tabular-nums cursor-pointer transition-colors ${
                     focusHops === 1
-                      ? 'bg-[#EEF3FE] text-[#1A4BE0] font-semibold'
-                      : 'text-[#5A606D] hover:text-[#111318] font-medium'
+                      ? 'bg-[var(--accent-tint)] text-[var(--accent-text)] font-semibold'
+                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink)] font-medium'
                   }`}
                 >
                   {isEn ? '1-Hop' : '1跳'}
@@ -1470,8 +1486,8 @@ export function GraphStudioStage({
                   onClick={() => setFocusHops(2)}
                   className={`px-1.5 py-0.5 rounded-[4px] tabular-nums cursor-pointer transition-colors ${
                     focusHops === 2
-                      ? 'bg-[#EEF3FE] text-[#1A4BE0] font-semibold'
-                      : 'text-[#5A606D] hover:text-[#111318] font-medium'
+                      ? 'bg-[var(--accent-tint)] text-[var(--accent-text)] font-semibold'
+                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink)] font-medium'
                   }`}
                 >
                   {isEn ? '2-Hop' : '2跳'}
@@ -1484,7 +1500,7 @@ export function GraphStudioStage({
                     handleResetView();
                   }}
                   aria-label={isEn ? 'Clear neighborhood focus' : '取消邻域聚焦'}
-                  className="ml-0.5 text-[#5A606D] hover:text-[#111318] cursor-pointer"
+                  className="ml-0.5 text-[var(--ink-secondary)] hover:text-[var(--ink)] cursor-pointer"
                 >
                   <X className="w-3 h-3" aria-hidden="true" />
                 </button>
@@ -1502,7 +1518,7 @@ export function GraphStudioStage({
         >
           {/* Active filter chip overlay (top-left so top-right stays clean for search) */}
           {canvasFilter && (
-            <div className="absolute top-3 left-4 z-10 inline-flex items-center gap-1.5 px-2.5 h-[28px] rounded-[6px] bg-[#FFFFFF] border border-[#E8EAEE] text-[12px] text-[#111318]">
+            <div className="absolute top-3 left-4 z-10 inline-flex items-center gap-1.5 px-2.5 h-[28px] rounded-[6px] bg-[var(--surface)] border border-[var(--border)] text-[12px] text-[var(--ink)]">
               <span>
                 {canvasFilter.kind === 'modality'
                   ? getModalityLabel(canvasFilter.modality, locale)
@@ -1520,7 +1536,7 @@ export function GraphStudioStage({
                 type="button"
                 onClick={() => onChangeCanvasFilter(null)}
                 aria-label={isEn ? 'Clear visual filter' : '清除图例高亮'}
-                className="text-[#5A606D] hover:text-[#111318] cursor-pointer"
+                className="text-[var(--ink-secondary)] hover:text-[var(--ink)] cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
@@ -1532,8 +1548,8 @@ export function GraphStudioStage({
             ref={searchContainerRef}
             className="absolute top-3 right-4 z-30 w-[264px] sm:w-[272px] max-w-[calc(100%-32px)]"
           >
-            <div className="h-[36px] flex items-center gap-1.5 px-2.5 rounded-[6px] bg-[#FFFFFF] border border-[#E8EAEE] focus-within:border-[#1A4BE0] shadow-[0_1px_2px_rgba(17,19,24,0.04)] transition-colors">
-              <Search className="w-3.5 h-3.5 text-[#5A606D] shrink-0" aria-hidden="true" />
+            <div className="h-[36px] flex items-center gap-1.5 px-2.5 rounded-[6px] bg-[var(--surface)] border border-[var(--border)] focus-within:border-[var(--accent)] shadow-[var(--sort-pill-shadow)] transition-colors">
+              <Search className="w-3.5 h-3.5 text-[var(--ink-secondary)] shrink-0" aria-hidden="true" />
               <input
                 type="text"
                 data-testid="graph-entity-search-input"
@@ -1600,7 +1616,7 @@ export function GraphStudioStage({
                     }
                   }
                 }}
-                className="flex-1 min-w-0 bg-transparent text-[12.5px] text-[#111318] placeholder:text-[#8A919E] focus:outline-none"
+                className="flex-1 min-w-0 bg-transparent text-[12.5px] text-[var(--ink)] placeholder:text-[var(--ink-faint)] focus:outline-none"
               />
               {searchQuery.length > 0 && (
                 <button
@@ -1610,7 +1626,7 @@ export function GraphStudioStage({
                     setSearchQuery('');
                     setSearchOpen(false);
                   }}
-                  className="h-5 w-5 rounded-[4px] inline-flex items-center justify-center text-[#5A606D] hover:text-[#111318] hover:bg-[#F4F5F7] cursor-pointer shrink-0"
+                  className="h-5 w-5 rounded-[4px] inline-flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] cursor-pointer shrink-0"
                 >
                   <X className="w-3 h-3" aria-hidden="true" />
                 </button>
@@ -1623,17 +1639,17 @@ export function GraphStudioStage({
                 data-testid="graph-entity-search-results"
                 role="listbox"
                 aria-label={isEn ? 'Entity search results' : '实体搜索结果'}
-                className="absolute top-full left-0 right-0 mt-1 z-40 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] shadow-[0_4px_14px_rgba(17,19,24,0.08)] max-h-[280px] overflow-y-auto fn-scroll py-1"
+                className="absolute top-full left-0 right-0 mt-1 z-40 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-card)] max-h-[280px] overflow-y-auto fn-scroll py-1"
               >
                 {searchMatches.length === 0 ? (
-                  <div className="px-3 py-2 text-[12px] text-[#5A606D]">
+                  <div className="px-3 py-2 text-[12px] text-[var(--ink-secondary)]">
                     {isEn ? 'No matching entities' : '未找到匹配实体'}
                   </div>
                 ) : (
                   searchMatches.map((item, idx) => {
                     const style =
-                      ENTITY_COLOR_STYLES[item.node.color] ??
-                      ENTITY_COLOR_STYLES.teal;
+                      entityPalette[item.node.color] ??
+                      entityPalette.teal;
                     const isHighlighted = idx === activeSearchIndex;
                     return (
                       <button
@@ -1646,8 +1662,8 @@ export function GraphStudioStage({
                         onClick={() => handleSelectSearchEntity(item.node)}
                         className={`w-full px-2.5 py-1.5 text-left flex items-center justify-between gap-2 cursor-pointer transition-colors ${
                           isHighlighted
-                            ? 'bg-[#EEF3FE] text-[#111318]'
-                            : 'bg-transparent hover:bg-[#FAFAFB] text-[#111318]'
+                            ? 'bg-[var(--accent-tint)] text-[var(--ink)]'
+                            : 'bg-transparent hover:bg-[var(--rail-bg)] text-[var(--ink)]'
                         }`}
                       >
                         <span className="min-w-0 flex items-center gap-2">
@@ -1656,11 +1672,11 @@ export function GraphStudioStage({
                             aria-hidden="true"
                           />
                           <span className="min-w-0 flex flex-col">
-                            <span className="text-[12.5px] font-medium text-[#111318] truncate">
+                            <span className="text-[12.5px] font-medium text-[var(--ink)] truncate">
                               {item.node.name}
                             </span>
                             {item.matchedAlias && (
-                              <span className="text-[11px] text-[#5A606D] truncate">
+                              <span className="text-[11px] text-[var(--ink-secondary)] truncate">
                                 {isEn
                                   ? `aka ${item.matchedAlias}`
                                   : `别名 · ${item.matchedAlias}`}
@@ -1668,7 +1684,7 @@ export function GraphStudioStage({
                             )}
                           </span>
                         </span>
-                        <span className="text-[10.5px] text-[#5A606D] tabular-nums shrink-0">
+                        <span className="text-[10.5px] text-[var(--ink-secondary)] tabular-nums shrink-0">
                           {item.node.entityTypeName} · {item.degree}
                         </span>
                       </button>
@@ -1705,7 +1721,7 @@ export function GraphStudioStage({
                 markerHeight="6"
                 orient="auto-start-reverse"
               >
-                <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#8A919E" />
+                <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill={isDark ? '#7D8188' : '#737982'} />
               </marker>
               <marker
                 id="kg-arrow-selected"
@@ -1716,7 +1732,7 @@ export function GraphStudioStage({
                 markerHeight="6"
                 orient="auto-start-reverse"
               >
-                <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#1A4BE0" />
+                <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill={isDark ? '#1072C3' : '#1258DC'} />
               </marker>
               <marker
                 id="kg-arrow-tension"
@@ -1727,7 +1743,7 @@ export function GraphStudioStage({
                 markerHeight="6"
                 orient="auto-start-reverse"
               >
-                <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#F59E0B" />
+                <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill={isDark ? '#FBBF24' : '#B45309'} />
               </marker>
             </defs>
 
@@ -1766,9 +1782,9 @@ export function GraphStudioStage({
                     ? 1
                     : visibleEdges.length > 80
                       ? isTensionOrHyp
-                        ? 0.85
-                        : 0.35
-                      : 0.78;
+                        ? 0.96
+                        : 0.92
+                      : 0.94;
 
                 const showMidLabel =
                   isSelected ||
@@ -1811,10 +1827,10 @@ export function GraphStudioStage({
                       strokeDasharray={isTensionOrHyp ? '5 4' : undefined}
                       className={
                         isTensionOrHyp
-                          ? 'stroke-[#F59E0B]'
+                          ? 'stroke-[#B45309] dark:stroke-[#FBBF24]'
                           : isSelected || touchesActive
-                            ? 'stroke-[#1A4BE0]'
-                            : 'stroke-[#8A919E]'
+                            ? 'stroke-[var(--accent)]'
+                            : 'stroke-[#737982] dark:stroke-[#7D8188]'
                       }
                       markerEnd={
                         isTensionOrHyp
@@ -1836,16 +1852,26 @@ export function GraphStudioStage({
                           fill={
                             isSelected
                               ? isTensionOrHyp
-                                ? '#C27803'
-                                : '#1A4BE0'
-                              : '#FFFFFF'
+                                ? isDark
+                                  ? '#92400E'
+                                  : '#9A5B02'
+                                : isDark
+                                  ? '#1072C3'
+                                  : '#1258DC'
+                              : isDark
+                                ? '#1A1D22'
+                                : '#FFFFFF'
                           }
                           stroke={
                             isSelected
                               ? 'none'
                               : isTensionOrHyp
-                                ? '#C27803'
-                                : '#E8EAEE'
+                                ? isDark
+                                  ? '#F59E0B'
+                                  : '#B45309'
+                                : isDark
+                                  ? '#26292E'
+                                  : '#E8EAEE'
                           }
                           strokeWidth={1}
                         />
@@ -1858,8 +1884,12 @@ export function GraphStudioStage({
                             isSelected
                               ? '#FFFFFF'
                               : isTensionOrHyp
-                                ? '#C27803'
-                                : '#232730'
+                                ? isDark
+                                  ? '#FBBF24'
+                                  : '#9A5B02'
+                                : isDark
+                                  ? '#D8DCE3'
+                                  : '#1F232A'
                           }
                         >
                           {truncateLabel(edge.relationLabel, 14)}
@@ -1884,7 +1914,7 @@ export function GraphStudioStage({
                   hasTensionOrHypothesis: false,
                 };
                 const style =
-                  ENTITY_COLOR_STYLES[node.color] ?? ENTITY_COLOR_STYLES.teal;
+                  entityPalette[node.color] ?? entityPalette.teal;
                 const isSelected = effectiveSelectedId === node.id;
                 const isFocusedRoot = focusNodeId === node.id;
                 const isHovered = hoveredNodeId === node.id;
@@ -1941,7 +1971,15 @@ export function GraphStudioStage({
                         cy={ry}
                         r={metric.radius + 5}
                         fill="none"
-                        stroke={isFocusedRoot ? '#C27803' : '#1A4BE0'}
+                        stroke={
+                          isFocusedRoot
+                            ? isDark
+                              ? '#F59E0B'
+                              : '#C27803'
+                            : isDark
+                              ? '#1072C3'
+                              : '#1258DC'
+                        }
                         strokeWidth={2}
                         strokeDasharray={isFocusedRoot ? '3 2' : undefined}
                       />
@@ -1967,7 +2005,13 @@ export function GraphStudioStage({
                         fontSize={10}
                         fontWeight={600}
                         fontFamily="var(--font-sans, sans-serif)"
-                        fill={isSelected ? '#FFFFFF' : style.text}
+                        fill={
+                          isSelected
+                            ? isDark
+                              ? '#0F1115'
+                              : '#FFFFFF'
+                            : style.text
+                        }
                       >
                         {metric.crossSourceCount}
                       </text>
@@ -1981,9 +2025,9 @@ export function GraphStudioStage({
                         textAnchor="middle"
                         fontSize={isSelected || isHovered ? 12 : 11}
                         fontWeight={isSelected || metric.isHub ? 600 : 500}
-                        fill="#111318"
+                        fill={isDark ? '#F3F5F8' : '#111318'}
                         paintOrder="stroke"
-                        stroke="#FFFFFF"
+                        stroke={isDark ? '#0F1115' : '#FFFFFF'}
                         strokeWidth={3.5}
                         strokeLinejoin="round"
                       >
@@ -2006,7 +2050,7 @@ export function GraphStudioStage({
             >
               {focalNode ? (() => {
                 const style =
-                  ENTITY_COLOR_STYLES[focalNode.color] ?? ENTITY_COLOR_STYLES.teal;
+                  entityPalette[focalNode.color] ?? entityPalette.teal;
                 const connectedEdges = graph.edges.filter(
                   (e) =>
                     e.fromNodeId === focalNode.id || e.toNodeId === focalNode.id,
@@ -2101,11 +2145,11 @@ export function GraphStudioStage({
                       const isRecessed = !isFocused && distance >= 2;
 
                       const collapsedClass = isRecessed
-                        ? 'shrink-0 h-[36px] opacity-[0.88] rounded-[8px] px-3.5 border border-[#E8EAEE] bg-[#FFFFFF] shadow-none overflow-hidden'
-                        : 'shrink-0 h-[38px] rounded-[8px] px-3.5 border border-[#E8EAEE] bg-[#FFFFFF] shadow-none overflow-hidden';
+                        ? 'shrink-0 h-[36px] opacity-[0.88] rounded-[8px] px-3.5 border border-[var(--border)] bg-[var(--surface)] shadow-none overflow-hidden'
+                        : 'shrink-0 h-[38px] rounded-[8px] px-3.5 border border-[var(--border)] bg-[var(--surface)] shadow-none overflow-hidden';
 
                       const focusedClass =
-                        'flex-initial min-h-0 flex flex-col overflow-hidden rounded-[8px] border border-[#E8EAEE] bg-[#FFFFFF] shadow-none px-4 py-3';
+                        'flex-initial min-h-0 flex flex-col overflow-hidden rounded-[8px] border border-[var(--border)] bg-[var(--surface)] shadow-none px-4 py-3';
 
                       return (
                         <section
@@ -2117,7 +2161,7 @@ export function GraphStudioStage({
                           <div
                             className={
                               isFocused
-                                ? 'shrink-0 flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-[#F0F2F5]'
+                                ? 'shrink-0 flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-[var(--border-subtle)]'
                                 : 'h-full flex items-center justify-between gap-2'
                             }
                           >
@@ -2131,15 +2175,15 @@ export function GraphStudioStage({
                               <span className="min-w-0 flex items-center gap-2">
                                 <FacetIcon
                                   className={`w-3.5 h-3.5 shrink-0 ${
-                                    isFocused ? 'text-[#1A4BE0]' : 'text-[#5A606D]'
+                                    isFocused ? 'text-[var(--accent-text)]' : 'text-[var(--ink-secondary)]'
                                   }`}
                                   aria-hidden="true"
                                 />
                                 <span
                                   className={`text-[12.5px] truncate ${
                                     isFocused
-                                      ? 'font-semibold text-[#111318]'
-                                      : 'font-medium text-[#111318]'
+                                      ? 'font-semibold text-[var(--ink)]'
+                                      : 'font-medium text-[var(--ink)]'
                                   }`}
                                 >
                                   {facet.title}
@@ -2150,15 +2194,15 @@ export function GraphStudioStage({
                                 <span
                                   className={`text-[11px] tabular-nums truncate max-w-[120px] ${
                                     isFocused && facetId === 'overview'
-                                      ? 'font-semibold text-[#1A4BE0]'
-                                      : 'text-[#5A606D]'
+                                      ? 'font-semibold text-[var(--accent-text)]'
+                                      : 'text-[var(--ink-secondary)]'
                                   }`}
                                 >
                                   {facet.summary}
                                 </span>
                                 {!isFocused && (
                                   <ChevronRight
-                                    className="w-3.5 h-3.5 text-[#5A606D]"
+                                    className="w-3.5 h-3.5 text-[var(--ink-secondary)]"
                                     aria-hidden="true"
                                   />
                                 )}
@@ -2171,7 +2215,7 @@ export function GraphStudioStage({
                                 data-testid="rolodex-close-btn"
                                 onClick={handleCloseRolodex}
                                 aria-label={isEn ? 'Close Rolodex' : '收起详情栈'}
-                                className="h-[24px] px-2 rounded-[4px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[11px] font-medium text-[#5A606D] hover:text-[#111318] inline-flex items-center shrink-0 cursor-pointer transition-colors whitespace-nowrap"
+                                className="h-[24px] px-2 rounded-[4px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)] inline-flex items-center shrink-0 cursor-pointer transition-colors whitespace-nowrap"
                               >
                                 {isEn ? 'Close ✕' : '收起 ✕'}
                               </button>
@@ -2220,7 +2264,9 @@ export function GraphStudioStage({
                                           background: 'transparent',
                                           borderLeft: isEdgeTension
                                             ? '2px solid #C27803'
-                                            : '2px solid #1A4BE0',
+                                            : isDark
+                                              ? '2px solid #1072C3'
+                                              : '2px solid #1258DC',
                                         }}
                                         className="pl-3 py-0.5 space-y-1"
                                       >
@@ -2228,26 +2274,26 @@ export function GraphStudioStage({
                                           <span
                                             className={`font-semibold ${
                                               isEdgeTension
-                                                ? 'text-[#C27803]'
-                                                : 'text-[#1A4BE0]'
+                                                ? 'text-[var(--tension-text)]'
+                                                : 'text-[var(--accent-text)]'
                                             }`}
                                           >
                                             {natureLabel}
                                           </span>
-                                          <span className="text-[#5A606D] tabular-nums">
+                                          <span className="text-[var(--ink-secondary)] tabular-nums">
                                             {isEn
                                               ? `${formatSourceSpanCount(highlightEdgeForBanner.sourceIds.length, true)} · ${highlightEdgeForBanner.sliceIds.length} excerpts`
                                               : `${formatSourceSpanCount(highlightEdgeForBanner.sourceIds.length, false)} · ${highlightEdgeForBanner.sliceIds.length} 条摘录`}
                                           </span>
                                         </div>
-                                        <p className="text-[12px] font-medium text-[#111318] leading-snug">
+                                        <p className="text-[12px] font-medium text-[var(--ink)] leading-snug">
                                           {highlightEdgeForBanner.fromName} →{' '}
                                           {highlightEdgeForBanner.relationLabel} →{' '}
                                           {highlightEdgeForBanner.toName}
                                         </p>
                                         {(highlightEdgeForBanner.evidenceNote ||
                                           highlightEdgeForBanner.judgmentReason) && (
-                                          <p className="text-[11.5px] text-[#5A606D] leading-snug line-clamp-2">
+                                          <p className="text-[11.5px] text-[var(--ink-secondary)] leading-snug line-clamp-2">
                                             {highlightEdgeForBanner.evidenceNote ||
                                               highlightEdgeForBanner.judgmentReason}
                                           </p>
@@ -2256,42 +2302,42 @@ export function GraphStudioStage({
                                     );
                                   })()}
 
-                                  <h3 className="font-serif text-[20px] font-semibold tracking-[-0.02em] text-[#111318] leading-snug">
+                                  <h3 className="font-serif text-[20px] font-semibold tracking-[-0.02em] text-[var(--ink)] leading-snug">
                                     {focalNode.name}
                                   </h3>
 
                                   {/* De-nested 2x2 Open Hairline Cross-Grid */}
                                   <div
                                     data-testid="rolodex-open-grid"
-                                    className="grid grid-cols-2 bg-transparent border-t border-b border-[#F0F2F5]"
+                                    className="grid grid-cols-2 bg-transparent border-t border-b border-[var(--border-subtle)]"
                                   >
-                                    <div className="bg-transparent pr-3 py-2 border-r border-b border-[#F0F2F5] space-y-0.5 min-w-0">
-                                      <div className="text-[11px] font-medium text-[#5A606D]">
+                                    <div className="bg-transparent pr-3 py-2 border-r border-b border-[var(--border-subtle)] space-y-0.5 min-w-0">
+                                      <div className="text-[11px] font-medium text-[var(--ink-secondary)]">
                                         {isEn ? 'Cross-Source' : '跨篇提及'}
                                       </div>
-                                      <div className="text-[12.5px] font-semibold text-[#111318] tabular-nums truncate">
+                                      <div className="text-[12.5px] font-semibold text-[var(--ink)] tabular-nums truncate">
                                         {isEn
                                           ? `${formatSourceSpanCount(crossPaperCount, true)} · ${nodeSlices.length} excerpts`
                                           : `${formatSourceSpanCount(crossPaperCount, false)} · ${nodeSlices.length} 条摘录`}
                                       </div>
                                     </div>
 
-                                    <div className="bg-transparent pl-3 py-2 border-b border-[#F0F2F5] space-y-0.5 min-w-0">
-                                      <div className="text-[11px] font-medium text-[#5A606D]">
+                                    <div className="bg-transparent pl-3 py-2 border-b border-[var(--border-subtle)] space-y-0.5 min-w-0">
+                                      <div className="text-[11px] font-medium text-[var(--ink-secondary)]">
                                         {isEn ? 'Relations' : '图谱关系'}
                                       </div>
-                                      <div className="text-[12.5px] font-semibold text-[#111318] tabular-nums truncate">
+                                      <div className="text-[12.5px] font-semibold text-[var(--ink)] tabular-nums truncate">
                                         {isEn
                                           ? `${connectedEdges.length} rels${tensionCount > 0 ? ` · ${tensionCount} tensions` : ''}`
                                           : `${connectedEdges.length} 条${tensionCount > 0 ? ` · ${tensionCount} 张力` : ''}`}
                                       </div>
                                     </div>
 
-                                    <div className="bg-transparent pr-3 py-2 border-r border-[#F0F2F5] space-y-0.5 min-w-0">
-                                      <div className="text-[11px] font-medium text-[#5A606D]">
+                                    <div className="bg-transparent pr-3 py-2 border-r border-[var(--border-subtle)] space-y-0.5 min-w-0">
+                                      <div className="text-[11px] font-medium text-[var(--ink-secondary)]">
                                         {isEn ? 'Type' : '主导透镜'}
                                       </div>
-                                      <div className="text-[12.5px] font-semibold text-[#111318] flex items-center gap-1.5 min-w-0">
+                                      <div className="text-[12.5px] font-semibold text-[var(--ink)] flex items-center gap-1.5 min-w-0">
                                         <span
                                           className={`w-2 h-2 rounded-full shrink-0 ${style.dot}`}
                                           aria-hidden="true"
@@ -2303,10 +2349,10 @@ export function GraphStudioStage({
                                     </div>
 
                                     <div className="bg-transparent pl-3 py-2 space-y-0.5 min-w-0">
-                                      <div className="text-[11px] font-medium text-[#5A606D]">
+                                      <div className="text-[11px] font-medium text-[var(--ink-secondary)]">
                                         {isEn ? 'Modalities' : '证据模态'}
                                       </div>
-                                      <div className="text-[12.5px] font-semibold text-[#111318] truncate">
+                                      <div className="text-[12.5px] font-semibold text-[var(--ink)] truncate">
                                         {focalNode.modalities
                                           .map((m) => getModalityLabel(m, locale))
                                           .join(' · ')}
@@ -2316,7 +2362,7 @@ export function GraphStudioStage({
 
                                   {/* De-nested Neighborhood Scope Bar */}
                                   <div className="pt-0.5 flex items-center justify-between gap-2">
-                                    <span className="text-[12px] font-medium text-[#5A606D] whitespace-nowrap">
+                                    <span className="text-[12px] font-medium text-[var(--ink-secondary)] whitespace-nowrap">
                                       {isEn ? 'Neighborhood' : '邻域聚焦'}
                                     </span>
                                     <div className="flex items-center gap-1 shrink-0">
@@ -2335,8 +2381,8 @@ export function GraphStudioStage({
                                         className={`h-[26px] px-2 rounded-[6px] border text-[11.5px] inline-flex items-center gap-1 cursor-pointer transition-colors ${
                                           focusNodeId === focalNode.id &&
                                           focusHops === 1
-                                            ? 'bg-[#EEF3FE] border-[#D8E5FD] text-[#1A4BE0] font-semibold'
-                                            : 'bg-[#FFFFFF] border-[#E8EAEE] text-[#5A606D] hover:text-[#111318] hover:bg-[#F4F5F7] font-medium'
+                                            ? 'bg-[var(--accent-tint)] border-[var(--accent-border)] text-[var(--accent-text)] font-semibold'
+                                            : 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] font-medium'
                                         }`}
                                       >
                                         <Crosshair
@@ -2360,8 +2406,8 @@ export function GraphStudioStage({
                                         className={`h-[26px] px-2 rounded-[6px] border text-[11.5px] inline-flex items-center gap-1 cursor-pointer transition-colors ${
                                           focusNodeId === focalNode.id &&
                                           focusHops === 2
-                                            ? 'bg-[#EEF3FE] border-[#D8E5FD] text-[#1A4BE0] font-semibold'
-                                            : 'bg-[#FFFFFF] border-[#E8EAEE] text-[#5A606D] hover:text-[#111318] hover:bg-[#F4F5F7] font-medium'
+                                            ? 'bg-[var(--accent-tint)] border-[var(--accent-border)] text-[var(--accent-text)] font-semibold'
+                                            : 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] font-medium'
                                         }`}
                                       >
                                         <span>{isEn ? '2-Hop' : '2 跳扩展'}</span>
@@ -2378,7 +2424,7 @@ export function GraphStudioStage({
                                               ? 'Clear neighborhood focus'
                                               : '取消邻域聚焦'
                                           }
-                                          className="h-[26px] w-[26px] rounded-[6px] border border-[#E8EAEE] text-[#5A606D] hover:text-[#111318] hover:bg-[#F4F5F7] inline-flex items-center justify-center cursor-pointer transition-colors"
+                                          className="h-[26px] w-[26px] rounded-[6px] border border-[var(--border)] text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] inline-flex items-center justify-center cursor-pointer transition-colors"
                                         >
                                           <RotateCcw
                                             className="w-3 h-3"
@@ -2392,9 +2438,9 @@ export function GraphStudioStage({
                               )}
 
                               {facetId === 'relations' && (
-                                <div className="min-h-0 overflow-y-auto fn-scroll pr-0.5 divide-y divide-[#F0F2F5]">
+                                <div className="min-h-0 overflow-y-auto fn-scroll pr-0.5 divide-y divide-[var(--border-subtle)]">
                                   {connectedEdges.length === 0 ? (
-                                    <p className="text-[12.5px] text-[#5A606D] py-1">
+                                    <p className="text-[12.5px] text-[var(--ink-secondary)] py-1">
                                       {isEn
                                         ? 'No connected relations in scope.'
                                         : '暂无关联三元组。'}
@@ -2413,11 +2459,11 @@ export function GraphStudioStage({
                                           className={`w-full text-left px-2.5 py-2 text-[12px] leading-snug cursor-pointer transition-colors ${
                                             isT
                                               ? isCurrentEdge
-                                                ? 'border-l-2 border-l-[#C27803] bg-[#F4F5F7] text-[#111318]'
-                                                : 'border-l-2 border-l-[#C27803] bg-transparent hover:bg-[#FAFAFB] text-[#111318]'
+                                                ? 'border-l-2 border-l-[var(--tension)] bg-[var(--subtle)] text-[var(--ink)]'
+                                                : 'border-l-2 border-l-[var(--tension)] bg-transparent hover:bg-[var(--rail-bg)] text-[var(--ink)]'
                                               : isCurrentEdge
-                                                ? 'border-l-2 border-l-[#1A4BE0] bg-[#EEF3FE] text-[#111318]'
-                                                : 'bg-transparent hover:bg-[#FAFAFB] text-[#111318]'
+                                                ? 'border-l-2 border-l-[var(--accent)] bg-[var(--accent-tint)] text-[var(--ink)]'
+                                                : 'bg-transparent hover:bg-[var(--rail-bg)] text-[var(--ink)]'
                                           }`}
                                         >
                                           <span className="font-medium">
@@ -2426,8 +2472,8 @@ export function GraphStudioStage({
                                           <span
                                             className={
                                               isT
-                                                ? 'text-[#C27803] font-medium'
-                                                : 'text-[#5A606D]'
+                                                ? 'text-[var(--tension-text)] font-medium'
+                                                : 'text-[var(--ink-secondary)]'
                                             }
                                           >
                                             → {e.relationLabel} →
@@ -2443,10 +2489,10 @@ export function GraphStudioStage({
                               )}
 
                               {facetId === 'aliases' && (
-                                <div className="min-h-0 overflow-y-auto fn-scroll pr-0.5 space-y-2 text-[12.5px] text-[#5A606D]">
+                                <div className="min-h-0 overflow-y-auto fn-scroll pr-0.5 space-y-2 text-[12.5px] text-[var(--ink-secondary)]">
                                   {allAliases.length > 0 ? (
                                     <>
-                                      <p className="leading-snug break-words text-[#111318]">
+                                      <p className="leading-snug break-words text-[var(--ink)]">
                                         {isEn
                                           ? `Aliases: ${shownAliases.join(', ')}`
                                           : `别名：${shownAliases.join('、')}`}
@@ -2459,7 +2505,7 @@ export function GraphStudioStage({
                                           onClick={() =>
                                             setAliasesExpanded((v) => !v)
                                           }
-                                          className="inline-flex items-center px-2.5 py-1 rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] hover:bg-[#F4F5F7] text-[11px] font-medium text-[#1A4BE0] cursor-pointer transition-colors"
+                                          className="inline-flex items-center px-2.5 py-1 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[11px] font-medium text-[var(--accent-text)] cursor-pointer transition-colors"
                                         >
                                           {aliasesExpanded
                                             ? isEn
@@ -2472,7 +2518,7 @@ export function GraphStudioStage({
                                       )}
                                     </>
                                   ) : (
-                                    <p className="text-[12.5px] text-[#5A606D]">
+                                    <p className="text-[12.5px] text-[var(--ink-secondary)]">
                                       {isEn
                                         ? 'No recorded aliases.'
                                         : '暂无登记别名。'}
@@ -2484,7 +2530,7 @@ export function GraphStudioStage({
                               {facetId === 'evidence' && (
                                 <div className="min-h-0 overflow-y-auto fn-scroll pr-0.5 space-y-2">
                                   {evidenceSlices.length === 0 ? (
-                                    <p className="text-[12.5px] text-[#5A606D]">
+                                    <p className="text-[12.5px] text-[var(--ink-secondary)]">
                                       {isEn
                                         ? 'No linked excerpts.'
                                         : '暂无关联摘录。'}
@@ -2502,8 +2548,8 @@ export function GraphStudioStage({
                   </div>
                 );
               })() : (
-                <div className="rounded-[8px] border border-[#E8EAEE] bg-[#FFFFFF] p-4">
-                  <p className="text-[13px] text-[#5A606D]">
+                <div className="rounded-[8px] border border-[var(--border)] bg-[var(--surface)] p-4">
+                  <p className="text-[13px] text-[var(--ink-secondary)]">
                     {isEn
                       ? 'Select a node or edge on the graph to inspect cross-source evidence.'
                       : '点击图谱中的实体节点或关系连线，查看跨资料证据与原文摘录。'}
@@ -2517,34 +2563,34 @@ export function GraphStudioStage({
         {/* Bottom-Left Floating Zoom / Fit Control (above 40px legend bar) */}
         <div
           data-testid="graph-zoom-controls"
-          className="absolute bottom-[52px] left-4 z-20 inline-flex items-center h-[32px] rounded-[6px] bg-[#FFFFFF] border border-[#E8EAEE] shadow-[0_1px_2px_rgba(17,19,24,0.04)] overflow-hidden select-none"
+          className="absolute bottom-[52px] left-4 z-20 inline-flex items-center h-[32px] rounded-[6px] bg-[var(--surface)] border border-[var(--border)] shadow-[var(--sort-pill-shadow)] overflow-hidden select-none"
         >
           <button
             type="button"
             onClick={() => handleZoomBy(-0.2)}
             aria-label={isEn ? 'Zoom out' : '缩小画布'}
-            className="h-full w-[28px] inline-flex items-center justify-center text-[14px] text-[#5A606D] hover:text-[#111318] hover:bg-[#F4F5F7] cursor-pointer transition-colors"
+            className="h-full w-[28px] inline-flex items-center justify-center text-[14px] text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] cursor-pointer transition-colors"
           >
             −
           </button>
-          <span className="text-[11px] font-medium text-[#111318] px-1.5 min-w-[44px] text-center tabular-nums">
+          <span className="text-[11px] font-medium text-[var(--ink)] px-1.5 min-w-[44px] text-center tabular-nums">
             {Math.round(zoom * 100)}%
           </span>
           <button
             type="button"
             onClick={() => handleZoomBy(0.2)}
             aria-label={isEn ? 'Zoom in' : '放大画布'}
-            className="h-full w-[28px] inline-flex items-center justify-center text-[14px] text-[#5A606D] hover:text-[#111318] hover:bg-[#F4F5F7] cursor-pointer transition-colors"
+            className="h-full w-[28px] inline-flex items-center justify-center text-[14px] text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] cursor-pointer transition-colors"
           >
             +
           </button>
-          <span className="h-4 w-px bg-[#E8EAEE]" aria-hidden="true" />
+          <span className="h-4 w-px bg-[var(--border)]" aria-hidden="true" />
           <button
             type="button"
             onClick={handleResetView}
             aria-label={isEn ? 'Fit and reset graph canvas' : '适配并重置画布'}
             title={isEn ? 'Fit Canvas' : '适配画布'}
-            className="h-full px-2.5 inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[#5A606D] hover:text-[#111318] hover:bg-[#F4F5F7] cursor-pointer transition-colors whitespace-nowrap"
+            className="h-full px-2.5 inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] cursor-pointer transition-colors whitespace-nowrap"
           >
             <Maximize2 className="w-3 h-3" aria-hidden="true" />
             <span>{isEn ? 'Fit Canvas' : '适配画布'}</span>
@@ -2555,7 +2601,7 @@ export function GraphStudioStage({
         <div
           role="group"
           aria-label={isEn ? 'Graph visual highlight legend' : '图谱视觉高亮图例'}
-          className="h-[40px] shrink-0 border-t border-[#E8EAEE] bg-[#FFFFFF] px-4 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar"
+          className="h-[40px] shrink-0 border-t border-[var(--border)] bg-[var(--bg)] px-4 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar"
         >
           <div className="flex items-center gap-1 shrink-0">
             {(['document', 'audio', 'image', 'video'] as SourceModality[]).map((mod) => {
@@ -2573,13 +2619,13 @@ export function GraphStudioStage({
                   }
                   className={`h-[24px] px-2 rounded-[4px] inline-flex items-center gap-1.5 text-[11.5px] cursor-pointer transition-colors whitespace-nowrap ${
                     active
-                      ? 'bg-[#EEF3FE] text-[#1A4BE0] font-semibold'
-                      : 'text-[#5A606D] hover:bg-[#F4F5F7] hover:text-[#111318]'
+                      ? 'bg-[var(--accent-tint)] text-[var(--accent-text)] font-semibold'
+                      : 'text-[var(--ink-secondary)] hover:bg-[var(--subtle)] hover:text-[var(--ink)]'
                   }`}
                 >
                   <span
                     className="w-2 h-2 rounded-full shrink-0"
-                    style={{ backgroundColor: MODALITY_HEX[mod] }}
+                    style={{ backgroundColor: modalityHex[mod] }}
                     aria-hidden="true"
                   />
                   <span>{getModalityLabel(mod, locale)}</span>
@@ -2587,7 +2633,7 @@ export function GraphStudioStage({
               );
             })}
 
-            <span className="h-3.5 w-px bg-[#E8EAEE] mx-1" aria-hidden="true" />
+            <span className="h-3.5 w-px bg-[var(--border)] mx-1" aria-hidden="true" />
 
             <button
               type="button"
@@ -2607,11 +2653,11 @@ export function GraphStudioStage({
               className={`h-[24px] px-2 rounded-[4px] inline-flex items-center gap-1.5 text-[11.5px] cursor-pointer transition-colors whitespace-nowrap ${
                 canvasFilter?.kind === 'edgeNature' &&
                 canvasFilter.nature === 'observed'
-                  ? 'bg-[#EEF3FE] text-[#1A4BE0] font-semibold'
-                  : 'text-[#5A606D] hover:bg-[#F4F5F7] hover:text-[#111318]'
+                  ? 'bg-[var(--accent-tint)] text-[var(--accent-text)] font-semibold'
+                  : 'text-[var(--ink-secondary)] hover:bg-[var(--subtle)] hover:text-[var(--ink)]'
               }`}
             >
-              <span className="w-4 h-0.5 bg-[#5A606D]" aria-hidden="true" />
+              <span className="w-4 h-0.5 bg-[var(--ink-secondary)]" aria-hidden="true" />
               <span>{isEn ? 'Observed' : '观测边'}</span>
             </button>
             <button
@@ -2632,19 +2678,19 @@ export function GraphStudioStage({
               className={`h-[24px] px-2 rounded-[4px] inline-flex items-center gap-1.5 text-[11.5px] cursor-pointer transition-colors whitespace-nowrap ${
                 canvasFilter?.kind === 'edgeNature' &&
                 canvasFilter.nature === 'hypothesis'
-                  ? 'bg-[#F4F5F7] text-[#C27803] font-semibold'
-                  : 'text-[#5A606D] hover:bg-[#F4F5F7] hover:text-[#111318]'
+                  ? 'bg-[var(--subtle)] text-[var(--tension-text)] font-semibold'
+                  : 'text-[var(--ink-secondary)] hover:bg-[var(--subtle)] hover:text-[var(--ink)]'
               }`}
             >
               <span
-                className="w-4 border-t-2 border-dashed border-[#C27803]"
+                className="w-4 border-t-2 border-dashed border-[var(--tension)]"
                 aria-hidden="true"
               />
               <span>{isEn ? 'Tension' : '张力 / 假设'}</span>
             </button>
           </div>
 
-          <span className="hidden sm:inline text-[11px] text-[#8A919E] tabular-nums whitespace-nowrap">
+          <span className="hidden sm:inline text-[11px] text-[var(--ink-faint)] tabular-nums whitespace-nowrap">
             {isEn
               ? `${visibleNodes.length} entities · ${visibleEdges.length} relations`
               : `${visibleNodes.length} 个实体 · ${visibleEdges.length} 条关系`}
@@ -2656,13 +2702,13 @@ export function GraphStudioStage({
 
   return (
     <div
-      className="h-full min-h-0 flex-1 flex flex-col relative overflow-hidden bg-[#FFFFFF] rounded-none border-0 shadow-none"
+      className="h-full min-h-0 flex-1 flex flex-col relative overflow-hidden bg-[var(--bg)] rounded-none border-0 shadow-none"
       data-testid="graph-studio-stage"
     >
       {buildGraphError && (
         <div
           role="alert"
-          className="border-b border-[#E4BEC5] bg-[#FAECEE] px-4 py-2 text-[12.5px] text-[#A63446] shrink-0"
+          className="border-b border-[var(--danger-border)] bg-[var(--danger-tint)] px-4 py-2 text-[12.5px] text-[var(--danger-text)] shrink-0"
         >
           {buildGraphError}
         </div>
@@ -2671,7 +2717,7 @@ export function GraphStudioStage({
       {buildGraphNotice && !buildGraphError && (
         <div
           role="status"
-          className="border-b border-[#BBF7D0] bg-[#ECFDF3] px-4 py-2 text-[12.5px] text-[#16A34A] shrink-0"
+          className="border-b border-[var(--success-border)] bg-[var(--success-tint)] px-4 py-2 text-[12.5px] text-[var(--success-text)] shrink-0"
         >
           {buildGraphNotice}
         </div>

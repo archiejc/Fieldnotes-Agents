@@ -47,7 +47,12 @@ import type {
   DerivedGraphEdge,
   DerivedKnowledgeGraph,
 } from '../domain/workspace';
-import { MODALITY_SEMANTIC_COLORS } from '../lib/designTokens';
+import { useTheme } from '../domain/theme';
+import {
+  ENTITY_SEMANTIC_COLORS_DARK,
+  MODALITY_SEMANTIC_COLORS,
+  MODALITY_SEMANTIC_COLORS_DARK,
+} from '../lib/designTokens';
 import { BreadcrumbDrillBar, type BreadcrumbNode } from './BreadcrumbDrillBar';
 
 export interface OntologyStageProps {
@@ -140,6 +145,17 @@ export function OntologyStage({
 }: OntologyStageProps) {
   const { locale } = useLocale();
   const isEn = locale === 'en';
+  const { resolvedTheme } = useTheme();
+  const isDark = resolvedTheme === 'dark';
+  const entityPalette = isDark ? ENTITY_SEMANTIC_COLORS_DARK : ENTITY_COLOR_STYLES;
+  const modalityDotColor: Record<SourceModality, string> = isDark
+    ? {
+        document: MODALITY_SEMANTIC_COLORS_DARK.document.hex,
+        audio: MODALITY_SEMANTIC_COLORS_DARK.audio.hex,
+        image: MODALITY_SEMANTIC_COLORS_DARK.image.hex,
+        video: MODALITY_SEMANTIC_COLORS_DARK.video.hex,
+      }
+    : MODALITY_DOT_COLOR;
   const [drillView, setDrillView] = useState<OntologyDrillView>({ kind: 'root' });
   const [entitySearch, setEntitySearch] = useState('');
   const [hideSingleSourceEdge, setHideSingleSourceEdge] = useState(false);
@@ -467,7 +483,7 @@ export function OntologyStage({
         data-testid={`ontology-slice-jump-${sliceId}`}
         onClick={() => onInspectSlice?.(sliceId)}
         disabled={!onInspectSlice}
-        className="h-[24px] px-2 rounded-[6px] bg-[#EEF3FE] hover:bg-[#D8E5FD]/70 border border-[#D8E5FD] text-[11.5px] font-medium text-[#1A4BE0] tabular-nums inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:cursor-default transition-colors"
+        className="h-[24px] px-2 rounded-[6px] bg-[var(--accent-tint)] hover:bg-[var(--accent-border)]/70 border border-[var(--accent-border)] text-[11.5px] font-medium text-[var(--accent-text)] tabular-nums inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:cursor-default transition-colors"
         title={
           isEn
             ? `Jump to ${label} in 01 Data Curation`
@@ -483,24 +499,24 @@ export function OntologyStage({
   // Cold-Start Induction State
   if (coldStart || entityTypes.length === 0) {
     return (
-      <div className="flex-1 lg:h-full min-h-0 flex flex-col gap-4 pb-4 bg-[#FFFFFF]">
+      <div className="flex-1 lg:h-full min-h-0 flex flex-col gap-4 pb-4 bg-[var(--bg)]">
         <div className="flex flex-wrap items-center justify-between gap-3 shrink-0 pt-1">
           <div className="flex flex-wrap items-baseline gap-3">
-            <h1 className="text-[24px] md:text-[26px] font-semibold tracking-[-0.025em] leading-none text-[#111318]">
+            <h1 className="text-[24px] md:text-[26px] font-semibold tracking-[-0.025em] leading-none text-[var(--ink)]">
               {isEn ? 'Ontology' : '本体框架'}
             </h1>
-            <span className="text-[12.5px] text-[#5A606D] tabular-nums">
+            <span className="text-[12.5px] text-[var(--ink-secondary)] tabular-nums">
               {scopeBadgeText}
             </span>
           </div>
 
           <div
-            className="inline-flex flex-wrap items-center gap-1 p-1 rounded-[6px] bg-[#F4F5F7] border border-[#E8EAEE]"
+            className="inline-flex flex-wrap items-center gap-1 p-1 rounded-[6px] bg-[var(--subtle)] border border-[var(--border)]"
             role="group"
             aria-label={isEn ? 'Ontology analytical lenses' : '研究本体透镜'}
           >
             {resolvedLenses.length === 0 ? (
-              <span className="min-h-[28px] px-3 rounded-[4px] text-[12px] font-medium inline-flex items-center text-[#5A606D]">
+              <span className="min-h-[28px] px-3 rounded-[4px] text-[12px] font-medium inline-flex items-center text-[var(--ink-secondary)]">
                 {isEn ? 'Pending induction' : '待归纳透镜'}
               </span>
             ) : (
@@ -511,7 +527,7 @@ export function OntologyStage({
                   aria-pressed={false}
                   title={lens.tagline}
                   onClick={() => onApplyLens(lens.key)}
-                  className="min-h-[28px] px-3 rounded-[4px] text-[12.5px] inline-flex items-center transition-colors cursor-pointer bg-transparent text-[#5A606D] hover:text-[#111318] hover:bg-[#EFEFF2] font-medium"
+                  className="min-h-[28px] px-3 rounded-[4px] text-[12.5px] inline-flex items-center transition-colors cursor-pointer bg-transparent text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--subtle-hover)] font-medium"
                 >
                   {lens.shortLabel}
                 </button>
@@ -523,17 +539,17 @@ export function OntologyStage({
         <div className="flex-1 min-h-0 flex items-center justify-center">
           <div
             data-testid="ontology-cold-start-card"
-            className="rounded-[8px] bg-[#FFFFFF] border border-[#E8EAEE] shadow-none p-8 max-w-lg w-full text-center space-y-4"
+            className="rounded-[8px] bg-[var(--surface)] border border-[var(--border)] shadow-none p-8 max-w-lg w-full text-center space-y-4"
           >
             <div className="flex justify-center">
               <span
                 data-testid="cold-start-slice-count"
-                className="inline-flex items-center gap-2 px-3 py-1 rounded-[6px] bg-[#F4F5F7] border border-[#E8EAEE] text-[12px] font-medium text-[#111318] tabular-nums"
+                className="inline-flex items-center gap-2 px-3 py-1 rounded-[6px] bg-[var(--subtle)] border border-[var(--border)] text-[12px] font-medium text-[var(--ink)] tabular-nums"
               >
                 <span
                   aria-hidden="true"
                   className={`w-2 h-2 rounded-full shrink-0 ${
-                    focusedSliceCount > 0 ? 'bg-[#16A34A]' : 'bg-[#C27803]'
+                    focusedSliceCount > 0 ? 'bg-[var(--success)]' : 'bg-[var(--tension)]'
                   }`}
                 />
                 <span>
@@ -549,12 +565,12 @@ export function OntologyStage({
             </div>
 
             <div className="space-y-1.5">
-              <h2 className="text-[17px] font-semibold text-[#111318]">
+              <h2 className="text-[17px] font-semibold text-[var(--ink)]">
                 {isEn
                   ? 'Stage 02 · Cold-Start Lens Induction'
                   : '阶段 02 · 研究透镜冷启动归纳'}
               </h2>
-              <p className="text-[13.5px] text-[#5A606D] leading-relaxed">
+              <p className="text-[13.5px] text-[var(--ink-secondary)] leading-relaxed">
                 {isEn
                   ? 'Sidekick induces 3 complementary analytical lenses and a shared entity-relation pool from the excerpts focused in 01 Data Curation.'
                   : 'Sidekick 将基于你在 01 线索整理中聚焦的研究摘录，自动归纳 3 套互补的候选研究透镜与共享实体关系池。'}
@@ -569,8 +585,8 @@ export function OntologyStage({
                 onClick={() => onInduceLenses?.()}
                 className={`min-h-[38px] px-5 rounded-[6px] text-[13px] font-semibold inline-flex items-center justify-center gap-2 transition-colors border ${
                   focusedSliceCount === 0 || isInducing
-                    ? 'bg-[#F4F5F7] border-[#E8EAEE] text-[#8A919E] cursor-not-allowed'
-                    : 'bg-[#EEF3FE] border-[#D8E5FD] text-[#1A4BE0] hover:bg-[#D8E5FD]/70 cursor-pointer'
+                    ? 'bg-[var(--subtle)] border-[var(--border)] text-[var(--ink-faint)] cursor-not-allowed'
+                    : 'bg-[var(--accent-tint)] border-[var(--accent-border)] text-[var(--accent-text)] hover:bg-[var(--accent-border)]/70 cursor-pointer'
                 }`}
               >
                 {isInducing ? (
@@ -602,7 +618,7 @@ export function OntologyStage({
                   <div
                     role="note"
                     data-testid="curate-first-hint"
-                    className="rounded-[6px] border border-[#E8EAEE] border-l-2 border-l-[#C27803] bg-[#FAFAFB] px-4 py-2.5 text-[12.5px] text-[#111318] leading-relaxed text-left"
+                    className="rounded-[6px] border border-[var(--border)] border-l-2 border-l-[var(--tension)] bg-[var(--rail-bg)] px-4 py-2.5 text-[12.5px] text-[var(--ink)] leading-relaxed text-left"
                   >
                     {isEn
                       ? 'Curate first, structure second: head to 01 Data Curation to add sources or focus at least 1 excerpt before inducing lenses.'
@@ -613,7 +629,7 @@ export function OntologyStage({
                     type="button"
                     data-testid="goto-curate-btn"
                     onClick={() => onGotoCurate?.()}
-                    className="lg-btn min-h-[34px] px-4 rounded-[6px] text-[12.5px] font-semibold text-[#1A4BE0] inline-flex items-center gap-1.5 cursor-pointer"
+                    className="lg-btn min-h-[34px] px-4 rounded-[6px] text-[12.5px] font-semibold text-[var(--accent-text)] inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>
@@ -626,8 +642,8 @@ export function OntologyStage({
               )}
 
               {resolvedLenses.length > 0 && (
-                <div className="pt-2 border-t border-[#F0F2F5] w-full flex flex-wrap items-center justify-center gap-2">
-                  <span className="text-[12px] text-[#5A606D]">
+                <div className="pt-2 border-t border-[var(--border-subtle)] w-full flex flex-wrap items-center justify-center gap-2">
+                  <span className="text-[12px] text-[var(--ink-secondary)]">
                     {isEn ? 'Or apply an existing lens:' : '或直接应用已有透镜：'}
                   </span>
                   {resolvedLenses.map((lens) => (
@@ -635,7 +651,7 @@ export function OntologyStage({
                       key={lens.key}
                       type="button"
                       onClick={() => onApplyLens(lens.key)}
-                      className="lg-btn min-h-[30px] px-3 rounded-[6px] text-[#1A4BE0] text-[12px] font-semibold cursor-pointer"
+                      className="lg-btn min-h-[30px] px-3 rounded-[6px] text-[var(--accent-text)] text-[12px] font-semibold cursor-pointer"
                     >
                       {isEn ? `Load ${lens.shortLabel}` : `加载${lens.shortLabel}`}
                     </button>
@@ -658,17 +674,17 @@ export function OntologyStage({
       <aside
         aria-label={isEn ? 'Ontology lenses and entities' : '本体透镜与跨篇实体导航'}
         data-testid="ontology-left-rail"
-        className="w-full lg:w-[244px] xl:w-[264px] lg:h-full lg:min-h-0 rounded-none bg-[#FAFAFB] border-b lg:border-b-0 lg:border-r border-[#E8EAEE] shadow-none flex flex-col overflow-hidden shrink-0"
+        className="w-full lg:w-[244px] xl:w-[264px] lg:h-full lg:min-h-0 rounded-none bg-[var(--rail-bg)] border-b lg:border-b-0 lg:border-r border-[var(--border)] shadow-none flex flex-col overflow-hidden shrink-0"
       >
         <div
           data-testid="ontology-left-rail-header"
-          className="px-4 py-3.5 border-b border-[#E8EAEE] space-y-2.5 shrink-0 bg-[#FAFAFB]"
+          className="px-4 py-3.5 border-b border-[var(--border)] space-y-2.5 shrink-0 bg-[var(--rail-bg)]"
         >
           <div className="flex items-baseline justify-between gap-2">
-            <h1 className="text-[14px] font-semibold tracking-[-0.01em] text-[#111318]">
+            <h1 className="text-[14px] font-semibold tracking-[-0.01em] text-[var(--ink)]">
               {isEn ? 'Ontology' : '本体框架'}
             </h1>
-            <span className="text-[11.5px] text-[#5A606D] tabular-nums">
+            <span className="text-[11.5px] text-[var(--ink-secondary)] tabular-nums">
               {scopeBadgeText}
             </span>
           </div>
@@ -696,8 +712,8 @@ export function OntologyStage({
                   }}
                   className={`h-[28px] px-2.5 rounded-[6px] border text-[12px] inline-flex items-center transition-colors cursor-pointer ${
                     isSelected
-                      ? 'bg-[#EEF3FE] border-[#D8E5FD] text-[#1A4BE0] font-semibold'
-                      : 'bg-[#F4F5F7] border-[#E8EAEE] text-[#5A606D] hover:text-[#111318] hover:bg-[#EFEFF2] font-medium'
+                      ? 'bg-[var(--accent-tint)] border-[var(--accent-border)] text-[var(--accent-text)] font-semibold'
+                      : 'bg-[var(--subtle)] border-[var(--border)] text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--subtle-hover)] font-medium'
                   }`}
                 >
                   {lens.shortLabel}
@@ -706,13 +722,13 @@ export function OntologyStage({
             })}
 
             {showCustomBadge && (
-              <span className="h-[28px] px-2.5 rounded-[6px] bg-[#EEF3FE] border border-[#D8E5FD] text-[#1A4BE0] text-[12px] font-semibold inline-flex items-center">
+              <span className="h-[28px] px-2.5 rounded-[6px] bg-[var(--accent-tint)] border border-[var(--accent-border)] text-[var(--accent-text)] text-[12px] font-semibold inline-flex items-center">
                 {isEn ? 'Custom' : '自定义'}
               </span>
             )}
           </div>
 
-          <p className="text-[12px] text-[#5A606D] leading-snug line-clamp-2">
+          <p className="text-[12px] text-[var(--ink-secondary)] leading-snug line-clamp-2">
             {activeLensMeta
               ? activeLensMeta.tagline
               : isEn
@@ -731,7 +747,7 @@ export function OntologyStage({
             >
               <div className="relative flex-1 min-w-0">
                 <Search
-                  className="w-3.5 h-3.5 text-[#8A919E] absolute left-2 xl:left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                  className="w-3.5 h-3.5 text-[var(--ink-faint)] absolute left-2 xl:left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
                   aria-hidden="true"
                 />
                 <input
@@ -743,14 +759,14 @@ export function OntologyStage({
                   aria-label={isEn ? 'Search entities' : '搜索实体'}
                   className={`w-full h-[32px] pl-7 xl:pl-8 ${
                     entitySearch ? 'pr-6' : 'pr-1.5 xl:pr-2.5'
-                  } [&::-webkit-search-cancel-button]:hidden rounded-[6px] bg-[#F4F5F7] border border-[#E8EAEE] text-[12px] text-[#111318] placeholder:text-[#8A919E] focus:border-[#1A4BE0] focus:bg-[#FFFFFF] focus:outline-none transition-colors`}
+                  } [&::-webkit-search-cancel-button]:hidden rounded-[6px] bg-[var(--subtle)] border border-[var(--border)] text-[12px] text-[var(--ink)] placeholder:text-[var(--ink-faint)] focus:border-[var(--accent)] focus:bg-[var(--surface)] focus:outline-none transition-colors`}
                 />
                 {entitySearch && (
                   <button
                     type="button"
                     onClick={() => setEntitySearch('')}
                     aria-label={isEn ? 'Clear entity search' : '清空实体搜索'}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[#5A606D] hover:text-[#111318] cursor-pointer"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--ink-secondary)] hover:text-[var(--ink)] cursor-pointer"
                   >
                     <X className="w-3 h-3" aria-hidden="true" />
                   </button>
@@ -783,10 +799,10 @@ export function OntologyStage({
                   isEn ? 'self-start ' : ''
                 }${
                   allEntitiesCrossSource
-                    ? 'bg-[#F4F5F7] border-[#E8EAEE] text-[#8A919E] cursor-not-allowed'
+                    ? 'bg-[var(--subtle)] border-[var(--border)] text-[var(--ink-faint)] cursor-not-allowed'
                     : effectiveHideSingleSourceEdge
-                      ? 'bg-[#EEF3FE] border-[#D8E5FD] text-[#1A4BE0] font-semibold cursor-pointer'
-                      : 'bg-[#F4F5F7] border-[#E8EAEE] text-[#5A606D] hover:text-[#111318] hover:bg-[#EFEFF2] font-medium cursor-pointer'
+                      ? 'bg-[var(--accent-tint)] border-[var(--accent-border)] text-[var(--accent-text)] font-semibold cursor-pointer'
+                      : 'bg-[var(--subtle)] border-[var(--border)] text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--subtle-hover)] font-medium cursor-pointer'
                 }`}
               >
                 <EyeOff className="w-3 h-3" aria-hidden="true" />
@@ -797,7 +813,7 @@ export function OntologyStage({
             {allEntitiesCrossSource && (
               <p
                 data-testid="ontology-all-cross-source-hint"
-                className="text-[11px] text-[#8A919E] leading-snug"
+                className="text-[11px] text-[var(--ink-faint)] leading-snug"
               >
                 {isEn
                   ? 'All entities already span multiple sources'
@@ -813,7 +829,7 @@ export function OntologyStage({
           className="flex-1 min-h-0 overflow-y-auto fn-scroll p-2 space-y-0.5"
         >
           {displayedEntityRows.length === 0 ? (
-            <div className="p-5 text-center space-y-2 text-[12.5px] text-[#5A606D]">
+            <div className="p-5 text-center space-y-2 text-[12.5px] text-[var(--ink-secondary)]">
               <p>
                 {isEn
                   ? 'No entities match the current filter.'
@@ -823,7 +839,7 @@ export function OntologyStage({
                 <button
                   type="button"
                   onClick={() => setHideSingleSourceEdge(false)}
-                  className="text-[12px] font-medium text-[#1A4BE0] hover:underline cursor-pointer"
+                  className="text-[12px] font-medium text-[var(--accent-text)] hover:underline cursor-pointer"
                 >
                   {isEn
                     ? `Show ${hiddenSingleSourceCount} single-source entities`
@@ -839,9 +855,9 @@ export function OntologyStage({
                 drillView.nodeId === node.id;
               const nodeType = entityMap.get(node.entityTypeId);
               const dotClass = nodeType
-                ? (ENTITY_COLOR_STYLES[nodeType.color] ??
-                    ENTITY_COLOR_STYLES.teal).dot
-                : ENTITY_COLOR_STYLES.teal.dot;
+                ? (entityPalette[nodeType.color] ??
+                    entityPalette.teal).dot
+                : entityPalette.teal.dot;
               const isHub = crossSourceCount >= 2;
 
               return (
@@ -864,8 +880,8 @@ export function OntologyStage({
                   }
                   className={`w-full px-2.5 py-2 rounded-[6px] border flex items-center justify-between gap-2 text-left transition-colors cursor-pointer group ${
                     isSelected
-                      ? 'bg-[#EEF3FE] border-[#D8E5FD] text-[#1A4BE0]'
-                      : 'bg-transparent border-transparent hover:bg-[#F4F5F7] text-[#232730]'
+                      ? 'bg-[var(--accent-tint)] border-[var(--accent-border)] text-[var(--accent-text)]'
+                      : 'bg-transparent border-transparent hover:bg-[var(--subtle)] text-[var(--ink-body)]'
                   }`}
                 >
                   <div className="min-w-0 flex items-center gap-2 flex-1">
@@ -875,7 +891,7 @@ export function OntologyStage({
                     />
                     <span
                       className={`text-[13px] truncate ${
-                        isSelected ? 'font-semibold text-[#1A4BE0]' : 'font-normal text-[#111318]'
+                        isSelected ? 'font-semibold text-[var(--accent-text)]' : 'font-normal text-[var(--ink)]'
                       }`}
                     >
                       {node.name}
@@ -886,8 +902,8 @@ export function OntologyStage({
                     data-testid={`entity-coverage-badge-${node.id}`}
                     className={`text-[11px] tabular-nums shrink-0 px-1.5 py-0.5 rounded-[4px] ${
                       isHub
-                        ? 'bg-[#EEF3FE] text-[#1A4BE0] font-semibold'
-                        : 'text-[#8A919E]'
+                        ? 'bg-[var(--accent-tint)] text-[var(--accent-text)] font-semibold'
+                        : 'text-[var(--ink-faint)]'
                     }`}
                   >
                     {formatSourceSpanCount(crossSourceCount, isEn)}
@@ -901,7 +917,7 @@ export function OntologyStage({
         {/* Fixed Footer */}
         <div
           data-testid="ontology-left-rail-footer"
-          className="px-4 py-3 border-t border-[#E8EAEE] text-[12px] text-[#5A606D] flex items-center justify-between shrink-0 bg-[#FAFAFB]"
+          className="px-4 py-3 border-t border-[var(--border)] text-[12px] text-[var(--ink-secondary)] flex items-center justify-between shrink-0 bg-[var(--rail-bg)]"
         >
           <span className="tabular-nums">
             {isEn
@@ -920,7 +936,7 @@ export function OntologyStage({
           isEn ? 'Ontology drill-down explorer' : '本体框架下钻探索卡片'
         }
         data-testid="ontology-drill-card"
-        className="flex-1 lg:h-full lg:min-h-0 fn-paper-card rounded-none bg-[#FFFFFF] border-0 shadow-none flex flex-col overflow-hidden"
+        className="flex-1 lg:h-full lg:min-h-0 fn-paper-card rounded-none bg-[var(--bg)] border-0 shadow-none flex flex-col overflow-hidden"
       >
         {/* Fixed Top Bar */}
         <BreadcrumbDrillBar
@@ -934,9 +950,9 @@ export function OntologyStage({
                   type="button"
                   data-testid="ontology-back-btn"
                   onClick={() => setDrillView({ kind: 'root' })}
-                  className="h-[34px] px-3 rounded-[6px] bg-[#F4F5F7] hover:bg-[#EFEFF2] border border-[#E8EAEE] text-[12.5px] font-medium text-[#111318] inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                  className="h-[34px] px-3 rounded-[6px] bg-[var(--subtle)] hover:bg-[var(--subtle-hover)] border border-[var(--border)] text-[12.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap shrink-0"
                 >
-                  <ChevronLeft className="w-3.5 h-3.5 text-[#5A606D]" aria-hidden="true" />
+                  <ChevronLeft className="w-3.5 h-3.5 text-[var(--ink-secondary)]" aria-hidden="true" />
                   <span>{isEn ? 'Overview' : '返回总览'}</span>
                 </button>
               )}
@@ -944,7 +960,7 @@ export function OntologyStage({
                 type="button"
                 data-testid="ontology-goto-graph-btn"
                 onClick={() => onGotoGraph?.(activeDrillNode?.node.id)}
-                className="h-[34px] px-3 rounded-[6px] bg-[#EEF3FE] hover:bg-[#D8E5FD]/70 border border-[#D8E5FD] text-[12.5px] font-semibold text-[#1A4BE0] inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                className="h-[34px] px-3 rounded-[6px] bg-[var(--accent-tint)] hover:bg-[var(--accent-border)]/70 border border-[var(--accent-border)] text-[12.5px] font-semibold text-[var(--accent-text)] inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap shrink-0"
               >
                 <span>
                   {isEn
@@ -964,17 +980,17 @@ export function OntologyStage({
               <>
                 {/* Group 1: Entities */}
                 <div className="space-y-2">
-                  <div className="px-4 pb-1.5 flex items-center justify-between text-[12px] font-semibold tracking-[0.02em] text-[#5A606D] border-b border-[#F0F2F5]">
+                  <div className="px-4 pb-1.5 flex items-center justify-between text-[12px] font-semibold tracking-[0.02em] text-[var(--ink-secondary)] border-b border-[var(--border-subtle)]">
                     <span>{isEn ? 'Entities' : '实体类型'}</span>
-                    <span className="text-[#8A919E] tabular-nums">
+                    <span className="text-[var(--ink-faint)] tabular-nums">
                       {entityTypes.length}
                     </span>
                   </div>
                   <div>
                     {entityTypes.map((et) => {
                       const style =
-                        ENTITY_COLOR_STYLES[et.color] ??
-                        ENTITY_COLOR_STYLES.teal;
+                        entityPalette[et.color] ??
+                        entityPalette.teal;
                       const matched = nodesByType.get(et.id) ?? [];
                       return (
                         <button
@@ -987,23 +1003,23 @@ export function OntologyStage({
                               entityTypeId: et.id,
                             })
                           }
-                          className="w-full min-h-[48px] px-4 py-2.5 fn-drill-row border-b border-[#F0F2F5] rounded-none flex items-center justify-between gap-3.5 text-left cursor-pointer group"
+                          className="w-full min-h-[48px] px-4 py-2.5 fn-drill-row border-b border-[var(--border-subtle)] rounded-none flex items-center justify-between gap-3.5 text-left cursor-pointer group"
                         >
                           <div className="min-w-0 flex items-center gap-3 flex-1">
                             <span
                               className={`w-2.5 h-2.5 rounded-full shrink-0 ${style.dot}`}
                               aria-hidden="true"
                             />
-                            <span className="text-[14px] font-normal text-[#111318] leading-[1.45] truncate">
+                            <span className="text-[14px] font-normal text-[var(--ink)] leading-[1.45] truncate">
                               {et.name}
                             </span>
                           </div>
                           <div className="flex items-center gap-2.5 shrink-0">
-                            <span className="text-[12px] text-[#8A919E] tabular-nums">
+                            <span className="text-[12px] text-[var(--ink-faint)] tabular-nums">
                               {matched.length}
                             </span>
                             <ChevronRight
-                              className="w-4 h-4 text-[#8A919E] shrink-0"
+                              className="w-4 h-4 text-[var(--ink-faint)] shrink-0"
                               aria-hidden="true"
                             />
                           </div>
@@ -1015,9 +1031,9 @@ export function OntologyStage({
 
                 {/* Group 2: Relations */}
                 <div className="space-y-2">
-                  <div className="px-4 pb-1.5 flex items-center justify-between text-[12px] font-semibold tracking-[0.02em] text-[#5A606D] border-b border-[#F0F2F5]">
+                  <div className="px-4 pb-1.5 flex items-center justify-between text-[12px] font-semibold tracking-[0.02em] text-[var(--ink-secondary)] border-b border-[var(--border-subtle)]">
                     <span>{isEn ? 'Relations' : '关系类型'}</span>
-                    <span className="text-[#8A919E] tabular-nums">
+                    <span className="text-[var(--ink-faint)] tabular-nums">
                       {relationTypes.length}
                     </span>
                   </div>
@@ -1042,28 +1058,28 @@ export function OntologyStage({
                               relationTypeId: rt.id,
                             });
                           }}
-                          className={`w-full min-h-[48px] px-4 py-2.5 border-b border-[#F0F2F5] rounded-none flex items-center justify-between gap-3.5 text-left group ${
+                          className={`w-full min-h-[48px] px-4 py-2.5 border-b border-[var(--border-subtle)] rounded-none flex items-center justify-between gap-3.5 text-left group ${
                             isEmptyRelation
-                              ? 'bg-[#FAFAFB] text-[#8A919E] opacity-55 cursor-not-allowed'
+                              ? 'bg-[var(--disabled-bg)] text-[var(--disabled-ink)] cursor-not-allowed'
                               : 'fn-drill-row cursor-pointer'
                           }`}
                         >
                           <div className="min-w-0 flex items-center gap-3 flex-1">
                             <ArrowRight
                               className={`w-3.5 h-3.5 shrink-0 ${
-                                isEmptyRelation ? 'text-[#8A919E]' : 'text-[#1A4BE0]'
+                                isEmptyRelation ? 'text-[var(--disabled-ink)]' : 'text-[var(--accent-text)]'
                               }`}
                               aria-hidden="true"
                             />
                             <span
                               className={`text-[14px] font-normal leading-[1.45] truncate ${
-                                isEmptyRelation ? 'text-[#8A919E]' : 'text-[#111318]'
+                                isEmptyRelation ? 'text-[var(--disabled-ink)]' : 'text-[var(--ink)]'
                               }`}
                             >
                               {fromEt?.name ?? (isEn ? 'Entity' : '实体')} →{' '}
                               <span
                                 className={`font-medium ${
-                                  isEmptyRelation ? 'text-[#8A919E]' : 'text-[#1A4BE0]'
+                                  isEmptyRelation ? 'text-[var(--disabled-ink)]' : 'text-[var(--accent-text)]'
                                 }`}
                               >
                                 {rt.label}
@@ -1072,12 +1088,12 @@ export function OntologyStage({
                             </span>
                           </div>
                           <div className="flex items-center gap-2.5 shrink-0">
-                            <span className="text-[12px] text-[#8A919E] tabular-nums">
+                            <span className="text-[12px] text-[var(--ink-faint)] tabular-nums">
                               {matchedEdges.length}
                             </span>
                             {!isEmptyRelation && (
                               <ChevronRight
-                                className="w-4 h-4 text-[#8A919E] shrink-0"
+                                className="w-4 h-4 text-[var(--ink-faint)] shrink-0"
                                 aria-hidden="true"
                               />
                             )}
@@ -1094,17 +1110,17 @@ export function OntologyStage({
             {drillView.kind === 'entity_type' && activeDrillEntityType && (
               <div className="max-w-[780px] mx-auto px-2 md:px-4 py-2 space-y-5">
                 <div className="space-y-1.5">
-                  <div className="flex items-center gap-2 text-[12.5px] text-[#5A606D]">
+                  <div className="flex items-center gap-2 text-[12.5px] text-[var(--ink-secondary)]">
                     <span
                       className={`w-2 h-2 rounded-full shrink-0 ${
                         (
-                          ENTITY_COLOR_STYLES[activeDrillEntityType.color] ??
-                          ENTITY_COLOR_STYLES.teal
+                          entityPalette[activeDrillEntityType.color] ??
+                          entityPalette.teal
                         ).dot
                       }`}
                       aria-hidden="true"
                     />
-                    <span className="font-medium text-[#5A606D]">
+                    <span className="font-medium text-[var(--ink-secondary)]">
                       {isEn ? 'Entity Type' : '实体类型'}
                     </span>
                     <span aria-hidden="true">·</span>
@@ -1114,17 +1130,17 @@ export function OntologyStage({
                         : `${(nodesByType.get(activeDrillEntityType.id) ?? []).length} 个实体`}
                     </span>
                   </div>
-                  <h2 className="text-[21px] font-semibold tracking-[-0.02em] text-[#111318] leading-[1.35]">
+                  <h2 className="text-[21px] font-semibold tracking-[-0.02em] text-[var(--ink)] leading-[1.35]">
                     {activeDrillEntityType.name}
                   </h2>
-                  <p className="text-[14.5px] text-[#5A606D] leading-[1.68]">
+                  <p className="text-[14.5px] text-[var(--ink-secondary)] leading-[1.68]">
                     {activeDrillEntityType.description}
                   </p>
                 </div>
 
-                <div className="border-t border-[#F0F2F5]">
+                <div className="border-t border-[var(--border-subtle)]">
                   {(nodesByType.get(activeDrillEntityType.id) ?? []).length === 0 ? (
-                    <p className="py-6 text-[14px] text-[#5A606D]">
+                    <p className="py-6 text-[14px] text-[var(--ink-secondary)]">
                       {isEn
                         ? 'No entities of this type found in the active excerpt scope.'
                         : '当前摘录筛选范围内未发现此实体类型的实例。'}
@@ -1140,7 +1156,7 @@ export function OntologyStage({
                       return (
                         <div
                           key={node.id}
-                          className="py-4 border-b border-[#F0F2F5] space-y-2.5"
+                          className="py-4 border-b border-[var(--border-subtle)] space-y-2.5"
                         >
                           <div className="flex flex-wrap items-baseline justify-between gap-2">
                             <button
@@ -1152,17 +1168,17 @@ export function OntologyStage({
                                   nodeId: node.id,
                                 })
                               }
-                              className="text-[15.5px] font-semibold text-[#111318] hover:text-[#1A4BE0] text-left cursor-pointer transition-colors"
+                              className="text-[15.5px] font-semibold text-[var(--ink)] hover:text-[var(--accent-text)] text-left cursor-pointer transition-colors"
                             >
                               {node.name}
                             </button>
-                            <span className="text-[12px] text-[#5A606D] tabular-nums shrink-0">
+                            <span className="text-[12px] text-[var(--ink-secondary)] tabular-nums shrink-0">
                               {formatSourceSpanCount(count, isEn)}
                             </span>
                           </div>
 
                           {rowMeta && rowMeta.aliases.length > 0 && (
-                            <p className="text-[13px] text-[#5A606D]">
+                            <p className="text-[13px] text-[var(--ink-secondary)]">
                               {isEn
                                 ? `Aliases: ${rowMeta.aliases.join(', ')}`
                                 : `别名：${rowMeta.aliases.join('、')}`}
@@ -1170,7 +1186,7 @@ export function OntologyStage({
                           )}
 
                           {rowMeta?.description && (
-                            <p className="text-[14px] text-[#232730] leading-[1.68]">
+                            <p className="text-[14px] text-[var(--ink-body)] leading-[1.68]">
                               {rowMeta.description}
                             </p>
                           )}
@@ -1194,11 +1210,11 @@ export function OntologyStage({
                                   >
                                     <div className="flex items-center gap-2 min-w-0 flex-1">
                                       {renderSliceJumpButton(sl.id)}
-                                      <span className="text-[#111318] font-normal truncate">
+                                      <span className="text-[var(--ink)] font-normal truncate">
                                         {sl.headline}
                                       </span>
                                     </div>
-                                    <span className="text-[11.5px] text-[#8A919E] tabular-nums shrink-0">
+                                    <span className="text-[11.5px] text-[var(--ink-faint)] tabular-nums shrink-0">
                                       {srcLabel} · {pageLabel}
                                     </span>
                                   </div>
@@ -1218,8 +1234,8 @@ export function OntologyStage({
             {drillView.kind === 'relation_type' && activeDrillRelationType && (
               <div className="max-w-[780px] mx-auto px-2 md:px-4 py-2 space-y-5">
                 <div className="space-y-1.5">
-                  <div className="flex items-center gap-2 text-[12.5px] text-[#5A606D]">
-                    <span className="font-medium text-[#5A606D]">
+                  <div className="flex items-center gap-2 text-[12.5px] text-[var(--ink-secondary)]">
+                    <span className="font-medium text-[var(--ink-secondary)]">
                       {isEn ? 'Relation Type' : '关系类型'}
                     </span>
                     <span aria-hidden="true">·</span>
@@ -1229,16 +1245,16 @@ export function OntologyStage({
                         : `${activeRelTriples.length} 条关系`}
                     </span>
                   </div>
-                  <h2 className="text-[21px] font-semibold tracking-[-0.02em] text-[#111318] leading-[1.35]">
+                  <h2 className="text-[21px] font-semibold tracking-[-0.02em] text-[var(--ink)] leading-[1.35]">
                     {activeDrillRelationType.label}
                   </h2>
-                  <p className="text-[14.5px] text-[#5A606D] leading-[1.68]">
+                  <p className="text-[14.5px] text-[var(--ink-secondary)] leading-[1.68]">
                     {activeDrillRelationType.description}
                   </p>
                 </div>
 
                 {activeRelTriples.length === 0 ? (
-                  <p className="py-6 border-t border-[#F0F2F5] text-[14px] text-[#5A606D]">
+                  <p className="py-6 border-t border-[var(--border-subtle)] text-[14px] text-[var(--ink-secondary)]">
                     {isEn
                       ? 'No instances of this relation type found in the active excerpt scope.'
                       : '当前摘录筛选范围内未发现此关系类型的实例。'}
@@ -1246,29 +1262,29 @@ export function OntologyStage({
                 ) : (
                   <div
                     data-testid={`relation-triples-list-${activeDrillRelationType.id}`}
-                    className="border-t border-[#F0F2F5]"
+                    className="border-t border-[var(--border-subtle)]"
                   >
                     {activeRelTriples.map(({ edge, supportingSlices }) => (
                       <div
                         key={edge.id}
                         data-testid={`ontology-triple-row-${edge.id}`}
-                        className="py-4 border-b border-[#F0F2F5] space-y-2.5"
+                        className="py-4 border-b border-[var(--border-subtle)] space-y-2.5"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <p className="text-[15.5px] font-normal text-[#111318] leading-[1.4]">
+                          <p className="text-[15.5px] font-normal text-[var(--ink)] leading-[1.4]">
                             {edge.fromName} →{' '}
-                            <span className="font-semibold text-[#1A4BE0]">
+                            <span className="font-semibold text-[var(--accent-text)]">
                               {edge.relationLabel}
                             </span>{' '}
                             → {edge.toName}
                           </p>
                           <div className="flex items-center gap-2 shrink-0">
                             {edge.edgeNature === 'tension' && (
-                              <span className="px-2 py-0.5 rounded-[4px] border border-[#E8EAEE] border-l-2 border-l-[#C27803] bg-transparent text-[#C27803] text-[11.5px] font-semibold">
+                              <span className="px-2 py-0.5 rounded-[4px] border border-[var(--border)] border-l-2 border-l-[var(--tension)] bg-transparent text-[var(--tension-text)] text-[11.5px] font-semibold">
                                 {isEn ? 'Tension' : '张力冲突'}
                               </span>
                             )}
-                            <span className="text-[12px] text-[#5A606D] tabular-nums">
+                            <span className="text-[12px] text-[var(--ink-secondary)] tabular-nums">
                               {isEn
                                 ? `${formatSourceSpanCount(edge.sourceIds.length, true)} · ${edge.sliceIds.length} ${edge.sliceIds.length === 1 ? 'excerpt' : 'excerpts'}`
                                 : `${edge.sourceIds.length} 篇 · ${edge.sliceIds.length} 条摘录`}
@@ -1277,7 +1293,7 @@ export function OntologyStage({
                         </div>
 
                         {edge.evidenceNote && (
-                          <p className="text-[14.5px] text-[#232730] leading-[1.68]">
+                          <p className="text-[14.5px] text-[var(--ink-body)] leading-[1.68]">
                             {edge.evidenceNote}
                           </p>
                         )}
@@ -1301,11 +1317,11 @@ export function OntologyStage({
                                 >
                                   <div className="flex items-center gap-2 min-w-0 flex-1">
                                     {renderSliceJumpButton(sl.id)}
-                                    <span className="text-[#111318] font-normal truncate">
+                                    <span className="text-[var(--ink)] font-normal truncate">
                                       {sl.headline}
                                     </span>
                                   </div>
-                                  <span className="text-[11.5px] text-[#8A919E] tabular-nums shrink-0">
+                                  <span className="text-[11.5px] text-[var(--ink-faint)] tabular-nums shrink-0">
                                     {srcLabel} · {pageLabel}
                                   </span>
                                 </div>
@@ -1328,14 +1344,14 @@ export function OntologyStage({
             {drillView.kind === 'entity_instance' && activeDrillNode && (
               <div className="max-w-[780px] mx-auto px-2 md:px-4 py-2 space-y-6">
                 <div className="space-y-2">
-                  <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-[#5A606D]">
+                  <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-[var(--ink-secondary)]">
                     {activeDrillEntityType && (
-                      <span className="inline-flex items-center gap-1.5 font-medium text-[#5A606D]">
+                      <span className="inline-flex items-center gap-1.5 font-medium text-[var(--ink-secondary)]">
                         <span
                           className={`w-2 h-2 rounded-full shrink-0 ${
                             (
-                              ENTITY_COLOR_STYLES[activeDrillEntityType.color] ??
-                              ENTITY_COLOR_STYLES.teal
+                              entityPalette[activeDrillEntityType.color] ??
+                              entityPalette.teal
                             ).dot
                           }`}
                           aria-hidden="true"
@@ -1355,12 +1371,12 @@ export function OntologyStage({
                     </span>
                   </div>
 
-                  <h2 className="text-[21px] font-semibold tracking-[-0.02em] text-[#111318] leading-[1.35]">
+                  <h2 className="text-[21px] font-semibold tracking-[-0.02em] text-[var(--ink)] leading-[1.35]">
                     {activeDrillNode.node.name}
                   </h2>
 
                   {activeDrillNode.aliases.length > 0 && (
-                    <p className="text-[13.5px] text-[#5A606D]">
+                    <p className="text-[13.5px] text-[var(--ink-secondary)]">
                       {isEn
                         ? `Aliases: ${activeDrillNode.aliases.join(', ')}`
                         : `别名：${activeDrillNode.aliases.join('、')}`}
@@ -1368,7 +1384,7 @@ export function OntologyStage({
                   )}
 
                   {activeDrillNode.description && (
-                    <p className="text-[15px] text-[#232730] leading-[1.7]">
+                    <p className="text-[15px] text-[var(--ink-body)] leading-[1.7]">
                       {activeDrillNode.description}
                     </p>
                   )}
@@ -1376,20 +1392,20 @@ export function OntologyStage({
 
                 {activeNodeTriples.length > 0 && (
                   <div className="space-y-2">
-                    <h3 className="text-[12px] font-semibold tracking-[0.02em] text-[#5A606D]">
+                    <h3 className="text-[12px] font-semibold tracking-[0.02em] text-[var(--ink-secondary)]">
                       {isEn ? 'Connected Relations' : '关联关系'}
                     </h3>
-                    <div className="border-t border-[#F0F2F5]">
+                    <div className="border-t border-[var(--border-subtle)]">
                       {activeNodeTriples.map(({ edge, supportingSlices }) => (
                         <div
                           key={`node-rel-${edge.id}`}
                           data-testid={`ontology-triple-row-${edge.id}`}
-                          className="py-3.5 border-b border-[#F0F2F5] space-y-2"
+                          className="py-3.5 border-b border-[var(--border-subtle)] space-y-2"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <p className="text-[15px] font-normal text-[#111318]">
+                            <p className="text-[15px] font-normal text-[var(--ink)]">
                               {edge.fromName} →{' '}
-                              <span className="font-semibold text-[#1A4BE0]">
+                              <span className="font-semibold text-[var(--accent-text)]">
                                 {edge.relationLabel}
                               </span>{' '}
                               → {edge.toName}
@@ -1402,7 +1418,7 @@ export function OntologyStage({
                             </div>
                           </div>
                           {edge.evidenceNote && (
-                            <p className="text-[13.5px] text-[#5A606D] leading-[1.6]">
+                            <p className="text-[13.5px] text-[var(--ink-secondary)] leading-[1.6]">
                               {edge.evidenceNote}
                             </p>
                           )}
@@ -1413,10 +1429,10 @@ export function OntologyStage({
                 )}
 
                 <div className="space-y-2">
-                  <h3 className="text-[12px] font-semibold tracking-[0.02em] text-[#5A606D]">
+                  <h3 className="text-[12px] font-semibold tracking-[0.02em] text-[var(--ink-secondary)]">
                     {isEn ? 'Supporting Research Excerpts' : '支撑原始研究摘录'}
                   </h3>
-                  <div className="border-t border-[#F0F2F5]">
+                  <div className="border-t border-[var(--border-subtle)]">
                     {activeDrillNode.node.sliceIds
                       .map((sid) => sliceMap.get(sid))
                       .filter((sl): sl is DataSlice => Boolean(sl))
@@ -1435,42 +1451,42 @@ export function OntologyStage({
                         return (
                           <div
                             key={sl.id}
-                            className="py-4 border-b border-[#F0F2F5] space-y-2"
+                            className="py-4 border-b border-[var(--border-subtle)] space-y-2"
                           >
                             <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-[#5A606D]">
+                              <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-[var(--ink-secondary)]">
                                 <span
                                   className="w-2 h-2 rounded-full shrink-0"
                                   style={{
-                                    backgroundColor: MODALITY_DOT_COLOR[mod],
+                                    backgroundColor: modalityDotColor[mod],
                                   }}
                                   aria-hidden="true"
                                 />
-                                <span className="font-medium text-[#111318]">
+                                <span className="font-medium text-[var(--ink)]">
                                   {sourceName}
                                 </span>
                                 <span aria-hidden="true">·</span>
                                 <span>{getModalityLabel(mod, locale)}</span>
                                 <span aria-hidden="true">·</span>
-                                <span className="text-[#8A919E] tabular-nums">
+                                <span className="text-[var(--ink-faint)] tabular-nums">
                                   {pageLabel}
                                 </span>
                               </div>
                               {renderSliceJumpButton(sl.id)}
                             </div>
 
-                            <h4 className="text-[15.5px] font-semibold text-[#111318] leading-[1.4]">
+                            <h4 className="text-[15.5px] font-semibold text-[var(--ink)] leading-[1.4]">
                               {sl.headline}
                             </h4>
 
                             {sl.rawQuote && (
-                              <p className="text-[14.5px] text-[#232730] leading-[1.7]">
+                              <p className="text-[14.5px] text-[var(--ink-body)] leading-[1.7]">
                                 “{sl.rawQuote}”
                               </p>
                             )}
 
                             {sl.boundary && (
-                              <p className="text-[13.5px] text-[#5A606D] leading-[1.65]">
+                              <p className="text-[13.5px] text-[var(--ink-secondary)] leading-[1.65]">
                                 {sl.boundary}
                               </p>
                             )}
@@ -1487,7 +1503,7 @@ export function OntologyStage({
         {/* Fixed Bottom Footnote Bar */}
         <div
           data-testid="ontology-card-footer"
-          className="px-5 py-3 border-t border-[#F0F2F5] bg-[#FFFFFF] flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#5A606D] shrink-0"
+          className="px-5 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg)] flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--ink-secondary)] shrink-0"
         >
           <span className="tabular-nums">
             {drillView.kind === 'root'

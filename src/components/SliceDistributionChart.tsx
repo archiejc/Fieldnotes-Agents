@@ -28,22 +28,22 @@ export const MODALITY_BAR_STYLE: Record<
   document: {
     label: '文档',
     shortLabel: '文档',
-    fillClass: 'bg-[#2457A6]',
+    fillClass: 'bg-[#2457A6] dark:bg-[#60A5FA]',
   },
   audio: {
     label: '音频',
     shortLabel: '音频',
-    fillClass: 'bg-[#9C6318]',
+    fillClass: 'bg-[#9C6318] dark:bg-[#F59E0B]',
   },
   image: {
     label: '照片',
     shortLabel: '照片',
-    fillClass: 'bg-[#1F6A64]',
+    fillClass: 'bg-[#1F6A64] dark:bg-[#2DD4BF]',
   },
   video: {
     label: '视频',
     shortLabel: '视频',
-    fillClass: 'bg-[#B0482B]',
+    fillClass: 'bg-[#B0482B] dark:bg-[#F08F42]',
   },
 };
 
@@ -60,18 +60,18 @@ const CASE04_THEME_TAKEAWAY_EN: Record<Exclude<SliceFocusThemeId, 'all'>, string
 };
 
 const CASE04_THEME_DOT_CLASS: Record<Exclude<SliceFocusThemeId, 'all'>, string> = {
-  contradiction: 'bg-[#9C6318]',
-  mobility: 'bg-[#2C5877]',
-  hardware: 'bg-[#1F6A64]',
+  contradiction: 'bg-[#9C6318] dark:bg-[#F59E0B]',
+  mobility: 'bg-[#2C5877] dark:bg-[#60A5FA]',
+  hardware: 'bg-[#1F6A64] dark:bg-[#2DD4BF]',
 };
 
 const DYNAMIC_THEME_DOT_PALETTE: ReadonlyArray<string> = [
-  'bg-[#2C5877]',
-  'bg-[#1F6A64]',
-  'bg-[#9C6318]',
-  'bg-[#B0482B]',
-  'bg-[#4B6935]',
-  'bg-[#A63446]',
+  'bg-[#2C5877] dark:bg-[#60A5FA]',
+  'bg-[#1F6A64] dark:bg-[#2DD4BF]',
+  'bg-[#9C6318] dark:bg-[#F59E0B]',
+  'bg-[#B0482B] dark:bg-[#F08F42]',
+  'bg-[#4B6935] dark:bg-[#84CC16]',
+  'bg-[#64748B] dark:bg-[#CBD5E1]',
 ];
 
 export function getThemeAccentDotClass(slug: string): string {
@@ -175,7 +175,7 @@ export function SliceDistributionChart({
             <button
               type="button"
               onClick={() => onSelectThemeCluster('all')}
-              className="text-[11.5px] font-medium text-[var(--accent)] hover:underline cursor-pointer"
+              className="text-[11.5px] font-medium text-[var(--accent-text)] hover:underline cursor-pointer"
             >
               {isEn ? 'Clear' : '清除'}
             </button>
@@ -242,7 +242,7 @@ export function SliceDistributionChart({
                     }}
                     className={`w-full flex flex-col justify-start px-3 py-2.5 rounded-[6px] text-left transition-all duration-150 cursor-pointer space-y-1.5 ${
                       selected ? 'lg-pill-active' : 'hover:bg-[var(--subtle)]'
-                    } ${dimmed ? 'opacity-40 hover:opacity-95' : ''}`}
+                    } ${dimmed ? 'opacity-85 hover:opacity-100' : ''}`}
                   >
                     <div className="flex items-baseline justify-between gap-2">
                       <span className="min-w-0 inline-flex items-center gap-2">
@@ -253,7 +253,7 @@ export function SliceDistributionChart({
                         <span
                           className={`text-[13.5px] truncate ${
                             selected
-                              ? 'font-semibold text-[var(--accent)]'
+                              ? 'font-semibold text-[var(--accent-text)]'
                               : 'font-medium text-[var(--ink)]'
                           }`}
                         >
@@ -263,7 +263,7 @@ export function SliceDistributionChart({
                       <span
                         className={`text-[11.5px] tabular-nums shrink-0 ${
                           selected
-                            ? 'font-semibold text-[var(--accent)]'
+                            ? 'font-semibold text-[var(--accent-text)]'
                             : 'text-[var(--ink-muted)]'
                         }`}
                       >
@@ -300,7 +300,7 @@ export function SliceDistributionChart({
             <button
               type="button"
               onClick={() => onSelectSignalCluster(null)}
-              className="text-[11.5px] font-medium text-[var(--accent)] hover:underline cursor-pointer"
+              className="text-[11.5px] font-medium text-[var(--accent-text)] hover:underline cursor-pointer"
             >
               {isEn ? 'Clear' : '清除'}
             </button>
@@ -335,12 +335,12 @@ export function SliceDistributionChart({
                       selected
                         ? 'lg-pill-active'
                         : 'hover:bg-[var(--subtle)]'
-                    } ${dimmed ? 'opacity-40 hover:opacity-95' : ''}`}
+                    } ${dimmed ? 'opacity-85 hover:opacity-100' : ''}`}
                   >
                     <span
                       className={`text-[13px] truncate ${
                         selected
-                          ? 'font-semibold text-[var(--accent)]'
+                          ? 'font-semibold text-[var(--accent-text)]'
                           : 'font-medium text-[var(--ink)]'
                       }`}
                     >
@@ -350,7 +350,7 @@ export function SliceDistributionChart({
                     <span
                       className={`text-right text-[11.5px] tabular-nums ${
                         selected
-                          ? 'font-semibold text-[var(--accent)]'
+                          ? 'font-semibold text-[var(--accent-text)]'
                           : 'text-[var(--ink-muted)]'
                       }`}
                     >

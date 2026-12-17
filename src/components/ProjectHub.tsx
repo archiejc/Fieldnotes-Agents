@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, X } from 'lucide-react';
+import { Plus, Search, X } from 'lucide-react';
 import type {
   ModelOnboardingStatus,
   ProjectSummary,
@@ -17,6 +17,7 @@ import {
   formatEditorialProjectTitle,
   useLocale,
 } from '../domain/i18n';
+import { TopBarControls } from './TopBarControls';
 
 export { formatEditorialProjectDescription, formatEditorialProjectTitle };
 
@@ -146,8 +147,9 @@ export function filterHubProjects(
 export function ProjectHub({
   projects,
   activeProjectId,
+  modelConfigured = false,
+  modelStatus = null,
   busy = false,
-  offline = false,
   defaultCreateModalOpen = false,
   onOpenProject,
   onCreateProject,
@@ -216,10 +218,6 @@ export function ProjectHub({
     setCreateModalOpen(false);
   };
 
-  const settingsTitle = offline
-    ? (isEn ? 'Settings · Offline' : '系统设置 · 离线')
-    : (isEn ? 'Settings · Local service ready' : '系统设置 · 本地服务已就绪');
-
   const metaCountLabel = isEmpty
     ? isEn
       ? 'No projects yet'
@@ -264,29 +262,7 @@ export function ProjectHub({
           <div className="fn-hub-topbar-right">
             {!isEmpty && (
               <label className="fn-hub-search">
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 16 16"
-                  aria-hidden="true"
-                  className="shrink-0"
-                >
-                  <circle
-                    cx="7.2"
-                    cy="7.2"
-                    r="4.3"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.4"
-                  />
-                  <path
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.4"
-                    strokeLinecap="round"
-                    d="M10.5 10.5L13.5 13.5"
-                  />
-                </svg>
+                <Search className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <input
                   type="search"
                   value={searchQuery}
@@ -298,51 +274,16 @@ export function ProjectHub({
               </label>
             )}
 
-            <button
-              type="button"
-              data-testid="hub-language-toggle-btn"
-              className="fn-hub-ctrl-btn"
-              aria-label={
-                isEn ? 'Switch language to Chinese' : '切换界面语言为英文'
-              }
-              title={isEn ? 'Switch to 中文' : '切换为 English'}
-              onClick={toggleLocale}
-            >
-              中 / EN
-            </button>
-
-            <button
-              type="button"
-              data-testid="hub-settings-btn"
-              className="fn-hub-ctrl-btn"
-              aria-label={isEn ? 'Settings' : '系统设置'}
-              title={settingsTitle}
-              onClick={onOpenModelSetup}
-            >
-              <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-                <circle
-                  cx="8"
-                  cy="8"
-                  r="2.2"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.4"
-                />
-                <path
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.4"
-                  strokeLinecap="round"
-                  d="M8 1.8v1.5M8 12.7v1.5M1.8 8h1.5M12.7 8h1.5M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"
-                />
-              </svg>
-              <span
-                data-testid="hub-settings-status-dot"
-                className="fn-hub-dot-ready"
-                style={offline ? { backgroundColor: '#9AA1AE' } : undefined}
-                aria-hidden="true"
-              />
-            </button>
+            <TopBarControls
+              locale={locale}
+              onToggleLocale={toggleLocale}
+              modelConfigured={Boolean(modelConfigured)}
+              modelStatus={modelStatus}
+              onOpenModelSetup={onOpenModelSetup}
+              langTestId="hub-language-toggle-btn"
+              settingsTestId="hub-settings-btn"
+              settingsDotTestId="hub-settings-status-dot"
+            />
           </div>
         </div>
       </header>
@@ -421,7 +362,7 @@ export function ProjectHub({
                 data-testid="welcome-create-first-project-card"
                 disabled={busy}
                 onClick={openCreateModal}
-                className="fn-hub-cobalt-card fn-hub-cobalt-card--welcome disabled:opacity-60"
+                className="fn-hub-cobalt-card fn-hub-cobalt-card--welcome disabled:cursor-wait"
               >
                 <div className="fn-hub-cobalt-top">
                   <svg
@@ -457,7 +398,7 @@ export function ProjectHub({
                 data-testid="welcome-sample-card"
                 disabled={busy}
                 onClick={() => void onLoadSampleCase04()}
-                className="fn-hub-float-card fn-hub-float-card--welcome disabled:opacity-60"
+                className="fn-hub-float-card fn-hub-float-card--welcome disabled:cursor-wait"
               >
                 <div>
                   <div className="fn-hub-card-top">
@@ -531,7 +472,7 @@ export function ProjectHub({
                       type="button"
                       data-testid="hub-search-reset-btn"
                       onClick={() => setSearchQuery('')}
-                      className="fn-hub-ctrl-btn text-[#1A4BE0] font-semibold"
+                      className="fn-hub-ctrl-btn text-[var(--accent-text)] font-semibold"
                     >
                       {isEn ? 'Clear search' : '清空搜索'}
                     </button>
@@ -744,7 +685,7 @@ export function ProjectHub({
                 data-testid="hub-create-project-card"
                 disabled={busy}
                 onClick={openCreateModal}
-                className="fn-hub-cobalt-card disabled:opacity-60"
+                className="fn-hub-cobalt-card disabled:cursor-wait"
               >
                 <div className="fn-hub-cobalt-top">
                   <svg
@@ -781,7 +722,7 @@ export function ProjectHub({
 
       {createModalOpen && (
         <div
-          className="fixed inset-0 z-[55] flex items-center justify-center bg-[#111318]/35 p-4"
+          className="fixed inset-0 z-[55] flex items-center justify-center bg-[var(--scrim)] p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget && !busy) {
               setCreateModalOpen(false);
@@ -793,12 +734,12 @@ export function ProjectHub({
             aria-modal="true"
             aria-labelledby="hub-create-modal-title"
             data-testid="hub-create-project-modal"
-            className="w-full max-w-[460px] bg-[#FFFFFF] border border-[#E8EAEE] rounded-[8px] shadow-[0_16px_40px_rgba(17,19,24,0.14)] p-5 space-y-4"
+            className="w-full max-w-[460px] bg-[var(--surface)] border border-[var(--border)] rounded-[8px] shadow-[var(--shadow-modal)] p-5 space-y-4"
           >
             <div className="flex items-center justify-between gap-3">
               <h2
                 id="hub-create-modal-title"
-                className="text-[16px] font-semibold text-[#111318]"
+                className="text-[16px] font-semibold text-[var(--ink)]"
               >
                 {isEn ? 'New research project' : '新建研究项目'}
               </h2>
@@ -807,7 +748,7 @@ export function ProjectHub({
                 aria-label={isEn ? 'Close dialog' : '关闭弹窗'}
                 disabled={busy}
                 onClick={() => setCreateModalOpen(false)}
-                className="w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-[#5A606D] hover:text-[#111318] hover:bg-[#F4F5F7] transition-colors shrink-0 cursor-pointer"
+                className="w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] transition-colors shrink-0 cursor-pointer disabled:text-[var(--disabled-ink)] disabled:cursor-not-allowed"
               >
                 <X className="w-4 h-4" aria-hidden="true" />
               </button>
@@ -818,14 +759,14 @@ export function ProjectHub({
               className="space-y-3.5"
             >
               {createFailed && (
-                <p role="alert" className="text-sm text-[#AD2C22]">
+                <p role="alert" className="text-sm text-[var(--danger-text)]">
                   {isEn ? 'Could not create the project. Please try again.' : '未能创建项目，请重试。'}
                 </p>
               )}
               <div className="space-y-1.5">
                 <label
                   htmlFor="hub-create-project-input"
-                  className="block text-[12.5px] font-medium text-[#232730]"
+                  className="block text-[12.5px] font-medium text-[var(--ink-body)]"
                 >
                   {isEn ? 'Project title' : '项目名称'}
                 </label>
@@ -841,14 +782,14 @@ export function ProjectHub({
                       ? 'e.g. Urban Microclimate & Street Ventilation Study'
                       : '例如：城市微气候与街谷通风实测'
                   }
-                  className="w-full h-[38px] rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-3 text-[13.5px] text-[#111318] placeholder:text-[#8A919E] focus:outline-none focus:border-[#1A4BE0]"
+                  className="w-full h-[38px] rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 text-[13.5px] text-[var(--ink)] placeholder:text-[var(--ink-faint)] focus:outline-none focus:border-[var(--accent)]"
                 />
               </div>
 
               <div className="space-y-1.5">
                 <label
                   htmlFor="hub-create-project-desc"
-                  className="block text-[12.5px] font-medium text-[#232730]"
+                  className="block text-[12.5px] font-medium text-[var(--ink-body)]"
                 >
                   {isEn ? 'Summary (optional)' : '研究简介（可选）'}
                 </label>
@@ -863,7 +804,7 @@ export function ProjectHub({
                       ? 'Brief research question, sources, or field site…'
                       : '简述研究问题、资料范围或田野调查对象…'
                   }
-                  className="w-full rounded-[6px] border border-[#E8EAEE] bg-[#FFFFFF] px-3 py-2 text-[13px] text-[#111318] placeholder:text-[#8A919E] focus:outline-none focus:border-[#1A4BE0] resize-none"
+                  className="w-full rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[13px] text-[var(--ink)] placeholder:text-[var(--ink-faint)] focus:outline-none focus:border-[var(--accent)] resize-none"
                 />
               </div>
 
@@ -873,7 +814,7 @@ export function ProjectHub({
                   data-testid="hub-create-project-cancel"
                   disabled={busy}
                   onClick={() => setCreateModalOpen(false)}
-                  className="h-[36px] px-4 rounded-[6px] bg-[#FFFFFF] hover:bg-[#F4F5F7] border border-[#E8EAEE] text-[13px] font-medium text-[#232730] transition-colors cursor-pointer disabled:opacity-50"
+                  className="h-[36px] px-4 rounded-[6px] bg-[var(--surface)] hover:bg-[var(--subtle)] border border-[var(--border)] text-[13px] font-medium text-[var(--ink-body)] transition-colors cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed"
                 >
                   {isEn ? 'Cancel' : '取消'}
                 </button>
@@ -881,7 +822,7 @@ export function ProjectHub({
                   type="submit"
                   data-testid="hub-create-project-submit"
                   disabled={busy}
-                  className="h-[36px] px-4 rounded-[6px] bg-[#1A4BE0] hover:bg-[#153DB8] text-[#FFFFFF] text-[13px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:bg-[#F4F5F7] disabled:border disabled:border-[#E8EAEE] disabled:text-[#8A919E] disabled:opacity-100 disabled:cursor-not-allowed"
+                  className="h-[36px] px-4 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-ink)] text-[13px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed"
                 >
                   <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>

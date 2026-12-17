@@ -97,8 +97,11 @@ npm run parser:up      # CPU mode on http://127.0.0.1:8080
 npm run parser:up:gpu  # Optional GPU compose
 ```
 
-### Optional Google Drive OAuth (Firebase)
-Google Drive export/import uses optional `VITE_FIREBASE_*` environment variables (see `.env.example`). When unconfigured, Google Drive sign-in degrades quietly without affecting local studio or MCP workflows.
+### Optional Google Drive Sync (Desktop Loopback PKCE OAuth 2.0)
+Google Drive export/import and project backup restore use standard OAuth 2.0 PKCE over an ephemeral `127.0.0.1` loopback callback server — no Firebase dependency is used.
+- **Configuration precedence:** `FIELDNOTES_GOOGLE_OAUTH_CLIENT_ID` / `FIELDNOTES_GOOGLE_OAUTH_CLIENT_SECRET` (or `GOOGLE_OAUTH_CLIENT_ID` / `GOOGLE_OAUTH_CLIENT_SECRET`) environment variables (see `.env.example`) -> bundled release client defines -> local `client_secret_*.json` (or Client ID) imported in the Google Drive modal (`google-drive-oauth-client.json`, `0o600`).
+- **Sign out vs Clear local client config:** **Sign out** revokes and deletes encrypted user OAuth tokens (`google-drive-credentials.enc.json`) while keeping your OAuth client configuration; **Clear local client config** removes the saved local `google-drive-oauth-client.json` file (and cancels any in-progress sign-in attempt).
+- **Standalone npm / source builds without repo secrets:** When built without `GOOGLE_OAUTH_CLIENT_ID` / `FIELDNOTES_GOOGLE_OAUTH_CLIENT_ID` secrets, standalone builds and `npm pack` tarballs succeed cleanly with `configured: false` and degrade gracefully until a user sets the environment variable or imports a `client_secret_*.json` file in the UI.
 
 ### Verification & Desktop Packaging Commands
 ```bash

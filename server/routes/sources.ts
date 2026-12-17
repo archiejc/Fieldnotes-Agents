@@ -10,7 +10,9 @@ import {
 import multer from 'multer';
 import type {
   CurationPatchRequest,
+  MissingBlobSourceInfo,
   ModelNotConfiguredHttpError,
+  RebindSourceBlobResponse,
   SliceContentCategory,
   SourceModality,
   SourcesSubPageId,
@@ -30,9 +32,19 @@ import {
 import { schema, type AppDatabase } from '../db/client';
 import type { ProjectUiStateJson } from '../db/schema';
 import {
+  classifySourceMediaFamily,
+  classifyUploadedMediaFamily,
+  IncompatibleMediaTypeError,
   ingestCase04Preset,
   ProjectNotFoundError,
+  rebindSourceBlobInDb,
+  SourceNotFoundError,
+  type SourceMediaFamily,
 } from '../db/workspaceHydrator';
+import {
+  detectRebindMediaMagicMime,
+  validateRebindMediaIntegrity,
+} from '../parsers/mediaIntegrityValidator';
 import { isBinaryMediaInput } from '../parsers/modalityParser';
 import { renderSinglePdfPagePng as renderPdfPagePngViaRenderer } from '../parsers/pdfPageRenderer';
 import {
@@ -177,6 +189,8 @@ const SUPPORTED_UPLOAD_MIMES: ReadonlySet<string> = new Set([
   'audio/flac',
   'audio/x-flac',
   'audio/aac',
+  'audio/x-aac',
+  'audio/webm',
   'image/jpeg',
   'image/png',
   'image/webp',
@@ -412,6 +426,12 @@ function detectKnownMediaMagicMime(buf: Buffer): string | null {
   ) {
     return 'image/webp';
   }
+  if (buf.byteLength >= 6) {
+    const gifHdr = buf.subarray(0, 6).toString('ascii');
+    if (gifHdr === 'GIF87a' || gifHdr === 'GIF89a') {
+      return 'image/gif';
+    }
+  }
   if (
     (buf.byteLength >= 3 && buf.subarray(0, 3).toString('ascii') === 'ID3') ||
     (buf.byteLength >= 2 && buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0)
@@ -439,6 +459,9 @@ function detectKnownMediaMagicMime(buf: Buffer): string | null {
     buf[3] === 0xa3
   ) {
     return 'video/webm';
+  }
+  if (buf.byteLength >= 14 && buf[0] === 0x42 && buf[1] === 0x4d) {
+    return 'image/bmp';
   }
   return null;
 }
@@ -483,7 +506,10 @@ function defaultExtensionForMime(mime: string): string {
   }
 }
 
-function validateAndNormalizeUploadedFile(file: Express.Multer.File): {
+function validateAndNormalizeUploadedFile(
+  file: Express.Multer.File,
+  options?: { skipPngCompletenessCheck?: boolean },
+): {
   filename: string;
   mimeType: string;
 } {
@@ -510,6 +536,7 @@ function validateAndNormalizeUploadedFile(file: Express.Multer.File): {
 
   const magicMime = detectKnownMediaMagicMime(file.buffer);
   if (
+    !options?.skipPngCompletenessCheck &&
     (ext === '.png' || rawMime === 'image/png' || magicMime === 'image/png') &&
     !isCompletePng(file.buffer)
   ) {
@@ -752,6 +779,300 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
         }
         throw err;
       }
+    }),
+  );
+
+  // POST /api/projects/:projectId/sources/:sourceId/rebind-blob
+  router.post(
+    '/projects/:projectId/sources/:sourceId/rebind-blob',
+    asyncHandler(async (req, res, next) => {
+      const { projectId, sourceId } = req.params;
+      assertSafeProjectId(projectId);
+      assertSafeSourceId(sourceId);
+      await assertProjectExists(db, projectId);
+      const existingRows = await db
+        .select({
+          id: schema.sources.id,
+          modality: schema.sources.modality,
+          filename: schema.sources.filename,
+          mimeType: schema.sources.mimeType,
+        })
+        .from(schema.sources)
+        .where(
+          and(
+            eq(schema.sources.projectId, projectId),
+            eq(schema.sources.id, sourceId),
+          ),
+        )
+        .limit(1);
+      const existingSource = existingRows[0];
+      if (!existingSource) {
+        throw new HttpRequestError(
+          404,
+          'SOURCE_NOT_FOUND',
+          `Source "${sourceId}" does not exist in project "${projectId}".`,
+        );
+      }
+      res.locals.rebindExistingSource = existingSource;
+      next();
+    }),
+    handleMultipartFile,
+    asyncHandler(async (req, res) => {
+      const { projectId, sourceId } = req.params;
+      if (!req.file) {
+        throw new HttpRequestError(
+          400,
+          'MISSING_FILE',
+          'Multipart field "file" is required.',
+        );
+      }
+      if (req.file.size === 0 || req.file.buffer.byteLength === 0) {
+        throw new HttpRequestError(
+          400,
+          'EMPTY_FILE',
+          'Uploaded file must not be empty (0 bytes).',
+        );
+      }
+
+      if (
+        (typeof req.file.originalname === 'string' &&
+          req.file.originalname.includes('\0')) ||
+        (typeof req.file.fieldname === 'string' &&
+          req.file.fieldname.includes('\0')) ||
+        (typeof req.file.mimetype === 'string' &&
+          req.file.mimetype.includes('\0')) ||
+        containsNullByte(req.body)
+      ) {
+        throw new HttpRequestError(
+          400,
+          'BAD_REQUEST',
+          'Null bytes (\\u0000) are not allowed in upload metadata.',
+        );
+      }
+
+      const validatedFile = validateAndNormalizeUploadedFile(req.file, {
+        skipPngCompletenessCheck: true,
+      });
+      const rawClientMime = (req.file.mimetype || '').split(';')[0]!.trim().toLowerCase();
+      const rawClientName =
+        sanitizeWellFormedUtf16((req.file.originalname || 'upload').trim()) || 'upload';
+      const rawClientExt = path.posix.extname(rawClientName.replace(/\\/g, '/')).toLowerCase();
+      const magicMime = detectRebindMediaMagicMime(req.file.buffer);
+
+      let filename = sanitizeWellFormedUtf16(validatedFile.filename);
+      let mimeType = validatedFile.mimeType;
+      if (
+        !isSupportedDeclaredMime(rawClientMime) &&
+        magicMime &&
+        (rawClientExt === '' ||
+          rawClientExt === '.bin' ||
+          rawClientExt === '.aac' ||
+          rawClientExt === '.m4a' ||
+          rawClientExt === '.mp4' ||
+          rawClientExt === '.webm')
+      ) {
+        mimeType = magicMime;
+        if (rawClientExt === '' || rawClientExt === '.bin') {
+          const extFromMime =
+            defaultExtensionForMime(magicMime) ||
+            (magicMime === 'audio/aac'
+              ? '.aac'
+              : magicMime === 'audio/webm'
+                ? '.webm'
+                : magicMime === 'audio/flac'
+                  ? '.flac'
+                  : '');
+          if (extFromMime) {
+            const stem =
+              rawClientExt === '.bin' ? rawClientName.slice(0, -4) || 'upload' : rawClientName;
+            filename = `${stem}${extFromMime}`;
+          }
+        }
+      }
+
+      const existingSource = (
+        res.locals as {
+          rebindExistingSource?: {
+            id: string;
+            modality: SourceModality;
+            filename: string;
+            mimeType: string | null;
+          };
+        }
+      ).rebindExistingSource;
+      if (!existingSource) {
+        throw new HttpRequestError(
+          404,
+          'SOURCE_NOT_FOUND',
+          `Source "${sourceId}" does not exist in project "${projectId}".`,
+        );
+      }
+
+      const cleanMime = mimeType.split(';')[0]!.trim().toLowerCase();
+      const expectedMediaFamily: SourceMediaFamily = classifySourceMediaFamily({
+        modality: existingSource.modality,
+        mimeType: existingSource.mimeType,
+        filename: existingSource.filename,
+      });
+      const declaredFamily = classifyUploadedMediaFamily({ mimeType, filename });
+      const magicFamily = magicMime ? classifyUploadedMediaFamily({ mimeType: magicMime }) : null;
+
+      if (
+        (magicFamily && magicFamily !== expectedMediaFamily) ||
+        declaredFamily !== expectedMediaFamily
+      ) {
+        const actualMediaFamily = magicFamily ?? declaredFamily ?? 'unknown';
+        const actualMimeType = magicMime ?? (cleanMime || 'application/octet-stream');
+        const incompatibleErr = new IncompatibleMediaTypeError({
+          expectedModality: existingSource.modality,
+          expectedMediaFamily,
+          actualMediaFamily,
+          actualMimeType,
+        });
+        res.status(422).json({
+          errorCode: incompatibleErr.code,
+          code: incompatibleErr.code,
+          expectedModality: incompatibleErr.expectedModality,
+          expectedMediaFamily: incompatibleErr.expectedMediaFamily,
+          actualMediaFamily: incompatibleErr.actualMediaFamily,
+          actualMimeType: incompatibleErr.actualMimeType,
+          error: incompatibleErr.message,
+          message: incompatibleErr.message,
+        });
+        return;
+      }
+
+      if (
+        !SUPPORTED_UPLOAD_MIMES.has(cleanMime) ||
+        (expectedMediaFamily === 'image' && !cleanMime.startsWith('image/')) ||
+        (expectedMediaFamily === 'pdf' && cleanMime !== 'application/pdf') ||
+        (expectedMediaFamily === 'audio' && !cleanMime.startsWith('audio/')) ||
+        (expectedMediaFamily === 'video' && !cleanMime.startsWith('video/'))
+      ) {
+        throw new HttpRequestError(
+          422,
+          'INVALID_MEDIA',
+          `The uploaded ${expectedMediaFamily} file has an unsupported format.`,
+        );
+      }
+
+      const integrity = validateRebindMediaIntegrity({
+        expectedMediaFamily,
+        mimeType: cleanMime,
+        buffer: req.file.buffer,
+      });
+      if (!integrity.ok) {
+        throw new HttpRequestError(422, 'INVALID_MEDIA', integrity.reason);
+      }
+
+      const isBinaryUpload = isBinaryMediaInput({
+        mimeType,
+        filename,
+        buffer: req.file.buffer,
+      });
+      if (expectedMediaFamily === 'text' && !isBinaryUpload && req.file.buffer.includes(0x00)) {
+        throw new HttpRequestError(
+          400,
+          'INVALID_TEXT_ENCODING',
+          'Text upload contains invalid NUL (0x00) bytes.',
+        );
+      }
+
+      const stored = await blobStorage.putBlob({
+        projectId,
+        filename,
+        mimeType,
+        buffer: req.file.buffer,
+      });
+
+      let previousBlobKey: string | null = null;
+      try {
+        const rebound = await rebindSourceBlobInDb(db, {
+          projectId,
+          sourceId,
+          filename,
+          mimeType,
+          blobKey: stored.blobKey,
+          sizeBytes: stored.sizeBytes,
+        });
+        previousBlobKey = rebound.previousBlobKey;
+      } catch (err: unknown) {
+        await blobStorage.deleteBlob?.(projectId, stored.blobKey).catch(() => undefined);
+        if (err instanceof SourceNotFoundError) {
+          throw new HttpRequestError(404, 'SOURCE_NOT_FOUND', err.message);
+        }
+        if (err instanceof IncompatibleMediaTypeError) {
+          res.status(422).json({
+            errorCode: err.code,
+            code: err.code,
+            expectedModality: err.expectedModality,
+            expectedMediaFamily: err.expectedMediaFamily,
+            actualMediaFamily: err.actualMediaFamily,
+            actualMimeType: err.actualMimeType,
+            error: err.message,
+            message: err.message,
+          });
+          return;
+        }
+        throw err;
+      }
+
+      if (previousBlobKey && previousBlobKey !== stored.blobKey) {
+        const remainingRefs = await db
+          .select({ id: schema.sources.id })
+          .from(schema.sources)
+          .where(
+            and(
+              eq(schema.sources.projectId, projectId),
+              eq(schema.sources.blobKey, previousBlobKey),
+            ),
+          )
+          .limit(1);
+        if (remainingRefs.length === 0) {
+          await blobStorage.deleteBlob?.(projectId, previousBlobKey).catch(() => undefined);
+        }
+      }
+
+      const cachePrefixes = [`${projectId}::${sourceId}::`];
+      if (previousBlobKey) {
+        cachePrefixes.push(`${projectId}::${previousBlobKey}::`);
+      }
+      for (const cacheKey of Array.from(pdfPagePngCache.keys())) {
+        if (cachePrefixes.some((prefix) => cacheKey.startsWith(prefix))) {
+          pdfPagePngCache.delete(cacheKey);
+        }
+      }
+
+      const workspace = await hydrateEnrichedWorkspace(db, projectId);
+      const updatedSource = workspace.sources.find((s) => s.id === sourceId);
+      if (!updatedSource) {
+        throw new HttpRequestError(
+          404,
+          'SOURCE_NOT_FOUND',
+          `Source "${sourceId}" does not exist in project "${projectId}".`,
+        );
+      }
+
+      const missingBlobSources: MissingBlobSourceInfo[] = workspace.sources
+        .filter((s) => s.missingOriginalBlob && !s.hasBlob)
+        .map((s) => ({
+          sourceId: s.id,
+          title: s.title,
+          modality: s.modality,
+          ...(s.filename ? { fileName: s.filename } : {}),
+          ...(s.mimeType ? { mimeType: s.mimeType } : {}),
+        }));
+
+      const payload: RebindSourceBlobResponse = {
+        ok: true,
+        projectId,
+        sourceId,
+        source: updatedSource,
+        workspace,
+        missingBlobSources,
+        missingBlobSourceCount: missingBlobSources.length,
+      };
+      res.status(200).json(payload);
     }),
   );
 

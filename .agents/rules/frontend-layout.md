@@ -1,6 +1,6 @@
 ---
 trigger: always_on
-description: Frontend layout, colour, font, card hierarchy, copy, and Stitch workflow rules for FieldNotes.
+description: Frontend layout, colour, theme, font, card hierarchy, copy, and Stitch workflow rules for FieldNotes.
 ---
 
 # FieldNotes Frontend Layout & UX Rules
@@ -9,11 +9,11 @@ Apply to all frontend views, modals, card grids, and navigation surfaces.
 
 ## 1. Grid Alignment & Chrome
 - Single unified 12-column container (`max-width: 1280px`, equal gutters, `24px` gap) per view; main-stage header must align flush with card edges below.
-- Keep `52px` top bar, brand anchor, and `1px solid #E8EAEE` border identical across adjacent views (`0px` shift).
+- Keep `52px` top bar, brand anchor, `1px solid var(--border)` border, and right `TopBarControls` (`中 / EN`, 3-state `Light/Dark/System` radiogroup, `AI 设置`/`AI Settings`) identical across adjacent views (`0px` shift).
 - Never follow a Landing Cover with a second half-screen hero banner; hub headers stay `<= 140px` tall.
 
 ## 2. Affordance & Single Primary Action
-- No fake pill buttons for plain copy; use typographic contrast (`#111318` lead + `#5A606D` muted tail).
+- No fake pill buttons for plain copy; use typographic contrast (`var(--ink)` lead + `var(--ink-secondary)` muted tail).
 - One filled primary CTA per screen (never duplicate "New Project" in top bar + hero + grid tile).
 - Sidebar filters must map to real data milestones (or style static steps as non-clickable text).
 - Zero-state CTA belongs in the dominant focal column (`>= 50%` stage width).
@@ -21,10 +21,10 @@ Apply to all frontend views, modals, card grids, and navigation surfaces.
 ## 3. Card Hierarchy (`<= 2` Levels)
 - Never nest bordered stat/stage sub-boxes inside project cards; place metrics in one `1px` hairline footer with `tabular-nums`.
 - Entire card is the single open target (`-2px` lift, `↗`); footer holds only quiet icon utilities (`Export`, `Delete` via `stopPropagation`).
-- Cards use `#FFFFFF` (primary action tile `#1A4BE0`), `8px` radius, `1px solid #E8EAEE`, shadow `0 10px 28px rgba(17, 19, 24, 0.08)`, zero `backdrop-filter`, and `prefers-reduced-motion: reduce`.
+- Cards use `var(--surface)` (`#FFFFFF`/`#1A1D22`, primary action tile `var(--accent)` `#1258DC`/`#1072C3`), `8px` radius, `1px solid var(--border)`, `var(--shadow-card)`, zero `backdrop-filter`, and `prefers-reduced-motion: reduce`.
 
-## 4. Colour, Fonts & Human Copy
-- 90–95% neutral surfaces (`#FFFFFF`/`#FAFAFB`, `#111318`/`#5A606D` ink) with pure cobalt (`#1A4BE0`/`#153DB8`); **strict zero violet/purple** outside OKLCH hue `270°–330°` (`C >= 0.015`).
+## 4. Colour, Theme, Fonts & Human Copy
+- 3-state theme (`light | dark | system`, `fieldnotes.themeMode`) resolves synchronously before paint (`:root` `#FFFFFF`/`#FAFAFB` -> `[data-theme="dark"]` `#0F1115`/`#15171B`/`#1A1D22`), syncs Electron `nativeTheme` + `ui-preferences.json`, and uses pure cobalt (`#1258DC`/`#1072C3`/`#60A5FA`); **strict zero violet/purple** outside OKLCH hue `270°–330°` (`C >= 0.015`).
 - 100% self-hosted `@fontsource/*` fonts (`externalFontRequestCount === 0`); zero `JetBrains Mono` in UI prose or dates (use UI sans + `tabular-nums`).
 - Never wrap UI labels in `[brackets]` or expose dev jargon (`JSON`, `PGlite`, `Local Blobs`, `Case #04`, `节点/切片/实体`) on overview surfaces; use human terms (`资料/sources`, `摘录/excerpts`, `Updated Dec 11`, `暂无资料`).
 
