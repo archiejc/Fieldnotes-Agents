@@ -8,6 +8,8 @@ import {
 } from 'express';
 import {
   MAX_PROJECT_BACKUP_BYTES,
+  MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
+  PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
   type ActivateProjectResponse,
   type BootstrapResponse,
   type CreateProjectResponse,
@@ -454,9 +456,10 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
       const hasBundleWrapper = 'bundle' in bodyObj;
       const rawBundle = hasBundleWrapper ? bodyObj.bundle : bodyObj;
 
+      let bundleBytes = 0;
       if (rawBundle !== undefined && rawBundle !== null) {
         const serializedBundle = JSON.stringify(rawBundle);
-        const bundleBytes =
+        bundleBytes =
           typeof serializedBundle === 'string'
             ? Buffer.byteLength(serializedBundle, 'utf8')
             : 0;
@@ -470,6 +473,63 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
             limitBytes: MAX_PROJECT_BACKUP_BYTES,
             limitMiB: 50,
             actualBytes: bundleBytes,
+            excessBytes,
+            error: message,
+            message,
+          });
+          return;
+        }
+      }
+
+      if (hasBundleWrapper) {
+        const rawBodyByteLength = (req as Request & { rawBodyByteLength?: number })
+          .rawBodyByteLength;
+        const rawBundleTokenBytes = rawBundle === null ? 4 : bundleBytes;
+        const rawDiffEnvelopeBytes =
+          typeof rawBodyByteLength === 'number' && Number.isFinite(rawBodyByteLength)
+            ? Math.max(0, rawBodyByteLength - rawBundleTokenBytes)
+            : 0;
+        const serializedEnvelopeBytes = Math.max(
+          0,
+          Buffer.byteLength(JSON.stringify({ ...bodyObj, bundle: null }), 'utf8') - 4,
+        );
+        const actualEnvelopeBytes = Math.max(rawDiffEnvelopeBytes, serializedEnvelopeBytes);
+
+        if (actualEnvelopeBytes > PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES) {
+          const excessBytes =
+            actualEnvelopeBytes - PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES;
+          const message = `Import request outer envelope (${actualEnvelopeBytes} bytes) exceeds the 64 KiB (${PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES} bytes) outer envelope limit by +${excessBytes} B.`;
+          res.status(413).json({
+            errorCode: 'PAYLOAD_TOO_LARGE',
+            code: 'PAYLOAD_TOO_LARGE',
+            maxBytes: PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
+            limitBytes: PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
+            limitKiB: 64,
+            actualBytes: actualEnvelopeBytes,
+            actualEnvelopeBytes,
+            excessBytes,
+            error: message,
+            message,
+          });
+          return;
+        }
+
+        const totalBytes = Math.max(
+          typeof rawBodyByteLength === 'number' && Number.isFinite(rawBodyByteLength)
+            ? rawBodyByteLength
+            : 0,
+          bundleBytes + serializedEnvelopeBytes,
+        );
+        if (totalBytes > MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES) {
+          const excessBytes = totalBytes - MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES;
+          const message = `Request payload (${totalBytes} bytes) exceeds the 50 MiB + 64 KiB (${MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES} bytes) import envelope limit by +${excessBytes} B.`;
+          res.status(413).json({
+            errorCode: 'PAYLOAD_TOO_LARGE',
+            code: 'PAYLOAD_TOO_LARGE',
+            maxBytes: MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
+            limitBytes: MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
+            limitMiB: 50,
+            actualBytes: totalBytes,
             excessBytes,
             error: message,
             message,

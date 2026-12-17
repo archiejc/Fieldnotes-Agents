@@ -173,9 +173,7 @@ export function syncProjectUrlParam(
       }
     } else {
       url.searchParams.delete('project');
-      if (stage === null) {
-        url.searchParams.delete('stage');
-      }
+      url.searchParams.delete('stage');
     }
     const nextUrl = url.toString();
     if (
@@ -358,12 +356,94 @@ function mergeWorkspaceWithFinalMessage(
 const MODEL_SETUP_INTENT_RE =
   /配置模型|切换接口|模型设置|切换模型|绑定模型|\b(model\s*setup|setup\s*model|configure\s*models?|switch\s*models?)\b/i;
 
+function inferSourceModality(input: {
+  modality?: SourceModality;
+  mimeType?: string | null;
+  fileName?: string;
+  title?: string;
+}): SourceModality {
+  if (
+    input.modality === 'document' ||
+    input.modality === 'audio' ||
+    input.modality === 'image' ||
+    input.modality === 'video'
+  ) {
+    return input.modality;
+  }
+  const cleanMime =
+    (input.mimeType ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+  const lowerName = (input.fileName ?? '').trim().toLowerCase();
+  const lowerTitle = (input.title ?? '').trim().toLowerCase();
+  if (
+    cleanMime.startsWith('image/') ||
+    /\.(png|jpe?g|webp|gif|bmp|svg|avif|heic|heif)$/.test(lowerName) ||
+    /\.(png|jpe?g|webp|gif|bmp)$/.test(lowerTitle)
+  ) {
+    return 'image';
+  }
+  if (
+    cleanMime.startsWith('audio/') ||
+    /\.(mp3|wav|m4a|ogg|flac|aac|opus|wma)$/.test(lowerName) ||
+    /\.(mp3|wav|m4a|ogg|flac)$/.test(lowerTitle)
+  ) {
+    return 'audio';
+  }
+  if (
+    cleanMime.startsWith('video/') ||
+    /\.(mp4|webm|mov|m4v|avi|mkv)$/.test(lowerName) ||
+    /\.(mp4|webm|mov)$/.test(lowerTitle)
+  ) {
+    return 'video';
+  }
+  return 'document';
+}
+
+export function resolveRebindFileAccept(item: MissingBlobSourceInfo): string {
+  const cleanMime =
+    (item.mimeType ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+  const lowerName = (item.fileName ?? '').trim().toLowerCase();
+  const lowerTitle = (item.title ?? '').trim().toLowerCase();
+  const isPdfHint =
+    cleanMime === 'application/pdf' ||
+    lowerName.endsWith('.pdf') ||
+    lowerTitle.endsWith('.pdf');
+
+  if (item.modality === 'image') {
+    return 'image/*,.png,.jpg,.jpeg,.webp';
+  }
+  if (item.modality === 'audio') {
+    return 'audio/*,.mp3,.wav,.m4a,.ogg,.flac';
+  }
+  if (item.modality === 'video') {
+    return 'video/*,.mp4,.webm,.mov';
+  }
+  if (item.modality === 'document') {
+    return isPdfHint
+      ? '.pdf,application/pdf'
+      : '.txt,.md,.markdown,.csv,text/plain,text/markdown,text/csv';
+  }
+
+  if (isPdfHint) {
+    return '.pdf,application/pdf';
+  }
+  const inferred = inferSourceModality({
+    mimeType: item.mimeType,
+    fileName: item.fileName,
+    title: item.title,
+  });
+  if (inferred === 'image') return 'image/*,.png,.jpg,.jpeg,.webp';
+  if (inferred === 'audio') return 'audio/*,.mp3,.wav,.m4a,.ogg,.flac';
+  if (inferred === 'video') return 'video/*,.mp4,.webm,.mov';
+  return '.txt,.md,.markdown,.csv,text/plain,text/markdown,text/csv';
+}
+
 export function deriveActiveMissingBlobSources(params: {
   activeProjectId: string | null;
   sources: ReadonlyArray<{
     id: string;
     title: string;
     filename: string;
+    modality?: SourceModality;
     mimeType?: string | null;
     hasBlob?: boolean;
     missingOriginalBlob?: boolean;
@@ -378,15 +458,30 @@ export function deriveActiveMissingBlobSources(params: {
   if (!activeProjectId) return [];
 
   const sourceById = new Map(sources.map((s) => [s.id, s]));
+  const infoById = new Map<string, MissingBlobSourceInfo>(
+    restoredMissingBlobInfo && restoredMissingBlobInfo.projectId === activeProjectId
+      ? restoredMissingBlobInfo.sources.map((info) => [info.sourceId, info])
+      : [],
+  );
   const bySourceId = new Map<string, MissingBlobSourceInfo>();
 
   for (const s of sources) {
     if (s.missingOriginalBlob === true && s.hasBlob === false) {
+      const info = infoById.get(s.id);
+      const fileName = s.filename || info?.fileName;
+      const mimeType = s.mimeType ?? info?.mimeType ?? undefined;
+      const title = s.title || info?.title || fileName || s.id;
       bySourceId.set(s.id, {
         sourceId: s.id,
-        title: s.title,
-        fileName: s.filename,
-        mimeType: s.mimeType ?? undefined,
+        title,
+        modality: inferSourceModality({
+          modality: s.modality ?? info?.modality,
+          mimeType,
+          fileName,
+          title,
+        }),
+        fileName,
+        mimeType,
       });
     }
   }
@@ -405,16 +500,33 @@ export function deriveActiveMissingBlobSources(params: {
           continue;
         }
         if (!bySourceId.has(info.sourceId)) {
+          const fileName = hydrated.filename || info.fileName;
+          const mimeType = hydrated.mimeType ?? info.mimeType;
+          const title = hydrated.title || info.title;
           bySourceId.set(info.sourceId, {
             sourceId: info.sourceId,
-            title: hydrated.title || info.title,
-            fileName: hydrated.filename || info.fileName,
-            mimeType: hydrated.mimeType ?? info.mimeType,
+            title,
+            modality: inferSourceModality({
+              modality: hydrated.modality ?? info.modality,
+              mimeType,
+              fileName,
+              title,
+            }),
+            fileName,
+            mimeType,
           });
         }
       } else if (!knownRestoredSourceIds || !knownRestoredSourceIds.has(info.sourceId)) {
         if (!bySourceId.has(info.sourceId)) {
-          bySourceId.set(info.sourceId, info);
+          bySourceId.set(info.sourceId, {
+            ...info,
+            modality: inferSourceModality({
+              modality: info.modality,
+              mimeType: info.mimeType,
+              fileName: info.fileName,
+              title: info.title,
+            }),
+          });
         }
       }
     }
@@ -527,6 +639,7 @@ export function MissingBlobRestoreBanner(props: {
                     }
                   }}
                   type="file"
+                  accept={resolveRebindFileAccept(item)}
                   data-testid={`missing-blob-file-input-${item.sourceId}`}
                   aria-label={
                     isEn
@@ -653,6 +766,10 @@ export default function App() {
   const activeProjectIdRef = useRef<string | null>(null);
   const stageRef = useRef<StageId>(state.stage);
   stageRef.current = state.stage;
+  const showCoverRef = useRef<boolean>(showCover);
+  showCoverRef.current = showCover;
+  const addSourceModalOpenRef = useRef<boolean>(state.addSourceModalOpen);
+  addSourceModalOpenRef.current = state.addSourceModalOpen;
   const curationReqSeqRef = useRef<number>(0);
   const lensReqSeqRef = useRef<number>(0);
   const restoredKnownSourceIdsRef = useRef<Set<string>>(new Set());
@@ -700,6 +817,8 @@ export default function App() {
     projects.length > 0
       ? 'workbench'
       : 'hub';
+  const effectiveViewRef = useRef<PostCoverSessionView>(effectiveView);
+  effectiveViewRef.current = effectiveView;
 
   useEffect(() => {
     if (offlineMode && activeProjectId && activeProjectId === state.projectId) {
@@ -765,15 +884,27 @@ export default function App() {
           const queryView = rawStageParam
             ? resolveLegacySynthesisViewState(rawStageParam)
             : null;
+          const finalBootStage = queryView ? queryView.stage : legacyView.stage;
           setSynthesisGraphPreviewDefault(
             Boolean(queryView?.graphPreviewOpen || legacyView.graphPreviewOpen),
           );
           setState({
             ...hydrated,
-            ...(queryView ? { stage: queryView.stage } : {}),
+            stage: finalBootStage,
           });
+          if (
+            !showCover &&
+            !openFailed &&
+            postCoverView === 'workbench' &&
+            requestedId
+          ) {
+            syncProjectUrlParam(res.activeProjectId, finalBootStage);
+          }
         } else {
           transitionActiveProject(null);
+          if (searchParams?.has('project') || searchParams?.has('stage')) {
+            syncProjectUrlParam(null);
+          }
           if (!showCover) {
             markProjectHubEnteredInSession();
           }
@@ -846,12 +977,26 @@ export default function App() {
               legacySyncView.stage,
             ),
           );
+          if (
+            !showCoverRef.current &&
+            effectiveViewRef.current === 'workbench' &&
+            activeProjectIdRef.current
+          ) {
+            syncProjectUrlParam(activeProjectIdRef.current, legacySyncView.stage);
+          }
         } else if (payload.stage) {
           const legacyStageView = resolveLegacySynthesisViewState(payload.stage);
           if (legacyStageView.graphPreviewOpen) {
             setSynthesisGraphPreviewDefault(true);
           }
           setState((prev) => ({ ...prev, stage: legacyStageView.stage }));
+          if (
+            !showCoverRef.current &&
+            effectiveViewRef.current === 'workbench' &&
+            activeProjectIdRef.current
+          ) {
+            syncProjectUrlParam(activeProjectIdRef.current, legacyStageView.stage);
+          }
         }
         if (payload.pageUpdate) {
           setRecentPageUpdate(payload.pageUpdate);
@@ -905,18 +1050,23 @@ export default function App() {
         return;
       }
 
+      if (addSourceModalOpenRef.current) return;
+      const idx = STAGES.findIndex((s) => s.id === stageRef.current);
+      if (idx < 0) return;
+      const nextIdx =
+        (idx + (e.key === 'ArrowLeft' ? STAGES.length - 1 : 1)) %
+        STAGES.length;
+      const nextStage = STAGES[nextIdx].id;
       setState((prev) => {
         if (prev.addSourceModalOpen) return prev;
-        const idx = STAGES.findIndex((s) => s.id === prev.stage);
-        if (idx < 0) return prev;
-        const nextIdx =
-          (idx + (e.key === 'ArrowLeft' ? STAGES.length - 1 : 1)) %
-          STAGES.length;
         return {
           ...prev,
-          stage: STAGES[nextIdx].id,
+          stage: nextStage,
         };
       });
+      if (activeProjectIdRef.current) {
+        syncProjectUrlParam(activeProjectIdRef.current, nextStage);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -1157,23 +1307,28 @@ export default function App() {
     const resolvedAction: SidekickExplicitAction | undefined = explicitAction;
 
     if (!backendConnected) {
-      setState((prev) => {
-        const safeSeq = computeMonotonicSeq(
-          prev.seq,
-          undefined,
-          prev.agentMessages,
-        );
-        const next = sendAgentMessage(
-          { ...prev, seq: safeSeq, agentDrawerOpen: true },
-          prompt,
-          undefined,
-          locale,
-        );
-        const latestUpdate = next.agentMessages.at(-1)?.pageUpdate;
-        showRecentPageUpdate(latestUpdate);
-        syncSummaryFromWorkspace(next);
-        return next;
-      });
+      const safeSeq = computeMonotonicSeq(
+        state.seq,
+        undefined,
+        state.agentMessages,
+      );
+      const next = sendAgentMessage(
+        { ...state, seq: safeSeq, agentDrawerOpen: true },
+        prompt,
+        undefined,
+        locale,
+      );
+      const latestUpdate = next.agentMessages.at(-1)?.pageUpdate;
+      showRecentPageUpdate(latestUpdate);
+      syncSummaryFromWorkspace(next);
+      setState(next);
+      if (
+        !showCoverRef.current &&
+        effectiveViewRef.current === 'workbench' &&
+        activeProjectIdRef.current
+      ) {
+        syncProjectUrlParam(activeProjectIdRef.current, next.stage);
+      }
       return;
     }
 
@@ -1300,15 +1455,26 @@ export default function App() {
               setWorkingState((prev) =>
                 prev ? { ...prev, promptPersisted } : null,
               );
+              const patchedStage = normalizeWorkspaceStage(
+                payload.workspace.stage,
+                payload.workspace as unknown as Record<string, unknown>,
+              );
               setState((prev) => {
                 const merged = mergeWorkspacePreservingUi(
                   prev,
                   payload.workspace,
-                  payload.workspace.stage,
+                  patchedStage,
                 );
                 syncSummaryFromWorkspace(merged);
                 return merged;
               });
+              if (
+                !showCoverRef.current &&
+                effectiveViewRef.current === 'workbench' &&
+                activeProjectIdRef.current === reqProjectId
+              ) {
+                syncProjectUrlParam(reqProjectId, patchedStage);
+              }
             },
             onPageUpdate: (payload) => {
               if (isStaleProjectResponse(reqEpoch, reqProjectId)) return;
@@ -1317,11 +1483,19 @@ export default function App() {
                 prev ? { ...prev, pageUpdate: payload } : null,
               );
               if (payload.stage) {
+                const normalizedStage = normalizeWorkspaceStage(payload.stage);
                 setState((prev) =>
-                  prev.stage === payload.stage
+                  prev.stage === normalizedStage
                     ? prev
-                    : { ...prev, stage: payload.stage },
+                    : { ...prev, stage: normalizedStage },
                 );
+                if (
+                  !showCoverRef.current &&
+                  effectiveViewRef.current === 'workbench' &&
+                  activeProjectIdRef.current === reqProjectId
+                ) {
+                  syncProjectUrlParam(reqProjectId, normalizedStage);
+                }
               }
             },
             onMessageFinal: (payload) => {
@@ -1346,6 +1520,10 @@ export default function App() {
               if (payload.message.pageUpdate) {
                 showRecentPageUpdate(payload.message.pageUpdate);
               }
+              const finalStage = normalizeWorkspaceStage(
+                payload.message.pageUpdate?.stage ?? payload.workspace.stage,
+                payload.workspace as unknown as Record<string, unknown>,
+              );
               setState((prev) => {
                 const merged = mergeWorkspaceWithFinalMessage(
                   prev,
@@ -1355,6 +1533,13 @@ export default function App() {
                 syncSummaryFromWorkspace(merged);
                 return merged;
               });
+              if (
+                !showCoverRef.current &&
+                effectiveViewRef.current === 'workbench' &&
+                activeProjectIdRef.current === reqProjectId
+              ) {
+                syncProjectUrlParam(reqProjectId, finalStage);
+              }
             },
             onError: (payload) => {
               if (
@@ -1434,6 +1619,7 @@ export default function App() {
       state.projectId === projectId &&
       (offlineMode || effectiveView === 'workbench')
     ) {
+      const resolvedStage = targetStage ?? stageRef.current;
       if (targetStage && state.stage !== targetStage) {
         setGraphFocusRequest(null);
         setState((prev) => {
@@ -1442,7 +1628,7 @@ export default function App() {
           return next;
         });
       }
-      syncProjectUrlParam(projectId, targetStage);
+      syncProjectUrlParam(projectId, resolvedStage);
       return true;
     }
     invalidateInFlightProjectRequests();
@@ -1451,8 +1637,9 @@ export default function App() {
     if (offlineMode) {
       const saved = offlineProjects.current.get(projectId);
       if (!saved) return false;
+      const resolvedStage = targetStage ?? saved.stage;
       transitionActiveProject(projectId);
-      syncProjectUrlParam(projectId, targetStage);
+      syncProjectUrlParam(projectId, resolvedStage);
       setSynthesisGraphPreviewDefault(false);
       setProjects((prev) =>
         prev.map((p) => ({ ...p, isActive: p.id === projectId })),
@@ -1468,20 +1655,18 @@ export default function App() {
         throw new Error('Unexpected project');
       }
       transitionActiveProject(res.activeProjectId);
-      syncProjectUrlParam(projectId, targetStage);
       const nextWorkspace = normalizeWorkspaceMessages(res.workspace, 0);
-      const finalStage = targetStage ?? nextWorkspace.stage;
       const legacyView = resolveLegacySynthesisViewState(
-        finalStage,
+        targetStage ?? nextWorkspace.stage,
         res.workspace as unknown as Record<string, unknown>,
       );
+      const resolvedStage = targetStage ?? legacyView.stage;
+      syncProjectUrlParam(res.activeProjectId, resolvedStage);
       setSynthesisGraphPreviewDefault(legacyView.graphPreviewOpen);
       setProjects((prev) =>
         prev.map((p) => ({ ...p, isActive: p.id === res.activeProjectId })),
       );
-      setState(
-        targetStage ? { ...nextWorkspace, stage: targetStage } : nextWorkspace,
-      );
+      setState({ ...nextWorkspace, stage: resolvedStage });
       return true;
     } catch {
       setProjectError(locale === 'en' ? 'Could not open the project. Please try again.' : '无法打开项目，请重试。');
@@ -1556,7 +1741,7 @@ export default function App() {
         description: description?.trim() ?? '',
       };
       transitionActiveProject(newId);
-      syncProjectUrlParam(newId);
+      syncProjectUrlParam(newId, 'sources');
       setProjects((prev) => [
         { ...summary, isActive: true },
         ...prev.map((p) => ({ ...p, isActive: false })),
@@ -1572,7 +1757,7 @@ export default function App() {
       const res = await createProject({ title: cleanTitle, description });
       if (res.project.id !== res.workspace.projectId) return false;
       transitionActiveProject(res.project.id);
-      syncProjectUrlParam(res.project.id);
+      syncProjectUrlParam(res.project.id, 'sources');
       setProjects((prev) => [
         { ...res.project, isActive: true },
         ...prev.map((p) => ({ ...p, isActive: false })),
@@ -1600,7 +1785,7 @@ export default function App() {
       const seedState = offlineProjects.current.get(CASE_04_PROJECT_ID) ?? createInitialStudioState();
       const summary = buildFallbackProjectSummary(seedState);
       transitionActiveProject(CASE_04_PROJECT_ID);
-      syncProjectUrlParam(CASE_04_PROJECT_ID);
+      syncProjectUrlParam(CASE_04_PROJECT_ID, seedState.stage);
       setProjects((prev) => {
         const filtered = prev.filter((p) => p.id !== CASE_04_PROJECT_ID);
         return [
@@ -1618,14 +1803,15 @@ export default function App() {
     try {
       const res = await seedCase04Project();
       transitionActiveProject(res.activeProjectId);
-      syncProjectUrlParam(res.activeProjectId);
       const legacyView = resolveLegacySynthesisViewState(
         res.workspace.stage,
         res.workspace as unknown as Record<string, unknown>,
       );
+      const finalStage = legacyView.stage;
+      syncProjectUrlParam(res.activeProjectId, finalStage);
       setSynthesisGraphPreviewDefault(legacyView.graphPreviewOpen);
       const seedEpoch = projectEpochRef.current;
-      setState(normalizeWorkspaceMessages(res.workspace, 0));
+      setState({ ...normalizeWorkspaceMessages(res.workspace, 0), stage: finalStage });
       try {
         const listed = await listProjects();
         if (seedEpoch === projectEpochRef.current) {
@@ -1682,7 +1868,7 @@ export default function App() {
       const nextActive = remaining.find((p) => p.isActive) ?? remaining[0]!;
       const saved = offlineProjects.current.get(nextActive.id);
       transitionActiveProject(saved ? nextActive.id : null);
-      syncProjectUrlParam(saved ? nextActive.id : null);
+      syncProjectUrlParam(saved ? nextActive.id : null, saved?.stage);
       if (saved) setState(saved);
       setProjects(remaining.map((p) => ({ ...p, isActive: p.id === nextActive.id })));
       return;
@@ -1702,14 +1888,15 @@ export default function App() {
         return;
       }
       transitionActiveProject(res.activeProjectId);
-      syncProjectUrlParam(res.activeProjectId);
       const legacyView = resolveLegacySynthesisViewState(
         res.workspace.stage,
         res.workspace as unknown as Record<string, unknown>,
       );
+      const finalStage = legacyView.stage;
+      syncProjectUrlParam(res.activeProjectId, finalStage);
       setSynthesisGraphPreviewDefault(legacyView.graphPreviewOpen);
       const deleteEpoch = projectEpochRef.current;
-      setState(normalizeWorkspaceMessages(res.workspace, 0));
+      setState({ ...normalizeWorkspaceMessages(res.workspace, 0), stage: finalStage });
       try {
         const listed = await listProjects();
         if (deleteEpoch === projectEpochRef.current) {
@@ -1783,12 +1970,13 @@ export default function App() {
     invalidateInFlightProjectRequests();
     setGraphFocusRequest(null);
     transitionActiveProject(res.project.id);
-    syncProjectUrlParam(res.project.id);
 
     const legacyView = resolveLegacySynthesisViewState(
       res.workspace.stage,
       res.workspace as unknown as Record<string, unknown>,
     );
+    const finalStage = legacyView.stage;
+    syncProjectUrlParam(res.project.id, finalStage);
     setSynthesisGraphPreviewDefault(legacyView.graphPreviewOpen);
 
     const hydrated = normalizeWorkspaceMessages(res.workspace, 0);
@@ -1804,7 +1992,7 @@ export default function App() {
         : null,
     );
     setDismissedMissingBlobBannerKey(null);
-    setState(hydrated);
+    setState({ ...hydrated, stage: finalStage });
 
     try {
       const listed = await listProjects();
@@ -1828,7 +2016,7 @@ export default function App() {
 
     const missingCount = res.summary.missingBlobSourceCount;
     showRecentPageUpdate({
-      stage: hydrated.stage,
+      stage: finalStage,
       summary:
         locale === 'en'
           ? missingCount > 0
@@ -1889,6 +2077,7 @@ export default function App() {
       sourcesSidebarCollapsed: prev.sourcesSidebarCollapsed,
       addSourceModalOpen: false,
     }));
+    syncProjectUrlParam(reqProjectId, 'sources');
     syncSummaryFromWorkspace(resetHydrated);
     showRecentPageUpdate({
       stage: 'sources',
@@ -1920,6 +2109,7 @@ export default function App() {
         highlightedSliceId:
           res.slices[0]?.id ?? hydrated.highlightedSliceId ?? null,
       }));
+      syncProjectUrlParam(reqProjectId, 'sources');
       syncSummaryFromWorkspace(hydrated);
       showRecentPageUpdate({
         stage: 'sources',
@@ -2018,6 +2208,9 @@ export default function App() {
       });
       setState(next);
       syncSummaryFromWorkspace(next);
+      if (activeProjectIdRef.current) {
+        syncProjectUrlParam(activeProjectIdRef.current, next.stage);
+      }
       return;
     }
 
@@ -2037,6 +2230,7 @@ export default function App() {
       sourcesSidebarCollapsed: prev.sourcesSidebarCollapsed,
       addSourceModalOpen: false,
     }));
+    syncProjectUrlParam(reqProjectId, hydrated.stage);
     syncSummaryFromWorkspace(hydrated);
   };
 
@@ -2068,6 +2262,9 @@ export default function App() {
         };
         setState(resetLocal);
         syncSummaryFromWorkspace(resetLocal);
+        if (activeProjectIdRef.current) {
+          syncProjectUrlParam(activeProjectIdRef.current, 'sources');
+        }
       }
       return res.error;
     }
@@ -2111,6 +2308,7 @@ export default function App() {
         sourcesSidebarCollapsed: prev.sourcesSidebarCollapsed,
         addSourceModalOpen: false,
       }));
+      syncProjectUrlParam(reqProjectId, 'sources');
       syncSummaryFromWorkspace(resetHydrated);
       showRecentPageUpdate({
         stage: 'sources',
@@ -2176,6 +2374,7 @@ export default function App() {
       setState((prev) =>
         mergeWorkspacePreservingUi(prev, res.workspace, 'studio'),
       );
+      syncProjectUrlParam(reqProjectId, 'studio');
       syncSummaryFromWorkspace(studioWorkspace);
 
       const builtGraph = deriveKnowledgeGraph(studioWorkspace, true);
@@ -2425,6 +2624,9 @@ export default function App() {
 
     if (act.actionType === 'induce_lenses') {
       setState((prev) => ({ ...prev, stage: 'ontology' }));
+      if (activeProjectIdRef.current) {
+        syncProjectUrlParam(activeProjectIdRef.current, 'ontology');
+      }
       handleSendSidekickMessage(
         locale === 'en'
           ? 'Induce analytical lenses from focused slices'
@@ -2480,6 +2682,9 @@ export default function App() {
           sourcesSubPage: 'curation',
         };
       });
+      if (activeProjectIdRef.current) {
+        syncProjectUrlParam(activeProjectIdRef.current, 'sources');
+      }
       const reqProjectId = activeProjectIdRef.current;
       if (backendConnected && reqProjectId) {
         const reqEpoch = projectEpochRef.current;
@@ -2511,6 +2716,9 @@ export default function App() {
         ...applyOntologyLens(prev, act.payload),
         stage: 'ontology',
       }));
+      if (activeProjectIdRef.current) {
+        syncProjectUrlParam(activeProjectIdRef.current, 'ontology');
+      }
       const reqProjectId = activeProjectIdRef.current;
       if (backendConnected && reqProjectId) {
         const reqEpoch = projectEpochRef.current;
@@ -2532,32 +2740,51 @@ export default function App() {
       return;
     }
 
-    setState((prev) => {
-      if (act.actionType === 'goto_stage') {
-        const targetStage = normalizeWorkspaceStage(act.payload);
-        return {
-          ...prev,
-          stage: targetStage,
-        };
+    if (act.actionType === 'goto_stage') {
+      const targetStage = normalizeWorkspaceStage(act.payload);
+      setState((prev) => ({
+        ...prev,
+        stage: targetStage,
+      }));
+      if (activeProjectIdRef.current) {
+        syncProjectUrlParam(activeProjectIdRef.current, targetStage);
       }
-      if (act.actionType === 'inspect_slice') {
-        return {
-          ...jumpToCuratedSlice(prev, act.payload),
-          agentDrawerOpen: false,
-        };
+      return;
+    }
+
+    if (act.actionType === 'inspect_slice') {
+      const targetSlice = state.slices.find((sl) => sl.id === act.payload);
+      const canJump = Boolean(
+        targetSlice && state.sources.some((s) => s.id === targetSlice.sourceId),
+      );
+      setState((prev) => ({
+        ...jumpToCuratedSlice(prev, act.payload),
+        agentDrawerOpen: false,
+      }));
+      if (canJump && activeProjectIdRef.current) {
+        syncProjectUrlParam(activeProjectIdRef.current, 'sources');
       }
-      if (act.actionType === 'inspect_source') {
-        return {
-          ...applyCurateFilters(prev, {
-            sourceFilterId: act.payload,
-            modalityFilter: null,
-            signalFilterId: null,
-            themeFilter: 'all',
-          }),
-          stage: 'sources',
-        };
+      return;
+    }
+
+    if (act.actionType === 'inspect_source') {
+      setState((prev) => ({
+        ...applyCurateFilters(prev, {
+          sourceFilterId: act.payload,
+          modalityFilter: null,
+          signalFilterId: null,
+          themeFilter: 'all',
+        }),
+        stage: 'sources',
+      }));
+      if (activeProjectIdRef.current) {
+        syncProjectUrlParam(activeProjectIdRef.current, 'sources');
       }
-      if (act.actionType === 'approve_lead') {
+      return;
+    }
+
+    if (act.actionType === 'approve_lead') {
+      setState((prev) => {
         const next =
           act.payload === 'all'
             ? approveAllHighStakesLeads(prev)
@@ -2566,15 +2793,21 @@ export default function App() {
           ...next,
           stage: 'studio',
         };
+      });
+      if (activeProjectIdRef.current) {
+        syncProjectUrlParam(activeProjectIdRef.current, 'studio');
       }
-      if (act.actionType === 'open_add_source') {
+      return;
+    }
+
+    if (act.actionType === 'open_add_source') {
+      setState((prev) => {
         if (act.payload === 'modal') {
           return { ...prev, addSourceModalOpen: true };
         }
         return addPresetSource(prev, act.payload, { stayOnStage: true });
-      }
-      return prev;
-    });
+      });
+    }
   };
 
   const handleGapAction = (gap: EvidenceGapAction) => {
@@ -2595,21 +2828,23 @@ export default function App() {
       return;
     }
 
-    setState((prev) => {
-      if (gap.actionType === 'review_lead') {
-        return {
-          ...prev,
-          stage: 'studio',
-          selectedGraphItemId: gap.payload,
-          graphCanvasFilter: null,
-          agentDrawerOpen: false,
-        };
+    if (gap.actionType === 'review_lead') {
+      setState((prev) => ({
+        ...prev,
+        stage: 'studio',
+        selectedGraphItemId: gap.payload,
+        graphCanvasFilter: null,
+        agentDrawerOpen: false,
+      }));
+      if (activeProjectIdRef.current) {
+        syncProjectUrlParam(activeProjectIdRef.current, 'studio');
       }
-      if (gap.actionType === 'open_add_source') {
-        return { ...prev, addSourceModalOpen: true };
-      }
-      return prev;
-    });
+      return;
+    }
+
+    if (gap.actionType === 'open_add_source') {
+      setState((prev) => ({ ...prev, addSourceModalOpen: true }));
+    }
   };
 
   const handleInspectSlice = (sliceId: string) => {
@@ -2638,6 +2873,9 @@ export default function App() {
         highlightedSliceId: sliceId,
       };
     });
+    if (activeProjectIdRef.current) {
+      syncProjectUrlParam(activeProjectIdRef.current, 'sources');
+    }
   };
 
   const handleRequestSectionRefinement = (
@@ -2678,6 +2916,9 @@ export default function App() {
       selectedGraphItemId: itemId,
       graphCanvasFilter: null,
     }));
+    if (activeProjectIdRef.current) {
+      syncProjectUrlParam(activeProjectIdRef.current, 'studio');
+    }
   };
 
   const workspace =
@@ -2708,11 +2949,8 @@ export default function App() {
           onSelectStage={(stage) => {
             setGraphFocusRequest(null);
             setState((prev) => ({ ...prev, stage }));
-            if (typeof window !== 'undefined' && activeProjectIdRef.current) {
-              const sp = new URLSearchParams(window.location.search);
-              if (sp.has('project') || sp.has('stage')) {
-                syncProjectUrlParam(activeProjectIdRef.current, stage);
-              }
+            if (activeProjectIdRef.current) {
+              syncProjectUrlParam(activeProjectIdRef.current, stage);
             }
           }}
           modelConfigured={
@@ -2837,9 +3075,12 @@ export default function App() {
                     isInducing={Boolean(workingState && displayState.stage === 'ontology')}
                     onApplyLens={handleApplyLens}
                     onInduceLenses={handleInduceLenses}
-                    onGotoCurate={() =>
-                      setState((prev) => ({ ...prev, stage: 'sources' }))
-                    }
+                    onGotoCurate={() => {
+                      setState((prev) => ({ ...prev, stage: 'sources' }));
+                      if (activeProjectIdRef.current) {
+                        syncProjectUrlParam(activeProjectIdRef.current, 'sources');
+                      }
+                    }}
                     onGotoGraph={(focusNodeId) => {
                       if (focusNodeId) {
                         setGraphFocusRequest({
@@ -2855,6 +3096,9 @@ export default function App() {
                           ? { selectedGraphItemId: focusNodeId }
                           : {}),
                       }));
+                      if (activeProjectIdRef.current) {
+                        syncProjectUrlParam(activeProjectIdRef.current, 'studio');
+                      }
                     }}
                   />
                 )}
@@ -2940,6 +3184,9 @@ export default function App() {
           onOpenReportWorkbench={(artifactId) => {
             setReportVersionKey(artifactId ?? null);
             setState((prev) => ({ ...prev, stage: 'synthesis' }));
+            if (activeProjectIdRef.current) {
+              syncProjectUrlParam(activeProjectIdRef.current, 'synthesis');
+            }
           }}
           onOpenModelSetup={handleOpenModelSetup}
           onOpenPluginConnect={() => {

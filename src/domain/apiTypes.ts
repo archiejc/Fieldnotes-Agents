@@ -428,6 +428,7 @@ export const MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES =
 export interface MissingBlobSourceInfo {
   sourceId: string;
   title: string;
+  modality?: SourceModality;
   fileName?: string;
   mimeType?: string;
 }

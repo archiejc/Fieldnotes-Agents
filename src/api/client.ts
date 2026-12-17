@@ -1,6 +1,7 @@
 import {
   MAX_PROJECT_BACKUP_BYTES,
   MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
+  PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
 } from '../domain/apiTypes';
 import type {
   ActivateProjectResponse,
@@ -344,9 +345,15 @@ function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 function formatBackupLimitLabel(limitBytes: number): string {
+  if (limitBytes === PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES) {
+    return '64 KiB';
+  }
   if (limitBytes === MAX_PROJECT_BACKUP_BYTES) return '50 MiB';
   if (limitBytes === MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES) {
     return '50 MiB + 64 KiB';
+  }
+  if (limitBytes > 0 && limitBytes < 1024 * 1024) {
+    return `${Math.round(limitBytes / 1024)} KiB`;
   }
   return `${Math.round(limitBytes / (1024 * 1024))} MiB`;
 }
@@ -356,6 +363,14 @@ function buildPayloadTooLargeMessage(
   limitBytes: number = MAX_PROJECT_BACKUP_BYTES,
 ): string {
   const limitLabel = formatBackupLimitLabel(limitBytes);
+  if (limitBytes === PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES) {
+    if (typeof currentBytes === 'number' && Number.isFinite(currentBytes)) {
+      const normalizedCurrent = Math.round(currentBytes);
+      const excessBytes = Math.max(1, Math.round(currentBytes - limitBytes));
+      return `Import request outer envelope metadata is ${normalizedCurrent} B, exceeding the ${limitLabel} (${limitBytes} B) envelope limit by +${excessBytes} B. Please shorten the project title or request metadata before retrying. (导入请求外层封装元信息体积为 ${normalizedCurrent} B，已超过 ${limitLabel}（${limitBytes} B）封装上限，超出 +${excessBytes} B，请精简项目标题或请求参数后重试。)`;
+    }
+    return `Import request outer envelope metadata exceeds the ${limitLabel} (${limitBytes} B) envelope limit. Please shorten the project title or request metadata before retrying. (导入请求外层封装元信息体积已超过 ${limitLabel}（${limitBytes} B）封装上限，请精简项目标题或请求参数后重试。)`;
+  }
   if (typeof currentBytes === 'number' && Number.isFinite(currentBytes)) {
     const normalizedCurrent = Math.round(currentBytes);
     const excessBytes = Math.max(1, Math.round(currentBytes - limitBytes));
@@ -402,18 +417,30 @@ async function throwForNonOkResponse(
       Number.isFinite(parsed413.limitBytes) &&
       parsed413.limitBytes > 0
         ? parsed413.limitBytes
-        : MAX_PROJECT_BACKUP_BYTES;
+        : isRecord(parsed413) &&
+            typeof parsed413.maxBytes === 'number' &&
+            Number.isFinite(parsed413.maxBytes) &&
+            parsed413.maxBytes > 0
+          ? parsed413.maxBytes
+          : MAX_PROJECT_BACKUP_BYTES;
     const excessBytes413 =
       isRecord(parsed413) &&
       typeof parsed413.excessBytes === 'number' &&
       Number.isFinite(parsed413.excessBytes)
         ? Math.max(1, Math.round(parsed413.excessBytes))
         : undefined;
+    const rawActualBytes413 = isRecord(parsed413)
+      ? typeof parsed413.actualEnvelopeBytes === 'number' &&
+        Number.isFinite(parsed413.actualEnvelopeBytes)
+        ? parsed413.actualEnvelopeBytes
+        : typeof parsed413.actualBytes === 'number' &&
+          Number.isFinite(parsed413.actualBytes)
+          ? parsed413.actualBytes
+          : undefined
+      : undefined;
     const actualBytes413 =
-      isRecord(parsed413) &&
-      typeof parsed413.actualBytes === 'number' &&
-      Number.isFinite(parsed413.actualBytes)
-        ? Math.round(parsed413.actualBytes)
+      rawActualBytes413 !== undefined
+        ? Math.round(rawActualBytes413)
         : excessBytes413 !== undefined
           ? limitBytes413 + excessBytes413
           : undefined;
@@ -421,13 +448,17 @@ async function throwForNonOkResponse(
       !rawMsg413 ||
       isHtml ||
       /request entity too large|entity\.too\.large|payloadtoolargeerror/i.test(rawMsg413) ||
-      !/50\s*Mi?B/i.test(rawMsg413);
+      !/(?:50\s*Mi?B|64\s*Ki?B)/i.test(rawMsg413);
     const limitLabel413 = formatBackupLimitLabel(limitBytes413);
+    const isEnvelopeLimit413 =
+      limitBytes413 === PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES;
     const message413 = isRawTooLarge
       ? buildPayloadTooLargeMessage(actualBytes413, limitBytes413)
       : /[\u4e00-\u9fff]/.test(rawMsg413)
         ? rawMsg413
-        : `${rawMsg413} (请求体积已超过 ${limitLabel413}（${limitBytes413} B）备份上限，请精简内容或拆分项目后重试。)`;
+        : isEnvelopeLimit413
+          ? `${rawMsg413} (导入请求外层封装元信息体积已超过 ${limitLabel413}（${limitBytes413} B）封装上限，请精简项目标题或请求参数后重试。)`
+          : `${rawMsg413} (请求体积已超过 ${limitLabel413}（${limitBytes413} B）备份上限，请精简内容或拆分项目后重试。)`;
     throw new ApiHttpError(res.status, message413, {
       errorCode: errorCode413,
       body: parsed413 !== undefined ? parsed413 : rawText,
@@ -1303,6 +1334,37 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
       }
       const bodyStr = JSON.stringify(req);
       const requestBytes = encoder.encode(bodyStr).byteLength;
+      const envelopeTemplateBytes = Math.max(
+        0,
+        encoder.encode(JSON.stringify({ ...req, bundle: null })).byteLength - 4,
+      );
+      const envelopeBytes = Math.max(
+        0,
+        requestBytes - bundleBytes,
+        envelopeTemplateBytes,
+      );
+      if (envelopeBytes > PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES) {
+        throw new ApiHttpError(
+          413,
+          buildPayloadTooLargeMessage(
+            envelopeBytes,
+            PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
+          ),
+          {
+            errorCode: 'PAYLOAD_TOO_LARGE',
+            body: {
+              errorCode: 'PAYLOAD_TOO_LARGE',
+              code: 'PAYLOAD_TOO_LARGE',
+              limitBytes: PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
+              limitKiB: 64,
+              actualBytes: envelopeBytes,
+              actualEnvelopeBytes: envelopeBytes,
+              excessBytes:
+                envelopeBytes - PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
+            },
+          },
+        );
+      }
       if (requestBytes > MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES) {
         throw new ApiHttpError(
           413,

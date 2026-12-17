@@ -33,6 +33,7 @@ import { SourcesStage } from '../../components/SourcesStage';
 import App, {
   MissingBlobRestoreBanner,
   deriveActiveMissingBlobSources,
+  resolveRebindFileAccept,
   syncProjectUrlParam,
 } from '../../App';
 import { ApiHttpError, createApiClient } from '../../api/client';
@@ -42,6 +43,7 @@ import { createInitialStudioState, deriveKnowledgeGraph } from '../../domain/wor
 import {
   MAX_PROJECT_BACKUP_BYTES,
   MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
+  PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
   type ImportProjectRequest,
   type ProjectExportBundle,
 } from '../../domain/apiTypes';
@@ -633,6 +635,9 @@ class TestDomElement extends TestDomNode {
     this.dispatchEvent(new TestDomEvent('click', { bubbles: true, cancelable: true }));
   }
   scrollIntoView() {}
+  getContext() {
+    return null;
+  }
   getBoundingClientRect() {
     return { left: 0, top: 0, width: 100, height: 30, right: 100, bottom: 30 };
   }
@@ -801,6 +806,12 @@ async function withDomEnvironment(
     },
     removeEventListener: (type: string, cb: (ev: unknown) => void) => {
       winListeners.get(type)?.delete(cb);
+    },
+    dispatchEvent: (ev: TestDomEvent) => {
+      for (const cb of [...(winListeners.get(ev.type) ?? [])]) {
+        cb(ev);
+      }
+      return !ev.defaultPrevented;
     },
     setTimeout: globalThis.setTimeout.bind(globalThis),
     clearTimeout: globalThis.clearTimeout.bind(globalThis),
@@ -1542,7 +1553,7 @@ test('R3-01 / R2-03 client.ts: importProjectBackup enforces 50 MiB bundle and 50
   let lastMethod = '';
   let lastUrl = '';
   let lastBody: unknown = null;
-  let return413Mode: 'raw' | 'json' | 'ok' = 'raw';
+  let return413Mode: 'raw' | 'json' | 'json64k' | 'ok' = 'raw';
 
   const makeBundle = (desc: string): ProjectExportBundle =>
     ({
@@ -1606,6 +1617,21 @@ test('R3-01 / R2-03 client.ts: importProjectBackup enforces 50 MiB bundle and 50
             actualBytes: 52428801,
             limitBytes: MAX_PROJECT_BACKUP_BYTES,
             excessBytes: 1,
+          },
+          413,
+        );
+      }
+      if (return413Mode === 'json64k') {
+        return makeDriveJsonRes(
+          {
+            errorCode: 'PAYLOAD_TOO_LARGE',
+            code: 'PAYLOAD_TOO_LARGE',
+            limitBytes: PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
+            limitKiB: 64,
+            actualBytes: 65537,
+            actualEnvelopeBytes: 65537,
+            excessBytes: 1,
+            message: 'Import request outer envelope (65537 B) exceeds the 64 KiB (65536 B) limit by +1 B.',
           },
           413,
         );
@@ -1678,7 +1704,7 @@ test('R3-01 / R2-03 client.ts: importProjectBackup enforces 50 MiB bundle and 50
   assert.equal(okRes.project.id, 'p-restored');
   assert.equal(fetchCalls, 1);
 
-  // Inner bundle <= 50 MiB, but oversized title pushes envelope over MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES
+  // Inner bundle <= 50 MiB, but oversized title (70 KiB) triggers independent 64 KiB (65536 B) outer envelope check first
   await assert.rejects(
     () =>
       client.importProjectBackup({
@@ -1690,13 +1716,63 @@ test('R3-01 / R2-03 client.ts: importProjectBackup enforces 50 MiB bundle and 50
     (err: unknown) => {
       assert.ok(err instanceof ApiHttpError);
       assert.equal(err.status, 413);
-      assert.match(err.message, /50 MiB \+ 64 KiB/);
-      assert.match(err.message, new RegExp(`${MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES} B`));
+      assert.equal(err.errorCode, 'PAYLOAD_TOO_LARGE');
+      assert.match(err.message, /64 KiB/);
+      assert.match(err.message, new RegExp(`${PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES} B`));
       assert.match(err.message, /\+\d+ B/);
+      assert.equal((err.body as Record<string, unknown>)?.limitBytes, PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES);
+      assert.equal((err.body as Record<string, unknown>)?.limitKiB, 64);
       return true;
     },
   );
   assert.equal(fetchCalls, 1, 'Envelope pre-flight check must block BEFORE fetch');
+
+  // Compact 57,419 B bundle + exact 65,536 B outer envelope passes; 65,537 B (+1 B) rejects BEFORE fetch
+  const compactBundle = makeBundle('c'.repeat(57419 - emptyBundleLen));
+  assert.equal(Buffer.byteLength(JSON.stringify(compactBundle), 'utf8'), 57419);
+  const baseEnvelopeBytes =
+    Buffer.byteLength(
+      JSON.stringify({ bundle: null, mode: 'create_new', title: '', activate: true }),
+      'utf8',
+    ) - 4;
+  const exactEnvelopeTitle = 'e'.repeat(
+    PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES - baseEnvelopeBytes,
+  );
+  const compactPassRes = await client.importProjectBackup({
+    bundle: compactBundle,
+    mode: 'create_new',
+    title: exactEnvelopeTitle,
+    activate: true,
+  });
+  assert.equal(compactPassRes.project.id, 'p-restored');
+  assert.equal(fetchCalls, 2);
+
+  await assert.rejects(
+    () =>
+      client.importProjectBackup({
+        bundle: compactBundle,
+        mode: 'create_new',
+        title: `${exactEnvelopeTitle}z`,
+        activate: true,
+      }),
+    (err: unknown) => {
+      assert.ok(err instanceof ApiHttpError);
+      assert.equal(err.status, 413);
+      assert.equal(err.errorCode, 'PAYLOAD_TOO_LARGE');
+      assert.match(err.message, /64 KiB/);
+      assert.match(err.message, /65536 B/);
+      assert.match(err.message, /65537 B/);
+      assert.match(err.message, /\+1 B/);
+      assert.equal(/0 MiB/i.test(err.message), false);
+      const body = err.body as Record<string, unknown>;
+      assert.equal(body?.limitBytes, 65536);
+      assert.equal(body?.limitKiB, 64);
+      assert.equal(body?.actualEnvelopeBytes, 65537);
+      assert.equal(body?.excessBytes, 1);
+      return true;
+    },
+  );
+  assert.equal(fetchCalls, 2, 'Compact + 65,537 B outer envelope must block BEFORE fetch');
 
   // HTTP 413 raw Express "request entity too large" mapped to actionable bilingual 50 MiB message
   const smallBundle = makeBundle('');
@@ -1714,7 +1790,7 @@ test('R3-01 / R2-03 client.ts: importProjectBackup enforces 50 MiB bundle and 50
       return true;
     },
   );
-  assert.equal(fetchCalls, 2);
+  assert.equal(fetchCalls, 3);
 
   // Structured HTTP 413 JSON preserves MiB + exact excess details
   return413Mode = 'json';
@@ -1730,7 +1806,26 @@ test('R3-01 / R2-03 client.ts: importProjectBackup enforces 50 MiB bundle and 50
       return true;
     },
   );
-  assert.equal(fetchCalls, 3);
+  assert.equal(fetchCalls, 4);
+
+  // Structured HTTP 413 JSON for 64 KiB outer envelope preserves 64 KiB + actualEnvelopeBytes without falling back to 50 MiB
+  return413Mode = 'json64k';
+  await assert.rejects(
+    () => client.importProjectBackup({ bundle: smallBundle, mode: 'create_new' }),
+    (err: unknown) => {
+      assert.ok(err instanceof ApiHttpError);
+      assert.equal(err.status, 413);
+      assert.equal(err.errorCode, 'PAYLOAD_TOO_LARGE');
+      assert.match(err.message, /65537 B/);
+      assert.match(err.message, /64 KiB/);
+      assert.match(err.message, /65536 B/);
+      assert.match(err.message, /\+1 B/);
+      assert.match(err.message, /[\u4e00-\u9fff]/);
+      assert.equal(/50\s*Mi?B/i.test(err.message), false);
+      return true;
+    },
+  );
+  assert.equal(fetchCalls, 5);
 
   // rebindSourceBlob sends multipart FormData to /api/projects/:id/sources/:sourceId/rebind-blob
   const replacementFile = new File(['png-bytes'], 'test.png', { type: 'image/png' });
@@ -1845,6 +1940,12 @@ test('R3-01 / R2-03 GoogleDriveModal: enforces 50 MiB + 64 KiB budget, lets 52,4
           headers: { 'Content-Type': 'application/json' },
         });
       }
+      if (url.includes('/files/compact-1?alt=media')) {
+        return new Response(JSON.stringify(makeBaseBundle('compact')), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
       const parsed = new URL(url);
       const q = parsed.searchParams.get('q') ?? '';
       if (q.includes('name = ')) {
@@ -1856,6 +1957,7 @@ test('R3-01 / R2-03 GoogleDriveModal: enforces 50 MiB + 64 KiB budget, lets 52,4
         files: [
           { id: 'huge-1', name: 'huge-backup.json', mimeType: 'application/json' },
           { id: 'edge-pass-1', name: 'edge-pass-backup.json', mimeType: 'application/json' },
+          { id: 'compact-1', name: 'compact-backup.json', mimeType: 'application/json' },
         ],
       });
     });
@@ -1951,8 +2053,8 @@ test('R3-01 / R2-03 GoogleDriveModal: enforces 50 MiB + 64 KiB budget, lets 52,4
       await clickEl(mountDiv.querySelector('[data-testid="drive-confirm-restore-btn"]')!);
       assert.equal(restoreCalls, 2);
 
-      // 7. 52,428,799 B passes create_new prepare-restore, but >64 KiB targetProjectId pushes overwrite_existing
-      //    over MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES and handleConfirmRestoreBackup blocks with 50 MiB + 64 KiB
+      // 7. 52,428,799 B passes create_new prepare-restore, but >64 KiB targetProjectId triggers
+      //    independent 64 KiB (65536 B) outer envelope check in handleConfirmRestoreBackup
       await renderModal(`proj-${'z'.repeat(66 * 1024)}`);
       await clickEl(mountDiv.querySelector('[data-testid="drive-restore-backup-edge-pass-1"]')!);
       assert.ok(mountDiv.querySelector('[data-testid="drive-confirm-dialog"]'));
@@ -1963,8 +2065,46 @@ test('R3-01 / R2-03 GoogleDriveModal: enforces 50 MiB + 64 KiB budget, lets 52,4
       assert.equal(restoreCalls, 2);
       alertEl = mountDiv.querySelector('[role="alert"]');
       assert.ok(alertEl);
-      assert.match(alertEl.textContent, /50 MiB \+ 64 KiB/);
-      assert.match(alertEl.textContent, new RegExp(`${MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES} B`));
+      assert.match(alertEl.textContent, /64 KiB/);
+      assert.match(alertEl.textContent, new RegExp(`${PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES} B`));
+      assert.match(alertEl.textContent, /\+\d+ B/);
+
+      // 8. Compact backup + exact 65,536 B overwrite_existing envelope passes; 65,537 B (+1 B) blocks with 64 KiB (65536 B)
+      const baseOverwriteEnvBytes =
+        Buffer.byteLength(
+          JSON.stringify({
+            bundle: null,
+            mode: 'overwrite_existing',
+            targetProjectId: '',
+            activate: true,
+          }),
+          'utf8',
+        ) - 4;
+      const exactPassTargetId = 'p'.repeat(
+        PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES - baseOverwriteEnvBytes,
+      );
+      await renderModal(exactPassTargetId);
+      await clickEl(mountDiv.querySelector('[data-testid="drive-restore-backup-compact-1"]')!);
+      await clickRadio(
+        mountDiv.querySelector('[data-testid="drive-restore-mode-overwrite"]') as TestDomInputElement,
+      );
+      await clickEl(mountDiv.querySelector('[data-testid="drive-confirm-restore-btn"]')!);
+      assert.equal(restoreCalls, 3);
+
+      await renderModal(`${exactPassTargetId}x`);
+      await clickEl(mountDiv.querySelector('[data-testid="drive-restore-backup-compact-1"]')!);
+      await clickRadio(
+        mountDiv.querySelector('[data-testid="drive-restore-mode-overwrite"]') as TestDomInputElement,
+      );
+      await clickEl(mountDiv.querySelector('[data-testid="drive-confirm-restore-btn"]')!);
+      assert.equal(restoreCalls, 3);
+      alertEl = mountDiv.querySelector('[role="alert"]');
+      assert.ok(alertEl);
+      assert.match(alertEl.textContent, /64 KiB/);
+      assert.match(alertEl.textContent, /65536 B/);
+      assert.match(alertEl.textContent, /65537 B/);
+      assert.match(alertEl.textContent, /\+1 B/);
+      assert.equal(/0 MiB/i.test(alertEl.textContent), false);
     } finally {
       await act(async () => {
         modalRoot.unmount();
@@ -2390,7 +2530,7 @@ test('R3-02 App & syncProjectUrlParam: updates ?project= on create_new restore, 
       syncProjectUrlParam(null);
       sp = new URLSearchParams((win.location as { search: string }).search);
       assert.equal(sp.get('project'), null);
-      assert.equal(sp.get('stage'), 'studio');
+      assert.equal(sp.get('stage'), null);
 
       // Reset URL back to ?cover=0&view=workbench&project=case-04-east-alley&stage=sources
       syncProjectUrlParam('case-04-east-alley', 'sources');
@@ -2650,7 +2790,7 @@ test('R3-02 App & syncProjectUrlParam: updates ?project= on create_new restore, 
         assert.equal(sp.get('project'), restoredId);
         assert.equal(sp.get('stage'), 'sources');
 
-        // Switch active project via TopNav switcher -> URL ?project= updates to secondId
+        // Switch active project via TopNav switcher -> URL ?project= & ?stage= update to secondId / ontology
         await clickEl(mountDiv.querySelector('[data-testid="project-switcher-trigger"]')!);
         await clickEl(mountDiv.querySelector(`[data-testid="project-item-${secondId}"]`)!);
         await act(async () => {
@@ -2658,11 +2798,13 @@ test('R3-02 App & syncProjectUrlParam: updates ?project= on create_new restore, 
         });
         sp = new URLSearchParams((win.location as { search: string }).search);
         assert.equal(sp.get('project'), secondId);
+        assert.equal(sp.get('stage'), 'ontology');
 
-        // Return to Hub -> ?project= is removed from URL
+        // Return to Hub -> both ?project= and ?stage= are removed from URL
         await clickEl(mountDiv.querySelector('[data-testid="topnav-return-hub-btn"]')!);
         sp = new URLSearchParams((win.location as { search: string }).search);
         assert.equal(sp.get('project'), null);
+        assert.equal(sp.get('stage'), null);
       } finally {
         await act(async () => {
           appRoot.unmount();
@@ -3057,5 +3199,945 @@ test('R2-06 contrast & zero-purple: placeholder tokens, tension stroke #B45309, 
   assert.match(graphSrc, /stroke-\[#B45309\] dark:stroke-\[#FBBF24\]/);
   assert.equal(/stroke-\[#F59E0B\]/.test(graphSrc), false);
 });
+
+test('R4-01 App & MissingBlobRestoreBanner: resolveRebindFileAccept covers all 5 families, populates modality, applies per-item accept, keeps banner intact on 422 INCOMPATIBLE_MEDIA_TYPE, and succeeds on subsequent valid upload', async () => {
+  // 1. Unit assertions for resolveRebindFileAccept across all 5 families (explicit + omitted modality)
+  assert.equal(
+    resolveRebindFileAccept({ sourceId: 's-img', title: 'Photo', modality: 'image' }),
+    'image/*,.png,.jpg,.jpeg,.webp',
+  );
+  assert.equal(
+    resolveRebindFileAccept({ sourceId: 's-pdf-1', title: 'Report', modality: 'document', mimeType: 'application/pdf' }),
+    '.pdf,application/pdf',
+  );
+  assert.equal(
+    resolveRebindFileAccept({ sourceId: 's-pdf-2', title: 'Report', modality: 'document', fileName: 'audit.pdf' }),
+    '.pdf,application/pdf',
+  );
+  assert.equal(
+    resolveRebindFileAccept({ sourceId: 's-pdf-3', title: 'Audit.PDF', modality: 'document' }),
+    '.pdf,application/pdf',
+  );
+  assert.equal(
+    resolveRebindFileAccept({ sourceId: 's-aud', title: 'Interview', modality: 'audio' }),
+    'audio/*,.mp3,.wav,.m4a,.ogg,.flac',
+  );
+  assert.equal(
+    resolveRebindFileAccept({ sourceId: 's-vid', title: 'Walkthrough', modality: 'video' }),
+    'video/*,.mp4,.webm,.mov',
+  );
+  assert.equal(
+    resolveRebindFileAccept({ sourceId: 's-txt', title: 'Notes', modality: 'document', fileName: 'notes.txt', mimeType: 'text/plain' }),
+    '.txt,.md,.markdown,.csv,text/plain,text/markdown,text/csv',
+  );
+  // Omitted modality inference
+  assert.equal(
+    resolveRebindFileAccept({ sourceId: 'o-img', title: 'Snap', fileName: 'snap.webp' }),
+    'image/*,.png,.jpg,.jpeg,.webp',
+  );
+  assert.equal(
+    resolveRebindFileAccept({ sourceId: 'o-pdf', title: 'Doc', mimeType: 'application/pdf' }),
+    '.pdf,application/pdf',
+  );
+  assert.equal(
+    resolveRebindFileAccept({ sourceId: 'o-aud', title: 'Voice', mimeType: 'audio/mpeg' }),
+    'audio/*,.mp3,.wav,.m4a,.ogg,.flac',
+  );
+  assert.equal(
+    resolveRebindFileAccept({ sourceId: 'o-vid', title: 'Clip', fileName: 'clip.mov' }),
+    'video/*,.mp4,.webm,.mov',
+  );
+  assert.equal(
+    resolveRebindFileAccept({ sourceId: 'o-txt', title: 'Memo', fileName: 'memo.md', mimeType: 'text/markdown' }),
+    '.txt,.md,.markdown,.csv,text/plain,text/markdown,text/csv',
+  );
+
+  // 2. deriveActiveMissingBlobSources always populates modality (preferring hydrated s.modality or info.modality)
+  const derivedWithModality = deriveActiveMissingBlobSources({
+    activeProjectId: 'p-mod',
+    sources: [
+      { id: 'm1', title: 'Photo', filename: 'photo.png', modality: 'image', hasBlob: false, missingOriginalBlob: true },
+      { id: 'm2', title: 'Clip', filename: 'clip.mp4', hasBlob: false, missingOriginalBlob: true },
+    ],
+    restoredMissingBlobInfo: {
+      projectId: 'p-mod',
+      sources: [
+        { sourceId: 'm1', title: 'Photo', fileName: 'photo.png', modality: 'document' },
+        { sourceId: 'm2', title: 'Clip', fileName: 'clip.mp4', modality: 'video' },
+        { sourceId: 'm3', title: 'Audio', fileName: 'rec.m4a', modality: 'audio' },
+        { sourceId: 'm4', title: 'PDF', fileName: 'doc.pdf' },
+      ],
+    },
+  });
+  assert.equal(derivedWithModality.find((x) => x.sourceId === 'm1')?.modality, 'image');
+  assert.equal(derivedWithModality.find((x) => x.sourceId === 'm2')?.modality, 'video');
+  assert.equal(derivedWithModality.find((x) => x.sourceId === 'm3')?.modality, 'audio');
+  assert.equal(derivedWithModality.find((x) => x.sourceId === 'm4')?.modality, 'document');
+
+  // 3. DOM test: per-item accept on all 5 families, non-destructive 422 error handling, and clean recovery
+  const prevFetch = globalThis.fetch;
+  await withDomEnvironment(
+    async ({ container, selectFile }) => {
+      const seed = createInitialStudioState();
+      const projectId = 'proj-r401';
+      let liveSources = [
+        {
+          id: 'src-img',
+          title: 'Alley Photo',
+          filename: 'photo.png',
+          modality: 'image' as const,
+          mimeType: 'image/png',
+          included: true,
+          meta: 'PNG',
+          summary: '',
+          dateRecorded: '2026-12-16',
+          hasBlob: false,
+          missingOriginalBlob: true,
+        },
+        {
+          id: 'src-pdf',
+          title: 'Audit Report',
+          filename: 'report.pdf',
+          modality: 'document' as const,
+          mimeType: 'application/pdf',
+          included: true,
+          meta: 'PDF',
+          summary: '',
+          dateRecorded: '2026-12-16',
+          hasBlob: false,
+          missingOriginalBlob: true,
+        },
+        {
+          id: 'src-aud',
+          title: 'Resident Audio',
+          filename: 'interview.m4a',
+          modality: 'audio' as const,
+          mimeType: 'audio/mp4',
+          included: true,
+          meta: 'M4A',
+          summary: '',
+          dateRecorded: '2026-12-16',
+          hasBlob: false,
+          missingOriginalBlob: true,
+        },
+        {
+          id: 'src-vid',
+          title: 'Walk Video',
+          filename: 'walk.mp4',
+          modality: 'video' as const,
+          mimeType: 'video/mp4',
+          included: true,
+          meta: 'MP4',
+          summary: '',
+          dateRecorded: '2026-12-16',
+          hasBlob: false,
+          missingOriginalBlob: true,
+        },
+        {
+          id: 'src-txt',
+          title: 'Field Log',
+          filename: 'field.md',
+          modality: 'document' as const,
+          mimeType: 'text/markdown',
+          included: true,
+          meta: 'MD',
+          summary: '',
+          dateRecorded: '2026-12-16',
+          hasBlob: false,
+          missingOriginalBlob: true,
+        },
+      ];
+
+      let rebindAttempt = 0;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === '/api/bootstrap') {
+          return makeDriveJsonRes({
+            projects: [
+              {
+                id: projectId,
+                title: 'R4-01 Multi-Modality',
+                description: '',
+                caseDossierTitle: 'R4-01 Multi-Modality',
+                isCase04Seed: false,
+                isActive: true,
+                activeStage: 'studio',
+                sourceCount: 5,
+                sliceCount: 0,
+                nodeCount: 0,
+                edgeCount: 0,
+                createdAt: '2026-12-16T00:00:00.000Z',
+                updatedAt: '2026-12-16T00:00:00.000Z',
+              },
+            ],
+            activeProjectId: projectId,
+            workspace: {
+              ...seed,
+              projectId,
+              projectTitle: 'R4-01 Multi-Modality',
+              caseDossierTitle: 'R4-01 Multi-Modality',
+              isCase04Seed: false,
+              stage: 'studio',
+              agentDrawerOpen: false,
+              sources: liveSources,
+              slices: [],
+              canonicalNodes: [],
+              mentions: [],
+              relations: [],
+              agentMessages: [],
+            },
+            modelStatus: {
+              configured: true,
+              allSlotsConfigured: true,
+              slots: {},
+              providers: [],
+              codexCli: { installed: false, loggedIn: false, authMode: 'none', statusText: '', eligibleSlots: [], loginHint: '' },
+              envDetected: { geminiApiKey: false, openaiApiKey: false, vertexAdc: false },
+              complianceNotice: { headline: '', summary: '', prohibitedChannelWarning: '', recommendedChannels: [] },
+            },
+          });
+        }
+        if (url === '/api/google-drive/auth/status') {
+          return makeDriveJsonRes({
+            configured: true,
+            connected: false,
+            authInProgress: false,
+            user: null,
+            scopes: [],
+            configSource: 'bundled',
+          });
+        }
+        if (url === `/api/projects/${projectId}/sources/src-img/rebind-blob` && init?.method === 'POST') {
+          rebindAttempt += 1;
+          const fd = init.body as FormData;
+          const uploaded = fd.get('file') as File;
+          if (uploaded.type === 'text/plain' || uploaded.name.endsWith('.txt')) {
+            return makeDriveJsonRes(
+              {
+                errorCode: 'INCOMPATIBLE_MEDIA_TYPE',
+                code: 'INCOMPATIBLE_MEDIA_TYPE',
+                expectedModality: 'image',
+                expectedMediaFamily: 'image',
+                actualMediaFamily: 'text',
+                actualMimeType: 'text/plain',
+                message: 'Incompatible attachment type for image source "Alley Photo": expected image, got text/plain.',
+              },
+              422,
+            );
+          }
+          liveSources = liveSources.map((s) =>
+            s.id === 'src-img'
+              ? { ...s, hasBlob: true, missingOriginalBlob: false, imageUrl: `/api/projects/${projectId}/sources/src-img/media` }
+              : s,
+          );
+          const remaining = liveSources
+            .filter((s) => s.missingOriginalBlob && !s.hasBlob)
+            .map((s) => ({
+              sourceId: s.id,
+              title: s.title,
+              modality: s.modality,
+              fileName: s.filename,
+              mimeType: s.mimeType,
+            }));
+          return makeDriveJsonRes({
+            ok: true,
+            projectId,
+            sourceId: 'src-img',
+            source: liveSources.find((s) => s.id === 'src-img')!,
+            workspace: {
+              ...seed,
+              projectId,
+              projectTitle: 'R4-01 Multi-Modality',
+              caseDossierTitle: 'R4-01 Multi-Modality',
+              isCase04Seed: false,
+              stage: 'studio',
+              agentDrawerOpen: false,
+              sources: liveSources,
+              slices: [],
+              canonicalNodes: [],
+              mentions: [],
+              relations: [],
+              agentMessages: [],
+            },
+            missingBlobSources: remaining,
+            missingBlobSourceCount: remaining.length,
+          });
+        }
+        return makeDriveJsonRes({});
+      }) as typeof fetch;
+
+      const { createRoot } = await import('react-dom/client');
+      const mountDiv = container.ownerDocument.createElement('div');
+      container.appendChild(mountDiv);
+      const appRoot = createRoot(mountDiv as unknown as Element);
+
+      try {
+        await act(async () => {
+          appRoot.render(React.createElement(ThemeProvider, null, React.createElement(App)));
+        });
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 25));
+        });
+
+        assert.equal(
+          mountDiv.querySelector('[data-testid="missing-blob-file-input-src-img"]')?.getAttribute('accept'),
+          'image/*,.png,.jpg,.jpeg,.webp',
+        );
+        assert.equal(
+          mountDiv.querySelector('[data-testid="missing-blob-file-input-src-pdf"]')?.getAttribute('accept'),
+          '.pdf,application/pdf',
+        );
+        assert.equal(
+          mountDiv.querySelector('[data-testid="missing-blob-file-input-src-aud"]')?.getAttribute('accept'),
+          'audio/*,.mp3,.wav,.m4a,.ogg,.flac',
+        );
+        assert.equal(
+          mountDiv.querySelector('[data-testid="missing-blob-file-input-src-vid"]')?.getAttribute('accept'),
+          'video/*,.mp4,.webm,.mov',
+        );
+        assert.equal(
+          mountDiv.querySelector('[data-testid="missing-blob-file-input-src-txt"]')?.getAttribute('accept'),
+          '.txt,.md,.markdown,.csv,text/plain,text/markdown,text/csv',
+        );
+
+        // Upload incompatible .txt file to image source -> 422 error shown, banner & button stay intact
+        const imgInput = mountDiv.querySelector('[data-testid="missing-blob-file-input-src-img"]') as TestDomInputElement;
+        await selectFile(imgInput, new File(['oops text'], 'wrong.txt', { type: 'text/plain' }));
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 20));
+        });
+
+        assert.equal(rebindAttempt, 1);
+        const errEl = mountDiv.querySelector('[data-testid="missing-blob-rebind-error"]');
+        assert.ok(errEl, 'Expected missing-blob-rebind-error on HTTP 422');
+        assert.match(errEl.textContent, /expected image, got text\/plain/i);
+        assert.ok(mountDiv.querySelector('[data-testid="missing-blob-restore-banner"]'));
+        const retryBtn = mountDiv.querySelector('[data-testid="missing-blob-reupload-btn-src-img"]') as TestDomElement;
+        assert.ok(retryBtn, 'Target source reupload button must remain intact after 422');
+        assert.equal(retryBtn.disabled, false);
+        assert.equal(liveSources.find((s) => s.id === 'src-img')?.hasBlob, false);
+
+        // Subsequent valid image upload clears error and removes src-img from missing list
+        await selectFile(imgInput, new File(['png-bytes'], 'valid.png', { type: 'image/png' }));
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 20));
+        });
+
+        assert.equal(rebindAttempt, 2);
+        assert.equal(mountDiv.querySelector('[data-testid="missing-blob-rebind-error"]'), null);
+        assert.equal(mountDiv.querySelector('[data-testid="missing-blob-reupload-btn-src-img"]'), null);
+        assert.ok(mountDiv.querySelector('[data-testid="missing-blob-reupload-btn-src-pdf"]'));
+      } finally {
+        await act(async () => {
+          appRoot.unmount();
+        });
+      }
+    },
+    { search: '?cover=0&view=workbench' },
+  ).finally(() => {
+    globalThis.fetch = prevFetch;
+  });
+});
+
+test('R4-02 App & URL Sync: studio -> create_new/overwrite_existing restore of sources backup updates URL to stage=sources, create empty updates URL to stage=sources, onSelectStage updates unconditionally, Return to Hub clears both project and stage, and clean boot stays unpolluted', async () => {
+  const prevFetch = globalThis.fetch;
+
+  // Scenario A: studio -> create_new restore (sources), stage tab switch, overwrite_existing restore (sources), create blank project (sources), Return to Hub
+  await withDomEnvironment(
+    async ({ win, container, clickEl, clickRadio, typeInput }) => {
+      resetDriveAuthStateForTest();
+      resetDriveClientForTest();
+
+      const seed = createInitialStudioState();
+      const startId = 'proj-start-studio';
+      const restoredNewId = 'proj-restored-sources-new';
+      const createdEmptyId = 'proj-empty-r402';
+
+      let currentProjects = [
+        {
+          id: startId,
+          title: 'Studio Start Study',
+          description: '',
+          caseDossierTitle: 'Studio Start Study',
+          isCase04Seed: false,
+          isActive: true,
+          activeStage: 'studio',
+          sourceCount: 1,
+          sliceCount: 2,
+          nodeCount: 1,
+          edgeCount: 0,
+          createdAt: '2026-12-16T00:00:00.000Z',
+          updatedAt: '2026-12-16T00:00:00.000Z',
+        },
+      ];
+
+      setDriveAuthFetchForTest(async (input) => {
+        const url = String(input);
+        if (url === '/api/google-drive/auth/status') {
+          return makeDriveJsonRes({
+            configured: true,
+            connected: true,
+            authInProgress: false,
+            user: { email: 'lin@fieldnotes.dev', displayName: 'Lin', photoUrl: null },
+            scopes: ['https://www.googleapis.com/auth/drive'],
+            configSource: 'bundled',
+          });
+        }
+        if (url.startsWith('/api/google-drive/auth/token')) {
+          return makeDriveJsonRes({
+            accessToken: 'tok-r402',
+            expiresAt: Date.now() + 3600_000,
+          });
+        }
+        throw new Error(`Unexpected auth URL: ${url}`);
+      });
+      await refreshDriveAuthStatus();
+      await getGoogleDriveAccessToken();
+
+      const sourcesBackupBundle = {
+        formatVersion: 'fieldnotes-project-export-v1',
+        version: '1.0',
+        exportedAt: '2026-12-16T00:00:00.000Z',
+        project: {
+          id: 'bak-sources-origin',
+          title: 'Restored Sources Backup',
+          description: '',
+          caseDossierTitle: 'Restored Sources Backup',
+          isCase04Seed: false,
+          activeStage: 'sources',
+          activeLensId: null,
+          ontologyColdStart: true,
+          schemaVersion: 2,
+          embeddingModelId: null,
+          uiState: {},
+          createdAt: '2026-12-16T00:00:00.000Z',
+          updatedAt: '2026-12-16T00:00:00.000Z',
+        },
+        themes: [],
+        sources: [],
+        sourceAnchors: [],
+        slices: [],
+        ontologyPool: { entityTypes: [], relationTypes: [], lenses: [], memberships: [] },
+        knowledgeGraph: { canonicalNodes: [], mentions: [], relations: [], tripleSlices: [], overrides: [] },
+        artifacts: [],
+        agentMessages: [],
+      } as unknown as ProjectExportBundle;
+
+      setDriveClientFetchForTest(async (input) => {
+        const url = String(input);
+        if (url.includes('/files/bak-sources?alt=media')) {
+          return new Response(JSON.stringify(sourcesBackupBundle), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        const q = new URL(url).searchParams.get('q') ?? '';
+        if (q.includes('name = ')) return makeDriveJsonRes({ files: [] });
+        return makeDriveJsonRes({
+          files: [{ id: 'bak-sources', name: 'sources-backup.json', mimeType: 'application/json' }],
+        });
+      });
+
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === '/api/bootstrap') {
+          return makeDriveJsonRes({
+            projects: currentProjects,
+            activeProjectId: startId,
+            workspace: {
+              ...seed,
+              projectId: startId,
+              projectTitle: 'Studio Start Study',
+              caseDossierTitle: 'Studio Start Study',
+              isCase04Seed: false,
+              stage: 'studio',
+              sources: [],
+              slices: [],
+            },
+            modelStatus: {
+              configured: true,
+              allSlotsConfigured: true,
+              slots: {},
+              providers: [],
+              codexCli: { installed: false, loggedIn: false, authMode: 'none', statusText: '', eligibleSlots: [], loginHint: '' },
+              envDetected: { geminiApiKey: false, openaiApiKey: false, vertexAdc: false },
+              complianceNotice: { headline: '', summary: '', prohibitedChannelWarning: '', recommendedChannels: [] },
+            },
+          });
+        }
+        if (url === '/api/google-drive/auth/status') {
+          return makeDriveJsonRes({
+            configured: true,
+            connected: true,
+            authInProgress: false,
+            user: { email: 'lin@fieldnotes.dev', displayName: 'Lin', photoUrl: null },
+            scopes: ['https://www.googleapis.com/auth/drive'],
+            configSource: 'bundled',
+          });
+        }
+        if (url === '/api/projects/import' && init?.method === 'POST') {
+          const parsedBody = JSON.parse(String(init.body ?? '{}')) as ImportProjectRequest;
+          const isOverwrite = parsedBody.mode === 'overwrite_existing';
+          const targetId = isOverwrite ? (parsedBody.targetProjectId ?? startId) : restoredNewId;
+          const summaryProject = {
+            id: targetId,
+            title: isOverwrite ? 'Overwritten Sources Study' : 'Restored Sources Backup',
+            description: '',
+            caseDossierTitle: isOverwrite ? 'Overwritten Sources Study' : 'Restored Sources Backup',
+            isCase04Seed: false,
+            isActive: true,
+            activeStage: 'sources',
+            sourceCount: 0,
+            sliceCount: 0,
+            nodeCount: 0,
+            edgeCount: 0,
+            createdAt: '2026-12-16T00:00:00.000Z',
+            updatedAt: '2026-12-16T00:00:00.000Z',
+          };
+          if (!isOverwrite) {
+            currentProjects = [
+              ...currentProjects.map((p) => ({ ...p, isActive: false })),
+              summaryProject,
+            ];
+          } else {
+            currentProjects = currentProjects.map((p) =>
+              p.id === targetId ? summaryProject : { ...p, isActive: false },
+            );
+          }
+          return makeDriveJsonRes({
+            project: summaryProject,
+            workspace: {
+              ...seed,
+              projectId: targetId,
+              projectTitle: summaryProject.title,
+              caseDossierTitle: summaryProject.title,
+              isCase04Seed: false,
+              stage: 'sources',
+              sources: [],
+              slices: [],
+            },
+            summary: {
+              mode: isOverwrite ? 'overwrite_existing' : 'create_new',
+              projectId: targetId,
+              sourceCount: 0,
+              sliceCount: 0,
+              nodeCount: 0,
+              edgeCount: 0,
+              artifactCount: 0,
+              messageCount: 0,
+              missingBlobSourceCount: 0,
+              missingBlobSources: [],
+            },
+            missingBlobSources: [],
+          });
+        }
+        if (url === '/api/projects' && init?.method === 'POST') {
+          const emptyProj = {
+            id: createdEmptyId,
+            title: 'Fresh Blank Study',
+            description: '',
+            caseDossierTitle: 'Fresh Blank Study',
+            isCase04Seed: false,
+            isActive: true,
+            activeStage: 'sources',
+            sourceCount: 0,
+            sliceCount: 0,
+            nodeCount: 0,
+            edgeCount: 0,
+            createdAt: '2026-12-16T00:00:00.000Z',
+            updatedAt: '2026-12-16T00:00:00.000Z',
+          };
+          currentProjects = [
+            emptyProj,
+            ...currentProjects.map((p) => ({ ...p, isActive: false })),
+          ];
+          return makeDriveJsonRes({
+            project: emptyProj,
+            workspace: {
+              ...seed,
+              projectId: createdEmptyId,
+              projectTitle: 'Fresh Blank Study',
+              caseDossierTitle: 'Fresh Blank Study',
+              isCase04Seed: false,
+              stage: 'sources',
+              sources: [],
+              slices: [],
+            },
+          });
+        }
+        if (url === '/api/projects') {
+          return makeDriveJsonRes({
+            projects: currentProjects,
+            activeProjectId: currentProjects.find((p) => p.isActive)?.id ?? startId,
+          });
+        }
+        return makeDriveJsonRes({});
+      }) as typeof fetch;
+
+      const { createRoot } = await import('react-dom/client');
+      const mountDiv = container.ownerDocument.createElement('div');
+      container.appendChild(mountDiv);
+      const appRoot = createRoot(mountDiv as unknown as Element);
+
+      try {
+        await act(async () => {
+          appRoot.render(React.createElement(ThemeProvider, null, React.createElement(App)));
+        });
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 25));
+        });
+
+        let sp = new URLSearchParams((win.location as { search: string }).search);
+        assert.equal(sp.get('project'), startId);
+        assert.equal(sp.get('stage'), 'studio');
+
+        // 1. studio -> create_new restore of sources backup -> ?project=<newId>&stage=sources
+        await clickEl(mountDiv.querySelector('[data-testid="project-switcher-trigger"]')!);
+        await clickEl(mountDiv.querySelector('[data-testid="project-drive-btn"]')!);
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 25));
+        });
+        await clickEl(mountDiv.querySelector('[data-testid="drive-restore-backup-bak-sources"]')!);
+        await clickEl(mountDiv.querySelector('[data-testid="drive-confirm-restore-btn"]')!);
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 25));
+        });
+
+        sp = new URLSearchParams((win.location as { search: string }).search);
+        assert.equal(sp.get('project'), restoredNewId);
+        assert.equal(sp.get('stage'), 'sources');
+
+        // 2. Switch to studio stage via stage tab, then overwrite_existing restore of sources backup -> ?project=<restoredNewId>&stage=sources
+        await clickEl(mountDiv.querySelector('#desktop-stage-studio')!);
+        sp = new URLSearchParams((win.location as { search: string }).search);
+        assert.equal(sp.get('project'), restoredNewId);
+        assert.equal(sp.get('stage'), 'studio');
+
+        await clickEl(mountDiv.querySelector('[data-testid="project-switcher-trigger"]')!);
+        await clickEl(mountDiv.querySelector('[data-testid="project-drive-btn"]')!);
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 25));
+        });
+        await clickEl(mountDiv.querySelector('[data-testid="drive-restore-backup-bak-sources"]')!);
+        await clickRadio(mountDiv.querySelector('[data-testid="drive-restore-mode-overwrite"]') as TestDomInputElement);
+        await clickEl(mountDiv.querySelector('[data-testid="drive-confirm-restore-btn"]')!);
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 25));
+        });
+
+        sp = new URLSearchParams((win.location as { search: string }).search);
+        assert.equal(sp.get('project'), restoredNewId);
+        assert.equal(sp.get('stage'), 'sources');
+
+        // 3. Switch to studio, then create empty project via TopNav switcher -> ?project=<emptyId>&stage=sources
+        await clickEl(mountDiv.querySelector('#desktop-stage-studio')!);
+        assert.equal(new URLSearchParams((win.location as { search: string }).search).get('stage'), 'studio');
+
+        await clickEl(mountDiv.querySelector('[data-testid="project-switcher-trigger"]')!);
+        const newProjInput = mountDiv.querySelector('[data-testid="new-project-input"]') as TestDomInputElement;
+        await typeInput(newProjInput, 'Fresh Blank Study');
+        await clickEl(mountDiv.querySelector('[data-testid="create-project-btn"]')!);
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 25));
+        });
+
+        sp = new URLSearchParams((win.location as { search: string }).search);
+        assert.equal(sp.get('project'), createdEmptyId);
+        assert.equal(sp.get('stage'), 'sources');
+
+        // 4. Return to Hub clears BOTH project and stage
+        await clickEl(mountDiv.querySelector('[data-testid="topnav-return-hub-btn"]')!);
+        sp = new URLSearchParams((win.location as { search: string }).search);
+        assert.equal(sp.get('project'), null);
+        assert.equal(sp.get('stage'), null);
+      } finally {
+        await act(async () => {
+          appRoot.unmount();
+        });
+      }
+    },
+    { search: '?cover=0&view=workbench&project=proj-start-studio&stage=studio' },
+  ).finally(() => {
+    globalThis.fetch = prevFetch;
+  });
+
+  // Scenario B: onSelectStage updates URL unconditionally even when started without ?project= or ?stage=
+  await withDomEnvironment(
+    async ({ win, container, clickEl }) => {
+      const seed = createInitialStudioState();
+      const projId = 'proj-unconditional-stage';
+      const projSummary = {
+        id: projId,
+        title: 'Unconditional Stage Sync',
+        description: '',
+        caseDossierTitle: 'Unconditional Stage Sync',
+        isCase04Seed: false,
+        isActive: true,
+        activeStage: 'sources',
+        sourceCount: 0,
+        sliceCount: 0,
+        nodeCount: 0,
+        edgeCount: 0,
+        createdAt: '2026-12-16T00:00:00.000Z',
+        updatedAt: '2026-12-16T00:00:00.000Z',
+      };
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/api/bootstrap') {
+          return makeDriveJsonRes({
+            projects: [projSummary],
+            activeProjectId: projId,
+            workspace: { ...seed, projectId: projId, stage: 'sources', sources: [], slices: [] },
+            modelStatus: {
+              configured: true,
+              allSlotsConfigured: true,
+              slots: {},
+              providers: [],
+              codexCli: { installed: false, loggedIn: false, authMode: 'none', statusText: '', eligibleSlots: [], loginHint: '' },
+              envDetected: { geminiApiKey: false, openaiApiKey: false, vertexAdc: false },
+              complianceNotice: { headline: '', summary: '', prohibitedChannelWarning: '', recommendedChannels: [] },
+            },
+          });
+        }
+        if (url === '/api/projects') {
+          return makeDriveJsonRes({
+            projects: [projSummary],
+            activeProjectId: projId,
+          });
+        }
+        if (url === '/api/google-drive/auth/status') {
+          return makeDriveJsonRes({ configured: true, connected: false, authInProgress: false, user: null, scopes: [], configSource: 'bundled' });
+        }
+        return makeDriveJsonRes({});
+      }) as typeof fetch;
+
+      const { createRoot } = await import('react-dom/client');
+      const mountDiv = container.ownerDocument.createElement('div');
+      container.appendChild(mountDiv);
+      const appRoot = createRoot(mountDiv as unknown as Element);
+
+      try {
+        await act(async () => {
+          appRoot.render(React.createElement(ThemeProvider, null, React.createElement(App)));
+        });
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 25));
+        });
+
+        await clickEl(mountDiv.querySelector('#desktop-stage-studio')!);
+        let sp = new URLSearchParams((win.location as { search: string }).search);
+        assert.equal(sp.get('project'), projId);
+        assert.equal(sp.get('stage'), 'studio');
+
+        await clickEl(mountDiv.querySelector('#desktop-stage-synthesis')!);
+        sp = new URLSearchParams((win.location as { search: string }).search);
+        assert.equal(sp.get('project'), projId);
+        assert.equal(sp.get('stage'), 'synthesis');
+
+        // Keyboard ArrowRight wraps synthesis -> sources and updates URL
+        await act(async () => {
+          const dispatch = win.dispatchEvent as ((ev: unknown) => void) | undefined;
+          if (dispatch) {
+            dispatch(new TestDomEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight' }));
+          }
+        });
+        sp = new URLSearchParams((win.location as { search: string }).search);
+        assert.equal(sp.get('project'), projId);
+        assert.equal(sp.get('stage'), 'sources');
+
+        // Also verify Return to Hub clears both project and stage
+        await clickEl(mountDiv.querySelector('[data-testid="topnav-return-hub-btn"]')!);
+        sp = new URLSearchParams((win.location as { search: string }).search);
+        assert.equal(sp.get('project'), null);
+        assert.equal(sp.get('stage'), null);
+      } finally {
+        await act(async () => {
+          appRoot.unmount();
+        });
+      }
+    },
+    { search: '?cover=0&view=workbench' },
+  ).finally(() => {
+    globalThis.fetch = prevFetch;
+  });
+
+  // Scenario C: Clean / initial boot NEVER pollutes URL with ?project= on Cover or Hub
+  await withDomEnvironment(
+    async ({ win, container, clickEl }) => {
+      const seed = createInitialStudioState();
+      const cleanProj = {
+        id: 'proj-clean-boot',
+        title: 'Clean Boot Project',
+        description: '',
+        caseDossierTitle: 'Clean Boot Project',
+        isCase04Seed: false,
+        isActive: true,
+        activeStage: 'studio',
+        sourceCount: 0,
+        sliceCount: 0,
+        nodeCount: 0,
+        edgeCount: 0,
+        createdAt: '2026-12-16T00:00:00.000Z',
+        updatedAt: '2026-12-16T00:00:00.000Z',
+      };
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/api/bootstrap') {
+          return makeDriveJsonRes({
+            projects: [cleanProj],
+            activeProjectId: 'proj-clean-boot',
+            workspace: { ...seed, projectId: 'proj-clean-boot', stage: 'studio', sources: [], slices: [] },
+            modelStatus: {
+              configured: true,
+              allSlotsConfigured: true,
+              slots: {},
+              providers: [],
+              codexCli: { installed: false, loggedIn: false, authMode: 'none', statusText: '', eligibleSlots: [], loginHint: '' },
+              envDetected: { geminiApiKey: false, openaiApiKey: false, vertexAdc: false },
+              complianceNotice: { headline: '', summary: '', prohibitedChannelWarning: '', recommendedChannels: [] },
+            },
+          });
+        }
+        if (url === '/api/projects') {
+          return makeDriveJsonRes({ projects: [cleanProj], activeProjectId: 'proj-clean-boot' });
+        }
+        if (url === '/api/google-drive/auth/status') {
+          return makeDriveJsonRes({ configured: true, connected: false, authInProgress: false, user: null, scopes: [], configSource: 'bundled' });
+        }
+        return makeDriveJsonRes({});
+      }) as typeof fetch;
+
+      const { createRoot } = await import('react-dom/client');
+      const mountDiv = container.ownerDocument.createElement('div');
+      container.appendChild(mountDiv);
+      const appRoot = createRoot(mountDiv as unknown as Element);
+
+      try {
+        await act(async () => {
+          appRoot.render(React.createElement(ThemeProvider, null, React.createElement(App)));
+        });
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 25));
+        });
+
+        assert.equal((win.location as { search: string }).search, '', 'Cover must not pollute clean / with ?project=');
+        await clickEl(mountDiv.querySelector('[data-testid="kinetic-cover-enter-btn"]')!);
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 200));
+        });
+        assert.ok(mountDiv.querySelector('[data-testid="project-hub-view"]'), 'Expected ProjectHub after exiting Cover');
+        assert.equal((win.location as { search: string }).search, '', 'Hub must not pollute clean / with ?project=');
+      } finally {
+        await act(async () => {
+          appRoot.unmount();
+        });
+      }
+    },
+    { search: '' },
+  ).finally(() => {
+    globalThis.fetch = prevFetch;
+  });
+
+  // Scenario D: Deep link ?project=proj-deep-r402&stage=studio activates requested project and respects stage=studio on reload
+  await withDomEnvironment(
+    async ({ win, container }) => {
+      const seed = createInitialStudioState();
+      const firstId = 'proj-first-r402';
+      const deepId = 'proj-deep-r402';
+      const deepProjects = [
+        {
+          id: firstId,
+          title: 'First Study',
+          description: '',
+          caseDossierTitle: 'First Study',
+          isCase04Seed: false,
+          isActive: true,
+          activeStage: 'sources',
+          sourceCount: 0,
+          sliceCount: 0,
+          nodeCount: 0,
+          edgeCount: 0,
+          createdAt: '2026-12-16T00:00:00.000Z',
+          updatedAt: '2026-12-16T00:00:00.000Z',
+        },
+        {
+          id: deepId,
+          title: 'Deep Link Study',
+          description: '',
+          caseDossierTitle: 'Deep Link Study',
+          isCase04Seed: false,
+          isActive: false,
+          activeStage: 'sources',
+          sourceCount: 0,
+          sliceCount: 0,
+          nodeCount: 0,
+          edgeCount: 0,
+          createdAt: '2026-12-16T00:00:00.000Z',
+          updatedAt: '2026-12-16T00:00:00.000Z',
+        },
+      ];
+      let activatedDeep = false;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === '/api/bootstrap') {
+          return makeDriveJsonRes({
+            projects: deepProjects,
+            activeProjectId: firstId,
+            workspace: { ...seed, projectId: firstId, stage: 'sources', sources: [], slices: [] },
+            modelStatus: {
+              configured: true,
+              allSlotsConfigured: true,
+              slots: {},
+              providers: [],
+              codexCli: { installed: false, loggedIn: false, authMode: 'none', statusText: '', eligibleSlots: [], loginHint: '' },
+              envDetected: { geminiApiKey: false, openaiApiKey: false, vertexAdc: false },
+              complianceNotice: { headline: '', summary: '', prohibitedChannelWarning: '', recommendedChannels: [] },
+            },
+          });
+        }
+        if (url === `/api/projects/${deepId}/activate` && init?.method === 'POST') {
+          activatedDeep = true;
+          return makeDriveJsonRes({
+            activeProjectId: deepId,
+            workspace: { ...seed, projectId: deepId, projectTitle: 'Deep Link Study', caseDossierTitle: 'Deep Link Study', stage: 'sources', sources: [], slices: [] },
+          });
+        }
+        if (url === '/api/google-drive/auth/status') {
+          return makeDriveJsonRes({ configured: true, connected: false, authInProgress: false, user: null, scopes: [], configSource: 'bundled' });
+        }
+        return makeDriveJsonRes({});
+      }) as typeof fetch;
+
+      const { createRoot } = await import('react-dom/client');
+      const mountDiv = container.ownerDocument.createElement('div');
+      container.appendChild(mountDiv);
+      const appRoot = createRoot(mountDiv as unknown as Element);
+
+      try {
+        await act(async () => {
+          appRoot.render(React.createElement(ThemeProvider, null, React.createElement(App)));
+        });
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 25));
+        });
+
+        assert.equal(activatedDeep, true);
+        const sp = new URLSearchParams((win.location as { search: string }).search);
+        assert.equal(sp.get('project'), deepId);
+        assert.equal(sp.get('stage'), 'studio');
+        assert.equal(mountDiv.querySelector('#desktop-stage-studio')?.getAttribute('aria-selected'), 'true');
+      } finally {
+        await act(async () => {
+          appRoot.unmount();
+        });
+      }
+    },
+    { search: '?project=proj-deep-r402&stage=studio' },
+  ).finally(() => {
+    globalThis.fetch = prevFetch;
+  });
+});
+
+
 
 

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import path from 'node:path';
 import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import {
   CASE_04_PROJECT_ID,
@@ -4317,6 +4318,7 @@ export async function importProjectBundle(
           missingBlobSources.push({
             sourceId: newSourceId,
             title: src.title,
+            modality: src.modality,
             ...(resolvedFilename ? { fileName: resolvedFilename } : {}),
             ...(resolvedMimeType ? { mimeType: resolvedMimeType } : {}),
           });
@@ -5331,6 +5333,111 @@ export async function importProjectBundle(
   });
 }
 
+export type SourceMediaFamily = 'image' | 'pdf' | 'audio' | 'video' | 'text';
+
+const TEXT_UPLOAD_MIMES: ReadonlySet<string> = new Set([
+  'text/plain',
+  'text/markdown',
+  'text/x-markdown',
+  'application/markdown',
+  'text/csv',
+  'text/tab-separated-values',
+]);
+
+function cleanMediaMimeType(mimeType?: string | null): string {
+  return (mimeType ?? '').split(';')[0]!.trim().toLowerCase();
+}
+
+function lowerPosixExtname(filename?: string | null): string {
+  const normalized = (filename ?? '').trim().replace(/\\/g, '/');
+  return normalized ? path.posix.extname(normalized).toLowerCase() : '';
+}
+
+export function classifySourceMediaFamily(input: {
+  modality: SourceModality;
+  mimeType?: string | null;
+  filename?: string | null;
+}): SourceMediaFamily {
+  if (input.modality === 'image') return 'image';
+  if (input.modality === 'audio') return 'audio';
+  if (input.modality === 'video') return 'video';
+  const cleanMime = cleanMediaMimeType(input.mimeType);
+  const ext = lowerPosixExtname(input.filename);
+  if (cleanMime === 'application/pdf' || ext === '.pdf') {
+    return 'pdf';
+  }
+  return 'text';
+}
+
+export function classifyUploadedMediaFamily(input: {
+  mimeType?: string | null;
+  filename?: string | null;
+}): SourceMediaFamily | null {
+  const cleanMime = cleanMediaMimeType(input.mimeType);
+  const ext = lowerPosixExtname(input.filename);
+  if (cleanMime === 'application/pdf' || ext === '.pdf') {
+    return 'pdf';
+  }
+  if (cleanMime.startsWith('image/')) {
+    return 'image';
+  }
+  if (cleanMime.startsWith('audio/')) {
+    return 'audio';
+  }
+  if (cleanMime.startsWith('video/')) {
+    return 'video';
+  }
+  if (TEXT_UPLOAD_MIMES.has(cleanMime)) {
+    return 'text';
+  }
+  return null;
+}
+
+function describeMediaFamilyLabel(family: SourceMediaFamily | 'unknown'): string {
+  switch (family) {
+    case 'image':
+      return 'an image file';
+    case 'pdf':
+      return 'a PDF document';
+    case 'audio':
+      return 'an audio file';
+    case 'video':
+      return 'a video file';
+    case 'text':
+      return 'a text document';
+    case 'unknown':
+      return 'an unrecognized file type';
+  }
+}
+
+export class IncompatibleMediaTypeError extends Error {
+  public readonly statusCode = 422;
+  public readonly code = 'INCOMPATIBLE_MEDIA_TYPE';
+  public readonly expectedModality: SourceModality;
+  public readonly expectedMediaFamily: SourceMediaFamily;
+  public readonly actualMediaFamily: SourceMediaFamily | 'unknown';
+  public readonly actualMimeType: string;
+
+  constructor(params: {
+    expectedModality: SourceModality;
+    expectedMediaFamily: SourceMediaFamily;
+    actualMediaFamily: SourceMediaFamily | 'unknown';
+    actualMimeType: string;
+    message?: string;
+  }) {
+    const cleanActualMime = cleanMediaMimeType(params.actualMimeType) || 'application/octet-stream';
+    super(
+      params.message ??
+        `Incompatible media type: this source expects ${describeMediaFamilyLabel(params.expectedMediaFamily)}, but received ${describeMediaFamilyLabel(params.actualMediaFamily)} (${cleanActualMime}).`,
+    );
+    this.name = 'IncompatibleMediaTypeError';
+    this.expectedModality = params.expectedModality;
+    this.expectedMediaFamily = params.expectedMediaFamily;
+    this.actualMediaFamily = params.actualMediaFamily;
+    this.actualMimeType = cleanActualMime;
+  }
+}
+
 export class SourceNotFoundError extends Error {
   public readonly statusCode = 404;
   public readonly code = 'SOURCE_NOT_FOUND';
@@ -5383,6 +5490,21 @@ export async function rebindSourceBlobInDb(
     const existingSource = sourceRows[0];
     if (!existingSource) {
       throw new SourceNotFoundError(projectId, sourceId);
+    }
+
+    const expectedMediaFamily = classifySourceMediaFamily({
+      modality: existingSource.modality,
+      mimeType: existingSource.mimeType,
+      filename: existingSource.filename,
+    });
+    const actualMediaFamily = classifyUploadedMediaFamily({ mimeType, filename });
+    if (!actualMediaFamily || actualMediaFamily !== expectedMediaFamily) {
+      throw new IncompatibleMediaTypeError({
+        expectedModality: existingSource.modality,
+        expectedMediaFamily,
+        actualMediaFamily: actualMediaFamily ?? 'unknown',
+        actualMimeType: cleanMediaMimeType(mimeType) || 'application/octet-stream',
+      });
     }
 
     const now = new Date();

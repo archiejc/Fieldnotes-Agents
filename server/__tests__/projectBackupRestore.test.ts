@@ -11,6 +11,7 @@ import { eq, sql } from 'drizzle-orm';
 import {
   MAX_PROJECT_BACKUP_BYTES,
   MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
+  PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
   type ImportProjectResponse,
   type MissingBlobSourceInfo,
   type ProjectExportBundle,
@@ -20,11 +21,15 @@ import { createApp, type AppInstance } from '../app';
 import { schema, type DatabaseContext } from '../db/client';
 import { CASE_04_PROJECT_ID } from '../db/seedCase04';
 import {
+  classifySourceMediaFamily,
+  classifyUploadedMediaFamily,
   createBlankProject,
   hydrateWorkspaceState,
   importProjectBundle,
+  IncompatibleMediaTypeError,
   ProjectBundleValidationError,
   ProjectNotFoundError,
+  rebindSourceBlobInDb,
   recordUserGraphOverride,
   switchProjectLens,
 } from '../db/workspaceHydrator';
@@ -340,6 +345,7 @@ describe('Project Backup Export & Restore (B05 / R2-01..R2-04)', () => {
         {
           sourceId: restoredUploadedSrc.id,
           title: 'Uploaded Field PDF',
+          modality: 'document',
           fileName: 'uploaded-field.pdf',
           mimeType: 'application/pdf',
         },
@@ -405,6 +411,7 @@ describe('Project Backup Export & Restore (B05 / R2-01..R2-04)', () => {
         {
           sourceId: hop2Uploaded.id,
           title: 'Uploaded Field PDF',
+          modality: 'document',
           fileName: 'uploaded-field.pdf',
           mimeType: 'application/pdf',
         },
@@ -2101,4 +2108,831 @@ describe('Project Backup Export & Restore (B05 / R2-01..R2-04)', () => {
       fs.rmSync(tempBlobsDir, { recursive: true, force: true });
     }
   });
+
+  it('R4-01: enforces strict media-type compatibility & magic-byte validation in rebind-blob and rebindSourceBlobInDb across image, pdf, audio, video, and text sources', async () => {
+    assert.equal(
+      classifySourceMediaFamily({ modality: 'image', mimeType: 'image/png', filename: 'a.png' }),
+      'image',
+    );
+    assert.equal(
+      classifySourceMediaFamily({
+        modality: 'document',
+        mimeType: 'application/pdf; charset=binary',
+        filename: 'doc.bin',
+      }),
+      'pdf',
+    );
+    assert.equal(
+      classifySourceMediaFamily({ modality: 'document', mimeType: null, filename: 'Field.PDF' }),
+      'pdf',
+    );
+    assert.equal(
+      classifySourceMediaFamily({
+        modality: 'document',
+        mimeType: 'text/plain; charset=utf-8',
+        filename: 'note.txt',
+      }),
+      'text',
+    );
+    assert.equal(
+      classifySourceMediaFamily({ modality: 'audio', mimeType: 'audio/wav', filename: 'a.wav' }),
+      'audio',
+    );
+    assert.equal(
+      classifySourceMediaFamily({ modality: 'video', mimeType: 'video/mp4', filename: 'v.mp4' }),
+      'video',
+    );
+
+    assert.equal(
+      classifyUploadedMediaFamily({ mimeType: 'application/pdf', filename: 'x.bin' }),
+      'pdf',
+    );
+    assert.equal(
+      classifyUploadedMediaFamily({ mimeType: 'text/plain', filename: 'x.PDF' }),
+      'pdf',
+    );
+    assert.equal(
+      classifyUploadedMediaFamily({ mimeType: 'image/webp', filename: 'x.webp' }),
+      'image',
+    );
+    assert.equal(
+      classifyUploadedMediaFamily({ mimeType: 'audio/mpeg', filename: 'x.mp3' }),
+      'audio',
+    );
+    assert.equal(
+      classifyUploadedMediaFamily({ mimeType: 'video/webm', filename: 'x.webm' }),
+      'video',
+    );
+    assert.equal(
+      classifyUploadedMediaFamily({ mimeType: 'text/markdown; charset=utf-8', filename: 'x.md' }),
+      'text',
+    );
+    assert.equal(
+      classifyUploadedMediaFamily({ mimeType: 'application/octet-stream', filename: 'x.bin' }),
+      null,
+    );
+
+    const tempBlobsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fn-r4-rebind-strict-'));
+    const appInstance = await createApp({
+      inMemory: true,
+      blobsDir: tempBlobsDir,
+      enableFrontend: false,
+      seedOnBoot: false,
+      mode: 'api_only',
+    });
+    const { origin, closeServer } = await startTestServer(appInstance);
+    const db = appInstance.dbCtx.db;
+
+    const pngChunk = (type: string, data: Buffer): Buffer => {
+      const len = Buffer.alloc(4);
+      len.writeUInt32BE(data.length, 0);
+      const typeBuf = Buffer.from(type, 'ascii');
+      const crcBuf = Buffer.alloc(4);
+      crcBuf.writeUInt32BE(zlib.crc32(Buffer.concat([typeBuf, data])), 0);
+      return Buffer.concat([len, typeBuf, data, crcBuf]);
+    };
+    const validPng = (() => {
+      const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const ihdr = Buffer.alloc(13);
+      ihdr.writeUInt32BE(2, 0);
+      ihdr.writeUInt32BE(2, 4);
+      ihdr[8] = 8;
+      ihdr[9] = 2;
+      const scan = Buffer.alloc(2 * (1 + 2 * 3), 0x22);
+      scan[0] = 0;
+      scan[7] = 0;
+      return Buffer.concat([
+        sig,
+        pngChunk('IHDR', ihdr),
+        pngChunk('IDAT', zlib.deflateSync(scan)),
+        pngChunk('IEND', Buffer.alloc(0)),
+      ]);
+    })();
+    const validJpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0xff, 0xd9]);
+    const validWebp = Buffer.concat([
+      Buffer.from('RIFF', 'ascii'),
+      Buffer.from([0x10, 0x00, 0x00, 0x00]),
+      Buffer.from('WEBP', 'ascii'),
+      Buffer.from('VP8 ', 'ascii'),
+      Buffer.from([0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
+    ]);
+    const validGif = Buffer.from('GIF89a\x01\x00\x01\x00\x00\x00\x00;', 'binary');
+    const validBmp = Buffer.concat([Buffer.from('BM', 'ascii'), Buffer.alloc(12, 0)]);
+    const validPdf = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n', 'ascii');
+    const validWav = Buffer.concat([
+      Buffer.from('RIFF', 'ascii'),
+      Buffer.from([0x24, 0x00, 0x00, 0x00]),
+      Buffer.from('WAVE', 'ascii'),
+      Buffer.from('fmt ', 'ascii'),
+      Buffer.alloc(24, 0),
+    ]);
+    const validMp4 = Buffer.concat([
+      Buffer.from([0x00, 0x00, 0x00, 0x18]),
+      Buffer.from('ftyp', 'ascii'),
+      Buffer.from('isom', 'ascii'),
+      Buffer.alloc(12, 0),
+    ]);
+    const validTxt = Buffer.from('Field note transcript line 1\n', 'utf8');
+    const validMd = Buffer.from('# Field Note\n\nVerified markdown content.\n', 'utf8');
+
+    const countFilesRecursive = (dir: string): number => {
+      if (!fs.existsSync(dir)) return 0;
+      let count = 0;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) count += countFilesRecursive(full);
+        else if (entry.isFile()) count += 1;
+      }
+      return count;
+    };
+
+    try {
+      const seedProj = await createBlankProject(db, { title: 'R4-01 All Families Seed' });
+      const seedPid = seedProj.project.id;
+      await db.insert(schema.ontologyEntityTypes).values({
+        id: 'ET-R4-DEV',
+        projectId: seedPid,
+        name: 'Asset',
+        color: 'teal',
+        sortOrder: 0,
+      });
+      await db.insert(schema.ontologyRelationTypes).values({
+        id: 'RT-R4-REL',
+        projectId: seedPid,
+        name: 'documented_in',
+        label: 'Documented In',
+        fromTypeId: 'ET-R4-DEV',
+        toTypeId: 'ET-R4-DEV',
+        sortOrder: 0,
+      });
+
+      await db.insert(schema.sources).values([
+        {
+          id: 'SRC-R4-IMG',
+          projectId: seedPid,
+          title: 'Relay Enclosure Photo',
+          filename: 'relay.png',
+          modality: 'image',
+          mimeType: 'image/png',
+          blobKey: 'blobs/relay.png',
+          hasBlob: true,
+          sizeBytes: validPng.byteLength,
+          mediaUrl: `/api/projects/${seedPid}/sources/SRC-R4-IMG/media`,
+          imageUrl: `/api/projects/${seedPid}/sources/SRC-R4-IMG/media`,
+          included: true,
+          sortOrder: 0,
+        },
+        {
+          id: 'SRC-R4-PDF',
+          projectId: seedPid,
+          title: 'Inspection Dossier',
+          filename: 'dossier.pdf',
+          modality: 'document',
+          mimeType: 'application/pdf',
+          blobKey: 'blobs/dossier.pdf',
+          hasBlob: true,
+          sizeBytes: validPdf.byteLength,
+          mediaUrl: `/api/projects/${seedPid}/sources/SRC-R4-PDF/media`,
+          included: true,
+          sortOrder: 1,
+        },
+        {
+          id: 'SRC-R4-AUD',
+          projectId: seedPid,
+          title: 'Alley Recording',
+          filename: 'recording.wav',
+          modality: 'audio',
+          mimeType: 'audio/wav',
+          blobKey: 'blobs/recording.wav',
+          hasBlob: true,
+          sizeBytes: validWav.byteLength,
+          mediaUrl: `/api/projects/${seedPid}/sources/SRC-R4-AUD/media`,
+          included: true,
+          sortOrder: 2,
+        },
+        {
+          id: 'SRC-R4-VID',
+          projectId: seedPid,
+          title: 'Walkthrough Clip',
+          filename: 'walkthrough.mp4',
+          modality: 'video',
+          mimeType: 'video/mp4',
+          blobKey: 'blobs/walkthrough.mp4',
+          hasBlob: true,
+          sizeBytes: validMp4.byteLength,
+          mediaUrl: `/api/projects/${seedPid}/sources/SRC-R4-VID/media`,
+          included: true,
+          sortOrder: 3,
+        },
+        {
+          id: 'SRC-R4-TXT',
+          projectId: seedPid,
+          title: 'Plaintext Field Log',
+          filename: 'field-log.txt',
+          modality: 'document',
+          mimeType: 'text/plain',
+          blobKey: 'blobs/field-log.txt',
+          hasBlob: true,
+          sizeBytes: validTxt.byteLength,
+          mediaUrl: `/api/projects/${seedPid}/sources/SRC-R4-TXT/media`,
+          included: true,
+          sortOrder: 4,
+        },
+      ]);
+
+      await db.insert(schema.sourceAnchors).values({
+        id: 'ANC-R4-IMG-1',
+        projectId: seedPid,
+        sourceId: 'SRC-R4-IMG',
+        anchorKind: 'image_region',
+        locator: 'Region 1 · Seal',
+        bboxJson: { x: 10, y: 15, w: 30, h: 25 },
+        rawText: 'Seal oxidation visible',
+        sortOrder: 0,
+      });
+      await db.insert(schema.dataSlices).values({
+        id: 'SLC-R4-IMG-1',
+        projectId: seedPid,
+        sourceId: 'SRC-R4-IMG',
+        anchorId: 'ANC-R4-IMG-1',
+        method: 'image_region',
+        locator: 'Region 1 · Seal',
+        headline: 'Oxidation on seal',
+        summary: 'Seal oxidation observed in relay enclosure.',
+        regionId: 'ANC-R4-IMG-1',
+        focused: true,
+        sortOrder: 0,
+      });
+      await db.insert(schema.canonicalNodes).values([
+        {
+          id: 'NODE-R4-1',
+          projectId: seedPid,
+          canonicalName: 'Relay Box',
+          primaryTypeId: 'ET-R4-DEV',
+          layoutX: 100,
+          layoutY: 100,
+        },
+        {
+          id: 'NODE-R4-2',
+          projectId: seedPid,
+          canonicalName: 'Seal Gasket',
+          primaryTypeId: 'ET-R4-DEV',
+          layoutX: 250,
+          layoutY: 100,
+        },
+      ]);
+      await db.insert(schema.entityMentions).values({
+        id: 'M-R4-IMG-1',
+        projectId: seedPid,
+        canonicalNodeId: 'NODE-R4-1',
+        canonicalName: 'Relay Box',
+        entityTypeId: 'ET-R4-DEV',
+        sourceId: 'SRC-R4-IMG',
+        sliceId: 'SLC-R4-IMG-1',
+        anchorId: 'ANC-R4-IMG-1',
+        regionId: 'ANC-R4-IMG-1',
+        locator: 'Region 1 · Seal',
+        excerpt: 'Seal oxidation visible',
+      });
+      await db.insert(schema.relationTriples).values({
+        id: 'REL-R4-IMG-1',
+        projectId: seedPid,
+        relationTypeId: 'RT-R4-REL',
+        fromNodeId: 'NODE-R4-1',
+        toNodeId: 'NODE-R4-2',
+        sourceIds: ['SRC-R4-IMG'],
+        evidenceNote: 'Image observation',
+      });
+      await db.insert(schema.tripleSlices).values({
+        id: 'TS-R4-IMG-1',
+        projectId: seedPid,
+        tripleId: 'REL-R4-IMG-1',
+        sliceId: 'SLC-R4-IMG-1',
+        sourceId: 'SRC-R4-IMG',
+        sortOrder: 0,
+      });
+
+      const bundle = (await (
+        await fetch(`${origin}/api/projects/${seedPid}/export`)
+      ).json()) as ProjectExportBundle;
+      const impRes = await fetch(`${origin}/api/projects/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bundle,
+          mode: 'create_new',
+          title: 'R4-01 Restored All Families',
+          activate: true,
+        }),
+      });
+      assert.equal(impRes.status, 201);
+      const imported = (await impRes.json()) as ImportProjectResponse;
+      const pid = imported.project.id;
+      assert.equal(imported.missingBlobSources?.length, 5);
+      const byTitle = new Map(imported.workspace.sources.map((s) => [s.title, s]));
+      const imgSrc = byTitle.get('Relay Enclosure Photo')!;
+      const pdfSrc = byTitle.get('Inspection Dossier')!;
+      const audSrc = byTitle.get('Alley Recording')!;
+      const vidSrc = byTitle.get('Walkthrough Clip')!;
+      const txtSrc = byTitle.get('Plaintext Field Log')!;
+
+      const missingById = new Map(imported.missingBlobSources!.map((m) => [m.sourceId, m]));
+      assert.equal(missingById.get(imgSrc.id)?.modality, 'image');
+      assert.equal(missingById.get(pdfSrc.id)?.modality, 'document');
+      assert.equal(missingById.get(audSrc.id)?.modality, 'audio');
+      assert.equal(missingById.get(vidSrc.id)?.modality, 'video');
+      assert.equal(missingById.get(txtSrc.id)?.modality, 'document');
+
+      const hashGraphAndSlices = (ws: ImportProjectResponse['workspace']) =>
+        crypto
+          .createHash('sha256')
+          .update(
+            JSON.stringify({
+              slices: ws.slices,
+              mentions: ws.mentions,
+              relations: ws.relations,
+              regions: ws.sources.find((s) => s.id === imgSrc.id)?.regions ?? [],
+            }),
+          )
+          .digest('hex');
+      const baselineImgGraphHash = hashGraphAndSlices(imported.workspace);
+
+      const postRebind = async (
+        targetSourceId: string,
+        bytes: Buffer,
+        mime: string,
+        fname: string,
+      ) => {
+        const fd = new FormData();
+        fd.append('file', new Blob([new Uint8Array(bytes)], { type: mime }), fname);
+        return fetch(`${origin}/api/projects/${pid}/sources/${targetSourceId}/rebind-blob`, {
+          method: 'POST',
+          body: fd,
+        });
+      };
+
+      // Direct DB guard check
+      await assert.rejects(
+        () =>
+          rebindSourceBlobInDb(db, {
+            projectId: pid,
+            sourceId: imgSrc.id,
+            filename: 'other.txt',
+            mimeType: 'text/plain',
+            blobKey: 'never-used',
+            sizeBytes: 12,
+          }),
+        (err: unknown) =>
+          err instanceof IncompatibleMediaTypeError &&
+          err.statusCode === 422 &&
+          err.code === 'INCOMPATIBLE_MEDIA_TYPE' &&
+          err.expectedModality === 'image' &&
+          err.expectedMediaFamily === 'image' &&
+          err.actualMediaFamily === 'text' &&
+          err.actualMimeType === 'text/plain' &&
+          !err.message.includes('[') &&
+          !err.message.includes(']'),
+      );
+
+      // 1. Image source rejects cross-modality uploads with 422 INCOMPATIBLE_MEDIA_TYPE
+      for (const badCase of [
+        { bytes: validTxt, mime: 'text/plain', fname: 'other.txt', family: 'text', actualMime: 'text/plain' },
+        { bytes: validPdf, mime: 'application/pdf', fname: 'doc.pdf', family: 'pdf', actualMime: 'application/pdf' },
+        { bytes: validWav, mime: 'audio/wav', fname: 'sound.wav', family: 'audio', actualMime: 'audio/wav' },
+        { bytes: validMp4, mime: 'video/mp4', fname: 'clip.mp4', family: 'video', actualMime: 'video/mp4' },
+        { bytes: validPdf, mime: 'image/jpeg', fname: 'disguised.jpg', family: 'pdf', actualMime: 'application/pdf' },
+      ]) {
+        const res = await postRebind(imgSrc.id, badCase.bytes, badCase.mime, badCase.fname);
+        assert.equal(res.status, 422, `Expected 422 for ${badCase.fname} on image source`);
+        const body = (await res.json()) as Record<string, unknown>;
+        assert.equal(body.errorCode, 'INCOMPATIBLE_MEDIA_TYPE');
+        assert.equal(body.code, 'INCOMPATIBLE_MEDIA_TYPE');
+        assert.equal(body.expectedModality, 'image');
+        assert.equal(body.expectedMediaFamily, 'image');
+        assert.equal(body.actualMediaFamily, badCase.family);
+        assert.equal(body.actualMimeType, badCase.actualMime);
+        assert.equal(typeof body.message, 'string');
+        assert.equal((body.message as string).includes('['), false);
+        assert.equal((body.message as string).includes(']'), false);
+        assert.equal(body.error, body.message);
+      }
+
+      // Image source rejects spoofed/corrupted image formats with 422 INVALID_MEDIA
+      for (const spoof of [
+        { bytes: Buffer.from('not-a-jpeg', 'utf8'), mime: 'image/jpeg', fname: 'spoofed.jpg' },
+        { bytes: Buffer.from('not-a-webp', 'utf8'), mime: 'image/webp', fname: 'spoofed.webp' },
+        { bytes: Buffer.from('not-a-gif', 'utf8'), mime: 'image/gif', fname: 'spoofed.gif' },
+        { bytes: Buffer.from('not-a-bmp', 'utf8'), mime: 'image/bmp', fname: 'spoofed.bmp' },
+        {
+          bytes: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]),
+          mime: 'image/png',
+          fname: 'broken.png',
+        },
+      ]) {
+        const res = await postRebind(imgSrc.id, spoof.bytes, spoof.mime, spoof.fname);
+        assert.equal(res.status, 422, `Expected 422 INVALID_MEDIA for ${spoof.fname}`);
+        const body = (await res.json()) as { errorCode: string };
+        assert.equal(body.errorCode, 'INVALID_MEDIA');
+      }
+
+      // 0 blobs written, original metadata untouched after all rejections
+      assert.equal(countFilesRecursive(tempBlobsDir), 0);
+      const afterRejectWs = (await (
+        await fetch(`${origin}/api/projects/${pid}/workspace`)
+      ).json()) as { workspace: ImportProjectResponse['workspace'] };
+      const imgAfterReject = afterRejectWs.workspace.sources.find((s) => s.id === imgSrc.id)!;
+      assert.equal(imgAfterReject.hasBlob, false);
+      assert.equal(imgAfterReject.missingOriginalBlob, true);
+      assert.equal(imgAfterReject.filename, 'relay.png');
+      assert.equal(imgAfterReject.mimeType, 'image/png');
+
+      // Same-modality compatible image formats (valid .jpg, .webp, .gif, .bmp, .png) succeed
+      const rebindJpgRes = await postRebind(imgSrc.id, validJpg, 'image/jpeg', 'relay.jpg');
+      assert.equal(rebindJpgRes.status, 200);
+      const rebindJpg = (await rebindJpgRes.json()) as RebindSourceBlobResponse;
+      assert.equal(rebindJpg.source.id, imgSrc.id);
+      assert.equal(rebindJpg.source.hasBlob, true);
+      assert.equal(rebindJpg.source.missingOriginalBlob, false);
+      assert.equal(hashGraphAndSlices(rebindJpg.workspace), baselineImgGraphHash);
+      assert.equal(rebindJpg.missingBlobSourceCount, 4);
+      assert.equal(rebindJpg.missingBlobSources.every((m) => Boolean(m.modality)), true);
+
+      for (const extraImg of [
+        { bytes: validWebp, mime: 'image/webp', fname: 'relay.webp' },
+        { bytes: validGif, mime: 'image/gif', fname: 'relay.gif' },
+        { bytes: validBmp, mime: 'image/bmp', fname: 'relay.bmp' },
+        { bytes: validPng, mime: 'image/png', fname: 'relay.png' },
+      ]) {
+        const res = await postRebind(imgSrc.id, extraImg.bytes, extraImg.mime, extraImg.fname);
+        assert.equal(res.status, 200, `Expected 200 for ${extraImg.fname}`);
+      }
+
+      const blobsBeforePdfRejects = countFilesRecursive(tempBlobsDir);
+      // 2. PDF source rejects .txt / image / audio / video, rejects invalid PDF, accepts valid %PDF-
+      for (const bad of [
+        { bytes: validTxt, mime: 'text/plain', fname: 'notes.txt', family: 'text' },
+        { bytes: validPng, mime: 'image/png', fname: 'pic.png', family: 'image' },
+        { bytes: validWav, mime: 'audio/wav', fname: 'aud.wav', family: 'audio' },
+        { bytes: validMp4, mime: 'video/mp4', fname: 'vid.mp4', family: 'video' },
+      ]) {
+        const res = await postRebind(pdfSrc.id, bad.bytes, bad.mime, bad.fname);
+        assert.equal(res.status, 422);
+        const body = (await res.json()) as { errorCode: string; expectedMediaFamily: string; actualMediaFamily: string };
+        assert.equal(body.errorCode, 'INCOMPATIBLE_MEDIA_TYPE');
+        assert.equal(body.expectedMediaFamily, 'pdf');
+        assert.equal(body.actualMediaFamily, bad.family);
+      }
+      const badPdfRes = await postRebind(
+        pdfSrc.id,
+        Buffer.from('not-a-pdf-header', 'utf8'),
+        'application/pdf',
+        'bad.pdf',
+      );
+      assert.equal(badPdfRes.status, 422);
+      assert.equal(((await badPdfRes.json()) as { errorCode: string }).errorCode, 'INVALID_MEDIA');
+      assert.equal(countFilesRecursive(tempBlobsDir), blobsBeforePdfRejects);
+
+      const okPdfRes = await postRebind(pdfSrc.id, validPdf, 'application/pdf', 'dossier.pdf');
+      assert.equal(okPdfRes.status, 200);
+      assert.equal(countFilesRecursive(tempBlobsDir), blobsBeforePdfRejects + 2);
+
+      // 3. Audio source rejects cross-modality uploads, accepts valid .wav
+      for (const bad of [
+        { bytes: validTxt, mime: 'text/plain', fname: 'notes.txt', family: 'text' },
+        { bytes: validPdf, mime: 'application/pdf', fname: 'doc.pdf', family: 'pdf' },
+        { bytes: validPng, mime: 'image/png', fname: 'pic.png', family: 'image' },
+        { bytes: validMp4, mime: 'video/mp4', fname: 'vid.mp4', family: 'video' },
+      ]) {
+        const res = await postRebind(audSrc.id, bad.bytes, bad.mime, bad.fname);
+        assert.equal(res.status, 422);
+        const body = (await res.json()) as { errorCode: string; expectedMediaFamily: string; actualMediaFamily: string };
+        assert.equal(body.errorCode, 'INCOMPATIBLE_MEDIA_TYPE');
+        assert.equal(body.expectedMediaFamily, 'audio');
+        assert.equal(body.actualMediaFamily, bad.family);
+      }
+      const okAudRes = await postRebind(audSrc.id, validWav, 'audio/wav', 'recording.wav');
+      assert.equal(okAudRes.status, 200);
+
+      // 4. Video source rejects cross-modality uploads, accepts valid .mp4
+      for (const bad of [
+        { bytes: validTxt, mime: 'text/plain', fname: 'notes.txt', family: 'text' },
+        { bytes: validPdf, mime: 'application/pdf', fname: 'doc.pdf', family: 'pdf' },
+        { bytes: validPng, mime: 'image/png', fname: 'pic.png', family: 'image' },
+        { bytes: validWav, mime: 'audio/wav', fname: 'aud.wav', family: 'audio' },
+      ]) {
+        const res = await postRebind(vidSrc.id, bad.bytes, bad.mime, bad.fname);
+        assert.equal(res.status, 422);
+        const body = (await res.json()) as { errorCode: string; expectedMediaFamily: string; actualMediaFamily: string };
+        assert.equal(body.errorCode, 'INCOMPATIBLE_MEDIA_TYPE');
+        assert.equal(body.expectedMediaFamily, 'video');
+        assert.equal(body.actualMediaFamily, bad.family);
+      }
+      const okVidRes = await postRebind(vidSrc.id, validMp4, 'video/mp4', 'walkthrough.mp4');
+      assert.equal(okVidRes.status, 200);
+
+      // 5. Text source rejects cross-modality uploads (including PDF!), accepts valid .md / .txt
+      for (const bad of [
+        { bytes: validPdf, mime: 'application/pdf', fname: 'doc.pdf', family: 'pdf' },
+        { bytes: validPng, mime: 'image/png', fname: 'pic.png', family: 'image' },
+        { bytes: validWav, mime: 'audio/wav', fname: 'aud.wav', family: 'audio' },
+        { bytes: validMp4, mime: 'video/mp4', fname: 'vid.mp4', family: 'video' },
+      ]) {
+        const res = await postRebind(txtSrc.id, bad.bytes, bad.mime, bad.fname);
+        assert.equal(res.status, 422);
+        const body = (await res.json()) as { errorCode: string; expectedMediaFamily: string; actualMediaFamily: string };
+        assert.equal(body.errorCode, 'INCOMPATIBLE_MEDIA_TYPE');
+        assert.equal(body.expectedMediaFamily, 'text');
+        assert.equal(body.actualMediaFamily, bad.family);
+      }
+      const okMdRes = await postRebind(txtSrc.id, validMd, 'text/markdown', 'field-log.md');
+      assert.equal(okMdRes.status, 200);
+      const okTxtRes = await postRebind(txtSrc.id, validTxt, 'text/plain', 'field-log.txt');
+      assert.equal(okTxtRes.status, 200);
+      const finalTxtBody = (await okTxtRes.json()) as RebindSourceBlobResponse;
+      assert.deepEqual(finalTxtBody.missingBlobSources, []);
+      assert.equal(finalTxtBody.missingBlobSourceCount, 0);
+    } finally {
+      await closeServer();
+      await appInstance.close();
+      fs.rmSync(tempBlobsDir, { recursive: true, force: true });
+    }
+  });
+
+  it('R4-03: enforces independent <= 65,536 B outer envelope budget on POST /api/projects/import without mutating DB on 413', async () => {
+    const appInstance = await createApp({
+      inMemory: true,
+      enableFrontend: false,
+      seedOnBoot: false,
+      mode: 'api_only',
+    });
+    const { origin, closeServer } = await startTestServer(appInstance);
+    const db = appInstance.dbCtx.db;
+
+    const buildExactBundle = (base: ProjectExportBundle, targetBytes: number): ProjectExportBundle => {
+      const cloned = cloneBundle(base) as ProjectExportBundle;
+      cloned.artifacts[0]!.markdownContent = '';
+      const baseBytes = Buffer.byteLength(JSON.stringify(cloned), 'utf8');
+      const padBytes = targetBytes - baseBytes;
+      assert.ok(padBytes >= 0, `Base bundle ${baseBytes} B exceeds target ${targetBytes} B`);
+      cloned.artifacts[0]!.markdownContent = 'M'.repeat(padBytes);
+      assert.equal(Buffer.byteLength(JSON.stringify(cloned), 'utf8'), targetBytes);
+      return cloned;
+    };
+
+    const buildWrappedBodyWithExactEnvelope = (
+      bundle: ProjectExportBundle,
+      opts: { mode: 'create_new' | 'overwrite_existing'; targetProjectId?: string; targetEnvelopeBytes: number },
+    ): string => {
+      const skeletonObj: Record<string, unknown> = {
+        bundle: null,
+        mode: opts.mode,
+        ...(opts.targetProjectId ? { targetProjectId: opts.targetProjectId } : {}),
+        title: '',
+      };
+      const baseEnvelopeBytes = Buffer.byteLength(JSON.stringify(skeletonObj), 'utf8') - 4;
+      const padLen = opts.targetEnvelopeBytes - baseEnvelopeBytes;
+      assert.ok(padLen >= 0, `Envelope skeleton ${baseEnvelopeBytes} B exceeds ${opts.targetEnvelopeBytes} B`);
+      const payloadStr = JSON.stringify({
+        ...skeletonObj,
+        bundle,
+        title: 'E'.repeat(padLen),
+      });
+      const bundleBytes = Buffer.byteLength(JSON.stringify(bundle), 'utf8');
+      assert.equal(Buffer.byteLength(payloadStr, 'utf8') - bundleBytes, opts.targetEnvelopeBytes);
+      return payloadStr;
+    };
+
+    try {
+      const baseProj = await createBlankProject(db, { title: 'R4-03 Base' });
+      await db.insert(schema.artifacts).values({
+        id: 'ART-R403-BASE',
+        projectId: baseProj.project.id,
+        kind: 'framework',
+        versionNo: 1,
+        title: 'R4-03 Artifact',
+        subtitle: 'Envelope budget check',
+        generatedAtVersion: 1,
+        groundedNodeCount: 0,
+        groundedEdgeCount: 0,
+        sectionsJson: [],
+        evidenceGapsJson: [],
+        markdownContent: '',
+      });
+      const rawBaseBundle = (await (
+        await fetch(`${origin}/api/projects/${baseProj.project.id}/export`)
+      ).json()) as ProjectExportBundle;
+
+      const compactBundle = buildExactBundle(rawBaseBundle, 57_419);
+      const maxBundle = buildExactBundle(rawBaseBundle, MAX_PROJECT_BACKUP_BYTES);
+      const nearMaxBundle = buildExactBundle(rawBaseBundle, MAX_PROJECT_BACKUP_BYTES - 100);
+
+      const protectedTarget = await createBlankProject(db, {
+        title: 'Protected Overwrite Target R4-03',
+        description: 'Must stay untouched on 413',
+      });
+      const targetPid = protectedTarget.project.id;
+      await db.insert(schema.sources).values({
+        id: 'KEEP-R403-SRC',
+        projectId: targetPid,
+        title: 'Protected Source',
+        filename: 'protected.txt',
+        modality: 'document',
+        sortOrder: 0,
+      });
+
+      // 1. Compact bundle (57,419 B) + exact 65,536 B outer envelope passes (201 create_new, 200 overwrite_existing)
+      const compactOkCreateRes = await fetch(`${origin}/api/projects/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: buildWrappedBodyWithExactEnvelope(compactBundle, {
+          mode: 'create_new',
+          targetEnvelopeBytes: PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
+        }),
+      });
+      assert.equal(compactOkCreateRes.status, 201);
+      const compactCreated = (await compactOkCreateRes.json()) as ImportProjectResponse;
+      await fetch(`${origin}/api/projects/${compactCreated.project.id}`, { method: 'DELETE' });
+
+      const compactOkOwRes = await fetch(`${origin}/api/projects/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: buildWrappedBodyWithExactEnvelope(compactBundle, {
+          mode: 'overwrite_existing',
+          targetProjectId: targetPid,
+          targetEnvelopeBytes: PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
+        }),
+      });
+      assert.equal(compactOkOwRes.status, 200);
+
+      // Re-seed target project title & protected source before 413 non-mutation assertions
+      await db
+        .update(schema.projects)
+        .set({ title: 'Protected Overwrite Target R4-03' })
+        .where(eq(schema.projects.id, targetPid));
+      await db.insert(schema.sources).values({
+        id: 'KEEP-R403-SRC',
+        projectId: targetPid,
+        title: 'Protected Source',
+        filename: 'protected.txt',
+        modality: 'document',
+        sortOrder: 0,
+      });
+
+      const projectsCountBefore413 = (
+        await db.select({ id: schema.projects.id }).from(schema.projects)
+      ).length;
+
+      // 2. Compact bundle + exact 65,537 B outer envelope rejects 413 in BOTH create_new and overwrite_existing
+      for (const reqCase of [
+        {
+          label: 'create_new 65,537 B',
+          body: buildWrappedBodyWithExactEnvelope(compactBundle, {
+            mode: 'create_new',
+            targetEnvelopeBytes: PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES + 1,
+          }),
+        },
+        {
+          label: 'overwrite_existing 65,537 B',
+          body: buildWrappedBodyWithExactEnvelope(compactBundle, {
+            mode: 'overwrite_existing',
+            targetProjectId: targetPid,
+            targetEnvelopeBytes: PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES + 1,
+          }),
+        },
+        {
+          label: 'whitespace-padded 65,537 B',
+          body: (() => {
+            const bundleJson = JSON.stringify(compactBundle);
+            const prefix = `{"bundle":${bundleJson},`;
+            const suffix = '"mode":"create_new"}';
+            const baseOuter = Buffer.byteLength(`{"bundle":,"mode":"create_new"}`, 'utf8');
+            const spaces = PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES + 1 - baseOuter;
+            return `${prefix}${' '.repeat(spaces)}${suffix}`;
+          })(),
+        },
+      ]) {
+        const res = await fetch(`${origin}/api/projects/import`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: reqCase.body,
+        });
+        assert.equal(res.status, 413, `Expected 413 for ${reqCase.label}`);
+        const err = (await res.json()) as {
+          errorCode: string;
+          code: string;
+          maxBytes: number;
+          limitBytes: number;
+          limitKiB: number;
+          actualBytes: number;
+          actualEnvelopeBytes: number;
+          excessBytes: number;
+          error: string;
+          message: string;
+        };
+        assert.equal(err.errorCode, 'PAYLOAD_TOO_LARGE');
+        assert.equal(err.code, 'PAYLOAD_TOO_LARGE');
+        assert.equal(err.maxBytes, PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES);
+        assert.equal(err.limitBytes, PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES);
+        assert.equal(err.limitKiB, 64);
+        assert.equal(err.actualBytes, PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES + 1);
+        assert.equal(err.actualEnvelopeBytes, PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES + 1);
+        assert.equal(err.excessBytes, 1);
+        assert.ok(err.message.includes('64 KiB'));
+        assert.ok(err.message.includes('65536 bytes'));
+        assert.ok(err.message.includes('+1 B'));
+        assert.equal(err.error, err.message);
+      }
+
+      // Target project and project count remained completely untouched after all 413 rejections
+      assert.equal(
+        (await db.select({ id: schema.projects.id }).from(schema.projects)).length,
+        projectsCountBefore413,
+      );
+      const targetRowAfter = (
+        await db.select().from(schema.projects).where(eq(schema.projects.id, targetPid))
+      )[0]!;
+      assert.equal(targetRowAfter.title, 'Protected Overwrite Target R4-03');
+      const targetKeepSrc = await db
+        .select({ id: schema.sources.id })
+        .from(schema.sources)
+        .where(eq(schema.sources.id, 'KEEP-R403-SRC'));
+      assert.equal(targetKeepSrc.length, 1);
+
+      // 3. Exact 52,428,800 B bundle + exact 65,536 B outer envelope passes (201 create_new, 200 overwrite_existing)
+      const maxCreateRes = await fetch(`${origin}/api/projects/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: buildWrappedBodyWithExactEnvelope(maxBundle, {
+          mode: 'create_new',
+          targetEnvelopeBytes: PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
+        }),
+      });
+      assert.equal(maxCreateRes.status, 201);
+      const maxCreated = (await maxCreateRes.json()) as ImportProjectResponse;
+      await fetch(`${origin}/api/projects/${maxCreated.project.id}`, { method: 'DELETE' });
+
+      const maxOwRes = await fetch(`${origin}/api/projects/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: buildWrappedBodyWithExactEnvelope(maxBundle, {
+          mode: 'overwrite_existing',
+          targetProjectId: targetPid,
+          targetEnvelopeBytes: PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
+        }),
+      });
+      assert.equal(maxOwRes.status, 200);
+
+      // 4. 52,428,800 B + 65,537 B -> 413; and 52,428,700 B + 65,537 B -> 413 with exact 64 KiB envelope metrics
+      const maxOverEnvRes = await fetch(`${origin}/api/projects/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: buildWrappedBodyWithExactEnvelope(maxBundle, {
+          mode: 'create_new',
+          targetEnvelopeBytes: PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES + 1,
+        }),
+      });
+      assert.equal(maxOverEnvRes.status, 413);
+      assert.equal(
+        ((await maxOverEnvRes.json()) as { errorCode: string }).errorCode,
+        'PAYLOAD_TOO_LARGE',
+      );
+
+      const nearMaxOverEnvRes = await fetch(`${origin}/api/projects/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: buildWrappedBodyWithExactEnvelope(nearMaxBundle, {
+          mode: 'create_new',
+          targetEnvelopeBytes: PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES + 1,
+        }),
+      });
+      assert.equal(nearMaxOverEnvRes.status, 413);
+      const nearMaxOverErr = (await nearMaxOverEnvRes.json()) as {
+        errorCode: string;
+        limitBytes: number;
+        limitKiB: number;
+        actualEnvelopeBytes: number;
+        excessBytes: number;
+      };
+      assert.equal(nearMaxOverErr.errorCode, 'PAYLOAD_TOO_LARGE');
+      assert.equal(nearMaxOverErr.limitBytes, PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES);
+      assert.equal(nearMaxOverErr.limitKiB, 64);
+      assert.equal(
+        nearMaxOverErr.actualEnvelopeBytes,
+        PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES + 1,
+      );
+      assert.equal(nearMaxOverErr.excessBytes, 1);
+
+      // 5. Legacy bare backup (<= 52,428,800 B without outer wrapper) still passes (201)
+      const bareRes = await fetch(`${origin}/api/projects/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(compactBundle),
+      });
+      assert.equal(bareRes.status, 201);
+    } finally {
+      await closeServer();
+      await appInstance.close();
+    }
+  });
 });
+

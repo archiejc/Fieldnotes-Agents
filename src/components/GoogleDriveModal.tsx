@@ -19,6 +19,7 @@ import {
 import {
   MAX_PROJECT_BACKUP_BYTES,
   MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
+  PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
   type ImportProjectMode,
   type ImportProjectRequest,
   type ModelOnboardingStatus,
@@ -119,9 +120,15 @@ function compactBackupJsonIfNeeded(raw: string): string {
 }
 
 function formatBackupLimitLabel(limitBytes: number): string {
+  if (limitBytes === PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES) {
+    return '64 KiB';
+  }
   if (limitBytes === MAX_PROJECT_BACKUP_BYTES) return '50 MiB';
   if (limitBytes === MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES) {
     return '50 MiB + 64 KiB';
+  }
+  if (limitBytes > 0 && limitBytes < 1024 * 1024) {
+    return `${Math.round(limitBytes / 1024)} KiB`;
   }
   return `${Math.round(limitBytes / (1024 * 1024))} MiB`;
 }
@@ -134,6 +141,11 @@ function formatBackupPayloadTooLargeError(
   const normalizedBytes = Math.round(actualBytes);
   const limitLabel = formatBackupLimitLabel(limitBytes);
   const excessBytes = Math.max(1, Math.round(actualBytes - limitBytes));
+  if (limitBytes === PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES) {
+    return isEn
+      ? `Restore request outer envelope metadata is ${normalizedBytes} B, exceeding the ${limitLabel} (${limitBytes} B) envelope limit by +${excessBytes} B. Please shorten the project ID or request metadata before continuing.`
+      : `恢复请求外层封装元信息体积为 ${normalizedBytes} B，已超过 ${limitLabel}（${limitBytes} B）封装上限（超出 +${excessBytes} B）。请精简项目 ID 或请求参数后再试。`;
+  }
   return isEn
     ? `Backup payload is ${normalizedBytes} B, exceeding the ${limitLabel} (${limitBytes} B) backup limit by +${excessBytes} B. Please reduce oversized text or split the project before continuing.`
     : `项目备份体积为 ${normalizedBytes} B，已超过 ${limitLabel}（${limitBytes} B）备份上限（超出 +${excessBytes} B）。请精简过大文本内容或拆分项目后再试。`;
@@ -161,7 +173,14 @@ function validateBackupForSaveAndRestore(
     title: 't'.repeat(256),
     activate: true,
   });
-  const wrapperOverheadBytes = measureUtf8Bytes(envelopeTemplate) - 4;
+  const wrapperOverheadBytes = Math.max(0, measureUtf8Bytes(envelopeTemplate) - 4);
+  if (wrapperOverheadBytes > PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES) {
+    return formatBackupPayloadTooLargeError(
+      wrapperOverheadBytes,
+      isEn,
+      PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
+    );
+  }
   const worstCaseRestoreBytes = payloadBytes + wrapperOverheadBytes;
   if (worstCaseRestoreBytes > MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES) {
     return formatBackupPayloadTooLargeError(
@@ -764,8 +783,23 @@ export function GoogleDriveModal({
         mode: 'create_new',
         activate: true,
       });
-      const serializedReqBytes =
-        bundleBytes + (measureUtf8Bytes(createNewReqTemplate) - 4);
+      const prepareWrapperOverheadBytes = Math.max(
+        0,
+        measureUtf8Bytes(createNewReqTemplate) - 4,
+      );
+      if (
+        prepareWrapperOverheadBytes > PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES
+      ) {
+        setError(
+          formatBackupPayloadTooLargeError(
+            prepareWrapperOverheadBytes,
+            isEn,
+            PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
+          ),
+        );
+        return;
+      }
+      const serializedReqBytes = bundleBytes + prepareWrapperOverheadBytes;
       if (serializedReqBytes > MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES) {
         setError(
           formatBackupPayloadTooLargeError(
@@ -830,7 +864,21 @@ export function GoogleDriveModal({
       ...restoreRequest,
       bundle: null,
     });
-    const restoreBytes = bundleBytes + (measureUtf8Bytes(envelopeTemplate) - 4);
+    const wrapperOverheadBytes = Math.max(
+      0,
+      measureUtf8Bytes(envelopeTemplate) - 4,
+    );
+    if (wrapperOverheadBytes > PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES) {
+      setError(
+        formatBackupPayloadTooLargeError(
+          wrapperOverheadBytes,
+          isEn,
+          PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
+        ),
+      );
+      return;
+    }
+    const restoreBytes = bundleBytes + wrapperOverheadBytes;
     if (restoreBytes > MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES) {
       setError(
         formatBackupPayloadTooLargeError(

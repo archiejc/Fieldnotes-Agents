@@ -23,6 +23,7 @@ import {
 import { seedCase04IfEmpty } from './db/seedCase04';
 import {
   hydrateWorkspaceState,
+  IncompatibleMediaTypeError,
   LensNotFoundError,
   ProjectNotFoundError,
   SourceNotFoundError,
@@ -579,7 +580,13 @@ export async function createApp(
   // 3. JSON parser for /api (50 MiB + 64 KiB envelope headroom import route before 10 MiB default) + 413 / malformed JSON handlers
   app.post(
     '/api/projects/import',
-    express.json({ limit: MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES }),
+    express.json({
+      limit: MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
+      verify: (req, _res, buf) => {
+        (req as Request & { rawBodyByteLength?: number }).rawBodyByteLength =
+          buf.byteLength;
+      },
+    }),
   );
   app.use('/api', express.json({ limit: '10mb' }));
   app.use(
@@ -781,6 +788,20 @@ export async function createApp(
           error: err.message,
           message: err.message,
           ...(err.fieldPath ? { fieldPath: err.fieldPath } : {}),
+        });
+        return;
+      }
+
+      if (err instanceof IncompatibleMediaTypeError) {
+        res.status(err.statusCode).json({
+          errorCode: err.code,
+          code: err.code,
+          expectedModality: err.expectedModality,
+          expectedMediaFamily: err.expectedMediaFamily,
+          actualMediaFamily: err.actualMediaFamily,
+          actualMimeType: err.actualMimeType,
+          error: err.message,
+          message: err.message,
         });
         return;
       }
