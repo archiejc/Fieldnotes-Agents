@@ -44,6 +44,10 @@ import {
   InvalidSlotBindingError,
   type ManageableModelRouter,
 } from './providers/modelRouter';
+import {
+  inspectImportPayloadRawRanges,
+  type ImportPayloadByteRanges,
+} from './parsers/jsonRawRangeScanner';
 import { getUnifiedParserServiceStatus } from './parsers/ppStructureV3Parser';
 import { createArtifactsRouter } from './routes/artifacts';
 import { createModelsRouter } from './routes/models';
@@ -582,9 +586,17 @@ export async function createApp(
     '/api/projects/import',
     express.json({
       limit: MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
-      verify: (req, _res, buf) => {
-        (req as Request & { rawBodyByteLength?: number }).rawBodyByteLength =
-          buf.byteLength;
+      verify: (req, _res, buf, encoding) => {
+        const importReq = req as Request & {
+          rawBodyByteLength?: number;
+          importPayloadRanges?: ImportPayloadByteRanges | null;
+        };
+        importReq.rawBodyByteLength = buf.byteLength;
+        const normalizedEncoding = (encoding || 'utf-8').toLowerCase();
+        importReq.importPayloadRanges =
+          normalizedEncoding === 'utf-8' || normalizedEncoding === 'utf8'
+            ? inspectImportPayloadRawRanges(buf)
+            : null;
       },
     }),
   );

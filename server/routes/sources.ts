@@ -41,6 +41,10 @@ import {
   SourceNotFoundError,
   type SourceMediaFamily,
 } from '../db/workspaceHydrator';
+import {
+  detectRebindMediaMagicMime,
+  validateRebindMediaIntegrity,
+} from '../parsers/mediaIntegrityValidator';
 import { isBinaryMediaInput } from '../parsers/modalityParser';
 import { renderSinglePdfPagePng as renderPdfPagePngViaRenderer } from '../parsers/pdfPageRenderer';
 import {
@@ -185,6 +189,8 @@ const SUPPORTED_UPLOAD_MIMES: ReadonlySet<string> = new Set([
   'audio/flac',
   'audio/x-flac',
   'audio/aac',
+  'audio/x-aac',
+  'audio/webm',
   'image/jpeg',
   'image/png',
   'image/webp',
@@ -458,31 +464,6 @@ function detectKnownMediaMagicMime(buf: Buffer): string | null {
     return 'image/bmp';
   }
   return null;
-}
-
-function matchesDeclaredImageMagicBytes(cleanMime: string, buf: Buffer): boolean {
-  switch (cleanMime) {
-    case 'image/png':
-      return isCompletePng(buf);
-    case 'image/jpeg':
-      return buf.byteLength >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
-    case 'image/webp':
-      return (
-        buf.byteLength >= 12 &&
-        buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
-        buf.subarray(8, 12).toString('ascii') === 'WEBP'
-      );
-    case 'image/gif': {
-      if (buf.byteLength < 6) return false;
-      const gifHdr = buf.subarray(0, 6).toString('ascii');
-      return gifHdr === 'GIF87a' || gifHdr === 'GIF89a';
-    }
-    case 'image/bmp':
-    case 'image/x-ms-bmp':
-      return buf.byteLength >= 14 && buf[0] === 0x42 && buf[1] === 0x4d;
-    default:
-      return false;
-  }
 }
 
 function isSupportedDeclaredMime(mime: string): boolean {
@@ -872,8 +853,42 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
       const validatedFile = validateAndNormalizeUploadedFile(req.file, {
         skipPngCompletenessCheck: true,
       });
-      const filename = sanitizeWellFormedUtf16(validatedFile.filename);
-      const mimeType = validatedFile.mimeType;
+      const rawClientMime = (req.file.mimetype || '').split(';')[0]!.trim().toLowerCase();
+      const rawClientName =
+        sanitizeWellFormedUtf16((req.file.originalname || 'upload').trim()) || 'upload';
+      const rawClientExt = path.posix.extname(rawClientName.replace(/\\/g, '/')).toLowerCase();
+      const magicMime = detectRebindMediaMagicMime(req.file.buffer);
+
+      let filename = sanitizeWellFormedUtf16(validatedFile.filename);
+      let mimeType = validatedFile.mimeType;
+      if (
+        !isSupportedDeclaredMime(rawClientMime) &&
+        magicMime &&
+        (rawClientExt === '' ||
+          rawClientExt === '.bin' ||
+          rawClientExt === '.aac' ||
+          rawClientExt === '.m4a' ||
+          rawClientExt === '.mp4' ||
+          rawClientExt === '.webm')
+      ) {
+        mimeType = magicMime;
+        if (rawClientExt === '' || rawClientExt === '.bin') {
+          const extFromMime =
+            defaultExtensionForMime(magicMime) ||
+            (magicMime === 'audio/aac'
+              ? '.aac'
+              : magicMime === 'audio/webm'
+                ? '.webm'
+                : magicMime === 'audio/flac'
+                  ? '.flac'
+                  : '');
+          if (extFromMime) {
+            const stem =
+              rawClientExt === '.bin' ? rawClientName.slice(0, -4) || 'upload' : rawClientName;
+            filename = `${stem}${extFromMime}`;
+          }
+        }
+      }
 
       const existingSource = (
         res.locals as {
@@ -900,7 +915,6 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
         filename: existingSource.filename,
       });
       const declaredFamily = classifyUploadedMediaFamily({ mimeType, filename });
-      const magicMime = detectKnownMediaMagicMime(req.file.buffer);
       const magicFamily = magicMime ? classifyUploadedMediaFamily({ mimeType: magicMime }) : null;
 
       if (
@@ -928,42 +942,27 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
         return;
       }
 
-      if (expectedMediaFamily === 'image') {
-        if (
-          !SUPPORTED_UPLOAD_MIMES.has(cleanMime) ||
-          !cleanMime.startsWith('image/') ||
-          !matchesDeclaredImageMagicBytes(cleanMime, req.file.buffer)
-        ) {
-          throw new HttpRequestError(
-            422,
-            'INVALID_MEDIA',
-            'The uploaded image file is incomplete, corrupted, or does not match its declared image format.',
-          );
-        }
-      } else if (expectedMediaFamily === 'pdf') {
-        if (cleanMime !== 'application/pdf' || magicMime !== 'application/pdf') {
-          throw new HttpRequestError(
-            422,
-            'INVALID_MEDIA',
-            'The uploaded PDF file is invalid or missing a %PDF- header.',
-          );
-        }
-      } else if (expectedMediaFamily === 'audio') {
-        if (!SUPPORTED_UPLOAD_MIMES.has(cleanMime) || !cleanMime.startsWith('audio/')) {
-          throw new HttpRequestError(
-            422,
-            'INVALID_MEDIA',
-            'The uploaded audio file has an unsupported audio format.',
-          );
-        }
-      } else if (expectedMediaFamily === 'video') {
-        if (!SUPPORTED_UPLOAD_MIMES.has(cleanMime) || !cleanMime.startsWith('video/')) {
-          throw new HttpRequestError(
-            422,
-            'INVALID_MEDIA',
-            'The uploaded video file has an unsupported video format.',
-          );
-        }
+      if (
+        !SUPPORTED_UPLOAD_MIMES.has(cleanMime) ||
+        (expectedMediaFamily === 'image' && !cleanMime.startsWith('image/')) ||
+        (expectedMediaFamily === 'pdf' && cleanMime !== 'application/pdf') ||
+        (expectedMediaFamily === 'audio' && !cleanMime.startsWith('audio/')) ||
+        (expectedMediaFamily === 'video' && !cleanMime.startsWith('video/'))
+      ) {
+        throw new HttpRequestError(
+          422,
+          'INVALID_MEDIA',
+          `The uploaded ${expectedMediaFamily} file has an unsupported format.`,
+        );
+      }
+
+      const integrity = validateRebindMediaIntegrity({
+        expectedMediaFamily,
+        mimeType: cleanMime,
+        buffer: req.file.buffer,
+      });
+      if (!integrity.ok) {
+        throw new HttpRequestError(422, 'INVALID_MEDIA', integrity.reason);
       }
 
       const isBinaryUpload = isBinaryMediaInput({
@@ -971,7 +970,7 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
         filename,
         buffer: req.file.buffer,
       });
-      if (!isBinaryUpload && req.file.buffer.includes(0x00)) {
+      if (expectedMediaFamily === 'text' && !isBinaryUpload && req.file.buffer.includes(0x00)) {
         throw new HttpRequestError(
           400,
           'INVALID_TEXT_ENCODING',

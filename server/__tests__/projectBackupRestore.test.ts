@@ -2208,30 +2208,44 @@ describe('Project Backup Export & Restore (B05 / R2-01..R2-04)', () => {
         pngChunk('IEND', Buffer.alloc(0)),
       ]);
     })();
-    const validJpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0xff, 0xd9]);
-    const validWebp = Buffer.concat([
-      Buffer.from('RIFF', 'ascii'),
-      Buffer.from([0x10, 0x00, 0x00, 0x00]),
-      Buffer.from('WEBP', 'ascii'),
-      Buffer.from('VP8 ', 'ascii'),
-      Buffer.from([0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
-    ]);
-    const validGif = Buffer.from('GIF89a\x01\x00\x01\x00\x00\x00\x00;', 'binary');
-    const validBmp = Buffer.concat([Buffer.from('BM', 'ascii'), Buffer.alloc(12, 0)]);
+    const validJpg = Buffer.from(
+      '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAAQABADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDyLRPDH3fk/SvQdE8Mfd+T9K7HQ/DH3fk/SuvtNG2YihX5ujMO3sPeuqpmVDLKHt6706Lq32RPC/Ejm4pM/9k=',
+      'base64',
+    );
+    const validWebp = Buffer.from(
+      'UklGRmwAAABXRUJQVlA4IGAAAAAQAgCdASoQABAAAUAmJbACdLoAAwgqfgYAAP7+klMtyw3lntB3fKAa6CtLJIlndgpE5frO6/Kwj6jPhqcGF//i53ksi4fv/3uFtD4C/zu0/8jTHQX/z8c9pg9PKD3AAAA=',
+      'base64',
+    );
+    const validGif = Buffer.from(
+      'R0lGODdhEAAQAIYAAAAAADMAAAAzAMyZAP+ZAJnMAMzMAP/MAJn/AAAAMzMAM2YAMwAzMzMzM2YzMwBmMzNmM/+ZM8zMM//MM5n/M8z/M///M2YAZpkAZjMzZmYzZpkzZgBmZjNmZmZmZgCZZjOZZswAmf8AmWYzmZkzmcwzmf8zmTNmmWZmmZlmmQCZmTOZmWaZmQDMmTPMmQD/mcwzzP8zzJlmzMxmzP9mzGaZzJmZzMyZzDPMzGbMzJnMzAD/zDP/zGb/zMxm//9m/5mZ/8yZ/2bM/5nM/2b//5n//wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACwAAAAAEAAQAEAI6QABAAigQMGCBRcwKMQQoqGIDxxArDjBggUKGzZk3Ljh48YPBgwaZBipQQOJkyRKwIARo0ULFzBzyMwxpKYBAxImCAjZoIEGBxo2oCxRIoaIBxw6KPWAAkWKpzOizvjxQYXEFStq1MBoA8iNIAMIuHTBw4VMIUKGFMApQYIFAAkKFryAUGHDhiZA9vRZcoRQoipjPGAAoUMGDx5GOCWRYgaMGTQ4PFDa4URTpzJkRP3h48MHiSAqstiKMYhpAh9aYHVRg0UOjDpMG4hwYCyO2zKH6FArAeeEFzt44ODRgwiRIggQUKjA3EJAADs=',
+      'base64',
+    );
+    const validBmp = Buffer.from(
+      'Qk02AwAAAAAAADYAAAAoAAAAEAAAABAAAAABABgAAAAAAAADAADEDgAAxA4AAAAAAAAAAAAApfAAsPAQu/AgxvAw0fBA3PBQ5/Bg8vBw/fCACPCQE/CgHvCwKfDANPDQP/DgSvDwmuAApeAQsOAgu+AwxuBA0eBQ3OBg5+Bw8uCA/eCQCOCgE+CwHuDAKeDQNODgP+Dwj9AAmtAQpdAgsNAwu9BAxtBQ0dBg3NBw59CA8tCQ/dCgCNCwE9DAHtDQKdDgNNDwhMAAj8AQmsAgpcAwsMBAu8BQxsBg0cBw3MCA58CQ8sCg/cCwCMDAE8DQHsDgKcDwebAAhLAQj7AgmrAwpbBAsLBQu7BgxrBw0bCA3LCQ57Cg8rCw/bDACLDQE7DgHrDwbqAAeaAQhKAgj6AwmqBApaBQsKBgu6BwxqCA0aCQ3KCg56Cw8qDA/aDQCKDgE6DwY5AAbpAQeZAghJAwj5BAmpBQpZBgsJBwu5CAxpCQ0ZCg3JCw55DA8pDQ/ZDgCJDwWIAAY4AQboAgeYAwhIBAj4BQmoBgpYBwsICAu4CQxoCg0YCw3IDA54DQ8oDg/YDwTXAAWHAQY3AgbnAweXBAhHBQj3BgmnBwpXCAsHCQu3CgxnCw0XDA3HDQ53Dg8nDwQmAATWAQWGAgY2AwbmBAeWBQhGBgj2BwmmCApWCQsGCgu2CwxmDA0WDQ3GDg52DwN1AAQlAQTVAgWFAwY1BAblBQeVBghFBwj1CAmlCQpVCgsFCwu1DAxlDQ0VDg3FDwLEAAN0AQQkAgTUAwWEBAY0BQbkBgeUBwhECAj0CQmkCgpUCwsEDAu0DQxkDg0UDwITAALDAQNzAgQjAwTTBAWDBQYzBgbjBweTCAhDCQjzCgmjCwpTDAsDDQuzDgxjDwFiAAISAQLCAgNyAwQiBATSBQWCBgYyBwbiCAeSCQhCCgjyCwmiDApSDQsCDguyDwCxAAFhAQIRAgLBAwNxBAQhBQTRBgWBBwYxCAbhCQeRCghBCwjxDAmhDQpRDgsBDwAAAACwAQFgAgIQAwLABANwBQQgBgTQBwWACAYwCQbgCgeQCwhADAjwDQmgDgpQDw',
+      'base64',
+    );
     const validPdf = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n', 'ascii');
-    const validWav = Buffer.concat([
-      Buffer.from('RIFF', 'ascii'),
-      Buffer.from([0x24, 0x00, 0x00, 0x00]),
-      Buffer.from('WAVE', 'ascii'),
-      Buffer.from('fmt ', 'ascii'),
-      Buffer.alloc(24, 0),
-    ]);
-    const validMp4 = Buffer.concat([
-      Buffer.from([0x00, 0x00, 0x00, 0x18]),
-      Buffer.from('ftyp', 'ascii'),
-      Buffer.from('isom', 'ascii'),
-      Buffer.alloc(12, 0),
-    ]);
+    const validWav = (() => {
+      const dataBytes = 32;
+      const b = Buffer.alloc(44 + dataBytes, 0);
+      b.write('RIFF', 0, 'ascii');
+      b.writeUInt32LE(36 + dataBytes, 4);
+      b.write('WAVEfmt ', 8, 'ascii');
+      b.writeUInt32LE(16, 16);
+      b.writeUInt16LE(1, 20);
+      b.writeUInt16LE(1, 22);
+      b.writeUInt32LE(16000, 24);
+      b.writeUInt32LE(32000, 28);
+      b.writeUInt16LE(2, 32);
+      b.writeUInt16LE(16, 34);
+      b.write('data', 36, 'ascii');
+      b.writeUInt32LE(dataBytes, 40);
+      return b;
+    })();
+    const validMp4 = Buffer.from(
+      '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',
+      'base64',
+    );
     const validTxt = Buffer.from('Field note transcript line 1\n', 'utf8');
     const validMd = Buffer.from('# Field Note\n\nVerified markdown content.\n', 'utf8');
 
@@ -2929,6 +2943,684 @@ describe('Project Backup Export & Restore (B05 / R2-01..R2-04)', () => {
         body: JSON.stringify(compactBundle),
       });
       assert.equal(bareRes.status, 201);
+    } finally {
+      await closeServer();
+      await appInstance.close();
+    }
+  });
+
+  it('R5-01 & R5-02: rejects 39 B text spoofed as MP3/MP4, 128 B truncated JPEG, ID3-only/corrupt containers, and cross-modality MP4/M4A with 0 blob writes', async () => {
+    const tempBlobsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fn-r5-rebind-integrity-'));
+    const appInstance = await createApp({
+      inMemory: true,
+      blobsDir: tempBlobsDir,
+      enableFrontend: false,
+      seedOnBoot: false,
+      mode: 'api_only',
+    });
+    const { origin, closeServer } = await startTestServer(appInstance);
+    const db = appInstance.dbCtx.db;
+
+    const countFilesRecursive = (dir: string): number => {
+      if (!fs.existsSync(dir)) return 0;
+      let count = 0;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) count += countFilesRecursive(full);
+        else if (entry.isFile()) count += 1;
+      }
+      return count;
+    };
+
+    const pngChunk = (type: string, data: Buffer): Buffer => {
+      const len = Buffer.alloc(4);
+      len.writeUInt32BE(data.length, 0);
+      const typeBuf = Buffer.from(type, 'ascii');
+      const crcBuf = Buffer.alloc(4);
+      crcBuf.writeUInt32BE(zlib.crc32(Buffer.concat([typeBuf, data])) >>> 0, 0);
+      return Buffer.concat([len, typeBuf, data, crcBuf]);
+    };
+
+    const validPng = (() => {
+      const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const ihdr = Buffer.alloc(13);
+      ihdr.writeUInt32BE(2, 0);
+      ihdr.writeUInt32BE(2, 4);
+      ihdr[8] = 8;
+      ihdr[9] = 2;
+      const scan = Buffer.alloc(2 * (1 + 2 * 3), 0x11);
+      scan[0] = 0;
+      scan[7] = 0;
+      return Buffer.concat([
+        sig,
+        pngChunk('IHDR', ihdr),
+        pngChunk('IDAT', zlib.deflateSync(scan)),
+        pngChunk('IEND', Buffer.alloc(0)),
+      ]);
+    })();
+    const repoJpg = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/assets/images/east_alley_night_lamp_1795848856948.jpg'),
+    );
+    const exifJpg = Buffer.from(
+      '/9j/4AAQSkZJRgABAQAAAQABAAD/4QAwRXhpZgAATU0AKgAAAAgAAQEPAAIAAAAOAAAAGgAAAABGaWVsZE5vdGVzQ2FtAP/bAEMABgQFBgUEBgYFBgcHBggKEAoKCQkKFA4PDBAXFBgYFxQWFhodJR8aGyMcFhYgLCAjJicpKikZHy0wLSgwJSgpKP/bAEMBBwcHCggKEwoKEygaFhooKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKP/AABEIABAAEAMBIgACEQEDEQH/xAAfAAABBQEBAQEBAQAAAAAAAAAAAQIDBAUGBwgJCgv/xAC1EAACAQMDAgQDBQUEBAAAAX0BAgMABBEFEiExQQYTUWEHInEUMoGRoQgjQrHBFVLR8CQzYnKCCQoWFxgZGiUmJygpKjQ1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4eLj5OXm5+jp6vHy8/T19vf4+fr/xAAfAQADAQEBAQEBAQEBAAAAAAAAAQIDBAUGBwgJCgv/xAC1EQACAQIEBAMEBwUEBAABAncAAQIDEQQFITEGEkFRB2FxEyIygQgUQpGhscEJIzNS8BVictEKFiQ04SXxFxgZGiYnKCkqNTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqCg4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2dri4+Tl5ufo6ery8/T19vf4+fr/2gAMAwEAAhEDEQA/APItE8Mfd+T9K9B0Twx935P0rsdD8Mfd+T9K6+00bZiKFfm6Mw7ew966qmZUMsoe3rvTourfZE8L8SObikz/2Q==',
+      'base64',
+    );
+    const driJpg = Buffer.from(
+      '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAAgACADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/90ABAAB/9oADAMBAAIRAxEAPwDwiz0Pbj5a6Wz0Pbj5a7Wz0Pbj5a1LPQ9uPlry8Rm31Lre/wCH+d/w/LiyjPOa2p//0OTs9D24+Wk8aaHt0aD5f+Xhf/QWr1uz0Pbj5f0rM8aaHt0aD5f+Xhf/AEFq9qnm/wBSrx1vd/d/nf8AD8vfxuec2V1tfsn/0eYs/ijtx/xTv/k5/wDa66Wz+KO3H/FO/wDk5/8Aa64+z0Pbj5a1bPQ9uPlr6bEYbL8F9i9/OWn463/D8vAyjCZXK37v/wAml/mf/9JbP4o7cf8AFO/+Tn/2uk8afFHbo0H/ABTv/Lwv/L5/st/0zqtZ6Htx8v6Vm+NND26NB8v/AC8L/wCgtXydPDZfgq8fcvd95afjrf8AD8vosbhMrlldb939n+aX+Z//2Q==',
+      'base64',
+    );
+    const progJpg = Buffer.from(
+      '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wgARCAAQABADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAABQb/xAAVAQEBAAAAAAAAAAAAAAAAAAABA//aAAwDAQACEAMQAAABkKFhip//xAAXEAADAQAAAAAAAAAAAAAAAAAAAwQC/9oACAEBAAEFAkzCZhExlJ//xAAWEQEBAQAAAAAAAAAAAAAAAAAFEQD/2gAIAQMBAT8BLSs3/8QAFxEBAQEBAAAAAAAAAAAAAAAAAgQAEv/aAAgBAgEBPwFUiYdvf//EABcQAAMBAAAAAAAAAAAAAAAAAAABEBH/2gAIAQEABj8CuI//xAAZEAADAAMAAAAAAAAAAAAAAAAAITEBEUH/2gAIAQEAAT8hmiaIo1Jfcn//2gAMAwEAAgADAAAAEKP/xAAVEQEBAAAAAAAAAAAAAAAAAAABAP/aAAgBAwEBPxBGBv/EABkRAQACAwAAAAAAAAAAAAAAAAEAQREhUf/aAAgBAgEBPxDJ/VFrwn//xAAaEAACAgMAAAAAAAAAAAAAAAAA8QFhIUFR/9oACAEBAAE/EFotEpj8iDVRZ//Z',
+      'base64',
+    );
+    const validWebp = Buffer.from(
+      'UklGRmwAAABXRUJQVlA4IGAAAAAQAgCdASoQABAAAUAmJbACdLoAAwgqfgYAAP7+klMtyw3lntB3fKAa6CtLJIlndgpE5frO6/Kwj6jPhqcGF//i53ksi4fv/3uFtD4C/zu0/8jTHQX/z8c9pg9PKD3AAAA=',
+      'base64',
+    );
+    const validGif = Buffer.from(
+      'R0lGODdhEAAQAIYAAAAAADMAAAAzAMyZAP+ZAJnMAMzMAP/MAJn/AAAAMzMAM2YAMwAzMzMzM2YzMwBmMzNmM/+ZM8zMM//MM5n/M8z/M///M2YAZpkAZjMzZmYzZpkzZgBmZjNmZmZmZgCZZjOZZswAmf8AmWYzmZkzmcwzmf8zmTNmmWZmmZlmmQCZmTOZmWaZmQDMmTPMmQD/mcwzzP8zzJlmzMxmzP9mzGaZzJmZzMyZzDPMzGbMzJnMzAD/zDP/zGb/zMxm//9m/5mZ/8yZ/2bM/5nM/2b//5n//wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACwAAAAAEAAQAEAI6QABAAigQMGCBRcwKMQQoqGIDxxArDjBggUKGzZk3Ljh48YPBgwaZBipQQOJkyRKwIARo0ULFzBzyMwxpKYBAxImCAjZoIEGBxo2oCxRIoaIBxw6KPWAAkWKpzOizvjxQYXEFStq1MBoA8iNIAMIuHTBw4VMIUKGFMApQYIFAAkKFryAUGHDhiZA9vRZcoRQoipjPGAAoUMGDx5GOCWRYgaMGTQ4PFDa4URTpzJkRP3h48MHiSAqstiKMYhpAh9aYHVRg0UOjDpMG4hwYCyO2zKH6FArAeeEFzt44ODRgwiRIggQUKjA3EJAADs=',
+      'base64',
+    );
+    const validBmp = Buffer.from(
+      'Qk02AwAAAAAAADYAAAAoAAAAEAAAABAAAAABABgAAAAAAAADAADEDgAAxA4AAAAAAAAAAAAApfAAsPAQu/AgxvAw0fBA3PBQ5/Bg8vBw/fCACPCQE/CgHvCwKfDANPDQP/DgSvDwmuAApeAQsOAgu+AwxuBA0eBQ3OBg5+Bw8uCA/eCQCOCgE+CwHuDAKeDQNODgP+Dwj9AAmtAQpdAgsNAwu9BAxtBQ0dBg3NBw59CA8tCQ/dCgCNCwE9DAHtDQKdDgNNDwhMAAj8AQmsAgpcAwsMBAu8BQxsBg0cBw3MCA58CQ8sCg/cCwCMDAE8DQHsDgKcDwebAAhLAQj7AgmrAwpbBAsLBQu7BgxrBw0bCA3LCQ57Cg8rCw/bDACLDQE7DgHrDwbqAAeaAQhKAgj6AwmqBApaBQsKBgu6BwxqCA0aCQ3KCg56Cw8qDA/aDQCKDgE6DwY5AAbpAQeZAghJAwj5BAmpBQpZBgsJBwu5CAxpCQ0ZCg3JCw55DA8pDQ/ZDgCJDwWIAAY4AQboAgeYAwhIBAj4BQmoBgpYBwsICAu4CQxoCg0YCw3IDA54DQ8oDg/YDwTXAAWHAQY3AgbnAweXBAhHBQj3BgmnBwpXCAsHCQu3CgxnCw0XDA3HDQ53Dg8nDwQmAATWAQWGAgY2AwbmBAeWBQhGBgj2BwmmCApWCQsGCgu2CwxmDA0WDQ3GDg52DwN1AAQlAQTVAgWFAwY1BAblBQeVBghFBwj1CAmlCQpVCgsFCwu1DAxlDQ0VDg3FDwLEAAN0AQQkAgTUAwWEBAY0BQbkBgeUBwhECAj0CQmkCgpUCwsEDAu0DQxkDg0UDwITAALDAQNzAgQjAwTTBAWDBQYzBgbjBweTCAhDCQjzCgmjCwpTDAsDDQuzDgxjDwFiAAISAQLCAgNyAwQiBATSBQWCBgYyBwbiCAeSCQhCCgjyCwmiDApSDQsCDguyDwCxAAFhAQIRAgLBAwNxBAQhBQTRBgWBBwYxCAbhCQeRCghBCwjxDAmhDQpRDgsBDwAAAACwAQFgAgIQAwLABANwBQQgBgTQBwWACAYwCQbgCgeQCwhADAjwDQmgDgpQDw',
+      'base64',
+    );
+    const clipMp3 = Buffer.from(
+      'SUQzBAAAAAAAIlRTU0UAAAAOAAADTGF2ZjYzLjEuMTAyAAAAAAAAAAAAAAD/+0DAAAAAAAAAAAAAAAAAAAAAAABJbmZvAAAADwAAAAQAAAP5AGJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpbLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vL/////////////////////////////////wAAAABMYXZmAAAAAAAAAAAAAAAAAAAAAAAkAkAAAAAAAAAD+dJckQAAAAAAAP/7UMQAAAXkA2VggAABLwWs+JMkIC60SQmUAwOmwHwfB8Hw9KHMplwfD/5TEF/4nB8EAx/xOfR/lwf/5QMf9IIO/y4PwpK5zTENMqgsFiRKqJEgEAZkERSSs0RRVQoQVBUFgaBoGn8RBUFQVBUFSx7iIGgaBoFQVO/Kg0DQNA0e+sFQVBYGg79QMgqCoKu/1ExBTUUzLjEwMaqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqr/+1LEIAPAAAGkAAAAIAAANIAAAASqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqkxBTUUzLjEwMaqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqv/7UsR+A8AAAaQAAAAgAAA0gAAABKqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq//tSxKGDwAABpAAAACAAADSAAAAEqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqo=',
+      'base64',
+    );
+    const clipAac = Buffer.from(
+      '//FQQANf/NwATGF2YzYzLjEuMTAyAAIwgA7/8VBAJf/8ARibmD6/r+D4D7/YAAAE5S8/VugnAgE0jJhB//kxGJpNZ4Mrgu8Ox8njJ4WjWZ8rgvLV///pr6p8pyPZ4NqdgXQGsBkyROFgEItDHsEnLmkkAIPX7CTAMmY3j39Soxkyg9bJhJWYZHyeMmMJMAiZBcV6zJjQTOH3pKLgqzpgAARny7ccAABKAP0YAAKmF9tAADBnkoIwAAhpIr5bRQgAAAAAAkuJdza2ASMAAAAAA8llJBKFAJIAAAAAAd/kTDt6ASjH3CSG8AAAAAAACo5xHAQyVXPVnkSOZ0xCvRAAAAAAAAJZfDZXmEZy8ghqQRKLLAAAAAAAAJkaRmNyc3O4pYOSa/IY5lOAAAAAAAAAABIIrnt5RKEnjpJUGSXFJQ0AAAAAAAAAABz/8VBAJP/8ARibmD6/r+D4AAAABOQvP1bnJveTQMmAH/+TCYmgv7/IYLPBsfJ4rvFG7vPav//85fVPSOh7PBtTsC6AUQMmSFwryESfgMAnKl4+OQcr2HO4yZjePftKjETKD1smAlZhkfK4iYgEwCJjDtPWZMRyZw9fJRL9F0QAAIzZVuNAAAk8XpwAAVMH7aAAGDOJQBAABDSRHS2ftgAAAAAJKh3cytgY+MAAAAAdoykglBfj44AAAABzORKO0nkoptwkhuAAAAAAAAqOYRvQiVPN0XjiOW0ZCrPAAAAAAAAJZTB5DlkZqsggrARKJKAAAAAAAAJjaRlsyczO4pYMSY7BxzKYAAAAAAAAAACQQ3PbyiUFHHSSoIkqIShIAAAAAAAAAADg//FQQAGf/AEYgbRw',
+      'base64',
+    );
+    const clipWav = (() => {
+      const dataBytes = 64;
+      const b = Buffer.alloc(44 + dataBytes, 0);
+      b.write('RIFF', 0, 'ascii');
+      b.writeUInt32LE(36 + dataBytes, 4);
+      b.write('WAVEfmt ', 8, 'ascii');
+      b.writeUInt32LE(16, 16);
+      b.writeUInt16LE(1, 20);
+      b.writeUInt16LE(1, 22);
+      b.writeUInt32LE(16000, 24);
+      b.writeUInt32LE(32000, 28);
+      b.writeUInt16LE(2, 32);
+      b.writeUInt16LE(16, 34);
+      b.write('data', 36, 'ascii');
+      b.writeUInt32LE(dataBytes, 40);
+      return b;
+    })();
+    const clipOgg = Buffer.from(
+      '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',
+      'base64',
+    );
+    const clipMp4 = Buffer.from(
+      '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',
+      'base64',
+    );
+    const clipM4a = Buffer.from(
+      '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',
+      'base64',
+    );
+    const clipWebm = Buffer.from(
+      'GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAQEEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEoTbuMU6uEHFO7a1OsggPu7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjMuMS4xMDJXQYxMYXZmNjMuMS4xMDJEiYhAcsAAAAAAABZUrmvNrgEAAAAAAABE14EBc8WIEa3qVI1NKfucgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QF9eEA4IawgSC6gSBV7oEA7AEAAAAAAAACAAASVMNn13Nzn2PAgGfImUWjh0VOQ09ERVJEh4xMYXZmNjMuMS4xMDJzc7JjwItjxYgRrepUjU0p+2fIoUWjiERVUkFUSU9ORIeTMDA6MDA6MDAuMzAwMDAwMDAwAB9DtnVCZOeBAKNCG4EAAIAwEACdASogACAAAEcIhYWIhYSIAgICdbtU8P4D+C/7AcYLyzYgL8B/GbdAf4l+E/AB/QH+JcAD+gPAA/pX6Kv9A9xz9QP0B+AH+Ffw/+i/X1fAfpVsTn4wfiBPDn4wahzqAf7N+KvsC/mf4gdQH/Ef4H/RPxt/rP/x5QH9GvbDSX1SDHMfyGjgoaEA/v/NqDN87dU1CInrfbwVbG5xz30m5/9wsv/95c/x49N3ga3k3/9Ts3Xny/CHalfhXzpdybrt8XpmEz7OuyR6f8iT7Vxlf/rs/q67fHLxwqYea2MNkV04f/6GTD0pDc39Q1tzz8NaO4svla8s9BnxQv2VsPpAGc5sqdf/+hj+iGtm1FS4eX96Cv0isDiLKk+tqO8JUZUiHUeKN//1TWfdAJ5A2t27thRERp9m4fd5uhfe9UifAxgm1KNUpmvLG9/A3XTJIwICD7I4/7uV9m//1ecuPXjCwyujOz3R7/8g6rx7HWjgyZDpNlRTP69/N+P/3la4TNBdvtBYAcx0otojKHjjXrK7WZy851aVKllv/xP9BFyygecWXYgT/9rWvR6D7MuDLQu6eD/9peK62J1+1vDBjpe//ca/BJmZjsBx9AfkAHQtPayyGVrfLNtYyM5C2LtQqpXS9qqd4h9psmDOXGZfB9/YfnaBfz0GNLIAVaVt5ocJiVzs3MNmAiQA5zmUBCH89kmcI5qEAAAAo6qBAGQAEQIABRCsABgHMAghenLNQDr/AP74fLP/asxUDjSH/7VmKgcZiACjlYEAyACxAQAFEKwAGAAYWBgv6AyoABxTu2uRu4+zgQC3iveBAfGCAYTwgQM=',
+      'base64',
+    );
+    const audWebm = Buffer.from(
+      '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',
+      'base64',
+    );
+    const validFlac = Buffer.from(
+      'ZkxhQ4AAACIEgASAAAN6AAN6A+gA8AAABIDU0Q9co4o2Yh0Io064HhLg//g1CAADTgRoAAAAAAAADmBu9lZAAADneqBnOhzVMggELfN/ertBB8c9csFbBe+RRS3AjYAhZBnizXFldvaCHwHJ3kEbYEPMM7ac9csFbBe+RRTHAjYwhSxnkTXXldvaBHwIJ30EbYEPOM7ac9csFbBe+RRTXAjZQhMRnmTXpldvaAPwJJ4EEbYEPOM7ac9csFbBe+RRTnAjaAhFxnnzX5ldvZ/nwJJ4QEbYEPQM7ac9UsFbBe+RRT3Ajawg/RnpzpjlgpYOnyHIc+RAcG20Mjk4q6HTHbZ3CemknvOW2gAUAEgAUB0gBUBbgBcA2gBUAVgAsBdgAbcsyT9ZIpjgWEAjOZQdnquNVendOtyW6gzo+syW5PFPpKVMycttAACgYS263tREH0fxG2qnwBiAGQAGAGQAGAGQAGAGQAEhKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJSEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolISiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUhKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJSEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolEolISiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUSiUhKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJRKJQCIg=',
+      'base64',
+    );
+    const validPdf = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n', 'ascii');
+    const validTxt = Buffer.from('Clean UTF-8 transcript line with 中文\n', 'utf8');
+    const spoofed39B = Buffer.from('Ordinary words, no audio or image file.', 'utf8');
+    assert.equal(spoofed39B.byteLength, 39);
+
+    try {
+      const proj = await createBlankProject(db, { title: 'R5-01 & R5-02 Missing Blobs' });
+      const pid = proj.project.id;
+
+      await db.insert(schema.sources).values([
+        {
+          id: 'SRC-R5-IMG',
+          projectId: pid,
+          title: 'R5 Missing Photo',
+          filename: 'photo.jpg',
+          modality: 'image',
+          mimeType: 'image/jpeg',
+          blobKey: null,
+          hasBlob: false,
+          sizeBytes: repoJpg.byteLength,
+          mediaUrl: null,
+          imageUrl: null,
+          included: true,
+          sortOrder: 0,
+        },
+        {
+          id: 'SRC-R5-PDF',
+          projectId: pid,
+          title: 'R5 Missing PDF',
+          filename: 'report.pdf',
+          modality: 'document',
+          mimeType: 'application/pdf',
+          blobKey: null,
+          hasBlob: false,
+          sizeBytes: validPdf.byteLength,
+          mediaUrl: null,
+          included: true,
+          sortOrder: 1,
+        },
+        {
+          id: 'SRC-R5-AUD',
+          projectId: pid,
+          title: 'R5 Missing Audio',
+          filename: 'recording.mp3',
+          modality: 'audio',
+          mimeType: 'audio/mpeg',
+          blobKey: null,
+          hasBlob: false,
+          sizeBytes: clipMp3.byteLength,
+          mediaUrl: null,
+          included: true,
+          sortOrder: 2,
+        },
+        {
+          id: 'SRC-R5-VID',
+          projectId: pid,
+          title: 'R5 Missing Video',
+          filename: 'recording.mp4',
+          modality: 'video',
+          mimeType: 'video/mp4',
+          blobKey: null,
+          hasBlob: false,
+          sizeBytes: clipMp4.byteLength,
+          mediaUrl: null,
+          included: true,
+          sortOrder: 3,
+        },
+        {
+          id: 'SRC-R5-TXT',
+          projectId: pid,
+          title: 'R5 Missing Text',
+          filename: 'notes.md',
+          modality: 'document',
+          mimeType: 'text/markdown',
+          blobKey: null,
+          hasBlob: false,
+          sizeBytes: validTxt.byteLength,
+          mediaUrl: null,
+          included: true,
+          sortOrder: 4,
+        },
+      ]);
+      await db
+        .update(schema.projects)
+        .set({
+          uiStateJson: {
+            missingBlobSourceIds: [
+              'SRC-R5-IMG',
+              'SRC-R5-PDF',
+              'SRC-R5-AUD',
+              'SRC-R5-VID',
+              'SRC-R5-TXT',
+            ],
+          },
+        })
+        .where(eq(schema.projects.id, pid));
+
+      const postRebind = (sourceId: string, bytes: Buffer, mime: string, fname: string) => {
+        const fd = new FormData();
+        fd.append('file', new Blob([new Uint8Array(bytes)], { type: mime }), fname);
+        return fetch(`${origin}/api/projects/${pid}/sources/${sourceId}/rebind-blob`, {
+          method: 'POST',
+          body: fd,
+        });
+      };
+
+      // R5-01 invalid media rejections (must return 422 INVALID_MEDIA, 0 blobs, DB unchanged)
+      const id3OnlyMp3 = Buffer.concat([
+        Buffer.from('ID3\x03\x00\x00\x00\x00\x00\x0a', 'latin1'),
+        Buffer.alloc(10, 0),
+      ]);
+      for (const bad of [
+        { sourceId: 'SRC-R5-AUD', bytes: spoofed39B, mime: 'audio/mpeg', fname: 'recording.mp3' },
+        { sourceId: 'SRC-R5-VID', bytes: spoofed39B, mime: 'video/mp4', fname: 'recording.mp4' },
+        { sourceId: 'SRC-R5-AUD', bytes: id3OnlyMp3, mime: 'audio/mpeg', fname: 'id3-only.mp3' },
+        { sourceId: 'SRC-R5-AUD', bytes: clipWav.subarray(0, 38), mime: 'audio/wav', fname: 'trunc.wav' },
+        { sourceId: 'SRC-R5-VID', bytes: clipMp4.subarray(0, 40), mime: 'video/mp4', fname: 'no-mdat.mp4' },
+        { sourceId: 'SRC-R5-PDF', bytes: Buffer.from('%PDF-1.4\nnot real', 'ascii'), mime: 'application/pdf', fname: 'fake.pdf' },
+        { sourceId: 'SRC-R5-TXT', bytes: Buffer.from([0x61, 0x00, 0x62]), mime: 'text/plain', fname: 'nul.txt' },
+        { sourceId: 'SRC-R5-TXT', bytes: Buffer.from([0xff, 0xfe, 0x80]), mime: 'text/plain', fname: 'badutf8.txt' },
+      ]) {
+        const res = await postRebind(bad.sourceId, bad.bytes, bad.mime, bad.fname);
+        assert.equal(res.status, 422, `Expected 422 INVALID_MEDIA for ${bad.fname}`);
+        const body = (await res.json()) as { errorCode: string };
+        assert.equal(body.errorCode, 'INVALID_MEDIA', `Expected INVALID_MEDIA for ${bad.fname}`);
+      }
+
+      // R5-01 cross-modality rejections (must return 422 INCOMPATIBLE_MEDIA_TYPE)
+      for (const cross of [
+        { sourceId: 'SRC-R5-AUD', bytes: clipMp4, mime: 'video/mp4', fname: 'vid.mp4' },
+        { sourceId: 'SRC-R5-AUD', bytes: clipMp4, mime: 'audio/mp4', fname: 'disguised-vid.mp4' },
+        { sourceId: 'SRC-R5-VID', bytes: clipM4a, mime: 'audio/mp4', fname: 'aud.m4a' },
+        { sourceId: 'SRC-R5-VID', bytes: clipM4a, mime: 'video/mp4', fname: 'disguised-aud.mp4' },
+        { sourceId: 'SRC-R5-AUD', bytes: validPng, mime: 'image/png', fname: 'pic.png' },
+        { sourceId: 'SRC-R5-VID', bytes: validPng, mime: 'image/png', fname: 'pic.png' },
+        { sourceId: 'SRC-R5-PDF', bytes: validPng, mime: 'image/png', fname: 'pic.png' },
+        { sourceId: 'SRC-R5-TXT', bytes: validPng, mime: 'image/png', fname: 'pic.png' },
+      ]) {
+        const res = await postRebind(cross.sourceId, cross.bytes, cross.mime, cross.fname);
+        assert.equal(res.status, 422, `Expected 422 INCOMPATIBLE_MEDIA_TYPE for ${cross.fname}`);
+        const body = (await res.json()) as { errorCode: string };
+        assert.equal(body.errorCode, 'INCOMPATIBLE_MEDIA_TYPE');
+      }
+
+      // R5-02 invalid image bitstream rejections (128 B truncated JPEG, fake scan+EOI, corrupt PNG, fake WebP/GIF, trunc BMP)
+      const eoiAt = exifJpg.lastIndexOf(Buffer.from([0xff, 0xd9]));
+      const fakeScanJpg = Buffer.concat([
+        exifJpg.subarray(0, eoiAt - 4),
+        Buffer.from([0x12, 0x34, 0x56, 0x78, 0x9a, 0xff, 0xd9]),
+      ]);
+      const fakeWebp = Buffer.concat([
+        Buffer.from('RIFF', 'ascii'),
+        Buffer.from([0x10, 0x00, 0x00, 0x00]),
+        Buffer.from('WEBP', 'ascii'),
+        Buffer.from('VP8 ', 'ascii'),
+        Buffer.from([0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
+      ]);
+      for (const badImg of [
+        { bytes: repoJpg.subarray(0, 128), mime: 'image/jpeg', fname: 'trunc128.jpg' },
+        { bytes: fakeScanJpg, mime: 'image/jpeg', fname: 'fakescan.jpg' },
+        { bytes: validPng.subarray(0, 20), mime: 'image/png', fname: 'trunc.png' },
+        { bytes: Buffer.concat([validPng.subarray(0, 33), pngChunk('IDAT', Buffer.from([0x78, 0x9c, 0xff, 0x00])), pngChunk('IEND', Buffer.alloc(0))]), mime: 'image/png', fname: 'badidat.png' },
+        { bytes: fakeWebp, mime: 'image/webp', fname: 'stub.webp' },
+        { bytes: Buffer.from('GIF89a\x01\x00\x01\x00\x00\x00\x00;', 'binary'), mime: 'image/gif', fname: 'stub.gif' },
+        { bytes: validBmp.subarray(0, 40), mime: 'image/bmp', fname: 'trunc.bmp' },
+      ]) {
+        const res = await postRebind('SRC-R5-IMG', badImg.bytes, badImg.mime, badImg.fname);
+        assert.equal(res.status, 422, `Expected 422 INVALID_MEDIA for ${badImg.fname}`);
+        const body = (await res.json()) as { errorCode: string };
+        assert.equal(body.errorCode, 'INVALID_MEDIA', `Expected INVALID_MEDIA for ${badImg.fname}`);
+      }
+
+      // 0 blobs written and all 5 sources still missing after every rejection
+      assert.equal(countFilesRecursive(tempBlobsDir), 0);
+      const wsBeforeAccept = (await (await fetch(`${origin}/api/projects/${pid}/workspace`)).json()) as {
+        workspace: ImportProjectResponse['workspace'];
+      };
+      for (const src of wsBeforeAccept.workspace.sources) {
+        assert.equal(src.hasBlob, false);
+        assert.equal(src.missingOriginalBlob, true);
+      }
+
+      // Valid formats across all 5 families succeed with HTTP 200
+      for (const ok of [
+        { sourceId: 'SRC-R5-IMG', bytes: repoJpg, mime: 'image/jpeg', fname: 'alley.jpg' },
+        { sourceId: 'SRC-R5-IMG', bytes: exifJpg, mime: 'image/jpeg', fname: 'exif.jpg' },
+        { sourceId: 'SRC-R5-IMG', bytes: driJpg, mime: 'image/jpeg', fname: 'dri.jpg' },
+        { sourceId: 'SRC-R5-IMG', bytes: progJpg, mime: 'image/jpeg', fname: 'prog.jpg' },
+        { sourceId: 'SRC-R5-IMG', bytes: validPng, mime: 'image/png', fname: 'ok.png' },
+        { sourceId: 'SRC-R5-IMG', bytes: validWebp, mime: 'image/webp', fname: 'ok.webp' },
+        { sourceId: 'SRC-R5-IMG', bytes: validGif, mime: 'image/gif', fname: 'ok.gif' },
+        { sourceId: 'SRC-R5-IMG', bytes: validBmp, mime: 'image/bmp', fname: 'ok.bmp' },
+        { sourceId: 'SRC-R5-AUD', bytes: clipMp3, mime: 'audio/mpeg', fname: 'ok.mp3' },
+        { sourceId: 'SRC-R5-AUD', bytes: clipAac, mime: 'audio/aac', fname: 'ok.aac' },
+        { sourceId: 'SRC-R5-AUD', bytes: clipWav, mime: 'audio/wav', fname: 'ok.wav' },
+        { sourceId: 'SRC-R5-AUD', bytes: clipOgg, mime: 'audio/ogg', fname: 'ok.ogg' },
+        { sourceId: 'SRC-R5-AUD', bytes: validFlac, mime: 'audio/flac', fname: 'ok.flac' },
+        { sourceId: 'SRC-R5-AUD', bytes: clipM4a, mime: 'audio/mp4', fname: 'ok.m4a' },
+        { sourceId: 'SRC-R5-AUD', bytes: audWebm, mime: 'audio/webm', fname: 'aud.webm' },
+        { sourceId: 'SRC-R5-VID', bytes: clipMp4, mime: 'video/mp4', fname: 'ok.mp4' },
+        { sourceId: 'SRC-R5-VID', bytes: clipWebm, mime: 'video/webm', fname: 'vid.webm' },
+        { sourceId: 'SRC-R5-PDF', bytes: validPdf, mime: 'application/pdf', fname: 'ok.pdf' },
+        { sourceId: 'SRC-R5-TXT', bytes: validTxt, mime: 'text/plain', fname: 'ok.txt' },
+      ]) {
+        const res = await postRebind(ok.sourceId, ok.bytes, ok.mime, ok.fname);
+        assert.equal(res.status, 200, `Expected 200 for valid ${ok.fname}`);
+        const body = (await res.json()) as RebindSourceBlobResponse;
+        assert.equal(body.source.hasBlob, true);
+        assert.equal(body.source.missingOriginalBlob, false);
+      }
+    } finally {
+      await closeServer();
+      await appInstance.close();
+      fs.rmSync(tempBlobsDir, { recursive: true, force: true });
+    }
+  });
+
+  it('R5-03: enforces raw UTF-8 byte ranges across internal whitespace, pretty-printed >64 KiB indentation, bare vs wrapped 50 MiB, escaped/duplicate bundle keys, and 116-char overwrite targets with unchanged 16-table SHA-256 on 413/400', async () => {
+    const appInstance = await createApp({
+      inMemory: true,
+      enableFrontend: false,
+      seedOnBoot: false,
+      mode: 'api_only',
+    });
+    const { origin, closeServer } = await startTestServer(appInstance);
+    const db = appInstance.dbCtx.db;
+
+    const buildExactBundle = (base: ProjectExportBundle, targetBytes: number): ProjectExportBundle => {
+      const cloned = cloneBundle(base) as ProjectExportBundle;
+      cloned.artifacts[0]!.markdownContent = '';
+      const baseBytes = Buffer.byteLength(JSON.stringify(cloned), 'utf8');
+      const padBytes = targetBytes - baseBytes;
+      assert.ok(padBytes >= 0, `Base bundle ${baseBytes} B exceeds target ${targetBytes} B`);
+      cloned.artifacts[0]!.markdownContent = 'M'.repeat(padBytes);
+      assert.equal(Buffer.byteLength(JSON.stringify(cloned), 'utf8'), targetBytes);
+      return cloned;
+    };
+
+    const wrapRawBundle = (
+      rawBundleJson: string,
+      opts: {
+        key?: string;
+        mode: 'create_new' | 'overwrite_existing';
+        targetProjectId?: string;
+        targetEnvelopeBytes: number;
+        outerChar?: string;
+        outerUtf8Unit?: string;
+      },
+    ): string => {
+      const keyToken = opts.key ? `"${opts.key}"` : '"bundle"';
+      const targetPart = opts.targetProjectId
+        ? `,"targetProjectId":${JSON.stringify(opts.targetProjectId)}`
+        : '';
+      const prefix = `{${keyToken}:`;
+      const middle = `,"mode":"${opts.mode}"${targetPart},"title":"`;
+      const suffix = '"}';
+      const baseEnvelopeBytes =
+        Buffer.byteLength(prefix, 'utf8') +
+        Buffer.byteLength(middle, 'utf8') +
+        Buffer.byteLength(suffix, 'utf8');
+      const padBytes = opts.targetEnvelopeBytes - baseEnvelopeBytes;
+      assert.ok(padBytes >= 0, `Base envelope ${baseEnvelopeBytes} B > target ${opts.targetEnvelopeBytes} B`);
+      let titlePad = '';
+      if (opts.outerUtf8Unit) {
+        const unitBytes = Buffer.byteLength(opts.outerUtf8Unit, 'utf8');
+        const repeats = Math.floor(padBytes / unitBytes);
+        const rem = padBytes % unitBytes;
+        titlePad = opts.outerUtf8Unit.repeat(repeats) + 'Z'.repeat(rem);
+      } else {
+        titlePad = (opts.outerChar ?? 'E').repeat(padBytes);
+      }
+      const wrapped = `${prefix}${rawBundleJson}${middle}${titlePad}${suffix}`;
+      const actualOuter =
+        Buffer.byteLength(wrapped, 'utf8') - Buffer.byteLength(rawBundleJson, 'utf8');
+      assert.equal(actualOuter, opts.targetEnvelopeBytes);
+      return wrapped;
+    };
+
+    try {
+      const baseProj = await createBlankProject(db, { title: 'R5-03 Base' });
+      await db.insert(schema.artifacts).values({
+        id: 'ART-R503-BASE',
+        projectId: baseProj.project.id,
+        kind: 'framework',
+        versionNo: 1,
+        title: 'R5-03 Artifact',
+        subtitle: 'Raw byte boundary check',
+        generatedAtVersion: 1,
+        groundedNodeCount: 0,
+        groundedEdgeCount: 0,
+        sectionsJson: [],
+        evidenceGapsJson: [],
+        markdownContent: '',
+      });
+      const rawBaseBundle = (await (
+        await fetch(`${origin}/api/projects/${baseProj.project.id}/export`)
+      ).json()) as ProjectExportBundle;
+
+      const compact57419 = JSON.stringify(buildExactBundle(rawBaseBundle, 57_419));
+      assert.equal(Buffer.byteLength(compact57419, 'utf8'), 57_419);
+
+      const compact57418 = JSON.stringify(buildExactBundle(rawBaseBundle, 57_418));
+      assert.equal(compact57418.startsWith('{'), true);
+      const padded57419 = `{ ${compact57418.slice(1)}`;
+      assert.equal(Buffer.byteLength(padded57419, 'utf8'), 57_419);
+
+      // Multi-artifact bundle whose 2-space pretty-print adds >150 KB of internal whitespace (>64 KiB)
+      const prettyProj = await createBlankProject(db, { title: 'R5-03 Pretty Source' });
+      await db.insert(schema.artifacts).values(
+        Array.from({ length: 800 }, (_, i) => ({
+          id: `ART-R503-P-${i}`,
+          projectId: prettyProj.project.id,
+          kind: 'framework' as const,
+          versionNo: i + 1,
+          title: `Pretty Artifact ${i}`,
+          subtitle: 'Internal whitespace test',
+          generatedAtVersion: 1,
+          groundedNodeCount: 0,
+          groundedEdgeCount: 0,
+          sectionsJson: [{ heading: `Section ${i}`, takeaway: 'Alpha', body: 'Body line', citedNodeIds: [], citedEdgeIds: [] }],
+          evidenceGapsJson: [],
+          markdownContent: 'Pretty body content line',
+        })),
+      );
+      const prettyRawBundle = (await (
+        await fetch(`${origin}/api/projects/${prettyProj.project.id}/export`)
+      ).json()) as ProjectExportBundle;
+      const prettyJson = JSON.stringify(prettyRawBundle, null, 2);
+      const compactPrettyBytes = Buffer.byteLength(JSON.stringify(prettyRawBundle), 'utf8');
+      const prettyBytes = Buffer.byteLength(prettyJson, 'utf8');
+      assert.ok(
+        prettyBytes - compactPrettyBytes > PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES * 2,
+        `Expected >128 KiB internal indentation whitespace, got ${prettyBytes - compactPrettyBytes} B`,
+      );
+
+      // 116-char overwrite target project ID
+      const longTargetId = `proj-r503-target-${'x'.repeat(99)}`;
+      assert.equal(longTargetId.length, 116);
+      await db.insert(schema.projects).values({
+        id: longTargetId,
+        title: 'Protected 116-Char Target R5-03',
+        description: 'Must remain identical on 413/400',
+        caseDossierTitle: 'Protected 116-Char Dossier',
+      });
+
+      const cleanupCreated = async (res: Response) => {
+        const body = (await res.json()) as ImportProjectResponse;
+        await fetch(`${origin}/api/projects/${body.project.id}`, { method: 'DELETE' });
+      };
+
+      // 1. Paired 57,419 B compact AND 57,418 B '{ ' -> 57,419 B raw: 65,536 B passes (201/200)
+      for (const variant of [compact57419, padded57419, prettyJson]) {
+        const outerBudget = variant === prettyJson ? 256 : PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES;
+        const createRes = await fetch(`${origin}/api/projects/import`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: wrapRawBundle(variant, { mode: 'create_new', targetEnvelopeBytes: outerBudget }),
+        });
+        assert.equal(createRes.status, 201);
+        await cleanupCreated(createRes);
+
+        const owRes = await fetch(`${origin}/api/projects/import`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: wrapRawBundle(variant, {
+            mode: 'overwrite_existing',
+            targetProjectId: longTargetId,
+            targetEnvelopeBytes: outerBudget,
+          }),
+        });
+        assert.equal(owRes.status, 200);
+      }
+
+      // 2. Multi-byte UTF-8 ("审阅☕中文") inside & outside "bundle" + escaped "bun\u0064le" key at exact 65,536 B
+      const utf8Bundle = cloneBundle(rawBaseBundle) as ProjectExportBundle;
+      utf8Bundle.artifacts[0]!.markdownContent = '审阅☕中文'.repeat(400);
+      const utf8BundleJson = JSON.stringify(utf8Bundle);
+      const utf8OkRes = await fetch(`${origin}/api/projects/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: wrapRawBundle(utf8BundleJson, {
+          key: 'bun\\u0064le',
+          mode: 'create_new',
+          targetEnvelopeBytes: PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
+          outerUtf8Unit: '审阅☕中文',
+        }),
+      });
+      assert.equal(utf8OkRes.status, 201);
+      await cleanupCreated(utf8OkRes);
+
+      // 3. Reject 65,537 B outer envelope (including pure outer whitespace, escaped bundle, & 116-char overwrite), plus duplicate "bundle" -> 400 with unchanged 16-table DB SHA-256
+      const shaBeforeRejects = await compute16TableDbSha256(appInstance.dbCtx);
+
+      for (const bad of [
+        {
+          label: 'compact 65,537 create_new',
+          body: wrapRawBundle(compact57419, {
+            mode: 'create_new',
+            targetEnvelopeBytes: PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES + 1,
+          }),
+          expectedEnv: 65_537,
+        },
+        {
+          label: 'compact 65,537 overwrite_existing',
+          body: wrapRawBundle(compact57419, {
+            mode: 'overwrite_existing',
+            targetProjectId: longTargetId,
+            targetEnvelopeBytes: PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES + 1,
+          }),
+          expectedEnv: 65_537,
+        },
+        {
+          label: 'padded 57,418->{  + 65,537 create_new',
+          body: wrapRawBundle(padded57419, {
+            mode: 'create_new',
+            targetEnvelopeBytes: PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES + 1,
+          }),
+          expectedEnv: 65_537,
+        },
+        {
+          label: 'padded 57,418->{  + 65,537 overwrite_existing',
+          body: wrapRawBundle(padded57419, {
+            mode: 'overwrite_existing',
+            targetProjectId: longTargetId,
+            targetEnvelopeBytes: PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES + 1,
+          }),
+          expectedEnv: 65_537,
+        },
+        {
+          label: 'utf8 + escaped key 65,537',
+          body: wrapRawBundle(utf8BundleJson, {
+            key: 'bun\\u0064le',
+            mode: 'create_new',
+            targetEnvelopeBytes: PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES + 1,
+            outerUtf8Unit: '审阅☕中文',
+          }),
+          expectedEnv: 65_537,
+        },
+        {
+          label: 'pure outer whitespace 65,537 overwrite_existing',
+          body: (() => {
+            const prefix = `{"bundle":${compact57419},`;
+            const suffix = `"mode":"overwrite_existing","targetProjectId":${JSON.stringify(longTargetId)}}`;
+            const outerFixed = Buffer.byteLength('{"bundle":,' + suffix, 'utf8');
+            return `${prefix}${' '.repeat(65_537 - outerFixed)}${suffix}`;
+          })(),
+          expectedEnv: 65_537,
+        },
+      ]) {
+        const res = await fetch(`${origin}/api/projects/import`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: bad.body,
+        });
+        assert.equal(res.status, 413, `Expected 413 for ${bad.label}`);
+        const err = (await res.json()) as {
+          errorCode: string;
+          actualEnvelopeBytes: number;
+          limitBytes: number;
+          excessBytes: number;
+        };
+        assert.equal(err.errorCode, 'PAYLOAD_TOO_LARGE');
+        assert.equal(err.limitBytes, PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES);
+        assert.equal(err.actualEnvelopeBytes, bad.expectedEnv);
+        assert.equal(err.excessBytes, 1);
+      }
+
+      // Duplicate top-level "bundle" key -> 400 BAD_REQUEST
+      const dupRes = await fetch(`${origin}/api/projects/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: `{"bundle":${compact57419},"bundle":${compact57419},"mode":"create_new"}`,
+      });
+      assert.equal(dupRes.status, 400);
+      assert.equal(((await dupRes.json()) as { errorCode: string }).errorCode, 'BAD_REQUEST');
+      assert.equal(await compute16TableDbSha256(appInstance.dbCtx), shaBeforeRejects);
+
+      // 4. Bare legacy exact 52,428,800 B -> 201; bare + 1 internal space (52,428,801 B) -> 413
+      const maxCompactBundle = JSON.stringify(buildExactBundle(rawBaseBundle, MAX_PROJECT_BACKUP_BYTES));
+      assert.equal(Buffer.byteLength(maxCompactBundle, 'utf8'), MAX_PROJECT_BACKUP_BYTES);
+
+      const bare50Ok = await fetch(`${origin}/api/projects/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: maxCompactBundle,
+      });
+      assert.equal(bare50Ok.status, 201);
+      await cleanupCreated(bare50Ok);
+
+      const bare50Plus1 = `{ ${maxCompactBundle.slice(1)}`;
+      assert.equal(Buffer.byteLength(bare50Plus1, 'utf8'), MAX_PROJECT_BACKUP_BYTES + 1);
+      const bare50Fail = await fetch(`${origin}/api/projects/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: bare50Plus1,
+      });
+      assert.equal(bare50Fail.status, 413);
+      const bareErr = (await bare50Fail.json()) as {
+        errorCode: string;
+        limitBytes: number;
+        actualBytes: number;
+        excessBytes: number;
+      };
+      assert.equal(bareErr.errorCode, 'PAYLOAD_TOO_LARGE');
+      assert.equal(bareErr.limitBytes, MAX_PROJECT_BACKUP_BYTES);
+      assert.equal(bareErr.actualBytes, MAX_PROJECT_BACKUP_BYTES + 1);
+      assert.equal(bareErr.excessBytes, 1);
+
+      // 5. Wrapped 52,428,800 B + 65,536 B outer -> 201 & 200; + 65,537 B -> 413 & 413
+      const wrap50CreateOk = await fetch(`${origin}/api/projects/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: wrapRawBundle(maxCompactBundle, {
+          mode: 'create_new',
+          targetEnvelopeBytes: PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
+        }),
+      });
+      assert.equal(wrap50CreateOk.status, 201);
+      await cleanupCreated(wrap50CreateOk);
+
+      const wrap50OwOk = await fetch(`${origin}/api/projects/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: wrapRawBundle(maxCompactBundle, {
+          mode: 'overwrite_existing',
+          targetProjectId: longTargetId,
+          targetEnvelopeBytes: PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
+        }),
+      });
+      assert.equal(wrap50OwOk.status, 200);
+
+      const shaBefore50Reject = await compute16TableDbSha256(appInstance.dbCtx);
+      for (const mode of ['create_new', 'overwrite_existing'] as const) {
+        const res = await fetch(`${origin}/api/projects/import`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: wrapRawBundle(maxCompactBundle, {
+            mode,
+            ...(mode === 'overwrite_existing' ? { targetProjectId: longTargetId } : {}),
+            targetEnvelopeBytes: PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES + 1,
+          }),
+        });
+        assert.equal(res.status, 413);
+      }
+
+      assert.equal(shaBeforeRejects.length, 64);
+      assert.equal(await compute16TableDbSha256(appInstance.dbCtx), shaBefore50Reject);
     } finally {
       await closeServer();
       await appInstance.close();

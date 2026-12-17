@@ -38,6 +38,7 @@ import {
   listProjects,
   ProjectBundleValidationError,
 } from '../db/workspaceHydrator';
+import type { ImportPayloadByteRanges } from '../parsers/jsonRawRangeScanner';
 import { getParserAcceleratorHealthSummary } from '../parsers/ppStructureV3Parser';
 import type { ManageableModelRouter } from '../providers/modelRouter';
 import type { BlobStorageAdapter } from '../storage/blobStorage';
@@ -439,6 +440,21 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
   router.post(
     '/projects/import',
     asyncHandler(async (req, res) => {
+      const importReq = req as Request & {
+        rawBodyByteLength?: number;
+        importPayloadRanges?: ImportPayloadByteRanges | null;
+      };
+      const importPayloadRanges = importReq.importPayloadRanges ?? null;
+      const rawBodyByteLength = importReq.rawBodyByteLength;
+
+      if (importPayloadRanges?.duplicateBundleKey === true) {
+        throw new HttpRequestError(
+          400,
+          'BAD_REQUEST',
+          'Duplicate top-level "bundle" property is not allowed.',
+        );
+      }
+
       const rawBody: unknown = req.body;
       if (
         rawBody === undefined ||
@@ -456,13 +472,46 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
       const hasBundleWrapper = 'bundle' in bodyObj;
       const rawBundle = hasBundleWrapper ? bodyObj.bundle : bodyObj;
 
-      let bundleBytes = 0;
-      if (rawBundle !== undefined && rawBundle !== null) {
-        const serializedBundle = JSON.stringify(rawBundle);
-        bundleBytes =
-          typeof serializedBundle === 'string'
-            ? Buffer.byteLength(serializedBundle, 'utf8')
-            : 0;
+      if (hasBundleWrapper) {
+        let bundleBytes: number;
+        let envelopeBytes: number;
+        let totalBytes: number;
+
+        if (importPayloadRanges?.hasBundleWrapper) {
+          bundleBytes = importPayloadRanges.rawBundleBytes;
+          envelopeBytes = importPayloadRanges.rawEnvelopeBytes;
+          totalBytes = importPayloadRanges.rawTotalBytes;
+        } else {
+          let fallbackBundleBytes = 0;
+          if (rawBundle === null) {
+            fallbackBundleBytes = 4;
+          } else if (rawBundle !== undefined) {
+            const serializedBundle = JSON.stringify(rawBundle);
+            fallbackBundleBytes =
+              typeof serializedBundle === 'string'
+                ? Buffer.byteLength(serializedBundle, 'utf8')
+                : 0;
+          }
+          const rawDiffEnvelopeBytes =
+            typeof rawBodyByteLength === 'number' && Number.isFinite(rawBodyByteLength)
+              ? Math.max(0, rawBodyByteLength - fallbackBundleBytes)
+              : 0;
+          const serializedEnvelopeBytes = Math.max(
+            0,
+            Buffer.byteLength(JSON.stringify({ ...bodyObj, bundle: null }), 'utf8') - 4,
+          );
+          const fallbackEnvelopeBytes = Math.max(
+            rawDiffEnvelopeBytes,
+            serializedEnvelopeBytes,
+          );
+
+          bundleBytes = fallbackBundleBytes;
+          envelopeBytes = fallbackEnvelopeBytes;
+          totalBytes = importPayloadRanges
+            ? importPayloadRanges.rawTotalBytes
+            : bundleBytes + envelopeBytes;
+        }
+
         if (bundleBytes > MAX_PROJECT_BACKUP_BYTES) {
           const excessBytes = bundleBytes - MAX_PROJECT_BACKUP_BYTES;
           const message = `Backup bundle (${bundleBytes} bytes) exceeds the 50 MiB (${MAX_PROJECT_BACKUP_BYTES} bytes) limit by +${excessBytes} B.`;
@@ -479,34 +528,19 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
           });
           return;
         }
-      }
 
-      if (hasBundleWrapper) {
-        const rawBodyByteLength = (req as Request & { rawBodyByteLength?: number })
-          .rawBodyByteLength;
-        const rawBundleTokenBytes = rawBundle === null ? 4 : bundleBytes;
-        const rawDiffEnvelopeBytes =
-          typeof rawBodyByteLength === 'number' && Number.isFinite(rawBodyByteLength)
-            ? Math.max(0, rawBodyByteLength - rawBundleTokenBytes)
-            : 0;
-        const serializedEnvelopeBytes = Math.max(
-          0,
-          Buffer.byteLength(JSON.stringify({ ...bodyObj, bundle: null }), 'utf8') - 4,
-        );
-        const actualEnvelopeBytes = Math.max(rawDiffEnvelopeBytes, serializedEnvelopeBytes);
-
-        if (actualEnvelopeBytes > PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES) {
+        if (envelopeBytes > PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES) {
           const excessBytes =
-            actualEnvelopeBytes - PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES;
-          const message = `Import request outer envelope (${actualEnvelopeBytes} bytes) exceeds the 64 KiB (${PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES} bytes) outer envelope limit by +${excessBytes} B.`;
+            envelopeBytes - PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES;
+          const message = `Import request outer envelope (${envelopeBytes} bytes) exceeds the 64 KiB (${PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES} bytes) outer envelope limit by +${excessBytes} B.`;
           res.status(413).json({
             errorCode: 'PAYLOAD_TOO_LARGE',
             code: 'PAYLOAD_TOO_LARGE',
             maxBytes: PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
             limitBytes: PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
             limitKiB: 64,
-            actualBytes: actualEnvelopeBytes,
-            actualEnvelopeBytes,
+            actualBytes: envelopeBytes,
+            actualEnvelopeBytes: envelopeBytes,
             excessBytes,
             error: message,
             message,
@@ -514,12 +548,6 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
           return;
         }
 
-        const totalBytes = Math.max(
-          typeof rawBodyByteLength === 'number' && Number.isFinite(rawBodyByteLength)
-            ? rawBodyByteLength
-            : 0,
-          bundleBytes + serializedEnvelopeBytes,
-        );
         if (totalBytes > MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES) {
           const excessBytes = totalBytes - MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES;
           const message = `Request payload (${totalBytes} bytes) exceeds the 50 MiB + 64 KiB (${MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES} bytes) import envelope limit by +${excessBytes} B.`;
@@ -530,6 +558,38 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
             limitBytes: MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
             limitMiB: 50,
             actualBytes: totalBytes,
+            excessBytes,
+            error: message,
+            message,
+          });
+          return;
+        }
+      } else {
+        let bareBytes: number;
+        if (importPayloadRanges) {
+          bareBytes = importPayloadRanges.rawBundleBytes;
+        } else {
+          const serializedBody = JSON.stringify(bodyObj);
+          const serializedBytes =
+            typeof serializedBody === 'string'
+              ? Buffer.byteLength(serializedBody, 'utf8')
+              : 0;
+          bareBytes =
+            typeof rawBodyByteLength === 'number' && Number.isFinite(rawBodyByteLength)
+              ? Math.max(rawBodyByteLength, serializedBytes)
+              : serializedBytes;
+        }
+
+        if (bareBytes > MAX_PROJECT_BACKUP_BYTES) {
+          const excessBytes = bareBytes - MAX_PROJECT_BACKUP_BYTES;
+          const message = `Backup bundle (${bareBytes} bytes) exceeds the 50 MiB (${MAX_PROJECT_BACKUP_BYTES} bytes) limit by +${excessBytes} B.`;
+          res.status(413).json({
+            errorCode: 'PAYLOAD_TOO_LARGE',
+            code: 'PAYLOAD_TOO_LARGE',
+            maxBytes: MAX_PROJECT_BACKUP_BYTES,
+            limitBytes: MAX_PROJECT_BACKUP_BYTES,
+            limitMiB: 50,
+            actualBytes: bareBytes,
             excessBytes,
             error: message,
             message,
