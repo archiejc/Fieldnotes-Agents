@@ -35,8 +35,10 @@ import {
   getActiveProjectId,
   hydrateWorkspaceState,
   importProjectBundle,
+  invalidateActiveProjectIdCache,
   listProjects,
   ProjectBundleValidationError,
+  ProjectNotFoundError,
 } from '../db/workspaceHydrator';
 import type { ImportPayloadByteRanges } from '../parsers/jsonRawRangeScanner';
 import { getParserAcceleratorHealthSummary } from '../parsers/ppStructureV3Parser';
@@ -260,16 +262,27 @@ export function enrichExportBundleNonSeedSlices(
 async function resolveOrActivateExistingProjectId(
   db: AppDatabase,
 ): Promise<string | null> {
-  const currentActive = await getActiveProjectId(db);
-  if (currentActive) {
-    return currentActive;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const currentActive = await getActiveProjectId(db);
+    if (currentActive) {
+      return currentActive;
+    }
+    const existing = await listProjects(db);
+    if (existing.length === 0) {
+      return null;
+    }
+    try {
+      const activated = await activateProject(db, existing[0]!.id);
+      return activated.activeProjectId;
+    } catch (err) {
+      if (err instanceof ProjectNotFoundError) {
+        invalidateActiveProjectIdCache(db);
+        continue;
+      }
+      throw err;
+    }
   }
-  const existing = await listProjects(db);
-  if (existing.length > 0) {
-    const activated = await activateProject(db, existing[0]!.id);
-    return activated.activeProjectId;
-  }
-  return null;
+  return getActiveProjectId(db);
 }
 
 export interface ProjectsRouterDeps {
@@ -292,12 +305,19 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
   router.get(
     '/health',
     asyncHandler(async (_req, res) => {
-      const [activeProjectId, fastConfigured, deepConfigured] =
-        await Promise.all([
-          resolveOrActivateExistingProjectId(db),
-          modelRouter.isSlotConfigured('fast_extract'),
-          modelRouter.isSlotConfigured('deep_reasoning'),
-        ]);
+      const [activeProjectId, fastHealth] = await Promise.all([
+        resolveOrActivateExistingProjectId(db),
+        typeof modelRouter.getFastHealthConfiguredSummary === 'function'
+          ? modelRouter.getFastHealthConfiguredSummary()
+          : Promise.all([
+              modelRouter.isSlotConfigured('fast_extract'),
+              modelRouter.isSlotConfigured('deep_reasoning'),
+            ]).then(([fastConfigured, deepConfigured]) => ({
+              fastConfigured,
+              deepConfigured,
+              modelConfigured: fastConfigured && deepConfigured,
+            })),
+      ]);
       const payload: HealthResponse = {
         ok: true,
         app: 'fieldnotes',
@@ -312,7 +332,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
         storageMode: dbCtx.storageMode,
         blobMode: blobStorage.mode,
         activeProjectId,
-        modelConfigured: fastConfigured && deepConfigured,
+        modelConfigured: fastHealth.modelConfigured,
         parserAccelerator: getParserAcceleratorHealthSummary(
           deps.env ?? process.env,
         ),

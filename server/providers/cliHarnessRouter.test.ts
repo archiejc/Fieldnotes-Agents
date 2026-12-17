@@ -19,19 +19,26 @@ import * as dbSchema from '../db/schema';
 import { createModelsRouter } from '../routes/models';
 import { ModelOnboardingStatusSchema } from '../skills/model-onboarding/schema';
 import { ModelNotConfiguredError } from '../skills/types';
-import { AntigravityAcpProviderAdapter } from './antigravityAcpProvider';
+import {
+  AntigravityAcpProviderAdapter,
+  classifyAgyAuthProbeOutput,
+  getAntigravityAcpStatus,
+} from './antigravityAcpProvider';
 import {
   ALL_CLI_HARNESS_IDS,
   CLI_PROVIDER_KINDS,
   GenericCliHarnessAdapter,
+  classifyClaudeAuthStatus,
+  classifyCliAuthProbeOutput,
   detectAllCliHarnesses,
+  detectCliHarness,
   isCliProviderKind,
   resolveExecutableInPath,
   runDshAcpTurn,
   runSafeCliCommand,
   selectPreferredReadyHarness,
 } from './cliHarnessRegistry';
-import { CodexCliProviderAdapter } from './codexCliProvider';
+import { CodexCliProviderAdapter, getCodexCliStatus } from './codexCliProvider';
 import {
   DEFAULT_GEMINI_TIMEOUT_MS,
   GeminiProviderAdapter,
@@ -111,10 +118,11 @@ describe('Workstream A: Host CLI Harness Auto-Detection, Zero-API-Key Routing, L
       path.join('.codex', 'auth.json'),
       path.join('.dsh', '.credentials.yaml'),
       '.claude.json',
+      path.join('.pi', 'agent', 'auth.json'),
     ]) {
       const full = path.join(fakeHomeDir, rel);
       await fs.mkdir(path.dirname(full), { recursive: true, mode: 0o700 });
-      await fs.writeFile(full, 'FORBIDDEN_RAW_OAUTH_SECRET', { mode: 0o000 });
+      await fs.writeFile(full, '{"token":"FORBIDDEN_RAW_OAUTH_SECRET"}', { mode: 0o000 });
     }
 
     // 1. Mock `agy` (Antigravity ACP)
@@ -1488,7 +1496,7 @@ process.stdin.on('end', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      return new Response('Not Found', { status: 404 });
+      return fetch(input, init);
     };
 
     // Direct probe of default 8000/v1 with EMPTY apiKey -> 200 OK & NO Authorization header sent
@@ -1795,6 +1803,23 @@ process.stdin.on('end', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
+      if (url === 'http://127.0.0.1:8000/v1/chat/completions') {
+        return new Response(
+          JSON.stringify({
+            id: 'chatcmpl-restart-test',
+            object: 'chat.completion',
+            model: 'kapitsa-persisted-model',
+            choices: [
+              {
+                index: 0,
+                message: { role: 'assistant', content: 'OK' },
+                finish_reason: 'stop',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
       return new Response('Not Found', { status: 404 });
     };
 
@@ -1973,6 +1998,635 @@ process.stdin.on('end', () => {
       else process.env.TMP = prevTmp;
       if (prevTemp === undefined) delete process.env.TEMP;
       else process.env.TEMP = prevTemp;
+    }
+  });
+
+  it('11. F09: enforces positive auth signal across classifyCliAuthProbeOutput, classifyClaudeAuthStatus, probeClaudeCli, and getCodexCliStatus', async () => {
+    // 11a. Pure classifier edge cases
+    assert.deepEqual(classifyCliAuthProbeOutput('', '', true), {
+      loggedIn: false,
+      isUsageOrHelp: false,
+      explicitlyLoggedOut: false,
+    });
+    assert.deepEqual(classifyCliAuthProbeOutput('   \n\t  ', '  ', true), {
+      loggedIn: false,
+      isUsageOrHelp: false,
+      explicitlyLoggedOut: false,
+    });
+    assert.equal(
+      classifyCliAuthProbeOutput('Logged in using ChatGPT', '', false).loggedIn,
+      false,
+    );
+    assert.equal(
+      classifyCliAuthProbeOutput('{"loggedIn":true}', '', false).loggedIn,
+      false,
+    );
+
+    // Usage / Help / CLI argument errors must NEVER produce loggedIn: true
+    for (const helpOutput of [
+      'Usage: codex [OPTIONS] [COMMAND]',
+      'Usage: claude [options] [prompt]\n\nOptions:\n  -h, --help  Show help',
+      'Commands:\n  login  Sign in\nOptions:\n  --help',
+      'error: unknown command "auth"',
+      'error: unrecognized arguments: status',
+      'error: invalid option --status',
+      'error: unknown option --json',
+    ]) {
+      const cls = classifyCliAuthProbeOutput(helpOutput, '', true);
+      assert.equal(cls.loggedIn, false, `Expected loggedIn=false for: ${helpOutput}`);
+      assert.equal(cls.isUsageOrHelp, true, `Expected isUsageOrHelp=true for: ${helpOutput}`);
+    }
+
+    // Generic exit-0 noise must yield loggedIn: false
+    for (const noise of [
+      'claude 2.1.0',
+      'codex status ok',
+      'Ready to assist.',
+      '{"status":"ok"}',
+      '{"loggedIn":"true"}',
+    ]) {
+      assert.equal(
+        classifyCliAuthProbeOutput(noise, '', true).loggedIn,
+        false,
+        `Generic noise must yield loggedIn=false: ${noise}`,
+      );
+    }
+
+    // Negative JSON & negative text
+    for (const neg of [
+      '{"loggedIn":false}',
+      '{"authenticated":false}',
+      '{"signedIn":false}',
+      '{"signed_in":false}',
+      'Status: "loggedIn": false',
+      'Status: "authenticated": false',
+      'Not logged in',
+      'You are logged out',
+      'Unauthenticated session',
+      'Not authenticated',
+      'Please log in first',
+      'Login required to continue',
+      'Session expired; run login',
+      'No active session found',
+    ]) {
+      const cls = classifyCliAuthProbeOutput(neg, '', true);
+      assert.equal(cls.loggedIn, false, `Negative case must yield loggedIn=false: ${neg}`);
+      assert.equal(cls.explicitlyLoggedOut, true, `Expected explicitlyLoggedOut=true: ${neg}`);
+    }
+
+    // Valid positive JSON & positive allowlist banners
+    for (const pos of [
+      '{"loggedIn":true,"authMethod":"claude.ai","analyticsDisabled":false}',
+      '{"authenticated":true}',
+      '{"signedIn":true}',
+      '{"signed_in":true}',
+      'Logged in using ChatGPT',
+      'Authenticated as researcher@example.com',
+      'Authenticated\nSession active',
+      'Signed in via OAuth',
+      'Active session: researcher',
+      'Auth: ok',
+      'Authentication: valid',
+      'Account: team-research',
+      'Email: researcher@example.com',
+    ]) {
+      assert.equal(
+        classifyCliAuthProbeOutput(pos, '', true).loggedIn,
+        true,
+        `Valid positive signal must yield loggedIn=true: ${pos}`,
+      );
+    }
+
+    // 11b. classifyClaudeAuthStatus handles both loggedIn & authenticated booleans
+    assert.deepEqual(classifyClaudeAuthStatus('{"loggedIn":true,"authMethod":"claude.ai"}'), {
+      parsedJson: true,
+      loggedIn: true,
+      authMode: 'claude.ai',
+    });
+    assert.deepEqual(classifyClaudeAuthStatus('{"authenticated":true}'), {
+      parsedJson: true,
+      loggedIn: true,
+      authMode: 'claude_oauth',
+    });
+    assert.deepEqual(classifyClaudeAuthStatus('{"authenticated":false}'), {
+      parsedJson: true,
+      loggedIn: false,
+      authMode: 'none',
+    });
+    assert.deepEqual(classifyClaudeAuthStatus('{"loggedIn":false}'), {
+      parsedJson: true,
+      loggedIn: false,
+      authMode: 'none',
+    });
+
+    // 11c. Subprocess integration across Claude & Codex covering all F09 cases
+    const f09Root = path.join(suiteRoot, 'f09-probes');
+    const f09BinDir = path.join(f09Root, 'bin');
+    const f09HomeWithClaudeCfg = path.join(f09Root, 'home-with-claude-cfg');
+    const f09EmptyHome = path.join(f09Root, 'empty-home');
+    await fs.mkdir(f09BinDir, { recursive: true });
+    await fs.mkdir(f09HomeWithClaudeCfg, { recursive: true });
+    await fs.mkdir(f09EmptyHome, { recursive: true });
+    await fs.writeFile(
+      path.join(f09HomeWithClaudeCfg, '.claude.json'),
+      JSON.stringify({ oauthAccount: { emailAddress: 'researcher@example.com' } }),
+      'utf8',
+    );
+
+    const f09Claude = path.join(f09BinDir, 'claude');
+    const f09Codex = path.join(f09BinDir, 'codex');
+
+    await fs.writeFile(
+      f09Claude,
+      `#!/usr/bin/env node
+const args = process.argv.slice(2);
+const mode = process.env.F09_CASE || '';
+if (args[0] === '--version') {
+  console.log('2.2.0 (Claude Code)');
+  process.exit(0);
+}
+if (args[0] === 'auth' && args[1] === 'status') {
+  if (mode === 'usage_exit_0') { console.log('Usage: claude [options]\\n\\nOptions:\\n  -h, --help'); process.exit(0); }
+  if (mode === 'empty_exit_0') { process.stdout.write('   \\n'); process.exit(0); }
+  if (mode === 'json_logged_in_false') { console.log(JSON.stringify({ loggedIn: false })); process.exit(0); }
+  if (mode === 'json_authenticated_false') { console.log(JSON.stringify({ authenticated: false })); process.exit(0); }
+  if (mode === 'noise_exit_0') { console.log('Claude Code CLI initialized'); process.exit(0); }
+  if (mode === 'unknown_cmd_exit_1') { console.error('error: unknown command "auth"'); process.exit(1); }
+  if (mode === 'valid_json_logged_in') { console.log(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' })); process.exit(0); }
+  if (mode === 'valid_json_authenticated') { console.log(JSON.stringify({ authenticated: true })); process.exit(0); }
+  if (mode === 'valid_banner') { console.log('Authenticated as researcher@example.com'); process.exit(0); }
+}
+process.exit(0);
+`,
+      { mode: 0o755 },
+    );
+
+    await fs.writeFile(
+      f09Codex,
+      `#!/usr/bin/env node
+const args = process.argv.slice(2);
+const mode = process.env.F09_CASE || '';
+if (args[0] === 'login' && args[1] === 'status') {
+  if (mode === 'usage_exit_0') { console.log('Usage: codex [OPTIONS]'); process.exit(0); }
+  if (mode === 'empty_exit_0') { process.stdout.write('  \\n'); process.exit(0); }
+  if (mode === 'json_logged_in_false') { console.log(JSON.stringify({ loggedIn: false })); process.exit(0); }
+  if (mode === 'json_authenticated_false') { console.log(JSON.stringify({ authenticated: false })); process.exit(0); }
+  if (mode === 'noise_exit_0') { console.log('codex 0.5.0 status check'); process.exit(0); }
+  if (mode === 'valid_json_logged_in') { console.log(JSON.stringify({ loggedIn: true })); process.exit(0); }
+  if (mode === 'valid_banner') { console.log('Logged in using ChatGPT'); process.exit(0); }
+}
+process.exit(0);
+`,
+      { mode: 0o755 },
+    );
+
+    for (const negCase of [
+      'usage_exit_0',
+      'empty_exit_0',
+      'json_logged_in_false',
+      'json_authenticated_false',
+      'noise_exit_0',
+    ]) {
+      const claudeStatus = await detectCliHarness('claude', {
+        claudePath: f09Claude,
+        env: { HOME: f09HomeWithClaudeCfg, F09_CASE: negCase },
+      });
+      assert.equal(claudeStatus.installed, true);
+      assert.equal(claudeStatus.loggedIn, false, `Claude ${negCase} must yield loggedIn=false`);
+      assert.equal(claudeStatus.ready, false, `Claude ${negCase} must yield ready=false`);
+
+      const codexDirect = await getCodexCliStatus({
+        codexPath: f09Codex,
+        scratchDir: path.join(f09Root, 'scratch'),
+        env: { ...process.env, HOME: f09EmptyHome, F09_CASE: negCase },
+      });
+      assert.equal(codexDirect.installed, true);
+      assert.equal(codexDirect.loggedIn, false, `Codex ${negCase} must yield loggedIn=false`);
+
+      const codexHarness = await detectCliHarness('codex', {
+        codexPath: f09Codex,
+        scratchDir: path.join(f09Root, 'scratch'),
+        env: { ...process.env, HOME: f09EmptyHome, F09_CASE: negCase },
+      });
+      assert.equal(codexHarness.loggedIn, false);
+      assert.equal(codexHarness.ready, false);
+    }
+
+    // Older Claude CLI exiting non-zero with `unknown command "auth"`:
+    // checks real ~/.claude credentials / ANTHROPIC_API_KEY
+    const olderWithCfg = await detectCliHarness('claude', {
+      claudePath: f09Claude,
+      env: { HOME: f09HomeWithClaudeCfg, F09_CASE: 'unknown_cmd_exit_1' },
+    });
+    assert.equal(olderWithCfg.loggedIn, true);
+    assert.equal(olderWithCfg.ready, true);
+
+    const olderWithoutCfg = await detectCliHarness('claude', {
+      claudePath: f09Claude,
+      env: { HOME: f09EmptyHome, F09_CASE: 'unknown_cmd_exit_1' },
+    });
+    assert.equal(olderWithoutCfg.loggedIn, false);
+    assert.equal(olderWithoutCfg.ready, false);
+
+    // Valid positive Claude & Codex cases
+    for (const posCase of ['valid_json_logged_in', 'valid_json_authenticated', 'valid_banner']) {
+      const claudePos = await detectCliHarness('claude', {
+        claudePath: f09Claude,
+        env: { HOME: f09EmptyHome, F09_CASE: posCase },
+      });
+      assert.equal(claudePos.loggedIn, true, `Claude ${posCase} must yield loggedIn=true`);
+      assert.equal(claudePos.ready, true, `Claude ${posCase} must yield ready=true`);
+    }
+
+    for (const posCase of ['valid_json_logged_in', 'valid_banner']) {
+      const codexPos = await getCodexCliStatus({
+        codexPath: f09Codex,
+        scratchDir: path.join(f09Root, 'scratch'),
+        env: { ...process.env, HOME: f09EmptyHome, F09_CASE: posCase },
+      });
+      assert.equal(codexPos.loggedIn, true, `Codex ${posCase} must yield loggedIn=true`);
+
+      const codexHarnessPos = await detectCliHarness('codex', {
+        codexPath: f09Codex,
+        scratchDir: path.join(f09Root, 'scratch'),
+        env: { ...process.env, HOME: f09EmptyHome, F09_CASE: posCase },
+      });
+      assert.equal(codexHarnessPos.loggedIn, true);
+      assert.equal(codexHarnessPos.ready, true);
+    }
+  });
+
+  it('12. R2-08: separates agy ACP discovery from positive login evidence, enforces strict auth classification, and prevents false auto-routing', async () => {
+    // 12a. Pure classifier edge cases for classifyAgyAuthProbeOutput
+    assert.deepEqual(classifyAgyAuthProbeOutput('', '', true), {
+      loggedIn: false,
+      isUsageOrHelp: false,
+      explicitlyLoggedOut: false,
+    });
+    assert.equal(classifyAgyAuthProbeOutput('--help', '', true).loggedIn, false);
+    assert.equal(classifyAgyAuthProbeOutput('agy 2.2.0 ready', '', true).loggedIn, false);
+    assert.equal(classifyAgyAuthProbeOutput('{}', '', true).loggedIn, false);
+    assert.equal(classifyAgyAuthProbeOutput('{"loggedIn":true}', '', false).loggedIn, false);
+    assert.equal(
+      classifyAgyAuthProbeOutput('{"loggedIn":true}', 'Usage: agy acp', true).loggedIn,
+      false,
+    );
+    assert.deepEqual(
+      classifyAgyAuthProbeOutput('\u001b[32m{"loggedIn":false}\u001b[0m', '', true),
+      {
+        loggedIn: false,
+        isUsageOrHelp: false,
+        explicitlyLoggedOut: true,
+      },
+    );
+    assert.deepEqual(
+      classifyAgyAuthProbeOutput('{"authenticated":false}', '', true),
+      {
+        loggedIn: false,
+        isUsageOrHelp: false,
+        explicitlyLoggedOut: true,
+      },
+    );
+    assert.deepEqual(
+      classifyAgyAuthProbeOutput('{"signedIn":false}', '', true),
+      {
+        loggedIn: false,
+        isUsageOrHelp: false,
+        explicitlyLoggedOut: true,
+      },
+    );
+    assert.deepEqual(
+      classifyAgyAuthProbeOutput('{"signed_in":false}', '', true),
+      {
+        loggedIn: false,
+        isUsageOrHelp: false,
+        explicitlyLoggedOut: true,
+      },
+    );
+    assert.deepEqual(
+      classifyAgyAuthProbeOutput('Usage: agy acp [--login]', '', true),
+      {
+        loggedIn: false,
+        isUsageOrHelp: true,
+        explicitlyLoggedOut: false,
+      },
+    );
+    assert.equal(
+      classifyAgyAuthProbeOutput('Options:\n  -h, --help', '', true).isUsageOrHelp,
+      true,
+    );
+    assert.equal(
+      classifyAgyAuthProbeOutput('Commands:\n  acp  Run ACP', '', true).isUsageOrHelp,
+      true,
+    );
+    assert.equal(
+      classifyAgyAuthProbeOutput('error: unknown command "acp"', '', true).isUsageOrHelp,
+      true,
+    );
+    assert.equal(
+      classifyAgyAuthProbeOutput('error: unrecognized option', '', true).isUsageOrHelp,
+      true,
+    );
+    assert.equal(
+      classifyAgyAuthProbeOutput('error: invalid option --bad', '', true).isUsageOrHelp,
+      true,
+    );
+    assert.equal(
+      classifyAgyAuthProbeOutput('Status: "loggedIn": false', '', true).explicitlyLoggedOut,
+      true,
+    );
+    assert.equal(
+      classifyAgyAuthProbeOutput('Status: "authenticated": false', '', true).explicitlyLoggedOut,
+      true,
+    );
+    assert.equal(
+      classifyAgyAuthProbeOutput('Not logged in', '', true).explicitlyLoggedOut,
+      true,
+    );
+    assert.equal(
+      classifyAgyAuthProbeOutput('Authenticated as researcher@example.com', '', true).loggedIn,
+      true,
+    );
+    assert.deepEqual(
+      classifyAgyAuthProbeOutput(
+        '\u001b[32m{"loggedIn":true,"authMethod":"acp_oauth"}\u001b[0m',
+        '',
+        true,
+      ),
+      {
+        loggedIn: true,
+        authModeHint: 'acp_oauth',
+        isUsageOrHelp: false,
+        explicitlyLoggedOut: false,
+      },
+    );
+    for (const positiveLine of [
+      'Logged in via Google',
+      'Authenticated\nSession active',
+      'Signed in as researcher',
+      'Active session: agy-user',
+      'Auth: ok',
+      'Account: research-org',
+      'Email: researcher@example.com',
+    ]) {
+      assert.equal(
+        classifyAgyAuthProbeOutput(positiveLine, '', true).loggedIn,
+        true,
+        `Expected positive auth signal for: ${positiveLine}`,
+      );
+    }
+
+    // 12b. selectPreferredReadyHarness requires installed && loggedIn && ready
+    const syntheticUnauthAgy: CliHarnessStatus = {
+      id: 'agy',
+      providerKind: 'antigravity_acp',
+      displayName: 'Antigravity',
+      binaryName: 'agy',
+      binaryPath: '/tmp/fake-agy',
+      installed: true,
+      loggedIn: false,
+      ready: true,
+      authMode: 'none',
+      statusText: 'stale ready flag',
+      loginHint: 'agy acp --login',
+      eligibleSlots: ['fast_extract', 'deep_reasoning'],
+    };
+    assert.equal(selectPreferredReadyHarness([syntheticUnauthAgy], 'agy'), null);
+
+    // 12c. Deterministic stub-binary agy tests across all 4 negative exit-0 outputs + positive auth
+    const r208Root = path.join(suiteRoot, 'r208-agy-probe');
+    const r208BinDir = path.join(r208Root, 'bin');
+    const r208Home = path.join(r208Root, 'home');
+    const r208Scratch = path.join(r208Root, 'scratch');
+    await fs.mkdir(r208BinDir, { recursive: true });
+    await fs.mkdir(r208Home, { recursive: true });
+
+    const r208AgyBin = path.join(r208BinDir, 'agy');
+    await fs.writeFile(
+      r208AgyBin,
+      `#!/usr/bin/env node
+const args = process.argv.slice(2);
+const mode = process.env.R208_AGY_MODE || '';
+
+if (args[0] === '--version') {
+  console.log('agy 2.4.0-r208');
+  process.exit(0);
+}
+
+if (args[0] === 'acp' && args[1] === '--help') {
+  if (mode === 'help_flag_exit_0') { console.log('--help'); process.exit(0); }
+  if (mode === 'usage_exit_0') { console.log('Usage: agy acp [--login]'); process.exit(0); }
+  if (mode === 'empty_exit_0') { process.exit(0); }
+  if (mode === 'json_logged_in_false_exit_0') { console.log('{"loggedIn":false}'); process.exit(0); }
+  console.log('Usage: agy acp [--login]');
+  process.exit(0);
+}
+
+if (args[0] === 'auth' && args[1] === 'status') {
+  if (mode === 'help_flag_exit_0') { console.log('--help'); process.exit(0); }
+  if (mode === 'usage_exit_0') { console.log('Usage: agy auth status'); process.exit(0); }
+  if (mode === 'empty_exit_0') { process.exit(0); }
+  if (mode === 'json_logged_in_false_exit_0' || mode === 'auth_status_false_with_acp_ok') {
+    console.log('{"loggedIn":false}');
+    process.exit(0);
+  }
+  if (mode === 'auth_status_json_true') {
+    console.log('{"loggedIn":true}');
+    process.exit(0);
+  }
+  if (mode === 'auth_status_banner') {
+    console.log('Authenticated as researcher@example.com');
+    process.exit(0);
+  }
+  if (mode === 'acp_handshake_ready' || mode === 'acp_init_unauth') {
+    console.error('error: unknown command "auth"');
+    process.exit(2);
+  }
+  process.exit(0);
+}
+
+if (args[0] === 'acp') {
+  if (
+    mode === 'help_flag_exit_0' ||
+    mode === 'usage_exit_0' ||
+    mode === 'empty_exit_0' ||
+    mode === 'json_logged_in_false_exit_0'
+  ) {
+    if (mode === 'help_flag_exit_0') console.log('--help');
+    if (mode === 'usage_exit_0') console.log('Usage: agy acp');
+    if (mode === 'json_logged_in_false_exit_0') console.log('{"loggedIn":false}');
+    process.exit(0);
+  }
+  if (
+    mode === 'auth_status_false_with_acp_ok' ||
+    mode === 'acp_handshake_ready' ||
+    mode === 'acp_init_unauth'
+  ) {
+    let buf = '';
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (chunk) => {
+      buf += chunk;
+      let nl = buf.indexOf('\\n');
+      while (nl >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        nl = buf.indexOf('\\n');
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.method === 'initialize') {
+          const result =
+            mode === 'acp_init_unauth'
+              ? { protocolVersion: 1, authenticated: false, requiresAuth: true }
+              : { protocolVersion: 1 };
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }) + '\\n');
+        } else if (msg.method === 'session/new') {
+          process.stdout.write(
+            JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'r208-sess-1' } }) + '\\n',
+          );
+        }
+      }
+    });
+    return;
+  }
+  process.exit(0);
+}
+
+process.exit(0);
+`,
+      { mode: 0o755 },
+    );
+
+    const nodeDir = path.dirname(process.execPath);
+    const missingBin = (name: string) => path.join(r208Root, 'missing-bins', name);
+
+    for (const negMode of [
+      'help_flag_exit_0',
+      'usage_exit_0',
+      'empty_exit_0',
+      'json_logged_in_false_exit_0',
+      'auth_status_false_with_acp_ok',
+      'acp_init_unauth',
+    ] as const) {
+      const testEnv: NodeJS.ProcessEnv = {
+        PATH: `${r208BinDir}${path.delimiter}${nodeDir}`,
+        HOME: r208Home,
+        R208_AGY_MODE: negMode,
+      };
+
+      const agyStatus = await getAntigravityAcpStatus({
+        agyPath: r208AgyBin,
+        scratchDir: r208Scratch,
+        statusTimeoutMs: 1_500,
+        env: testEnv,
+      });
+      assert.equal(agyStatus.installed, true, `${negMode}: installed`);
+      assert.equal(agyStatus.acpSupported, true, `${negMode}: acpSupported`);
+      assert.equal(agyStatus.loggedIn, false, `${negMode}: loggedIn=false`);
+      assert.equal(agyStatus.authMode, 'none', `${negMode}: authMode=none`);
+
+      const harness = await detectCliHarness('agy', {
+        agyPath: r208AgyBin,
+        scratchDir: r208Scratch,
+        probeTimeoutMs: 1_500,
+        env: testEnv,
+      });
+      assert.equal(harness.installed, true, `${negMode}: harness installed`);
+      assert.equal(harness.loggedIn, false, `${negMode}: harness loggedIn=false`);
+      assert.equal(harness.ready, false, `${negMode}: harness ready=false`);
+      assert.equal(harness.authMode, 'none', `${negMode}: harness authMode=none`);
+
+      const dbCtx = await createDatabase({ inMemory: true });
+      try {
+        const router = createModelRouter({
+          db: dbCtx.db,
+          secretKeyPath: path.join(r208Root, `key-${negMode}`, '.secret.key'),
+          agyPath: r208AgyBin,
+          codexPath: missingBin('codex'),
+          piPath: missingBin('pi'),
+          claudePath: missingBin('claude'),
+          dshPath: missingBin('dsh'),
+          scratchDir: r208Scratch,
+          enableEnvFallback: false,
+          enableCliAutoDetect: true,
+          env: testEnv,
+        });
+
+        const onboarding = await router.getOnboardingStatus({ refresh: true });
+        assert.equal(onboarding.configured, false, `${negMode}: onboarding.configured=false`);
+        assert.equal(onboarding.activeCliHarnessId ?? null, null, `${negMode}: no active CLI`);
+        assert.notEqual(onboarding.slots.fast_extract.providerId, 'cli:agy');
+        assert.notEqual(onboarding.slots.deep_reasoning.providerId, 'cli:agy');
+        assert.equal(onboarding.slots.fast_extract.configured, false);
+        assert.equal(onboarding.slots.deep_reasoning.configured, false);
+
+        const fastHealth = await router.getFastHealthConfiguredSummary();
+        assert.equal(fastHealth.modelConfigured, false, `${negMode}: modelConfigured=false`);
+        assert.equal(fastHealth.fastConfigured, false);
+        assert.equal(fastHealth.deepConfigured, false);
+      } finally {
+        await dbCtx.close();
+      }
+    }
+
+    for (const posMode of [
+      'auth_status_json_true',
+      'auth_status_banner',
+      'acp_handshake_ready',
+    ] as const) {
+      const testEnv: NodeJS.ProcessEnv = {
+        PATH: `${r208BinDir}${path.delimiter}${nodeDir}`,
+        HOME: r208Home,
+        R208_AGY_MODE: posMode,
+      };
+
+      const agyStatus = await getAntigravityAcpStatus({
+        agyPath: r208AgyBin,
+        scratchDir: r208Scratch,
+        statusTimeoutMs: 1_500,
+        env: testEnv,
+      });
+      assert.equal(agyStatus.installed, true, `${posMode}: installed`);
+      assert.equal(agyStatus.acpSupported, true, `${posMode}: acpSupported`);
+      assert.equal(agyStatus.loggedIn, true, `${posMode}: loggedIn=true`);
+      assert.notEqual(agyStatus.authMode, 'none', `${posMode}: authMode !== none`);
+
+      const harness = await detectCliHarness('agy', {
+        agyPath: r208AgyBin,
+        scratchDir: r208Scratch,
+        probeTimeoutMs: 1_500,
+        env: testEnv,
+      });
+      assert.equal(harness.installed, true, `${posMode}: harness installed`);
+      assert.equal(harness.loggedIn, true, `${posMode}: harness loggedIn=true`);
+      assert.equal(harness.ready, true, `${posMode}: harness ready=true`);
+
+      const dbCtx = await createDatabase({ inMemory: true });
+      try {
+        const router = createModelRouter({
+          db: dbCtx.db,
+          secretKeyPath: path.join(r208Root, `key-${posMode}`, '.secret.key'),
+          agyPath: r208AgyBin,
+          codexPath: missingBin('codex'),
+          piPath: missingBin('pi'),
+          claudePath: missingBin('claude'),
+          dshPath: missingBin('dsh'),
+          scratchDir: r208Scratch,
+          enableEnvFallback: false,
+          enableCliAutoDetect: true,
+          env: testEnv,
+        });
+
+        const onboarding = await router.getOnboardingStatus({ refresh: true });
+        assert.equal(onboarding.configured, true, `${posMode}: onboarding.configured=true`);
+        assert.equal(onboarding.activeCliHarnessId, 'agy');
+        assert.equal(onboarding.slots.fast_extract.providerId, 'cli:agy');
+        assert.equal(onboarding.slots.deep_reasoning.providerId, 'cli:agy');
+
+        const fastHealth = await router.getFastHealthConfiguredSummary();
+        assert.equal(fastHealth.modelConfigured, true, `${posMode}: modelConfigured=true`);
+      } finally {
+        await dbCtx.close();
+      }
     }
   });
 });

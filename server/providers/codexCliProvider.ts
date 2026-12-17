@@ -20,6 +20,7 @@ import {
   resolveCliBinaryPath,
   resolveCliSpawnTarget,
 } from './cliExecutableResolver';
+import { classifyCliAuthProbeOutput } from './cliHarnessRegistry';
 import { extractJsonPayload } from './crypto';
 
 export const CODEX_ELIGIBLE_SLOTS: ReadonlyArray<TaskModelSlot> = [
@@ -171,7 +172,17 @@ function appendCappedStdout(
   return { text: current + slice, bytes: MAX_STDOUT_BYTES };
 }
 
-function classifyAuthMode(statusOutput: string): CodexCliStatus['authMode'] {
+function classifyAuthMode(
+  statusOutput: string,
+  authModeHint?: string,
+): CodexCliStatus['authMode'] {
+  if (
+    authModeHint === 'agent_identity' ||
+    authModeHint === 'api_key' ||
+    authModeHint === 'chatgpt'
+  ) {
+    return authModeHint;
+  }
   const lower = statusOutput.toLowerCase();
   if (/\bagent[ _-]?identity\b|\bworkload\b/.test(lower)) {
     return 'agent_identity';
@@ -278,27 +289,10 @@ export async function getCodexCliStatus(
         settled = true;
 
         const combined = `${stdout}\n${stderr}`.trim();
+        const exitOk = !timedOut && code === 0;
+        const probeClass = classifyCliAuthProbeOutput(stdout, stderr, exitOk);
 
-        if (timedOut || code !== 0) {
-          resolve({
-            installed: true,
-            loggedIn: false,
-            authMode: 'none',
-            binaryPath: resolvedBin,
-            statusText: combined || 'Codex CLI installed, but no active login session found.',
-            eligibleSlots: [...CODEX_ELIGIBLE_SLOTS],
-            loginHint: DEFAULT_CODEX_LOGIN_HINT,
-          });
-          return;
-        }
-
-        const lower = combined.toLowerCase();
-        const explicitlyLoggedOut =
-          /not logged in|logged out|unauthenticated|no active|not authenticated|please log in|run `codex login`|session expired/.test(
-            lower,
-          );
-
-        if (explicitlyLoggedOut) {
+        if (!probeClass.loggedIn) {
           resolve({
             installed: true,
             loggedIn: false,
@@ -314,7 +308,7 @@ export async function getCodexCliStatus(
         resolve({
           installed: true,
           loggedIn: true,
-          authMode: classifyAuthMode(combined),
+          authMode: classifyAuthMode(combined, probeClass.authModeHint),
           binaryPath: resolvedBin,
           statusText: combined || 'Logged in via local Codex CLI.',
           eligibleSlots: [...CODEX_ELIGIBLE_SLOTS],
@@ -338,6 +332,7 @@ export interface CodexAgentTurnInput {
   systemInstruction: string;
   userPrompt: string;
   modelId?: string;
+  exactModelRequired?: boolean;
   cwd?: string;
   mcpServers?: CodexAgentMcpServerConfig[];
   signal?: AbortSignal;
@@ -377,6 +372,8 @@ export function isControlledLocalFieldnotesMcpOnly(
 export interface CodexAgentTurnResult {
   replyText: string;
   usedJsonEvents: boolean;
+  effectiveModel?: string;
+  downgraded?: boolean;
 }
 
 export interface CodexVisionExecInput {
@@ -495,19 +492,25 @@ export class CodexCliProviderAdapter {
   }
 
   async runAgentTurn(input: CodexAgentTurnInput): Promise<CodexAgentTurnResult> {
-    let activeModel = this.normalizeRequestedModel(input.modelId);
+    const initialModel = this.normalizeRequestedModel(input.modelId);
+    let activeModel = initialModel;
     let activeReasoningEffort = this.resolveReasoningEffort('agent');
     const controlledLocalFieldnotes = isControlledLocalFieldnotesMcpOnly(input.mcpServers);
     let includeDisableApps = controlledLocalFieldnotes;
     let includeApprovalNever = controlledLocalFieldnotes;
     while (true) {
       try {
-        return await this.runAgentTurnOnce(
+        const res = await this.runAgentTurnOnce(
           input,
           activeModel,
           activeReasoningEffort,
           { includeDisableApps, includeApprovalNever },
         );
+        return {
+          ...res,
+          effectiveModel: activeModel || 'default',
+          downgraded: Boolean(initialModel && !activeModel),
+        };
       } catch (err) {
         if (input.signal?.aborted || (err as { name?: string } | null)?.name === 'AbortError') {
           throw err;
@@ -547,7 +550,7 @@ export class CodexCliProviderAdapter {
           activeReasoningEffort = '';
           continue;
         }
-        if (activeModel && this.isUnsupportedCodexModelError(msg)) {
+        if (!input.exactModelRequired && activeModel && this.isUnsupportedCodexModelError(msg)) {
           activeModel = '';
           continue;
         }
@@ -1326,39 +1329,137 @@ export class CodexCliProviderAdapter {
     }
   }
 
-  async testConnection(opts?: { slot?: TaskModelSlot }): Promise<TestProviderResponse> {
+  async testConnection(opts?: {
+    slot?: TaskModelSlot;
+    modelId?: string | null;
+    exactModelRequired?: boolean;
+  }): Promise<TestProviderResponse> {
     const started = Date.now();
+    const checkedAt = new Date().toISOString();
+    const requestedModel = opts?.modelId?.trim() || null;
+    const capability: TestProviderResponse['capability'] = 'cli_text';
+    const knownModels = ['gpt-5-codex', 'o4-mini', 'gpt-4.1'];
+
     if (opts?.slot && !CODEX_ELIGIBLE_SLOTS.includes(opts.slot)) {
+      const msg = `Codex CLI only supports text slots (${CODEX_ELIGIBLE_SLOTS.join(', ')}); slot "${opts.slot}" requires Gemini or an OpenAI-compatible multimodal/embedding endpoint.`;
       return {
         ok: false,
         latencyMs: Math.max(1, Date.now() - started),
-        message: `Codex CLI only supports text slots (${CODEX_ELIGIBLE_SLOTS.join(', ')}); slot "${opts.slot}" requires Gemini or an OpenAI-compatible multimodal/embedding endpoint.`,
+        message: msg,
+        error: msg,
+        errorKind: 'unknown',
+        serviceReachable: false,
+        modelInCatalog: null,
+        inferenceVerified: false,
+        embeddingVerified: false,
+        capability,
+        checkedAt,
+        requestedModel,
+        effectiveModel: null,
+        catalogModels: knownModels,
+        detectedModels: knownModels,
       };
     }
 
     const status = await this.getStatus();
-    const latencyMs = Math.max(1, Date.now() - started);
 
     if (!status.installed) {
       return {
         ok: false,
-        latencyMs,
+        latencyMs: Math.max(1, Date.now() - started),
         message: status.statusText,
+        error: status.statusText,
+        errorKind: 'network_unreachable',
+        serviceReachable: false,
+        modelInCatalog: null,
+        inferenceVerified: false,
+        embeddingVerified: false,
+        capability,
+        checkedAt,
+        requestedModel,
+        effectiveModel: null,
+        catalogModels: [],
+        detectedModels: [],
       };
     }
     if (!status.loggedIn) {
       return {
         ok: false,
-        latencyMs,
+        latencyMs: Math.max(1, Date.now() - started),
         message: `${status.statusText} (${status.loginHint})`,
+        error: status.statusText,
+        errorKind: 'cli_not_logged_in',
+        serviceReachable: true,
+        modelInCatalog: null,
+        inferenceVerified: false,
+        embeddingVerified: false,
+        capability,
+        checkedAt,
+        requestedModel,
+        effectiveModel: null,
+        catalogModels: knownModels,
+        detectedModels: knownModels,
       };
     }
 
-    return {
-      ok: true,
-      latencyMs,
-      message: `Codex CLI ready (${status.authMode}): ${status.statusText}`,
-      detectedModels: ['gpt-5-codex', 'o4-mini', 'gpt-4.1'],
-    };
+    try {
+      const turnRes = await this.runAgentTurn({
+        modelId: requestedModel ?? undefined,
+        exactModelRequired: opts?.exactModelRequired,
+        systemInstruction: 'Connectivity probe.',
+        userPrompt: 'Reply with OK',
+      });
+      const effectiveModel = turnRes.effectiveModel || 'default';
+      const downgradeReason =
+        turnRes.downgraded && requestedModel
+          ? `Requested model "${requestedModel}" was unsupported; fell back to Codex default.`
+          : null;
+      const latencyMs = Math.max(1, Date.now() - started);
+      return {
+        ok: true,
+        latencyMs,
+        message: `Codex CLI ready (${status.authMode}, ${effectiveModel}): ${status.statusText}`,
+        serviceReachable: true,
+        modelInCatalog: null,
+        inferenceVerified: true,
+        embeddingVerified: false,
+        capability,
+        checkedAt,
+        requestedModel,
+        effectiveModel,
+        downgradeReason,
+        error: null,
+        catalogModels: knownModels,
+        detectedModels: knownModels,
+      };
+    } catch (err) {
+      const latencyMs = Math.max(1, Date.now() - started);
+      const rawMessage = err instanceof Error ? err.message : String(err);
+      const errorKind = this.isUnsupportedCodexModelError(rawMessage)
+        ? 'model_not_found'
+        : /timed?\s*out/i.test(rawMessage)
+          ? 'timeout'
+          : /not logged in|unauthenticated|auth/i.test(rawMessage)
+            ? 'cli_not_logged_in'
+            : 'inference_failed';
+      return {
+        ok: false,
+        latencyMs,
+        message: `Codex CLI verification failed: ${rawMessage}`,
+        error: rawMessage,
+        errorKind,
+        serviceReachable: true,
+        modelInCatalog: errorKind === 'model_not_found' ? false : null,
+        inferenceVerified: false,
+        embeddingVerified: false,
+        capability,
+        checkedAt,
+        requestedModel,
+        effectiveModel: null,
+        downgradeReason: null,
+        catalogModels: knownModels,
+        detectedModels: knownModels,
+      };
+    }
   }
 }

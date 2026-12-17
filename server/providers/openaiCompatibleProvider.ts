@@ -10,7 +10,11 @@ import type {
   ChatCompletionMessageParam,
 } from 'openai/resources/chat/completions';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
-import type { TaskModelSlot, TestProviderResponse } from '../../src/domain/apiTypes';
+import type {
+  TaskModelSlot,
+  TestProviderErrorKind,
+  TestProviderResponse,
+} from '../../src/domain/apiTypes';
 import {
   normalizeEmbeddingTo768,
   zodToStrictJsonSchema,
@@ -19,16 +23,403 @@ import {
 import { renderPdfPagesToPng } from '../parsers/pdfPageRenderer';
 import { extractJsonPayload } from './crypto';
 import {
+  normalizeOrigin,
   probeLocalDeployEndpoint,
   scrubSecretFromMessage,
 } from './localDeployConfig';
+
+const AUTH_HEADER_NAMES = new Set([
+  'authorization',
+  'proxy-authorization',
+  'x-api-key',
+  'api-key',
+  'apikey',
+  'x-goog-api-key',
+  'anthropic-api-key',
+  'x-auth-token',
+  'x-access-token',
+  'x-secret-key',
+  'cookie',
+  'set-cookie',
+  'x-authorization',
+  'x-accesskey',
+  'x-access-key',
+  'x-session-id',
+  'x-sessionid',
+  'x-signature',
+  'x-jwt',
+  'x-csrf-token',
+]);
+const AUTH_HEADER_PATTERN =
+  /(?:api[-_]?key|access[-_]?key|private[-_]?key|session[-_]?id|auth|token|secret|cookie|bearer|credential|passwd|password|signature|jwt)/i;
+
+export function isAuthHeaderName(name: string): boolean {
+  const trimmed = name.trim().toLowerCase();
+  if (!trimmed) return false;
+  return AUTH_HEADER_NAMES.has(trimmed) || AUTH_HEADER_PATTERN.test(trimmed);
+}
+
+export function stripAuthHeaders(
+  headers: Record<string, string> | undefined | null,
+): Record<string, string> | undefined {
+  if (!headers || typeof headers !== 'object') return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) {
+    if (!isAuthHeaderName(k) && v !== undefined && v !== null) {
+      out[k] = String(v);
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function hasAuthHeaders(
+  headers: Record<string, string> | undefined | null,
+): boolean {
+  if (!headers || typeof headers !== 'object') return false;
+  return Object.entries(headers).some(
+    ([k, v]) => isAuthHeaderName(k) && v !== undefined && v !== null,
+  );
+}
+
+function escapeRegExp(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function isAcceptableExactModelMatch(requested: string, returned: string): boolean {
+  const reqNorm = requested.trim().toLowerCase();
+  const retNorm = returned.trim().toLowerCase();
+  if (!reqNorm || !retNorm) return true;
+  if (reqNorm === retNorm) return true;
+  // Allow canonical dated OpenAI/Anthropic snapshot suffixes (e.g. gpt-4o-2024-08-06 or -20250514),
+  // NEVER different model tiers/variants like gpt-4o -> gpt-4o-mini.
+  const snapshotRe = new RegExp(
+    `^${escapeRegExp(reqNorm)}-(?:\\d{4}(?:-\\d{2}-\\d{2})?|\\d{8})$`,
+  );
+  return snapshotRe.test(retNorm);
+}
+
+const ORIGIN_SAFE_FETCH_MARKER = Symbol.for('fieldnotes.originSafeFetch');
+const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
+const DEFAULT_MAX_SAME_ORIGIN_REDIRECTS = 3;
+
+export class CrossOriginRedirectBlockedError extends Error {
+  readonly code = 'CROSS_ORIGIN_REDIRECT_BLOCKED' as const;
+  readonly status?: number;
+  readonly fromOrigin: string;
+  readonly toOrigin: string;
+
+  constructor(opts: {
+    status?: number;
+    fromOrigin: string;
+    toOrigin: string;
+    message?: string;
+  }) {
+    const statusSuffix = opts.status !== undefined ? ` (HTTP ${opts.status})` : '';
+    const defaultMsg = `CROSS_ORIGIN_REDIRECT_BLOCKED: Blocked cross-origin redirect${statusSuffix} from ${opts.fromOrigin} to ${opts.toOrigin}.`;
+    const providedMsg = opts.message?.trim();
+    const finalMsg = providedMsg
+      ? providedMsg.includes('CROSS_ORIGIN_REDIRECT_BLOCKED')
+        ? providedMsg
+        : `CROSS_ORIGIN_REDIRECT_BLOCKED: ${providedMsg}`
+      : defaultMsg;
+    super(finalMsg);
+    this.name = 'CrossOriginRedirectBlockedError';
+    this.status = opts.status;
+    this.fromOrigin = opts.fromOrigin;
+    this.toOrigin = opts.toOrigin;
+    Object.setPrototypeOf(this, CrossOriginRedirectBlockedError.prototype);
+  }
+}
+
+interface CrossOriginRedirectMatch {
+  matched: boolean;
+  message: string | null;
+  status?: number;
+}
+
+function findCrossOriginRedirectError(err: unknown): CrossOriginRedirectMatch {
+  const seen = new Set<unknown>();
+  let current: unknown = err;
+  for (let depth = 0; depth < 10 && current !== null && current !== undefined; depth += 1) {
+    if (typeof current === 'string') {
+      if (/CROSS_ORIGIN_REDIRECT_BLOCKED/.test(current)) {
+        return { matched: true, message: current };
+      }
+      return { matched: false, message: null };
+    }
+    if (typeof current !== 'object') {
+      return { matched: false, message: null };
+    }
+    if (seen.has(current)) {
+      break;
+    }
+    seen.add(current);
+
+    if (current instanceof CrossOriginRedirectBlockedError) {
+      return {
+        matched: true,
+        message: current.message,
+        ...(current.status !== undefined ? { status: current.status } : {}),
+      };
+    }
+    const obj = current as {
+      code?: unknown;
+      message?: unknown;
+      status?: unknown;
+      cause?: unknown;
+    };
+    const msg = typeof obj.message === 'string' ? obj.message : null;
+    if (obj.code === 'CROSS_ORIGIN_REDIRECT_BLOCKED') {
+      return {
+        matched: true,
+        message:
+          msg && msg.includes('CROSS_ORIGIN_REDIRECT_BLOCKED')
+            ? msg
+            : `CROSS_ORIGIN_REDIRECT_BLOCKED${msg ? `: ${msg}` : ''}`,
+        ...(typeof obj.status === 'number' ? { status: obj.status } : {}),
+      };
+    }
+    if (msg && /CROSS_ORIGIN_REDIRECT_BLOCKED/.test(msg)) {
+      return {
+        matched: true,
+        message: msg,
+        ...(typeof obj.status === 'number' ? { status: obj.status } : {}),
+      };
+    }
+    current = obj.cause;
+  }
+  return { matched: false, message: null };
+}
+
+export function isCrossOriginRedirectError(err: unknown): boolean {
+  return findCrossOriginRedirectError(err).matched;
+}
+
+export function createOriginSafeFetch(
+  baseFetch: typeof fetch = globalThis.fetch,
+  options?: { maxRedirects?: number },
+): typeof fetch {
+  const maxRedirects =
+    typeof options?.maxRedirects === 'number' &&
+    Number.isFinite(options.maxRedirects) &&
+    options.maxRedirects >= 0
+      ? Math.floor(options.maxRedirects)
+      : DEFAULT_MAX_SAME_ORIGIN_REDIRECTS;
+
+  const existingMax = (baseFetch as unknown as Record<symbol, unknown>)[
+    ORIGIN_SAFE_FETCH_MARKER
+  ];
+  if (
+    typeof existingMax === 'number' &&
+    (options?.maxRedirects === undefined || existingMax === maxRedirects)
+  ) {
+    return baseFetch;
+  }
+
+  const wrapped = async (
+    input: RequestInfo | URL,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const isRequest = input instanceof Request;
+    const rawUrl = isRequest
+      ? input.url
+      : input instanceof URL
+        ? input.toString()
+        : String(input);
+
+    let currentUrl: URL;
+    try {
+      currentUrl = new URL(rawUrl);
+    } catch {
+      throw new CrossOriginRedirectBlockedError({
+        fromOrigin: '<invalid-url>',
+        toOrigin: '<invalid-url>',
+        message: 'CROSS_ORIGIN_REDIRECT_BLOCKED: Invalid request URL.',
+      });
+    }
+
+    if (currentUrl.protocol !== 'http:' && currentUrl.protocol !== 'https:') {
+      throw new CrossOriginRedirectBlockedError({
+        fromOrigin: currentUrl.protocol || '<unsupported-scheme>',
+        toOrigin: currentUrl.protocol || '<unsupported-scheme>',
+        message: `CROSS_ORIGIN_REDIRECT_BLOCKED: Unsupported request URL scheme "${currentUrl.protocol}".`,
+      });
+    }
+
+    const allowedOrigin = currentUrl.origin;
+    const initialProtocol = currentUrl.protocol;
+
+    let currentMethod = (init?.method ?? (isRequest ? input.method : 'GET')).toUpperCase();
+    const currentHeaders = new Headers(
+      init?.headers !== undefined
+        ? init.headers
+        : isRequest
+          ? input.headers
+          : undefined,
+    );
+    const signal = init?.signal ?? (isRequest ? input.signal : undefined);
+
+    let currentBody: RequestInit['body'] | undefined;
+    if (init && 'body' in init) {
+      currentBody = init.body;
+    } else if (
+      isRequest &&
+      input.body !== null &&
+      currentMethod !== 'GET' &&
+      currentMethod !== 'HEAD'
+    ) {
+      const buf = await input.clone().arrayBuffer();
+      if (buf.byteLength > 0) {
+        currentBody = buf;
+      }
+    }
+
+    const restInit: Record<string, unknown> = {};
+    if (init) {
+      for (const [k, v] of Object.entries(init as Record<string, unknown>)) {
+        if (
+          k !== 'method' &&
+          k !== 'headers' &&
+          k !== 'body' &&
+          k !== 'signal' &&
+          k !== 'redirect' &&
+          v !== undefined
+        ) {
+          restInit[k] = v;
+        }
+      }
+    }
+
+    for (let hop = 0; hop <= maxRedirects; hop += 1) {
+      const hasBody =
+        currentBody !== undefined &&
+        currentBody !== null &&
+        currentMethod !== 'GET' &&
+        currentMethod !== 'HEAD';
+      const hopInitRecord: Record<string, unknown> = {
+        ...restInit,
+        method: currentMethod,
+        headers: new Headers(currentHeaders),
+        redirect: 'manual',
+      };
+      if (!hasBody) {
+        delete hopInitRecord.duplex;
+      } else {
+        hopInitRecord.body = currentBody;
+      }
+      if (signal) {
+        hopInitRecord.signal = signal;
+      }
+
+      const response = await baseFetch(
+        currentUrl.toString(),
+        hopInitRecord as RequestInit,
+      );
+
+      if (REDIRECT_STATUS_CODES.has(response.status)) {
+        const location = response.headers.get('location');
+        if (location !== null) {
+          response.body?.cancel().catch(() => {});
+
+          if (!location.trim()) {
+            throw new CrossOriginRedirectBlockedError({
+              status: response.status,
+              fromOrigin: currentUrl.origin,
+              toOrigin: '<invalid-location>',
+              message: `CROSS_ORIGIN_REDIRECT_BLOCKED: Empty redirect Location header (HTTP ${response.status}) from ${currentUrl.origin}.`,
+            });
+          }
+
+          let targetUrl: URL;
+          try {
+            targetUrl = new URL(location, currentUrl);
+          } catch {
+            throw new CrossOriginRedirectBlockedError({
+              status: response.status,
+              fromOrigin: currentUrl.origin,
+              toOrigin: '<invalid-location>',
+              message: `CROSS_ORIGIN_REDIRECT_BLOCKED: Malformed redirect Location header (HTTP ${response.status}) from ${currentUrl.origin}.`,
+            });
+          }
+
+          const isSupportedScheme =
+            targetUrl.protocol === 'http:' || targetUrl.protocol === 'https:';
+          const isProtocolDowngrade =
+            (currentUrl.protocol === 'https:' || initialProtocol === 'https:') &&
+            targetUrl.protocol === 'http:';
+          const isOriginMatch =
+            targetUrl.origin === allowedOrigin &&
+            targetUrl.origin === currentUrl.origin;
+
+          if (!isSupportedScheme || isProtocolDowngrade || !isOriginMatch) {
+            const toOrigin = isSupportedScheme ? targetUrl.origin : targetUrl.protocol;
+            const reason = !isSupportedScheme
+              ? `CROSS_ORIGIN_REDIRECT_BLOCKED: Blocked redirect to unsupported scheme "${targetUrl.protocol}" (HTTP ${response.status}) from ${currentUrl.origin}.`
+              : isProtocolDowngrade
+                ? `CROSS_ORIGIN_REDIRECT_BLOCKED: Blocked HTTPS-to-HTTP protocol downgrade redirect (HTTP ${response.status}) from ${currentUrl.origin} to ${targetUrl.origin}.`
+                : `CROSS_ORIGIN_REDIRECT_BLOCKED: Blocked cross-origin redirect (HTTP ${response.status}) from ${currentUrl.origin} to ${targetUrl.origin}.`;
+            throw new CrossOriginRedirectBlockedError({
+              status: response.status,
+              fromOrigin: currentUrl.origin,
+              toOrigin,
+              message: reason,
+            });
+          }
+
+          if (hop >= maxRedirects) {
+            throw new Error(
+              `Too many same-origin redirects (>${maxRedirects}) from ${allowedOrigin}.`,
+            );
+          }
+
+          if (response.status === 303) {
+            if (currentMethod !== 'HEAD') {
+              currentMethod = 'GET';
+            }
+            currentBody = undefined;
+            currentHeaders.delete('content-length');
+            currentHeaders.delete('content-type');
+          } else if (
+            (response.status === 301 || response.status === 302) &&
+            (currentMethod === 'POST' || currentMethod === 'PUT')
+          ) {
+            currentMethod = 'GET';
+            currentBody = undefined;
+            currentHeaders.delete('content-length');
+            currentHeaders.delete('content-type');
+          }
+
+          currentUrl = targetUrl;
+          continue;
+        }
+      }
+
+      return response;
+    }
+
+    throw new Error(
+      `Too many same-origin redirects (>${maxRedirects}) from ${allowedOrigin}.`,
+    );
+  };
+
+  Object.defineProperty(wrapped, ORIGIN_SAFE_FETCH_MARKER, {
+    value: maxRedirects,
+    enumerable: false,
+    configurable: false,
+    writable: false,
+  });
+
+  return wrapped as typeof fetch;
+}
 
 export interface OpenAICompatibleProviderConfig {
   apiKey?: string | null;
   baseUrl?: string | null;
   headers?: Record<string, string>;
+  anonymous?: boolean;
   timeoutMs?: number;
   maxRetries?: number;
+  fetchFn?: typeof fetch;
 }
 
 const EMBED_BATCH_LIMIT = 100;
@@ -412,21 +803,28 @@ export class OpenAICompatibleProviderAdapter {
     this.config = config;
   }
 
+  private getOriginSafeFetch(): typeof fetch {
+    return createOriginSafeFetch(this.config.fetchFn ?? globalThis.fetch);
+  }
+
   private createClient(): OpenAI {
-    const cleanApiKey = this.config.apiKey?.trim() ?? '';
+    const isAnonymous = this.config.anonymous === true;
+    const cleanApiKey = isAnonymous ? '' : (this.config.apiKey?.trim() ?? '');
     const hasApiKey = cleanApiKey.length > 0;
     const apiKey = hasApiKey ? cleanApiKey : 'sk-local-no-key';
     const baseURL = this.config.baseUrl?.trim() || undefined;
-    const customHeaders =
-      this.config.headers && Object.keys(this.config.headers).length > 0
+    const customHeaders = isAnonymous
+      ? stripAuthHeaders(this.config.headers)
+      : this.config.headers && Object.keys(this.config.headers).length > 0
         ? { ...this.config.headers }
         : undefined;
     const hasExplicitAuthHeader = Boolean(
-      customHeaders &&
+      !isAnonymous &&
+        customHeaders &&
         Object.keys(customHeaders).some((k) => k.toLowerCase() === 'authorization'),
     );
     const defaultHeaders: Record<string, string | null> | undefined =
-      !hasApiKey && !hasExplicitAuthHeader
+      isAnonymous || (!hasApiKey && !hasExplicitAuthHeader)
         ? { ...(customHeaders ?? {}), Authorization: null }
         : customHeaders;
 
@@ -434,9 +832,75 @@ export class OpenAICompatibleProviderAdapter {
       apiKey,
       ...(baseURL ? { baseURL } : {}),
       ...(defaultHeaders ? { defaultHeaders } : {}),
+      fetch: this.getOriginSafeFetch(),
       maxRetries: this.config.maxRetries ?? 1,
       timeout: this.config.timeoutMs ?? 60_000,
     });
+  }
+
+  private classifyTestError(
+    err: unknown,
+    opts: {
+      duringInference: boolean;
+      requestedModel: string | null;
+      modelInCatalog: boolean | null;
+    },
+  ): {
+    errorKind: TestProviderErrorKind;
+    httpStatus?: number;
+    serviceReachable: boolean;
+  } {
+    if (isCrossOriginRedirectError(err)) {
+      return { errorKind: 'network_unreachable', serviceReachable: false };
+    }
+
+    const httpStatus = getErrorStatus(err);
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const errName = err instanceof Error ? err.name : '';
+    const causeCode = (err as { cause?: { code?: string }; code?: string } | null)?.cause?.code
+      ?? (err as { code?: string } | null)?.code;
+
+    if (httpStatus === 401 || httpStatus === 403) {
+      return { errorKind: 'auth_failed', httpStatus, serviceReachable: true };
+    }
+    if (
+      errName === 'AbortError' ||
+      errName === 'APIConnectionTimeoutError' ||
+      causeCode === 'ETIMEDOUT' ||
+      /timed?\s*out|timeout/i.test(rawMsg)
+    ) {
+      return { errorKind: 'timeout', httpStatus, serviceReachable: false };
+    }
+    if (
+      errName === 'APIConnectionError' ||
+      causeCode === 'ECONNREFUSED' ||
+      causeCode === 'ENOTFOUND' ||
+      causeCode === 'EHOSTUNREACH' ||
+      causeCode === 'ECONNRESET' ||
+      /ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ECONNRESET|fetch failed|network/i.test(rawMsg)
+    ) {
+      return { errorKind: 'network_unreachable', httpStatus, serviceReachable: false };
+    }
+    if (
+      /model.*not\s*found|unknown\s*model|does\s*not\s*exist|no\s*such\s*model|invalid\s*model/i.test(
+        rawMsg,
+      ) ||
+      (opts.duringInference && httpStatus === 404 && opts.requestedModel !== null) ||
+      (opts.duringInference && opts.modelInCatalog === false && (httpStatus === 400 || httpStatus === 404))
+    ) {
+      return { errorKind: 'model_not_found', httpStatus, serviceReachable: true };
+    }
+    if (httpStatus === 404) {
+      return { errorKind: 'endpoint_not_found', httpStatus, serviceReachable: true };
+    }
+    if (httpStatus !== undefined && httpStatus >= 500) {
+      return { errorKind: 'server_error', httpStatus, serviceReachable: true };
+    }
+    return {
+      errorKind: opts.duringInference ? 'inference_failed' : 'unknown',
+      httpStatus,
+      serviceReachable: opts.duringInference || httpStatus !== undefined,
+    };
   }
 
   async generateStructured<T>(modelId: string, input: StructuredGenerateInput<T>): Promise<T> {
@@ -582,9 +1046,12 @@ export class OpenAICompatibleProviderAdapter {
     return runThreeTier('native');
   }
 
-  async embedTexts(modelId: string, texts: string[]): Promise<number[][]> {
+  private async embedTextsWithMeta(
+    modelId: string,
+    texts: string[],
+  ): Promise<{ vectors: number[][]; returnedModel: string | null }> {
     if (texts.length === 0) {
-      return [];
+      return { vectors: [], returnedModel: null };
     }
     const cleanModel = modelId.trim();
     if (!cleanModel) {
@@ -593,6 +1060,7 @@ export class OpenAICompatibleProviderAdapter {
 
     const client = this.createClient();
     const vectors: number[][] = [];
+    let returnedModel: string | null = null;
 
     for (let i = 0; i < texts.length; i += EMBED_BATCH_LIMIT) {
       const batch = texts.slice(i, i + EMBED_BATCH_LIMIT);
@@ -626,6 +1094,10 @@ export class OpenAICompatibleProviderAdapter {
         }
       }
 
+      if (typeof response.model === 'string' && response.model.trim()) {
+        returnedModel = response.model.trim();
+      }
+
       const sorted = [...(response.data ?? [])].sort((a, b) => a.index - b.index);
       if (sorted.length !== batch.length) {
         throw new Error(
@@ -639,92 +1111,358 @@ export class OpenAICompatibleProviderAdapter {
       }
     }
 
-    return vectors;
+    return { vectors, returnedModel };
+  }
+
+  async embedTexts(modelId: string, texts: string[]): Promise<number[][]> {
+    const res = await this.embedTextsWithMeta(modelId, texts);
+    return res.vectors;
   }
 
   async testConnection(opts?: {
     modelId?: string | null;
     slot?: TaskModelSlot;
+    exactModelRequired?: boolean;
   }): Promise<TestProviderResponse> {
     const started = Date.now();
+    const checkedAt = new Date().toISOString();
+    const requestedModel = opts?.modelId?.trim() || null;
+    const isExplicitRequestedModel = Boolean(
+      requestedModel &&
+        requestedModel !== 'default' &&
+        requestedModel.toLowerCase() !== 'auto',
+    );
+    const isEmbeddingProbe =
+      opts?.slot !== undefined
+        ? opts.slot === 'embedding'
+        : Boolean(requestedModel && requestedModel.toLowerCase().includes('embed'));
+    const capability: TestProviderResponse['capability'] = isEmbeddingProbe
+      ? 'embedding'
+      : 'chat';
+
+    if (this.config.baseUrl?.trim() && !normalizeOrigin(this.config.baseUrl)) {
+      const msg = 'Invalid Base URL (expected http:// or https://).';
+      return {
+        ok: false,
+        latencyMs: Math.max(1, Date.now() - started),
+        message: msg,
+        error: msg,
+        errorKind: 'invalid_url',
+        serviceReachable: false,
+        modelInCatalog: null,
+        inferenceVerified: false,
+        embeddingVerified: false,
+        capability,
+        checkedAt,
+        requestedModel,
+        effectiveModel: null,
+        catalogModels: [],
+        detectedModels: [],
+      };
+    }
+
+    let serviceReachable = false;
+    let modelsListed = false;
+    const catalogModels: string[] = [];
+    let modelInCatalog: boolean | null = null;
+    const effectiveProbeApiKey =
+      this.config.anonymous === true ? null : this.config.apiKey;
+
     try {
       const client = this.createClient();
-      const detectedModels: string[] = [];
-      let modelsListed = false;
       let listStatus: number | undefined;
+      let listError: unknown = null;
 
       try {
         const listPage = await client.models.list();
-        for (const item of listPage.data ?? []) {
-          if (item.id) {
-            detectedModels.push(item.id);
+        if (Array.isArray(listPage?.data)) {
+          for (const item of listPage.data) {
+            if (
+              item &&
+              typeof item.id === 'string' &&
+              item.id.trim() &&
+              !catalogModels.includes(item.id.trim())
+            ) {
+              catalogModels.push(item.id.trim());
+            }
           }
+          modelsListed = true;
+          serviceReachable = true;
         }
-        modelsListed = true;
       } catch (listErr) {
-        const status = getErrorStatus(listErr);
-        listStatus = status;
-        if (status === 401 || status === 403) {
+        if (isCrossOriginRedirectError(listErr)) {
+          throw listErr;
+        }
+        listStatus = getErrorStatus(listErr);
+        listError = listErr;
+        if (listStatus === 401 || listStatus === 403) {
+          throw listErr;
+        }
+        const classifiedListErr = this.classifyTestError(listErr, {
+          duringInference: false,
+          requestedModel,
+          modelInCatalog: null,
+        });
+        if (
+          classifiedListErr.errorKind === 'network_unreachable' ||
+          classifiedListErr.errorKind === 'timeout'
+        ) {
           throw listErr;
         }
       }
 
-      const explicitModel = opts?.modelId?.trim();
-      if (!modelsListed && (listStatus === 404 || listStatus === 405 || listStatus === 501) && this.config.baseUrl?.trim()) {
+      if (
+        !modelsListed &&
+        (listStatus === 404 || listStatus === 405 || listStatus === 501) &&
+        this.config.baseUrl?.trim()
+      ) {
         const healthProbe = await probeLocalDeployEndpoint({
           baseUrl: this.config.baseUrl.trim(),
-          apiKey: this.config.apiKey,
-          configuredModels: explicitModel ? [explicitModel] : [],
+          apiKey: effectiveProbeApiKey,
+          configuredModels: [],
+          timeoutMs: this.config.timeoutMs,
+          fetchFn: this.getOriginSafeFetch(),
         });
-        if (healthProbe.ok) {
+        if (healthProbe.errorKind === 'auth_failed') {
+          const safeMsg = scrubSecretFromMessage(
+            healthProbe.statusText,
+            effectiveProbeApiKey,
+          );
           return {
-            ok: true,
-            latencyMs: healthProbe.latencyMs,
-            message: healthProbe.statusText,
-            ...(healthProbe.detectedModels.length > 0
-              ? { detectedModels: healthProbe.detectedModels.slice(0, 20) }
-              : {}),
+            ok: false,
+            latencyMs: Math.max(1, Date.now() - started),
+            message: safeMsg,
+            error: safeMsg,
+            errorKind: 'auth_failed',
+            httpStatus: healthProbe.httpStatus,
+            serviceReachable: true,
+            modelInCatalog: null,
+            inferenceVerified: false,
+            embeddingVerified: false,
+            capability,
+            checkedAt,
+            requestedModel,
+            effectiveModel: null,
+            catalogModels: [],
+            detectedModels: [],
           };
         }
+        if (
+          healthProbe.errorKind === 'network_unreachable' ||
+          healthProbe.errorKind === 'timeout'
+        ) {
+          const safeMsg = scrubSecretFromMessage(
+            healthProbe.statusText,
+            effectiveProbeApiKey,
+          );
+          return {
+            ok: false,
+            latencyMs: Math.max(1, Date.now() - started),
+            message: safeMsg,
+            error: safeMsg,
+            errorKind: healthProbe.errorKind,
+            serviceReachable: false,
+            modelInCatalog: null,
+            inferenceVerified: false,
+            embeddingVerified: false,
+            capability,
+            checkedAt,
+            requestedModel,
+            effectiveModel: null,
+            catalogModels: [],
+            detectedModels: [],
+          };
+        }
+        if (healthProbe.ok) {
+          serviceReachable = true;
+          for (const m of healthProbe.detectedModels) {
+            if (m && !catalogModels.includes(m)) {
+              catalogModels.push(m);
+            }
+          }
+        }
+      } else if (!modelsListed && listStatus !== undefined) {
+        serviceReachable = true;
+      } else if (!modelsListed && listError && !this.config.baseUrl?.trim()) {
+        throw listError;
       }
 
-      if (explicitModel || !modelsListed) {
-        const probeModel =
-          explicitModel ||
-          detectedModels[0] ||
-          (opts?.slot === 'embedding' ? 'text-embedding-3-small' : 'gpt-4o-mini');
-        const isEmbeddingProbe =
-          opts?.slot === 'embedding' || probeModel.toLowerCase().includes('embed');
-
-        if (isEmbeddingProbe) {
-          await this.embedTexts(probeModel, ['connectivity check']);
-        } else {
-          await client.chat.completions.create({
-            model: probeModel,
-            messages: [{ role: 'user', content: 'Reply with OK' }],
-            max_tokens: 8,
-          });
-        }
-        if (!detectedModels.includes(probeModel)) {
-          detectedModels.unshift(probeModel);
-        }
+      const cleanCatalog = catalogModels.slice(0, 20);
+      if (
+        opts?.exactModelRequired &&
+        isExplicitRequestedModel &&
+        modelsListed &&
+        cleanCatalog.length > 0 &&
+        !cleanCatalog.includes(requestedModel!)
+      ) {
+        const notFoundMsg = `Requested model "${requestedModel}" was not found in /models catalog.`;
+        return {
+          ok: false,
+          latencyMs: Math.max(1, Date.now() - started),
+          message: notFoundMsg,
+          error: notFoundMsg,
+          errorKind: 'model_not_found',
+          serviceReachable: true,
+          modelInCatalog: false,
+          inferenceVerified: false,
+          embeddingVerified: false,
+          capability,
+          checkedAt,
+          requestedModel,
+          effectiveModel: null,
+          downgradeReason: null,
+          catalogModels: cleanCatalog,
+          detectedModels: cleanCatalog,
+        };
       }
+
+      const effectiveTarget =
+        (isExplicitRequestedModel ? requestedModel : null) ||
+        cleanCatalog[0] ||
+        (isEmbeddingProbe ? 'text-embedding-3-small' : 'gpt-4o-mini');
+
+      modelInCatalog =
+        modelsListed && cleanCatalog.length > 0
+          ? cleanCatalog.includes(effectiveTarget)
+          : null;
+
+      let effectiveModel = effectiveTarget;
+      let returnedResponseModel: string | null = null;
+      let inferenceVerified = false;
+      let embeddingVerified = false;
+
+      if (isEmbeddingProbe) {
+        const embRes = await this.embedTextsWithMeta(effectiveTarget, ['connectivity check']);
+        if (embRes.vectors.length !== 1 || !embRes.vectors[0] || embRes.vectors[0].length === 0) {
+          throw new Error('Embedding probe returned empty vector output.');
+        }
+        if (embRes.returnedModel) {
+          returnedResponseModel = embRes.returnedModel;
+          effectiveModel = embRes.returnedModel;
+        }
+        embeddingVerified = true;
+      } else {
+        const completion = await client.chat.completions.create({
+          model: effectiveTarget,
+          messages: [{ role: 'user', content: 'Reply with OK' }],
+          max_tokens: 8,
+        });
+        if (!Array.isArray(completion.choices) || completion.choices.length === 0) {
+          throw new Error('Chat completion probe returned empty choices.');
+        }
+        if (typeof completion.model === 'string' && completion.model.trim()) {
+          returnedResponseModel = completion.model.trim();
+          effectiveModel = returnedResponseModel;
+        }
+        inferenceVerified = true;
+      }
+
+      serviceReachable = true;
+
+      if (
+        opts?.exactModelRequired &&
+        isExplicitRequestedModel &&
+        returnedResponseModel &&
+        !isAcceptableExactModelMatch(requestedModel!, returnedResponseModel)
+      ) {
+        const mismatchMsg = `Requested model "${requestedModel}" resolved to "${returnedResponseModel}" instead.`;
+        return {
+          ok: false,
+          latencyMs: Math.max(1, Date.now() - started),
+          message: mismatchMsg,
+          error: mismatchMsg,
+          errorKind: 'model_mismatch',
+          modelMismatch: true,
+          serviceReachable,
+          modelInCatalog,
+          inferenceVerified: false,
+          embeddingVerified: false,
+          capability,
+          checkedAt,
+          requestedModel,
+          effectiveModel: returnedResponseModel,
+          downgradeReason: mismatchMsg,
+          catalogModels: cleanCatalog,
+          ...(cleanCatalog.length > 0 ? { detectedModels: cleanCatalog } : {}),
+        };
+      }
+
+      const downgradeReason =
+        isExplicitRequestedModel &&
+        effectiveModel !== requestedModel
+          ? `Requested model "${requestedModel}" resolved to "${effectiveModel}".`
+          : null;
 
       const latencyMs = Math.max(1, Date.now() - started);
       return {
         ok: true,
         latencyMs,
-        message: `Connected to OpenAI-compatible endpoint (${latencyMs}ms).`,
-        ...(detectedModels.length > 0 ? { detectedModels: detectedModels.slice(0, 20) } : {}),
+        message: `Connected and verified ${capability} on ${effectiveModel} (${latencyMs}ms).`,
+        serviceReachable,
+        modelInCatalog,
+        inferenceVerified,
+        embeddingVerified,
+        capability,
+        checkedAt,
+        requestedModel,
+        effectiveModel,
+        downgradeReason,
+        error: null,
+        catalogModels: cleanCatalog,
+        ...(cleanCatalog.length > 0 ? { detectedModels: cleanCatalog } : {}),
       };
     } catch (err) {
       const latencyMs = Math.max(1, Date.now() - started);
-      const rawMessage = err instanceof Error ? err.message : String(err);
-      const safeMessage = scrubSecretFromMessage(rawMessage, this.config.apiKey);
+      const crossOriginInfo = findCrossOriginRedirectError(err);
+      const isCrossOrigin = crossOriginInfo.matched;
+      const causeMsg =
+        err instanceof Error &&
+        err.cause instanceof Error &&
+        typeof err.cause.message === 'string' &&
+        err.cause.message.trim()
+          ? err.cause.message.trim()
+          : null;
+      const baseErrMsg = err instanceof Error ? err.message : String(err);
+      const rawMessage =
+        isCrossOrigin && crossOriginInfo.message
+          ? crossOriginInfo.message
+          : err instanceof Error &&
+              err.name === 'APIConnectionError' &&
+              causeMsg &&
+              !baseErrMsg.includes(causeMsg)
+            ? `${baseErrMsg} (${causeMsg})`
+            : baseErrMsg;
+      const safeMessage = scrubSecretFromMessage(rawMessage, effectiveProbeApiKey);
+      const classified = this.classifyTestError(err, {
+        duringInference: serviceReachable,
+        requestedModel,
+        modelInCatalog,
+      });
+      const cleanCatalog = catalogModels.slice(0, 20);
       return {
         ok: false,
         latencyMs,
-        message: `OpenAI-compatible connection failed: ${safeMessage}`,
+        message: isCrossOrigin
+          ? safeMessage
+          : `OpenAI-compatible connection failed: ${safeMessage}`,
+        error: safeMessage,
+        errorKind: classified.errorKind,
+        ...(!isCrossOrigin && classified.httpStatus !== undefined
+          ? { httpStatus: classified.httpStatus }
+          : {}),
+        serviceReachable: isCrossOrigin
+          ? false
+          : serviceReachable || classified.serviceReachable,
+        modelInCatalog,
+        inferenceVerified: false,
+        embeddingVerified: false,
+        capability,
+        checkedAt,
+        requestedModel,
+        effectiveModel: null,
+        downgradeReason: null,
+        catalogModels: cleanCatalog,
+        ...(cleanCatalog.length > 0 ? { detectedModels: cleanCatalog } : {}),
       };
     }
   }

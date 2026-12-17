@@ -2407,6 +2407,98 @@ async function getCachedHostCliVisionStatus(
 export interface UnifiedParserStatusOptions {
   cliHarnessOptions?: CliHarnessOptions;
   localVlmFetchFn?: typeof fetch;
+  multimodalConfigured?: boolean;
+  multimodalProviderLabel?: string | null;
+  multimodalIsRemote?: boolean;
+}
+
+export function computePlannedParserRoute(
+  status: Pick<
+    ParserServiceStatus,
+    'mode' | 'endpoint' | 'requestedAccelerator' | 'activeAccelerator' | 'channels'
+  >,
+  multimodal?: {
+    configured?: boolean;
+    providerLabel?: string | null;
+    isRemote?: boolean;
+  },
+): NonNullable<ParserServiceStatus['plannedRoute']> {
+  const acc = status.activeAccelerator;
+  if (acc === 'pp_structure_remote' || status.mode === 'pp_structure_v3_remote') {
+    return {
+      mode: 'pp_structure_v3_remote',
+      isGuaranteedOffline: false,
+      mayUseRemoteModel: true,
+      label: 'PP-StructureV3 Remote',
+      reason: 'Documents are routed to the configured remote PP-StructureV3 server.',
+    };
+  }
+  if (acc === 'pp_structure_gpu' || status.mode === 'pp_structure_v3_gpu') {
+    return {
+      mode: 'pp_structure_v3_gpu',
+      isGuaranteedOffline: true,
+      mayUseRemoteModel: false,
+      label: 'PP-StructureV3 Local (GPU)',
+      reason: 'Runs locally via Docker PP-StructureV3 GPU acceleration.',
+    };
+  }
+  if (acc === 'pp_structure_cpu') {
+    return {
+      mode: 'pp_structure_v3_docker',
+      isGuaranteedOffline: true,
+      mayUseRemoteModel: false,
+      label: 'PP-StructureV3 Local (Docker CPU)',
+      reason: 'Runs locally via Docker PP-StructureV3 CPU service.',
+    };
+  }
+  if (acc === 'local_vlm' || status.mode === 'local_vlm_openai') {
+    const endpoint = status.channels?.localVlm?.endpoint ?? status.endpoint ?? '';
+    const isLoopback = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(
+      endpoint.trim(),
+    );
+    return {
+      mode: 'local_vlm_openai',
+      isGuaranteedOffline: isLoopback,
+      mayUseRemoteModel: !isLoopback,
+      label: isLoopback ? 'Local VLM (Offline)' : 'OpenAI-Compatible VLM',
+      reason: isLoopback
+        ? 'Runs locally via loopback OpenAI-compatible vision endpoint.'
+        : 'Uses configured non-loopback OpenAI-compatible vision endpoint.',
+    };
+  }
+  if (acc === 'host_cli_vision' || status.mode === 'host_cli_vision') {
+    return {
+      mode: 'host_cli_vision',
+      isGuaranteedOffline: false,
+      mayUseRemoteModel: true,
+      label: 'Host CLI Vision',
+      reason: 'Uses the selected host CLI assistant for visual PDF extraction.',
+    };
+  }
+
+  const usesMultimodalFallback =
+    Boolean(multimodal?.configured) && status.requestedAccelerator !== 'builtin';
+  if (usesMultimodalFallback) {
+    const isRemote = multimodal?.isRemote !== false;
+    return {
+      mode: 'builtin_local',
+      isGuaranteedOffline: !isRemote,
+      mayUseRemoteModel: isRemote,
+      label: multimodal?.providerLabel
+        ? `Local Layout + ${multimodal.providerLabel}`
+        : 'Local Layout + Multimodal VLM',
+      reason:
+        'Built-in PDF layout will be enriched with the configured multimodal model when needed.',
+    };
+  }
+
+  return {
+    mode: 'builtin_local',
+    isGuaranteedOffline: true,
+    mayUseRemoteModel: false,
+    label: 'Built-in Local Parser (Offline)',
+    reason: 'Uses local pdfjs-dist layout extraction with zero remote API calls.',
+  };
 }
 
 /**
@@ -2419,14 +2511,108 @@ export async function getUnifiedParserServiceStatus(
   opts?: UnifiedParserStatusOptions,
 ): Promise<ParserServiceStatus> {
   const requestedAccelerator = resolveParserAcceleratorMode(env);
+  const probeErrors: string[] = [];
 
-  const [ppProbe, localVlm, hostCli] = await Promise.all([
+  const [ppSettled, vlmSettled, cliSettled] = await Promise.allSettled([
     probePPStructureHealth(env),
     getLocalVlmStatus(env, opts?.localVlmFetchFn),
     getCachedHostCliVisionStatus(env, opts?.cliHarnessOptions),
   ]);
 
+  const ppUrls = resolveConfiguredPPStructureUrls(env);
+  const ppProbe: PPStructureProbeResult =
+    ppSettled.status === 'fulfilled'
+      ? ppSettled.value
+      : (() => {
+          const msg = redactParserSecrets(
+            ppSettled.reason instanceof Error
+              ? ppSettled.reason.message
+              : String(ppSettled.reason),
+            env,
+          );
+          probeErrors.push(`PP-StructureV3 probe failed: ${msg}`);
+          return {
+            configured: !ppUrls.disabled,
+            explicit: ppUrls.explicit,
+            healthy: false,
+            reachable: false,
+            httpStatus: null,
+            authError: false,
+            endpoint: null,
+            baseUrl: ppUrls.baseUrl,
+            isRemote: false,
+            device: 'cpu',
+            gpuAvailable: false,
+            gpuName: null,
+            recommendedBatchSize: DEFAULT_PP_STRUCTURE_BATCH_SIZE,
+            maxConcurrency: 1,
+            authRequired: false,
+            capabilities: { ...DEFAULT_BUILTIN_CAPABILITIES },
+            statusText: `PP-StructureV3 probe failed: ${msg}`,
+          };
+        })();
+
+  const localVlm: Awaited<ReturnType<typeof getLocalVlmStatus>> =
+    vlmSettled.status === 'fulfilled'
+      ? vlmSettled.value
+      : (() => {
+          const msg = redactParserSecrets(
+            vlmSettled.reason instanceof Error
+              ? vlmSettled.reason.message
+              : String(vlmSettled.reason),
+            env,
+          );
+          probeErrors.push(`Local VLM probe failed: ${msg}`);
+          return {
+            configured: Boolean((env.FIELDNOTES_LOCAL_VLM_URL ?? '').trim()),
+            healthy: false,
+            reachable: false,
+            endpoint: (env.FIELDNOTES_LOCAL_VLM_URL ?? '').trim() || null,
+            model: null,
+            availableModels: [],
+            statusText: `Local VLM probe failed: ${msg}`,
+          };
+        })();
+
   const hostCliDisabled = isHostCliVisionDisabled(env);
+  const hostCli: HostCliVisionStatus =
+    cliSettled.status === 'fulfilled'
+      ? cliSettled.value
+      : (() => {
+          const msg = redactParserSecrets(
+            cliSettled.reason instanceof Error
+              ? cliSettled.reason.message
+              : String(cliSettled.reason),
+            env,
+          );
+          probeErrors.push(`Host CLI vision probe failed: ${msg}`);
+          return {
+            available: false,
+            disabled: hostCliDisabled,
+            pinnedHarness: null,
+            ready: false,
+            selectedHarness: null,
+            selectedProtocol: null,
+            harnesses: [],
+            renderers: {
+              pdftoppm: null,
+              pymupdf: false,
+              gs: null,
+              preferredBackend: 'pure_js_fallback',
+            },
+            statusText: `Host CLI vision probe failed: ${msg}`,
+          };
+        })();
+
+  if (ppProbe.authError || (ppProbe.explicit && !ppProbe.healthy)) {
+    probeErrors.push(ppProbe.statusText);
+  }
+  if (localVlm.configured && !localVlm.healthy) {
+    probeErrors.push(localVlm.statusText);
+  }
+  const probeError =
+    probeErrors.length > 0 ? Array.from(new Set(probeErrors)).join(' | ') : null;
+
   const hostCliReady = !hostCliDisabled && hostCli.ready;
 
   const channels: ParserServiceChannels = {
@@ -2481,6 +2667,18 @@ export async function getUnifiedParserServiceStatus(
       ? 'pp_structure_gpu'
       : 'pp_structure_cpu';
 
+  const availableAccelerators: Array<Exclude<ParserAcceleratorMode, 'auto'>> = [];
+  if (ppProbe.healthy) {
+    availableAccelerators.push(ppActiveKind);
+  }
+  if (localVlm.configured && localVlm.healthy) {
+    availableAccelerators.push('local_vlm');
+  }
+  if (hostCliReady) {
+    availableAccelerators.push('host_cli_vision');
+  }
+  availableAccelerators.push('builtin');
+
   let activeAccelerator: Exclude<ParserAcceleratorMode, 'auto'> = 'builtin';
   switch (requestedAccelerator) {
     case 'builtin':
@@ -2526,12 +2724,18 @@ export async function getUnifiedParserServiceStatus(
       break;
   }
 
+  const multimodalCtx = {
+    configured: opts?.multimodalConfigured,
+    providerLabel: opts?.multimodalProviderLabel,
+    isRemote: opts?.multimodalIsRemote,
+  };
+
   if (
     activeAccelerator === 'pp_structure_gpu' ||
     activeAccelerator === 'pp_structure_remote' ||
     activeAccelerator === 'pp_structure_cpu'
   ) {
-    return {
+    const statusObj: ParserServiceStatus = {
       mode: 'pp_structure_v3_docker',
       endpoint: ppProbe.endpoint,
       healthy: true,
@@ -2548,11 +2752,15 @@ export async function getUnifiedParserServiceStatus(
       maxConcurrency: ppProbe.maxConcurrency,
       authRequired: ppProbe.authRequired,
       channels,
+      availableAccelerators,
+      probeError,
     };
+    statusObj.plannedRoute = computePlannedParserRoute(statusObj, multimodalCtx);
+    return statusObj;
   }
 
   if (activeAccelerator === 'local_vlm') {
-    return {
+    const statusObj: ParserServiceStatus = {
       mode: 'local_vlm_openai',
       endpoint: localVlm.endpoint,
       healthy: true,
@@ -2566,11 +2774,15 @@ export async function getUnifiedParserServiceStatus(
       gpuName: null,
       authRequired: Boolean((env.FIELDNOTES_LOCAL_VLM_API_KEY ?? '').trim()),
       channels,
+      availableAccelerators,
+      probeError,
     };
+    statusObj.plannedRoute = computePlannedParserRoute(statusObj, multimodalCtx);
+    return statusObj;
   }
 
   if (activeAccelerator === 'host_cli_vision') {
-    return {
+    const statusObj: ParserServiceStatus = {
       mode: 'host_cli_vision',
       endpoint: null,
       healthy: true,
@@ -2590,10 +2802,14 @@ export async function getUnifiedParserServiceStatus(
         : {}),
       authRequired: false,
       channels,
+      availableAccelerators,
+      probeError,
     };
+    statusObj.plannedRoute = computePlannedParserRoute(statusObj, multimodalCtx);
+    return statusObj;
   }
 
-  return {
+  const builtinStatus: ParserServiceStatus = {
     mode: 'builtin_local',
     endpoint: ppProbe.reachable ? ppProbe.endpoint : null,
     healthy: false,
@@ -2610,7 +2826,11 @@ export async function getUnifiedParserServiceStatus(
     maxConcurrency: ppProbe.maxConcurrency,
     authRequired: ppProbe.authRequired,
     channels,
+    availableAccelerators,
+    probeError,
   };
+  builtinStatus.plannedRoute = computePlannedParserRoute(builtinStatus, multimodalCtx);
+  return builtinStatus;
 }
 
 /**
@@ -3272,6 +3492,7 @@ async function runHybridVlmPdfCuration(
     pagesImageBoxes: AnchorBBoxJson[][];
   },
   heuristicBlocks: ReadonlyArray<PPStructureLayoutBlock>,
+  onFailure?: (reason: string) => void,
 ): Promise<{
   blocks: PPStructureLayoutBlock[];
   providerId: string | null;
@@ -3453,6 +3674,7 @@ async function runHybridVlmPdfCuration(
     ];
 
     if (coalescedVlmBlocks.length === 0) {
+      onFailure?.('Hybrid VLM returned 0 extractable blocks; fell back to built-in local parser.');
       return null;
     }
 
@@ -3498,6 +3720,8 @@ async function runHybridVlmPdfCuration(
     if (err instanceof ModelNotConfiguredError) {
       throw err;
     }
+    const msg = err instanceof Error ? err.message : String(err);
+    onFailure?.(`Hybrid VLM PDF curation failed (${msg}); fell back to built-in local parser.`);
     return null;
   } finally {
     if (timer) clearTimeout(timer);
@@ -3680,6 +3904,7 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
           fallbackUsed,
           fallbackReason: currentFallbackReason(),
           attemptedChain,
+          actualParserSource: ppProvenance,
         },
       );
     };
@@ -3711,6 +3936,7 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
           fallbackUsed,
           fallbackReason: currentFallbackReason(),
           attemptedChain,
+          actualParserSource: 'local_vlm_openai',
         },
       );
     };
@@ -3750,6 +3976,7 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
           fallbackUsed,
           fallbackReason: currentFallbackReason(),
           attemptedChain,
+          actualParserSource: 'host_cli_vision',
         },
       );
     };
@@ -3761,6 +3988,8 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
         attemptedChain,
         fallbackUsed: false,
         fallbackReason: null,
+        recordFailure,
+        currentFallbackReason,
       });
     }
 
@@ -3847,6 +4076,8 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
       attemptedChain,
       fallbackUsed,
       fallbackReason: currentFallbackReason(),
+      recordFailure,
+      currentFallbackReason,
     });
   }
 
@@ -3859,6 +4090,8 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
       attemptedChain: string[];
       fallbackUsed: boolean;
       fallbackReason: string | null;
+      recordFailure?: (reason: string) => void;
+      currentFallbackReason?: () => string | null;
     },
   ): Promise<ModalityParseResult> {
     const extracted = await extractPdfPositionedPages(input.buffer!);
@@ -3874,25 +4107,37 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
         ? [...telemetry.attemptedChain]
         : [...telemetry.attemptedChain, 'hybrid_vlm'];
       const parserMode = res.provenance ?? 'hybrid_vlm';
+      const effectiveAccelerator =
+        parserMode === 'hybrid_vlm' ? 'hybrid_vlm' : 'builtin';
+      const effectiveFallbackOccurred = Boolean(
+        telemetry.currentFallbackReason ? telemetry.currentFallbackReason() : telemetry.fallbackUsed,
+      );
+      const effectiveFallbackReason = telemetry.currentFallbackReason
+        ? telemetry.currentFallbackReason()
+        : telemetry.fallbackReason;
       return {
         ...res,
         parserMode,
-        accelerator: 'builtin',
+        accelerator: effectiveAccelerator,
         elapsedMs,
-        fallbackUsed: telemetry.fallbackUsed,
-        fallbackReason: telemetry.fallbackReason,
+        fallbackUsed: effectiveFallbackOccurred,
+        fallbackOccurred: effectiveFallbackOccurred,
+        fallbackReason: effectiveFallbackReason,
         attemptedChain: chain,
+        actualParserSource: parserMode,
         anchors: res.anchors.map((anc) => ({
           ...anc,
           structuredPayloadJson: {
             ...(anc.structuredPayloadJson ?? {}),
             parserProvenance: anc.structuredPayloadJson?.parserProvenance ?? parserMode,
             parserMode,
-            accelerator: 'builtin',
+            accelerator: effectiveAccelerator,
             elapsedMs,
-            fallbackUsed: telemetry.fallbackUsed,
-            fallbackReason: telemetry.fallbackReason,
+            fallbackUsed: effectiveFallbackOccurred,
+            fallbackOccurred: effectiveFallbackOccurred,
+            fallbackReason: effectiveFallbackReason,
             attemptedChain: [...chain],
+            actualParserSource: parserMode,
           },
         })),
       };
@@ -3906,21 +4151,38 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
       avgCharsPerPage < 90
     ) {
       if (multimodalConfigured) {
-        const extRes = await this.fallbackMultimodalParser.parse(input, ctx);
-        return stampExternalResult(extRes);
+        try {
+          const extRes = await this.fallbackMultimodalParser.parse(input, ctx);
+          return stampExternalResult(extRes);
+        } catch (vlmErr) {
+          if (!telemetry.attemptedChain.includes('hybrid_vlm')) {
+            telemetry.attemptedChain.push('hybrid_vlm');
+          }
+          const msg = vlmErr instanceof Error ? vlmErr.message : String(vlmErr);
+          telemetry.recordFailure?.(
+            `Multimodal VLM parse failed (${msg}); fell back to built-in local parser.`,
+          );
+        }
       }
       if (!telemetry.attemptedChain.includes('builtin_local')) {
         telemetry.attemptedChain.push('builtin_local');
       }
       const minimalBlocks = buildMinimalLocalPdfBlocks(input, extracted);
+      const effectiveFallback = telemetry.currentFallbackReason
+        ? Boolean(telemetry.currentFallbackReason())
+        : telemetry.fallbackUsed;
+      const effectiveReason = telemetry.currentFallbackReason
+        ? telemetry.currentFallbackReason()
+        : telemetry.fallbackReason;
       return this.buildParseResult(input, minimalBlocks, extracted?.numPages ?? 1, {
         provenance: 'builtin_local',
         parserMode: 'builtin_local',
         accelerator: 'builtin',
         elapsedMs: Math.max(1, Date.now() - telemetry.startedAt),
-        fallbackUsed: telemetry.fallbackUsed,
-        fallbackReason: telemetry.fallbackReason,
+        fallbackUsed: effectiveFallback,
+        fallbackReason: effectiveReason,
         attemptedChain: telemetry.attemptedChain,
+        actualParserSource: 'builtin_local',
       });
     }
 
@@ -3935,27 +4197,58 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
 
     // Tier 2A: Optional Hybrid VLM + PP-StructureV3 Curation when cloud `multimodal_ingest` IS configured
     if (multimodalConfigured) {
-      const hybrid = await runHybridVlmPdfCuration(input, ctx, extracted, heuristicBlocks);
+      let hybridFailure = '';
+      const hybrid = await runHybridVlmPdfCuration(
+        input,
+        ctx,
+        extracted,
+        heuristicBlocks,
+        (reason) => {
+          hybridFailure = reason;
+        },
+      );
       if (hybrid && hybrid.blocks.length >= 1) {
         if (!telemetry.attemptedChain.includes('hybrid_vlm')) {
           telemetry.attemptedChain.push('hybrid_vlm');
         }
+        const effectiveFallback = telemetry.currentFallbackReason
+          ? Boolean(telemetry.currentFallbackReason())
+          : telemetry.fallbackUsed;
+        const effectiveReason = telemetry.currentFallbackReason
+          ? telemetry.currentFallbackReason()
+          : telemetry.fallbackReason;
         return this.buildParseResult(input, hybrid.blocks, extracted.numPages, {
           providerId: hybrid.providerId,
           modelId: hybrid.modelId,
           summaryOverride: hybrid.summaryOverride,
           provenance: 'hybrid_vlm',
           parserMode: 'hybrid_vlm',
-          accelerator: 'builtin',
+          accelerator: 'hybrid_vlm',
           elapsedMs: Math.max(1, Date.now() - telemetry.startedAt),
-          fallbackUsed: telemetry.fallbackUsed,
-          fallbackReason: telemetry.fallbackReason,
+          fallbackUsed: effectiveFallback,
+          fallbackReason: effectiveReason,
           attemptedChain: telemetry.attemptedChain,
+          actualParserSource: 'hybrid_vlm',
         });
       }
-      if (heuristicBlocks.length < 2) {
-        const extRes = await this.fallbackMultimodalParser.parse(input, ctx);
-        return stampExternalResult(extRes);
+      if (hybridFailure) {
+        if (!telemetry.attemptedChain.includes('hybrid_vlm')) {
+          telemetry.attemptedChain.push('hybrid_vlm');
+        }
+        telemetry.recordFailure?.(hybridFailure);
+      } else if (heuristicBlocks.length < 2) {
+        try {
+          const extRes = await this.fallbackMultimodalParser.parse(input, ctx);
+          return stampExternalResult(extRes);
+        } catch (vlmErr) {
+          if (!telemetry.attemptedChain.includes('hybrid_vlm')) {
+            telemetry.attemptedChain.push('hybrid_vlm');
+          }
+          const msg = vlmErr instanceof Error ? vlmErr.message : String(vlmErr);
+          telemetry.recordFailure?.(
+            `Multimodal VLM parse failed (${msg}); fell back to built-in local parser.`,
+          );
+        }
       }
     }
 
@@ -3967,15 +4260,22 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
       heuristicBlocks.length > 0
         ? heuristicBlocks
         : buildMinimalLocalPdfBlocks(input, extracted);
+    const effectiveFallback = telemetry.currentFallbackReason
+      ? Boolean(telemetry.currentFallbackReason()) || telemetry.fallbackUsed
+      : telemetry.fallbackUsed;
+    const effectiveReason = telemetry.currentFallbackReason
+      ? telemetry.currentFallbackReason()
+      : telemetry.fallbackReason;
 
     return this.buildParseResult(input, finalBlocks, extracted.numPages, {
       provenance: 'builtin_local',
       parserMode: 'builtin_local',
       accelerator: 'builtin',
       elapsedMs: Math.max(1, Date.now() - telemetry.startedAt),
-      fallbackUsed: telemetry.fallbackUsed,
-      fallbackReason: telemetry.fallbackReason,
+      fallbackUsed: effectiveFallback,
+      fallbackReason: effectiveReason,
       attemptedChain: telemetry.attemptedChain,
+      actualParserSource: 'builtin_local',
     });
   }
 
@@ -3996,16 +4296,19 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
         | 'builtin_local'
         | 'hybrid_vlm';
       parserMode?: string;
-      accelerator?: Exclude<ParserAcceleratorMode, 'auto'>;
+      accelerator?: Exclude<ParserAcceleratorMode, 'auto'> | 'hybrid_vlm';
       elapsedMs?: number;
       fallbackUsed?: boolean;
       fallbackReason?: string | null;
       attemptedChain?: ReadonlyArray<string>;
+      actualParserSource?: string;
     },
   ): ModalityParseResult {
     const provenance = metaOpts?.provenance ?? 'builtin_local';
     const parserMode = metaOpts?.parserMode ?? provenance;
-    const accelerator = metaOpts?.accelerator ?? 'builtin';
+    const accelerator =
+      metaOpts?.accelerator ?? (parserMode === 'hybrid_vlm' ? 'hybrid_vlm' : 'builtin');
+    const actualParserSource = metaOpts?.actualParserSource ?? parserMode;
     const elapsedMs = Math.max(1, metaOpts?.elapsedMs ?? 1);
     const fallbackUsed = metaOpts?.fallbackUsed ?? false;
     const fallbackReason = metaOpts?.fallbackReason ?? null;
@@ -4023,8 +4326,10 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
         accelerator,
         elapsedMs,
         fallbackUsed,
+        fallbackOccurred: fallbackUsed,
         fallbackReason,
         attemptedChain: [...attemptedChain],
+        actualParserSource,
       };
       return {
         id: `${input.sourceId}-anc-${String(idx1).padStart(2, '0')}`,
@@ -4096,8 +4401,10 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
       accelerator,
       elapsedMs,
       fallbackUsed,
+      fallbackOccurred: fallbackUsed,
       fallbackReason,
       attemptedChain,
+      actualParserSource,
     };
   }
 }

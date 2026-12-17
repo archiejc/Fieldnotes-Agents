@@ -147,6 +147,7 @@ export function filterHubProjects(
 export function ProjectHub({
   projects,
   activeProjectId,
+  offline = false,
   modelConfigured = false,
   modelStatus = null,
   busy = false,
@@ -277,8 +278,9 @@ export function ProjectHub({
             <TopBarControls
               locale={locale}
               onToggleLocale={toggleLocale}
-              modelConfigured={Boolean(modelConfigured)}
-              modelStatus={modelStatus}
+              offline={offline}
+              modelConfigured={offline ? false : Boolean(modelConfigured)}
+              modelStatus={offline ? null : modelStatus}
               onOpenModelSetup={onOpenModelSetup}
               langTestId="hub-language-toggle-btn"
               settingsTestId="hub-settings-btn"

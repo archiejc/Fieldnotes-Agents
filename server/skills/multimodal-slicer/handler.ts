@@ -741,8 +741,10 @@ export function createMultimodalSlicerSkill(
         parseResult.accelerator !== undefined ||
         parseResult.elapsedMs !== undefined ||
         parseResult.fallbackUsed !== undefined ||
+        parseResult.fallbackOccurred !== undefined ||
         parseResult.fallbackReason !== undefined ||
-        parseResult.attemptedChain !== undefined;
+        parseResult.attemptedChain !== undefined ||
+        parseResult.actualParserSource !== undefined;
       const anchors: ParsedAnchorDraft[] = parseResult.anchors.map((anc, idx) => {
         let candidateId =
           anc.id?.trim() || `${sourceId}-anc-${String(idx + 1).padStart(2, '0')}`;
@@ -757,6 +759,18 @@ export function createMultimodalSlicerSkill(
 
         let structuredPayloadJson = anc.structuredPayloadJson;
         if (hasParseAcceleratorMeta) {
+          const resolvedFallbackOccurred =
+            anc.structuredPayloadJson?.fallbackOccurred ??
+            parseResult.fallbackOccurred ??
+            anc.structuredPayloadJson?.fallbackUsed ??
+            parseResult.fallbackUsed;
+          const resolvedActualSource =
+            anc.structuredPayloadJson?.actualParserSource ??
+            parseResult.actualParserSource ??
+            anc.structuredPayloadJson?.parserMode ??
+            parseResult.parserMode ??
+            anc.structuredPayloadJson?.parserProvenance ??
+            parseResult.provenance;
           structuredPayloadJson = {
             ...(anc.structuredPayloadJson ?? {}),
             ...(parseResult.provenance && !anc.structuredPayloadJson?.parserProvenance
@@ -778,6 +792,9 @@ export function createMultimodalSlicerSkill(
             anc.structuredPayloadJson?.fallbackUsed === undefined
               ? { fallbackUsed: parseResult.fallbackUsed }
               : {}),
+            ...(resolvedFallbackOccurred !== undefined
+              ? { fallbackOccurred: resolvedFallbackOccurred }
+              : {}),
             ...(parseResult.fallbackReason !== undefined &&
             anc.structuredPayloadJson?.fallbackReason === undefined
               ? { fallbackReason: parseResult.fallbackReason }
@@ -785,6 +802,9 @@ export function createMultimodalSlicerSkill(
             ...(parseResult.attemptedChain !== undefined &&
             anc.structuredPayloadJson?.attemptedChain === undefined
               ? { attemptedChain: [...parseResult.attemptedChain] }
+              : {}),
+            ...(resolvedActualSource !== undefined
+              ? { actualParserSource: resolvedActualSource }
               : {}),
           };
         }
@@ -1813,11 +1833,25 @@ export function createMultimodalSlicerSkill(
               ...(parseResult.fallbackUsed !== undefined
                 ? { fallbackUsed: parseResult.fallbackUsed }
                 : {}),
+              ...(parseResult.fallbackOccurred !== undefined ||
+              parseResult.fallbackUsed !== undefined
+                ? {
+                    fallbackOccurred:
+                      parseResult.fallbackOccurred ?? parseResult.fallbackUsed,
+                  }
+                : {}),
               ...(parseResult.fallbackReason !== undefined
                 ? { fallbackReason: parseResult.fallbackReason }
                 : {}),
               ...(parseResult.attemptedChain !== undefined
                 ? { attemptedChain: parseResult.attemptedChain }
+                : {}),
+              ...(parseResult.actualParserSource !== undefined ||
+              parseResult.parserMode !== undefined
+                ? {
+                    actualParserSource:
+                      parseResult.actualParserSource ?? parseResult.parserMode,
+                  }
                 : {}),
               rawProviderId: usedProviderId,
               anchorCount: committedAnchors.length,

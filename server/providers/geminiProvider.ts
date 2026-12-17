@@ -9,16 +9,98 @@ import {
   type HttpOptions,
   type Part,
 } from '@google/genai';
-import type { TaskModelSlot, TestProviderResponse } from '../../src/domain/apiTypes';
+import type {
+  TaskModelSlot,
+  TestProviderErrorKind,
+  TestProviderResponse,
+} from '../../src/domain/apiTypes';
 import {
   normalizeEmbeddingTo768,
   zodToStrictJsonSchema,
   type StructuredGenerateInput,
 } from '../skills/types';
 import { extractJsonPayload } from './crypto';
+import { normalizeOrigin, scrubSecretFromMessage } from './localDeployConfig';
 
 export const DEFAULT_GEMINI_TIMEOUT_MS = 180_000;
 const TRANSIENT_RETRY_BACKOFF_MS = 400;
+
+export type VertexCredentialsValidationResult =
+  | { ok: true; type: string; parsed: Record<string, unknown> }
+  | { ok: false; message: string };
+
+/**
+ * Validates Vertex AI ADC `credentialsJson` BEFORE passing into Google SDK.
+ * Supports official credential types: `service_account`, `authorized_user`,
+ * `external_account`, and `external_account_authorized_user`.
+ */
+export function validateVertexCredentialsJson(
+  rawCredentialsJson: string | null | undefined,
+): VertexCredentialsValidationResult {
+  const trimmed = (rawCredentialsJson ?? '').trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      message: 'Vertex AI credentialsJson must be a non-empty JSON object.',
+    };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return {
+      ok: false,
+      message: 'Invalid Vertex AI credentialsJson: must be valid JSON.',
+    };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return {
+      ok: false,
+      message: 'Invalid Vertex AI credentialsJson: root value must be a JSON object.',
+    };
+  }
+  const obj = parsed as Record<string, unknown>;
+  const credType = typeof obj.type === 'string' ? obj.type.trim() : '';
+  const hasNonEmptyString = (key: string): boolean =>
+    typeof obj[key] === 'string' && (obj[key] as string).trim().length > 0;
+
+  switch (credType) {
+    case 'service_account':
+      if (!hasNonEmptyString('client_email') || !hasNonEmptyString('private_key')) {
+        return {
+          ok: false,
+          message:
+            'Invalid Vertex AI service_account credentialsJson: requires non-empty "client_email" and "private_key".',
+        };
+      }
+      return { ok: true, type: credType, parsed: obj };
+    case 'authorized_user':
+      if (!hasNonEmptyString('client_id') || !hasNonEmptyString('refresh_token')) {
+        return {
+          ok: false,
+          message:
+            'Invalid Vertex AI authorized_user credentialsJson: requires non-empty "client_id" and "refresh_token".',
+        };
+      }
+      return { ok: true, type: credType, parsed: obj };
+    case 'external_account':
+    case 'external_account_authorized_user':
+      if (!hasNonEmptyString('audience')) {
+        return {
+          ok: false,
+          message:
+            `Invalid Vertex AI ${credType} credentialsJson: requires non-empty "audience".`,
+        };
+      }
+      return { ok: true, type: credType, parsed: obj };
+    default:
+      return {
+        ok: false,
+        message:
+          'Invalid Vertex AI credentialsJson: "type" must be "service_account", "authorized_user", or "external_account".',
+      };
+  }
+}
 
 export interface GeminiProviderConfig {
   kind: 'gemini_api' | 'vertex_adc';
@@ -174,13 +256,11 @@ export class GeminiProviderAdapter {
       envSource.GOOGLE_APPLICATION_CREDENTIALS?.trim() ||
       envSource.google_application_credentials?.trim();
     if (rawCreds) {
-      let parsedCreds: Record<string, unknown>;
-      try {
-        parsedCreds = JSON.parse(rawCreds) as Record<string, unknown>;
-      } catch {
-        throw new Error('Invalid Vertex AI service account credentialsJson: must be valid JSON.');
+      const validation = validateVertexCredentialsJson(rawCreds);
+      if (!validation.ok) {
+        throw new Error(validation.message);
       }
-      googleAuthOptions = { credentials: parsedCreds };
+      googleAuthOptions = { credentials: validation.parsed };
     } else if (credentialsFile) {
       googleAuthOptions = { keyFilename: credentialsFile };
     }
@@ -524,75 +604,285 @@ export class GeminiProviderAdapter {
     return vectors;
   }
 
+  private classifyGeminiTestError(
+    err: unknown,
+    opts: { duringInference: boolean; requestedModel: string | null },
+  ): {
+    errorKind: TestProviderErrorKind;
+    httpStatus?: number;
+    serviceReachable: boolean;
+  } {
+    const httpStatus = (err as { status?: number } | null)?.status;
+    const msg = err instanceof Error ? err.message : String(err);
+    const causeCode = (err as { cause?: { code?: string }; code?: string } | null)?.cause?.code
+      ?? (err as { code?: string } | null)?.code;
+
+    if (
+      /Invalid Vertex AI.*credentialsJson/i.test(msg) ||
+      /credentialsJson/i.test(msg)
+    ) {
+      return { errorKind: 'invalid_credentials_json', httpStatus, serviceReachable: false };
+    }
+    if (
+      httpStatus === 401 ||
+      httpStatus === 403 ||
+      /API_KEY_INVALID|PERMISSION_DENIED|UNAUTHENTICATED|API key.*required|not valid/i.test(msg)
+    ) {
+      return { errorKind: 'auth_failed', httpStatus, serviceReachable: httpStatus !== undefined };
+    }
+    if (isInternalAbortOrTimeoutError(err, httpStatus)) {
+      return { errorKind: 'timeout', httpStatus, serviceReachable: false };
+    }
+    if (
+      causeCode === 'ECONNREFUSED' ||
+      causeCode === 'ENOTFOUND' ||
+      causeCode === 'EHOSTUNREACH' ||
+      causeCode === 'ECONNRESET' ||
+      /ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ECONNRESET|fetch failed|network/i.test(msg)
+    ) {
+      return { errorKind: 'network_unreachable', httpStatus, serviceReachable: false };
+    }
+    if (
+      httpStatus === 404 ||
+      /NOT_FOUND|not found|is not supported|no longer available/i.test(msg)
+    ) {
+      return {
+        errorKind: opts.duringInference || opts.requestedModel ? 'model_not_found' : 'endpoint_not_found',
+        httpStatus,
+        serviceReachable: true,
+      };
+    }
+    if (httpStatus !== undefined && httpStatus >= 500) {
+      return { errorKind: 'server_error', httpStatus, serviceReachable: true };
+    }
+    return {
+      errorKind: opts.duringInference ? 'inference_failed' : 'unknown',
+      httpStatus,
+      serviceReachable: opts.duringInference || httpStatus !== undefined,
+    };
+  }
+
   async testConnection(opts?: {
     modelId?: string | null;
     slot?: TaskModelSlot;
+    exactModelRequired?: boolean;
   }): Promise<TestProviderResponse> {
     const started = Date.now();
+    const checkedAt = new Date().toISOString();
+    const requestedModel = opts?.modelId?.trim() || null;
+    const isEmbeddingProbe =
+      opts?.slot === 'embedding' ||
+      Boolean(requestedModel && requestedModel.toLowerCase().includes('embed'));
+    const capability: TestProviderResponse['capability'] = isEmbeddingProbe
+      ? 'embedding'
+      : opts?.slot === 'multimodal_ingest'
+        ? 'multimodal'
+        : 'chat';
+
+    if (this.config.baseUrl?.trim() && !normalizeOrigin(this.config.baseUrl)) {
+      const msg = 'Invalid Base URL (expected http:// or https://).';
+      return {
+        ok: false,
+        latencyMs: Math.max(1, Date.now() - started),
+        message: msg,
+        error: msg,
+        errorKind: 'invalid_url',
+        serviceReachable: false,
+        modelInCatalog: null,
+        inferenceVerified: false,
+        embeddingVerified: false,
+        capability,
+        checkedAt,
+        requestedModel,
+        effectiveModel: null,
+        catalogModels: [],
+        detectedModels: [],
+      };
+    }
+
+    if (this.config.kind === 'vertex_adc' && this.config.credentialsJson?.trim()) {
+      const validation = validateVertexCredentialsJson(this.config.credentialsJson);
+      if (!validation.ok) {
+        return {
+          ok: false,
+          latencyMs: Math.max(1, Date.now() - started),
+          message: validation.message,
+          error: validation.message,
+          errorKind: 'invalid_credentials_json',
+          serviceReachable: false,
+          modelInCatalog: null,
+          inferenceVerified: false,
+          embeddingVerified: false,
+          capability,
+          checkedAt,
+          requestedModel,
+          effectiveModel: null,
+          catalogModels: [],
+          detectedModels: [],
+        };
+      }
+    }
+
+    let serviceReachable = false;
+    let listSucceeded = false;
+    const catalogModels: string[] = [];
+    let modelInCatalog: boolean | null = null;
+
     try {
       const ai = this.createClient();
-      const detectedModels: string[] = [];
-      let listSucceeded = false;
 
       try {
-        const pager = await ai.models.list({ config: { pageSize: 10 } });
+        const pager = await ai.models.list({ config: { pageSize: 20 } });
         for (const item of pager.page ?? []) {
           if (item.name) {
-            detectedModels.push(item.name.replace(/^(?:publishers\/google\/)?models\//, ''));
+            const cleaned = item.name.replace(/^(?:publishers\/google\/)?models\//, '');
+            if (cleaned && !catalogModels.includes(cleaned)) {
+              catalogModels.push(cleaned);
+            }
           }
         }
         listSucceeded = true;
+        serviceReachable = true;
       } catch (listErr) {
-        const status = (listErr as { status?: number } | null)?.status;
-        if (status === 401 || status === 403) {
+        const classified = this.classifyGeminiTestError(listErr, {
+          duringInference: false,
+          requestedModel,
+        });
+        if (
+          classified.errorKind === 'auth_failed' ||
+          classified.errorKind === 'network_unreachable' ||
+          classified.errorKind === 'timeout' ||
+          classified.errorKind === 'invalid_credentials_json'
+        ) {
           throw listErr;
+        }
+        if (classified.httpStatus !== undefined) {
+          serviceReachable = true;
         }
       }
 
-      const explicitModel = opts?.modelId?.trim();
-      if (explicitModel || !listSucceeded) {
-        const probeModel =
-          explicitModel ||
-          (opts?.slot === 'embedding' ? 'gemini-embedding-2' : 'gemini-3.1-flash-lite');
-        const isEmbeddingProbe =
-          opts?.slot === 'embedding' || probeModel.toLowerCase().includes('embed');
+      const cleanCatalog = catalogModels.slice(0, 20);
+      const defaultProbe = isEmbeddingProbe
+        ? cleanCatalog.find((m) => m.toLowerCase().includes('embed')) || 'gemini-embedding-2'
+        : cleanCatalog.find((m) => !m.toLowerCase().includes('embed')) || 'gemini-3.1-flash-lite';
+      const probeModel =
+        (requestedModel && requestedModel !== 'default' ? requestedModel : null) ||
+        defaultProbe;
 
-        if (isEmbeddingProbe) {
-          await this.embedTexts(probeModel, ['connectivity check'], { isQuery: true });
+      modelInCatalog =
+        listSucceeded && cleanCatalog.length > 0
+          ? cleanCatalog.includes(probeModel)
+          : null;
+
+      let effectiveModel = probeModel;
+      let inferenceVerified = false;
+      let embeddingVerified = false;
+
+      if (isEmbeddingProbe) {
+        if (opts?.exactModelRequired) {
+          const cleanEmbedModel = normalizeGeminiEmbedModelId(probeModel);
+          const singleRes = await ai.models.embedContent({
+            model: cleanEmbedModel,
+            contents: [{ parts: [{ text: 'connectivity check' }] }],
+            config: {
+              outputDimensionality: 768,
+              taskType: 'RETRIEVAL_QUERY',
+            },
+          });
+          const vec = singleRes.embeddings?.[0]?.values ?? [];
+          if (vec.length === 0) {
+            throw new Error('Gemini embedContent returned empty vector.');
+          }
+          effectiveModel = cleanEmbedModel;
+        } else {
+          const vectors = await this.embedTexts(probeModel, ['connectivity check'], {
+            isQuery: true,
+          });
+          if (vectors.length !== 1 || !vectors[0] || vectors[0].length === 0) {
+            throw new Error('Gemini embedTexts returned empty vector.');
+          }
+        }
+        embeddingVerified = true;
+      } else {
+        const callGen = (targetModel: string) =>
+          ai.models.generateContent({
+            model: targetModel,
+            contents: 'Reply with {"ok":true}',
+            ...(isGemini4SeriesModel(targetModel)
+              ? { config: { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } }
+              : {}),
+          });
+
+        if (opts?.exactModelRequired) {
+          await callGen(probeModel);
+          effectiveModel = probeModel;
         } else {
           const isLiveEndpoint = !this.config.baseUrl?.trim();
           await this.executeWithModelFallback(
             probeModel,
             isLiveEndpoint,
-            (targetModel) =>
-              ai.models.generateContent({
-                model: targetModel,
-                contents: 'Reply with {"ok":true}',
-                ...(isGemini4SeriesModel(targetModel)
-                  ? { config: { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } }
-                  : {}),
-              }),
+            async (targetModel) => {
+              effectiveModel = targetModel;
+              return callGen(targetModel);
+            },
           );
         }
-        if (!detectedModels.includes(probeModel)) {
-          detectedModels.unshift(probeModel);
-        }
+        inferenceVerified = true;
       }
+
+      serviceReachable = true;
+      const downgradeReason =
+        requestedModel &&
+        requestedModel !== 'default' &&
+        effectiveModel !== requestedModel
+          ? `Requested model "${requestedModel}" fell back to "${effectiveModel}".`
+          : null;
 
       const latencyMs = Math.max(1, Date.now() - started);
       return {
         ok: true,
         latencyMs,
-        message: `Connected to ${this.config.kind === 'vertex_adc' ? 'Vertex AI ADC' : 'Google Gemini API'} (${latencyMs}ms).`,
-        ...(detectedModels.length > 0 ? { detectedModels } : {}),
+        message: `Connected to ${this.config.kind === 'vertex_adc' ? 'Vertex AI ADC' : 'Google Gemini API'} (${effectiveModel}, ${latencyMs}ms).`,
+        serviceReachable,
+        modelInCatalog,
+        inferenceVerified,
+        embeddingVerified,
+        capability,
+        checkedAt,
+        requestedModel,
+        effectiveModel,
+        downgradeReason,
+        error: null,
+        catalogModels: cleanCatalog,
+        ...(cleanCatalog.length > 0 ? { detectedModels: cleanCatalog } : {}),
       };
     } catch (err) {
       const latencyMs = Math.max(1, Date.now() - started);
-      const message = err instanceof Error ? err.message : String(err);
+      const rawMessage = err instanceof Error ? err.message : String(err);
+      const safeMessage = scrubSecretFromMessage(rawMessage, this.config.apiKey);
+      const classified = this.classifyGeminiTestError(err, {
+        duringInference: serviceReachable,
+        requestedModel,
+      });
+      const cleanCatalog = catalogModels.slice(0, 20);
       return {
         ok: false,
         latencyMs,
-        message: `Gemini connection failed: ${message}`,
+        message: `Gemini connection failed: ${safeMessage}`,
+        error: safeMessage,
+        errorKind: classified.errorKind,
+        ...(classified.httpStatus !== undefined ? { httpStatus: classified.httpStatus } : {}),
+        serviceReachable: serviceReachable || classified.serviceReachable,
+        modelInCatalog,
+        inferenceVerified: false,
+        embeddingVerified: false,
+        capability,
+        checkedAt,
+        requestedModel,
+        effectiveModel: null,
+        downgradeReason: null,
+        catalogModels: cleanCatalog,
+        ...(cleanCatalog.length > 0 ? { detectedModels: cleanCatalog } : {}),
       };
     }
   }

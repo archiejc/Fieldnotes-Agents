@@ -739,10 +739,11 @@ for (let p = start; p <= end; p++) fs.writeFileSync(prefix + '-' + p + '.png', p
         path.join('.codex', 'auth.json'),
         path.join('.gemini', 'oauth_creds.json'),
         '.claude.json',
+        path.join('.pi', 'agent', 'auth.json'),
       ]) {
         const full = path.join(mockHome, rel);
         await fs.mkdir(path.dirname(full), { recursive: true, mode: 0o700 });
-        await fs.writeFile(full, 'FORBIDDEN_CANARY', { mode: 0o000 });
+        await fs.writeFile(full, '{"token":"FORBIDDEN_CANARY"}', { mode: 0o000 });
       }
 
       // Mock pdftoppm

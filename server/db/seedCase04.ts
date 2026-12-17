@@ -25,7 +25,10 @@ import { createInitialStudioState, formatArtifactAsMarkdown } from '../../src/do
 import { EMBEDDING_DIMENSIONS, normalizeEmbeddingTo768 } from '../skills/types';
 import type { AppDatabase } from './client';
 import * as schema from './schema';
-import { lockProjectLifecycle } from './workspaceHydrator';
+import {
+  invalidateActiveProjectIdCache,
+  lockProjectLifecycle,
+} from './workspaceHydrator';
 
 export { CASE_04_PROJECT_ID };
 export const DETERMINISTIC_EMBEDDING_SPACE_ID = 'deterministic-hash-768';
@@ -235,7 +238,8 @@ export async function seedCase04(
   db: AppDatabase,
   opts: { makeActive?: boolean; onlyIfEmpty?: boolean } = {},
 ): Promise<{ seeded: boolean; projectId: string }> {
-  return db.transaction(async (tx) => {
+  invalidateActiveProjectIdCache(db);
+  const result = await db.transaction(async (tx) => {
     await lockProjectLifecycle(tx);
     const projects = await tx
       .select({ id: schema.projects.id, isActive: schema.projects.isActive })
@@ -724,6 +728,8 @@ export async function seedCase04(
 
     return { seeded: true, projectId: CASE_04_PROJECT_ID };
   });
+  invalidateActiveProjectIdCache(db);
+  return result;
 }
 
 /**

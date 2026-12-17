@@ -35,6 +35,18 @@ export interface HostLoginSessionSnapshot {
   startedAt: string | null;
 }
 
+export interface HostMatchedProfileSummary {
+  id: string;
+  kind: string;
+  label: string;
+  baseUrl: string | null;
+  defaultModel: string | null;
+  hasApiKey: boolean;
+  maskedApiKey: string | null;
+  apiVerified: boolean;
+  active: boolean;
+}
+
 export interface HostAgentLiveState {
   id: SupportedPluginHostId;
   name: string;
@@ -51,6 +63,8 @@ export interface HostAgentLiveState {
   supportsAutoCliInstall: boolean;
   supportsBrowserLogin: boolean;
   supportsApiKeyLogin: boolean;
+  supportsRouterBinding?: boolean;
+  supportsAccountLogin?: boolean;
   apiKeyLabel: string;
   apiKeyPlaceholder: string;
   apiKeyPortalUrl: string | null;
@@ -61,6 +75,15 @@ export interface HostAgentLiveState {
   skillInstallPath: string;
   loginSession: HostLoginSessionSnapshot | null;
   handshakeVerified: boolean;
+  mcpHandshakeVerified?: boolean;
+  verifiedAt?: string | null;
+  cliLoggedIn?: boolean;
+  apiVerified?: boolean;
+  hasStoredKey?: boolean;
+  activeProviderId?: string | null;
+  accounts?: HostMatchedProfileSummary[];
+  matchedProfiles?: HostMatchedProfileSummary[];
+  restartHint?: string | null;
   restartRequired?: boolean;
   handshakeError: string | null;
 }
@@ -83,6 +106,9 @@ export interface HostSetupResponse {
   handshakeVerified?: boolean;
   restartRequired?: boolean;
   handshakeError?: string | null;
+  boundInRouter?: boolean;
+  providerId?: string | null;
+  verifiedAt?: string | null;
 }
 
 export interface HostLoginRequest {
@@ -100,6 +126,12 @@ export interface HostLoginResponse {
   handshakeVerified?: boolean;
   restartRequired?: boolean;
   handshakeError?: string | null;
+  verified?: boolean;
+  boundInRouter?: boolean;
+  providerId?: string | null;
+  cliLoggedIn?: boolean;
+  apiVerified?: boolean;
+  mcpHandshakeVerified?: boolean;
 }
 
 export interface HostPluginConfigSpec {
@@ -635,7 +667,7 @@ export function buildPluginInstallGuide(params: {
   const npxMcpCommand =
     'npx -y -p github:archiejc/Fieldnotes-Agents fieldnotes-mcp';
   const npxPublishedCommand = 'npx -y fieldnotes mcp';
-  const pasteUrlAgentPrompt = `Install FieldNotes MCP (${npxMcpCommand}) and load ${githubRepoUrl}/blob/main/skills/fieldnotes/SKILL.md so you can curate my research files, induce ontologies, and update the FieldNotes Knowledge Graph.`;
+  const pasteUrlAgentPrompt = `Install & configure FieldNotes MCP (${npxMcpCommand}, or HTTP ${mcpEndpointUrl}) and load ${githubRepoUrl}/blob/main/skills/fieldnotes/SKILL.md so you can curate my research files, induce ontologies, and update the FieldNotes Knowledge Graph.`;
 
   const hosts: HostPluginConfigSpec[] = [
     {
