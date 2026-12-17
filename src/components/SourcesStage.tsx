@@ -1087,7 +1087,7 @@ export function SourcesStage({
                         : 'border-[#FFFFFF] shadow-[0_0_0_1px_#111318]'
                     }`}
                   >
-                    <span className="text-[10px] font-semibold leading-none px-1.5 py-0.5 rounded-[4px] bg-[#111318] text-[#FFFFFF] tabular-nums">
+                    <span className="text-[10px] font-semibold leading-none px-1.5 py-0.5 rounded-[4px] bg-[#111318] text-[#FFFFFF] tabular-nums transform-gpu">
                       #{idx + 1}
                     </span>
                   </div>

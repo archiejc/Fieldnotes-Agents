@@ -2977,6 +2977,7 @@ test('R3-04 SourcesStage: image selection marquee is bg-transparent with opaque 
   assert.match(html, /dark:shadow-\[0_0_0_1px_#0F1115\]/);
   assert.match(html, /bg-transparent/);
   assert.match(html, /background-color:transparent/);
+  assert.match(html, /transform-gpu/);
   assert.equal(/rgba\(18,\s*88,\s*220/i.test(html), false);
   assert.equal(/rgba\(17,\s*19,\s*24,\s*0\.20\)/i.test(html), false);
   assert.equal(/backdrop-filter|backdrop-blur/i.test(html), false);
