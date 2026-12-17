@@ -93,6 +93,7 @@ import {
 } from './localEmbedding';
 import {
   OpenAICompatibleProviderAdapter,
+  createOriginSafeFetch,
   hasAuthHeaders,
   isAuthHeaderName,
   stripAuthHeaders,
@@ -2023,7 +2024,7 @@ export class ModelRouter implements ManageableModelRouter {
             overrideModel: savedLocalRow?.defaultModel ?? null,
             apiKey: savedLocalApiKey,
             timeoutMs: Math.min(savedLocalTimeoutSec * 1000, 1_500),
-            fetchFn: this.localFetchFn,
+            fetchFn: createOriginSafeFetch(this.localFetchFn ?? globalThis.fetch),
           });
         } catch (err) {
           const msg = scrubSecretFromMessage(

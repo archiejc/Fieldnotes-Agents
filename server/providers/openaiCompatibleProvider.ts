@@ -98,6 +98,320 @@ function isAcceptableExactModelMatch(requested: string, returned: string): boole
   return snapshotRe.test(retNorm);
 }
 
+const ORIGIN_SAFE_FETCH_MARKER = Symbol.for('fieldnotes.originSafeFetch');
+const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
+const DEFAULT_MAX_SAME_ORIGIN_REDIRECTS = 3;
+
+export class CrossOriginRedirectBlockedError extends Error {
+  readonly code = 'CROSS_ORIGIN_REDIRECT_BLOCKED' as const;
+  readonly status?: number;
+  readonly fromOrigin: string;
+  readonly toOrigin: string;
+
+  constructor(opts: {
+    status?: number;
+    fromOrigin: string;
+    toOrigin: string;
+    message?: string;
+  }) {
+    const statusSuffix = opts.status !== undefined ? ` (HTTP ${opts.status})` : '';
+    const defaultMsg = `CROSS_ORIGIN_REDIRECT_BLOCKED: Blocked cross-origin redirect${statusSuffix} from ${opts.fromOrigin} to ${opts.toOrigin}.`;
+    const providedMsg = opts.message?.trim();
+    const finalMsg = providedMsg
+      ? providedMsg.includes('CROSS_ORIGIN_REDIRECT_BLOCKED')
+        ? providedMsg
+        : `CROSS_ORIGIN_REDIRECT_BLOCKED: ${providedMsg}`
+      : defaultMsg;
+    super(finalMsg);
+    this.name = 'CrossOriginRedirectBlockedError';
+    this.status = opts.status;
+    this.fromOrigin = opts.fromOrigin;
+    this.toOrigin = opts.toOrigin;
+    Object.setPrototypeOf(this, CrossOriginRedirectBlockedError.prototype);
+  }
+}
+
+interface CrossOriginRedirectMatch {
+  matched: boolean;
+  message: string | null;
+  status?: number;
+}
+
+function findCrossOriginRedirectError(err: unknown): CrossOriginRedirectMatch {
+  const seen = new Set<unknown>();
+  let current: unknown = err;
+  for (let depth = 0; depth < 10 && current !== null && current !== undefined; depth += 1) {
+    if (typeof current === 'string') {
+      if (/CROSS_ORIGIN_REDIRECT_BLOCKED/.test(current)) {
+        return { matched: true, message: current };
+      }
+      return { matched: false, message: null };
+    }
+    if (typeof current !== 'object') {
+      return { matched: false, message: null };
+    }
+    if (seen.has(current)) {
+      break;
+    }
+    seen.add(current);
+
+    if (current instanceof CrossOriginRedirectBlockedError) {
+      return {
+        matched: true,
+        message: current.message,
+        ...(current.status !== undefined ? { status: current.status } : {}),
+      };
+    }
+    const obj = current as {
+      code?: unknown;
+      message?: unknown;
+      status?: unknown;
+      cause?: unknown;
+    };
+    const msg = typeof obj.message === 'string' ? obj.message : null;
+    if (obj.code === 'CROSS_ORIGIN_REDIRECT_BLOCKED') {
+      return {
+        matched: true,
+        message:
+          msg && msg.includes('CROSS_ORIGIN_REDIRECT_BLOCKED')
+            ? msg
+            : `CROSS_ORIGIN_REDIRECT_BLOCKED${msg ? `: ${msg}` : ''}`,
+        ...(typeof obj.status === 'number' ? { status: obj.status } : {}),
+      };
+    }
+    if (msg && /CROSS_ORIGIN_REDIRECT_BLOCKED/.test(msg)) {
+      return {
+        matched: true,
+        message: msg,
+        ...(typeof obj.status === 'number' ? { status: obj.status } : {}),
+      };
+    }
+    current = obj.cause;
+  }
+  return { matched: false, message: null };
+}
+
+export function isCrossOriginRedirectError(err: unknown): boolean {
+  return findCrossOriginRedirectError(err).matched;
+}
+
+export function createOriginSafeFetch(
+  baseFetch: typeof fetch = globalThis.fetch,
+  options?: { maxRedirects?: number },
+): typeof fetch {
+  const maxRedirects =
+    typeof options?.maxRedirects === 'number' &&
+    Number.isFinite(options.maxRedirects) &&
+    options.maxRedirects >= 0
+      ? Math.floor(options.maxRedirects)
+      : DEFAULT_MAX_SAME_ORIGIN_REDIRECTS;
+
+  const existingMax = (baseFetch as unknown as Record<symbol, unknown>)[
+    ORIGIN_SAFE_FETCH_MARKER
+  ];
+  if (
+    typeof existingMax === 'number' &&
+    (options?.maxRedirects === undefined || existingMax === maxRedirects)
+  ) {
+    return baseFetch;
+  }
+
+  const wrapped = async (
+    input: RequestInfo | URL,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const isRequest = input instanceof Request;
+    const rawUrl = isRequest
+      ? input.url
+      : input instanceof URL
+        ? input.toString()
+        : String(input);
+
+    let currentUrl: URL;
+    try {
+      currentUrl = new URL(rawUrl);
+    } catch {
+      throw new CrossOriginRedirectBlockedError({
+        fromOrigin: '<invalid-url>',
+        toOrigin: '<invalid-url>',
+        message: 'CROSS_ORIGIN_REDIRECT_BLOCKED: Invalid request URL.',
+      });
+    }
+
+    if (currentUrl.protocol !== 'http:' && currentUrl.protocol !== 'https:') {
+      throw new CrossOriginRedirectBlockedError({
+        fromOrigin: currentUrl.protocol || '<unsupported-scheme>',
+        toOrigin: currentUrl.protocol || '<unsupported-scheme>',
+        message: `CROSS_ORIGIN_REDIRECT_BLOCKED: Unsupported request URL scheme "${currentUrl.protocol}".`,
+      });
+    }
+
+    const allowedOrigin = currentUrl.origin;
+    const initialProtocol = currentUrl.protocol;
+
+    let currentMethod = (init?.method ?? (isRequest ? input.method : 'GET')).toUpperCase();
+    const currentHeaders = new Headers(
+      init?.headers !== undefined
+        ? init.headers
+        : isRequest
+          ? input.headers
+          : undefined,
+    );
+    const signal = init?.signal ?? (isRequest ? input.signal : undefined);
+
+    let currentBody: RequestInit['body'] | undefined;
+    if (init && 'body' in init) {
+      currentBody = init.body;
+    } else if (
+      isRequest &&
+      input.body !== null &&
+      currentMethod !== 'GET' &&
+      currentMethod !== 'HEAD'
+    ) {
+      const buf = await input.clone().arrayBuffer();
+      if (buf.byteLength > 0) {
+        currentBody = buf;
+      }
+    }
+
+    const restInit: Record<string, unknown> = {};
+    if (init) {
+      for (const [k, v] of Object.entries(init as Record<string, unknown>)) {
+        if (
+          k !== 'method' &&
+          k !== 'headers' &&
+          k !== 'body' &&
+          k !== 'signal' &&
+          k !== 'redirect' &&
+          v !== undefined
+        ) {
+          restInit[k] = v;
+        }
+      }
+    }
+
+    for (let hop = 0; hop <= maxRedirects; hop += 1) {
+      const hasBody =
+        currentBody !== undefined &&
+        currentBody !== null &&
+        currentMethod !== 'GET' &&
+        currentMethod !== 'HEAD';
+      const hopInitRecord: Record<string, unknown> = {
+        ...restInit,
+        method: currentMethod,
+        headers: new Headers(currentHeaders),
+        redirect: 'manual',
+      };
+      if (!hasBody) {
+        delete hopInitRecord.duplex;
+      } else {
+        hopInitRecord.body = currentBody;
+      }
+      if (signal) {
+        hopInitRecord.signal = signal;
+      }
+
+      const response = await baseFetch(
+        currentUrl.toString(),
+        hopInitRecord as RequestInit,
+      );
+
+      if (REDIRECT_STATUS_CODES.has(response.status)) {
+        const location = response.headers.get('location');
+        if (location !== null) {
+          response.body?.cancel().catch(() => {});
+
+          if (!location.trim()) {
+            throw new CrossOriginRedirectBlockedError({
+              status: response.status,
+              fromOrigin: currentUrl.origin,
+              toOrigin: '<invalid-location>',
+              message: `CROSS_ORIGIN_REDIRECT_BLOCKED: Empty redirect Location header (HTTP ${response.status}) from ${currentUrl.origin}.`,
+            });
+          }
+
+          let targetUrl: URL;
+          try {
+            targetUrl = new URL(location, currentUrl);
+          } catch {
+            throw new CrossOriginRedirectBlockedError({
+              status: response.status,
+              fromOrigin: currentUrl.origin,
+              toOrigin: '<invalid-location>',
+              message: `CROSS_ORIGIN_REDIRECT_BLOCKED: Malformed redirect Location header (HTTP ${response.status}) from ${currentUrl.origin}.`,
+            });
+          }
+
+          const isSupportedScheme =
+            targetUrl.protocol === 'http:' || targetUrl.protocol === 'https:';
+          const isProtocolDowngrade =
+            (currentUrl.protocol === 'https:' || initialProtocol === 'https:') &&
+            targetUrl.protocol === 'http:';
+          const isOriginMatch =
+            targetUrl.origin === allowedOrigin &&
+            targetUrl.origin === currentUrl.origin;
+
+          if (!isSupportedScheme || isProtocolDowngrade || !isOriginMatch) {
+            const toOrigin = isSupportedScheme ? targetUrl.origin : targetUrl.protocol;
+            const reason = !isSupportedScheme
+              ? `CROSS_ORIGIN_REDIRECT_BLOCKED: Blocked redirect to unsupported scheme "${targetUrl.protocol}" (HTTP ${response.status}) from ${currentUrl.origin}.`
+              : isProtocolDowngrade
+                ? `CROSS_ORIGIN_REDIRECT_BLOCKED: Blocked HTTPS-to-HTTP protocol downgrade redirect (HTTP ${response.status}) from ${currentUrl.origin} to ${targetUrl.origin}.`
+                : `CROSS_ORIGIN_REDIRECT_BLOCKED: Blocked cross-origin redirect (HTTP ${response.status}) from ${currentUrl.origin} to ${targetUrl.origin}.`;
+            throw new CrossOriginRedirectBlockedError({
+              status: response.status,
+              fromOrigin: currentUrl.origin,
+              toOrigin,
+              message: reason,
+            });
+          }
+
+          if (hop >= maxRedirects) {
+            throw new Error(
+              `Too many same-origin redirects (>${maxRedirects}) from ${allowedOrigin}.`,
+            );
+          }
+
+          if (response.status === 303) {
+            if (currentMethod !== 'HEAD') {
+              currentMethod = 'GET';
+            }
+            currentBody = undefined;
+            currentHeaders.delete('content-length');
+            currentHeaders.delete('content-type');
+          } else if (
+            (response.status === 301 || response.status === 302) &&
+            (currentMethod === 'POST' || currentMethod === 'PUT')
+          ) {
+            currentMethod = 'GET';
+            currentBody = undefined;
+            currentHeaders.delete('content-length');
+            currentHeaders.delete('content-type');
+          }
+
+          currentUrl = targetUrl;
+          continue;
+        }
+      }
+
+      return response;
+    }
+
+    throw new Error(
+      `Too many same-origin redirects (>${maxRedirects}) from ${allowedOrigin}.`,
+    );
+  };
+
+  Object.defineProperty(wrapped, ORIGIN_SAFE_FETCH_MARKER, {
+    value: maxRedirects,
+    enumerable: false,
+    configurable: false,
+    writable: false,
+  });
+
+  return wrapped as typeof fetch;
+}
+
 export interface OpenAICompatibleProviderConfig {
   apiKey?: string | null;
   baseUrl?: string | null;
@@ -489,6 +803,10 @@ export class OpenAICompatibleProviderAdapter {
     this.config = config;
   }
 
+  private getOriginSafeFetch(): typeof fetch {
+    return createOriginSafeFetch(this.config.fetchFn ?? globalThis.fetch);
+  }
+
   private createClient(): OpenAI {
     const isAnonymous = this.config.anonymous === true;
     const cleanApiKey = isAnonymous ? '' : (this.config.apiKey?.trim() ?? '');
@@ -514,7 +832,7 @@ export class OpenAICompatibleProviderAdapter {
       apiKey,
       ...(baseURL ? { baseURL } : {}),
       ...(defaultHeaders ? { defaultHeaders } : {}),
-      ...(this.config.fetchFn ? { fetch: this.config.fetchFn } : {}),
+      fetch: this.getOriginSafeFetch(),
       maxRetries: this.config.maxRetries ?? 1,
       timeout: this.config.timeoutMs ?? 60_000,
     });
@@ -532,6 +850,10 @@ export class OpenAICompatibleProviderAdapter {
     httpStatus?: number;
     serviceReachable: boolean;
   } {
+    if (isCrossOriginRedirectError(err)) {
+      return { errorKind: 'network_unreachable', serviceReachable: false };
+    }
+
     const httpStatus = getErrorStatus(err);
     const rawMsg = err instanceof Error ? err.message : String(err);
     const errName = err instanceof Error ? err.name : '';
@@ -868,6 +1190,9 @@ export class OpenAICompatibleProviderAdapter {
           serviceReachable = true;
         }
       } catch (listErr) {
+        if (isCrossOriginRedirectError(listErr)) {
+          throw listErr;
+        }
         listStatus = getErrorStatus(listErr);
         listError = listErr;
         if (listStatus === 401 || listStatus === 403) {
@@ -896,7 +1221,7 @@ export class OpenAICompatibleProviderAdapter {
           apiKey: effectiveProbeApiKey,
           configuredModels: [],
           timeoutMs: this.config.timeoutMs,
-          fetchFn: this.config.fetchFn,
+          fetchFn: this.getOriginSafeFetch(),
         });
         if (healthProbe.errorKind === 'auth_failed') {
           const safeMsg = scrubSecretFromMessage(
@@ -1088,7 +1413,25 @@ export class OpenAICompatibleProviderAdapter {
       };
     } catch (err) {
       const latencyMs = Math.max(1, Date.now() - started);
-      const rawMessage = err instanceof Error ? err.message : String(err);
+      const crossOriginInfo = findCrossOriginRedirectError(err);
+      const isCrossOrigin = crossOriginInfo.matched;
+      const causeMsg =
+        err instanceof Error &&
+        err.cause instanceof Error &&
+        typeof err.cause.message === 'string' &&
+        err.cause.message.trim()
+          ? err.cause.message.trim()
+          : null;
+      const baseErrMsg = err instanceof Error ? err.message : String(err);
+      const rawMessage =
+        isCrossOrigin && crossOriginInfo.message
+          ? crossOriginInfo.message
+          : err instanceof Error &&
+              err.name === 'APIConnectionError' &&
+              causeMsg &&
+              !baseErrMsg.includes(causeMsg)
+            ? `${baseErrMsg} (${causeMsg})`
+            : baseErrMsg;
       const safeMessage = scrubSecretFromMessage(rawMessage, effectiveProbeApiKey);
       const classified = this.classifyTestError(err, {
         duringInference: serviceReachable,
@@ -1099,11 +1442,17 @@ export class OpenAICompatibleProviderAdapter {
       return {
         ok: false,
         latencyMs,
-        message: `OpenAI-compatible connection failed: ${safeMessage}`,
+        message: isCrossOrigin
+          ? safeMessage
+          : `OpenAI-compatible connection failed: ${safeMessage}`,
         error: safeMessage,
         errorKind: classified.errorKind,
-        ...(classified.httpStatus !== undefined ? { httpStatus: classified.httpStatus } : {}),
-        serviceReachable: serviceReachable || classified.serviceReachable,
+        ...(!isCrossOrigin && classified.httpStatus !== undefined
+          ? { httpStatus: classified.httpStatus }
+          : {}),
+        serviceReachable: isCrossOrigin
+          ? false
+          : serviceReachable || classified.serviceReachable,
         modelInCatalog,
         inferenceVerified: false,
         embeddingVerified: false,

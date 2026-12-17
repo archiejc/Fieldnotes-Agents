@@ -33,6 +33,11 @@ import {
   resolveEffectiveAuthMode,
   stripAuthHeaders,
 } from '../providers/modelRouter';
+import {
+  CrossOriginRedirectBlockedError,
+  createOriginSafeFetch,
+  isCrossOriginRedirectError,
+} from '../providers/openaiCompatibleProvider';
 import { createModelsRouter } from '../routes/models';
 import { createParsersRouter } from '../routes/parsers';
 import { createProjectsRouter, HttpRequestError } from '../routes/projects';
@@ -3992,6 +3997,495 @@ process.exit(1);
     } finally {
       await dbCtx.close();
       await fs.rm(agyStubDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  });
+
+  it('R3-01 unit: createOriginSafeFetch blocks protocol downgrade, invalid/non-http locations, wraps idempotently, converts 303 POST->GET, and unwraps nested causes', async () => {
+    const downgradeCalls: string[] = [];
+    const downgradeMock: typeof fetch = async (input) => {
+      downgradeCalls.push(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+      return new Response(null, {
+        status: 307,
+        headers: { location: 'http://example.test/v1/models' },
+      });
+    };
+    const safeDowngradeFetch = createOriginSafeFetch(downgradeMock);
+    assert.equal(createOriginSafeFetch(safeDowngradeFetch), safeDowngradeFetch);
+
+    await assert.rejects(
+      () => safeDowngradeFetch('https://example.test/v1/models', { method: 'GET' }),
+      (err: unknown) => {
+        assert.ok(err instanceof CrossOriginRedirectBlockedError);
+        assert.equal(isCrossOriginRedirectError(err), true);
+        assert.match((err as Error).message, /CROSS_ORIGIN_REDIRECT_BLOCKED/);
+        return true;
+      },
+    );
+    assert.equal(downgradeCalls.length, 1);
+
+    for (const badLoc of ['   ', 'http://[::1', 'file:///etc/passwd']) {
+      let calls = 0;
+      const badLocFetch: typeof fetch = async () => {
+        calls += 1;
+        return new Response(null, { status: 307, headers: { location: badLoc } });
+      };
+      const safeBadFetch = createOriginSafeFetch(badLocFetch);
+      await assert.rejects(
+        () => safeBadFetch('https://example.test/v1/models'),
+        (err: unknown) => err instanceof CrossOriginRedirectBlockedError && isCrossOriginRedirectError(err),
+      );
+      assert.equal(calls, 1);
+    }
+
+    const seen303: Array<{ url: string; method: string; contentType: string | null; contentLength: string | null; hasBody: boolean }> = [];
+    const mock303Fetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const h = new Headers(init?.headers);
+      seen303.push({
+        url,
+        method: init?.method ?? 'GET',
+        contentType: h.get('content-type'),
+        contentLength: h.get('content-length'),
+        hasBody: init?.body !== undefined && init?.body !== null,
+      });
+      if (url.endsWith('/start')) {
+        return new Response(null, { status: 303, headers: { location: '/done' } });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+    const safe303Fetch = createOriginSafeFetch(mock303Fetch);
+    const res303 = await safe303Fetch('https://example.test/start', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': '12',
+        'X-Custom-Token': 'r301-xcustom-303',
+      },
+      body: JSON.stringify({ ok: 1 }),
+    });
+    assert.equal(res303.status, 200);
+    assert.equal(seen303.length, 2);
+    assert.equal(seen303[1]?.method, 'GET');
+    assert.equal(seen303[1]?.contentType, null);
+    assert.equal(seen303[1]?.contentLength, null);
+    assert.equal(seen303[1]?.hasBody, false);
+
+    const deepWrapped = new Error('Connection error.', {
+      cause: {
+        cause: new CrossOriginRedirectBlockedError({
+          status: 307,
+          fromOrigin: 'http://127.0.0.1:4000',
+          toOrigin: 'http://127.0.0.1:5000',
+        }),
+      },
+    });
+    assert.equal(isCrossOriginRedirectError(deepWrapped), true);
+    assert.equal(isCrossOriginRedirectError(new Error('plain error')), false);
+  });
+
+  it('R3-01 integration: blocks cross-origin 30x redirects (301/302/303/307/308, multi-hop, chat/models, and pi_cli localDeploy) with 0 requests leaked to target B while allowing same-origin redirects <=3', async () => {
+    type ServerAMode =
+      | 'ok'
+      | 'redirect-models'
+      | 'redirect-chat'
+      | 'multihop-a-then-b'
+      | 'same-origin-1hop'
+      | 'same-origin-too-many';
+
+    let mode: ServerAMode = 'ok';
+    let redirectStatus = 307;
+
+    const requestsA: Array<{
+      method: string;
+      path: string;
+      headers: Record<string, string | string[] | undefined>;
+      body: string;
+    }> = [];
+    const requestsB: Array<{
+      method: string;
+      path: string;
+      headers: Record<string, string | string[] | undefined>;
+      body: string;
+    }> = [];
+
+    const serverB = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', (c) => {
+        raw += c;
+      });
+      req.on('end', () => {
+        requestsB.push({
+          method: req.method ?? 'GET',
+          path: (req.url ?? '/').split('?')[0] ?? '/',
+          headers: req.headers,
+          body: raw,
+        });
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ object: 'list', data: [{ id: 'model-b' }] }));
+      });
+    });
+    await new Promise<void>((resolve) => serverB.listen(0, '127.0.0.1', resolve));
+    const originB = `http://127.0.0.1:${(serverB.address() as AddressInfo).port}`;
+
+    const serverA = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', (c) => {
+        raw += c;
+      });
+      req.on('end', () => {
+        const urlPath = (req.url ?? '/').split('?')[0] ?? '/';
+        requestsA.push({
+          method: req.method ?? 'GET',
+          path: urlPath,
+          headers: req.headers,
+          body: raw,
+        });
+
+        const sendModels200 = () => {
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ object: 'list', data: [{ id: 'model-r301', object: 'model' }] }));
+        };
+        const sendChat200 = () => {
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(
+            JSON.stringify({
+              id: 'chatcmpl-r301',
+              object: 'chat.completion',
+              model: 'model-r301',
+              choices: [{ index: 0, message: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }],
+            }),
+          );
+        };
+
+        if (mode === 'redirect-models') {
+          if (urlPath === '/v1/models' || urlPath === '/health') {
+            res.writeHead(redirectStatus, { Location: `${originB}${urlPath}` });
+            res.end();
+            return;
+          }
+        } else if (mode === 'redirect-chat') {
+          if (urlPath === '/v1/models') {
+            sendModels200();
+            return;
+          }
+          if (urlPath === '/v1/chat/completions') {
+            res.writeHead(307, { Location: `${originB}/v1/chat/completions` });
+            res.end();
+            return;
+          }
+        } else if (mode === 'multihop-a-then-b') {
+          if (urlPath === '/v1/models') {
+            res.writeHead(307, { Location: '/hop' });
+            res.end();
+            return;
+          }
+          if (urlPath === '/hop') {
+            res.writeHead(307, { Location: `${originB}/steal` });
+            res.end();
+            return;
+          }
+        } else if (mode === 'same-origin-1hop') {
+          if (urlPath === '/v1/models') {
+            res.writeHead(307, { Location: '/alt/models' });
+            res.end();
+            return;
+          }
+          if (urlPath === '/alt/models') {
+            sendModels200();
+            return;
+          }
+          if (urlPath === '/v1/chat/completions') {
+            res.writeHead(307, { Location: '/alt/chat/completions' });
+            res.end();
+            return;
+          }
+          if (urlPath === '/alt/chat/completions' && req.method === 'POST') {
+            sendChat200();
+            return;
+          }
+        } else if (mode === 'same-origin-too-many') {
+          if (urlPath === '/loop/v1/models') {
+            res.writeHead(307, { Location: '/loop/hop1' });
+            res.end();
+            return;
+          }
+          if (urlPath === '/loop/hop1') {
+            res.writeHead(307, { Location: '/loop/hop2' });
+            res.end();
+            return;
+          }
+          if (urlPath === '/loop/hop2') {
+            res.writeHead(307, { Location: '/loop/hop3' });
+            res.end();
+            return;
+          }
+          if (urlPath === '/loop/hop3') {
+            res.writeHead(307, { Location: '/loop/hop4' });
+            res.end();
+            return;
+          }
+          if (urlPath === '/loop/hop4') {
+            sendModels200();
+            return;
+          }
+        } else {
+          if (urlPath === '/v1/models') {
+            sendModels200();
+            return;
+          }
+          if (urlPath === '/v1/chat/completions') {
+            sendChat200();
+            return;
+          }
+        }
+
+        res.statusCode = 404;
+        res.end();
+      });
+    });
+    await new Promise<void>((resolve) => serverA.listen(0, '127.0.0.1', resolve));
+    const originA = `http://127.0.0.1:${(serverA.address() as AddressInfo).port}`;
+    const baseUrlA = `${originA}/v1`;
+
+    const dbCtx = await createDatabase({ inMemory: true });
+    const router = createModelRouter({
+      db: dbCtx.db,
+      masterKey: 'wave2-test-master-key-32-bytes-ok',
+      env: { HOME: unauthHome, PATH: '' },
+      enableEnvFallback: false,
+      enableCliAutoDetect: false,
+    });
+    const app = express();
+    app.use(express.json());
+    app.use('/api', createModelsRouter({ modelRouter: router }));
+    const apiSrv = http.createServer(app);
+    await new Promise<void>((resolve) => apiSrv.listen(0, '127.0.0.1', resolve));
+    const apiOrigin = `http://127.0.0.1:${(apiSrv.address() as AddressInfo).port}`;
+
+    try {
+      // Save profile on origin A with custom/auth headers
+      const upsertRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r301-a',
+          kind: 'openai_compatible',
+          label: 'Origin A R301',
+          baseUrl: baseUrlA,
+          apiKey: 'tok-r301-origin-a-9f8e7d6c',
+          defaultModel: 'model-r301',
+          extraConfig: {
+            headers: {
+              'X-Api-Key': 'r301-xapi-secret',
+              'X-Authorization': 'r301-xauth-secret',
+              'X-AccessKey': 'r301-xaccess-secret',
+              'X-Custom-Token': 'r301-xcustom-secret',
+            },
+          },
+          bindSlots: { fast_extract: 'model-r301' },
+        }),
+      });
+      assert.equal(upsertRes.status, 200);
+
+      // 7. Normal no-redirect 200 /v1/models + /v1/chat/completions succeeds
+      const okTestRes = await fetch(`${apiOrigin}/api/models/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          providerId: 'prov-r301-a',
+          kind: 'openai_compatible',
+          authMode: 'saved',
+          modelId: 'model-r301',
+        }),
+      });
+      assert.equal(okTestRes.status, 200);
+      const okTestBody = (await okTestRes.json()) as TestProviderResponse;
+      assert.equal(okTestBody.ok, true);
+      assert.equal(okTestBody.inferenceVerified, true);
+      assert.equal(requestsB.length, 0);
+
+      // 1. A returns 307 -> B on /v1/models with authMode='saved'
+      const reqStart1 = requestsA.length;
+      mode = 'redirect-models';
+      redirectStatus = 307;
+      const redirModelsRes = await fetch(`${apiOrigin}/api/models/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          providerId: 'prov-r301-a',
+          kind: 'openai_compatible',
+          authMode: 'saved',
+          modelId: 'model-r301',
+        }),
+      });
+      assert.equal(redirModelsRes.status, 200);
+      const redirModelsBody = (await redirModelsRes.json()) as TestProviderResponse;
+      assert.equal(redirModelsBody.ok, false);
+      assert.equal(redirModelsBody.serviceReachable, false);
+      assert.equal(redirModelsBody.inferenceVerified, false);
+      assert.match(redirModelsBody.error ?? '', /CROSS_ORIGIN_REDIRECT_BLOCKED/);
+      assert.match(redirModelsBody.message, /CROSS_ORIGIN_REDIRECT_BLOCKED/);
+      assert.equal(requestsB.length, 0, 'B must receive ZERO requests on 307 /v1/models redirect');
+      const aReqs1 = requestsA.slice(reqStart1);
+      assert.ok(aReqs1.some((r) =>
+        r.path === '/v1/models' &&
+        r.headers['x-api-key'] === 'r301-xapi-secret' &&
+        r.headers['x-authorization'] === 'r301-xauth-secret' &&
+        r.headers['x-accesskey'] === 'r301-xaccess-secret' &&
+        r.headers['x-custom-token'] === 'r301-xcustom-secret'
+      ));
+
+      // 2. A returns 200 on /v1/models and 307 -> B on /v1/chat/completions
+      mode = 'redirect-chat';
+      const redirChatRes = await fetch(`${apiOrigin}/api/models/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          providerId: 'prov-r301-a',
+          kind: 'openai_compatible',
+          authMode: 'saved',
+          modelId: 'model-r301',
+        }),
+      });
+      assert.equal(redirChatRes.status, 200);
+      const redirChatBody = (await redirChatRes.json()) as TestProviderResponse;
+      assert.equal(redirChatBody.ok, false);
+      assert.equal(redirChatBody.serviceReachable, false);
+      assert.equal(redirChatBody.inferenceVerified, false);
+      assert.match(redirChatBody.error ?? '', /CROSS_ORIGIN_REDIRECT_BLOCKED/);
+      assert.match(redirChatBody.message, /CROSS_ORIGIN_REDIRECT_BLOCKED/);
+      assert.equal(requestsB.length, 0, 'B must receive ZERO requests on 307 /v1/chat/completions redirect');
+
+      // 3. Cross-origin 301, 302, 303, 308 redirects A -> B
+      mode = 'redirect-models';
+      for (const code of [301, 302, 303, 308]) {
+        redirectStatus = code;
+        const codeRes = await fetch(`${apiOrigin}/api/models/test`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            providerId: 'prov-r301-a',
+            kind: 'openai_compatible',
+            authMode: 'saved',
+            modelId: 'model-r301',
+          }),
+        });
+        assert.equal(codeRes.status, 200);
+        const codeBody = (await codeRes.json()) as TestProviderResponse;
+        assert.equal(codeBody.ok, false, `Expected HTTP ${code} redirect to fail`);
+        assert.match(codeBody.error ?? '', /CROSS_ORIGIN_REDIRECT_BLOCKED/);
+        assert.match(codeBody.message, /CROSS_ORIGIN_REDIRECT_BLOCKED/);
+        assert.equal(requestsB.length, 0, `B must receive ZERO requests on ${code} redirect`);
+      }
+
+      // 4. Multi-hop bypass A/v1/models -> 307 A/hop -> 307 B/steal
+      const reqStart4 = requestsA.length;
+      mode = 'multihop-a-then-b';
+      const multiRes = await fetch(`${apiOrigin}/api/models/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          providerId: 'prov-r301-a',
+          kind: 'openai_compatible',
+          authMode: 'saved',
+          modelId: 'model-r301',
+        }),
+      });
+      assert.equal(multiRes.status, 200);
+      const multiBody = (await multiRes.json()) as TestProviderResponse;
+      assert.equal(multiBody.ok, false);
+      assert.equal(multiBody.serviceReachable, false);
+      assert.match(multiBody.error ?? '', /CROSS_ORIGIN_REDIRECT_BLOCKED/);
+      assert.match(multiBody.message, /CROSS_ORIGIN_REDIRECT_BLOCKED/);
+      const aReqs4 = requestsA.slice(reqStart4);
+      assert.ok(aReqs4.some((r) => r.path === '/v1/models'));
+      assert.ok(aReqs4.some((r) => r.path === '/hop'));
+      assert.equal(requestsB.length, 0, 'B must receive ZERO requests on A->A/hop->B redirect');
+
+      // 5a. Same-origin 1-hop 307 succeeds and preserves POST method, body & headers
+      const reqStart5a = requestsA.length;
+      mode = 'same-origin-1hop';
+      const sameHopRes = await fetch(`${apiOrigin}/api/models/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          providerId: 'prov-r301-a',
+          kind: 'openai_compatible',
+          authMode: 'saved',
+          modelId: 'model-r301',
+        }),
+      });
+      assert.equal(sameHopRes.status, 200);
+      const sameHopBody = (await sameHopRes.json()) as TestProviderResponse;
+      assert.equal(sameHopBody.ok, true);
+      assert.equal(sameHopBody.inferenceVerified, true);
+      assert.equal(requestsB.length, 0);
+      const aReqs5a = requestsA.slice(reqStart5a);
+      assert.ok(aReqs5a.some((r) => r.path === '/alt/models'));
+      assert.ok(
+        aReqs5a.some(
+          (r) =>
+            r.path === '/alt/chat/completions' &&
+            r.method === 'POST' &&
+            r.body.includes('Reply with OK') &&
+            r.headers['x-api-key'] === 'r301-xapi-secret',
+        ),
+      );
+
+      // 5b. >3 same-origin hops fails cleanly without reaching hop4
+      const reqStart5b = requestsA.length;
+      mode = 'same-origin-too-many';
+      const tooManyRes = await fetch(`${apiOrigin}/api/models/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'openai_compatible',
+          baseUrl: `${originA}/loop/v1`,
+          authMode: 'replace',
+          apiKey: 'tok-r301-loop-key',
+          modelId: 'model-r301',
+        }),
+      });
+      assert.equal(tooManyRes.status, 200);
+      const tooManyBody = (await tooManyRes.json()) as TestProviderResponse;
+      assert.equal(tooManyBody.ok, false);
+      assert.equal(tooManyBody.inferenceVerified, false);
+      const aReqs5b = requestsA.slice(reqStart5b);
+      assert.ok(!aReqs5b.some((r) => r.path === '/loop/hop4'));
+      assert.equal(requestsB.length, 0);
+
+      // 8. Local deploy / pi_cli probe encountering cross-origin 307 A -> B
+      mode = 'ok';
+      await router.upsertProviderProfile({
+        id: 'prov-pi-r301',
+        kind: 'pi_cli',
+        label: 'Local R301',
+        baseUrl: baseUrlA,
+        apiKey: 'tok-r301-pi-key-1234',
+        defaultModel: 'model-r301',
+        enabled: true,
+      });
+      mode = 'redirect-models';
+      redirectStatus = 307;
+      const statusRes = await fetch(`${apiOrigin}/api/models/status?refresh=1`);
+      assert.equal(statusRes.status, 200);
+      const statusBody = (await statusRes.json()) as ModelOnboardingStatus;
+      assert.equal(statusBody.localDeploy?.healthy, false);
+      assert.equal(statusBody.localDeploy?.reachable, false);
+      assert.match(statusBody.localDeploy?.error ?? '', /CROSS_ORIGIN_REDIRECT_BLOCKED/);
+      assert.match(statusBody.localDeploy?.statusText ?? '', /CROSS_ORIGIN_REDIRECT_BLOCKED/);
+      assert.equal(requestsB.length, 0, 'B must receive ZERO requests during pi_cli localDeploy probe');
+    } finally {
+      apiSrv.closeAllConnections?.();
+      await new Promise<void>((resolve) => apiSrv.close(() => resolve()));
+      serverA.closeAllConnections?.();
+      await new Promise<void>((resolve) => serverA.close(() => resolve()));
+      serverB.closeAllConnections?.();
+      await new Promise<void>((resolve) => serverB.close(() => resolve()));
+      await dbCtx.close();
     }
   });
 });
