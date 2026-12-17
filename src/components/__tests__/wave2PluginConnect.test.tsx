@@ -34,6 +34,7 @@ import {
   localizeHostForUi,
   resolveActiveBoundProviderId,
   resolveCopyInstallPrompt,
+  resolveDirectApiBindSlots,
   resolveDirectApiMultimodalCapable,
   shouldApplyAsyncTestResponse,
 } from '../PluginConnectModal';
@@ -1125,6 +1126,481 @@ describe('Wave 2 PluginConnectModal — MCP-Only Hosts, Read-Only Browse, Busy M
       }
     });
   });
+
+  it('9. R2-09 pure + interactive DOM: preserves unrelated slots owned by other profiles unless takeover checkbox is explicitly checked', async () => {
+    const sharedSlotsStatus: ModelOnboardingStatus = {
+      configured: true,
+      allSlotsConfigured: false,
+      activeConversationEngine: {
+        configured: true,
+        sourceSlot: 'deep_reasoning',
+        providerId: 'later',
+        providerKind: 'openai_compatible',
+        serviceLabel: 'Later OpenAI',
+        modelId: 'beta',
+        lastVerifiedAt: '2026-12-17T00:00:00.000Z',
+        lastTestOk: true,
+      },
+      slots: {
+        multimodal_ingest: {
+          slot: 'multimodal_ingest',
+          providerId: null,
+          providerKind: null,
+          providerLabel: null,
+          modelId: null,
+          configured: false,
+        },
+        fast_extract: {
+          slot: 'fast_extract',
+          providerId: 'first',
+          providerKind: 'openai_compatible',
+          providerLabel: 'First OpenAI',
+          modelId: 'alpha',
+          configured: true,
+        },
+        deep_reasoning: {
+          slot: 'deep_reasoning',
+          providerId: 'later',
+          providerKind: 'openai_compatible',
+          providerLabel: 'Later OpenAI',
+          modelId: 'beta',
+          configured: true,
+        },
+        embedding: {
+          slot: 'embedding',
+          providerId: 'local:deterministic',
+          providerKind: 'local_deterministic',
+          providerLabel: 'Local Semantic Search',
+          modelId: 'deterministic-hash-768',
+          configured: true,
+          bindingMode: 'auto',
+          isVirtualFallback: true,
+        },
+      },
+      providers: [
+        {
+          id: 'first',
+          kind: 'openai_compatible',
+          label: 'First OpenAI',
+          baseUrl: 'https://api.r209-shared.test/v1',
+          defaultModel: 'alpha',
+          verifiedModel: 'alpha',
+          hasApiKey: true,
+          maskedApiKey: 'tok-...1111',
+          credentialOrigin: 'https://api.r209-shared.test',
+          verifiedOrigin: 'https://api.r209-shared.test',
+          extraConfig: {},
+          enabled: true,
+          eligibleSlots: ['fast_extract', 'deep_reasoning'],
+          lastTestedAt: '2026-12-17T00:00:00.000Z',
+          lastTestOk: true,
+        },
+        {
+          id: 'later',
+          kind: 'openai_compatible',
+          label: 'Later OpenAI',
+          baseUrl: 'https://api.r209-shared.test/v1',
+          defaultModel: 'beta',
+          verifiedModel: 'beta',
+          hasApiKey: true,
+          maskedApiKey: 'tok-...2222',
+          credentialOrigin: 'https://api.r209-shared.test',
+          verifiedOrigin: 'https://api.r209-shared.test',
+          extraConfig: {},
+          enabled: true,
+          eligibleSlots: ['fast_extract', 'deep_reasoning'],
+          lastTestedAt: '2026-12-17T00:00:00.000Z',
+          lastTestOk: true,
+        },
+      ],
+      codexCli: {
+        installed: false,
+        loggedIn: false,
+        authMode: 'none',
+        statusText: '',
+        eligibleSlots: ['fast_extract', 'deep_reasoning'],
+        loginHint: '',
+      },
+      envDetected: { geminiApiKey: false, openaiApiKey: false, vertexAdc: false },
+      complianceNotice: {
+        headline: '',
+        summary: '',
+        prohibitedChannelWarning: '',
+        recommendedChannels: [],
+      },
+    };
+
+    // Pure helper checks
+    const defaultRes = resolveDirectApiBindSlots({
+      apiProvider: 'openai_compatible',
+      modelId: 'beta',
+      multimodalCapable: false,
+      selectedProfileId: 'later',
+      modelStatus: sharedSlotsStatus,
+      takeoverOtherSlots: false,
+    });
+    assert.deepEqual(defaultRes.bindSlots, { deep_reasoning: 'beta' });
+    assert.deepEqual(defaultRes.ownedSlots, ['deep_reasoning']);
+    assert.equal(defaultRes.otherOwnedSlots.length, 1);
+    assert.equal(defaultRes.otherOwnedSlots[0]!.slot, 'fast_extract');
+    assert.equal(defaultRes.otherOwnedSlots[0]!.providerId, 'first');
+
+    const takeoverRes = resolveDirectApiBindSlots({
+      apiProvider: 'openai_compatible',
+      modelId: 'beta',
+      multimodalCapable: false,
+      selectedProfileId: 'later',
+      modelStatus: sharedSlotsStatus,
+      takeoverOtherSlots: true,
+    });
+    assert.deepEqual(takeoverRes.bindSlots, {
+      deep_reasoning: 'beta',
+      fast_extract: 'beta',
+    });
+
+    const newProfileRes = resolveDirectApiBindSlots({
+      apiProvider: 'openai_compatible',
+      modelId: 'gamma',
+      multimodalCapable: false,
+      selectedProfileId: '__new__',
+      modelStatus: sharedSlotsStatus,
+      takeoverOtherSlots: false,
+    });
+    assert.deepEqual(newProfileRes.bindSlots, {});
+    assert.equal(newProfileRes.otherOwnedSlots.length, 2);
+
+    // Interactive DOM verification
+    await withModalDomEnvironment(async ({ container, selectOption, clickEl }) => {
+      const upsertCalls: UpsertProviderRequest[] = [];
+      const testCalls: TestProviderRequest[] = [];
+      const emptyHosts: HostsStatusResponse = {
+        serverOrigin: 'http://127.0.0.1:3000',
+        mcpEndpointUrl: 'http://127.0.0.1:3000/api/mcp',
+        ppStructureUrl: 'http://127.0.0.1:8080',
+        runtimeEnvironment: 'local',
+        builtInGeminiReady: false,
+        hosts: [],
+      };
+      let currentStatus = sharedSlotsStatus;
+
+      const { createRoot } = await import('react-dom/client');
+      const mountDiv = container.ownerDocument.createElement('div');
+      container.appendChild(mountDiv);
+      const root = createRoot(mountDiv as unknown as Element);
+
+      const renderModal = () =>
+        React.createElement(
+          LocaleProvider,
+          { locale: 'en', setLocale: noop },
+          React.createElement(PluginConnectModal, {
+            open: true,
+            onClose: noop,
+            initialMode: 'api',
+            initialHostsData: emptyHosts,
+            modelStatus: currentStatus,
+            onModelStatusUpdated: (next) => {
+              currentStatus = next;
+              root.render(renderModal());
+            },
+            onTestProvider: async (req) => {
+              testCalls.push(req);
+              return {
+                ok: true,
+                latencyMs: 12,
+                capability: 'chat',
+                message: `Connected ${req.modelId ?? ''}`,
+              };
+            },
+            onUpsertProvider: async (req) => {
+              upsertCalls.push(req);
+              return currentStatus;
+            },
+          }),
+        );
+
+      try {
+        await act(async () => {
+          root.render(renderModal());
+        });
+
+        const selector = mountDiv.querySelector(
+          '[data-testid="direct-api-profile-selector"]',
+        ) as TestModalInputElement;
+        const takeoverCheckbox = mountDiv.querySelector(
+          '[data-testid="direct-api-takeover-other-slots"]',
+        ) as TestModalInputElement;
+        const previewEl = mountDiv.querySelector(
+          '[data-testid="direct-api-slot-preview"]',
+        )!;
+        const testBtn = mountDiv.querySelector(
+          '[data-testid="test-direct-model-btn"]',
+        )!;
+        const saveBtn = mountDiv.querySelector(
+          '[data-testid="save-direct-model-btn"]',
+        )!;
+
+        assert.equal(selector.value, 'later', 'later owning deep_reasoning should be pre-selected');
+        assert.ok(takeoverCheckbox, 'Takeover opt-in checkbox must render when another profile owns a slot');
+        assert.equal(takeoverCheckbox.checked, false, 'Takeover checkbox must default to unchecked');
+        assert.match(previewEl.textContent, /Keep First OpenAI · alpha/);
+        assert.match(previewEl.textContent, /beta/);
+
+        // Test & Save without takeover -> MUST submit ONLY bindSlots: { deep_reasoning: 'beta' }
+        await clickEl(testBtn);
+        assert.equal(testCalls.length, 1);
+        assert.equal(saveBtn.disabled, false);
+        await clickEl(saveBtn);
+        assert.equal(upsertCalls.length, 1);
+        assert.equal(upsertCalls[0]!.id, 'later');
+        assert.deepEqual(upsertCalls[0]!.bindSlots, { deep_reasoning: 'beta' });
+
+        // Explicitly check takeover checkbox -> preview updates and Save includes fast_extract
+        await clickEl(takeoverCheckbox);
+        assert.equal(takeoverCheckbox.checked, true);
+        assert.equal(previewEl.textContent.includes('Keep First OpenAI · alpha'), false);
+
+        await clickEl(saveBtn);
+        assert.equal(upsertCalls.length, 2);
+        assert.equal(upsertCalls[1]!.id, 'later');
+        assert.deepEqual(upsertCalls[1]!.bindSlots, {
+          deep_reasoning: 'beta',
+          fast_extract: 'beta',
+        });
+
+        // Switching profile resets takeover checkbox back to unchecked
+        await clickEl(takeoverCheckbox);
+        assert.equal(takeoverCheckbox.checked, true);
+        await selectOption(selector, 'first');
+        const checkboxAfterSwitch = mountDiv.querySelector(
+          '[data-testid="direct-api-takeover-other-slots"]',
+        ) as TestModalInputElement;
+        assert.ok(checkboxAfterSwitch);
+        assert.equal(checkboxAfterSwitch.checked, false);
+      } finally {
+        await act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
+  it('10. R2-07 interactive DOM: discards stale refreshModelStatusSilent response after newer status prop, mutation, or modal reopen', async () => {
+    await withModalDomEnvironment(async ({ container, clickEl }) => {
+      const slowStatusFetch1 = makeDeferred<ModelOnboardingStatus>();
+      const slowStatusFetch2 = makeDeferred<ModelOnboardingStatus>();
+      let modelStatusFetchCount = 0;
+
+      const origFetch = globalThis.fetch;
+      const deepseekHost = buildMockHost('deepseek_harness', {
+        pluginConfigured: true,
+        handshakeVerified: true,
+        mcpHandshakeVerified: true,
+        cliInstalled: true,
+        loggedIn: true,
+        apiVerified: true,
+        ready: true,
+        boundInRouter: true,
+        activeProviderId: 'prov-host-deepseek',
+      });
+      const initialHosts: HostsStatusResponse = {
+        serverOrigin: 'http://127.0.0.1:3000',
+        mcpEndpointUrl: 'http://127.0.0.1:3000/api/mcp',
+        ppStructureUrl: 'http://127.0.0.1:8080',
+        runtimeEnvironment: 'local',
+        builtInGeminiReady: true,
+        hosts: [deepseekHost],
+      };
+
+      const staleOnlineStatus: ModelOnboardingStatus = {
+        configured: true,
+        allSlotsConfigured: false,
+        slots: {
+          multimodal_ingest: {
+            slot: 'multimodal_ingest',
+            providerId: null,
+            providerKind: null,
+            providerLabel: null,
+            modelId: null,
+            configured: false,
+          },
+          fast_extract: {
+            slot: 'fast_extract',
+            providerId: 'prov-host-deepseek',
+            providerKind: 'openai_compatible',
+            providerLabel: 'DeepSeek',
+            modelId: 'deepseek-chat',
+            configured: true,
+          },
+          deep_reasoning: {
+            slot: 'deep_reasoning',
+            providerId: 'prov-host-deepseek',
+            providerKind: 'openai_compatible',
+            providerLabel: 'DeepSeek',
+            modelId: 'deepseek-chat',
+            configured: true,
+          },
+          embedding: {
+            slot: 'embedding',
+            providerId: null,
+            providerKind: null,
+            providerLabel: null,
+            modelId: null,
+            configured: false,
+          },
+        },
+        providers: [],
+        codexCli: {
+          installed: false,
+          loggedIn: false,
+          authMode: 'none',
+          statusText: '',
+          eligibleSlots: ['fast_extract', 'deep_reasoning'],
+          loginHint: '',
+        },
+        envDetected: { geminiApiKey: true, openaiApiKey: false, vertexAdc: false },
+        complianceNotice: {
+          headline: '',
+          summary: '',
+          prohibitedChannelWarning: '',
+          recommendedChannels: [],
+        },
+      };
+
+      const newerOfflineStatus: ModelOnboardingStatus = {
+        ...staleOnlineStatus,
+        configured: false,
+        slots: {
+          ...staleOnlineStatus.slots,
+          fast_extract: {
+            slot: 'fast_extract',
+            providerId: null,
+            providerKind: null,
+            providerLabel: null,
+            modelId: null,
+            configured: false,
+          },
+          deep_reasoning: {
+            slot: 'deep_reasoning',
+            providerId: null,
+            providerKind: null,
+            providerLabel: null,
+            modelId: null,
+            configured: false,
+          },
+        },
+      };
+
+      const updatedStatuses: ModelOnboardingStatus[] = [];
+      let currentStatus: ModelOnboardingStatus = staleOnlineStatus;
+      let isOpen = true;
+
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.endsWith('/api/models/status')) {
+          modelStatusFetchCount += 1;
+          const payload =
+            modelStatusFetchCount === 1
+              ? await slowStatusFetch1.promise
+              : await slowStatusFetch2.promise;
+          return new Response(JSON.stringify(payload), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.endsWith('/api/mcp/hosts/deepseek_harness/status')) {
+          return new Response(JSON.stringify({ host: deepseekHost }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify(initialHosts), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch;
+
+      const { createRoot } = await import('react-dom/client');
+      const mountDiv = container.ownerDocument.createElement('div');
+      container.appendChild(mountDiv);
+      const root = createRoot(mountDiv as unknown as Element);
+
+      const renderModal = () =>
+        React.createElement(
+          LocaleProvider,
+          { locale: 'en', setLocale: noop },
+          React.createElement(PluginConnectModal, {
+            open: isOpen,
+            onClose: noop,
+            initialMode: 'agent',
+            initialActiveHostId: 'deepseek_harness',
+            initialHostsData: initialHosts,
+            initialGuide: buildMockGuide(),
+            modelStatus: currentStatus,
+            onModelStatusUpdated: (next) => {
+              updatedStatuses.push(next);
+              currentStatus = next;
+              root.render(renderModal());
+            },
+          }),
+        );
+
+      try {
+        await act(async () => {
+          root.render(renderModal());
+        });
+
+        const refreshBtn = mountDiv.querySelector(
+          '[data-testid="refresh-host-status-btn"]',
+        )!;
+        assert.ok(refreshBtn);
+
+        // Trigger background refreshModelStatusSilent #1 via Refresh Status click
+        await clickEl(refreshBtn);
+        assert.equal(modelStatusFetchCount, 1);
+
+        // Newer offline status arrives via prop while silent refresh #1 is in flight
+        await act(async () => {
+          currentStatus = newerOfflineStatus;
+          root.render(renderModal());
+        });
+
+        // Late-resolving staleOnlineStatus from refresh #1 MUST be discarded
+        await act(async () => {
+          slowStatusFetch1.resolve(staleOnlineStatus);
+        });
+        assert.equal(
+          updatedStatuses.length,
+          0,
+          'Stale refreshModelStatusSilent must NOT overwrite newer modelStatus prop',
+        );
+
+        // Trigger refresh #2, then close & reopen modal before it resolves -> epoch/seq must discard it
+        await clickEl(refreshBtn);
+        assert.equal(modelStatusFetchCount, 2);
+        await act(async () => {
+          isOpen = false;
+          root.render(renderModal());
+        });
+        await act(async () => {
+          isOpen = true;
+          root.render(renderModal());
+        });
+        await act(async () => {
+          slowStatusFetch2.resolve(staleOnlineStatus);
+        });
+        assert.equal(
+          updatedStatuses.length,
+          0,
+          'Stale refreshModelStatusSilent must NOT apply across modal close/reopen',
+        );
+      } finally {
+        globalThis.fetch = origFetch;
+        await act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
 });
 
 // --- Lightweight DOM Harness for PluginConnectModal Interactive React 19 Tests ---
@@ -1589,6 +2065,17 @@ async function withModalDomEnvironment(
   const clickEl = async (el: TestModalElement) => {
     assert.equal(el.disabled, false, 'Clicked control must not be disabled');
     await act(async () => {
+      if (el instanceof TestModalInputElement && el.type === 'checkbox') {
+        const setter = Object.getOwnPropertyDescriptor(TestModalInputElement.prototype, 'checked')!.set!;
+        const prevChecked = el.checked;
+        setter.call(el, !prevChecked);
+        const ev = new TestModalEvent('click', { bubbles: true, cancelable: true });
+        const notPrevented = el.dispatchEvent(ev);
+        if (!notPrevented) {
+          setter.call(el, prevChecked);
+        }
+        return;
+      }
       const ev = new TestModalEvent('click', { bubbles: true, cancelable: true });
       const notPrevented = el.dispatchEvent(ev);
       if (notPrevented && el.tagName === 'BUTTON' && el.getAttribute('type') === 'submit') {
@@ -1608,4 +2095,3 @@ async function withModalDomEnvironment(
     }
   }
 }
-

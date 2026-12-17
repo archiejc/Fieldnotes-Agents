@@ -272,15 +272,214 @@ function extractTextContentBlock(raw: unknown): string {
   return '';
 }
 
-function isAuthErrorText(text: string): boolean {
-  return /not logged in|logged out|unauthenticated|no active|please log\s*in|agy acp --login|authentication required|oauth.*missing/i.test(
-    text,
+export interface AgyAuthProbeClassification {
+  loggedIn: boolean;
+  authModeHint?: string;
+  isUsageOrHelp: boolean;
+  explicitlyLoggedOut: boolean;
+}
+
+// eslint-disable-next-line no-control-regex
+const AGY_PROBE_ANSI_RE = /\x1B\[[0-?]*[ -/]*[@-~]|\x1B\][^\x07]*\x07/g;
+
+const AGY_EXPLICIT_UNAUTHENTICATED_RE =
+  /\b(?:not\s+logged\s+in|logged\s+out|unauthenticated|not\s+authenticated|authentication\s+required|please\s+log\s*in|login\s+required|session\s+expired|no\s+active|missing\s+api\s+key|api\s+key\s+required)\b|oauth.*missing/i;
+
+const AGY_JSON_FALSE_AUTH_TEXT_RE =
+  /["']?(?:loggedIn|logged_in|authenticated|signedIn|signed_in)["']?\s*[:=]\s*false\b/i;
+
+const AGY_USAGE_LINE_RE = /(?:^|\n)\s*usage\s*:/i;
+const AGY_CLI_ARG_ERROR_RE =
+  /\b(?:unknown\s+command|unrecognized|invalid\s+option|unknown\s+option)\b/i;
+const AGY_HELP_SECTION_RE = /(?:^|\n)\s*(?:options|commands)\s*:/i;
+
+const AGY_POSITIVE_AUTH_ALLOWLIST: ReadonlyArray<RegExp> = [
+  /\blogged\s+in\b/i,
+  /\bauthenticated\s+(?:as|via|with|using)\b/i,
+  /^authenticated\b/im,
+  /\bsigned\s+in\b/i,
+  /\bactive\s+(?:session|account|login)\b/i,
+  /\bauth(?:entication)?\s*:\s*(?:ok|active|valid|authenticated|logged[_ ]?in)\b/i,
+  /\baccount\s*:\s*\S+/i,
+  /\bemail\s*:\s*\S+@\S+/i,
+];
+
+function stripAgyProbeAnsi(raw: string): string {
+  return raw.replace(AGY_PROBE_ANSI_RE, '').replace(/\r\n?/g, '\n');
+}
+
+function isAgyUsageOrHelpOutput(text: string): boolean {
+  if (!text) return false;
+  return (
+    AGY_USAGE_LINE_RE.test(text) ||
+    AGY_CLI_ARG_ERROR_RE.test(text) ||
+    AGY_HELP_SECTION_RE.test(text)
   );
 }
 
+function isAuthErrorText(text: string): boolean {
+  return (
+    AGY_EXPLICIT_UNAUTHENTICATED_RE.test(text) ||
+    AGY_JSON_FALSE_AUTH_TEXT_RE.test(text) ||
+    (!isAgyUsageOrHelpOutput(text) && /\bagy acp --login\b/i.test(text))
+  );
+}
+
+function inferAgyAuthModeHintFromText(text: string): string | undefined {
+  if (/\boauth\b|--login/i.test(text)) {
+    return 'acp_oauth';
+  }
+  return undefined;
+}
+
+function resolveAgyAuthMode(
+  authModeHint: string | undefined,
+  combinedHelp: string,
+  combinedAuth = '',
+): AntigravityAcpStatus['authMode'] {
+  if (
+    authModeHint === 'acp_oauth' ||
+    /oauth|--login/i.test(authModeHint ?? '') ||
+    /oauth|--login/i.test(combinedAuth) ||
+    /oauth|--login/i.test(combinedHelp)
+  ) {
+    return 'acp_oauth';
+  }
+  return 'antigravity_cli';
+}
+
+export function classifyAgyAuthProbeOutput(
+  stdout: string,
+  stderr: string,
+  exitOk: boolean,
+): AgyAuthProbeClassification {
+  const cleanStdout = stripAgyProbeAnsi(stdout ?? '').trim();
+  const cleanStderr = stripAgyProbeAnsi(stderr ?? '').trim();
+  const combined = [cleanStdout, cleanStderr].filter(Boolean).join('\n').trim();
+
+  const jsonCandidate = cleanStdout.startsWith('{')
+    ? cleanStdout
+    : !cleanStdout && cleanStderr.startsWith('{')
+      ? cleanStderr
+      : '';
+
+  if (jsonCandidate) {
+    try {
+      const parsed = JSON.parse(jsonCandidate) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const rec = parsed as Record<string, unknown>;
+        const hasExplicitFalse =
+          rec.loggedIn === false ||
+          rec.logged_in === false ||
+          rec.authenticated === false ||
+          rec.signedIn === false ||
+          rec.signed_in === false;
+        const hasExplicitTrue =
+          rec.loggedIn === true ||
+          rec.logged_in === true ||
+          rec.authenticated === true ||
+          rec.signedIn === true ||
+          rec.signed_in === true;
+        const methodRaw =
+          typeof rec.authMethod === 'string' && rec.authMethod.trim()
+            ? rec.authMethod.trim()
+            : typeof rec.auth_method === 'string' && rec.auth_method.trim()
+              ? rec.auth_method.trim()
+              : typeof rec.authMode === 'string' && rec.authMode.trim()
+                ? rec.authMode.trim()
+                : typeof rec.auth_mode === 'string' && rec.auth_mode.trim()
+                  ? rec.auth_mode.trim()
+                  : undefined;
+
+        if (hasExplicitFalse) {
+          return {
+            loggedIn: false,
+            ...(methodRaw ? { authModeHint: methodRaw } : {}),
+            isUsageOrHelp: false,
+            explicitlyLoggedOut: true,
+          };
+        }
+
+        const stderrUsageOrHelp = isAgyUsageOrHelpOutput(cleanStderr);
+        const explicitlyLoggedOut = isAuthErrorText(combined);
+
+        if (
+          !exitOk ||
+          stderrUsageOrHelp ||
+          explicitlyLoggedOut ||
+          !hasExplicitTrue
+        ) {
+          return {
+            loggedIn: false,
+            ...(methodRaw ? { authModeHint: methodRaw } : {}),
+            isUsageOrHelp: stderrUsageOrHelp,
+            explicitlyLoggedOut,
+          };
+        }
+
+        return {
+          loggedIn: true,
+          ...(methodRaw ? { authModeHint: methodRaw } : {}),
+          isUsageOrHelp: false,
+          explicitlyLoggedOut: false,
+        };
+      }
+    } catch {
+      // Malformed JSON: fall through to text rules.
+    }
+  }
+
+  const isUsageOrHelp = isAgyUsageOrHelpOutput(combined);
+  const explicitlyLoggedOut = isAuthErrorText(combined);
+
+  if (!exitOk || !combined) {
+    return {
+      loggedIn: false,
+      isUsageOrHelp,
+      explicitlyLoggedOut,
+    };
+  }
+
+  if (isUsageOrHelp) {
+    return {
+      loggedIn: false,
+      isUsageOrHelp: true,
+      explicitlyLoggedOut,
+    };
+  }
+
+  if (explicitlyLoggedOut) {
+    return {
+      loggedIn: false,
+      isUsageOrHelp: false,
+      explicitlyLoggedOut: true,
+    };
+  }
+
+  const hasPositiveSignal = AGY_POSITIVE_AUTH_ALLOWLIST.some((re) =>
+    re.test(combined),
+  );
+  if (!hasPositiveSignal) {
+    return {
+      loggedIn: false,
+      isUsageOrHelp: false,
+      explicitlyLoggedOut: false,
+    };
+  }
+
+  const authModeHint = inferAgyAuthModeHintFromText(combined);
+  return {
+    loggedIn: true,
+    ...(authModeHint ? { authModeHint } : {}),
+    isUsageOrHelp: false,
+    explicitlyLoggedOut: false,
+  };
+}
+
 /**
- * Probes official local Google Antigravity CLI (`agy --version` & `agy acp --help`)
- * without EVER reading or touching raw consumer Antigravity OAuth token files.
+ * Probes official local Google Antigravity CLI (`agy --version`, `agy acp --help`,
+ * `agy auth status`, and verified ACP session handshake) without EVER reading
+ * or touching raw consumer Antigravity OAuth token files.
  */
 export async function getAntigravityAcpStatus(
   options?: AntigravityAcpProviderOptions,
@@ -335,7 +534,13 @@ export async function getAntigravityAcpStatus(
     };
   }
 
-  if (isAuthErrorText(combinedHelp) || (!acpProbe.ok && combinedHelp.length > 0)) {
+  const acpHelpClass = classifyAgyAuthProbeOutput(
+    acpProbe.stdout,
+    acpProbe.stderr,
+    acpProbe.ok,
+  );
+
+  if (acpHelpClass.explicitlyLoggedOut || (!acpProbe.ok && combinedHelp.length > 0)) {
     return {
       installed: true,
       loggedIn: false,
@@ -351,15 +556,96 @@ export async function getAntigravityAcpStatus(
     };
   }
 
+  if (acpHelpClass.loggedIn === true) {
+    return {
+      installed: true,
+      loggedIn: true,
+      authMode: resolveAgyAuthMode(acpHelpClass.authModeHint, combinedHelp),
+      acpSupported: true,
+      binaryPath: resolvedBin,
+      statusText: versionText
+        ? `Antigravity ACP ready (${versionText}).`
+        : 'Antigravity CLI (`agy acp`) ready.',
+      eligibleSlots: [...ANTIGRAVITY_ELIGIBLE_SLOTS],
+      loginHint: DEFAULT_AGY_LOGIN_HINT,
+      ...(versionText ? { versionText } : {}),
+    };
+  }
+
+  const authProbe = await runProbeSubprocess(
+    resolvedBin,
+    ['auth', 'status'],
+    Math.min(timeout, 2_500),
+    options,
+  );
+  const combinedAuth = `${authProbe.stdout}\n${authProbe.stderr}`.trim();
+  const authClass = classifyAgyAuthProbeOutput(
+    authProbe.stdout,
+    authProbe.stderr,
+    authProbe.ok,
+  );
+
+  if (authClass.explicitlyLoggedOut) {
+    return {
+      installed: true,
+      loggedIn: false,
+      authMode: 'none',
+      acpSupported: true,
+      binaryPath: resolvedBin,
+      statusText:
+        combinedAuth ||
+        'Antigravity CLI (`agy acp`) is installed, but no active authenticated session was detected.',
+      eligibleSlots: [...ANTIGRAVITY_ELIGIBLE_SLOTS],
+      loginHint: DEFAULT_AGY_LOGIN_HINT,
+      ...(versionText ? { versionText } : {}),
+    };
+  }
+
+  if (authClass.loggedIn === true) {
+    return {
+      installed: true,
+      loggedIn: true,
+      authMode: resolveAgyAuthMode(authClass.authModeHint, combinedHelp, combinedAuth),
+      acpSupported: true,
+      binaryPath: resolvedBin,
+      statusText: versionText
+        ? `Antigravity ACP ready (${versionText}).`
+        : 'Antigravity CLI (`agy acp`) ready.',
+      eligibleSlots: [...ANTIGRAVITY_ELIGIBLE_SLOTS],
+      loginHint: DEFAULT_AGY_LOGIN_HINT,
+      ...(versionText ? { versionText } : {}),
+    };
+  }
+
+  const acpSessionVerified = await probeAcpSessionLogin(
+    resolvedBin,
+    Math.min(timeout, 2_000),
+    options,
+  );
+  if (acpSessionVerified) {
+    return {
+      installed: true,
+      loggedIn: true,
+      authMode: /oauth|--login/i.test(combinedHelp) ? 'acp_oauth' : 'antigravity_cli',
+      acpSupported: true,
+      binaryPath: resolvedBin,
+      statusText: versionText
+        ? `Antigravity ACP ready (${versionText}).`
+        : 'Antigravity CLI (`agy acp`) ready.',
+      eligibleSlots: [...ANTIGRAVITY_ELIGIBLE_SLOTS],
+      loginHint: DEFAULT_AGY_LOGIN_HINT,
+      ...(versionText ? { versionText } : {}),
+    };
+  }
+
   return {
     installed: true,
-    loggedIn: true,
-    authMode: /oauth|--login/i.test(combinedHelp) ? 'acp_oauth' : 'antigravity_cli',
+    loggedIn: false,
+    authMode: 'none',
     acpSupported: true,
     binaryPath: resolvedBin,
-    statusText: versionText
-      ? `Antigravity ACP ready (${versionText}).`
-      : 'Antigravity CLI (`agy acp`) ready.',
+    statusText:
+      'Antigravity CLI (`agy acp`) is installed, but no active authenticated session was detected.',
     eligibleSlots: [...ANTIGRAVITY_ELIGIBLE_SLOTS],
     loginHint: DEFAULT_AGY_LOGIN_HINT,
     ...(versionText ? { versionText } : {}),
@@ -438,6 +724,7 @@ class AcpStdioSession {
 
     this.exitPromise = new Promise<void>((resolveExit) => {
       this.child.on('error', (err) => {
+        this.closed = true;
         this.rejectAll(
           new Error(`Failed to launch Antigravity ACP (${agyBin} acp): ${err.message}`),
         );
@@ -629,6 +916,85 @@ class AcpStdioSession {
         t.unref?.();
       }),
     ]);
+  }
+}
+
+function isPlainObjectRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function hasDisallowedAcpAuthFlag(rec: Record<string, unknown>): boolean {
+  return (
+    rec.authenticated === false ||
+    rec.loggedIn === false ||
+    rec.logged_in === false ||
+    rec.requiresAuth === true ||
+    rec.authRequired === true
+  );
+}
+
+async function probeAcpSessionLogin(
+  resolvedBin: string,
+  timeoutMs: number,
+  options?: AntigravityAcpProviderOptions,
+): Promise<boolean> {
+  const tempDir = await createIsolatedTurnDir(options);
+  const childEnv = buildSafeChildEnv(tempDir, options?.env);
+  let session: AcpStdioSession | null = null;
+  const deadlineMs = Date.now() + Math.max(100, timeoutMs);
+
+  try {
+    session = new AcpStdioSession(
+      resolvedBin,
+      options?.extraAcpArgs ?? [],
+      tempDir,
+      childEnv,
+    );
+
+    const initRemainingMs = Math.max(50, deadlineMs - Date.now());
+    const initRes = await session.request(
+      'initialize',
+      {
+        protocolVersion: 1,
+        clientInfo: {
+          name: 'fieldnotes-studio',
+          version: '1.0.0',
+        },
+        clientCapabilities: {},
+      },
+      initRemainingMs,
+    );
+    if (!isPlainObjectRecord(initRes) || hasDisallowedAcpAuthFlag(initRes)) {
+      return false;
+    }
+
+    const sessionRemainingMs = deadlineMs - Date.now();
+    if (sessionRemainingMs <= 0) {
+      return false;
+    }
+
+    const sessionRes = await session.request(
+      'session/new',
+      {
+        cwd: tempDir,
+        mcpServers: [],
+      },
+      Math.max(50, sessionRemainingMs),
+    );
+    if (!isPlainObjectRecord(sessionRes) || hasDisallowedAcpAuthFlag(sessionRes)) {
+      return false;
+    }
+
+    const sessionId =
+      typeof sessionRes.sessionId === 'string' ? sessionRes.sessionId.trim() : '';
+    return sessionId.length > 0;
+  } catch {
+    return false;
+  } finally {
+    if (session) {
+      await session.closeAndWait();
+    }
+    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 

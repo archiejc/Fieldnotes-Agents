@@ -256,7 +256,15 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
 
   const handleGetModelAndProviderStatus = asyncHandler(async (req, res) => {
     const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
-    const status = await modelRouter.getOnboardingStatus({ refresh });
+    let status;
+    try {
+      status = await modelRouter.getOnboardingStatus({ refresh });
+    } catch (err: unknown) {
+      if (err instanceof InvalidSlotBindingError) {
+        throw new HttpRequestError(err.statusCode, err.code, err.message);
+      }
+      throw err;
+    }
 
     let parserService = status.parserService;
     let parserProbeError = status.probeDiagnostics?.parserProbeError ?? null;
@@ -320,33 +328,54 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
     '/models/cli-status',
     asyncHandler(async (req, res) => {
       const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
-      const status = await modelRouter.getOnboardingStatus({ refresh });
-      const harnesses =
-        status.cliHarnesses ??
-        (typeof modelRouter.getCliHarnessesStatus === 'function'
-          ? await modelRouter.getCliHarnessesStatus({ refresh })
-          : []);
-      const activeHarnessId = status.activeCliHarnessId ?? null;
-      res.status(200).json({
-        harnesses,
-        activeHarnessId,
-      });
+      try {
+        const status = await modelRouter.getOnboardingStatus({ refresh });
+        const harnesses =
+          status.cliHarnesses ??
+          (typeof modelRouter.getCliHarnessesStatus === 'function'
+            ? await modelRouter.getCliHarnessesStatus({ refresh })
+            : []);
+        const activeHarnessId = status.activeCliHarnessId ?? null;
+        res.status(200).json({
+          harnesses,
+          activeHarnessId,
+        });
+      } catch (err: unknown) {
+        if (err instanceof InvalidSlotBindingError) {
+          throw new HttpRequestError(err.statusCode, err.code, err.message);
+        }
+        throw err;
+      }
     }),
   );
 
   router.get(
     '/models/codex-status',
     asyncHandler(async (_req, res) => {
-      const codexStatus = await modelRouter.getCodexCliStatus();
-      res.status(200).json(codexStatus);
+      try {
+        const codexStatus = await modelRouter.getCodexCliStatus();
+        res.status(200).json(codexStatus);
+      } catch (err: unknown) {
+        if (err instanceof InvalidSlotBindingError) {
+          throw new HttpRequestError(err.statusCode, err.code, err.message);
+        }
+        throw err;
+      }
     }),
   );
 
   router.get(
     '/models/agy-status',
     asyncHandler(async (_req, res) => {
-      const agyStatus = await modelRouter.getAntigravityAcpStatus();
-      res.status(200).json(agyStatus);
+      try {
+        const agyStatus = await modelRouter.getAntigravityAcpStatus();
+        res.status(200).json(agyStatus);
+      } catch (err: unknown) {
+        if (err instanceof InvalidSlotBindingError) {
+          throw new HttpRequestError(err.statusCode, err.code, err.message);
+        }
+        throw err;
+      }
     }),
   );
 

@@ -40,9 +40,18 @@ const AUTH_HEADER_NAMES = new Set([
   'x-access-token',
   'x-secret-key',
   'cookie',
+  'set-cookie',
+  'x-authorization',
+  'x-accesskey',
+  'x-access-key',
+  'x-session-id',
+  'x-sessionid',
+  'x-signature',
+  'x-jwt',
+  'x-csrf-token',
 ]);
 const AUTH_HEADER_PATTERN =
-  /(^|[-_])(api[-_]?key|auth|token|secret|bearer|credential)($|[-_])/i;
+  /(?:api[-_]?key|access[-_]?key|private[-_]?key|session[-_]?id|auth|token|secret|cookie|bearer|credential|passwd|password|signature|jwt)/i;
 
 export function isAuthHeaderName(name: string): boolean {
   const trimmed = name.trim().toLowerCase();
@@ -802,8 +811,9 @@ export class OpenAICompatibleProviderAdapter {
         requestedModel.toLowerCase() !== 'auto',
     );
     const isEmbeddingProbe =
-      opts?.slot === 'embedding' ||
-      Boolean(requestedModel && requestedModel.toLowerCase().includes('embed'));
+      opts?.slot !== undefined
+        ? opts.slot === 'embedding'
+        : Boolean(requestedModel && requestedModel.toLowerCase().includes('embed'));
     const capability: TestProviderResponse['capability'] = isEmbeddingProbe
       ? 'embedding'
       : 'chat';

@@ -19,7 +19,11 @@ import * as dbSchema from '../db/schema';
 import { createModelsRouter } from '../routes/models';
 import { ModelOnboardingStatusSchema } from '../skills/model-onboarding/schema';
 import { ModelNotConfiguredError } from '../skills/types';
-import { AntigravityAcpProviderAdapter } from './antigravityAcpProvider';
+import {
+  AntigravityAcpProviderAdapter,
+  classifyAgyAuthProbeOutput,
+  getAntigravityAcpStatus,
+} from './antigravityAcpProvider';
 import {
   ALL_CLI_HARNESS_IDS,
   CLI_PROVIDER_KINDS,
@@ -2249,6 +2253,380 @@ process.exit(0);
       });
       assert.equal(codexHarnessPos.loggedIn, true);
       assert.equal(codexHarnessPos.ready, true);
+    }
+  });
+
+  it('12. R2-08: separates agy ACP discovery from positive login evidence, enforces strict auth classification, and prevents false auto-routing', async () => {
+    // 12a. Pure classifier edge cases for classifyAgyAuthProbeOutput
+    assert.deepEqual(classifyAgyAuthProbeOutput('', '', true), {
+      loggedIn: false,
+      isUsageOrHelp: false,
+      explicitlyLoggedOut: false,
+    });
+    assert.equal(classifyAgyAuthProbeOutput('--help', '', true).loggedIn, false);
+    assert.equal(classifyAgyAuthProbeOutput('agy 2.2.0 ready', '', true).loggedIn, false);
+    assert.equal(classifyAgyAuthProbeOutput('{}', '', true).loggedIn, false);
+    assert.equal(classifyAgyAuthProbeOutput('{"loggedIn":true}', '', false).loggedIn, false);
+    assert.equal(
+      classifyAgyAuthProbeOutput('{"loggedIn":true}', 'Usage: agy acp', true).loggedIn,
+      false,
+    );
+    assert.deepEqual(
+      classifyAgyAuthProbeOutput('\u001b[32m{"loggedIn":false}\u001b[0m', '', true),
+      {
+        loggedIn: false,
+        isUsageOrHelp: false,
+        explicitlyLoggedOut: true,
+      },
+    );
+    assert.deepEqual(
+      classifyAgyAuthProbeOutput('{"authenticated":false}', '', true),
+      {
+        loggedIn: false,
+        isUsageOrHelp: false,
+        explicitlyLoggedOut: true,
+      },
+    );
+    assert.deepEqual(
+      classifyAgyAuthProbeOutput('{"signedIn":false}', '', true),
+      {
+        loggedIn: false,
+        isUsageOrHelp: false,
+        explicitlyLoggedOut: true,
+      },
+    );
+    assert.deepEqual(
+      classifyAgyAuthProbeOutput('{"signed_in":false}', '', true),
+      {
+        loggedIn: false,
+        isUsageOrHelp: false,
+        explicitlyLoggedOut: true,
+      },
+    );
+    assert.deepEqual(
+      classifyAgyAuthProbeOutput('Usage: agy acp [--login]', '', true),
+      {
+        loggedIn: false,
+        isUsageOrHelp: true,
+        explicitlyLoggedOut: false,
+      },
+    );
+    assert.equal(
+      classifyAgyAuthProbeOutput('Options:\n  -h, --help', '', true).isUsageOrHelp,
+      true,
+    );
+    assert.equal(
+      classifyAgyAuthProbeOutput('Commands:\n  acp  Run ACP', '', true).isUsageOrHelp,
+      true,
+    );
+    assert.equal(
+      classifyAgyAuthProbeOutput('error: unknown command "acp"', '', true).isUsageOrHelp,
+      true,
+    );
+    assert.equal(
+      classifyAgyAuthProbeOutput('error: unrecognized option', '', true).isUsageOrHelp,
+      true,
+    );
+    assert.equal(
+      classifyAgyAuthProbeOutput('error: invalid option --bad', '', true).isUsageOrHelp,
+      true,
+    );
+    assert.equal(
+      classifyAgyAuthProbeOutput('Status: "loggedIn": false', '', true).explicitlyLoggedOut,
+      true,
+    );
+    assert.equal(
+      classifyAgyAuthProbeOutput('Status: "authenticated": false', '', true).explicitlyLoggedOut,
+      true,
+    );
+    assert.equal(
+      classifyAgyAuthProbeOutput('Not logged in', '', true).explicitlyLoggedOut,
+      true,
+    );
+    assert.equal(
+      classifyAgyAuthProbeOutput('Authenticated as researcher@example.com', '', true).loggedIn,
+      true,
+    );
+    assert.deepEqual(
+      classifyAgyAuthProbeOutput(
+        '\u001b[32m{"loggedIn":true,"authMethod":"acp_oauth"}\u001b[0m',
+        '',
+        true,
+      ),
+      {
+        loggedIn: true,
+        authModeHint: 'acp_oauth',
+        isUsageOrHelp: false,
+        explicitlyLoggedOut: false,
+      },
+    );
+    for (const positiveLine of [
+      'Logged in via Google',
+      'Authenticated\nSession active',
+      'Signed in as researcher',
+      'Active session: agy-user',
+      'Auth: ok',
+      'Account: research-org',
+      'Email: researcher@example.com',
+    ]) {
+      assert.equal(
+        classifyAgyAuthProbeOutput(positiveLine, '', true).loggedIn,
+        true,
+        `Expected positive auth signal for: ${positiveLine}`,
+      );
+    }
+
+    // 12b. selectPreferredReadyHarness requires installed && loggedIn && ready
+    const syntheticUnauthAgy: CliHarnessStatus = {
+      id: 'agy',
+      providerKind: 'antigravity_acp',
+      displayName: 'Antigravity',
+      binaryName: 'agy',
+      binaryPath: '/tmp/fake-agy',
+      installed: true,
+      loggedIn: false,
+      ready: true,
+      authMode: 'none',
+      statusText: 'stale ready flag',
+      loginHint: 'agy acp --login',
+      eligibleSlots: ['fast_extract', 'deep_reasoning'],
+    };
+    assert.equal(selectPreferredReadyHarness([syntheticUnauthAgy], 'agy'), null);
+
+    // 12c. Deterministic stub-binary agy tests across all 4 negative exit-0 outputs + positive auth
+    const r208Root = path.join(suiteRoot, 'r208-agy-probe');
+    const r208BinDir = path.join(r208Root, 'bin');
+    const r208Home = path.join(r208Root, 'home');
+    const r208Scratch = path.join(r208Root, 'scratch');
+    await fs.mkdir(r208BinDir, { recursive: true });
+    await fs.mkdir(r208Home, { recursive: true });
+
+    const r208AgyBin = path.join(r208BinDir, 'agy');
+    await fs.writeFile(
+      r208AgyBin,
+      `#!/usr/bin/env node
+const args = process.argv.slice(2);
+const mode = process.env.R208_AGY_MODE || '';
+
+if (args[0] === '--version') {
+  console.log('agy 2.4.0-r208');
+  process.exit(0);
+}
+
+if (args[0] === 'acp' && args[1] === '--help') {
+  if (mode === 'help_flag_exit_0') { console.log('--help'); process.exit(0); }
+  if (mode === 'usage_exit_0') { console.log('Usage: agy acp [--login]'); process.exit(0); }
+  if (mode === 'empty_exit_0') { process.exit(0); }
+  if (mode === 'json_logged_in_false_exit_0') { console.log('{"loggedIn":false}'); process.exit(0); }
+  console.log('Usage: agy acp [--login]');
+  process.exit(0);
+}
+
+if (args[0] === 'auth' && args[1] === 'status') {
+  if (mode === 'help_flag_exit_0') { console.log('--help'); process.exit(0); }
+  if (mode === 'usage_exit_0') { console.log('Usage: agy auth status'); process.exit(0); }
+  if (mode === 'empty_exit_0') { process.exit(0); }
+  if (mode === 'json_logged_in_false_exit_0' || mode === 'auth_status_false_with_acp_ok') {
+    console.log('{"loggedIn":false}');
+    process.exit(0);
+  }
+  if (mode === 'auth_status_json_true') {
+    console.log('{"loggedIn":true}');
+    process.exit(0);
+  }
+  if (mode === 'auth_status_banner') {
+    console.log('Authenticated as researcher@example.com');
+    process.exit(0);
+  }
+  if (mode === 'acp_handshake_ready' || mode === 'acp_init_unauth') {
+    console.error('error: unknown command "auth"');
+    process.exit(2);
+  }
+  process.exit(0);
+}
+
+if (args[0] === 'acp') {
+  if (
+    mode === 'help_flag_exit_0' ||
+    mode === 'usage_exit_0' ||
+    mode === 'empty_exit_0' ||
+    mode === 'json_logged_in_false_exit_0'
+  ) {
+    if (mode === 'help_flag_exit_0') console.log('--help');
+    if (mode === 'usage_exit_0') console.log('Usage: agy acp');
+    if (mode === 'json_logged_in_false_exit_0') console.log('{"loggedIn":false}');
+    process.exit(0);
+  }
+  if (
+    mode === 'auth_status_false_with_acp_ok' ||
+    mode === 'acp_handshake_ready' ||
+    mode === 'acp_init_unauth'
+  ) {
+    let buf = '';
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (chunk) => {
+      buf += chunk;
+      let nl = buf.indexOf('\\n');
+      while (nl >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        nl = buf.indexOf('\\n');
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.method === 'initialize') {
+          const result =
+            mode === 'acp_init_unauth'
+              ? { protocolVersion: 1, authenticated: false, requiresAuth: true }
+              : { protocolVersion: 1 };
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }) + '\\n');
+        } else if (msg.method === 'session/new') {
+          process.stdout.write(
+            JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'r208-sess-1' } }) + '\\n',
+          );
+        }
+      }
+    });
+    return;
+  }
+  process.exit(0);
+}
+
+process.exit(0);
+`,
+      { mode: 0o755 },
+    );
+
+    const nodeDir = path.dirname(process.execPath);
+    const missingBin = (name: string) => path.join(r208Root, 'missing-bins', name);
+
+    for (const negMode of [
+      'help_flag_exit_0',
+      'usage_exit_0',
+      'empty_exit_0',
+      'json_logged_in_false_exit_0',
+      'auth_status_false_with_acp_ok',
+      'acp_init_unauth',
+    ] as const) {
+      const testEnv: NodeJS.ProcessEnv = {
+        PATH: `${r208BinDir}${path.delimiter}${nodeDir}`,
+        HOME: r208Home,
+        R208_AGY_MODE: negMode,
+      };
+
+      const agyStatus = await getAntigravityAcpStatus({
+        agyPath: r208AgyBin,
+        scratchDir: r208Scratch,
+        statusTimeoutMs: 1_500,
+        env: testEnv,
+      });
+      assert.equal(agyStatus.installed, true, `${negMode}: installed`);
+      assert.equal(agyStatus.acpSupported, true, `${negMode}: acpSupported`);
+      assert.equal(agyStatus.loggedIn, false, `${negMode}: loggedIn=false`);
+      assert.equal(agyStatus.authMode, 'none', `${negMode}: authMode=none`);
+
+      const harness = await detectCliHarness('agy', {
+        agyPath: r208AgyBin,
+        scratchDir: r208Scratch,
+        probeTimeoutMs: 1_500,
+        env: testEnv,
+      });
+      assert.equal(harness.installed, true, `${negMode}: harness installed`);
+      assert.equal(harness.loggedIn, false, `${negMode}: harness loggedIn=false`);
+      assert.equal(harness.ready, false, `${negMode}: harness ready=false`);
+      assert.equal(harness.authMode, 'none', `${negMode}: harness authMode=none`);
+
+      const dbCtx = await createDatabase({ inMemory: true });
+      try {
+        const router = createModelRouter({
+          db: dbCtx.db,
+          secretKeyPath: path.join(r208Root, `key-${negMode}`, '.secret.key'),
+          agyPath: r208AgyBin,
+          codexPath: missingBin('codex'),
+          piPath: missingBin('pi'),
+          claudePath: missingBin('claude'),
+          dshPath: missingBin('dsh'),
+          scratchDir: r208Scratch,
+          enableEnvFallback: false,
+          enableCliAutoDetect: true,
+          env: testEnv,
+        });
+
+        const onboarding = await router.getOnboardingStatus({ refresh: true });
+        assert.equal(onboarding.configured, false, `${negMode}: onboarding.configured=false`);
+        assert.equal(onboarding.activeCliHarnessId ?? null, null, `${negMode}: no active CLI`);
+        assert.notEqual(onboarding.slots.fast_extract.providerId, 'cli:agy');
+        assert.notEqual(onboarding.slots.deep_reasoning.providerId, 'cli:agy');
+        assert.equal(onboarding.slots.fast_extract.configured, false);
+        assert.equal(onboarding.slots.deep_reasoning.configured, false);
+
+        const fastHealth = await router.getFastHealthConfiguredSummary();
+        assert.equal(fastHealth.modelConfigured, false, `${negMode}: modelConfigured=false`);
+        assert.equal(fastHealth.fastConfigured, false);
+        assert.equal(fastHealth.deepConfigured, false);
+      } finally {
+        await dbCtx.close();
+      }
+    }
+
+    for (const posMode of [
+      'auth_status_json_true',
+      'auth_status_banner',
+      'acp_handshake_ready',
+    ] as const) {
+      const testEnv: NodeJS.ProcessEnv = {
+        PATH: `${r208BinDir}${path.delimiter}${nodeDir}`,
+        HOME: r208Home,
+        R208_AGY_MODE: posMode,
+      };
+
+      const agyStatus = await getAntigravityAcpStatus({
+        agyPath: r208AgyBin,
+        scratchDir: r208Scratch,
+        statusTimeoutMs: 1_500,
+        env: testEnv,
+      });
+      assert.equal(agyStatus.installed, true, `${posMode}: installed`);
+      assert.equal(agyStatus.acpSupported, true, `${posMode}: acpSupported`);
+      assert.equal(agyStatus.loggedIn, true, `${posMode}: loggedIn=true`);
+      assert.notEqual(agyStatus.authMode, 'none', `${posMode}: authMode !== none`);
+
+      const harness = await detectCliHarness('agy', {
+        agyPath: r208AgyBin,
+        scratchDir: r208Scratch,
+        probeTimeoutMs: 1_500,
+        env: testEnv,
+      });
+      assert.equal(harness.installed, true, `${posMode}: harness installed`);
+      assert.equal(harness.loggedIn, true, `${posMode}: harness loggedIn=true`);
+      assert.equal(harness.ready, true, `${posMode}: harness ready=true`);
+
+      const dbCtx = await createDatabase({ inMemory: true });
+      try {
+        const router = createModelRouter({
+          db: dbCtx.db,
+          secretKeyPath: path.join(r208Root, `key-${posMode}`, '.secret.key'),
+          agyPath: r208AgyBin,
+          codexPath: missingBin('codex'),
+          piPath: missingBin('pi'),
+          claudePath: missingBin('claude'),
+          dshPath: missingBin('dsh'),
+          scratchDir: r208Scratch,
+          enableEnvFallback: false,
+          enableCliAutoDetect: true,
+          env: testEnv,
+        });
+
+        const onboarding = await router.getOnboardingStatus({ refresh: true });
+        assert.equal(onboarding.configured, true, `${posMode}: onboarding.configured=true`);
+        assert.equal(onboarding.activeCliHarnessId, 'agy');
+        assert.equal(onboarding.slots.fast_extract.providerId, 'cli:agy');
+        assert.equal(onboarding.slots.deep_reasoning.providerId, 'cli:agy');
+
+        const fastHealth = await router.getFastHealthConfiguredSummary();
+        assert.equal(fastHealth.modelConfigured, true, `${posMode}: modelConfigured=true`);
+      } finally {
+        await dbCtx.close();
+      }
     }
   });
 });

@@ -20,11 +20,12 @@ import type {
   PluginInstallGuide,
   SupportedPluginHostId,
 } from '../../server/mcp/hostConfigs';
-import type {
-  ModelOnboardingStatus,
-  ProviderAuthMode,
-  TaskModelSlot,
-  TestProviderResponse,
+import {
+  ALL_TASK_MODEL_SLOTS,
+  type ModelOnboardingStatus,
+  type ProviderAuthMode,
+  type TaskModelSlot,
+  type TestProviderResponse,
 } from '../domain/apiTypes';
 import type { StageId } from '../domain/data';
 import {
@@ -38,6 +39,7 @@ import {
   buildModelTestSnapshotKey,
   doesSavedOriginMatch,
   evaluateProviderVerificationGate,
+  isVirtualProviderId,
   resolveActiveBoundProviderId,
   resolveAuthModeForRequest,
   shouldApplyAsyncTestResponse,
@@ -250,48 +252,256 @@ export function resolveDirectApiMultimodalCapable(params: {
   return Boolean(params.userCheckedMultimodal);
 }
 
+export interface DirectApiOtherOwnedSlotInfo {
+  slot: TaskModelSlot;
+  providerId: string;
+  providerLabel: string;
+  modelId: string | null;
+}
+
+export interface ResolveDirectApiBindSlotsParams {
+  apiProvider: 'gemini_api' | 'openai_compatible';
+  modelId: string;
+  multimodalCapable: boolean;
+  userOptedMultimodal?: boolean;
+  selectedProfileId?: string | null;
+  modelStatus?: ModelOnboardingStatus | null;
+  takeoverOtherSlots?: boolean;
+}
+
+export interface ResolveDirectApiBindSlotsResult {
+  bindSlots: Partial<Record<TaskModelSlot, string>>;
+  otherOwnedSlots: DirectApiOtherOwnedSlotInfo[];
+  ownedSlots: TaskModelSlot[];
+}
+
+function getDirectSlotStageLabel(slot: TaskModelSlot, isEn: boolean): string {
+  switch (slot) {
+    case 'deep_reasoning':
+      return isEn ? 'Deep Reasoning & Chat' : '对话与深度推理';
+    case 'fast_extract':
+      return isEn ? 'Fast Extraction' : '快速抽取';
+    case 'multimodal_ingest':
+      return isEn ? 'Multimodal Extraction' : '多模态提取';
+    case 'embedding':
+      return isEn ? 'Vector Search' : '向量语义检索';
+  }
+}
+
+function isOtherRealSlotOwner(
+  slotInfo: ModelOnboardingStatus['slots'][TaskModelSlot] | null | undefined,
+  selectedId: string | null,
+): slotInfo is NonNullable<ModelOnboardingStatus['slots'][TaskModelSlot]> & {
+  providerId: string;
+} {
+  return Boolean(
+    slotInfo?.configured &&
+      slotInfo.providerId &&
+      !slotInfo.isVirtualFallback &&
+      !isVirtualProviderId(slotInfo.providerId) &&
+      slotInfo.providerId !== selectedId,
+  );
+}
+
+export function resolveDirectApiBindSlots(
+  params: ResolveDirectApiBindSlotsParams,
+): ResolveDirectApiBindSlotsResult {
+  const cleanModel =
+    params.modelId.trim() ||
+    (params.apiProvider === 'gemini_api'
+      ? 'gemini-4-hydrogen'
+      : 'qwen2.5-27b-instruct');
+
+  const eligibleSlots: TaskModelSlot[] =
+    params.apiProvider === 'gemini_api'
+      ? ['deep_reasoning', 'fast_extract', 'multimodal_ingest', 'embedding']
+      : [
+          'deep_reasoning',
+          'fast_extract',
+          ...(params.multimodalCapable
+            ? (['multimodal_ingest'] as const)
+            : []),
+        ];
+
+  const selectedId =
+    params.selectedProfileId && params.selectedProfileId !== '__new__'
+      ? params.selectedProfileId
+      : null;
+
+  const slotsMap = params.modelStatus?.slots;
+  const providersMap = new Map(
+    (params.modelStatus?.providers ?? []).map((p) => [p.id, p]),
+  );
+
+  const ownedSlots: TaskModelSlot[] = [];
+  if (selectedId && slotsMap) {
+    for (const slot of ALL_TASK_MODEL_SLOTS) {
+      const slotInfo = slotsMap[slot];
+      if (
+        slotInfo?.configured &&
+        slotInfo.providerId &&
+        !slotInfo.isVirtualFallback &&
+        !isVirtualProviderId(slotInfo.providerId) &&
+        slotInfo.providerId === selectedId
+      ) {
+        ownedSlots.push(slot);
+      }
+    }
+  }
+
+  const otherOwnedSlots: DirectApiOtherOwnedSlotInfo[] = [];
+  const otherOwnedSet = new Set<TaskModelSlot>();
+  if (slotsMap) {
+    for (const slot of eligibleSlots) {
+      const slotInfo = slotsMap[slot];
+      if (isOtherRealSlotOwner(slotInfo, selectedId)) {
+        otherOwnedSet.add(slot);
+        const prof = providersMap.get(slotInfo.providerId);
+        otherOwnedSlots.push({
+          slot,
+          providerId: slotInfo.providerId,
+          providerLabel:
+            slotInfo.providerLabel?.trim() ||
+            prof?.label?.trim() ||
+            slotInfo.providerId,
+          modelId: slotInfo.modelId ?? prof?.defaultModel ?? null,
+        });
+      }
+    }
+  }
+
+  const slotModelValue = (slot: TaskModelSlot): string =>
+    slot === 'embedding' && params.apiProvider === 'gemini_api'
+      ? 'gemini-embedding-2'
+      : cleanModel;
+
+  const bindSlots: Partial<Record<TaskModelSlot, string>> = {};
+  if (params.takeoverOtherSlots) {
+    for (const slot of eligibleSlots) {
+      bindSlots[slot] = slotModelValue(slot);
+    }
+    return { bindSlots, otherOwnedSlots, ownedSlots };
+  }
+
+  const ownedSet = new Set<TaskModelSlot>(ownedSlots);
+  const explicitMultimodalOptIn =
+    params.userOptedMultimodal ??
+    (params.apiProvider === 'openai_compatible' && params.multimodalCapable);
+
+  if (selectedId && ownedSlots.length > 0) {
+    for (const slot of eligibleSlots) {
+      if (ownedSet.has(slot)) {
+        bindSlots[slot] = slotModelValue(slot);
+      } else if (
+        slot === 'multimodal_ingest' &&
+        explicitMultimodalOptIn &&
+        !otherOwnedSet.has('multimodal_ingest')
+      ) {
+        bindSlots[slot] = slotModelValue(slot);
+      }
+    }
+  } else {
+    for (const slot of eligibleSlots) {
+      if (!otherOwnedSet.has(slot)) {
+        bindSlots[slot] = slotModelValue(slot);
+      }
+    }
+  }
+
+  return { bindSlots, otherOwnedSlots, ownedSlots };
+}
+
 export function buildDirectApiSlotPreview(params: {
   apiProvider: 'gemini_api' | 'openai_compatible';
   modelId: string;
   multimodalCapable: boolean;
+  userOptedMultimodal?: boolean;
   builtInGeminiAvailable: boolean;
+  selectedProfileId?: string | null;
+  modelStatus?: ModelOnboardingStatus | null;
+  takeoverOtherSlots?: boolean;
   isEn: boolean;
 }): Array<{ stage: string; binding: string }> {
-  const modelLabel =
-    params.modelId.trim() ||
-    (params.apiProvider === 'gemini_api' ? 'gemini-4-hydrogen' : 'gpt-4o');
-  const multimodalBinding =
-    params.apiProvider === 'gemini_api' || params.multimodalCapable
-      ? modelLabel
-      : params.builtInGeminiAvailable
-        ? 'Built-in Gemini'
-        : params.isEn
-          ? 'Keep existing (text-only model)'
-          : '保持现有配置（当前模型仅限文本）';
-  const embeddingBinding =
-    params.apiProvider === 'gemini_api' || params.builtInGeminiAvailable
-      ? 'gemini-embedding-2'
-      : params.isEn
-        ? 'Auto · Offline Keyword Similarity'
-        : '自动 · 离线关键词相似度';
-  return [
-    {
-      stage: params.isEn ? 'Deep Reasoning & Chat' : '对话与深度推理',
-      binding: modelLabel,
-    },
-    {
-      stage: params.isEn ? 'Fast Extraction' : '快速抽取',
-      binding: modelLabel,
-    },
-    {
-      stage: params.isEn ? 'Multimodal Extraction' : '多模态提取',
-      binding: multimodalBinding,
-    },
-    {
-      stage: params.isEn ? 'Vector Search' : '向量语义检索',
-      binding: embeddingBinding,
-    },
+  const { bindSlots } = resolveDirectApiBindSlots({
+    apiProvider: params.apiProvider,
+    modelId: params.modelId,
+    multimodalCapable: params.multimodalCapable,
+    userOptedMultimodal: params.userOptedMultimodal,
+    selectedProfileId: params.selectedProfileId,
+    modelStatus: params.modelStatus,
+    takeoverOtherSlots: params.takeoverOtherSlots,
+  });
+  const providersMap = new Map(
+    (params.modelStatus?.providers ?? []).map((p) => [p.id, p]),
+  );
+  const previewSlots: TaskModelSlot[] = [
+    'deep_reasoning',
+    'fast_extract',
+    'multimodal_ingest',
+    'embedding',
   ];
+  return previewSlots.map((slot) => {
+    const stage = getDirectSlotStageLabel(slot, params.isEn);
+    const nextBoundModel = bindSlots[slot];
+    if (nextBoundModel) {
+      return { stage, binding: nextBoundModel };
+    }
+    const slotInfo = params.modelStatus?.slots?.[slot];
+    if (
+      slotInfo?.configured &&
+      slotInfo.providerId &&
+      !slotInfo.isVirtualFallback &&
+      !isVirtualProviderId(slotInfo.providerId)
+    ) {
+      const prof = providersMap.get(slotInfo.providerId);
+      const ownerLabel =
+        slotInfo.providerLabel?.trim() ||
+        prof?.label?.trim() ||
+        slotInfo.providerId;
+      const ownerModel =
+        slotInfo.modelId?.trim() || prof?.defaultModel?.trim() || '';
+      const ownerSummary = ownerModel
+        ? `${ownerLabel} · ${ownerModel}`
+        : ownerLabel;
+      return {
+        stage,
+        binding: params.isEn
+          ? `Keep ${ownerSummary}`
+          : `保持 ${ownerSummary}`,
+      };
+    }
+    if (slot === 'multimodal_ingest') {
+      return {
+        stage,
+        binding: params.builtInGeminiAvailable
+          ? 'Built-in Gemini'
+          : params.apiProvider === 'openai_compatible' &&
+              !params.multimodalCapable
+            ? params.isEn
+              ? 'Keep existing (text-only model)'
+              : '保持现有配置（当前模型仅限文本）'
+            : params.isEn
+              ? 'Keep existing / Auto'
+              : '保持现有 / 自动选路',
+      };
+    }
+    if (slot === 'embedding') {
+      return {
+        stage,
+        binding: params.builtInGeminiAvailable
+          ? 'gemini-embedding-2'
+          : params.isEn
+            ? 'Auto · Offline Keyword Similarity'
+            : '自动 · 离线关键词相似度',
+      };
+    }
+    return {
+      stage,
+      binding: params.isEn
+        ? 'Keep existing / Auto'
+        : '保持现有 / 自动选路',
+    };
+  });
 }
 
 const BUILTIN_PRESETS: ReadonlyArray<{
@@ -880,6 +1090,8 @@ export function PluginConnectModal({
   };
   const busyReqSeqRef = useRef<number>(0);
   const modalEpochRef = useRef<number>(0);
+  const statusFetchSeqRef = useRef<number>(0);
+  const prevModelStatusRef = useRef<ModelOnboardingStatus | null>(modelStatus);
 
   // F08: Monotonic request-ID & field-snapshot refs
   const directTestReqIdRef = useRef<number>(0);
@@ -966,6 +1178,8 @@ export function PluginConnectModal({
   const [directUserMultimodal, setDirectUserMultimodal] = useState<boolean>(() =>
     Boolean(initialDirectProfile?.verifiedCapabilities?.includes('multimodal')),
   );
+  const [directTakeoverOtherSlots, setDirectTakeoverOtherSlots] =
+    useState<boolean>(false);
   const [directTestRes, setDirectTestRes] = useState<{
     res: TestProviderResponse;
     snapshotKey: string;
@@ -991,6 +1205,13 @@ export function PluginConnectModal({
   };
 
   useEffect(() => {
+    if (prevModelStatusRef.current !== modelStatus) {
+      prevModelStatusRef.current = modelStatus;
+      statusFetchSeqRef.current += 1;
+    }
+  }, [modelStatus]);
+
+  useEffect(() => {
     if (initialGuide) {
       setGuideData(initialGuide);
     }
@@ -1011,8 +1232,12 @@ export function PluginConnectModal({
   }, [initialHostsError]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      statusFetchSeqRef.current += 1;
+      return;
+    }
     modalEpochRef.current += 1;
+    statusFetchSeqRef.current += 1;
     directTestReqIdRef.current += 1;
     builtinTestReqIdRef.current += 1;
     setHostBusyMap({});
@@ -1028,6 +1253,7 @@ export function PluginConnectModal({
     setMode(resolveDefaultMode(initialMode, modelStatus, hostsData));
     setBuiltinTestRes(null);
     setDirectTestRes(null);
+    setDirectTakeoverOtherSlots(false);
     setDirectDraftSavedNotice(false);
     setBannerMessage(null);
   }, [initialActiveHostId, initialMode, open]);
@@ -1087,6 +1313,7 @@ export function PluginConnectModal({
     ) {
       const nextId = pickInitialDirectProfileId(modelStatus, apiProvider);
       setSelectedDirectProfileId(nextId);
+      setDirectTakeoverOtherSlots(false);
       const nextProf =
         nextId === '__new__'
           ? null
@@ -1112,6 +1339,7 @@ export function PluginConnectModal({
       const nextId = pickInitialDirectProfileId(modelStatus, apiProvider);
       if (nextId !== '__new__') {
         setSelectedDirectProfileId(nextId);
+        setDirectTakeoverOtherSlots(false);
         const nextProf =
           directMatchingProfiles.find((p) => p.id === nextId) ?? null;
         if (nextProf) {
@@ -1236,8 +1464,16 @@ export function PluginConnectModal({
   }, []);
 
   const refreshModelStatusSilent = useCallback(async () => {
+    const reqSeq = ++statusFetchSeqRef.current;
+    const epoch = modalEpochRef.current;
     try {
       const next = await getModelStatus();
+      if (
+        reqSeq !== statusFetchSeqRef.current ||
+        epoch !== modalEpochRef.current
+      ) {
+        return;
+      }
       onModelStatusUpdated?.(next);
     } catch {
       // Ignore silent refresh error
@@ -1452,6 +1688,7 @@ export function PluginConnectModal({
   // Explicit user-triggered Deploy / Login handler (only called on explicit click!)
   const handleExplicitDeployOrLogin = async () => {
     if (!activeHost) return;
+    statusFetchSeqRef.current += 1;
     const targetId = activeHost.id;
     const mcpOnly = isHostMcpOnly(activeHost);
     const token = startHostBusy(targetId, mcpOnly ? 'deploy' : 'login');
@@ -1472,6 +1709,7 @@ export function PluginConnectModal({
         });
         const setupData =
           (await setupRes.json().catch(() => null)) as ExtendedHostSetupResponse | null;
+        statusFetchSeqRef.current += 1;
         if (setupData?.host) {
           upsertSingleHostInState(setupData.host);
         }
@@ -1519,6 +1757,7 @@ export function PluginConnectModal({
         }
 
         if (setupData?.fallbackRequired || !setupData?.host?.cliInstalled) {
+          statusFetchSeqRef.current += 1;
           setFallbackRevealedByHost((prev) => ({ ...prev, [targetId]: true }));
           if (activeHost.supportsApiKeyLogin) {
             setShowKeyOption(true);
@@ -1546,6 +1785,7 @@ export function PluginConnectModal({
       });
       const loginData =
         (await loginRes.json().catch(() => null)) as ExtendedHostLoginResponse | null;
+      statusFetchSeqRef.current += 1;
       if (loginData?.host) {
         upsertSingleHostInState(loginData.host);
       }
@@ -1604,6 +1844,7 @@ export function PluginConnectModal({
   const handleHostKeyLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeHost) return;
+    statusFetchSeqRef.current += 1;
     const targetId = activeHost.id;
     const token = startHostBusy(targetId, 'key_login');
     setBannerMessage(null);
@@ -1623,6 +1864,7 @@ export function PluginConnectModal({
       });
       const data =
         (await res.json().catch(() => null)) as ExtendedHostLoginResponse | null;
+      statusFetchSeqRef.current += 1;
       if (data?.host) {
         upsertSingleHostInState(data.host);
       }
@@ -1670,6 +1912,7 @@ export function PluginConnectModal({
   const handleSubmitAuthCode = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeHost || !authCodeDraft.trim()) return;
+    statusFetchSeqRef.current += 1;
     const targetId = activeHost.id;
     const token = startHostBusy(targetId, 'auth_code');
     try {
@@ -1686,6 +1929,7 @@ export function PluginConnectModal({
       });
       const data =
         (await res.json().catch(() => null)) as ExtendedHostLoginResponse | null;
+      statusFetchSeqRef.current += 1;
       if (data?.host) {
         upsertSingleHostInState(data.host);
       }
@@ -1759,6 +2003,7 @@ export function PluginConnectModal({
   // Explicit Deploy / Activate in Router (ONLY on explicit button click)
   const handleDeployOrActivateHost = async (activateEngine: boolean) => {
     if (!activeHost) return;
+    statusFetchSeqRef.current += 1;
     const targetId = activeHost.id;
     const token = startHostBusy(targetId, 'deploy');
     setBannerMessage(null);
@@ -1776,6 +2021,7 @@ export function PluginConnectModal({
       });
       const data =
         (await res.json().catch(() => null)) as ExtendedHostSetupResponse | null;
+      statusFetchSeqRef.current += 1;
       if (data?.host) {
         upsertSingleHostInState(data.host);
       }
@@ -1889,6 +2135,7 @@ export function PluginConnectModal({
   };
 
   const handleApplyBuiltinGemini = async () => {
+    statusFetchSeqRef.current += 1;
     updateBuiltinBusy('save');
     setBannerMessage(null);
     invalidateBuiltinTest();
@@ -1908,6 +2155,7 @@ export function PluginConnectModal({
           embedding: 'gemini-embedding-2',
         },
       });
+      statusFetchSeqRef.current += 1;
       onModelStatusUpdated?.(nextStatus);
       await refreshHostsStatusSilent();
       setBannerMessage({
@@ -1936,6 +2184,7 @@ export function PluginConnectModal({
     directUserTouchedRef.current = true;
     invalidateDirectTest();
     setDirectApiKey('');
+    setDirectTakeoverOtherSlots(false);
     setDirectDraftSavedNotice(false);
     setBannerMessage(null);
     if (nextId === '__new__') {
@@ -1972,6 +2221,7 @@ export function PluginConnectModal({
     invalidateDirectTest();
     setApiProvider(nextKind);
     setDirectApiKey('');
+    setDirectTakeoverOtherSlots(false);
     setDirectDraftSavedNotice(false);
     setBannerMessage(null);
     const nextId = pickInitialDirectProfileId(modelStatus, nextKind);
@@ -2016,11 +2266,27 @@ export function PluginConnectModal({
     userCheckedMultimodal: directUserMultimodal,
   });
 
+  const directBindingResolution = resolveDirectApiBindSlots({
+    apiProvider,
+    modelId: directModel,
+    multimodalCapable: directMultimodalCapable,
+    userOptedMultimodal:
+      apiProvider === 'openai_compatible' ? directMultimodalCapable : false,
+    selectedProfileId: selectedDirectProfileId,
+    modelStatus,
+    takeoverOtherSlots: directTakeoverOtherSlots,
+  });
+
   const directSlotPreview = buildDirectApiSlotPreview({
     apiProvider,
     modelId: directModel,
     multimodalCapable: directMultimodalCapable,
+    userOptedMultimodal:
+      apiProvider === 'openai_compatible' ? directMultimodalCapable : false,
     builtInGeminiAvailable,
+    selectedProfileId: selectedDirectProfileId,
+    modelStatus,
+    takeoverOtherSlots: directTakeoverOtherSlots,
     isEn,
   });
 
@@ -2039,6 +2305,7 @@ export function PluginConnectModal({
       return;
     }
 
+    statusFetchSeqRef.current += 1;
     updateDirectApiBusy('save');
     setBannerMessage(null);
     try {
@@ -2051,6 +2318,18 @@ export function PluginConnectModal({
       const creatingNew = selectedDirectProfileId === '__new__';
       const targetProfile = creatingNew ? null : selectedDirectProfile;
       const prevIds = new Set((modelStatus?.providers ?? []).map((p) => p.id));
+      const { bindSlots: computedBindSlots } = resolveDirectApiBindSlots({
+        apiProvider,
+        modelId: cleanModel,
+        multimodalCapable: directMultimodalCapable,
+        userOptedMultimodal:
+          apiProvider === 'openai_compatible' ? directMultimodalCapable : false,
+        selectedProfileId: selectedDirectProfileId,
+        modelStatus,
+        takeoverOtherSlots: directTakeoverOtherSlots,
+      });
+      const hasBindSlots =
+        !asDraft && Object.keys(computedBindSlots).length > 0;
 
       const upsertFn = onUpsertProvider ?? upsertModelProvider;
       let nextStatus: ModelOnboardingStatus;
@@ -2078,16 +2357,7 @@ export function PluginConnectModal({
           defaultModel: cleanModel,
           enabled: !asDraft,
           ...(asDraft ? { saveAsDraft: true } : {}),
-          ...(!asDraft
-            ? {
-                bindSlots: {
-                  multimodal_ingest: cleanModel,
-                  fast_extract: cleanModel,
-                  deep_reasoning: cleanModel,
-                  embedding: 'gemini-embedding-2',
-                },
-              }
-            : {}),
+          ...(hasBindSlots ? { bindSlots: computedBindSlots } : {}),
         });
       } else {
         const cleanBase = directBaseUrl.trim() || 'https://api.openai.com/v1';
@@ -2112,23 +2382,15 @@ export function PluginConnectModal({
           defaultModel: cleanModel,
           enabled: !asDraft,
           ...(asDraft ? { saveAsDraft: true } : {}),
-          ...(!asDraft
-            ? {
-                bindSlots: {
-                  ...(directMultimodalCapable
-                    ? { multimodal_ingest: cleanModel }
-                    : {}),
-                  fast_extract: cleanModel,
-                  deep_reasoning: cleanModel,
-                },
-              }
-            : {}),
+          ...(hasBindSlots ? { bindSlots: computedBindSlots } : {}),
         });
       }
 
+      statusFetchSeqRef.current += 1;
       onModelStatusUpdated?.(nextStatus);
       await refreshHostsStatusSilent();
       setDirectApiKey('');
+      setDirectTakeoverOtherSlots(false);
       if (creatingNew) {
         const created = (nextStatus.providers ?? []).find(
           (p) => p.kind === apiProvider && !prevIds.has(p.id),
@@ -2648,6 +2910,7 @@ export function PluginConnectModal({
                         setDirectBaseUrl('http://127.0.0.1:11434/v1');
                         setDirectModel('qwen2.5:14b');
                         setDirectApiKey('');
+                        setDirectTakeoverOtherSlots(false);
                         setDirectDraftSavedNotice(false);
                         setDirectUserMultimodal(false);
                       }}
@@ -4005,6 +4268,39 @@ export function PluginConnectModal({
                     {isEn
                       ? 'This model supports vision & multimodal image/PDF input (verified capability)'
                       : '此模型支持视觉图像与多模态文档解析（按实测能力启用）'}
+                  </span>
+                </label>
+              )}
+
+              {directBindingResolution.otherOwnedSlots.length > 0 && (
+                <label
+                  htmlFor="direct-api-takeover-other-slots"
+                  className="flex items-start gap-2 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[12px] text-[var(--ink-body)] cursor-pointer select-none"
+                >
+                  <input
+                    id="direct-api-takeover-other-slots"
+                    data-testid="direct-api-takeover-other-slots"
+                    type="checkbox"
+                    checked={directTakeoverOtherSlots}
+                    onChange={(e) =>
+                      setDirectTakeoverOtherSlots(e.target.checked)
+                    }
+                    className="mt-0.5"
+                  />
+                  <span>
+                    {isEn
+                      ? `Also switch stages currently owned by other profiles (${directBindingResolution.otherOwnedSlots
+                          .map(
+                            (item) =>
+                              `${getDirectSlotStageLabel(item.slot, true)}: ${item.providerLabel}`,
+                          )
+                          .join(' · ')})`
+                      : `同时接管其他配置当前负责的阶段（${directBindingResolution.otherOwnedSlots
+                          .map(
+                            (item) =>
+                              `${getDirectSlotStageLabel(item.slot, false)}：${item.providerLabel}`,
+                          )
+                          .join(' · ')}）`}
                   </span>
                 </label>
               )}

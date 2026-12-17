@@ -100,6 +100,26 @@ import {
 
 export { normalizeOrigin, isAuthHeaderName, stripAuthHeaders, hasAuthHeaders };
 
+export function normalizeEndpointUrl(
+  rawUrl: string | null | undefined,
+): string | null {
+  const trimmed = (rawUrl ?? '').trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    const origin = parsed.origin.toLowerCase();
+    const normalizedPath = parsed.pathname
+      .replace(/\/+/g, '/')
+      .replace(/\/+$/, '');
+    return `${origin}${normalizedPath}`;
+  } catch {
+    return null;
+  }
+}
+
 export function resolveEffectiveAuthMode(req: {
   authMode?: ProviderAuthMode | null;
   apiKey?: string | null;
@@ -470,14 +490,106 @@ interface TestLedgerEntry {
   catalogModels: string[];
 }
 
+type InternalProviderUnverifiedDraftStored = ProviderUnverifiedDraftStored & {
+  draftId?: string;
+  draftVersion?: number;
+};
+
+type InternalProviderExtraConfigJson = ProviderExtraConfigJson & {
+  verifiedEndpoint?: string | null;
+  lastTestEndpoint?: string | null;
+  verifiedModelsByCapability?: {
+    text?: string[];
+    embedding?: string[];
+  };
+  lastDraftVersion?: number;
+  unverifiedDraft?: InternalProviderUnverifiedDraftStored | null;
+};
+
 function sha256Hex(raw: string): string {
   return crypto.createHash('sha256').update(raw, 'utf8').digest('hex');
 }
 
-function parseExtraConfig(raw: unknown): ProviderExtraConfigJson {
+function parseExtraConfig(raw: unknown): InternalProviderExtraConfigJson {
   return raw && typeof raw === 'object' && !Array.isArray(raw)
-    ? { ...(raw as ProviderExtraConfigJson) }
+    ? { ...(raw as InternalProviderExtraConfigJson) }
     : {};
+}
+
+function parsePgInt(raw: unknown, fallback = 1): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return Math.trunc(raw);
+  }
+  if (typeof raw === 'bigint') {
+    return Number(raw);
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const parsed = Number(raw.trim());
+    if (Number.isFinite(parsed)) {
+      return Math.trunc(parsed);
+    }
+  }
+  return fallback;
+}
+
+function extractPgRows(rawResult: unknown): Array<Record<string, unknown>> {
+  if (
+    rawResult &&
+    typeof rawResult === 'object' &&
+    'rows' in rawResult &&
+    Array.isArray((rawResult as { rows?: unknown[] }).rows)
+  ) {
+    return (rawResult as { rows: Array<Record<string, unknown>> }).rows;
+  }
+  if (Array.isArray(rawResult)) {
+    return rawResult as Array<Record<string, unknown>>;
+  }
+  return [];
+}
+
+function isUndefinedTableError(err: unknown, tableHint: string): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  const code =
+    err && typeof err === 'object' && 'code' in err
+      ? String((err as { code?: unknown }).code ?? '')
+      : '';
+  const causeCode =
+    err &&
+    typeof err === 'object' &&
+    'cause' in err &&
+    (err as { cause?: unknown }).cause &&
+    typeof (err as { cause?: unknown }).cause === 'object'
+      ? String(((err as { cause?: { code?: unknown } }).cause?.code) ?? '')
+      : '';
+  return (
+    code === '42P01' ||
+    causeCode === '42P01' ||
+    new RegExp(`${tableHint}.*does not exist`, 'i').test(msg)
+  );
+}
+
+function cleanHeaderRecord(
+  headers?: Record<string, string> | null,
+): Record<string, string> | undefined {
+  if (!headers || typeof headers !== 'object' || Array.isArray(headers)) {
+    return undefined;
+  }
+  const cleaned: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) {
+    const trimmedKey = k.trim();
+    if (
+      !trimmedKey ||
+      trimmedKey === '__proto__' ||
+      trimmedKey === 'constructor' ||
+      trimmedKey === 'prototype' ||
+      v === undefined ||
+      v === null
+    ) {
+      continue;
+    }
+    cleaned[trimmedKey] = String(v);
+  }
+  return Object.keys(cleaned).length > 0 ? cleaned : undefined;
 }
 
 function normalizeModelToken(modelId?: string | null): string {
@@ -502,6 +614,29 @@ function canonicalAuthHeadersSignature(headers?: Record<string, string> | null):
     }
   }
   entries.sort((a, b) => a[0].localeCompare(b[0]));
+  return JSON.stringify(entries);
+}
+
+function canonicalHeadersSignature(headers?: Record<string, string> | null): string {
+  if (!headers || typeof headers !== 'object') return '';
+  const entries: Array<[string, string]> = [];
+  for (const [k, v] of Object.entries(headers)) {
+    const trimmedKey = k.trim().toLowerCase();
+    if (trimmedKey && v !== undefined && v !== null) {
+      entries.push([trimmedKey, String(v)]);
+    }
+  }
+  entries.sort((a, b) => a[0].localeCompare(b[0]));
+  return JSON.stringify(entries);
+}
+
+function canonicalProviderBindingsSignature(
+  bindings: ReadonlyArray<{ slot: TaskModelSlot; modelId: string }>,
+  slotModes: Partial<Record<TaskModelSlot, SlotBindingMode>>,
+): string {
+  const entries = bindings
+    .map((b) => `${b.slot}:${b.modelId.trim()}:${slotModes[b.slot] ?? 'explicit'}`)
+    .sort((a, b) => a.localeCompare(b));
   return JSON.stringify(entries);
 }
 
@@ -560,6 +695,8 @@ export class ModelRouter implements ManageableModelRouter {
   } | null = null;
   private healthDbSnapshotEpoch = 0;
   private healthDbMutationsInFlight = 0;
+  private dbWriteMutex: Promise<void> = Promise.resolve();
+  private routerMetaEnsured = false;
 
   constructor(options: CreateModelRouterOptions) {
     this.db = options.db;
@@ -582,6 +719,20 @@ export class ModelRouter implements ManageableModelRouter {
     this.getParserStatus = options.getParserStatus;
   }
 
+  private async withDbWriteLock<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = this.dbWriteMutex;
+    let release!: () => void;
+    this.dbWriteMutex = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
   private invalidateHealthDbSnapshot(): void {
     this.healthDbSnapshotEpoch += 1;
     this.cachedHealthDbSnapshot = null;
@@ -591,6 +742,71 @@ export class ModelRouter implements ManageableModelRouter {
     this.probeCacheEpoch += 1;
     this.cachedProbeState = null;
     this.inflightProbeRefresh = null;
+  }
+
+  private async ensureRouterMetaTable(): Promise<void> {
+    if (this.routerMetaEnsured) {
+      return;
+    }
+    const nowMs = Date.now();
+    await this.db.execute(sql`
+      CREATE TABLE IF NOT EXISTS model_router_meta (
+        key TEXT PRIMARY KEY,
+        value_int BIGINT NOT NULL,
+        updated_at BIGINT NOT NULL
+      )
+    `);
+    await this.db.execute(sql`
+      INSERT INTO model_router_meta (key, value_int, updated_at)
+      VALUES ('reset_generation', 1, ${nowMs})
+      ON CONFLICT (key) DO NOTHING
+    `);
+    this.routerMetaEnsured = true;
+  }
+
+  private async readResetGeneration(
+    executor: Pick<AppDatabase, 'execute'> = this.db,
+  ): Promise<number> {
+    try {
+      const regRes = await executor.execute(
+        sql`SELECT to_regclass('model_router_meta') AS reg`,
+      );
+      if (!extractPgRows(regRes)[0]?.reg) {
+        return 1;
+      }
+      const rawResult = await executor.execute(
+        sql`SELECT value_int FROM model_router_meta WHERE key = 'reset_generation'`,
+      );
+      const rows = extractPgRows(rawResult);
+      if (rows.length === 0) {
+        return 1;
+      }
+      return parsePgInt(rows[0]?.value_int, 1);
+    } catch (err) {
+      if (isUndefinedTableError(err, 'model_router_meta')) {
+        return 1;
+      }
+      throw err;
+    }
+  }
+
+  private async lockResetGenerationInTx(
+    tx: Pick<AppDatabase, 'execute'>,
+  ): Promise<number> {
+    const rawResult = await tx.execute(
+      sql`SELECT value_int FROM model_router_meta WHERE key = 'reset_generation' FOR UPDATE`,
+    );
+    const rows = extractPgRows(rawResult);
+    if (rows.length === 0) {
+      const nowMs = Date.now();
+      await tx.execute(sql`
+        INSERT INTO model_router_meta (key, value_int, updated_at)
+        VALUES ('reset_generation', 1, ${nowMs})
+        ON CONFLICT (key) DO NOTHING
+      `);
+      return 1;
+    }
+    return parsePgInt(rows[0]?.value_int, 1);
   }
 
   private async ensureSlotModesTable(tx: {
@@ -609,14 +825,16 @@ export class ModelRouter implements ManageableModelRouter {
     executor: Pick<AppDatabase, 'execute'> = this.db,
   ): Promise<Partial<Record<TaskModelSlot, SlotBindingMode>>> {
     try {
+      const regRes = await executor.execute(
+        sql`SELECT to_regclass('task_slot_modes') AS reg`,
+      );
+      if (!extractPgRows(regRes)[0]?.reg) {
+        return {};
+      }
       const rawResult = await executor.execute(
         sql`SELECT slot, mode FROM task_slot_modes`,
       );
-      const rows = Array.isArray((rawResult as { rows?: unknown[] }).rows)
-        ? (rawResult as { rows: Array<Record<string, unknown>> }).rows
-        : Array.isArray(rawResult)
-          ? (rawResult as Array<Record<string, unknown>>)
-          : [];
+      const rows = extractPgRows(rawResult);
       const modes: Partial<Record<TaskModelSlot, SlotBindingMode>> = {};
       for (const row of rows) {
         const slot = typeof row.slot === 'string' ? (row.slot as TaskModelSlot) : null;
@@ -631,24 +849,7 @@ export class ModelRouter implements ManageableModelRouter {
       }
       return modes;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const code =
-        err && typeof err === 'object' && 'code' in err
-          ? String((err as { code?: unknown }).code ?? '')
-          : '';
-      const causeCode =
-        err &&
-        typeof err === 'object' &&
-        'cause' in err &&
-        (err as { cause?: unknown }).cause &&
-        typeof (err as { cause?: unknown }).cause === 'object'
-          ? String(((err as { cause?: { code?: unknown } }).cause?.code) ?? '')
-          : '';
-      if (
-        code === '42P01' ||
-        causeCode === '42P01' ||
-        /task_slot_modes.*does not exist/i.test(msg)
-      ) {
+      if (isUndefinedTableError(err, 'task_slot_modes')) {
         return {};
       }
       throw err;
@@ -735,11 +936,25 @@ export class ModelRouter implements ManageableModelRouter {
     authMode: ProviderAuthMode = 'saved',
   ): boolean {
     const extra = parseExtraConfig(row.extraConfigJson);
-    if (!hasAuthHeaders(extra.headers)) {
+    if (!extra.headers || Object.keys(extra.headers).length === 0) {
       return true;
     }
     if (authMode === 'anonymous' || authMode === 'replace') {
       return false;
+    }
+    if (row.kind !== targetKind) {
+      return false;
+    }
+    const originScoped =
+      isOriginScopedProviderKind(targetKind, targetBaseUrl, extra) ||
+      (targetKind === 'gemini_api' && Boolean(row.baseUrl?.trim()));
+    if (!hasAuthHeaders(extra.headers)) {
+      if (!originScoped) {
+        return true;
+      }
+      const targetOrigin = normalizeOrigin(targetBaseUrl);
+      const rowOrigin = normalizeOrigin(row.baseUrl);
+      return Boolean(targetOrigin && rowOrigin && rowOrigin === targetOrigin);
     }
     if (!canAttachStoredCredentials(row, targetKind, targetBaseUrl, authMode)) {
       return false;
@@ -754,9 +969,6 @@ export class ModelRouter implements ManageableModelRouter {
     ) {
       return false;
     }
-    const originScoped =
-      isOriginScopedProviderKind(targetKind, targetBaseUrl, extra) ||
-      (targetKind === 'gemini_api' && Boolean(row.baseUrl?.trim()));
     if (!originScoped) {
       return true;
     }
@@ -788,45 +1000,45 @@ export class ModelRouter implements ManageableModelRouter {
 
   private makeLedgerModelKey(
     kind: ProviderKind,
-    origin: string | null,
+    endpoint: string | null,
     credFingerprint: string,
     modelId: string,
     capGroup: 'text' | 'embedding',
   ): string {
     return sha256Hex(
-      JSON.stringify(['model', kind, origin ?? '', credFingerprint, modelId, capGroup]),
+      JSON.stringify(['model', kind, endpoint ?? '', credFingerprint, modelId, capGroup]),
     );
   }
 
   private makeLedgerBaseKey(
     kind: ProviderKind,
-    origin: string | null,
+    endpoint: string | null,
     credFingerprint: string,
   ): string {
-    return sha256Hex(JSON.stringify(['base', kind, origin ?? '', credFingerprint]));
+    return sha256Hex(JSON.stringify(['base', kind, endpoint ?? '', credFingerprint]));
   }
 
   private makeLedgerBaseCapKey(
     kind: ProviderKind,
-    origin: string | null,
+    endpoint: string | null,
     credFingerprint: string,
     capGroup: 'text' | 'embedding',
   ): string {
     return sha256Hex(
-      JSON.stringify(['base_cap', kind, origin ?? '', credFingerprint, capGroup]),
+      JSON.stringify(['base_cap', kind, endpoint ?? '', credFingerprint, capGroup]),
     );
   }
 
   private recordTestLedgerResult(params: {
     kind: ProviderKind;
-    origin: string | null;
+    endpoint: string | null;
     credFingerprint: string;
     requestedModel: string | null;
     result: TestProviderResponse;
   }): void {
     const nowMs = Date.now();
     this.pruneTestLedger(nowMs);
-    const { kind, origin, credFingerprint, requestedModel, result } = params;
+    const { kind, endpoint, credFingerprint, requestedModel, result } = params;
     const cap: NonNullable<TestProviderResponse['capability']> =
       result.capability ?? 'chat';
     const capGroup: 'text' | 'embedding' = cap === 'embedding' ? 'embedding' : 'text';
@@ -843,11 +1055,11 @@ export class ModelRouter implements ManageableModelRouter {
       catalogModels: Array.isArray(result.catalogModels) ? result.catalogModels : [],
     };
 
-    const baseKey = this.makeLedgerBaseKey(kind, origin, credFingerprint);
-    const baseCapKey = this.makeLedgerBaseCapKey(kind, origin, credFingerprint, capGroup);
+    const baseKey = this.makeLedgerBaseKey(kind, endpoint, credFingerprint);
+    const baseCapKey = this.makeLedgerBaseCapKey(kind, endpoint, credFingerprint, capGroup);
     const reqModelKey = this.makeLedgerModelKey(
       kind,
-      origin,
+      endpoint,
       credFingerprint,
       normReqModel,
       capGroup,
@@ -864,7 +1076,7 @@ export class ModelRouter implements ManageableModelRouter {
       ) {
         const effKey = this.makeLedgerModelKey(
           kind,
-          origin,
+          endpoint,
           credFingerprint,
           normalizeModelToken(result.effectiveModel),
           capGroup,
@@ -894,27 +1106,27 @@ export class ModelRouter implements ManageableModelRouter {
 
   private evaluateLedgerStatus(params: {
     kind: ProviderKind;
-    origin: string | null;
+    endpoint: string | null;
     credFingerprint: string;
     modelId: string | null;
     capGroup: 'text' | 'embedding';
   }): { failedEntry: TestLedgerEntry | null; passedEntry: TestLedgerEntry | null } {
     const nowMs = Date.now();
     this.pruneTestLedger(nowMs);
-    const { kind, origin, credFingerprint, modelId, capGroup } = params;
+    const { kind, endpoint, credFingerprint, modelId, capGroup } = params;
     const normModel = normalizeModelToken(modelId);
 
     const baseFail = this.getLedgerEntry(
-      this.makeLedgerBaseKey(kind, origin, credFingerprint),
+      this.makeLedgerBaseKey(kind, endpoint, credFingerprint),
       nowMs,
     );
     const modelEntry = this.getLedgerEntry(
-      this.makeLedgerModelKey(kind, origin, credFingerprint, normModel, capGroup),
+      this.makeLedgerModelKey(kind, endpoint, credFingerprint, normModel, capGroup),
       nowMs,
     );
     const baseCapEntry = !isExplicitModelToken(modelId)
       ? this.getLedgerEntry(
-          this.makeLedgerBaseCapKey(kind, origin, credFingerprint, capGroup),
+          this.makeLedgerBaseCapKey(kind, endpoint, credFingerprint, capGroup),
           nowMs,
         )
       : undefined;
@@ -978,7 +1190,11 @@ export class ModelRouter implements ManageableModelRouter {
       (targetKind === 'gemini_api' && Boolean(row.baseUrl?.trim()));
     if (originScoped) {
       const targetOrigin = normalizeOrigin(targetBaseUrl);
+      const targetEndpoint = normalizeEndpointUrl(targetBaseUrl);
       if (!targetOrigin || extra.verifiedOrigin !== targetOrigin) {
+        return false;
+      }
+      if (!targetEndpoint || extra.verifiedEndpoint !== targetEndpoint) {
         return false;
       }
     }
@@ -996,10 +1212,100 @@ export class ModelRouter implements ManageableModelRouter {
       return true;
     }
     const cleanModel = modelId!.trim();
+    const byCapList = extra.verifiedModelsByCapability?.[capGroup];
+    if (Array.isArray(byCapList)) {
+      return byCapList.includes(cleanModel);
+    }
+    const hasOtherCapGroup =
+      capGroup === 'embedding'
+        ? caps.some((c) => c === 'chat' || c === 'multimodal' || c === 'cli_text')
+        : caps.includes('embedding');
+    if (hasOtherCapGroup) {
+      return false;
+    }
     if (extra.verifiedModel === cleanModel) {
       return true;
     }
     return Array.isArray(extra.verifiedModels) && extra.verifiedModels.includes(cleanModel);
+  }
+
+  private applyVerifiedOutcomesToExtra(params: {
+    extra: InternalProviderExtraConfigJson;
+    kind: ProviderKind;
+    baseUrl: string | null;
+    credVersion: number;
+    outcomes: ReadonlyArray<{ res: TestProviderResponse; requestedModel?: string | null }>;
+    resetExisting?: boolean;
+  }): void {
+    const { extra, kind, baseUrl, credVersion, outcomes, resetExisting } = params;
+    const origin = normalizeOrigin(baseUrl);
+    const endpoint = normalizeEndpointUrl(baseUrl);
+    const isUrlBased =
+      isOriginScopedProviderKind(kind, baseUrl, extra) ||
+      (kind === 'gemini_api' && Boolean(baseUrl?.trim()));
+
+    extra.verifiedOrigin = isUrlBased ? origin : null;
+    extra.verifiedEndpoint = isUrlBased ? endpoint : null;
+    extra.verifiedKind = kind;
+    extra.verifiedCredentialVersion = credVersion;
+
+    const existingCaps =
+      !resetExisting && Array.isArray(extra.verifiedCapabilities)
+        ? [...extra.verifiedCapabilities]
+        : [];
+    const existingModels =
+      !resetExisting && Array.isArray(extra.verifiedModels)
+        ? [...extra.verifiedModels]
+        : [];
+    const textModels =
+      !resetExisting && Array.isArray(extra.verifiedModelsByCapability?.text)
+        ? [...extra.verifiedModelsByCapability.text]
+        : [];
+    const embeddingModels =
+      !resetExisting && Array.isArray(extra.verifiedModelsByCapability?.embedding)
+        ? [...extra.verifiedModelsByCapability.embedding]
+        : [];
+
+    const recordModel = (model: string, capGroup: 'text' | 'embedding'): void => {
+      const clean = model.trim();
+      if (!clean) return;
+      if (!existingModels.includes(clean)) {
+        existingModels.push(clean);
+      }
+      const bucket = capGroup === 'embedding' ? embeddingModels : textModels;
+      if (!bucket.includes(clean)) {
+        bucket.push(clean);
+      }
+      extra.verifiedModel = clean;
+    };
+
+    for (const { res: out, requestedModel } of outcomes) {
+      const cap = out.capability ?? 'chat';
+      const capGroup: 'text' | 'embedding' = cap === 'embedding' ? 'embedding' : 'text';
+      if (!existingCaps.includes(cap)) {
+        existingCaps.push(cap);
+      }
+      if (out.effectiveModel && out.effectiveModel.trim()) {
+        recordModel(out.effectiveModel, capGroup);
+      }
+      const reqModel = requestedModel !== undefined ? requestedModel : out.requestedModel;
+      if (reqModel && isExplicitModelToken(reqModel) && !out.downgradeReason) {
+        recordModel(reqModel, capGroup);
+      }
+    }
+
+    extra.verifiedCapabilities = existingCaps;
+    extra.verifiedModels = existingModels.slice(-20);
+    extra.verifiedModelsByCapability = {
+      text: textModels.slice(-20),
+      embedding: embeddingModels.slice(-20),
+    };
+    extra.lastTestError = null;
+    extra.lastTestDetail = null;
+    extra.lastTestErrorKind = null;
+    extra.lastTestOrigin = origin;
+    extra.lastTestEndpoint = endpoint;
+    extra.lastTestCredentialVersion = credVersion;
   }
 
   private resolveStoredCredentialOrigin(
@@ -1145,6 +1451,32 @@ export class ModelRouter implements ManageableModelRouter {
     return null;
   }
 
+  private isCliHarnessAutoRouteEligible(
+    h: CliHarnessStatus,
+    antigravityAcp?: AntigravityAcpStatus,
+    codexCli?: CodexCliStatus,
+  ): boolean {
+    if (!h.installed || !h.loggedIn || !h.ready) {
+      return false;
+    }
+    if (h.providerKind === 'antigravity_acp' || h.id === 'agy') {
+      if (
+        antigravityAcp &&
+        (!antigravityAcp.installed ||
+          !antigravityAcp.acpSupported ||
+          !antigravityAcp.loggedIn)
+      ) {
+        return false;
+      }
+    }
+    if (h.providerKind === 'codex_cli' || h.id === 'codex') {
+      if (codexCli && (!codexCli.installed || !codexCli.loggedIn)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   private async resolveSlotTarget(slot: TaskModelSlot): Promise<ResolvedSlotTarget | null> {
     const [bindingRows, providerRows, slotModes] = await Promise.all([
       this.db
@@ -1196,7 +1528,7 @@ export class ModelRouter implements ManageableModelRouter {
           'saved',
         )
           ? rawExtra.headers
-          : stripAuthHeaders(rawExtra.headers);
+          : undefined;
 
         const timeoutSec =
           rawExtra.timeoutSec !== undefined
@@ -1237,7 +1569,7 @@ export class ModelRouter implements ManageableModelRouter {
               'saved',
             )
               ? rawExtra.headers
-              : stripAuthHeaders(rawExtra.headers);
+              : undefined;
           const harnessStatus = await detectCliHarness(
             'pi',
             this.getCliOptions({
@@ -1245,7 +1577,7 @@ export class ModelRouter implements ManageableModelRouter {
               localApiKey,
             }),
           );
-          if (!harnessStatus.ready) {
+          if (!harnessStatus.installed || !harnessStatus.loggedIn || !harnessStatus.ready) {
             return null;
           }
           const resolvedModel =
@@ -1272,7 +1604,7 @@ export class ModelRouter implements ManageableModelRouter {
             harnessIdForProviderKind(provider.kind),
             this.getCliOptions(),
           );
-          if (!harnessStatus.ready) {
+          if (!harnessStatus.installed || !harnessStatus.loggedIn || !harnessStatus.ready) {
             return null;
           }
         }
@@ -1344,8 +1676,37 @@ export class ModelRouter implements ManageableModelRouter {
         (slot === 'fast_extract' || slot === 'deep_reasoning')
       ) {
         const harnesses = await this.getCliHarnessesStatus();
+        const freshCache =
+          this.cachedProbeState &&
+          Date.now() - this.cachedProbeState.checkedAtMs <= ModelRouter.PROBE_CACHE_TTL_MS
+            ? this.cachedProbeState
+            : null;
+        const eligibleHarnesses: CliHarnessStatus[] = [];
+        for (const h of harnesses) {
+          if (
+            !this.isCliHarnessAutoRouteEligible(
+              h,
+              freshCache?.antigravityAcp,
+              freshCache?.codexCli,
+            )
+          ) {
+            continue;
+          }
+          if (h.providerKind === 'antigravity_acp' && !freshCache) {
+            const agyStatus = await this.getAntigravityAcpStatus();
+            if (!agyStatus.installed || !agyStatus.acpSupported || !agyStatus.loggedIn) {
+              continue;
+            }
+          } else if (h.providerKind === 'codex_cli' && !freshCache) {
+            const codexStatus = await this.getCodexCliStatus();
+            if (!codexStatus.installed || !codexStatus.loggedIn) {
+              continue;
+            }
+          }
+          eligibleHarnesses.push(h);
+        }
         const preferred = selectPreferredReadyHarness(
-          harnesses,
+          eligibleHarnesses,
           this.envSource.FIELDNOTES_CLI_HARNESS,
         );
         if (preferred) {
@@ -1435,6 +1796,8 @@ export class ModelRouter implements ManageableModelRouter {
     });
 
     const cachedHarnesses = this.cachedProbeState?.cliHarnesses;
+    const cachedAgy = this.cachedProbeState?.antigravityAcp;
+    const cachedCodex = this.cachedProbeState?.codexCli;
     const cachedHarnessByKind = cachedHarnesses
       ? new Map(cachedHarnesses.map((h) => [h.providerKind, h]))
       : null;
@@ -1473,26 +1836,45 @@ export class ModelRouter implements ManageableModelRouter {
           if (localUrl) {
             const cachedLocal = this.cachedProbeState?.localProbe;
             if (cachedLocal) {
-              const cachedOrigin = normalizeOrigin(cachedLocal.baseUrl);
-              const provOrigin = normalizeOrigin(localUrl);
-              if (!cachedOrigin || !provOrigin || cachedOrigin === provOrigin) {
+              const cachedEndpoint = normalizeEndpointUrl(cachedLocal.baseUrl);
+              const provEndpoint = normalizeEndpointUrl(localUrl);
+              if (!cachedEndpoint || !provEndpoint || cachedEndpoint === provEndpoint) {
                 if (!cachedLocal.healthy) {
                   return false;
                 }
               }
             }
             const cachedHarness = cachedHarnessByKind?.get('pi_cli');
-            if (cachedHarness && !cachedHarness.ready) {
+            if (
+              cachedHarness &&
+              (!cachedHarness.installed || !cachedHarness.loggedIn || !cachedHarness.ready)
+            ) {
               return false;
             }
             return true;
           }
           const cached = cachedHarnessByKind?.get('pi_cli');
-          return cached ? cached.ready : true;
+          return cached
+            ? Boolean(cached.installed && cached.loggedIn && cached.ready)
+            : true;
         }
         if (isCliProviderKind(provider.kind)) {
+          if (provider.lastTestOk === false) {
+            return false;
+          }
           const cached = cachedHarnessByKind?.get(provider.kind);
-          return cached ? cached.ready : true;
+          if (cached) {
+            return this.isCliHarnessAutoRouteEligible(cached, cachedAgy, cachedCodex);
+          }
+          if (provider.kind === 'antigravity_acp' && cachedAgy) {
+            return Boolean(
+              cachedAgy.installed && cachedAgy.acpSupported && cachedAgy.loggedIn,
+            );
+          }
+          if (provider.kind === 'codex_cli' && cachedCodex) {
+            return Boolean(cachedCodex.installed && cachedCodex.loggedIn);
+          }
+          return true;
         }
         return true;
       }
@@ -1502,9 +1884,12 @@ export class ModelRouter implements ManageableModelRouter {
           return true;
         }
         if (this.enableCliAutoDetect && cachedHarnesses) {
+          const eligibleCached = cachedHarnesses.filter((h) =>
+            this.isCliHarnessAutoRouteEligible(h, cachedAgy, cachedCodex),
+          );
           return Boolean(
             selectPreferredReadyHarness(
-              cachedHarnesses,
+              eligibleCached,
               this.envSource.FIELDNOTES_CLI_HARNESS,
             ),
           );
@@ -1569,6 +1954,9 @@ export class ModelRouter implements ManageableModelRouter {
     savedLocalApiKey: string | null;
     savedLocalTimeoutSec: number;
     startEpoch?: number;
+    startResetGen?: number;
+    startLocalConfigVersion?: number | null;
+    startLocalEnabled?: boolean | null;
     startLocalCredVersion?: number | null;
   }): Promise<NonNullable<ModelRouter['cachedProbeState']>> {
     const capturedEpoch = params.startEpoch ?? this.probeCacheEpoch;
@@ -1578,6 +1966,9 @@ export class ModelRouter implements ManageableModelRouter {
       savedLocalBaseUrl,
       savedLocalApiKey,
       savedLocalTimeoutSec,
+      startResetGen,
+      startLocalConfigVersion,
+      startLocalEnabled,
       startLocalCredVersion,
     } = params;
     const autoConfig = readLocalDeployAutoConfig(this.envSource);
@@ -1688,21 +2079,40 @@ export class ModelRouter implements ManageableModelRouter {
     };
 
     let shouldCommitProbeCache = this.probeCacheEpoch === capturedEpoch;
-    if (shouldCommitProbeCache && savedLocalRow?.id) {
-      const latestLocalRows = await this.db
-        .select()
-        .from(schema.providerProfiles)
-        .where(eq(schema.providerProfiles.id, savedLocalRow.id));
-      const curLocal = latestLocalRows[0];
-      const expectedCredVersion =
-        startLocalCredVersion ?? this.resolveStoredCredentialVersion(savedLocalRow);
-      if (
-        !curLocal ||
-        this.probeCacheEpoch !== capturedEpoch ||
-        curLocal.kind !== savedLocalRow.kind ||
-        normalizeOrigin(curLocal.baseUrl) !== normalizeOrigin(savedLocalBaseUrl) ||
-        this.resolveStoredCredentialVersion(curLocal) !== expectedCredVersion
-      ) {
+    if (shouldCommitProbeCache) {
+      const [currentResetGen, latestPiRows] = await Promise.all([
+        this.readResetGeneration(),
+        this.db
+          .select()
+          .from(schema.providerProfiles)
+          .where(eq(schema.providerProfiles.kind, 'pi_cli')),
+      ]);
+      if (startResetGen !== undefined && currentResetGen !== startResetGen) {
+        shouldCommitProbeCache = false;
+      } else if (this.probeCacheEpoch !== capturedEpoch) {
+        shouldCommitProbeCache = false;
+      } else if (savedLocalRow) {
+        const curLocal = latestPiRows.find((r) => r.id === savedLocalRow.id);
+        const expectedConfigVersion =
+          startLocalConfigVersion ?? this.resolveStoredConfigVersion(savedLocalRow);
+        const expectedCredVersion =
+          startLocalCredVersion ?? this.resolveStoredCredentialVersion(savedLocalRow);
+        const expectedEnabled =
+          startLocalEnabled !== undefined && startLocalEnabled !== null
+            ? startLocalEnabled
+            : Boolean(savedLocalRow.enabled);
+        if (
+          !curLocal ||
+          curLocal.kind !== savedLocalRow.kind ||
+          Boolean(curLocal.enabled) !== expectedEnabled ||
+          normalizeEndpointUrl(curLocal.baseUrl) !==
+            normalizeEndpointUrl(savedLocalBaseUrl) ||
+          this.resolveStoredConfigVersion(curLocal) !== expectedConfigVersion ||
+          this.resolveStoredCredentialVersion(curLocal) !== expectedCredVersion
+        ) {
+          shouldCommitProbeCache = false;
+        }
+      } else if (latestPiRows.length > 0) {
         shouldCommitProbeCache = false;
       }
     }
@@ -1720,6 +2130,9 @@ export class ModelRouter implements ManageableModelRouter {
     savedLocalApiKey: string | null;
     savedLocalTimeoutSec: number;
     startEpoch?: number;
+    startResetGen?: number;
+    startLocalConfigVersion?: number | null;
+    startLocalEnabled?: boolean | null;
     startLocalCredVersion?: number | null;
   }): void {
     const startEpoch = params.startEpoch ?? this.probeCacheEpoch;
@@ -1741,9 +2154,12 @@ export class ModelRouter implements ManageableModelRouter {
     this.inflightProbeRefresh = promise;
   }
 
-  async getOnboardingStatus(opts?: { refresh?: boolean }): Promise<ModelOnboardingStatus> {
+  async getOnboardingStatus(
+    opts?: { refresh?: boolean },
+    attempt = 0,
+  ): Promise<ModelOnboardingStatus> {
     const startEpoch = this.probeCacheEpoch;
-    const [providerRows, bindingRows, slotModes] = await Promise.all([
+    const [providerRows, bindingRows, slotModes, startResetGen] = await Promise.all([
       this.db
         .select()
         .from(schema.providerProfiles)
@@ -1753,6 +2169,7 @@ export class ModelRouter implements ManageableModelRouter {
         ),
       this.db.select().from(schema.taskModelBindings),
       this.readSlotModes(),
+      this.readResetGeneration(),
     ]);
 
     // Silently hide legacy removed `gemini_cli` profiles on read without crashing
@@ -1766,6 +2183,10 @@ export class ModelRouter implements ManageableModelRouter {
       DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC,
     );
     const savedLocalBaseUrl = savedLocalRow?.baseUrl?.trim() || null;
+    const savedLocalEnabled = savedLocalRow ? Boolean(savedLocalRow.enabled) : null;
+    const savedLocalConfigVersion = savedLocalRow
+      ? this.resolveStoredConfigVersion(savedLocalRow)
+      : null;
     const savedLocalCredVersion = savedLocalRow
       ? this.resolveStoredCredentialVersion(savedLocalRow)
       : null;
@@ -1777,10 +2198,13 @@ export class ModelRouter implements ManageableModelRouter {
         : null;
 
     const cacheKey = JSON.stringify([
+      startResetGen,
       savedLocalRow?.id ?? null,
       savedLocalRow?.kind ?? null,
-      normalizeOrigin(savedLocalBaseUrl),
+      savedLocalEnabled,
+      normalizeEndpointUrl(savedLocalBaseUrl),
       savedLocalBaseUrl,
+      savedLocalConfigVersion,
       savedLocalCredVersion,
       Boolean(savedLocalApiKey),
       savedLocalRow?.defaultModel ?? null,
@@ -1795,6 +2219,9 @@ export class ModelRouter implements ManageableModelRouter {
       savedLocalApiKey,
       savedLocalTimeoutSec,
       startEpoch,
+      startResetGen,
+      startLocalConfigVersion: savedLocalConfigVersion,
+      startLocalEnabled: savedLocalEnabled,
       startLocalCredVersion: savedLocalCredVersion,
     };
 
@@ -1812,6 +2239,40 @@ export class ModelRouter implements ManageableModelRouter {
     } else {
       probeState = await this.runLiveProbes(probeParams);
       isStale = false;
+
+      if (attempt < 3) {
+        let drifted = this.probeCacheEpoch !== startEpoch;
+        if (!drifted) {
+          const [curResetGen, curPiRows] = await Promise.all([
+            this.readResetGeneration(),
+            this.db
+              .select()
+              .from(schema.providerProfiles)
+              .where(eq(schema.providerProfiles.kind, 'pi_cli')),
+          ]);
+          if (curResetGen !== startResetGen) {
+            drifted = true;
+          } else if (savedLocalRow) {
+            const curLocal = curPiRows.find((r) => r.id === savedLocalRow.id);
+            if (
+              !curLocal ||
+              curLocal.kind !== savedLocalRow.kind ||
+              Boolean(curLocal.enabled) !== Boolean(savedLocalEnabled) ||
+              normalizeEndpointUrl(curLocal.baseUrl) !==
+                normalizeEndpointUrl(savedLocalBaseUrl) ||
+              this.resolveStoredConfigVersion(curLocal) !== savedLocalConfigVersion ||
+              this.resolveStoredCredentialVersion(curLocal) !== savedLocalCredVersion
+            ) {
+              drifted = true;
+            }
+          } else if (curPiRows.length > 0) {
+            drifted = true;
+          }
+        }
+        if (drifted) {
+          return this.getOnboardingStatus({ refresh: true }, attempt + 1);
+        }
+      }
     }
 
     const {
@@ -1846,8 +2307,11 @@ export class ModelRouter implements ManageableModelRouter {
       error: localProbe.error ?? null,
     };
 
+    const eligibleHarnesses = cliHarnesses.filter((h) =>
+      this.isCliHarnessAutoRouteEligible(h, antigravityAcp, codexCli),
+    );
     const preferredReadyHarness = selectPreferredReadyHarness(
-      cliHarnesses,
+      eligibleHarnesses,
       this.envSource.FIELDNOTES_CLI_HARNESS,
     );
     const harnessByKind = new Map(cliHarnesses.map((h) => [h.providerKind, h]));
@@ -1904,7 +2368,8 @@ export class ModelRouter implements ManageableModelRouter {
             antigravityAcp.acpSupported &&
             antigravityAcp.loggedIn;
         } else if (provider && isCliProviderKind(provider.kind)) {
-          hasRequiredCreds = Boolean(harnessByKind.get(provider.kind)?.ready);
+          const h = harnessByKind.get(provider.kind);
+          hasRequiredCreds = Boolean(h && h.installed && h.loggedIn && h.ready);
         }
 
         const configured = Boolean(
@@ -2040,21 +2505,27 @@ export class ModelRouter implements ManageableModelRouter {
       if (savedRow) {
         const savedExtra = parseExtraConfig(savedRow.extraConfigJson);
         const savedOrigin = normalizeOrigin(savedRow.baseUrl);
+        const savedEndpoint = normalizeEndpointUrl(savedRow.baseUrl);
         const savedCredVer = this.resolveStoredCredentialVersion(savedRow);
         const originScoped =
           isOriginScopedProviderKind(savedRow.kind, savedRow.baseUrl, savedExtra) ||
           (savedRow.kind === 'gemini_api' && Boolean(savedRow.baseUrl?.trim()));
         const originOk =
           !originScoped ||
-          (savedOrigin !== null && savedExtra.verifiedOrigin === savedOrigin);
+          (savedOrigin !== null &&
+            savedExtra.verifiedOrigin === savedOrigin &&
+            savedEndpoint !== null &&
+            savedExtra.verifiedEndpoint === savedEndpoint);
         const kindOk = savedExtra.verifiedKind === savedRow.kind;
         const credVerOk = savedExtra.verifiedCredentialVersion === savedCredVer;
         const modelToken = convBinding.modelId?.trim() || null;
         const modelOk =
           !isExplicitModelToken(modelToken) ||
-          savedExtra.verifiedModel === modelToken ||
-          (Array.isArray(savedExtra.verifiedModels) &&
-            savedExtra.verifiedModels.includes(modelToken!));
+          (Array.isArray(savedExtra.verifiedModelsByCapability?.text)
+            ? savedExtra.verifiedModelsByCapability.text.includes(modelToken!)
+            : savedExtra.verifiedModel === modelToken ||
+              (Array.isArray(savedExtra.verifiedModels) &&
+                savedExtra.verifiedModels.includes(modelToken!)));
         const isCurrentVerified = Boolean(
           savedRow.lastTestOk === true &&
             savedRow.lastTestedAt &&
@@ -2072,7 +2543,7 @@ export class ModelRouter implements ManageableModelRouter {
           savedRow.lastTestOk !== false &&
           normalizeLocalBaseUrl(savedRow.baseUrl) &&
           localProbe.healthy &&
-          normalizeOrigin(localProbe.baseUrl) === savedOrigin
+          normalizeEndpointUrl(localProbe.baseUrl) === savedEndpoint
         ) {
           lastTestOk = true;
           lastVerifiedAt = localDeploy.checkedAt ?? probeState.checkedAt ?? null;
@@ -2082,14 +2553,22 @@ export class ModelRouter implements ManageableModelRouter {
             (!savedExtra.lastTestOrigin ||
               !originScoped ||
               savedExtra.lastTestOrigin === savedOrigin) &&
+            (!savedExtra.lastTestEndpoint ||
+              !originScoped ||
+              savedExtra.lastTestEndpoint === savedEndpoint) &&
             (savedExtra.lastTestCredentialVersion === undefined ||
               savedExtra.lastTestCredentialVersion === savedCredVer);
           lastTestOk = isCurrentFailed ? false : null;
           lastVerifiedAt = null;
         }
       } else if (harness) {
-        lastTestOk = harness.ready ? true : null;
-        lastVerifiedAt = harness.ready
+        const harnessReady = this.isCliHarnessAutoRouteEligible(
+          harness,
+          antigravityAcp,
+          codexCli,
+        );
+        lastTestOk = harnessReady ? true : null;
+        lastVerifiedAt = harnessReady
           ? (harness.checkedAt ?? probeState.checkedAt ?? null)
           : null;
       }
@@ -2247,72 +2726,74 @@ export class ModelRouter implements ManageableModelRouter {
       throw new InvalidSlotBindingError('Provider ID is required.', 400);
     }
 
-    this.healthDbMutationsInFlight += 1;
-    this.invalidateHealthDbSnapshot();
-    this.invalidateProbeCaches();
-    try {
-      await this.db.transaction(async (tx) => {
-        await tx.execute(
-          sql`SELECT id FROM provider_profiles WHERE id = ${cleanId} FOR UPDATE`,
-        );
-        const rows = await tx
-          .select()
-          .from(schema.providerProfiles)
-          .where(eq(schema.providerProfiles.id, cleanId));
-        const existing = rows[0];
-        if (!existing) {
-          throw new InvalidSlotBindingError(
-            `Provider profile "${cleanId}" does not exist.`,
-            404,
-            'PROVIDER_NOT_FOUND',
-          );
-        }
-
-        const nextExtra = parseExtraConfig(existing.extraConfigJson);
-        const prevConfigVer = this.resolveStoredConfigVersion(existing);
-        const prevCredVer = this.resolveStoredCredentialVersion(existing);
-        nextExtra.credentialOrigin = null;
-        nextExtra.credentialKind = null;
-        const strippedHeaders = stripAuthHeaders(nextExtra.headers);
-        if (strippedHeaders) {
-          nextExtra.headers = strippedHeaders;
-        } else {
-          delete nextExtra.headers;
-        }
-        delete nextExtra.authHeadersOrigin;
-        delete nextExtra.authHeadersKind;
-        delete nextExtra.authHeadersCredentialVersion;
-        delete nextExtra.credentialsJsonEncrypted;
-        nextExtra.configVersion = prevConfigVer + 1;
-        nextExtra.credentialVersion = prevCredVer + 1;
-        nextExtra.verifiedOrigin = null;
-        nextExtra.verifiedKind = null;
-        delete nextExtra.verifiedCredentialVersion;
-        nextExtra.verifiedModel = null;
-        nextExtra.verifiedCapabilities = [];
-        nextExtra.verifiedModels = [];
-        nextExtra.lastTestError = null;
-        nextExtra.lastTestDetail = null;
-        nextExtra.lastTestErrorKind = null;
-        nextExtra.lastTestOrigin = null;
-        delete nextExtra.lastTestCredentialVersion;
-
-        await tx
-          .update(schema.providerProfiles)
-          .set({
-            apiKeyEncrypted: null,
-            apiKeyHint: null,
-            lastTestedAt: null,
-            lastTestOk: null,
-            extraConfigJson: nextExtra,
-            updatedAt: new Date(),
-          })
-          .where(eq(schema.providerProfiles.id, cleanId));
-      });
-    } finally {
-      this.healthDbMutationsInFlight = Math.max(0, this.healthDbMutationsInFlight - 1);
+    await this.withDbWriteLock(async () => {
+      await this.ensureRouterMetaTable();
+      this.healthDbMutationsInFlight += 1;
       this.invalidateHealthDbSnapshot();
-    }
+      this.invalidateProbeCaches();
+      try {
+        await this.db.transaction(async (tx) => {
+          await this.lockResetGenerationInTx(tx);
+          await tx.execute(
+            sql`SELECT id FROM provider_profiles WHERE id = ${cleanId} FOR UPDATE`,
+          );
+          const rows = await tx
+            .select()
+            .from(schema.providerProfiles)
+            .where(eq(schema.providerProfiles.id, cleanId));
+          const existing = rows[0];
+          if (!existing) {
+            throw new InvalidSlotBindingError(
+              `Provider profile "${cleanId}" does not exist.`,
+              404,
+              'PROVIDER_NOT_FOUND',
+            );
+          }
+
+          const nextExtra = parseExtraConfig(existing.extraConfigJson);
+          const prevConfigVer = this.resolveStoredConfigVersion(existing);
+          const prevCredVer = this.resolveStoredCredentialVersion(existing);
+          nextExtra.credentialOrigin = null;
+          nextExtra.credentialKind = null;
+          delete nextExtra.headers;
+          delete nextExtra.authHeadersOrigin;
+          delete nextExtra.authHeadersKind;
+          delete nextExtra.authHeadersCredentialVersion;
+          delete nextExtra.credentialsJsonEncrypted;
+          nextExtra.configVersion = prevConfigVer + 1;
+          nextExtra.credentialVersion = prevCredVer + 1;
+          nextExtra.verifiedOrigin = null;
+          nextExtra.verifiedEndpoint = null;
+          nextExtra.verifiedKind = null;
+          delete nextExtra.verifiedCredentialVersion;
+          nextExtra.verifiedModel = null;
+          nextExtra.verifiedCapabilities = [];
+          nextExtra.verifiedModels = [];
+          delete nextExtra.verifiedModelsByCapability;
+          nextExtra.lastTestError = null;
+          nextExtra.lastTestDetail = null;
+          nextExtra.lastTestErrorKind = null;
+          nextExtra.lastTestOrigin = null;
+          nextExtra.lastTestEndpoint = null;
+          delete nextExtra.lastTestCredentialVersion;
+
+          await tx
+            .update(schema.providerProfiles)
+            .set({
+              apiKeyEncrypted: null,
+              apiKeyHint: null,
+              lastTestedAt: null,
+              lastTestOk: null,
+              extraConfigJson: nextExtra,
+              updatedAt: new Date(),
+            })
+            .where(eq(schema.providerProfiles.id, cleanId));
+        });
+      } finally {
+        this.healthDbMutationsInFlight = Math.max(0, this.healthDbMutationsInFlight - 1);
+        this.invalidateHealthDbSnapshot();
+      }
+    });
 
     this.invalidateProbeCaches();
     return this.getOnboardingStatus();
@@ -2321,8 +2802,9 @@ export class ModelRouter implements ManageableModelRouter {
   private async findDedupCandidate(
     kind: ProviderKind,
     baseUrl: string | null | undefined,
+    dbOrTx: Pick<AppDatabase, 'select'> = this.db,
   ): Promise<typeof schema.providerProfiles.$inferSelect | undefined> {
-    const rows = await this.db
+    const rows = await dbOrTx
       .select()
       .from(schema.providerProfiles)
       .orderBy(
@@ -2354,7 +2836,8 @@ export class ModelRouter implements ManageableModelRouter {
     req: UpsertProviderRequest,
     opts?: { requireVerification?: boolean },
   ): Promise<ModelOnboardingStatus> {
-    // 1. Resolve existing profile (explicit ID or dedup unless createNew: true)
+    // 1. Snapshot reset generation & resolve existing profile BEFORE any slow upstream probes
+    const initialResetGeneration = await this.readResetGeneration();
     let existing: typeof schema.providerProfiles.$inferSelect | undefined;
     if (req.id?.trim()) {
       const existingRows = await this.db
@@ -2399,6 +2882,25 @@ export class ModelRouter implements ManageableModelRouter {
       existing?.id ||
       req.id?.trim() ||
       `prov-${req.kind.replace(/_/g, '-')}-${crypto.randomBytes(3).toString('hex')}`;
+
+    const existedBefore = Boolean(existing);
+    const initialConfigVersion = existing ? this.resolveStoredConfigVersion(existing) : 0;
+    const initialCredentialVersion = existing
+      ? this.resolveStoredCredentialVersion(existing)
+      : 0;
+    const [existingProfileBindings, initialSlotModes] = await Promise.all([
+      existing
+        ? this.db
+            .select()
+            .from(schema.taskModelBindings)
+            .where(eq(schema.taskModelBindings.providerId, existing.id))
+        : Promise.resolve([]),
+      this.readSlotModes(),
+    ]);
+    const initialBindingsSig = canonicalProviderBindingsSignature(
+      existingProfileBindings,
+      initialSlotModes,
+    );
 
     const prevExtra = parseExtraConfig(existing?.extraConfigJson);
     const autoConfig = readLocalDeployAutoConfig(this.envSource);
@@ -2447,10 +2949,13 @@ export class ModelRouter implements ManageableModelRouter {
     const prevOrigin = existing ? normalizeOrigin(existing.baseUrl) : null;
     const prevCredOrigin = existing ? this.resolveStoredCredentialOrigin(existing) : null;
     const nextOrigin = normalizeOrigin(baseUrl);
+    const prevEndpoint = existing ? normalizeEndpointUrl(existing.baseUrl) : null;
+    const nextEndpoint = normalizeEndpointUrl(baseUrl);
     const kindChanged = Boolean(existing && existing.kind !== req.kind);
     const originChanged = Boolean(
       existing && (prevOrigin !== nextOrigin || (prevCredOrigin !== null && prevCredOrigin !== nextOrigin)),
     );
+    const endpointChanged = Boolean(existing && prevEndpoint !== nextEndpoint);
     const isUrlBasedProvider =
       isOriginScopedProviderKind(req.kind, baseUrl, prevExtra) ||
       (req.kind === 'gemini_api' && Boolean(nextOrigin));
@@ -2494,15 +2999,16 @@ export class ModelRouter implements ManageableModelRouter {
             ? DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC
             : undefined;
 
-    // F08: When updating an ALREADY verified/active/bound provider with saveAsDraft: true,
+    const reqInlineHeaders =
+      req.extraConfig?.headers !== undefined
+        ? cleanHeaderRecord(req.extraConfig.headers)
+        : undefined;
+
+    // F08 & R2-04: When updating an ALREADY verified/active/bound provider with saveAsDraft: true,
     // store edits separately inside extraConfigJson.unverifiedDraft without touching live profile or bindings.
     if (req.saveAsDraft && existing && existing.enabled) {
-      const existingBindings = await this.db
-        .select({ slot: schema.taskModelBindings.slot })
-        .from(schema.taskModelBindings)
-        .where(eq(schema.taskModelBindings.providerId, existing.id));
       const isActiveVerifiedOrBound =
-        existing.lastTestOk === true || existingBindings.length > 0;
+        existing.lastTestOk === true || existingProfileBindings.length > 0;
 
       if (isActiveVerifiedOrBound) {
         let draftApiKeyEncrypted: string | null = null;
@@ -2550,15 +3056,16 @@ export class ModelRouter implements ManageableModelRouter {
         if (req.extraConfig?.headers !== undefined) {
           draftHeaders =
             authMode === 'anonymous'
-              ? stripAuthHeaders(req.extraConfig.headers)
-              : req.extraConfig.headers;
+              ? stripAuthHeaders(reqInlineHeaders)
+              : reqInlineHeaders;
         } else if (
           originChanged ||
           kindChanged ||
           authMode === 'anonymous' ||
-          authMode === 'replace' ||
           req.apiKey === null
         ) {
+          draftHeaders = undefined;
+        } else if (authMode === 'replace') {
           draftHeaders = stripAuthHeaders(prevExtra.headers);
         } else {
           draftHeaders = prevExtra.headers;
@@ -2573,7 +3080,14 @@ export class ModelRouter implements ManageableModelRouter {
             ? req.extraConfig.location.trim() || undefined
             : prevExtra.location;
 
-        const draftEntry: ProviderUnverifiedDraftStored = {
+        const nextDraftVersion =
+          Math.max(
+            prevExtra.lastDraftVersion ?? 0,
+            prevExtra.unverifiedDraft?.draftVersion ?? 0,
+          ) + 1;
+        const draftEntry: InternalProviderUnverifiedDraftStored = {
+          draftId: crypto.randomUUID(),
+          draftVersion: nextDraftVersion,
           kind: req.kind,
           label: cleanLabel,
           baseUrl,
@@ -2591,34 +3105,89 @@ export class ModelRouter implements ManageableModelRouter {
           savedAt: new Date().toISOString(),
         };
 
-        this.healthDbMutationsInFlight += 1;
-        this.invalidateHealthDbSnapshot();
-        this.invalidateProbeCaches();
-        try {
-          await this.db.transaction(async (tx) => {
-            await tx.execute(
-              sql`SELECT id FROM provider_profiles WHERE id = ${providerId} FOR UPDATE`,
-            );
-            const [fresh] = await tx
-              .select()
-              .from(schema.providerProfiles)
-              .where(eq(schema.providerProfiles.id, providerId));
-            if (!fresh) return;
-            const freshExtra = parseExtraConfig(fresh.extraConfigJson);
-            freshExtra.configVersion = this.resolveStoredConfigVersion(fresh) + 1;
-            freshExtra.unverifiedDraft = draftEntry;
-            await tx
-              .update(schema.providerProfiles)
-              .set({
-                extraConfigJson: freshExtra,
-                updatedAt: new Date(),
-              })
-              .where(eq(schema.providerProfiles.id, providerId));
-          });
-        } finally {
-          this.healthDbMutationsInFlight = Math.max(0, this.healthDbMutationsInFlight - 1);
+        await this.withDbWriteLock(async () => {
+          await this.ensureRouterMetaTable();
+          this.healthDbMutationsInFlight += 1;
           this.invalidateHealthDbSnapshot();
-        }
+          this.invalidateProbeCaches();
+          try {
+            await this.db.transaction(async (tx) => {
+              const curResetGen = await this.lockResetGenerationInTx(tx);
+              if (curResetGen !== initialResetGeneration) {
+                throw new InvalidSlotBindingError(
+                  'Model configuration was reset while saving draft.',
+                  409,
+                  'STATE_CONFLICT',
+                );
+              }
+              await tx.execute(
+                sql`SELECT id FROM provider_profiles WHERE id = ${providerId} FOR UPDATE`,
+              );
+              const [fresh] = await tx
+                .select()
+                .from(schema.providerProfiles)
+                .where(eq(schema.providerProfiles.id, providerId));
+              if (!fresh) {
+                throw new InvalidSlotBindingError(
+                  `Provider profile "${providerId}" was deleted concurrently.`,
+                  409,
+                  'STATE_CONFLICT',
+                );
+              }
+              if (
+                this.resolveStoredConfigVersion(fresh) !== initialConfigVersion ||
+                this.resolveStoredCredentialVersion(fresh) !== initialCredentialVersion
+              ) {
+                throw new InvalidSlotBindingError(
+                  `Provider profile "${providerId}" was modified concurrently while saving draft.`,
+                  409,
+                  'STATE_CONFLICT',
+                );
+              }
+              const freshBindings = await tx
+                .select()
+                .from(schema.taskModelBindings)
+                .where(eq(schema.taskModelBindings.providerId, providerId));
+              const freshSlotModes = await this.readSlotModes(tx);
+              if (
+                canonicalProviderBindingsSignature(freshBindings, freshSlotModes) !==
+                initialBindingsSig
+              ) {
+                throw new InvalidSlotBindingError(
+                  `Slot bindings for provider "${providerId}" changed concurrently while saving draft.`,
+                  409,
+                  'STATE_CONFLICT',
+                );
+              }
+
+              const freshExtra = parseExtraConfig(fresh.extraConfigJson);
+              const committedDraftVersion =
+                Math.max(
+                  freshExtra.lastDraftVersion ?? 0,
+                  freshExtra.unverifiedDraft?.draftVersion ?? 0,
+                ) + 1;
+              freshExtra.configVersion = this.resolveStoredConfigVersion(fresh) + 1;
+              freshExtra.lastDraftVersion = committedDraftVersion;
+              freshExtra.unverifiedDraft = {
+                ...draftEntry,
+                draftVersion: committedDraftVersion,
+              };
+              await tx
+                .update(schema.providerProfiles)
+                .set({
+                  extraConfigJson: freshExtra,
+                  updatedAt: new Date(),
+                })
+                .where(eq(schema.providerProfiles.id, providerId));
+            });
+          } finally {
+            this.healthDbMutationsInFlight = Math.max(
+              0,
+              this.healthDbMutationsInFlight - 1,
+            );
+            this.invalidateHealthDbSnapshot();
+          }
+        });
         this.invalidateProbeCaches();
         return this.getOnboardingStatus();
       }
@@ -2666,18 +3235,51 @@ export class ModelRouter implements ManageableModelRouter {
       }
     }
 
-    const hasRequestedSlotBindings = Boolean(
-      !req.saveAsDraft &&
-        req.bindSlots &&
-        Object.values(req.bindSlots).some(
-          (v) => typeof v === 'string' && v.trim().length > 0,
-        ),
+    const allowedSlots = eligibleSlotsForProviderKind(req.kind);
+    const disallowedSlots = ALL_TASK_MODEL_SLOTS.filter((s) => !allowedSlots.includes(s));
+
+    const effectiveEnabled = req.saveAsDraft
+      ? false
+      : req.enabled !== undefined
+        ? Boolean(req.enabled)
+        : (existing ? Boolean(existing.enabled) : true);
+
+    const effectiveBindingMap = new Map<TaskModelSlot, string>();
+    if (!req.saveAsDraft) {
+      for (const b of existingProfileBindings) {
+        if (
+          !disallowedSlots.includes(b.slot) &&
+          req.slotModes?.[b.slot] !== 'disabled' &&
+          req.slotModes?.[b.slot] !== 'auto' &&
+          b.modelId.trim().length > 0
+        ) {
+          effectiveBindingMap.set(b.slot, b.modelId.trim());
+        }
+      }
+      if (req.bindSlots) {
+        for (const [rawSlot, rawModel] of Object.entries(req.bindSlots)) {
+          const slot = rawSlot as TaskModelSlot;
+          const cleanModel = typeof rawModel === 'string' ? rawModel.trim() : '';
+          if (!cleanModel) continue;
+          if (
+            !disallowedSlots.includes(slot) &&
+            req.slotModes?.[slot] !== 'disabled' &&
+            req.slotModes?.[slot] !== 'auto'
+          ) {
+            effectiveBindingMap.set(slot, cleanModel);
+          }
+        }
+      }
+    }
+    const effectiveBindings = Array.from(effectiveBindingMap.entries()).map(
+      ([slot, modelId]) => ({ slot, modelId }),
     );
-    if (hasRequestedSlotBindings) {
+
+    if (!req.saveAsDraft && effectiveBindings.length > 0) {
       await this.verifyCliProviderReadyForBinding(req.kind, baseUrl, cleanLabel);
     }
 
-    // W2-01 & F01/F02: Origin/kind-scoped credential isolation & change detection
+    // W2-01 & F01/F02 & R2-01: Origin/kind-scoped credential & header isolation
     let apiKeyEncrypted = existing && !kindChanged ? (existing.apiKeyEncrypted ?? null) : null;
     let apiKeyHint = existing && !kindChanged ? (existing.apiKeyHint ?? null) : null;
     let apiKeyChanged = Boolean(kindChanged && existing?.apiKeyEncrypted);
@@ -2725,20 +3327,21 @@ export class ModelRouter implements ManageableModelRouter {
       }
     }
 
-    // Headers resolution (never carry auth headers across origin/kind/anonymous/replace)
+    // R2-01: Drop ALL stored headers on anonymous, originChanged, kindChanged, or req.apiKey === null
     let nextHeaders: Record<string, string> | undefined;
     if (req.extraConfig?.headers !== undefined) {
       nextHeaders =
         authMode === 'anonymous'
-          ? stripAuthHeaders(req.extraConfig.headers)
-          : req.extraConfig.headers;
+          ? stripAuthHeaders(reqInlineHeaders)
+          : reqInlineHeaders;
     } else if (
       originChanged ||
       kindChanged ||
       authMode === 'anonymous' ||
-      authMode === 'replace' ||
       req.apiKey === null
     ) {
+      nextHeaders = undefined;
+    } else if (authMode === 'replace') {
       nextHeaders = stripAuthHeaders(prevExtra.headers);
     } else {
       nextHeaders = prevExtra.headers;
@@ -2746,6 +3349,9 @@ export class ModelRouter implements ManageableModelRouter {
     const authHeadersChanged =
       canonicalAuthHeadersSignature(prevExtra.headers) !==
       canonicalAuthHeadersSignature(nextHeaders);
+    const headersChanged =
+      canonicalHeadersSignature(prevExtra.headers) !==
+      canonicalHeadersSignature(nextHeaders);
 
     let candidateCredentialsJson: string | undefined;
     let credJsonChanged = false;
@@ -2796,19 +3402,24 @@ export class ModelRouter implements ManageableModelRouter {
       apiKeyEncrypted || nextCredentialsJsonEncrypted || hasAuthHeaders(nextHeaders),
     );
     const credentialChanged = existing
-      ? originChanged || kindChanged || apiKeyChanged || credJsonChanged || authHeadersChanged
+      ? originChanged ||
+        kindChanged ||
+        apiKeyChanged ||
+        credJsonChanged ||
+        authHeadersChanged ||
+        headersChanged
       : false;
     const nextConfigVersion = existing ? prevConfigVer + 1 : 1;
     const nextCredentialVersion = existing
       ? credentialChanged
         ? prevCredVer + 1
         : prevCredVer
-      : hasAnyCandidateCred
+      : hasAnyCandidateCred || Boolean(nextHeaders && Object.keys(nextHeaders).length > 0)
         ? 1
         : 0;
 
     // Undefined-safe merge so `{ timeoutSec: undefined }` never wipes out saved extraConfig fields
-    const nextExtra: ProviderExtraConfigJson = { ...prevExtra };
+    const nextExtra: InternalProviderExtraConfigJson = { ...prevExtra };
     delete nextExtra.unverifiedDraft;
     nextExtra.configVersion = nextConfigVersion;
     nextExtra.credentialVersion = nextCredentialVersion;
@@ -2859,37 +3470,40 @@ export class ModelRouter implements ManageableModelRouter {
       nextExtra.lastTestError = vertexValidationFailedMsg;
     }
 
-    const configUnchanged = Boolean(existing && !originChanged && !kindChanged && !credentialChanged);
+    const configUnchanged = Boolean(
+      existing && !originChanged && !endpointChanged && !kindChanged && !credentialChanged,
+    );
     let lastTestOkUpdate: boolean | null | undefined;
     let lastTestedAtUpdate: Date | null | undefined;
     if (vertexValidationFailedMsg) {
       lastTestOkUpdate = false;
       lastTestedAtUpdate = new Date();
     } else if (existing && !configUnchanged) {
-      // Wipe prior verification whenever origin, kind, or credentials change!
+      // Wipe prior verification whenever origin, endpoint, kind, or credentials change!
       nextExtra.verifiedOrigin = null;
+      nextExtra.verifiedEndpoint = null;
       nextExtra.verifiedKind = null;
       delete nextExtra.verifiedCredentialVersion;
       nextExtra.verifiedModel = null;
       nextExtra.verifiedCapabilities = [];
       nextExtra.verifiedModels = [];
+      delete nextExtra.verifiedModelsByCapability;
       nextExtra.lastTestError = null;
       nextExtra.lastTestDetail = null;
       nextExtra.lastTestErrorKind = null;
       nextExtra.lastTestOrigin = null;
+      nextExtra.lastTestEndpoint = null;
       delete nextExtra.lastTestCredentialVersion;
       lastTestOkUpdate = null;
       lastTestedAtUpdate = null;
     }
 
-    const enabled = req.saveAsDraft
-      ? false
-      : req.enabled !== undefined
-        ? req.enabled
-        : (existing?.enabled ?? true);
-
     // F03: Vertex ADC auth guard
-    if (!req.saveAsDraft && req.kind === 'vertex_adc' && (hasRequestedSlotBindings || enabled)) {
+    if (
+      !req.saveAsDraft &&
+      req.kind === 'vertex_adc' &&
+      (effectiveEnabled || effectiveBindings.length > 0)
+    ) {
       if (!this.hasValidVertexAuth(nextExtra)) {
         throw new InvalidSlotBindingError(
           'Vertex AI ADC is not configured: provide valid credentialsJson or configure GOOGLE_CLOUD_PROJECT + Application Default Credentials.',
@@ -2899,49 +3513,33 @@ export class ModelRouter implements ManageableModelRouter {
       }
     }
 
-    // F03: Server-side verification gate on activating/binding
-    const isEnablingOrReenabling = Boolean(
-      !req.saveAsDraft &&
-        req.enabled === true &&
-        (!existing ||
-          !existing.enabled ||
-          existing.lastTestOk === false ||
-          originChanged ||
-          kindChanged ||
-          credentialChanged),
-    );
-    const isKeepingFailedEnabled = Boolean(
-      !req.saveAsDraft &&
-        existing &&
-        existing.lastTestOk === false &&
-        enabled &&
-        configUnchanged,
-    );
+    // R2-02: Enforce verification based on effective post-save state whenever enabled or bound
     const needsActivationVerification =
       !req.saveAsDraft &&
       req.kind !== 'local_deterministic' &&
-      (hasRequestedSlotBindings || isEnablingOrReenabling || isKeepingFailedEnabled);
+      (effectiveEnabled || effectiveBindings.length > 0);
 
-    const verifiedProofOutcomes: TestProviderResponse[] = [];
+    const verifiedProofOutcomes: Array<{
+      res: TestProviderResponse;
+      requestedModel: string | null;
+    }> = [];
     if (needsActivationVerification) {
       const probeTargets = new Map<
         string,
         { slot: TaskModelSlot; capGroup: 'text' | 'embedding'; modelId: string | null }
       >();
 
-      if (hasRequestedSlotBindings && req.bindSlots) {
-        for (const [rawSlot, rawModel] of Object.entries(req.bindSlots)) {
-          const slot = rawSlot as TaskModelSlot;
-          const cleanModel = typeof rawModel === 'string' ? rawModel.trim() : '';
-          if (!cleanModel) continue;
-          const capGroup: 'text' | 'embedding' =
-            slot === 'embedding' ? 'embedding' : 'text';
-          const key = `${capGroup}:${normalizeModelToken(cleanModel)}`;
-          if (!probeTargets.has(key)) {
-            probeTargets.set(key, { slot, capGroup, modelId: cleanModel });
-          }
+      for (const b of effectiveBindings) {
+        assertSlotCompatibleWithKind(b.slot, req.kind, cleanLabel);
+        const capGroup: 'text' | 'embedding' =
+          b.slot === 'embedding' ? 'embedding' : 'text';
+        const key = `${capGroup}:${normalizeModelToken(b.modelId)}`;
+        if (!probeTargets.has(key)) {
+          probeTargets.set(key, { slot: b.slot, capGroup, modelId: b.modelId });
         }
-      } else {
+      }
+
+      if (effectiveBindings.length === 0) {
         const m = defaultModel || null;
         const capGroup: 'text' | 'embedding' =
           m && m.toLowerCase().includes('embed') ? 'embedding' : 'text';
@@ -2950,6 +3548,27 @@ export class ModelRouter implements ManageableModelRouter {
           capGroup,
           modelId: m,
         });
+      } else if (
+        defaultModel &&
+        isExplicitModelToken(defaultModel) &&
+        !effectiveBindings.some(
+          (b) => normalizeModelToken(b.modelId) === normalizeModelToken(defaultModel),
+        )
+      ) {
+        const capGroup: 'text' | 'embedding' =
+          defaultModel.toLowerCase().includes('embed') ? 'embedding' : 'text';
+        const targetSlot: TaskModelSlot =
+          capGroup === 'embedding' ? 'embedding' : 'fast_extract';
+        if (allowedSlots.includes(targetSlot)) {
+          const key = `${capGroup}:${normalizeModelToken(defaultModel)}`;
+          if (!probeTargets.has(key)) {
+            probeTargets.set(key, {
+              slot: targetSlot,
+              capGroup,
+              modelId: defaultModel,
+            });
+          }
+        }
       }
 
       const probeApiKey =
@@ -2973,7 +3592,7 @@ export class ModelRouter implements ManageableModelRouter {
       for (const target of probeTargets.values()) {
         const ledger = this.evaluateLedgerStatus({
           kind: req.kind,
-          origin: nextOrigin,
+          endpoint: nextEndpoint,
           credFingerprint: candCredFp,
           modelId: target.modelId,
           capGroup: target.capGroup,
@@ -3000,14 +3619,26 @@ export class ModelRouter implements ManageableModelRouter {
           continue;
         }
         if (ledger.passedEntry) {
+          const entryCapGroup: 'text' | 'embedding' =
+            ledger.passedEntry.capability === 'embedding' ? 'embedding' : 'text';
+          if (entryCapGroup !== target.capGroup) {
+            throw new InvalidSlotBindingError(
+              `Cannot activate or bind "${cleanLabel}" (${req.kind}) model "${target.modelId ?? 'default'}" to slot "${target.slot}": model capability "${ledger.passedEntry.capability}" is incompatible with "${target.slot}".`,
+              400,
+              'PROVIDER_VERIFICATION_FAILED',
+            );
+          }
           verifiedProofOutcomes.push({
-            ok: true,
-            latencyMs: 1,
-            message: ledger.passedEntry.message,
-            capability: ledger.passedEntry.capability,
             requestedModel: target.modelId,
-            effectiveModel: ledger.passedEntry.effectiveModel ?? target.modelId,
-            downgradeReason: ledger.passedEntry.downgradeReason,
+            res: {
+              ok: true,
+              latencyMs: 1,
+              message: ledger.passedEntry.message,
+              capability: ledger.passedEntry.capability,
+              requestedModel: target.modelId,
+              effectiveModel: ledger.passedEntry.effectiveModel ?? target.modelId,
+              downgradeReason: ledger.passedEntry.downgradeReason,
+            },
           });
           continue;
         }
@@ -3027,13 +3658,15 @@ export class ModelRouter implements ManageableModelRouter {
             slot: target.slot,
             exactModelRequired: isExplicitModelToken(target.modelId),
           });
-          this.recordTestLedgerResult({
-            kind: req.kind,
-            origin: nextOrigin,
-            credFingerprint: candCredFp,
-            requestedModel: target.modelId,
-            result: probeRes,
-          });
+          if ((await this.readResetGeneration()) === initialResetGeneration) {
+            this.recordTestLedgerResult({
+              kind: req.kind,
+              endpoint: nextEndpoint,
+              credFingerprint: candCredFp,
+              requestedModel: target.modelId,
+              result: probeRes,
+            });
+          }
           if (!probeRes.ok) {
             throw new InvalidSlotBindingError(
               `Cannot activate or bind "${cleanLabel}" (${req.kind}): ${probeRes.error || probeRes.message}`,
@@ -3041,65 +3674,163 @@ export class ModelRouter implements ManageableModelRouter {
               'PROVIDER_VERIFICATION_FAILED',
             );
           }
-          verifiedProofOutcomes.push(probeRes);
+          const actualCapGroup: 'text' | 'embedding' =
+            probeRes.capability === 'embedding' ? 'embedding' : 'text';
+          if (actualCapGroup !== target.capGroup) {
+            throw new InvalidSlotBindingError(
+              `Cannot activate or bind "${cleanLabel}" (${req.kind}) model "${target.modelId ?? 'default'}" to slot "${target.slot}": model capability "${probeRes.capability ?? actualCapGroup}" is incompatible with "${target.slot}".`,
+              400,
+              'PROVIDER_VERIFICATION_FAILED',
+            );
+          }
+          verifiedProofOutcomes.push({
+            requestedModel: target.modelId,
+            res: probeRes,
+          });
         }
       }
     }
 
     const now = new Date();
     if (verifiedProofOutcomes.length > 0) {
-      nextExtra.verifiedOrigin = isUrlBasedProvider ? nextOrigin : null;
-      nextExtra.verifiedKind = req.kind;
-      nextExtra.verifiedCredentialVersion = nextCredentialVersion;
-      const existingCaps = Array.isArray(nextExtra.verifiedCapabilities)
-        ? [...nextExtra.verifiedCapabilities]
-        : [];
-      const existingModels = Array.isArray(nextExtra.verifiedModels)
-        ? [...nextExtra.verifiedModels]
-        : [];
-      for (const out of verifiedProofOutcomes) {
-        const cap = out.capability ?? 'chat';
-        if (!existingCaps.includes(cap)) existingCaps.push(cap);
-        if (out.effectiveModel && !existingModels.includes(out.effectiveModel)) {
-          existingModels.push(out.effectiveModel);
-          nextExtra.verifiedModel = out.effectiveModel;
-        }
-        if (
-          out.requestedModel &&
-          isExplicitModelToken(out.requestedModel) &&
-          !out.downgradeReason &&
-          !existingModels.includes(out.requestedModel)
-        ) {
-          existingModels.push(out.requestedModel);
-          nextExtra.verifiedModel = out.requestedModel;
-        }
-      }
-      nextExtra.verifiedCapabilities = existingCaps;
-      nextExtra.verifiedModels = existingModels.slice(-20);
-      nextExtra.lastTestError = null;
-      nextExtra.lastTestDetail = null;
-      nextExtra.lastTestErrorKind = null;
-      nextExtra.lastTestOrigin = nextOrigin;
-      nextExtra.lastTestCredentialVersion = nextCredentialVersion;
+      this.applyVerifiedOutcomesToExtra({
+        extra: nextExtra,
+        kind: req.kind,
+        baseUrl,
+        credVersion: nextCredentialVersion,
+        outcomes: verifiedProofOutcomes,
+      });
       lastTestOkUpdate = true;
       lastTestedAtUpdate = now;
     }
 
-    const allowedSlots = eligibleSlotsForProviderKind(req.kind);
-    const disallowedSlots = ALL_TASK_MODEL_SLOTS.filter((s) => !allowedSlots.includes(s));
+    const hasBindSlotWrites = Boolean(
+      req.bindSlots &&
+        !req.saveAsDraft &&
+        Object.values(req.bindSlots).some(
+          (m) => typeof m === 'string' && m.trim().length > 0,
+        ),
+    );
+    const hasSlotModeWrites = Boolean(req.slotModes && !req.saveAsDraft);
 
-    this.healthDbMutationsInFlight += 1;
-    this.invalidateHealthDbSnapshot();
-    this.invalidateProbeCaches();
-    try {
-      await this.db.transaction(async (tx) => {
-        if (existing) {
-          await tx.execute(
-            sql`SELECT id FROM provider_profiles WHERE id = ${providerId} FOR UPDATE`,
-          );
-          await tx
-            .update(schema.providerProfiles)
-            .set({
+    await this.withDbWriteLock(async () => {
+      await this.ensureRouterMetaTable();
+      if (hasBindSlotWrites || hasSlotModeWrites) {
+        await this.ensureSlotModesTable(this.db);
+      }
+
+      this.healthDbMutationsInFlight += 1;
+      this.invalidateHealthDbSnapshot();
+      this.invalidateProbeCaches();
+      try {
+        await this.db.transaction(async (tx) => {
+          const curResetGen = await this.lockResetGenerationInTx(tx);
+          if (curResetGen !== initialResetGeneration) {
+            throw new InvalidSlotBindingError(
+              'Model configuration was reset concurrently while saving provider profile.',
+              409,
+              'STATE_CONFLICT',
+            );
+          }
+
+          if (existedBefore) {
+            await tx.execute(
+              sql`SELECT id FROM provider_profiles WHERE id = ${providerId} FOR UPDATE`,
+            );
+            const [fresh] = await tx
+              .select()
+              .from(schema.providerProfiles)
+              .where(eq(schema.providerProfiles.id, providerId));
+            if (!fresh) {
+              throw new InvalidSlotBindingError(
+                `Provider profile "${providerId}" was deleted concurrently.`,
+                409,
+                'STATE_CONFLICT',
+              );
+            }
+            if (
+              this.resolveStoredConfigVersion(fresh) !== initialConfigVersion ||
+              this.resolveStoredCredentialVersion(fresh) !== initialCredentialVersion
+            ) {
+              throw new InvalidSlotBindingError(
+                `Provider profile "${providerId}" was modified concurrently.`,
+                409,
+                'STATE_CONFLICT',
+              );
+            }
+            const freshBindings = await tx
+              .select()
+              .from(schema.taskModelBindings)
+              .where(eq(schema.taskModelBindings.providerId, providerId));
+            const freshSlotModes = await this.readSlotModes(tx);
+            if (
+              canonicalProviderBindingsSignature(freshBindings, freshSlotModes) !==
+              initialBindingsSig
+            ) {
+              throw new InvalidSlotBindingError(
+                `Slot bindings for provider "${providerId}" changed concurrently.`,
+                409,
+                'STATE_CONFLICT',
+              );
+            }
+
+            await tx
+              .update(schema.providerProfiles)
+              .set({
+                kind: req.kind,
+                label: cleanLabel,
+                baseUrl,
+                apiKeyEncrypted,
+                apiKeyHint,
+                defaultModel,
+                extraConfigJson: nextExtra,
+                enabled: effectiveEnabled,
+                ...(lastTestOkUpdate !== undefined
+                  ? { lastTestOk: lastTestOkUpdate, lastTestedAt: lastTestedAtUpdate ?? null }
+                  : {}),
+                updatedAt: now,
+              })
+              .where(eq(schema.providerProfiles.id, providerId));
+
+            if (disallowedSlots.length > 0 && !req.saveAsDraft) {
+              await tx
+                .delete(schema.taskModelBindings)
+                .where(
+                  and(
+                    eq(schema.taskModelBindings.providerId, providerId),
+                    inArray(schema.taskModelBindings.slot, disallowedSlots),
+                  ),
+                );
+            }
+          } else {
+            await tx.execute(
+              sql`SELECT id FROM provider_profiles WHERE id = ${providerId} FOR UPDATE`,
+            );
+            const [collision] = await tx
+              .select({ id: schema.providerProfiles.id })
+              .from(schema.providerProfiles)
+              .where(eq(schema.providerProfiles.id, providerId));
+            if (collision) {
+              throw new InvalidSlotBindingError(
+                `Provider profile "${providerId}" was created concurrently.`,
+                409,
+                'STATE_CONFLICT',
+              );
+            }
+            if (!req.id?.trim() && !req.createNew) {
+              await tx.execute(sql`SELECT id FROM provider_profiles FOR UPDATE`);
+              const dedupMatch = await this.findDedupCandidate(req.kind, baseUrl, tx);
+              if (dedupMatch) {
+                throw new InvalidSlotBindingError(
+                  `A matching provider profile ("${dedupMatch.id}") was created concurrently.`,
+                  409,
+                  'STATE_CONFLICT',
+                );
+              }
+            }
+
+            await tx.insert(schema.providerProfiles).values({
+              id: providerId,
               kind: req.kind,
               label: cleanLabel,
               baseUrl,
@@ -3107,115 +3838,76 @@ export class ModelRouter implements ManageableModelRouter {
               apiKeyHint,
               defaultModel,
               extraConfigJson: nextExtra,
-              enabled,
+              enabled: effectiveEnabled,
               ...(lastTestOkUpdate !== undefined
                 ? { lastTestOk: lastTestOkUpdate, lastTestedAt: lastTestedAtUpdate ?? null }
                 : {}),
+              createdAt: now,
               updatedAt: now,
-            })
-            .where(eq(schema.providerProfiles.id, providerId));
-
-          if (disallowedSlots.length > 0 && !req.saveAsDraft) {
-            await tx
-              .delete(schema.taskModelBindings)
-              .where(
-                and(
-                  eq(schema.taskModelBindings.providerId, providerId),
-                  inArray(schema.taskModelBindings.slot, disallowedSlots),
-                ),
-              );
+            });
           }
-        } else {
-          await tx.insert(schema.providerProfiles).values({
-            id: providerId,
-            kind: req.kind,
-            label: cleanLabel,
-            baseUrl,
-            apiKeyEncrypted,
-            apiKeyHint,
-            defaultModel,
-            extraConfigJson: nextExtra,
-            enabled,
-            ...(lastTestOkUpdate !== undefined
-              ? { lastTestOk: lastTestOkUpdate, lastTestedAt: lastTestedAtUpdate ?? null }
-              : {}),
-            createdAt: now,
-            updatedAt: now,
-          });
-        }
 
-        const hasBindSlotWrites = Boolean(
-          req.bindSlots &&
-            !req.saveAsDraft &&
-            Object.values(req.bindSlots).some(
-              (m) => typeof m === 'string' && m.trim().length > 0,
-            ),
-        );
-        const hasSlotModeWrites = Boolean(req.slotModes && !req.saveAsDraft);
-        if (hasBindSlotWrites || hasSlotModeWrites) {
-          await this.ensureSlotModesTable(tx);
-        }
-        const nowMs = now.getTime();
+          const nowMs = now.getTime();
+          if (req.bindSlots && !req.saveAsDraft) {
+            for (const [rawSlot, rawModel] of Object.entries(req.bindSlots)) {
+              const slot = rawSlot as TaskModelSlot;
+              const cleanModel = typeof rawModel === 'string' ? rawModel.trim() : '';
+              if (!cleanModel) continue;
 
-        if (req.bindSlots && !req.saveAsDraft) {
-          for (const [rawSlot, rawModel] of Object.entries(req.bindSlots)) {
-            const slot = rawSlot as TaskModelSlot;
-            const cleanModel = typeof rawModel === 'string' ? rawModel.trim() : '';
-            if (!cleanModel) continue;
-
-            await tx.execute(sql`
-              INSERT INTO task_slot_modes (slot, mode, updated_at)
-              VALUES (${slot}, 'explicit', ${nowMs})
-              ON CONFLICT (slot) DO UPDATE SET mode = 'explicit', updated_at = ${nowMs}
-            `);
-
-            await tx
-              .insert(schema.taskModelBindings)
-              .values({
-                slot,
-                providerId,
-                modelId: cleanModel,
-                createdAt: now,
-                updatedAt: now,
-              })
-              .onConflictDoUpdate({
-                target: schema.taskModelBindings.slot,
-                set: {
-                  providerId,
-                  modelId: cleanModel,
-                  updatedAt: now,
-                },
-              });
-          }
-        }
-
-        if (req.slotModes && !req.saveAsDraft) {
-          for (const [rawSlot, mode] of Object.entries(req.slotModes)) {
-            const slot = rawSlot as TaskModelSlot;
-            if (!ALL_TASK_MODEL_SLOTS.includes(slot)) continue;
-            if (mode === 'auto' || mode === 'disabled') {
-              await tx
-                .delete(schema.taskModelBindings)
-                .where(eq(schema.taskModelBindings.slot, slot));
-              await tx.execute(sql`
-                INSERT INTO task_slot_modes (slot, mode, updated_at)
-                VALUES (${slot}, ${mode}, ${nowMs})
-                ON CONFLICT (slot) DO UPDATE SET mode = ${mode}, updated_at = ${nowMs}
-              `);
-            } else if (mode === 'explicit') {
               await tx.execute(sql`
                 INSERT INTO task_slot_modes (slot, mode, updated_at)
                 VALUES (${slot}, 'explicit', ${nowMs})
                 ON CONFLICT (slot) DO UPDATE SET mode = 'explicit', updated_at = ${nowMs}
               `);
+
+              await tx
+                .insert(schema.taskModelBindings)
+                .values({
+                  slot,
+                  providerId,
+                  modelId: cleanModel,
+                  createdAt: now,
+                  updatedAt: now,
+                })
+                .onConflictDoUpdate({
+                  target: schema.taskModelBindings.slot,
+                  set: {
+                    providerId,
+                    modelId: cleanModel,
+                    updatedAt: now,
+                  },
+                });
             }
           }
-        }
-      });
-    } finally {
-      this.healthDbMutationsInFlight = Math.max(0, this.healthDbMutationsInFlight - 1);
-      this.invalidateHealthDbSnapshot();
-    }
+
+          if (req.slotModes && !req.saveAsDraft) {
+            for (const [rawSlot, mode] of Object.entries(req.slotModes)) {
+              const slot = rawSlot as TaskModelSlot;
+              if (!ALL_TASK_MODEL_SLOTS.includes(slot)) continue;
+              if (mode === 'auto' || mode === 'disabled') {
+                await tx
+                  .delete(schema.taskModelBindings)
+                  .where(eq(schema.taskModelBindings.slot, slot));
+                await tx.execute(sql`
+                  INSERT INTO task_slot_modes (slot, mode, updated_at)
+                  VALUES (${slot}, ${mode}, ${nowMs})
+                  ON CONFLICT (slot) DO UPDATE SET mode = ${mode}, updated_at = ${nowMs}
+                `);
+              } else if (mode === 'explicit') {
+                await tx.execute(sql`
+                  INSERT INTO task_slot_modes (slot, mode, updated_at)
+                  VALUES (${slot}, 'explicit', ${nowMs})
+                  ON CONFLICT (slot) DO UPDATE SET mode = 'explicit', updated_at = ${nowMs}
+                `);
+              }
+            }
+          }
+        });
+      } finally {
+        this.healthDbMutationsInFlight = Math.max(0, this.healthDbMutationsInFlight - 1);
+        this.invalidateHealthDbSnapshot();
+      }
+    });
 
     this.invalidateProbeCaches();
     return this.getOnboardingStatus();
@@ -3230,6 +3922,7 @@ export class ModelRouter implements ManageableModelRouter {
       throw new InvalidSlotBindingError('Provider ID is required.', 400);
     }
 
+    const initialResetGeneration = await this.readResetGeneration();
     const rows = await this.db
       .select()
       .from(schema.providerProfiles)
@@ -3253,6 +3946,23 @@ export class ModelRouter implements ManageableModelRouter {
       );
     }
 
+    const initialConfigVersion = this.resolveStoredConfigVersion(existing);
+    const initialCredentialVersion = this.resolveStoredCredentialVersion(existing);
+    const initialDraftId = draft.draftId ?? null;
+    const initialDraftVersion = draft.draftVersion ?? null;
+    const initialDraftSavedAt = draft.savedAt;
+    const [existingProfileBindings, initialSlotModes] = await Promise.all([
+      this.db
+        .select()
+        .from(schema.taskModelBindings)
+        .where(eq(schema.taskModelBindings.providerId, cleanId)),
+      this.readSlotModes(),
+    ]);
+    const initialBindingsSig = canonicalProviderBindingsSignature(
+      existingProfileBindings,
+      initialSlotModes,
+    );
+
     if (draft.kind === 'vertex_adc') {
       if (draft.credentialsJsonEncrypted) {
         const rawCreds = decryptSecret(draft.credentialsJsonEncrypted, this.cryptoOptions);
@@ -3274,12 +3984,32 @@ export class ModelRouter implements ManageableModelRouter {
     }
 
     const draftOrigin = normalizeOrigin(draft.baseUrl);
+    const draftEndpoint = normalizeEndpointUrl(draft.baseUrl);
     const prevOrigin = normalizeOrigin(existing.baseUrl);
+    const prevEndpoint = normalizeEndpointUrl(existing.baseUrl);
     const originChanged = prevOrigin !== draftOrigin;
+    const endpointChanged = prevEndpoint !== draftEndpoint;
     const kindChanged = existing.kind !== draft.kind;
     const isUrlBasedProvider =
       isOriginScopedProviderKind(draft.kind, draft.baseUrl, prevExtra) ||
       (draft.kind === 'gemini_api' && Boolean(draftOrigin));
+
+    const allowedSlots = eligibleSlotsForProviderKind(draft.kind);
+    const disallowedSlots = ALL_TASK_MODEL_SLOTS.filter((s) => !allowedSlots.includes(s));
+    const retainedBindings = existingProfileBindings.filter(
+      (b) =>
+        allowedSlots.includes(b.slot) &&
+        initialSlotModes[b.slot] !== 'disabled' &&
+        b.modelId.trim().length > 0,
+    );
+
+    if (retainedBindings.length > 0) {
+      await this.verifyCliProviderReadyForBinding(
+        draft.kind,
+        draft.baseUrl ?? null,
+        draft.label,
+      );
+    }
 
     let draftPlainKey: string | null = null;
     if (draft.apiKeyEncrypted) {
@@ -3298,13 +4028,63 @@ export class ModelRouter implements ManageableModelRouter {
       }
     }
 
-    let verifiedOutcome: TestProviderResponse | null = null;
-    const probeModel = draft.defaultModel?.trim() || null;
-    const capGroup: 'text' | 'embedding' =
-      probeModel && probeModel.toLowerCase().includes('embed') ? 'embedding' : 'text';
+    const probeTargets = new Map<
+      string,
+      { slot: TaskModelSlot; capGroup: 'text' | 'embedding'; modelId: string | null }
+    >();
+    for (const b of retainedBindings) {
+      const cleanModel = b.modelId.trim();
+      const capGroup: 'text' | 'embedding' =
+        b.slot === 'embedding' ? 'embedding' : 'text';
+      const key = `${capGroup}:${normalizeModelToken(cleanModel)}`;
+      if (!probeTargets.has(key)) {
+        probeTargets.set(key, { slot: b.slot, capGroup, modelId: cleanModel });
+      }
+    }
+
+    const probeDefaultModel = draft.defaultModel?.trim() || null;
+    if (retainedBindings.length === 0) {
+      const capGroup: 'text' | 'embedding' =
+        probeDefaultModel && probeDefaultModel.toLowerCase().includes('embed')
+          ? 'embedding'
+          : 'text';
+      probeTargets.set(`${capGroup}:${normalizeModelToken(probeDefaultModel)}`, {
+        slot: capGroup === 'embedding' ? 'embedding' : 'fast_extract',
+        capGroup,
+        modelId: probeDefaultModel,
+      });
+    } else if (
+      probeDefaultModel &&
+      isExplicitModelToken(probeDefaultModel) &&
+      !retainedBindings.some(
+        (b) =>
+          normalizeModelToken(b.modelId) === normalizeModelToken(probeDefaultModel),
+      )
+    ) {
+      const capGroup: 'text' | 'embedding' =
+        probeDefaultModel.toLowerCase().includes('embed') ? 'embedding' : 'text';
+      const targetSlot: TaskModelSlot =
+        capGroup === 'embedding' ? 'embedding' : 'fast_extract';
+      if (allowedSlots.includes(targetSlot)) {
+        const key = `${capGroup}:${normalizeModelToken(probeDefaultModel)}`;
+        if (!probeTargets.has(key)) {
+          probeTargets.set(key, {
+            slot: targetSlot,
+            capGroup,
+            modelId: probeDefaultModel,
+          });
+        }
+      }
+    }
+
     const probeApiKey =
       draftPlainKey ??
       (draft.kind === 'gemini_api' && !draft.baseUrl ? this.getEnvGeminiApiKey() : null);
+
+    const verifiedOutcomes: Array<{
+      res: TestProviderResponse;
+      requestedModel: string | null;
+    }> = [];
 
     if (draft.kind !== 'local_deterministic') {
       const credFp = computeCredentialFingerprint({
@@ -3313,61 +4093,91 @@ export class ModelRouter implements ManageableModelRouter {
         credentialsJson: draftCredJson ?? null,
         headers: draft.headers,
       });
-      const ledger = this.evaluateLedgerStatus({
-        kind: draft.kind,
-        origin: draftOrigin,
-        credFingerprint: credFp,
-        modelId: probeModel,
-        capGroup,
-      });
-      if (ledger.failedEntry) {
-        throw new InvalidSlotBindingError(
-          `Cannot promote draft for "${draft.label}" (${draft.kind}): ${ledger.failedEntry.message}`,
-          400,
-          'PROVIDER_VERIFICATION_FAILED',
-        );
-      }
 
-      if (ledger.passedEntry) {
-        verifiedOutcome = {
-          ok: true,
-          latencyMs: 1,
-          message: ledger.passedEntry.message,
-          capability: ledger.passedEntry.capability,
-          requestedModel: probeModel,
-          effectiveModel: ledger.passedEntry.effectiveModel ?? probeModel,
-          downgradeReason: ledger.passedEntry.downgradeReason,
-        };
-      } else if (opts?.requireVerification) {
-        const probeRes = await this.executeProviderProbe({
+      for (const target of probeTargets.values()) {
+        const ledger = this.evaluateLedgerStatus({
           kind: draft.kind,
-          baseUrl: draft.baseUrl ?? null,
-          apiKey: probeApiKey,
-          authMode: probeApiKey || hasAuthHeaders(draft.headers) ? 'replace' : 'anonymous',
-          project: draft.project,
-          location: draft.location,
-          credentialsJson: draftCredJson,
-          headers: draft.headers,
-          timeoutSec: draft.timeoutSec ?? DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC,
-          modelId: probeModel,
-          slot: capGroup === 'embedding' ? 'embedding' : 'fast_extract',
-          exactModelRequired: isExplicitModelToken(probeModel),
-        });
-        this.recordTestLedgerResult({
-          kind: draft.kind,
-          origin: draftOrigin,
+          endpoint: draftEndpoint,
           credFingerprint: credFp,
-          requestedModel: probeModel,
-          result: probeRes,
+          modelId: target.modelId,
+          capGroup: target.capGroup,
         });
-        if (!probeRes.ok) {
+        if (ledger.failedEntry) {
           throw new InvalidSlotBindingError(
-            `Cannot promote draft for "${draft.label}" (${draft.kind}): ${probeRes.error || probeRes.message}`,
+            `Cannot promote draft for "${draft.label}" (${draft.kind}): ${ledger.failedEntry.message}`,
             400,
             'PROVIDER_VERIFICATION_FAILED',
           );
         }
-        verifiedOutcome = probeRes;
+
+        if (ledger.passedEntry) {
+          const entryCapGroup: 'text' | 'embedding' =
+            ledger.passedEntry.capability === 'embedding' ? 'embedding' : 'text';
+          if (entryCapGroup !== target.capGroup) {
+            throw new InvalidSlotBindingError(
+              `Cannot promote draft for "${draft.label}" (${draft.kind}) model "${target.modelId ?? 'default'}" onto slot "${target.slot}": model capability "${ledger.passedEntry.capability}" is incompatible with "${target.slot}".`,
+              400,
+              'PROVIDER_VERIFICATION_FAILED',
+            );
+          }
+          verifiedOutcomes.push({
+            requestedModel: target.modelId,
+            res: {
+              ok: true,
+              latencyMs: 1,
+              message: ledger.passedEntry.message,
+              capability: ledger.passedEntry.capability,
+              requestedModel: target.modelId,
+              effectiveModel: ledger.passedEntry.effectiveModel ?? target.modelId,
+              downgradeReason: ledger.passedEntry.downgradeReason,
+            },
+          });
+        } else if (opts?.requireVerification) {
+          const probeRes = await this.executeProviderProbe({
+            kind: draft.kind,
+            baseUrl: draft.baseUrl ?? null,
+            apiKey: probeApiKey,
+            authMode:
+              probeApiKey || hasAuthHeaders(draft.headers) ? 'replace' : 'anonymous',
+            project: draft.project,
+            location: draft.location,
+            credentialsJson: draftCredJson,
+            headers: draft.headers,
+            timeoutSec: draft.timeoutSec ?? DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC,
+            modelId: target.modelId,
+            slot: target.slot,
+            exactModelRequired: isExplicitModelToken(target.modelId),
+          });
+          if ((await this.readResetGeneration()) === initialResetGeneration) {
+            this.recordTestLedgerResult({
+              kind: draft.kind,
+              endpoint: draftEndpoint,
+              credFingerprint: credFp,
+              requestedModel: target.modelId,
+              result: probeRes,
+            });
+          }
+          if (!probeRes.ok) {
+            throw new InvalidSlotBindingError(
+              `Cannot promote draft for "${draft.label}" (${draft.kind}): ${probeRes.error || probeRes.message}`,
+              400,
+              'PROVIDER_VERIFICATION_FAILED',
+            );
+          }
+          const actualCapGroup: 'text' | 'embedding' =
+            probeRes.capability === 'embedding' ? 'embedding' : 'text';
+          if (actualCapGroup !== target.capGroup) {
+            throw new InvalidSlotBindingError(
+              `Cannot promote draft for "${draft.label}" (${draft.kind}) model "${target.modelId ?? 'default'}" onto slot "${target.slot}": model capability "${probeRes.capability ?? actualCapGroup}" is incompatible with "${target.slot}".`,
+              400,
+              'PROVIDER_VERIFICATION_FAILED',
+            );
+          }
+          verifiedOutcomes.push({
+            requestedModel: target.modelId,
+            res: probeRes,
+          });
+        }
       }
     }
 
@@ -3376,16 +4186,24 @@ export class ModelRouter implements ManageableModelRouter {
     const authHeadersChanged =
       canonicalAuthHeadersSignature(prevExtra.headers) !==
       canonicalAuthHeadersSignature(draft.headers);
+    const headersChanged =
+      canonicalHeadersSignature(prevExtra.headers) !==
+      canonicalHeadersSignature(draft.headers);
     const apiKeyChanged =
       (existing.apiKeyEncrypted ?? null) !== (draft.apiKeyEncrypted ?? null);
     const credJsonChanged =
       (prevExtra.credentialsJsonEncrypted ?? null) !==
       (draft.credentialsJsonEncrypted ?? null);
     const credChanged =
-      originChanged || kindChanged || apiKeyChanged || credJsonChanged || authHeadersChanged;
+      originChanged ||
+      kindChanged ||
+      apiKeyChanged ||
+      credJsonChanged ||
+      authHeadersChanged ||
+      headersChanged;
     const nextCredVer = credChanged ? prevCredVer + 1 : prevCredVer;
 
-    const nextExtra: ProviderExtraConfigJson = { ...prevExtra };
+    const nextExtra: InternalProviderExtraConfigJson = { ...prevExtra };
     delete nextExtra.unverifiedDraft;
     nextExtra.configVersion = prevConfigVer + 1;
     nextExtra.credentialVersion = nextCredVer;
@@ -3426,84 +4244,137 @@ export class ModelRouter implements ManageableModelRouter {
     }
 
     const now = new Date();
-    if (verifiedOutcome) {
-      nextExtra.verifiedOrigin = isUrlBasedProvider ? draftOrigin : null;
-      nextExtra.verifiedKind = draft.kind;
-      nextExtra.verifiedCredentialVersion = nextCredVer;
-      nextExtra.verifiedModel = verifiedOutcome.effectiveModel ?? probeModel;
-      nextExtra.verifiedCapabilities = [verifiedOutcome.capability ?? 'chat'];
-      nextExtra.verifiedModels = Array.from(
-        new Set(
-          [verifiedOutcome.effectiveModel, probeModel].filter(
-            (m): m is string => Boolean(m && isExplicitModelToken(m)),
-          ),
-        ),
-      ).slice(-20);
-      nextExtra.lastTestError = null;
-      nextExtra.lastTestDetail = null;
-      nextExtra.lastTestErrorKind = null;
-      nextExtra.lastTestOrigin = draftOrigin;
-      nextExtra.lastTestCredentialVersion = nextCredVer;
-    } else if (credChanged) {
+    if (verifiedOutcomes.length > 0) {
+      this.applyVerifiedOutcomesToExtra({
+        extra: nextExtra,
+        kind: draft.kind,
+        baseUrl: draft.baseUrl ?? null,
+        credVersion: nextCredVer,
+        outcomes: verifiedOutcomes,
+        resetExisting: true,
+      });
+    } else if (credChanged || endpointChanged) {
       nextExtra.verifiedOrigin = null;
+      nextExtra.verifiedEndpoint = null;
       nextExtra.verifiedKind = null;
       delete nextExtra.verifiedCredentialVersion;
       nextExtra.verifiedModel = null;
       nextExtra.verifiedCapabilities = [];
       nextExtra.verifiedModels = [];
+      delete nextExtra.verifiedModelsByCapability;
       nextExtra.lastTestError = null;
       nextExtra.lastTestDetail = null;
       nextExtra.lastTestErrorKind = null;
       nextExtra.lastTestOrigin = null;
+      nextExtra.lastTestEndpoint = null;
       delete nextExtra.lastTestCredentialVersion;
     }
 
-    const allowedSlots = eligibleSlotsForProviderKind(draft.kind);
-    const disallowedSlots = ALL_TASK_MODEL_SLOTS.filter((s) => !allowedSlots.includes(s));
-
-    this.healthDbMutationsInFlight += 1;
-    this.invalidateHealthDbSnapshot();
-    this.invalidateProbeCaches();
-    try {
-      await this.db.transaction(async (tx) => {
-        await tx.execute(
-          sql`SELECT id FROM provider_profiles WHERE id = ${cleanId} FOR UPDATE`,
-        );
-        await tx
-          .update(schema.providerProfiles)
-          .set({
-            kind: draft.kind,
-            label: draft.label,
-            baseUrl: draft.baseUrl ?? null,
-            apiKeyEncrypted: draft.apiKeyEncrypted ?? null,
-            apiKeyHint: draft.apiKeyHint ?? null,
-            defaultModel: draft.defaultModel ?? null,
-            extraConfigJson: nextExtra,
-            enabled: true,
-            ...(verifiedOutcome
-              ? { lastTestOk: true, lastTestedAt: now }
-              : credChanged
-                ? { lastTestOk: null, lastTestedAt: null }
-                : {}),
-            updatedAt: now,
-          })
-          .where(eq(schema.providerProfiles.id, cleanId));
-
-        if (disallowedSlots.length > 0) {
-          await tx
-            .delete(schema.taskModelBindings)
-            .where(
-              and(
-                eq(schema.taskModelBindings.providerId, cleanId),
-                inArray(schema.taskModelBindings.slot, disallowedSlots),
-              ),
-            );
-        }
-      });
-    } finally {
-      this.healthDbMutationsInFlight = Math.max(0, this.healthDbMutationsInFlight - 1);
+    await this.withDbWriteLock(async () => {
+      await this.ensureRouterMetaTable();
+      this.healthDbMutationsInFlight += 1;
       this.invalidateHealthDbSnapshot();
-    }
+      this.invalidateProbeCaches();
+      try {
+        await this.db.transaction(async (tx) => {
+          const curResetGen = await this.lockResetGenerationInTx(tx);
+          if (curResetGen !== initialResetGeneration) {
+            throw new InvalidSlotBindingError(
+              'Model configuration was reset concurrently while promoting draft.',
+              409,
+              'DRAFT_CONFLICT',
+            );
+          }
+
+          await tx.execute(
+            sql`SELECT id FROM provider_profiles WHERE id = ${cleanId} FOR UPDATE`,
+          );
+          const [fresh] = await tx
+            .select()
+            .from(schema.providerProfiles)
+            .where(eq(schema.providerProfiles.id, cleanId));
+          if (!fresh) {
+            throw new InvalidSlotBindingError(
+              `Provider profile "${cleanId}" was deleted concurrently while promoting draft.`,
+              409,
+              'DRAFT_CONFLICT',
+            );
+          }
+          const freshExtra = parseExtraConfig(fresh.extraConfigJson);
+          const freshDraft = freshExtra.unverifiedDraft;
+          if (!freshDraft) {
+            throw new InvalidSlotBindingError(
+              `Unverified draft for "${cleanId}" was discarded or promoted concurrently.`,
+              409,
+              'DRAFT_CONFLICT',
+            );
+          }
+          if (
+            this.resolveStoredConfigVersion(fresh) !== initialConfigVersion ||
+            this.resolveStoredCredentialVersion(fresh) !== initialCredentialVersion ||
+            (freshDraft.draftId ?? null) !== initialDraftId ||
+            (freshDraft.draftVersion ?? null) !== initialDraftVersion ||
+            freshDraft.savedAt !== initialDraftSavedAt
+          ) {
+            throw new InvalidSlotBindingError(
+              `Unverified draft for "${cleanId}" was modified concurrently while promoting.`,
+              409,
+              'DRAFT_CONFLICT',
+            );
+          }
+
+          const freshBindings = await tx
+            .select()
+            .from(schema.taskModelBindings)
+            .where(eq(schema.taskModelBindings.providerId, cleanId));
+          const freshSlotModes = await this.readSlotModes(tx);
+          if (
+            canonicalProviderBindingsSignature(freshBindings, freshSlotModes) !==
+            initialBindingsSig
+          ) {
+            throw new InvalidSlotBindingError(
+              `Slot bindings for "${cleanId}" changed concurrently while promoting draft.`,
+              409,
+              'DRAFT_CONFLICT',
+            );
+          }
+
+          await tx
+            .update(schema.providerProfiles)
+            .set({
+              kind: draft.kind,
+              label: draft.label,
+              baseUrl: draft.baseUrl ?? null,
+              apiKeyEncrypted: draft.apiKeyEncrypted ?? null,
+              apiKeyHint: draft.apiKeyHint ?? null,
+              defaultModel: draft.defaultModel ?? null,
+              extraConfigJson: nextExtra,
+              enabled: true,
+              ...(verifiedOutcomes.length > 0
+                ? { lastTestOk: true, lastTestedAt: now }
+                : credChanged || endpointChanged
+                  ? { lastTestOk: null, lastTestedAt: null }
+                  : {}),
+              updatedAt: now,
+            })
+            .where(eq(schema.providerProfiles.id, cleanId));
+
+          if (disallowedSlots.length > 0) {
+            await tx
+              .delete(schema.taskModelBindings)
+              .where(
+                and(
+                  eq(schema.taskModelBindings.providerId, cleanId),
+                  inArray(schema.taskModelBindings.slot, disallowedSlots),
+                ),
+              );
+          }
+        });
+      } finally {
+        this.healthDbMutationsInFlight = Math.max(0, this.healthDbMutationsInFlight - 1);
+        this.invalidateHealthDbSnapshot();
+      }
+    });
 
     this.invalidateProbeCaches();
     return this.getOnboardingStatus();
@@ -3515,43 +4386,47 @@ export class ModelRouter implements ManageableModelRouter {
       throw new InvalidSlotBindingError('Provider ID is required.', 400);
     }
 
-    this.healthDbMutationsInFlight += 1;
-    this.invalidateHealthDbSnapshot();
-    this.invalidateProbeCaches();
-    try {
-      await this.db.transaction(async (tx) => {
-        await tx.execute(
-          sql`SELECT id FROM provider_profiles WHERE id = ${cleanId} FOR UPDATE`,
-        );
-        const rows = await tx
-          .select()
-          .from(schema.providerProfiles)
-          .where(eq(schema.providerProfiles.id, cleanId));
-        const existing = rows[0];
-        if (!existing) {
-          throw new InvalidSlotBindingError(
-            `Provider profile "${cleanId}" does not exist.`,
-            404,
-            'PROVIDER_NOT_FOUND',
-          );
-        }
-
-        const nextExtra = parseExtraConfig(existing.extraConfigJson);
-        delete nextExtra.unverifiedDraft;
-        nextExtra.configVersion = this.resolveStoredConfigVersion(existing) + 1;
-
-        await tx
-          .update(schema.providerProfiles)
-          .set({
-            extraConfigJson: nextExtra,
-            updatedAt: new Date(),
-          })
-          .where(eq(schema.providerProfiles.id, cleanId));
-      });
-    } finally {
-      this.healthDbMutationsInFlight = Math.max(0, this.healthDbMutationsInFlight - 1);
+    await this.withDbWriteLock(async () => {
+      await this.ensureRouterMetaTable();
+      this.healthDbMutationsInFlight += 1;
       this.invalidateHealthDbSnapshot();
-    }
+      this.invalidateProbeCaches();
+      try {
+        await this.db.transaction(async (tx) => {
+          await this.lockResetGenerationInTx(tx);
+          await tx.execute(
+            sql`SELECT id FROM provider_profiles WHERE id = ${cleanId} FOR UPDATE`,
+          );
+          const rows = await tx
+            .select()
+            .from(schema.providerProfiles)
+            .where(eq(schema.providerProfiles.id, cleanId));
+          const existing = rows[0];
+          if (!existing) {
+            throw new InvalidSlotBindingError(
+              `Provider profile "${cleanId}" does not exist.`,
+              404,
+              'PROVIDER_NOT_FOUND',
+            );
+          }
+
+          const nextExtra = parseExtraConfig(existing.extraConfigJson);
+          delete nextExtra.unverifiedDraft;
+          nextExtra.configVersion = this.resolveStoredConfigVersion(existing) + 1;
+
+          await tx
+            .update(schema.providerProfiles)
+            .set({
+              extraConfigJson: nextExtra,
+              updatedAt: new Date(),
+            })
+            .where(eq(schema.providerProfiles.id, cleanId));
+        });
+      } finally {
+        this.healthDbMutationsInFlight = Math.max(0, this.healthDbMutationsInFlight - 1);
+        this.invalidateHealthDbSnapshot();
+      }
+    });
 
     this.invalidateProbeCaches();
     return this.getOnboardingStatus();
@@ -3561,8 +4436,18 @@ export class ModelRouter implements ManageableModelRouter {
     req: UpdateBindingsRequest,
     opts?: { requireVerification?: boolean },
   ): Promise<ModelOnboardingStatus> {
+    const initialResetGeneration = await this.readResetGeneration();
     const providerRows = await this.db.select().from(schema.providerProfiles);
     const providerMap = new Map(providerRows.map((p) => [p.id, p]));
+    const initialProviderSnapshots = new Map<
+      string,
+      {
+        configVersion: number;
+        credentialVersion: number;
+        kind: ProviderKind;
+        endpoint: string | null;
+      }
+    >();
 
     const toDelete: TaskModelSlot[] = [];
     const toUpsert: Array<{ slot: TaskModelSlot; providerId: string; modelId: string }> = [];
@@ -3621,6 +4506,15 @@ export class ModelRouter implements ManageableModelRouter {
         );
       }
 
+      if (!initialProviderSnapshots.has(provider.id)) {
+        initialProviderSnapshots.set(provider.id, {
+          configVersion: this.resolveStoredConfigVersion(provider),
+          credentialVersion: this.resolveStoredCredentialVersion(provider),
+          kind: provider.kind,
+          endpoint: normalizeEndpointUrl(provider.baseUrl),
+        });
+      }
+
       assertSlotCompatibleWithKind(entry.slot, provider.kind, provider.label);
 
       const provExtra = parseExtraConfig(provider.extraConfigJson);
@@ -3658,6 +4552,7 @@ export class ModelRouter implements ManageableModelRouter {
         const capGroup: 'text' | 'embedding' =
           entry.slot === 'embedding' ? 'embedding' : 'text';
         const provOrigin = normalizeOrigin(provider.baseUrl);
+        const provEndpoint = normalizeEndpointUrl(provider.baseUrl);
         const provCredVer = this.resolveStoredCredentialVersion(provider);
 
         let provApiKey: string | null = null;
@@ -3687,7 +4582,7 @@ export class ModelRouter implements ManageableModelRouter {
           'saved',
         )
           ? provExtra.headers
-          : stripAuthHeaders(provExtra.headers);
+          : undefined;
 
         const credFp = computeCredentialFingerprint({
           kind: provider.kind,
@@ -3696,11 +4591,19 @@ export class ModelRouter implements ManageableModelRouter {
           headers: provHeaders,
         });
 
+        const originScoped = isOriginScopedProviderKind(
+          provider.kind,
+          provider.baseUrl,
+          provExtra,
+        );
         const isLastTestFailedAtCurrent =
           provider.lastTestOk === false &&
           (!provExtra.lastTestOrigin ||
-            !isOriginScopedProviderKind(provider.kind, provider.baseUrl, provExtra) ||
+            !originScoped ||
             provExtra.lastTestOrigin === provOrigin) &&
+          (!provExtra.lastTestEndpoint ||
+            !originScoped ||
+            provExtra.lastTestEndpoint === provEndpoint) &&
           (provExtra.lastTestCredentialVersion === undefined ||
             provExtra.lastTestCredentialVersion === provCredVer);
 
@@ -3714,7 +4617,7 @@ export class ModelRouter implements ManageableModelRouter {
 
         const ledger = this.evaluateLedgerStatus({
           kind: provider.kind,
-          origin: provOrigin,
+          endpoint: provEndpoint,
           credFingerprint: credFp,
           modelId: cleanModelId,
           capGroup,
@@ -3740,6 +4643,15 @@ export class ModelRouter implements ManageableModelRouter {
         const comboKey = `${provider.id}:${capGroup}:${normalizeModelToken(cleanModelId)}`;
         if (!hasDbProof && !verifiedCombosThisCall.has(comboKey)) {
           if (ledger.passedEntry) {
+            const entryCapGroup: 'text' | 'embedding' =
+              ledger.passedEntry.capability === 'embedding' ? 'embedding' : 'text';
+            if (entryCapGroup !== capGroup) {
+              throw new InvalidSlotBindingError(
+                `Cannot bind "${provider.label}" (${provider.kind}) model "${cleanModelId}" to slot "${entry.slot}": model capability "${ledger.passedEntry.capability}" is incompatible with "${entry.slot}".`,
+                400,
+                'PROVIDER_VERIFICATION_FAILED',
+              );
+            }
             verifiedCombosThisCall.add(comboKey);
             const list = providerVerificationUpdates.get(provider.id) ?? [];
             list.push({
@@ -3774,16 +4686,27 @@ export class ModelRouter implements ManageableModelRouter {
               slot: entry.slot,
               exactModelRequired: isExplicitModelToken(cleanModelId),
             });
-            this.recordTestLedgerResult({
-              kind: provider.kind,
-              origin: provOrigin,
-              credFingerprint: credFp,
-              requestedModel: cleanModelId,
-              result: probeRes,
-            });
+            if ((await this.readResetGeneration()) === initialResetGeneration) {
+              this.recordTestLedgerResult({
+                kind: provider.kind,
+                endpoint: provEndpoint,
+                credFingerprint: credFp,
+                requestedModel: cleanModelId,
+                result: probeRes,
+              });
+            }
             if (!probeRes.ok) {
               throw new InvalidSlotBindingError(
                 `Cannot bind "${provider.label}" (${provider.kind}) to slot "${entry.slot}": ${probeRes.error || probeRes.message}`,
+                400,
+                'PROVIDER_VERIFICATION_FAILED',
+              );
+            }
+            const actualCapGroup: 'text' | 'embedding' =
+              probeRes.capability === 'embedding' ? 'embedding' : 'text';
+            if (actualCapGroup !== capGroup) {
+              throw new InvalidSlotBindingError(
+                `Cannot bind "${provider.label}" (${provider.kind}) model "${cleanModelId}" to slot "${entry.slot}": model capability "${probeRes.capability ?? actualCapGroup}" is incompatible with "${entry.slot}".`,
                 400,
                 'PROVIDER_VERIFICATION_FAILED',
               );
@@ -3806,118 +4729,129 @@ export class ModelRouter implements ManageableModelRouter {
 
     const now = new Date();
     const nowMs = now.getTime();
-    this.healthDbMutationsInFlight += 1;
-    this.invalidateHealthDbSnapshot();
-    this.invalidateProbeCaches();
-    try {
-      await this.db.transaction(async (tx) => {
-        for (const [pid, outcomes] of providerVerificationUpdates.entries()) {
-          await tx.execute(
-            sql`SELECT id FROM provider_profiles WHERE id = ${pid} FOR UPDATE`,
-          );
-          const [cur] = await tx
-            .select()
-            .from(schema.providerProfiles)
-            .where(eq(schema.providerProfiles.id, pid));
-          if (!cur) continue;
-          const curExtra = parseExtraConfig(cur.extraConfigJson);
-          const curOrigin = normalizeOrigin(cur.baseUrl);
-          const curCredVer = this.resolveStoredCredentialVersion(cur);
-          curExtra.verifiedOrigin = isOriginScopedProviderKind(
-            cur.kind,
-            cur.baseUrl,
-            curExtra,
-          )
-            ? curOrigin
-            : null;
-          curExtra.verifiedKind = cur.kind;
-          curExtra.verifiedCredentialVersion = curCredVer;
-          const caps = Array.isArray(curExtra.verifiedCapabilities)
-            ? [...curExtra.verifiedCapabilities]
-            : [];
-          const models = Array.isArray(curExtra.verifiedModels)
-            ? [...curExtra.verifiedModels]
-            : [];
-          for (const { res: out, requestedModel: reqModel } of outcomes) {
-            const cap = out.capability ?? 'chat';
-            if (!caps.includes(cap)) caps.push(cap);
-            if (out.effectiveModel && !models.includes(out.effectiveModel)) {
-              models.push(out.effectiveModel);
-              curExtra.verifiedModel = out.effectiveModel;
-            }
-            if (
-              reqModel &&
-              isExplicitModelToken(reqModel) &&
-              !out.downgradeReason &&
-              !models.includes(reqModel)
-            ) {
-              models.push(reqModel);
-              curExtra.verifiedModel = reqModel;
-            }
+    const referencedProviderIds = Array.from(
+      new Set([
+        ...toUpsert.map((i) => i.providerId),
+        ...providerVerificationUpdates.keys(),
+      ]),
+    ).sort((a, b) => a.localeCompare(b));
+
+    await this.withDbWriteLock(async () => {
+      await this.ensureRouterMetaTable();
+      if (toDelete.length > 0 || toUpsert.length > 0) {
+        await this.ensureSlotModesTable(this.db);
+      }
+
+      this.healthDbMutationsInFlight += 1;
+      this.invalidateHealthDbSnapshot();
+      this.invalidateProbeCaches();
+      try {
+        await this.db.transaction(async (tx) => {
+          const curResetGen = await this.lockResetGenerationInTx(tx);
+          if (curResetGen !== initialResetGeneration) {
+            throw new InvalidSlotBindingError(
+              'Model configuration was reset concurrently while updating slot bindings.',
+              409,
+              'STATE_CONFLICT',
+            );
           }
-          curExtra.verifiedCapabilities = caps;
-          curExtra.verifiedModels = models.slice(-20);
-          curExtra.lastTestError = null;
-          curExtra.lastTestDetail = null;
-          curExtra.lastTestErrorKind = null;
-          curExtra.lastTestOrigin = curOrigin;
-          curExtra.lastTestCredentialVersion = curCredVer;
-          await tx
-            .update(schema.providerProfiles)
-            .set({
-              lastTestOk: true,
-              lastTestedAt: now,
-              extraConfigJson: curExtra,
-              updatedAt: now,
-            })
-            .where(eq(schema.providerProfiles.id, pid));
-        }
 
-        if (toDelete.length > 0 || toUpsert.length > 0) {
-          await this.ensureSlotModesTable(tx);
-        }
+          const lockedProviders = new Map<
+            string,
+            typeof schema.providerProfiles.$inferSelect
+          >();
+          for (const pid of referencedProviderIds) {
+            await tx.execute(
+              sql`SELECT id FROM provider_profiles WHERE id = ${pid} FOR UPDATE`,
+            );
+            const [cur] = await tx
+              .select()
+              .from(schema.providerProfiles)
+              .where(eq(schema.providerProfiles.id, pid));
+            const snap = initialProviderSnapshots.get(pid);
+            if (
+              !cur ||
+              !cur.enabled ||
+              !snap ||
+              this.resolveStoredConfigVersion(cur) !== snap.configVersion ||
+              this.resolveStoredCredentialVersion(cur) !== snap.credentialVersion ||
+              cur.kind !== snap.kind ||
+              normalizeEndpointUrl(cur.baseUrl) !== snap.endpoint
+            ) {
+              throw new InvalidSlotBindingError(
+                `Provider profile "${pid}" changed or was deleted concurrently while updating slot bindings.`,
+                409,
+                'STATE_CONFLICT',
+              );
+            }
+            lockedProviders.set(pid, cur);
+          }
 
-        for (const slot of toDelete) {
-          const modeVal: SlotBindingMode = nextDisabled.has(slot) ? 'disabled' : 'auto';
-          await tx
-            .delete(schema.taskModelBindings)
-            .where(eq(schema.taskModelBindings.slot, slot));
-          await tx.execute(sql`
-            INSERT INTO task_slot_modes (slot, mode, updated_at)
-            VALUES (${slot}, ${modeVal}, ${nowMs})
-            ON CONFLICT (slot) DO UPDATE SET mode = ${modeVal}, updated_at = ${nowMs}
-          `);
-        }
+          for (const [pid, outcomes] of providerVerificationUpdates.entries()) {
+            const cur = lockedProviders.get(pid);
+            if (!cur) continue;
+            const curExtra = parseExtraConfig(cur.extraConfigJson);
+            const curCredVer = this.resolveStoredCredentialVersion(cur);
+            this.applyVerifiedOutcomesToExtra({
+              extra: curExtra,
+              kind: cur.kind,
+              baseUrl: cur.baseUrl ?? null,
+              credVersion: curCredVer,
+              outcomes,
+            });
+            await tx
+              .update(schema.providerProfiles)
+              .set({
+                lastTestOk: true,
+                lastTestedAt: now,
+                extraConfigJson: curExtra,
+                updatedAt: now,
+              })
+              .where(eq(schema.providerProfiles.id, pid));
+          }
 
-        for (const item of toUpsert) {
-          await tx.execute(sql`
-            INSERT INTO task_slot_modes (slot, mode, updated_at)
-            VALUES (${item.slot}, 'explicit', ${nowMs})
-            ON CONFLICT (slot) DO UPDATE SET mode = 'explicit', updated_at = ${nowMs}
-          `);
-          await tx
-            .insert(schema.taskModelBindings)
-            .values({
-              slot: item.slot,
-              providerId: item.providerId,
-              modelId: item.modelId,
-              createdAt: now,
-              updatedAt: now,
-            })
-            .onConflictDoUpdate({
-              target: schema.taskModelBindings.slot,
-              set: {
+          for (const slot of toDelete) {
+            const modeVal: SlotBindingMode = nextDisabled.has(slot) ? 'disabled' : 'auto';
+            await tx
+              .delete(schema.taskModelBindings)
+              .where(eq(schema.taskModelBindings.slot, slot));
+            await tx.execute(sql`
+              INSERT INTO task_slot_modes (slot, mode, updated_at)
+              VALUES (${slot}, ${modeVal}, ${nowMs})
+              ON CONFLICT (slot) DO UPDATE SET mode = ${modeVal}, updated_at = ${nowMs}
+            `);
+          }
+
+          for (const item of toUpsert) {
+            await tx.execute(sql`
+              INSERT INTO task_slot_modes (slot, mode, updated_at)
+              VALUES (${item.slot}, 'explicit', ${nowMs})
+              ON CONFLICT (slot) DO UPDATE SET mode = 'explicit', updated_at = ${nowMs}
+            `);
+            await tx
+              .insert(schema.taskModelBindings)
+              .values({
+                slot: item.slot,
                 providerId: item.providerId,
                 modelId: item.modelId,
+                createdAt: now,
                 updatedAt: now,
-              },
-            });
-        }
-      });
-    } finally {
-      this.healthDbMutationsInFlight = Math.max(0, this.healthDbMutationsInFlight - 1);
-      this.invalidateHealthDbSnapshot();
-    }
+              })
+              .onConflictDoUpdate({
+                target: schema.taskModelBindings.slot,
+                set: {
+                  providerId: item.providerId,
+                  modelId: item.modelId,
+                  updatedAt: now,
+                },
+              });
+          }
+        });
+      } finally {
+        this.healthDbMutationsInFlight = Math.max(0, this.healthDbMutationsInFlight - 1);
+        this.invalidateHealthDbSnapshot();
+      }
+    });
 
     this.invalidateProbeCaches();
     return this.getOnboardingStatus();
@@ -3932,36 +4866,40 @@ export class ModelRouter implements ManageableModelRouter {
     }
 
     let affectedSlots: TaskModelSlot[] = [];
-    this.healthDbMutationsInFlight += 1;
-    this.invalidateHealthDbSnapshot();
-    this.invalidateProbeCaches();
-    try {
-      await this.db.transaction(async (tx) => {
-        await tx.execute(
-          sql`SELECT id FROM provider_profiles WHERE id = ${cleanId} FOR UPDATE`,
-        );
-        const deletedBindings = await tx
-          .delete(schema.taskModelBindings)
-          .where(eq(schema.taskModelBindings.providerId, cleanId))
-          .returning({ slot: schema.taskModelBindings.slot });
-        affectedSlots = deletedBindings.map((r) => r.slot);
-
-        const deletedProviders = await tx
-          .delete(schema.providerProfiles)
-          .where(eq(schema.providerProfiles.id, cleanId))
-          .returning({ id: schema.providerProfiles.id });
-        if (deletedProviders.length === 0) {
-          throw new InvalidSlotBindingError(
-            `Provider profile "${cleanId}" does not exist.`,
-            404,
-            'PROVIDER_NOT_FOUND',
-          );
-        }
-      });
-    } finally {
-      this.healthDbMutationsInFlight = Math.max(0, this.healthDbMutationsInFlight - 1);
+    await this.withDbWriteLock(async () => {
+      await this.ensureRouterMetaTable();
+      this.healthDbMutationsInFlight += 1;
       this.invalidateHealthDbSnapshot();
-    }
+      this.invalidateProbeCaches();
+      try {
+        await this.db.transaction(async (tx) => {
+          await this.lockResetGenerationInTx(tx);
+          await tx.execute(
+            sql`SELECT id FROM provider_profiles WHERE id = ${cleanId} FOR UPDATE`,
+          );
+          const deletedBindings = await tx
+            .delete(schema.taskModelBindings)
+            .where(eq(schema.taskModelBindings.providerId, cleanId))
+            .returning({ slot: schema.taskModelBindings.slot });
+          affectedSlots = deletedBindings.map((r) => r.slot);
+
+          const deletedProviders = await tx
+            .delete(schema.providerProfiles)
+            .where(eq(schema.providerProfiles.id, cleanId))
+            .returning({ id: schema.providerProfiles.id });
+          if (deletedProviders.length === 0) {
+            throw new InvalidSlotBindingError(
+              `Provider profile "${cleanId}" does not exist.`,
+              404,
+              'PROVIDER_NOT_FOUND',
+            );
+          }
+        });
+      } finally {
+        this.healthDbMutationsInFlight = Math.max(0, this.healthDbMutationsInFlight - 1);
+        this.invalidateHealthDbSnapshot();
+      }
+    });
 
     this.invalidateProbeCaches();
     const status = await this.getOnboardingStatus();
@@ -3992,39 +4930,55 @@ export class ModelRouter implements ManageableModelRouter {
     let clearedSlots: TaskModelSlot[] = [];
     let clearedProviderIds: string[] = [];
 
-    this.healthDbMutationsInFlight += 1;
-    this.invalidateHealthDbSnapshot();
-    this.invalidateProbeCaches();
-    try {
-      await this.db.transaction(async (tx) => {
-        const deletedBindings = await tx
-          .delete(schema.taskModelBindings)
-          .returning({ slot: schema.taskModelBindings.slot });
-        clearedSlots = deletedBindings.map((r) => r.slot);
-
-        const regRes = await tx.execute(
-          sql`SELECT to_regclass('public.task_slot_modes') AS reg`,
-        );
-        const regRow = Array.isArray((regRes as { rows?: unknown[] }).rows)
-          ? (regRes as { rows: Array<Record<string, unknown>> }).rows[0]
-          : Array.isArray(regRes)
-            ? (regRes[0] as Record<string, unknown> | undefined)
-            : undefined;
-        if (regRow?.reg) {
-          await tx.execute(sql`DELETE FROM task_slot_modes`);
-        }
-
-        if (mode === 'full_local_reset') {
-          const deletedProviders = await tx
-            .delete(schema.providerProfiles)
-            .returning({ id: schema.providerProfiles.id });
-          clearedProviderIds = deletedProviders.map((r) => r.id);
-        }
-      });
-    } finally {
-      this.healthDbMutationsInFlight = Math.max(0, this.healthDbMutationsInFlight - 1);
+    await this.withDbWriteLock(async () => {
+      await this.ensureRouterMetaTable();
+      this.healthDbMutationsInFlight += 1;
       this.invalidateHealthDbSnapshot();
-    }
+      this.invalidateProbeCaches();
+      try {
+        await this.db.transaction(async (tx) => {
+          await this.lockResetGenerationInTx(tx);
+          const nowMs = Date.now();
+          await tx.execute(sql`
+            UPDATE model_router_meta
+            SET value_int = value_int + 1, updated_at = ${nowMs}
+            WHERE key = 'reset_generation'
+          `);
+
+          if (mode === 'full_local_reset') {
+            await tx.execute(
+              sql`SELECT id FROM provider_profiles ORDER BY id FOR UPDATE`,
+            );
+          }
+
+          const deletedBindings = await tx
+            .delete(schema.taskModelBindings)
+            .returning({ slot: schema.taskModelBindings.slot });
+          clearedSlots = deletedBindings.map((r) => r.slot);
+
+          const regRes = await tx.execute(
+            sql`SELECT to_regclass('public.task_slot_modes') AS reg`,
+          );
+          const regRow = extractPgRows(regRes)[0];
+          if (regRow?.reg) {
+            await tx.execute(sql`DELETE FROM task_slot_modes`);
+          }
+
+          if (mode === 'full_local_reset') {
+            const deletedProviders = await tx
+              .delete(schema.providerProfiles)
+              .returning({ id: schema.providerProfiles.id });
+            clearedProviderIds = deletedProviders.map((r) => r.id);
+          }
+        });
+        if (mode === 'full_local_reset') {
+          this.testLedger.clear();
+        }
+      } finally {
+        this.healthDbMutationsInFlight = Math.max(0, this.healthDbMutationsInFlight - 1);
+        this.invalidateHealthDbSnapshot();
+      }
+    });
 
     this.invalidateProbeCaches();
     const status = await this.getOnboardingStatus({ refresh: true });
@@ -4184,6 +5138,7 @@ export class ModelRouter implements ManageableModelRouter {
   async testProviderConnection(req: TestProviderConnectionInput): Promise<TestProviderResponse> {
     const started = Date.now();
     const checkedAt = new Date().toISOString();
+    const initialResetGeneration = await this.readResetGeneration();
 
     let stored: typeof schema.providerProfiles.$inferSelect | undefined;
     if (req.providerId?.trim()) {
@@ -4248,24 +5203,7 @@ export class ModelRouter implements ManageableModelRouter {
       );
     }
 
-    const rawInlineHeaders = req.extraConfig?.headers;
-    let inlineHeaders: Record<string, string> | undefined;
-    if (
-      rawInlineHeaders &&
-      typeof rawInlineHeaders === 'object' &&
-      !Array.isArray(rawInlineHeaders)
-    ) {
-      const cleaned: Record<string, string> = {};
-      for (const [k, v] of Object.entries(rawInlineHeaders)) {
-        const trimmedKey = k.trim();
-        if (trimmedKey && v !== undefined && v !== null) {
-          cleaned[trimmedKey] = String(v);
-        }
-      }
-      if (Object.keys(cleaned).length > 0) {
-        inlineHeaders = cleaned;
-      }
-    }
+    const inlineHeaders = cleanHeaderRecord(req.extraConfig?.headers);
 
     const effectiveBaseUrl =
       req.baseUrl !== undefined
@@ -4278,6 +5216,7 @@ export class ModelRouter implements ManageableModelRouter {
           id: stored.id,
           kind: stored.kind,
           origin: normalizeOrigin(stored.baseUrl),
+          endpoint: normalizeEndpointUrl(stored.baseUrl),
           configVersion: this.resolveStoredConfigVersion(stored),
           credentialVersion: this.resolveStoredCredentialVersion(stored),
         }
@@ -4295,7 +5234,16 @@ export class ModelRouter implements ManageableModelRouter {
 
     // W2-01 & F01/F02 Origin/kind mismatch guard: NEVER send stored key or stored auth headers to a different origin/kind!
     const targetOrigin = normalizeOrigin(effectiveBaseUrl);
+    const targetEndpoint = normalizeEndpointUrl(effectiveBaseUrl);
     const storedOrigin = stored ? this.resolveStoredCredentialOrigin(stored) : null;
+    const storedRowOrigin = stored ? normalizeOrigin(stored.baseUrl) : null;
+    const originChanged = Boolean(
+      stored &&
+        (storedRowOrigin !== targetOrigin ||
+          (storedOrigin !== null && storedOrigin !== targetOrigin)),
+    );
+    const kindChanged = Boolean(stored && stored.kind !== kind);
+
     const storedHasCreds = Boolean(
       stored &&
         (stored.apiKeyEncrypted ||
@@ -4382,14 +5330,24 @@ export class ModelRouter implements ManageableModelRouter {
           ? decryptSecret(storedExtra.credentialsJsonEncrypted, this.cryptoOptions)
           : undefined;
 
+    // R2-01: NEVER read storedExtra.headers on anonymous, originChanged, kindChanged, or req.apiKey === null
     let effectiveHeaders: Record<string, string> | undefined;
-    if (effectiveAuthMode === 'anonymous') {
-      const mergedAnon = inlineHeaders
-        ? { ...(storedExtra.headers ?? {}), ...inlineHeaders }
-        : storedExtra.headers;
-      effectiveHeaders = stripAuthHeaders(mergedAnon);
+    if (
+      effectiveAuthMode === 'anonymous' ||
+      originChanged ||
+      kindChanged ||
+      req.apiKey === null
+    ) {
+      effectiveHeaders =
+        effectiveAuthMode === 'anonymous'
+          ? stripAuthHeaders(inlineHeaders)
+          : inlineHeaders;
     } else if (effectiveAuthMode === 'replace') {
-      const nonAuthStored = stripAuthHeaders(storedExtra.headers);
+      const nonAuthStored =
+        stored &&
+        this.areAuthHeadersBoundForTarget(stored, kind, effectiveBaseUrl, 'saved')
+          ? stripAuthHeaders(storedExtra.headers)
+          : undefined;
       effectiveHeaders = inlineHeaders
         ? { ...(nonAuthStored ?? {}), ...inlineHeaders }
         : nonAuthStored;
@@ -4398,7 +5356,7 @@ export class ModelRouter implements ManageableModelRouter {
         stored &&
         this.areAuthHeadersBoundForTarget(stored, kind, effectiveBaseUrl, 'saved')
           ? storedExtra.headers
-          : stripAuthHeaders(storedExtra.headers);
+          : undefined;
       effectiveHeaders = inlineHeaders
         ? { ...(safeStored ?? {}), ...inlineHeaders }
         : safeStored;
@@ -4425,13 +5383,15 @@ export class ModelRouter implements ManageableModelRouter {
       credentialsJson: credentialsJson ?? null,
       headers: effectiveHeaders,
     });
-    this.recordTestLedgerResult({
-      kind,
-      origin: targetOrigin,
-      credFingerprint: credFp,
-      requestedModel: modelId,
-      result,
-    });
+    if ((await this.readResetGeneration()) === initialResetGeneration) {
+      this.recordTestLedgerResult({
+        kind,
+        endpoint: targetEndpoint,
+        credFingerprint: credFp,
+        requestedModel: modelId,
+        result,
+      });
+    }
 
     const hasInlineCredOverride = Boolean(
       explicitApiKey ||
@@ -4444,126 +5404,123 @@ export class ModelRouter implements ManageableModelRouter {
         effectiveAuthMode === 'saved' &&
         !hasInlineCredOverride &&
         kind === snapshot.kind &&
-        targetOrigin === snapshot.origin,
+        targetOrigin === snapshot.origin &&
+        targetEndpoint === snapshot.endpoint,
     );
 
     if (shouldWriteBack && snapshot) {
-      this.healthDbMutationsInFlight += 1;
-      this.invalidateHealthDbSnapshot();
-      if (snapshot.kind === 'pi_cli') {
-        this.invalidateProbeCaches();
-      }
-      try {
-        await this.db.transaction(async (tx) => {
-          await tx.execute(
-            sql`SELECT id FROM provider_profiles WHERE id = ${snapshot.id} FOR UPDATE`,
-          );
-          const [current] = await tx
-            .select()
-            .from(schema.providerProfiles)
-            .where(eq(schema.providerProfiles.id, snapshot.id));
-          if (!current) return;
+      await this.withDbWriteLock(async () => {
+        await this.ensureRouterMetaTable();
+        this.healthDbMutationsInFlight += 1;
+        this.invalidateHealthDbSnapshot();
+        if (snapshot.kind === 'pi_cli') {
+          this.invalidateProbeCaches();
+        }
+        try {
+          await this.db.transaction(async (tx) => {
+            const curResetGen = await this.lockResetGenerationInTx(tx);
+            if (curResetGen !== initialResetGeneration) {
+              return;
+            }
+            await tx.execute(
+              sql`SELECT id FROM provider_profiles WHERE id = ${snapshot.id} FOR UPDATE`,
+            );
+            const [current] = await tx
+              .select()
+              .from(schema.providerProfiles)
+              .where(eq(schema.providerProfiles.id, snapshot.id));
+            if (!current) return;
 
-          const curConfigVer = this.resolveStoredConfigVersion(current);
-          const curCredVer = this.resolveStoredCredentialVersion(current);
-          const curOrigin = normalizeOrigin(current.baseUrl);
-          if (
-            curConfigVer !== snapshot.configVersion ||
-            curCredVer !== snapshot.credentialVersion ||
-            current.kind !== snapshot.kind ||
-            curOrigin !== snapshot.origin
-          ) {
-            return;
-          }
+            const curConfigVer = this.resolveStoredConfigVersion(current);
+            const curCredVer = this.resolveStoredCredentialVersion(current);
+            const curOrigin = normalizeOrigin(current.baseUrl);
+            const curEndpoint = normalizeEndpointUrl(current.baseUrl);
+            if (
+              curConfigVer !== snapshot.configVersion ||
+              curCredVer !== snapshot.credentialVersion ||
+              current.kind !== snapshot.kind ||
+              curOrigin !== snapshot.origin ||
+              curEndpoint !== snapshot.endpoint
+            ) {
+              return;
+            }
 
-          const curExtra = parseExtraConfig(current.extraConfigJson);
-          const nextExtra: ProviderExtraConfigJson = { ...curExtra };
-          const errText = result.ok
-            ? null
-            : (result.error ?? result.message ?? 'Connection check failed');
-          nextExtra.lastTestError = errText;
-          nextExtra.lastTestDetail = errText;
-          nextExtra.lastTestErrorKind = result.ok
-            ? null
-            : (result.errorKind ?? 'unknown');
-          nextExtra.lastTestOrigin = targetOrigin;
-          nextExtra.lastTestCredentialVersion = snapshot.credentialVersion;
+            const curExtra = parseExtraConfig(current.extraConfigJson);
+            const nextExtra: InternalProviderExtraConfigJson = { ...curExtra };
+            const errText = result.ok
+              ? null
+              : (result.error ?? result.message ?? 'Connection check failed');
+            nextExtra.lastTestError = errText;
+            nextExtra.lastTestDetail = errText;
+            nextExtra.lastTestErrorKind = result.ok
+              ? null
+              : (result.errorKind ?? 'unknown');
+            nextExtra.lastTestOrigin = targetOrigin;
+            nextExtra.lastTestEndpoint = targetEndpoint;
+            nextExtra.lastTestCredentialVersion = snapshot.credentialVersion;
 
-          const existingVerified = Array.isArray(curExtra.verifiedModels)
-            ? [...curExtra.verifiedModels]
-            : [];
-          const existingCaps = Array.isArray(curExtra.verifiedCapabilities)
-            ? [...curExtra.verifiedCapabilities]
-            : [];
-          const resultCap =
-            result.capability ?? (req.slot === 'embedding' ? 'embedding' : 'chat');
-
-          if (result.ok) {
-            nextExtra.verifiedOrigin = isOriginScopedProviderKind(
-              kind,
-              effectiveBaseUrl,
-              nextExtra,
-            )
-              ? targetOrigin
-              : null;
-            nextExtra.verifiedKind = kind;
-            nextExtra.verifiedCredentialVersion = snapshot.credentialVersion;
-            if (result.effectiveModel) {
-              nextExtra.verifiedModel = result.effectiveModel;
-              if (!existingVerified.includes(result.effectiveModel)) {
-                existingVerified.push(result.effectiveModel);
+            if (result.ok) {
+              this.applyVerifiedOutcomesToExtra({
+                extra: nextExtra,
+                kind,
+                baseUrl: effectiveBaseUrl,
+                credVersion: snapshot.credentialVersion,
+                outcomes: [{ res: result, requestedModel: result.requestedModel ?? modelId }],
+              });
+            } else {
+              const existingVerified = Array.isArray(curExtra.verifiedModels)
+                ? [...curExtra.verifiedModels]
+                : [];
+              if (result.requestedModel) {
+                nextExtra.verifiedModels = existingVerified.filter(
+                  (m) => m !== result.requestedModel,
+                );
+                if (curExtra.verifiedModelsByCapability) {
+                  nextExtra.verifiedModelsByCapability = {
+                    text: (curExtra.verifiedModelsByCapability.text ?? []).filter(
+                      (m) => m !== result.requestedModel,
+                    ),
+                    embedding: (
+                      curExtra.verifiedModelsByCapability.embedding ?? []
+                    ).filter((m) => m !== result.requestedModel),
+                  };
+                }
+              }
+              const isEndpointOrCredFail =
+                result.errorKind !== 'model_not_found' &&
+                result.errorKind !== 'model_mismatch';
+              if (
+                isEndpointOrCredFail ||
+                !result.requestedModel ||
+                curExtra.verifiedModel === result.requestedModel
+              ) {
+                nextExtra.verifiedOrigin = null;
+                nextExtra.verifiedEndpoint = null;
+                nextExtra.verifiedKind = null;
+                delete nextExtra.verifiedCredentialVersion;
+                nextExtra.verifiedModel = null;
+                nextExtra.verifiedCapabilities = [];
+                if (isEndpointOrCredFail || !result.requestedModel) {
+                  delete nextExtra.verifiedModelsByCapability;
+                }
               }
             }
-            if (
-              result.requestedModel &&
-              isExplicitModelToken(result.requestedModel) &&
-              !result.downgradeReason &&
-              !existingVerified.includes(result.requestedModel)
-            ) {
-              existingVerified.push(result.requestedModel);
-              nextExtra.verifiedModel = result.requestedModel;
-            }
-            nextExtra.verifiedModels = existingVerified.slice(-20);
-            if (!existingCaps.includes(resultCap)) {
-              existingCaps.push(resultCap);
-            }
-            nextExtra.verifiedCapabilities = existingCaps;
-          } else {
-            if (result.requestedModel) {
-              nextExtra.verifiedModels = existingVerified.filter(
-                (m) => m !== result.requestedModel,
-              );
-            }
-            const isEndpointOrCredFail =
-              result.errorKind !== 'model_not_found' &&
-              result.errorKind !== 'model_mismatch';
-            if (
-              isEndpointOrCredFail ||
-              !result.requestedModel ||
-              curExtra.verifiedModel === result.requestedModel
-            ) {
-              nextExtra.verifiedOrigin = null;
-              nextExtra.verifiedKind = null;
-              delete nextExtra.verifiedCredentialVersion;
-              nextExtra.verifiedModel = null;
-              nextExtra.verifiedCapabilities = [];
-            }
-          }
 
-          await tx
-            .update(schema.providerProfiles)
-            .set({
-              lastTestedAt: new Date(),
-              lastTestOk: result.ok,
-              extraConfigJson: nextExtra,
-              updatedAt: new Date(),
-            })
-            .where(eq(schema.providerProfiles.id, snapshot.id));
-        });
-      } finally {
-        this.healthDbMutationsInFlight = Math.max(0, this.healthDbMutationsInFlight - 1);
-        this.invalidateHealthDbSnapshot();
-      }
+            await tx
+              .update(schema.providerProfiles)
+              .set({
+                lastTestedAt: new Date(),
+                lastTestOk: result.ok,
+                extraConfigJson: nextExtra,
+                updatedAt: new Date(),
+              })
+              .where(eq(schema.providerProfiles.id, snapshot.id));
+          });
+        } finally {
+          this.healthDbMutationsInFlight = Math.max(0, this.healthDbMutationsInFlight - 1);
+          this.invalidateHealthDbSnapshot();
+        }
+      });
       if (snapshot.kind === 'pi_cli') {
         this.invalidateProbeCaches();
       }

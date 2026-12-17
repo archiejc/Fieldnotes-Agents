@@ -1596,6 +1596,9 @@ export function SidekickModelSetupCard({
   const channelTestReqIdRef = useRef<number>(0);
   const currentLocalSnapshotRef = useRef<string>('');
   const currentChannelSnapshotRef = useRef<string>('');
+  const statusFetchSeqRef = useRef<number>(0);
+  const refreshRunIdRef = useRef<number>(0);
+  const prevModelStatusRef = useRef<ModelOnboardingStatus | null>(modelStatus);
 
   const [savedDraftBannerTarget, setSavedDraftBannerTarget] = useState<
     'local' | 'google' | 'openai' | null
@@ -1609,6 +1612,13 @@ export function SidekickModelSetupCard({
   const [confirmDeleteProviderId, setConfirmDeleteProviderId] = useState<
     string | null
   >(null);
+
+  useEffect(() => {
+    if (prevModelStatusRef.current !== modelStatus) {
+      prevModelStatusRef.current = modelStatus;
+      statusFetchSeqRef.current += 1;
+    }
+  }, [modelStatus]);
 
   // Post-mount focus effect (B14)
   useEffect(() => {
@@ -2248,6 +2258,7 @@ export function SidekickModelSetupCard({
     clearTarget: 'local' | 'google' | 'openai',
   ) => {
     if (busyActionRef.current !== null) return;
+    statusFetchSeqRef.current += 1;
     updateBusyAction(`clear-key-${providerId}`);
     setFeedbackError(null);
     setFeedbackSuccess(null);
@@ -2256,6 +2267,7 @@ export function SidekickModelSetupCard({
         onClearProviderCredential ??
         ((id: string) => clearModelProviderCredential(id));
       const nextStatus = await fn(providerId);
+      statusFetchSeqRef.current += 1;
       onStatusUpdated?.(nextStatus);
       if (clearTarget === 'local') {
         invalidateLocalTest();
@@ -2290,6 +2302,7 @@ export function SidekickModelSetupCard({
     tag: string,
     isDraft = false,
   ): Promise<ModelOnboardingStatus | null> => {
+    statusFetchSeqRef.current += 1;
     updateBusyAction(tag);
     setFeedbackError(null);
     setFeedbackSuccess(null);
@@ -2298,6 +2311,7 @@ export function SidekickModelSetupCard({
       const fn =
         onUpsertProvider ?? ((r: UpsertProviderRequest) => upsertModelProvider(r));
       const nextStatus = await fn(req);
+      statusFetchSeqRef.current += 1;
       onStatusUpdated?.(nextStatus);
       setFeedbackSuccess(
         isDraft
@@ -2325,6 +2339,7 @@ export function SidekickModelSetupCard({
 
   const handleSwitchCliHarness = async (harnessId: CliHarnessId) => {
     if (busyActionRef.current !== null) return;
+    statusFetchSeqRef.current += 1;
     updateBusyAction(`switch-cli-${harnessId}`);
     setFeedbackError(null);
     setFeedbackSuccess(null);
@@ -2368,6 +2383,7 @@ export function SidekickModelSetupCard({
           deep_reasoning: chosenModel,
         },
       });
+      statusFetchSeqRef.current += 1;
       setActiveCliHarnessId(harnessId);
       if (nextStatus) {
         onStatusUpdated?.(nextStatus);
@@ -2394,6 +2410,7 @@ export function SidekickModelSetupCard({
   // B08: Explicit confirmed reset via POST /api/models/reset (NEVER force-binds Codex)
   const handleConfirmReset = async (mode: ModelResetMode) => {
     if (busyActionRef.current !== null) return;
+    statusFetchSeqRef.current += 1;
     updateBusyAction(`reset-${mode}`);
     setFeedbackError(null);
     setFeedbackSuccess(null);
@@ -2420,6 +2437,7 @@ export function SidekickModelSetupCard({
         setLocalModel('');
         setSelectedOaiProfileId('__new__');
       }
+      statusFetchSeqRef.current += 1;
       onStatusUpdated?.(res);
       setResetConfirmation(
         mode === 'routing_only'
@@ -2445,6 +2463,7 @@ export function SidekickModelSetupCard({
 
   const handleConfirmDeleteProvider = async (providerId: string) => {
     if (busyActionRef.current !== null) return;
+    statusFetchSeqRef.current += 1;
     updateBusyAction(`delete-${providerId}`);
     setFeedbackError(null);
     setFeedbackSuccess(null);
@@ -2453,6 +2472,7 @@ export function SidekickModelSetupCard({
         onDeleteProvider ?? ((id: string) => deleteModelProvider(id));
       const res = await fn(providerId);
       setConfirmDeleteProviderId(null);
+      statusFetchSeqRef.current += 1;
       onStatusUpdated?.(res);
       const affectedNames = (res.affectedSlots ?? [])
         .map((s) => (isEn ? SLOT_META[s].enTitle : SLOT_META[s].zhTitle))
@@ -2585,6 +2605,8 @@ export function SidekickModelSetupCard({
 
   // B15: Single Refresh button calls getModelStatus({ refresh: true }) + parser check + surfaces errors
   const handleRefreshLocalRuntime = async () => {
+    const reqSeq = ++statusFetchSeqRef.current;
+    const runId = ++refreshRunIdRef.current;
     setCheckingRuntime(true);
     setFeedbackError(null);
     try {
@@ -2601,6 +2623,10 @@ export function SidekickModelSetupCard({
           : Promise.resolve(null),
         checkParserFn(),
       ]);
+
+      if (reqSeq !== statusFetchSeqRef.current) {
+        return;
+      }
 
       const errs: string[] = [];
 
@@ -2673,11 +2699,14 @@ export function SidekickModelSetupCard({
         setFeedbackError(errs.join(' · '));
       }
     } finally {
-      setCheckingRuntime(false);
+      if (runId === refreshRunIdRef.current) {
+        setCheckingRuntime(false);
+      }
     }
   };
 
   const handleSaveSlotBindings = async () => {
+    statusFetchSeqRef.current += 1;
     updateBusyAction('save-bindings');
     setFeedbackError(null);
     setFeedbackSuccess(null);
@@ -2687,6 +2716,7 @@ export function SidekickModelSetupCard({
         onUpdateBindings ??
         ((r: UpdateBindingsRequest) => updateModelBindings(r));
       const nextStatus = await fn(payload);
+      statusFetchSeqRef.current += 1;
       onStatusUpdated?.(nextStatus);
       setFeedbackSuccess(
         isEn

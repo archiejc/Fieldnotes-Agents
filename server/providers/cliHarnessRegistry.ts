@@ -689,9 +689,13 @@ function toAgyHarnessStatus(
       : agyStatus.installed
         ? resolveExecutableInPath(resolveBinarySpecForHarness('agy', options), options?.env)
         : null;
-  const ready = Boolean(
-    agyStatus.installed && agyStatus.acpSupported && agyStatus.loggedIn,
+  const loggedIn = Boolean(
+    agyStatus.installed &&
+      agyStatus.acpSupported &&
+      agyStatus.loggedIn &&
+      (agyStatus.authMode ?? 'none') !== 'none',
   );
+  const ready = loggedIn;
   return {
     id: 'agy',
     providerKind: 'antigravity_acp',
@@ -699,9 +703,9 @@ function toAgyHarnessStatus(
     binaryName: meta.binaryName,
     binaryPath: binaryPath ?? null,
     installed: agyStatus.installed,
-    loggedIn: agyStatus.loggedIn,
+    loggedIn,
     ready,
-    authMode: agyStatus.authMode ?? 'none',
+    authMode: loggedIn ? (agyStatus.authMode ?? 'none') : 'none',
     ...(agyStatus.versionText ? { versionText: agyStatus.versionText } : {}),
     statusText: agyStatus.statusText,
     loginHint: agyStatus.loginHint || meta.loginHint,
@@ -1538,7 +1542,7 @@ export function selectPreferredReadyHarness(
   harnesses: ReadonlyArray<CliHarnessStatus>,
   preferred?: string | null,
 ): CliHarnessStatus | null {
-  const readyList = harnesses.filter((h) => h.ready);
+  const readyList = harnesses.filter((h) => h.installed && h.loggedIn && h.ready);
   if (readyList.length === 0) {
     return null;
   }

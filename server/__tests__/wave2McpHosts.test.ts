@@ -28,6 +28,9 @@ import {
   encodeMcpFrame,
   type ParsedMcpFrame,
 } from '../mcp/mcpStdioFraming';
+import type { HealthResponse } from '../../src/domain/apiTypes';
+import { getAntigravityAcpStatus } from '../providers/antigravityAcpProvider';
+import { detectCliHarness } from '../providers/cliHarnessRegistry';
 import { resolvePackageRoot } from '../runtimePaths';
 
 const REPO_ROOT = resolvePackageRoot(import.meta.url);
@@ -1258,5 +1261,171 @@ describe('Wave 2 MCP Hosts & Discovery (W2-03, W2-04, W2-05, W2-06)', () => {
     assert.equal(codexUnverifiedLater.apiVerified, false);
     assert.equal(codexUnverifiedLater.loggedIn, false);
     assert.equal(codexUnverifiedLater.ready, false);
+  });
+
+  it('W2-05 [R2-08]: stub-binary agy negative exit-0 outputs keep loggedIn=false, ready=false, and modelConfigured=false while positive agy auth status accepts login', async (t) => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'fn-w2-r208-'));
+    const fakeHome = path.join(tmpRoot, 'home');
+    const fakeData = path.join(tmpRoot, 'data');
+    const fakeScratch = path.join(tmpRoot, 'scratch');
+    const fakeBin = path.join(tmpRoot, 'bin');
+    const missingDir = path.join(tmpRoot, 'missing-bins');
+    const modeFile = path.join(tmpRoot, 'agy-mode.txt');
+    await fs.mkdir(fakeHome, { recursive: true });
+    await fs.mkdir(fakeData, { recursive: true });
+    await fs.mkdir(fakeBin, { recursive: true });
+    await fs.writeFile(modeFile, 'help_flag_exit_0', 'utf8');
+
+    const stubAgyBin = path.join(fakeBin, 'agy');
+    await fs.writeFile(
+      stubAgyBin,
+      `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const mode = fs.readFileSync(process.env.R208_MODE_FILE, 'utf8').trim();
+if (args[0] === '--version') {
+  console.log('agy 2.4.0-stub');
+  process.exit(0);
+}
+if (args[0] === 'acp' && args[1] === '--help') {
+  if (mode === 'help_flag_exit_0') { console.log('--help'); process.exit(0); }
+  if (mode === 'usage_exit_0') { console.log('Usage: agy acp [--login]'); process.exit(0); }
+  if (mode === 'empty_exit_0') { process.exit(0); }
+  if (mode === 'json_logged_in_false_exit_0') { console.log('{"loggedIn":false}'); process.exit(0); }
+  console.log('Usage: agy acp [--login]');
+  process.exit(0);
+}
+if (args[0] === 'auth' && args[1] === 'status') {
+  if (mode === 'help_flag_exit_0') { console.log('--help'); process.exit(0); }
+  if (mode === 'usage_exit_0') { console.log('Usage: agy auth status'); process.exit(0); }
+  if (mode === 'empty_exit_0') { process.exit(0); }
+  if (mode === 'json_logged_in_false_exit_0') { console.log('{"loggedIn":false}'); process.exit(0); }
+  if (mode === 'auth_status_json_true') { console.log('{"loggedIn":true}'); process.exit(0); }
+  if (mode === 'auth_status_banner') { console.log('Authenticated as researcher@example.com'); process.exit(0); }
+  process.exit(0);
+}
+if (args[0] === 'acp') {
+  if (mode === 'help_flag_exit_0') console.log('--help');
+  if (mode === 'usage_exit_0') console.log('Usage: agy acp');
+  if (mode === 'json_logged_in_false_exit_0') console.log('{"loggedIn":false}');
+  process.exit(0);
+}
+process.exit(0);
+`,
+      { encoding: 'utf8', mode: 0o755 },
+    );
+
+    const nodeDir = path.dirname(process.execPath);
+    const probeEnv: NodeJS.ProcessEnv = {
+      PATH: `${fakeBin}${path.delimiter}${nodeDir}`,
+      HOME: fakeHome,
+      FIELDNOTES_DATA_DIR: fakeData,
+      R208_MODE_FILE: modeFile,
+    };
+
+    const appInstance = await createApp({
+      inMemory: true,
+      enableFrontend: false,
+      seedOnBoot: false,
+      enableEnvFallback: false,
+      enableCliAutoDetect: true,
+      dataDir: fakeData,
+      scratchDir: fakeScratch,
+      homeDir: fakeHome,
+      agyPath: stubAgyBin,
+      codexPath: path.join(missingDir, 'codex'),
+      piPath: path.join(missingDir, 'pi'),
+      claudePath: path.join(missingDir, 'claude'),
+      dshPath: path.join(missingDir, 'dsh'),
+      env: probeEnv,
+    });
+    const httpServer = http.createServer(appInstance.app);
+    await new Promise<void>((r) => httpServer.listen(0, '127.0.0.1', r));
+    const origin = `http://127.0.0.1:${(httpServer.address() as AddressInfo).port}`;
+
+    t.after(async () => {
+      await new Promise<void>((resolve) => {
+        httpServer.close(() => resolve());
+        httpServer.closeAllConnections?.();
+      });
+      await appInstance.close().catch(() => undefined);
+      await fs.rm(tmpRoot, { recursive: true, force: true });
+    });
+
+    for (const negMode of [
+      'help_flag_exit_0',
+      'usage_exit_0',
+      'empty_exit_0',
+      'json_logged_in_false_exit_0',
+    ] as const) {
+      await fs.writeFile(modeFile, negMode, 'utf8');
+
+      const agyStatus = await getAntigravityAcpStatus({
+        agyPath: stubAgyBin,
+        scratchDir: fakeScratch,
+        statusTimeoutMs: 1_500,
+        env: probeEnv,
+      });
+      assert.equal(agyStatus.installed, true, `${negMode}: installed=true`);
+      assert.equal(agyStatus.acpSupported, true, `${negMode}: acpSupported=true`);
+      assert.equal(agyStatus.loggedIn, false, `${negMode}: loggedIn=false`);
+      assert.equal(agyStatus.authMode, 'none', `${negMode}: authMode=none`);
+
+      const harness = await detectCliHarness('agy', {
+        agyPath: stubAgyBin,
+        scratchDir: fakeScratch,
+        probeTimeoutMs: 1_500,
+        env: probeEnv,
+      });
+      assert.equal(harness.installed, true, `${negMode}: harness installed=true`);
+      assert.equal(harness.loggedIn, false, `${negMode}: harness loggedIn=false`);
+      assert.equal(harness.ready, false, `${negMode}: harness ready=false`);
+
+      const onboarding = await appInstance.modelRouter.getOnboardingStatus({ refresh: true });
+      assert.equal(onboarding.configured, false, `${negMode}: onboarding.configured=false`);
+      assert.notEqual(onboarding.slots.fast_extract.providerId, 'cli:agy');
+      assert.notEqual(onboarding.slots.deep_reasoning.providerId, 'cli:agy');
+      assert.equal(onboarding.slots.fast_extract.configured, false);
+      assert.equal(onboarding.slots.deep_reasoning.configured, false);
+
+      const fastSummary = await appInstance.modelRouter.getFastHealthConfiguredSummary();
+      assert.equal(fastSummary.modelConfigured, false, `${negMode}: fastSummary.modelConfigured=false`);
+
+      const healthRes = await fetch(`${origin}/api/health`);
+      assert.equal(healthRes.status, 200);
+      const healthBody = (await healthRes.json()) as HealthResponse;
+      assert.equal(healthBody.modelConfigured, false, `${negMode}: /api/health modelConfigured=false`);
+    }
+
+    for (const posMode of ['auth_status_json_true', 'auth_status_banner'] as const) {
+      await fs.writeFile(modeFile, posMode, 'utf8');
+
+      const agyStatus = await getAntigravityAcpStatus({
+        agyPath: stubAgyBin,
+        scratchDir: fakeScratch,
+        statusTimeoutMs: 1_500,
+        env: probeEnv,
+      });
+      assert.equal(agyStatus.installed, true, `${posMode}: installed=true`);
+      assert.equal(agyStatus.acpSupported, true, `${posMode}: acpSupported=true`);
+      assert.equal(agyStatus.loggedIn, true, `${posMode}: loggedIn=true`);
+
+      const harness = await detectCliHarness('agy', {
+        agyPath: stubAgyBin,
+        scratchDir: fakeScratch,
+        probeTimeoutMs: 1_500,
+        env: probeEnv,
+      });
+      assert.equal(harness.loggedIn, true, `${posMode}: harness loggedIn=true`);
+      assert.equal(harness.ready, true, `${posMode}: harness ready=true`);
+
+      const onboarding = await appInstance.modelRouter.getOnboardingStatus({ refresh: true });
+      assert.equal(onboarding.configured, true, `${posMode}: onboarding.configured=true`);
+      assert.equal(onboarding.slots.fast_extract.providerId, 'cli:agy');
+      assert.equal(onboarding.slots.deep_reasoning.providerId, 'cli:agy');
+
+      const fastSummary = await appInstance.modelRouter.getFastHealthConfiguredSummary();
+      assert.equal(fastSummary.modelConfigured, true, `${posMode}: modelConfigured=true`);
+    }
   });
 });

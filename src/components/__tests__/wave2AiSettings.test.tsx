@@ -1299,6 +1299,261 @@ describe('Wave 2 AI Settings — Client API, Origin Isolation, Builtin Auto & Va
       }
     });
   });
+
+  it('11. R2-07 interactive DOM: discards late-resolving online refresh after newer offline/401 status or mutation and stops spinner', async () => {
+    await withSetupDomEnvironment(async ({ container, clickEl }) => {
+      const slowRefreshDeferred = makeDeferred<ModelOnboardingStatus>();
+      const slowParserDeferred = makeDeferred<{
+        mode: 'builtin_local';
+        endpoint: null;
+        healthy: true;
+        reachable: true;
+        capabilities: {
+          layout: boolean;
+          tableMarkdown: boolean;
+          formulaLatex: boolean;
+          figureCrop: boolean;
+          page1CoverFilter: boolean;
+        };
+        statusText: string;
+      }>();
+      const secondRefreshDeferred = makeDeferred<ModelOnboardingStatus>();
+      const statusUpdates: ModelOnboardingStatus[] = [];
+      let refreshCount = 0;
+
+      const offlineStatus = buildBaseStatus({
+        configured: false,
+        slots: {
+          multimodal_ingest: {
+            slot: 'multimodal_ingest',
+            providerId: null,
+            providerKind: null,
+            providerLabel: null,
+            modelId: null,
+            configured: false,
+          },
+          fast_extract: {
+            slot: 'fast_extract',
+            providerId: null,
+            providerKind: null,
+            providerLabel: null,
+            modelId: null,
+            configured: false,
+          },
+          deep_reasoning: {
+            slot: 'deep_reasoning',
+            providerId: null,
+            providerKind: null,
+            providerLabel: null,
+            modelId: null,
+            configured: false,
+          },
+          embedding: {
+            slot: 'embedding',
+            providerId: 'local:deterministic',
+            providerKind: 'local_deterministic',
+            providerLabel: 'Local Semantic Search',
+            modelId: 'deterministic-hash-768',
+            configured: true,
+            bindingMode: 'auto',
+            isVirtualFallback: true,
+          },
+        },
+        activeConversationEngine: {
+          configured: false,
+          sourceSlot: null,
+          providerId: null,
+          providerKind: null,
+          serviceLabel: 'Not configured',
+          modelId: null,
+          lastVerifiedAt: null,
+          lastTestOk: null,
+        },
+        localDeploy: {
+          serviceName: 'Kapitsa',
+          baseUrl: 'http://127.0.0.1:8000/v1',
+          autoDetectedBaseUrl: null,
+          isCustomBaseUrl: false,
+          defaultModel: 'qwen-local',
+          autoDetectedModel: null,
+          availableModels: [],
+          timeoutSec: 60,
+          hasApiKey: true,
+          maskedApiKey: '••••a1b2',
+          reachable: false,
+          healthy: false,
+          probeKind: 'openai_models',
+          configSource: 'override',
+          statusText: 'HTTP 401 Unauthorized',
+          probeState: 'offline',
+          error: 'HTTP 401 Unauthorized',
+        },
+        probeDiagnostics: {
+          checkedAt: '2026-12-17T18:00:00.000Z',
+          stale: false,
+          localDeployError: 'HTTP 401 Unauthorized',
+        },
+      });
+
+      const staleOnlineStatus = buildBaseStatus({
+        configured: true,
+        localDeploy: {
+          serviceName: 'Kapitsa',
+          baseUrl: 'http://127.0.0.1:8000/v1',
+          autoDetectedBaseUrl: null,
+          isCustomBaseUrl: false,
+          defaultModel: 'qwen-local',
+          autoDetectedModel: null,
+          availableModels: ['qwen-local'],
+          timeoutSec: 60,
+          hasApiKey: true,
+          maskedApiKey: '••••a1b2',
+          reachable: true,
+          healthy: true,
+          probeKind: 'openai_models',
+          configSource: 'override',
+          statusText: 'Online',
+          probeState: 'online',
+        },
+      });
+
+      let currentStatus = buildBaseStatus();
+
+      const { createRoot } = await import('react-dom/client');
+      const mountDiv = container.ownerDocument.createElement('div');
+      container.appendChild(mountDiv);
+      const root = createRoot(mountDiv as unknown as Element);
+
+      const renderCard = () =>
+        React.createElement(
+          LocaleProvider,
+          { locale: 'en', setLocale: noop },
+          React.createElement(SidekickModelSetupCard, {
+            modelStatus: currentStatus,
+            onStatusUpdated: (next) => {
+              statusUpdates.push(next);
+              currentStatus = next;
+              root.render(renderCard());
+            },
+            onRefreshModelStatus: async () => {
+              refreshCount += 1;
+              if (refreshCount === 1) {
+                return slowRefreshDeferred.promise;
+              }
+              return secondRefreshDeferred.promise;
+            },
+            onCheckParserServiceStatus: async () => slowParserDeferred.promise,
+            onResetConfig: async (req) => ({
+              ...offlineStatus,
+              resetMode: req.mode,
+              clearedSlots: ['fast_extract', 'deep_reasoning'],
+              clearedProviderIds: [],
+            }),
+          }),
+        );
+
+      try {
+        await act(async () => {
+          root.render(renderCard());
+        });
+
+        const refreshBtn = mountDiv.querySelector(
+          '[data-testid="refresh-local-runtime-btn"]',
+        )!;
+        assert.ok(refreshBtn);
+
+        // Start refresh #1 (slow, will resolve late with stale online state)
+        await clickEl(refreshBtn);
+        assert.equal(refreshBtn.disabled, true, 'Refresh spinner should be active while in flight');
+
+        // Newer offline/401 status arrives via prop update while refresh #1 is still in flight
+        await act(async () => {
+          currentStatus = offlineStatus;
+          root.render(renderCard());
+        });
+        assert.match(
+          mountDiv.querySelector('[data-testid="local-deploy-service-subtitle"]')?.textContent ?? '',
+          /Probe Error/,
+        );
+        assert.match(
+          mountDiv.querySelector('[data-testid="active-conversation-engine-section"]')?.textContent ?? '',
+          /Not configured/,
+        );
+
+        // Late-resolving online snapshot from refresh #1 MUST be discarded completely and spinner MUST stop
+        await act(async () => {
+          slowRefreshDeferred.resolve(staleOnlineStatus);
+          slowParserDeferred.resolve({
+            mode: 'builtin_local',
+            endpoint: null,
+            healthy: true,
+            reachable: true,
+            capabilities: {
+              layout: true,
+              tableMarkdown: true,
+              formulaLatex: true,
+              figureCrop: true,
+              page1CoverFilter: true,
+            },
+            statusText: 'Built-in Local',
+          });
+        });
+
+        assert.equal(
+          statusUpdates.length,
+          0,
+          'Stale online refresh MUST NOT call onStatusUpdated after newer offline/401 state arrived',
+        );
+        assert.match(
+          mountDiv.querySelector('[data-testid="local-deploy-service-subtitle"]')?.textContent ?? '',
+          /Probe Error/,
+          'UI must remain on newer offline/401 state rather than flipping back to Online',
+        );
+        assert.match(
+          mountDiv.querySelector('[data-testid="active-conversation-engine-section"]')?.textContent ?? '',
+          /Not configured/,
+        );
+        assert.equal(
+          refreshBtn.disabled,
+          false,
+          'Refresh button spinner MUST stop even when stale response is discarded',
+        );
+        const spinnerSvg = refreshBtn.querySelector('svg');
+        assert.equal(
+          spinnerSvg?.classList.contains('animate-spin') ?? false,
+          false,
+          'Refresh icon spin class MUST clear when discarded',
+        );
+
+        // Also verify mutation (Reset Routing) while refresh #2 is in flight invalidates refresh #2
+        await clickEl(refreshBtn);
+        assert.equal(refreshBtn.disabled, true);
+        const resetMenuBtn = mountDiv.querySelector(
+          '[data-testid="engine-reset-defaults-btn"]',
+        )!;
+        await clickEl(resetMenuBtn);
+        const routingResetBtn = mountDiv.querySelector(
+          '[data-testid="reset-routing-only-btn"]',
+        )!;
+        await clickEl(routingResetBtn);
+        assert.equal(statusUpdates.length, 1);
+
+        await act(async () => {
+          secondRefreshDeferred.resolve(staleOnlineStatus);
+        });
+        assert.equal(
+          statusUpdates.length,
+          1,
+          'In-flight refresh started before mutation MUST be discarded',
+        );
+        assert.equal(refreshBtn.disabled, false);
+      } finally {
+        await act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
 });
 
 // --- Lightweight Standards-Compliant DOM Harness for React 19 createRoot + act ---
@@ -1816,4 +2071,3 @@ async function withSetupDomEnvironment(
     }
   }
 }
-

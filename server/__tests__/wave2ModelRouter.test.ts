@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import express from 'express';
+import { z } from 'zod';
 import { createApp } from '../app';
 import { createDatabase } from '../db/client';
 import * as dbSchema from '../db/schema';
@@ -28,6 +29,7 @@ import {
   createModelRouter,
   hasAuthHeaders,
   isAuthHeaderName,
+  normalizeEndpointUrl,
   resolveEffectiveAuthMode,
   stripAuthHeaders,
 } from '../providers/modelRouter';
@@ -385,6 +387,24 @@ process.exit(0);
     const app = express();
     app.use(express.json());
     app.use('/api', createModelsRouter({ modelRouter: router }));
+    app.use(
+      (
+        err: unknown,
+        _req: express.Request,
+        res: express.Response,
+        _next: express.NextFunction,
+      ) => {
+        if (err instanceof HttpRequestError) {
+          res.status(err.statusCode).json({
+            ok: false,
+            errorCode: err.code,
+            message: err.message,
+          });
+          return;
+        }
+        res.status(500).json({ ok: false, errorCode: 'INTERNAL_ERROR' });
+      },
+    );
     const srv = http.createServer(app);
     await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
     const apiOrigin = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
@@ -531,6 +551,20 @@ process.exit(0);
           apiKey: 'sk-origin-a-secret-9999',
         }),
       });
+      const blockedMoveRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-origin-a',
+          kind: 'openai_compatible',
+          label: 'Moved to B',
+          baseUrl: serverB.baseUrl,
+        }),
+      });
+      assert.equal(blockedMoveRes.status, 400);
+      const blockedMoveErr = (await blockedMoveRes.json()) as { errorCode?: string };
+      assert.equal(blockedMoveErr.errorCode, 'PROVIDER_VERIFICATION_FAILED');
+
       const moveRes = await fetch(`${apiOrigin}/api/models/providers`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -539,6 +573,11 @@ process.exit(0);
           kind: 'openai_compatible',
           label: 'Moved to B',
           baseUrl: serverB.baseUrl,
+          defaultModel: 'model-b',
+          bindSlots: {
+            fast_extract: 'model-b',
+            deep_reasoning: 'model-b',
+          },
         }),
       });
       assert.equal(moveRes.status, 200);
@@ -1268,7 +1307,25 @@ process.exit(0);
       for (const r of serverB.requests) {
         assert.equal(r.authHeader, null);
         assert.equal(r.headers['x-api-key'], undefined);
-        assert.equal(r.headers['x-fieldnotes-client'], 'fn-v1');
+        assert.equal(r.headers['x-fieldnotes-client'], undefined);
+      }
+
+      serverB.requests.length = 0;
+      const hdrAnonInline = await router.testProviderConnection({
+        providerId: 'prov-f01-race',
+        baseUrl: serverB.baseUrl,
+        authMode: 'anonymous',
+        modelId: 'model-b',
+        extraConfig: {
+          headers: { 'X-Authorization': 'drop-me', 'X-Fieldnotes-Client': 'fn-v2' },
+        },
+      });
+      assert.equal(hdrAnonInline.ok, true);
+      assert.ok(serverB.requests.length > 0);
+      for (const r of serverB.requests) {
+        assert.equal(r.authHeader, null);
+        assert.equal(r.headers['x-authorization'], undefined);
+        assert.equal(r.headers['x-fieldnotes-client'], 'fn-v2');
       }
 
       // Async test race: start slow test on origin A (v1), mutate provider mid-flight to origin B (v2),
@@ -1555,7 +1612,7 @@ process.exit(0);
       requireBearer: 'sk-live-secret-1234',
     });
     const srvB = await startMockOpenAiEndpoint({
-      models: ['model-draft'],
+      models: ['model-live', 'model-draft'],
       requireBearer: 'sk-draft-secret-5678',
     });
 
@@ -1947,12 +2004,19 @@ process.exit(0);
         allowDisableFinishResolve = r;
       });
 
-      rawDb.transaction = async <T>(cb: (tx: unknown) => Promise<T>): Promise<T> => {
-        rawDb.transaction = origTx;
-        const result = await origTx(cb);
-        disableCommittedResolve();
-        await allowDisableFinish;
-        return result;
+      const origGetOnboarding = router2.getOnboardingStatus.bind(router2);
+      let hookedFirst = false;
+      (
+        router2 as unknown as {
+          getOnboardingStatus: typeof router2.getOnboardingStatus;
+        }
+      ).getOnboardingStatus = async (...args) => {
+        if (!hookedFirst) {
+          hookedFirst = true;
+          disableCommittedResolve();
+          await allowDisableFinish;
+        }
+        return origGetOnboarding(...args);
       };
 
       const delayedDisablePromise = router2.updateSlotBindings({
@@ -2283,7 +2347,7 @@ process.exit(0);
       assert.equal(afterRow?.apiKeyEncrypted, null);
       assert.equal(afterRow?.apiKeyHint, null);
       assert.equal(hasAuthHeaders(afterRow?.extraConfigJson?.headers), false);
-      assert.equal(afterRow?.extraConfigJson?.headers?.['X-Trace'], 'keep-non-auth');
+      assert.equal(afterRow?.extraConfigJson?.headers, undefined);
       assert.ok((afterRow?.extraConfigJson?.credentialVersion ?? 0) > credVerBefore);
     } finally {
       apiSrv.closeAllConnections?.();
@@ -2395,6 +2459,1539 @@ process.exit(0);
       await new Promise<void>((resolve) => srv.close(() => resolve()));
       await dbCtx.close();
       await fs.rm(blobTmp, { recursive: true, force: true }).catch(() => undefined);
+    }
+  });
+
+  it('R2-01: stops inheriting historical custom headers across anonymous, originChanged, kindChanged, apiKey=null, and clearProviderCredential while preserving inline non-auth headers', async () => {
+    for (const authHdr of [
+      'Set-Cookie',
+      'X-Authorization',
+      'X-AccessKey',
+      'X-Access-Key',
+      'X-Session-Id',
+      'X-SessionId',
+      'X-Signature',
+      'X-JWT',
+      'X-CSRF-Token',
+      'X-User-Passwd',
+      'X-User-Password',
+      'X-Private-Key',
+      'X-Custom-Auth-Token',
+    ]) {
+      assert.equal(isAuthHeaderName(authHdr), true, `Expected ${authHdr} to be auth header`);
+    }
+    for (const safeHdr of [
+      'X-Title',
+      'HTTP-Referer',
+      'OpenAI-Organization',
+      'OpenAI-Project',
+      'User-Agent',
+      'X-Request-Id',
+      'X-Trace',
+    ]) {
+      assert.equal(isAuthHeaderName(safeHdr), false, `Expected ${safeHdr} to be preserved`);
+    }
+
+    const startJsonOpenAi = async (requireBearer: string | null) => {
+      const requests: Array<{
+        method: string;
+        path: string;
+        headers: Record<string, string | string[] | undefined>;
+      }> = [];
+      const srv = http.createServer((req, res) => {
+        let raw = '';
+        req.on('data', (c) => {
+          raw += c;
+        });
+        req.on('end', () => {
+          requests.push({
+            method: req.method ?? 'GET',
+            path: req.url ?? '/',
+            headers: { ...req.headers },
+          });
+          if (requireBearer !== null && req.headers.authorization !== `Bearer ${requireBearer}`) {
+            res.writeHead(401, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: '401 Unauthorized' } }));
+            return;
+          }
+          if (req.url === '/v1/models') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ object: 'list', data: [{ id: 'm1' }] }));
+            return;
+          }
+          if (req.url === '/v1/chat/completions') {
+            let parsed: { response_format?: unknown } | null = null;
+            try {
+              parsed = JSON.parse(raw) as { response_format?: unknown };
+            } catch {
+              parsed = null;
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                id: 'chatcmpl-r201',
+                object: 'chat.completion',
+                model: 'm1',
+                choices: [
+                  {
+                    index: 0,
+                    message: {
+                      role: 'assistant',
+                      content: parsed?.response_format ? JSON.stringify({ ok: true }) : 'OK',
+                    },
+                    finish_reason: 'stop',
+                  },
+                ],
+              }),
+            );
+            return;
+          }
+          res.writeHead(404).end();
+        });
+      });
+      await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+      const baseUrl = `http://127.0.0.1:${(srv.address() as AddressInfo).port}/v1`;
+      return {
+        baseUrl,
+        requests,
+        close: async () => {
+          srv.closeAllConnections?.();
+          await new Promise<void>((r) => srv.close(() => r()));
+        },
+      };
+    };
+
+    const srvA = await startJsonOpenAi(null);
+    const srvB = await startJsonOpenAi(null);
+    const dbCtx = await createDatabase({ inMemory: true });
+    const router = createModelRouter({
+      db: dbCtx.db,
+      masterKey: 'wave2-test-master-key-32-bytes-ok',
+      env: { HOME: unauthHome, PATH: '' },
+      enableEnvFallback: false,
+      enableCliAutoDetect: false,
+    });
+    const app = express();
+    app.use(express.json());
+    app.use('/api', createModelsRouter({ modelRouter: router }));
+    app.use(
+      (
+        err: unknown,
+        _req: express.Request,
+        res: express.Response,
+        _next: express.NextFunction,
+      ) => {
+        if (err instanceof HttpRequestError) {
+          res.status(err.statusCode).json({ ok: false, errorCode: err.code, message: err.message });
+          return;
+        }
+        res.status(500).json({ ok: false, errorCode: 'INTERNAL_ERROR' });
+      },
+    );
+    const apiSrv = http.createServer(app);
+    await new Promise<void>((r) => apiSrv.listen(0, '127.0.0.1', r));
+    const apiOrigin = `http://127.0.0.1:${(apiSrv.address() as AddressInfo).port}`;
+
+    try {
+      const saveHeaders = {
+        'X-Vendor-Secret-Tag': 'v1-secret',
+        'X-Title': 'ResearchApp',
+        'X-Authorization': 'Bearer hdr-tok',
+      };
+      const initRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r201',
+          kind: 'openai_compatible',
+          label: 'R201 Provider',
+          baseUrl: srvA.baseUrl,
+          apiKey: 'tok-r201-key',
+          defaultModel: 'm1',
+          extraConfig: { headers: saveHeaders },
+          bindSlots: { fast_extract: 'm1', deep_reasoning: 'm1' },
+        }),
+      });
+      assert.equal(initRes.status, 200);
+      const [row1] = await dbCtx.db
+        .select()
+        .from(dbSchema.providerProfiles)
+        .where(eq(dbSchema.providerProfiles.id, 'prov-r201'));
+      const credVer1 = row1?.extraConfigJson?.credentialVersion ?? 0;
+
+      // 1. Anonymous test without headers drops ALL stored headers
+      srvA.requests.length = 0;
+      const anonTestRes = await fetch(`${apiOrigin}/api/models/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          providerId: 'prov-r201',
+          kind: 'openai_compatible',
+          baseUrl: srvA.baseUrl,
+          authMode: 'anonymous',
+          modelId: 'm1',
+        }),
+      });
+      assert.equal(anonTestRes.status, 200);
+      for (const r of srvA.requests) {
+        assert.equal(r.headers['x-vendor-secret-tag'], undefined);
+        assert.equal(r.headers['x-title'], undefined);
+        assert.equal(r.headers['x-authorization'], undefined);
+      }
+
+      // 2. Anonymous test WITH inline headers strips auth headers and preserves current non-auth headers
+      srvA.requests.length = 0;
+      const anonInlineTestRes = await fetch(`${apiOrigin}/api/models/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          providerId: 'prov-r201',
+          kind: 'openai_compatible',
+          baseUrl: srvA.baseUrl,
+          authMode: 'anonymous',
+          modelId: 'm1',
+          extraConfig: {
+            headers: { 'X-JWT': 'drop-jwt', 'X-Title': 'CurrentAnon' },
+          },
+        }),
+      });
+      assert.equal(anonInlineTestRes.status, 200);
+      for (const r of srvA.requests) {
+        assert.equal(r.headers['x-jwt'], undefined);
+        assert.equal(r.headers['x-vendor-secret-tag'], undefined);
+        assert.equal(r.headers['x-title'], 'CurrentAnon');
+      }
+
+      // 3. Anonymous save drops stored headers and increments credentialVersion
+      srvA.requests.length = 0;
+      const anonSaveRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r201',
+          kind: 'openai_compatible',
+          label: 'R201 Anon',
+          baseUrl: srvA.baseUrl,
+          authMode: 'anonymous',
+          defaultModel: 'm1',
+        }),
+      });
+      assert.equal(anonSaveRes.status, 200);
+      const [row2] = await dbCtx.db
+        .select()
+        .from(dbSchema.providerProfiles)
+        .where(eq(dbSchema.providerProfiles.id, 'prov-r201'));
+      assert.equal(row2?.extraConfigJson?.headers, undefined);
+      assert.ok((row2?.extraConfigJson?.credentialVersion ?? 0) > credVer1);
+      for (const r of srvA.requests) {
+        assert.equal(r.headers['x-vendor-secret-tag'], undefined);
+        assert.equal(r.headers['x-title'], undefined);
+      }
+
+      // 4. originChanged drops stored headers
+      await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r201',
+          kind: 'openai_compatible',
+          label: 'R201 Origin A',
+          baseUrl: srvA.baseUrl,
+          apiKey: 'tok-r201-a',
+          defaultModel: 'm1',
+          extraConfig: { headers: { 'X-Vendor-Tag': 'origin-a-tag', 'X-Title': 'AppA' } },
+        }),
+      });
+      srvB.requests.length = 0;
+      const moveOriginRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r201',
+          kind: 'openai_compatible',
+          label: 'R201 Origin B',
+          baseUrl: srvB.baseUrl,
+          defaultModel: 'm1',
+        }),
+      });
+      assert.equal(moveOriginRes.status, 200);
+      const [row3] = await dbCtx.db
+        .select()
+        .from(dbSchema.providerProfiles)
+        .where(eq(dbSchema.providerProfiles.id, 'prov-r201'));
+      assert.equal(row3?.extraConfigJson?.headers, undefined);
+      for (const r of srvB.requests) {
+        assert.equal(r.headers['x-vendor-tag'], undefined);
+        assert.equal(r.headers['x-title'], undefined);
+      }
+
+      // 5. apiKey: null drops stored headers and increments credentialVersion
+      await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r201',
+          kind: 'openai_compatible',
+          label: 'R201 Origin B',
+          baseUrl: srvB.baseUrl,
+          apiKey: 'tok-r201-b',
+          defaultModel: 'm1',
+          extraConfig: { headers: { 'X-Vendor-Tag': 'origin-b-tag', 'X-Title': 'AppB' } },
+        }),
+      });
+      const [beforeNull] = await dbCtx.db
+        .select()
+        .from(dbSchema.providerProfiles)
+        .where(eq(dbSchema.providerProfiles.id, 'prov-r201'));
+      const credBeforeNull = beforeNull?.extraConfigJson?.credentialVersion ?? 0;
+      const nullKeyRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r201',
+          kind: 'openai_compatible',
+          label: 'R201 Origin B Null Key',
+          baseUrl: srvB.baseUrl,
+          apiKey: null,
+          defaultModel: 'm1',
+        }),
+      });
+      assert.equal(nullKeyRes.status, 200);
+      const [afterNull] = await dbCtx.db
+        .select()
+        .from(dbSchema.providerProfiles)
+        .where(eq(dbSchema.providerProfiles.id, 'prov-r201'));
+      assert.equal(afterNull?.extraConfigJson?.headers, undefined);
+      assert.ok((afterNull?.extraConfigJson?.credentialVersion ?? 0) > credBeforeNull);
+
+      // 6. DELETE /credential (clearProviderCredential) drops stored headers & generateStructured sends 0 historical headers
+      await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r201',
+          kind: 'openai_compatible',
+          label: 'R201 Before Clear',
+          baseUrl: srvB.baseUrl,
+          apiKey: 'tok-r201-b',
+          defaultModel: 'm1',
+          extraConfig: { headers: { 'X-Vendor-Tag': 'clear-me', 'X-Title': 'ClearTitle' } },
+        }),
+      });
+      const clearCredRes = await fetch(`${apiOrigin}/api/models/providers/prov-r201/credential`, {
+        method: 'DELETE',
+      });
+      assert.equal(clearCredRes.status, 200);
+      const [afterClear] = await dbCtx.db
+        .select()
+        .from(dbSchema.providerProfiles)
+        .where(eq(dbSchema.providerProfiles.id, 'prov-r201'));
+      assert.equal(afterClear?.extraConfigJson?.headers, undefined);
+
+      srvB.requests.length = 0;
+      const genAfterClear = await router.generateStructured({
+        slot: 'fast_extract',
+        schemaName: 'R201Probe',
+        systemInstruction: 'Return JSON.',
+        userPrompt: 'Ping',
+        outputSchema: z.object({ ok: z.boolean() }),
+      });
+      assert.equal(genAfterClear.data.ok, true);
+      for (const r of srvB.requests) {
+        assert.equal(r.headers['x-vendor-tag'], undefined);
+        assert.equal(r.headers['x-title'], undefined);
+      }
+
+      // 7. kindChanged (openai_compatible -> pi_cli) drops stored headers and generateStructured leaks 0 headers
+      await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r201',
+          kind: 'openai_compatible',
+          label: 'R201 Before Kind Switch',
+          baseUrl: srvB.baseUrl,
+          apiKey: 'tok-r201-b',
+          defaultModel: 'm1',
+          extraConfig: { headers: { 'X-Vendor-Tag': 'kind-leak', 'X-Title': 'KindTitle' } },
+        }),
+      });
+      srvB.requests.length = 0;
+      const switchKindRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r201',
+          kind: 'pi_cli',
+          label: 'R201 Local Deploy',
+          baseUrl: srvB.baseUrl,
+          defaultModel: 'm1',
+        }),
+      });
+      assert.equal(switchKindRes.status, 200);
+      const [afterKind] = await dbCtx.db
+        .select()
+        .from(dbSchema.providerProfiles)
+        .where(eq(dbSchema.providerProfiles.id, 'prov-r201'));
+      assert.equal(afterKind?.extraConfigJson?.headers, undefined);
+
+      srvB.requests.length = 0;
+      const genAfterKind = await router.generateStructured({
+        slot: 'fast_extract',
+        schemaName: 'R201ProbePi',
+        systemInstruction: 'Return JSON.',
+        userPrompt: 'Ping',
+        outputSchema: z.object({ ok: z.boolean() }),
+      });
+      assert.equal(genAfterKind.data.ok, true);
+      for (const r of srvB.requests) {
+        assert.equal(r.headers['x-vendor-tag'], undefined);
+        assert.equal(r.headers['x-title'], undefined);
+      }
+    } finally {
+      apiSrv.closeAllConnections?.();
+      await new Promise<void>((r) => apiSrv.close(() => r()));
+      await srvA.close();
+      await srvB.close();
+      await dbCtx.close();
+    }
+  });
+
+  it('R2-02: enforces verification based on effective post-save state when enabled / bindSlots are omitted and checks slot capability compatibility', async () => {
+    const srvGood = await startMockOpenAiEndpoint({
+      models: ['m-chat', 'm-embed'],
+      requireBearer: 'tok-r202-valid',
+    });
+    const srvMissingEmbed = await startMockOpenAiEndpoint({
+      models: ['m-chat'],
+      requireBearer: 'tok-r202-valid',
+      omitEmbeddingsEndpoint: true,
+    });
+    // Strict capability server rejecting embedding-only model on chat and chat-only model on embeddings
+    const capSrv = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', (c) => {
+        raw += c;
+      });
+      req.on('end', () => {
+        if (req.url === '/v1/models') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              object: 'list',
+              data: [{ id: 'm-chat-only' }, { id: 'm-embed-only' }],
+            }),
+          );
+          return;
+        }
+        let body: { model?: string } = {};
+        try {
+          body = JSON.parse(raw) as { model?: string };
+        } catch {
+          body = {};
+        }
+        if (req.url === '/v1/chat/completions') {
+          if (body.model === 'm-embed-only') {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: 'Embedding model cannot run chat' } }));
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              id: 'c1',
+              object: 'chat.completion',
+              model: body.model ?? 'm-chat-only',
+              choices: [{ index: 0, message: { role: 'assistant', content: 'OK' } }],
+            }),
+          );
+          return;
+        }
+        if (req.url === '/v1/embeddings') {
+          if (body.model === 'm-chat-only') {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: 'Chat model cannot run embeddings' } }));
+            return;
+          }
+          const vec = new Array<number>(768).fill(0);
+          vec[0] = 1;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              object: 'list',
+              model: body.model ?? 'm-embed-only',
+              data: [{ object: 'embedding', index: 0, embedding: vec }],
+            }),
+          );
+          return;
+        }
+        res.writeHead(404).end();
+      });
+    });
+    await new Promise<void>((r) => capSrv.listen(0, '127.0.0.1', r));
+    const capBaseUrl = `http://127.0.0.1:${(capSrv.address() as AddressInfo).port}/v1`;
+
+    const dbCtx = await createDatabase({ inMemory: true });
+    const router = createModelRouter({
+      db: dbCtx.db,
+      masterKey: 'wave2-test-master-key-32-bytes-ok',
+      env: { HOME: unauthHome, PATH: '' },
+      enableEnvFallback: false,
+      enableCliAutoDetect: false,
+    });
+    const app = express();
+    app.use(express.json());
+    app.use('/api', createModelsRouter({ modelRouter: router }));
+    app.use(
+      (
+        err: unknown,
+        _req: express.Request,
+        res: express.Response,
+        _next: express.NextFunction,
+      ) => {
+        if (err instanceof HttpRequestError) {
+          res.status(err.statusCode).json({ ok: false, errorCode: err.code, message: err.message });
+          return;
+        }
+        res.status(500).json({ ok: false, errorCode: 'INTERNAL_ERROR' });
+      },
+    );
+    const apiSrv = http.createServer(app);
+    await new Promise<void>((r) => apiSrv.listen(0, '127.0.0.1', r));
+    const apiOrigin = `http://127.0.0.1:${(apiSrv.address() as AddressInfo).port}`;
+
+    try {
+      // 1. Brand-new provider omitting BOTH enabled and bindSlots with invalid key -> 400 & NOT saved
+      const badNewRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r202-new-bad',
+          kind: 'openai_compatible',
+          label: 'Bad New Omitted',
+          baseUrl: srvGood.baseUrl,
+          apiKey: 'tok-wrong',
+          defaultModel: 'm-chat',
+        }),
+      });
+      assert.equal(badNewRes.status, 400);
+      const badNewErr = (await badNewRes.json()) as { errorCode?: string };
+      assert.equal(badNewErr.errorCode, 'PROVIDER_VERIFICATION_FAILED');
+      assert.equal((await router.getOnboardingStatus()).providers.length, 0);
+
+      // 2. Save valid active/bound provider (chat + embedding)
+      const goodRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r202',
+          kind: 'openai_compatible',
+          label: 'R202 Good',
+          baseUrl: srvGood.baseUrl,
+          apiKey: 'tok-r202-valid',
+          defaultModel: 'm-chat',
+          bindSlots: { fast_extract: 'm-chat', embedding: 'm-embed' },
+        }),
+      });
+      assert.equal(goodRes.status, 200);
+
+      // 3. Edit existing active/bound provider with invalid key while OMITTING enabled & bindSlots -> 400 & preserves active
+      const badKeyEditRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r202',
+          kind: 'openai_compatible',
+          label: 'R202 Bad Key',
+          baseUrl: srvGood.baseUrl,
+          apiKey: 'tok-wrong-edit',
+        }),
+      });
+      assert.equal(badKeyEditRes.status, 400);
+
+      // 4. Move existing active/bound provider to srvMissingEmbed while OMITTING enabled & bindSlots -> 400 (embedding bound fails!)
+      const missingEmbedMoveRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r202',
+          kind: 'openai_compatible',
+          label: 'R202 Missing Embed',
+          baseUrl: srvMissingEmbed.baseUrl,
+          apiKey: 'tok-r202-valid',
+        }),
+      });
+      assert.equal(missingEmbedMoveRes.status, 400);
+
+      // 5. Edit defaultModel to nonexistent model while omitting bindSlots -> 400
+      const badDefaultRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r202',
+          kind: 'openai_compatible',
+          label: 'R202 Bad Default',
+          baseUrl: srvGood.baseUrl,
+          defaultModel: 'missing-default-model',
+        }),
+      });
+      assert.equal(badDefaultRes.status, 400);
+
+      // Active provider and bindings remain untouched
+      const afterFailures = await router.getOnboardingStatus();
+      assert.equal(afterFailures.providers[0]?.baseUrl, srvGood.baseUrl);
+      assert.equal(afterFailures.slots.fast_extract.modelId, 'm-chat');
+      assert.equal(afterFailures.slots.embedding.modelId, 'm-embed');
+
+      // 6. Cross-capability proof check: verifying m-chat-only on fast_extract + m-embed-only on embedding MUST NOT allow binding m-chat-only to embedding or m-embed-only to fast_extract
+      const capInitRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r202-cap',
+          kind: 'openai_compatible',
+          label: 'Cap Strict',
+          baseUrl: capBaseUrl,
+          defaultModel: 'm-chat-only',
+          bindSlots: { fast_extract: 'm-chat-only', embedding: 'm-embed-only' },
+        }),
+      });
+      assert.equal(capInitRes.status, 200);
+
+      const badChatBindRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r202-cap',
+          kind: 'openai_compatible',
+          label: 'Cap Strict',
+          baseUrl: capBaseUrl,
+          bindSlots: { fast_extract: 'm-embed-only' },
+        }),
+      });
+      assert.equal(badChatBindRes.status, 400);
+
+      const badEmbedBindRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r202-cap',
+          kind: 'openai_compatible',
+          label: 'Cap Strict',
+          baseUrl: capBaseUrl,
+          bindSlots: { embedding: 'm-chat-only' },
+        }),
+      });
+      assert.equal(badEmbedBindRes.status, 400);
+    } finally {
+      apiSrv.closeAllConnections?.();
+      await new Promise<void>((r) => apiSrv.close(() => r()));
+      capSrv.closeAllConnections?.();
+      await new Promise<void>((r) => capSrv.close(() => r()));
+      await srvGood.close();
+      await srvMissingEmbed.close();
+      await dbCtx.close();
+    }
+  });
+
+  it('R2-03: binds connectivity verification and testLedger strictly to full normalized endpoint URL (not just origin)', async () => {
+    assert.equal(
+      normalizeEndpointUrl('HTTPS://Api.Example.COM:443/proxy-a//v1/?q=1#frag'),
+      'https://api.example.com/proxy-a/v1',
+    );
+    assert.equal(normalizeEndpointUrl('http://127.0.0.1:8080/'), 'http://127.0.0.1:8080');
+    assert.equal(normalizeEndpointUrl('ftp://invalid.example/v1'), null);
+    assert.equal(normalizeEndpointUrl('not a url'), null);
+    assert.notEqual(
+      normalizeEndpointUrl('http://127.0.0.1:8080/proxy-a/v1'),
+      normalizeEndpointUrl('http://127.0.0.1:8080/proxy-b/v1'),
+    );
+
+    const pathRequests: string[] = [];
+    const srv = http.createServer((req, res) => {
+      const urlPath = (req.url ?? '/').split('?')[0] ?? '/';
+      pathRequests.push(urlPath);
+      if (req.headers.authorization !== 'Bearer tok-same-origin') {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: '401 Unauthorized' } }));
+        return;
+      }
+      if (urlPath === '/proxy-a/v1/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ object: 'list', data: [{ id: 'm-a' }] }));
+        return;
+      }
+      if (urlPath === '/proxy-a/v1/chat/completions') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 'c1',
+            object: 'chat.completion',
+            model: 'm-a',
+            choices: [{ index: 0, message: { role: 'assistant', content: 'OK' } }],
+          }),
+        );
+        return;
+      }
+      // /proxy-b/v1 fails with 404/401 even on the same origin!
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'Proxy B endpoint not found' } }));
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    const origin = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+    const proxyABase = `${origin}/proxy-a/v1`;
+    const proxyBBase = `${origin}/proxy-b/v1`;
+
+    const dbCtx = await createDatabase({ inMemory: true });
+    const router = createModelRouter({
+      db: dbCtx.db,
+      masterKey: 'wave2-test-master-key-32-bytes-ok',
+      env: { HOME: unauthHome, PATH: '' },
+      enableEnvFallback: false,
+      enableCliAutoDetect: false,
+    });
+    const app = express();
+    app.use(express.json());
+    app.use('/api', createModelsRouter({ modelRouter: router }));
+    app.use(
+      (
+        err: unknown,
+        _req: express.Request,
+        res: express.Response,
+        _next: express.NextFunction,
+      ) => {
+        if (err instanceof HttpRequestError) {
+          res.status(err.statusCode).json({ ok: false, errorCode: err.code, message: err.message });
+          return;
+        }
+        res.status(500).json({ ok: false, errorCode: 'INTERNAL_ERROR' });
+      },
+    );
+    const apiSrv = http.createServer(app);
+    await new Promise<void>((r) => apiSrv.listen(0, '127.0.0.1', r));
+    const apiOrigin = `http://127.0.0.1:${(apiSrv.address() as AddressInfo).port}`;
+
+    try {
+      const saveARes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r203',
+          kind: 'openai_compatible',
+          label: 'Proxy A',
+          baseUrl: proxyABase,
+          apiKey: 'tok-same-origin',
+          defaultModel: 'm-a',
+          bindSlots: { fast_extract: 'm-a', deep_reasoning: 'm-a' },
+        }),
+      });
+      assert.equal(saveARes.status, 200);
+
+      // Moving to /proxy-b/v1 on the SAME origin MUST NOT reuse /proxy-a/v1 DB proof or ledger!
+      pathRequests.length = 0;
+      const moveBRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r203',
+          kind: 'openai_compatible',
+          label: 'Proxy B',
+          baseUrl: proxyBBase,
+          defaultModel: 'm-a',
+        }),
+      });
+      assert.equal(moveBRes.status, 400);
+      assert.ok(pathRequests.some((p) => p.startsWith('/proxy-b/v1/')));
+
+      // Equivalent normalized path on /proxy-a/v1 reuses DB verification proof cleanly
+      pathRequests.length = 0;
+      const equivalentRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r203',
+          kind: 'openai_compatible',
+          label: 'Proxy A Normalized',
+          baseUrl: `${origin}/proxy-a//v1/?q=1#frag`,
+          defaultModel: 'm-a',
+        }),
+      });
+      assert.equal(equivalentRes.status, 200);
+      assert.equal(pathRequests.length, 0);
+    } finally {
+      apiSrv.closeAllConnections?.();
+      await new Promise<void>((r) => apiSrv.close(() => r()));
+      srv.closeAllConnections?.();
+      await new Promise<void>((r) => srv.close(() => r()));
+      await dbCtx.close();
+    }
+  });
+
+  it('R2-04 & R2-05: enforces draft promotion delete/overwrite races (409 DRAFT_CONFLICT) and validates ALL retained bound slot models & capabilities', async () => {
+    let gateProbe = false;
+    let gateTargetCount = 1;
+    let gateHitCount = 0;
+    let probeArrivedResolve: (() => void) | null = null;
+    let releaseProbeResolve: (() => void) | null = null;
+    const armProbeGate = (expectedHits = 1) => {
+      gateProbe = true;
+      gateTargetCount = expectedHits;
+      gateHitCount = 0;
+      const arrived = new Promise<void>((r) => {
+        probeArrivedResolve = r;
+      });
+      const gate = new Promise<void>((r) => {
+        releaseProbeResolve = r;
+      });
+      return {
+        arrived,
+        release: () => {
+          gateProbe = false;
+          releaseProbeResolve?.();
+        },
+        waitGate: () => gate,
+      };
+    };
+    let activeGate: Promise<void> | null = null;
+
+    const srvA = await startMockOpenAiEndpoint({
+      models: ['alpha-chat', 'alpha-embed', 'fail-embed-cap'],
+      requireBearer: 'tok-r204-a',
+    });
+    const srvMissingRetained = await startMockOpenAiEndpoint({
+      models: ['beta-chat', 'alpha-embed'],
+      requireBearer: 'tok-r204-b',
+    });
+
+    const srvGatedB = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', (c) => {
+        raw += c;
+      });
+      req.on('end', async () => {
+        let body: { model?: string } = {};
+        try {
+          body = JSON.parse(raw) as { model?: string };
+        } catch {
+          body = {};
+        }
+        if (req.url === '/v1/models') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              object: 'list',
+              data: [
+                { id: 'alpha-chat' },
+                { id: 'alpha-embed' },
+                { id: 'beta-chat' },
+                { id: 'fail-embed-cap' },
+              ],
+            }),
+          );
+          return;
+        }
+        if (req.url === '/v1/chat/completions') {
+          if (gateProbe && activeGate) {
+            gateHitCount += 1;
+            if (gateHitCount >= gateTargetCount) {
+              probeArrivedResolve?.();
+            }
+            await activeGate;
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              id: 'c1',
+              object: 'chat.completion',
+              model: body.model ?? 'alpha-chat',
+              choices: [{ index: 0, message: { role: 'assistant', content: 'OK' } }],
+            }),
+          );
+          return;
+        }
+        if (req.url === '/v1/embeddings') {
+          if (body.model === 'fail-embed-cap') {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: 'Embedding capability unsupported' } }));
+            return;
+          }
+          const vec = new Array<number>(768).fill(0);
+          vec[0] = 1;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              object: 'list',
+              model: body.model ?? 'alpha-embed',
+              data: [{ object: 'embedding', index: 0, embedding: vec }],
+            }),
+          );
+          return;
+        }
+        res.writeHead(404).end();
+      });
+    });
+    await new Promise<void>((r) => srvGatedB.listen(0, '127.0.0.1', r));
+    const gatedBBase = `http://127.0.0.1:${(srvGatedB.address() as AddressInfo).port}/v1`;
+
+    const dbCtx = await createDatabase({ inMemory: true });
+    const router = createModelRouter({
+      db: dbCtx.db,
+      masterKey: 'wave2-test-master-key-32-bytes-ok',
+      env: { HOME: unauthHome, PATH: '' },
+      enableEnvFallback: false,
+      enableCliAutoDetect: false,
+    });
+    const app = express();
+    app.use(express.json());
+    app.use('/api', createModelsRouter({ modelRouter: router }));
+    app.use(
+      (
+        err: unknown,
+        _req: express.Request,
+        res: express.Response,
+        _next: express.NextFunction,
+      ) => {
+        if (err instanceof HttpRequestError) {
+          res.status(err.statusCode).json({ ok: false, errorCode: err.code, message: err.message });
+          return;
+        }
+        res.status(500).json({ ok: false, errorCode: 'INTERNAL_ERROR' });
+      },
+    );
+    const apiSrv = http.createServer(app);
+    await new Promise<void>((r) => apiSrv.listen(0, '127.0.0.1', r));
+    const apiOrigin = `http://127.0.0.1:${(apiSrv.address() as AddressInfo).port}`;
+
+    try {
+      const initRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r204',
+          kind: 'openai_compatible',
+          label: 'Live A',
+          baseUrl: srvA.baseUrl,
+          apiKey: 'tok-r204-a',
+          defaultModel: 'alpha-chat',
+          bindSlots: { fast_extract: 'alpha-chat', embedding: 'alpha-embed' },
+        }),
+      });
+      assert.equal(initRes.status, 200);
+
+      // R2-05a: Draft pointing to endpoint MISSING retained bound model alpha-chat -> 400 PROVIDER_VERIFICATION_FAILED
+      await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r204',
+          kind: 'openai_compatible',
+          label: 'Draft Missing Retained',
+          baseUrl: srvMissingRetained.baseUrl,
+          apiKey: 'tok-r204-b',
+          defaultModel: 'beta-chat',
+          saveAsDraft: true,
+        }),
+      });
+      const failPromoteMissing = await fetch(
+        `${apiOrigin}/api/models/providers/prov-r204/draft/promote`,
+        { method: 'POST' },
+      );
+      assert.equal(failPromoteMissing.status, 400);
+      const missingErr = (await failPromoteMissing.json()) as { errorCode?: string };
+      assert.equal(missingErr.errorCode, 'PROVIDER_VERIFICATION_FAILED');
+      const afterMissingStatus = await router.getOnboardingStatus();
+      assert.equal(afterMissingStatus.providers[0]?.baseUrl, srvA.baseUrl);
+      assert.equal(afterMissingStatus.providers[0]?.hasUnverifiedDraft, true);
+      assert.equal(afterMissingStatus.slots.fast_extract.modelId, 'alpha-chat');
+
+      // R2-04a: Delete race during draft promotion -> 409 DRAFT_CONFLICT
+      await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r204',
+          kind: 'openai_compatible',
+          label: 'Draft Gated 1',
+          baseUrl: gatedBBase,
+          apiKey: 'tok-r204-gated',
+          defaultModel: 'beta-chat',
+          saveAsDraft: true,
+        }),
+      });
+      const g1 = armProbeGate();
+      activeGate = g1.waitGate();
+      const promoteDeletePromise = fetch(
+        `${apiOrigin}/api/models/providers/prov-r204/draft/promote`,
+        { method: 'POST' },
+      );
+      await g1.arrived;
+      const discardRes = await fetch(`${apiOrigin}/api/models/providers/prov-r204/draft`, {
+        method: 'DELETE',
+      });
+      assert.equal(discardRes.status, 200);
+      g1.release();
+      const promoteAfterDelete = await promoteDeletePromise;
+      assert.equal(promoteAfterDelete.status, 409);
+      const delConflictErr = (await promoteAfterDelete.json()) as { errorCode?: string };
+      assert.equal(delConflictErr.errorCode, 'DRAFT_CONFLICT');
+      const afterDelRace = await router.getOnboardingStatus();
+      assert.equal(afterDelRace.providers[0]?.hasUnverifiedDraft, false);
+      assert.equal(afterDelRace.providers[0]?.baseUrl, srvA.baseUrl);
+
+      // R2-04b: Overwrite race (save D1 -> start promote D1 -> overwrite with D2 -> D1 returns 409 DRAFT_CONFLICT, D2 preserved!)
+      await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r204',
+          kind: 'openai_compatible',
+          label: 'Draft D1',
+          baseUrl: gatedBBase,
+          apiKey: 'tok-r204-d1-new-cred',
+          defaultModel: 'beta-chat',
+          saveAsDraft: true,
+        }),
+      });
+      const g2 = armProbeGate();
+      activeGate = g2.waitGate();
+      const promoteD1Promise = fetch(
+        `${apiOrigin}/api/models/providers/prov-r204/draft/promote`,
+        { method: 'POST' },
+      );
+      await g2.arrived;
+      const saveD2Res = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r204',
+          kind: 'openai_compatible',
+          label: 'Draft D2 Winner',
+          baseUrl: gatedBBase,
+          apiKey: 'tok-r204-d2-winner',
+          defaultModel: 'beta-chat',
+          saveAsDraft: true,
+        }),
+      });
+      assert.equal(saveD2Res.status, 200);
+      g2.release();
+      const promoteD1Res = await promoteD1Promise;
+      assert.equal(promoteD1Res.status, 409);
+      const d1ConflictErr = (await promoteD1Res.json()) as { errorCode?: string };
+      assert.equal(d1ConflictErr.errorCode, 'DRAFT_CONFLICT');
+      const afterOverwriteRace = await router.getOnboardingStatus();
+      assert.equal(afterOverwriteRace.providers[0]?.baseUrl, srvA.baseUrl);
+      assert.equal(afterOverwriteRace.providers[0]?.unverifiedDraft?.label, 'Draft D2 Winner');
+
+      // R2-05b: Capability mismatch on retained embedding slot rejects promotion cleanly
+      const capInitRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r205-cap',
+          kind: 'openai_compatible',
+          label: 'Cap Live',
+          baseUrl: srvA.baseUrl,
+          apiKey: 'tok-r204-a',
+          defaultModel: 'alpha-chat',
+          bindSlots: { multimodal_ingest: 'fail-embed-cap' },
+          slotModes: { embedding: 'auto' },
+        }),
+      });
+      assert.equal(capInitRes.status, 200);
+      await router.updateSlotBindings({
+        bindings: [{ slot: 'embedding', providerId: 'prov-r205-cap', modelId: 'fail-embed-cap', mode: 'explicit' }],
+      });
+      await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r205-cap',
+          kind: 'openai_compatible',
+          label: 'Cap Draft',
+          baseUrl: gatedBBase,
+          apiKey: 'tok-r204-cap',
+          defaultModel: 'beta-chat',
+          saveAsDraft: true,
+        }),
+      });
+      const capFailPromote = await fetch(
+        `${apiOrigin}/api/models/providers/prov-r205-cap/draft/promote`,
+        { method: 'POST' },
+      );
+      assert.equal(capFailPromote.status, 400);
+      assert.equal(((await capFailPromote.json()) as { errorCode?: string }).errorCode, 'PROVIDER_VERIFICATION_FAILED');
+      const afterCapFail = await router.getOnboardingStatus();
+      assert.equal(afterCapFail.providers.find((p) => p.id === 'prov-r205-cap')?.baseUrl, srvA.baseUrl);
+      assert.equal(afterCapFail.slots.embedding.modelId, 'fail-embed-cap');
+
+      // Restore prov-r204 embedding binding before D2 promote
+      await router.updateSlotBindings({
+        bindings: [{ slot: 'embedding', providerId: 'prov-r204', modelId: 'alpha-embed', mode: 'explicit' }],
+      });
+
+      // R2-05c & R2-04c: Simultaneous double promote of valid draft D2 -> one 200, one 409 DRAFT_CONFLICT
+      const g3 = armProbeGate(2);
+      activeGate = g3.waitGate();
+      const promoteD2APromise = fetch(`${apiOrigin}/api/models/providers/prov-r204/draft/promote`, {
+        method: 'POST',
+      });
+      const promoteD2BPromise = fetch(`${apiOrigin}/api/models/providers/prov-r204/draft/promote`, {
+        method: 'POST',
+      });
+      await g3.arrived;
+      g3.release();
+      const [promoteD2A, promoteD2B] = await Promise.all([promoteD2APromise, promoteD2BPromise]);
+      const promoteStatuses = [promoteD2A.status, promoteD2B.status].sort((a, b) => a - b);
+      assert.deepEqual(promoteStatuses, [200, 409]);
+      const loserRes = promoteD2A.status === 409 ? promoteD2A : promoteD2B;
+      assert.equal(((await loserRes.json()) as { errorCode?: string }).errorCode, 'DRAFT_CONFLICT');
+      const winnerRes = promoteD2A.status === 200 ? promoteD2A : promoteD2B;
+      const promotedD2 = (await winnerRes.json()) as ModelOnboardingStatus;
+      assert.equal(promotedD2.providers.find((p) => p.id === 'prov-r204')?.baseUrl, gatedBBase);
+      assert.equal(promotedD2.providers.find((p) => p.id === 'prov-r204')?.label, 'Draft D2 Winner');
+      assert.equal(promotedD2.slots.fast_extract.modelId, 'alpha-chat');
+      assert.equal(promotedD2.slots.embedding.modelId, 'alpha-embed');
+    } finally {
+      apiSrv.closeAllConnections?.();
+      await new Promise<void>((r) => apiSrv.close(() => r()));
+      srvGatedB.closeAllConnections?.();
+      await new Promise<void>((r) => srvGatedB.close(() => r()));
+      await srvA.close();
+      await srvMissingRetained.close();
+      await dbCtx.close();
+    }
+  });
+
+  it('R2-06: serializes PGlite DB writes via dbWriteMutex and enforces 409 STATE_CONFLICT via persistent reset_generation across overlapping saves & resets', async () => {
+    let gateSlow = false;
+    let slowArrivedResolve: (() => void) | null = null;
+    let slowReleaseResolve: (() => void) | null = null;
+    let activeSlowGate: Promise<void> | null = null;
+    const armSlowGate = () => {
+      gateSlow = true;
+      const arrived = new Promise<void>((r) => {
+        slowArrivedResolve = r;
+      });
+      const gate = new Promise<void>((r) => {
+        slowReleaseResolve = r;
+      });
+      activeSlowGate = gate;
+      return {
+        arrived,
+        release: () => {
+          gateSlow = false;
+          slowReleaseResolve?.();
+        },
+      };
+    };
+
+    const srvFast = await startMockOpenAiEndpoint({ models: ['m1'] });
+    const srvSlow = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', (c) => {
+        raw += c;
+      });
+      req.on('end', async () => {
+        void raw;
+        if (req.url === '/v1/models') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ object: 'list', data: [{ id: 'm1' }] }));
+          return;
+        }
+        if (req.url === '/v1/chat/completions') {
+          if (gateSlow && activeSlowGate) {
+            slowArrivedResolve?.();
+            await activeSlowGate;
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              id: 'c1',
+              object: 'chat.completion',
+              model: 'm1',
+              choices: [{ index: 0, message: { role: 'assistant', content: 'OK' } }],
+            }),
+          );
+          return;
+        }
+        res.writeHead(404).end();
+      });
+    });
+    await new Promise<void>((r) => srvSlow.listen(0, '127.0.0.1', r));
+    const slowBase = `http://127.0.0.1:${(srvSlow.address() as AddressInfo).port}/v1`;
+
+    const dbCtx = await createDatabase({ inMemory: true });
+    const router = createModelRouter({
+      db: dbCtx.db,
+      masterKey: 'wave2-test-master-key-32-bytes-ok',
+      env: { HOME: unauthHome, PATH: '' },
+      enableEnvFallback: false,
+      enableCliAutoDetect: false,
+    });
+    const app = express();
+    app.use(express.json());
+    app.use('/api', createModelsRouter({ modelRouter: router }));
+    app.use(
+      (
+        err: unknown,
+        _req: express.Request,
+        res: express.Response,
+        _next: express.NextFunction,
+      ) => {
+        if (err instanceof HttpRequestError) {
+          res.status(err.statusCode).json({ ok: false, errorCode: err.code, message: err.message });
+          return;
+        }
+        res.status(500).json({ ok: false, errorCode: 'INTERNAL_ERROR' });
+      },
+    );
+    const apiSrv = http.createServer(app);
+    await new Promise<void>((r) => apiSrv.listen(0, '127.0.0.1', r));
+    const apiOrigin = `http://127.0.0.1:${(apiSrv.address() as AddressInfo).port}`;
+
+    try {
+      // (a) Overlapping new profile creation vs full_local_reset -> 409 STATE_CONFLICT & empty DB!
+      const gNew = armSlowGate();
+      const newCreatePromise = fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r206-new',
+          kind: 'openai_compatible',
+          label: 'New vs Reset',
+          baseUrl: slowBase,
+          defaultModel: 'm1',
+        }),
+      });
+      await gNew.arrived;
+      const reset1 = await fetch(`${apiOrigin}/api/models/reset`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'full_local_reset' }),
+      });
+      assert.equal(reset1.status, 200);
+      gNew.release();
+      const newCreateRes = await newCreatePromise;
+      assert.equal(newCreateRes.status, 409);
+      assert.equal(((await newCreateRes.json()) as { errorCode?: string }).errorCode, 'STATE_CONFLICT');
+      assert.equal((await router.getOnboardingStatus()).providers.length, 0);
+
+      // (b) Overlapping saves on same profile -> winner 200, slower stale 409 STATE_CONFLICT
+      await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r206',
+          kind: 'openai_compatible',
+          label: 'Initial',
+          baseUrl: srvFast.baseUrl,
+          defaultModel: 'm1',
+        }),
+      });
+      const gSave = armSlowGate();
+      const slowUpdatePromise = fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r206',
+          kind: 'openai_compatible',
+          label: 'Stale Slow Label',
+          baseUrl: slowBase,
+          defaultModel: 'm1',
+        }),
+      });
+      await gSave.arrived;
+      const fastWinRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r206',
+          kind: 'openai_compatible',
+          label: 'Fast Winner Label',
+          baseUrl: srvFast.baseUrl,
+          apiKey: 'tok-win-fast',
+          defaultModel: 'm1',
+        }),
+      });
+      assert.equal(fastWinRes.status, 200);
+      gSave.release();
+      const slowUpdateRes = await slowUpdatePromise;
+      assert.equal(slowUpdateRes.status, 409);
+      assert.equal(((await slowUpdateRes.json()) as { errorCode?: string }).errorCode, 'STATE_CONFLICT');
+      assert.equal((await router.getOnboardingStatus()).providers[0]?.label, 'Fast Winner Label');
+
+      // (c) Overlapping existing profile update vs full_local_reset -> 409 STATE_CONFLICT (never 500) & empty DB
+      // Use distinct apiKey so testLedger from (b) does not bypass the gated HTTP probe on srvSlow
+      const gReset = armSlowGate();
+      const updateVsResetPromise = fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r206',
+          kind: 'openai_compatible',
+          label: 'Update Before Reset',
+          baseUrl: slowBase,
+          apiKey: 'tok-r206-reset-probe',
+          defaultModel: 'm1',
+        }),
+      });
+      await gReset.arrived;
+      const reset2 = await fetch(`${apiOrigin}/api/models/reset`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'full_local_reset' }),
+      });
+      assert.equal(reset2.status, 200);
+      gReset.release();
+      const updateVsResetRes = await updateVsResetPromise;
+      assert.equal(updateVsResetRes.status, 409);
+      assert.equal((await router.getOnboardingStatus()).providers.length, 0);
+
+      // (d) Concurrent PGlite DB write burst never triggers HTTP 500
+      const burst = await Promise.all([
+        fetch(`${apiOrigin}/api/models/providers`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: 'prov-burst-1',
+            kind: 'openai_compatible',
+            label: 'Burst 1',
+            baseUrl: srvFast.baseUrl,
+            defaultModel: 'm1',
+          }),
+        }),
+        fetch(`${apiOrigin}/api/models/providers`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: 'prov-burst-2',
+            kind: 'openai_compatible',
+            label: 'Burst 2',
+            baseUrl: srvFast.baseUrl,
+            defaultModel: 'm1',
+          }),
+        }),
+        fetch(`${apiOrigin}/api/models/reset`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: 'routing_only' }),
+        }),
+      ]);
+      for (const r of burst) {
+        assert.notEqual(r.status, 500, `Expected non-500 under PGlite concurrent write burst, got ${r.status}`);
+      }
+    } finally {
+      apiSrv.closeAllConnections?.();
+      await new Promise<void>((r) => apiSrv.close(() => r()));
+      srvSlow.closeAllConnections?.();
+      await new Promise<void>((r) => srvSlow.close(() => r()));
+      await srvFast.close();
+      await dbCtx.close();
+    }
+  });
+
+  it('R2-07: slow ?refresh=1 re-reads authoritative snapshot when key/enabled state swaps mid-probe', async () => {
+    let gateNextGood = false;
+    let goodArrivedResolve: (() => void) | null = null;
+    let goodReleaseResolve: (() => void) | null = null;
+    let activeGoodGate: Promise<void> | null = null;
+
+    const armGoodGate = () => {
+      gateNextGood = true;
+      const arrived = new Promise<void>((r) => {
+        goodArrivedResolve = r;
+      });
+      const gate = new Promise<void>((r) => {
+        goodReleaseResolve = r;
+      });
+      activeGoodGate = gate;
+      return {
+        arrived,
+        release: () => {
+          gateNextGood = false;
+          goodReleaseResolve?.();
+        },
+      };
+    };
+
+    const srv = http.createServer(async (req, res) => {
+      const auth = req.headers.authorization;
+      if (auth === 'Bearer tok-good-key' && gateNextGood && activeGoodGate) {
+        goodArrivedResolve?.();
+        await activeGoodGate;
+      }
+      if (auth !== 'Bearer tok-good-key') {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: '401 Unauthorized' } }));
+        return;
+      }
+      if (req.url?.endsWith('/models') && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ object: 'list', data: [{ id: 'kapitsa-r207' }] }));
+        return;
+      }
+      if (req.url?.endsWith('/chat/completions') && req.method === 'POST') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            model: 'kapitsa-r207',
+            choices: [{ message: { content: 'OK' } }],
+          }),
+        );
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    const baseUrl = `http://127.0.0.1:${(srv.address() as AddressInfo).port}/v1`;
+
+    const dbCtx = await createDatabase({ inMemory: true });
+    const router = createModelRouter({
+      db: dbCtx.db,
+      masterKey: 'wave2-test-master-key-32-bytes-ok',
+      env: { HOME: unauthHome, PATH: '' },
+      enableEnvFallback: false,
+      enableCliAutoDetect: false,
+    });
+    const app = express();
+    app.use(express.json());
+    app.use('/api', createModelsRouter({ modelRouter: router }));
+    const apiSrv = http.createServer(app);
+    await new Promise<void>((r) => apiSrv.listen(0, '127.0.0.1', r));
+    const apiOrigin = `http://127.0.0.1:${(apiSrv.address() as AddressInfo).port}`;
+
+    try {
+      await router.upsertProviderProfile({
+        id: 'prov-pi-r207',
+        kind: 'pi_cli',
+        label: 'Local R207',
+        baseUrl,
+        apiKey: 'tok-good-key',
+        defaultModel: 'kapitsa-r207',
+        enabled: true,
+      });
+
+      // Swap to 401 key with enabled: true mid-probe
+      const g1 = armGoodGate();
+      const slowRefresh1Promise = fetch(`${apiOrigin}/api/models/status?refresh=1`);
+      await g1.arrived;
+      await router.upsertProviderProfile({
+        id: 'prov-pi-r207',
+        kind: 'pi_cli',
+        label: 'Local R207 Bad',
+        baseUrl,
+        apiKey: 'tok-bad-key',
+        defaultModel: 'kapitsa-r207',
+        enabled: true,
+      });
+      g1.release();
+      const status1 = (await (await slowRefresh1Promise).json()) as ModelOnboardingStatus;
+      assert.equal(status1.localDeploy?.healthy, false);
+      assert.equal(status1.localDeploy?.probeState, 'offline');
+      assert.equal(status1.providers[0]?.label, 'Local R207 Bad');
+
+      // Also verify when swapping back to good then drifting to enabled: false with bad key
+      await router.upsertProviderProfile({
+        id: 'prov-pi-r207',
+        kind: 'pi_cli',
+        label: 'Local R207',
+        baseUrl,
+        apiKey: 'tok-good-key',
+        defaultModel: 'kapitsa-r207',
+        enabled: true,
+      });
+      const g2 = armGoodGate();
+      const slowRefresh2Promise = fetch(`${apiOrigin}/api/models/status?refresh=1`);
+      await g2.arrived;
+      await router.upsertProviderProfile({
+        id: 'prov-pi-r207',
+        kind: 'pi_cli',
+        label: 'Local R207 Disabled Bad',
+        baseUrl,
+        apiKey: 'tok-bad-key-2',
+        defaultModel: 'kapitsa-r207',
+        enabled: false,
+      });
+      g2.release();
+      const status2 = (await (await slowRefresh2Promise).json()) as ModelOnboardingStatus;
+      assert.equal(status2.localDeploy?.healthy, false);
+      assert.equal(status2.providers[0]?.enabled, false);
+    } finally {
+      apiSrv.closeAllConnections?.();
+      await new Promise<void>((r) => apiSrv.close(() => r()));
+      srv.closeAllConnections?.();
+      await new Promise<void>((r) => srv.close(() => r()));
+      await dbCtx.close();
+    }
+  });
+
+  it('R2-08: guards CLI auto-routing so cli:agy is never auto-selected or reported configured unless installed && acpSupported && loggedIn && ready', async () => {
+    const agyStubDir = await fs.mkdtemp(path.join(suiteTmp, 'fn-r208-agy-'));
+    const agyBin = path.join(agyStubDir, 'agy');
+
+    // Case 1: installed=true, acpSupported=false (unknown command "acp")
+    await fs.writeFile(
+      agyBin,
+      `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args[0] === '--version') { console.log('agy 0.1.0'); process.exit(0); }
+if (args[0] === 'acp' && args[1] === '--help') { console.error('error: unknown command "acp"'); process.exit(1); }
+process.exit(0);
+`,
+      { mode: 0o755 },
+    );
+
+    const dbCtx = await createDatabase({ inMemory: true });
+    try {
+      const routerUnsupported = createModelRouter({
+        db: dbCtx.db,
+        masterKey: 'wave2-test-master-key-32-bytes-ok',
+        agyPath: agyBin,
+        codexPath: path.join(agyStubDir, 'missing-codex'),
+        piPath: path.join(agyStubDir, 'missing-pi'),
+        claudePath: path.join(agyStubDir, 'missing-claude'),
+        dshPath: path.join(agyStubDir, 'missing-dsh'),
+        env: { HOME: unauthHome, PATH: '', FIELDNOTES_CLI_HARNESS: 'agy' },
+        enableEnvFallback: true,
+        enableCliAutoDetect: true,
+      });
+
+      const statusUnsupported = await routerUnsupported.getOnboardingStatus({ refresh: true });
+      assert.equal(statusUnsupported.antigravityAcp?.installed, true);
+      assert.equal(statusUnsupported.antigravityAcp?.acpSupported, false);
+      assert.equal(statusUnsupported.antigravityAcp?.loggedIn, false);
+      assert.equal(statusUnsupported.configured, false);
+      assert.equal(statusUnsupported.activeCliHarnessId, null);
+      assert.equal(statusUnsupported.slots.fast_extract.configured, false);
+      assert.equal(statusUnsupported.slots.deep_reasoning.configured, false);
+      assert.equal((await routerUnsupported.getFastHealthConfiguredSummary()).modelConfigured, false);
+      assert.equal(await routerUnsupported.isSlotConfigured('fast_extract'), false);
+      assert.equal(await routerUnsupported.getSlotProviderKind('fast_extract'), null);
+
+      // Case 2: installed=true, acpSupported=true, loggedIn=false
+      await fs.writeFile(
+        agyBin,
+        `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args[0] === '--version') { console.log('agy 0.2.0'); process.exit(0); }
+if (args[0] === 'acp' && args[1] === '--help') { console.log('Usage: agy acp [options]\\n--login'); process.exit(0); }
+if (args[0] === 'auth' && args[1] === 'status') { console.error('Not logged in; run agy acp --login'); process.exit(1); }
+process.exit(1);
+`,
+        { mode: 0o755 },
+      );
+
+      const statusLoggedOut = await routerUnsupported.getOnboardingStatus({ refresh: true });
+      assert.equal(statusLoggedOut.antigravityAcp?.installed, true);
+      assert.equal(statusLoggedOut.antigravityAcp?.acpSupported, true);
+      assert.equal(statusLoggedOut.antigravityAcp?.loggedIn, false);
+      assert.equal(statusLoggedOut.configured, false);
+      assert.equal(statusLoggedOut.activeCliHarnessId, null);
+      assert.equal((await routerUnsupported.getFastHealthConfiguredSummary()).modelConfigured, false);
+      assert.equal(await routerUnsupported.isSlotConfigured('fast_extract'), false);
+    } finally {
+      await dbCtx.close();
+      await fs.rm(agyStubDir, { recursive: true, force: true }).catch(() => undefined);
     }
   });
 });
