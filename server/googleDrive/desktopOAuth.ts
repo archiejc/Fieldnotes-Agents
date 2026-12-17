@@ -30,7 +30,7 @@ export const GOOGLE_DRIVE_OAUTH_SCOPES = [
 
 const GOOGLE_AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
-const GOOGLE_USERINFO_ENDPOINT = 'https://oauth2.googleapis.com/oauth2/v3/userinfo';
+const GOOGLE_USERINFO_ENDPOINT = 'https://openidconnect.googleapis.com/v1/userinfo';
 const GOOGLE_REVOKE_ENDPOINT = 'https://oauth2.googleapis.com/revoke';
 
 const CREDENTIALS_FILENAME = 'google-drive-credentials.enc.json';
@@ -47,6 +47,15 @@ export interface GoogleDriveSecretProtector {
 
 export type GoogleDriveConfigSource = 'env' | 'bundled' | 'user_file' | 'none';
 
+export type GoogleDriveAuthStage =
+  | 'idle'
+  | 'waiting_callback'
+  | 'exchanging_token'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled'
+  | 'timed_out';
+
 export interface GoogleDriveAuthUser {
   email: string | null;
   displayName: string | null;
@@ -57,11 +66,14 @@ export interface GoogleDriveAuthStatus {
   configured: boolean;
   connected: boolean;
   authInProgress: boolean;
+  attemptId?: string | null;
+  authStage?: GoogleDriveAuthStage;
   user: GoogleDriveAuthUser | null;
   scopes: string[];
   configSource: GoogleDriveConfigSource;
   clientIdHint?: string | null;
   error?: string | null;
+  errorCode?: string | null;
 }
 
 export interface GoogleDriveStartAuthResult {
@@ -160,6 +172,8 @@ interface PersistedClientConfigFile {
 
 interface ActiveOAuthAttempt {
   attemptId: string;
+  generation: number;
+  stage: Exclude<GoogleDriveAuthStage, 'idle'>;
   state: string;
   codeVerifier: string;
   clientId: string;
@@ -168,7 +182,49 @@ interface ActiveOAuthAttempt {
   expiresAt: number;
   server: http.Server;
   timer: NodeJS.Timeout;
+  abortController: AbortController;
   settled: boolean;
+}
+
+const SAFE_CALLBACK_MESSAGES = {
+  access_denied:
+    'Google 云端硬盘授权已取消（access_denied），请返回 FieldNotes 重试。 / Google Drive authorization was cancelled (access_denied). Return to FieldNotes to try again.',
+  state_mismatch:
+    'OAuth 状态校验未通过（state_mismatch），请返回 FieldNotes 重新发起授权。 / OAuth state validation failed (state_mismatch). Return to FieldNotes and start sign-in again.',
+  missing_code:
+    'Google 未返回授权码（missing_code），请返回 FieldNotes 重试。 / Google did not return an authorization code (missing_code). Return to FieldNotes to try again.',
+  token_exchange_failed:
+    'Google 授权令牌交换失败（token_exchange_failed），请检查 OAuth 客户端配置后重试。 / Failed to complete Google token exchange (token_exchange_failed). Check your OAuth client configuration and try again.',
+  timeout:
+    'Google 云端硬盘授权已超时（timeout），请返回 FieldNotes 重试。 / Google Drive sign-in timed out (timeout). Return to FieldNotes to try again.',
+  session_cancelled:
+    '当前授权会话已取消或已失效（session_cancelled），请返回 FieldNotes 重试。 / This authorization session was cancelled or is no longer active (session_cancelled). Return to FieldNotes to try again.',
+} as const;
+
+function sanitizeOAuthErrorCode(rawError: unknown): string {
+  if (typeof rawError !== 'string') return 'oauth_error';
+  const trimmed = rawError.trim().toLowerCase();
+  if (/^[a-z0-9_]{1,48}$/.test(trimmed)) {
+    return trimmed;
+  }
+  return 'oauth_error';
+}
+
+function mapProviderCallbackError(rawError: string): {
+  errorCode: string;
+  message: string;
+} {
+  const safeCode = sanitizeOAuthErrorCode(rawError);
+  if (safeCode === 'access_denied') {
+    return {
+      errorCode: 'access_denied',
+      message: SAFE_CALLBACK_MESSAGES.access_denied,
+    };
+  }
+  return {
+    errorCode: safeCode,
+    message: `Google 授权未完成（${safeCode}），请返回 FieldNotes 重试。 / Google authorization could not be completed (${safeCode}). Return to FieldNotes to try again.`,
+  };
 }
 
 function escapeHtml(text: string): string {
@@ -369,8 +425,8 @@ export function renderGoogleDriveOAuthCallbackHtml(params: {
       --surface: #FAFAFB;
       --border: #E6E8EC;
       --ink: #111318;
-      --ink-muted: #5A606D;
-      --accent: #1A4BE0;
+      --ink-muted: #585C64;
+      --accent: #1258DC;
       --success: #16A34A;
       --success-tint: #ECFDF3;
       --success-border: #BBF7D0;
@@ -382,17 +438,17 @@ export function renderGoogleDriveOAuthCallbackHtml(params: {
     @media (prefers-color-scheme: dark) {
       :root {
         --bg: #0F1115;
-        --surface: #1A1E26;
-        --border: #262B35;
+        --surface: #1A1D22;
+        --border: #26292E;
         --ink: #F3F5F8;
-        --ink-muted: #9AA3B2;
-        --accent: #2E62E8;
+        --ink-muted: #9CA0A6;
+        --accent: #60A5FA;
         --success: #22C55E;
         --success-tint: #11281B;
         --success-border: #1E462E;
-        --danger: #E05263;
-        --danger-tint: #2D1519;
-        --danger-border: #4D232B;
+        --danger: #F87171;
+        --danger-tint: #2B1717;
+        --danger-border: #5C2828;
         --shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
       }
     }
@@ -548,9 +604,13 @@ export function createGoogleDriveDesktopOAuthService(
   let credentialsLoaded = false;
   let storedCredentials: StoredCredentialsPayload | null = null;
   let lastError: string | null = null;
+  let lastErrorCode: string | null = null;
+  let lastAttemptId: string | null = null;
+  let lastAttemptStage: GoogleDriveAuthStage = 'idle';
   let activeAttempt: ActiveOAuthAttempt | null = null;
   let refreshInFlight: Promise<GoogleDriveAccessTokenResult> | null = null;
   let authGeneration = 0;
+  let sessionGeneration = 0;
   let startAuthLock: Promise<void> = Promise.resolve();
   const pendingServerCloses = new Set<Promise<void>>();
 
@@ -701,6 +761,7 @@ export function createGoogleDriveDesktopOAuthService(
         credentialsLoaded = true;
         storedCredentials = null;
         lastError = 'Saved Google Drive credentials format was invalid.';
+        lastErrorCode = 'credentials_load_failed';
         return;
       }
 
@@ -714,6 +775,7 @@ export function createGoogleDriveDesktopOAuthService(
         credentialsLoaded = true;
         storedCredentials = null;
         lastError = 'Decrypted Google Drive credentials were invalid.';
+        lastErrorCode = 'credentials_load_failed';
         return;
       }
 
@@ -760,16 +822,42 @@ export function createGoogleDriveDesktopOAuthService(
         credentialsLoaded = true;
         lastError = 'Unable to decrypt saved Google Drive credentials.';
       }
+      lastErrorCode = 'credentials_load_failed';
     }
   };
 
-  const closeActiveAttempt = async (): Promise<void> => {
+  const isAttemptCurrent = (attempt: ActiveOAuthAttempt): boolean =>
+    sessionGeneration === attempt.generation &&
+    activeAttempt === attempt &&
+    !attempt.abortController.signal.aborted;
+
+  const closeActiveAttempt = async (
+    reasonStage: 'cancelled' | 'timed_out' | 'failed' = 'cancelled',
+  ): Promise<void> => {
     const attempt = activeAttempt;
     activeAttempt = null;
     if (!attempt) return;
+    const prevStage = attempt.stage;
+    if (prevStage === 'waiting_callback' || prevStage === 'exchanging_token') {
+      attempt.stage = reasonStage;
+      lastAttemptId = attempt.attemptId;
+      lastAttemptStage = reasonStage;
+    }
     attempt.settled = true;
     clearTimeout(attempt.timer);
-    await trackServerClose(attempt.server);
+    attempt.abortController.abort();
+    const closePromise = trackServerClose(attempt.server);
+    if (prevStage === 'exchanging_token') {
+      await Promise.race([
+        closePromise,
+        new Promise<void>((resolve) => {
+          const t = setTimeout(resolve, 25);
+          t.unref?.();
+        }),
+      ]);
+    } else {
+      await closePromise;
+    }
   };
 
   const hasActiveConnection = (creds: StoredCredentialsPayload | null): creds is StoredCredentialsPayload => {
@@ -785,10 +873,17 @@ export function createGoogleDriveDesktopOAuthService(
     ensureCredentialsLoaded();
     const clientConfig = resolveClientConfig();
     const connected = hasActiveConnection(storedCredentials);
+    const authInProgress = Boolean(
+      activeAttempt &&
+        (activeAttempt.stage === 'waiting_callback' ||
+          activeAttempt.stage === 'exchanging_token'),
+    );
     return {
       configured: Boolean(clientConfig.clientId),
       connected,
-      authInProgress: Boolean(activeAttempt && !activeAttempt.settled),
+      authInProgress,
+      attemptId: activeAttempt?.attemptId ?? lastAttemptId,
+      authStage: activeAttempt?.stage ?? (connected ? 'succeeded' : lastAttemptStage),
       user: connected ? storedCredentials?.user ?? null : null,
       scopes: connected
         ? [...(storedCredentials?.scopes.length ? storedCredentials.scopes : GOOGLE_DRIVE_OAUTH_SCOPES)]
@@ -796,6 +891,7 @@ export function createGoogleDriveDesktopOAuthService(
       configSource: clientConfig.configSource,
       clientIdHint: clientConfig.clientId ? formatClientIdHint(clientConfig.clientId) : null,
       error: lastError,
+      errorCode: lastErrorCode,
     };
   };
 
@@ -805,13 +901,44 @@ export function createGoogleDriveDesktopOAuthService(
     html: string,
     onFlushed?: () => void,
   ): void => {
+    if (res.writableEnded || res.destroyed) {
+      onFlushed?.();
+      return;
+    }
     res.statusCode = statusCode;
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    );
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Connection', 'close');
     res.end(html, () => {
       onFlushed?.();
     });
+  };
+
+  const respondCancelledAndClose = (
+    attempt: ActiveOAuthAttempt,
+    res: http.ServerResponse,
+  ): void => {
+    clearTimeout(attempt.timer);
+    const isTimedOut = attempt.stage === 'timed_out';
+    sendHtmlResponse(
+      res,
+      409,
+      renderGoogleDriveOAuthCallbackHtml({
+        ok: false,
+        errorMessage: isTimedOut
+          ? SAFE_CALLBACK_MESSAGES.timeout
+          : SAFE_CALLBACK_MESSAGES.session_cancelled,
+      }),
+      () => {
+        void trackServerClose(attempt.server);
+      },
+    );
   };
 
   const handleOAuthCallback = async (
@@ -853,13 +980,22 @@ export function createGoogleDriveDesktopOAuthService(
       return;
     }
 
-    if (attempt.settled || activeAttempt !== attempt) {
+    if (
+      attempt.stage !== 'waiting_callback' ||
+      attempt.settled ||
+      activeAttempt !== attempt ||
+      sessionGeneration !== attempt.generation ||
+      attempt.abortController.signal.aborted
+    ) {
       sendHtmlResponse(
         res,
         409,
         renderGoogleDriveOAuthCallbackHtml({
           ok: false,
-          errorMessage: 'This authorization session is no longer active.',
+          errorMessage:
+            attempt.stage === 'timed_out'
+              ? SAFE_CALLBACK_MESSAGES.timeout
+              : SAFE_CALLBACK_MESSAGES.session_cancelled,
         }),
       );
       return;
@@ -867,39 +1003,40 @@ export function createGoogleDriveDesktopOAuthService(
 
     const returnedState = requestUrl.searchParams.get('state');
     const oauthError = requestUrl.searchParams.get('error');
-    const oauthErrorDescription = requestUrl.searchParams.get('error_description');
     const code = requestUrl.searchParams.get('code');
 
     if (returnedState !== null && !constantTimeEqual(attempt.state, returnedState)) {
-      lastError = 'OAuth state mismatch. Please retry Google Drive sign-in.';
+      lastError = SAFE_CALLBACK_MESSAGES.state_mismatch;
+      lastErrorCode = 'state_mismatch';
       sendHtmlResponse(
         res,
         400,
         renderGoogleDriveOAuthCallbackHtml({
           ok: false,
-          errorMessage: 'OAuth state validation failed.',
+          errorMessage: SAFE_CALLBACK_MESSAGES.state_mismatch,
         }),
       );
       return;
     }
 
     if (oauthError) {
+      attempt.stage = 'failed';
       attempt.settled = true;
       clearTimeout(attempt.timer);
       if (activeAttempt === attempt) {
         activeAttempt = null;
       }
-      const message =
-        oauthError === 'access_denied'
-          ? 'Google Drive authorization was cancelled (access_denied).'
-          : `Google OAuth error: ${oauthError}${oauthErrorDescription ? ` — ${oauthErrorDescription}` : ''}`;
-      lastError = message;
+      const mapped = mapProviderCallbackError(oauthError);
+      lastAttemptId = attempt.attemptId;
+      lastAttemptStage = 'failed';
+      lastErrorCode = mapped.errorCode;
+      lastError = mapped.message;
       sendHtmlResponse(
         res,
         400,
         renderGoogleDriveOAuthCallbackHtml({
           ok: false,
-          errorMessage: message,
+          errorMessage: mapped.message,
         }),
         () => {
           void trackServerClose(attempt.server);
@@ -909,32 +1046,36 @@ export function createGoogleDriveDesktopOAuthService(
     }
 
     if (returnedState === null || !constantTimeEqual(attempt.state, returnedState)) {
-      lastError = 'OAuth state mismatch. Please retry Google Drive sign-in.';
+      lastError = SAFE_CALLBACK_MESSAGES.state_mismatch;
+      lastErrorCode = 'state_mismatch';
       sendHtmlResponse(
         res,
         400,
         renderGoogleDriveOAuthCallbackHtml({
           ok: false,
-          errorMessage: 'Missing or invalid OAuth state.',
+          errorMessage: SAFE_CALLBACK_MESSAGES.state_mismatch,
         }),
       );
       return;
     }
 
     if (!code || !code.trim()) {
+      attempt.stage = 'failed';
       attempt.settled = true;
       clearTimeout(attempt.timer);
       if (activeAttempt === attempt) {
         activeAttempt = null;
       }
-      const message = 'Google did not return an authorization code.';
-      lastError = message;
+      lastAttemptId = attempt.attemptId;
+      lastAttemptStage = 'failed';
+      lastErrorCode = 'missing_code';
+      lastError = SAFE_CALLBACK_MESSAGES.missing_code;
       sendHtmlResponse(
         res,
         400,
         renderGoogleDriveOAuthCallbackHtml({
           ok: false,
-          errorMessage: message,
+          errorMessage: SAFE_CALLBACK_MESSAGES.missing_code,
         }),
         () => {
           void trackServerClose(attempt.server);
@@ -943,11 +1084,10 @@ export function createGoogleDriveDesktopOAuthService(
       return;
     }
 
-    attempt.settled = true;
-    clearTimeout(attempt.timer);
-    if (activeAttempt === attempt) {
-      activeAttempt = null;
-    }
+    // Keep activeAttempt and 180s timer live across token & userinfo exchange
+    attempt.stage = 'exchanging_token';
+    lastAttemptId = attempt.attemptId;
+    lastAttemptStage = 'exchanging_token';
 
     try {
       const tokenBody = new URLSearchParams({
@@ -967,23 +1107,41 @@ export function createGoogleDriveDesktopOAuthService(
           'Content-Type': 'application/x-www-form-urlencoded',
         },
         body: tokenBody.toString(),
+        signal: attempt.abortController.signal,
       });
 
       const tokenJson = (await tokenRes.json().catch(() => null)) as
         | Record<string, unknown>
         | null;
 
-      if (!tokenRes.ok || !tokenJson || typeof tokenJson.access_token !== 'string' || !tokenJson.access_token) {
-        const errCode = typeof tokenJson?.error === 'string' ? tokenJson.error : `HTTP ${tokenRes.status}`;
-        const errDesc = typeof tokenJson?.error_description === 'string' ? tokenJson.error_description : '';
-        const errMsg = `Failed to exchange authorization code (${errCode}${errDesc ? `: ${errDesc}` : ''}).`;
-        lastError = errMsg;
+      // Checkpoint (a): verify attempt is still current right after exchangeCode fetch+json
+      if (!isAttemptCurrent(attempt)) {
+        respondCancelledAndClose(attempt, res);
+        return;
+      }
+
+      if (
+        !tokenRes.ok ||
+        !tokenJson ||
+        typeof tokenJson.access_token !== 'string' ||
+        !tokenJson.access_token
+      ) {
+        attempt.stage = 'failed';
+        attempt.settled = true;
+        clearTimeout(attempt.timer);
+        if (activeAttempt === attempt) {
+          activeAttempt = null;
+        }
+        lastAttemptId = attempt.attemptId;
+        lastAttemptStage = 'failed';
+        lastErrorCode = 'token_exchange_failed';
+        lastError = SAFE_CALLBACK_MESSAGES.token_exchange_failed;
         sendHtmlResponse(
           res,
           502,
           renderGoogleDriveOAuthCallbackHtml({
             ok: false,
-            errorMessage: errMsg,
+            errorMessage: SAFE_CALLBACK_MESSAGES.token_exchange_failed,
           }),
           () => {
             void trackServerClose(attempt.server);
@@ -998,11 +1156,16 @@ export function createGoogleDriveDesktopOAuthService(
           ? tokenJson.refresh_token
           : '';
       const expiresInSec =
-        typeof tokenJson.expires_in === 'number' && Number.isFinite(tokenJson.expires_in) && tokenJson.expires_in > 0
+        typeof tokenJson.expires_in === 'number' &&
+        Number.isFinite(tokenJson.expires_in) &&
+        tokenJson.expires_in > 0
           ? tokenJson.expires_in
           : 3600;
       const expiresAt = Date.now() + expiresInSec * 1000;
       const scopes = parseScopes(tokenJson.scope);
+
+      const cleanProfileField = (val: unknown): string | null =>
+        typeof val === 'string' && val.trim() ? val.trim() : null;
 
       let user: GoogleDriveAuthUser = {
         email: null,
@@ -1015,30 +1178,39 @@ export function createGoogleDriveDesktopOAuthService(
           headers: {
             Authorization: `Bearer ${accessToken}`,
           },
+          signal: attempt.abortController.signal,
         });
         if (userinfoRes.ok) {
-          const info = (await userinfoRes.json().catch(() => null)) as Record<string, unknown> | null;
-          if (info) {
+          const info = (await userinfoRes.json().catch(() => null)) as
+            | Record<string, unknown>
+            | null;
+          if (info && typeof info === 'object' && !Array.isArray(info)) {
             user = {
-              email: typeof info.email === 'string' ? info.email : null,
-              displayName: typeof info.name === 'string' ? info.name : null,
-              photoUrl: typeof info.picture === 'string' ? info.picture : null,
+              email: cleanProfileField(info.email),
+              displayName: cleanProfileField(info.name),
+              photoUrl: cleanProfileField(info.picture),
             };
           }
         }
       } catch {
-        // Non-fatal fallback to id_token claims below
+        // Non-fatal fallback to id_token claims below (unless aborted, caught at checkpoint b)
       }
 
-      if (!user.email && !user.displayName) {
+      if (!user.email || !user.displayName || !user.photoUrl) {
         const claims = decodeJwtPayloadClaims(tokenJson.id_token);
         if (claims) {
           user = {
-            email: typeof claims.email === 'string' ? claims.email : null,
-            displayName: typeof claims.name === 'string' ? claims.name : null,
-            photoUrl: typeof claims.picture === 'string' ? claims.picture : null,
+            email: user.email ?? cleanProfileField(claims.email),
+            displayName: user.displayName ?? cleanProfileField(claims.name),
+            photoUrl: user.photoUrl ?? cleanProfileField(claims.picture),
           };
         }
+      }
+
+      // Checkpoint (b): verify attempt is still current right after fetchUserInfo
+      if (!isAttemptCurrent(attempt)) {
+        respondCancelledAndClose(attempt, res);
+        return;
       }
 
       const nextCreds: StoredCredentialsPayload = {
@@ -1050,11 +1222,27 @@ export function createGoogleDriveDesktopOAuthService(
         clientId: attempt.clientId,
       };
 
+      // Checkpoint (c): verify attempt is still current immediately before persisting & focusing
+      if (!isAttemptCurrent(attempt)) {
+        respondCancelledAndClose(attempt, res);
+        return;
+      }
+
       persistCredentials(nextCreds);
       storedCredentials = nextCreds;
       credentialsLoaded = true;
-      lastError = null;
       authGeneration += 1;
+
+      attempt.stage = 'succeeded';
+      attempt.settled = true;
+      clearTimeout(attempt.timer);
+      if (activeAttempt === attempt) {
+        activeAttempt = null;
+      }
+      lastAttemptId = attempt.attemptId;
+      lastAttemptStage = 'succeeded';
+      lastError = null;
+      lastErrorCode = null;
 
       try {
         options.onOAuthFocusMainWindow?.();
@@ -1074,14 +1262,26 @@ export function createGoogleDriveDesktopOAuthService(
         },
       );
     } catch {
-      const errMsg = 'Failed to complete Google OAuth token exchange.';
-      lastError = errMsg;
+      if (!isAttemptCurrent(attempt)) {
+        respondCancelledAndClose(attempt, res);
+        return;
+      }
+      attempt.stage = 'failed';
+      attempt.settled = true;
+      clearTimeout(attempt.timer);
+      if (activeAttempt === attempt) {
+        activeAttempt = null;
+      }
+      lastAttemptId = attempt.attemptId;
+      lastAttemptStage = 'failed';
+      lastErrorCode = 'token_exchange_failed';
+      lastError = SAFE_CALLBACK_MESSAGES.token_exchange_failed;
       sendHtmlResponse(
         res,
         502,
         renderGoogleDriveOAuthCallbackHtml({
           ok: false,
-          errorMessage: errMsg,
+          errorMessage: SAFE_CALLBACK_MESSAGES.token_exchange_failed,
         }),
         () => {
           void trackServerClose(attempt.server);
@@ -1108,8 +1308,11 @@ export function createGoogleDriveDesktopOAuthService(
         );
       }
 
-      await closeActiveAttempt();
+      sessionGeneration += 1;
+      const generation = sessionGeneration;
+      await closeActiveAttempt('cancelled');
       lastError = null;
+      lastErrorCode = null;
 
       const attemptId = crypto.randomUUID();
       const state = crypto.randomBytes(32).toString('base64url');
@@ -1118,6 +1321,7 @@ export function createGoogleDriveDesktopOAuthService(
         .createHash('sha256')
         .update(codeVerifier, 'ascii')
         .digest('base64url');
+      const abortController = new AbortController();
 
       let attemptRef: ActiveOAuthAttempt | null = null;
       const server = http.createServer((req, res) => {
@@ -1141,6 +1345,15 @@ export function createGoogleDriveDesktopOAuthService(
         });
       });
 
+      if (generation !== sessionGeneration) {
+        await trackServerClose(server);
+        throw new GoogleDriveOAuthError(
+          409,
+          'GOOGLE_DRIVE_AUTH_CANCELLED',
+          'Google Drive authorization was superseded before starting.',
+        );
+      }
+
       const address = server.address() as AddressInfo | null;
       if (!address || typeof address.port !== 'number') {
         await trackServerClose(server);
@@ -1155,10 +1368,19 @@ export function createGoogleDriveDesktopOAuthService(
       const expiresAt = Date.now() + attemptTimeoutMs;
 
       const timer = setTimeout(() => {
-        if (attemptRef && activeAttempt === attemptRef) {
-          activeAttempt = null;
+        if (
+          attemptRef &&
+          activeAttempt === attemptRef &&
+          !attemptRef.abortController.signal.aborted
+        ) {
+          attemptRef.abortController.abort();
+          attemptRef.stage = 'timed_out';
           attemptRef.settled = true;
-          lastError = 'Google Drive sign-in timed out. Please try again.';
+          activeAttempt = null;
+          lastAttemptId = attemptRef.attemptId;
+          lastAttemptStage = 'timed_out';
+          lastErrorCode = 'timeout';
+          lastError = SAFE_CALLBACK_MESSAGES.timeout;
           void trackServerClose(attemptRef.server);
         }
       }, attemptTimeoutMs);
@@ -1166,6 +1388,8 @@ export function createGoogleDriveDesktopOAuthService(
 
       attemptRef = {
         attemptId,
+        generation,
+        stage: 'waiting_callback',
         state,
         codeVerifier,
         clientId: clientConfig.clientId,
@@ -1174,9 +1398,12 @@ export function createGoogleDriveDesktopOAuthService(
         expiresAt,
         server,
         timer,
+        abortController,
         settled: false,
       };
       activeAttempt = attemptRef;
+      lastAttemptId = attemptId;
+      lastAttemptStage = 'waiting_callback';
 
       const authUrl = new URL(GOOGLE_AUTH_ENDPOINT);
       authUrl.searchParams.set('client_id', clientConfig.clientId);
@@ -1261,6 +1488,8 @@ export function createGoogleDriveDesktopOAuthService(
           storedCredentials = null;
           credentialsLoaded = true;
           lastError = 'Google Drive authorization expired or was revoked. Please sign in again.';
+          lastErrorCode = 'invalid_grant';
+          lastAttemptStage = 'failed';
           unlinkIfExists(credentialsPath);
         }
         throw new GoogleDriveOAuthError(
@@ -1320,6 +1549,7 @@ export function createGoogleDriveDesktopOAuthService(
     storedCredentials = updatedCreds;
     credentialsLoaded = true;
     lastError = null;
+    lastErrorCode = null;
 
     return { accessToken, expiresAt };
   };
@@ -1365,13 +1595,22 @@ export function createGoogleDriveDesktopOAuthService(
     const tokenToRevoke =
       storedCredentials?.refreshToken || storedCredentials?.accessToken || null;
 
+    const hadActiveAttempt = activeAttempt !== null;
     authGeneration += 1;
+    sessionGeneration += 1;
     storedCredentials = null;
     credentialsLoaded = true;
     lastError = null;
     refreshInFlight = null;
 
-    await closeActiveAttempt();
+    await closeActiveAttempt('cancelled');
+    if (hadActiveAttempt) {
+      lastErrorCode = 'session_cancelled';
+    } else {
+      lastAttemptId = null;
+      lastAttemptStage = 'idle';
+      lastErrorCode = null;
+    }
     unlinkIfExists(credentialsPath);
 
     if (tokenToRevoke) {
@@ -1409,9 +1648,12 @@ export function createGoogleDriveDesktopOAuthService(
     }
 
     if ('clear' in input && input.clear === true) {
-      await closeActiveAttempt();
+      const hadActiveAttempt = activeAttempt !== null;
+      sessionGeneration += 1;
+      await closeActiveAttempt('cancelled');
       unlinkIfExists(clientConfigPath);
       lastError = null;
+      lastErrorCode = hadActiveAttempt ? 'session_cancelled' : null;
       return getStatus();
     }
 
@@ -1466,7 +1708,9 @@ export function createGoogleDriveDesktopOAuthService(
       );
     }
 
-    await closeActiveAttempt();
+    const hadActiveAttempt = activeAttempt !== null;
+    sessionGeneration += 1;
+    await closeActiveAttempt('cancelled');
 
     const filePayload: PersistedClientConfigFile = {
       version: 1,
@@ -1476,12 +1720,14 @@ export function createGoogleDriveDesktopOAuthService(
     };
     writePrivateFileAtomic(clientConfigPath, `${JSON.stringify(filePayload, null, 2)}\n`);
     lastError = null;
+    lastErrorCode = hadActiveAttempt ? 'session_cancelled' : null;
     return getStatus();
   };
 
   const close = async (): Promise<void> => {
     authGeneration += 1;
-    await closeActiveAttempt();
+    sessionGeneration += 1;
+    await closeActiveAttempt('cancelled');
     if (pendingServerCloses.size > 0) {
       await Promise.allSettled(Array.from(pendingServerCloses));
     }

@@ -362,7 +362,7 @@ export function ProjectHub({
                 data-testid="welcome-create-first-project-card"
                 disabled={busy}
                 onClick={openCreateModal}
-                className="fn-hub-cobalt-card fn-hub-cobalt-card--welcome disabled:opacity-60"
+                className="fn-hub-cobalt-card fn-hub-cobalt-card--welcome disabled:cursor-wait"
               >
                 <div className="fn-hub-cobalt-top">
                   <svg
@@ -398,7 +398,7 @@ export function ProjectHub({
                 data-testid="welcome-sample-card"
                 disabled={busy}
                 onClick={() => void onLoadSampleCase04()}
-                className="fn-hub-float-card fn-hub-float-card--welcome disabled:opacity-60"
+                className="fn-hub-float-card fn-hub-float-card--welcome disabled:cursor-wait"
               >
                 <div>
                   <div className="fn-hub-card-top">
@@ -685,7 +685,7 @@ export function ProjectHub({
                 data-testid="hub-create-project-card"
                 disabled={busy}
                 onClick={openCreateModal}
-                className="fn-hub-cobalt-card disabled:opacity-60"
+                className="fn-hub-cobalt-card disabled:cursor-wait"
               >
                 <div className="fn-hub-cobalt-top">
                   <svg
@@ -748,7 +748,7 @@ export function ProjectHub({
                 aria-label={isEn ? 'Close dialog' : '关闭弹窗'}
                 disabled={busy}
                 onClick={() => setCreateModalOpen(false)}
-                className="w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] transition-colors shrink-0 cursor-pointer"
+                className="w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] transition-colors shrink-0 cursor-pointer disabled:text-[var(--disabled-ink)] disabled:cursor-not-allowed"
               >
                 <X className="w-4 h-4" aria-hidden="true" />
               </button>
@@ -759,7 +759,7 @@ export function ProjectHub({
               className="space-y-3.5"
             >
               {createFailed && (
-                <p role="alert" className="text-sm text-[var(--danger)]">
+                <p role="alert" className="text-sm text-[var(--danger-text)]">
                   {isEn ? 'Could not create the project. Please try again.' : '未能创建项目，请重试。'}
                 </p>
               )}
@@ -814,7 +814,7 @@ export function ProjectHub({
                   data-testid="hub-create-project-cancel"
                   disabled={busy}
                   onClick={() => setCreateModalOpen(false)}
-                  className="h-[36px] px-4 rounded-[6px] bg-[var(--surface)] hover:bg-[var(--subtle)] border border-[var(--border)] text-[13px] font-medium text-[var(--ink-body)] transition-colors cursor-pointer disabled:opacity-50"
+                  className="h-[36px] px-4 rounded-[6px] bg-[var(--surface)] hover:bg-[var(--subtle)] border border-[var(--border)] text-[13px] font-medium text-[var(--ink-body)] transition-colors cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed"
                 >
                   {isEn ? 'Cancel' : '取消'}
                 </button>

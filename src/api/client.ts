@@ -14,6 +14,8 @@ import type {
   CurationPatchRequest,
   DeleteProjectResponse,
   HealthResponse,
+  ImportProjectRequest,
+  ImportProjectResponse,
   ListArtifactsResponse,
   ListProjectsResponse,
   ModelNotConfiguredHttpError,
@@ -1160,6 +1162,22 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
     getProjectExportUrl,
     fetchProjectExport,
     downloadProjectExport,
+    importProjectBackup: (
+      req: ImportProjectRequest,
+      opts?: ApiRequestOptions,
+    ) =>
+      requestJson<ImportProjectResponse>(
+        '/api/projects/import',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify(req),
+        },
+        opts,
+      ),
     uploadSourceFile,
     resliceSource: (
       projectId: string,
@@ -1353,6 +1371,7 @@ export const getWorkspace = defaultClient.getWorkspace;
 export const getProjectExportUrl = defaultClient.getProjectExportUrl;
 export const fetchProjectExport = defaultClient.fetchProjectExport;
 export const downloadProjectExport = defaultClient.downloadProjectExport;
+export const importProjectBackup = defaultClient.importProjectBackup;
 export const uploadSourceFile = defaultClient.uploadSourceFile;
 export const resliceSource = defaultClient.resliceSource;
 export const createSourceNote = defaultClient.createSourceNote;

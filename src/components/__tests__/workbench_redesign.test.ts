@@ -154,7 +154,7 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
       assert.equal(WORKBENCH_TOKENS.railBg, '#FAFAFB');
       assert.equal(WORKBENCH_TOKENS.surfaceMuted, '#F4F5F7');
       assert.equal(WORKBENCH_TOKENS.ink, '#111318');
-      assert.equal(WORKBENCH_TOKENS.accent, '#1A4BE0');
+      assert.equal(WORKBENCH_TOKENS.accent, '#1258DC');
       assert.equal(WORKBENCH_TOKENS.matrixCalm, '#5282D1');
       assert.equal(WORKBENCH_TOKENS.matrixCrest, '#1871FF');
       assert.equal(WORKBENCH_TOKENS.matrixCutout, '#EEF7FF');
@@ -2476,7 +2476,7 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
 
       const designMd = fs.readFileSync(path.join(repoRoot, 'DESIGN.md'), 'utf8');
       assert.match(designMd, /7375648118877068122/);
-      assert.match(designMd, /#1A4BE0/);
+      assert.match(designMd, /#1258DC/);
       assert.match(designMd, /8px/);
       assert.match(designMd, /6px/);
       assert.match(designMd, /tabular-nums/);
@@ -2512,9 +2512,12 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
         /\b(?:sm:|md:|lg:|xl:)?min-w-\[|\bmax-w-\[92px\]|\blg:max-w-\[104px\]/,
       );
       assert.match(switcherMatch[0]!, /\bmin-w-0\b/);
+      assert.match(switcherMatch[0]!, /\bflex-1\b/);
       assert.match(switcherMatch[0]!, /\bshrink\b/);
+      assert.match(switcherMatch[0]!, /\bmax-w-\[96px\](?=\s|")/);
       assert.match(switcherMatch[0]!, /\bsm:max-w-\[156px\](?=\s|")/);
       assert.match(switcherMatch[0]!, /\bxl:max-w-\[228px\](?=\s|")/);
+      assert.match(enNavHtml, />AI Settings</);
       assert.match(enNavHtml, /class="xl:hidden">Curation</);
       assert.match(enNavHtml, /class="hidden xl:inline">Data Curation</);
       assert.match(enNavHtml, /class="xl:hidden">Graph</);
@@ -2538,8 +2541,9 @@ describe('Workbench Redesign — Zero-Purple Design System, Dock, Stage 01/02/03
       assert.ok(zhSwitcherMatch, 'Expected project-switcher-trigger in ZH TopNav');
       assert.match(
         zhSwitcherMatch[0]!,
-        /max-w-\[132px\] sm:max-w-\[164px\] lg:max-w-\[184px\] xl:max-w-\[200px\]/,
+        /max-w-\[96px\] sm:max-w-\[164px\] lg:max-w-\[184px\] xl:max-w-\[200px\]/,
       );
+      assert.match(zhNavHtml, />AI 设置</);
 
       const enOntoHtml = renderEn(
         React.createElement(OntologyStage, {

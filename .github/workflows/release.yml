@@ -41,6 +41,9 @@ jobs:
           npm run build
 
       - name: Package npm tarball
+        env:
+          FIELDNOTES_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          FIELDNOTES_GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
         run: |
           mkdir -p artifacts/npm
           TARBALL=$(npm pack --pack-destination artifacts/npm)

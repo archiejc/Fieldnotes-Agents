@@ -554,8 +554,7 @@ test('5. <10ms zero-LLM sequential switchProjectLens across balanced, safety, an
 
   for (const lens of ['safety', 'audit', 'balanced'] as const) {
     let bestRes = await switchProjectLens(ctx.db, CASE_04_PROJECT_ID, lens);
-    for (let attempt = 1; attempt < 8 && bestRes.elapsedMs >= 10; attempt += 1) {
-      await new Promise((r) => setTimeout(r, 15));
+    for (let attempt = 1; attempt < 3 && bestRes.elapsedMs >= 10; attempt += 1) {
       const candidate = await switchProjectLens(ctx.db, CASE_04_PROJECT_ID, lens);
       if (candidate.elapsedMs < bestRes.elapsedMs) {
         bestRes = candidate;

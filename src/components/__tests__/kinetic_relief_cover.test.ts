@@ -592,8 +592,8 @@ describe('hq#8 — Full-Viewport 6-Ink Contour Relief with Inter ExtraBold Field
         KINETIC_RELIEF_TOKENS.wordmarkTopInk,
       );
       assert.ok(titleFills.some((o) => o.fillStyle === '#FFFFFF'));
-      assert.ok(titleFills.some((o) => o.fillStyle === '#B4C0D3'));
-      assert.ok(titleFills.some((o) => o.fillStyle === '#F5F7FB'));
+      assert.ok(titleFills.some((o) => o.fillStyle === '#B8BDC4'));
+      assert.ok(titleFills.some((o) => o.fillStyle === '#F5F7FA'));
 
       // Mechanical ENTER ↵ keycap invariants: top chamfer gradient, concave dish gradient, #F3F5F8 ENTER + rounded-elbow quadraticCurveTo arrow
       const enterTextFills = restFrame.ops.filter(
@@ -627,16 +627,16 @@ describe('hq#8 — Full-Viewport 6-Ink Contour Relief with Inter ExtraBold Field
         restFrame.ops.some(
           (o) =>
             o.op === 'fill' &&
-            o.fillStyle.includes('#3C4659') &&
-            o.fillStyle.includes('#161B25'),
+            o.fillStyle.includes('#3E3F43') &&
+            o.fillStyle.includes('#161719'),
         ),
       );
       assert.ok(
         restFrame.ops.some(
           (o) =>
             o.op === 'fill' &&
-            o.fillStyle.includes('#10141D') &&
-            o.fillStyle.includes('#222A38'),
+            o.fillStyle.includes('#111214') &&
+            o.fillStyle.includes('#222326'),
         ),
       );
 
@@ -653,7 +653,7 @@ describe('hq#8 — Full-Viewport 6-Ink Contour Relief with Inter ExtraBold Field
       assert.ok(Math.abs(hoverStats.keycapHeight - 28.2) < 1e-6);
       assert.ok(
         hoverFrame.ops.some(
-          (o) => o.op === 'fill' && o.fillStyle.includes('#48546B'),
+          (o) => o.op === 'fill' && o.fillStyle.includes('#4B4C51'),
         ),
       );
 
@@ -694,12 +694,12 @@ describe('hq#8 — Full-Viewport 6-Ink Contour Relief with Inter ExtraBold Field
           l.border,
         ]),
         [
-          ['#244A9E', '#1A387C', '#142C63', '#FFFFFF', 'rgba(20,44,98,0.20)'],
-          ['#5278C4', '#3D62AE', '#305091', '#FFFFFF', 'rgba(30,58,120,0.16)'],
-          ['#A2BCE5', '#82A2D6', '#6B8DC4', '#0F172A', 'rgba(30,58,120,0.16)'],
-          ['#F3EDE2', '#DDD3C2', '#C7BCA8', '#111827', 'rgba(15,23,42,0.17)'],
-          ['#EEA98E', '#D68B6E', '#BE7458', '#111827', 'rgba(120,53,35,0.18)'],
-          ['#E05246', '#C23C31', '#A42E24', '#111827', 'rgba(120,25,20,0.20)'],
+          ['#0E6FA8', '#0A598A', '#07446B', '#FFFFFF', 'rgba(14,52,82,0.20)'],
+          ['#288CC4', '#1E73A6', '#155C88', '#FFFFFF', 'rgba(20,66,102,0.16)'],
+          ['#7CC2DF', '#60A9CC', '#4990B6', '#141618', 'rgba(20,66,102,0.16)'],
+          ['#F3EDE2', '#DDD3C2', '#C7BCA8', '#141618', 'rgba(20,22,24,0.17)'],
+          ['#EFC28A', '#D6A66E', '#BE8E58', '#141618', 'rgba(120,62,32,0.18)'],
+          ['#DF7B38', '#C26326', '#A4501C', '#141618', 'rgba(118,48,20,0.20)'],
         ],
       );
     });
@@ -911,7 +911,7 @@ describe('hq#8 — Full-Viewport 6-Ink Contour Relief with Inter ExtraBold Field
 
   describe('Suite 8 — Design Redlines (Zero Purple, Zero Blur, Zero External Font CDN) & R1 Elimination', () => {
     it('enforces zero OKLCH purple across all tokens & cover draw colors, zero backdrop-filter, zero external fonts, and zero R1 remnants', () => {
-      assert.equal(KINETIC_RELIEF_TOKENS.wordmarkTopInk, '#141922');
+      assert.equal(KINETIC_RELIEF_TOKENS.wordmarkTopInk, '#14161A');
       assert.equal(KINETIC_RELIEF_TOKENS.keycapLegendInk, '#F3F5F8');
 
       const allTokens = getAllDesignSystemHexTokens();
@@ -919,7 +919,7 @@ describe('hq#8 — Full-Viewport 6-Ink Contour Relief with Inter ExtraBold Field
         allTokens.some(
           (t) =>
             t.name === 'KINETIC_RELIEF_TOKENS.wordmarkTopInk' &&
-            t.hex === '#141922',
+            t.hex === '#14161A',
         ),
       );
       assert.ok(

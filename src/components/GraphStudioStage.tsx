@@ -1237,7 +1237,7 @@ export function GraphStudioStage({
           data-testid="build-kg-toolbar-btn"
           disabled={buildingGraph}
           onClick={() => void onBuildKnowledgeGraph('full')}
-          className="h-[28px] px-2 xl:px-2.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors whitespace-nowrap"
+          className="h-[28px] px-2 xl:px-2.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
         >
           {buildingGraph ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent-text)]" aria-hidden="true" />
@@ -1270,10 +1270,10 @@ export function GraphStudioStage({
         disabled={!hasReport}
         title={noReportHint}
         onClick={() => void handleCopyMarkdown()}
-        className="h-[28px] px-2 xl:px-2.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 transition-colors whitespace-nowrap"
+        className="h-[28px] px-2 xl:px-2.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
       >
         {copied ? (
-          <Check className="w-3.5 h-3.5 text-[var(--success)]" aria-hidden="true" />
+          <Check className="w-3.5 h-3.5 text-[var(--success-text)]" aria-hidden="true" />
         ) : (
           <Copy className="w-3.5 h-3.5 text-[var(--ink-secondary)]" aria-hidden="true" />
         )}
@@ -1307,7 +1307,7 @@ export function GraphStudioStage({
         disabled={!hasReport}
         title={noReportHint}
         onClick={handleDownloadMarkdown}
-        className="h-[28px] px-2 xl:px-2.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 transition-colors whitespace-nowrap"
+        className="h-[28px] px-2 xl:px-2.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
       >
         <Download className="w-3.5 h-3.5 text-[var(--ink-secondary)]" aria-hidden="true" />
         <span className="hidden xl:inline">{isEn ? 'Download' : '下载'}</span>
@@ -1345,7 +1345,7 @@ export function GraphStudioStage({
                 data-testid="build-kg-empty-btn"
                 disabled={buildingGraph}
                 onClick={() => void onBuildKnowledgeGraph('full')}
-                className="lg-btn-primary h-[36px] px-4 rounded-[6px] text-[13px] font-medium inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                className="lg-btn-primary h-[36px] px-4 rounded-[6px] text-[13px] font-medium inline-flex items-center gap-2 cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed"
               >
                 {buildingGraph ? (
                   <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
@@ -1721,7 +1721,7 @@ export function GraphStudioStage({
                 markerHeight="6"
                 orient="auto-start-reverse"
               >
-                <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill={isDark ? '#6E7787' : '#8A919E'} />
+                <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill={isDark ? '#7D8188' : '#737982'} />
               </marker>
               <marker
                 id="kg-arrow-selected"
@@ -1732,7 +1732,7 @@ export function GraphStudioStage({
                 markerHeight="6"
                 orient="auto-start-reverse"
               >
-                <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill={isDark ? '#2E62E8' : '#1A4BE0'} />
+                <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill={isDark ? '#1072C3' : '#1258DC'} />
               </marker>
               <marker
                 id="kg-arrow-tension"
@@ -1782,9 +1782,9 @@ export function GraphStudioStage({
                     ? 1
                     : visibleEdges.length > 80
                       ? isTensionOrHyp
-                        ? 0.85
-                        : 0.35
-                      : 0.78;
+                        ? 0.96
+                        : 0.92
+                      : 0.94;
 
                 const showMidLabel =
                   isSelected ||
@@ -1830,7 +1830,7 @@ export function GraphStudioStage({
                           ? 'stroke-[#F59E0B] dark:stroke-[#FBBF24]'
                           : isSelected || touchesActive
                             ? 'stroke-[var(--accent)]'
-                            : 'stroke-[var(--ink-faint)]'
+                            : 'stroke-[#737982] dark:stroke-[#7D8188]'
                       }
                       markerEnd={
                         isTensionOrHyp
@@ -1853,13 +1853,13 @@ export function GraphStudioStage({
                             isSelected
                               ? isTensionOrHyp
                                 ? isDark
-                                  ? '#D97706'
-                                  : '#C27803'
+                                  ? '#92400E'
+                                  : '#9A5B02'
                                 : isDark
-                                  ? '#2E62E8'
-                                  : '#1A4BE0'
+                                  ? '#1072C3'
+                                  : '#1258DC'
                               : isDark
-                                ? '#1A1E26'
+                                ? '#1A1D22'
                                 : '#FFFFFF'
                           }
                           stroke={
@@ -1870,7 +1870,7 @@ export function GraphStudioStage({
                                   ? '#F59E0B'
                                   : '#C27803'
                                 : isDark
-                                  ? '#262B35'
+                                  ? '#26292E'
                                   : '#E8EAEE'
                           }
                           strokeWidth={1}
@@ -1885,11 +1885,11 @@ export function GraphStudioStage({
                               ? '#FFFFFF'
                               : isTensionOrHyp
                                 ? isDark
-                                  ? '#F59E0B'
-                                  : '#C27803'
+                                  ? '#FBBF24'
+                                  : '#9A5B02'
                                 : isDark
-                                  ? '#D8DDE6'
-                                  : '#232730'
+                                  ? '#D8DCE3'
+                                  : '#1F232A'
                           }
                         >
                           {truncateLabel(edge.relationLabel, 14)}
@@ -1977,8 +1977,8 @@ export function GraphStudioStage({
                               ? '#F59E0B'
                               : '#C27803'
                             : isDark
-                              ? '#2E62E8'
-                              : '#1A4BE0'
+                              ? '#1072C3'
+                              : '#1258DC'
                         }
                         strokeWidth={2}
                         strokeDasharray={isFocusedRoot ? '3 2' : undefined}
@@ -2264,7 +2264,9 @@ export function GraphStudioStage({
                                           background: 'transparent',
                                           borderLeft: isEdgeTension
                                             ? '2px solid #C27803'
-                                            : '2px solid #1A4BE0',
+                                            : isDark
+                                              ? '2px solid #1072C3'
+                                              : '2px solid #1258DC',
                                         }}
                                         className="pl-3 py-0.5 space-y-1"
                                       >
@@ -2272,7 +2274,7 @@ export function GraphStudioStage({
                                           <span
                                             className={`font-semibold ${
                                               isEdgeTension
-                                                ? 'text-[var(--tension)]'
+                                                ? 'text-[var(--tension-text)]'
                                                 : 'text-[var(--accent-text)]'
                                             }`}
                                           >
@@ -2470,7 +2472,7 @@ export function GraphStudioStage({
                                           <span
                                             className={
                                               isT
-                                                ? 'text-[var(--tension)] font-medium'
+                                                ? 'text-[var(--tension-text)] font-medium'
                                                 : 'text-[var(--ink-secondary)]'
                                             }
                                           >
@@ -2676,7 +2678,7 @@ export function GraphStudioStage({
               className={`h-[24px] px-2 rounded-[4px] inline-flex items-center gap-1.5 text-[11.5px] cursor-pointer transition-colors whitespace-nowrap ${
                 canvasFilter?.kind === 'edgeNature' &&
                 canvasFilter.nature === 'hypothesis'
-                  ? 'bg-[var(--subtle)] text-[var(--tension)] font-semibold'
+                  ? 'bg-[var(--subtle)] text-[var(--tension-text)] font-semibold'
                   : 'text-[var(--ink-secondary)] hover:bg-[var(--subtle)] hover:text-[var(--ink)]'
               }`}
             >
@@ -2706,7 +2708,7 @@ export function GraphStudioStage({
       {buildGraphError && (
         <div
           role="alert"
-          className="border-b border-[var(--danger-border)] bg-[var(--danger-tint)] px-4 py-2 text-[12.5px] text-[var(--danger)] shrink-0"
+          className="border-b border-[var(--danger-border)] bg-[var(--danger-tint)] px-4 py-2 text-[12.5px] text-[var(--danger-text)] shrink-0"
         >
           {buildGraphError}
         </div>
@@ -2715,7 +2717,7 @@ export function GraphStudioStage({
       {buildGraphNotice && !buildGraphError && (
         <div
           role="status"
-          className="border-b border-[var(--success-border)] bg-[var(--success-tint)] px-4 py-2 text-[12.5px] text-[var(--success)] shrink-0"
+          className="border-b border-[var(--success-border)] bg-[var(--success-tint)] px-4 py-2 text-[12.5px] text-[var(--success-text)] shrink-0"
         >
           {buildGraphNotice}
         </div>

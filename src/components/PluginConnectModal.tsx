@@ -1347,7 +1347,7 @@ export function PluginConnectModal({
                   data-testid="builtin-gemini-status"
                   className={`text-[12px] font-medium inline-flex items-center gap-1 ${
                     builtInGeminiAvailable
-                      ? 'text-[var(--success)]'
+                      ? 'text-[var(--success-text)]'
                       : 'text-[var(--ink-secondary)]'
                   }`}
                 >
@@ -1444,7 +1444,7 @@ export function PluginConnectModal({
                 data-testid="test-builtin-gemini-btn"
                 disabled={busyAction !== null || !builtInGeminiAvailable}
                 onClick={() => void handleTestBuiltinGemini()}
-                className="min-h-[36px] px-3.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap transition-colors"
+                className="min-h-[36px] px-3.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed whitespace-nowrap transition-colors"
               >
                 {busyAction === 'test-builtin-gemini' && (
                   <Loader2
@@ -1481,7 +1481,7 @@ export function PluginConnectModal({
                 role="status"
                 data-testid="builtin-gemini-test-result"
                 className={`text-[12px] ${
-                  builtinTestRes.ok ? 'text-[var(--success)]' : 'text-[var(--danger)]'
+                  builtinTestRes.ok ? 'text-[var(--success-text)]' : 'text-[var(--danger-text)]'
                 }`}
               >
                 {builtinTestRes.ok
@@ -1614,7 +1614,7 @@ export function PluginConnectModal({
                 >
                   {copiedKey === 'npx-mcp' ? (
                     <>
-                      <Check className="w-3 h-3 text-[var(--success)]" aria-hidden="true" />
+                      <Check className="w-3 h-3 text-[var(--success-text)]" aria-hidden="true" />
                       <span>{isEn ? 'Copied' : '已复制'}</span>
                     </>
                   ) : (
@@ -1638,7 +1638,7 @@ export function PluginConnectModal({
                 >
                   {copiedKey === 'github-skill' ? (
                     <>
-                      <Check className="w-3 h-3 text-[var(--success)]" aria-hidden="true" />
+                      <Check className="w-3 h-3 text-[var(--success-text)]" aria-hidden="true" />
                       <span>{isEn ? 'Copied' : '已复制'}</span>
                     </>
                   ) : (
@@ -1685,7 +1685,7 @@ export function PluginConnectModal({
                       </span>
                       {isBound ? (
                         <CheckCircle2
-                          className="w-3.5 h-3.5 text-[var(--success)] shrink-0"
+                          className="w-3.5 h-3.5 text-[var(--success-text)] shrink-0"
                           aria-label={isEn ? 'Active engine' : '当前引擎'}
                         />
                       ) : isReady ? (
@@ -1698,7 +1698,7 @@ export function PluginConnectModal({
                     <p
                       className={`text-[11px] truncate mt-0.5 ${
                         isBound
-                          ? 'text-[var(--success)] font-medium'
+                          ? 'text-[var(--success-text)] font-medium'
                           : 'text-[var(--ink-secondary)]'
                       }`}
                     >
@@ -1735,12 +1735,12 @@ export function PluginConnectModal({
                     <span
                       className={`text-[12px] font-medium inline-flex items-center gap-1 ${
                         activeHost.ready
-                          ? 'text-[var(--success)]'
+                          ? 'text-[var(--success-text)]'
                           : activeHost.pluginConfigured &&
                               !activeHost.handshakeVerified
                             ? activeHost.handshakeError
-                              ? 'text-[var(--danger)]'
-                              : 'text-[var(--tension)]'
+                              ? 'text-[var(--danger-text)]'
+                              : 'text-[var(--tension-text)]'
                             : 'text-[var(--ink-body)]'
                       }`}
                     >
@@ -2293,7 +2293,7 @@ export function PluginConnectModal({
               </div>
 
               {modelStatus?.configured && (
-                <span className="text-[12px] text-[var(--success)] font-medium inline-flex items-center gap-1">
+                <span className="text-[12px] text-[var(--success-text)] font-medium inline-flex items-center gap-1">
                   <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>{isEn ? 'Model active' : '当前模型已生效'}</span>
                 </span>
@@ -2370,7 +2370,7 @@ export function PluginConnectModal({
                   <span className="block text-[12px] font-medium text-[var(--ink-body)] mb-1">
                     {isEn ? 'Credentials' : '鉴权状态'}
                   </span>
-                  <div className="h-9 rounded-[6px] border border-[var(--success-border)] bg-[var(--success-tint)] px-3 flex items-center gap-1.5 text-[12px] text-[var(--success)] font-medium">
+                  <div className="h-9 rounded-[6px] border border-[var(--success-border)] bg-[var(--success-tint)] px-3 flex items-center gap-1.5 text-[12px] text-[var(--success-text)] font-medium">
                     <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span className="truncate">
                       {isEn
@@ -2437,7 +2437,7 @@ export function PluginConnectModal({
                 type="button"
                 disabled={busyAction !== null}
                 onClick={() => void handleTestDirectModel()}
-                className="min-h-[36px] px-3.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap transition-colors"
+                className="min-h-[36px] px-3.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed whitespace-nowrap transition-colors"
               >
                 {busyAction === 'test-direct-api' && (
                   <Loader2
@@ -2470,7 +2470,7 @@ export function PluginConnectModal({
               <p
                 role="status"
                 className={`text-[12px] ${
-                  directTestRes.ok ? 'text-[var(--success)]' : 'text-[var(--danger)]'
+                  directTestRes.ok ? 'text-[var(--success-text)]' : 'text-[var(--danger-text)]'
                 }`}
               >
                 {directTestRes.ok
@@ -2606,9 +2606,9 @@ export function PluginConnectModal({
             role="status"
             className={`rounded-[8px] border px-3.5 py-2.5 text-[12px] flex items-start gap-2 ${
               bannerMessage.tone === 'success'
-                ? 'border-[var(--success-border)] bg-[var(--success-tint)] text-[var(--success)]'
+                ? 'border-[var(--success-border)] bg-[var(--success-tint)] text-[var(--success-text)]'
                 : bannerMessage.tone === 'warning'
-                  ? 'border-[var(--border)] bg-[var(--subtle)] text-[var(--tension)]'
+                  ? 'border-[var(--border)] bg-[var(--subtle)] text-[var(--tension-text)]'
                   : 'border-[var(--border)] bg-[var(--subtle)] text-[var(--ink-body)]'
             }`}
           >

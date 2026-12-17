@@ -544,6 +544,34 @@ export interface CreateProjectResponse {
   workspace: StudioState;
 }
 
+export type ImportProjectMode = 'create_new' | 'overwrite_existing';
+
+export interface ImportProjectRequest {
+  bundle: ProjectExportBundle;
+  mode?: ImportProjectMode;
+  targetProjectId?: string;
+  title?: string;
+  activate?: boolean;
+}
+
+export interface ImportProjectSummary {
+  mode: ImportProjectMode;
+  projectId: string;
+  sourceCount: number;
+  sliceCount: number;
+  nodeCount: number;
+  edgeCount: number;
+  artifactCount: number;
+  messageCount: number;
+  missingBlobSourceCount: number;
+}
+
+export interface ImportProjectResponse {
+  project: ProjectSummary;
+  workspace: StudioState;
+  summary: ImportProjectSummary;
+}
+
 export interface SeedCase04Response {
   seeded: boolean;
   project: ProjectSummary;

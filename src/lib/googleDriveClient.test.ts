@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
+import { createApiClient } from '../api/client';
 import {
   getDriveAuthSnapshot,
   getGoogleDriveAccessToken,
@@ -11,10 +12,14 @@ import {
   createGoogleDriveTextFile,
   deleteGoogleDriveFile,
   downloadDriveFileAsBrowserFile,
+  downloadDriveFileAsText,
   findGoogleDriveFileByName,
   formatDriveApiError,
+  isFieldNotesProjectBackupBundle,
+  isLikelyFieldNotesBackupFile,
   listGoogleDriveFiles,
   overwriteGoogleDriveTextFile,
+  parseFieldNotesProjectBackup,
   resetDriveClientForTest,
   resolveDriveImportPlan,
   setDriveClientFetchForTest,
@@ -340,5 +345,215 @@ describe('googleDriveClient — Drive v3 Pagination, Resource Keys, Silent 401 R
       formatDriveApiError(new GoogleDriveApiError(403, 'c', 'cannotDownloadFile'), false),
       /禁止下载|cannotDownloadFile/,
     );
+  });
+
+  it('B05: detects *-backup.json files, validates/parses ProjectExportBundle, and leaves ordinary JSON as .json.txt source', () => {
+    assert.equal(
+      isLikelyFieldNotesBackupFile({
+        name: 'east-alley-backup.json',
+        mimeType: 'application/json',
+      }),
+      true,
+    );
+    assert.equal(
+      isLikelyFieldNotesBackupFile({
+        name: 'East-Alley-BACKUP.JSON',
+        mimeType: '',
+      }),
+      true,
+    );
+    assert.equal(
+      isLikelyFieldNotesBackupFile({
+        name: 'interview-notes.json',
+        mimeType: 'application/json',
+      }),
+      false,
+    );
+    assert.equal(
+      isLikelyFieldNotesBackupFile({
+        name: 'doc-backup.json',
+        mimeType: 'application/vnd.google-apps.document',
+      }),
+      false,
+    );
+
+    const ordinaryPlan = resolveDriveImportPlan({
+      name: 'interview-notes.json',
+      mimeType: 'application/json',
+    });
+    assert.equal(ordinaryPlan.supported, true);
+    assert.equal(ordinaryPlan.targetFilename, 'interview-notes.json.txt');
+    assert.equal(ordinaryPlan.targetMimeType, 'text/plain');
+
+    const sampleBundle = {
+      formatVersion: 'fieldnotes-project-export-v1',
+      version: '1.0',
+      exportedAt: '2026-12-16T00:00:00.000Z',
+      project: {
+        id: 'proj-1',
+        title: 'Harbor Night Audit',
+        description: 'Field study',
+        caseDossierTitle: 'Harbor Night Audit',
+        isCase04Seed: false,
+        activeStage: 'studio',
+        activeLensId: 'lens-1',
+        ontologyColdStart: false,
+        schemaVersion: 2,
+        embeddingModelId: null,
+        uiState: {},
+        createdAt: '2026-12-15T00:00:00.000Z',
+        updatedAt: '2026-12-16T00:00:00.000Z',
+      },
+      themes: [],
+      sources: [{ id: 'src-1' }, { id: 'src-2' }],
+      sourceAnchors: [],
+      slices: [{ id: 'slc-1' }, { id: 'slc-2' }, { id: 'slc-3' }],
+      ontologyPool: {
+        entityTypes: [{ id: 'ent-1' }],
+        relationTypes: [{ id: 'rel-1' }],
+        lenses: [{ id: 'lens-1' }],
+        memberships: [],
+      },
+      knowledgeGraph: {
+        canonicalNodes: [
+          { id: 'n-1', mergedIntoId: null },
+          { id: 'n-2', mergedIntoId: null },
+          { id: 'n-merged', mergedIntoId: 'n-1' },
+        ],
+        mentions: [],
+        relations: [{ id: 'edge-1' }],
+        tripleSlices: [],
+        overrides: [],
+      },
+      artifacts: [{ id: 'art-1' }],
+      agentMessages: [],
+    };
+
+    assert.equal(isFieldNotesProjectBackupBundle(sampleBundle), true);
+    const parsedFromString = parseFieldNotesProjectBackup(
+      `\uFEFF${JSON.stringify(sampleBundle)}`,
+    );
+    assert.equal(parsedFromString.valid, true);
+    if (parsedFromString.valid) {
+      assert.deepEqual(parsedFromString.preview, {
+        title: 'Harbor Night Audit',
+        sourceCount: 2,
+        sliceCount: 3,
+        nodeCount: 2,
+        edgeCount: 1,
+        artifactCount: 1,
+      });
+    }
+
+    assert.equal(isFieldNotesProjectBackupBundle({ hello: 'world' }), false);
+    assert.equal(parseFieldNotesProjectBackup('{bad-json').valid, false);
+    assert.equal(parseFieldNotesProjectBackup('[]').valid, false);
+    assert.equal(
+      parseFieldNotesProjectBackup(JSON.stringify({ name: 'plain json' })).valid,
+      false,
+    );
+    assert.equal(
+      parseFieldNotesProjectBackup(
+        JSON.stringify({ ...sampleBundle, formatVersion: 'unknown-v0' }),
+      ).valid,
+      false,
+    );
+    assert.equal(
+      parseFieldNotesProjectBackup(
+        JSON.stringify({ ...sampleBundle, project: { id: 'p', title: '   ' } }),
+      ).valid,
+      false,
+    );
+  });
+
+  it('B05: downloadDriveFileAsText fetches raw JSON text without .json.txt conversion and importProjectBackup posts to /api/projects/import', async () => {
+    const driveRequests: Array<{ url: string; headers: Record<string, string> }> = [];
+    const jsonPayload = JSON.stringify({ formatVersion: 'fieldnotes-project-export-v1', ok: true });
+
+    setDriveAuthFetchForTest(async () =>
+      jsonResponse({
+        accessToken: 'tok-refreshed-b05',
+        expiresAt: Date.now() + 3600_000,
+      }),
+    );
+
+    let callNum = 0;
+    setDriveClientFetchForTest(async (input, init) => {
+      callNum += 1;
+      const headers: Record<string, string> = {};
+      if (init?.headers && typeof init.headers === 'object') {
+        for (const [k, v] of Object.entries(init.headers)) {
+          headers[k] = String(v);
+        }
+      }
+      driveRequests.push({ url: String(input), headers });
+      if (callNum === 1) {
+        return jsonResponse({ error: { code: 401, message: 'Expired' } }, 401);
+      }
+      return new Response(jsonPayload, {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    const controller = new AbortController();
+    const downloadedText = await downloadDriveFileAsText(
+      'tok-stale-b05',
+      {
+        id: 'backup-42',
+        name: 'harbor-backup.json',
+        mimeType: 'application/json',
+        resourceKey: 'rk-42',
+      },
+      controller.signal,
+    );
+    assert.equal(downloadedText, jsonPayload);
+    assert.equal(driveRequests.length, 2);
+    assert.ok(driveRequests[0]!.url.includes('/files/backup-42?alt=media&supportsAllDrives=true'));
+    assert.equal(driveRequests[0]!.headers['X-Goog-Drive-Resource-Keys'], 'backup-42/rk-42');
+    assert.equal(driveRequests[1]!.headers.Authorization, 'Bearer tok-refreshed-b05');
+
+    const apiCalls: Array<{ url: string; method: string; body: unknown }> = [];
+    const client = createApiClient({
+      baseUrl: 'http://127.0.0.1:4123',
+      fetchImpl: async (input, init) => {
+        apiCalls.push({
+          url: String(input),
+          method: init?.method ?? 'GET',
+          body: init?.body ? JSON.parse(String(init.body)) : null,
+        });
+        return jsonResponse(
+          {
+            project: { id: 'restored-1', title: 'Harbor Night Audit' },
+            workspace: { projectId: 'restored-1', stage: 'studio' },
+            summary: {
+              mode: 'create_new',
+              projectId: 'restored-1',
+              sourceCount: 2,
+              sliceCount: 3,
+              nodeCount: 2,
+              edgeCount: 1,
+              artifactCount: 1,
+              messageCount: 0,
+              missingBlobSourceCount: 1,
+            },
+          },
+          201,
+        );
+      },
+    });
+
+    const fakeBundle = JSON.parse(jsonPayload);
+    const res = await client.importProjectBackup({
+      bundle: fakeBundle,
+      mode: 'create_new',
+      activate: true,
+    });
+    assert.equal(apiCalls.length, 1);
+    assert.equal(apiCalls[0]!.url, 'http://127.0.0.1:4123/api/projects/import');
+    assert.equal(apiCalls[0]!.method, 'POST');
+    assert.equal((apiCalls[0]!.body as { mode: string }).mode, 'create_new');
+    assert.equal(res.project.id, 'restored-1');
+    assert.equal(res.summary.missingBlobSourceCount, 1);
   });
 });

@@ -95,9 +95,9 @@ export const PdfAnchorPreview: React.FC<PdfAnchorPreviewProps> = ({
       const rw = (bbox.w / 100) * natW;
       const rh = (bbox.h / 100) * natH;
 
-      ctx.fillStyle = 'rgba(26, 75, 224, 0.12)';
+      ctx.fillStyle = 'rgba(18, 88, 220, 0.12)';
       ctx.fillRect(rx, ry, rw, rh);
-      ctx.strokeStyle = '#1A4BE0';
+      ctx.strokeStyle = '#1258DC';
       ctx.lineWidth = Math.max(2, Math.round(natW * 0.003));
       ctx.strokeRect(rx, ry, rw, rh);
     }

@@ -238,7 +238,7 @@ export function TopNav({
   return (
     <>
       <header className="sticky top-0 z-30 w-full h-[52px] shrink-0 lg-header bg-[var(--bg)] border-b border-[var(--border)] flex items-center">
-        <div className="w-full px-2 sm:px-4 lg:px-6 h-[52px] flex flex-nowrap items-center justify-between gap-1 lg:gap-2 xl:gap-2.5 2xl:gap-4">
+        <div className="w-full px-2 sm:px-3 lg:px-6 h-[52px] flex flex-nowrap items-center justify-between gap-1 lg:gap-2 xl:gap-2.5 2xl:gap-4">
           {/* Left: Wordmark + Return to Hub + Project Switcher */}
           <div ref={menuContainerRef} className="relative flex items-center flex-1 min-w-0">
             <div
@@ -283,7 +283,7 @@ export function TopNav({
                 }
                 title={isEn ? 'Projects Hub' : '返回项目列表'}
                 onClick={() => onReturnToHub?.()}
-                className="inline-flex h-7 w-7 sm:h-8 sm:w-8 2xl:w-auto 2xl:px-2.5 rounded-[6px] bg-[var(--surface)] hover:bg-[var(--subtle)] border border-[var(--border)] text-[11.5px] xl:text-[12.5px] font-medium text-[var(--ink-body)] hover:text-[var(--ink)] items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                className="inline-flex h-7 w-[26px] lg:h-8 lg:w-8 2xl:w-auto 2xl:px-2.5 rounded-[6px] bg-[var(--surface)] hover:bg-[var(--subtle)] border border-[var(--border)] text-[11.5px] xl:text-[12.5px] font-medium text-[var(--ink-body)] hover:text-[var(--ink)] items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
               >
                 <LayoutGrid
                   className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0"
@@ -304,21 +304,21 @@ export function TopNav({
                 }
                 title={resolvedProjectTitle}
                 onClick={() => setMenuOpen((prev) => !prev)}
-                className={`h-7 sm:h-8 px-1.5 sm:px-2 xl:px-2.5 rounded-[6px] bg-[var(--surface)] hover:bg-[var(--subtle)] border border-[var(--border)] inline-flex items-center gap-1 xl:gap-1.5 text-[11.5px] xl:text-[12.5px] font-medium text-[var(--ink-body)] min-w-0 shrink cursor-pointer transition-colors ${
+                className={`h-7 lg:h-8 px-1.5 lg:px-2 xl:px-2.5 rounded-[6px] bg-[var(--surface)] hover:bg-[var(--subtle)] border border-[var(--border)] inline-flex items-center gap-1 xl:gap-1.5 text-[11.5px] xl:text-[12.5px] font-medium text-[var(--ink-body)] min-w-0 flex-1 shrink cursor-pointer transition-colors ${
                   isEn
-                    ? 'max-w-[148px] sm:max-w-[156px] xl:max-w-[228px]'
-                    : 'max-w-[132px] sm:max-w-[164px] lg:max-w-[184px] xl:max-w-[200px]'
+                    ? 'max-w-[96px] sm:max-w-[156px] xl:max-w-[228px]'
+                    : 'max-w-[96px] sm:max-w-[164px] lg:max-w-[184px] xl:max-w-[200px]'
                 }`}
               >
                 <span
                   aria-hidden="true"
-                  className="hidden sm:block w-2 h-2 rounded-full bg-[var(--accent)] shrink-0"
+                  className="hidden lg:block w-2 h-2 rounded-full bg-[var(--accent)] shrink-0"
                 />
                 <span data-testid="project-switcher-title" className="truncate min-w-0">
                   {resolvedProjectTitle}
                 </span>
                 <ChevronDown
-                  className={`hidden sm:block w-3.5 h-3.5 text-[var(--ink-secondary)] shrink-0 transition-transform duration-150 ${
+                  className={`hidden lg:block w-3.5 h-3.5 text-[var(--ink-secondary)] shrink-0 transition-transform duration-150 ${
                     menuOpen ? 'rotate-180' : ''
                   }`}
                   aria-hidden="true"
@@ -350,7 +350,7 @@ export function TopNav({
                       >
                         <FolderSync
                           className={`w-3 h-3 ${
-                            driveConnected ? 'text-[var(--success)]' : 'text-[var(--accent-text)]'
+                            driveConnected ? 'text-[var(--success-text)]' : 'text-[var(--accent-text)]'
                           }`}
                           aria-hidden="true"
                         />
@@ -483,7 +483,7 @@ export function TopNav({
                               setMenuOpen(false);
                               void onDeleteProject?.(proj.id);
                             }}
-                            className="h-8 w-8 rounded-[6px] inline-flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--danger)] hover:bg-[var(--danger-tint)] transition-colors shrink-0 cursor-pointer"
+                            className="h-8 w-8 rounded-[6px] inline-flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--danger-text)] hover:bg-[var(--danger-tint)] transition-colors shrink-0 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
@@ -517,7 +517,7 @@ export function TopNav({
                   </button>
                 </form>
                 {createFailed && (
-                  <p role="alert" className="px-3 pb-2 text-xs text-[var(--danger)]">
+                  <p role="alert" className="px-3 pb-2 text-xs text-[var(--danger-text)]">
                     {isEn ? 'Could not create the project. Please try again.' : '未能创建项目，请重试。'}
                   </p>
                 )}
@@ -547,8 +547,8 @@ export function TopNav({
                   onKeyDown={(e) => handleKeyDown(e, idx)}
                   className={`relative ${
                     isEn
-                      ? 'px-1.5 xl:px-2.5 min-[90rem]:px-2.5 gap-0.5 xl:gap-1.5 text-[11.5px] xl:text-[13px]'
-                      : 'px-1.5 lg:px-2 xl:px-3 min-[90rem]:px-3.5 gap-1 xl:gap-1.5 text-[11.5px] lg:text-[12px] xl:text-[13px]'
+                      ? 'px-1 lg:px-1.5 xl:px-2.5 min-[90rem]:px-2.5 gap-0.5 xl:gap-1.5 text-[11.5px] xl:text-[13px]'
+                      : 'px-1 lg:px-2 xl:px-3 min-[90rem]:px-3.5 gap-1 xl:gap-1.5 text-[11.5px] lg:text-[12px] xl:text-[13px]'
                   } h-full inline-flex items-center whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
                     active
                       ? 'border-[var(--accent)] text-[var(--accent-text)] font-semibold'
@@ -585,7 +585,7 @@ export function TopNav({
               aria-label={isEn ? 'Add source' : '添加资料'}
               title={isEn ? 'Add source' : '添加资料'}
               onClick={onOpenAddSource}
-              className={`h-7 w-7 sm:h-8 sm:w-8 lg:w-auto lg:px-2 xl:px-2.5 justify-center rounded-[6px] text-[11.5px] xl:text-[12px] inline-flex items-center gap-1 xl:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`h-7 w-[26px] lg:h-8 lg:w-auto lg:px-2 xl:px-2.5 justify-center rounded-[6px] text-[11.5px] xl:text-[12px] inline-flex items-center gap-1 xl:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                 !isSynthesisStage
                   ? 'bg-[var(--accent)] hover:bg-[var(--accent-hover)] border border-[var(--accent)] hover:border-[var(--accent-hover)] text-[var(--accent-ink)] font-semibold'
                   : 'bg-[var(--surface)] hover:bg-[var(--subtle)] border border-[var(--border)] text-[var(--ink-body)] hover:text-[var(--ink)] font-medium'
@@ -604,7 +604,7 @@ export function TopNav({
                 : (isEn ? 'Generate a report in Synthesis first' : '请先在综合成果中生成报告')}
               disabled={isSynthesisStage && !onExportReport}
               onClick={onExportReport ?? (() => onSelectStage('synthesis'))}
-              className={`h-8 w-8 2xl:w-auto 2xl:px-2.5 justify-center rounded-[6px] text-[11.5px] xl:text-[12px] hidden md:inline-flex items-center gap-1 xl:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${
+              className={`h-7 w-[26px] lg:h-8 lg:w-8 2xl:w-auto 2xl:px-2.5 justify-center rounded-[6px] text-[11.5px] xl:text-[12px] hidden md:inline-flex items-center gap-1 xl:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed ${
                 isSynthesisStage
                   ? 'bg-[var(--accent)] hover:bg-[var(--accent-hover)] border border-[var(--accent)] hover:border-[var(--accent-hover)] text-[var(--accent-ink)] font-semibold'
                   : 'bg-[var(--surface)] hover:bg-[var(--subtle)] border border-[var(--border)] text-[var(--ink-body)] hover:text-[var(--ink)] font-medium'
@@ -640,7 +640,7 @@ export function TopNav({
                       : '展开 Sidekick'
                 }
                 onClick={onToggleSidekickDock}
-                className={`h-7 w-7 sm:h-8 sm:w-8 2xl:w-auto 2xl:px-2.5 justify-center rounded-[6px] border text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                className={`h-7 w-[26px] lg:h-8 lg:w-8 2xl:w-auto 2xl:px-2.5 justify-center rounded-[6px] border text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                   sidekickDockOpen
                     ? 'bg-[var(--accent-tint)] border-[var(--accent-border)] text-[var(--accent-text)] font-semibold'
                     : 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-body)] hover:bg-[var(--subtle)] hover:text-[var(--ink)] font-medium'

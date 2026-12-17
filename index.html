@@ -8,7 +8,21 @@
     <script>
       (function () {
         try {
-          var mode = window.localStorage.getItem('fieldnotes.themeMode');
+          var desktopMode =
+            window.fieldnotesDesktop && window.fieldnotesDesktop.initialThemeMode;
+          var mode =
+            desktopMode === 'light' ||
+            desktopMode === 'dark' ||
+            desktopMode === 'system'
+              ? desktopMode
+              : null;
+          if (mode) {
+            try {
+              window.localStorage.setItem('fieldnotes.themeMode', mode);
+            } catch (err) {}
+          } else {
+            mode = window.localStorage.getItem('fieldnotes.themeMode');
+          }
           if (mode !== 'light' && mode !== 'dark' && mode !== 'system') {
             mode = 'system';
           }

@@ -21,6 +21,7 @@ import {
   type StageId,
 } from './domain/data';
 import type {
+  ImportProjectRequest,
   ModelOnboardingStatus,
   ProjectSummary,
   SidekickExplicitAction,
@@ -58,6 +59,7 @@ import {
   deleteProject,
   downloadProjectExport,
   getBootstrap,
+  importProjectBackup,
   ingestSourcePreset,
   isModelNotConfiguredError,
   listProjects,
@@ -1434,6 +1436,66 @@ export default function App() {
     return JSON.stringify(bundle, null, 2);
   };
 
+  const handleRestoreProjectBackup = async (
+    req: ImportProjectRequest,
+  ): Promise<void> => {
+    if (!backendConnected) {
+      throw new Error(
+        locale === 'en'
+          ? 'Restoring a project backup requires the local service.'
+          : '恢复项目备份需要连接本地服务。',
+      );
+    }
+
+    const res = await importProjectBackup(req);
+    invalidateInFlightProjectRequests();
+    setGraphFocusRequest(null);
+    transitionActiveProject(res.project.id);
+
+    const legacyView = resolveLegacySynthesisViewState(
+      res.workspace.stage,
+      res.workspace as unknown as Record<string, unknown>,
+    );
+    setSynthesisGraphPreviewDefault(legacyView.graphPreviewOpen);
+
+    const hydrated = normalizeWorkspaceMessages(res.workspace, 0);
+    const restoreEpoch = projectEpochRef.current;
+    setState(hydrated);
+
+    try {
+      const listed = await listProjects();
+      if (restoreEpoch === projectEpochRef.current) {
+        setProjects(listed.projects);
+      }
+    } catch {
+      if (restoreEpoch === projectEpochRef.current) {
+        setProjects((prev) => [
+          { ...res.project, isActive: true },
+          ...prev
+            .filter((p) => p.id !== res.project.id)
+            .map((p) => ({ ...p, isActive: false })),
+        ]);
+      }
+    }
+
+    markProjectWorkbenchEnteredInSession();
+    setPostCoverView('workbench');
+    setDriveModalOpen(false);
+
+    const missingCount = res.summary.missingBlobSourceCount;
+    showRecentPageUpdate({
+      stage: hydrated.stage,
+      summary:
+        locale === 'en'
+          ? missingCount > 0
+            ? `Restored "${res.project.title}" (${res.summary.sourceCount} sources, ${res.summary.sliceCount} excerpts; ${missingCount} media file(s) need re-upload)`
+            : `Restored "${res.project.title}" (${res.summary.sourceCount} sources, ${res.summary.sliceCount} excerpts)`
+          : missingCount > 0
+            ? `已恢复项目「${res.project.title}」（${res.summary.sourceCount} 份资料 · ${res.summary.sliceCount} 条摘录；其中 ${missingCount} 份原始附件需按需重传）`
+            : `已恢复项目「${res.project.title}」（${res.summary.sourceCount} 份资料 · ${res.summary.sliceCount} 条摘录）`,
+    });
+  };
+
   // --- Stage 01 Multimodal Upload, Presets & Curation Sync (F18) ---
   const handleUploadSourceFile = async (file: File, customTitle?: string) => {
     if (!backendConnected) {
@@ -2513,6 +2575,7 @@ export default function App() {
         onClose={() => setDriveModalOpen(false)}
         onUploadFile={handleUploadSourceFile}
         onBuildProjectBackupJson={handleBuildProjectBackupJson}
+        onRestoreProjectBackup={handleRestoreProjectBackup}
         onRequireModelSetup={handleRequireModelSetup}
       />
 
@@ -2533,7 +2596,7 @@ export default function App() {
       )}
 
       {projectError && !showCover && (
-        <div role="alert" data-testid="project-error" className="fixed z-[60] bottom-6 left-1/2 -translate-x-1/2 flex items-center gap-3 rounded-[8px] border border-[var(--border)] bg-[var(--surface-elevated)] p-3 text-sm text-[var(--danger)] shadow-[var(--shadow-modal)]">
+        <div role="alert" data-testid="project-error" className="fixed z-[60] bottom-6 left-1/2 -translate-x-1/2 flex items-center gap-3 rounded-[8px] border border-[var(--border)] bg-[var(--surface-elevated)] p-3 text-sm text-[var(--danger-text,var(--danger))] shadow-[var(--shadow-modal)]">
           {projectError}
           <button type="button" className="underline cursor-pointer" onClick={() => setProjectError(null)}>
             {locale === 'en' ? 'Dismiss' : '关闭'}
@@ -2541,7 +2604,7 @@ export default function App() {
         </div>
       )}
       {offlineMode && !showCover && (
-        <div role="status" className="bg-[var(--tension-tint)] border-b border-[var(--border)] text-center px-2 py-1 text-xs text-[var(--tension)]">
+        <div role="status" className="bg-[var(--tension-tint)] border-b border-[var(--border)] text-center px-2 py-1 text-xs text-[var(--tension-text,var(--tension))]">
           {locale === 'en' ? 'Offline · Changes are temporary. Export before reloading.' : '离线模式 · 更改仅保留在当前页面，刷新前请导出。'}
         </div>
       )}

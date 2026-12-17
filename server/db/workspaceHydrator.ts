@@ -1,14 +1,19 @@
 import crypto from 'node:crypto';
-import { and, asc, desc, eq, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import {
+  CASE_04_PROJECT_ID,
   STAGED_PRESET_SOURCES,
   normalizeWorkspaceStage,
+  type AgentActionChip,
   type AgentMessage,
   type ArtifactKind,
   type CanonicalNodeMeta,
   type DataSlice,
+  type DeliverableKind,
   type EdgeNature,
+  type EntityColorKey,
   type EntityMention,
+  type EvidenceGapAction,
   type GeneratedArtifact,
   type ImageRegion,
   type OntologyEntityType,
@@ -19,10 +24,17 @@ import {
   type ProjectThemeItem,
   type RelationTriple,
   type SliceFocusThemeId,
+  type SourceAnchorKind,
+  type SourceModality,
   type TextSegment,
+  type TrustTier,
+  type VerificationStatus,
   type VideoKeyframe,
 } from '../../src/domain/data';
 import type {
+  ImportProjectMode,
+  ImportProjectResponse,
+  ImportProjectSummary,
   ProjectExportBundle,
   ProjectSummary,
   UserGraphOverrideKind,
@@ -51,6 +63,16 @@ export class LensNotFoundError extends Error {
   constructor(projectId: string, lensId: string) {
     super(`Ontology lens "${lensId}" not found in project "${projectId}".`);
     this.name = 'LensNotFoundError';
+  }
+}
+
+export class ProjectBundleValidationError extends Error {
+  public readonly statusCode = 400;
+  public readonly code = 'BAD_REQUEST';
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'ProjectBundleValidationError';
   }
 }
 
@@ -2132,3 +2154,1904 @@ export async function exportProjectBundle(
     workspace: workspaceSnapshot,
   };
 }
+
+export interface ImportProjectBundleOptions {
+  mode?: ImportProjectMode;
+  targetProjectId?: string;
+  title?: string;
+  activate?: boolean;
+}
+
+const VALID_BUNDLE_MODALITIES: ReadonlySet<string> = new Set([
+  'document',
+  'audio',
+  'image',
+  'video',
+]);
+
+const VALID_ENTITY_COLOR_KEYS: ReadonlySet<string> = new Set([
+  'teal',
+  'lapis',
+  'amber',
+  'crimson',
+  'forest',
+  'plum',
+]);
+
+const VALID_ARTIFACT_KINDS: ReadonlySet<string> = new Set([
+  'framework',
+  'design',
+  'contradictions',
+  'timeline',
+  'custom',
+]);
+
+const VALID_ANCHOR_KINDS: ReadonlySet<string> = new Set([
+  'paragraph',
+  'heading',
+  'table',
+  'formula',
+  'footnote',
+  'figure',
+  'speaker_turn',
+  'audio_segment',
+  'audio_event',
+  'image_region',
+  'video_keyframe',
+  'raw_text',
+]);
+
+const VALID_VERIFICATION_STATUSES: ReadonlySet<string> = new Set([
+  'verified',
+  'suggested',
+  'rejected',
+]);
+
+const VALID_TRUST_TIERS: ReadonlySet<string> = new Set(['routine', 'high_stakes']);
+const VALID_EDGE_NATURES: ReadonlySet<string> = new Set([
+  'observed',
+  'hypothesis',
+  'tension',
+]);
+const VALID_OVERRIDE_KINDS: ReadonlySet<string> = new Set([
+  'merge_node',
+  'rename_node',
+  'retype_node',
+  'delete_node',
+  'delete_edge',
+  'set_edge_nature',
+  'add_edge',
+]);
+
+const STALE_PROJECT_MEDIA_URL_RE = /^\/?api\/projects\/[^/]+\/(?:blobs|sources)\//i;
+
+function isPlainRecord(val: unknown): val is Record<string, unknown> {
+  return typeof val === 'object' && val !== null && !Array.isArray(val);
+}
+
+function isStaleProjectMediaUrl(val: unknown): boolean {
+  return typeof val === 'string' && STALE_PROJECT_MEDIA_URL_RE.test(val.trim());
+}
+
+function requireNonEmptyStr(val: unknown, label: string): string {
+  if (typeof val !== 'string' || !val.trim()) {
+    throw new ProjectBundleValidationError(`Invalid or missing "${label}" in project backup bundle.`);
+  }
+  return val.trim();
+}
+
+function validateAndNormalizeBundle(raw: unknown): ProjectExportBundle {
+  if (!isPlainRecord(raw)) {
+    throw new ProjectBundleValidationError(
+      'Backup payload must be a JSON object matching fieldnotes-project-export-v1.',
+    );
+  }
+  if (raw.formatVersion !== 'fieldnotes-project-export-v1') {
+    throw new ProjectBundleValidationError(
+      'Unsupported or missing backup formatVersion. Expected "fieldnotes-project-export-v1".',
+    );
+  }
+  if (!isPlainRecord(raw.project)) {
+    throw new ProjectBundleValidationError('Backup bundle is missing a valid "project" object.');
+  }
+  const projectTitle = requireNonEmptyStr(raw.project.title, 'project.title');
+
+  if (!Array.isArray(raw.sources)) {
+    throw new ProjectBundleValidationError('Backup bundle "sources" must be an array.');
+  }
+  const sourceIdSet = new Set<string>();
+  for (let i = 0; i < raw.sources.length; i++) {
+    const src = raw.sources[i];
+    if (!isPlainRecord(src)) {
+      throw new ProjectBundleValidationError(`Backup bundle "sources[${i}]" must be an object.`);
+    }
+    const id = requireNonEmptyStr(src.id, `sources[${i}].id`);
+    if (sourceIdSet.has(id)) {
+      throw new ProjectBundleValidationError(`Duplicate source id "${id}" in backup bundle.`);
+    }
+    sourceIdSet.add(id);
+    if (typeof src.title !== 'string') {
+      throw new ProjectBundleValidationError(`Backup bundle "sources[${i}].title" must be a string.`);
+    }
+    if (typeof src.modality !== 'string' || !VALID_BUNDLE_MODALITIES.has(src.modality)) {
+      throw new ProjectBundleValidationError(
+        `Backup bundle "sources[${i}].modality" is invalid.`,
+      );
+    }
+  }
+
+  if (raw.sourceAnchors !== undefined && !Array.isArray(raw.sourceAnchors)) {
+    throw new ProjectBundleValidationError('Backup bundle "sourceAnchors" must be an array.');
+  }
+  if (raw.themes !== undefined && !Array.isArray(raw.themes)) {
+    throw new ProjectBundleValidationError('Backup bundle "themes" must be an array.');
+  }
+
+  if (!Array.isArray(raw.slices)) {
+    throw new ProjectBundleValidationError('Backup bundle "slices" must be an array.');
+  }
+  const sliceIdSet = new Set<string>();
+  for (let i = 0; i < raw.slices.length; i++) {
+    const sl = raw.slices[i];
+    if (!isPlainRecord(sl)) {
+      throw new ProjectBundleValidationError(`Backup bundle "slices[${i}]" must be an object.`);
+    }
+    const id = requireNonEmptyStr(sl.id, `slices[${i}].id`);
+    if (sliceIdSet.has(id)) {
+      throw new ProjectBundleValidationError(`Duplicate slice id "${id}" in backup bundle.`);
+    }
+    sliceIdSet.add(id);
+    const sourceId = requireNonEmptyStr(sl.sourceId, `slices[${i}].sourceId`);
+    if (!sourceIdSet.has(sourceId)) {
+      throw new ProjectBundleValidationError(
+        `Backup bundle "slices[${i}]" references unknown sourceId "${sourceId}".`,
+      );
+    }
+  }
+
+  if (!isPlainRecord(raw.ontologyPool)) {
+    throw new ProjectBundleValidationError('Backup bundle is missing "ontologyPool" object.');
+  }
+  const pool = raw.ontologyPool;
+  if (
+    !Array.isArray(pool.entityTypes) ||
+    !Array.isArray(pool.relationTypes) ||
+    !Array.isArray(pool.lenses) ||
+    !Array.isArray(pool.memberships)
+  ) {
+    throw new ProjectBundleValidationError(
+      'Backup bundle "ontologyPool" must contain entityTypes, relationTypes, lenses, and memberships arrays.',
+    );
+  }
+  const entityTypeIdSet = new Set<string>();
+  for (let i = 0; i < pool.entityTypes.length; i++) {
+    const et = pool.entityTypes[i];
+    if (!isPlainRecord(et)) {
+      throw new ProjectBundleValidationError(
+        `Backup bundle "ontologyPool.entityTypes[${i}]" must be an object.`,
+      );
+    }
+    const id = requireNonEmptyStr(et.id, `ontologyPool.entityTypes[${i}].id`);
+    if (entityTypeIdSet.has(id)) {
+      throw new ProjectBundleValidationError(
+        `Duplicate entityType id "${id}" in backup bundle.`,
+      );
+    }
+    entityTypeIdSet.add(id);
+    if (typeof et.name !== 'string') {
+      throw new ProjectBundleValidationError(
+        `Backup bundle "ontologyPool.entityTypes[${i}].name" must be a string.`,
+      );
+    }
+  }
+  const relationTypeIdSet = new Set<string>();
+  for (let i = 0; i < pool.relationTypes.length; i++) {
+    const rt = pool.relationTypes[i];
+    if (!isPlainRecord(rt)) {
+      throw new ProjectBundleValidationError(
+        `Backup bundle "ontologyPool.relationTypes[${i}]" must be an object.`,
+      );
+    }
+    const id = requireNonEmptyStr(rt.id, `ontologyPool.relationTypes[${i}].id`);
+    if (relationTypeIdSet.has(id)) {
+      throw new ProjectBundleValidationError(
+        `Duplicate relationType id "${id}" in backup bundle.`,
+      );
+    }
+    relationTypeIdSet.add(id);
+    const fromTypeId = requireNonEmptyStr(
+      rt.fromTypeId,
+      `ontologyPool.relationTypes[${i}].fromTypeId`,
+    );
+    const toTypeId = requireNonEmptyStr(
+      rt.toTypeId,
+      `ontologyPool.relationTypes[${i}].toTypeId`,
+    );
+    if (!entityTypeIdSet.has(fromTypeId) || !entityTypeIdSet.has(toTypeId)) {
+      throw new ProjectBundleValidationError(
+        `Backup bundle "ontologyPool.relationTypes[${i}]" references unknown entity type.`,
+      );
+    }
+  }
+
+  if (!isPlainRecord(raw.knowledgeGraph)) {
+    throw new ProjectBundleValidationError('Backup bundle is missing "knowledgeGraph" object.');
+  }
+  const kg = raw.knowledgeGraph;
+  if (
+    !Array.isArray(kg.canonicalNodes) ||
+    !Array.isArray(kg.mentions) ||
+    !Array.isArray(kg.relations) ||
+    !Array.isArray(kg.tripleSlices) ||
+    !Array.isArray(kg.overrides)
+  ) {
+    throw new ProjectBundleValidationError(
+      'Backup bundle "knowledgeGraph" must contain canonicalNodes, mentions, relations, tripleSlices, and overrides arrays.',
+    );
+  }
+  const nodeIdSet = new Set<string>();
+  for (let i = 0; i < kg.canonicalNodes.length; i++) {
+    const node = kg.canonicalNodes[i];
+    if (!isPlainRecord(node)) {
+      throw new ProjectBundleValidationError(
+        `Backup bundle "knowledgeGraph.canonicalNodes[${i}]" must be an object.`,
+      );
+    }
+    const id = requireNonEmptyStr(node.id, `knowledgeGraph.canonicalNodes[${i}].id`);
+    if (nodeIdSet.has(id)) {
+      throw new ProjectBundleValidationError(`Duplicate canonicalNode id "${id}" in backup bundle.`);
+    }
+    nodeIdSet.add(id);
+    const primaryTypeId = requireNonEmptyStr(
+      node.primaryTypeId,
+      `knowledgeGraph.canonicalNodes[${i}].primaryTypeId`,
+    );
+    if (!entityTypeIdSet.has(primaryTypeId)) {
+      throw new ProjectBundleValidationError(
+        `Canonical node "${id}" references unknown primaryTypeId "${primaryTypeId}".`,
+      );
+    }
+  }
+  for (let i = 0; i < kg.mentions.length; i++) {
+    const m = kg.mentions[i];
+    if (!isPlainRecord(m)) {
+      throw new ProjectBundleValidationError(
+        `Backup bundle "knowledgeGraph.mentions[${i}]" must be an object.`,
+      );
+    }
+    requireNonEmptyStr(m.id, `knowledgeGraph.mentions[${i}].id`);
+    const canonicalNodeId = requireNonEmptyStr(
+      m.canonicalNodeId,
+      `knowledgeGraph.mentions[${i}].canonicalNodeId`,
+    );
+    const entityTypeId = requireNonEmptyStr(
+      m.entityTypeId,
+      `knowledgeGraph.mentions[${i}].entityTypeId`,
+    );
+    const sourceId = requireNonEmptyStr(m.sourceId, `knowledgeGraph.mentions[${i}].sourceId`);
+    if (!nodeIdSet.has(canonicalNodeId)) {
+      throw new ProjectBundleValidationError(
+        `Entity mention "${String(m.id)}" references unknown canonicalNodeId "${canonicalNodeId}".`,
+      );
+    }
+    if (!entityTypeIdSet.has(entityTypeId)) {
+      throw new ProjectBundleValidationError(
+        `Entity mention "${String(m.id)}" references unknown entityTypeId "${entityTypeId}".`,
+      );
+    }
+    if (!sourceIdSet.has(sourceId)) {
+      throw new ProjectBundleValidationError(
+        `Entity mention "${String(m.id)}" references unknown sourceId "${sourceId}".`,
+      );
+    }
+  }
+  for (let i = 0; i < kg.relations.length; i++) {
+    const r = kg.relations[i];
+    if (!isPlainRecord(r)) {
+      throw new ProjectBundleValidationError(
+        `Backup bundle "knowledgeGraph.relations[${i}]" must be an object.`,
+      );
+    }
+    const id = requireNonEmptyStr(r.id, `knowledgeGraph.relations[${i}].id`);
+    const relationTypeId = requireNonEmptyStr(
+      r.relationTypeId,
+      `knowledgeGraph.relations[${i}].relationTypeId`,
+    );
+    const fromNodeId = requireNonEmptyStr(
+      r.fromNodeId,
+      `knowledgeGraph.relations[${i}].fromNodeId`,
+    );
+    const toNodeId = requireNonEmptyStr(r.toNodeId, `knowledgeGraph.relations[${i}].toNodeId`);
+    if (!relationTypeIdSet.has(relationTypeId)) {
+      throw new ProjectBundleValidationError(
+        `Relation "${id}" references unknown relationTypeId "${relationTypeId}".`,
+      );
+    }
+    if (!nodeIdSet.has(fromNodeId) || !nodeIdSet.has(toNodeId)) {
+      throw new ProjectBundleValidationError(
+        `Relation "${id}" references unknown canonical node endpoints.`,
+      );
+    }
+  }
+
+  if (raw.artifacts !== undefined && !Array.isArray(raw.artifacts)) {
+    throw new ProjectBundleValidationError('Backup bundle "artifacts" must be an array.');
+  }
+  if (raw.agentMessages !== undefined && !Array.isArray(raw.agentMessages)) {
+    throw new ProjectBundleValidationError('Backup bundle "agentMessages" must be an array.');
+  }
+
+  return {
+    ...(raw as unknown as ProjectExportBundle),
+    project: {
+      ...(raw.project as unknown as ProjectExportBundle['project']),
+      title: projectTitle,
+    },
+    themes: Array.isArray(raw.themes) ? (raw.themes as ProjectThemeItem[]) : [],
+    sourceAnchors: Array.isArray(raw.sourceAnchors)
+      ? (raw.sourceAnchors as ProjectExportBundle['sourceAnchors'])
+      : [],
+    artifacts: Array.isArray(raw.artifacts)
+      ? (raw.artifacts as ProjectExportBundle['artifacts'])
+      : [],
+    agentMessages: Array.isArray(raw.agentMessages)
+      ? (raw.agentMessages as AgentMessage[])
+      : [],
+  };
+}
+
+async function findCollidingIdsInTable(
+  tx: AppDatabase,
+  table: any,
+  idColumn: any,
+  candidateIds: string[],
+): Promise<Set<string>> {
+  const unique = Array.from(new Set(candidateIds.filter(Boolean)));
+  const colliding = new Set<string>();
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < unique.length; i += CHUNK_SIZE) {
+    const chunk = unique.slice(i, i + CHUNK_SIZE);
+    const rows = await tx.select({ id: idColumn }).from(table).where(inArray(idColumn, chunk));
+    for (const r of rows as Array<{ id: string }>) {
+      colliding.add(r.id);
+    }
+  }
+  return colliding;
+}
+
+async function insertInChunks<T extends Record<string, unknown>>(
+  tx: AppDatabase,
+  table: any,
+  rows: T[],
+): Promise<void> {
+  if (rows.length === 0) return;
+  const CHUNK_SIZE = 200;
+  for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
+    await tx.insert(table).values(rows.slice(i, i + CHUNK_SIZE));
+  }
+}
+
+/**
+ * Validates and atomically imports a portable `fieldnotes-project-export-v1` JSON backup bundle
+ * into PostgreSQL / PGlite, remapping global single-column PKs & internal FKs cleanly on
+ * `create_new` or cross-project collisions while scrubbing stale project blob URLs.
+ */
+export async function importProjectBundle(
+  db: AppDatabase,
+  rawBundle: unknown,
+  opts: ImportProjectBundleOptions = {},
+): Promise<ImportProjectResponse> {
+  const mode: ImportProjectMode = opts.mode ?? 'create_new';
+  if (mode !== 'create_new' && mode !== 'overwrite_existing') {
+    throw new ProjectBundleValidationError(
+      `Invalid import mode "${String(opts.mode)}". Expected "create_new" or "overwrite_existing".`,
+    );
+  }
+  if (opts.title !== undefined && typeof opts.title !== 'string') {
+    throw new ProjectBundleValidationError('Option "title" must be a string.');
+  }
+  if (opts.activate !== undefined && typeof opts.activate !== 'boolean') {
+    throw new ProjectBundleValidationError('Option "activate" must be a boolean.');
+  }
+  const requestedTargetProjectId =
+    typeof opts.targetProjectId === 'string' ? opts.targetProjectId.trim() : '';
+  if (mode === 'overwrite_existing' && !requestedTargetProjectId) {
+    throw new ProjectBundleValidationError(
+      'Option "targetProjectId" is required when mode is "overwrite_existing".',
+    );
+  }
+
+  const bundle = validateAndNormalizeBundle(rawBundle);
+  const finalTitle = (opts.title?.trim() || bundle.project.title.trim()) || 'Imported Project';
+  const shouldActivate = opts.activate !== false;
+  const importTag = crypto.randomBytes(4).toString('hex');
+  const now = new Date();
+  const baseEpoch = now.getTime();
+
+  return db.transaction(async (tx) => {
+    await lockProjectLifecycle(tx);
+
+    let targetProjectId = requestedTargetProjectId;
+    let existingProjectRow: typeof schema.projects.$inferSelect | undefined;
+
+    if (mode === 'overwrite_existing') {
+      const existingRows = await tx
+        .select()
+        .from(schema.projects)
+        .where(eq(schema.projects.id, targetProjectId));
+      existingProjectRow = existingRows[0];
+      if (!existingProjectRow) {
+        throw new ProjectNotFoundError(targetProjectId);
+      }
+
+      // Clear existing child records for targetProjectId in reverse dependency order
+      await tx.delete(schema.tripleSlices).where(eq(schema.tripleSlices.projectId, targetProjectId));
+      await tx
+        .delete(schema.entityMentions)
+        .where(eq(schema.entityMentions.projectId, targetProjectId));
+      await tx
+        .delete(schema.relationTriples)
+        .where(eq(schema.relationTriples.projectId, targetProjectId));
+      await tx
+        .delete(schema.userGraphOverrides)
+        .where(eq(schema.userGraphOverrides.projectId, targetProjectId));
+      await tx
+        .delete(schema.canonicalNodes)
+        .where(eq(schema.canonicalNodes.projectId, targetProjectId));
+      await tx.delete(schema.dataSlices).where(eq(schema.dataSlices.projectId, targetProjectId));
+      await tx
+        .delete(schema.sourceAnchors)
+        .where(eq(schema.sourceAnchors.projectId, targetProjectId));
+      await tx.delete(schema.sources).where(eq(schema.sources.projectId, targetProjectId));
+      await tx
+        .delete(schema.projectThemes)
+        .where(eq(schema.projectThemes.projectId, targetProjectId));
+      await tx
+        .delete(schema.lensTypeMemberships)
+        .where(eq(schema.lensTypeMemberships.projectId, targetProjectId));
+      await tx
+        .delete(schema.ontologyLenses)
+        .where(eq(schema.ontologyLenses.projectId, targetProjectId));
+      await tx
+        .delete(schema.ontologyRelationTypes)
+        .where(eq(schema.ontologyRelationTypes.projectId, targetProjectId));
+      await tx
+        .delete(schema.ontologyEntityTypes)
+        .where(eq(schema.ontologyEntityTypes.projectId, targetProjectId));
+      await tx
+        .delete(schema.agentMessages)
+        .where(eq(schema.agentMessages.projectId, targetProjectId));
+      await tx.delete(schema.artifacts).where(eq(schema.artifacts.projectId, targetProjectId));
+    } else {
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const candidate = slugifyProjectId(finalTitle);
+        const dup = await tx
+          .select({ id: schema.projects.id })
+          .from(schema.projects)
+          .where(eq(schema.projects.id, candidate))
+          .limit(1);
+        if (dup.length === 0) {
+          targetProjectId = candidate;
+          break;
+        }
+      }
+      if (!targetProjectId) {
+        targetProjectId = `proj-${crypto.randomUUID()}`;
+      }
+    }
+
+    const remapAll = mode === 'create_new';
+
+    // Detect any PK collisions with other projects when mode === 'overwrite_existing'
+    const [
+      colSources,
+      colAnchors,
+      colThemes,
+      colSlices,
+      colEntityTypes,
+      colRelationTypes,
+      colLenses,
+      colMemberships,
+      colNodes,
+      colMentions,
+      colTriples,
+      colTripleSlices,
+      colOverrides,
+      colArtifacts,
+      colMessages,
+    ] = remapAll
+      ? Array.from({ length: 15 }, () => new Set<string>())
+      : await Promise.all([
+          findCollidingIdsInTable(
+            tx,
+            schema.sources,
+            schema.sources.id,
+            bundle.sources.map((s) => s.id),
+          ),
+          findCollidingIdsInTable(
+            tx,
+            schema.sourceAnchors,
+            schema.sourceAnchors.id,
+            bundle.sourceAnchors.map((a) => a.id),
+          ),
+          findCollidingIdsInTable(
+            tx,
+            schema.projectThemes,
+            schema.projectThemes.id,
+            bundle.themes.map((t) => t.id),
+          ),
+          findCollidingIdsInTable(
+            tx,
+            schema.dataSlices,
+            schema.dataSlices.id,
+            bundle.slices.map((s) => s.id),
+          ),
+          findCollidingIdsInTable(
+            tx,
+            schema.ontologyEntityTypes,
+            schema.ontologyEntityTypes.id,
+            bundle.ontologyPool.entityTypes.map((e) => e.id),
+          ),
+          findCollidingIdsInTable(
+            tx,
+            schema.ontologyRelationTypes,
+            schema.ontologyRelationTypes.id,
+            bundle.ontologyPool.relationTypes.map((r) => r.id),
+          ),
+          findCollidingIdsInTable(
+            tx,
+            schema.ontologyLenses,
+            schema.ontologyLenses.id,
+            bundle.ontologyPool.lenses.map((l) => l.id),
+          ),
+          findCollidingIdsInTable(
+            tx,
+            schema.lensTypeMemberships,
+            schema.lensTypeMemberships.id,
+            bundle.ontologyPool.memberships.map((m) => m.id),
+          ),
+          findCollidingIdsInTable(
+            tx,
+            schema.canonicalNodes,
+            schema.canonicalNodes.id,
+            bundle.knowledgeGraph.canonicalNodes.map((n) => n.id),
+          ),
+          findCollidingIdsInTable(
+            tx,
+            schema.entityMentions,
+            schema.entityMentions.id,
+            bundle.knowledgeGraph.mentions.map((m) => m.id),
+          ),
+          findCollidingIdsInTable(
+            tx,
+            schema.relationTriples,
+            schema.relationTriples.id,
+            bundle.knowledgeGraph.relations.map((r) => r.id),
+          ),
+          findCollidingIdsInTable(
+            tx,
+            schema.tripleSlices,
+            schema.tripleSlices.id,
+            bundle.knowledgeGraph.tripleSlices.map((ts) => ts.id),
+          ),
+          findCollidingIdsInTable(
+            tx,
+            schema.userGraphOverrides,
+            schema.userGraphOverrides.id,
+            bundle.knowledgeGraph.overrides.map((ov) => ov.id),
+          ),
+          findCollidingIdsInTable(
+            tx,
+            schema.artifacts,
+            schema.artifacts.id,
+            bundle.artifacts.map((a) => a.id ?? '').filter(Boolean),
+          ),
+          findCollidingIdsInTable(
+            tx,
+            schema.agentMessages,
+            schema.agentMessages.id,
+            bundle.agentMessages.map((m) => m.id),
+          ),
+        ]);
+
+    const makeAllocator = (prefix: string, colliding: Set<string>) => {
+      const used = new Set<string>();
+      let seq = 1;
+      return (oldId?: string | null): string => {
+        const cleanOld = typeof oldId === 'string' ? oldId.trim() : '';
+        if (!remapAll && cleanOld && !colliding.has(cleanOld) && !used.has(cleanOld)) {
+          used.add(cleanOld);
+          return cleanOld;
+        }
+        while (true) {
+          const candidate = `${prefix}-${importTag}-${seq++}`;
+          if (!colliding.has(candidate) && !used.has(candidate)) {
+            used.add(candidate);
+            return candidate;
+          }
+        }
+      };
+    };
+
+    const allocSourceId = makeAllocator('src', colSources!);
+    const allocAnchorId = makeAllocator('anc', colAnchors!);
+    const allocThemeId = makeAllocator('thm', colThemes!);
+    const allocSliceId = makeAllocator('slc', colSlices!);
+    const allocEntityTypeId = makeAllocator('et', colEntityTypes!);
+    const allocRelationTypeId = makeAllocator('rt', colRelationTypes!);
+    const allocLensId = makeAllocator('lens', colLenses!);
+    const allocMembershipId = makeAllocator('ltm', colMemberships!);
+    const allocNodeId = makeAllocator('node', colNodes!);
+    const allocMentionId = makeAllocator('m', colMentions!);
+    const allocTripleId = makeAllocator('rel', colTriples!);
+    const allocTripleSliceId = makeAllocator('ts', colTripleSlices!);
+    const allocOverrideId = makeAllocator('ugo', colOverrides!);
+    const allocArtifactId = makeAllocator('art', colArtifacts!);
+    const allocMessageId = makeAllocator('msg', colMessages!);
+
+    // 1. Pre-allocate ID maps across all entities so FKs & uiStateJson resolve in one pass
+    const sourceIdMap = new Map<string, string>();
+    const embeddedAnchorBySourceAndId = new Map<
+      string,
+      {
+        anchorKind: SourceAnchorKind;
+        locator: string;
+        startSec: number | null;
+        endSec: number | null;
+        bboxJson: { x: number; y: number; w: number; h: number } | null;
+        speaker: string | null;
+        rawText: string;
+      }
+    >();
+    for (const src of bundle.sources) {
+      const newSrcId = allocSourceId(src.id);
+      sourceIdMap.set(src.id, newSrcId);
+      for (const seg of src.segments ?? []) {
+        embeddedAnchorBySourceAndId.set(`${src.id}|${seg.id}`, {
+          anchorKind:
+            src.modality === 'audio' || src.modality === 'video'
+              ? 'audio_segment'
+              : seg.speaker
+                ? 'speaker_turn'
+                : 'paragraph',
+          locator: seg.locator || 'Segment',
+          startSec: seg.startTimeSec ?? null,
+          endSec: seg.endTimeSec ?? null,
+          bboxJson: null,
+          speaker: seg.speaker ?? null,
+          rawText: seg.text ?? '',
+        });
+      }
+      for (const reg of src.regions ?? []) {
+        embeddedAnchorBySourceAndId.set(`${src.id}|${reg.id}`, {
+          anchorKind: 'image_region',
+          locator: reg.label || 'Region',
+          startSec: null,
+          endSec: null,
+          bboxJson: { x: reg.x, y: reg.y, w: reg.w, h: reg.h },
+          speaker: null,
+          rawText: reg.caption ?? '',
+        });
+      }
+      for (const kf of src.keyframes ?? []) {
+        embeddedAnchorBySourceAndId.set(`${src.id}|${kf.id}`, {
+          anchorKind: 'video_keyframe',
+          locator: kf.locator || 'Keyframe',
+          startSec: kf.timestampSec ?? null,
+          endSec: null,
+          bboxJson: null,
+          speaker: null,
+          rawText: kf.caption ?? '',
+        });
+      }
+    }
+
+    const anchorIdMap = new Map<string, string>();
+    for (const anc of bundle.sourceAnchors) {
+      if (!sourceIdMap.has(anc.sourceId)) continue;
+      if (!anchorIdMap.has(anc.id)) {
+        anchorIdMap.set(anc.id, allocAnchorId(anc.id));
+      }
+    }
+
+    const themeIdMap = new Map<string, string>();
+    const seenThemeSlugs = new Set<string>();
+    const normalizedThemes: ProjectThemeItem[] = [];
+    for (const theme of bundle.themes) {
+      const slug = (theme.slug || theme.id || '').trim();
+      if (!slug || seenThemeSlugs.has(slug)) continue;
+      seenThemeSlugs.add(slug);
+      themeIdMap.set(theme.id, allocThemeId(theme.id));
+      normalizedThemes.push(theme);
+    }
+
+    const sliceIdMap = new Map<string, string>();
+    const sliceNewSourceMap = new Map<string, string>();
+    for (const sl of bundle.slices) {
+      const newSlId = allocSliceId(sl.id);
+      sliceIdMap.set(sl.id, newSlId);
+      sliceNewSourceMap.set(newSlId, sourceIdMap.get(sl.sourceId)!);
+    }
+
+    const entityTypeIdMap = new Map<string, string>();
+    for (const et of bundle.ontologyPool.entityTypes) {
+      entityTypeIdMap.set(et.id, allocEntityTypeId(et.id));
+    }
+
+    const relationTypeIdMap = new Map<string, string>();
+    for (const rt of bundle.ontologyPool.relationTypes) {
+      relationTypeIdMap.set(rt.id, allocRelationTypeId(rt.id));
+    }
+
+    const lensSlugToNewId = new Map<string, string>();
+    const lensOldIdToNewId = new Map<string, string>();
+    const normalizedLenses: Array<{ lens: OntologyLensConfig; slug: string; newId: string }> = [];
+    const seenLensSlugs = new Set<string>();
+    for (const lens of bundle.ontologyPool.lenses) {
+      const slug = (lens.slug || lens.id || '').trim();
+      if (!slug || seenLensSlugs.has(slug)) continue;
+      seenLensSlugs.add(slug);
+      const newLensId = allocLensId(lens.id);
+      lensSlugToNewId.set(slug, newLensId);
+      if (lens.id) lensOldIdToNewId.set(lens.id, newLensId);
+      normalizedLenses.push({ lens, slug, newId: newLensId });
+    }
+
+    const nodeIdMap = new Map<string, string>();
+    for (const node of bundle.knowledgeGraph.canonicalNodes) {
+      nodeIdMap.set(node.id, allocNodeId(node.id));
+    }
+
+    const mentionIdMap = new Map<string, string>();
+    for (const m of bundle.knowledgeGraph.mentions) {
+      mentionIdMap.set(m.id, allocMentionId(m.id));
+    }
+
+    // Map overrides first so synthetic REL-OV-* IDs are known before mapping relations
+    const overrideIdMap = new Map<string, string>();
+    const syntheticEdgeIdMap = new Map<string, string>();
+    const activeSyntheticAddEdgeOldIds = new Set<string>();
+    for (const ov of bundle.knowledgeGraph.overrides) {
+      const newOvId = allocOverrideId(ov.id);
+      overrideIdMap.set(ov.id, newOvId);
+      if (ov.overrideKind === 'add_edge') {
+        const oldSyntheticId = ov.targetEdgeId || `REL-OV-${ov.id}`;
+        const newSyntheticId =
+          ov.targetEdgeId && !ov.targetEdgeId.startsWith('REL-OV-')
+            ? allocTripleId(ov.targetEdgeId)
+            : `REL-OV-${newOvId}`;
+        syntheticEdgeIdMap.set(oldSyntheticId, newSyntheticId);
+        if (ov.active !== false) {
+          activeSyntheticAddEdgeOldIds.add(oldSyntheticId);
+        }
+      }
+    }
+
+    const tripleSliceTripleIdSet = new Set(
+      bundle.knowledgeGraph.tripleSlices.map((ts) => ts.tripleId),
+    );
+    const relationIdMap = new Map<string, string>();
+    const relationsToInsert: RelationTriple[] = [];
+    for (const rel of bundle.knowledgeGraph.relations) {
+      const isPureSyntheticAddEdge =
+        activeSyntheticAddEdgeOldIds.has(rel.id) && !tripleSliceTripleIdSet.has(rel.id);
+      if (isPureSyntheticAddEdge) {
+        continue;
+      }
+      relationIdMap.set(rel.id, allocTripleId(rel.id));
+      relationsToInsert.push(rel);
+    }
+
+    const remapEdgeId = (rawEdgeId: string | null | undefined): string | null => {
+      if (typeof rawEdgeId !== 'string' || !rawEdgeId.trim()) return null;
+      const trimmed = rawEdgeId.trim();
+      const mappedDirect = relationIdMap.get(trimmed) ?? syntheticEdgeIdMap.get(trimmed);
+      if (mappedDirect) return mappedDirect;
+      if (trimmed.startsWith('REL-OV-')) {
+        const oldOvId = trimmed.slice('REL-OV-'.length);
+        const mappedOvId = overrideIdMap.get(oldOvId);
+        if (mappedOvId) return `REL-OV-${mappedOvId}`;
+      }
+      return trimmed;
+    };
+
+    const artifactIdMap = new Map<string, string>();
+    for (const art of bundle.artifacts) {
+      const oldArtId = typeof art.id === 'string' && art.id.trim() ? art.id.trim() : '';
+      const newArtId = allocArtifactId(oldArtId);
+      if (oldArtId) {
+        artifactIdMap.set(oldArtId, newArtId);
+      }
+    }
+
+    const messageIdMap = new Map<string, string>();
+    for (const msg of bundle.agentMessages) {
+      messageIdMap.set(msg.id, allocMessageId(msg.id));
+    }
+
+    // Resolve activeLensId (slug preferred, matching fn_switch_project_lens & hydrateWorkspaceState)
+    let resolvedActiveLensId: string | null = bundle.project.activeLensId ?? null;
+    if (resolvedActiveLensId) {
+      const matched = normalizedLenses.find(
+        (entry) => entry.slug === resolvedActiveLensId || entry.lens.id === resolvedActiveLensId,
+      );
+      if (matched) {
+        resolvedActiveLensId = matched.slug;
+      }
+    }
+
+    // Rewrite IDs inside uiStateJson
+    const rawUi = isPlainRecord(bundle.project.uiState) ? bundle.project.uiState : {};
+    const rawCanvasFilter = rawUi.graphCanvasFilter;
+    let remappedCanvasFilter: schema.ProjectUiStateJson['graphCanvasFilter'] = null;
+    if (isPlainRecord(rawCanvasFilter)) {
+      if (rawCanvasFilter.kind === 'entityType' && typeof rawCanvasFilter.entityTypeId === 'string') {
+        const mappedTypeId = entityTypeIdMap.get(rawCanvasFilter.entityTypeId);
+        if (mappedTypeId) {
+          remappedCanvasFilter = { kind: 'entityType', entityTypeId: mappedTypeId };
+        }
+      } else if (
+        rawCanvasFilter.kind === 'edgeNature' &&
+        (rawCanvasFilter.nature === 'observed' || rawCanvasFilter.nature === 'hypothesis')
+      ) {
+        remappedCanvasFilter = { kind: 'edgeNature', nature: rawCanvasFilter.nature };
+      } else if (
+        rawCanvasFilter.kind === 'modality' &&
+        typeof rawCanvasFilter.modality === 'string' &&
+        VALID_BUNDLE_MODALITIES.has(rawCanvasFilter.modality)
+      ) {
+        remappedCanvasFilter = {
+          kind: 'modality',
+          modality: rawCanvasFilter.modality as SourceModality,
+        };
+      }
+    }
+
+    const rawSelectedGraphItemId =
+      typeof rawUi.selectedGraphItemId === 'string' ? rawUi.selectedGraphItemId.trim() : '';
+    let remappedSelectedGraphItemId: string | null = null;
+    if (rawSelectedGraphItemId) {
+      if (relationIdMap.has(rawSelectedGraphItemId)) {
+        remappedSelectedGraphItemId = relationIdMap.get(rawSelectedGraphItemId)!;
+      } else if (syntheticEdgeIdMap.has(rawSelectedGraphItemId)) {
+        remappedSelectedGraphItemId = syntheticEdgeIdMap.get(rawSelectedGraphItemId)!;
+      } else if (rawSelectedGraphItemId.startsWith('REL-OV-')) {
+        const mapped = remapEdgeId(rawSelectedGraphItemId);
+        remappedSelectedGraphItemId = mapped;
+      } else if (nodeIdMap.has(rawSelectedGraphItemId)) {
+        remappedSelectedGraphItemId = nodeIdMap.get(rawSelectedGraphItemId)!;
+      }
+    }
+
+    const nextUiState: schema.ProjectUiStateJson = {
+      sourcesSubPage:
+        rawUi.sourcesSubPage === 'curation' ||
+        rawUi.sourcesSubPage === 'document' ||
+        rawUi.sourcesSubPage === 'audio' ||
+        rawUi.sourcesSubPage === 'image' ||
+        rawUi.sourcesSubPage === 'video'
+          ? rawUi.sourcesSubPage
+          : 'curation',
+      highlightedSliceId:
+        typeof rawUi.highlightedSliceId === 'string'
+          ? (sliceIdMap.get(rawUi.highlightedSliceId) ?? null)
+          : null,
+      sourceFilterId:
+        typeof rawUi.sourceFilterId === 'string'
+          ? (sourceIdMap.get(rawUi.sourceFilterId) ?? null)
+          : null,
+      curateModalityFilter:
+        typeof rawUi.curateModalityFilter === 'string' &&
+        VALID_BUNDLE_MODALITIES.has(rawUi.curateModalityFilter)
+          ? (rawUi.curateModalityFilter as SourceModality)
+          : null,
+      curateContentCategoryFilter:
+        typeof rawUi.curateContentCategoryFilter === 'string'
+          ? (rawUi.curateContentCategoryFilter as schema.ProjectUiStateJson['curateContentCategoryFilter'])
+          : null,
+      curateSignalFilterId:
+        typeof rawUi.curateSignalFilterId === 'string' ? rawUi.curateSignalFilterId : null,
+      activeSliceTheme: isPresetSliceFocusThemeId(rawUi.activeSliceTheme as string)
+        ? (rawUi.activeSliceTheme as SliceFocusThemeId)
+        : 'all',
+      activeThemeSlug:
+        typeof rawUi.activeThemeSlug === 'string' && rawUi.activeThemeSlug.trim()
+          ? rawUi.activeThemeSlug
+          : 'all',
+      sourcesSidebarCollapsed: Boolean(rawUi.sourcesSidebarCollapsed),
+      selectedGraphItemId: remappedSelectedGraphItemId,
+      graphCanvasFilter: remappedCanvasFilter,
+      includeSuggestedInGraph:
+        typeof rawUi.includeSuggestedInGraph === 'boolean'
+          ? rawUi.includeSuggestedInGraph
+          : true,
+      activeArtifactKind:
+        typeof rawUi.activeArtifactKind === 'string' &&
+        VALID_ARTIFACT_KINDS.has(rawUi.activeArtifactKind)
+          ? (rawUi.activeArtifactKind as ArtifactKind)
+          : 'framework',
+      customSynthesisPrompt:
+        typeof rawUi.customSynthesisPrompt === 'string' ? rawUi.customSynthesisPrompt : '',
+      dismissedNudgeIds: Array.isArray(rawUi.dismissedNudgeIds)
+        ? rawUi.dismissedNudgeIds.filter((id): id is string => typeof id === 'string')
+        : [],
+      agentDrawerOpen: Boolean(rawUi.agentDrawerOpen),
+      addSourceModalOpen: false,
+      notice: typeof rawUi.notice === 'string' ? rawUi.notice : '',
+      seq:
+        typeof rawUi.seq === 'number' && Number.isFinite(rawUi.seq) && rawUi.seq >= 1
+          ? Math.floor(rawUi.seq)
+          : 1,
+    };
+
+    if (shouldActivate) {
+      await tx.update(schema.projects).set({ isActive: false });
+    }
+
+    const nextIsCase04Seed =
+      targetProjectId === CASE_04_PROJECT_ID ? Boolean(bundle.project.isCase04Seed) : false;
+    const nextCaseDossierTitle = opts.title?.trim()
+      ? opts.title.trim()
+      : (bundle.project.caseDossierTitle?.trim() || finalTitle);
+    const nextActiveStage = normalizeWorkspaceStage(bundle.project.activeStage, nextUiState);
+    const nextSchemaVersion =
+      typeof bundle.project.schemaVersion === 'number' &&
+      Number.isFinite(bundle.project.schemaVersion) &&
+      bundle.project.schemaVersion >= 0
+        ? Math.floor(bundle.project.schemaVersion)
+        : 1;
+
+    let projectRow!: typeof schema.projects.$inferSelect;
+    if (mode === 'overwrite_existing') {
+      const [updated] = await tx
+        .update(schema.projects)
+        .set({
+          title: finalTitle,
+          description: typeof bundle.project.description === 'string' ? bundle.project.description : '',
+          caseDossierTitle: nextCaseDossierTitle,
+          isCase04Seed: nextIsCase04Seed,
+          isActive: shouldActivate ? true : existingProjectRow!.isActive,
+          activeStage: nextActiveStage,
+          activeLensId: resolvedActiveLensId,
+          ontologyColdStart: Boolean(bundle.project.ontologyColdStart),
+          schemaVersion: nextSchemaVersion,
+          embeddingModelId:
+            typeof bundle.project.embeddingModelId === 'string'
+              ? bundle.project.embeddingModelId
+              : null,
+          uiStateJson: nextUiState,
+          updatedAt: now,
+        })
+        .where(eq(schema.projects.id, targetProjectId))
+        .returning();
+      projectRow = updated!;
+    } else {
+      const [inserted] = await tx
+        .insert(schema.projects)
+        .values({
+          id: targetProjectId,
+          title: finalTitle,
+          description: typeof bundle.project.description === 'string' ? bundle.project.description : '',
+          caseDossierTitle: nextCaseDossierTitle,
+          isCase04Seed: nextIsCase04Seed,
+          isActive: shouldActivate,
+          activeStage: nextActiveStage,
+          activeLensId: resolvedActiveLensId,
+          ontologyColdStart: Boolean(bundle.project.ontologyColdStart),
+          schemaVersion: nextSchemaVersion,
+          embeddingModelId:
+            typeof bundle.project.embeddingModelId === 'string'
+              ? bundle.project.embeddingModelId
+              : null,
+          uiStateJson: nextUiState,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+      projectRow = inserted!;
+    }
+
+    // 2. Insert sources (scrubbing stale project blob/media URLs and resetting hasBlob/blobKey)
+    let missingBlobSourceCount = 0;
+    const sourceRowsToInsert: Array<typeof schema.sources.$inferInsert> = bundle.sources.map(
+      (src, idx) => {
+        const hadBlob = Boolean(
+          src.hasBlob ||
+            (typeof src.blobKey === 'string' && src.blobKey.trim().length > 0) ||
+            isStaleProjectMediaUrl(src.mediaUrl),
+        );
+        if (hadBlob) {
+          missingBlobSourceCount += 1;
+        }
+        const safeMediaUrl =
+          hadBlob || isStaleProjectMediaUrl(src.mediaUrl)
+            ? null
+            : typeof src.mediaUrl === 'string' && src.mediaUrl.trim()
+              ? src.mediaUrl.trim()
+              : null;
+        const safeImageUrl = isStaleProjectMediaUrl(src.imageUrl)
+          ? null
+          : typeof src.imageUrl === 'string' && src.imageUrl.trim()
+            ? src.imageUrl.trim()
+            : null;
+        const ts = new Date(baseEpoch + idx);
+        return {
+          id: sourceIdMap.get(src.id)!,
+          projectId: targetProjectId,
+          title: src.title,
+          filename: typeof src.filename === 'string' && src.filename ? src.filename : src.title,
+          modality: src.modality,
+          mimeType: typeof src.mimeType === 'string' ? src.mimeType : null,
+          blobKey: null,
+          hasBlob: false,
+          sizeBytes: null,
+          mediaUrl: safeMediaUrl,
+          imageUrl: safeImageUrl,
+          included: typeof src.included === 'boolean' ? src.included : true,
+          isStagedPreset: false,
+          presetId: null,
+          meta: typeof src.meta === 'string' ? src.meta : '',
+          summary: typeof src.summary === 'string' ? src.summary : '',
+          dateRecorded: typeof src.dateRecorded === 'string' ? src.dateRecorded : '',
+          durationSec:
+            typeof src.durationSec === 'number' && Number.isFinite(src.durationSec)
+              ? src.durationSec
+              : null,
+          waveformJson: Array.isArray(src.waveform)
+            ? src.waveform.filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
+            : null,
+          ingestStatus:
+            src.ingestStatus === 'processing' || src.ingestStatus === 'failed'
+              ? src.ingestStatus
+              : 'ready',
+          ingestError: typeof src.ingestError === 'string' ? src.ingestError : null,
+          sortOrder: idx,
+          createdAt: ts,
+          updatedAt: ts,
+        };
+      },
+    );
+    await insertInChunks(tx, schema.sources, sourceRowsToInsert);
+
+    // 3. Insert source_anchors & synthesize fallback anchors for any slice with missing anchorId
+    const anchorRowsToInsert: Array<typeof schema.sourceAnchors.$inferInsert> = [];
+    for (let idx = 0; idx < bundle.sourceAnchors.length; idx++) {
+      const anc = bundle.sourceAnchors[idx]!;
+      const newSrcId = sourceIdMap.get(anc.sourceId);
+      const newAncId = anchorIdMap.get(anc.id);
+      if (!newSrcId || !newAncId) continue;
+      const anchorKind: SourceAnchorKind =
+        typeof anc.anchorKind === 'string' && VALID_ANCHOR_KINDS.has(anc.anchorKind)
+          ? anc.anchorKind
+          : 'paragraph';
+      anchorRowsToInsert.push({
+        id: newAncId,
+        projectId: targetProjectId,
+        sourceId: newSrcId,
+        anchorKind,
+        pageNo:
+          typeof anc.pageNo === 'number' && Number.isFinite(anc.pageNo) ? anc.pageNo : null,
+        locator: typeof anc.locator === 'string' && anc.locator ? anc.locator : 'Anchor',
+        startSec:
+          typeof anc.startSec === 'number' && Number.isFinite(anc.startSec)
+            ? anc.startSec
+            : null,
+        endSec:
+          typeof anc.endSec === 'number' && Number.isFinite(anc.endSec) ? anc.endSec : null,
+        bboxJson: isPlainRecord(anc.bbox) ? (anc.bbox as typeof schema.sourceAnchors.$inferInsert['bboxJson']) : null,
+        speaker: typeof anc.speaker === 'string' ? anc.speaker : null,
+        rawText: typeof anc.rawText === 'string' ? anc.rawText : '',
+        structuredPayloadJson: isPlainRecord(anc.structuredPayload)
+          ? (anc.structuredPayload as typeof schema.sourceAnchors.$inferInsert['structuredPayloadJson'])
+          : null,
+        sortOrder:
+          typeof anc.sortOrder === 'number' && Number.isFinite(anc.sortOrder)
+            ? anc.sortOrder
+            : idx,
+        createdAt: new Date(baseEpoch + idx),
+      });
+    }
+
+    let synthAnchorOrder = anchorRowsToInsert.length;
+    const sliceAnchorIdByOldSliceId = new Map<string, string>();
+    for (const sl of bundle.slices) {
+      const newSrcId = sourceIdMap.get(sl.sourceId)!;
+      const rawAnchorId = typeof sl.anchorId === 'string' ? sl.anchorId.trim() : '';
+      let mappedAnchorId = rawAnchorId ? anchorIdMap.get(rawAnchorId) : undefined;
+      if (!mappedAnchorId) {
+        mappedAnchorId = allocAnchorId(rawAnchorId || undefined);
+        if (rawAnchorId) {
+          anchorIdMap.set(rawAnchorId, mappedAnchorId);
+        }
+        const embedded = rawAnchorId
+          ? embeddedAnchorBySourceAndId.get(`${sl.sourceId}|${rawAnchorId}`)
+          : undefined;
+        const fallbackAnchorKind: SourceAnchorKind =
+          typeof sl.anchorKind === 'string' && VALID_ANCHOR_KINDS.has(sl.anchorKind)
+            ? sl.anchorKind
+            : embedded?.anchorKind ??
+              (sl.method === 'image_region'
+                ? 'image_region'
+                : sl.method === 'video_clip'
+                  ? 'video_keyframe'
+                  : sl.method === 'audio_window'
+                    ? 'audio_segment'
+                    : 'paragraph');
+        anchorRowsToInsert.push({
+          id: mappedAnchorId,
+          projectId: targetProjectId,
+          sourceId: newSrcId,
+          anchorKind: fallbackAnchorKind,
+          pageNo:
+            typeof sl.pageNo === 'number' && Number.isFinite(sl.pageNo) ? sl.pageNo : null,
+          locator:
+            embedded?.locator ||
+            (typeof sl.locator === 'string' && sl.locator ? sl.locator : 'Restored Anchor'),
+          startSec:
+            embedded?.startSec ??
+            (Array.isArray(sl.audioRangeSec) ? sl.audioRangeSec[0] : sl.videoRangeSec?.[0]) ??
+            null,
+          endSec:
+            embedded?.endSec ??
+            (Array.isArray(sl.audioRangeSec) ? sl.audioRangeSec[1] : sl.videoRangeSec?.[1]) ??
+            null,
+          bboxJson: embedded?.bboxJson ?? (isPlainRecord(sl.bbox) ? (sl.bbox as any) : null),
+          speaker: embedded?.speaker ?? null,
+          rawText:
+            embedded?.rawText ||
+            (typeof sl.rawQuote === 'string' && sl.rawQuote
+              ? sl.rawQuote
+              : typeof sl.summary === 'string' && sl.summary
+                ? sl.summary
+                : typeof sl.headline === 'string'
+                  ? sl.headline
+                  : ''),
+          structuredPayloadJson: isPlainRecord(sl.structuredPayload)
+            ? (sl.structuredPayload as any)
+            : null,
+          sortOrder: synthAnchorOrder++,
+          createdAt: new Date(baseEpoch + synthAnchorOrder),
+        });
+      }
+      sliceAnchorIdByOldSliceId.set(sl.id, mappedAnchorId);
+    }
+    await insertInChunks(tx, schema.sourceAnchors, anchorRowsToInsert);
+
+    // 4. Insert project_themes
+    const themeRowsToInsert: Array<typeof schema.projectThemes.$inferInsert> = normalizedThemes.map(
+      (theme, idx) => ({
+        id: themeIdMap.get(theme.id)!,
+        projectId: targetProjectId,
+        slug: (theme.slug || theme.id).trim(),
+        label: typeof theme.label === 'string' ? theme.label : theme.slug,
+        takeaway: typeof theme.takeaway === 'string' ? theme.takeaway : '',
+        description: typeof theme.description === 'string' ? theme.description : '',
+        origin:
+          theme.origin === 'seed' || theme.origin === 'user' ? theme.origin : 'agent',
+        sortOrder: idx,
+        createdAt: new Date(baseEpoch + idx),
+        updatedAt: new Date(baseEpoch + idx),
+      }),
+    );
+    await insertInChunks(tx, schema.projectThemes, themeRowsToInsert);
+
+    // 5. Insert data_slices
+    const sliceRowsToInsert: Array<typeof schema.dataSlices.$inferInsert> = bundle.slices.map(
+      (sl, idx) => {
+        const ts = new Date(baseEpoch + 1000 + idx);
+        const mappedRegionId =
+          typeof sl.regionId === 'string' && sl.regionId
+            ? (anchorIdMap.get(sl.regionId) ?? sl.regionId)
+            : null;
+        const mappedKeyframeId =
+          typeof sl.keyframeId === 'string' && sl.keyframeId
+            ? (anchorIdMap.get(sl.keyframeId) ?? sl.keyframeId)
+            : null;
+        return {
+          id: sliceIdMap.get(sl.id)!,
+          projectId: targetProjectId,
+          sourceId: sourceIdMap.get(sl.sourceId)!,
+          anchorId: sliceAnchorIdByOldSliceId.get(sl.id)!,
+          method: typeof sl.method === 'string' && sl.method ? sl.method : 'text_span',
+          locator: typeof sl.locator === 'string' ? sl.locator : '',
+          headline: typeof sl.headline === 'string' ? sl.headline : '',
+          summary: typeof sl.summary === 'string' ? sl.summary : '',
+          fieldsJson: Array.isArray(sl.fields)
+            ? sl.fields
+                .filter((f): f is { label: string; value: string } => isPlainRecord(f))
+                .map((f) => ({
+                  label: typeof f.label === 'string' ? f.label : '',
+                  value: typeof f.value === 'string' ? f.value : '',
+                }))
+            : [],
+          signals: Array.isArray(sl.signals)
+            ? sl.signals.filter((s): s is string => typeof s === 'string')
+            : [],
+          themeIds: Array.isArray(sl.themes)
+            ? sl.themes.filter((t): t is string => typeof t === 'string')
+            : [],
+          epistemicBoundary: typeof sl.boundary === 'string' ? sl.boundary : '',
+          rawQuote: typeof sl.rawQuote === 'string' ? sl.rawQuote : null,
+          highlightSpan: typeof sl.highlightSpan === 'string' ? sl.highlightSpan : null,
+          audioRangeJson:
+            Array.isArray(sl.audioRangeSec) && sl.audioRangeSec.length === 2
+              ? ([Number(sl.audioRangeSec[0]), Number(sl.audioRangeSec[1])] as [number, number])
+              : null,
+          videoRangeJson:
+            Array.isArray(sl.videoRangeSec) && sl.videoRangeSec.length === 2
+              ? ([Number(sl.videoRangeSec[0]), Number(sl.videoRangeSec[1])] as [number, number])
+              : null,
+          regionId: mappedRegionId,
+          keyframeId: mappedKeyframeId,
+          focused: typeof sl.focused === 'boolean' ? sl.focused : true,
+          isStagedPreset: false,
+          presetId: null,
+          embedding: null,
+          embeddingSpaceId: null,
+          sortOrder: idx,
+          createdAt: ts,
+          updatedAt: ts,
+        };
+      },
+    );
+    await insertInChunks(tx, schema.dataSlices, sliceRowsToInsert);
+
+    // 6. Insert ontology_entity_types & ontology_relation_types
+    const entityTypeRowsToInsert: Array<typeof schema.ontologyEntityTypes.$inferInsert> =
+      bundle.ontologyPool.entityTypes.map((et, idx) => ({
+        id: entityTypeIdMap.get(et.id)!,
+        projectId: targetProjectId,
+        name: et.name,
+        color: (typeof et.color === 'string' && VALID_ENTITY_COLOR_KEYS.has(et.color)
+          ? et.color
+          : 'teal') as EntityColorKey,
+        description: typeof et.description === 'string' ? et.description : '',
+        examples: typeof et.examples === 'string' ? et.examples : '',
+        origin: et.origin === 'user' ? 'user' : 'agent',
+        sortOrder: idx,
+        createdAt: new Date(baseEpoch + idx),
+        updatedAt: new Date(baseEpoch + idx),
+      }));
+    await insertInChunks(tx, schema.ontologyEntityTypes, entityTypeRowsToInsert);
+
+    const relationTypeRowsToInsert: Array<typeof schema.ontologyRelationTypes.$inferInsert> =
+      bundle.ontologyPool.relationTypes.map((rt, idx) => ({
+        id: relationTypeIdMap.get(rt.id)!,
+        projectId: targetProjectId,
+        name: rt.name,
+        label: typeof rt.label === 'string' ? rt.label : rt.name,
+        fromTypeId: entityTypeIdMap.get(rt.fromTypeId)!,
+        toTypeId: entityTypeIdMap.get(rt.toTypeId)!,
+        description: typeof rt.description === 'string' ? rt.description : '',
+        isSymmetric: Boolean(rt.isSymmetric),
+        origin: rt.origin === 'user' ? 'user' : 'agent',
+        sortOrder: idx,
+        createdAt: new Date(baseEpoch + idx),
+        updatedAt: new Date(baseEpoch + idx),
+      }));
+    await insertInChunks(tx, schema.ontologyRelationTypes, relationTypeRowsToInsert);
+
+    // 7. Insert ontology_lenses & lens_type_memberships
+    const lensRowsToInsert: Array<typeof schema.ontologyLenses.$inferInsert> =
+      normalizedLenses.map(({ lens, slug, newId }, idx) => ({
+        id: newId,
+        projectId: targetProjectId,
+        slug,
+        name: typeof lens.name === 'string' ? lens.name : slug,
+        shortLabel: typeof lens.shortLabel === 'string' ? lens.shortLabel : slug,
+        tagline: typeof lens.tagline === 'string' ? lens.tagline : '',
+        description: typeof lens.description === 'string' ? lens.description : '',
+        origin:
+          lens.origin === 'seed' || lens.origin === 'user' ? lens.origin : 'agent',
+        sortOrder: idx,
+        createdAt: new Date(baseEpoch + idx),
+        updatedAt: new Date(baseEpoch + idx),
+      }));
+    await insertInChunks(tx, schema.ontologyLenses, lensRowsToInsert);
+
+    // Match raw membership.lensId (which may be a DB lens PK like 'case04-lens-balanced' or 'LENS-...')
+    // against normalizedLenses (whose exported `id` was projected to `slug`).
+    const sortedSlugsDesc = [...normalizedLenses].sort(
+      (a, b) => b.slug.length - a.slug.length,
+    );
+    const resolvedMembershipLensId = new Map<string, string>();
+    const membershipsByRawLensId = new Map<
+      string,
+      ProjectExportBundle['ontologyPool']['memberships']
+    >();
+    for (const m of bundle.ontologyPool.memberships) {
+      const list = membershipsByRawLensId.get(m.lensId);
+      if (list) {
+        list.push(m);
+      } else {
+        membershipsByRawLensId.set(m.lensId, [m]);
+      }
+    }
+
+    const claimedNewLensIds = new Set<string>();
+    // Pass A: exact ID, exact slug, or longest `-${slug}` suffix match
+    for (const rawLensId of membershipsByRawLensId.keys()) {
+      const direct = lensOldIdToNewId.get(rawLensId) ?? lensSlugToNewId.get(rawLensId);
+      if (direct) {
+        resolvedMembershipLensId.set(rawLensId, direct);
+        claimedNewLensIds.add(direct);
+        continue;
+      }
+      const suffixMatch = sortedSlugsDesc.find((entry) =>
+        rawLensId.endsWith(`-${entry.slug}`),
+      );
+      if (suffixMatch) {
+        resolvedMembershipLensId.set(rawLensId, suffixMatch.newId);
+        claimedNewLensIds.add(suffixMatch.newId);
+      }
+    }
+    // Pass B: fallback structural signature matching for arbitrary opaque lens PKs (e.g. LENS-xyz)
+    for (const [rawLensId, group] of membershipsByRawLensId.entries()) {
+      if (resolvedMembershipLensId.has(rawLensId)) continue;
+      const entIds = new Set(
+        group
+          .filter((m) => m.memberKind === 'entity' && m.entityTypeId)
+          .map((m) => m.entityTypeId!),
+      );
+      const relIds = new Set(
+        group
+          .filter((m) => m.memberKind === 'relation' && m.relationTypeId)
+          .map((m) => m.relationTypeId!),
+      );
+      let bestCandidate: { newId: string; score: number } | null = null;
+      for (const entry of normalizedLenses) {
+        if (claimedNewLensIds.has(entry.newId)) continue;
+        const lensEntIds = new Set((entry.lens.entityTypes ?? []).map((e) => e.id));
+        const lensRelIds = new Set((entry.lens.relationTypes ?? []).map((r) => r.id));
+        let score = 0;
+        for (const eid of entIds) {
+          score += lensEntIds.has(eid) ? 2 : -1;
+        }
+        for (const rid of relIds) {
+          score += lensRelIds.has(rid) ? 2 : -1;
+        }
+        if (entIds.size === lensEntIds.size && relIds.size === lensRelIds.size) {
+          score += 5;
+        }
+        if (!bestCandidate || score > bestCandidate.score) {
+          bestCandidate = { newId: entry.newId, score };
+        }
+      }
+      if (bestCandidate) {
+        resolvedMembershipLensId.set(rawLensId, bestCandidate.newId);
+        claimedNewLensIds.add(bestCandidate.newId);
+      }
+    }
+
+    const membershipRowsToInsert: Array<typeof schema.lensTypeMemberships.$inferInsert> = [];
+    for (let idx = 0; idx < bundle.ontologyPool.memberships.length; idx++) {
+      const m = bundle.ontologyPool.memberships[idx]!;
+      const mappedLensId = resolvedMembershipLensId.get(m.lensId);
+      if (!mappedLensId) continue;
+      if (m.memberKind === 'entity') {
+        const mappedEntityId = m.entityTypeId ? entityTypeIdMap.get(m.entityTypeId) : undefined;
+        if (!mappedEntityId) continue;
+        membershipRowsToInsert.push({
+          id: allocMembershipId(m.id),
+          projectId: targetProjectId,
+          lensId: mappedLensId,
+          memberKind: 'entity',
+          entityTypeId: mappedEntityId,
+          relationTypeId: null,
+          overrideName: m.overrideName ?? null,
+          overrideLabel: null,
+          overrideDescription: m.overrideDescription ?? null,
+          overrideExamples: m.overrideExamples ?? null,
+          sortOrder:
+            typeof m.sortOrder === 'number' && Number.isFinite(m.sortOrder)
+              ? m.sortOrder
+              : idx,
+        });
+      } else if (m.memberKind === 'relation') {
+        const mappedRelId = m.relationTypeId ? relationTypeIdMap.get(m.relationTypeId) : undefined;
+        if (!mappedRelId) continue;
+        membershipRowsToInsert.push({
+          id: allocMembershipId(m.id),
+          projectId: targetProjectId,
+          lensId: mappedLensId,
+          memberKind: 'relation',
+          entityTypeId: null,
+          relationTypeId: mappedRelId,
+          overrideName: m.overrideName ?? null,
+          overrideLabel: m.overrideLabel ?? null,
+          overrideDescription: m.overrideDescription ?? null,
+          overrideExamples: null,
+          sortOrder:
+            typeof m.sortOrder === 'number' && Number.isFinite(m.sortOrder)
+              ? m.sortOrder
+              : idx,
+        });
+      }
+    }
+    if (membershipRowsToInsert.length === 0 && normalizedLenses.length > 0) {
+      for (const entry of normalizedLenses) {
+        (entry.lens.entityTypes ?? []).forEach((et, eIdx) => {
+          const mappedEtId = entityTypeIdMap.get(et.id);
+          if (!mappedEtId) return;
+          membershipRowsToInsert.push({
+            id: allocMembershipId(),
+            projectId: targetProjectId,
+            lensId: entry.newId,
+            memberKind: 'entity',
+            entityTypeId: mappedEtId,
+            relationTypeId: null,
+            overrideName: null,
+            overrideLabel: null,
+            overrideDescription: null,
+            overrideExamples: null,
+            sortOrder: eIdx,
+          });
+        });
+        (entry.lens.relationTypes ?? []).forEach((rt, rIdx) => {
+          const mappedRtId = relationTypeIdMap.get(rt.id);
+          if (!mappedRtId) return;
+          membershipRowsToInsert.push({
+            id: allocMembershipId(),
+            projectId: targetProjectId,
+            lensId: entry.newId,
+            memberKind: 'relation',
+            entityTypeId: null,
+            relationTypeId: mappedRtId,
+            overrideName: null,
+            overrideLabel: null,
+            overrideDescription: null,
+            overrideExamples: null,
+            sortOrder: rIdx,
+          });
+        });
+      }
+    }
+    await insertInChunks(tx, schema.lensTypeMemberships, membershipRowsToInsert);
+
+    // 8. Two-pass canonical_nodes insertion (mergedIntoId: null first, then update self-FK)
+    const nodeRowsToInsert: Array<typeof schema.canonicalNodes.$inferInsert> =
+      bundle.knowledgeGraph.canonicalNodes.map((node, idx) => ({
+        id: nodeIdMap.get(node.id)!,
+        projectId: targetProjectId,
+        canonicalName: typeof node.canonicalName === 'string' ? node.canonicalName : node.id,
+        aliases: Array.isArray(node.aliases)
+          ? node.aliases.filter((a): a is string => typeof a === 'string')
+          : [],
+        primaryTypeId: entityTypeIdMap.get(node.primaryTypeId)!,
+        description: typeof node.description === 'string' ? node.description : '',
+        layoutX:
+          typeof node.layoutX === 'number' && Number.isFinite(node.layoutX) ? node.layoutX : 0,
+        layoutY:
+          typeof node.layoutY === 'number' && Number.isFinite(node.layoutY) ? node.layoutY : 0,
+        mergedIntoId: null,
+        embedding: null,
+        embeddingSpaceId: null,
+        createdAt: new Date(baseEpoch + 2000 + idx),
+        updatedAt: new Date(baseEpoch + 2000 + idx),
+      }));
+    await insertInChunks(tx, schema.canonicalNodes, nodeRowsToInsert);
+
+    for (const node of bundle.knowledgeGraph.canonicalNodes) {
+      if (!node.mergedIntoId) continue;
+      const newId = nodeIdMap.get(node.id);
+      const targetMergedIntoId = nodeIdMap.get(node.mergedIntoId);
+      if (newId && targetMergedIntoId && newId !== targetMergedIntoId) {
+        await tx
+          .update(schema.canonicalNodes)
+          .set({ mergedIntoId: targetMergedIntoId })
+          .where(
+            and(
+              eq(schema.canonicalNodes.projectId, targetProjectId),
+              eq(schema.canonicalNodes.id, newId),
+            ),
+          );
+      }
+    }
+
+    // 9. Insert entity_mentions
+    const mentionRowsToInsert: Array<typeof schema.entityMentions.$inferInsert> =
+      bundle.knowledgeGraph.mentions.map((m, idx) => ({
+        id: mentionIdMap.get(m.id)!,
+        projectId: targetProjectId,
+        canonicalNodeId: nodeIdMap.get(m.canonicalNodeId)!,
+        canonicalName: typeof m.canonicalName === 'string' ? m.canonicalName : '',
+        entityTypeId: entityTypeIdMap.get(m.entityTypeId)!,
+        sourceId: sourceIdMap.get(m.sourceId)!,
+        sliceId: m.sliceId ? (sliceIdMap.get(m.sliceId) ?? null) : null,
+        anchorId: m.anchorId ? (anchorIdMap.get(m.anchorId) ?? null) : null,
+        segmentId: m.segmentId ? (anchorIdMap.get(m.segmentId) ?? m.segmentId) : null,
+        regionId: m.regionId ? (anchorIdMap.get(m.regionId) ?? m.regionId) : null,
+        locator: typeof m.locator === 'string' ? m.locator : '',
+        excerpt: typeof m.excerpt === 'string' ? m.excerpt : '',
+        confidence:
+          typeof m.confidence === 'number' && Number.isFinite(m.confidence) ? m.confidence : 0.9,
+        rationale: typeof m.rationale === 'string' ? m.rationale : '',
+        status: (typeof m.status === 'string' && VALID_VERIFICATION_STATUSES.has(m.status)
+          ? m.status
+          : 'verified') as VerificationStatus,
+        isStagedPreset: false,
+        presetId: null,
+        createdAt: new Date(baseEpoch + 3000 + idx),
+        updatedAt: new Date(baseEpoch + 3000 + idx),
+      }));
+    await insertInChunks(tx, schema.entityMentions, mentionRowsToInsert);
+
+    // 10. Insert relation_triples & triple_slices
+    const tripleRowsToInsert: Array<typeof schema.relationTriples.$inferInsert> =
+      relationsToInsert.map((rel, idx) => ({
+        id: relationIdMap.get(rel.id)!,
+        projectId: targetProjectId,
+        relationTypeId: relationTypeIdMap.get(rel.relationTypeId)!,
+        fromNodeId: nodeIdMap.get(rel.fromNodeId)!,
+        toNodeId: nodeIdMap.get(rel.toNodeId)!,
+        edgeNature: (typeof rel.edgeNature === 'string' &&
+        VALID_EDGE_NATURES.has(rel.edgeNature)
+          ? rel.edgeNature
+          : rel.status === 'suggested' || rel.trustTier === 'high_stakes'
+            ? 'hypothesis'
+            : 'observed') as EdgeNature,
+        status: (typeof rel.status === 'string' && VALID_VERIFICATION_STATUSES.has(rel.status)
+          ? rel.status
+          : 'verified') as VerificationStatus,
+        trustTier: (typeof rel.trustTier === 'string' && VALID_TRUST_TIERS.has(rel.trustTier)
+          ? rel.trustTier
+          : 'routine') as TrustTier,
+        evidenceNote: typeof rel.evidenceNote === 'string' ? rel.evidenceNote : '',
+        judgmentReason: typeof rel.judgmentReason === 'string' ? rel.judgmentReason : null,
+        confidence:
+          typeof rel.confidence === 'number' && Number.isFinite(rel.confidence)
+            ? rel.confidence
+            : 0.9,
+        sourceIds: Array.isArray(rel.sourceIds)
+          ? rel.sourceIds
+              .map((sid) => sourceIdMap.get(sid))
+              .filter((sid): sid is string => Boolean(sid))
+          : [],
+        active: true,
+        origin: 'agent',
+        isStagedPreset: false,
+        presetId: null,
+        createdAt: new Date(baseEpoch + 4000 + idx),
+        updatedAt: new Date(baseEpoch + 4000 + idx),
+      }));
+    await insertInChunks(tx, schema.relationTriples, tripleRowsToInsert);
+
+    const insertedTripleSlicePairs = new Set<string>();
+    const tripleSliceRowsToInsert: Array<typeof schema.tripleSlices.$inferInsert> = [];
+    for (let idx = 0; idx < bundle.knowledgeGraph.tripleSlices.length; idx++) {
+      const ts = bundle.knowledgeGraph.tripleSlices[idx]!;
+      const newTripleId = relationIdMap.get(ts.tripleId);
+      const newSliceId = sliceIdMap.get(ts.sliceId);
+      const newSourceId =
+        sourceIdMap.get(ts.sourceId) ??
+        (newSliceId ? sliceNewSourceMap.get(newSliceId) : undefined);
+      if (!newTripleId || !newSliceId || !newSourceId) continue;
+      const pairKey = `${newTripleId}|${newSliceId}`;
+      if (insertedTripleSlicePairs.has(pairKey)) continue;
+      insertedTripleSlicePairs.add(pairKey);
+      tripleSliceRowsToInsert.push({
+        id: allocTripleSliceId(ts.id),
+        projectId: targetProjectId,
+        tripleId: newTripleId,
+        sliceId: newSliceId,
+        sourceId: newSourceId,
+        sortOrder:
+          typeof ts.sortOrder === 'number' && Number.isFinite(ts.sortOrder)
+            ? ts.sortOrder
+            : idx,
+      });
+    }
+    for (const rel of relationsToInsert) {
+      const newTripleId = relationIdMap.get(rel.id)!;
+      const relSliceIds = Array.isArray(rel.sliceIds) ? rel.sliceIds : [];
+      for (let sIdx = 0; sIdx < relSliceIds.length; sIdx++) {
+        const oldSliceId = relSliceIds[sIdx]!;
+        const newSliceId = sliceIdMap.get(oldSliceId);
+        const newSourceId = newSliceId ? sliceNewSourceMap.get(newSliceId) : undefined;
+        if (!newSliceId || !newSourceId) continue;
+        const pairKey = `${newTripleId}|${newSliceId}`;
+        if (insertedTripleSlicePairs.has(pairKey)) continue;
+        insertedTripleSlicePairs.add(pairKey);
+        tripleSliceRowsToInsert.push({
+          id: allocTripleSliceId(),
+          projectId: targetProjectId,
+          tripleId: newTripleId,
+          sliceId: newSliceId,
+          sourceId: newSourceId,
+          sortOrder: sIdx,
+        });
+      }
+    }
+    await insertInChunks(tx, schema.tripleSlices, tripleSliceRowsToInsert);
+
+    // 11. Insert user_graph_overrides (remapping target IDs, payload IDs, and preserving monotonic chronological order)
+    let prevOverrideMs = baseEpoch + 4500;
+    const overrideRowsToInsert: Array<typeof schema.userGraphOverrides.$inferInsert> = [];
+    for (const ov of bundle.knowledgeGraph.overrides) {
+      if (typeof ov.overrideKind !== 'string' || !VALID_OVERRIDE_KINDS.has(ov.overrideKind)) {
+        continue;
+      }
+      const parsedMs = ov.createdAt ? Date.parse(ov.createdAt) : Number.NaN;
+      const ovMs =
+        Number.isFinite(parsedMs) && parsedMs > prevOverrideMs ? parsedMs : prevOverrideMs + 1;
+      prevOverrideMs = ovMs;
+
+      const rawPayload = isPlainRecord(ov.payload) ? ov.payload : {};
+      const remappedPayload: UserGraphOverridePayloadJson = {
+        ...(typeof rawPayload.newName === 'string' ? { newName: rawPayload.newName } : {}),
+        ...(Array.isArray(rawPayload.aliases)
+          ? { aliases: rawPayload.aliases.filter((a): a is string => typeof a === 'string') }
+          : {}),
+        ...(typeof rawPayload.newEntityTypeId === 'string'
+          ? {
+              newEntityTypeId:
+                entityTypeIdMap.get(rawPayload.newEntityTypeId) ?? rawPayload.newEntityTypeId,
+            }
+          : {}),
+        ...(typeof rawPayload.edgeNature === 'string' &&
+        VALID_EDGE_NATURES.has(rawPayload.edgeNature)
+          ? { edgeNature: rawPayload.edgeNature as EdgeNature }
+          : {}),
+        ...(typeof rawPayload.status === 'string' &&
+        VALID_VERIFICATION_STATUSES.has(rawPayload.status)
+          ? { status: rawPayload.status as VerificationStatus }
+          : {}),
+        ...(typeof rawPayload.evidenceNote === 'string'
+          ? { evidenceNote: rawPayload.evidenceNote }
+          : {}),
+        ...(typeof rawPayload.judgmentReason === 'string'
+          ? { judgmentReason: rawPayload.judgmentReason }
+          : {}),
+        ...(Array.isArray(rawPayload.sliceIds)
+          ? {
+              sliceIds: rawPayload.sliceIds
+                .filter((id): id is string => typeof id === 'string')
+                .map((id) => sliceIdMap.get(id) ?? id),
+            }
+          : {}),
+        ...(Array.isArray(rawPayload.sourceIds)
+          ? {
+              sourceIds: rawPayload.sourceIds
+                .filter((id): id is string => typeof id === 'string')
+                .map((id) => sourceIdMap.get(id) ?? id),
+            }
+          : {}),
+        ...(typeof rawPayload.confidence === 'number' && Number.isFinite(rawPayload.confidence)
+          ? { confidence: rawPayload.confidence }
+          : {}),
+      };
+
+      overrideRowsToInsert.push({
+        id: overrideIdMap.get(ov.id)!,
+        projectId: targetProjectId,
+        overrideKind: ov.overrideKind,
+        targetNodeId: ov.targetNodeId ? (nodeIdMap.get(ov.targetNodeId) ?? ov.targetNodeId) : null,
+        mergedIntoNodeId: ov.mergedIntoNodeId
+          ? (nodeIdMap.get(ov.mergedIntoNodeId) ?? ov.mergedIntoNodeId)
+          : null,
+        targetEdgeId: remapEdgeId(ov.targetEdgeId),
+        fromNodeId: ov.fromNodeId ? (nodeIdMap.get(ov.fromNodeId) ?? ov.fromNodeId) : null,
+        relationTypeId: ov.relationTypeId
+          ? (relationTypeIdMap.get(ov.relationTypeId) ?? ov.relationTypeId)
+          : null,
+        toNodeId: ov.toNodeId ? (nodeIdMap.get(ov.toNodeId) ?? ov.toNodeId) : null,
+        payloadJson: remappedPayload,
+        reason: typeof ov.reason === 'string' ? ov.reason : '',
+        active: ov.active !== false,
+        createdAt: new Date(ovMs),
+      });
+    }
+    await insertInChunks(tx, schema.userGraphOverrides, overrideRowsToInsert);
+
+    // Helper for rewriting artifact citations & evidence gaps
+    const rewriteArtifactSections = (rawSections: unknown) => {
+      if (!Array.isArray(rawSections)) return [];
+      return rawSections
+        .filter((sec): sec is Record<string, unknown> => isPlainRecord(sec))
+        .map((sec) => ({
+          heading: typeof sec.heading === 'string' ? sec.heading : '',
+          takeaway: typeof sec.takeaway === 'string' ? sec.takeaway : '',
+          body: typeof sec.body === 'string' ? sec.body : '',
+          citedNodeIds: Array.isArray(sec.citedNodeIds)
+            ? sec.citedNodeIds
+                .filter((x): x is string => typeof x === 'string')
+                .map((id) => nodeIdMap.get(id) ?? id)
+            : [],
+          citedEdgeIds: Array.isArray(sec.citedEdgeIds)
+            ? sec.citedEdgeIds
+                .filter((x): x is string => typeof x === 'string')
+                .map((id) => remapEdgeId(id) ?? id)
+            : [],
+        }));
+    };
+
+    const rewriteEvidenceGaps = (rawGaps: unknown): EvidenceGapAction[] => {
+      if (!Array.isArray(rawGaps)) return [];
+      return rawGaps
+        .filter((g): g is Record<string, unknown> => isPlainRecord(g))
+        .map((g, gIdx) => {
+          const actionType: EvidenceGapAction['actionType'] =
+            g.actionType === 'ingest_preset' ||
+            g.actionType === 'review_lead' ||
+            g.actionType === 'open_add_source'
+              ? g.actionType
+              : 'open_add_source';
+          const rawPayload = typeof g.payload === 'string' ? g.payload : '';
+          const payload =
+            actionType === 'review_lead' && rawPayload
+              ? (remapEdgeId(rawPayload) ?? rawPayload)
+              : rawPayload;
+          return {
+            id: typeof g.id === 'string' && g.id.trim() ? g.id : `gap-${gIdx + 1}`,
+            label: typeof g.label === 'string' ? g.label : '',
+            detail: typeof g.detail === 'string' ? g.detail : '',
+            actionType,
+            payload,
+          };
+        });
+    };
+
+    // 12. Two-pass artifacts insertion (parentArtifactId: null first, then update self-FK)
+    const maxVersionByKind = new Map<DeliverableKind, number>();
+    const usedVersionByKind = new Map<DeliverableKind, Set<number>>();
+    const artifactRowsToInsert: Array<typeof schema.artifacts.$inferInsert> = [];
+    const artifactParentUpdates: Array<{ newId: string; parentNewId: string }> = [];
+
+    for (let idx = 0; idx < bundle.artifacts.length; idx++) {
+      const art = bundle.artifacts[idx]!;
+      const oldId = typeof art.id === 'string' && art.id.trim() ? art.id.trim() : '';
+      const newId = oldId ? artifactIdMap.get(oldId)! : allocArtifactId();
+      const kind: DeliverableKind =
+        typeof art.kind === 'string' && VALID_ARTIFACT_KINDS.has(art.kind)
+          ? (art.kind as DeliverableKind)
+          : 'custom';
+      const usedVers = usedVersionByKind.get(kind) ?? new Set<number>();
+      let ver =
+        typeof art.versionNo === 'number' && Number.isFinite(art.versionNo) && art.versionNo >= 1
+          ? Math.floor(art.versionNo)
+          : (maxVersionByKind.get(kind) ?? 0) + 1;
+      while (usedVers.has(ver)) {
+        ver = (maxVersionByKind.get(kind) ?? ver) + 1;
+      }
+      usedVers.add(ver);
+      usedVersionByKind.set(kind, usedVers);
+      maxVersionByKind.set(kind, Math.max(maxVersionByKind.get(kind) ?? 0, ver));
+
+      const parsedCreated = art.createdAt ? Date.parse(art.createdAt) : Number.NaN;
+      const createdDate = Number.isFinite(parsedCreated)
+        ? new Date(parsedCreated)
+        : new Date(baseEpoch + 5000 + idx);
+
+      artifactRowsToInsert.push({
+        id: newId,
+        projectId: targetProjectId,
+        kind,
+        versionNo: ver,
+        parentArtifactId: null,
+        customPrompt: typeof art.customPrompt === 'string' ? art.customPrompt : null,
+        title: typeof art.title === 'string' ? art.title : 'Untitled Report',
+        subtitle: typeof art.subtitle === 'string' ? art.subtitle : '',
+        generatedAtVersion:
+          typeof art.generatedAtVersion === 'number' && Number.isFinite(art.generatedAtVersion)
+            ? art.generatedAtVersion
+            : 1,
+        groundedNodeCount:
+          typeof art.groundedNodeCount === 'number' && Number.isFinite(art.groundedNodeCount)
+            ? art.groundedNodeCount
+            : 0,
+        groundedEdgeCount:
+          typeof art.groundedEdgeCount === 'number' && Number.isFinite(art.groundedEdgeCount)
+            ? art.groundedEdgeCount
+            : 0,
+        sectionsJson: rewriteArtifactSections(art.sections),
+        evidenceGapsJson: rewriteEvidenceGaps(art.evidenceGaps),
+        markdownContent: typeof art.markdownContent === 'string' ? art.markdownContent : '',
+        createdAt: createdDate,
+      });
+
+      if (typeof art.parentArtifactId === 'string' && art.parentArtifactId.trim()) {
+        const parentNewId = artifactIdMap.get(art.parentArtifactId.trim());
+        if (parentNewId && parentNewId !== newId) {
+          artifactParentUpdates.push({ newId, parentNewId });
+        }
+      }
+    }
+    await insertInChunks(tx, schema.artifacts, artifactRowsToInsert);
+    for (const upd of artifactParentUpdates) {
+      await tx
+        .update(schema.artifacts)
+        .set({ parentArtifactId: upd.parentNewId })
+        .where(
+          and(
+            eq(schema.artifacts.projectId, targetProjectId),
+            eq(schema.artifacts.id, upd.newId),
+          ),
+        );
+    }
+
+    // 13. Insert agent_messages (rewriting artifactId, action chip payloads, and embedded artifact snapshot)
+    const messageRowsToInsert: Array<typeof schema.agentMessages.$inferInsert> =
+      bundle.agentMessages.map((msg, idx) => {
+        const remappedArtifactId =
+          typeof msg.artifactId === 'string' && msg.artifactId.trim()
+            ? (artifactIdMap.get(msg.artifactId.trim()) ?? null)
+            : null;
+        const remappedActions: AgentActionChip[] | null = Array.isArray(msg.actions)
+          ? msg.actions.map((act) => {
+              let payload = act.payload;
+              if (act.actionType === 'inspect_slice') {
+                payload = sliceIdMap.get(payload) ?? payload;
+              } else if (act.actionType === 'inspect_source') {
+                payload = sourceIdMap.get(payload) ?? payload;
+              } else if (act.actionType === 'approve_lead') {
+                payload = remapEdgeId(payload) ?? payload;
+              }
+              return { ...act, payload };
+            })
+          : null;
+
+        let remappedSnapshot: GeneratedArtifact | null = null;
+        if (msg.artifact && isPlainRecord(msg.artifact)) {
+          const snap = msg.artifact;
+          const snapId =
+            typeof snap.id === 'string' && snap.id.trim()
+              ? (artifactIdMap.get(snap.id.trim()) ?? snap.id.trim())
+              : undefined;
+          const snapParentId =
+            typeof snap.parentArtifactId === 'string' && snap.parentArtifactId.trim()
+              ? (artifactIdMap.get(snap.parentArtifactId.trim()) ?? null)
+              : null;
+          remappedSnapshot = {
+            ...snap,
+            ...(snapId ? { id: snapId } : {}),
+            parentArtifactId: snapParentId,
+            sections: rewriteArtifactSections(snap.sections),
+            evidenceGaps: rewriteEvidenceGaps(snap.evidenceGaps),
+          };
+        }
+
+        return {
+          id: messageIdMap.get(msg.id)!,
+          projectId: targetProjectId,
+          role: msg.role === 'user' ? 'user' : 'agent',
+          timestamp: typeof msg.timestamp === 'string' ? msg.timestamp : '',
+          stage: msg.stage ?? null,
+          text: typeof msg.text === 'string' ? msg.text : '',
+          actionsJson: remappedActions,
+          pageUpdateJson: msg.pageUpdate ?? null,
+          artifactId: remappedArtifactId,
+          artifactSnapshotJson: remappedSnapshot,
+          artifactMarkdown:
+            typeof msg.artifactMarkdown === 'string' ? msg.artifactMarkdown : null,
+          modelSetupCard: Boolean(msg.modelSetupCard),
+          sortOrder: idx,
+          createdAt: new Date(baseEpoch + 6000 + idx),
+        };
+      });
+    await insertInChunks(tx, schema.agentMessages, messageRowsToInsert);
+
+    const [project, workspace] = await Promise.all([
+      buildProjectSummary(tx, projectRow),
+      hydrateWorkspaceState(tx, targetProjectId),
+    ]);
+
+    const summary: ImportProjectSummary = {
+      mode,
+      projectId: targetProjectId,
+      sourceCount: project.sourceCount,
+      sliceCount: project.sliceCount,
+      nodeCount: project.nodeCount,
+      edgeCount: project.edgeCount,
+      artifactCount: artifactRowsToInsert.length,
+      messageCount: messageRowsToInsert.length,
+      missingBlobSourceCount,
+    };
+
+    return {
+      project,
+      workspace,
+      summary,
+    };
+  });
+}
+

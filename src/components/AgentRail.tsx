@@ -450,7 +450,7 @@ export function lerpMatrixWaveHex(u: number, isDark = false): string {
   const uc = Math.max(0, Math.min(1, Number.isFinite(u) ? u : 0));
   const t = Math.min(1, Math.pow(uc, 1.15));
   const [r0, g0, b0] = isDark ? [0x3b, 0x6f, 0xd4] : [0x52, 0x82, 0xd1];
-  const [r1, g1, b1] = isDark ? [0x40, 0x75, 0xff] : [0x18, 0x71, 0xff];
+  const [r1, g1, b1] = isDark ? [0x3b, 0x7b, 0xf2] : [0x18, 0x71, 0xff];
   const r = Math.round(r0 + (r1 - r0) * t);
   const g = Math.round(g0 + (g1 - g0) * t);
   const b = Math.round(b0 + (b1 - b0) * t);
@@ -1135,7 +1135,7 @@ function SidekickDeliverableCard({
             )}
           </div>
 
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[var(--success-tint)] text-[var(--success)] text-[11px] font-medium">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[var(--success-tint)] text-[var(--success-text)] text-[11px] font-medium">
             <ShieldCheck className="w-3 h-3 shrink-0" aria-hidden="true" />
             <span>
               {isEn
@@ -1152,7 +1152,7 @@ function SidekickDeliverableCard({
             className="min-h-[26px] px-2 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[11px] font-medium text-[var(--ink-body)] inline-flex items-center gap-1 cursor-pointer transition-colors"
           >
             {copied ? (
-              <Check className="w-3 h-3 text-[var(--success)]" aria-hidden="true" />
+              <Check className="w-3 h-3 text-[var(--success-text)]" aria-hidden="true" />
             ) : (
               <Copy
                 className="w-3 h-3 text-[var(--ink-secondary)]"
@@ -1655,7 +1655,7 @@ export function AgentRail({
             </div>
 
             {recentPageUpdate && (
-              <div className="px-3.5 py-1.5 border-b border-[var(--border)] bg-[var(--success-tint)] text-[var(--success)] text-[12px] font-medium flex items-center gap-1.5 shrink-0">
+              <div className="px-3.5 py-1.5 border-b border-[var(--border)] bg-[var(--success-tint)] text-[var(--success-text)] text-[12px] font-medium flex items-center gap-1.5 shrink-0">
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span className="truncate">{recentPageUpdate.summary}</span>
               </div>
@@ -1738,7 +1738,7 @@ export function AgentRail({
                         }
                       >
                         {msg.pageUpdate && (
-                          <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] bg-[var(--success-tint)] border border-[var(--success-border)] text-[var(--success)] text-[11.5px] font-semibold">
+                          <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] bg-[var(--success-tint)] border border-[var(--success-border)] text-[var(--success-text)] text-[11.5px] font-semibold">
                             <CheckCircle2
                               className="w-3 h-3 shrink-0"
                               aria-hidden="true"
@@ -1871,7 +1871,7 @@ export function AgentRail({
                       {(workingState.streamingText || workingState.pageUpdate) && (
                         <div className="self-start w-full bg-[var(--surface)] text-[var(--ink)] border border-[var(--border)] rounded-[8px] px-3 py-2.5 space-y-2 text-[13px] leading-[1.58]">
                           {workingState.pageUpdate && (
-                            <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] bg-[var(--success-tint)] border border-[var(--success-border)] text-[var(--success)] text-[11.5px] font-semibold">
+                            <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] bg-[var(--success-tint)] border border-[var(--success-border)] text-[var(--success-text)] text-[11.5px] font-semibold">
                               <CheckCircle2
                                 className="w-3 h-3 shrink-0"
                                 aria-hidden="true"
@@ -1912,7 +1912,7 @@ export function AgentRail({
                     type="button"
                     disabled={Boolean(workingState)}
                     onClick={() => onSendMessage(item.prompt)}
-                    className="h-[26px] px-2 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] hover:text-[var(--ink)] disabled:opacity-40 text-[11px] font-medium text-[var(--ink-secondary)] whitespace-nowrap cursor-pointer transition-colors shrink-0"
+                    className="h-[26px] px-2 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] hover:text-[var(--ink)] disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed text-[11px] font-medium text-[var(--ink-secondary)] whitespace-nowrap cursor-pointer transition-colors shrink-0"
                   >
                     {item.label}
                   </button>
@@ -1937,7 +1937,7 @@ export function AgentRail({
                     placeholder={
                       (isEn ? STAGE_PLACEHOLDER_EN : STAGE_PLACEHOLDER)[stage]
                     }
-                    className="flex-1 min-w-0 max-h-[96px] bg-transparent border-0 resize-none text-[13px] leading-[1.5] text-[var(--ink)] placeholder:text-[var(--ink-secondary)] focus:outline-none py-0.5 disabled:opacity-60"
+                    className="flex-1 min-w-0 max-h-[96px] bg-transparent border-0 resize-none text-[13px] leading-[1.5] text-[var(--ink)] placeholder:text-[var(--ink-secondary)] focus:outline-none py-0.5 disabled:text-[var(--disabled-ink)] disabled:opacity-100"
                   />
                   <button
                     type="submit"

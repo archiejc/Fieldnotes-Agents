@@ -914,17 +914,34 @@ describe('hq#9 — Post-Cover ProjectHub, Empty Welcome State, Delete-to-Zero & 
       assert.match(cssSrc, /\.fn-hub-topbar\s*\{[^}]*height:\s*52px;/s);
       assert.match(cssSrc, /:root\s*\{[\s\S]*--success:\s*#16a34a;/s);
       assert.match(cssSrc, /:root\s*\{[\s\S]*--shadow-card:\s*0 10px 28px rgba\(17,\s*19,\s*24,\s*0\.08\);/s);
-      assert.match(cssSrc, /:root\s*\{[\s\S]*--cobalt-card-shadow:\s*0 12px 30px rgba\(26,\s*75,\s*224,\s*0\.2/s);
+      assert.match(cssSrc, /:root\s*\{[\s\S]*--cobalt-card-shadow:\s*0 10px 28px rgba\(17,\s*19,\s*24,\s*0\.14\)/s);
       assert.match(cssSrc, /\.fn-hub-dot-ready\s*\{[^}]*width:\s*7px;[^}]*height:\s*7px;[^}]*background-color:\s*var\(--success\);/s);
       assert.match(cssSrc, /\.fn-hub-float-card\s*\{[^}]*box-shadow:\s*var\(--shadow-card\);/s);
       assert.match(cssSrc, /\.fn-hub-cobalt-card\s*\{[^}]*box-shadow:\s*var\(--cobalt-card-shadow\);/s);
+      assert.match(
+        cssSrc,
+        /@media\s*\(max-width:\s*1023px\)\s*\{[\s\S]*\.fn-hub-topbar-inner[\s\S]*\.fn-hub-brand[\s\S]*\.fn-hub-ctrl-btn/,
+      );
       assert.match(
         cssSrc,
         /@media\s*\(max-width:\s*820px\)\s*\{[\s\S]*\.fn-hub-wrap\s*\{\s*padding:\s*0 24px;/,
       );
       assert.match(
         cssSrc,
+        /@media\s*\(max-width:\s*639px\)\s*\{[\s\S]*\.fn-hub-search\s*\{[\s\S]*width:\s*78px;/,
+      );
+      assert.match(
+        cssSrc,
         /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*\.fn-hub-float-card[\s\S]*\.fn-hub-cobalt-card[\s\S]*\}/,
+      );
+      const controlsSrc = fs.readFileSync(
+        path.join(REPO_ROOT, 'src/components/TopBarControls.tsx'),
+        'utf8',
+      );
+      assert.doesNotMatch(
+        controlsSrc,
+        /<span[^>]*hidden lg:inline[^>]*>\s*\{isEn \? 'AI Settings' : 'AI 设置'\}/,
+        'AI Settings / AI 设置 text must stay visible on mobile & tablet viewports',
       );
     });
   });

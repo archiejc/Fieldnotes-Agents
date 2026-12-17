@@ -128,13 +128,13 @@ function getSliceTypeTag(
     case 'formula':
       return { label: isEn ? 'Formula' : '公式', colorClass: 'text-[var(--accent-text)]' };
     case 'table':
-      return { label: isEn ? 'Table' : '表格', colorClass: 'text-[var(--tension)]' };
+      return { label: isEn ? 'Table' : '表格', colorClass: 'text-[var(--tension-text)]' };
     case 'image':
       return { label: isEn ? 'Image' : '图片', colorClass: 'text-[#1F6A64] dark:text-[#2DD4BF]' };
     case 'audio':
-      return { label: isEn ? 'Audio' : '录音', colorClass: 'text-[var(--tension)]' };
+      return { label: isEn ? 'Audio' : '录音', colorClass: 'text-[var(--tension-text)]' };
     case 'video':
-      return { label: isEn ? 'Video' : '视频', colorClass: 'text-[#B0482B] dark:text-[#F97316]' };
+      return { label: isEn ? 'Video' : '视频', colorClass: 'text-[#B0482B] dark:text-[#F08F42]' };
     case 'text':
     default:
       return { label: isEn ? 'Text' : '文本', colorClass: 'text-[var(--ink-secondary)]' };
@@ -1005,7 +1005,7 @@ export function SourcesStage({
                 disabled={!prevSlice}
                 onClick={() => prevSlice && setDrilledSliceId(prevSlice.id)}
                 aria-label={isEn ? 'Previous excerpt' : '上一条摘录'}
-                className="h-full px-1.5 inline-flex items-center gap-0.5 font-medium text-[var(--ink)] hover:text-[var(--accent-text)] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                className="h-full px-1.5 inline-flex items-center gap-0.5 font-medium text-[var(--ink)] hover:text-[var(--accent-text)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 cursor-pointer disabled:cursor-not-allowed transition-colors"
               >
                 <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{isEn ? 'Prev' : '上一条'}</span>
@@ -1021,7 +1021,7 @@ export function SourcesStage({
                 disabled={!nextSlice}
                 onClick={() => nextSlice && setDrilledSliceId(nextSlice.id)}
                 aria-label={isEn ? 'Next excerpt' : '下一条摘录'}
-                className="h-full px-1.5 inline-flex items-center gap-0.5 font-medium text-[var(--ink)] hover:text-[var(--accent-text)] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                className="h-full px-1.5 inline-flex items-center gap-0.5 font-medium text-[var(--ink)] hover:text-[var(--accent-text)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 cursor-pointer disabled:cursor-not-allowed transition-colors"
               >
                 <span>{isEn ? 'Next' : '下一条'}</span>
                 <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1077,7 +1077,7 @@ export function SourcesStage({
                     }}
                     className={`absolute rounded-[4px] border-2 flex items-start justify-start p-1 ${
                       isThisRegion
-                        ? 'border-[var(--accent)] bg-[rgba(26,75,224,0.18)]'
+                        ? 'border-[var(--accent)] bg-[rgba(18,88,220,0.18)]'
                         : 'border-[#FFFFFF] bg-[rgba(17,19,24,0.20)]'
                     }`}
                   >

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import React from 'react';
@@ -184,9 +186,9 @@ describe('hq#15 — 3-State Light/Dark/System Theme Engine, Unified TopBarContro
     const css = fs.readFileSync(path.join(repoRoot, 'src/index.css'), 'utf8');
     assert.match(css, /:root\s*\{[\s\S]*--bg:\s*#ffffff;/i);
     assert.match(css, /\[data-theme="dark"\]\s*\{[\s\S]*--bg:\s*#0f1115;/i);
-    assert.match(css, /\[data-theme="dark"\]\s*\{[\s\S]*--rail-bg:\s*#15181e;/i);
-    assert.match(css, /\[data-theme="dark"\]\s*\{[\s\S]*--surface:\s*#1a1e26;/i);
-    assert.match(css, /\[data-theme="dark"\]\s*\{[\s\S]*--accent:\s*#2e62e8;/i);
+    assert.match(css, /\[data-theme="dark"\]\s*\{[\s\S]*--rail-bg:\s*#15171b;/i);
+    assert.match(css, /\[data-theme="dark"\]\s*\{[\s\S]*--surface:\s*#1a1d22;/i);
+    assert.match(css, /\[data-theme="dark"\]\s*\{[\s\S]*--accent:\s*#1072c3;/i);
     assert.match(css, /\[data-theme="dark"\]\s*\{[\s\S]*--accent-text:\s*#60a5fa;/i);
     assert.equal(/backdrop-filter|backdrop-blur/i.test(css), false);
     assert.equal(/linear-gradient\(/i.test(css), false);
@@ -451,16 +453,255 @@ describe('hq#15 — 3-State Light/Dark/System Theme Engine, Unified TopBarContro
     const mainSrc = fs.readFileSync(path.join(repoRoot, 'electron/main.cjs'), 'utf8');
 
     assert.match(preloadSrc, /setThemeSource/);
+    assert.match(preloadSrc, /initialThemeMode/);
+    assert.match(preloadSrc, /--fieldnotes-theme-mode=/);
     assert.match(preloadSrc, /fieldnotes:set-theme-source/);
     assert.match(preloadSrc, /VALID_THEME_MODES/);
 
     assert.match(mainSrc, /nativeTheme/);
     assert.match(mainSrc, /safeStorage/);
+    assert.match(mainSrc, /ui-preferences\.json/);
+    assert.match(mainSrc, /writePersistedThemeModeSync/);
+    assert.match(mainSrc, /readPersistedThemeModeSync/);
+    assert.match(mainSrc, /--fieldnotes-theme-mode=/);
+    assert.match(mainSrc, /show:\s*false/);
+    assert.match(mainSrc, /ready-to-show/);
+    assert.match(mainSrc, /SHOW_FALLBACK_TIMEOUT_MS\s*=\s*1500/);
     assert.match(mainSrc, /ipcMain\.handle\('fieldnotes:set-theme-source'/);
     assert.match(mainSrc, /nativeTheme\.on\('updated'/);
     assert.match(mainSrc, /DARK_WINDOW_BG\s*=\s*'#0F1115'/);
     assert.match(mainSrc, /setBackgroundColor\(resolveWindowBackgroundColor\(\)\)/);
     assert.match(mainSrc, /onOAuthFocusMainWindow:\s*focusMainWindow/);
     assert.match(mainSrc, /googleDriveSecretProtector:\s*createGoogleDriveSecretProtector\(\)/);
+  });
+
+  it('B06: prefers window.fieldnotesDesktop.initialThemeMode across ephemeral origins and backfills localStorage', () => {
+    const store = new Map<string, string>();
+    const memoryStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+    };
+    const resolved = readStoredThemeMode(memoryStorage, { initialThemeMode: 'dark' });
+    assert.equal(resolved, 'dark');
+    assert.equal(store.get(THEME_STORAGE_KEY), 'dark');
+
+    const indexHtml = fs.readFileSync(path.join(process.cwd(), 'index.html'), 'utf8');
+    assert.match(indexHtml, /window\.fieldnotesDesktop\s*&&\s*window\.fieldnotesDesktop\.initialThemeMode/);
+  });
+
+  it('B08: verifies zero OKLCH purple across 0..255 alpha anti-alias blends on light and dark theme surfaces', () => {
+    const hexToRgb = (hex: string): [number, number, number] => {
+      const n = parseInt(hex.replace('#', ''), 16);
+      return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    };
+    const toHex = (r: number, g: number, b: number) =>
+      `#${[r, g, b].map((c) => c.toString(16).padStart(2, '0')).join('')}`;
+    const assertZeroBlendPurple = (fgHex: string, bgHex: string, label: string) => {
+      const fg = hexToRgb(fgHex);
+      const bg = hexToRgb(bgHex);
+      for (let a = 0; a <= 255; a++) {
+        const t = a / 255;
+        const r = Math.round(fg[0] * t + bg[0] * (1 - t));
+        const g = Math.round(fg[1] * t + bg[1] * (1 - t));
+        const b = Math.round(fg[2] * t + bg[2] * (1 - t));
+        const blended = toHex(r, g, b);
+        assert.equal(
+          isForbiddenPurpleOklch(blended),
+          false,
+          `${label}: alpha=${a}/255 blend (${fgHex} over ${bgHex} => ${blended}) entered OKLCH purple`,
+        );
+      }
+    };
+
+    const lightBgs = ['#FFFFFF', '#FAFAFB', '#F4F5F7', '#EEF0F3', '#EAF2FE'];
+    const lightFgs = [
+      '#1258DC',
+      '#0F53C6',
+      '#EAF2FE',
+      '#BFDBFE',
+      '#93C5FD',
+      '#1F232A',
+      '#585C64',
+      '#575B63',
+      '#15803D',
+      '#9A5B02',
+      '#737982',
+    ];
+    for (const bg of lightBgs) {
+      for (const fg of lightFgs) {
+        assertZeroBlendPurple(fg, bg, 'Light');
+      }
+    }
+
+    const darkNeutralBgs = ['#0F1115', '#15171B', '#1A1D22', '#22252A', '#26292E'];
+    const darkFgs = [
+      '#1072C3',
+      '#0C6CB4',
+      '#60A5FA',
+      '#93C5FD',
+      '#14233C',
+      '#1C3E73',
+      '#1C2025',
+      '#9CA0A6',
+      '#CBD5E1',
+      '#4ADE80',
+      '#FBBF24',
+      '#F59E0B',
+      '#F08F42',
+      '#FDE68A',
+      '#7D8188',
+      '#26292E',
+      '#33373D',
+    ];
+    for (const bg of darkNeutralBgs) {
+      for (const fg of darkFgs) {
+        assertZeroBlendPurple(fg, bg, 'Dark');
+      }
+    }
+    for (const bg of ['#0F1115', '#15171B', '#1A1D22']) {
+      for (const fg of ['#C44C28', '#BA4A26']) {
+        assertZeroBlendPurple(fg, bg, 'DarkDanger');
+      }
+    }
+  });
+
+  it('B09: enforces >= 4.5:1 WCAG AA contrast on muted ink, disabled buttons, semantic text, and cobalt card subtext', () => {
+    const srgbToLin = (c255: number) => {
+      const c = c255 / 255;
+      return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    };
+    const relLum = (hex: string) => {
+      const n = parseInt(hex.replace('#', ''), 16);
+      const r = srgbToLin((n >> 16) & 255);
+      const g = srgbToLin((n >> 8) & 255);
+      const b = srgbToLin(n & 255);
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const contrast = (h1: string, h2: string) => {
+      const l1 = relLum(h1);
+      const l2 = relLum(h2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    assert.ok(contrast('#575B63', '#FFFFFF') >= 4.5);
+    assert.ok(contrast('#575B63', '#FAFAFB') >= 4.5);
+    assert.ok(contrast('#575B63', '#F4F5F7') >= 4.5);
+    assert.ok(contrast('#15803D', '#ECFDF3') >= 4.5);
+    assert.ok(contrast('#9A5B02', '#F4F5F7') >= 4.5);
+    assert.ok(contrast('#1258DC', '#EAF2FE') >= 4.5);
+    assert.ok(contrast('#FFFFFF', '#1258DC') >= 4.5);
+    assert.ok(contrast('#FFFFFF', '#A63446') >= 4.5);
+
+    assert.ok(contrast('#9CA0A6', '#1A1D22') >= 4.5);
+    assert.ok(contrast('#9CA0A6', '#15171B') >= 4.5);
+    assert.ok(contrast('#9CA0A6', '#1C2025') >= 4.5);
+    assert.ok(contrast('#4ADE80', '#11281B') >= 4.5);
+    assert.ok(contrast('#FBBF24', '#1A1D22') >= 4.5);
+    assert.ok(contrast('#60A5FA', '#14233C') >= 4.5);
+    assert.ok(contrast('#F08F42', '#26292E') >= 4.5);
+    assert.ok(contrast('#FFFFFF', '#1072C3') >= 4.5);
+    assert.ok(contrast('#FFFFFF', '#C44C28') >= 4.5);
+    assert.ok(contrast('#F1F5FD', '#1072C3') >= 4.5);
+  });
+
+  it('B06: executes electron/main.cjs and electron/preload.cjs to verify 0o600 ui-preferences.json, ready-to-show, and --fieldnotes-theme-mode= across restarts', () => {
+    const tmpUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'fn-electron-theme-'));
+    try {
+      const repoRoot = process.cwd();
+      const script = `
+        const assert = require('node:assert/strict');
+        const fs = require('node:fs');
+        const path = require('node:path');
+        const Module = require('node:module');
+        const userDataDir = process.env.TEST_USER_DATA_DIR;
+        const exposed = {};
+        const ipcHandlers = {};
+        const createdWindows = [];
+        const nativeTheme = {
+          themeSource: 'system',
+          shouldUseDarkColors: false,
+          on() {},
+        };
+        class MockBrowserWindow {
+          constructor(opts) {
+            this.opts = opts;
+            this.shown = false;
+            this.bgHistory = [opts.backgroundColor];
+            this.handlers = {};
+            this.onceHandlers = {};
+            this.webContents = { on() {}, setWindowOpenHandler() {} };
+            createdWindows.push(this);
+          }
+          once(ev, cb) { this.onceHandlers[ev] = cb; }
+          on(ev, cb) { this.handlers[ev] = cb; }
+          show() { this.shown = true; }
+          isDestroyed() { return false; }
+          setBackgroundColor(c) { this.bgHistory.push(c); }
+          loadURL() { return Promise.resolve(); }
+          static getAllWindows() { return createdWindows; }
+        }
+        const mockElectron = {
+          app: {
+            getPath: (k) => (k === 'userData' ? userDataDir : userDataDir),
+            getAppPath: () => ${JSON.stringify(repoRoot)},
+            isPackaged: false,
+            requestSingleInstanceLock: () => true,
+            on() {},
+            whenReady: () => new Promise(() => {}),
+            quit() {},
+          },
+          BrowserWindow: MockBrowserWindow,
+          dialog: { showErrorBox() {} },
+          ipcMain: { handle: (ch, fn) => { ipcHandlers[ch] = fn; } },
+          ipcRenderer: { invoke: (ch, arg) => Promise.resolve([ch, arg]) },
+          contextBridge: { exposeInMainWorld: (k, v) => { exposed[k] = v; } },
+          nativeTheme,
+          safeStorage: { isEncryptionAvailable: () => false },
+          shell: { openExternal: () => Promise.resolve() },
+        };
+        const origLoad = Module._load;
+        Module._load = function(request, parent, isMain) {
+          if (request === 'electron') return mockElectron;
+          return origLoad.apply(this, arguments);
+        };
+
+        const mainMod = require(path.join(${JSON.stringify(repoRoot)}, 'electron', 'main.cjs'));
+        mainMod.writePersistedThemeModeSync('dark');
+        const prefsPath = mainMod.getUiPreferencesPath();
+        const st = fs.statSync(prefsPath);
+        assert.equal(st.mode & 0o777, 0o600);
+        assert.equal(mainMod.readPersistedThemeModeSync(), 'dark');
+
+        const win1 = mainMod.createMainWindow('http://127.0.0.1:41001');
+        assert.equal(nativeTheme.themeSource, 'dark');
+        assert.equal(win1.opts.backgroundColor, '#0F1115');
+        assert.equal(win1.opts.show, false);
+        assert.equal(win1.shown, false);
+        assert.ok(win1.opts.webPreferences.additionalArguments.includes('--fieldnotes-theme-mode=dark'));
+
+        win1.onceHandlers['ready-to-show']();
+        assert.equal(win1.shown, true);
+
+        // Simulate user toggling to light via IPC, then restarting on a different port
+        ipcHandlers['fieldnotes:set-theme-source']({}, 'light');
+        assert.equal(mainMod.readPersistedThemeModeSync(), 'light');
+        assert.equal(win1.bgHistory[win1.bgHistory.length - 1], '#FFFFFF');
+
+        // Verify preload.cjs parses --fieldnotes-theme-mode=dark into window.fieldnotesDesktop.initialThemeMode
+        process.argv.push('--fieldnotes-theme-mode=dark');
+        require(path.join(${JSON.stringify(repoRoot)}, 'electron', 'preload.cjs'));
+        assert.equal(exposed.fieldnotesDesktop.initialThemeMode, 'dark');
+        assert.equal(exposed.fieldnotesDesktop.isDesktop, true);
+      `;
+      execFileSync(process.execPath, ['-e', script], {
+        cwd: repoRoot,
+        env: { ...process.env, TEST_USER_DATA_DIR: tmpUserData },
+        stdio: 'pipe',
+      });
+    } finally {
+      fs.rmSync(tmpUserData, { recursive: true, force: true });
+    }
   });
 });

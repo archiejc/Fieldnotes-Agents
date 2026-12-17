@@ -13,6 +13,8 @@ import type {
   DataSlice,
   DeleteProjectResponse,
   HealthResponse,
+  ImportProjectMode,
+  ImportProjectResponse,
   ListProjectsResponse,
   ProjectExportBundle,
   SeedCase04Response,
@@ -29,7 +31,9 @@ import {
   exportProjectBundle,
   getActiveProjectId,
   hydrateWorkspaceState,
+  importProjectBundle,
   listProjects,
+  ProjectBundleValidationError,
 } from '../db/workspaceHydrator';
 import { getParserAcceleratorHealthSummary } from '../parsers/ppStructureV3Parser';
 import type { ManageableModelRouter } from '../providers/modelRouter';
@@ -409,6 +413,99 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
         workspace,
       };
       res.status(201).json(payload);
+    }),
+  );
+
+  router.post(
+    '/projects/import',
+    asyncHandler(async (req, res) => {
+      const rawBody: unknown = req.body;
+      if (
+        rawBody === undefined ||
+        rawBody === null ||
+        typeof rawBody !== 'object' ||
+        Array.isArray(rawBody)
+      ) {
+        throw new HttpRequestError(
+          400,
+          'BAD_REQUEST',
+          'Request body must be a JSON object.',
+        );
+      }
+      const bodyObj = rawBody as Record<string, unknown>;
+      const hasBundleWrapper = 'bundle' in bodyObj;
+      const rawBundle = hasBundleWrapper ? bodyObj.bundle : bodyObj;
+
+      let mode: ImportProjectMode | undefined;
+      let targetProjectId: string | undefined;
+      let title: string | undefined;
+      let activate: boolean | undefined;
+
+      if (hasBundleWrapper) {
+        if (bodyObj.mode !== undefined) {
+          if (bodyObj.mode !== 'create_new' && bodyObj.mode !== 'overwrite_existing') {
+            throw new HttpRequestError(
+              400,
+              'BAD_REQUEST',
+              'Import "mode" must be "create_new" or "overwrite_existing".',
+            );
+          }
+          mode = bodyObj.mode;
+        }
+        if (bodyObj.targetProjectId !== undefined && bodyObj.targetProjectId !== null) {
+          if (typeof bodyObj.targetProjectId !== 'string') {
+            throw new HttpRequestError(
+              400,
+              'BAD_REQUEST',
+              'Import "targetProjectId" must be a string.',
+            );
+          }
+          targetProjectId = bodyObj.targetProjectId;
+        }
+        if (bodyObj.title !== undefined && bodyObj.title !== null) {
+          if (typeof bodyObj.title !== 'string') {
+            throw new HttpRequestError(
+              400,
+              'BAD_REQUEST',
+              'Import "title" must be a string.',
+            );
+          }
+          title = bodyObj.title;
+        }
+        if (bodyObj.activate !== undefined) {
+          if (typeof bodyObj.activate !== 'boolean') {
+            throw new HttpRequestError(
+              400,
+              'BAD_REQUEST',
+              'Import "activate" must be a boolean.',
+            );
+          }
+          activate = bodyObj.activate;
+        }
+      }
+
+      let imported: ImportProjectResponse;
+      try {
+        imported = await importProjectBundle(db, rawBundle, {
+          mode,
+          targetProjectId,
+          title,
+          activate,
+        });
+      } catch (err) {
+        if (err instanceof ProjectBundleValidationError) {
+          throw new HttpRequestError(400, err.code, err.message);
+        }
+        throw err;
+      }
+
+      const workspace = await enrichWorkspaceNonSeedSlices(db, imported.workspace);
+      const payload: ImportProjectResponse = {
+        project: imported.project,
+        workspace,
+        summary: imported.summary,
+      };
+      res.status(imported.summary.mode === 'overwrite_existing' ? 200 : 201).json(payload);
     }),
   );
 

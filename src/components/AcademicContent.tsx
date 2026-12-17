@@ -298,7 +298,7 @@ function renderCitationOrGraphChip(
         background: 'transparent',
         border: 0,
         borderBottom: '1px solid var(--tension)',
-        color: 'var(--tension)',
+        color: 'var(--tension-text)',
         padding: '0 3px 1px',
         borderRadius: '2px',
       }
@@ -326,7 +326,7 @@ function renderCitationOrGraphChip(
         <span data-testid={chipTestId}>{displayLabel}</span>
         <sup
           aria-hidden="true"
-          className="text-[9.5px] leading-none opacity-75 ml-0.5"
+          className="text-[9.5px] leading-none ml-0.5"
         >
           ↗
         </sup>
@@ -345,7 +345,7 @@ function renderCitationOrGraphChip(
       <span data-testid={chipTestId}>{displayLabel}</span>
       <sup
         aria-hidden="true"
-        className="text-[9.5px] leading-none opacity-75 ml-0.5"
+        className="text-[9.5px] leading-none ml-0.5"
       >
         ↗
       </sup>
