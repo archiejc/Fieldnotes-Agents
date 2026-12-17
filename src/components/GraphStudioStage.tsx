@@ -1743,7 +1743,7 @@ export function GraphStudioStage({
                 markerHeight="6"
                 orient="auto-start-reverse"
               >
-                <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill={isDark ? '#FBBF24' : '#F59E0B'} />
+                <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill={isDark ? '#FBBF24' : '#B45309'} />
               </marker>
             </defs>
 
@@ -1827,7 +1827,7 @@ export function GraphStudioStage({
                       strokeDasharray={isTensionOrHyp ? '5 4' : undefined}
                       className={
                         isTensionOrHyp
-                          ? 'stroke-[#F59E0B] dark:stroke-[#FBBF24]'
+                          ? 'stroke-[#B45309] dark:stroke-[#FBBF24]'
                           : isSelected || touchesActive
                             ? 'stroke-[var(--accent)]'
                             : 'stroke-[#737982] dark:stroke-[#7D8188]'
@@ -1868,7 +1868,7 @@ export function GraphStudioStage({
                               : isTensionOrHyp
                                 ? isDark
                                   ? '#F59E0B'
-                                  : '#C27803'
+                                  : '#B45309'
                                 : isDark
                                   ? '#26292E'
                                   : '#E8EAEE'

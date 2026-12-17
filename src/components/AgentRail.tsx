@@ -1655,9 +1655,14 @@ export function AgentRail({
             </div>
 
             {recentPageUpdate && (
-              <div className="px-3.5 py-1.5 border-b border-[var(--border)] bg-[var(--success-tint)] text-[var(--success-text)] text-[12px] font-medium flex items-center gap-1.5 shrink-0">
-                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span className="truncate">{recentPageUpdate.summary}</span>
+              <div className="px-3.5 py-1.5 border-b border-[var(--border)] bg-[var(--success-tint)] text-[var(--success-text)] text-[12px] font-medium flex items-start gap-1.5 shrink-0">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                <span
+                  className="min-w-0 flex-1 whitespace-normal break-words leading-snug"
+                  title={recentPageUpdate.summary}
+                >
+                  {recentPageUpdate.summary}
+                </span>
               </div>
             )}
 

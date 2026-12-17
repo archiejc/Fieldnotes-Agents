@@ -420,6 +420,15 @@ export interface ProjectSummary {
   updatedAt: string;
 }
 
+export const MAX_PROJECT_BACKUP_BYTES = 50 * 1024 * 1024;
+
+export interface MissingBlobSourceInfo {
+  sourceId: string;
+  title: string;
+  fileName?: string;
+  mimeType?: string;
+}
+
 export interface ProjectExportBundle {
   formatVersion: 'fieldnotes-project-export-v1';
   version: '1.0';
@@ -497,8 +506,8 @@ export interface ProjectExportBundle {
   };
   artifacts: Array<GeneratedArtifact & { markdownContent: string; createdAt: string }>;
   agentMessages: AgentMessage[];
-  workspaceSnapshot: StudioState;
-  workspace: StudioState;
+  workspaceSnapshot?: StudioState;
+  workspace?: StudioState;
 }
 
 // --- REST Endpoint Request & Response Contracts ---
@@ -564,12 +573,14 @@ export interface ImportProjectSummary {
   artifactCount: number;
   messageCount: number;
   missingBlobSourceCount: number;
+  missingBlobSources?: MissingBlobSourceInfo[];
 }
 
 export interface ImportProjectResponse {
   project: ProjectSummary;
   workspace: StudioState;
   summary: ImportProjectSummary;
+  missingBlobSources?: MissingBlobSourceInfo[];
 }
 
 export interface SeedCase04Response {

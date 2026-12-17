@@ -1,3 +1,4 @@
+import { MAX_PROJECT_BACKUP_BYTES } from '../domain/apiTypes';
 import type {
   ActivateProjectResponse,
   AddNoteSourceRequest,
@@ -338,6 +339,15 @@ function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+function buildPayloadTooLargeMessage(currentBytes?: number): string {
+  const limitMb = Math.round(MAX_PROJECT_BACKUP_BYTES / (1024 * 1024));
+  if (typeof currentBytes === 'number' && Number.isFinite(currentBytes)) {
+    const currentMb = (currentBytes / (1024 * 1024)).toFixed(2);
+    return `Project backup is ${currentMb} MB, exceeding the ${limitMb} MB backup limit. Please reduce oversized text or split the project before retrying. (项目备份体积为 ${currentMb} MB，已超过 ${limitMb} MB 备份上限，请精简过大文本内容或拆分项目后重试。)`;
+  }
+  return `Request payload exceeds the ${limitMb} MB backup limit. Please compact the backup or reduce oversized text before retrying. (备份或请求体积已超过 ${limitMb} MB 上限，请精简冗余内容或拆分项目后重试。)`;
+}
+
 async function throwForNonOkResponse(
   res: Response,
   path?: string,
@@ -346,6 +356,46 @@ async function throwForNonOkResponse(
   const rawText = await res.text();
   const isHtml =
     isHtmlContentType(contentType) || looksLikeHtmlDocument(rawText);
+
+  if (res.status === 413) {
+    let parsed413: unknown = undefined;
+    if (rawText && !isHtml) {
+      try {
+        parsed413 = JSON.parse(rawText);
+      } catch {
+        parsed413 = undefined;
+      }
+    }
+    const errorCode413 = isRecord(parsed413)
+      ? typeof parsed413.errorCode === 'string'
+        ? parsed413.errorCode
+        : typeof parsed413.code === 'string'
+          ? parsed413.code
+          : 'PAYLOAD_TOO_LARGE'
+      : 'PAYLOAD_TOO_LARGE';
+    const rawMsg413 = isRecord(parsed413)
+      ? typeof parsed413.message === 'string' && parsed413.message.trim().length > 0
+        ? parsed413.message.trim()
+        : typeof parsed413.error === 'string' && parsed413.error.trim().length > 0
+          ? parsed413.error.trim()
+          : ''
+      : rawText.trim();
+    const isRawTooLarge =
+      !rawMsg413 ||
+      isHtml ||
+      /request entity too large|entity\.too\.large|payloadtoolargeerror/i.test(rawMsg413) ||
+      !/50\s*MB/i.test(rawMsg413);
+    const limitMb = Math.round(MAX_PROJECT_BACKUP_BYTES / (1024 * 1024));
+    const message413 = isRawTooLarge
+      ? buildPayloadTooLargeMessage()
+      : /[\u4e00-\u9fff]/.test(rawMsg413)
+        ? rawMsg413
+        : `${rawMsg413} (请求体积已超过 ${limitMb} MB 备份上限，请精简内容或拆分项目后重试。)`;
+    throw new ApiHttpError(res.status, message413, {
+      errorCode: errorCode413,
+      body: parsed413 !== undefined ? parsed413 : rawText,
+    });
+  }
 
   if (res.status === 428) {
     let parsed428: unknown = undefined;
@@ -842,7 +892,12 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
       opts,
     );
 
-    if (bundle.project?.id !== projectId || bundle.workspace?.projectId !== projectId) {
+    if (
+      bundle.project?.id !== projectId ||
+      (bundle.workspace !== undefined &&
+        bundle.workspace !== null &&
+        bundle.workspace.projectId !== projectId)
+    ) {
       throw new Error('The backup does not match the requested project.');
     }
     return bundle;
@@ -861,7 +916,7 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/^-|-$/g, '') || 'fieldnotes-project'}-backup.json`;
     triggerBrowserDownload(
-      JSON.stringify(bundle, null, 2),
+      JSON.stringify(bundle),
       resolvedFilename,
       'application/json;charset=utf-8',
     );
@@ -1162,11 +1217,18 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
     getProjectExportUrl,
     fetchProjectExport,
     downloadProjectExport,
-    importProjectBackup: (
+    importProjectBackup: async (
       req: ImportProjectRequest,
       opts?: ApiRequestOptions,
-    ) =>
-      requestJson<ImportProjectResponse>(
+    ) => {
+      const bodyStr = JSON.stringify(req);
+      const byteLength = new TextEncoder().encode(bodyStr).byteLength;
+      if (byteLength > MAX_PROJECT_BACKUP_BYTES) {
+        throw new ApiHttpError(413, buildPayloadTooLargeMessage(byteLength), {
+          errorCode: 'PAYLOAD_TOO_LARGE',
+        });
+      }
+      return requestJson<ImportProjectResponse>(
         '/api/projects/import',
         {
           method: 'POST',
@@ -1174,10 +1236,11 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
             'Content-Type': 'application/json',
             Accept: 'application/json',
           },
-          body: JSON.stringify(req),
+          body: bodyStr,
         },
         opts,
-      ),
+      );
+    },
     uploadSourceFile,
     resliceSource: (
       projectId: string,

@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { describe, it } from 'node:test';
-import { eq } from 'drizzle-orm';
-import type {
-  ImportProjectResponse,
-  ProjectExportBundle,
+import { eq, sql } from 'drizzle-orm';
+import {
+  MAX_PROJECT_BACKUP_BYTES,
+  type ImportProjectResponse,
+  type ProjectExportBundle,
 } from '../../src/domain/apiTypes';
 import { createApp, type AppInstance } from '../app';
-import { schema } from '../db/client';
+import { schema, type DatabaseContext } from '../db/client';
 import { CASE_04_PROJECT_ID } from '../db/seedCase04';
 import {
   createBlankProject,
@@ -18,6 +20,62 @@ import {
   recordUserGraphOverride,
   switchProjectLens,
 } from '../db/workspaceHydrator';
+
+const BACKUP_16_TABLES = [
+  'projects',
+  'sources',
+  'source_anchors',
+  'project_themes',
+  'data_slices',
+  'ontology_entity_types',
+  'ontology_relation_types',
+  'ontology_lenses',
+  'lens_type_memberships',
+  'canonical_nodes',
+  'entity_mentions',
+  'relation_triples',
+  'triple_slices',
+  'user_graph_overrides',
+  'artifacts',
+  'agent_messages',
+] as const;
+
+function canonicalizeDbValue(val: unknown): unknown {
+  if (val instanceof Date) {
+    return val.toISOString();
+  }
+  if (Buffer.isBuffer(val) || val instanceof Uint8Array) {
+    return Buffer.from(val).toString('hex');
+  }
+  if (Array.isArray(val)) {
+    return val.map(canonicalizeDbValue);
+  }
+  if (val !== null && typeof val === 'object') {
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(val as Record<string, unknown>).sort()) {
+      sorted[key] = canonicalizeDbValue((val as Record<string, unknown>)[key]);
+    }
+    return sorted;
+  }
+  return val;
+}
+
+async function compute16TableDbSha256(dbCtx: DatabaseContext): Promise<string> {
+  const snapshot: Record<string, string[]> = {};
+  for (const tableName of BACKUP_16_TABLES) {
+    const res = await dbCtx.db.execute(sql.raw(`SELECT * FROM "${tableName}"`));
+    const rows = (res.rows as Array<Record<string, unknown>>).map((row) =>
+      JSON.stringify(canonicalizeDbValue(row)),
+    );
+    rows.sort();
+    snapshot[tableName] = rows;
+  }
+  return crypto.createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
+}
+
+function cloneBundle(bundle: ProjectExportBundle): Record<string, any> {
+  return JSON.parse(JSON.stringify(bundle)) as Record<string, any>;
+}
 
 async function startTestServer(appInstance: AppInstance): Promise<{
   origin: string;
@@ -43,8 +101,8 @@ async function startTestServer(appInstance: AppInstance): Promise<{
   };
 }
 
-describe('Project Backup Export & Restore (B05)', () => {
-  it('round-trips full project export -> create_new import with ID/FK remapping, blob scrubbing, governance overrides, artifacts lineage, and lens projection', async () => {
+describe('Project Backup Export & Restore (B05 / R2-01..R2-04)', () => {
+  it('round-trips full project export -> create_new import with ID/FK remapping, blob scrubbing, missingOriginalBlob persistence, governance overrides, artifacts lineage, and lens projection', async () => {
     const appInstance = await createApp({
       inMemory: true,
       enableFrontend: false,
@@ -211,12 +269,22 @@ describe('Project Backup Export & Restore (B05)', () => {
       // 1. Export full bundle via REST GET /api/projects/:id/export
       const exportRes = await fetch(`${origin}/api/projects/${CASE_04_PROJECT_ID}/export`);
       assert.equal(exportRes.status, 200);
-      const bundle = (await exportRes.json()) as ProjectExportBundle;
+      const rawExportText = await exportRes.text();
+      assert.equal(rawExportText.includes('\n  "formatVersion"'), false);
+      const bundle = JSON.parse(rawExportText) as ProjectExportBundle;
       assert.equal(bundle.formatVersion, 'fieldnotes-project-export-v1');
+      assert.equal('workspace' in bundle, false);
+      assert.equal('workspaceSnapshot' in bundle, false);
       assert.equal(bundle.sources.length, 7);
       assert.equal(bundle.slices.length, 12);
       assert.equal(bundle.artifacts.length, 2);
       assert.equal(bundle.agentMessages.length, 2);
+      for (const src of bundle.sources) {
+        assert.equal(Object.hasOwn(src, 'hasBlob'), true);
+        assert.equal(Object.hasOwn(src, 'missingOriginalBlob'), true);
+        assert.equal(typeof src.hasBlob, 'boolean');
+        assert.equal(typeof src.missingOriginalBlob, 'boolean');
+      }
 
       // 2. Import as a brand-new project via POST /api/projects/import
       const importRes = await fetch(`${origin}/api/projects/import`, {
@@ -245,22 +313,101 @@ describe('Project Backup Export & Restore (B05)', () => {
       assert.equal(imported.summary.messageCount, 2);
       assert.equal(imported.summary.missingBlobSourceCount, 1);
 
-      // Verify blob URLs scrubbed and hasBlob/blobKey cleared on restored uploaded source
+      // Verify blob URLs scrubbed, explicit hasBlob/missingOriginalBlob booleans, and missingBlobSources payload
       const restoredUploadedSrc = imported.workspace.sources.find(
         (s) => s.title === 'Uploaded Field PDF',
       );
       assert.ok(restoredUploadedSrc);
       assert.notEqual(restoredUploadedSrc.id, blobSrcId);
-      assert.equal(Boolean(restoredUploadedSrc.hasBlob), false);
+      assert.equal(Object.hasOwn(restoredUploadedSrc, 'hasBlob'), true);
+      assert.equal(restoredUploadedSrc.hasBlob, false);
+      assert.equal(restoredUploadedSrc.missingOriginalBlob, true);
+      assert.equal(restoredUploadedSrc.mimeType, 'application/pdf');
       assert.equal(restoredUploadedSrc.blobKey, undefined);
       assert.equal(restoredUploadedSrc.mediaUrl, undefined);
       assert.equal(restoredUploadedSrc.imageUrl, undefined);
+
+      assert.deepEqual(imported.missingBlobSources, [
+        {
+          sourceId: restoredUploadedSrc.id,
+          title: 'Uploaded Field PDF',
+          fileName: 'uploaded-field.pdf',
+          mimeType: 'application/pdf',
+        },
+      ]);
+      assert.deepEqual(imported.summary.missingBlobSources, imported.missingBlobSources);
+
+      // Pure text / non-blob sources explicitly report hasBlob: false & missingOriginalBlob: false
+      for (const s of imported.workspace.sources) {
+        assert.equal(Object.hasOwn(s, 'hasBlob'), true);
+        assert.equal(Object.hasOwn(s, 'missingOriginalBlob'), true);
+        assert.equal(s.hasBlob, false);
+        if (s.id === restoredUploadedSrc.id) {
+          assert.equal(s.missingOriginalBlob, true);
+        } else {
+          assert.equal(s.missingOriginalBlob, false);
+        }
+      }
+
+      // Rehydrate + re-export persistence of missingOriginalBlob & mimeType
+      const rehydratedRes = await fetch(
+        `${origin}/api/projects/${imported.project.id}/workspace`,
+      );
+      assert.equal(rehydratedRes.status, 200);
+      const rehydrated = (await rehydratedRes.json()) as { workspace: ImportProjectResponse['workspace'] };
+      const rehydratedUploaded = rehydrated.workspace.sources.find(
+        (s) => s.id === restoredUploadedSrc.id,
+      );
+      assert.ok(rehydratedUploaded);
+      assert.equal(rehydratedUploaded.hasBlob, false);
+      assert.equal(rehydratedUploaded.missingOriginalBlob, true);
+      assert.equal(rehydratedUploaded.mimeType, 'application/pdf');
+
+      const reExportRes = await fetch(`${origin}/api/projects/${imported.project.id}/export`);
+      assert.equal(reExportRes.status, 200);
+      const reExported = (await reExportRes.json()) as ProjectExportBundle;
+      const reExportedUploaded = reExported.sources.find((s) => s.id === restoredUploadedSrc.id);
+      assert.ok(reExportedUploaded);
+      assert.equal(reExportedUploaded.hasBlob, false);
+      assert.equal(reExportedUploaded.missingOriginalBlob, true);
+      assert.equal(reExportedUploaded.mimeType, 'application/pdf');
+
+      // Multi-hop re-import preserves missingBlobSources & missingOriginalBlob
+      const reImportRes = await fetch(`${origin}/api/projects/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bundle: reExported,
+          mode: 'create_new',
+          title: 'Restored Hop 2',
+          activate: false,
+        }),
+      });
+      assert.equal(reImportRes.status, 201);
+      const reImported = (await reImportRes.json()) as ImportProjectResponse;
+      assert.equal(reImported.summary.missingBlobSourceCount, 1);
+      const hop2Uploaded = reImported.workspace.sources.find(
+        (s) => s.title === 'Uploaded Field PDF',
+      );
+      assert.ok(hop2Uploaded);
+      assert.equal(hop2Uploaded.hasBlob, false);
+      assert.equal(hop2Uploaded.missingOriginalBlob, true);
+      assert.deepEqual(reImported.missingBlobSources, [
+        {
+          sourceId: hop2Uploaded.id,
+          title: 'Uploaded Field PDF',
+          fileName: 'uploaded-field.pdf',
+          mimeType: 'application/pdf',
+        },
+      ]);
 
       // Static non-blob /src/assets imageUrl from Case #04 preserved cleanly
       const restoredRelayPhoto = imported.workspace.sources.find((s) =>
         Boolean(s.imageUrl?.startsWith('/src/assets/')),
       );
       assert.ok(restoredRelayPhoto);
+      assert.equal(restoredRelayPhoto.hasBlob, false);
+      assert.equal(restoredRelayPhoto.missingOriginalBlob, false);
 
       // Verify renamed node, synthetic added edge, and remapped artifact lineage & citations
       assert.ok(
@@ -457,6 +604,723 @@ describe('Project Backup Export & Restore (B05)', () => {
           }),
         ProjectNotFoundError,
       );
+    } finally {
+      await closeServer();
+      await appInstance.close();
+    }
+  });
+
+  it('R2-01 & R2-02: rejects duplicate IDs & composite keys across ALL 15 collections, referential errors, and malformed/null nested objects with HTTP 400 + fieldPath + unchanged 16-table DB SHA-256 in both modes, and preserves HTTP 500 + full rollback on mid-tx DB faults', async () => {
+    const appInstance = await createApp({
+      inMemory: true,
+      enableFrontend: false,
+      seedOnBoot: true,
+      mode: 'api_only',
+    });
+    const { origin, closeServer } = await startTestServer(appInstance);
+    const db = appInstance.dbCtx.db;
+
+    try {
+      // Ensure ALL 15 collections are populated in exported bundle (add an override + second artifact version)
+      await recordUserGraphOverride(db, {
+        projectId: CASE_04_PROJECT_ID,
+        overrideKind: 'rename_node',
+        targetNodeId: 'node-lamp-07',
+        payload: { newName: 'Lamp #07 Governance Check' },
+        reason: 'Populate overrides collection for backup validation',
+      });
+
+      const exportRes = await fetch(`${origin}/api/projects/${CASE_04_PROJECT_ID}/export`);
+      assert.equal(exportRes.status, 200);
+      const validBundle = (await exportRes.json()) as ProjectExportBundle;
+      assert.ok(validBundle.sources.length >= 1);
+      assert.ok(validBundle.sourceAnchors.length >= 1);
+      assert.ok(validBundle.themes.length >= 1);
+      assert.ok(validBundle.slices.length >= 1);
+      assert.ok(validBundle.ontologyPool.entityTypes.length >= 1);
+      assert.ok(validBundle.ontologyPool.relationTypes.length >= 1);
+      assert.ok(validBundle.ontologyPool.lenses.length >= 1);
+      assert.ok(validBundle.ontologyPool.memberships.length >= 1);
+      assert.ok(validBundle.knowledgeGraph.canonicalNodes.length >= 1);
+      assert.ok(validBundle.knowledgeGraph.mentions.length >= 1);
+      assert.ok(validBundle.knowledgeGraph.relations.length >= 1);
+      assert.ok(validBundle.knowledgeGraph.tripleSlices.length >= 1);
+      assert.ok(validBundle.knowledgeGraph.overrides.length >= 1);
+      assert.ok(validBundle.artifacts.length >= 1);
+      assert.ok(validBundle.agentMessages.length >= 1);
+
+      // Create a populated target project for overwrite_existing checks
+      const targetProj = await createBlankProject(db, {
+        title: 'Protected Overwrite Target',
+        description: 'Must remain untouched on invalid bundle rejection or 500 fault',
+      });
+      await db.insert(schema.sources).values({
+        id: 'KEEP-SRC-01',
+        projectId: targetProj.project.id,
+        title: 'Existing Source To Protect',
+        filename: 'keep.txt',
+        modality: 'document',
+        sortOrder: 0,
+      });
+
+      const baselineSha = await compute16TableDbSha256(appInstance.dbCtx);
+
+      interface InvalidBundleCase {
+        name: string;
+        expectedFieldPathPrefix: string;
+        mutate: (b: Record<string, any>) => void;
+      }
+
+      const duplicateAndCompositeCases: InvalidBundleCase[] = [
+        // 1. sources duplicate normalized ID
+        {
+          name: 'sources duplicate normalized id',
+          expectedFieldPathPrefix: 'sources[1].id',
+          mutate: (b) => {
+            b.sources.splice(1, 0, {
+              ...b.sources[0],
+              id: ` ${b.sources[0].id} `,
+              title: 'Duplicate Source',
+            });
+          },
+        },
+        // 2. sourceAnchors duplicate normalized ID
+        {
+          name: 'sourceAnchors duplicate normalized id',
+          expectedFieldPathPrefix: 'sourceAnchors[1].id',
+          mutate: (b) => {
+            b.sourceAnchors.splice(1, 0, {
+              ...b.sourceAnchors[0],
+              id: ` ${b.sourceAnchors[0].id} `,
+            });
+          },
+        },
+        // 3. themes duplicate normalized ID and duplicate normalized slug
+        {
+          name: 'themes duplicate normalized id',
+          expectedFieldPathPrefix: 'themes[1].id',
+          mutate: (b) => {
+            b.themes.splice(1, 0, {
+              ...b.themes[0],
+              id: ` ${b.themes[0].id} `,
+              slug: 'distinct-slug',
+            });
+          },
+        },
+        {
+          name: 'themes duplicate normalized slug',
+          expectedFieldPathPrefix: 'themes[1].slug',
+          mutate: (b) => {
+            b.themes.splice(1, 0, {
+              ...b.themes[0],
+              id: 'theme-distinct-id',
+              slug: ` ${b.themes[0].slug} `,
+            });
+          },
+        },
+        // 4. slices duplicate normalized ID
+        {
+          name: 'slices duplicate normalized id',
+          expectedFieldPathPrefix: 'slices[1].id',
+          mutate: (b) => {
+            b.slices.splice(1, 0, {
+              ...b.slices[0],
+              id: ` ${b.slices[0].id} `,
+            });
+          },
+        },
+        // 5. ontologyPool.entityTypes duplicate normalized ID
+        {
+          name: 'ontologyPool.entityTypes duplicate normalized id',
+          expectedFieldPathPrefix: 'ontologyPool.entityTypes[1].id',
+          mutate: (b) => {
+            b.ontologyPool.entityTypes.splice(1, 0, {
+              ...b.ontologyPool.entityTypes[0],
+              id: ` ${b.ontologyPool.entityTypes[0].id} `,
+            });
+          },
+        },
+        // 6. ontologyPool.relationTypes duplicate normalized ID
+        {
+          name: 'ontologyPool.relationTypes duplicate normalized id',
+          expectedFieldPathPrefix: 'ontologyPool.relationTypes[1].id',
+          mutate: (b) => {
+            b.ontologyPool.relationTypes.splice(1, 0, {
+              ...b.ontologyPool.relationTypes[0],
+              id: ` ${b.ontologyPool.relationTypes[0].id} `,
+            });
+          },
+        },
+        // 7. ontologyPool.lenses duplicate normalized ID and duplicate normalized slug
+        {
+          name: 'ontologyPool.lenses duplicate normalized id',
+          expectedFieldPathPrefix: 'ontologyPool.lenses[1].id',
+          mutate: (b) => {
+            b.ontologyPool.lenses.splice(1, 0, {
+              ...b.ontologyPool.lenses[0],
+              id: ` ${b.ontologyPool.lenses[0].id} `,
+              slug: 'unique-lens-slug',
+            });
+          },
+        },
+        {
+          name: 'ontologyPool.lenses duplicate normalized slug',
+          expectedFieldPathPrefix: 'ontologyPool.lenses[1].slug',
+          mutate: (b) => {
+            b.ontologyPool.lenses.splice(1, 0, {
+              ...b.ontologyPool.lenses[0],
+              id: 'lens-distinct-id',
+              slug: ` ${b.ontologyPool.lenses[0].slug} `,
+            });
+          },
+        },
+        // 8. ontologyPool.memberships duplicate ID, raw composite, and post-resolution composite
+        {
+          name: 'ontologyPool.memberships duplicate normalized id',
+          expectedFieldPathPrefix: 'ontologyPool.memberships[1].id',
+          mutate: (b) => {
+            b.ontologyPool.memberships.splice(1, 0, {
+              ...b.ontologyPool.memberships[0],
+              id: ` ${b.ontologyPool.memberships[0].id} `,
+            });
+          },
+        },
+        {
+          name: 'ontologyPool.memberships duplicate raw composite',
+          expectedFieldPathPrefix: 'ontologyPool.memberships[1]',
+          mutate: (b) => {
+            b.ontologyPool.memberships.splice(1, 0, {
+              ...b.ontologyPool.memberships[0],
+              id: 'ltm-dup-raw-composite',
+              lensId: ` ${b.ontologyPool.memberships[0].lensId} `,
+            });
+          },
+        },
+        {
+          name: 'ontologyPool.memberships duplicate resolved composite (case04-lens-balanced vs balanced)',
+          expectedFieldPathPrefix: 'ontologyPool.memberships[1]',
+          mutate: (b) => {
+            const balancedMem = b.ontologyPool.memberships.find(
+              (m: any) => m.lensId === 'case04-lens-balanced' && m.memberKind === 'entity',
+            );
+            const rest = b.ontologyPool.memberships.filter((m: any) => m.id !== balancedMem.id);
+            b.ontologyPool.memberships = [
+              balancedMem,
+              {
+                ...balancedMem,
+                id: 'ltm-dup-resolved-composite',
+                lensId: 'balanced',
+              },
+              ...rest,
+            ];
+          },
+        },
+        // 9. knowledgeGraph.canonicalNodes duplicate normalized ID
+        {
+          name: 'knowledgeGraph.canonicalNodes duplicate normalized id',
+          expectedFieldPathPrefix: 'knowledgeGraph.canonicalNodes[1].id',
+          mutate: (b) => {
+            b.knowledgeGraph.canonicalNodes.splice(1, 0, {
+              ...b.knowledgeGraph.canonicalNodes[0],
+              id: ` ${b.knowledgeGraph.canonicalNodes[0].id} `,
+            });
+          },
+        },
+        // 10. knowledgeGraph.mentions duplicate normalized ID
+        {
+          name: 'knowledgeGraph.mentions duplicate normalized id',
+          expectedFieldPathPrefix: 'knowledgeGraph.mentions[1].id',
+          mutate: (b) => {
+            b.knowledgeGraph.mentions.splice(1, 0, {
+              ...b.knowledgeGraph.mentions[0],
+              id: ` ${b.knowledgeGraph.mentions[0].id} `,
+            });
+          },
+        },
+        // 11. knowledgeGraph.relations duplicate normalized ID & composite (from, relType, to)
+        {
+          name: 'knowledgeGraph.relations duplicate normalized id',
+          expectedFieldPathPrefix: 'knowledgeGraph.relations[1].id',
+          mutate: (b) => {
+            b.knowledgeGraph.relations.splice(1, 0, {
+              ...b.knowledgeGraph.relations[0],
+              id: ` ${b.knowledgeGraph.relations[0].id} `,
+            });
+          },
+        },
+        {
+          name: 'knowledgeGraph.relations duplicate semantic composite',
+          expectedFieldPathPrefix: 'knowledgeGraph.relations[1]',
+          mutate: (b) => {
+            b.knowledgeGraph.relations.splice(1, 0, {
+              ...b.knowledgeGraph.relations[0],
+              id: 'REL-DUP-SEMANTIC',
+            });
+          },
+        },
+        // 12. knowledgeGraph.tripleSlices duplicate normalized ID & composite (tripleId, sliceId)
+        {
+          name: 'knowledgeGraph.tripleSlices duplicate normalized id',
+          expectedFieldPathPrefix: 'knowledgeGraph.tripleSlices[1].id',
+          mutate: (b) => {
+            b.knowledgeGraph.tripleSlices.splice(1, 0, {
+              ...b.knowledgeGraph.tripleSlices[0],
+              id: ` ${b.knowledgeGraph.tripleSlices[0].id} `,
+            });
+          },
+        },
+        {
+          name: 'knowledgeGraph.tripleSlices duplicate composite (tripleId, sliceId)',
+          expectedFieldPathPrefix: 'knowledgeGraph.tripleSlices[1]',
+          mutate: (b) => {
+            b.knowledgeGraph.tripleSlices.splice(1, 0, {
+              ...b.knowledgeGraph.tripleSlices[0],
+              id: 'TS-DUP-COMPOSITE',
+            });
+          },
+        },
+        // 13. knowledgeGraph.overrides duplicate normalized ID
+        {
+          name: 'knowledgeGraph.overrides duplicate normalized id',
+          expectedFieldPathPrefix: 'knowledgeGraph.overrides[1].id',
+          mutate: (b) => {
+            b.knowledgeGraph.overrides.splice(1, 0, {
+              ...b.knowledgeGraph.overrides[0],
+              id: ` ${b.knowledgeGraph.overrides[0].id} `,
+            });
+          },
+        },
+        // 14. artifacts duplicate normalized ID & duplicate (kind, versionNo)
+        {
+          name: 'artifacts duplicate normalized id',
+          expectedFieldPathPrefix: 'artifacts[1].id',
+          mutate: (b) => {
+            b.artifacts.splice(1, 0, {
+              ...b.artifacts[0],
+              id: ` ${b.artifacts[0].id} `,
+              versionNo: 99,
+            });
+          },
+        },
+        {
+          name: 'artifacts duplicate composite (kind, versionNo)',
+          expectedFieldPathPrefix: 'artifacts[1]',
+          mutate: (b) => {
+            b.artifacts.splice(1, 0, {
+              ...b.artifacts[0],
+              id: 'ART-DUP-VERSION',
+            });
+          },
+        },
+        // 15. agentMessages duplicate normalized ID
+        {
+          name: 'agentMessages duplicate normalized id',
+          expectedFieldPathPrefix: 'agentMessages[1].id',
+          mutate: (b) => {
+            b.agentMessages.splice(1, 0, {
+              ...b.agentMessages[0],
+              id: ` ${b.agentMessages[0].id} `,
+            });
+          },
+        },
+      ];
+
+      const malformedAndReferentialCases: InvalidBundleCase[] = [
+        {
+          name: 'themes: [null]',
+          expectedFieldPathPrefix: 'themes[0]',
+          mutate: (b) => {
+            b.themes = [null];
+          },
+        },
+        {
+          name: 'sourceAnchors: [null]',
+          expectedFieldPathPrefix: 'sourceAnchors[0]',
+          mutate: (b) => {
+            b.sourceAnchors = [null];
+          },
+        },
+        {
+          name: 'artifacts: [null]',
+          expectedFieldPathPrefix: 'artifacts[0]',
+          mutate: (b) => {
+            b.artifacts = [null];
+          },
+        },
+        {
+          name: 'agentMessages: [null]',
+          expectedFieldPathPrefix: 'agentMessages[0]',
+          mutate: (b) => {
+            b.agentMessages = [null];
+          },
+        },
+        {
+          name: 'source.segments: { bad: true }',
+          expectedFieldPathPrefix: 'sources[0].segments',
+          mutate: (b) => {
+            b.sources[0].segments = { bad: true };
+          },
+        },
+        {
+          name: 'source.segments: [null]',
+          expectedFieldPathPrefix: 'sources[0].segments[0]',
+          mutate: (b) => {
+            b.sources[0].segments = [null];
+          },
+        },
+        {
+          name: 'source.segments invalid startTimeSec',
+          expectedFieldPathPrefix: 'sources[0].segments[0].startTimeSec',
+          mutate: (b) => {
+            b.sources[0].segments = [{ id: 'SEG-1', locator: 'p.1', text: 'ok', startTimeSec: 'nan' }];
+          },
+        },
+        {
+          name: 'source.waveform non-finite entry',
+          expectedFieldPathPrefix: 'sources[0].waveform[0]',
+          mutate: (b) => {
+            b.sources[0].waveform = ['not-a-number'];
+          },
+        },
+        {
+          name: 'slices invalid audioRangeSec length',
+          expectedFieldPathPrefix: 'slices[0].audioRangeSec',
+          mutate: (b) => {
+            b.slices[0].audioRangeSec = [1];
+          },
+        },
+        {
+          name: 'project.uiState invalid string',
+          expectedFieldPathPrefix: 'project.uiState',
+          mutate: (b) => {
+            b.project.uiState = 'not-an-object';
+          },
+        },
+        {
+          name: 'canonicalNodes unknown mergedIntoId',
+          expectedFieldPathPrefix: 'knowledgeGraph.canonicalNodes[0].mergedIntoId',
+          mutate: (b) => {
+            b.knowledgeGraph.canonicalNodes[0].mergedIntoId = 'NODE-DOES-NOT-EXIST';
+          },
+        },
+        {
+          name: 'tripleSlices unknown sliceId',
+          expectedFieldPathPrefix: 'knowledgeGraph.tripleSlices[0].sliceId',
+          mutate: (b) => {
+            b.knowledgeGraph.tripleSlices[0].sliceId = 'SLC-DOES-NOT-EXIST';
+          },
+        },
+      ];
+
+      for (const testCase of [...duplicateAndCompositeCases, ...malformedAndReferentialCases]) {
+        for (const mode of ['create_new', 'overwrite_existing'] as const) {
+          const mutated = cloneBundle(validBundle);
+          testCase.mutate(mutated);
+
+          const res = await fetch(`${origin}/api/projects/import`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              bundle: mutated,
+              mode,
+              ...(mode === 'overwrite_existing' ? { targetProjectId: targetProj.project.id } : {}),
+            }),
+          });
+          assert.equal(
+            res.status,
+            400,
+            `Expected HTTP 400 for "${testCase.name}" (${mode}), got ${res.status}`,
+          );
+          const errJson = (await res.json()) as {
+            errorCode: string;
+            fieldPath?: string;
+            message: string;
+          };
+          assert.equal(errJson.errorCode, 'BAD_REQUEST');
+          assert.equal(
+            errJson.fieldPath,
+            testCase.expectedFieldPathPrefix,
+            `Unexpected fieldPath for "${testCase.name}" (${mode}): ${JSON.stringify(errJson)}`,
+          );
+          assert.equal(
+            await compute16TableDbSha256(appInstance.dbCtx),
+            baselineSha,
+            `DB mutated after 400 rejection on "${testCase.name}" (${mode})`,
+          );
+        }
+      }
+
+      // Genuine mid-transaction DB fault -> HTTP 500 + full rollback of ALL 16 tables
+      await appInstance.dbCtx.execRaw(`
+        CREATE OR REPLACE FUNCTION test_raise_mid_tx_fault() RETURNS trigger AS $$
+        BEGIN
+          IF NEW.text = '__TRIGGER_MID_TX_DB_FAULT__' THEN
+            RAISE EXCEPTION 'Simulated mid-tx DB constraint fault';
+          END IF;
+          RETURN NEW;
+        END;
+        $$ LANGUAGE plpgsql;
+        CREATE TRIGGER trg_test_raise_mid_tx_fault
+          BEFORE INSERT ON agent_messages
+          FOR EACH ROW EXECUTE FUNCTION test_raise_mid_tx_fault();
+      `);
+
+      try {
+        for (const mode of ['create_new', 'overwrite_existing'] as const) {
+          const faultBundle = cloneBundle(validBundle);
+          faultBundle.agentMessages[0].text = '__TRIGGER_MID_TX_DB_FAULT__';
+
+          const faultRes = await fetch(`${origin}/api/projects/import`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              bundle: faultBundle,
+              mode,
+              ...(mode === 'overwrite_existing' ? { targetProjectId: targetProj.project.id } : {}),
+            }),
+          });
+          assert.equal(faultRes.status, 500, `Expected HTTP 500 on mid-tx fault (${mode})`);
+          const faultJson = (await faultRes.json()) as { errorCode: string };
+          assert.equal(faultJson.errorCode, 'INTERNAL_SERVER_ERROR');
+          assert.equal(
+            await compute16TableDbSha256(appInstance.dbCtx),
+            baselineSha,
+            `Mid-tx DB fault (${mode}) must roll back all 16 tables completely`,
+          );
+        }
+      } finally {
+        await appInstance.dbCtx.execRaw(`
+          DROP TRIGGER IF EXISTS trg_test_raise_mid_tx_fault ON agent_messages;
+          DROP FUNCTION IF EXISTS test_raise_mid_tx_fault();
+        `);
+      }
+    } finally {
+      await closeServer();
+      await appInstance.close();
+    }
+  });
+
+  it('R2-03 & legacy compatibility: supports 1,600,000-char & 6,000,000-byte synthesis artifacts without bloat, imports >10 MiB payloads under 50 MiB, returns 413 PAYLOAD_TOO_LARGE above 50 MiB, and ignores legacy workspace/workspaceSnapshot fields cleanly', async () => {
+    const appInstance = await createApp({
+      inMemory: true,
+      enableFrontend: false,
+      seedOnBoot: false,
+      mode: 'api_only',
+    });
+    const { origin, closeServer } = await startTestServer(appInstance);
+    const db = appInstance.dbCtx.db;
+
+    try {
+      // 1. 1,600,000-char synthesis artifact round-trip
+      const proj16 = await createBlankProject(db, { title: 'Large Synthesis 1.6M' });
+      const md16Prefix = '# Large 1.6M Synthesis\n';
+      const md16 = `${md16Prefix}${'A'.repeat(1_600_000 - md16Prefix.length)}`;
+      assert.equal(md16.length, 1_600_000);
+      await db.insert(schema.artifacts).values({
+        id: 'ART-16M-V1',
+        projectId: proj16.project.id,
+        kind: 'framework',
+        versionNo: 1,
+        title: '1.6M Char Report',
+        subtitle: 'Round-trip parity check',
+        generatedAtVersion: 1,
+        groundedNodeCount: 0,
+        groundedEdgeCount: 0,
+        sectionsJson: [],
+        evidenceGapsJson: [],
+        markdownContent: md16,
+      });
+
+      const exp16Res = await fetch(`${origin}/api/projects/${proj16.project.id}/export`);
+      assert.equal(exp16Res.status, 200);
+      const exp16Text = await exp16Res.text();
+      assert.ok(
+        Buffer.byteLength(exp16Text, 'utf8') < 1_900_000,
+        `Expected non-bloated 1.6M export (<1.9MB), got ${Buffer.byteLength(exp16Text, 'utf8')} bytes`,
+      );
+      const bundle16 = JSON.parse(exp16Text) as ProjectExportBundle;
+      assert.equal('workspace' in bundle16, false);
+      assert.equal('workspaceSnapshot' in bundle16, false);
+
+      const imp16NewRes = await fetch(`${origin}/api/projects/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bundle: bundle16, mode: 'create_new', title: 'Restored 1.6M Copy' }),
+      });
+      assert.equal(imp16NewRes.status, 201);
+      const imp16New = (await imp16NewRes.json()) as ImportProjectResponse;
+      assert.equal(imp16New.workspace.artifactHistory?.[0]?.markdownContent, md16);
+
+      const overwriteTarget16 = await createBlankProject(db, { title: 'Overwrite 1.6M Target' });
+      const imp16OwRes = await fetch(`${origin}/api/projects/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bundle: bundle16,
+          mode: 'overwrite_existing',
+          targetProjectId: overwriteTarget16.project.id,
+        }),
+      });
+      assert.equal(imp16OwRes.status, 200);
+      const imp16Ow = (await imp16OwRes.json()) as ImportProjectResponse;
+      assert.equal(imp16Ow.workspace.artifactHistory?.[0]?.markdownContent, md16);
+
+      // 2. 6,000,000-byte synthesis artifact round-trip
+      const proj6m = await createBlankProject(db, { title: 'Large Synthesis 6M Bytes' });
+      const md6mPrefix = '# 6MB Synthesis\n';
+      const md6m = `${md6mPrefix}${'B'.repeat(6_000_000 - Buffer.byteLength(md6mPrefix, 'utf8'))}`;
+      assert.equal(Buffer.byteLength(md6m, 'utf8'), 6_000_000);
+      await db.insert(schema.artifacts).values({
+        id: 'ART-6MB-V1',
+        projectId: proj6m.project.id,
+        kind: 'design',
+        versionNo: 1,
+        title: '6M Byte Report',
+        subtitle: 'Zero bloat check',
+        generatedAtVersion: 1,
+        groundedNodeCount: 0,
+        groundedEdgeCount: 0,
+        sectionsJson: [],
+        evidenceGapsJson: [],
+        markdownContent: md6m,
+      });
+
+      const exp6mRes = await fetch(`${origin}/api/projects/${proj6m.project.id}/export`);
+      assert.equal(exp6mRes.status, 200);
+      const exp6mText = await exp6mRes.text();
+      const exp6mBytes = Buffer.byteLength(exp6mText, 'utf8');
+      assert.ok(
+        exp6mBytes < 6_500_000,
+        `Expected non-bloated 6MB export (<6.5MB), got ${exp6mBytes} bytes`,
+      );
+      const bundle6m = JSON.parse(exp6mText) as ProjectExportBundle;
+      assert.equal('workspace' in bundle6m, false);
+      assert.equal('workspaceSnapshot' in bundle6m, false);
+
+      const imp6mNewRes = await fetch(`${origin}/api/projects/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bundle: bundle6m, mode: 'create_new', title: 'Restored 6M Copy' }),
+      });
+      assert.equal(imp6mNewRes.status, 201);
+      const imp6mNew = (await imp6mNewRes.json()) as ImportProjectResponse;
+      assert.equal(imp6mNew.workspace.artifactHistory?.[0]?.markdownContent, md6m);
+
+      const overwriteTarget6m = await createBlankProject(db, { title: 'Overwrite 6M Target' });
+      const imp6mOwRes = await fetch(`${origin}/api/projects/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bundle: bundle6m,
+          mode: 'overwrite_existing',
+          targetProjectId: overwriteTarget6m.project.id,
+        }),
+      });
+      assert.equal(imp6mOwRes.status, 200);
+      const imp6mOw = (await imp6mOwRes.json()) as ImportProjectResponse;
+      assert.equal(imp6mOw.workspace.artifactHistory?.[0]?.markdownContent, md6m);
+
+      // 3. Verify > 10 MiB & <= 50 MiB import payload succeeds on POST /api/projects/import
+      const proj12m = await createBlankProject(db, { title: '12MB Payload Route Check' });
+      const md12m = 'C'.repeat(12 * 1024 * 1024);
+      await db.insert(schema.artifacts).values({
+        id: 'ART-12MB-V1',
+        projectId: proj12m.project.id,
+        kind: 'custom',
+        versionNo: 1,
+        title: '12MB Report',
+        subtitle: 'Above default 10MB limit',
+        generatedAtVersion: 1,
+        groundedNodeCount: 0,
+        groundedEdgeCount: 0,
+        sectionsJson: [],
+        evidenceGapsJson: [],
+        markdownContent: md12m,
+      });
+      const bundle12m = (await (
+        await fetch(`${origin}/api/projects/${proj12m.project.id}/export`)
+      ).json()) as ProjectExportBundle;
+      const imp12mRes = await fetch(`${origin}/api/projects/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bundle: bundle12m, mode: 'create_new', title: 'Restored 12MB' }),
+      });
+      assert.equal(imp12mRes.status, 201);
+      const imp12m = (await imp12mRes.json()) as ImportProjectResponse;
+      assert.equal(imp12m.workspace.artifactHistory?.[0]?.markdownContent?.length, 12 * 1024 * 1024);
+
+      // 4. Legacy bundle backward-compatibility (legacy workspace/workspaceSnapshot + whitespace-padded IDs)
+      const legacyBundle = {
+        ...cloneBundle(bundle16),
+        sources: [
+          {
+            id: ' LEG-SRC-01 ',
+            title: 'Legacy Source',
+            filename: 'legacy.txt',
+            modality: 'document',
+            included: true,
+            meta: '',
+            summary: 'Legacy note',
+            dateRecorded: '2026-06-15',
+            segments: [{ id: ' LEG-SEG-01 ', locator: 'p.1', text: 'Legacy segment' }],
+          },
+        ],
+        slices: [
+          {
+            id: ' LEG-SLC-01 ',
+            sourceId: ' LEG-SRC-01 ',
+            anchorId: ' LEG-SEG-01 ',
+            method: 'text_span',
+            locator: 'p.1',
+            headline: 'Legacy slice',
+            summary: 'Legacy slice summary',
+            fields: [],
+            signals: [],
+            themes: [],
+            boundary: '',
+            focused: true,
+          },
+        ],
+        workspace: { projectId: 'stale-legacy-project', sources: [], slices: [] },
+        workspaceSnapshot: { projectId: 'stale-legacy-project', sources: [], slices: [] },
+      };
+      const legacyRes = await fetch(`${origin}/api/projects/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bundle: legacyBundle, mode: 'create_new', title: 'Legacy Restored' }),
+      });
+      assert.equal(legacyRes.status, 201);
+      const legacyImported = (await legacyRes.json()) as ImportProjectResponse;
+      assert.equal(legacyImported.project.title, 'Legacy Restored');
+      assert.equal(legacyImported.workspace.sources.length, 1);
+      assert.equal(legacyImported.workspace.slices.length, 1);
+      assert.equal(
+        legacyImported.workspace.slices[0]?.sourceId,
+        legacyImported.workspace.sources[0]?.id,
+      );
+
+      // 5. >50 MiB payload -> HTTP 413 PAYLOAD_TOO_LARGE
+      const oversizedPayload = `{"bundle":{"formatVersion":"fieldnotes-project-export-v1","pad":"${'Z'.repeat(
+        MAX_PROJECT_BACKUP_BYTES + 1024,
+      )}"}}`;
+      const overRes = await fetch(`${origin}/api/projects/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: oversizedPayload,
+      });
+      assert.equal(overRes.status, 413);
+      const overJson = (await overRes.json()) as {
+        errorCode: string;
+        code: string;
+        maxBytes: number;
+        error: string;
+        message: string;
+      };
+      assert.equal(overJson.errorCode, 'PAYLOAD_TOO_LARGE');
+      assert.equal(overJson.code, 'PAYLOAD_TOO_LARGE');
+      assert.equal(overJson.maxBytes, MAX_PROJECT_BACKUP_BYTES);
+      assert.ok(overJson.message.length > 0);
+      assert.equal(overJson.error, overJson.message);
     } finally {
       await closeServer();
       await appInstance.close();

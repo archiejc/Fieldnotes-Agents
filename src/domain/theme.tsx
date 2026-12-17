@@ -17,6 +17,7 @@ export interface DesktopThemeBridge {
   isDesktop?: boolean;
   platform?: string;
   initialThemeMode?: ThemeMode;
+  getThemeModeSync?: () => ThemeMode | undefined;
   setThemeSource?: (mode: ThemeMode) => Promise<unknown> | unknown;
 }
 
@@ -61,6 +62,16 @@ export function readDesktopInitialThemeMode(
         ? window.fieldnotesDesktop
         : null;
   if (!target) return null;
+  if (typeof target.getThemeModeSync === 'function') {
+    try {
+      const liveMode = target.getThemeModeSync();
+      if (isValidThemeMode(liveMode)) {
+        return liveMode;
+      }
+    } catch {
+      // Fall back to initialThemeMode when live sync IPC fails
+    }
+  }
   return isValidThemeMode(target.initialThemeMode)
     ? target.initialThemeMode
     : null;

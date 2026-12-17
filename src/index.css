@@ -42,6 +42,7 @@
   --ink-secondary: #585c64;
   --ink-muted: #585c64;
   --ink-faint: #575b63;
+  --ink-placeholder: #575b63;
 
   --accent: #1258dc;
   --accent-hover: #0f53c6;
@@ -60,7 +61,7 @@
   --success-border: #bbf7d0;
   --tension: #c27803;
   --tension-text: #9a5b02;
-  --tension-stroke: #d97706;
+  --tension-stroke: #b45309;
   --tension-tint: #fff7e6;
   --danger: #a63446;
   --danger-hover: #8e2a3a;
@@ -137,6 +138,7 @@
   --ink-secondary: #9ca0a6;
   --ink-muted: #9ca0a6;
   --ink-faint: #9ca0a6;
+  --ink-placeholder: #9ca0a6;
 
   --accent: #1072c3;
   --accent-hover: #0c6cb4;
@@ -220,6 +222,12 @@
   :focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--ink-placeholder);
+    opacity: 1;
   }
 }
 
@@ -758,7 +766,8 @@ pre {
 }
 
 .fn-hub-search input::placeholder {
-  color: var(--ink-faint);
+  color: var(--ink-placeholder);
+  opacity: 1;
 }
 
 .fn-hub-ctrl-btn {

@@ -506,7 +506,7 @@ export function AddSourceModal({
                     ? 'e.g. East Alley Junction Box Night Patrol Audio'
                     : '例如：东巷配电箱夜间巡检录音')
                 }
-                className="w-full h-10 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 text-[13.5px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+                className="w-full h-10 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 text-[13.5px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
               />
             </div>
 
@@ -678,7 +678,7 @@ export function AddSourceModal({
                     setTitle(e.target.value);
                     if (error) setError(null);
                   }}
-                  className="w-full h-10 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 text-[13.5px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+                  className="w-full h-10 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 text-[13.5px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
                 />
               </div>
               <div>
@@ -732,7 +732,7 @@ export function AddSourceModal({
                   setContent(e.target.value);
                   if (error) setError(null);
                 }}
-                className="w-full rounded-[6px] border border-[var(--border)] bg-[var(--surface)] p-3 text-[13.5px] text-[var(--ink)] resize-none focus:outline-none focus:border-[var(--accent)]"
+                className="w-full rounded-[6px] border border-[var(--border)] bg-[var(--surface)] p-3 text-[13.5px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 resize-none focus:outline-none focus:border-[var(--accent)]"
               />
             </div>
 

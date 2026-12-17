@@ -22,14 +22,26 @@ import {
   setDriveClientFetchForTest,
 } from '../googleDriveClient';
 import { AddSourceModal } from '../../components/AddSourceModal';
+import { AgentRail } from '../../components/AgentRail';
 import { GoogleDriveModal } from '../../components/GoogleDriveModal';
 import { GoogleDriveSourceTab } from '../../components/GoogleDriveSourceTab';
 import {
   DriveAuthWaitingNotice,
   GoogleDriveClientSetupCard,
 } from '../../components/GoogleSignInButton';
+import App, {
+  MissingBlobRestoreBanner,
+  deriveActiveMissingBlobSources,
+} from '../../App';
+import { ApiHttpError, createApiClient } from '../../api/client';
 import { LocaleProvider } from '../../domain/i18n';
-import type { ImportProjectRequest, ProjectExportBundle } from '../../domain/apiTypes';
+import { ThemeProvider } from '../../domain/theme';
+import { createInitialStudioState, deriveKnowledgeGraph } from '../../domain/workspace';
+import {
+  MAX_PROJECT_BACKUP_BYTES,
+  type ImportProjectRequest,
+  type ProjectExportBundle,
+} from '../../domain/apiTypes';
 
 test('GOOGLE_DRIVE_SCOPES matches Desktop OAuth scopes and defaults to unauthenticated SSR snapshot', async () => {
   resetDriveAuthStateForTest();
@@ -528,12 +540,29 @@ class TestDomElement extends TestDomNode {
   attrs = new Map<string, string>();
   style: Record<string, string> = {};
   disabled = false;
+  inert = false;
   type = '';
   name = '';
   _value = '';
   _checked = false;
   selectionStart: number | null = null;
   selectionEnd: number | null = null;
+  private classes = new Set<string>();
+  classList = {
+    add: (...tokens: string[]) => {
+      for (const t of tokens) this.classes.add(t);
+    },
+    remove: (...tokens: string[]) => {
+      for (const t of tokens) this.classes.delete(t);
+    },
+    toggle: (token: string, force?: boolean) => {
+      const next = force !== undefined ? Boolean(force) : !this.classes.has(token);
+      if (next) this.classes.add(token);
+      else this.classes.delete(token);
+      return next;
+    },
+    contains: (token: string) => this.classes.has(token),
+  };
 
   constructor(tag: string, doc: TestDomDocument) {
     super(1, doc);
@@ -545,16 +574,23 @@ class TestDomElement extends TestDomNode {
   setAttribute(k: string, v: string) {
     this.attrs.set(k, String(v));
     if (k === 'disabled') this.disabled = true;
+    if (k === 'inert') this.inert = true;
     if (k === 'type') this.type = String(v);
     if (k === 'name') this.name = String(v);
     if (k === 'value') this._value = String(v);
+    if (k === 'class') {
+      this.classes = new Set(String(v).split(/\s+/).filter(Boolean));
+    }
   }
   removeAttribute(k: string) {
     this.attrs.delete(k);
     if (k === 'disabled') this.disabled = false;
+    if (k === 'inert') this.inert = false;
+    if (k === 'class') this.classes.clear();
   }
   getAttribute(k: string): string | null {
     if (k === 'disabled') return this.disabled ? '' : null;
+    if (k === 'inert') return this.inert ? '' : null;
     if (k === 'type' && this.type) return this.type;
     if (k === 'name' && this.name) return this.name;
     return this.attrs.get(k) ?? null;
@@ -590,6 +626,10 @@ class TestDomElement extends TestDomNode {
   focus() {
     this.ownerDocument.activeElement = this;
   }
+  scrollIntoView() {}
+  getBoundingClientRect() {
+    return { left: 0, top: 0, width: 100, height: 30, right: 100, bottom: 30 };
+  }
 }
 
 class TestDomInputElement extends TestDomElement {
@@ -613,6 +653,7 @@ class TestDomDocument extends TestDomNode {
   documentElement: TestDomElement;
   body: TestDomElement;
   head: TestDomElement;
+  title = '';
   activeElement: unknown = null;
   defaultView: unknown = null;
   HTMLIFrameElement = TestDomIFrameElement;
@@ -632,7 +673,8 @@ class TestDomDocument extends TestDomNode {
     return '#document';
   }
   createElement(tag: string): TestDomElement {
-    return tag.toLowerCase() === 'input'
+    const lower = tag.toLowerCase();
+    return lower === 'input' || lower === 'textarea' || lower === 'select'
       ? new TestDomInputElement(tag, this)
       : new TestDomElement(tag, this);
   }
@@ -656,15 +698,35 @@ class TestDomDocument extends TestDomNode {
   }
 }
 
+function makeMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() {
+      return store.size;
+    },
+    clear: () => store.clear(),
+    getItem: (k: string) => store.get(k) ?? null,
+    key: (i: number) => Array.from(store.keys())[i] ?? null,
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+    setItem: (k: string, v: string) => {
+      store.set(k, String(v));
+    },
+  };
+}
+
 async function withDomEnvironment(
   fn: (ctx: {
     doc: TestDomDocument;
+    win: Record<string, unknown>;
     container: TestDomElement;
     typeInput: (input: TestDomInputElement, val: string) => Promise<void>;
     pressEnterSubmit: (input: TestDomInputElement) => Promise<void>;
     clickEl: (el: TestDomElement) => Promise<void>;
     clickRadio: (radio: TestDomInputElement) => Promise<void>;
   }) => Promise<void>,
+  opts?: { search?: string },
 ): Promise<void> {
   const g = globalThis as Record<string, unknown>;
   const prev = new Map<string, unknown>();
@@ -684,9 +746,40 @@ async function withDomEnvironment(
   }
 
   const doc = new TestDomDocument();
+  const winListeners = new Map<string, Set<(ev: unknown) => void>>();
+  const localStorage = makeMemoryStorage();
+  const sessionStorage = makeMemoryStorage();
+  const search = opts?.search ?? '';
   const win: Record<string, unknown> = {
     document: doc,
     navigator: { userAgent: 'node-test' },
+    location: {
+      search,
+      href: `http://127.0.0.1/${search}`,
+      pathname: '/',
+      origin: 'http://127.0.0.1',
+    },
+    localStorage,
+    sessionStorage,
+    matchMedia: () => ({
+      matches: false,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }),
+    addEventListener: (type: string, cb: (ev: unknown) => void) => {
+      const set = winListeners.get(type) ?? new Set();
+      set.add(cb);
+      winListeners.set(type, set);
+    },
+    removeEventListener: (type: string, cb: (ev: unknown) => void) => {
+      winListeners.get(type)?.delete(cb);
+    },
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    requestAnimationFrame: (cb: (ts: number) => void) =>
+      globalThis.setTimeout(() => cb(Date.now()), 0),
+    cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) =>
+      globalThis.clearTimeout(id),
     HTMLElement: TestDomElement,
     HTMLInputElement: TestDomInputElement,
     HTMLIFrameElement: TestDomIFrameElement,
@@ -797,6 +890,7 @@ async function withDomEnvironment(
   try {
     await fn({
       doc,
+      win,
       container,
       typeInput,
       pressEnterSubmit,
@@ -1406,3 +1500,721 @@ test('B05 DOM integration (GoogleDriveModal): distinguishes ordinary JSON vs *-b
     }
   });
 });
+
+test('R2-03 client.ts: importProjectBackup enforces 50 MB UTF-8 byte budget before fetch, maps HTTP 413 to bilingual 50 MB error, and fetchProjectExport accepts omitted workspace', async () => {
+  let fetchCalls = 0;
+  const client = createApiClient({
+    baseUrl: 'http://127.0.0.1:4123',
+    fetchImpl: async () => {
+      fetchCalls += 1;
+      return new Response('request entity too large', {
+        status: 413,
+        headers: { 'Content-Type': 'text/plain' },
+      });
+    },
+  });
+
+  // 18M CJK chars = 18M UTF-16 length (< 50M chars) but 54M UTF-8 bytes (> 50 MiB)
+  const oversizedCjk = '中'.repeat(18 * 1024 * 1024);
+  await assert.rejects(
+    () =>
+      client.importProjectBackup({
+        bundle: {
+          formatVersion: 'fieldnotes-project-export-v1',
+          version: '1.0',
+          exportedAt: '2026-12-16T00:00:00.000Z',
+          project: {
+            id: 'p-big',
+            title: 'Oversized UTF-8 Project',
+            description: oversizedCjk,
+            caseDossierTitle: 'Oversized UTF-8 Project',
+            isCase04Seed: false,
+            activeStage: 'sources',
+            activeLensId: null,
+            ontologyColdStart: true,
+            schemaVersion: 2,
+            embeddingModelId: null,
+            uiState: {},
+            createdAt: '2026-12-16T00:00:00.000Z',
+            updatedAt: '2026-12-16T00:00:00.000Z',
+          },
+          themes: [],
+          sources: [],
+          sourceAnchors: [],
+          slices: [],
+          ontologyPool: { entityTypes: [], relationTypes: [], lenses: [], memberships: [] },
+          knowledgeGraph: { canonicalNodes: [], mentions: [], relations: [], tripleSlices: [], overrides: [] },
+          artifacts: [],
+          agentMessages: [],
+        },
+        mode: 'create_new',
+      }),
+    (err: unknown) => {
+      assert.ok(err instanceof ApiHttpError);
+      assert.equal(err.status, 413);
+      assert.equal(err.errorCode, 'PAYLOAD_TOO_LARGE');
+      assert.match(err.message, /50 MB/);
+      assert.match(err.message, /[\u4e00-\u9fff]/);
+      return true;
+    },
+  );
+  assert.equal(fetchCalls, 0, 'Pre-flight byte check must block BEFORE fetch');
+
+  // HTTP 413 raw Express "request entity too large" mapped to actionable bilingual 50 MB message
+  const smallBundle = {
+    formatVersion: 'fieldnotes-project-export-v1',
+    version: '1.0',
+    exportedAt: '2026-12-16T00:00:00.000Z',
+    project: {
+      id: 'p-small',
+      title: 'Small Project',
+      description: '',
+      caseDossierTitle: 'Small Project',
+      isCase04Seed: false,
+      activeStage: 'sources',
+      activeLensId: null,
+      ontologyColdStart: true,
+      schemaVersion: 2,
+      embeddingModelId: null,
+      uiState: {},
+      createdAt: '2026-12-16T00:00:00.000Z',
+      updatedAt: '2026-12-16T00:00:00.000Z',
+    },
+    themes: [],
+    sources: [],
+    sourceAnchors: [],
+    slices: [],
+    ontologyPool: { entityTypes: [], relationTypes: [], lenses: [], memberships: [] },
+    knowledgeGraph: { canonicalNodes: [], mentions: [], relations: [], tripleSlices: [], overrides: [] },
+    artifacts: [],
+    agentMessages: [],
+  } as unknown as ProjectExportBundle;
+
+  await assert.rejects(
+    () => client.importProjectBackup({ bundle: smallBundle, mode: 'create_new' }),
+    (err: unknown) => {
+      assert.ok(err instanceof ApiHttpError);
+      assert.equal(err.status, 413);
+      assert.equal(err.errorCode, 'PAYLOAD_TOO_LARGE');
+      assert.equal(/request entity too large/i.test(err.message), false);
+      assert.match(err.message, /50 MB/);
+      assert.match(err.message, /[\u4e00-\u9fff]/);
+      return true;
+    },
+  );
+  assert.equal(fetchCalls, 1);
+
+  // fetchProjectExport accepts omitted workspace/workspaceSnapshot (R2-03 slimmed export)
+  const slimClient = createApiClient({
+    baseUrl: 'http://127.0.0.1:4123',
+    fetchImpl: async () => makeDriveJsonRes(smallBundle),
+  });
+  const exported = await slimClient.fetchProjectExport('p-small');
+  assert.equal(exported.project.id, 'p-small');
+  assert.equal(exported.workspace, undefined);
+});
+
+test('R2-03 GoogleDriveModal: compacts backup JSON and blocks >50 MB backups on save, overwrite, prepare-restore, and confirm-restore', async () => {
+  await withDomEnvironment(async ({ container, clickEl, clickRadio }) => {
+    resetDriveAuthStateForTest();
+    resetDriveClientForTest();
+
+    setDriveAuthFetchForTest(async (input) => {
+      const url = String(input);
+      if (url === '/api/google-drive/auth/status') {
+        return makeDriveJsonRes({
+          configured: true,
+          connected: true,
+          authInProgress: false,
+          user: { email: 'lin@fieldnotes.dev', displayName: 'Lin', photoUrl: null },
+          scopes: ['https://www.googleapis.com/auth/drive'],
+          configSource: 'bundled',
+        });
+      }
+      if (url.startsWith('/api/google-drive/auth/token')) {
+        return makeDriveJsonRes({
+          accessToken: 'tok-r203-modal',
+          expiresAt: Date.now() + 3600_000,
+        });
+      }
+      throw new Error(`Unexpected auth URL: ${url}`);
+    });
+
+    await refreshDriveAuthStatus();
+    await getGoogleDriveAccessToken();
+
+    const makeBaseBundle = (desc: string): ProjectExportBundle =>
+      ({
+        formatVersion: 'fieldnotes-project-export-v1',
+        version: '1.0',
+        exportedAt: '2026-12-16T00:00:00.000Z',
+        project: {
+          id: 'proj-r203',
+          title: 'Budget Guard Audit',
+          description: desc,
+          caseDossierTitle: 'Budget Guard Audit',
+          isCase04Seed: false,
+          activeStage: 'sources',
+          activeLensId: null,
+          ontologyColdStart: true,
+          schemaVersion: 2,
+          embeddingModelId: null,
+          uiState: {},
+          createdAt: '2026-12-16T00:00:00.000Z',
+          updatedAt: '2026-12-16T00:00:00.000Z',
+        },
+        themes: [],
+        sources: [],
+        sourceAnchors: [],
+        slices: [],
+        ontologyPool: { entityTypes: [], relationTypes: [], lenses: [], memberships: [] },
+        knowledgeGraph: { canonicalNodes: [], mentions: [], relations: [], tripleSlices: [], overrides: [] },
+        artifacts: [],
+        agentMessages: [],
+      }) as unknown as ProjectExportBundle;
+
+    const oversizedPayload = JSON.stringify(makeBaseBundle('x'.repeat(MAX_PROJECT_BACKUP_BYTES + 1024)));
+    // Build a bundle whose create_new request is just under MAX_PROJECT_BACKUP_BYTES,
+    // while overwrite_existing with a long targetProjectId pushes it over MAX_PROJECT_BACKUP_BYTES.
+    const nearLimitProbe = makeBaseBundle('');
+    const probeReqLen = Buffer.byteLength(
+      JSON.stringify({ bundle: nearLimitProbe, mode: 'create_new', activate: true }),
+      'utf8',
+    );
+    const fillLen = MAX_PROJECT_BACKUP_BYTES - probeReqLen - 20;
+    const edgeBundleJson = JSON.stringify(makeBaseBundle('y'.repeat(fillLen)));
+    assert.ok(
+      Buffer.byteLength(
+        JSON.stringify({ bundle: JSON.parse(edgeBundleJson), mode: 'create_new', activate: true }),
+        'utf8',
+      ) <= MAX_PROJECT_BACKUP_BYTES,
+    );
+
+    let uploadAttemptCount = 0;
+    setDriveClientFetchForTest(async (input, init) => {
+      const url = String(input);
+      if (init?.method === 'POST' || init?.method === 'PATCH') {
+        uploadAttemptCount += 1;
+        return makeDriveJsonRes({ id: 'uploaded-1', name: 'Budget-Guard-Audit-backup.json' });
+      }
+      if (url.includes('/files/huge-1?alt=media')) {
+        return new Response(oversizedPayload, {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/files/edge-1?alt=media')) {
+        return new Response(edgeBundleJson, {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      const parsed = new URL(url);
+      const q = parsed.searchParams.get('q') ?? '';
+      if (q.includes('name = ')) {
+        return makeDriveJsonRes({
+          files: [{ id: 'existing-bak-1', name: 'Budget-Guard-Audit-backup.json', mimeType: 'application/json' }],
+        });
+      }
+      return makeDriveJsonRes({
+        files: [
+          { id: 'huge-1', name: 'huge-backup.json', mimeType: 'application/json' },
+          { id: 'edge-1', name: 'edge-backup.json', mimeType: 'application/json' },
+        ],
+      });
+    });
+
+    let buildBackupJsonImpl = async () => oversizedPayload;
+    let restoreCalls = 0;
+
+    const { createRoot } = await import('react-dom/client');
+    const mountDiv = container.ownerDocument.createElement('div');
+    container.appendChild(mountDiv);
+    const modalRoot = createRoot(mountDiv as unknown as Element);
+
+    try {
+      await act(async () => {
+        modalRoot.render(
+          React.createElement(
+            LocaleProvider,
+            { locale: 'en', setLocale: () => {} },
+            React.createElement(GoogleDriveModal, {
+              open: true,
+              projectId: 'proj-target-very-long-identifier-to-exceed-50mb-budget-boundary-check',
+              projectTitle: 'Budget Guard Audit',
+              exportTitle: '',
+              exportMarkdown: '',
+              onClose: () => {},
+              onUploadFile: async () => {},
+              onBuildProjectBackupJson: () => buildBackupJsonImpl(),
+              onRestoreProjectBackup: async () => {
+                restoreCalls += 1;
+              },
+            }),
+          ),
+        );
+      });
+
+      // 1. Save new backup > 50 MB -> blocked with alert showing MB vs 50 MB limit
+      await clickEl(mountDiv.querySelector('[data-testid="drive-save-backup-btn"]')!);
+      assert.equal(uploadAttemptCount, 0);
+      let alertEl = mountDiv.querySelector('[role="alert"]');
+      assert.ok(alertEl);
+      assert.match(alertEl.textContent, /50 MB/);
+      assert.match(alertEl.textContent, /\d+\.\d+\s*MB/);
+
+      // 2. Overwrite backup > 50 MB -> blocked before confirmation dialog
+      await clickEl(mountDiv.querySelector('[data-testid="drive-overwrite-backup-btn"]')!);
+      assert.equal(mountDiv.querySelector('[data-testid="drive-confirm-dialog"]'), null);
+      alertEl = mountDiv.querySelector('[role="alert"]');
+      assert.ok(alertEl);
+      assert.match(alertEl.textContent, /50 MB/);
+
+      // 3. Pretty-printed backup that compacts below 50 MB -> compacted and uploaded cleanly
+      buildBackupJsonImpl = async () => JSON.stringify(makeBaseBundle('compactable'), null, 2);
+      await clickEl(mountDiv.querySelector('[data-testid="drive-save-backup-btn"]')!);
+      assert.equal(uploadAttemptCount, 1);
+
+      // 4. Prepare restore > 50 MB -> blocked before confirmation dialog
+      await clickEl(mountDiv.querySelector('[data-testid="drive-restore-backup-huge-1"]')!);
+      assert.equal(mountDiv.querySelector('[data-testid="drive-confirm-dialog"]'), null);
+      alertEl = mountDiv.querySelector('[role="alert"]');
+      assert.ok(alertEl);
+      assert.match(alertEl.textContent, /50 MB/);
+
+      // 5. Edge bundle passes prepare-restore in create_new, but switching to overwrite_existing
+      // pushes serialized request over MAX_PROJECT_BACKUP_BYTES and handleConfirmRestoreBackup blocks
+      await clickEl(mountDiv.querySelector('[data-testid="drive-restore-backup-edge-1"]')!);
+      assert.ok(mountDiv.querySelector('[data-testid="drive-confirm-dialog"]'));
+      await clickRadio(
+        mountDiv.querySelector('[data-testid="drive-restore-mode-overwrite"]') as TestDomInputElement,
+      );
+      await clickEl(mountDiv.querySelector('[data-testid="drive-confirm-restore-btn"]')!);
+      assert.equal(restoreCalls, 0);
+      alertEl = mountDiv.querySelector('[role="alert"]');
+      assert.ok(alertEl);
+      assert.match(alertEl.textContent, /50 MB/);
+    } finally {
+      await act(async () => {
+        modalRoot.unmount();
+      });
+    }
+  });
+});
+
+test('R2-04 GoogleDriveModal: restore confirmation displays missing attachment notice with count and test.png in both create_new and overwrite_existing modes', async () => {
+  await withDomEnvironment(async ({ container, clickEl, clickRadio }) => {
+    resetDriveAuthStateForTest();
+    resetDriveClientForTest();
+
+    setDriveAuthFetchForTest(async (input) => {
+      const url = String(input);
+      if (url === '/api/google-drive/auth/status') {
+        return makeDriveJsonRes({
+          configured: true,
+          connected: true,
+          authInProgress: false,
+          user: { email: 'lin@fieldnotes.dev', displayName: 'Lin', photoUrl: null },
+          scopes: ['https://www.googleapis.com/auth/drive'],
+          configSource: 'bundled',
+        });
+      }
+      if (url.startsWith('/api/google-drive/auth/token')) {
+        return makeDriveJsonRes({
+          accessToken: 'tok-r204-modal',
+          expiresAt: Date.now() + 3600_000,
+        });
+      }
+      throw new Error(`Unexpected auth URL: ${url}`);
+    });
+
+    await refreshDriveAuthStatus();
+    await getGoogleDriveAccessToken();
+
+    const bundleWithBlobs = {
+      formatVersion: 'fieldnotes-project-export-v1',
+      version: '1.0',
+      exportedAt: '2026-12-16T00:00:00.000Z',
+      project: {
+        id: 'proj-blobs',
+        title: 'Photo & PDF Audit',
+        description: '',
+        caseDossierTitle: 'Photo & PDF Audit',
+        isCase04Seed: false,
+        activeStage: 'sources',
+        activeLensId: null,
+        ontologyColdStart: true,
+        schemaVersion: 2,
+        embeddingModelId: null,
+        uiState: {},
+        createdAt: '2026-12-16T00:00:00.000Z',
+        updatedAt: '2026-12-16T00:00:00.000Z',
+      },
+      themes: [],
+      sources: [
+        {
+          id: 'src-img',
+          title: 'Alley Photo',
+          filename: 'test.png',
+          modality: 'image',
+          included: true,
+          meta: 'PNG',
+          summary: '',
+          dateRecorded: '2026-12-16',
+          hasBlob: true,
+          blobKey: 'blobs/test.png',
+        },
+        {
+          id: 'src-pdf',
+          title: 'Field Audit PDF',
+          filename: 'field-audit.pdf',
+          modality: 'document',
+          included: true,
+          meta: 'PDF',
+          summary: '',
+          dateRecorded: '2026-12-16',
+          hasBlob: false,
+          missingOriginalBlob: true,
+        },
+        {
+          id: 'src-txt',
+          title: 'Plain Note',
+          filename: 'notes.txt',
+          modality: 'document',
+          included: true,
+          meta: 'TXT',
+          summary: '',
+          dateRecorded: '2026-12-16',
+          hasBlob: false,
+          missingOriginalBlob: false,
+        },
+      ],
+      sourceAnchors: [],
+      slices: [],
+      ontologyPool: { entityTypes: [], relationTypes: [], lenses: [], memberships: [] },
+      knowledgeGraph: { canonicalNodes: [], mentions: [], relations: [], tripleSlices: [], overrides: [] },
+      artifacts: [],
+      agentMessages: [],
+    } as unknown as ProjectExportBundle;
+
+    setDriveClientFetchForTest(async (input) => {
+      const url = String(input);
+      if (url.includes('/files/bak-blobs?alt=media')) {
+        return new Response(JSON.stringify(bundleWithBlobs), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      const q = new URL(url).searchParams.get('q') ?? '';
+      if (q.includes('name = ')) return makeDriveJsonRes({ files: [] });
+      return makeDriveJsonRes({
+        files: [{ id: 'bak-blobs', name: 'blobs-backup.json', mimeType: 'application/json' }],
+      });
+    });
+
+    const { createRoot } = await import('react-dom/client');
+    const mountDiv = container.ownerDocument.createElement('div');
+    container.appendChild(mountDiv);
+    const modalRoot = createRoot(mountDiv as unknown as Element);
+
+    try {
+      await act(async () => {
+        modalRoot.render(
+          React.createElement(
+            LocaleProvider,
+            { locale: 'en', setLocale: () => {} },
+            React.createElement(GoogleDriveModal, {
+              open: true,
+              projectId: 'case-04',
+              projectTitle: 'East Alley Audit',
+              exportTitle: '',
+              exportMarkdown: '',
+              onClose: () => {},
+              onUploadFile: async () => {},
+              onBuildProjectBackupJson: async () => '{}',
+              onRestoreProjectBackup: async () => {},
+            }),
+          ),
+        );
+      });
+
+      await clickEl(mountDiv.querySelector('[data-testid="drive-restore-backup-bak-blobs"]')!);
+
+      // create_new mode
+      const noticeCreate = mountDiv.querySelector('[data-testid="drive-restore-missing-blobs-notice"]');
+      assert.ok(noticeCreate, 'Expected drive-restore-missing-blobs-notice in create_new mode');
+      const noticeClass = noticeCreate.getAttribute('class') ?? '';
+      assert.ok(noticeClass.includes('border-[var(--tension)]'));
+      assert.ok(noticeClass.includes('bg-[var(--tension-tint)]'));
+      assert.ok(noticeCreate.textContent.includes('2'));
+      assert.ok(noticeCreate.textContent.includes('test.png'));
+      assert.ok(noticeCreate.textContent.includes('field-audit.pdf'));
+      assert.equal(noticeCreate.textContent.includes('notes.txt'), false);
+
+      // overwrite_existing mode
+      await clickRadio(
+        mountDiv.querySelector('[data-testid="drive-restore-mode-overwrite"]') as TestDomInputElement,
+      );
+      const noticeOverwrite = mountDiv.querySelector('[data-testid="drive-restore-missing-blobs-notice"]');
+      assert.ok(noticeOverwrite, 'Expected drive-restore-missing-blobs-notice in overwrite_existing mode');
+      assert.ok(noticeOverwrite.textContent.includes('2'));
+      assert.ok(noticeOverwrite.textContent.includes('test.png'));
+      assert.ok(noticeOverwrite.textContent.includes('field-audit.pdf'));
+    } finally {
+      await act(async () => {
+        modalRoot.unmount();
+      });
+    }
+  });
+});
+
+test('R2-04 App & AgentRail: missing-blob-restore-banner renders outside collapsed AgentRail across stages, navigates to upload on re-upload click, dismisses cleanly, and AgentRail wraps recentPageUpdate without truncate', async () => {
+  const prevFetch = globalThis.fetch;
+  await withDomEnvironment(
+    async ({ container, clickEl }) => {
+      const seed = createInitialStudioState();
+      const restoredWorkspace = {
+        ...seed,
+        projectId: 'proj-restored-r204',
+        projectTitle: 'Restored Photo Study',
+        caseDossierTitle: 'Restored Photo Study',
+        isCase04Seed: false,
+        stage: 'studio' as const,
+        agentDrawerOpen: false,
+        sources: [
+          {
+            id: 'src-missing-1',
+            title: 'Night Patrol Photo',
+            filename: 'test.png',
+            modality: 'image' as const,
+            included: true,
+            meta: 'PNG',
+            summary: 'Photo summary',
+            dateRecorded: '2026-12-16',
+            hasBlob: false,
+            missingOriginalBlob: true,
+          },
+        ],
+        slices: [],
+        canonicalNodes: [],
+        mentions: [],
+        relations: [],
+        agentMessages: [],
+      };
+
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/api/bootstrap') {
+          return makeDriveJsonRes({
+            projects: [
+              {
+                id: 'proj-restored-r204',
+                title: 'Restored Photo Study',
+                description: '',
+                caseDossierTitle: 'Restored Photo Study',
+                isCase04Seed: false,
+                isActive: true,
+                activeStage: 'studio',
+                sourceCount: 1,
+                sliceCount: 0,
+                nodeCount: 0,
+                edgeCount: 0,
+                createdAt: '2026-12-16T00:00:00.000Z',
+                updatedAt: '2026-12-16T00:00:00.000Z',
+              },
+            ],
+            activeProjectId: 'proj-restored-r204',
+            workspace: restoredWorkspace,
+            modelStatus: {
+              configured: true,
+              allSlotsConfigured: true,
+              slots: {},
+              providers: [],
+              codexCli: {
+                installed: false,
+                loggedIn: false,
+                authMode: 'none',
+                statusText: '',
+                eligibleSlots: [],
+                loginHint: '',
+              },
+              envDetected: { geminiApiKey: false, openaiApiKey: false, vertexAdc: false },
+              complianceNotice: {
+                headline: '',
+                summary: '',
+                prohibitedChannelWarning: '',
+                recommendedChannels: [],
+              },
+            },
+          });
+        }
+        if (url === '/api/google-drive/auth/status') {
+          return makeDriveJsonRes({
+            configured: true,
+            connected: false,
+            authInProgress: false,
+            user: null,
+            scopes: [],
+            configSource: 'bundled',
+          });
+        }
+        return makeDriveJsonRes({});
+      }) as typeof fetch;
+
+      const { createRoot } = await import('react-dom/client');
+      const mountDiv = container.ownerDocument.createElement('div');
+      container.appendChild(mountDiv);
+      const appRoot = createRoot(mountDiv as unknown as Element);
+
+      try {
+        await act(async () => {
+          appRoot.render(React.createElement(ThemeProvider, null, React.createElement(App)));
+        });
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 20));
+        });
+
+        const dock = mountDiv.querySelector('[data-testid="sidekick-right-dock"]');
+        assert.ok(dock, 'Expected sidekick-right-dock');
+        assert.equal(
+          mountDiv.querySelector('[data-testid="sidekick-collapse-btn"]'),
+          null,
+          'AgentRail must be collapsed when agentDrawerOpen is false',
+        );
+
+        const banner = mountDiv.querySelector('[data-testid="missing-blob-restore-banner"]');
+        assert.ok(banner, 'Expected missing-blob-restore-banner visible when AgentRail is collapsed');
+        assert.equal(
+          dock.contains(banner),
+          false,
+          'missing-blob-restore-banner must render outside AgentRail',
+        );
+        assert.ok(banner.textContent.includes('1'));
+        assert.ok(banner.textContent.includes('test.png'));
+        const bannerClass = banner.getAttribute('class') ?? '';
+        assert.ok(bannerClass.includes('bg-[var(--tension-tint)]'));
+        assert.ok(bannerClass.includes('border-[var(--tension)]'));
+
+        // Re-upload Attachment navigates to Stage 01 sources and opens AddSourceModal
+        const reuploadBtn = mountDiv.querySelector('[data-testid="missing-blob-reupload-btn"]');
+        assert.ok(reuploadBtn);
+        await clickEl(reuploadBtn);
+        assert.ok(
+          mountDiv.querySelector('[data-testid="upload-dropzone"]'),
+          'Clicking Re-upload Attachment should open AddSourceModal on Stage 01',
+        );
+
+        // Dismiss hides the banner
+        const dismissBtn = mountDiv.querySelector('[data-testid="missing-blob-dismiss-btn"]');
+        assert.ok(dismissBtn);
+        await clickEl(dismissBtn);
+        assert.equal(mountDiv.querySelector('[data-testid="missing-blob-restore-banner"]'), null);
+      } finally {
+        await act(async () => {
+          appRoot.unmount();
+        });
+      }
+    },
+    { search: '?cover=0&view=workbench' },
+  ).finally(() => {
+    globalThis.fetch = prevFetch;
+  });
+
+  // Deduplication and clearing when re-uploaded or removed
+  const derivedBefore = deriveActiveMissingBlobSources({
+    activeProjectId: 'p1',
+    sources: [
+      { id: 's1', title: 'Photo', filename: 'test.png', hasBlob: false, missingOriginalBlob: true },
+    ],
+    restoredMissingBlobInfo: {
+      projectId: 'p1',
+      sources: [
+        { sourceId: 's1', title: 'Photo', fileName: 'test.png' },
+        { sourceId: 's2', title: 'Doc', fileName: 'doc.pdf' },
+      ],
+    },
+  });
+  assert.deepEqual(
+    derivedBefore.map((s) => s.sourceId),
+    ['s1', 's2'],
+  );
+
+  const derivedAfterReuploadAndRemoval = deriveActiveMissingBlobSources({
+    activeProjectId: 'p1',
+    sources: [
+      { id: 's1', title: 'Photo', filename: 'test.png', hasBlob: true, missingOriginalBlob: false },
+    ],
+    restoredMissingBlobInfo: {
+      projectId: 'p1',
+      sources: [
+        { sourceId: 's1', title: 'Photo', fileName: 'test.png' },
+        { sourceId: 's2', title: 'Doc', fileName: 'doc.pdf' },
+      ],
+    },
+    knownRestoredSourceIds: new Set(['s1', 's2']),
+  });
+  assert.deepEqual(derivedAfterReuploadAndRemoval, []);
+
+  // AgentRail recentPageUpdate banner wraps cleanly without truncate
+  const seed = createInitialStudioState();
+  const railHtml = renderToStaticMarkup(
+    React.createElement(
+      LocaleProvider,
+      { locale: 'en', setLocale: () => {} },
+      React.createElement(AgentRail, {
+        projectId: 'p1',
+        stage: 'sources',
+        contextLabel: '01 Data Curation',
+        messages: [],
+        graph: deriveKnowledgeGraph(seed, true),
+        open: true,
+        workingState: null,
+        recentPageUpdate: {
+          stage: 'sources',
+          summary: 'Restored "Photo Audit" (1 sources, 0 excerpts; 1 media file(s) need re-upload)',
+        },
+        onToggleOpen: () => {},
+        onSendMessage: () => {},
+        onTriggerAction: () => {},
+        onTraceGraphItem: () => {},
+        onTriggerGapAction: () => {},
+      }),
+    ),
+  );
+  assert.match(railHtml, /whitespace-normal break-words leading-snug/);
+  assert.equal(/<span[^>]*truncate[^>]*>Restored "Photo Audit"/.test(railHtml), false);
+
+  const bannerHtml = renderToStaticMarkup(
+    React.createElement(MissingBlobRestoreBanner, {
+      missingSources: [{ sourceId: 's1', title: 'Photo', fileName: 'test.png' }],
+      locale: 'zh',
+      onReupload: () => {},
+      onDismiss: () => {},
+    }),
+  );
+  assert.match(bannerHtml, /重新上传附件/);
+  assert.match(bannerHtml, /test\.png/);
+});
+
+test('R2-06 contrast & zero-purple: placeholder tokens, tension stroke #B45309, and component classes comply', () => {
+  const css = fs.readFileSync(path.resolve(process.cwd(), 'src/index.css'), 'utf8');
+  assert.match(css, /--ink-placeholder:\s*#575b63;/i);
+  assert.match(css, /--ink-placeholder:\s*#9ca0a6;/i);
+  assert.match(css, /--tension-stroke:\s*#b45309;/i);
+  assert.match(css, /input::placeholder,\s*textarea::placeholder\s*\{[\s\S]*color:\s*var\(--ink-placeholder\);\s*opacity:\s*1;/i);
+  assert.match(css, /\.fn-hub-search input::placeholder\s*\{[\s\S]*color:\s*var\(--ink-placeholder\);\s*opacity:\s*1;/i);
+
+  const addSourceSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/AddSourceModal.tsx'), 'utf8');
+  assert.equal((addSourceSrc.match(/placeholder:text-\[var\(--ink-placeholder\)\] placeholder:opacity-100/g) ?? []).length >= 3, true);
+
+  const setupSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/SidekickModelSetupCard.tsx'), 'utf8');
+  const apiKeyIdx = setupSrc.indexOf('id="fn-local-deploy-api-key"');
+  assert.ok(apiKeyIdx >= 0);
+  const apiKeyBlock = setupSrc.slice(apiKeyIdx, setupSrc.indexOf('fn-local-deploy-timeout', apiKeyIdx));
+  assert.match(apiKeyBlock, /placeholder:text-\[var\(--ink-placeholder\)\] placeholder:opacity-100/);
+
+  const graphSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/GraphStudioStage.tsx'), 'utf8');
+  assert.match(graphSrc, /stroke-\[#B45309\] dark:stroke-\[#FBBF24\]/);
+  assert.equal(/stroke-\[#F59E0B\]/.test(graphSrc), false);
+});
+

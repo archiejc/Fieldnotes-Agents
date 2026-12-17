@@ -4,6 +4,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, X } from 'lucide-react';
 import {
   CASE_04_PROJECT_ID,
   CASE_DOSSIER_TITLE,
@@ -22,6 +23,7 @@ import {
 } from './domain/data';
 import type {
   ImportProjectRequest,
+  MissingBlobSourceInfo,
   ModelOnboardingStatus,
   ProjectSummary,
   SidekickExplicitAction,
@@ -295,6 +297,139 @@ function mergeWorkspaceWithFinalMessage(
 const MODEL_SETUP_INTENT_RE =
   /配置模型|切换接口|模型设置|切换模型|绑定模型|\b(model\s*setup|setup\s*model|configure\s*models?|switch\s*models?)\b/i;
 
+export function deriveActiveMissingBlobSources(params: {
+  activeProjectId: string | null;
+  sources: ReadonlyArray<{
+    id: string;
+    title: string;
+    filename: string;
+    mimeType?: string | null;
+    hasBlob?: boolean;
+    missingOriginalBlob?: boolean;
+  }>;
+  restoredMissingBlobInfo: {
+    projectId: string;
+    sources: MissingBlobSourceInfo[];
+  } | null;
+  knownRestoredSourceIds?: ReadonlySet<string>;
+}): MissingBlobSourceInfo[] {
+  const { activeProjectId, sources, restoredMissingBlobInfo, knownRestoredSourceIds } = params;
+  if (!activeProjectId) return [];
+
+  const sourceById = new Map(sources.map((s) => [s.id, s]));
+  const bySourceId = new Map<string, MissingBlobSourceInfo>();
+
+  for (const s of sources) {
+    if (s.missingOriginalBlob === true && s.hasBlob === false) {
+      bySourceId.set(s.id, {
+        sourceId: s.id,
+        title: s.title,
+        fileName: s.filename,
+        mimeType: s.mimeType ?? undefined,
+      });
+    }
+  }
+
+  if (
+    restoredMissingBlobInfo &&
+    restoredMissingBlobInfo.projectId === activeProjectId
+  ) {
+    for (const info of restoredMissingBlobInfo.sources) {
+      const hydrated = sourceById.get(info.sourceId);
+      if (hydrated) {
+        if (
+          hydrated.hasBlob === true ||
+          hydrated.missingOriginalBlob === false
+        ) {
+          continue;
+        }
+        if (!bySourceId.has(info.sourceId)) {
+          bySourceId.set(info.sourceId, {
+            sourceId: info.sourceId,
+            title: hydrated.title || info.title,
+            fileName: hydrated.filename || info.fileName,
+            mimeType: hydrated.mimeType ?? info.mimeType,
+          });
+        }
+      } else if (!knownRestoredSourceIds || !knownRestoredSourceIds.has(info.sourceId)) {
+        if (!bySourceId.has(info.sourceId)) {
+          bySourceId.set(info.sourceId, info);
+        }
+      }
+    }
+  }
+
+  return Array.from(bySourceId.values());
+}
+
+export function MissingBlobRestoreBanner(props: {
+  missingSources: ReadonlyArray<MissingBlobSourceInfo>;
+  locale: AppLocale;
+  onReupload: () => void;
+  onDismiss: () => void;
+}) {
+  const { missingSources, locale, onReupload, onDismiss } = props;
+  if (missingSources.length === 0) return null;
+  const isEn = locale === 'en';
+  const count = missingSources.length;
+
+  const formattedNames = missingSources
+    .map((item) => {
+      const file = item.fileName?.trim();
+      const title = item.title?.trim();
+      if (file && title && file !== title) {
+        return `${file} · ${title}`;
+      }
+      return file || title || item.sourceId;
+    })
+    .join(isEn ? ', ' : '、');
+
+  return (
+    <div
+      role="alert"
+      data-testid="missing-blob-restore-banner"
+      className="shrink-0 bg-[var(--tension-tint)] border-b border-[var(--tension)] text-[var(--ink)] px-4 py-2.5 flex flex-wrap items-center justify-between gap-3"
+    >
+      <div className="flex items-start gap-2.5 min-w-0 flex-1">
+        <AlertTriangle
+          className="w-4 h-4 shrink-0 mt-0.5 text-[var(--tension-text)]"
+          aria-hidden="true"
+        />
+        <div className="min-w-0 flex-1 text-[12.5px] leading-snug">
+          <span className="font-semibold text-[var(--tension-text)]">
+            {isEn
+              ? `Restored backup is missing ${count} original attachment${count === 1 ? '' : 's'}: `
+              : `已恢复项目缺少 ${count} 份原始附件：`}
+          </span>
+          <span className="text-[var(--ink)] break-words">{formattedNames}</span>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          data-testid="missing-blob-reupload-btn"
+          onClick={onReupload}
+          className="min-h-[30px] px-3 rounded-[6px] border border-[var(--border-hover)] bg-[var(--surface)] hover:bg-[var(--subtle-hover)] text-[12px] font-medium text-[var(--ink)] whitespace-nowrap cursor-pointer transition-colors"
+        >
+          {isEn ? 'Re-upload Attachment' : '重新上传附件'}
+        </button>
+        <button
+          type="button"
+          data-testid="missing-blob-dismiss-btn"
+          aria-label={
+            isEn ? 'Dismiss missing attachment notice' : '关闭缺失附件提示'
+          }
+          onClick={onDismiss}
+          className="h-7 w-7 rounded-[6px] inline-flex items-center justify-center border border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--surface)] cursor-pointer transition-colors"
+        >
+          <X className="w-4 h-4" aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const [locale, setLocale] = useState<AppLocale>(() => resolveInitialLocale());
   const [state, setState] = useState<StudioState>(() =>
@@ -335,6 +470,12 @@ export default function App() {
   );
   const [recentPageUpdate, setRecentPageUpdate] =
     useState<PageUpdateNotice | null>(null);
+  const [restoredMissingBlobInfo, setRestoredMissingBlobInfo] = useState<{
+    projectId: string;
+    sources: MissingBlobSourceInfo[];
+  } | null>(null);
+  const [dismissedMissingBlobBannerKey, setDismissedMissingBlobBannerKey] =
+    useState<string | null>(null);
   const [reslicingSourceId, setReslicingSourceId] = useState<string | null>(
     null,
   );
@@ -362,6 +503,7 @@ export default function App() {
   const activeProjectIdRef = useRef<string | null>(null);
   const curationReqSeqRef = useRef<number>(0);
   const lensReqSeqRef = useRef<number>(0);
+  const restoredKnownSourceIdsRef = useRef<Set<string>>(new Set());
 
   const invalidateInFlightProjectRequests = () => {
     projectEpochRef.current += 1;
@@ -380,6 +522,9 @@ export default function App() {
       setReportVersionKey(null);
       setSidekickPrefill(null);
       setRecentPageUpdate(null);
+      setRestoredMissingBlobInfo(null);
+      setDismissedMissingBlobBannerKey(null);
+      restoredKnownSourceIdsRef.current = new Set();
     }
     activeProjectIdRef.current = nextProjectId;
     setActiveProjectId(nextProjectId);
@@ -659,6 +804,26 @@ export default function App() {
     () => localizeProjectsForLocale(projects, locale),
     [projects, locale],
   );
+  const activeMissingBlobSources = useMemo(
+    () =>
+      deriveActiveMissingBlobSources({
+        activeProjectId,
+        sources: displayState.sources,
+        restoredMissingBlobInfo,
+        knownRestoredSourceIds: restoredKnownSourceIdsRef.current,
+      }),
+    [activeProjectId, displayState.sources, restoredMissingBlobInfo],
+  );
+  const missingBlobBannerKey = useMemo(() => {
+    if (!activeProjectId || activeMissingBlobSources.length === 0) return null;
+    return `${activeProjectId}:${activeMissingBlobSources
+      .map((s) => s.sourceId)
+      .sort()
+      .join(',')}`;
+  }, [activeProjectId, activeMissingBlobSources]);
+  const showMissingBlobBanner =
+    Boolean(missingBlobBannerKey) &&
+    dismissedMissingBlobBannerKey !== missingBlobBannerKey;
 
   const previewGraph = useMemo(
     () => deriveKnowledgeGraph(displayState, true),
@@ -1403,7 +1568,7 @@ export default function App() {
     const saved = offlineProjects.current.get(projectId);
     if (!saved || saved.projectId !== projectId) throw new Error('Unknown offline project');
     const project = projects.find((item) => item.id === projectId);
-    return JSON.stringify({ project, workspace: saved }, null, 2);
+    return JSON.stringify({ project, workspace: saved });
   };
 
   const handleExportProject = async (projectId?: string) => {
@@ -1433,7 +1598,7 @@ export default function App() {
     if (offlineMode) return offlineSnapshot(targetId);
     const bundle = await fetchProjectExport(targetId);
     if (activeProjectIdRef.current !== targetId) throw new Error('Project changed');
-    return JSON.stringify(bundle, null, 2);
+    return JSON.stringify(bundle);
   };
 
   const handleRestoreProjectBackup = async (
@@ -1460,6 +1625,17 @@ export default function App() {
 
     const hydrated = normalizeWorkspaceMessages(res.workspace, 0);
     const restoreEpoch = projectEpochRef.current;
+    const missingBlobSources =
+      res.missingBlobSources ?? res.summary.missingBlobSources ?? [];
+    restoredKnownSourceIdsRef.current = new Set(
+      hydrated.sources.map((s) => s.id),
+    );
+    setRestoredMissingBlobInfo(
+      missingBlobSources.length > 0
+        ? { projectId: res.project.id, sources: missingBlobSources }
+        : null,
+    );
+    setDismissedMissingBlobBannerKey(null);
     setState(hydrated);
 
     try {
@@ -2334,9 +2510,25 @@ export default function App() {
       {/* Row 2: Flex Main Workspace (flex-1 min-w-0) + Collapsible Fixed Right Sidekick Dock */}
       <div className="flex flex-1 min-h-0 min-w-0 overflow-hidden pb-[54px] md:pb-0">
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+          {showMissingBlobBanner && (
+            <MissingBlobRestoreBanner
+              missingSources={activeMissingBlobSources}
+              locale={locale}
+              onReupload={() =>
+                setState((prev) => ({
+                  ...prev,
+                  stage: 'sources',
+                  addSourceModalOpen: true,
+                }))
+              }
+              onDismiss={() =>
+                setDismissedMissingBlobBannerKey(missingBlobBannerKey)
+              }
+            />
+          )}
           {displayState.stage === 'sources' ? (
             /* Stage 01: Equal-Height Seamless Left Rail + Video 1 Breadcrumb Drill-Down Canvas */
-            <div className="w-full min-w-0 px-0 py-0 lg:h-full lg:min-h-0 lg:flex-1 lg:overflow-hidden flex flex-col lg:grid lg:grid-cols-[auto_minmax(0,1fr)] lg:items-stretch gap-0">
+            <div className="w-full min-w-0 px-0 py-0 lg:min-h-0 lg:flex-1 lg:overflow-hidden flex flex-col lg:grid lg:grid-cols-[auto_minmax(0,1fr)] lg:items-stretch gap-0">
               <EvidenceLocker
                 sources={displayState.sources}
                 slices={displayState.slices}
@@ -2386,7 +2578,7 @@ export default function App() {
             </div>
           ) : (
             /* Stages 02, 03 & 04: Unified Full-Height Seamless Sheet & Biro Workspace */
-            <div className="w-full min-w-0 px-0 py-0 flex-1 lg:h-full min-h-0 overflow-y-auto lg:overflow-hidden fn-scroll flex flex-col">
+            <div className="w-full min-w-0 px-0 py-0 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden fn-scroll flex flex-col">
               <main
                 id="main-stage"
                 role="tabpanel"

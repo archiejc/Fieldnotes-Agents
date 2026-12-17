@@ -10,7 +10,10 @@ import express, {
   type Response,
 } from 'express';
 import type { ViteDevServer } from 'vite';
-import type { ModelNotConfiguredHttpError } from '../src/domain/apiTypes';
+import {
+  MAX_PROJECT_BACKUP_BYTES,
+  type ModelNotConfiguredHttpError,
+} from '../src/domain/apiTypes';
 import {
   createDatabase,
   isPgliteVirtualUri,
@@ -559,11 +562,37 @@ export async function createApp(
     next();
   });
 
-  // 3. JSON parser for /api + malformed JSON 400 handler
+  // 3. JSON parser for /api (50 MiB backup import route before 10 MiB default) + 413 / malformed JSON handlers
+  app.post('/api/projects/import', express.json({ limit: MAX_PROJECT_BACKUP_BYTES }));
   app.use('/api', express.json({ limit: '10mb' }));
   app.use(
     '/api',
-    (err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    (err: unknown, req: Request, res: Response, next: NextFunction) => {
+      const errObj =
+        typeof err === 'object' && err !== null
+          ? (err as { type?: unknown; status?: unknown; statusCode?: unknown; limit?: unknown })
+          : null;
+      if (
+        errObj &&
+        (errObj.type === 'entity.too.large' || errObj.status === 413 || errObj.statusCode === 413)
+      ) {
+        const maxBytes =
+          typeof errObj.limit === 'number' && Number.isFinite(errObj.limit)
+            ? errObj.limit
+            : req.path === '/projects/import' || req.originalUrl.startsWith('/api/projects/import')
+              ? MAX_PROJECT_BACKUP_BYTES
+              : 10 * 1024 * 1024;
+        const limitMb = Math.round(maxBytes / (1024 * 1024));
+        const message = `Request payload exceeds the ${limitMb} MB (${maxBytes} bytes) limit.`;
+        res.status(413).json({
+          errorCode: 'PAYLOAD_TOO_LARGE',
+          code: 'PAYLOAD_TOO_LARGE',
+          maxBytes,
+          error: message,
+          message,
+        });
+        return;
+      }
       if (err instanceof SyntaxError && typeof err === 'object' && err !== null && 'body' in err) {
         res.status(400).json({
           errorCode: 'INVALID_JSON',
@@ -695,6 +724,7 @@ export async function createApp(
           code: err.code,
           error: err.message,
           message: err.message,
+          ...(err.fieldPath ? { fieldPath: err.fieldPath } : {}),
         });
         return;
       }

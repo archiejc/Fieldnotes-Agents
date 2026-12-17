@@ -8,8 +8,24 @@
     <script>
       (function () {
         try {
-          var desktopMode =
-            window.fieldnotesDesktop && window.fieldnotesDesktop.initialThemeMode;
+          var desktop = window.fieldnotesDesktop;
+          var desktopMode = null;
+          if (desktop) {
+            if (typeof desktop.getThemeModeSync === 'function') {
+              try {
+                desktopMode = desktop.getThemeModeSync();
+              } catch (err) {
+                desktopMode = null;
+              }
+            }
+            if (
+              desktopMode !== 'light' &&
+              desktopMode !== 'dark' &&
+              desktopMode !== 'system'
+            ) {
+              desktopMode = desktop.initialThemeMode;
+            }
+          }
           var mode =
             desktopMode === 'light' ||
             desktopMode === 'dark' ||
@@ -21,7 +37,11 @@
               window.localStorage.setItem('fieldnotes.themeMode', mode);
             } catch (err) {}
           } else {
-            mode = window.localStorage.getItem('fieldnotes.themeMode');
+            try {
+              mode = window.localStorage.getItem('fieldnotes.themeMode');
+            } catch (err) {
+              mode = null;
+            }
           }
           if (mode !== 'light' && mode !== 'dark' && mode !== 'system') {
             mode = 'system';

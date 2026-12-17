@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import vm from 'node:vm';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { ModelOnboardingStatus, ProjectSummary } from './apiTypes';
@@ -17,10 +18,13 @@ import {
   applyThemeToDocument,
   getSystemPrefersDark,
   normalizeThemeMode,
+  readDesktopInitialThemeMode,
   readStoredThemeMode,
   resolveTheme,
   syncDesktopThemeSource,
+  useTheme,
   writeStoredThemeMode,
+  type DesktopThemeBridge,
   type ThemeMode,
 } from './theme';
 import { createInitialStudioState, deriveKnowledgeGraph } from './workspace';
@@ -447,23 +451,28 @@ describe('hq#15 — 3-State Light/Dark/System Theme Engine, Unified TopBarContro
     assert.match(graphHtml, /bg-\[var\(--bg\)\]/);
   });
 
-  it('wires nativeTheme IPC, dynamic window background, safeStorage protector, and OAuth focus hook in Electron', () => {
+  it('wires nativeTheme IPC, live sendSync theme preference, dynamic window background, safeStorage protector, and OAuth focus hook in Electron', () => {
     const repoRoot = process.cwd();
     const preloadSrc = fs.readFileSync(path.join(repoRoot, 'electron/preload.cjs'), 'utf8');
     const mainSrc = fs.readFileSync(path.join(repoRoot, 'electron/main.cjs'), 'utf8');
 
     assert.match(preloadSrc, /setThemeSource/);
     assert.match(preloadSrc, /initialThemeMode/);
-    assert.match(preloadSrc, /--fieldnotes-theme-mode=/);
+    assert.match(preloadSrc, /getThemeModeSync/);
+    assert.match(preloadSrc, /ipcRenderer\.sendSync/);
+    assert.match(preloadSrc, /fieldnotes:get-theme-mode-sync/);
     assert.match(preloadSrc, /fieldnotes:set-theme-source/);
     assert.match(preloadSrc, /VALID_THEME_MODES/);
+    assert.doesNotMatch(preloadSrc, /--fieldnotes-theme-mode=/);
 
     assert.match(mainSrc, /nativeTheme/);
     assert.match(mainSrc, /safeStorage/);
     assert.match(mainSrc, /ui-preferences\.json/);
     assert.match(mainSrc, /writePersistedThemeModeSync/);
     assert.match(mainSrc, /readPersistedThemeModeSync/);
-    assert.match(mainSrc, /--fieldnotes-theme-mode=/);
+    assert.match(mainSrc, /ipcMain\.on\('fieldnotes:get-theme-mode-sync'/);
+    assert.doesNotMatch(mainSrc, /--fieldnotes-theme-mode=/);
+    assert.doesNotMatch(mainSrc, /additionalArguments/);
     assert.match(mainSrc, /show:\s*false/);
     assert.match(mainSrc, /ready-to-show/);
     assert.match(mainSrc, /SHOW_FALLBACK_TIMEOUT_MS\s*=\s*1500/);
@@ -475,7 +484,7 @@ describe('hq#15 — 3-State Light/Dark/System Theme Engine, Unified TopBarContro
     assert.match(mainSrc, /googleDriveSecretProtector:\s*createGoogleDriveSecretProtector\(\)/);
   });
 
-  it('B06: prefers window.fieldnotesDesktop.initialThemeMode across ephemeral origins and backfills localStorage', () => {
+  it('B06/R2-05: prefers live getThemeModeSync() with fallback to initialThemeMode across ephemeral origins and backfills localStorage', () => {
     const store = new Map<string, string>();
     const memoryStorage = {
       getItem: (k: string) => store.get(k) ?? null,
@@ -483,12 +492,43 @@ describe('hq#15 — 3-State Light/Dark/System Theme Engine, Unified TopBarContro
         store.set(k, v);
       },
     };
-    const resolved = readStoredThemeMode(memoryStorage, { initialThemeMode: 'dark' });
-    assert.equal(resolved, 'dark');
+
+    // Live getThemeModeSync() overrides stale initialThemeMode and stale localStorage
+    store.set(THEME_STORAGE_KEY, 'light');
+    const liveResolved = readStoredThemeMode(memoryStorage, {
+      initialThemeMode: 'light',
+      getThemeModeSync: () => 'dark',
+    });
+    assert.equal(liveResolved, 'dark');
+    assert.equal(store.get(THEME_STORAGE_KEY), 'dark');
+
+    // Throwing or invalid getThemeModeSync() falls back safely to initialThemeMode
+    assert.equal(
+      readDesktopInitialThemeMode({
+        initialThemeMode: 'light',
+        getThemeModeSync: () => {
+          throw new Error('ipc failure');
+        },
+      }),
+      'light',
+    );
+    assert.equal(
+      readDesktopInitialThemeMode({
+        initialThemeMode: 'dark',
+        getThemeModeSync: () => 'invalid' as unknown as ThemeMode,
+      }),
+      'dark',
+    );
+
+    // Fallback when getThemeModeSync is absent
+    const fallbackResolved = readStoredThemeMode(memoryStorage, { initialThemeMode: 'dark' });
+    assert.equal(fallbackResolved, 'dark');
     assert.equal(store.get(THEME_STORAGE_KEY), 'dark');
 
     const indexHtml = fs.readFileSync(path.join(process.cwd(), 'index.html'), 'utf8');
-    assert.match(indexHtml, /window\.fieldnotesDesktop\s*&&\s*window\.fieldnotesDesktop\.initialThemeMode/);
+    assert.match(indexHtml, /window\.fieldnotesDesktop/);
+    assert.match(indexHtml, /getThemeModeSync/);
+    assert.match(indexHtml, /initialThemeMode/);
   });
 
   it('B08: verifies zero OKLCH purple across 0..255 alpha anti-alias blends on light and dark theme surfaces', () => {
@@ -527,6 +567,7 @@ describe('hq#15 — 3-State Light/Dark/System Theme Engine, Unified TopBarContro
       '#575B63',
       '#15803D',
       '#9A5B02',
+      '#B45309',
       '#737982',
     ];
     for (const bg of lightBgs) {
@@ -534,6 +575,8 @@ describe('hq#15 — 3-State Light/Dark/System Theme Engine, Unified TopBarContro
         assertZeroBlendPurple(fg, bg, 'Light');
       }
     }
+    assert.equal(isForbiddenPurpleOklch('#B45309'), false);
+    assertZeroBlendPurple('#B45309', '#FFFFFF', 'LightTensionStroke');
 
     const darkNeutralBgs = ['#0F1115', '#15171B', '#1A1D22', '#22252A', '#26292E'];
     const darkFgs = [
@@ -567,7 +610,7 @@ describe('hq#15 — 3-State Light/Dark/System Theme Engine, Unified TopBarContro
     }
   });
 
-  it('B09: enforces >= 4.5:1 WCAG AA contrast on muted ink, disabled buttons, semantic text, and cobalt card subtext', () => {
+  it('B09: enforces >= 4.5:1 WCAG AA contrast on muted ink, placeholders, disabled buttons, semantic text, and >= 3.0:1 stroke contrast on #B45309', () => {
     const srgbToLin = (c255: number) => {
       const c = c255 / 255;
       return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
@@ -585,18 +628,24 @@ describe('hq#15 — 3-State Light/Dark/System Theme Engine, Unified TopBarContro
       return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
     };
 
+    // Light muted ink & placeholder token (#575B63) >= 4.5:1 across all light surfaces
     assert.ok(contrast('#575B63', '#FFFFFF') >= 4.5);
     assert.ok(contrast('#575B63', '#FAFAFB') >= 4.5);
     assert.ok(contrast('#575B63', '#F4F5F7') >= 4.5);
+    assert.ok(contrast('#575B63', '#EEF0F3') >= 4.5);
+    assert.ok(contrast('#B45309', '#FFFFFF') >= 3.0);
     assert.ok(contrast('#15803D', '#ECFDF3') >= 4.5);
     assert.ok(contrast('#9A5B02', '#F4F5F7') >= 4.5);
     assert.ok(contrast('#1258DC', '#EAF2FE') >= 4.5);
     assert.ok(contrast('#FFFFFF', '#1258DC') >= 4.5);
     assert.ok(contrast('#FFFFFF', '#A63446') >= 4.5);
 
-    assert.ok(contrast('#9CA0A6', '#1A1D22') >= 4.5);
+    // Dark muted ink & placeholder token (#9CA0A6) >= 4.5:1 across all dark surfaces
+    assert.ok(contrast('#9CA0A6', '#0F1115') >= 4.5);
     assert.ok(contrast('#9CA0A6', '#15171B') >= 4.5);
+    assert.ok(contrast('#9CA0A6', '#1A1D22') >= 4.5);
     assert.ok(contrast('#9CA0A6', '#1C2025') >= 4.5);
+    assert.ok(contrast('#9CA0A6', '#22252A') >= 4.5);
     assert.ok(contrast('#4ADE80', '#11281B') >= 4.5);
     assert.ok(contrast('#FBBF24', '#1A1D22') >= 4.5);
     assert.ok(contrast('#60A5FA', '#14233C') >= 4.5);
@@ -606,7 +655,7 @@ describe('hq#15 — 3-State Light/Dark/System Theme Engine, Unified TopBarContro
     assert.ok(contrast('#F1F5FD', '#1072C3') >= 4.5);
   });
 
-  it('B06: executes electron/main.cjs and electron/preload.cjs to verify 0o600 ui-preferences.json, ready-to-show, and --fieldnotes-theme-mode= across restarts', () => {
+  it('B06/R2-05: executes electron/main.cjs and electron/preload.cjs to verify 0o600 ui-preferences.json, live sendSync across reload(), reloadIgnoringCache(), 3-state cycling, and same/cross-port restarts', () => {
     const tmpUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'fn-electron-theme-'));
     try {
       const repoRoot = process.cwd();
@@ -616,14 +665,26 @@ describe('hq#15 — 3-State Light/Dark/System Theme Engine, Unified TopBarContro
         const path = require('node:path');
         const Module = require('node:module');
         const userDataDir = process.env.TEST_USER_DATA_DIR;
-        const exposed = {};
-        const ipcHandlers = {};
-        const createdWindows = [];
+        const mainPath = path.join(${JSON.stringify(repoRoot)}, 'electron', 'main.cjs');
+        const preloadPath = path.join(${JSON.stringify(repoRoot)}, 'electron', 'preload.cjs');
+
+        let exposed = {};
+        let ipcInvokeHandlers = {};
+        let ipcOnListeners = {};
+        let nativeThemeListeners = {};
+        let createdWindows = [];
         const nativeTheme = {
           themeSource: 'system',
           shouldUseDarkColors: false,
-          on() {},
+          on(ev, fn) {
+            nativeThemeListeners[ev] = nativeThemeListeners[ev] || [];
+            nativeThemeListeners[ev].push(fn);
+          },
+          emit(ev) {
+            for (const fn of nativeThemeListeners[ev] || []) fn();
+          },
         };
+
         class MockBrowserWindow {
           constructor(opts) {
             this.opts = opts;
@@ -631,7 +692,22 @@ describe('hq#15 — 3-State Light/Dark/System Theme Engine, Unified TopBarContro
             this.bgHistory = [opts.backgroundColor];
             this.handlers = {};
             this.onceHandlers = {};
-            this.webContents = { on() {}, setWindowOpenHandler() {} };
+            this.reloadCount = 0;
+            this.reloadIgnoringCacheCount = 0;
+            this.webContents = {
+              on() {},
+              setWindowOpenHandler(fn) {
+                this.windowOpenHandler = fn;
+              },
+              reload: () => {
+                this.reloadCount += 1;
+                loadFreshPreload();
+              },
+              reloadIgnoringCache: () => {
+                this.reloadIgnoringCacheCount += 1;
+                loadFreshPreload();
+              },
+            };
             createdWindows.push(this);
           }
           once(ev, cb) { this.onceHandlers[ev] = cb; }
@@ -642,6 +718,7 @@ describe('hq#15 — 3-State Light/Dark/System Theme Engine, Unified TopBarContro
           loadURL() { return Promise.resolve(); }
           static getAllWindows() { return createdWindows; }
         }
+
         const mockElectron = {
           app: {
             getPath: (k) => (k === 'userData' ? userDataDir : userDataDir),
@@ -654,46 +731,148 @@ describe('hq#15 — 3-State Light/Dark/System Theme Engine, Unified TopBarContro
           },
           BrowserWindow: MockBrowserWindow,
           dialog: { showErrorBox() {} },
-          ipcMain: { handle: (ch, fn) => { ipcHandlers[ch] = fn; } },
-          ipcRenderer: { invoke: (ch, arg) => Promise.resolve([ch, arg]) },
+          ipcMain: {
+            handle: (ch, fn) => { ipcInvokeHandlers[ch] = fn; },
+            on: (ch, fn) => { ipcOnListeners[ch] = fn; },
+          },
+          ipcRenderer: {
+            invoke: (ch, ...args) => {
+              assert.ok(ipcInvokeHandlers[ch], 'missing ipcMain.handle for ' + ch);
+              return Promise.resolve(ipcInvokeHandlers[ch]({}, ...args));
+            },
+            sendSync: (ch, ...args) => {
+              assert.ok(ipcOnListeners[ch], 'missing ipcMain.on for ' + ch);
+              const event = { returnValue: undefined };
+              ipcOnListeners[ch](event, ...args);
+              return event.returnValue;
+            },
+          },
           contextBridge: { exposeInMainWorld: (k, v) => { exposed[k] = v; } },
           nativeTheme,
           safeStorage: { isEncryptionAvailable: () => false },
           shell: { openExternal: () => Promise.resolve() },
         };
+
+        function loadFreshPreload() {
+          exposed = {};
+          delete require.cache[require.resolve(preloadPath)];
+          require(preloadPath);
+          return exposed.fieldnotesDesktop;
+        }
+
+        function bootFreshMain() {
+          ipcInvokeHandlers = {};
+          ipcOnListeners = {};
+          nativeThemeListeners = {};
+          createdWindows = [];
+          nativeTheme.themeSource = 'system';
+          delete require.cache[require.resolve(mainPath)];
+          return require(mainPath);
+        }
+
         const origLoad = Module._load;
-        Module._load = function(request, parent, isMain) {
+        Module._load = function(request) {
           if (request === 'electron') return mockElectron;
           return origLoad.apply(this, arguments);
         };
 
-        const mainMod = require(path.join(${JSON.stringify(repoRoot)}, 'electron', 'main.cjs'));
-        mainMod.writePersistedThemeModeSync('dark');
-        const prefsPath = mainMod.getUiPreferencesPath();
-        const st = fs.statSync(prefsPath);
-        assert.equal(st.mode & 0o777, 0o600);
-        assert.equal(mainMod.readPersistedThemeModeSync(), 'dark');
+        (async () => {
+          let mainMod = bootFreshMain();
+          mainMod.writePersistedThemeModeSync('light');
+          const prefsPath = mainMod.getUiPreferencesPath();
+          const st = fs.statSync(prefsPath);
+          assert.equal(st.mode & 0o777, 0o600);
+          assert.equal(mainMod.readPersistedThemeModeSync(), 'light');
 
-        const win1 = mainMod.createMainWindow('http://127.0.0.1:41001');
-        assert.equal(nativeTheme.themeSource, 'dark');
-        assert.equal(win1.opts.backgroundColor, '#0F1115');
-        assert.equal(win1.opts.show, false);
-        assert.equal(win1.shown, false);
-        assert.ok(win1.opts.webPreferences.additionalArguments.includes('--fieldnotes-theme-mode=dark'));
+          const win1 = mainMod.createMainWindow('http://127.0.0.1:41001');
+          assert.equal(nativeTheme.themeSource, 'light');
+          assert.equal(win1.opts.backgroundColor, '#FFFFFF');
+          assert.equal(win1.opts.show, false);
+          assert.equal(win1.shown, false);
+          assert.equal('additionalArguments' in win1.opts.webPreferences, false);
 
-        win1.onceHandlers['ready-to-show']();
-        assert.equal(win1.shown, true);
+          win1.onceHandlers['ready-to-show']();
+          assert.equal(win1.shown, true);
 
-        // Simulate user toggling to light via IPC, then restarting on a different port
-        ipcHandlers['fieldnotes:set-theme-source']({}, 'light');
-        assert.equal(mainMod.readPersistedThemeModeSync(), 'light');
-        assert.equal(win1.bgHistory[win1.bgHistory.length - 1], '#FFFFFF');
+          // Initial load gets live 'light' via sendSync
+          let bridge = loadFreshPreload();
+          assert.equal(bridge.isDesktop, true);
+          assert.equal(bridge.initialThemeMode, 'light');
+          assert.equal(bridge.getThemeModeSync(), 'light');
 
-        // Verify preload.cjs parses --fieldnotes-theme-mode=dark into window.fieldnotesDesktop.initialThemeMode
-        process.argv.push('--fieldnotes-theme-mode=dark');
-        require(path.join(${JSON.stringify(repoRoot)}, 'electron', 'preload.cjs'));
-        assert.equal(exposed.fieldnotesDesktop.initialThemeMode, 'dark');
-        assert.equal(exposed.fieldnotesDesktop.isDesktop, true);
+          // User toggles Light -> Dark via preload IPC
+          await bridge.setThemeSource('dark');
+          assert.equal(mainMod.readPersistedThemeModeSync(), 'dark');
+          assert.equal(nativeTheme.themeSource, 'dark');
+          assert.equal(win1.bgHistory[win1.bgHistory.length - 1], '#0F1115');
+          assert.equal(bridge.getThemeModeSync(), 'dark');
+
+          // reload() must observe 'dark' (never stale launch-time 'light')
+          win1.webContents.reload();
+          assert.equal(win1.reloadCount, 1);
+          assert.equal(exposed.fieldnotesDesktop.initialThemeMode, 'dark');
+          assert.equal(exposed.fieldnotesDesktop.getThemeModeSync(), 'dark');
+
+          // reloadIgnoringCache() must also observe 'dark'
+          win1.webContents.reloadIgnoringCache();
+          assert.equal(win1.reloadIgnoringCacheCount, 1);
+          assert.equal(exposed.fieldnotesDesktop.initialThemeMode, 'dark');
+          assert.equal(exposed.fieldnotesDesktop.getThemeModeSync(), 'dark');
+
+          // 3-state cycling: dark -> system -> light -> dark across reloads & OS theme update
+          await exposed.fieldnotesDesktop.setThemeSource('system');
+          nativeTheme.shouldUseDarkColors = true;
+          nativeTheme.emit('updated');
+          assert.equal(win1.bgHistory[win1.bgHistory.length - 1], '#0F1115');
+          win1.webContents.reload();
+          assert.equal(exposed.fieldnotesDesktop.initialThemeMode, 'system');
+          assert.equal(exposed.fieldnotesDesktop.getThemeModeSync(), 'system');
+
+          nativeTheme.shouldUseDarkColors = false;
+          nativeTheme.emit('updated');
+          assert.equal(win1.bgHistory[win1.bgHistory.length - 1], '#FFFFFF');
+
+          await exposed.fieldnotesDesktop.setThemeSource('light');
+          win1.webContents.reloadIgnoringCache();
+          assert.equal(exposed.fieldnotesDesktop.initialThemeMode, 'light');
+          assert.equal(exposed.fieldnotesDesktop.getThemeModeSync(), 'light');
+          assert.equal(win1.bgHistory[win1.bgHistory.length - 1], '#FFFFFF');
+
+          await exposed.fieldnotesDesktop.setThemeSource('dark');
+          win1.webContents.reload();
+          assert.equal(exposed.fieldnotesDesktop.initialThemeMode, 'dark');
+          assert.equal(exposed.fieldnotesDesktop.getThemeModeSync(), 'dark');
+          assert.equal(win1.bgHistory[win1.bgHistory.length - 1], '#0F1115');
+
+          // Same-port restart (41001) preserves dark
+          mainMod = bootFreshMain();
+          const winSamePort = mainMod.createMainWindow('http://127.0.0.1:41001');
+          assert.equal(winSamePort.opts.backgroundColor, '#0F1115');
+          assert.equal(nativeTheme.themeSource, 'dark');
+          bridge = loadFreshPreload();
+          assert.equal(bridge.initialThemeMode, 'dark');
+          assert.equal(bridge.getThemeModeSync(), 'dark');
+
+          // Cross-port restart (42002) preserves dark
+          mainMod = bootFreshMain();
+          const winCrossPort = mainMod.createMainWindow('http://127.0.0.1:42002');
+          assert.equal(winCrossPort.opts.backgroundColor, '#0F1115');
+          assert.equal(nativeTheme.themeSource, 'dark');
+          bridge = loadFreshPreload();
+          assert.equal(bridge.initialThemeMode, 'dark');
+          assert.equal(bridge.getThemeModeSync(), 'dark');
+
+          // Invalid or throwing sendSync returns undefined cleanly
+          const origSendSync = mockElectron.ipcRenderer.sendSync;
+          mockElectron.ipcRenderer.sendSync = () => 'unexpected';
+          assert.equal(bridge.getThemeModeSync(), undefined);
+          mockElectron.ipcRenderer.sendSync = () => { throw new Error('ipc closed'); };
+          assert.equal(bridge.getThemeModeSync(), undefined);
+          mockElectron.ipcRenderer.sendSync = origSendSync;
+        })().catch((err) => {
+          console.error(err);
+          process.exit(1);
+        });
       `;
       execFileSync(process.execPath, ['-e', script], {
         cwd: repoRoot,
@@ -703,5 +882,276 @@ describe('hq#15 — 3-State Light/Dark/System Theme Engine, Unified TopBarContro
     } finally {
       fs.rmSync(tmpUserData, { recursive: true, force: true });
     }
+  });
+
+  it('R2-05: re-evaluates index.html script, readStoredThemeMode, and ThemeProvider on Light -> Dark -> reload() / reloadIgnoringCache(), same-port & cross-port restart, and 3-state cycling', () => {
+    const repoRoot = process.cwd();
+    const indexHtml = fs.readFileSync(path.join(repoRoot, 'index.html'), 'utf8');
+    const headScriptMatch = indexHtml.match(/<head>[\s\S]*?<script>([\s\S]*?)<\/script>/i);
+    assert.ok(headScriptMatch?.[1], 'index.html must contain inline <head> theme bootstrap script');
+    const headScript = headScriptMatch[1]!;
+
+    const originStorageMap = new Map<string, Map<string, string>>();
+    const getOriginStore = (origin: string) => {
+      let store = originStorageMap.get(origin);
+      if (!store) {
+        store = new Map<string, string>();
+        originStorageMap.set(origin, store);
+      }
+      return store;
+    };
+
+    function ThemeProbe() {
+      const { mode, resolvedTheme } = useTheme();
+      return React.createElement('span', {
+        'data-probe': `${mode}:${resolvedTheme}`,
+      });
+    }
+
+    const runBootstrapAndMount = ({
+      origin,
+      bridge,
+      prefersDark = false,
+      scriptSource = headScript,
+    }: {
+      origin: string;
+      bridge?: DesktopThemeBridge;
+      prefersDark?: boolean;
+      scriptSource?: string;
+    }) => {
+      const store = getOriginStore(origin);
+      const attrs = new Map<string, string>();
+      const classes = new Set<string>();
+      let themeColor = '#ffffff';
+      const fakeStorage = {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+      };
+      const fakeDoc = {
+        querySelector: (selector: string) =>
+          selector === 'meta[name="theme-color"]'
+            ? {
+                setAttribute: (_k: string, v: string) => {
+                  themeColor = v;
+                },
+              }
+            : null,
+        documentElement: {
+          setAttribute: (k: string, v: string) => attrs.set(k, v),
+          classList: {
+            toggle: (cls: string, force?: boolean) => {
+              if (force) classes.add(cls);
+              else classes.delete(cls);
+              return Boolean(force);
+            },
+          },
+          style: { colorScheme: '' },
+        },
+      };
+      const fakeWindow = {
+        fieldnotesDesktop: bridge,
+        localStorage: fakeStorage,
+        matchMedia: () => ({ matches: prefersDark }),
+      };
+
+      vm.runInNewContext(scriptSource, {
+        window: fakeWindow,
+        document: fakeDoc,
+      });
+
+      const prevWindow = (globalThis as { window?: unknown }).window;
+      const hadWindow = Object.prototype.hasOwnProperty.call(globalThis, 'window');
+      let storedMode: ThemeMode;
+      let providerHtml: string;
+      try {
+        (globalThis as { window?: unknown }).window = fakeWindow;
+        storedMode = readStoredThemeMode();
+        providerHtml = renderToStaticMarkup(
+          React.createElement(ThemeProvider, {
+            children: React.createElement(ThemeProbe),
+          }),
+        );
+      } finally {
+        if (hadWindow) {
+          (globalThis as { window?: unknown }).window = prevWindow;
+        } else {
+          delete (globalThis as { window?: unknown }).window;
+        }
+      }
+
+      return {
+        dataTheme: attrs.get('data-theme'),
+        dataThemeMode: attrs.get('data-theme-mode'),
+        hasDarkClass: classes.has('dark'),
+        colorScheme: fakeDoc.documentElement.style.colorScheme,
+        themeColor,
+        storedInLocalStorage: store.get(THEME_STORAGE_KEY),
+        storedMode,
+        providerHtml,
+      };
+    };
+
+    let mainPersistedMode: ThemeMode = 'light';
+    const port1 = 'http://127.0.0.1:41001';
+    const port2 = 'http://127.0.0.1:42002';
+
+    // 1. Initial load in Light
+    const initialLoad = runBootstrapAndMount({
+      origin: port1,
+      bridge: {
+        isDesktop: true,
+        initialThemeMode: mainPersistedMode,
+        getThemeModeSync: () => mainPersistedMode,
+      },
+    });
+    assert.equal(initialLoad.dataTheme, 'light');
+    assert.equal(initialLoad.dataThemeMode, 'light');
+    assert.equal(initialLoad.hasDarkClass, false);
+    assert.equal(initialLoad.colorScheme, 'light');
+    assert.equal(initialLoad.themeColor, '#ffffff');
+    assert.equal(initialLoad.storedMode, 'light');
+    assert.match(initialLoad.providerHtml, /data-probe="light:light"/);
+
+    // 2. Toggle Light -> Dark and simulate reload() (even if a stale initialThemeMode='light' were lingering)
+    mainPersistedMode = 'dark';
+    const afterReload = runBootstrapAndMount({
+      origin: port1,
+      bridge: {
+        isDesktop: true,
+        initialThemeMode: 'light',
+        getThemeModeSync: () => mainPersistedMode,
+      },
+    });
+    assert.equal(afterReload.dataTheme, 'dark');
+    assert.equal(afterReload.dataThemeMode, 'dark');
+    assert.equal(afterReload.hasDarkClass, true);
+    assert.equal(afterReload.colorScheme, 'dark');
+    assert.equal(afterReload.themeColor, '#0f1115');
+    assert.equal(afterReload.storedInLocalStorage, 'dark');
+    assert.equal(afterReload.storedMode, 'dark');
+    assert.match(afterReload.providerHtml, /data-probe="dark:dark"/);
+
+    // 3. Simulate reloadIgnoringCache() by re-reading index.html fresh and re-executing
+    const freshIndexHtml = fs.readFileSync(path.join(repoRoot, 'index.html'), 'utf8');
+    const freshScript = freshIndexHtml.match(/<head>[\s\S]*?<script>([\s\S]*?)<\/script>/i)?.[1];
+    assert.ok(freshScript);
+    const afterReloadNoCache = runBootstrapAndMount({
+      origin: port1,
+      scriptSource: freshScript,
+      bridge: {
+        isDesktop: true,
+        initialThemeMode: mainPersistedMode,
+        getThemeModeSync: () => mainPersistedMode,
+      },
+    });
+    assert.equal(afterReloadNoCache.dataTheme, 'dark');
+    assert.equal(afterReloadNoCache.dataThemeMode, 'dark');
+    assert.equal(afterReloadNoCache.hasDarkClass, true);
+    assert.equal(afterReloadNoCache.themeColor, '#0f1115');
+    assert.equal(afterReloadNoCache.storedMode, 'dark');
+    assert.match(afterReloadNoCache.providerHtml, /data-probe="dark:dark"/);
+
+    // 4. Same-port restart (port1) & cross-port restart (port2 with empty localStorage)
+    const samePortRestart = runBootstrapAndMount({
+      origin: port1,
+      bridge: {
+        isDesktop: true,
+        initialThemeMode: mainPersistedMode,
+        getThemeModeSync: () => mainPersistedMode,
+      },
+    });
+    assert.equal(samePortRestart.dataTheme, 'dark');
+    assert.equal(samePortRestart.storedMode, 'dark');
+    assert.match(samePortRestart.providerHtml, /data-probe="dark:dark"/);
+
+    assert.equal(getOriginStore(port2).size, 0);
+    const crossPortRestart = runBootstrapAndMount({
+      origin: port2,
+      bridge: {
+        isDesktop: true,
+        initialThemeMode: mainPersistedMode,
+        getThemeModeSync: () => mainPersistedMode,
+      },
+    });
+    assert.equal(crossPortRestart.dataTheme, 'dark');
+    assert.equal(crossPortRestart.dataThemeMode, 'dark');
+    assert.equal(crossPortRestart.storedInLocalStorage, 'dark');
+    assert.equal(crossPortRestart.storedMode, 'dark');
+    assert.match(crossPortRestart.providerHtml, /data-probe="dark:dark"/);
+
+    // 5. 3-state cycling across reloads: dark -> system (OS dark & OS light) -> light -> dark
+    mainPersistedMode = 'system';
+    const systemOsDark = runBootstrapAndMount({
+      origin: port1,
+      prefersDark: true,
+      bridge: {
+        isDesktop: true,
+        initialThemeMode: mainPersistedMode,
+        getThemeModeSync: () => mainPersistedMode,
+      },
+    });
+    assert.equal(systemOsDark.dataTheme, 'dark');
+    assert.equal(systemOsDark.dataThemeMode, 'system');
+    assert.equal(systemOsDark.storedMode, 'system');
+    assert.match(systemOsDark.providerHtml, /data-probe="system:dark"/);
+
+    const systemOsLight = runBootstrapAndMount({
+      origin: port1,
+      prefersDark: false,
+      bridge: {
+        isDesktop: true,
+        initialThemeMode: mainPersistedMode,
+        getThemeModeSync: () => mainPersistedMode,
+      },
+    });
+    assert.equal(systemOsLight.dataTheme, 'light');
+    assert.equal(systemOsLight.dataThemeMode, 'system');
+    assert.match(systemOsLight.providerHtml, /data-probe="system:light"/);
+
+    mainPersistedMode = 'light';
+    const cycleLight = runBootstrapAndMount({
+      origin: port1,
+      bridge: {
+        isDesktop: true,
+        initialThemeMode: mainPersistedMode,
+        getThemeModeSync: () => mainPersistedMode,
+      },
+    });
+    assert.equal(cycleLight.dataTheme, 'light');
+    assert.equal(cycleLight.dataThemeMode, 'light');
+    assert.match(cycleLight.providerHtml, /data-probe="light:light"/);
+
+    mainPersistedMode = 'dark';
+    const cycleDark = runBootstrapAndMount({
+      origin: port1,
+      bridge: {
+        isDesktop: true,
+        initialThemeMode: mainPersistedMode,
+        getThemeModeSync: () => mainPersistedMode,
+      },
+    });
+    assert.equal(cycleDark.dataTheme, 'dark');
+    assert.equal(cycleDark.dataThemeMode, 'dark');
+    assert.match(cycleDark.providerHtml, /data-probe="dark:dark"/);
+
+    // 6. Non-Electron browser fallback continues reading localStorage + prefers-color-scheme
+    const browserOrigin = 'http://localhost:5173';
+    getOriginStore(browserOrigin).set(THEME_STORAGE_KEY, 'dark');
+    const webDark = runBootstrapAndMount({ origin: browserOrigin, bridge: undefined });
+    assert.equal(webDark.dataTheme, 'dark');
+    assert.equal(webDark.dataThemeMode, 'dark');
+    assert.match(webDark.providerHtml, /data-probe="dark:dark"/);
+
+    const freshBrowserOrigin = 'http://localhost:5174';
+    const webSystemDefault = runBootstrapAndMount({
+      origin: freshBrowserOrigin,
+      bridge: undefined,
+      prefersDark: true,
+    });
+    assert.equal(webSystemDefault.dataTheme, 'dark');
+    assert.equal(webSystemDefault.dataThemeMode, 'system');
+    assert.match(webSystemDefault.providerHtml, /data-probe="system:dark"/);
   });
 });

@@ -16,12 +16,13 @@ import {
   UploadCloud,
   X,
 } from 'lucide-react';
-import type {
-  ImportProjectMode,
-  ImportProjectRequest,
-  ModelOnboardingStatus,
-  ProjectExportBundle,
-  TaskModelSlot,
+import {
+  MAX_PROJECT_BACKUP_BYTES,
+  type ImportProjectMode,
+  type ImportProjectRequest,
+  type ModelOnboardingStatus,
+  type ProjectExportBundle,
+  type TaskModelSlot,
 } from '../domain/apiTypes';
 import { isModelNotConfiguredError } from '../api/client';
 import { CASE_04_PROJECT_ID } from '../domain/data';
@@ -98,6 +99,31 @@ type PendingConfirmation =
       bundle: ProjectExportBundle;
       preview: FieldNotesProjectBackupPreview;
     };
+
+const utf8Encoder = new TextEncoder();
+
+function measureUtf8Bytes(str: string): number {
+  return utf8Encoder.encode(str).byteLength;
+}
+
+function compactBackupJsonIfNeeded(raw: string): string {
+  if (!/[\r\n\t]/.test(raw) && !raw.startsWith(' ')) {
+    return raw;
+  }
+  try {
+    return JSON.stringify(JSON.parse(raw));
+  } catch {
+    return raw;
+  }
+}
+
+function formatBackupPayloadTooLargeError(bytes: number, isEn: boolean): string {
+  const currentMb = (bytes / (1024 * 1024)).toFixed(2);
+  const limitMb = Math.round(MAX_PROJECT_BACKUP_BYTES / (1024 * 1024));
+  return isEn
+    ? `Backup payload is ${currentMb} MB, exceeding the ${limitMb} MB backup limit. Please reduce oversized text or split the project before continuing.`
+    : `项目备份体积为 ${currentMb} MB，已超过 ${limitMb} MB 备份上限。请精简过大文本内容或拆分项目后再试。`;
+}
 
 function formatBytes(rawSize?: string): string | null {
   if (!rawSize) return null;
@@ -518,7 +544,13 @@ export function GoogleDriveModal({
     setError(null);
     setStatusMessage(null);
     try {
-      const jsonContent = await onBuildProjectBackupJson();
+      const rawJson = await onBuildProjectBackupJson();
+      const jsonContent = compactBackupJsonIfNeeded(rawJson);
+      const payloadBytes = measureUtf8Bytes(jsonContent);
+      if (payloadBytes > MAX_PROJECT_BACKUP_BYTES) {
+        setError(formatBackupPayloadTooLargeError(payloadBytes, isEn));
+        return;
+      }
       const created = await createGoogleDriveTextFile(token, {
         name: backupFilename,
         content: jsonContent,
@@ -558,10 +590,21 @@ export function GoogleDriveModal({
 
     setError(null);
     try {
-      const content =
+      const rawContent =
         sourceKind === 'brief'
           ? exportMarkdown
           : await onBuildProjectBackupJson();
+      const content =
+        sourceKind === 'backup'
+          ? compactBackupJsonIfNeeded(rawContent)
+          : rawContent;
+      if (sourceKind === 'backup') {
+        const payloadBytes = measureUtf8Bytes(content);
+        if (payloadBytes > MAX_PROJECT_BACKUP_BYTES) {
+          setError(formatBackupPayloadTooLargeError(payloadBytes, isEn));
+          return;
+        }
+      }
       const mimeType =
         sourceKind === 'brief'
           ? 'text/markdown; charset=UTF-8'
@@ -603,6 +646,14 @@ export function GoogleDriveModal({
   };
 
   const handlePrepareRestoreBackup = async (item: DriveFileItem) => {
+    const declaredBytes = item.size ? Number(item.size) : NaN;
+    if (Number.isFinite(declaredBytes) && declaredBytes > MAX_PROJECT_BACKUP_BYTES) {
+      setPendingConfirm(null);
+      setStatusMessage(null);
+      setError(formatBackupPayloadTooLargeError(declaredBytes, isEn));
+      return;
+    }
+
     const token = await getGoogleDriveAccessToken();
     if (!token) {
       setAuthSnap(getDriveAuthSnapshot());
@@ -615,6 +666,11 @@ export function GoogleDriveModal({
     setPendingConfirm(null);
     try {
       const rawText = await downloadDriveFileAsText(token, item);
+      const rawBytes = measureUtf8Bytes(rawText);
+      if (rawBytes > MAX_PROJECT_BACKUP_BYTES) {
+        setError(formatBackupPayloadTooLargeError(rawBytes, isEn));
+        return;
+      }
       const parsed = parseFieldNotesProjectBackup(rawText);
       if (!parsed.valid) {
         setError(
@@ -622,6 +678,17 @@ export function GoogleDriveModal({
             ? `"${item.name}" is not a FieldNotes project backup (${parsed.reason}). Use "Import" if you want to add plain JSON text as a research source.`
             : `「${item.name}」不是有效的 FieldNotes 项目备份文件（${parsed.reason}）。如需将普通 JSON 作为研究资料添加，请点击「导入」。`,
         );
+        return;
+      }
+      const serializedReqBytes = measureUtf8Bytes(
+        JSON.stringify({
+          bundle: parsed.bundle,
+          mode: 'create_new',
+          activate: true,
+        }),
+      );
+      if (serializedReqBytes > MAX_PROJECT_BACKUP_BYTES) {
+        setError(formatBackupPayloadTooLargeError(serializedReqBytes, isEn));
         return;
       }
       setRestoreMode('create_new');
@@ -654,18 +721,25 @@ export function GoogleDriveModal({
       return;
     }
 
+    const restoreRequest: ImportProjectRequest = {
+      bundle: pendingConfirm.bundle,
+      mode: restoreMode,
+      ...(restoreMode === 'overwrite_existing'
+        ? { targetProjectId: projectId }
+        : {}),
+      activate: true,
+    };
+    const restoreBytes = measureUtf8Bytes(JSON.stringify(restoreRequest));
+    if (restoreBytes > MAX_PROJECT_BACKUP_BYTES) {
+      setError(formatBackupPayloadTooLargeError(restoreBytes, isEn));
+      return;
+    }
+
     setSavingKind('confirm');
     setError(null);
     setStatusMessage(null);
     try {
-      await onRestoreProjectBackup({
-        bundle: pendingConfirm.bundle,
-        mode: restoreMode,
-        ...(restoreMode === 'overwrite_existing'
-          ? { targetProjectId: projectId }
-          : {}),
-        activate: true,
-      });
+      await onRestoreProjectBackup(restoreRequest);
       setPendingConfirm(null);
       onClose();
     } catch (err) {
@@ -824,6 +898,16 @@ export function GoogleDriveModal({
   const isAuthLoading =
     signingIn || (authSnap.authInProgress && Boolean(authSnap.authUrl));
   const activeGateError = error || authSnap.error;
+  const missingRestoreAttachmentSources =
+    pendingConfirm?.kind === 'restore_backup'
+      ? pendingConfirm.bundle.sources.filter((src) =>
+          Boolean(
+            src.hasBlob ||
+              src.missingOriginalBlob ||
+              (typeof src.blobKey === 'string' && src.blobKey.trim().length > 0),
+          ),
+        )
+      : [];
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4">
@@ -1124,7 +1208,7 @@ export function GoogleDriveModal({
                         ? 'Search files in your Google Drive…'
                         : '搜索 Google Drive 中的文档、PDF、录音、图片…'
                     }
-                    className="w-full h-9 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] pl-8.5 pr-3 text-[13px] text-[var(--ink)] placeholder:text-[var(--ink-faint)] focus:outline-none focus:border-[var(--accent)]"
+                    className="w-full h-9 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] pl-8.5 pr-3 text-[13px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
                   />
                 </div>
                 <button
@@ -1533,6 +1617,54 @@ export function GoogleDriveModal({
                             ? `Existing sources, excerpts, graph data, and deliverables in "${cleanProjectTitle}" will be replaced.`
                             : `当前项目「${cleanProjectTitle}」中的现有资料、摘录、图谱与报告将被全部替换。`}
                         </p>
+                      )}
+
+                      {missingRestoreAttachmentSources.length > 0 && (
+                        <div
+                          data-testid="drive-restore-missing-blobs-notice"
+                          className="rounded-[6px] border border-[var(--tension)] bg-[var(--tension-tint)] px-3 py-2.5 space-y-1.5"
+                        >
+                          <div className="flex items-start gap-2 text-[12px] font-semibold text-[var(--tension-text)]">
+                            <AlertTriangle
+                              className="w-4 h-4 shrink-0 mt-0.5"
+                              aria-hidden="true"
+                            />
+                            <span>
+                              {isEn
+                                ? `${missingRestoreAttachmentSources.length} source attachment(s) will need re-upload after restore:`
+                                : `以下 ${missingRestoreAttachmentSources.length} 份原始附件未随 JSON 备份打包，恢复后需按需重新上传：`}
+                            </span>
+                          </div>
+                          <ul className="pl-6 space-y-0.5 text-[12px] text-[var(--ink)] list-disc">
+                            {missingRestoreAttachmentSources.map((src, idx) => {
+                              const rawFilename =
+                                (typeof src.filename === 'string' ? src.filename.trim() : '') ||
+                                (typeof (src as { fileName?: unknown }).fileName === 'string'
+                                  ? ((src as { fileName?: string }).fileName ?? '').trim()
+                                  : '');
+                              const rawTitle =
+                                typeof src.title === 'string' ? src.title.trim() : '';
+                              const primaryLabel = rawFilename || rawTitle || src.id;
+                              const secondaryTitle =
+                                rawFilename && rawTitle && rawFilename !== rawTitle
+                                  ? rawTitle
+                                  : null;
+                              return (
+                                <li key={src.id || idx} className="break-words">
+                                  <span className="font-medium text-[var(--ink)]">
+                                    {primaryLabel}
+                                  </span>
+                                  {secondaryTitle && (
+                                    <span className="text-[var(--ink-secondary)]">
+                                      {' '}
+                                      · {secondaryTitle}
+                                    </span>
+                                  )}
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </div>
                       )}
 
                       <p className="text-[11.5px] text-[var(--ink-muted)]">

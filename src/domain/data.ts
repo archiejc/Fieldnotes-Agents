@@ -356,6 +356,7 @@ export interface ProjectSource {
   mediaUrl?: string | null;
   blobKey?: string | null;
   hasBlob?: boolean;
+  missingOriginalBlob?: boolean;
   mimeType?: string | null;
   sizeBytes?: number | null;
   ingestStatus?: 'processing' | 'ready' | 'failed';
@@ -717,6 +718,8 @@ export const INITIAL_SOURCES: ProjectSource[] = [
     filename: 'Municipal_Lighting_Audit_Jun.pdf',
     modality: 'document',
     included: true,
+    hasBlob: false,
+    missingOriginalBlob: false,
     meta: 'PDF · 4 页 · 6 月 12 日',
     summary: '工单 #WO-612 记录 6 月 12 日 14:20 更换 #07 号路灯驱动电源后结单，但脚注注明未在日落后开展通电复检。',
     dateRecorded: '2026-06-12',
@@ -739,6 +742,8 @@ export const INITIAL_SOURCES: ProjectSource[] = [
     filename: 'Resident_Lin_Night_Interview.txt',
     modality: 'document',
     included: true,
+    hasBlob: false,
+    missingOriginalBlob: false,
     meta: 'TXT · 访谈转录 · 6 月 16 日',
     summary: '居民林女士反映，尽管市政记录显示已维修，但 21:00 后东巷路口依然漆黑，迫使行人普遍绕行至南街商业路段。',
     dateRecorded: '2026-06-16',
@@ -763,6 +768,8 @@ export const INITIAL_SOURCES: ProjectSource[] = [
     filename: 'Field_Patrol_East_Alley_2215.mp3',
     modality: 'audio',
     included: true,
+    hasBlob: false,
+    missingOriginalBlob: false,
     meta: 'MP3 · 00:46 · 6 月 18 日 22:15',
     summary: '现场巡检录音确认 22:15 时 #07 号路灯仍未点亮，并清晰录下 R-04 壁挂继电箱每隔 10 秒发出一次未能吸合的咔嗒异响。',
     dateRecorded: '2026-06-18',
@@ -804,6 +811,8 @@ export const INITIAL_SOURCES: ProjectSource[] = [
     filename: 'East_Alley_Night_Photo_Jun18.jpg',
     modality: 'image',
     included: true,
+    hasBlob: false,
+    missingOriginalBlob: false,
     meta: 'JPG · 22:17 · 6 月 18 日',
     summary: '广角夜间实拍清晰呈现 #07 号路灯灯头熄灭、R-04 继电箱位置，以及东巷暗区与南街商铺溢光带之间的强烈照度反差。',
     dateRecorded: '2026-06-18',
@@ -843,6 +852,8 @@ export const INITIAL_SOURCES: ProjectSource[] = [
     filename: 'East_Alley_Dusk_Walk_2130.mp4',
     modality: 'video',
     included: true,
+    hasBlob: false,
+    missingOriginalBlob: false,
     meta: 'MP4 · 00:38 · 6 月 18 日 21:30',
     summary: '手持夜间走查视频动态记录了 #07 号路灯持续漆黑的状态，以及三名行人在东巷暗角驻足折返并改道南街的完整行为过程。',
     dateRecorded: '2026-06-18',
@@ -910,6 +921,8 @@ export const STAGED_PRESET_SOURCES: StagedPresetSource[] = [
       filename: 'R04_Cabinet_Interior_Jun19.jpg',
       modality: 'image',
       included: true,
+      hasBlob: false,
+      missingOriginalBlob: false,
       meta: 'JPG · 10:05 · 6 月 19 日',
       summary: '开箱巡检照片确认 R-04 壁挂继电箱内 3 号光控接触器触点严重氧化烧蚀，直接阻断了向 #07 号路灯的夜间供电。',
       dateRecorded: '2026-06-19',
@@ -1028,6 +1041,8 @@ export const STAGED_PRESET_SOURCES: StagedPresetSource[] = [
       filename: 'Night_Footfall_Counter_Jun.pdf',
       modality: 'document',
       included: true,
+      hasBlob: false,
+      missingOriginalBlob: false,
       meta: 'PDF · 2 页 · 6 月 14–19 日',
       summary: '红外客流监测数据显示，21:00 后东巷夜间行人流量下降 62%，同期南街商业路段人流上升 48%。',
       dateRecorded: '2026-06-19',

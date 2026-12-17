@@ -1808,7 +1808,7 @@ export function SidekickModelSetupCard({
             value={localBaseUrl}
             placeholder={DEFAULT_LOCAL_DEPLOY_BASE_URL}
             onChange={(e) => setLocalBaseUrl(e.target.value)}
-            className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] text-[var(--ink)] min-w-0 focus:outline-none focus:border-[var(--accent)]"
+            className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 min-w-0 focus:outline-none focus:border-[var(--accent)]"
           />
           <div className="flex flex-wrap items-center gap-1 pt-0.5">
             {(
@@ -1881,7 +1881,7 @@ export function SidekickModelSetupCard({
                     : '留空即可直接连接（可选）'
               }
               onChange={(e) => setLocalApiKey(e.target.value)}
-              className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] text-[var(--ink)] min-w-0 focus:outline-none focus:border-[var(--accent)]"
+              className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 min-w-0 focus:outline-none focus:border-[var(--accent)]"
             />
           </div>
 
@@ -1930,7 +1930,7 @@ export function SidekickModelSetupCard({
               (isEn ? 'Auto-detect or enter model ID' : '留空自动选用检测到的首个模型')
             }
             onChange={(e) => setLocalModel(e.target.value)}
-            className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] text-[var(--ink)] min-w-0 focus:outline-none focus:border-[var(--accent)]"
+            className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 min-w-0 focus:outline-none focus:border-[var(--accent)]"
           />
           {localDetectedModels.length > 0 && (
             <div className="flex flex-wrap items-center gap-1 pt-0.5">
@@ -2139,7 +2139,7 @@ export function SidekickModelSetupCard({
                           [slot]: { ...prev[slot], modelId: e.target.value },
                         }))
                       }
-                      className="h-7 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2 text-[11px] text-[var(--ink)] min-w-0 focus:outline-none focus:border-[var(--accent)]"
+                      className="h-7 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2 text-[11px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 min-w-0 focus:outline-none focus:border-[var(--accent)]"
                     />
                   </div>
                 )}
@@ -2328,7 +2328,7 @@ export function SidekickModelSetupCard({
                       value={geminiApiKey}
                       onChange={(e) => setGeminiApiKey(e.target.value)}
                       placeholder="AIzaSy..."
-                      className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+                      className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
                     />
                   </>
                 )}
@@ -2347,7 +2347,7 @@ export function SidekickModelSetupCard({
                   type="text"
                   value={geminiChatModel}
                   onChange={(e) => setGeminiChatModel(e.target.value)}
-                  className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+                  className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
                 />
               </div>
               <div>
@@ -2370,7 +2370,7 @@ export function SidekickModelSetupCard({
                         ? 'Gemini deep reasoning model'
                         : 'Gemini 深度推理模型'
                     }
-                    className="h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2 text-[11px] text-[var(--ink)] min-w-0 focus:outline-none focus:border-[var(--accent)]"
+                    className="h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2 text-[11px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 min-w-0 focus:outline-none focus:border-[var(--accent)]"
                   />
                   <input
                     id="fn-google-embed-model"
@@ -2382,7 +2382,7 @@ export function SidekickModelSetupCard({
                         ? 'Gemini vector embedding model'
                         : 'Gemini 向量嵌入模型'
                     }
-                    className="h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2 text-[11px] text-[var(--ink)] min-w-0 focus:outline-none focus:border-[var(--accent)]"
+                    className="h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2 text-[11px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 min-w-0 focus:outline-none focus:border-[var(--accent)]"
                   />
                 </div>
               </div>
@@ -2407,7 +2407,7 @@ export function SidekickModelSetupCard({
                   value={vertexProject}
                   onChange={(e) => setVertexProject(e.target.value)}
                   placeholder="my-research-gcp-project"
-                  className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+                  className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
                 />
               </div>
               <div>
@@ -2423,7 +2423,7 @@ export function SidekickModelSetupCard({
                   value={vertexLocation}
                   onChange={(e) => setVertexLocation(e.target.value)}
                   placeholder="us-central1"
-                  className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+                  className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
                 />
               </div>
               <div className="sm:col-span-2">
@@ -2441,7 +2441,7 @@ export function SidekickModelSetupCard({
                   value={vertexCredentialsJson}
                   onChange={(e) => setVertexCredentialsJson(e.target.value)}
                   placeholder='{"type":"service_account", ...}'
-                  className="w-full rounded-[6px] border border-[var(--border)] bg-[var(--surface)] p-2 text-[11px] text-[var(--ink)] resize-none focus:outline-none focus:border-[var(--accent)]"
+                  className="w-full rounded-[6px] border border-[var(--border)] bg-[var(--surface)] p-2 text-[11px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 resize-none focus:outline-none focus:border-[var(--accent)]"
                 />
               </div>
             </div>
@@ -2711,7 +2711,7 @@ export function SidekickModelSetupCard({
                 value={codexModel}
                 onChange={(e) => setCodexModel(e.target.value)}
                 placeholder="gpt-5-codex"
-                className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+                className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
               />
             </div>
 
@@ -2760,7 +2760,7 @@ export function SidekickModelSetupCard({
                     ? 'OpenAI / DeepSeek / Local endpoint'
                     : 'OpenAI / DeepSeek / 本地兼容服务'
                 }
-                className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+                className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
               />
             </div>
 
@@ -2778,7 +2778,7 @@ export function SidekickModelSetupCard({
                 value={oaiBaseUrl}
                 onChange={(e) => setOaiBaseUrl(e.target.value)}
                 placeholder="https://api.openai.com/v1"
-                className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+                className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
               />
             </div>
 
@@ -2803,7 +2803,7 @@ export function SidekickModelSetupCard({
                 value={oaiApiKey}
                 onChange={(e) => setOaiApiKey(e.target.value)}
                 placeholder="sk-..."
-                className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+                className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
               />
             </div>
 
@@ -2822,7 +2822,7 @@ export function SidekickModelSetupCard({
                   value={oaiModel}
                   onChange={(e) => setOaiModel(e.target.value)}
                   placeholder="gpt-4o / deepseek-chat"
-                  className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2 text-[11.5px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+                  className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2 text-[11.5px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
                 />
               </div>
 
@@ -2839,7 +2839,7 @@ export function SidekickModelSetupCard({
                   value={oaiEmbedModel}
                   onChange={(e) => setOaiEmbedModel(e.target.value)}
                   placeholder="text-embedding-3-small"
-                  className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2 text-[11px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+                  className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2 text-[11px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
                 />
               </div>
             </div>
@@ -3152,7 +3152,7 @@ export function SidekickModelSetupCard({
                 value={agyModel}
                 onChange={(e) => setAgyModel(e.target.value)}
                 placeholder="gemini-3.5-pro"
-                className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+                className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
               />
             </div>
 

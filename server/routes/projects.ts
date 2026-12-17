@@ -42,12 +42,16 @@ import type { BlobStorageAdapter } from '../storage/blobStorage';
 export class HttpRequestError extends Error {
   public readonly statusCode: number;
   public readonly code: string;
+  public readonly fieldPath?: string;
 
-  constructor(statusCode: number, code: string, message: string) {
+  constructor(statusCode: number, code: string, message: string, fieldPath?: string) {
     super(message);
     this.name = 'HttpRequestError';
     this.statusCode = statusCode;
     this.code = code;
+    if (fieldPath !== undefined) {
+      this.fieldPath = fieldPath;
+    }
   }
 }
 
@@ -80,9 +84,12 @@ export function sanitizeDownloadFilename(raw: string, fallback: string): string 
 const CASE04_SEED_SLICE_ID_RE = /^SLC-(?:0[1-9]|1[0-4])$/;
 const CASE04_SEED_SOURCE_ID_RE = /^SRC-0[1-7]$/;
 
-export function isCase04SeedSlice(workspace: StudioState, slice: DataSlice): boolean {
+export function isCase04SeedSlice(
+  workspaceOrProject: Pick<StudioState, 'isCase04Seed'>,
+  slice: DataSlice,
+): boolean {
   return (
-    Boolean(workspace.isCase04Seed) &&
+    Boolean(workspaceOrProject.isCase04Seed) &&
     CASE04_SEED_SLICE_ID_RE.test(case04TemplateId(slice.id)) &&
     CASE04_SEED_SOURCE_ID_RE.test(case04TemplateId(slice.sourceId))
   );
@@ -187,8 +194,12 @@ export function enrichExportBundleNonSeedSlices(
     return bundle;
   }
 
+  const seedFlag = {
+    isCase04Seed: Boolean(bundle.project?.isCase04Seed ?? bundle.workspace?.isCase04Seed),
+  };
+
   const nonSeedExist = bundle.slices.some(
-    (sl) => !isCase04SeedSlice(bundle.workspace, sl),
+    (sl) => !isCase04SeedSlice(seedFlag, sl),
   );
   if (!nonSeedExist) {
     return bundle;
@@ -196,7 +207,7 @@ export function enrichExportBundleNonSeedSlices(
 
   const anchorMap = new Map(bundle.sourceAnchors.map((a) => [a.id, a]));
   const mapSlice = (sl: DataSlice): DataSlice => {
-    if (isCase04SeedSlice(bundle.workspace, sl)) {
+    if (isCase04SeedSlice(seedFlag, sl)) {
       return sl;
     }
     const anchor = anchorMap.get(sl.anchorId);
@@ -219,20 +230,26 @@ export function enrichExportBundleNonSeedSlices(
   };
 
   const enrichedSlices = bundle.slices.map(mapSlice);
-  const enrichedWorkspace: StudioState = {
-    ...bundle.workspace,
-    slices: bundle.workspace.slices.map(mapSlice),
-  };
-  const enrichedSnapshot: StudioState = {
-    ...bundle.workspaceSnapshot,
-    slices: bundle.workspaceSnapshot.slices.map(mapSlice),
-  };
 
   return {
     ...bundle,
     slices: enrichedSlices,
-    workspace: enrichedWorkspace,
-    workspaceSnapshot: enrichedSnapshot,
+    ...(bundle.workspace
+      ? {
+          workspace: {
+            ...bundle.workspace,
+            slices: bundle.workspace.slices.map(mapSlice),
+          },
+        }
+      : {}),
+    ...(bundle.workspaceSnapshot
+      ? {
+          workspaceSnapshot: {
+            ...bundle.workspaceSnapshot,
+            slices: bundle.workspaceSnapshot.slices.map(mapSlice),
+          },
+        }
+      : {}),
   };
 }
 
@@ -494,16 +511,22 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
         });
       } catch (err) {
         if (err instanceof ProjectBundleValidationError) {
-          throw new HttpRequestError(400, err.code, err.message);
+          throw new HttpRequestError(400, err.code, err.message, err.fieldPath);
         }
         throw err;
       }
 
       const workspace = await enrichWorkspaceNonSeedSlices(db, imported.workspace);
+      const missingBlobSources =
+        imported.missingBlobSources ?? imported.summary.missingBlobSources ?? [];
       const payload: ImportProjectResponse = {
         project: imported.project,
         workspace,
-        summary: imported.summary,
+        summary: {
+          ...imported.summary,
+          missingBlobSources,
+        },
+        missingBlobSources,
       };
       res.status(imported.summary.mode === 'overwrite_existing' ? 200 : 201).json(payload);
     }),
@@ -563,7 +586,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
 
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-      res.status(200).send(JSON.stringify(bundle, null, 2));
+      res.status(200).send(JSON.stringify(bundle));
     }),
   );
 

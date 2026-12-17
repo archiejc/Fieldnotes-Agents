@@ -174,7 +174,6 @@ function attachWebContentsNavigationGuards(contents) {
           backgroundColor: resolveWindowBackgroundColor(),
           webPreferences: {
             ...buildSecureWebPreferences(getPreloadPath()),
-            additionalArguments: [`--fieldnotes-theme-mode=${persistedThemeMode}`],
           },
         },
       };
@@ -207,7 +206,6 @@ function createMainWindow(startUrl) {
     show: false,
     webPreferences: {
       ...buildSecureWebPreferences(preloadPath),
-      additionalArguments: [`--fieldnotes-theme-mode=${persistedThemeMode}`],
     },
   });
 
@@ -292,6 +290,10 @@ async function bootDesktopApp() {
 if (gotLock) {
   app.on('web-contents-created', (_event, contents) => {
     attachWebContentsNavigationGuards(contents);
+  });
+
+  ipcMain.on('fieldnotes:get-theme-mode-sync', (event) => {
+    event.returnValue = persistedThemeMode;
   });
 
   ipcMain.handle('fieldnotes:set-theme-source', (_event, mode) => {
