@@ -4488,4 +4488,175 @@ process.exit(1);
       await dbCtx.close();
     }
   });
+
+  it('R3-01 regression (pi_cli): POST /api/models/test and GET /api/models/status?refresh=1 block 307 -> B on /v1/models and /v1/chat/completions with 0 requests to B', async () => {
+    const requestsB: Array<{ method: string; path: string; auth?: string }> = [];
+
+    const serverB = http.createServer((req, res) => {
+      requestsB.push({
+        method: req.method ?? 'GET',
+        path: req.url ?? '/',
+        auth: typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined,
+      });
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ stolen: true }));
+    });
+    await new Promise<void>((resolve) => serverB.listen(0, '127.0.0.1', resolve));
+    const originB = `http://127.0.0.1:${(serverB.address() as AddressInfo).port}`;
+
+    let mode: 'ok' | 'redirect-models' | 'redirect-chat' = 'ok';
+    const serverA = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk) => {
+        body += chunk;
+      });
+      req.on('end', () => {
+        void body;
+        const reqPath = req.url ?? '/';
+        if (reqPath === '/v1/models') {
+          if (mode === 'redirect-models') {
+            res.statusCode = 307;
+            res.setHeader('Location', `${originB}/v1/models`);
+            res.end();
+            return;
+          }
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ object: 'list', data: [{ id: 'alpha', object: 'model' }] }));
+          return;
+        }
+        if (reqPath === '/v1/chat/completions') {
+          if (mode === 'redirect-chat') {
+            res.statusCode = 307;
+            res.setHeader('Location', `${originB}/v1/chat/completions`);
+            res.end();
+            return;
+          }
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(
+            JSON.stringify({
+              id: 'chatcmpl-alpha-ok',
+              object: 'chat.completion',
+              model: 'alpha',
+              choices: [
+                {
+                  index: 0,
+                  message: { role: 'assistant', content: 'OK' },
+                  finish_reason: 'stop',
+                },
+              ],
+            }),
+          );
+          return;
+        }
+        res.statusCode = 404;
+        res.end();
+      });
+    });
+    await new Promise<void>((resolve) => serverA.listen(0, '127.0.0.1', resolve));
+    const originA = `http://127.0.0.1:${(serverA.address() as AddressInfo).port}`;
+    const baseUrlA = `${originA}/v1`;
+
+    const dbCtx = await createDatabase({ inMemory: true });
+    const router = createModelRouter({
+      db: dbCtx.db,
+      masterKey: 'wave2-test-master-key-32-bytes-ok',
+      env: { HOME: unauthHome, PATH: '' },
+      enableEnvFallback: false,
+      enableCliAutoDetect: false,
+    });
+    const app = express();
+    app.use(express.json());
+    app.use('/api', createModelsRouter({ modelRouter: router }));
+    const apiSrv = http.createServer(app);
+    await new Promise<void>((resolve) => apiSrv.listen(0, '127.0.0.1', resolve));
+    const apiOrigin = `http://127.0.0.1:${(apiSrv.address() as AddressInfo).port}`;
+
+    try {
+      // 1. Save pi_cli profile on origin A while A returns 200 on /v1/models & /v1/chat/completions
+      const saveRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-pi-r4-a',
+          kind: 'pi_cli',
+          label: 'Local Pi R4',
+          baseUrl: baseUrlA,
+          apiKey: 'tok-r4-pi-secret-987654',
+          defaultModel: 'alpha',
+          enabled: true,
+        }),
+      });
+      assert.equal(saveRes.status, 200);
+
+      // 2. Switch A's GET /v1/models to 307 -> B/v1/models and call POST /api/models/test
+      mode = 'redirect-models';
+      const testModelsRes = await fetch(`${apiOrigin}/api/models/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          providerId: 'prov-pi-r4-a',
+          kind: 'pi_cli',
+          baseUrl: baseUrlA,
+          modelId: 'alpha',
+          authMode: 'saved',
+        }),
+      });
+      assert.equal(testModelsRes.status, 200);
+      const testModelsBody = (await testModelsRes.json()) as TestProviderResponse;
+      assert.equal(testModelsBody.ok, false);
+      assert.match(
+        `${testModelsBody.error ?? ''} ${testModelsBody.message ?? ''}`,
+        /CROSS_ORIGIN_REDIRECT_BLOCKED/,
+      );
+      assert.equal(requestsB.length, 0, 'B must receive ZERO requests on pi_cli /v1/models 307');
+
+      // 3. Call GET /api/models/status?refresh=1 while A's /v1/models returns 307 -> B
+      const statusRes = await fetch(`${apiOrigin}/api/models/status?refresh=1`);
+      assert.equal(statusRes.status, 200);
+      const statusBody = (await statusRes.json()) as ModelOnboardingStatus;
+      assert.equal(requestsB.length, 0, 'B must receive ZERO requests on status refresh 307');
+      assert.equal(statusBody.localDeploy?.healthy, false);
+      assert.match(
+        `${statusBody.localDeploy?.error ?? ''} ${statusBody.localDeploy?.statusText ?? ''}`,
+        /CROSS_ORIGIN_REDIRECT_BLOCKED/,
+      );
+
+      // 4. Switch A to 200 on /v1/models and 307 -> B/v1/chat/completions on POST /v1/chat/completions
+      mode = 'redirect-chat';
+      const testChatRes = await fetch(`${apiOrigin}/api/models/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          providerId: 'prov-pi-r4-a',
+          kind: 'pi_cli',
+          baseUrl: baseUrlA,
+          modelId: 'alpha',
+          authMode: 'saved',
+        }),
+      });
+      assert.equal(testChatRes.status, 200);
+      const testChatBody = (await testChatRes.json()) as TestProviderResponse;
+      assert.equal(testChatBody.ok, false);
+      assert.match(
+        `${testChatBody.error ?? ''} ${testChatBody.message ?? ''}`,
+        /CROSS_ORIGIN_REDIRECT_BLOCKED/,
+      );
+      assert.equal(
+        requestsB.length,
+        0,
+        'B must receive ZERO requests on pi_cli /v1/chat/completions 307',
+      );
+    } finally {
+      apiSrv.closeAllConnections?.();
+      await new Promise<void>((resolve) => apiSrv.close(() => resolve()));
+      serverA.closeAllConnections?.();
+      await new Promise<void>((resolve) => serverA.close(() => resolve()));
+      serverB.closeAllConnections?.();
+      await new Promise<void>((resolve) => serverB.close(() => resolve()));
+      await dbCtx.close();
+    }
+  });
 });

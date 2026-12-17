@@ -712,7 +712,9 @@ export class ModelRouter implements ManageableModelRouter {
     this.piPath = options.piPath;
     this.claudePath = options.claudePath;
     this.dshPath = options.dshPath;
-    this.localFetchFn = options.localFetchFn;
+    this.localFetchFn = options.localFetchFn
+      ? createOriginSafeFetch(options.localFetchFn)
+      : undefined;
     this.scratchDir = options.scratchDir;
     this.enableEnvFallback = options.enableEnvFallback ?? true;
     this.enableCliAutoDetect = options.enableCliAutoDetect ?? this.enableEnvFallback;
@@ -858,16 +860,27 @@ export class ModelRouter implements ManageableModelRouter {
   }
 
   private getCliOptions(overrides?: Partial<CliHarnessOptions>): CliHarnessOptions {
+    const explicitLocalFetch = overrides?.localFetchFn ?? this.localFetchFn;
+    const hasLocalHttpTarget = Boolean(
+      normalizeLocalBaseUrl(overrides?.localBaseUrl) ||
+        explicitLocalFetch ||
+        readLocalDeployAutoConfig(this.envSource).baseUrl,
+    );
+    const safeLocalFetchFn = explicitLocalFetch
+      ? createOriginSafeFetch(explicitLocalFetch)
+      : hasLocalHttpTarget
+        ? createOriginSafeFetch(globalThis.fetch)
+        : undefined;
     return {
       agyPath: this.agyPath,
       codexPath: this.codexPath,
       piPath: this.piPath,
       claudePath: this.claudePath,
       dshPath: this.dshPath,
-      localFetchFn: this.localFetchFn,
       scratchDir: this.scratchDir,
       env: this.envSource,
       ...(overrides ?? {}),
+      localFetchFn: safeLocalFetchFn,
     };
   }
 
@@ -5091,6 +5104,9 @@ export class ModelRouter implements ManageableModelRouter {
         this.getCliOptions({
           localBaseUrl: baseUrl,
           localApiKey: apiKeyForLocalTest,
+          ...(!this.piPath
+            ? { localFetchFn: createOriginSafeFetch(this.localFetchFn ?? globalThis.fetch) }
+            : {}),
         }),
       );
       return adapter.testConnection({
