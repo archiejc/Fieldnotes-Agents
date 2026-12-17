@@ -5331,3 +5331,117 @@ export async function importProjectBundle(
   });
 }
 
+export class SourceNotFoundError extends Error {
+  public readonly statusCode = 404;
+  public readonly code = 'SOURCE_NOT_FOUND';
+
+  constructor(projectId: string, sourceId: string) {
+    super(`Source "${sourceId}" not found in project "${projectId}".`);
+    this.name = 'SourceNotFoundError';
+  }
+}
+
+export interface RebindSourceBlobInDbParams {
+  projectId: string;
+  sourceId: string;
+  filename: string;
+  mimeType: string;
+  blobKey: string;
+  sizeBytes: number;
+}
+
+export async function rebindSourceBlobInDb(
+  db: AppDatabase,
+  params: RebindSourceBlobInDbParams,
+): Promise<{ previousBlobKey: string | null }> {
+  const { projectId, sourceId, filename, mimeType, blobKey, sizeBytes } = params;
+  return db.transaction(async (tx) => {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtext('fieldnotes:curation'), hashtext(${projectId}))`,
+    );
+
+    const projectRows = await tx
+      .select()
+      .from(schema.projects)
+      .where(eq(schema.projects.id, projectId))
+      .limit(1);
+    const projectRow = projectRows[0];
+    if (!projectRow) {
+      throw new ProjectNotFoundError(projectId);
+    }
+
+    const sourceRows = await tx
+      .select()
+      .from(schema.sources)
+      .where(
+        and(
+          eq(schema.sources.projectId, projectId),
+          eq(schema.sources.id, sourceId),
+        ),
+      )
+      .limit(1);
+    const existingSource = sourceRows[0];
+    if (!existingSource) {
+      throw new SourceNotFoundError(projectId, sourceId);
+    }
+
+    const now = new Date();
+    const previousBlobKey = existingSource.blobKey ?? null;
+    const mediaUrl =
+      '/api/projects/' +
+      encodeURIComponent(projectId) +
+      '/sources/' +
+      encodeURIComponent(sourceId) +
+      '/media';
+    const imageUrl = existingSource.modality === 'image' ? mediaUrl : existingSource.imageUrl;
+
+    await tx
+      .update(schema.sources)
+      .set({
+        filename,
+        mimeType,
+        blobKey,
+        hasBlob: true,
+        sizeBytes,
+        mediaUrl,
+        imageUrl,
+        ingestStatus: 'ready',
+        ingestError: null,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(schema.sources.projectId, projectId),
+          eq(schema.sources.id, sourceId),
+        ),
+      );
+
+    const prevUi: schema.ProjectUiStateJson = isPlainRecord(projectRow.uiStateJson)
+      ? { ...projectRow.uiStateJson }
+      : {};
+    if (Array.isArray(prevUi.missingBlobSourceIds)) {
+      const filteredMissingIds = prevUi.missingBlobSourceIds
+        .filter((id): id is string => typeof id === 'string')
+        .map((id) => id.trim())
+        .filter((id) => id.length > 0 && id !== sourceId);
+      if (filteredMissingIds.length > 0) {
+        prevUi.missingBlobSourceIds = filteredMissingIds;
+      } else {
+        delete prevUi.missingBlobSourceIds;
+      }
+    }
+    if (typeof prevUi.seq === 'number' && Number.isFinite(prevUi.seq)) {
+      prevUi.seq = prevUi.seq + 1;
+    }
+
+    await tx
+      .update(schema.projects)
+      .set({
+        uiStateJson: prevUi,
+        updatedAt: now,
+      })
+      .where(eq(schema.projects.id, projectId));
+
+    return { previousBlobKey };
+  });
+}

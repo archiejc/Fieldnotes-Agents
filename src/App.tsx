@@ -66,6 +66,7 @@ import {
   isModelNotConfiguredError,
   listProjects,
   patchCuration,
+  rebindSourceBlob,
   resliceSource,
   seedCase04Project,
   streamSidekick,
@@ -130,6 +131,66 @@ function nowHHMM(): string {
   return `${String(now.getHours()).padStart(2, '0')}:${String(
     now.getMinutes(),
   ).padStart(2, '0')}`;
+}
+
+const VALID_URL_STAGES = new Set<StageId>([
+  'sources',
+  'ontology',
+  'studio',
+  'synthesis',
+]);
+
+export function syncProjectUrlParam(
+  projectId: string | null,
+  stage?: StageId | string | null,
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const url = new URL(window.location.href);
+    const trimmedId = typeof projectId === 'string' ? projectId.trim() : '';
+    if (trimmedId.length > 0) {
+      url.searchParams.set('project', trimmedId);
+      if (url.searchParams.get('view') === 'hub') {
+        url.searchParams.delete('view');
+      }
+      if (stage === null) {
+        url.searchParams.delete('stage');
+      } else if (typeof stage === 'string') {
+        const normalizedStage = stage.trim().toLowerCase();
+        if (VALID_URL_STAGES.has(normalizedStage as StageId)) {
+          url.searchParams.set('stage', normalizedStage);
+        } else {
+          url.searchParams.delete('stage');
+        }
+      } else {
+        const existingStage = url.searchParams.get('stage');
+        if (
+          existingStage !== null &&
+          !VALID_URL_STAGES.has(existingStage.trim().toLowerCase() as StageId)
+        ) {
+          url.searchParams.delete('stage');
+        }
+      }
+    } else {
+      url.searchParams.delete('project');
+      if (stage === null) {
+        url.searchParams.delete('stage');
+      }
+    }
+    const nextUrl = url.toString();
+    if (
+      nextUrl !== window.location.href &&
+      typeof window.history?.replaceState === 'function'
+    ) {
+      window.history.replaceState(
+        window.history.state,
+        '',
+        `${url.pathname}${url.search}${url.hash}`,
+      );
+    }
+  } catch {
+    // Ignore restricted history/URL environments
+  }
 }
 
 function buildFallbackProjectSummary(ws: StudioState): ProjectSummary {
@@ -365,55 +426,48 @@ export function deriveActiveMissingBlobSources(params: {
 export function MissingBlobRestoreBanner(props: {
   missingSources: ReadonlyArray<MissingBlobSourceInfo>;
   locale: AppLocale;
-  onReupload: () => void;
+  rebindingSourceId?: string | null;
+  rebindError?: string | null;
+  onRebindSource: (sourceId: string, file: File) => void | Promise<void>;
   onDismiss: () => void;
 }) {
-  const { missingSources, locale, onReupload, onDismiss } = props;
+  const {
+    missingSources,
+    locale,
+    rebindingSourceId = null,
+    rebindError = null,
+    onRebindSource,
+    onDismiss,
+  } = props;
+  const fileInputRefs = useRef<Record<string, HTMLInputElement | null>>(
+    Object.create(null) as Record<string, HTMLInputElement | null>,
+  );
+
   if (missingSources.length === 0) return null;
   const isEn = locale === 'en';
   const count = missingSources.length;
-
-  const formattedNames = missingSources
-    .map((item) => {
-      const file = item.fileName?.trim();
-      const title = item.title?.trim();
-      if (file && title && file !== title) {
-        return `${file} · ${title}`;
-      }
-      return file || title || item.sourceId;
-    })
-    .join(isEn ? ', ' : '、');
 
   return (
     <div
       role="alert"
       data-testid="missing-blob-restore-banner"
-      className="shrink-0 bg-[var(--tension-tint)] border-b border-[var(--tension)] text-[var(--ink)] px-4 py-2.5 flex flex-wrap items-center justify-between gap-3"
+      className="shrink-0 bg-[var(--tension-tint)] border-b border-[var(--tension)] text-[var(--ink)] px-4 py-2.5 space-y-2"
     >
-      <div className="flex items-start gap-2.5 min-w-0 flex-1">
-        <AlertTriangle
-          className="w-4 h-4 shrink-0 mt-0.5 text-[var(--tension-text)]"
-          aria-hidden="true"
-        />
-        <div className="min-w-0 flex-1 text-[12.5px] leading-snug">
-          <span className="font-semibold text-[var(--tension-text)]">
-            {isEn
-              ? `Restored backup is missing ${count} original attachment${count === 1 ? '' : 's'}: `
-              : `已恢复项目缺少 ${count} 份原始附件：`}
-          </span>
-          <span className="text-[var(--ink)] break-words">{formattedNames}</span>
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+          <AlertTriangle
+            className="w-4 h-4 shrink-0 mt-0.5 text-[var(--tension-text)]"
+            aria-hidden="true"
+          />
+          <div className="min-w-0 flex-1 text-[12.5px] leading-snug whitespace-normal break-words">
+            <span className="font-semibold text-[var(--tension-text)]">
+              {isEn
+                ? `Restored backup is missing ${count} original attachment${count === 1 ? '' : 's'}:`
+                : `已恢复项目缺少 ${count} 份原始附件：`}
+            </span>
+          </div>
         </div>
-      </div>
 
-      <div className="flex items-center gap-2 shrink-0">
-        <button
-          type="button"
-          data-testid="missing-blob-reupload-btn"
-          onClick={onReupload}
-          className="min-h-[30px] px-3 rounded-[6px] border border-[var(--border-hover)] bg-[var(--surface)] hover:bg-[var(--subtle-hover)] text-[12px] font-medium text-[var(--ink)] whitespace-nowrap cursor-pointer transition-colors"
-        >
-          {isEn ? 'Re-upload Attachment' : '重新上传附件'}
-        </button>
         <button
           type="button"
           data-testid="missing-blob-dismiss-btn"
@@ -421,11 +475,103 @@ export function MissingBlobRestoreBanner(props: {
             isEn ? 'Dismiss missing attachment notice' : '关闭缺失附件提示'
           }
           onClick={onDismiss}
-          className="h-7 w-7 rounded-[6px] inline-flex items-center justify-center border border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--surface)] cursor-pointer transition-colors"
+          className="h-7 w-7 shrink-0 rounded-[6px] inline-flex items-center justify-center border border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--surface)] cursor-pointer transition-colors"
         >
           <X className="w-4 h-4" aria-hidden="true" />
         </button>
       </div>
+
+      <div className="space-y-1.5 pl-6">
+        {missingSources.map((item) => {
+          const fileLabel = item.fileName?.trim();
+          const titleLabel = item.title?.trim();
+          const primaryLabel = fileLabel || titleLabel || item.sourceId;
+          const secondaryTitle =
+            fileLabel && titleLabel && fileLabel !== titleLabel
+              ? titleLabel
+              : null;
+          const isRebindingThis = rebindingSourceId === item.sourceId;
+
+          return (
+            <div
+              key={item.sourceId}
+              data-testid="missing-blob-reupload-item"
+              data-source-id={item.sourceId}
+              className="flex flex-wrap items-center justify-between gap-2 text-[12.5px] leading-snug"
+            >
+              <div className="min-w-0 flex-1 whitespace-normal break-words">
+                <span className="font-medium text-[var(--ink)]">
+                  {primaryLabel}
+                </span>
+                {secondaryTitle && (
+                  <span className="text-[var(--ink-secondary)]">
+                    {' '}
+                    · {secondaryTitle}
+                  </span>
+                )}
+                {primaryLabel !== item.sourceId && (
+                  <span className="text-[11.5px] text-[var(--ink-secondary)] tabular-nums">
+                    {' '}
+                    · {item.sourceId}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <input
+                  ref={(el) => {
+                    if (el) {
+                      fileInputRefs.current[item.sourceId] = el;
+                    } else {
+                      delete fileInputRefs.current[item.sourceId];
+                    }
+                  }}
+                  type="file"
+                  data-testid={`missing-blob-file-input-${item.sourceId}`}
+                  aria-label={
+                    isEn
+                      ? `Select replacement file for ${primaryLabel} (${item.sourceId})`
+                      : `为 ${primaryLabel}（${item.sourceId}）选择附件文件`
+                  }
+                  className="sr-only"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (f) {
+                      void onRebindSource(item.sourceId, f);
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  data-testid={`missing-blob-reupload-btn-${item.sourceId}`}
+                  data-rebind-source-id={item.sourceId}
+                  disabled={isRebindingThis}
+                  onClick={() => fileInputRefs.current[item.sourceId]?.click()}
+                  className="min-h-[28px] px-2.5 rounded-[6px] border border-[var(--border-hover)] bg-[var(--surface)] hover:bg-[var(--subtle-hover)] text-[12px] font-medium text-[var(--ink)] whitespace-nowrap cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed transition-colors"
+                >
+                  {isRebindingThis
+                    ? isEn
+                      ? 'Uploading…'
+                      : '正在上传…'
+                    : isEn
+                      ? 'Re-upload Attachment'
+                      : '重新上传附件'}
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {rebindError && (
+        <p
+          data-testid="missing-blob-rebind-error"
+          className="pl-6 text-[12px] text-[var(--danger-text,var(--danger))] whitespace-normal break-words"
+        >
+          {rebindError}
+        </p>
+      )}
     </div>
   );
 }
@@ -476,6 +622,10 @@ export default function App() {
   } | null>(null);
   const [dismissedMissingBlobBannerKey, setDismissedMissingBlobBannerKey] =
     useState<string | null>(null);
+  const [rebindingSourceId, setRebindingSourceId] = useState<string | null>(
+    null,
+  );
+  const [rebindError, setRebindError] = useState<string | null>(null);
   const [reslicingSourceId, setReslicingSourceId] = useState<string | null>(
     null,
   );
@@ -501,6 +651,8 @@ export default function App() {
   const updateBannerTimerRef = useRef<number | null>(null);
   const projectEpochRef = useRef<number>(0);
   const activeProjectIdRef = useRef<string | null>(null);
+  const stageRef = useRef<StageId>(state.stage);
+  stageRef.current = state.stage;
   const curationReqSeqRef = useRef<number>(0);
   const lensReqSeqRef = useRef<number>(0);
   const restoredKnownSourceIdsRef = useRef<Set<string>>(new Set());
@@ -518,6 +670,8 @@ export default function App() {
 
   const transitionActiveProject = (nextProjectId: string | null) => {
     invalidateInFlightProjectRequests();
+    setRebindingSourceId(null);
+    setRebindError(null);
     if (nextProjectId !== activeProjectIdRef.current) {
       setReportVersionKey(null);
       setSidekickPrefill(null);
@@ -582,6 +736,7 @@ export default function App() {
           } catch {
             if (bootAbort.signal.aborted) return;
             openFailed = true;
+            syncProjectUrlParam(null);
             setProjectError(locale === 'en' ? 'Could not open the requested project.' : '无法打开链接指定的项目。');
             markProjectHubEnteredInSession();
             setPostCoverView('hub');
@@ -1287,6 +1442,7 @@ export default function App() {
           return next;
         });
       }
+      syncProjectUrlParam(projectId, targetStage);
       return true;
     }
     invalidateInFlightProjectRequests();
@@ -1296,6 +1452,7 @@ export default function App() {
       const saved = offlineProjects.current.get(projectId);
       if (!saved) return false;
       transitionActiveProject(projectId);
+      syncProjectUrlParam(projectId, targetStage);
       setSynthesisGraphPreviewDefault(false);
       setProjects((prev) =>
         prev.map((p) => ({ ...p, isActive: p.id === projectId })),
@@ -1311,6 +1468,7 @@ export default function App() {
         throw new Error('Unexpected project');
       }
       transitionActiveProject(res.activeProjectId);
+      syncProjectUrlParam(projectId, targetStage);
       const nextWorkspace = normalizeWorkspaceMessages(res.workspace, 0);
       const finalStage = targetStage ?? nextWorkspace.stage;
       const legacyView = resolveLegacySynthesisViewState(
@@ -1332,6 +1490,7 @@ export default function App() {
         setProjects(available);
         if (!available.some((p) => p.id === activeProjectIdRef.current)) {
           transitionActiveProject(null);
+          syncProjectUrlParam(null);
           markProjectHubEnteredInSession();
           setPostCoverView('hub');
         }
@@ -1397,6 +1556,7 @@ export default function App() {
         description: description?.trim() ?? '',
       };
       transitionActiveProject(newId);
+      syncProjectUrlParam(newId);
       setProjects((prev) => [
         { ...summary, isActive: true },
         ...prev.map((p) => ({ ...p, isActive: false })),
@@ -1412,6 +1572,7 @@ export default function App() {
       const res = await createProject({ title: cleanTitle, description });
       if (res.project.id !== res.workspace.projectId) return false;
       transitionActiveProject(res.project.id);
+      syncProjectUrlParam(res.project.id);
       setProjects((prev) => [
         { ...res.project, isActive: true },
         ...prev.map((p) => ({ ...p, isActive: false })),
@@ -1439,6 +1600,7 @@ export default function App() {
       const seedState = offlineProjects.current.get(CASE_04_PROJECT_ID) ?? createInitialStudioState();
       const summary = buildFallbackProjectSummary(seedState);
       transitionActiveProject(CASE_04_PROJECT_ID);
+      syncProjectUrlParam(CASE_04_PROJECT_ID);
       setProjects((prev) => {
         const filtered = prev.filter((p) => p.id !== CASE_04_PROJECT_ID);
         return [
@@ -1456,6 +1618,7 @@ export default function App() {
     try {
       const res = await seedCase04Project();
       transitionActiveProject(res.activeProjectId);
+      syncProjectUrlParam(res.activeProjectId);
       const legacyView = resolveLegacySynthesisViewState(
         res.workspace.stage,
         res.workspace as unknown as Record<string, unknown>,
@@ -1510,6 +1673,7 @@ export default function App() {
       setSynthesisGraphPreviewDefault(false);
       if (remaining.length === 0) {
         transitionActiveProject(null);
+        syncProjectUrlParam(null);
         setProjects([]);
         markProjectHubEnteredInSession();
         setPostCoverView('hub');
@@ -1518,6 +1682,7 @@ export default function App() {
       const nextActive = remaining.find((p) => p.isActive) ?? remaining[0]!;
       const saved = offlineProjects.current.get(nextActive.id);
       transitionActiveProject(saved ? nextActive.id : null);
+      syncProjectUrlParam(saved ? nextActive.id : null);
       if (saved) setState(saved);
       setProjects(remaining.map((p) => ({ ...p, isActive: p.id === nextActive.id })));
       return;
@@ -1529,6 +1694,7 @@ export default function App() {
       setPendingDeleteProject(null);
       if (!res.activeProjectId || !res.workspace) {
         transitionActiveProject(null);
+        syncProjectUrlParam(null);
         setSynthesisGraphPreviewDefault(false);
         setProjects([]);
         markProjectHubEnteredInSession();
@@ -1536,6 +1702,7 @@ export default function App() {
         return;
       }
       transitionActiveProject(res.activeProjectId);
+      syncProjectUrlParam(res.activeProjectId);
       const legacyView = resolveLegacySynthesisViewState(
         res.workspace.stage,
         res.workspace as unknown as Record<string, unknown>,
@@ -1616,6 +1783,7 @@ export default function App() {
     invalidateInFlightProjectRequests();
     setGraphFocusRequest(null);
     transitionActiveProject(res.project.id);
+    syncProjectUrlParam(res.project.id);
 
     const legacyView = resolveLegacySynthesisViewState(
       res.workspace.stage,
@@ -1773,6 +1941,60 @@ export default function App() {
       }
     } finally {
       setReslicingSourceId((curr) => (curr === sourceId ? null : curr));
+    }
+  };
+
+  const handleRebindSourceBlob = async (sourceId: string, file: File) => {
+    const reqProjectId = activeProjectIdRef.current;
+    if (!reqProjectId) return;
+    if (!backendConnected) {
+      setRebindError(
+        locale === 'en'
+          ? 'Re-uploading attachments requires the local service.'
+          : '重新绑定原始附件需要连接本地服务。',
+      );
+      return;
+    }
+    const reqEpoch = projectEpochRef.current;
+    setRebindingSourceId(sourceId);
+    setRebindError(null);
+    try {
+      const res = await rebindSourceBlob(reqProjectId, sourceId, file);
+      if (isStaleProjectResponse(reqEpoch, reqProjectId, res.workspace)) {
+        return;
+      }
+      curationReqSeqRef.current += 1;
+      setState((prev) =>
+        mergeWorkspacePreservingUi(prev, res.workspace, prev.stage),
+      );
+      setRestoredMissingBlobInfo(
+        res.missingBlobSources.length > 0
+          ? { projectId: reqProjectId, sources: res.missingBlobSources }
+          : null,
+      );
+      syncSummaryFromWorkspace(res.workspace);
+      showRecentPageUpdate({
+        stage: stageRef.current,
+        summary:
+          locale === 'en'
+            ? `Re-uploaded attachment for "${res.source.title}"`
+            : `已为「${res.source.title}」重新绑定原始附件`,
+      });
+    } catch (err) {
+      if (isStaleProjectResponse(reqEpoch, reqProjectId)) {
+        return;
+      }
+      setRebindError(
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : locale === 'en'
+            ? 'Failed to re-upload attachment.'
+            : '重新上传附件失败。',
+      );
+    } finally {
+      if (projectEpochRef.current === reqEpoch) {
+        setRebindingSourceId((curr) => (curr === sourceId ? null : curr));
+      }
     }
   };
 
@@ -2158,6 +2380,7 @@ export default function App() {
 
   const handleReturnToCover = () => {
     resetCoverInSession();
+    syncProjectUrlParam(null);
     setModelSetupOpen(false);
     setPluginModalOpen(false);
     setDriveModalOpen(false);
@@ -2171,6 +2394,7 @@ export default function App() {
   };
 
   const handleReturnToHub = () => {
+    syncProjectUrlParam(null);
     setModelSetupOpen(false);
     setPluginModalOpen(false);
     setDriveModalOpen(false);
@@ -2484,6 +2708,12 @@ export default function App() {
           onSelectStage={(stage) => {
             setGraphFocusRequest(null);
             setState((prev) => ({ ...prev, stage }));
+            if (typeof window !== 'undefined' && activeProjectIdRef.current) {
+              const sp = new URLSearchParams(window.location.search);
+              if (sp.has('project') || sp.has('stage')) {
+                syncProjectUrlParam(activeProjectIdRef.current, stage);
+              }
+            }
           }}
           modelConfigured={
             Boolean(modelStatus?.configured)
@@ -2514,12 +2744,10 @@ export default function App() {
             <MissingBlobRestoreBanner
               missingSources={activeMissingBlobSources}
               locale={locale}
-              onReupload={() =>
-                setState((prev) => ({
-                  ...prev,
-                  stage: 'sources',
-                  addSourceModalOpen: true,
-                }))
+              rebindingSourceId={rebindingSourceId}
+              rebindError={rebindError}
+              onRebindSource={(sourceId, file) =>
+                void handleRebindSourceBlob(sourceId, file)
               }
               onDismiss={() =>
                 setDismissedMissingBlobBannerKey(missingBlobBannerKey)

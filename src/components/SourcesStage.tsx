@@ -532,17 +532,17 @@ export function SourcesStage({
   );
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  const hasFailedImage = (sourceId: string) =>
-    Object.prototype.hasOwnProperty.call(failedImageIds, sourceId) &&
-    Boolean(failedImageIds[sourceId]);
+  const hasFailedImage = (imageKey: string) =>
+    Object.prototype.hasOwnProperty.call(failedImageIds, imageKey) &&
+    Boolean(failedImageIds[imageKey]);
 
-  const markFailedImage = (sourceId: string) => {
+  const markFailedImage = (imageKey: string) => {
     setFailedImageIds((prev) => {
       const next: Record<string, boolean> = Object.assign(
         Object.create(null) as Record<string, boolean>,
         prev,
       );
-      next[sourceId] = true;
+      next[imageKey] = true;
       return next;
     });
   };
@@ -1049,12 +1049,12 @@ export function SourcesStage({
               </span>
             </div>
             <div className="relative w-full max-h-[280px] rounded-[6px] overflow-hidden bg-[#111318]">
-              {!hasFailedImage(src.id) && resolvedImgUrl ? (
+              {!hasFailedImage(`${src.id}::${resolvedImgUrl ?? ''}`) && resolvedImgUrl ? (
                 <img
                   src={resolvedImgUrl}
                   alt={src.title}
                   referrerPolicy="no-referrer"
-                  onError={() => markFailedImage(src.id)}
+                  onError={() => markFailedImage(`${src.id}::${resolvedImgUrl ?? ''}`)}
                   className="w-full max-h-[280px] object-cover block"
                 />
               ) : (
@@ -1069,16 +1069,22 @@ export function SourcesStage({
                 return (
                   <div
                     key={reg.id}
+                    data-testid={
+                      isThisRegion
+                        ? 'image-region-marquee-active'
+                        : 'image-region-marquee'
+                    }
                     style={{
                       left: `${reg.x}%`,
                       top: `${reg.y}%`,
                       width: `${reg.w}%`,
                       height: `${reg.h}%`,
+                      backgroundColor: 'transparent',
                     }}
-                    className={`absolute rounded-[4px] border-2 flex items-start justify-start p-1 ${
+                    className={`absolute rounded-[4px] border-2 bg-transparent flex items-start justify-start p-1 ${
                       isThisRegion
-                        ? 'border-[var(--accent)] bg-[rgba(18,88,220,0.18)]'
-                        : 'border-[#FFFFFF] bg-[rgba(17,19,24,0.20)]'
+                        ? 'border-[#1072C3] shadow-[0_0_0_1px_#FFFFFF] dark:shadow-[0_0_0_1px_#0F1115]'
+                        : 'border-[#FFFFFF] shadow-[0_0_0_1px_#111318]'
                     }`}
                   >
                     <span className="text-[10px] font-semibold leading-none px-1.5 py-0.5 rounded-[4px] bg-[#111318] text-[#FFFFFF] tabular-nums">
@@ -1114,12 +1120,12 @@ export function SourcesStage({
                   className="w-full h-full object-cover block"
                   data-testid={`slice-video-${sl.id}`}
                 />
-              ) : src.imageUrl && !hasFailedImage(src.id) ? (
+              ) : src.imageUrl && !hasFailedImage(`${src.id}::${src.imageUrl}`) ? (
                 <img
                   src={src.imageUrl}
                   alt={activeKeyframe?.caption ?? sl.headline}
                   referrerPolicy="no-referrer"
-                  onError={() => markFailedImage(src.id)}
+                  onError={() => markFailedImage(`${src.id}::${src.imageUrl}`)}
                   className={`w-full h-full object-cover ${
                     activeKeyframe?.scene === 'pedestrian-detour'
                       ? 'scale-110 object-right'

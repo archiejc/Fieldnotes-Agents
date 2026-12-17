@@ -1,25 +1,34 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it } from 'node:test';
+import zlib from 'node:zlib';
 import { eq, sql } from 'drizzle-orm';
 import {
   MAX_PROJECT_BACKUP_BYTES,
+  MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
   type ImportProjectResponse,
+  type MissingBlobSourceInfo,
   type ProjectExportBundle,
+  type RebindSourceBlobResponse,
 } from '../../src/domain/apiTypes';
 import { createApp, type AppInstance } from '../app';
 import { schema, type DatabaseContext } from '../db/client';
 import { CASE_04_PROJECT_ID } from '../db/seedCase04';
 import {
   createBlankProject,
+  hydrateWorkspaceState,
   importProjectBundle,
   ProjectBundleValidationError,
   ProjectNotFoundError,
   recordUserGraphOverride,
   switchProjectLens,
 } from '../db/workspaceHydrator';
+import { BlobNotFoundError } from '../storage/blobStorage';
 
 const BACKUP_16_TABLES = [
   'projects',
@@ -1299,31 +1308,797 @@ describe('Project Backup Export & Restore (B05 / R2-01..R2-04)', () => {
         legacyImported.workspace.sources[0]?.id,
       );
 
-      // 5. >50 MiB payload -> HTTP 413 PAYLOAD_TOO_LARGE
-      const oversizedPayload = `{"bundle":{"formatVersion":"fieldnotes-project-export-v1","pad":"${'Z'.repeat(
-        MAX_PROJECT_BACKUP_BYTES + 1024,
-      )}"}}`;
-      const overRes = await fetch(`${origin}/api/projects/import`, {
+      // 5a. Inner bundle >50 MiB (exact 52,428,801 B) -> HTTP 413 PAYLOAD_TOO_LARGE with exact +1 B excess
+      const innerOverPrefix = '{"bundle":{"formatVersion":"fieldnotes-project-export-v1","pad":"';
+      const innerOverSuffix = '"}}';
+      const innerPadBase = '{"formatVersion":"fieldnotes-project-export-v1","pad":""}';
+      const innerPadChars =
+        MAX_PROJECT_BACKUP_BYTES + 1 - Buffer.byteLength(innerPadBase, 'utf8');
+      const innerOversizedPayload = `${innerOverPrefix}${'Z'.repeat(innerPadChars)}${innerOverSuffix}`;
+      assert.equal(
+        Buffer.byteLength(innerOversizedPayload, 'utf8') <= MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
+        true,
+      );
+      const innerOverRes = await fetch(`${origin}/api/projects/import`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: oversizedPayload,
+        body: innerOversizedPayload,
       });
-      assert.equal(overRes.status, 413);
-      const overJson = (await overRes.json()) as {
+      assert.equal(innerOverRes.status, 413);
+      const innerOverJson = (await innerOverRes.json()) as {
         errorCode: string;
         code: string;
         maxBytes: number;
+        limitBytes: number;
+        limitMiB: number;
+        actualBytes: number;
+        excessBytes: number;
         error: string;
         message: string;
       };
-      assert.equal(overJson.errorCode, 'PAYLOAD_TOO_LARGE');
-      assert.equal(overJson.code, 'PAYLOAD_TOO_LARGE');
-      assert.equal(overJson.maxBytes, MAX_PROJECT_BACKUP_BYTES);
-      assert.ok(overJson.message.length > 0);
-      assert.equal(overJson.error, overJson.message);
+      assert.equal(innerOverJson.errorCode, 'PAYLOAD_TOO_LARGE');
+      assert.equal(innerOverJson.code, 'PAYLOAD_TOO_LARGE');
+      assert.equal(innerOverJson.maxBytes, MAX_PROJECT_BACKUP_BYTES);
+      assert.equal(innerOverJson.limitBytes, MAX_PROJECT_BACKUP_BYTES);
+      assert.equal(innerOverJson.limitMiB, 50);
+      assert.equal(innerOverJson.actualBytes, MAX_PROJECT_BACKUP_BYTES + 1);
+      assert.equal(innerOverJson.excessBytes, 1);
+      assert.ok(innerOverJson.message.includes('50 MiB'));
+      assert.ok(innerOverJson.message.includes(String(MAX_PROJECT_BACKUP_BYTES)));
+      assert.ok(innerOverJson.message.includes(String(MAX_PROJECT_BACKUP_BYTES + 1)));
+      assert.ok(innerOverJson.message.includes('+1 B'));
+      assert.equal(innerOverJson.error, innerOverJson.message);
+
+      // 5b. HTTP request envelope > MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES -> HTTP 413 PAYLOAD_TOO_LARGE
+      const envPrefix = '{"bundle":{"formatVersion":"fieldnotes-project-export-v1"},"pad":"';
+      const envSuffix = '"}';
+      const envPadLen =
+        MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES +
+        17 -
+        Buffer.byteLength(`${envPrefix}${envSuffix}`, 'utf8');
+      const envelopeOversizedPayload = `${envPrefix}${'W'.repeat(envPadLen)}${envSuffix}`;
+      const expectedEnvelopeBytes = Buffer.byteLength(envelopeOversizedPayload, 'utf8');
+      assert.equal(expectedEnvelopeBytes, MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES + 17);
+      const envOverRes = await fetch(`${origin}/api/projects/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: envelopeOversizedPayload,
+      });
+      assert.equal(envOverRes.status, 413);
+      const envOverJson = (await envOverRes.json()) as {
+        errorCode: string;
+        code: string;
+        maxBytes: number;
+        limitBytes: number;
+        limitMiB: number;
+        actualBytes: number;
+        excessBytes: number;
+        error: string;
+        message: string;
+      };
+      assert.equal(envOverJson.errorCode, 'PAYLOAD_TOO_LARGE');
+      assert.equal(envOverJson.code, 'PAYLOAD_TOO_LARGE');
+      assert.equal(envOverJson.maxBytes, MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES);
+      assert.equal(envOverJson.limitBytes, MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES);
+      assert.equal(envOverJson.limitMiB, 50);
+      assert.equal(envOverJson.actualBytes, expectedEnvelopeBytes);
+      assert.equal(envOverJson.excessBytes, 17);
+      assert.ok(envOverJson.message.includes('50 MiB + 64 KiB'));
+      assert.ok(envOverJson.message.includes(String(MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES)));
+      assert.ok(envOverJson.message.includes(String(expectedEnvelopeBytes)));
+      assert.ok(envOverJson.message.includes('+17 B'));
+      assert.equal(envOverJson.error, envOverJson.message);
     } finally {
       await closeServer();
       await appInstance.close();
+    }
+  });
+
+  it('R3-01: allows exact 52,428,799 B and 52,428,800 B inner bundles wrapped in create_new and overwrite_existing with long targetProjectId and multibyte UTF-8, and rejects 52,428,801 B with excessBytes: 1', async () => {
+    const appInstance = await createApp({
+      inMemory: true,
+      enableFrontend: false,
+      seedOnBoot: false,
+      mode: 'api_only',
+    });
+    const { origin, closeServer } = await startTestServer(appInstance);
+    const db = appInstance.dbCtx.db;
+
+    const buildExactByteBundle = (
+      baseBundle: ProjectExportBundle,
+      targetBytes: number,
+      utf8Prefix: string,
+    ): { bundle: ProjectExportBundle; markdown: string } => {
+      const cloned = cloneBundle(baseBundle) as ProjectExportBundle;
+      assert.ok(cloned.artifacts.length > 0);
+      cloned.artifacts[0]!.markdownContent = utf8Prefix;
+      const baseBytes = Buffer.byteLength(JSON.stringify(cloned), 'utf8');
+      const padBytes = targetBytes - baseBytes;
+      assert.ok(padBytes >= 0, `Base bundle (${baseBytes} B) exceeds target ${targetBytes} B`);
+      const markdown = `${utf8Prefix}${'A'.repeat(padBytes)}`;
+      cloned.artifacts[0]!.markdownContent = markdown;
+      assert.equal(Buffer.byteLength(JSON.stringify(cloned), 'utf8'), targetBytes);
+      return { bundle: cloned, markdown };
+    };
+
+    try {
+      const baseProj = await createBlankProject(db, { title: 'Boundary Base' });
+      await db.insert(schema.artifacts).values({
+        id: 'ART-BOUNDARY-V1',
+        projectId: baseProj.project.id,
+        kind: 'framework',
+        versionNo: 1,
+        title: 'Boundary Report',
+        subtitle: 'Exact byte boundary check',
+        generatedAtVersion: 1,
+        groundedNodeCount: 0,
+        groundedEdgeCount: 0,
+        sectionsJson: [],
+        evidenceGapsJson: [],
+        markdownContent: '',
+      });
+      const baseBundle = (await (
+        await fetch(`${origin}/api/projects/${baseProj.project.id}/export`)
+      ).json()) as ProjectExportBundle;
+
+      const longTargetProjectId = `proj-long-target-${'x'.repeat(128)}`;
+      await createBlankProject(db, {
+        id: longTargetProjectId,
+        title: 'Long Target Overwrite Project',
+      });
+
+      const utf8Prefix = '边界校验-αβγ-🚀-';
+
+      for (const exactBytes of [MAX_PROJECT_BACKUP_BYTES - 1, MAX_PROJECT_BACKUP_BYTES]) {
+        const { bundle: exactBundle, markdown } = buildExactByteBundle(
+          baseBundle,
+          exactBytes,
+          utf8Prefix,
+        );
+
+        const createPayload = JSON.stringify({
+          bundle: exactBundle,
+          mode: 'create_new',
+          targetProjectId: longTargetProjectId,
+          activate: true,
+        });
+        assert.ok(
+          Buffer.byteLength(createPayload, 'utf8') > MAX_PROJECT_BACKUP_BYTES,
+          'Wrapped envelope should exceed 50 MiB inner cap while remaining inside +64 KiB headroom',
+        );
+        assert.ok(
+          Buffer.byteLength(createPayload, 'utf8') <= MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
+        );
+
+        const createRes = await fetch(`${origin}/api/projects/import`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: createPayload,
+        });
+        assert.equal(
+          createRes.status,
+          201,
+          `Expected 201 for create_new at ${exactBytes} B, got ${createRes.status}`,
+        );
+        const created = (await createRes.json()) as ImportProjectResponse;
+        assert.equal(created.workspace.artifactHistory?.[0]?.markdownContent, markdown);
+
+        const overwritePayload = JSON.stringify({
+          bundle: exactBundle,
+          mode: 'overwrite_existing',
+          targetProjectId: longTargetProjectId,
+          activate: true,
+        });
+        assert.ok(
+          Buffer.byteLength(overwritePayload, 'utf8') <= MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
+        );
+
+        const overwriteRes = await fetch(`${origin}/api/projects/import`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: overwritePayload,
+        });
+        assert.equal(
+          overwriteRes.status,
+          200,
+          `Expected 200 for overwrite_existing at ${exactBytes} B, got ${overwriteRes.status}`,
+        );
+        const overwritten = (await overwriteRes.json()) as ImportProjectResponse;
+        assert.equal(overwritten.project.id, longTargetProjectId);
+        assert.equal(overwritten.workspace.artifactHistory?.[0]?.markdownContent, markdown);
+
+        // Clean up created project to keep in-memory DB footprint compact across boundary iterations
+        await fetch(`${origin}/api/projects/${created.project.id}`, { method: 'DELETE' });
+      }
+
+      // Exact +1 B over MAX_PROJECT_BACKUP_BYTES (52,428,801 B) wrapped in overwrite_existing -> 413
+      const { bundle: plusOneBundle } = buildExactByteBundle(
+        baseBundle,
+        MAX_PROJECT_BACKUP_BYTES + 1,
+        utf8Prefix,
+      );
+      const plusOnePayload = JSON.stringify({
+        bundle: plusOneBundle,
+        mode: 'overwrite_existing',
+        targetProjectId: longTargetProjectId,
+        activate: true,
+      });
+      assert.ok(
+        Buffer.byteLength(plusOnePayload, 'utf8') <= MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
+      );
+      const plusOneRes = await fetch(`${origin}/api/projects/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: plusOnePayload,
+      });
+      assert.equal(plusOneRes.status, 413);
+      const plusOneJson = (await plusOneRes.json()) as {
+        errorCode: string;
+        code: string;
+        maxBytes: number;
+        limitBytes: number;
+        limitMiB: number;
+        actualBytes: number;
+        excessBytes: number;
+        error: string;
+        message: string;
+      };
+      assert.equal(plusOneJson.errorCode, 'PAYLOAD_TOO_LARGE');
+      assert.equal(plusOneJson.code, 'PAYLOAD_TOO_LARGE');
+      assert.equal(plusOneJson.maxBytes, MAX_PROJECT_BACKUP_BYTES);
+      assert.equal(plusOneJson.limitBytes, MAX_PROJECT_BACKUP_BYTES);
+      assert.equal(plusOneJson.limitMiB, 50);
+      assert.equal(plusOneJson.actualBytes, MAX_PROJECT_BACKUP_BYTES + 1);
+      assert.equal(plusOneJson.excessBytes, 1);
+      assert.ok(plusOneJson.message.includes('50 MiB'));
+      assert.ok(plusOneJson.message.includes('+1 B'));
+      assert.equal(plusOneJson.error, plusOneJson.message);
+    } finally {
+      await closeServer();
+      await appInstance.close();
+    }
+  });
+
+  it('R3-03: rebinds missing attachment blobs in place by sourceId without duplicating sources, preserving slices/anchors/mentions/relations, handling identical filenames, persisting across hydration/export, and returning 404 without creating sources', async () => {
+    const tempBlobsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fn-r3-rebind-blobs-'));
+    const appInstance = await createApp({
+      inMemory: true,
+      blobsDir: tempBlobsDir,
+      enableFrontend: false,
+      seedOnBoot: true,
+      mode: 'api_only',
+    });
+    const { origin, closeServer } = await startTestServer(appInstance);
+    const db = appInstance.dbCtx.db;
+
+    const pngChunk = (type: string, data: Buffer): Buffer => {
+      const len = Buffer.alloc(4);
+      len.writeUInt32BE(data.length, 0);
+      const typeBuf = Buffer.from(type, 'ascii');
+      const crcBuf = Buffer.alloc(4);
+      crcBuf.writeUInt32BE(zlib.crc32(Buffer.concat([typeBuf, data])), 0);
+      return Buffer.concat([len, typeBuf, data, crcBuf]);
+    };
+
+    const buildDistinctPngBuffer = (seed: number): Buffer => {
+      const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const ihdr = Buffer.alloc(13);
+      ihdr.writeUInt32BE(4, 0);
+      ihdr.writeUInt32BE(4, 4);
+      ihdr[8] = 8;
+      ihdr[9] = 2;
+      const rawScanlines = Buffer.alloc(4 * (1 + 4 * 3), 0);
+      for (let y = 0; y < 4; y++) {
+        const rowStart = y * 13;
+        rawScanlines[rowStart] = 0;
+        for (let x = 0; x < 4; x++) {
+          rawScanlines[rowStart + 1 + x * 3] = (seed * 41 + x * 17) & 0xff;
+          rawScanlines[rowStart + 2 + x * 3] = (seed * 67 + y * 23) & 0xff;
+          rawScanlines[rowStart + 3 + x * 3] = (seed * 101 + x + y) & 0xff;
+        }
+      }
+      const idat = zlib.deflateSync(rawScanlines);
+      return Buffer.concat([
+        signature,
+        pngChunk('IHDR', ihdr),
+        pngChunk('IDAT', idat),
+        pngChunk('IEND', Buffer.alloc(0)),
+      ]);
+    };
+
+    const countFilesRecursive = (dir: string): number => {
+      if (!fs.existsSync(dir)) return 0;
+      let count = 0;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          count += countFilesRecursive(full);
+        } else if (entry.isFile()) {
+          count += 1;
+        }
+      }
+      return count;
+    };
+
+    try {
+      // --- Part A: 1 missing-blob source with anchors, slices, mentions, and relations ---
+      const singleProj = await createBlankProject(db, { title: 'Single Missing Blob Source' });
+      const singlePid = singleProj.project.id;
+      await db.insert(schema.ontologyEntityTypes).values({
+        id: 'ET-R3-DEV',
+        projectId: singlePid,
+        name: 'Hardware',
+        color: 'teal',
+        sortOrder: 0,
+      });
+      await db.insert(schema.ontologyRelationTypes).values({
+        id: 'RT-R3-OBS',
+        projectId: singlePid,
+        name: 'observed_in',
+        label: 'Observed In',
+        fromTypeId: 'ET-R3-DEV',
+        toTypeId: 'ET-R3-DEV',
+        sortOrder: 0,
+      });
+      await db.insert(schema.sources).values({
+        id: 'SRC-R3-SINGLE',
+        projectId: singlePid,
+        title: 'Relay Enclosure Photo',
+        filename: 'relay-photo.png',
+        modality: 'image',
+        mimeType: 'image/png',
+        blobKey: 'blobs/relay-photo.png',
+        hasBlob: true,
+        sizeBytes: 512,
+        mediaUrl: `/api/projects/${singlePid}/sources/SRC-R3-SINGLE/media`,
+        imageUrl: `/api/projects/${singlePid}/sources/SRC-R3-SINGLE/media`,
+        included: true,
+        sortOrder: 0,
+      });
+      await db.insert(schema.sourceAnchors).values({
+        id: 'ANC-R3-SINGLE-1',
+        projectId: singlePid,
+        sourceId: 'SRC-R3-SINGLE',
+        anchorKind: 'image_region',
+        locator: 'Region 1 · Relay Seal',
+        bboxJson: { x: 10, y: 20, w: 30, h: 40 },
+        rawText: 'Corroded gasket around relay housing.',
+        sortOrder: 0,
+      });
+      await db.insert(schema.dataSlices).values({
+        id: 'SLC-R3-SINGLE-1',
+        projectId: singlePid,
+        sourceId: 'SRC-R3-SINGLE',
+        anchorId: 'ANC-R3-SINGLE-1',
+        method: 'image_region',
+        locator: 'Region 1 · Relay Seal',
+        headline: 'Relay gasket corrosion',
+        summary: 'Corroded gasket observed in photo.',
+        regionId: 'ANC-R3-SINGLE-1',
+        focused: true,
+        sortOrder: 0,
+      });
+      await db.insert(schema.canonicalNodes).values([
+        {
+          id: 'NODE-R3-1',
+          projectId: singlePid,
+          canonicalName: 'Relay R-04',
+          primaryTypeId: 'ET-R3-DEV',
+          layoutX: 100,
+          layoutY: 100,
+        },
+        {
+          id: 'NODE-R3-2',
+          projectId: singlePid,
+          canonicalName: 'Gasket Seal',
+          primaryTypeId: 'ET-R3-DEV',
+          layoutX: 250,
+          layoutY: 100,
+        },
+      ]);
+      await db.insert(schema.entityMentions).values({
+        id: 'M-R3-SINGLE-1',
+        projectId: singlePid,
+        canonicalNodeId: 'NODE-R3-1',
+        canonicalName: 'Relay R-04',
+        entityTypeId: 'ET-R3-DEV',
+        sourceId: 'SRC-R3-SINGLE',
+        sliceId: 'SLC-R3-SINGLE-1',
+        anchorId: 'ANC-R3-SINGLE-1',
+        regionId: 'ANC-R3-SINGLE-1',
+        locator: 'Region 1 · Relay Seal',
+        excerpt: 'Corroded gasket around relay housing.',
+      });
+      await db.insert(schema.relationTriples).values({
+        id: 'REL-R3-SINGLE-1',
+        projectId: singlePid,
+        relationTypeId: 'RT-R3-OBS',
+        fromNodeId: 'NODE-R3-1',
+        toNodeId: 'NODE-R3-2',
+        sourceIds: ['SRC-R3-SINGLE'],
+        evidenceNote: 'Photo region evidence',
+      });
+      await db.insert(schema.tripleSlices).values({
+        id: 'TS-R3-SINGLE-1',
+        projectId: singlePid,
+        tripleId: 'REL-R3-SINGLE-1',
+        sliceId: 'SLC-R3-SINGLE-1',
+        sourceId: 'SRC-R3-SINGLE',
+        sortOrder: 0,
+      });
+
+      const singleBundle = (await (
+        await fetch(`${origin}/api/projects/${singlePid}/export`)
+      ).json()) as ProjectExportBundle;
+      const singleImportRes = await fetch(`${origin}/api/projects/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bundle: singleBundle,
+          mode: 'create_new',
+          title: 'Restored Single Missing Blob',
+          activate: true,
+        }),
+      });
+      assert.equal(singleImportRes.status, 201);
+      const singleImported = (await singleImportRes.json()) as ImportProjectResponse;
+      const restoredSinglePid = singleImported.project.id;
+      assert.equal(singleImported.workspace.sources.length, 1);
+      assert.equal(singleImported.summary.missingBlobSourceCount, 1);
+      const singleMissingSource = singleImported.workspace.sources[0]!;
+      assert.equal(singleMissingSource.hasBlob, false);
+      assert.equal(singleMissingSource.missingOriginalBlob, true);
+
+      // 404 guards BEFORE writing anything: non-existent projectId and non-existent sourceId
+      const filesBefore404 = countFilesRecursive(tempBlobsDir);
+      const sourceRowsBefore404 = await db.select({ id: schema.sources.id }).from(schema.sources);
+
+      const errPng = buildDistinctPngBuffer(99);
+      const fdMissingProj = new FormData();
+      fdMissingProj.append(
+        'file',
+        new Blob([new Uint8Array(errPng)], { type: 'image/png' }),
+        'relay-photo.png',
+      );
+      const resMissingProj = await fetch(
+        `${origin}/api/projects/proj-non-existent/sources/${singleMissingSource.id}/rebind-blob`,
+        { method: 'POST', body: fdMissingProj },
+      );
+      assert.equal(resMissingProj.status, 404);
+      const missingProjJson = (await resMissingProj.json()) as { errorCode: string };
+      assert.equal(missingProjJson.errorCode, 'PROJECT_NOT_FOUND');
+
+      const fdMissingSrc = new FormData();
+      fdMissingSrc.append(
+        'file',
+        new Blob([new Uint8Array(errPng)], { type: 'image/png' }),
+        'relay-photo.png',
+      );
+      const resMissingSrc = await fetch(
+        `${origin}/api/projects/${restoredSinglePid}/sources/src-non-existent/rebind-blob`,
+        { method: 'POST', body: fdMissingSrc },
+      );
+      assert.equal(resMissingSrc.status, 404);
+      const missingSrcJson = (await resMissingSrc.json()) as { errorCode: string };
+      assert.equal(missingSrcJson.errorCode, 'SOURCE_NOT_FOUND');
+
+      assert.equal(
+        countFilesRecursive(tempBlobsDir),
+        filesBefore404,
+        '404 rebind must write zero blobs',
+      );
+      assert.equal(
+        (await db.select({ id: schema.sources.id }).from(schema.sources)).length,
+        sourceRowsBefore404.length,
+        '404 rebind must create zero sources',
+      );
+
+      // Upload validation guards on rebind-blob (MISSING_FILE / EMPTY_FILE / INVALID_MEDIA)
+      const resNoFile = await fetch(
+        `${origin}/api/projects/${restoredSinglePid}/sources/${singleMissingSource.id}/rebind-blob`,
+        { method: 'POST', body: new FormData() },
+      );
+      assert.equal(resNoFile.status, 400);
+      assert.equal(((await resNoFile.json()) as { errorCode: string }).errorCode, 'MISSING_FILE');
+
+      const fdEmpty = new FormData();
+      fdEmpty.append('file', new Blob([], { type: 'image/png' }), 'empty.png');
+      const resEmpty = await fetch(
+        `${origin}/api/projects/${restoredSinglePid}/sources/${singleMissingSource.id}/rebind-blob`,
+        { method: 'POST', body: fdEmpty },
+      );
+      assert.equal(resEmpty.status, 400);
+      assert.equal(((await resEmpty.json()) as { errorCode: string }).errorCode, 'EMPTY_FILE');
+
+      const fdBadPng = new FormData();
+      fdBadPng.append(
+        'file',
+        new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00])], {
+          type: 'image/png',
+        }),
+        'broken.png',
+      );
+      const resBadPng = await fetch(
+        `${origin}/api/projects/${restoredSinglePid}/sources/${singleMissingSource.id}/rebind-blob`,
+        { method: 'POST', body: fdBadPng },
+      );
+      assert.equal(resBadPng.status, 422);
+      assert.equal(((await resBadPng.json()) as { errorCode: string }).errorCode, 'INVALID_MEDIA');
+
+      // Successful in-place rebind on restored single-source project
+      const singlePngBytes = buildDistinctPngBuffer(1);
+      const fdSingle = new FormData();
+      fdSingle.append(
+        'file',
+        new Blob([new Uint8Array(singlePngBytes)], { type: 'image/png' }),
+        'relay-photo.png',
+      );
+      const rebindSingleRes = await fetch(
+        `${origin}/api/projects/${restoredSinglePid}/sources/${singleMissingSource.id}/rebind-blob`,
+        { method: 'POST', body: fdSingle },
+      );
+      assert.equal(rebindSingleRes.status, 200);
+      const rebindSingle = (await rebindSingleRes.json()) as RebindSourceBlobResponse;
+      assert.equal(rebindSingle.ok, true);
+      assert.equal(rebindSingle.projectId, restoredSinglePid);
+      assert.equal(rebindSingle.sourceId, singleMissingSource.id);
+      assert.equal(rebindSingle.workspace.sources.length, 1);
+      assert.equal(rebindSingle.source.id, singleMissingSource.id);
+      assert.equal(rebindSingle.source.hasBlob, true);
+      assert.equal(rebindSingle.source.missingOriginalBlob, false);
+      assert.equal(
+        rebindSingle.source.mediaUrl,
+        `/api/projects/${encodeURIComponent(restoredSinglePid)}/sources/${encodeURIComponent(singleMissingSource.id)}/media`,
+      );
+      assert.equal(rebindSingle.source.imageUrl, rebindSingle.source.mediaUrl);
+      assert.deepEqual(rebindSingle.missingBlobSources, []);
+      assert.equal(rebindSingle.missingBlobSourceCount, 0);
+
+      // Slices, anchors (regions), mentions, and relations remain intact and attached to exact sourceId
+      assert.equal(rebindSingle.source.regions?.length, 1);
+      assert.equal(rebindSingle.workspace.slices.length, 1);
+      assert.equal(rebindSingle.workspace.slices[0]?.sourceId, singleMissingSource.id);
+      assert.equal(rebindSingle.workspace.mentions.length, 1);
+      assert.equal(rebindSingle.workspace.mentions[0]?.sourceId, singleMissingSource.id);
+      assert.equal(rebindSingle.workspace.relations.length, 1);
+      assert.deepEqual(rebindSingle.workspace.relations[0]?.sourceIds, [singleMissingSource.id]);
+
+      // GET /media streams exact uploaded bytes with 200
+      const mediaSingleRes = await fetch(
+        `${origin}/api/projects/${restoredSinglePid}/sources/${singleMissingSource.id}/media`,
+      );
+      assert.equal(mediaSingleRes.status, 200);
+      const mediaSingleBuf = Buffer.from(await mediaSingleRes.arrayBuffer());
+      assert.equal(Buffer.compare(mediaSingleBuf, singlePngBytes), 0);
+
+      // Persists across fresh hydrateWorkspaceState, GET /workspace, and GET /export
+      const freshHydrated = await hydrateWorkspaceState(db, restoredSinglePid);
+      assert.equal(freshHydrated.sources.length, 1);
+      assert.equal(freshHydrated.sources[0]?.hasBlob, true);
+      assert.equal(freshHydrated.sources[0]?.missingOriginalBlob, false);
+
+      const getWsRes = await fetch(`${origin}/api/projects/${restoredSinglePid}/workspace`);
+      assert.equal(getWsRes.status, 200);
+      const getWsJson = (await getWsRes.json()) as { workspace: ImportProjectResponse['workspace'] };
+      assert.equal(getWsJson.workspace.sources[0]?.hasBlob, true);
+      assert.equal(getWsJson.workspace.sources[0]?.missingOriginalBlob, false);
+
+      const reExportSingleRes = await fetch(`${origin}/api/projects/${restoredSinglePid}/export`);
+      assert.equal(reExportSingleRes.status, 200);
+      const reExportSingle = (await reExportSingleRes.json()) as ProjectExportBundle;
+      assert.equal(reExportSingle.project.uiState.missingBlobSourceIds, undefined);
+      assert.equal(reExportSingle.sources[0]?.hasBlob, true);
+      assert.equal(reExportSingle.sources[0]?.missingOriginalBlob, false);
+      assert.ok(reExportSingle.sources[0]?.blobKey);
+
+      // --- Part B: 2 missing-blob sources sharing identical filename "test.png" ---
+      const dupProj = await createBlankProject(db, { title: 'Duplicate Filename Missing Blobs' });
+      const dupPid = dupProj.project.id;
+      await db.insert(schema.sources).values([
+        {
+          id: 'SRC-DUP-A',
+          projectId: dupPid,
+          title: 'Alley Photo Alpha',
+          filename: 'test.png',
+          modality: 'image',
+          mimeType: 'image/png',
+          blobKey: 'blobs/test-alpha.png',
+          hasBlob: true,
+          mediaUrl: `/api/projects/${dupPid}/sources/SRC-DUP-A/media`,
+          imageUrl: `/api/projects/${dupPid}/sources/SRC-DUP-A/media`,
+          included: true,
+          sortOrder: 0,
+        },
+        {
+          id: 'SRC-DUP-B',
+          projectId: dupPid,
+          title: 'Alley Photo Beta',
+          filename: 'test.png',
+          modality: 'image',
+          mimeType: 'image/png',
+          blobKey: 'blobs/test-beta.png',
+          hasBlob: true,
+          mediaUrl: `/api/projects/${dupPid}/sources/SRC-DUP-B/media`,
+          imageUrl: `/api/projects/${dupPid}/sources/SRC-DUP-B/media`,
+          included: true,
+          sortOrder: 1,
+        },
+      ]);
+      await db.insert(schema.sourceAnchors).values([
+        {
+          id: 'ANC-DUP-A',
+          projectId: dupPid,
+          sourceId: 'SRC-DUP-A',
+          anchorKind: 'image_region',
+          locator: 'Alpha Region',
+          bboxJson: { x: 5, y: 5, w: 20, h: 20 },
+          rawText: 'Alpha capture.',
+          sortOrder: 0,
+        },
+        {
+          id: 'ANC-DUP-B',
+          projectId: dupPid,
+          sourceId: 'SRC-DUP-B',
+          anchorKind: 'image_region',
+          locator: 'Beta Region',
+          bboxJson: { x: 50, y: 50, w: 25, h: 25 },
+          rawText: 'Beta capture.',
+          sortOrder: 1,
+        },
+      ]);
+      await db.insert(schema.dataSlices).values([
+        {
+          id: 'SLC-DUP-A',
+          projectId: dupPid,
+          sourceId: 'SRC-DUP-A',
+          anchorId: 'ANC-DUP-A',
+          method: 'image_region',
+          locator: 'Alpha Region',
+          headline: 'Alpha Slice',
+          summary: 'Alpha summary',
+          regionId: 'ANC-DUP-A',
+          focused: true,
+          sortOrder: 0,
+        },
+        {
+          id: 'SLC-DUP-B',
+          projectId: dupPid,
+          sourceId: 'SRC-DUP-B',
+          anchorId: 'ANC-DUP-B',
+          method: 'image_region',
+          locator: 'Beta Region',
+          headline: 'Beta Slice',
+          summary: 'Beta summary',
+          regionId: 'ANC-DUP-B',
+          focused: true,
+          sortOrder: 1,
+        },
+      ]);
+
+      const dupBundle = (await (
+        await fetch(`${origin}/api/projects/${dupPid}/export`)
+      ).json()) as ProjectExportBundle;
+      const dupImportRes = await fetch(`${origin}/api/projects/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bundle: dupBundle,
+          mode: 'create_new',
+          title: 'Restored Duplicate Filenames',
+          activate: true,
+        }),
+      });
+      assert.equal(dupImportRes.status, 201);
+      const dupImported = (await dupImportRes.json()) as ImportProjectResponse;
+      const restoredDupPid = dupImported.project.id;
+      assert.equal(dupImported.workspace.sources.length, 2);
+      assert.equal(dupImported.summary.missingBlobSourceCount, 2);
+      const srcAlpha = dupImported.workspace.sources.find((s) => s.title === 'Alley Photo Alpha')!;
+      const srcBeta = dupImported.workspace.sources.find((s) => s.title === 'Alley Photo Beta')!;
+      assert.ok(srcAlpha && srcBeta);
+      assert.notEqual(srcAlpha.id, srcBeta.id);
+      assert.equal(srcAlpha.filename, 'test.png');
+      assert.equal(srcBeta.filename, 'test.png');
+
+      // Rebind ONLY srcAlpha first
+      const pngAlpha = buildDistinctPngBuffer(11);
+      const fdAlpha = new FormData();
+      fdAlpha.append('file', new Blob([new Uint8Array(pngAlpha)], { type: 'image/png' }), 'test.png');
+      const rebindAlphaRes = await fetch(
+        `${origin}/api/projects/${restoredDupPid}/sources/${srcAlpha.id}/rebind-blob`,
+        { method: 'POST', body: fdAlpha },
+      );
+      assert.equal(rebindAlphaRes.status, 200);
+      const rebindAlpha = (await rebindAlphaRes.json()) as RebindSourceBlobResponse;
+      assert.equal(rebindAlpha.workspace.sources.length, 2);
+      assert.equal(rebindAlpha.missingBlobSourceCount, 1);
+      assert.deepEqual(
+        rebindAlpha.missingBlobSources.map((m: MissingBlobSourceInfo) => m.sourceId),
+        [srcBeta.id],
+      );
+      const alphaAfter1 = rebindAlpha.workspace.sources.find((s) => s.id === srcAlpha.id)!;
+      const betaAfter1 = rebindAlpha.workspace.sources.find((s) => s.id === srcBeta.id)!;
+      assert.equal(alphaAfter1.hasBlob, true);
+      assert.equal(alphaAfter1.missingOriginalBlob, false);
+      assert.equal(betaAfter1.hasBlob, false);
+      assert.equal(betaAfter1.missingOriginalBlob, true);
+
+      // Verify srcBeta still returns 404 on /media while srcAlpha serves pngAlpha
+      const betaMediaBefore = await fetch(
+        `${origin}/api/projects/${restoredDupPid}/sources/${srcBeta.id}/media`,
+      );
+      assert.equal(betaMediaBefore.status, 404);
+      const alphaMedia1 = await fetch(
+        `${origin}/api/projects/${restoredDupPid}/sources/${srcAlpha.id}/media`,
+      );
+      assert.equal(alphaMedia1.status, 200);
+      assert.equal(Buffer.compare(Buffer.from(await alphaMedia1.arrayBuffer()), pngAlpha), 0);
+
+      // Export mid-way -> missingBlobSourceIds contains ONLY [srcBeta.id]
+      const midExport = (await (
+        await fetch(`${origin}/api/projects/${restoredDupPid}/export`)
+      ).json()) as ProjectExportBundle;
+      assert.deepEqual(midExport.project.uiState.missingBlobSourceIds, [srcBeta.id]);
+
+      // Rebind srcBeta with distinct pngBeta (also named test.png)
+      const pngBeta = buildDistinctPngBuffer(22);
+      const fdBeta = new FormData();
+      fdBeta.append('file', new Blob([new Uint8Array(pngBeta)], { type: 'image/png' }), 'test.png');
+      const rebindBetaRes = await fetch(
+        `${origin}/api/projects/${restoredDupPid}/sources/${srcBeta.id}/rebind-blob`,
+        { method: 'POST', body: fdBeta },
+      );
+      assert.equal(rebindBetaRes.status, 200);
+      const rebindBeta = (await rebindBetaRes.json()) as RebindSourceBlobResponse;
+      assert.equal(rebindBeta.workspace.sources.length, 2);
+      assert.equal(rebindBeta.missingBlobSourceCount, 0);
+      assert.deepEqual(rebindBeta.missingBlobSources, []);
+      assert.equal(rebindBeta.workspace.slices.length, 2);
+
+      // Verify each source serves its own exact bytes with zero cross-contamination
+      const alphaMedia2 = await fetch(
+        `${origin}/api/projects/${restoredDupPid}/sources/${srcAlpha.id}/media`,
+      );
+      assert.equal(alphaMedia2.status, 200);
+      assert.equal(Buffer.compare(Buffer.from(await alphaMedia2.arrayBuffer()), pngAlpha), 0);
+
+      const betaMedia2 = await fetch(
+        `${origin}/api/projects/${restoredDupPid}/sources/${srcBeta.id}/media`,
+      );
+      assert.equal(betaMedia2.status, 200);
+      assert.equal(Buffer.compare(Buffer.from(await betaMedia2.arrayBuffer()), pngBeta), 0);
+
+      // Re-rebind srcAlpha with pngAlpha2 -> old blobKey deleted and new bytes served
+      const oldAlphaBlobKey = alphaAfter1.blobKey!;
+      assert.ok(oldAlphaBlobKey);
+      const pngAlpha2 = buildDistinctPngBuffer(33);
+      const fdAlpha2 = new FormData();
+      fdAlpha2.append('file', new Blob([new Uint8Array(pngAlpha2)], { type: 'image/png' }), 'test.png');
+      const rebindAlpha2Res = await fetch(
+        `${origin}/api/projects/${restoredDupPid}/sources/${srcAlpha.id}/rebind-blob`,
+        { method: 'POST', body: fdAlpha2 },
+      );
+      assert.equal(rebindAlpha2Res.status, 200);
+      await assert.rejects(
+        () => appInstance.blobStorage.readBlobBuffer(restoredDupPid, oldAlphaBlobKey),
+        BlobNotFoundError,
+      );
+      const alphaMedia3 = await fetch(
+        `${origin}/api/projects/${restoredDupPid}/sources/${srcAlpha.id}/media`,
+      );
+      assert.equal(alphaMedia3.status, 200);
+      assert.equal(Buffer.compare(Buffer.from(await alphaMedia3.arrayBuffer()), pngAlpha2), 0);
+
+      // Final export clears missingBlobSourceIds completely
+      const finalExport = (await (
+        await fetch(`${origin}/api/projects/${restoredDupPid}/export`)
+      ).json()) as ProjectExportBundle;
+      assert.equal(finalExport.project.uiState.missingBlobSourceIds, undefined);
+      assert.equal(finalExport.sources.every((s) => s.hasBlob && !s.missingOriginalBlob), true);
+    } finally {
+      await closeServer();
+      await appInstance.close();
+      fs.rmSync(tempBlobsDir, { recursive: true, force: true });
     }
   });
 });

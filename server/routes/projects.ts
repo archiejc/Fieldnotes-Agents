@@ -6,20 +6,21 @@ import {
   type RequestHandler,
   type Response,
 } from 'express';
-import type {
-  ActivateProjectResponse,
-  BootstrapResponse,
-  CreateProjectResponse,
-  DataSlice,
-  DeleteProjectResponse,
-  HealthResponse,
-  ImportProjectMode,
-  ImportProjectResponse,
-  ListProjectsResponse,
-  ProjectExportBundle,
-  SeedCase04Response,
-  StudioState,
-  WorkspaceResponse,
+import {
+  MAX_PROJECT_BACKUP_BYTES,
+  type ActivateProjectResponse,
+  type BootstrapResponse,
+  type CreateProjectResponse,
+  type DataSlice,
+  type DeleteProjectResponse,
+  type HealthResponse,
+  type ImportProjectMode,
+  type ImportProjectResponse,
+  type ListProjectsResponse,
+  type ProjectExportBundle,
+  type SeedCase04Response,
+  type StudioState,
+  type WorkspaceResponse,
 } from '../../src/domain/apiTypes';
 import { case04TemplateId } from '../../src/domain/case04Ids';
 import { schema, type AppDatabase, type DatabaseContext } from '../db/client';
@@ -452,6 +453,30 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
       const bodyObj = rawBody as Record<string, unknown>;
       const hasBundleWrapper = 'bundle' in bodyObj;
       const rawBundle = hasBundleWrapper ? bodyObj.bundle : bodyObj;
+
+      if (rawBundle !== undefined && rawBundle !== null) {
+        const serializedBundle = JSON.stringify(rawBundle);
+        const bundleBytes =
+          typeof serializedBundle === 'string'
+            ? Buffer.byteLength(serializedBundle, 'utf8')
+            : 0;
+        if (bundleBytes > MAX_PROJECT_BACKUP_BYTES) {
+          const excessBytes = bundleBytes - MAX_PROJECT_BACKUP_BYTES;
+          const message = `Backup bundle (${bundleBytes} bytes) exceeds the 50 MiB (${MAX_PROJECT_BACKUP_BYTES} bytes) limit by +${excessBytes} B.`;
+          res.status(413).json({
+            errorCode: 'PAYLOAD_TOO_LARGE',
+            code: 'PAYLOAD_TOO_LARGE',
+            maxBytes: MAX_PROJECT_BACKUP_BYTES,
+            limitBytes: MAX_PROJECT_BACKUP_BYTES,
+            limitMiB: 50,
+            actualBytes: bundleBytes,
+            excessBytes,
+            error: message,
+            message,
+          });
+          return;
+        }
+      }
 
       let mode: ImportProjectMode | undefined;
       let targetProjectId: string | undefined;

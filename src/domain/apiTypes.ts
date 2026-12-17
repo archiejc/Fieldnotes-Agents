@@ -421,6 +421,9 @@ export interface ProjectSummary {
 }
 
 export const MAX_PROJECT_BACKUP_BYTES = 50 * 1024 * 1024;
+export const PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES = 64 * 1024;
+export const MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES =
+  MAX_PROJECT_BACKUP_BYTES + PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES;
 
 export interface MissingBlobSourceInfo {
   sourceId: string;
@@ -609,6 +612,16 @@ export interface UploadSourceResponse {
   source: ProjectSource;
   slices: DataSlice[];
   workspace: StudioState;
+}
+
+export interface RebindSourceBlobResponse {
+  ok: true;
+  projectId: string;
+  sourceId: string;
+  source: ProjectSource;
+  workspace: StudioState;
+  missingBlobSources: MissingBlobSourceInfo[];
+  missingBlobSourceCount: number;
 }
 
 export interface ModelNotConfiguredHttpError {

@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import {
   MAX_PROJECT_BACKUP_BYTES,
+  MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
   type ImportProjectMode,
   type ImportProjectRequest,
   type ModelOnboardingStatus,
@@ -117,12 +118,59 @@ function compactBackupJsonIfNeeded(raw: string): string {
   }
 }
 
-function formatBackupPayloadTooLargeError(bytes: number, isEn: boolean): string {
-  const currentMb = (bytes / (1024 * 1024)).toFixed(2);
-  const limitMb = Math.round(MAX_PROJECT_BACKUP_BYTES / (1024 * 1024));
+function formatBackupLimitLabel(limitBytes: number): string {
+  if (limitBytes === MAX_PROJECT_BACKUP_BYTES) return '50 MiB';
+  if (limitBytes === MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES) {
+    return '50 MiB + 64 KiB';
+  }
+  return `${Math.round(limitBytes / (1024 * 1024))} MiB`;
+}
+
+function formatBackupPayloadTooLargeError(
+  actualBytes: number,
+  isEn: boolean,
+  limitBytes: number = MAX_PROJECT_BACKUP_BYTES,
+): string {
+  const normalizedBytes = Math.round(actualBytes);
+  const limitLabel = formatBackupLimitLabel(limitBytes);
+  const excessBytes = Math.max(1, Math.round(actualBytes - limitBytes));
   return isEn
-    ? `Backup payload is ${currentMb} MB, exceeding the ${limitMb} MB backup limit. Please reduce oversized text or split the project before continuing.`
-    : `项目备份体积为 ${currentMb} MB，已超过 ${limitMb} MB 备份上限。请精简过大文本内容或拆分项目后再试。`;
+    ? `Backup payload is ${normalizedBytes} B, exceeding the ${limitLabel} (${limitBytes} B) backup limit by +${excessBytes} B. Please reduce oversized text or split the project before continuing.`
+    : `项目备份体积为 ${normalizedBytes} B，已超过 ${limitLabel}（${limitBytes} B）备份上限（超出 +${excessBytes} B）。请精简过大文本内容或拆分项目后再试。`;
+}
+
+function validateBackupForSaveAndRestore(
+  jsonContent: string,
+  projectId: string,
+  isEn: boolean,
+): string | null {
+  const payloadBytes = measureUtf8Bytes(jsonContent);
+  if (payloadBytes > MAX_PROJECT_BACKUP_BYTES) {
+    return formatBackupPayloadTooLargeError(
+      payloadBytes,
+      isEn,
+      MAX_PROJECT_BACKUP_BYTES,
+    );
+  }
+  const worstCaseTargetId =
+    projectId.length >= 128 ? projectId : projectId.padEnd(128, '0');
+  const envelopeTemplate = JSON.stringify({
+    bundle: null,
+    mode: 'overwrite_existing',
+    targetProjectId: worstCaseTargetId,
+    title: 't'.repeat(256),
+    activate: true,
+  });
+  const wrapperOverheadBytes = measureUtf8Bytes(envelopeTemplate) - 4;
+  const worstCaseRestoreBytes = payloadBytes + wrapperOverheadBytes;
+  if (worstCaseRestoreBytes > MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES) {
+    return formatBackupPayloadTooLargeError(
+      worstCaseRestoreBytes,
+      isEn,
+      MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
+    );
+  }
+  return null;
 }
 
 function formatBytes(rawSize?: string): string | null {
@@ -546,9 +594,13 @@ export function GoogleDriveModal({
     try {
       const rawJson = await onBuildProjectBackupJson();
       const jsonContent = compactBackupJsonIfNeeded(rawJson);
-      const payloadBytes = measureUtf8Bytes(jsonContent);
-      if (payloadBytes > MAX_PROJECT_BACKUP_BYTES) {
-        setError(formatBackupPayloadTooLargeError(payloadBytes, isEn));
+      const budgetError = validateBackupForSaveAndRestore(
+        jsonContent,
+        projectId,
+        isEn,
+      );
+      if (budgetError) {
+        setError(budgetError);
         return;
       }
       const created = await createGoogleDriveTextFile(token, {
@@ -599,9 +651,13 @@ export function GoogleDriveModal({
           ? compactBackupJsonIfNeeded(rawContent)
           : rawContent;
       if (sourceKind === 'backup') {
-        const payloadBytes = measureUtf8Bytes(content);
-        if (payloadBytes > MAX_PROJECT_BACKUP_BYTES) {
-          setError(formatBackupPayloadTooLargeError(payloadBytes, isEn));
+        const budgetError = validateBackupForSaveAndRestore(
+          content,
+          projectId,
+          isEn,
+        );
+        if (budgetError) {
+          setError(budgetError);
           return;
         }
       }
@@ -650,7 +706,13 @@ export function GoogleDriveModal({
     if (Number.isFinite(declaredBytes) && declaredBytes > MAX_PROJECT_BACKUP_BYTES) {
       setPendingConfirm(null);
       setStatusMessage(null);
-      setError(formatBackupPayloadTooLargeError(declaredBytes, isEn));
+      setError(
+        formatBackupPayloadTooLargeError(
+          declaredBytes,
+          isEn,
+          MAX_PROJECT_BACKUP_BYTES,
+        ),
+      );
       return;
     }
 
@@ -668,7 +730,13 @@ export function GoogleDriveModal({
       const rawText = await downloadDriveFileAsText(token, item);
       const rawBytes = measureUtf8Bytes(rawText);
       if (rawBytes > MAX_PROJECT_BACKUP_BYTES) {
-        setError(formatBackupPayloadTooLargeError(rawBytes, isEn));
+        setError(
+          formatBackupPayloadTooLargeError(
+            rawBytes,
+            isEn,
+            MAX_PROJECT_BACKUP_BYTES,
+          ),
+        );
         return;
       }
       const parsed = parseFieldNotesProjectBackup(rawText);
@@ -680,15 +748,32 @@ export function GoogleDriveModal({
         );
         return;
       }
-      const serializedReqBytes = measureUtf8Bytes(
-        JSON.stringify({
-          bundle: parsed.bundle,
-          mode: 'create_new',
-          activate: true,
-        }),
-      );
-      if (serializedReqBytes > MAX_PROJECT_BACKUP_BYTES) {
-        setError(formatBackupPayloadTooLargeError(serializedReqBytes, isEn));
+      const bundleBytes = measureUtf8Bytes(JSON.stringify(parsed.bundle));
+      if (bundleBytes > MAX_PROJECT_BACKUP_BYTES) {
+        setError(
+          formatBackupPayloadTooLargeError(
+            bundleBytes,
+            isEn,
+            MAX_PROJECT_BACKUP_BYTES,
+          ),
+        );
+        return;
+      }
+      const createNewReqTemplate = JSON.stringify({
+        bundle: null,
+        mode: 'create_new',
+        activate: true,
+      });
+      const serializedReqBytes =
+        bundleBytes + (measureUtf8Bytes(createNewReqTemplate) - 4);
+      if (serializedReqBytes > MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES) {
+        setError(
+          formatBackupPayloadTooLargeError(
+            serializedReqBytes,
+            isEn,
+            MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
+          ),
+        );
         return;
       }
       setRestoreMode('create_new');
@@ -721,6 +806,18 @@ export function GoogleDriveModal({
       return;
     }
 
+    const bundleBytes = measureUtf8Bytes(JSON.stringify(pendingConfirm.bundle));
+    if (bundleBytes > MAX_PROJECT_BACKUP_BYTES) {
+      setError(
+        formatBackupPayloadTooLargeError(
+          bundleBytes,
+          isEn,
+          MAX_PROJECT_BACKUP_BYTES,
+        ),
+      );
+      return;
+    }
+
     const restoreRequest: ImportProjectRequest = {
       bundle: pendingConfirm.bundle,
       mode: restoreMode,
@@ -729,9 +826,19 @@ export function GoogleDriveModal({
         : {}),
       activate: true,
     };
-    const restoreBytes = measureUtf8Bytes(JSON.stringify(restoreRequest));
-    if (restoreBytes > MAX_PROJECT_BACKUP_BYTES) {
-      setError(formatBackupPayloadTooLargeError(restoreBytes, isEn));
+    const envelopeTemplate = JSON.stringify({
+      ...restoreRequest,
+      bundle: null,
+    });
+    const restoreBytes = bundleBytes + (measureUtf8Bytes(envelopeTemplate) - 4);
+    if (restoreBytes > MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES) {
+      setError(
+        formatBackupPayloadTooLargeError(
+          restoreBytes,
+          isEn,
+          MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
+        ),
+      );
       return;
     }
 
@@ -772,6 +879,18 @@ export function GoogleDriveModal({
     setStatusMessage(null);
     try {
       if (current.kind === 'overwrite') {
+        if (current.sourceKind === 'backup') {
+          const budgetError = validateBackupForSaveAndRestore(
+            current.content,
+            projectId,
+            isEn,
+          );
+          if (budgetError) {
+            setPendingConfirm(null);
+            setError(budgetError);
+            return;
+          }
+        }
         const updated = await overwriteGoogleDriveTextFile(token, current.fileId, {
           name: current.fileName,
           content: current.content,

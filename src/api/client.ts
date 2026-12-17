@@ -1,4 +1,7 @@
-import { MAX_PROJECT_BACKUP_BYTES } from '../domain/apiTypes';
+import {
+  MAX_PROJECT_BACKUP_BYTES,
+  MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
+} from '../domain/apiTypes';
 import type {
   ActivateProjectResponse,
   AddNoteSourceRequest,
@@ -23,6 +26,7 @@ import type {
   ModelOnboardingStatus,
   ParserServiceStatus,
   ProjectExportBundle,
+  RebindSourceBlobResponse,
   SeedCase04Response,
   SidekickErrorPayload,
   SidekickMessageFinalPayload,
@@ -339,13 +343,25 @@ function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-function buildPayloadTooLargeMessage(currentBytes?: number): string {
-  const limitMb = Math.round(MAX_PROJECT_BACKUP_BYTES / (1024 * 1024));
-  if (typeof currentBytes === 'number' && Number.isFinite(currentBytes)) {
-    const currentMb = (currentBytes / (1024 * 1024)).toFixed(2);
-    return `Project backup is ${currentMb} MB, exceeding the ${limitMb} MB backup limit. Please reduce oversized text or split the project before retrying. (项目备份体积为 ${currentMb} MB，已超过 ${limitMb} MB 备份上限，请精简过大文本内容或拆分项目后重试。)`;
+function formatBackupLimitLabel(limitBytes: number): string {
+  if (limitBytes === MAX_PROJECT_BACKUP_BYTES) return '50 MiB';
+  if (limitBytes === MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES) {
+    return '50 MiB + 64 KiB';
   }
-  return `Request payload exceeds the ${limitMb} MB backup limit. Please compact the backup or reduce oversized text before retrying. (备份或请求体积已超过 ${limitMb} MB 上限，请精简冗余内容或拆分项目后重试。)`;
+  return `${Math.round(limitBytes / (1024 * 1024))} MiB`;
+}
+
+function buildPayloadTooLargeMessage(
+  currentBytes?: number,
+  limitBytes: number = MAX_PROJECT_BACKUP_BYTES,
+): string {
+  const limitLabel = formatBackupLimitLabel(limitBytes);
+  if (typeof currentBytes === 'number' && Number.isFinite(currentBytes)) {
+    const normalizedCurrent = Math.round(currentBytes);
+    const excessBytes = Math.max(1, Math.round(currentBytes - limitBytes));
+    return `Project backup is ${normalizedCurrent} B, exceeding the ${limitLabel} (${limitBytes} B) backup limit by +${excessBytes} B. Please reduce oversized text or split the project before retrying. (项目备份体积为 ${normalizedCurrent} B，已超过 ${limitLabel}（${limitBytes} B）备份上限，超出 +${excessBytes} B，请精简过大文本内容或拆分项目后重试。)`;
+  }
+  return `Request payload exceeds the ${limitLabel} (${limitBytes} B) backup limit. Please compact the backup or reduce oversized text before retrying. (备份或请求体积已超过 ${limitLabel}（${limitBytes} B）上限，请精简冗余内容或拆分项目后重试。)`;
 }
 
 async function throwForNonOkResponse(
@@ -380,17 +396,38 @@ async function throwForNonOkResponse(
           ? parsed413.error.trim()
           : ''
       : rawText.trim();
+    const limitBytes413 =
+      isRecord(parsed413) &&
+      typeof parsed413.limitBytes === 'number' &&
+      Number.isFinite(parsed413.limitBytes) &&
+      parsed413.limitBytes > 0
+        ? parsed413.limitBytes
+        : MAX_PROJECT_BACKUP_BYTES;
+    const excessBytes413 =
+      isRecord(parsed413) &&
+      typeof parsed413.excessBytes === 'number' &&
+      Number.isFinite(parsed413.excessBytes)
+        ? Math.max(1, Math.round(parsed413.excessBytes))
+        : undefined;
+    const actualBytes413 =
+      isRecord(parsed413) &&
+      typeof parsed413.actualBytes === 'number' &&
+      Number.isFinite(parsed413.actualBytes)
+        ? Math.round(parsed413.actualBytes)
+        : excessBytes413 !== undefined
+          ? limitBytes413 + excessBytes413
+          : undefined;
     const isRawTooLarge =
       !rawMsg413 ||
       isHtml ||
       /request entity too large|entity\.too\.large|payloadtoolargeerror/i.test(rawMsg413) ||
-      !/50\s*MB/i.test(rawMsg413);
-    const limitMb = Math.round(MAX_PROJECT_BACKUP_BYTES / (1024 * 1024));
+      !/50\s*Mi?B/i.test(rawMsg413);
+    const limitLabel413 = formatBackupLimitLabel(limitBytes413);
     const message413 = isRawTooLarge
-      ? buildPayloadTooLargeMessage()
+      ? buildPayloadTooLargeMessage(actualBytes413, limitBytes413)
       : /[\u4e00-\u9fff]/.test(rawMsg413)
         ? rawMsg413
-        : `${rawMsg413} (请求体积已超过 ${limitMb} MB 备份上限，请精简内容或拆分项目后重试。)`;
+        : `${rawMsg413} (请求体积已超过 ${limitLabel413}（${limitBytes413} B）备份上限，请精简内容或拆分项目后重试。)`;
     throw new ApiHttpError(res.status, message413, {
       errorCode: errorCode413,
       body: parsed413 !== undefined ? parsed413 : rawText,
@@ -987,6 +1024,38 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
     );
   };
 
+  const rebindSourceBlob = async (
+    projectId: string,
+    sourceId: string,
+    file: File | Blob,
+    opts?: ApiRequestOptions,
+  ): Promise<RebindSourceBlobResponse> => {
+    const inferredName =
+      typeof (file as { name?: unknown })?.name === 'string' &&
+      (file as { name: string }).name.trim().length > 0
+        ? (file as { name: string }).name
+        : 'upload.bin';
+
+    const buildRebindInit = (): RequestInit => {
+      const formData = new FormData();
+      formData.append('file', file, inferredName);
+      return {
+        method: 'POST',
+        body: formData,
+      };
+    };
+
+    return requestJson<RebindSourceBlobResponse>(
+      `/api/projects/${enc(projectId)}/sources/${enc(sourceId)}/rebind-blob`,
+      buildRebindInit,
+      opts,
+      {
+        defaultMaxRetries: 2,
+        retryNetworkErrors: false,
+      },
+    );
+  };
+
   const fetchArtifactMarkdown = async (
     projectId: string,
     artifactId: string,
@@ -1221,12 +1290,30 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
       req: ImportProjectRequest,
       opts?: ApiRequestOptions,
     ) => {
+      const encoder = new TextEncoder();
+      const bundleBytes = encoder.encode(JSON.stringify(req.bundle) ?? '').byteLength;
+      if (bundleBytes > MAX_PROJECT_BACKUP_BYTES) {
+        throw new ApiHttpError(
+          413,
+          buildPayloadTooLargeMessage(bundleBytes, MAX_PROJECT_BACKUP_BYTES),
+          {
+            errorCode: 'PAYLOAD_TOO_LARGE',
+          },
+        );
+      }
       const bodyStr = JSON.stringify(req);
-      const byteLength = new TextEncoder().encode(bodyStr).byteLength;
-      if (byteLength > MAX_PROJECT_BACKUP_BYTES) {
-        throw new ApiHttpError(413, buildPayloadTooLargeMessage(byteLength), {
-          errorCode: 'PAYLOAD_TOO_LARGE',
-        });
+      const requestBytes = encoder.encode(bodyStr).byteLength;
+      if (requestBytes > MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES) {
+        throw new ApiHttpError(
+          413,
+          buildPayloadTooLargeMessage(
+            requestBytes,
+            MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
+          ),
+          {
+            errorCode: 'PAYLOAD_TOO_LARGE',
+          },
+        );
       }
       return requestJson<ImportProjectResponse>(
         '/api/projects/import',
@@ -1242,6 +1329,7 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
       );
     },
     uploadSourceFile,
+    rebindSourceBlob,
     resliceSource: (
       projectId: string,
       sourceId: string,
@@ -1436,6 +1524,7 @@ export const fetchProjectExport = defaultClient.fetchProjectExport;
 export const downloadProjectExport = defaultClient.downloadProjectExport;
 export const importProjectBackup = defaultClient.importProjectBackup;
 export const uploadSourceFile = defaultClient.uploadSourceFile;
+export const rebindSourceBlob = defaultClient.rebindSourceBlob;
 export const resliceSource = defaultClient.resliceSource;
 export const createSourceNote = defaultClient.createSourceNote;
 export const ingestSourcePreset = defaultClient.ingestSourcePreset;

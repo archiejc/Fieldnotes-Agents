@@ -10,7 +10,9 @@ import {
 import multer from 'multer';
 import type {
   CurationPatchRequest,
+  MissingBlobSourceInfo,
   ModelNotConfiguredHttpError,
+  RebindSourceBlobResponse,
   SliceContentCategory,
   SourceModality,
   SourcesSubPageId,
@@ -32,6 +34,8 @@ import type { ProjectUiStateJson } from '../db/schema';
 import {
   ingestCase04Preset,
   ProjectNotFoundError,
+  rebindSourceBlobInDb,
+  SourceNotFoundError,
 } from '../db/workspaceHydrator';
 import { isBinaryMediaInput } from '../parsers/modalityParser';
 import { renderSinglePdfPagePng as renderPdfPagePngViaRenderer } from '../parsers/pdfPageRenderer';
@@ -752,6 +756,168 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
         }
         throw err;
       }
+    }),
+  );
+
+  // POST /api/projects/:projectId/sources/:sourceId/rebind-blob
+  router.post(
+    '/projects/:projectId/sources/:sourceId/rebind-blob',
+    asyncHandler(async (req, _res, next) => {
+      const { projectId, sourceId } = req.params;
+      assertSafeProjectId(projectId);
+      assertSafeSourceId(sourceId);
+      await assertProjectExists(db, projectId);
+      const existingRows = await db
+        .select({ id: schema.sources.id })
+        .from(schema.sources)
+        .where(
+          and(
+            eq(schema.sources.projectId, projectId),
+            eq(schema.sources.id, sourceId),
+          ),
+        )
+        .limit(1);
+      if (existingRows.length === 0) {
+        throw new HttpRequestError(
+          404,
+          'SOURCE_NOT_FOUND',
+          `Source "${sourceId}" does not exist in project "${projectId}".`,
+        );
+      }
+      next();
+    }),
+    handleMultipartFile,
+    asyncHandler(async (req, res) => {
+      const { projectId, sourceId } = req.params;
+      if (!req.file) {
+        throw new HttpRequestError(
+          400,
+          'MISSING_FILE',
+          'Multipart field "file" is required.',
+        );
+      }
+      if (req.file.size === 0 || req.file.buffer.byteLength === 0) {
+        throw new HttpRequestError(
+          400,
+          'EMPTY_FILE',
+          'Uploaded file must not be empty (0 bytes).',
+        );
+      }
+
+      if (
+        (typeof req.file.originalname === 'string' &&
+          req.file.originalname.includes('\0')) ||
+        (typeof req.file.fieldname === 'string' &&
+          req.file.fieldname.includes('\0')) ||
+        (typeof req.file.mimetype === 'string' &&
+          req.file.mimetype.includes('\0')) ||
+        containsNullByte(req.body)
+      ) {
+        throw new HttpRequestError(
+          400,
+          'BAD_REQUEST',
+          'Null bytes (\\u0000) are not allowed in upload metadata.',
+        );
+      }
+
+      const validatedFile = validateAndNormalizeUploadedFile(req.file);
+      const filename = sanitizeWellFormedUtf16(validatedFile.filename);
+      const mimeType = validatedFile.mimeType;
+
+      const isBinaryUpload = isBinaryMediaInput({
+        mimeType,
+        filename,
+        buffer: req.file.buffer,
+      });
+      if (!isBinaryUpload && req.file.buffer.includes(0x00)) {
+        throw new HttpRequestError(
+          400,
+          'INVALID_TEXT_ENCODING',
+          'Text upload contains invalid NUL (0x00) bytes.',
+        );
+      }
+
+      const stored = await blobStorage.putBlob({
+        projectId,
+        filename,
+        mimeType,
+        buffer: req.file.buffer,
+      });
+
+      let previousBlobKey: string | null = null;
+      try {
+        const rebound = await rebindSourceBlobInDb(db, {
+          projectId,
+          sourceId,
+          filename,
+          mimeType,
+          blobKey: stored.blobKey,
+          sizeBytes: stored.sizeBytes,
+        });
+        previousBlobKey = rebound.previousBlobKey;
+      } catch (err: unknown) {
+        await blobStorage.deleteBlob?.(projectId, stored.blobKey).catch(() => undefined);
+        if (err instanceof SourceNotFoundError) {
+          throw new HttpRequestError(404, 'SOURCE_NOT_FOUND', err.message);
+        }
+        throw err;
+      }
+
+      if (previousBlobKey && previousBlobKey !== stored.blobKey) {
+        const remainingRefs = await db
+          .select({ id: schema.sources.id })
+          .from(schema.sources)
+          .where(
+            and(
+              eq(schema.sources.projectId, projectId),
+              eq(schema.sources.blobKey, previousBlobKey),
+            ),
+          )
+          .limit(1);
+        if (remainingRefs.length === 0) {
+          await blobStorage.deleteBlob?.(projectId, previousBlobKey).catch(() => undefined);
+        }
+      }
+
+      const cachePrefixes = [`${projectId}::${sourceId}::`];
+      if (previousBlobKey) {
+        cachePrefixes.push(`${projectId}::${previousBlobKey}::`);
+      }
+      for (const cacheKey of Array.from(pdfPagePngCache.keys())) {
+        if (cachePrefixes.some((prefix) => cacheKey.startsWith(prefix))) {
+          pdfPagePngCache.delete(cacheKey);
+        }
+      }
+
+      const workspace = await hydrateEnrichedWorkspace(db, projectId);
+      const updatedSource = workspace.sources.find((s) => s.id === sourceId);
+      if (!updatedSource) {
+        throw new HttpRequestError(
+          404,
+          'SOURCE_NOT_FOUND',
+          `Source "${sourceId}" does not exist in project "${projectId}".`,
+        );
+      }
+
+      const missingBlobSources: MissingBlobSourceInfo[] = workspace.sources
+        .filter((s) => s.missingOriginalBlob && !s.hasBlob)
+        .map((s) => ({
+          sourceId: s.id,
+          title: s.title,
+          ...(s.filename ? { fileName: s.filename } : {}),
+          ...(s.mimeType ? { mimeType: s.mimeType } : {}),
+        }));
+
+      const payload: RebindSourceBlobResponse = {
+        ok: true,
+        projectId,
+        sourceId,
+        source: updatedSource,
+        workspace,
+        missingBlobSources,
+        missingBlobSourceCount: missingBlobSources.length,
+      };
+      res.status(200).json(payload);
     }),
   );
 

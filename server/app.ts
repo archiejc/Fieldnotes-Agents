@@ -12,6 +12,7 @@ import express, {
 import type { ViteDevServer } from 'vite';
 import {
   MAX_PROJECT_BACKUP_BYTES,
+  MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
   type ModelNotConfiguredHttpError,
 } from '../src/domain/apiTypes';
 import {
@@ -24,6 +25,7 @@ import {
   hydrateWorkspaceState,
   LensNotFoundError,
   ProjectNotFoundError,
+  SourceNotFoundError,
 } from './db/workspaceHydrator';
 import {
   containsNullByte,
@@ -223,6 +225,18 @@ function validateJsonString(value: string): string {
       'BAD_REQUEST',
       'Null bytes (\\u0000) are not allowed in JSON payloads.',
     );
+  }
+  const maybeUtf16 = value as string & {
+    isWellFormed?: () => boolean;
+    toWellFormed?: () => string;
+  };
+  if (typeof maybeUtf16.isWellFormed === 'function') {
+    if (maybeUtf16.isWellFormed()) {
+      return value;
+    }
+    if (typeof maybeUtf16.toWellFormed === 'function') {
+      return maybeUtf16.toWellFormed();
+    }
   }
   return sanitizeWellFormedUtf16(value);
 }
@@ -562,32 +576,74 @@ export async function createApp(
     next();
   });
 
-  // 3. JSON parser for /api (50 MiB backup import route before 10 MiB default) + 413 / malformed JSON handlers
-  app.post('/api/projects/import', express.json({ limit: MAX_PROJECT_BACKUP_BYTES }));
+  // 3. JSON parser for /api (50 MiB + 64 KiB envelope headroom import route before 10 MiB default) + 413 / malformed JSON handlers
+  app.post(
+    '/api/projects/import',
+    express.json({ limit: MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES }),
+  );
   app.use('/api', express.json({ limit: '10mb' }));
   app.use(
     '/api',
     (err: unknown, req: Request, res: Response, next: NextFunction) => {
       const errObj =
         typeof err === 'object' && err !== null
-          ? (err as { type?: unknown; status?: unknown; statusCode?: unknown; limit?: unknown })
+          ? (err as {
+              type?: unknown;
+              status?: unknown;
+              statusCode?: unknown;
+              limit?: unknown;
+              length?: unknown;
+              expected?: unknown;
+              received?: unknown;
+            })
           : null;
       if (
         errObj &&
         (errObj.type === 'entity.too.large' || errObj.status === 413 || errObj.statusCode === 413)
       ) {
-        const maxBytes =
+        const limitBytes =
           typeof errObj.limit === 'number' && Number.isFinite(errObj.limit)
             ? errObj.limit
             : req.path === '/projects/import' || req.originalUrl.startsWith('/api/projects/import')
-              ? MAX_PROJECT_BACKUP_BYTES
+              ? MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES
               : 10 * 1024 * 1024;
-        const limitMb = Math.round(maxBytes / (1024 * 1024));
-        const message = `Request payload exceeds the ${limitMb} MB (${maxBytes} bytes) limit.`;
+        const rawContentLength = Number(req.headers['content-length']);
+        const actualBytes = [
+          errObj.length,
+          errObj.expected,
+          Number.isFinite(rawContentLength) && rawContentLength >= 0
+            ? rawContentLength
+            : undefined,
+          errObj.received,
+        ].find(
+          (val): val is number =>
+            typeof val === 'number' && Number.isFinite(val) && val >= 0,
+        );
+        const excessBytes =
+          actualBytes !== undefined && Number.isFinite(actualBytes) && actualBytes > limitBytes
+            ? actualBytes - limitBytes
+            : undefined;
+        const isEnvelopeLimit = limitBytes === MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES;
+        const limitMiB =
+          isEnvelopeLimit || limitBytes === MAX_PROJECT_BACKUP_BYTES
+            ? 50
+            : Math.round(limitBytes / (1024 * 1024));
+        const limitLabel = isEnvelopeLimit ? '50 MiB + 64 KiB' : `${limitMiB} MiB`;
+        const message =
+          actualBytes !== undefined && excessBytes !== undefined
+            ? isEnvelopeLimit
+              ? `Request payload (${actualBytes} bytes) exceeds the ${limitLabel} (${limitBytes} bytes) import envelope limit by +${excessBytes} B.`
+              : `Request payload (${actualBytes} bytes) exceeds the ${limitLabel} (${limitBytes} bytes) limit by +${excessBytes} B.`
+            : isEnvelopeLimit
+              ? `Request payload exceeds the ${limitLabel} (${limitBytes} bytes) import envelope limit.`
+              : `Request payload exceeds the ${limitLabel} (${limitBytes} bytes) limit.`;
         res.status(413).json({
           errorCode: 'PAYLOAD_TOO_LARGE',
           code: 'PAYLOAD_TOO_LARGE',
-          maxBytes,
+          maxBytes: limitBytes,
+          limitBytes,
+          limitMiB,
+          ...(actualBytes !== undefined ? { actualBytes, excessBytes } : {}),
           error: message,
           message,
         });
@@ -729,7 +785,11 @@ export async function createApp(
         return;
       }
 
-      if (err instanceof ProjectNotFoundError || err instanceof LensNotFoundError) {
+      if (
+        err instanceof ProjectNotFoundError ||
+        err instanceof LensNotFoundError ||
+        err instanceof SourceNotFoundError
+      ) {
         res.status(err.statusCode).json({
           errorCode: err.code,
           code: err.code,
