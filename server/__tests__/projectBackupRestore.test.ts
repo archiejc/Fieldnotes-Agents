@@ -3626,5 +3626,420 @@ describe('Project Backup Export & Restore (B05 / R2-01..R2-04)', () => {
       await appInstance.close();
     }
   });
+
+  it('R6-01..R6-03: rejects Info-only MP3, header-only OGG, sync-only FLAC, mdat size=0 truncated MP4, and corrupted/truncated VP8L WebP with 422 INVALID_MEDIA and 0 blob/DB writes while accepting valid masters', async () => {
+    const tempBlobsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fn-r6-rebind-integrity-'));
+    const appInstance = await createApp({
+      inMemory: true,
+      blobsDir: tempBlobsDir,
+      enableFrontend: false,
+      seedOnBoot: false,
+      mode: 'api_only',
+    });
+    const { origin, closeServer } = await startTestServer(appInstance);
+    const db = appInstance.dbCtx.db;
+
+    const countFilesRecursive = (dir: string): number => {
+      if (!fs.existsSync(dir)) return 0;
+      let count = 0;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) count += countFilesRecursive(full);
+        else if (entry.isFile()) count += 1;
+      }
+      return count;
+    };
+
+    const infoMp3 = Buffer.from(
+      'SUQzBAAAAAAAIlRTU0UAAAAOAAADTGF2ZjYyLjMuMTAwAAAAAAAAAAAAAAD/+5DAAAAAAAAAAAAAAAAAAAAAAABJbmZvAAAADwAAADEAAFGhAAoKDw8UFBkZHh4jIygoLi4zMzg4PT1CQkdHTExRUVdXXFxhYWZma2twcHV1enp/f4WFhYqKj4+UlJmZnp6jo6iorq6zs7i4vb3CwsfHzMzR0dfX3Nzh4ebm6+vw8PX1+vr//wAAAABMYXZjNjIuMTEAAAAAAAAAAAAAAAAkAusAAAAAAABRoUqfnYEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+      'base64',
+    );
+    const tagsOgg = Buffer.from(
+      'T2dnUwACAAAAAAAAAACzQyxwAAAAADUbGlMBE09wdXNIZWFkAQE4AYC7AAAAAABPZ2dTAAAAAAAAAAAAALNDLHABAAAAEmUA3wE9T3B1c1RhZ3MMAAAATGF2ZjYyLjMuMTAwAQAAAB0AAABlbmNvZGVyPUxhdmM2Mi4xMS4xMDAgbGlib3B1cw==',
+      'base64',
+    );
+    const losslessWebp = Buffer.from(
+      'UklGRiwAAABXRUJQVlA4TB8AAAAvhcJFAAfQxmqWr/8BAUnS//9kRP8z/vOf//zn/5sAAA==',
+      'base64',
+    );
+    const lostWebp = Buffer.from(
+      'UklGRiwAAABXRUJQVlA4TB8AAAAvhcJFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==',
+      'base64',
+    );
+    const prefixWebp = Buffer.from(
+      'UklGRhIAAABXRUJQVlA4TAUAAAAvhcJFAAA=',
+      'base64',
+    );
+    const rgbaLosslessWebp = Buffer.from(
+      'UklGRgQBAABXRUJQVlA4TPgAAAAvH8AHEAmASNoffIWI/qcuAILwH64hBrz/IXAH4zaSpNST/ENGO0dnMEODGASW2rbl6Qc/jMIwCsMoDKOwIwg7grAjCKMwjIbD0XA4Goa7LgVpG7BoJwrbtm3QPW0YugKoBGq5Am4UxH7Nh6lJ+zszdKT9tc3JNqOeQNjm6d5n1hM4t4+eVVtguZ2FXVtgfRYGPguX6KPMnUkQ4CX6KHNnEQT4ij7K3NkEAf6ijzz3dJ9M9JHnnu5TKn2s36KnUfrYqQq9qcoVuCocZO54kLnjTeaOH5k7UjJ35GTuqMjc0ZK5+2XuXpm7lbn7ZO4embu/w53Y74hlAA==',
+      'base64',
+    );
+    const lossyWebp = Buffer.from(
+      'UklGRmwAAABXRUJQVlA4IGAAAAAQAgCdASoQABAAAUAmJbACdLoAAwgqfgYAAP7+klMtyw3lntB3fKAa6CtLJIlndgpE5frO6/Kwj6jPhqcGF//i53ksi4fv/3uFtD4C/zu0/8jTHQX/z8c9pg9PKD3AAAA=',
+      'base64',
+    );
+    const validMp3 = Buffer.from(
+      'SUQzBAAAAAAAIlRTU0UAAAAOAAADTGF2ZjYzLjEuMTAyAAAAAAAAAAAAAAD/+0DAAAAAAAAAAAAAAAAAAAAAAABJbmZvAAAADwAAAAQAAAP5AGJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpbLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vL/////////////////////////////////wAAAABMYXZmAAAAAAAAAAAAAAAAAAAAAAAkAkAAAAAAAAAD+dJckQAAAAAAAP/7UMQAAAXkA2VggAABLwWs+JMkIC60SQmUAwOmwHwfB8Hw9KHMplwfD/5TEF/4nB8EAx/xOfR/lwf/5QMf9IIO/y4PwpK5zTENMqgsFiRKqJEgEAZkERSSs0RRVQoQVBUFgaBoGn8RBUFQVBUFSx7iIGgaBoFQVO/Kg0DQNA0e+sFQVBYGg79QMgqCoKu/1ExBTUUzLjEwMaqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqr/+1LEIAPAAAGkAAAAIAAANIAAAASqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqkxBTUUzLjEwMaqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqv/7UsR+A8AAAaQAAAAgAAA0gAAABKqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq//tSxKGDwAABpAAAACAAADSAAAAEqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqo=',
+      'base64',
+    );
+    const validOgg = Buffer.from(
+      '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pZTSQQghhFJK6SCEEEIppXQQQgihlFIKAAAqcAAACLBRZHOCkaBCQ1YCAHkAAIAxSjknJaVGKcYgpBRboxRjEFJqrWIMQkqtxVgxBiGl1mLsIKTUWoy1dhBSai3GWkNKrcVYa84hpdZirDXX1FqMtebce2otxlpzzrkAANwFBwCwAxtFNicYCSo0ZCUAkAcAQCCkFGOMOYeUYowx55xDSjHGmHPOKcYYc8455xRjjDnnnHOMMeecc845xphzzjnnnHPOOeegg5A555xz0EHonHPOOQghdM455xyEEAoAACpwAAAIsFFkc4KRoEJDVgIA4QAAgDGUUkoppZRSSqijlFJKKaWUUgIhpZRSSimllFJKKaWUUkoppZRSSimllFJKKaWUUkoppZRSSimllFJKKaWUUkoppZRSSimllFJKKaWUUkoppZRSSimllFJKKaWUUkoppZRSSimllFJKKaWUUkoppZRSSimllFJKKaWUUkoplVJKKaWUUkoppZRSSimlACDfCgcA/wcbZ1hJOiscDS40ZCUAEA4AABjDGISMOSclpYYxCKV0TkpJJTWMQSilcxJSSimD0FpqpaTSUkoZhJRiCyGVlFoKpbRWaymptZRSKCnFGktKqaXWMuckpJJaS622mDkHpaTWWmqtxRBCSrG11lJrsXVSUkmttdZabS2klFprLcbWYmwlpZZaa6nF1lpMqbUWW0stxtZiS63F2GKLMcYaCwDgbnAAgEiwcYaVpLPC0eBCQ1YCACEBAAQySjnnnIMQQgghUoox56CDEEIIIURKMeacgxBCCCGEjDHnIIQQQgihlJAx5hyEEEIIIYRSOucghFBKCaWUUkrnHIQQQgillFJKCSGEEEIopZRSSikhhBBKKaWUUkopJYQQQiillFJKKaWEEEIopZRSSimllBBCKKWUUkoppZQSQgihlFJKKaWUUkIIpZRSSimllFJKKCGEUkoppZRSSgkllFJKKaWUUkopIZRSSimllFJKKaUAAIADBwCAACPoJKPKImw04cIDEAAAAAIAAkwAgQGCglEIAoQRCAAAAAAACAD4AABICoCIiGjmDA4QEhQWGBocHiAiJAAAAAAAAAAAAAAAAARPZ2dTAASQAQAAAAAAAFf1yUoCAAAAUqPUDwMSFBOemJnTlTewrwAAANBCC83Y+AummZlzN14BwBYAAACwpmnahuMtAJLNUFjJG/gaAABAjDHCk34PdQA=',
+      'base64',
+    );
+    const validFlac = Buffer.from(
+      'ZkxhQ4AAACIBAAEAAAAAAAIVAfQA8AAAAAAAAAAAAAAAAAAAAAAAAAAA//iECACCFgAABWsKMgnJ9t98T2NQmDIMopHF/SXGwybMEySndqDm9ZhEgYBnFY9EdTZK7IkuTPLF7purwFgQhdGcWz+U1xcqF/lqZpckGrcOuTzycujIMAiltnUKVdpWmaX5Hr/XmEY6CoM4wiWZXBG/7hKMyTFJ1l98N8NYojGMwnm54RXW0yXMcySjcP7I8jEJwwjKKh3ISc1WCR7l+ZpVvNG0uUvCKLo0CyfCcrL9XkGXJmlq/VLb3SiIAtjOLohFdiVqdeJcmOX5ErXNoks7iuM4wCQYGxLotzlOZpgkqyd+OQDiKRzKMYnmZ4Qvu1ShMUyydbffE9jUJgyDKKRxf0lxsMmzBMkp3ag5vWYRIGAZxWPRHU2SuyJLkzyxe6bq8BYEIXRnFs/lNcXKhf5agDjA//hkCAHf5RYHtAv/Dt8J1bh1yeeRdGQYBFLbOoUq7StM0vyPX+vMIx0FQZxhEsyuCN/3CUZkmKTrL74b4axRGMZhPNzwiutpkuY5kuUbh/ZHkYhOGEZRUO5CTmqwSPL8zSreaNpcpeEUXRoFk+E5WX6vIMuTNLV+qW3ulEQBbGcXRCK7ErU68S5McvyJda5tElncVxnGASDA2JdFucpzNMElWTvxyAcRSGUYxPMzwhfdqlCYplk62++J7GoTBkGUUji/pLjYZNmCZJTu1BvN6zCJAwDOKx6I6myV2RJcmeWL3TdXgLAhC6M4tn8pri5UL/LUzS5INW4dcnnkXRkGARS2zqFKu0rTNL8j1/rzAHRj',
+      'base64',
+    );
+    // Construct sync.flac dynamically using the Codex metadata-walk + 4-byte sync rule
+    const syncFlac = (() => {
+      let p = 4;
+      while (true) {
+        const last = (validFlac[p]! & 0x80) !== 0;
+        const len = (validFlac[p + 1]! << 16) | (validFlac[p + 2]! << 8) | validFlac[p + 3]!;
+        p += 4 + len;
+        if (last) break;
+      }
+      return validFlac.subarray(0, p + 4);
+    })();
+    const fastMp4 = Buffer.from(
+      'AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAMxbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAAFAAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAlt0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAAFAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAABAAAAAQAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAABQAAAAAAABAAAAAAHTbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAAAyAAAABABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAABfm1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAT5zdGJsAAAAvnN0c2QAAAAAAAAAAQAAAK5hdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAABAAEABIAAAASAAAAAAAAAABFUxhdmM2MC4zMS4xMDIgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAANGF2Y0MBZAAK/+EAF2dkAAqs2V7ARAAAAwAEAAADAMg8SJZYAQAGaOvjyyLA/fj4AAAAABBwYXNwAAAAAQAAAAEAAAAUYnRydAAAAAAAARuYAAEbmAAAABhzdHRzAAAAAAAAAAEAAAACAAACAAAAABRzdHNzAAAAAAAAAAEAAAABAAAAHHN0c2MAAAAAAAAAAQAAAAEAAAACAAAAAQAAABxzdHN6AAAAAAAAAAAAAAACAAACygAAAAwAAAAUc3RjbwAAAAAAAAABAAADYQAAAGJ1ZHRhAAAAWm1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAG1kaXJhcHBsAAAAAAAAAAAAAAAALWlsc3QAAAAlqXRvbwAAAB1kYXRhAAAAAQAAAABMYXZmNjAuMTYuMTAwAAAACGZyZWUAAALebWRhdAAAAq4GBf//qtxF6b3m2Ui3lizYINkj7u94MjY0IC0gY29yZSAxNjQgcjMxMDggMzFlMTlmOSAtIEguMjY0L01QRUctNCBBVkMgY29kZWMgLSBDb3B5bGVmdCAyMDAzLTIwMjMgLSBodHRwOi8vd3d3LnZpZGVvbGFuLm9yZy94MjY0Lmh0bWwgLSBvcHRpb25zOiBjYWJhYz0xIHJlZj0zIGRlYmxvY2s9MTowOjAgYW5hbHlzZT0weDM6MHgxMTMgbWU9aGV4IHN1Ym1lPTcgcHN5PTEgcHN5X3JkPTEuMDA6MC4wMCBtaXhlZF9yZWY9MSBtZV9yYW5nZT0xNiBjaHJvbWFfbWU9MSB0cmVsbGlzPTEgOHg4ZGN0PTEgY3FtPTAgZGVhZHpvbmU9MjEsMTEgZmFzdF9wc2tpcD0xIGNocm9tYV9xcF9vZmZzZXQ9LTIgdGhyZWFkcz0xIGxvb2thaGVhZF90aHJlYWRzPTEgc2xpY2VkX3RocmVhZHM9MCBucj0wIGRlY2ltYXRlPTEgaW50ZXJsYWNlZD0wIGJsdXJheV9jb21wYXQ9MCBjb25zdHJhaW5lZF9pbnRyYT0wIGJmcmFtZXM9MyBiX3B5cmFtaWQ9MiBiX2FkYXB0PTEgYl9iaWFzPTAgZGlyZWN0PTEgd2VpZ2h0Yj0xIG9wZW5fZ29wPTAgd2VpZ2h0cD0yIGtleWludD0yNTAga2V5aW50X21pbj0yNSBzY2VuZWN1dD00MCBpbnRyYV9yZWZyZXNoPTAgcmNfbG9va2FoZWFkPTQwIHJjPWNyZiBtYnRyZWU9MSBjcmY9MjMuMCBxY29tcD0wLjYwIHFwbWluPTAgcXBtYXg9NjkgcXBzdGVwPTQgaXBfcmF0aW89MS40MCBhcT0xOjEuMDAAgAAAABRliIQAL//+21vzLJYKKrDJscLmsQAAAAhBmiFsQr/+wA==',
+      'base64',
+    );
+    const mdatTagIdx = fastMp4.indexOf('mdat');
+    assert.ok(mdatTagIdx >= 4);
+    const fullEofMp4 = Buffer.from(fastMp4);
+    fullEofMp4.writeUInt32BE(0, mdatTagIdx - 4);
+    const eofMp4 = fullEofMp4.subarray(0, mdatTagIdx + 5); // 1-byte mdat payload
+
+    try {
+      const proj = await createBlankProject(db, { title: 'R6-01..R6-03 Missing Blobs' });
+      const pid = proj.project.id;
+
+      await db.insert(schema.sources).values([
+        {
+          id: 'SRC-R6-AUD',
+          projectId: pid,
+          title: 'R6 Missing Audio',
+          filename: 'recording.mp3',
+          modality: 'audio',
+          mimeType: 'audio/mpeg',
+          blobKey: null,
+          hasBlob: false,
+          sizeBytes: validMp3.byteLength,
+          mediaUrl: null,
+          included: true,
+          sortOrder: 0,
+        },
+        {
+          id: 'SRC-R6-VID',
+          projectId: pid,
+          title: 'R6 Missing Video',
+          filename: 'silent.mp4',
+          modality: 'video',
+          mimeType: 'video/mp4',
+          blobKey: null,
+          hasBlob: false,
+          sizeBytes: fullEofMp4.byteLength,
+          mediaUrl: null,
+          included: true,
+          sortOrder: 1,
+        },
+        {
+          id: 'SRC-R6-IMG',
+          projectId: pid,
+          title: 'R6 Missing WebP',
+          filename: 'diagram.webp',
+          modality: 'image',
+          mimeType: 'image/webp',
+          blobKey: null,
+          hasBlob: false,
+          sizeBytes: losslessWebp.byteLength,
+          mediaUrl: null,
+          imageUrl: null,
+          included: true,
+          sortOrder: 2,
+        },
+      ]);
+      await db
+        .update(schema.projects)
+        .set({
+          uiStateJson: {
+            missingBlobSourceIds: ['SRC-R6-AUD', 'SRC-R6-VID', 'SRC-R6-IMG'],
+          },
+        })
+        .where(eq(schema.projects.id, pid));
+
+      const shaBeforeRejects = await compute16TableDbSha256(appInstance.dbCtx);
+
+      const postRebind = (sourceId: string, bytes: Buffer, mime: string, fname: string) => {
+        const fd = new FormData();
+        fd.append('file', new Blob([new Uint8Array(bytes)], { type: mime }), fname);
+        return fetch(`${origin}/api/projects/${pid}/sources/${sourceId}/rebind-blob`, {
+          method: 'POST',
+          body: fd,
+        });
+      };
+
+      // Reject all 6 Codex R6 bad fixtures with 422 INVALID_MEDIA, 0 blobs, and identical 16-table DB SHA-256
+      for (const bad of [
+        { sourceId: 'SRC-R6-AUD', bytes: infoMp3, mime: 'audio/mpeg', fname: 'info.mp3' },
+        { sourceId: 'SRC-R6-AUD', bytes: tagsOgg, mime: 'audio/ogg', fname: 'tags.ogg' },
+        { sourceId: 'SRC-R6-AUD', bytes: syncFlac, mime: 'audio/flac', fname: 'sync.flac' },
+        { sourceId: 'SRC-R6-VID', bytes: eofMp4, mime: 'video/mp4', fname: 'eof.mp4' },
+        { sourceId: 'SRC-R6-IMG', bytes: lostWebp, mime: 'image/webp', fname: 'lost.webp' },
+        { sourceId: 'SRC-R6-IMG', bytes: prefixWebp, mime: 'image/webp', fname: 'prefix.webp' },
+      ]) {
+        const res = await postRebind(bad.sourceId, bad.bytes, bad.mime, bad.fname);
+        assert.equal(res.status, 422, `Expected 422 for ${bad.fname}`);
+        const err = (await res.json()) as { errorCode: string };
+        assert.equal(err.errorCode, 'INVALID_MEDIA', `Expected INVALID_MEDIA for ${bad.fname}`);
+      }
+
+      assert.equal(countFilesRecursive(tempBlobsDir), 0);
+      assert.equal(await compute16TableDbSha256(appInstance.dbCtx), shaBeforeRejects);
+
+      const wsMid = (await (await fetch(`${origin}/api/projects/${pid}/workspace`)).json()) as {
+        workspace: ImportProjectResponse['workspace'];
+      };
+      assert.equal(wsMid.workspace.sources.length, 3);
+      for (const src of wsMid.workspace.sources) {
+        assert.equal(src.hasBlob, false);
+        assert.equal(src.missingOriginalBlob, true);
+      }
+
+      // Accept valid masters across MP3, OGG, FLAC, full-eof MP4, lossless WebP, RGBA lossless WebP, and lossy WebP
+      for (const ok of [
+        { sourceId: 'SRC-R6-AUD', bytes: validMp3, mime: 'audio/mpeg', fname: 'recording.mp3', expectedMissing: 2 },
+        { sourceId: 'SRC-R6-AUD', bytes: validOgg, mime: 'audio/ogg', fname: 'sound.ogg', expectedMissing: 2 },
+        { sourceId: 'SRC-R6-AUD', bytes: validFlac, mime: 'audio/flac', fname: 'voice.flac', expectedMissing: 2 },
+        { sourceId: 'SRC-R6-VID', bytes: fullEofMp4, mime: 'video/mp4', fname: 'full-eof.mp4', expectedMissing: 1 },
+        { sourceId: 'SRC-R6-IMG', bytes: losslessWebp, mime: 'image/webp', fname: 'lossless.webp', expectedMissing: 0 },
+        { sourceId: 'SRC-R6-IMG', bytes: rgbaLosslessWebp, mime: 'image/webp', fname: 'rgba-lossless.webp', expectedMissing: 0 },
+        { sourceId: 'SRC-R6-IMG', bytes: lossyWebp, mime: 'image/webp', fname: 'photo.webp', expectedMissing: 0 },
+      ]) {
+        const res = await postRebind(ok.sourceId, ok.bytes, ok.mime, ok.fname);
+        assert.equal(res.status, 200, `Expected 200 for ${ok.fname}`);
+        const body = (await res.json()) as RebindSourceBlobResponse;
+        assert.equal(body.source.hasBlob, true);
+        assert.equal(body.source.missingOriginalBlob, false);
+        assert.equal(body.missingBlobSources.length, ok.expectedMissing);
+        assert.equal(body.missingBlobSourceCount, ok.expectedMissing);
+        assert.ok(body.source.mediaUrl);
+
+        const mediaRes = await fetch(`${origin}${body.source.mediaUrl}`);
+        assert.equal(mediaRes.status, 200);
+        const downloaded = Buffer.from(await mediaRes.arrayBuffer());
+        assert.equal(downloaded.equals(ok.bytes), true, `Media round-trip mismatch for ${ok.fname}`);
+      }
+    } finally {
+      await closeServer();
+      await appInstance.close();
+      fs.rmSync(tempBlobsDir, { recursive: true, force: true });
+    }
+  });
+
+  it('R6-04: handles UTF-8 BOM across duplicate/escaped keys, inner-space 57,419 B vs 65,536/65,537 B outer bounds (create_new & 116-char overwrite_existing), and fails closed on non-object JSON', async () => {
+    const appInstance = await createApp({
+      inMemory: true,
+      enableFrontend: false,
+      seedOnBoot: false,
+      mode: 'api_only',
+    });
+    const { origin, closeServer } = await startTestServer(appInstance);
+    const db = appInstance.dbCtx.db;
+
+    const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf]);
+    const withBom = (text: string): Buffer => Buffer.concat([UTF8_BOM, Buffer.from(text, 'utf8')]);
+
+    const buildExactBundle = (base: ProjectExportBundle, targetBytes: number): ProjectExportBundle => {
+      const cloned = cloneBundle(base) as ProjectExportBundle;
+      cloned.artifacts[0]!.markdownContent = '';
+      const baseBytes = Buffer.byteLength(JSON.stringify(cloned), 'utf8');
+      const padBytes = targetBytes - baseBytes;
+      assert.ok(padBytes >= 0, `Base bundle ${baseBytes} B exceeds target ${targetBytes} B`);
+      cloned.artifacts[0]!.markdownContent = 'B'.repeat(padBytes);
+      assert.equal(Buffer.byteLength(JSON.stringify(cloned), 'utf8'), targetBytes);
+      return cloned;
+    };
+
+    const wrapBomRawBundle = (
+      rawBundleJson: string,
+      opts: {
+        key?: string;
+        prefixExtra?: string;
+        mode: 'create_new' | 'overwrite_existing';
+        targetProjectId?: string;
+        targetEnvelopeBytes: number;
+      },
+    ): Buffer => {
+      const keyToken = opts.key ? `"${opts.key}"` : '"bundle"';
+      const targetPart = opts.targetProjectId
+        ? `,"targetProjectId":${JSON.stringify(opts.targetProjectId)}`
+        : '';
+      const prefix = `{${opts.prefixExtra ?? ''}${keyToken}:`;
+      const middle = `,"mode":"${opts.mode}"${targetPart},"title":"`;
+      const suffix = '"}';
+      const baseEnvelopeBytes =
+        3 +
+        Buffer.byteLength(prefix, 'utf8') +
+        Buffer.byteLength(middle, 'utf8') +
+        Buffer.byteLength(suffix, 'utf8');
+      const padBytes = opts.targetEnvelopeBytes - baseEnvelopeBytes;
+      assert.ok(padBytes >= 0, `Base BOM envelope ${baseEnvelopeBytes} B > ${opts.targetEnvelopeBytes} B`);
+      const wrapped = withBom(`${prefix}${rawBundleJson}${middle}${'P'.repeat(padBytes)}${suffix}`);
+      assert.equal(
+        wrapped.byteLength - Buffer.byteLength(rawBundleJson, 'utf8'),
+        opts.targetEnvelopeBytes,
+      );
+      return wrapped;
+    };
+
+    try {
+      const baseProj = await createBlankProject(db, { title: 'R6-04 BOM Base' });
+      await db.insert(schema.artifacts).values({
+        id: 'ART-R604-BASE',
+        projectId: baseProj.project.id,
+        kind: 'framework',
+        versionNo: 1,
+        title: 'R6-04 Artifact',
+        subtitle: 'UTF-8 BOM byte boundary check',
+        generatedAtVersion: 1,
+        groundedNodeCount: 0,
+        groundedEdgeCount: 0,
+        sectionsJson: [],
+        evidenceGapsJson: [],
+        markdownContent: '',
+      });
+      const rawBaseBundle = (await (
+        await fetch(`${origin}/api/projects/${baseProj.project.id}/export`)
+      ).json()) as ProjectExportBundle;
+
+      const compact57418 = JSON.stringify(buildExactBundle(rawBaseBundle, 57_418));
+      const innerSpace57419 = `{ ${compact57418.slice(1)}`;
+      assert.equal(Buffer.byteLength(innerSpace57419, 'utf8'), 57_419);
+
+      const compact57419 = JSON.stringify(buildExactBundle(rawBaseBundle, 57_419));
+      assert.equal(Buffer.byteLength(compact57419, 'utf8'), 57_419);
+
+      const smallBundleJson = JSON.stringify(rawBaseBundle);
+
+      const longTargetId = `long-${'p'.repeat(111)}`;
+      assert.equal(longTargetId.length, 116);
+      await db.insert(schema.projects).values({
+        id: longTargetId,
+        title: 'Protected 116-Char Target R6-04',
+        description: 'Must stay immutable on BOM 400/413 rejections',
+        caseDossierTitle: 'Protected 116-Char BOM Dossier',
+      });
+
+      const cleanupCreated = async (res: Response) => {
+        const body = (await res.json()) as ImportProjectResponse;
+        await fetch(`${origin}/api/projects/${body.project.id}`, { method: 'DELETE' });
+      };
+
+      const shaBeforeRejects = await compute16TableDbSha256(appInstance.dbCtx);
+
+      // 1-4: duplicate-key & escaped-duplicate with UTF-8 BOM across create_new & overwrite_existing -> 400 BAD_REQUEST + 0 writes
+      for (const mode of ['create_new', 'overwrite_existing'] as const) {
+        const targetProjectId = mode === 'overwrite_existing' ? longTargetId : undefined;
+        for (const dupSpec of [
+          { label: 'duplicate-key', prefixExtra: '"bundle":null,', key: 'bundle' },
+          { label: 'escaped-duplicate', prefixExtra: '"bundle":{},', key: '\\u0062undle' },
+        ]) {
+          const bodyBuf = wrapBomRawBundle(smallBundleJson, {
+            prefixExtra: dupSpec.prefixExtra,
+            key: dupSpec.key,
+            mode,
+            targetProjectId,
+            targetEnvelopeBytes: 256,
+          });
+          const res = await fetch(`${origin}/api/projects/import`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: new Uint8Array(bodyBuf),
+          });
+          assert.equal(res.status, 400, `Expected 400 for BOM ${dupSpec.label} (${mode})`);
+          assert.equal(((await res.json()) as { errorCode: string }).errorCode, 'BAD_REQUEST');
+          assert.equal(await compute16TableDbSha256(appInstance.dbCtx), shaBeforeRejects);
+        }
+      }
+
+      // Fail-closed non-object JSON & double-BOM -> 400 + 0 DB writes
+      for (const badNonObj of [withBom('[]'), Buffer.from('[]', 'utf8'), withBom('\uFEFF{}')]) {
+        const res = await fetch(`${origin}/api/projects/import`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: new Uint8Array(badNonObj),
+        });
+        assert.equal(res.status, 400);
+        assert.equal(await compute16TableDbSha256(appInstance.dbCtx), shaBeforeRejects);
+      }
+
+      // 5-10 (+ 65,537 B 413 checks): inner-space, escaped-key, & pad with UTF-8 BOM across create_new & 116-char overwrite_existing
+      for (const scenario of [
+        { label: 'inner-space', bundle: innerSpace57419, key: 'bundle' },
+        { label: 'escaped-key', bundle: innerSpace57419, key: '\\u0062undle' },
+        { label: 'pad', bundle: compact57419, key: 'bundle' },
+      ]) {
+        const shaBefore413 = await compute16TableDbSha256(appInstance.dbCtx);
+        for (const mode of ['create_new', 'overwrite_existing'] as const) {
+          const targetProjectId = mode === 'overwrite_existing' ? longTargetId : undefined;
+          const overBuf = wrapBomRawBundle(scenario.bundle, {
+            key: scenario.key,
+            mode,
+            targetProjectId,
+            targetEnvelopeBytes: PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES + 1,
+          });
+          const overRes = await fetch(`${origin}/api/projects/import`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: new Uint8Array(overBuf),
+          });
+          assert.equal(overRes.status, 413, `Expected 413 for BOM ${scenario.label} (${mode})`);
+          const overErr = (await overRes.json()) as {
+            errorCode: string;
+            actualEnvelopeBytes: number;
+            limitBytes: number;
+            excessBytes: number;
+          };
+          assert.equal(overErr.errorCode, 'PAYLOAD_TOO_LARGE');
+          assert.equal(overErr.limitBytes, PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES);
+          assert.equal(overErr.actualEnvelopeBytes, 65_537);
+          assert.equal(overErr.excessBytes, 1);
+          assert.equal(await compute16TableDbSha256(appInstance.dbCtx), shaBefore413);
+        }
+
+        const createBuf = wrapBomRawBundle(scenario.bundle, {
+          key: scenario.key,
+          mode: 'create_new',
+          targetEnvelopeBytes: PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
+        });
+        const createRes = await fetch(`${origin}/api/projects/import`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: new Uint8Array(createBuf),
+        });
+        assert.equal(createRes.status, 201, `Expected 201 for BOM ${scenario.label} (create_new)`);
+        await cleanupCreated(createRes);
+
+        const owBuf = wrapBomRawBundle(scenario.bundle, {
+          key: scenario.key,
+          mode: 'overwrite_existing',
+          targetProjectId: longTargetId,
+          targetEnvelopeBytes: PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
+        });
+        const owRes = await fetch(`${origin}/api/projects/import`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: new Uint8Array(owBuf),
+        });
+        assert.equal(owRes.status, 200, `Expected 200 for BOM ${scenario.label} (overwrite_existing)`);
+      }
+    } finally {
+      await closeServer();
+      await appInstance.close();
+    }
+  });
 });
+
 

@@ -593,6 +593,7 @@ export async function createApp(
         };
         importReq.rawBodyByteLength = buf.byteLength;
         const normalizedEncoding = (encoding || 'utf-8').toLowerCase();
+        // UTF-8 (including a single leading UTF-8 BOM) is scanned and counted in rawEnvelopeBytes / rawTotalBytes.
         importReq.importPayloadRanges =
           normalizedEncoding === 'utf-8' || normalizedEncoding === 'utf8'
             ? inspectImportPayloadRawRanges(buf)

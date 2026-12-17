@@ -244,7 +244,11 @@ export function inspectImportPayloadRawRanges(
     return null;
   }
   const len = buf.byteLength;
-  let pos = skipWhitespace(buf, 0, len);
+  // Allow a single leading UTF-8 BOM (0xEF 0xBB 0xBF); a second BOM fails below just like JSON.parse.
+  const hasUtf8Bom =
+    len >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf;
+  const startOffset = hasUtf8Bom ? 3 : 0;
+  let pos = skipWhitespace(buf, startOffset, len);
   if (pos >= len || buf[pos] !== 0x7b /* '{' */) {
     return null;
   }

@@ -447,6 +447,14 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
       const importPayloadRanges = importReq.importPayloadRanges ?? null;
       const rawBodyByteLength = importReq.rawBodyByteLength;
 
+      if (typeof rawBodyByteLength === 'number' && importPayloadRanges === null) {
+        throw new HttpRequestError(
+          400,
+          'BAD_REQUEST',
+          'Import request body must be a valid UTF-8 JSON object.',
+        );
+      }
+
       if (importPayloadRanges?.duplicateBundleKey === true) {
         throw new HttpRequestError(
           400,
@@ -482,6 +490,13 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
           envelopeBytes = importPayloadRanges.rawEnvelopeBytes;
           totalBytes = importPayloadRanges.rawTotalBytes;
         } else {
+          if (typeof rawBodyByteLength === 'number') {
+            throw new HttpRequestError(
+              400,
+              'BAD_REQUEST',
+              'Import request body must be a valid UTF-8 JSON object.',
+            );
+          }
           let fallbackBundleBytes = 0;
           if (rawBundle === null) {
             fallbackBundleBytes = 4;
@@ -492,10 +507,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
                 ? Buffer.byteLength(serializedBundle, 'utf8')
                 : 0;
           }
-          const rawDiffEnvelopeBytes =
-            typeof rawBodyByteLength === 'number' && Number.isFinite(rawBodyByteLength)
-              ? Math.max(0, rawBodyByteLength - fallbackBundleBytes)
-              : 0;
+          const rawDiffEnvelopeBytes = 0;
           const serializedEnvelopeBytes = Math.max(
             0,
             Buffer.byteLength(JSON.stringify({ ...bodyObj, bundle: null }), 'utf8') - 4,
@@ -507,9 +519,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
 
           bundleBytes = fallbackBundleBytes;
           envelopeBytes = fallbackEnvelopeBytes;
-          totalBytes = importPayloadRanges
-            ? importPayloadRanges.rawTotalBytes
-            : bundleBytes + envelopeBytes;
+          totalBytes = bundleBytes + envelopeBytes;
         }
 
         if (bundleBytes > MAX_PROJECT_BACKUP_BYTES) {
@@ -566,18 +576,22 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
         }
       } else {
         let bareBytes: number;
-        if (importPayloadRanges) {
+        if (importPayloadRanges && !importPayloadRanges.hasBundleWrapper) {
           bareBytes = importPayloadRanges.rawBundleBytes;
         } else {
+          if (typeof rawBodyByteLength === 'number') {
+            throw new HttpRequestError(
+              400,
+              'BAD_REQUEST',
+              'Import request body must be a valid UTF-8 JSON object.',
+            );
+          }
           const serializedBody = JSON.stringify(bodyObj);
           const serializedBytes =
             typeof serializedBody === 'string'
               ? Buffer.byteLength(serializedBody, 'utf8')
               : 0;
-          bareBytes =
-            typeof rawBodyByteLength === 'number' && Number.isFinite(rawBodyByteLength)
-              ? Math.max(rawBodyByteLength, serializedBytes)
-              : serializedBytes;
+          bareBytes = serializedBytes;
         }
 
         if (bareBytes > MAX_PROJECT_BACKUP_BYTES) {

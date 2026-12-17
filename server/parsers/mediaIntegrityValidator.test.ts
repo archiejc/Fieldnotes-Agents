@@ -67,6 +67,30 @@ const B64 = {
     'GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAQEEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEoTbuMU6uEHFO7a1OsggPu7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjMuMS4xMDJXQYxMYXZmNjMuMS4xMDJEiYhAcsAAAAAAABZUrmvNrgEAAAAAAABE14EBc8WIEa3qVI1NKfucgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QF9eEA4IawgSC6gSBV7oEA7AEAAAAAAAACAAASVMNn13Nzn2PAgGfImUWjh0VOQ09ERVJEh4xMYXZmNjMuMS4xMDJzc7JjwItjxYgRrepUjU0p+2fIoUWjiERVUkFUSU9ORIeTMDA6MDA6MDAuMzAwMDAwMDAwAB9DtnVCZOeBAKNCG4EAAIAwEACdASogACAAAEcIhYWIhYSIAgICdbtU8P4D+C/7AcYLyzYgL8B/GbdAf4l+E/AB/QH+JcAD+gPAA/pX6Kv9A9xz9QP0B+AH+Ffw/+i/X1fAfpVsTn4wfiBPDn4wahzqAf7N+KvsC/mf4gdQH/Ef4H/RPxt/rP/x5QH9GvbDSX1SDHMfyGjgoaEA/v/NqDN87dU1CInrfbwVbG5xz30m5/9wsv/95c/x49N3ga3k3/9Ts3Xny/CHalfhXzpdybrt8XpmEz7OuyR6f8iT7Vxlf/rs/q67fHLxwqYea2MNkV04f/6GTD0pDc39Q1tzz8NaO4svla8s9BnxQv2VsPpAGc5sqdf/+hj+iGtm1FS4eX96Cv0isDiLKk+tqO8JUZUiHUeKN//1TWfdAJ5A2t27thRERp9m4fd5uhfe9UifAxgm1KNUpmvLG9/A3XTJIwICD7I4/7uV9m//1ecuPXjCwyujOz3R7/8g6rx7HWjgyZDpNlRTP69/N+P/3la4TNBdvtBYAcx0otojKHjjXrK7WZy851aVKllv/xP9BFyygecWXYgT/9rWvR6D7MuDLQu6eD/9peK62J1+1vDBjpe//ca/BJmZjsBx9AfkAHQtPayyGVrfLNtYyM5C2LtQqpXS9qqd4h9psmDOXGZfB9/YfnaBfz0GNLIAVaVt5ocJiVzs3MNmAiQA5zmUBCH89kmcI5qEAAAAo6qBAGQAEQIABRCsABgHMAghenLNQDr/AP74fLP/asxUDjSH/7VmKgcZiACjlYEAyACxAQAFEKwAGAAYWBgv6AyoABxTu2uRu4+zgQC3iveBAfGCAYTwgQM=',
   audWebm:
     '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',
+  infoMp3:
+    'SUQzBAAAAAAAIlRTU0UAAAAOAAADTGF2ZjYyLjMuMTAwAAAAAAAAAAAAAAD/+5DAAAAAAAAAAAAAAAAAAAAAAABJbmZvAAAADwAAADEAAFGhAAoKDw8UFBkZHh4jIygoLi4zMzg4PT1CQkdHTExRUVdXXFxhYWZma2twcHV1enp/f4WFhYqKj4+UlJmZnp6jo6iorq6zs7i4vb3CwsfHzMzR0dfX3Nzh4ebm6+vw8PX1+vr//wAAAABMYXZjNjIuMTEAAAAAAAAAAAAAAAAkAusAAAAAAABRoUqfnYEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+  tagsOgg:
+    'T2dnUwACAAAAAAAAAACzQyxwAAAAADUbGlMBE09wdXNIZWFkAQE4AYC7AAAAAABPZ2dTAAAAAAAAAAAAALNDLHABAAAAEmUA3wE9T3B1c1RhZ3MMAAAATGF2ZjYyLjMuMTAwAQAAAB0AAABlbmNvZGVyPUxhdmM2Mi4xMS4xMDAgbGlib3B1cw==',
+  codexLosslessWebp:
+    'UklGRiwAAABXRUJQVlA4TB8AAAAvhcJFAAfQxmqWr/8BAUnS//9kRP8z/vOf//zn/5sAAA==',
+  lostWebp:
+    'UklGRiwAAABXRUJQVlA4TB8AAAAvhcJFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==',
+  prefixWebp:
+    'UklGRhIAAABXRUJQVlA4TAUAAAAvhcJFAAA=',
+  vorbisOgg:
+    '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pZTSQQghhFJK6SCEEEIppXQQQgihlFIKAAAqcAAACLBRZHOCkaBCQ1YCAHkAAIAxSjknJaVGKcYgpBRboxRjEFJqrWIMQkqtxVgxBiGl1mLsIKTUWoy1dhBSai3GWkNKrcVYa84hpdZirDXX1FqMtebce2otxlpzzrkAANwFBwCwAxtFNicYCSo0ZCUAkAcAQCCkFGOMOYeUYowx55xDSjHGmHPOKcYYc8455xRjjDnnnHOMMeecc845xphzzjnnnHPOOeegg5A555xz0EHonHPOOQghdM455xyEEAoAACpwAAAIsFFkc4KRoEJDVgIA4QAAgDGUUkoppZRSSqijlFJKKaWUUgIhpZRSSimllFJKKaWUUkoppZRSSimllFJKKaWUUkoppZRSSimllFJKKaWUUkoppZRSSimllFJKKaWUUkoppZRSSimllFJKKaWUUkoppZRSSimllFJKKaWUUkoppZRSSimllFJKKaWUUkoplVJKKaWUUkoppZRSSimlACDfCgcA/wcbZ1hJOiscDS40ZCUAEA4AABjDGISMOSclpYYxCKV0TkpJJTWMQSilcxJSSimD0FpqpaTSUkoZhJRiCyGVlFoKpbRWaymptZRSKCnFGktKqaXWMuckpJJaS622mDkHpaTWWmqtxRBCSrG11lJrsXVSUkmttdZabS2klFprLcbWYmwlpZZaa6nF1lpMqbUWW0stxtZiS63F2GKLMcYaCwDgbnAAgEiwcYaVpLPC0eBCQ1YCACEBAAQySjnnnIMQQgghUoox56CDEEIIIURKMeacgxBCCCGEjDHnIIQQQgihlJAx5hyEEEIIIYRSOucghFBKCaWUUkrnHIQQQgillFJKCSGEEEIopZRSSikhhBBKKaWUUkopJYQQQiillFJKKaWEEEIopZRSSimllBBCKKWUUkoppZQSQgihlFJKKaWUUkIIpZRSSimllFJKKCGEUkoppZRSSgkllFJKKaWUUkopIZRSSimllFJKKaUAAIADBwCAACPoJKPKImw04cIDEAAAAAIAAkwAgQGCglEIAoQRCAAAAAAACAD4AABICoCIiGjmDA4QEhQWGBocHiAiJAAAAAAAAAAAAAAAAARPZ2dTAASQAQAAAAAAAFf1yUoCAAAAUqPUDwMSFBOemJnTlTewrwAAANBCC83Y+AummZlzN14BwBYAAACwpmnahuMtAJLNUFjJG/gaAABAjDHCk34PdQA=',
+  compactFlac:
+    'ZkxhQ4AAACIBAAEAAAAAAAIVAfQA8AAAAAAAAAAAAAAAAAAAAAAAAAAA//iECACCFgAABWsKMgnJ9t98T2NQmDIMopHF/SXGwybMEySndqDm9ZhEgYBnFY9EdTZK7IkuTPLF7purwFgQhdGcWz+U1xcqF/lqZpckGrcOuTzycujIMAiltnUKVdpWmaX5Hr/XmEY6CoM4wiWZXBG/7hKMyTFJ1l98N8NYojGMwnm54RXW0yXMcySjcP7I8jEJwwjKKh3ISc1WCR7l+ZpVvNG0uUvCKLo0CyfCcrL9XkGXJmlq/VLb3SiIAtjOLohFdiVqdeJcmOX5ErXNoks7iuM4wCQYGxLotzlOZpgkqyd+OQDiKRzKMYnmZ4Qvu1ShMUyydbffE9jUJgyDKKRxf0lxsMmzBMkp3ag5vWYRIGAZxWPRHU2SuyJLkzyxe6bq8BYEIXRnFs/lNcXKhf5agDjA//hkCAHf5RYHtAv/Dt8J1bh1yeeRdGQYBFLbOoUq7StM0vyPX+vMIx0FQZxhEsyuCN/3CUZkmKTrL74b4axRGMZhPNzwiutpkuY5kuUbh/ZHkYhOGEZRUO5CTmqwSPL8zSreaNpcpeEUXRoFk+E5WX6vIMuTNLV+qW3ulEQBbGcXRCK7ErU68S5McvyJda5tElncVxnGASDA2JdFucpzNMElWTvxyAcRSGUYxPMzwhfdqlCYplk62++J7GoTBkGUUji/pLjYZNmCZJTu1BvN6zCJAwDOKx6I6myV2RJcmeWL3TdXgLAhC6M4tn8pri5UL/LUzS5INW4dcnnkXRkGARS2zqFKu0rTNL8j1/rzAHRj',
+  fastMp4:
+    'AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAMxbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAAFAAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAlt0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAAFAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAABAAAAAQAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAABQAAAAAAABAAAAAAHTbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAAAyAAAABABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAABfm1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAT5zdGJsAAAAvnN0c2QAAAAAAAAAAQAAAK5hdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAABAAEABIAAAASAAAAAAAAAABFUxhdmM2MC4zMS4xMDIgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAANGF2Y0MBZAAK/+EAF2dkAAqs2V7ARAAAAwAEAAADAMg8SJZYAQAGaOvjyyLA/fj4AAAAABBwYXNwAAAAAQAAAAEAAAAUYnRydAAAAAAAARuYAAEbmAAAABhzdHRzAAAAAAAAAAEAAAACAAACAAAAABRzdHNzAAAAAAAAAAEAAAABAAAAHHN0c2MAAAAAAAAAAQAAAAEAAAACAAAAAQAAABxzdHN6AAAAAAAAAAAAAAACAAACygAAAAwAAAAUc3RjbwAAAAAAAAABAAADYQAAAGJ1ZHRhAAAAWm1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAG1kaXJhcHBsAAAAAAAAAAAAAAAALWlsc3QAAAAlqXRvbwAAAB1kYXRhAAAAAQAAAABMYXZmNjAuMTYuMTAwAAAACGZyZWUAAALebWRhdAAAAq4GBf//qtxF6b3m2Ui3lizYINkj7u94MjY0IC0gY29yZSAxNjQgcjMxMDggMzFlMTlmOSAtIEguMjY0L01QRUctNCBBVkMgY29kZWMgLSBDb3B5bGVmdCAyMDAzLTIwMjMgLSBodHRwOi8vd3d3LnZpZGVvbGFuLm9yZy94MjY0Lmh0bWwgLSBvcHRpb25zOiBjYWJhYz0xIHJlZj0zIGRlYmxvY2s9MTowOjAgYW5hbHlzZT0weDM6MHgxMTMgbWU9aGV4IHN1Ym1lPTcgcHN5PTEgcHN5X3JkPTEuMDA6MC4wMCBtaXhlZF9yZWY9MSBtZV9yYW5nZT0xNiBjaHJvbWFfbWU9MSB0cmVsbGlzPTEgOHg4ZGN0PTEgY3FtPTAgZGVhZHpvbmU9MjEsMTEgZmFzdF9wc2tpcD0xIGNocm9tYV9xcF9vZmZzZXQ9LTIgdGhyZWFkcz0xIGxvb2thaGVhZF90aHJlYWRzPTEgc2xpY2VkX3RocmVhZHM9MCBucj0wIGRlY2ltYXRlPTEgaW50ZXJsYWNlZD0wIGJsdXJheV9jb21wYXQ9MCBjb25zdHJhaW5lZF9pbnRyYT0wIGJmcmFtZXM9MyBiX3B5cmFtaWQ9MiBiX2FkYXB0PTEgYl9iaWFzPTAgZGlyZWN0PTEgd2VpZ2h0Yj0xIG9wZW5fZ29wPTAgd2VpZ2h0cD0yIGtleWludD0yNTAga2V5aW50X21pbj0yNSBzY2VuZWN1dD00MCBpbnRyYV9yZWZyZXNoPTAgcmNfbG9va2FoZWFkPTQwIHJjPWNyZiBtYnRyZWU9MSBjcmY9MjMuMCBxY29tcD0wLjYwIHFwbWluPTAgcXBtYXg9NjkgcXBzdGVwPTQgaXBfcmF0aW89MS40MCBhcT0xOjEuMDAAgAAAABRliIQAL//+21vzLJYKKrDJscLmsQAAAAhBmiFsQr/+wA==',
+  fragMp4:
+    'AAAAHGZ0eXBpc281AAACAGlzbzVpc282bXA0MQAAAu1tb292AAAAbG12aGQAAAAAAAAAAAAAAAAAAAPoAAAAAAABAAABAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAAB73RyYWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAEAAAABAAAAAAAYttZGlhAAAAIG1kaGQAAAAAAAAAAAAAAAAAADIAAAAAAFXEAAAAAAAtaGRscgAAAAAAAAAAdmlkZQAAAAAAAAAAAAAAAFZpZGVvSGFuZGxlcgAAAAE2bWluZgAAABR2bWhkAAAAAQAAAAAAAAAAAAAAJGRpbmYAAAAcZHJlZgAAAAAAAAABAAAADHVybCAAAAABAAAA9nN0YmwAAACqc3RzZAAAAAAAAAABAAAAmmF2YzEAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAEAAQAEgAAABIAAAAAAAAAAEVTGF2YzYwLjMxLjEwMiBsaWJ4MjY0AAAAAAAAAAAAAAAY//8AAAA0YXZjQwFkAAr/4QAXZ2QACqzZXsBEAAADAAQAAAMAyDxIllgBAAZo6+PLIsD9+PgAAAAAEHBhc3AAAAABAAAAAQAAABBzdHRzAAAAAAAAAAAAAAAQc3RzYwAAAAAAAAAAAAAAFHN0c3oAAAAAAAAAAAAAAAAAAAAQc3RjbwAAAAAAAAAAAAAAKG12ZXgAAAAgdHJleAAAAAAAAAABAAAAAQAAAAAAAAAAAAAAAAAAAGJ1ZHRhAAAAWm1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAG1kaXJhcHBsAAAAAAAAAAAAAAAALWlsc3QAAAAlqXRvbwAAAB1kYXRhAAAAAQAAAABMYXZmNjAuMTYuMTAwAAAAcG1vb2YAAAAQbWZoZAAAAAAAAAABAAAAWHRyYWYAAAAcdGZoZAACADgAAAABAAACAAAAAsoBAQAAAAAAFHRmZHQBAAAAAAAAAAAAAAAAAAAgdHJ1bgAAAgUAAAACAAAAeAIAAAAAAALKAAAADAAAAt5tZGF0AAACrgYF//+q3EXpvebZSLeWLNgg2SPu73gyNjQgLSBjb3JlIDE2NCByMzEwOCAzMWUxOWY5IC0gSC4yNjQvTVBFRy00IEFWQyBjb2RlYyAtIENvcHlsZWZ0IDIwMDMtMjAyMyAtIGh0dHA6Ly93d3cudmlkZW9sYW4ub3JnL3gyNjQuaHRtbCAtIG9wdGlvbnM6IGNhYmFjPTEgcmVmPTMgZGVibG9jaz0xOjA6MCBhbmFseXNlPTB4MzoweDExMyBtZT1oZXggc3VibWU9NyBwc3k9MSBwc3lfcmQ9MS4wMDowLjAwIG1peGVkX3JlZj0xIG1lX3JhbmdlPTE2IGNocm9tYV9tZT0xIHRyZWxsaXM9MSA4eDhkY3Q9MSBjcW09MCBkZWFkem9uZT0yMSwxMSBmYXN0X3Bza2lwPTEgY2hyb21hX3FwX29mZnNldD0tMiB0aHJlYWRzPTEgbG9va2FoZWFkX3RocmVhZHM9MSBzbGljZWRfdGhyZWFkcz0wIG5yPTAgZGVjaW1hdGU9MSBpbnRlcmxhY2VkPTAgYmx1cmF5X2NvbXBhdD0wIGNvbnN0cmFpbmVkX2ludHJhPTAgYmZyYW1lcz0zIGJfcHlyYW1pZD0yIGJfYWRhcHQ9MSBiX2JpYXM9MCBkaXJlY3Q9MSB3ZWlnaHRiPTEgb3Blbl9nb3A9MCB3ZWlnaHRwPTIga2V5aW50PTI1MCBrZXlpbnRfbWluPTI1IHNjZW5lY3V0PTQwIGludHJhX3JlZnJlc2g9MCByY19sb29rYWhlYWQ9NDAgcmM9Y3JmIG1idHJlZT0xIGNyZj0yMy4wIHFjb21wPTAuNjAgcXBtaW49MCBxcG1heD02OSBxcHN0ZXA9NCBpcF9yYXRpbz0xLjQwIGFxPTE6MS4wMACAAAAAFGWIhAAv//7bW/MslgoqsLQBuzvdAAAACEGaIWxCv/7AAAAAQ21mcmEAAAArdGZyYQEAAAAAAAABAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAMJAQEBAAAAEG1mcm8AAAAAAAAAQw==',
+  rgbaWebp:
+    'UklGRgQBAABXRUJQVlA4TPgAAAAvH8AHEAmASNoffIWI/qcuAILwH64hBrz/IXAH4zaSpNST/ENGO0dnMEODGASW2rbl6Qc/jMIwCsMoDKOwIwg7grAjCKMwjIbD0XA4Goa7LgVpG7BoJwrbtm3QPW0YugKoBGq5Am4UxH7Nh6lJ+zszdKT9tc3JNqOeQNjm6d5n1hM4t4+eVVtguZ2FXVtgfRYGPguX6KPMnUkQ4CX6KHNnEQT4ij7K3NkEAf6ijzz3dJ9M9JHnnu5TKn2s36KnUfrYqQq9qcoVuCocZO54kLnjTeaOH5k7UjJ35GTuqMjc0ZK5+2XuXpm7lbn7ZO4embu/w53Y74hlAA==',
+  pal4Webp:
+    'UklGRjgAAABXRUJQVlA4TCwAAAAvB8ABEB8gEEjaH3oNAUGR/6PNv4Cg6LrlAuZGg0CAuDKkx5+0iP4HlD6UPg==',
+  metaRgbaWebp:
+    'UklGRrgEAABXRUJQVlA4TKsEAAAvP8APEAkxaYK//TuvQUT/M54XCtI2YOpf966DEJAQssT/dSb0fwIY9A8NVRLfrm3biiXbVupv/hP8v+IzTdSOYYpnvyDc86hCOC65sW3Xit4vMfUJIL18IGxmJgcP7fvOOBLrS7Nta20bXbFi/Mz0rcSgmpmZSVa9mDHwM4PsUDoUAUmKDWKgNpIQD4ZjuHXquvqIv5xw/t/rtxPO774vG9P//Pt4oB9n9OOW/t73cUM/TunHPf3x1+N4pD/+ut7p7O/E+Mafdzru/3/GsDEuZwAIfqYOMAMkI2YGyIqcGSAPamaAPtgYlyswUN3hY0HODOAdPSPgGBMyJo+h6BgBGHxYGgH4fXj4ktOTHUGbIySz+VxwpJr7X2qbT3tRMCgQLJoRAKWuQSObdJTgS8qCqgs4BXQrwBfgRE1VFkFJVZhYOVWhyFqpQhC6V3WyxZt9RaKkQaE3ZAyKf5U3978GBXaOVYNCLjQMCrxmRxRwt1194BAzAowJBYMDN9MyeAhi4lMZAcBKvqGwMMDFfWX/qmhQnIJmD/4evX7te9vkMA+g0kL71wU0licYLSWn0+oZxDxETFV4eeq5yUUQM4MrXq72JbhDZDT6LBYJN1lwG3tMVDYPsLNtCkEz5u9LfmBXH9zG3GE3Kh7UjJkzJdUHSVwYqNcxwMGUl9LGXClr3HC8bRSjAAOVdQQtJqpq24fq2hZCTWMGRjVO6rqAYR8LzvN2X8CGYMwbJtT0qjc91QuKmSpU1srJvhxg7yn4bJt8mLhBgmJU4Kah8b611iZRemqTwx32w7TcYEBBxfjW0NQHDjlj9sxI9SGJE+ATBB2fyqgcNm6WSTTne/R79HhO/esGDU5jT5burh1hZnyHfNm/LnfgCjyBHU6aP9Dz6TLnBoad8LunZ09POT172oM8rfTML8Le8+z5zNOLHZ55CrKvPPMT/vbU09M12BiXJ7ijYpOIiu845MLEthio6cZ/SH9wsC1+WmiTlY1xeQMD73tnzjgxUR8s6OkTCho+BWfMG1m89Ik4LgwUYWanMhRL98h7+4GSdK1QAjcLLHFHV8CmGC72S8oCBNRU/9DiC4AwoaeyCEYqnJjpWBBe6Cooa6UiiJ16oeKkIo4bC4o0Xi6grDx+1NW+Wx3hAsS6xmGgrjY5MLMtlNauFVxsS5a+tXCWX5uMvux7/jfUZCAIJm6zGAENQL4Bu3cGIoiDT5FlfhQS01IZJzTfyUt1tykQqAnY5MHSiQKJ2trkw8q2pD1aFI5dCVIAG8Ou8gR9s/7x1NNpUVPh9T5xQTBTEcfLiYsgTm7aYtFwPqCmE4l4tJxjrvUK4WKTiI5tCdNVi0RdbYrgZpNs2j/wkdBzYoBAc2LBz+wUHNNSGRUPQMaEiXvLsNNfNylkg+5EgEpPLYQWTjSK4GEBWaGZc9dcL0ze1YkjvNh5hYKREwcqXgona6UQ0FMdK49fRRA3ZRHo6g6RGZpNLDqO4BbJLx21WGihhaOuE4liLn5sCuBkkxW6Tby77QvoYXSFxIx8y2NUfClDcVHG6b8yJmjKCBi42j9UfeBhAQV8NnlwsMnhv01WLAmSEZpNMiY28R4LAA==',
 };
 
 const buf = (b64: string) => Buffer.from(b64, 'base64');
@@ -359,3 +383,541 @@ describe('mediaIntegrityValidator (R5-01 & R5-02)', () => {
     );
   });
 });
+
+function buildOggPage(options: {
+  serial: number;
+  seqNo: number;
+  headerType: number;
+  lacing: number[];
+  body: Buffer;
+}): Buffer {
+  const hdr = Buffer.alloc(27 + options.lacing.length);
+  hdr.write('OggS', 0, 'ascii');
+  hdr[4] = 0;
+  hdr[5] = options.headerType;
+  hdr.writeUInt32LE(options.serial >>> 0, 14);
+  hdr.writeUInt32LE(options.seqNo >>> 0, 18);
+  hdr[26] = options.lacing.length;
+  for (let i = 0; i < options.lacing.length; i += 1) {
+    hdr[27 + i] = options.lacing[i]!;
+  }
+  return Buffer.concat([hdr, options.body]);
+}
+
+function buildMp4Box(type: string, payload: Buffer): Buffer {
+  const hdr = Buffer.alloc(8);
+  hdr.writeUInt32BE(8 + payload.byteLength, 0);
+  hdr.write(type, 4, 'ascii');
+  return Buffer.concat([hdr, payload]);
+}
+
+function buildMp4FullBox(type: string, version: number, flags: number, payload: Buffer): Buffer {
+  const full = Buffer.alloc(4);
+  full[0] = version & 0xff;
+  full[1] = (flags >> 16) & 0xff;
+  full[2] = (flags >> 8) & 0xff;
+  full[3] = flags & 0xff;
+  return buildMp4Box(type, Buffer.concat([full, payload]));
+}
+
+function pushLsbBits(bits: number[], value: number, count: number): void {
+  for (let i = 0; i < count; i += 1) {
+    bits.push((value >>> i) & 1);
+  }
+}
+
+function buildVp8lWebpFromBits(width: number, height: number, bits: number[]): Buffer {
+  const payloadBytes = [
+    0x2f,
+    (width - 1) & 0xff,
+    (((width - 1) >>> 8) & 0x3f) | (((height - 1) & 0x03) << 6),
+    ((height - 1) >>> 2) & 0xff,
+    ((height - 1) >>> 10) & 0x0f,
+  ];
+  let curByte = 0;
+  let bitCount = 0;
+  for (const bit of bits) {
+    curByte |= (bit & 1) << bitCount;
+    bitCount += 1;
+    if (bitCount === 8) {
+      payloadBytes.push(curByte);
+      curByte = 0;
+      bitCount = 0;
+    }
+  }
+  if (bitCount > 0) {
+    payloadBytes.push(curByte);
+  }
+  const chunkPayload = Buffer.from(payloadBytes);
+  const chunkHdr = Buffer.alloc(8);
+  chunkHdr.write('VP8L', 0, 'ascii');
+  chunkHdr.writeUInt32LE(chunkPayload.byteLength, 4);
+  const pad = (chunkPayload.byteLength & 1) !== 0 ? Buffer.from([0]) : Buffer.alloc(0);
+  const webpBody = Buffer.concat([Buffer.from('WEBP', 'ascii'), chunkHdr, chunkPayload, pad]);
+  const riffHdr = Buffer.alloc(8);
+  riffHdr.write('RIFF', 0, 'ascii');
+  riffHdr.writeUInt32LE(webpBody.byteLength, 4);
+  return Buffer.concat([riffHdr, webpBody]);
+}
+
+function wrapWebpVp8x(width: number, height: number, innerId: string, innerData: Buffer): Buffer {
+  const vp8x = Buffer.alloc(10);
+  vp8x[0] = 0x10; // alpha bit
+  vp8x[4] = (width - 1) & 0xff;
+  vp8x[5] = ((width - 1) >>> 8) & 0xff;
+  vp8x[6] = ((width - 1) >>> 16) & 0xff;
+  vp8x[7] = (height - 1) & 0xff;
+  vp8x[8] = ((height - 1) >>> 8) & 0xff;
+  vp8x[9] = ((height - 1) >>> 16) & 0xff;
+  const vp8xHdr = Buffer.alloc(8);
+  vp8xHdr.write('VP8X', 0, 'ascii');
+  vp8xHdr.writeUInt32LE(10, 4);
+
+  const innerHdr = Buffer.alloc(8);
+  innerHdr.write(innerId, 0, 'ascii');
+  innerHdr.writeUInt32LE(innerData.byteLength, 4);
+  const pad = (innerData.byteLength & 1) !== 0 ? Buffer.from([0]) : Buffer.alloc(0);
+
+  const body = Buffer.concat([Buffer.from('WEBP', 'ascii'), vp8xHdr, vp8x, innerHdr, innerData, pad]);
+  const riff = Buffer.alloc(8);
+  riff.write('RIFF', 0, 'ascii');
+  riff.writeUInt32LE(body.byteLength, 4);
+  return Buffer.concat([riff, body]);
+}
+
+function wrapWebpAnmf(width: number, height: number, subId: string, subData: Buffer): Buffer {
+  const anmfHdr = Buffer.alloc(16);
+  anmfHdr[6] = (width - 1) & 0xff;
+  anmfHdr[7] = ((width - 1) >>> 8) & 0xff;
+  anmfHdr[8] = ((width - 1) >>> 16) & 0xff;
+  anmfHdr[9] = (height - 1) & 0xff;
+  anmfHdr[10] = ((height - 1) >>> 8) & 0xff;
+  anmfHdr[11] = ((height - 1) >>> 16) & 0xff;
+  const subHdr = Buffer.alloc(8);
+  subHdr.write(subId, 0, 'ascii');
+  subHdr.writeUInt32LE(subData.byteLength, 4);
+  const pad = (subData.byteLength & 1) !== 0 ? Buffer.from([0]) : Buffer.alloc(0);
+  return wrapWebpVp8x(width, height, 'ANMF', Buffer.concat([anmfHdr, subHdr, subData, pad]));
+}
+
+describe('mediaIntegrityValidator R6 hardening (R6-01, R6-02, R6-03)', () => {
+  it('R6-01A: rejects Info/Xing/VBRI-only MP3s (including ID3+Info+TAG) and accepts real audio frames', () => {
+    const infoMp3 = buf(B64.infoMp3);
+    assert.equal(validateMp3Buffer(infoMp3).ok, false);
+    assert.equal(detectRebindMediaMagicMime(infoMp3), null);
+
+    // ID3v2 + Info frame + ID3v1 TAG trailer must fail (break before audioFrameCount check)
+    const id3v1Tag = Buffer.concat([Buffer.from('TAG', 'ascii'), Buffer.alloc(125, 0x20)]);
+    assert.equal(validateMp3Buffer(Buffer.concat([infoMp3, id3v1Tag])).ok, false);
+
+    // MPEG-1 stereo (channelMode=0 -> sideInfoSize=32) Xing frame without audio, both without and with CRC
+    const xingNoCrc = Buffer.alloc(417, 0);
+    xingNoCrc[0] = 0xff;
+    xingNoCrc[1] = 0xfb; // MPEG1 Layer3, no CRC
+    xingNoCrc[2] = 0x90; // 128kbps, 44100Hz
+    xingNoCrc[3] = 0x00; // Stereo
+    xingNoCrc.write('Xing', 4 + 32, 'ascii');
+    assert.equal(validateMp3Buffer(xingNoCrc).ok, false);
+
+    const xingWithCrc = Buffer.from(xingNoCrc);
+    xingWithCrc[1] = 0xfa; // CRC protected
+    xingWithCrc.fill(0, 4 + 32, 4 + 36);
+    xingWithCrc.write('Xing', 4 + 2 + 32, 'ascii');
+    assert.equal(validateMp3Buffer(xingWithCrc).ok, false);
+
+    // VBRI frame without audio, both without CRC (+36) and with CRC (+38)
+    const vbriNoCrc = Buffer.alloc(417, 0);
+    vbriNoCrc[0] = 0xff;
+    vbriNoCrc[1] = 0xfb;
+    vbriNoCrc[2] = 0x90;
+    vbriNoCrc[3] = 0xc0; // Mono
+    vbriNoCrc.write('VBRI', 4 + 32, 'ascii');
+    assert.equal(validateMp3Buffer(vbriNoCrc).ok, false);
+
+    const vbriWithCrc = Buffer.from(vbriNoCrc);
+    vbriWithCrc[1] = 0xfa;
+    vbriWithCrc.fill(0, 4 + 32, 4 + 36);
+    vbriWithCrc.write('VBRI', 4 + 34, 'ascii');
+    assert.equal(validateMp3Buffer(vbriWithCrc).ok, false);
+
+    // Info frame + 1 real audio frame (sliced from clipMp3: 44B ID3 + 182B Info + 208B audio frame) passes
+    const clipMp3 = buf(B64.clipMp3);
+    assert.equal(validateMp3Buffer(clipMp3.subarray(0, 44 + 182)).ok, false);
+    assert.equal(validateMp3Buffer(clipMp3.subarray(0, 44 + 182 + 208)).ok, true);
+
+    // Headerless MP3 (audio frames only, no ID3v2) passes
+    assert.equal(validateMp3Buffer(clipMp3.subarray(226)).ok, true);
+  });
+
+  it('R6-01B: enforces OGG segment lacing packet assembly and codec audio packet checks', () => {
+    // Codex R6 tags.ogg fixture (OpusHead + OpusTags, no audio packet) must fail
+    const tagsOgg = buf(B64.tagsOgg);
+    assert.equal(validateOggBuffer(tagsOgg).ok, false);
+
+    // Real Vorbis OGG passes
+    const vorbisOgg = buf(B64.vorbisOgg);
+    assert.equal(validateOggBuffer(vorbisOgg).ok, true);
+
+    // Vorbis setup-only (packets 0, 1, 2 only without audio packets) must fail
+    const vorbisSetupOnly = Buffer.concat([
+      buildOggPage({
+        serial: 101,
+        seqNo: 0,
+        headerType: 0x02,
+        lacing: [7],
+        body: Buffer.from([0x01, 0x76, 0x6f, 0x72, 0x62, 0x69, 0x73]),
+      }),
+      buildOggPage({
+        serial: 101,
+        seqNo: 1,
+        headerType: 0x00,
+        lacing: [7, 7],
+        body: Buffer.concat([
+          Buffer.from([0x03, 0x76, 0x6f, 0x72, 0x62, 0x69, 0x73]),
+          Buffer.from([0x05, 0x76, 0x6f, 0x72, 0x62, 0x69, 0x73]),
+        ]),
+      }),
+    ]);
+    assert.equal(validateOggBuffer(vorbisSetupOnly).ok, false);
+
+    // Multi-page continued packet across lacing=255 passes when terminated, fails if dangling or flag mismatches
+    const opusBos = buildOggPage({
+      serial: 202,
+      seqNo: 0,
+      headerType: 0x02,
+      lacing: [19],
+      body: Buffer.concat([Buffer.from('OpusHead', 'ascii'), Buffer.alloc(11, 0)]),
+    });
+    const opusTags = buildOggPage({
+      serial: 202,
+      seqNo: 1,
+      headerType: 0x00,
+      lacing: [12],
+      body: Buffer.concat([Buffer.from('OpusTags', 'ascii'), Buffer.alloc(4, 0)]),
+    });
+    const splitPart1 = buildOggPage({
+      serial: 202,
+      seqNo: 2,
+      headerType: 0x00,
+      lacing: [255],
+      body: Buffer.alloc(255, 0xaa),
+    });
+    const splitPart2 = buildOggPage({
+      serial: 202,
+      seqNo: 3,
+      headerType: 0x05, // continued + EOS
+      lacing: [10],
+      body: Buffer.alloc(10, 0xbb),
+    });
+    assert.equal(validateOggBuffer(Buffer.concat([opusBos, opusTags, splitPart1, splitPart2])).ok, true);
+    // Truncated before splitPart2 (hasPending === true) -> false
+    assert.equal(validateOggBuffer(Buffer.concat([opusBos, opusTags, splitPart1])).ok, false);
+    // Missing continuation flag on splitPart2 -> false
+    const badContOff = Buffer.from(splitPart2);
+    badContOff[5] = 0x04;
+    assert.equal(validateOggBuffer(Buffer.concat([opusBos, opusTags, splitPart1, badContOff])).ok, false);
+    // Spurious continuation flag when hasPending === false -> false
+    const badContOn = Buffer.from(opusTags);
+    badContOn[5] = 0x01;
+    assert.equal(validateOggBuffer(Buffer.concat([opusBos, badContOn, splitPart1, splitPart2])).ok, false);
+    // Duplicate active BOS for same serial -> false
+    assert.equal(validateOggBuffer(Buffer.concat([opusBos, opusBos, opusTags, splitPart1, splitPart2])).ok, false);
+
+    // Ogg FLAC: metadata-only vs metadata + audio packet
+    const oggFlacBos = buildOggPage({
+      serial: 303,
+      seqNo: 0,
+      headerType: 0x02,
+      lacing: [18],
+      body: Buffer.concat([
+        Buffer.from([0x7f, 0x46, 0x4c, 0x41, 0x43, 0x01, 0x00, 0x00, 0x01]),
+        Buffer.from('fLaC', 'ascii'),
+        Buffer.from([0x00, 0x00, 0x00, 0x22, 0x00]), // byte 13 has isLast=0
+      ]),
+    });
+    const oggFlacLastMeta = buildOggPage({
+      serial: 303,
+      seqNo: 1,
+      headerType: 0x00,
+      lacing: [8],
+      body: Buffer.from([0x84, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00]),
+    });
+    const oggFlacAudio = buildOggPage({
+      serial: 303,
+      seqNo: 2,
+      headerType: 0x04,
+      lacing: [16],
+      body: Buffer.alloc(16, 0x11),
+    });
+    assert.equal(validateOggBuffer(Buffer.concat([oggFlacBos, oggFlacLastMeta])).ok, false);
+    assert.equal(validateOggBuffer(Buffer.concat([oggFlacBos, oggFlacLastMeta, oggFlacAudio])).ok, true);
+
+    // Ogg Speex: header+comment only vs + audio
+    const speexBos = buildOggPage({
+      serial: 404,
+      seqNo: 0,
+      headerType: 0x02,
+      lacing: [16],
+      body: Buffer.concat([Buffer.from('Speex   ', 'ascii'), Buffer.alloc(8, 0)]),
+    });
+    const speexComment = buildOggPage({
+      serial: 404,
+      seqNo: 1,
+      headerType: 0x00,
+      lacing: [10],
+      body: Buffer.alloc(10, 0x22),
+    });
+    const speexAudio = buildOggPage({
+      serial: 404,
+      seqNo: 2,
+      headerType: 0x04,
+      lacing: [12],
+      body: Buffer.alloc(12, 0x33),
+    });
+    assert.equal(validateOggBuffer(Buffer.concat([speexBos, speexComment])).ok, false);
+    assert.equal(validateOggBuffer(Buffer.concat([speexBos, speexComment, speexAudio])).ok, true);
+  });
+
+  it('R6-01C: verifies FLAC CRC-8 headers and incremental CRC-16 frame chains', () => {
+    const smallFlac = buf(B64.smallFlac);
+    const compactFlac = buf(B64.compactFlac);
+    assert.equal(validateFlacBuffer(smallFlac).ok, true);
+    assert.equal(validateFlacBuffer(compactFlac).ok, true);
+
+    // sync.flac: metadata (42 bytes) + 4-byte sync or 6-byte header sliced from smallFlac / compactFlac
+    assert.equal(validateFlacBuffer(smallFlac.subarray(0, 46)).ok, false);
+    assert.equal(validateFlacBuffer(smallFlac.subarray(0, 48)).ok, false);
+    assert.equal(validateFlacBuffer(compactFlac.subarray(0, 46)).ok, false);
+
+    // Mid-frame truncated FLAC
+    assert.equal(validateFlacBuffer(smallFlac.subarray(0, 500)).ok, false);
+    assert.equal(validateFlacBuffer(compactFlac.subarray(0, 350)).ok, false);
+
+    // Corrupted CRC-16 trailer or payload inside frame
+    const badCrc16Single = Buffer.from(smallFlac);
+    badCrc16Single[badCrc16Single.byteLength - 1] ^= 0xff;
+    assert.equal(validateFlacBuffer(badCrc16Single).ok, false);
+
+    const badCrc16MultiEnd = Buffer.from(compactFlac);
+    badCrc16MultiEnd[badCrc16MultiEnd.byteLength - 1] ^= 0x01;
+    assert.equal(validateFlacBuffer(badCrc16MultiEnd).ok, false);
+
+    const badFrame0Body = Buffer.from(compactFlac);
+    badFrame0Body[120] ^= 0x01;
+    assert.equal(validateFlacBuffer(badFrame0Body).ok, false);
+
+    // Corrupted frame header CRC-8
+    const badCrc8 = Buffer.from(smallFlac);
+    badCrc8[47] ^= 0x01;
+    assert.equal(validateFlacBuffer(badCrc8).ok, false);
+  });
+
+  it('R6-02: enforces MP4/ISO BMFF sample table extents inside mdat spans and fragmented fMP4', () => {
+    const fastMp4 = buf(B64.fastMp4);
+    assert.equal(validateIsoBmffBuffer(fastMp4, { expectedModality: 'video' }).ok, true);
+
+    const mdatHeaderIdx = fastMp4.indexOf('mdat') - 4;
+    assert.ok(mdatHeaderIdx > 0);
+
+    // full-eof.mp4: faststart H.264 MP4 with mdat size32 === 0 (extending cleanly to EOF)
+    const fullEofMp4 = Buffer.from(fastMp4);
+    fullEofMp4.writeUInt32BE(0, mdatHeaderIdx);
+    assert.equal(validateIsoBmffBuffer(fullEofMp4, { expectedModality: 'video' }).ok, true);
+
+    // eof.mp4: mdat size32 === 0 truncated to 1-byte payload
+    const eofMp4 = fullEofMp4.subarray(0, mdatHeaderIdx + 9);
+    assert.equal(validateIsoBmffBuffer(eofMp4, { expectedModality: 'video' }).ok, false);
+
+    // Out-of-bounds stco pointing into ftyp instead of mdat
+    const clipMp4 = buf(B64.clipMp4);
+    const stcoIdx = clipMp4.indexOf('stco');
+    const badStcoMp4 = Buffer.from(clipMp4);
+    badStcoMp4.writeUInt32BE(8, stcoIdx + 12);
+    assert.equal(validateIsoBmffBuffer(badStcoMp4, { expectedModality: 'video' }).ok, false);
+
+    // stsc/stsz sampleCount mismatch
+    const stszIdx = clipMp4.indexOf('stsz');
+    const badStszMp4 = Buffer.from(clipMp4);
+    badStszMp4.writeUInt32BE(99, stszIdx + 12);
+    assert.equal(validateIsoBmffBuffer(badStszMp4, { expectedModality: 'video' }).ok, false);
+
+    // Synthetic stz2 (fieldSize 4) + co64 valid vs truncated mdat
+    const ftypBox = buildMp4Box('ftyp', Buffer.from('isom\0\0\x02\0isommp41', 'ascii'));
+    const mdatPayload = Buffer.alloc(12, 0x55);
+    const mdatBox = buildMp4Box('mdat', mdatPayload);
+    const mdatDataOffset = ftypBox.byteLength + 8;
+
+    const stsdEntry = buildMp4Box('mp4a', Buffer.alloc(20, 0));
+    const stsd = buildMp4FullBox(
+      'stsd',
+      0,
+      0,
+      Buffer.concat([Buffer.from([0, 0, 0, 1]), stsdEntry]),
+    );
+    const stsc = buildMp4FullBox(
+      'stsc',
+      0,
+      0,
+      Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 1]),
+    );
+    const stz2Payload = Buffer.alloc(10); // 3 reserved + 1 fieldSize + 4 count + 1 byte (2x 4-bit sizes: 6, 6)
+    stz2Payload[3] = 4;
+    stz2Payload.writeUInt32BE(2, 4);
+    stz2Payload[8] = 0x66;
+    const stz2 = buildMp4FullBox('stz2', 0, 0, stz2Payload);
+    const co64Payload = Buffer.alloc(12);
+    co64Payload.writeUInt32BE(1, 0);
+    co64Payload.writeUInt32BE(0, 4);
+    co64Payload.writeUInt32BE(mdatDataOffset, 8);
+    const co64 = buildMp4FullBox('co64', 0, 0, co64Payload);
+    const stbl = buildMp4Box('stbl', Buffer.concat([stsd, stsc, stz2, co64]));
+    const minf = buildMp4Box('minf', stbl);
+    const hdlr = buildMp4FullBox('hdlr', 0, 0, Buffer.from('\0\0\0\0soun\0\0\0\0', 'latin1'));
+    const mdia = buildMp4Box('mdia', Buffer.concat([hdlr, minf]));
+    const tkhd = buildMp4FullBox('tkhd', 0, 1, Buffer.alloc(80, 0));
+    const trak = buildMp4Box('trak', Buffer.concat([tkhd, mdia]));
+    const mvhd = buildMp4FullBox('mvhd', 0, 0, Buffer.alloc(96, 0));
+    const moov = buildMp4Box('moov', Buffer.concat([mvhd, trak]));
+    const stz2Co64M4a = Buffer.concat([ftypBox, mdatBox, moov]);
+    assert.equal(validateIsoBmffBuffer(stz2Co64M4a, { expectedModality: 'audio' }).ok, true);
+    const shortMdatBox = buildMp4Box('mdat', Buffer.alloc(6, 0x55));
+    assert.equal(
+      validateIsoBmffBuffer(Buffer.concat([ftypBox, shortMdatBox, moov]), { expectedModality: 'audio' }).ok,
+      false,
+    );
+
+    // Fragmented MP4 (mvex/trex + moof/traf/tfhd/trun) valid vs truncated
+    const fragMp4 = buf(B64.fragMp4);
+    assert.equal(validateIsoBmffBuffer(fragMp4, { expectedModality: 'video' }).ok, true);
+    const fragMdatIdx = fragMp4.indexOf('mdat') - 4;
+    assert.equal(validateIsoBmffBuffer(fragMp4.subarray(0, fragMdatIdx + 12), { expectedModality: 'video' }).ok, false);
+  });
+
+  it('R6-03: runs full RFC 9649 VP8L decoder across valid/corrupted/truncated lossless WebP bitstreams', () => {
+    // Exact Codex R6 fixtures
+    const codexLossless = buf(B64.codexLosslessWebp);
+    const lost = buf(B64.lostWebp);
+    const prefix = buf(B64.prefixWebp);
+    assert.equal(validateWebpBuffer(buf(B64.losslessWebp)).ok, true);
+    assert.equal(validateWebpBuffer(codexLossless).ok, true);
+    assert.equal(validateWebpBuffer(lost).ok, false);
+    assert.equal(validateWebpBuffer(prefix).ok, false);
+
+    // Real transparent RGBA, 4-color palette, and meta-Huffman + color-cache WebPs
+    const rgbaWebp = buf(B64.rgbaWebp);
+    const pal4Webp = buf(B64.pal4Webp);
+    const metaRgbaWebp = buf(B64.metaRgbaWebp);
+    assert.equal(validateWebpBuffer(rgbaWebp).ok, true);
+    assert.equal(validateWebpBuffer(pal4Webp).ok, true);
+    assert.equal(validateWebpBuffer(metaRgbaWebp).ok, true);
+
+    // VP8X + VP8L and VP8X + ANMF(VP8L) wrappers validate inner VP8L bitstream
+    const losslessChunk = codexLossless.subarray(20, 20 + codexLossless.readUInt32LE(16));
+    const lostChunk = lost.subarray(20, 20 + lost.readUInt32LE(16));
+    const prefixChunk = prefix.subarray(20, 20 + prefix.readUInt32LE(16));
+    assert.equal(validateWebpBuffer(wrapWebpVp8x(646, 280, 'VP8L', losslessChunk)).ok, true);
+    assert.equal(validateWebpBuffer(wrapWebpAnmf(646, 280, 'VP8L', losslessChunk)).ok, true);
+    assert.equal(validateWebpBuffer(wrapWebpVp8x(646, 280, 'VP8L', lostChunk)).ok, false);
+    assert.equal(validateWebpBuffer(wrapWebpAnmf(646, 280, 'VP8L', prefixChunk)).ok, false);
+
+    // Truncated VP8L bitstream with consistent RIFF/VP8L sizes must still fail
+    const truncSrc = Buffer.from(rgbaWebp);
+    const vp8lChunkSize = truncSrc.readUInt32LE(16);
+    const shorterPayload = truncSrc.subarray(20, 20 + vp8lChunkSize - 10);
+    const truncatedChunkHdr = Buffer.alloc(8);
+    truncatedChunkHdr.write('VP8L', 0, 'ascii');
+    truncatedChunkHdr.writeUInt32LE(shorterPayload.byteLength, 4);
+    const pad = (shorterPayload.byteLength & 1) !== 0 ? Buffer.from([0]) : Buffer.alloc(0);
+    const truncBody = Buffer.concat([Buffer.from('WEBP', 'ascii'), truncatedChunkHdr, shorterPayload, pad]);
+    const truncRiff = Buffer.alloc(8);
+    truncRiff.write('RIFF', 0, 'ascii');
+    truncRiff.writeUInt32LE(truncBody.byteLength, 4);
+    assert.equal(validateWebpBuffer(Buffer.concat([truncRiff, truncBody])).ok, false);
+
+    // Invalid Kraft sum in normal Huffman code-length tree -> false
+    {
+      const bits: number[] = [];
+      pushLsbBits(bits, 0, 1); // no transforms
+      pushLsbBits(bits, 0, 1); // no cache
+      pushLsbBits(bits, 0, 1); // no meta
+      // G: normal code with incomplete code-length Kraft sum (cl[17]=1, cl[18]=2 => 1/2 + 1/4 != 1)
+      pushLsbBits(bits, 0, 1);
+      pushLsbBits(bits, 0, 4); // numCL = 4
+      pushLsbBits(bits, 1, 3); // cl[17] = 1
+      pushLsbBits(bits, 2, 3); // cl[18] = 2
+      pushLsbBits(bits, 0, 3);
+      pushLsbBits(bits, 0, 3);
+      assert.equal(validateWebpBuffer(buildVp8lWebpFromBits(2, 1, bits)).ok, false);
+    }
+
+    // Out-of-bounds vs valid LZ77 backward reference via canonical tree + RLE18 + VP8L_DISTANCE_MAP
+    {
+      const buildLz77Test = (distCode: number) => {
+        const bits: number[] = [];
+        pushLsbBits(bits, 0, 1); // no transforms
+        pushLsbBits(bits, 0, 1); // no cache
+        pushLsbBits(bits, 0, 1); // no meta
+        // G normal: cl[1]=1 (bit 0), cl[18]=1 (bit 1) in canonical symbol order
+        pushLsbBits(bits, 0, 1);
+        pushLsbBits(bits, 2, 4); // numCL = 6 -> [17,18,0,1,2,3]
+        pushLsbBits(bits, 0, 3); // 17
+        pushLsbBits(bits, 1, 3); // 18 -> len 1
+        pushLsbBits(bits, 0, 3); // 0
+        pushLsbBits(bits, 1, 3); // 1 -> len 1
+        pushLsbBits(bits, 0, 3); // 2
+        pushLsbBits(bits, 0, 3); // 3
+        pushLsbBits(bits, 1, 1); // useLen = 1
+        pushLsbBits(bits, 0, 3); // lengthNBits = 2
+        pushLsbBits(bits, 2, 2); // remainingSymbols = 2 + 2 = 4 tokens
+        // sym 0 -> len 1 (bit 0); sym 1..255 -> 255 zeros (138 + 117 via bit 1); sym 256 -> len 1 (bit 0)
+        pushLsbBits(bits, 0, 1);
+        pushLsbBits(bits, 1, 1);
+        pushLsbBits(bits, 127, 7); // 138 zeros
+        pushLsbBits(bits, 1, 1);
+        pushLsbBits(bits, 106, 7); // 117 zeros
+        pushLsbBits(bits, 0, 1);
+        // R, B, A: simple 1-sym 0
+        for (let i = 0; i < 3; i += 1) {
+          pushLsbBits(bits, 1, 1);
+          pushLsbBits(bits, 0, 1);
+          pushLsbBits(bits, 0, 1);
+          pushLsbBits(bits, 0, 1);
+        }
+        // D: simple 1-sym distCode
+        pushLsbBits(bits, 1, 1);
+        pushLsbBits(bits, 0, 1);
+        pushLsbBits(bits, 1, 1); // 8-bit
+        pushLsbBits(bits, distCode, 8);
+        // px=0: G=0 (bit 0); px=1: G=256 (bit 1, copyLen=1)
+        pushLsbBits(bits, 0, 1);
+        pushLsbBits(bits, 1, 1);
+        return buildVp8lWebpFromBits(2, 1, bits);
+      };
+      // distCode=1 => distRaw=2 => VP8L_DISTANCE_MAP[1]=[1,0] => dist=1 <= px=1 (valid!)
+      assert.equal(validateWebpBuffer(buildLz77Test(1)).ok, true);
+      // distCode=0 => distRaw=1 => VP8L_DISTANCE_MAP[0]=[0,1] => dist=2 > px=1 (invalid!)
+      assert.equal(validateWebpBuffer(buildLz77Test(0)).ok, false);
+    }
+
+    // Out-of-bounds color cache index (cacheBits=1 => cacheSize=2 => valid 280..281; symbol 282 invalid) -> false
+    {
+      const bits: number[] = [];
+      pushLsbBits(bits, 0, 1); // no transforms
+      pushLsbBits(bits, 1, 1); // useCache = 1
+      pushLsbBits(bits, 1, 4); // cacheBits = 1 (cacheSize = 2, alphaSize = 282)
+      pushLsbBits(bits, 0, 1); // no meta
+      // G normal: maxSym = 283 > alphaSize(282) or Kraft fails
+      pushLsbBits(bits, 0, 1);
+      pushLsbBits(bits, 0, 4); // numCL = 4
+      pushLsbBits(bits, 0, 3);
+      pushLsbBits(bits, 0, 3);
+      pushLsbBits(bits, 1, 3); // cl[0] = 1
+      pushLsbBits(bits, 1, 3); // cl[1] = 1
+      pushLsbBits(bits, 1, 1); // useLen = 1
+      pushLsbBits(bits, 4, 3); // lengthNBits = 10
+      pushLsbBits(bits, 281, 10); // maxSym = 283 (> 282) -> fails!
+      assert.equal(validateWebpBuffer(buildVp8lWebpFromBits(2, 1, bits)).ok, false);
+    }
+  });
+});
+

@@ -733,13 +733,466 @@ function validateVp8KeyframeChunk(chunk: Buffer): boolean {
   return 10 + firstPartSize <= chunk.byteLength;
 }
 
+const VP8L_MAX_DIMENSION = 16384;
+const VP8L_MAX_PIXELS = 64_000_000;
+const VP8L_CODE_LENGTH_ORDER = [
+  17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+] as const;
+
+const VP8L_DISTANCE_MAP: ReadonlyArray<readonly [number, number]> = [
+  [0, 1], [1, 0], [1, 1], [-1, 1], [0, 2], [2, 0], [1, 2], [-1, 2],
+  [2, 1], [-2, 1], [2, 2], [-2, 2], [0, 3], [3, 0], [1, 3], [-1, 3],
+  [3, 1], [-3, 1], [2, 3], [-2, 3], [3, 2], [-3, 2], [0, 4], [4, 0],
+  [1, 4], [-1, 4], [4, 1], [-4, 1], [3, 3], [-3, 3], [2, 4], [-2, 4],
+  [4, 2], [-4, 2], [0, 5], [3, 4], [-3, 4], [4, 3], [-4, 3], [5, 0],
+  [1, 5], [-1, 5], [5, 1], [-5, 1], [2, 5], [-2, 5], [5, 2], [-5, 2],
+  [4, 4], [-4, 4], [3, 5], [-3, 5], [5, 3], [-5, 3], [0, 6], [6, 0],
+  [1, 6], [-1, 6], [6, 1], [-6, 1], [2, 6], [-2, 6], [6, 2], [-6, 2],
+  [4, 5], [-4, 5], [5, 4], [-5, 4], [3, 6], [-3, 6], [6, 3], [-6, 3],
+  [0, 7], [7, 0], [1, 7], [-1, 7], [5, 5], [-5, 5], [7, 1], [-7, 1],
+  [4, 6], [-4, 6], [6, 4], [-6, 4], [2, 7], [-2, 7], [7, 2], [-7, 2],
+  [3, 7], [-3, 7], [7, 3], [-7, 3], [5, 6], [-5, 6], [6, 5], [-6, 5],
+  [8, 0], [4, 7], [-4, 7], [7, 4], [-7, 4], [8, 1], [8, 2], [6, 6],
+  [-6, 6], [8, 3], [5, 7], [-5, 7], [7, 5], [-7, 5], [8, 4], [6, 7],
+  [-6, 7], [7, 6], [-7, 6], [8, 5], [7, 7], [-7, 7], [8, 6], [8, 7],
+];
+
+class Vp8lBitReader {
+  private bytePos = 5;
+  private bitBuf = 0;
+  private bitCount = 0;
+  public error = false;
+
+  constructor(private readonly buf: Buffer) {}
+
+  public readBit(): number {
+    if (this.error) return 0;
+    if (this.bitCount === 0) {
+      if (this.bytePos >= this.buf.byteLength) {
+        this.error = true;
+        return 0;
+      }
+      this.bitBuf = this.buf[this.bytePos++]!;
+      this.bitCount = 8;
+    }
+    const bit = this.bitBuf & 1;
+    this.bitBuf >>>= 1;
+    this.bitCount -= 1;
+    return bit;
+  }
+
+  public readBits(count: number): number {
+    if (this.error || count === 0) return 0;
+    while (this.bitCount < count) {
+      if (this.bytePos >= this.buf.byteLength) {
+        this.error = true;
+        return 0;
+      }
+      this.bitBuf |= this.buf[this.bytePos++]! << this.bitCount;
+      this.bitCount += 8;
+    }
+    const val = this.bitBuf & ((1 << count) - 1);
+    this.bitBuf >>>= count;
+    this.bitCount -= count;
+    return val;
+  }
+}
+
+type Vp8lPrefixTree =
+  | { single: number }
+  | { single?: undefined; left: Int32Array; right: Int32Array; sym: Int32Array };
+
+function buildVp8lPrefixTree(lengths: Uint8Array): Vp8lPrefixTree | null {
+  const counts = new Int32Array(16);
+  let maxBits = 0;
+  let nonZeroCount = 0;
+  let singleSym = -1;
+
+  for (let s = 0; s < lengths.length; s += 1) {
+    const len = lengths[s]!;
+    if (len > 0) {
+      if (len > 15) return null;
+      counts[len] = counts[len]! + 1;
+      if (len > maxBits) maxBits = len;
+      nonZeroCount += 1;
+      singleSym = s;
+    }
+  }
+
+  if (nonZeroCount === 0) return null;
+  if (nonZeroCount === 1) {
+    if (lengths[singleSym]! !== 1) return null;
+    return { single: singleSym };
+  }
+
+  let kraftSum = 0;
+  for (let len = 1; len <= maxBits; len += 1) {
+    kraftSum += counts[len]! << (maxBits - len);
+  }
+  if (kraftSum !== 1 << maxBits) return null;
+
+  const nextCode = new Int32Array(maxBits + 1);
+  let code = 0;
+  for (let bits = 1; bits <= maxBits; bits += 1) {
+    code = (code + counts[bits - 1]!) << 1;
+    nextCode[bits] = code;
+  }
+
+  const maxNodes = nonZeroCount * 2;
+  const left = new Int32Array(maxNodes).fill(-1);
+  const right = new Int32Array(maxNodes).fill(-1);
+  const sym = new Int32Array(maxNodes).fill(-1);
+  let nodeCount = 1;
+
+  for (let s = 0; s < lengths.length; s += 1) {
+    const len = lengths[s]!;
+    if (len === 0) continue;
+    const c = nextCode[len]!;
+    nextCode[len] = c + 1;
+    let node = 0;
+    for (let bit = len - 1; bit >= 0; bit -= 1) {
+      const b = (c >>> bit) & 1;
+      let next = b === 0 ? left[node]! : right[node]!;
+      if (next === -1) {
+        if (nodeCount >= maxNodes) return null;
+        next = nodeCount;
+        nodeCount += 1;
+        if (b === 0) left[node] = next;
+        else right[node] = next;
+      }
+      node = next;
+    }
+    if (sym[node] !== -1) return null;
+    sym[node] = s;
+  }
+
+  return { left, right, sym };
+}
+
+function readVp8lSymbol(br: Vp8lBitReader, tree: Vp8lPrefixTree): number {
+  if (tree.single !== undefined) return tree.single;
+  let node = 0;
+  while (tree.sym[node]! === -1) {
+    const bit = br.readBit();
+    if (br.error) return -1;
+    node = bit === 0 ? tree.left[node]! : tree.right[node]!;
+    if (node === -1) return -1;
+  }
+  return tree.sym[node]!;
+}
+
+function readVp8lPrefixCode(br: Vp8lBitReader, alphabetSize: number): Vp8lPrefixTree | null {
+  const isSimple = br.readBit();
+  if (br.error) return null;
+
+  if (isSimple === 1) {
+    const numSymbols = br.readBit() + 1;
+    const isFirst8Bits = br.readBit();
+    const sym0 = br.readBits(isFirst8Bits === 1 ? 8 : 1);
+    if (br.error || sym0 >= alphabetSize) return null;
+    if (numSymbols === 1) {
+      return { single: sym0 };
+    }
+    const sym1 = br.readBits(8);
+    if (br.error || sym1 >= alphabetSize || sym1 === sym0) return null;
+    const lengths = new Uint8Array(alphabetSize);
+    lengths[sym0] = 1;
+    lengths[sym1] = 1;
+    return buildVp8lPrefixTree(lengths);
+  }
+
+  const numCodeLengths = br.readBits(4) + 4;
+  if (br.error) return null;
+  const codeLengthCodeLengths = new Uint8Array(19);
+  for (let i = 0; i < numCodeLengths; i += 1) {
+    codeLengthCodeLengths[VP8L_CODE_LENGTH_ORDER[i]!] = br.readBits(3);
+  }
+  if (br.error) return null;
+
+  const codeLengthTree = buildVp8lPrefixTree(codeLengthCodeLengths);
+  if (!codeLengthTree) return null;
+
+  const useLength = br.readBit();
+  let remainingSymbols = alphabetSize;
+  if (useLength === 1) {
+    const lengthNBits = 2 + 2 * br.readBits(3);
+    remainingSymbols = 2 + br.readBits(lengthNBits);
+    if (br.error || remainingSymbols > alphabetSize) return null;
+  }
+  if (br.error) return null;
+
+  const lengths = new Uint8Array(alphabetSize);
+  let prevCodeLen = 8;
+  let s = 0;
+  while (s < alphabetSize) {
+    if (remainingSymbols === 0) break;
+    remainingSymbols -= 1;
+    const sym = readVp8lSymbol(br, codeLengthTree);
+    if (sym < 0 || br.error) return null;
+    if (sym < 16) {
+      lengths[s++] = sym;
+      if (sym > 0) prevCodeLen = sym;
+    } else if (sym === 16) {
+      const repeat = br.readBits(2) + 3;
+      if (br.error || s + repeat > alphabetSize) return null;
+      for (let k = 0; k < repeat; k += 1) {
+        lengths[s++] = prevCodeLen;
+      }
+    } else if (sym === 17) {
+      const repeat = br.readBits(3) + 3;
+      if (br.error || s + repeat > alphabetSize) return null;
+      s += repeat;
+    } else {
+      const repeat = br.readBits(7) + 11;
+      if (br.error || s + repeat > alphabetSize) return null;
+      s += repeat;
+    }
+  }
+
+  return buildVp8lPrefixTree(lengths);
+}
+
+type Vp8lPrefixGroup = readonly [
+  Vp8lPrefixTree,
+  Vp8lPrefixTree,
+  Vp8lPrefixTree,
+  Vp8lPrefixTree,
+  Vp8lPrefixTree,
+];
+
+function decodeVp8lImageStream(
+  br: Vp8lBitReader,
+  width: number,
+  height: number,
+  isPrimary: boolean,
+  needPixels: true,
+  depth: number,
+): Uint32Array | null;
+function decodeVp8lImageStream(
+  br: Vp8lBitReader,
+  width: number,
+  height: number,
+  isPrimary: boolean,
+  needPixels: false,
+  depth: number,
+): boolean;
+function decodeVp8lImageStream(
+  br: Vp8lBitReader,
+  width: number,
+  height: number,
+  isPrimary: boolean,
+  needPixels: boolean,
+  depth: number,
+): Uint32Array | boolean | null {
+  if (depth > 4 || width < 1 || height < 1) {
+    return needPixels ? null : false;
+  }
+
+  let curW = width;
+  if (isPrimary) {
+    let usedTransforms = 0;
+    let transformCount = 0;
+    while (br.readBit() === 1) {
+      if (br.error || transformCount >= 4) return needPixels ? null : false;
+      const transformType = br.readBits(2);
+      if (br.error || (usedTransforms & (1 << transformType)) !== 0) {
+        return needPixels ? null : false;
+      }
+      usedTransforms |= 1 << transformType;
+      transformCount += 1;
+
+      if (transformType === 0 || transformType === 1) {
+        const sizeBits = br.readBits(3) + 2;
+        if (br.error) return needPixels ? null : false;
+        const blockW = Math.ceil(curW / (1 << sizeBits));
+        const blockH = Math.ceil(height / (1 << sizeBits));
+        if (!decodeVp8lImageStream(br, blockW, blockH, false, false, depth + 1)) {
+          return needPixels ? null : false;
+        }
+      } else if (transformType === 3) {
+        const colorTableSize = br.readBits(8) + 1;
+        if (br.error) return needPixels ? null : false;
+        const widthBits =
+          colorTableSize <= 2 ? 3 : colorTableSize <= 4 ? 2 : colorTableSize <= 16 ? 1 : 0;
+        if (!decodeVp8lImageStream(br, colorTableSize, 1, false, false, depth + 1)) {
+          return needPixels ? null : false;
+        }
+        curW = Math.ceil(curW / (1 << widthBits));
+      }
+    }
+    if (br.error) return needPixels ? null : false;
+  }
+
+  const useCache = br.readBit();
+  let cacheBits = 0;
+  if (useCache === 1) {
+    cacheBits = br.readBits(4);
+    if (br.error || cacheBits < 1 || cacheBits > 11) {
+      return needPixels ? null : false;
+    }
+  }
+  const cacheSize = cacheBits > 0 ? 1 << cacheBits : 0;
+
+  let huffBits = 0;
+  let entropyW = 0;
+  let entropyPixels: Uint32Array | null = null;
+  let numGroups = 1;
+
+  if (isPrimary && br.readBit() === 1) {
+    huffBits = br.readBits(3) + 2;
+    if (br.error) return needPixels ? null : false;
+    entropyW = Math.ceil(curW / (1 << huffBits));
+    const entropyH = Math.ceil(height / (1 << huffBits));
+    entropyPixels = decodeVp8lImageStream(br, entropyW, entropyH, false, true, depth + 1);
+    if (!entropyPixels) return needPixels ? null : false;
+    let maxGroup = 0;
+    for (let i = 0; i < entropyPixels.length; i += 1) {
+      const groupId = (entropyPixels[i]! >>> 8) & 0xffff;
+      if (groupId > maxGroup) maxGroup = groupId;
+    }
+    numGroups = maxGroup + 1;
+    if (numGroups > 65536) return needPixels ? null : false;
+  }
+  if (br.error) return needPixels ? null : false;
+
+  const groups: Vp8lPrefixGroup[] = [];
+  for (let g = 0; g < numGroups; g += 1) {
+    const tGreen = readVp8lPrefixCode(br, 256 + 24 + cacheSize);
+    const tRed = readVp8lPrefixCode(br, 256);
+    const tBlue = readVp8lPrefixCode(br, 256);
+    const tAlpha = readVp8lPrefixCode(br, 256);
+    const tDist = readVp8lPrefixCode(br, 40);
+    if (!tGreen || !tRed || !tBlue || !tAlpha || !tDist || br.error) {
+      return needPixels ? null : false;
+    }
+    groups.push([tGreen, tRed, tBlue, tAlpha, tDist]);
+  }
+
+  const totalPixels = curW * height;
+  if (!Number.isSafeInteger(totalPixels) || totalPixels < 1 || totalPixels > VP8L_MAX_PIXELS) {
+    return needPixels ? null : false;
+  }
+
+  const pixels = needPixels ? new Uint32Array(totalPixels) : null;
+  const cache = needPixels && cacheSize > 0 ? new Uint32Array(cacheSize) : null;
+
+  // Fast path for single-group constant-symbol streams (avoids O(width * height) zero-bit loops)
+  if (numGroups === 1) {
+    const g0 = groups[0]!;
+    if (
+      g0[0].single !== undefined &&
+      g0[0].single < 256 &&
+      g0[1].single !== undefined &&
+      g0[2].single !== undefined &&
+      g0[3].single !== undefined
+    ) {
+      const argb =
+        ((g0[3].single << 24) | (g0[1].single << 16) | (g0[0].single << 8) | g0[2].single) >>> 0;
+      if (pixels) {
+        pixels.fill(argb);
+        return pixels;
+      }
+      return true;
+    }
+    if (!needPixels && g0[0].single !== undefined && g0[0].single >= 280) {
+      const cacheIdx = g0[0].single - 280;
+      return cacheIdx < cacheSize;
+    }
+  }
+
+  let px = 0;
+  while (px < totalPixels) {
+    let groupIdx = 0;
+    if (entropyPixels) {
+      const x = px % curW;
+      const y = Math.floor(px / curW);
+      groupIdx = (entropyPixels[(y >> huffBits) * entropyW + (x >> huffBits)]! >>> 8) & 0xffff;
+    }
+    const group = groups[groupIdx]!;
+    const green = readVp8lSymbol(br, group[0]);
+    if (green < 0 || br.error) return needPixels ? null : false;
+
+    if (green < 256) {
+      const red = readVp8lSymbol(br, group[1]);
+      const blue = readVp8lSymbol(br, group[2]);
+      const alpha = readVp8lSymbol(br, group[3]);
+      if (red < 0 || blue < 0 || alpha < 0 || br.error) {
+        return needPixels ? null : false;
+      }
+      if (pixels) {
+        const argb = ((alpha << 24) | (red << 16) | (green << 8) | blue) >>> 0;
+        pixels[px] = argb;
+        if (cache) {
+          cache[Math.imul(argb, 0x1e35a7bd) >>> (32 - cacheBits)] = argb;
+        }
+      }
+      px += 1;
+    } else if (green < 280) {
+      const lenCode = green - 256;
+      const lenExtra = lenCode < 4 ? 0 : (lenCode - 2) >> 1;
+      const copyLength =
+        lenCode < 4 ? lenCode + 1 : ((2 + (lenCode & 1)) << lenExtra) + br.readBits(lenExtra) + 1;
+      const distCode = readVp8lSymbol(br, group[4]);
+      if (distCode < 0 || br.error) return needPixels ? null : false;
+      const distExtra = distCode < 4 ? 0 : (distCode - 2) >> 1;
+      const distRaw =
+        distCode < 4 ? distCode + 1 : ((2 + (distCode & 1)) << distExtra) + br.readBits(distExtra) + 1;
+      if (br.error) return needPixels ? null : false;
+
+      let dist = distRaw;
+      if (distRaw <= 120) {
+        const [dx, dy] = VP8L_DISTANCE_MAP[distRaw - 1]!;
+        dist = dy * curW + dx;
+        if (dist < 1) dist = 1;
+      } else {
+        dist = distRaw - 120;
+      }
+
+      if (dist > px || px + copyLength > totalPixels) {
+        return needPixels ? null : false;
+      }
+
+      if (pixels) {
+        for (let i = 0; i < copyLength; i += 1) {
+          const argb = pixels[px - dist + i]!;
+          pixels[px + i] = argb;
+          if (cache) {
+            cache[Math.imul(argb, 0x1e35a7bd) >>> (32 - cacheBits)] = argb;
+          }
+        }
+      }
+      px += copyLength;
+    } else {
+      const cacheIdx = green - 280;
+      if (cacheIdx >= cacheSize) return needPixels ? null : false;
+      if (pixels) {
+        pixels[px] = cache![cacheIdx]!;
+      }
+      px += 1;
+    }
+  }
+
+  return pixels ?? true;
+}
+
 function validateVp8lChunk(chunk: Buffer): boolean {
-  if (chunk.byteLength < 5 || chunk[0] !== 0x2f) return false;
+  if (chunk.byteLength <= 5 || chunk[0] !== 0x2f) return false;
   const bits = chunk.readUInt32LE(1);
   const width = (bits & 0x3fff) + 1;
   const height = ((bits >>> 14) & 0x3fff) + 1;
   const version = (bits >>> 29) & 0x07;
-  return width > 0 && height > 0 && version === 0;
+  if (
+    version !== 0 ||
+    width < 1 ||
+    height < 1 ||
+    width > VP8L_MAX_DIMENSION ||
+    height > VP8L_MAX_DIMENSION ||
+    width * height > VP8L_MAX_PIXELS
+  ) {
+    return false;
+  }
+  const br = new Vp8lBitReader(chunk);
+  return decodeVp8lImageStream(br, width, height, true, false, 0) && !br.error;
 }
 
 function validateAnmfChunk(chunk: Buffer): boolean {
@@ -1055,6 +1508,8 @@ const MP3_SAMPLE_RATES: Record<number, readonly [number, number, number]> = {
 interface ParsedMpegFrame {
   versionBits: number;
   layerBits: number;
+  hasCrc: boolean;
+  channelMode: number;
   frameLength: number;
 }
 
@@ -1063,13 +1518,16 @@ function parseMpegAudioFrameHeader(buf: Buffer, pos: number): ParsedMpegFrame | 
   const b0 = buf[pos]!;
   const b1 = buf[pos + 1]!;
   const b2 = buf[pos + 2]!;
+  const b3 = buf[pos + 3]!;
   if (b0 !== 0xff || (b1 & 0xe0) !== 0xe0) return null;
 
   const versionBits = (b1 >> 3) & 0x03;
   const layerBits = (b1 >> 1) & 0x03;
+  const hasCrc = (b1 & 0x01) === 0;
   const bitrateIdx = (b2 >> 4) & 0x0f;
   const sampleRateIdx = (b2 >> 2) & 0x03;
   const padding = (b2 >> 1) & 0x01;
+  const channelMode = (b3 >> 6) & 0x03;
 
   if (versionBits === 1 || layerBits === 0 || bitrateIdx === 0 || bitrateIdx === 15 || sampleRateIdx === 3) {
     return null;
@@ -1103,7 +1561,41 @@ function parseMpegAudioFrameHeader(buf: Buffer, pos: number): ParsedMpegFrame | 
   }
 
   if (frameLength < 24 || pos + frameLength > buf.byteLength) return null;
-  return { versionBits, layerBits, frameLength };
+  return { versionBits, layerBits, hasCrc, channelMode, frameLength };
+}
+
+function isMp3InfoOrVbriFrame(buf: Buffer, frameStart: number, frame: ParsedMpegFrame): boolean {
+  const frameEnd = frameStart + frame.frameLength;
+  const crcBytes = frame.hasCrc ? 2 : 0;
+  const sideInfoSize =
+    frame.versionBits === 3
+      ? frame.channelMode === 3
+        ? 17
+        : 32
+      : frame.channelMode === 3
+        ? 9
+        : 17;
+  const xingOffset = frameStart + 4 + crcBytes + sideInfoSize;
+  if (xingOffset + 4 <= frameEnd) {
+    const tag = buf.subarray(xingOffset, xingOffset + 4).toString('ascii');
+    if (tag === 'Xing' || tag === 'Info') {
+      return true;
+    }
+  }
+  const vbriOffset = frameStart + 4 + 32;
+  if (vbriOffset <= frameEnd - 4 && buf.subarray(vbriOffset, vbriOffset + 4).toString('ascii') === 'VBRI') {
+    return true;
+  }
+  if (frame.hasCrc) {
+    const vbriCrcOffset = frameStart + 4 + 34;
+    if (
+      vbriCrcOffset <= frameEnd - 4 &&
+      buf.subarray(vbriCrcOffset, vbriCrcOffset + 4).toString('ascii') === 'VBRI'
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isCleanAudioTail(buf: Buffer, pos: number, frameCount: number): boolean {
@@ -1142,12 +1634,12 @@ export function validateMp3Buffer(buf: Buffer): MediaValidationResult {
   if (!firstFrame) {
     return { ok: false, reason: 'The MP3 file is missing a valid MPEG audio frame.' };
   }
+  let audioFrameCount = isMp3InfoOrVbriFrame(buf, pos, firstFrame) ? 0 : 1;
   pos += firstFrame.frameLength;
-  let frameCount = 1;
 
   while (pos < buf.byteLength) {
-    if (isCleanAudioTail(buf, pos, frameCount)) {
-      return { ok: true, detectedMime: 'audio/mpeg' };
+    if (isCleanAudioTail(buf, pos, audioFrameCount)) {
+      break;
     }
     const nextFrame = parseMpegAudioFrameHeader(buf, pos);
     if (
@@ -1157,8 +1649,17 @@ export function validateMp3Buffer(buf: Buffer): MediaValidationResult {
     ) {
       return { ok: false, reason: 'The MP3 audio frame stream is truncated or corrupted.' };
     }
+    if (!isMp3InfoOrVbriFrame(buf, pos, nextFrame)) {
+      audioFrameCount += 1;
+    }
     pos += nextFrame.frameLength;
-    frameCount += 1;
+  }
+
+  if (audioFrameCount < 1) {
+    return {
+      ok: false,
+      reason: 'The MP3 file contains only VBR/Info header metadata without audio frames.',
+    };
   }
 
   return { ok: true, detectedMime: 'audio/mpeg' };
@@ -1276,21 +1777,29 @@ export function validateWavBuffer(buf: Buffer): MediaValidationResult {
 }
 
 const OGG_VORBIS_PREFIX = Buffer.from([0x01, 0x76, 0x6f, 0x72, 0x62, 0x69, 0x73]);
+const OGG_VORBIS_COMMENT_PREFIX = Buffer.from([0x03, 0x76, 0x6f, 0x72, 0x62, 0x69, 0x73]);
+const OGG_VORBIS_SETUP_PREFIX = Buffer.from([0x05, 0x76, 0x6f, 0x72, 0x62, 0x69, 0x73]);
 const OGG_OPUS_PREFIX = Buffer.from('OpusHead', 'ascii');
+const OGG_OPUS_TAGS_PREFIX = Buffer.from('OpusTags', 'ascii');
 const OGG_FLAC_PREFIX = Buffer.from([0x7f, 0x46, 0x4c, 0x41, 0x43]);
 const OGG_SPEEX_PREFIX = Buffer.from('Speex   ', 'ascii');
 
-function isRecognizedOggAudioCodec(body: Buffer): boolean {
-  return (
-    (body.byteLength >= OGG_VORBIS_PREFIX.byteLength &&
-      body.subarray(0, OGG_VORBIS_PREFIX.byteLength).equals(OGG_VORBIS_PREFIX)) ||
-    (body.byteLength >= OGG_OPUS_PREFIX.byteLength &&
-      body.subarray(0, OGG_OPUS_PREFIX.byteLength).equals(OGG_OPUS_PREFIX)) ||
-    (body.byteLength >= OGG_FLAC_PREFIX.byteLength &&
-      body.subarray(0, OGG_FLAC_PREFIX.byteLength).equals(OGG_FLAC_PREFIX)) ||
-    (body.byteLength >= OGG_SPEEX_PREFIX.byteLength &&
-      body.subarray(0, OGG_SPEEX_PREFIX.byteLength).equals(OGG_SPEEX_PREFIX))
-  );
+type OggAudioCodec = 'opus' | 'vorbis' | 'flac' | 'speex' | 'other';
+
+interface OggStreamState {
+  codec: OggAudioCodec;
+  packetIndex: number;
+  audioPacketCount: number;
+  flacMetadataEnded: boolean;
+  hasPending: boolean;
+  ended: boolean;
+  pendingLen: number;
+  pendingPrefix: Buffer;
+  pendingPrefixLen: number;
+}
+
+function oggPrefixEquals(prefix: Buffer, prefixLen: number, target: Buffer): boolean {
+  return prefixLen >= target.byteLength && prefix.subarray(0, target.byteLength).equals(target);
 }
 
 export function validateOggBuffer(buf: Buffer): MediaValidationResult {
@@ -1301,7 +1810,8 @@ export function validateOggBuffer(buf: Buffer): MediaValidationResult {
   let pos = 0;
   let pageCount = 0;
   let hasRecognizedBos = false;
-  let nonBosContentBytes = 0;
+  const streams = new Map<number, OggStreamState>();
+  const allStreams: OggStreamState[] = [];
 
   while (pos < buf.byteLength) {
     if (pos + 27 > buf.byteLength) {
@@ -1321,6 +1831,11 @@ export function validateOggBuffer(buf: Buffer): MediaValidationResult {
       return { ok: false, reason: 'The OGG page version or header flags are invalid.' };
     }
 
+    const isContinued = (headerType & 0x01) !== 0;
+    const isBos = (headerType & 0x02) !== 0;
+    const isEos = (headerType & 0x04) !== 0;
+    const serial = buf.readUInt32LE(pos + 14);
+
     const numSegments = buf[pos + 26]!;
     const lacingStart = pos + 27;
     const bodyStart = lacingStart + numSegments;
@@ -1337,30 +1852,258 @@ export function validateOggBuffer(buf: Buffer): MediaValidationResult {
       return { ok: false, reason: 'The OGG page payload is truncated.' };
     }
 
-    const body = buf.subarray(bodyStart, pageEnd);
-    const isBos = (headerType & 0x02) !== 0;
-    if (pageCount === 0) {
-      if (!isBos || !isRecognizedOggAudioCodec(body)) {
-        return { ok: false, reason: 'The OGG stream is missing a recognized audio BOS header.' };
+    let stream: OggStreamState;
+    if (isBos) {
+      if (isContinued) {
+        return { ok: false, reason: 'The OGG BOS page cannot set the continuation flag.' };
       }
-      hasRecognizedBos = true;
-    } else if (isBos) {
-      if (isRecognizedOggAudioCodec(body)) {
-        hasRecognizedBos = true;
+      const existing = streams.get(serial);
+      if (existing && !existing.ended) {
+        return { ok: false, reason: 'The OGG stream contains a duplicate active BOS page.' };
       }
+      stream = {
+        codec: 'other',
+        packetIndex: 0,
+        audioPacketCount: 0,
+        flacMetadataEnded: false,
+        hasPending: false,
+        ended: false,
+        pendingLen: 0,
+        pendingPrefix: Buffer.allocUnsafe(16),
+        pendingPrefixLen: 0,
+      };
+      streams.set(serial, stream);
+      allStreams.push(stream);
     } else {
-      nonBosContentBytes += bodySize;
+      const existing = streams.get(serial);
+      if (!existing || existing.ended) {
+        return { ok: false, reason: 'The OGG page references a missing or already-ended stream.' };
+      }
+      if (isContinued !== existing.hasPending) {
+        return { ok: false, reason: 'The OGG page continuation flag mismatches packet state.' };
+      }
+      stream = existing;
+    }
+
+    let cursor = bodyStart;
+    for (let i = 0; i < numSegments; i += 1) {
+      const segLen = buf[lacingStart + i]!;
+      if (!stream.hasPending) {
+        stream.hasPending = true;
+        stream.pendingLen = 0;
+        stream.pendingPrefixLen = 0;
+      }
+
+      if (segLen > 0 && stream.pendingPrefixLen < 16) {
+        const take = Math.min(segLen, 16 - stream.pendingPrefixLen);
+        buf.copy(stream.pendingPrefix, stream.pendingPrefixLen, cursor, cursor + take);
+        stream.pendingPrefixLen += take;
+      }
+      stream.pendingLen += segLen;
+      cursor += segLen;
+
+      if (segLen < 255) {
+        const idx = stream.packetIndex;
+        const pktLen = stream.pendingLen;
+        const prefix = stream.pendingPrefix;
+        const prefixLen = stream.pendingPrefixLen;
+
+        if (idx === 0) {
+          if (oggPrefixEquals(prefix, prefixLen, OGG_OPUS_PREFIX)) {
+            stream.codec = 'opus';
+            hasRecognizedBos = true;
+          } else if (oggPrefixEquals(prefix, prefixLen, OGG_VORBIS_PREFIX)) {
+            stream.codec = 'vorbis';
+            hasRecognizedBos = true;
+          } else if (oggPrefixEquals(prefix, prefixLen, OGG_FLAC_PREFIX)) {
+            stream.codec = 'flac';
+            hasRecognizedBos = true;
+            if (pktLen >= 14 && (prefix[13]! & 0x80) !== 0) {
+              stream.flacMetadataEnded = true;
+            }
+          } else if (oggPrefixEquals(prefix, prefixLen, OGG_SPEEX_PREFIX)) {
+            stream.codec = 'speex';
+            hasRecognizedBos = true;
+          } else {
+            stream.codec = 'other';
+          }
+        } else if (pktLen > 0) {
+          if (stream.codec === 'opus') {
+            if (
+              idx !== 1 &&
+              !oggPrefixEquals(prefix, prefixLen, OGG_OPUS_PREFIX) &&
+              !oggPrefixEquals(prefix, prefixLen, OGG_OPUS_TAGS_PREFIX)
+            ) {
+              stream.audioPacketCount += 1;
+            }
+          } else if (stream.codec === 'vorbis') {
+            if (
+              idx > 2 &&
+              !oggPrefixEquals(prefix, prefixLen, OGG_VORBIS_PREFIX) &&
+              !oggPrefixEquals(prefix, prefixLen, OGG_VORBIS_COMMENT_PREFIX) &&
+              !oggPrefixEquals(prefix, prefixLen, OGG_VORBIS_SETUP_PREFIX)
+            ) {
+              stream.audioPacketCount += 1;
+            }
+          } else if (stream.codec === 'flac') {
+            if (!stream.flacMetadataEnded) {
+              if ((prefix[0]! & 0x80) !== 0) {
+                stream.flacMetadataEnded = true;
+              }
+            } else {
+              stream.audioPacketCount += 1;
+            }
+          } else if (stream.codec === 'speex') {
+            if (idx > 1 && !oggPrefixEquals(prefix, prefixLen, OGG_SPEEX_PREFIX)) {
+              stream.audioPacketCount += 1;
+            }
+          }
+        }
+
+        stream.packetIndex += 1;
+        stream.hasPending = false;
+        stream.pendingLen = 0;
+        stream.pendingPrefixLen = 0;
+      }
+    }
+
+    if (isEos) {
+      stream.ended = true;
     }
 
     pos = pageEnd;
     pageCount += 1;
   }
 
-  if (pos !== buf.byteLength || !hasRecognizedBos || pageCount < 2 || nonBosContentBytes === 0) {
-    return { ok: false, reason: 'The OGG audio stream is incomplete or lacks audio pages.' };
+  const hasAudioPackets = allStreams.some(
+    (s) => s.codec !== 'other' && s.audioPacketCount >= 1,
+  );
+  const hasDanglingPendingPacket = allStreams.some(
+    (s) => s.codec !== 'other' && s.hasPending,
+  );
+
+  if (
+    pos !== buf.byteLength ||
+    !hasRecognizedBos ||
+    pageCount < 2 ||
+    !hasAudioPackets ||
+    hasDanglingPendingPacket
+  ) {
+    return { ok: false, reason: 'The OGG audio stream is incomplete or lacks audio packets.' };
   }
 
   return { ok: true, detectedMime: 'audio/ogg' };
+}
+
+const FLAC_CRC8_TABLE = (() => {
+  const table = new Uint8Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let crc = i;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = (crc & 0x80) !== 0 ? ((crc << 1) ^ 0x07) & 0xff : (crc << 1) & 0xff;
+    }
+    table[i] = crc;
+  }
+  return table;
+})();
+
+const FLAC_CRC16_TABLE = (() => {
+  const table = new Uint16Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let crc = i << 8;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = (crc & 0x8000) !== 0 ? ((crc << 1) ^ 0x8005) & 0xffff : (crc << 1) & 0xffff;
+    }
+    table[i] = crc;
+  }
+  return table;
+})();
+
+interface ParsedFlacFrameHeader {
+  blockingStrategy: number;
+  codedNumber: number;
+  headerEnd: number;
+}
+
+function parseFlacFrameHeader(buf: Buffer, frameStart: number): ParsedFlacFrameHeader | null {
+  if (frameStart + 6 > buf.byteLength) return null;
+  const b0 = buf[frameStart]!;
+  const b1 = buf[frameStart + 1]!;
+  const b2 = buf[frameStart + 2]!;
+  const b3 = buf[frameStart + 3]!;
+
+  if (b0 !== 0xff || (b1 & 0xfe) !== 0xf8) return null;
+  const blockingStrategy = b1 & 0x01;
+  const blockSizeCode = (b2 >> 4) & 0x0f;
+  const sampleRateCode = b2 & 0x0f;
+  const channelAssignment = (b3 >> 4) & 0x0f;
+  const sampleSizeCode = (b3 >> 1) & 0x07;
+
+  if (
+    blockSizeCode === 0 ||
+    sampleRateCode === 15 ||
+    channelAssignment > 10 ||
+    sampleSizeCode > 6 ||
+    sampleSizeCode === 3 ||
+    (b3 & 0x01) !== 0
+  ) {
+    return null;
+  }
+
+  let p = frameStart + 4;
+  const first = buf[p++]!;
+  let codedNumber = 0;
+  let contBytes = 0;
+  if ((first & 0x80) === 0) {
+    codedNumber = first;
+  } else if ((first & 0xe0) === 0xc0) {
+    codedNumber = first & 0x1f;
+    contBytes = 1;
+  } else if ((first & 0xf0) === 0xe0) {
+    codedNumber = first & 0x0f;
+    contBytes = 2;
+  } else if ((first & 0xf8) === 0xf0) {
+    codedNumber = first & 0x07;
+    contBytes = 3;
+  } else if ((first & 0xfc) === 0xf8) {
+    codedNumber = first & 0x03;
+    contBytes = 4;
+  } else if ((first & 0xfe) === 0xfc) {
+    codedNumber = first & 0x01;
+    contBytes = 5;
+  } else if (first === 0xfe) {
+    codedNumber = 0;
+    contBytes = 6;
+  } else {
+    return null;
+  }
+
+  for (let i = 0; i < contBytes; i += 1) {
+    if (p >= buf.byteLength) return null;
+    const c = buf[p++]!;
+    if ((c & 0xc0) !== 0x80) return null;
+    codedNumber = codedNumber * 64 + (c & 0x3f);
+  }
+
+  if (blockSizeCode === 6) p += 1;
+  else if (blockSizeCode === 7) p += 2;
+
+  if (sampleRateCode === 12) p += 1;
+  else if (sampleRateCode === 13 || sampleRateCode === 14) p += 2;
+
+  if (p + 1 > buf.byteLength) return null;
+
+  let crc8 = 0;
+  for (let i = frameStart; i < p; i += 1) {
+    crc8 = FLAC_CRC8_TABLE[crc8 ^ buf[i]!]!;
+  }
+  if (crc8 !== buf[p]!) return null;
+
+  return {
+    blockingStrategy,
+    codedNumber,
+    headerEnd: p + 1,
+  };
 }
 
 export function validateFlacBuffer(buf: Buffer): MediaValidationResult {
@@ -1412,27 +2155,53 @@ export function validateFlacBuffer(buf: Buffer): MediaValidationResult {
     }
   }
 
-  if (!hasStreamInfo || !foundLastMeta || pos + 4 > buf.byteLength) {
+  if (!hasStreamInfo || !foundLastMeta || pos + 6 > buf.byteLength) {
     return { ok: false, reason: 'The FLAC file is missing complete metadata or audio frames.' };
   }
 
-  const b0 = buf[pos]!;
-  const b1 = buf[pos + 1]!;
-  const b2 = buf[pos + 2]!;
-  const b3 = buf[pos + 3]!;
-  const blockSizeCode = (b2 >> 4) & 0x0f;
-  const sampleRateCode = b2 & 0x0f;
-  if (
-    b0 !== 0xff ||
-    (b1 & 0xfc) !== 0xf8 ||
-    blockSizeCode === 0 ||
-    sampleRateCode === 15 ||
-    (b3 & 0x01) !== 0
-  ) {
+  const firstHdr = parseFlacFrameHeader(buf, pos);
+  if (!firstHdr) {
     return { ok: false, reason: 'The FLAC file is missing a valid audio frame sync header.' };
   }
 
-  return { ok: true, detectedMime: 'audio/flac' };
+  let curFrameStart = pos;
+  let curHdr: ParsedFlacFrameHeader = firstHdr;
+
+  while (true) {
+    if (curHdr.headerEnd + 3 > buf.byteLength) {
+      return { ok: false, reason: 'The FLAC audio frame is truncated or failed CRC-16 verification.' };
+    }
+
+    let crc16 = 0;
+    for (let i = curFrameStart; i < curHdr.headerEnd + 1; i += 1) {
+      crc16 = ((crc16 << 8) ^ FLAC_CRC16_TABLE[((crc16 >> 8) ^ buf[i]!) & 0xff]!) & 0xffff;
+    }
+
+    let advanced = false;
+    for (let k = curHdr.headerEnd + 1; k <= buf.byteLength - 2; k += 1) {
+      if (crc16 === buf.readUInt16BE(k)) {
+        if (k + 2 === buf.byteLength) {
+          return { ok: true, detectedMime: 'audio/flac' };
+        }
+        const nextHdr = parseFlacFrameHeader(buf, k + 2);
+        if (
+          nextHdr &&
+          nextHdr.blockingStrategy === curHdr.blockingStrategy &&
+          nextHdr.codedNumber > curHdr.codedNumber
+        ) {
+          curFrameStart = k + 2;
+          curHdr = nextHdr;
+          advanced = true;
+          break;
+        }
+      }
+      crc16 = ((crc16 << 8) ^ FLAC_CRC16_TABLE[((crc16 >> 8) ^ buf[k]!) & 0xff]!) & 0xffff;
+    }
+
+    if (!advanced) {
+      return { ok: false, reason: 'The FLAC audio frame is truncated or failed CRC-16 verification.' };
+    }
+  }
 }
 
 interface IsoBmffInspection {
@@ -1442,6 +2211,46 @@ interface IsoBmffInspection {
   hasAudioTrack: boolean;
 }
 
+interface IsoMdatSpan {
+  dataStart: number;
+  dataEnd: number;
+}
+
+interface IsoStscEntry {
+  firstChunk: number;
+  samplesPerChunk: number;
+}
+
+interface IsoTrackInfo {
+  handlerType: string | null;
+  trackId: number | null;
+  hasStbl: boolean;
+  stsdEntryCount: number;
+  stscEntries: IsoStscEntry[] | null;
+  hasSampleSizeBox: boolean;
+  sampleSizes: Uint32Array | null;
+  constantSampleSize: number;
+  sampleCount: number;
+  chunkOffsets: number[] | null;
+}
+
+interface IsoMoofState {
+  moofStart: number;
+  prevTrafDataEnd: number | null;
+}
+
+interface IsoTrafState {
+  hasTfhd: boolean;
+  baseDataOffset: number;
+  cursor: number;
+  defaultSampleSize: number;
+}
+
+interface IsoTrunRun {
+  start: number;
+  bytes: number;
+}
+
 const ISO_CONTAINER_BOXES = new Set([
   'moov',
   'trak',
@@ -1449,7 +2258,91 @@ const ISO_CONTAINER_BOXES = new Set([
   'minf',
   'dinf',
   'edts',
+  'stbl',
+  'mvex',
+  'moof',
+  'traf',
 ]);
+
+function isRangeInsideMdat(start: number, bytes: number, mdatSpans: ReadonlyArray<IsoMdatSpan>): boolean {
+  const end = start + bytes;
+  for (let i = 0; i < mdatSpans.length; i += 1) {
+    const span = mdatSpans[i]!;
+    if (start >= span.dataStart && end <= span.dataEnd) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function validateIsoTrackSampleTable(
+  track: IsoTrackInfo,
+  bufByteLength: number,
+  mdatSpans: ReadonlyArray<IsoMdatSpan>,
+): string | null {
+  if (!track.hasStbl || track.stsdEntryCount < 1) {
+    return 'The MP4/MOV media track is missing a valid stbl/stsd sample description.';
+  }
+  if (
+    !track.hasSampleSizeBox ||
+    track.sampleCount < 1 ||
+    !track.chunkOffsets ||
+    track.chunkOffsets.length < 1 ||
+    !track.stscEntries ||
+    track.stscEntries.length < 1 ||
+    track.stscEntries[0]!.firstChunk !== 1
+  ) {
+    return 'The MP4/MOV media track sample table is empty or missing required stsc/stsz/stco entries.';
+  }
+
+  const totalChunks = track.chunkOffsets.length;
+  let stscIdx = 0;
+  let sampleCursor = 0;
+  let totalTrackBytes = 0;
+
+  for (let chunkNum = 1; chunkNum <= totalChunks; chunkNum += 1) {
+    while (
+      stscIdx + 1 < track.stscEntries.length &&
+      track.stscEntries[stscIdx + 1]!.firstChunk <= chunkNum
+    ) {
+      stscIdx += 1;
+    }
+    const samplesInChunk = track.stscEntries[stscIdx]!.samplesPerChunk;
+    if (sampleCursor + samplesInChunk > track.sampleCount) {
+      return 'The MP4/MOV stsc chunk mapping exceeds declared sample count.';
+    }
+
+    let chunkBytes = 0;
+    if (track.sampleSizes) {
+      for (let s = 0; s < samplesInChunk; s += 1) {
+        chunkBytes += track.sampleSizes[sampleCursor + s]!;
+      }
+    } else {
+      chunkBytes = samplesInChunk * track.constantSampleSize;
+    }
+    sampleCursor += samplesInChunk;
+
+    const chunkStart = track.chunkOffsets[chunkNum - 1]!;
+    if (
+      !Number.isSafeInteger(chunkBytes) ||
+      !Number.isSafeInteger(chunkStart) ||
+      !Number.isSafeInteger(chunkStart + chunkBytes) ||
+      chunkStart < 0 ||
+      chunkStart + chunkBytes > bufByteLength
+    ) {
+      return 'The MP4/MOV media chunk extent exceeds file bounds.';
+    }
+    if (chunkBytes > 0 && !isRangeInsideMdat(chunkStart, chunkBytes, mdatSpans)) {
+      return 'The MP4/MOV media chunk lies outside valid mdat payload bounds.';
+    }
+    totalTrackBytes += chunkBytes;
+  }
+
+  if (sampleCursor !== track.sampleCount || totalTrackBytes <= 0) {
+    return 'The MP4/MOV media track sample table does not cover positive media data.';
+  }
+  return null;
+}
 
 function inspectIsoBmff(
   buf: Buffer,
@@ -1462,11 +2355,17 @@ function inspectIsoBmff(
   let majorBrand = '';
   let hasMoov = false;
   let hasMvhd = false;
+  let hasMvex = false;
   let hasHdlr = false;
   let hasVideoTrack = false;
   let hasAudioTrack = false;
   let hasNonEmptyMdat = false;
   let failReason: string | null = null;
+
+  const mdatSpans: IsoMdatSpan[] = [];
+  const tracks: IsoTrackInfo[] = [];
+  const trexDefaultSampleSize = new Map<number, number>();
+  const trunRuns: IsoTrunRun[] = [];
 
   const walkBoxes = (
     start: number,
@@ -1474,8 +2373,12 @@ function inspectIsoBmff(
     depth: number,
     parentType: string | null,
     inMoov: boolean,
-    inTrak: boolean,
+    inMvex: boolean,
+    currentTrack: IsoTrackInfo | null,
     inMdia: boolean,
+    inStbl: boolean,
+    currentMoof: IsoMoofState | null,
+    currentTraf: IsoTrafState | null,
   ): boolean => {
     if (depth > 16) {
       failReason = 'The MP4/MOV container nesting exceeds maximum depth.';
@@ -1536,6 +2439,10 @@ function inspectIsoBmff(
       const payloadStart = pos + headerSize;
       const payloadLen = boxEnd - payloadStart;
 
+      let nextTrack = currentTrack;
+      let nextMoof = currentMoof;
+      let nextTraf = currentTraf;
+
       if (depth === 0 && boxIndex === 0) {
         if (boxType !== 'ftyp' || payloadLen < 8) {
           failReason = 'The MP4/MOV file must begin with a valid ftyp box.';
@@ -1548,39 +2455,327 @@ function inspectIsoBmff(
       } else if (depth === 0 && boxType === 'mdat') {
         if (payloadLen > 0) {
           hasNonEmptyMdat = true;
+          mdatSpans.push({ dataStart: payloadStart, dataEnd: boxEnd });
         }
-      } else if (inMoov && !inTrak && boxType === 'mvhd') {
+      } else if (depth === 0 && boxType === 'moof') {
+        nextMoof = { moofStart: pos, prevTrafDataEnd: null };
+      } else if (inMoov && currentTrack === null && !inMvex && boxType === 'mvhd') {
         if (payloadLen < 96) {
           failReason = 'The MP4/MOV mvhd movie header box is truncated.';
           return false;
         }
         hasMvhd = true;
-      } else if (inMdia && boxType === 'hdlr') {
+      } else if (inMoov && currentTrack === null && boxType === 'mvex') {
+        hasMvex = true;
+      } else if (inMvex && boxType === 'trex') {
+        if (payloadLen < 20) {
+          failReason = 'The MP4/MOV trex box is truncated.';
+          return false;
+        }
+        const trackId = buf.readUInt32BE(payloadStart + 4);
+        const defaultSampleSize = buf.readUInt32BE(payloadStart + 16);
+        trexDefaultSampleSize.set(trackId, defaultSampleSize);
+      } else if (inMoov && currentTrack === null && !inMvex && boxType === 'trak') {
+        nextTrack = {
+          handlerType: null,
+          trackId: null,
+          hasStbl: false,
+          stsdEntryCount: 0,
+          stscEntries: null,
+          hasSampleSizeBox: false,
+          sampleSizes: null,
+          constantSampleSize: 0,
+          sampleCount: 0,
+          chunkOffsets: null,
+        };
+        tracks.push(nextTrack);
+      } else if (currentTrack && !inMdia && boxType === 'tkhd') {
+        if (payloadLen >= 4) {
+          const version = buf[payloadStart]!;
+          if (version === 0 && payloadLen >= 84) {
+            currentTrack.trackId = buf.readUInt32BE(payloadStart + 12);
+          } else if (version === 1 && payloadLen >= 96) {
+            currentTrack.trackId = buf.readUInt32BE(payloadStart + 20);
+          }
+        }
+      } else if (currentTrack && inMdia && boxType === 'hdlr') {
         if (payloadLen < 12) {
           failReason = 'The MP4/MOV hdlr track handler box is truncated.';
           return false;
         }
         const handlerType = buf.subarray(payloadStart + 8, payloadStart + 12).toString('ascii');
+        currentTrack.handlerType = handlerType;
         if (handlerType === 'vide') {
           hasVideoTrack = true;
         } else if (handlerType === 'soun') {
           hasAudioTrack = true;
         }
         hasHdlr = true;
+      } else if (currentTrack && inMdia && boxType === 'stbl') {
+        currentTrack.hasStbl = true;
+      } else if (currentTrack && inStbl && boxType === 'stsd') {
+        if (payloadLen < 8) {
+          failReason = 'The MP4/MOV stsd box is truncated.';
+          return false;
+        }
+        const entryCount = buf.readUInt32BE(payloadStart + 4);
+        let ep = payloadStart + 8;
+        for (let i = 0; i < entryCount; i += 1) {
+          if (ep + 8 > boxEnd) {
+            failReason = 'The MP4/MOV stsd sample entry is truncated.';
+            return false;
+          }
+          const entrySize = buf.readUInt32BE(ep);
+          if (entrySize < 8 || ep + entrySize > boxEnd) {
+            failReason = 'The MP4/MOV stsd sample entry size is out of bounds.';
+            return false;
+          }
+          ep += entrySize;
+        }
+        currentTrack.stsdEntryCount = entryCount;
+      } else if (currentTrack && inStbl && boxType === 'stsc') {
+        if (payloadLen < 8) {
+          failReason = 'The MP4/MOV stsc box is truncated.';
+          return false;
+        }
+        const entryCount = buf.readUInt32BE(payloadStart + 4);
+        if (entryCount > Math.floor((payloadLen - 8) / 12)) {
+          failReason = 'The MP4/MOV stsc entry table is truncated.';
+          return false;
+        }
+        const entries: IsoStscEntry[] = [];
+        for (let i = 0; i < entryCount; i += 1) {
+          const base = payloadStart + 8 + i * 12;
+          const firstChunk = buf.readUInt32BE(base);
+          const samplesPerChunk = buf.readUInt32BE(base + 4);
+          if (firstChunk < 1 || (i > 0 && firstChunk <= entries[i - 1]!.firstChunk)) {
+            failReason = 'The MP4/MOV stsc first_chunk sequence is invalid.';
+            return false;
+          }
+          entries.push({ firstChunk, samplesPerChunk });
+        }
+        currentTrack.stscEntries = entries;
+      } else if (currentTrack && inStbl && boxType === 'stsz') {
+        if (currentTrack.hasSampleSizeBox || payloadLen < 12) {
+          failReason = 'The MP4/MOV stsz sample size box is duplicate or truncated.';
+          return false;
+        }
+        const sampleSize = buf.readUInt32BE(payloadStart + 4);
+        const sampleCount = buf.readUInt32BE(payloadStart + 8);
+        if (sampleSize === 0) {
+          if (sampleCount > Math.floor((payloadLen - 12) / 4)) {
+            failReason = 'The MP4/MOV stsz entry table is truncated.';
+            return false;
+          }
+          const sizes = new Uint32Array(sampleCount);
+          for (let i = 0; i < sampleCount; i += 1) {
+            sizes[i] = buf.readUInt32BE(payloadStart + 12 + i * 4);
+          }
+          currentTrack.sampleSizes = sizes;
+          currentTrack.constantSampleSize = 0;
+        } else {
+          currentTrack.sampleSizes = null;
+          currentTrack.constantSampleSize = sampleSize;
+        }
+        currentTrack.sampleCount = sampleCount;
+        currentTrack.hasSampleSizeBox = true;
+      } else if (currentTrack && inStbl && boxType === 'stz2') {
+        if (currentTrack.hasSampleSizeBox || payloadLen < 12) {
+          failReason = 'The MP4/MOV stz2 sample size box is duplicate or truncated.';
+          return false;
+        }
+        const fieldSize = buf[payloadStart + 7]!;
+        if (fieldSize !== 4 && fieldSize !== 8 && fieldSize !== 16) {
+          failReason = 'The MP4/MOV stz2 field_size must be 4, 8, or 16.';
+          return false;
+        }
+        const sampleCount = buf.readUInt32BE(payloadStart + 8);
+        const neededBytes =
+          fieldSize === 4 ? Math.ceil(sampleCount / 2) : fieldSize === 8 ? sampleCount : sampleCount * 2;
+        if (neededBytes > payloadLen - 12) {
+          failReason = 'The MP4/MOV stz2 entry table is truncated.';
+          return false;
+        }
+        const sizes = new Uint32Array(sampleCount);
+        const tableStart = payloadStart + 12;
+        if (fieldSize === 4) {
+          for (let i = 0; i < sampleCount; i += 1) {
+            const byteVal = buf[tableStart + (i >> 1)]!;
+            sizes[i] = (i & 1) === 0 ? (byteVal >> 4) & 0x0f : byteVal & 0x0f;
+          }
+        } else if (fieldSize === 8) {
+          for (let i = 0; i < sampleCount; i += 1) {
+            sizes[i] = buf[tableStart + i]!;
+          }
+        } else {
+          for (let i = 0; i < sampleCount; i += 1) {
+            sizes[i] = buf.readUInt16BE(tableStart + i * 2);
+          }
+        }
+        currentTrack.sampleSizes = sizes;
+        currentTrack.constantSampleSize = 0;
+        currentTrack.sampleCount = sampleCount;
+        currentTrack.hasSampleSizeBox = true;
+      } else if (currentTrack && inStbl && boxType === 'stco') {
+        if (currentTrack.chunkOffsets !== null || payloadLen < 8) {
+          failReason = 'The MP4/MOV stco chunk offset box is duplicate or truncated.';
+          return false;
+        }
+        const entryCount = buf.readUInt32BE(payloadStart + 4);
+        if (entryCount > Math.floor((payloadLen - 8) / 4)) {
+          failReason = 'The MP4/MOV stco entry table is truncated.';
+          return false;
+        }
+        const offsets = new Array<number>(entryCount);
+        for (let i = 0; i < entryCount; i += 1) {
+          offsets[i] = buf.readUInt32BE(payloadStart + 8 + i * 4);
+        }
+        currentTrack.chunkOffsets = offsets;
+      } else if (currentTrack && inStbl && boxType === 'co64') {
+        if (currentTrack.chunkOffsets !== null || payloadLen < 8) {
+          failReason = 'The MP4/MOV co64 chunk offset box is duplicate or truncated.';
+          return false;
+        }
+        const entryCount = buf.readUInt32BE(payloadStart + 4);
+        if (entryCount > Math.floor((payloadLen - 8) / 8)) {
+          failReason = 'The MP4/MOV co64 entry table is truncated.';
+          return false;
+        }
+        const offsets = new Array<number>(entryCount);
+        for (let i = 0; i < entryCount; i += 1) {
+          const base = payloadStart + 8 + i * 8;
+          const off = buf.readUInt32BE(base) * 4294967296 + buf.readUInt32BE(base + 4);
+          if (!Number.isSafeInteger(off)) {
+            failReason = 'The MP4/MOV co64 chunk offset exceeds safe integer range.';
+            return false;
+          }
+          offsets[i] = off;
+        }
+        currentTrack.chunkOffsets = offsets;
+      } else if (currentMoof && currentTraf === null && boxType === 'traf') {
+        const defaultBase = currentMoof.prevTrafDataEnd ?? currentMoof.moofStart;
+        nextTraf = {
+          hasTfhd: false,
+          baseDataOffset: defaultBase,
+          cursor: defaultBase,
+          defaultSampleSize: 0,
+        };
+      } else if (currentMoof && currentTraf && boxType === 'tfhd') {
+        if (payloadLen < 8) {
+          failReason = 'The MP4/MOV tfhd track fragment header is truncated.';
+          return false;
+        }
+        const tfFlags =
+          (buf[payloadStart + 1]! << 16) | (buf[payloadStart + 2]! << 8) | buf[payloadStart + 3]!;
+        const trackId = buf.readUInt32BE(payloadStart + 4);
+        let p = payloadStart + 8;
+        let baseDataOffset =
+          (tfFlags & 0x020000) !== 0
+            ? currentMoof.moofStart
+            : (currentMoof.prevTrafDataEnd ?? currentMoof.moofStart);
+        if ((tfFlags & 0x000001) !== 0) {
+          if (p + 8 > boxEnd) {
+            failReason = 'The MP4/MOV tfhd base_data_offset is truncated.';
+            return false;
+          }
+          baseDataOffset = buf.readUInt32BE(p) * 4294967296 + buf.readUInt32BE(p + 4);
+          if (!Number.isSafeInteger(baseDataOffset)) {
+            failReason = 'The MP4/MOV tfhd base_data_offset exceeds safe integer range.';
+            return false;
+          }
+          p += 8;
+        }
+        if ((tfFlags & 0x000002) !== 0) p += 4; // sample_description_index
+        if ((tfFlags & 0x000008) !== 0) p += 4; // default_sample_duration
+        let defaultSampleSize = trexDefaultSampleSize.get(trackId) ?? 0;
+        if ((tfFlags & 0x000010) !== 0) {
+          if (p + 4 > boxEnd) {
+            failReason = 'The MP4/MOV tfhd default_sample_size is truncated.';
+            return false;
+          }
+          defaultSampleSize = buf.readUInt32BE(p);
+          p += 4;
+        }
+        if ((tfFlags & 0x000020) !== 0) p += 4; // default_sample_flags
+        if (p > boxEnd) {
+          failReason = 'The MP4/MOV tfhd track fragment header is out of bounds.';
+          return false;
+        }
+        currentTraf.hasTfhd = true;
+        currentTraf.baseDataOffset = baseDataOffset;
+        currentTraf.cursor = baseDataOffset;
+        currentTraf.defaultSampleSize = defaultSampleSize;
+      } else if (currentMoof && currentTraf && boxType === 'trun') {
+        if (!currentTraf.hasTfhd || payloadLen < 8) {
+          failReason = 'The MP4/MOV trun track run is missing tfhd or truncated.';
+          return false;
+        }
+        const trFlags =
+          (buf[payloadStart + 1]! << 16) | (buf[payloadStart + 2]! << 8) | buf[payloadStart + 3]!;
+        const sampleCount = buf.readUInt32BE(payloadStart + 4);
+        let p = payloadStart + 8;
+        let hasDataOffset = false;
+        let dataOffset = 0;
+        if ((trFlags & 0x000001) !== 0) {
+          if (p + 4 > boxEnd) {
+            failReason = 'The MP4/MOV trun data_offset is truncated.';
+            return false;
+          }
+          dataOffset = buf.readInt32BE(p);
+          hasDataOffset = true;
+          p += 4;
+        }
+        if ((trFlags & 0x000004) !== 0) p += 4; // first_sample_flags
+        const hasDuration = (trFlags & 0x000100) !== 0;
+        const hasSize = (trFlags & 0x000200) !== 0;
+        const hasFlags = (trFlags & 0x000400) !== 0;
+        const hasCtsOffset = (trFlags & 0x000800) !== 0;
+        const perSampleBytes =
+          (hasDuration ? 4 : 0) + (hasSize ? 4 : 0) + (hasFlags ? 4 : 0) + (hasCtsOffset ? 4 : 0);
+        if (p > boxEnd || (perSampleBytes > 0 && sampleCount > Math.floor((boxEnd - p) / perSampleBytes))) {
+          failReason = 'The MP4/MOV trun sample table is truncated.';
+          return false;
+        }
+        let runBytes = 0;
+        if (hasSize) {
+          const sizeOffset = hasDuration ? 4 : 0;
+          for (let i = 0; i < sampleCount; i += 1) {
+            runBytes += buf.readUInt32BE(p + i * perSampleBytes + sizeOffset);
+          }
+        } else {
+          runBytes = sampleCount * currentTraf.defaultSampleSize;
+        }
+        const runStart = hasDataOffset ? currentTraf.baseDataOffset + dataOffset : currentTraf.cursor;
+        if (
+          !Number.isSafeInteger(runBytes) ||
+          !Number.isSafeInteger(runStart) ||
+          !Number.isSafeInteger(runStart + runBytes)
+        ) {
+          failReason = 'The MP4/MOV trun run extent overflows safe bounds.';
+          return false;
+        }
+        trunRuns.push({ start: runStart, bytes: runBytes });
+        currentTraf.cursor = runStart + runBytes;
+        currentMoof.prevTrafDataEnd = currentTraf.cursor;
       }
 
       if (ISO_CONTAINER_BOXES.has(boxType)) {
         const nextInMoov = inMoov || (depth === 0 && boxType === 'moov');
-        const nextInTrak = inTrak || (inMoov && boxType === 'trak');
-        const nextInMdia = inMdia || (inTrak && boxType === 'mdia');
+        const nextInMvex = inMvex || (inMoov && currentTrack === null && boxType === 'mvex');
+        const nextInMdia = inMdia || (nextTrack !== null && boxType === 'mdia');
+        const nextInStbl = inStbl || (nextTrack !== null && inMdia && boxType === 'stbl');
         const ok = walkBoxes(
           payloadStart,
           boxEnd,
           depth + 1,
           boxType,
           nextInMoov,
-          nextInTrak,
+          nextInMvex,
+          nextTrack,
           nextInMdia,
+          nextInStbl,
+          nextMoof,
+          nextTraf,
         );
         if (!ok) return false;
       }
@@ -1592,7 +2787,7 @@ function inspectIsoBmff(
     return true;
   };
 
-  if (!walkBoxes(0, buf.byteLength, 0, null, false, false, false)) {
+  if (!walkBoxes(0, buf.byteLength, 0, null, false, false, null, false, false, null, null)) {
     return { ok: false, reason: failReason ?? 'The MP4/MOV container structure is invalid.' };
   }
 
@@ -1604,6 +2799,52 @@ function inspectIsoBmff(
   }
   if (!hasVideoTrack && !hasAudioTrack) {
     return { ok: false, reason: 'The MP4/MOV container has neither video nor audio tracks.' };
+  }
+
+  const mediaTracks = tracks.filter(
+    (t) => t.handlerType === 'vide' || t.handlerType === 'soun',
+  );
+  if (mediaTracks.length === 0) {
+    return { ok: false, reason: 'The MP4/MOV container has no valid audio or video tracks.' };
+  }
+
+  if (hasMvex) {
+    for (const track of mediaTracks) {
+      if (!track.hasStbl || track.stsdEntryCount < 1) {
+        return {
+          ok: false,
+          reason: 'The fragmented MP4/MOV media track is missing a valid stbl/stsd box.',
+        };
+      }
+      if (track.sampleCount > 0 || (track.chunkOffsets?.length ?? 0) > 0) {
+        const trackErr = validateIsoTrackSampleTable(track, buf.byteLength, mdatSpans);
+        if (trackErr) return { ok: false, reason: trackErr };
+      }
+    }
+    let totalFragmentedBytes = 0;
+    for (let i = 0; i < trunRuns.length; i += 1) {
+      const run = trunRuns[i]!;
+      if (run.start < 0 || run.start + run.bytes > buf.byteLength) {
+        return { ok: false, reason: 'The fragmented MP4/MOV trun extent exceeds file bounds.' };
+      }
+      if (run.bytes > 0 && !isRangeInsideMdat(run.start, run.bytes, mdatSpans)) {
+        return {
+          ok: false,
+          reason: 'The fragmented MP4/MOV trun sample payload lies outside mdat bounds.',
+        };
+      }
+      totalFragmentedBytes += run.bytes;
+    }
+    if (totalFragmentedBytes <= 0) {
+      return { ok: false, reason: 'The fragmented MP4/MOV file contains no sample payload bytes.' };
+    }
+  } else {
+    for (const track of mediaTracks) {
+      const trackErr = validateIsoTrackSampleTable(track, buf.byteLength, mdatSpans);
+      if (trackErr) {
+        return { ok: false, reason: trackErr };
+      }
+    }
   }
 
   return { ok: true, majorBrand, hasVideoTrack, hasAudioTrack };
