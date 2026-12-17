@@ -35,6 +35,18 @@ export interface HostLoginSessionSnapshot {
   startedAt: string | null;
 }
 
+export interface HostMatchedProfileSummary {
+  id: string;
+  kind: string;
+  label: string;
+  baseUrl: string | null;
+  defaultModel: string | null;
+  hasApiKey: boolean;
+  maskedApiKey: string | null;
+  apiVerified: boolean;
+  active: boolean;
+}
+
 export interface HostAgentLiveState {
   id: SupportedPluginHostId;
   name: string;
@@ -67,7 +79,10 @@ export interface HostAgentLiveState {
   verifiedAt?: string | null;
   cliLoggedIn?: boolean;
   apiVerified?: boolean;
+  hasStoredKey?: boolean;
   activeProviderId?: string | null;
+  accounts?: HostMatchedProfileSummary[];
+  matchedProfiles?: HostMatchedProfileSummary[];
   restartHint?: string | null;
   restartRequired?: boolean;
   handshakeError: string | null;

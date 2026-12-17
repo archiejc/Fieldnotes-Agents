@@ -166,20 +166,7 @@ test.describe('Tier 2 · F07–F11 Model Router Fallbacks, Onboarding Guards & S
     expect((await api.getHealth()).ok).toBe(true);
 
     mockLlm.resetMode();
-    await api.upsertProvider({
-      kind: 'openai_compatible',
-      label: 'Bad Key OpenAI Provider',
-      baseUrl: mockLlm.baseUrl,
-      apiKey: 'sk-invalid-key-401-probe',
-      defaultModel: 'mock-fast-v1',
-      enabled: true,
-      bindSlots: {
-        multimodal_ingest: 'mock-multimodal-v1',
-        fast_extract: 'mock-fast-v1',
-        deep_reasoning: 'mock-deep-v1',
-        embedding: 'mock-embed-768',
-      },
-    });
+    mockLlm.setMode({ simulateErrorStatus: 401 });
 
     const err401 = await api.uploadSourceRaw(project.id, {
       file: createPngFixture({ filename: 'upstream_401.png' }),

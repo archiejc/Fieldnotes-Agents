@@ -20,6 +20,7 @@ import {
   resolveCliBinaryPath,
   resolveCliSpawnTarget,
 } from './cliExecutableResolver';
+import { classifyCliAuthProbeOutput } from './cliHarnessRegistry';
 import { extractJsonPayload } from './crypto';
 
 export const CODEX_ELIGIBLE_SLOTS: ReadonlyArray<TaskModelSlot> = [
@@ -171,7 +172,17 @@ function appendCappedStdout(
   return { text: current + slice, bytes: MAX_STDOUT_BYTES };
 }
 
-function classifyAuthMode(statusOutput: string): CodexCliStatus['authMode'] {
+function classifyAuthMode(
+  statusOutput: string,
+  authModeHint?: string,
+): CodexCliStatus['authMode'] {
+  if (
+    authModeHint === 'agent_identity' ||
+    authModeHint === 'api_key' ||
+    authModeHint === 'chatgpt'
+  ) {
+    return authModeHint;
+  }
   const lower = statusOutput.toLowerCase();
   if (/\bagent[ _-]?identity\b|\bworkload\b/.test(lower)) {
     return 'agent_identity';
@@ -278,27 +289,10 @@ export async function getCodexCliStatus(
         settled = true;
 
         const combined = `${stdout}\n${stderr}`.trim();
+        const exitOk = !timedOut && code === 0;
+        const probeClass = classifyCliAuthProbeOutput(stdout, stderr, exitOk);
 
-        if (timedOut || code !== 0) {
-          resolve({
-            installed: true,
-            loggedIn: false,
-            authMode: 'none',
-            binaryPath: resolvedBin,
-            statusText: combined || 'Codex CLI installed, but no active login session found.',
-            eligibleSlots: [...CODEX_ELIGIBLE_SLOTS],
-            loginHint: DEFAULT_CODEX_LOGIN_HINT,
-          });
-          return;
-        }
-
-        const lower = combined.toLowerCase();
-        const explicitlyLoggedOut =
-          /not logged in|logged out|unauthenticated|no active|not authenticated|please log in|run `codex login`|session expired/.test(
-            lower,
-          );
-
-        if (explicitlyLoggedOut) {
+        if (!probeClass.loggedIn) {
           resolve({
             installed: true,
             loggedIn: false,
@@ -314,7 +308,7 @@ export async function getCodexCliStatus(
         resolve({
           installed: true,
           loggedIn: true,
-          authMode: classifyAuthMode(combined),
+          authMode: classifyAuthMode(combined, probeClass.authModeHint),
           binaryPath: resolvedBin,
           statusText: combined || 'Logged in via local Codex CLI.',
           eligibleSlots: [...CODEX_ELIGIBLE_SLOTS],

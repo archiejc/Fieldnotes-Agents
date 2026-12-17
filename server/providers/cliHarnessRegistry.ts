@@ -473,7 +473,190 @@ export async function runSafeCliCommand(
 }
 
 const EXPLICIT_UNAUTHENTICATED_RE =
-  /\b(?:not logged in|logged out|unauthenticated|not authenticated|authentication required|please log\s*in|login required|session expired|no active (?:login|session|account)|missing api key|api key required)\b/i;
+  /\b(?:not\s+logged\s+in|logged\s+out|unauthenticated|not\s+authenticated|authentication\s+required|please\s+log\s*in|login\s+required|session\s+expired|no\s+active|missing\s+api\s+key|api\s+key\s+required)\b/i;
+
+const JSON_FALSE_AUTH_TEXT_RE =
+  /"(?:loggedIn|logged_in|authenticated|signedIn|signed_in)"\s*:\s*false\b/i;
+
+const USAGE_LINE_RE = /(?:^|\n)\s*usage\s*:/i;
+const CLI_ARG_ERROR_RE =
+  /\b(?:unknown\s+command|unrecognized|invalid\s+option|unknown\s+option)\b/i;
+const HELP_SECTION_RE = /(?:^|\n)\s*(?:options|commands)\s*:/i;
+
+const POSITIVE_AUTH_ALLOWLIST: ReadonlyArray<RegExp> = [
+  /\blogged\s+in\b/i,
+  /\bauthenticated\s+(?:as|via|with|using)\b/i,
+  /^authenticated\b/im,
+  /\bsigned\s+in\b/i,
+  /\bactive\s+(?:session|account|login)\b/i,
+  /\bauth(?:entication)?\s*:\s*(?:ok|active|valid|authenticated|logged[_ ]?in)\b/i,
+  /\baccount\s*:\s*\S+/i,
+  /\bemail\s*:\s*\S+@\S+/i,
+];
+
+// eslint-disable-next-line no-control-regex
+const PROBE_ANSI_RE = /\x1B\[[0-?]*[ -/]*[@-~]|\x1B\][^\x07]*\x07/g;
+
+export interface CliAuthProbeClassification {
+  loggedIn: boolean;
+  authModeHint?: string;
+  isUsageOrHelp: boolean;
+  explicitlyLoggedOut: boolean;
+}
+
+function stripProbeAnsi(raw: string): string {
+  return raw.replace(PROBE_ANSI_RE, '').replace(/\r\n?/g, '\n');
+}
+
+function inferAuthModeHintFromText(text: string): string | undefined {
+  if (/\bagent[ _-]?identity\b|\bworkload\b/i.test(text)) {
+    return 'agent_identity';
+  }
+  if (/\bapi[ _-]?key\b|\bsk-[a-z0-9_-]*/i.test(text)) {
+    return 'api_key';
+  }
+  if (/\bchatgpt\b|\bplus\b|\bpro\b/i.test(text)) {
+    return 'chatgpt';
+  }
+  if (/\boauth\b|\bclaude\.ai\b|\bsubscription\b|\bmax\b/i.test(text)) {
+    return 'oauth';
+  }
+  return undefined;
+}
+
+function isUsageOrHelpOutput(text: string): boolean {
+  if (!text) return false;
+  return (
+    USAGE_LINE_RE.test(text) ||
+    CLI_ARG_ERROR_RE.test(text) ||
+    HELP_SECTION_RE.test(text)
+  );
+}
+
+/**
+ * Pure classifier for CLI authentication probes (`claude auth status`, `codex login status`,
+ * `agy acp --help`, etc.). Enforces strict positive-auth signals and rejects blank output,
+ * `--help`/`Usage:` text, negative JSON booleans, and generic exit-0 noise.
+ */
+export function classifyCliAuthProbeOutput(
+  stdout: string,
+  stderr: string,
+  exitOk: boolean,
+): CliAuthProbeClassification {
+  const cleanStdout = stripProbeAnsi(stdout ?? '').trim();
+  const cleanStderr = stripProbeAnsi(stderr ?? '').trim();
+  const combined = [cleanStdout, cleanStderr].filter(Boolean).join('\n').trim();
+
+  const jsonCandidate = cleanStdout.startsWith('{')
+    ? cleanStdout
+    : !cleanStdout && cleanStderr.startsWith('{')
+      ? cleanStderr
+      : '';
+
+  if (jsonCandidate) {
+    try {
+      const parsed = JSON.parse(jsonCandidate) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const rec = parsed as Record<string, unknown>;
+        const hasExplicitFalse =
+          rec.loggedIn === false ||
+          rec.authenticated === false ||
+          rec.signedIn === false ||
+          rec.signed_in === false;
+        const hasExplicitTrue =
+          rec.loggedIn === true ||
+          rec.authenticated === true ||
+          rec.signedIn === true ||
+          rec.signed_in === true;
+        const methodRaw =
+          typeof rec.authMethod === 'string' && rec.authMethod.trim()
+            ? rec.authMethod.trim()
+            : typeof rec.auth_method === 'string' && rec.auth_method.trim()
+              ? rec.auth_method.trim()
+              : typeof rec.authMode === 'string' && rec.authMode.trim()
+                ? rec.authMode.trim()
+                : typeof rec.auth_mode === 'string' && rec.auth_mode.trim()
+                  ? rec.auth_mode.trim()
+                  : undefined;
+
+        const stderrUsageOrHelp = isUsageOrHelpOutput(cleanStderr);
+        const explicitlyLoggedOut =
+          hasExplicitFalse || EXPLICIT_UNAUTHENTICATED_RE.test(combined);
+
+        if (
+          !exitOk ||
+          stderrUsageOrHelp ||
+          explicitlyLoggedOut ||
+          !hasExplicitTrue
+        ) {
+          return {
+            loggedIn: false,
+            ...(methodRaw ? { authModeHint: methodRaw } : {}),
+            isUsageOrHelp: stderrUsageOrHelp,
+            explicitlyLoggedOut,
+          };
+        }
+
+        return {
+          loggedIn: true,
+          ...(methodRaw ? { authModeHint: methodRaw } : {}),
+          isUsageOrHelp: false,
+          explicitlyLoggedOut: false,
+        };
+      }
+    } catch {
+      // Malformed JSON: fall through to text rules.
+    }
+  }
+
+  const isUsageOrHelp = isUsageOrHelpOutput(combined);
+  const explicitlyLoggedOut =
+    JSON_FALSE_AUTH_TEXT_RE.test(combined) ||
+    EXPLICIT_UNAUTHENTICATED_RE.test(combined);
+
+  if (!exitOk || !combined) {
+    return {
+      loggedIn: false,
+      isUsageOrHelp,
+      explicitlyLoggedOut,
+    };
+  }
+
+  if (isUsageOrHelp) {
+    return {
+      loggedIn: false,
+      isUsageOrHelp: true,
+      explicitlyLoggedOut,
+    };
+  }
+
+  if (explicitlyLoggedOut) {
+    return {
+      loggedIn: false,
+      isUsageOrHelp: false,
+      explicitlyLoggedOut: true,
+    };
+  }
+
+  const hasPositiveSignal = POSITIVE_AUTH_ALLOWLIST.some((re) =>
+    re.test(combined),
+  );
+  if (!hasPositiveSignal) {
+    return {
+      loggedIn: false,
+      isUsageOrHelp: false,
+      explicitlyLoggedOut: false,
+    };
+  }
+
+  const authModeHint = inferAuthModeHintFromText(combined);
+  return {
+    loggedIn: true,
+    ...(authModeHint ? { authModeHint } : {}),
+    isUsageOrHelp: false,
+    explicitlyLoggedOut: false,
+  };
+}
 
 function resolveBinarySpecForHarness(
   id: CliHarnessId,
@@ -670,7 +853,7 @@ function detectPiAuthPresence(
   return { hasAuth: false, authMode: 'none' };
 }
 
-function classifyClaudeAuthStatus(text: string): {
+export function classifyClaudeAuthStatus(text: string): {
   parsedJson: boolean;
   loggedIn?: boolean;
   authMode?: string;
@@ -678,18 +861,34 @@ function classifyClaudeAuthStatus(text: string): {
   const trimmed = text.trim();
   if (trimmed.startsWith('{')) {
     try {
-      const obj = JSON.parse(trimmed) as Record<string, unknown>;
-      if (typeof obj.loggedIn === 'boolean') {
-        const method =
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const obj = parsed as Record<string, unknown>;
+        const hasExplicitFalse =
+          obj.loggedIn === false ||
+          obj.authenticated === false ||
+          obj.signedIn === false ||
+          obj.signed_in === false;
+        const hasExplicitTrue =
+          obj.loggedIn === true ||
+          obj.authenticated === true ||
+          obj.signedIn === true ||
+          obj.signed_in === true;
+        const loggedIn = hasExplicitFalse ? false : hasExplicitTrue;
+        const methodRaw =
           typeof obj.authMethod === 'string' && obj.authMethod.trim()
             ? obj.authMethod.trim()
-            : obj.loggedIn
-              ? 'claude_oauth'
-              : 'none';
+            : typeof obj.auth_method === 'string' && obj.auth_method.trim()
+              ? obj.auth_method.trim()
+              : typeof obj.authMode === 'string' && obj.authMode.trim()
+                ? obj.authMode.trim()
+                : typeof obj.auth_mode === 'string' && obj.auth_mode.trim()
+                  ? obj.auth_mode.trim()
+                  : '';
         return {
           parsedJson: true,
-          loggedIn: obj.loggedIn,
-          authMode: method,
+          loggedIn,
+          authMode: loggedIn ? methodRaw || 'claude_oauth' : 'none',
         };
       }
     } catch {
@@ -766,12 +965,16 @@ async function probeClaudeCli(options?: CliHarnessOptions): Promise<CliHarnessSt
     env: options?.env,
   });
   const authCombined = `${authProbe.stdout}\n${authProbe.stderr}`.trim();
-
   const jsonAuth = classifyClaudeAuthStatus(authProbe.stdout.trim() || authCombined);
-  if (jsonAuth.parsedJson && typeof jsonAuth.loggedIn === 'boolean') {
-    const statusText = jsonAuth.loggedIn
-      ? `Claude Code CLI ready (${versionText ?? jsonAuth.authMode ?? 'authenticated'}).`
-      : 'Claude Code CLI installed, but no active login session was detected.';
+  const probeClass = classifyCliAuthProbeOutput(
+    authProbe.stdout,
+    authProbe.stderr,
+    authProbe.ok,
+  );
+
+  // Evaluate Usage:/help, blank stdout, negative JSON, and explicit logged-out banners BEFORE any positive branch.
+  if (jsonAuth.parsedJson && jsonAuth.loggedIn === false) {
+    const statusText = 'Claude Code CLI installed, but no active login session was detected.';
     return {
       id: 'claude',
       providerKind: 'claude_cli',
@@ -779,22 +982,19 @@ async function probeClaudeCli(options?: CliHarnessOptions): Promise<CliHarnessSt
       binaryName: meta.binaryName,
       binaryPath,
       installed: true,
-      loggedIn: jsonAuth.loggedIn,
-      ready: jsonAuth.loggedIn,
-      authMode: jsonAuth.loggedIn ? (jsonAuth.authMode ?? 'claude_oauth') : 'none',
+      loggedIn: false,
+      ready: false,
+      authMode: 'none',
       ...(versionText ? { versionText } : {}),
       statusText,
       loginHint: meta.loginHint,
       eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
       checkedAt,
-      probeError: jsonAuth.loggedIn ? null : statusText,
+      probeError: statusText,
     };
   }
 
-  if (
-    EXPLICIT_UNAUTHENTICATED_RE.test(authCombined) ||
-    /"loggedIn"\s*:\s*false/i.test(authCombined)
-  ) {
+  if (probeClass.explicitlyLoggedOut) {
     const statusText =
       authCombined || 'Claude Code CLI installed, but not logged in.';
     return {
@@ -816,12 +1016,10 @@ async function probeClaudeCli(options?: CliHarnessOptions): Promise<CliHarnessSt
     };
   }
 
-  if (authProbe.ok) {
-    const mode = /api[ _-]?key/i.test(authCombined)
-      ? 'api_key'
-      : /oauth|claude\.ai|subscription|max|pro/i.test(authCombined)
-        ? 'claude_oauth'
-        : 'claude_cli';
+  // NEVER let `Usage:` exit 0 become `loggedIn: true` or fall through to local file presence!
+  if (authProbe.ok && probeClass.isUsageOrHelp) {
+    const statusText =
+      'Claude Code CLI installed, but auth status returned help output instead of an active session.';
     return {
       id: 'claude',
       providerKind: 'claude_cli',
@@ -829,23 +1027,20 @@ async function probeClaudeCli(options?: CliHarnessOptions): Promise<CliHarnessSt
       binaryName: meta.binaryName,
       binaryPath,
       installed: true,
-      loggedIn: true,
-      ready: true,
-      authMode: mode,
+      loggedIn: false,
+      ready: false,
+      authMode: 'none',
       ...(versionText ? { versionText } : {}),
-      statusText: versionText
-        ? `Claude Code CLI ready (${versionText}).`
-        : authCombined || 'Claude Code CLI ready.',
+      statusText,
       loginHint: meta.loginHint,
       eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
       checkedAt,
-      probeError: null,
+      probeError: statusText,
     };
   }
 
-  // Older Claude CLIs without `auth status`: check real local credential/env config ONLY —
-  // NEVER classify `--help` exit 0 as `loggedIn: true` or `ready: true`.
-  if (/unknown command|unrecognized|invalid|unknown option|usage:/i.test(authCombined)) {
+  // Older Claude CLIs exiting non-zero without `auth` subcommand: check real local credential/env config ONLY.
+  if (!authProbe.ok && CLI_ARG_ERROR_RE.test(authCombined)) {
     const cfg = detectClaudeConfigPresence(options?.env);
     const statusText = cfg.hasAuth
       ? versionText
@@ -868,6 +1063,36 @@ async function probeClaudeCli(options?: CliHarnessOptions): Promise<CliHarnessSt
       eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
       checkedAt,
       probeError: cfg.hasAuth ? null : statusText,
+    };
+  }
+
+  if (probeClass.loggedIn) {
+    const mode =
+      jsonAuth.parsedJson && jsonAuth.authMode && jsonAuth.authMode !== 'none'
+        ? jsonAuth.authMode
+        : probeClass.authModeHint === 'api_key' || /api[ _-]?key/i.test(authCombined)
+          ? 'api_key'
+          : /oauth|claude\.ai|subscription|max|pro/i.test(authCombined)
+            ? 'claude_oauth'
+            : probeClass.authModeHint ?? 'claude_cli';
+    return {
+      id: 'claude',
+      providerKind: 'claude_cli',
+      displayName: meta.displayName,
+      binaryName: meta.binaryName,
+      binaryPath,
+      installed: true,
+      loggedIn: true,
+      ready: true,
+      authMode: mode,
+      ...(versionText ? { versionText } : {}),
+      statusText: versionText
+        ? `Claude Code CLI ready (${versionText}).`
+        : authCombined || 'Claude Code CLI ready.',
+      loginHint: meta.loginHint,
+      eligibleSlots: [...CLI_ELIGIBLE_SLOTS],
+      checkedAt,
+      probeError: null,
     };
   }
 

@@ -4,7 +4,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
-import React from 'react';
+import React, { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type {
   HostAgentLiveState,
@@ -12,21 +12,30 @@ import type {
   PluginInstallGuide,
 } from '../../../server/mcp/hostConfigs';
 import { getMcpInstallGuide, setApiBaseUrl } from '../../api/client';
-import type { ModelOnboardingStatus } from '../../domain/apiTypes';
+import type {
+  ModelOnboardingStatus,
+  TestProviderRequest,
+  TestProviderResponse,
+  UpsertProviderRequest,
+} from '../../domain/apiTypes';
 import { LocaleProvider } from '../../domain/i18n';
 import {
   PluginConnectModal,
   buildDirectApiSlotPreview,
   buildHostBusyState,
+  buildModelTestSnapshotKey,
   clearHostBusyIfMatching,
   copyTextToClipboard,
+  evaluateProviderVerificationGate,
   formatBuiltinBoundTaskSummary,
   isBuiltInGeminiAvailable,
   isHostBusy,
   isHostMcpOnly,
   localizeHostForUi,
+  resolveActiveBoundProviderId,
   resolveCopyInstallPrompt,
   resolveDirectApiMultimodalCapable,
+  shouldApplyAsyncTestResponse,
 } from '../PluginConnectModal';
 
 const noop = () => {};
@@ -671,4 +680,932 @@ describe('Wave 2 PluginConnectModal — MCP-Only Hosts, Read-Only Browse, Busy M
     assert.match(apiHtml, /placeholder:text-\[var\(--ink-placeholder\)\]/);
     assert.doesNotMatch(apiHtml, /backdrop-(?:filter|blur)/i);
   });
+
+  it('7. F10 & F04 SSR: renders host multi-account indicator, distinguishes stored-unverified key, pre-selects active Direct API profile, and renders draft notice', () => {
+    const multiAccountHosts: HostsStatusResponse = {
+      serverOrigin: 'http://127.0.0.1:3000',
+      mcpEndpointUrl: 'http://127.0.0.1:3000/api/mcp',
+      ppStructureUrl: 'http://127.0.0.1:8080',
+      runtimeEnvironment: 'local',
+      builtInGeminiReady: false,
+      hosts: [
+        buildMockHost('codex', {
+          pluginConfigured: true,
+          handshakeVerified: true,
+          mcpHandshakeVerified: true,
+          cliInstalled: true,
+          cliLoggedIn: false,
+          hasStoredKey: true,
+          apiVerified: false,
+          loggedIn: false,
+          ready: true,
+          boundInRouter: true,
+          activeProviderId: 'prov-codex-2',
+          accounts: [
+            {
+              id: 'prov-codex-1',
+              kind: 'openai_compatible',
+              label: 'Codex Key A',
+              baseUrl: 'https://api.example.test/v1',
+              defaultModel: 'gpt-5-codex',
+              hasApiKey: true,
+              maskedApiKey: 'sk-...1111',
+              apiVerified: false,
+              active: false,
+            },
+            {
+              id: 'prov-codex-2',
+              kind: 'openai_compatible',
+              label: 'Codex Key B',
+              baseUrl: 'https://api.example.test/v1',
+              defaultModel: 'gpt-5-codex',
+              hasApiKey: true,
+              maskedApiKey: 'sk-...2222',
+              apiVerified: true,
+              active: true,
+            },
+          ],
+        }),
+      ],
+    };
+
+    const hostHtml = renderToStaticMarkup(
+      React.createElement(
+        LocaleProvider,
+        { locale: 'en', setLocale: noop },
+        React.createElement(PluginConnectModal, {
+          open: true,
+          onClose: noop,
+          initialMode: 'agent',
+          initialActiveHostId: 'codex',
+          initialHostsData: multiAccountHosts,
+        }),
+      ),
+    );
+    assert.match(hostHtml, /data-testid="host-api-auth-codex"[^>]*>Stored key \(unverified\)</);
+    assert.match(hostHtml, /data-testid="host-matched-accounts-indicator"/);
+    assert.match(hostHtml, /data-testid="host-account-badge-prov-codex-1"[^>]*data-active="false"/);
+    assert.match(hostHtml, /data-testid="host-account-badge-prov-codex-2"[^>]*data-active="true"/);
+    assert.match(hostHtml, /Codex Key B · sk-\.\.\.2222 · Active/);
+
+    const multiOaiStatus: ModelOnboardingStatus = {
+      configured: true,
+      allSlotsConfigured: false,
+      slots: {
+        multimodal_ingest: {
+          slot: 'multimodal_ingest',
+          providerId: null,
+          providerKind: null,
+          providerLabel: null,
+          modelId: null,
+          configured: false,
+        },
+        fast_extract: {
+          slot: 'fast_extract',
+          providerId: 'acct-2',
+          providerKind: 'openai_compatible',
+          providerLabel: 'Direct Two',
+          modelId: 'gpt-4o-two',
+          configured: true,
+        },
+        deep_reasoning: {
+          slot: 'deep_reasoning',
+          providerId: 'acct-2',
+          providerKind: 'openai_compatible',
+          providerLabel: 'Direct Two',
+          modelId: 'gpt-4o-two',
+          configured: true,
+        },
+        embedding: {
+          slot: 'embedding',
+          providerId: null,
+          providerKind: null,
+          providerLabel: null,
+          modelId: null,
+          configured: false,
+        },
+      },
+      providers: [
+        {
+          id: 'acct-1',
+          kind: 'openai_compatible',
+          label: 'Direct One',
+          baseUrl: 'https://api.example-shared.test/v1',
+          defaultModel: 'gpt-4o-one',
+          hasApiKey: true,
+          maskedApiKey: 'sk-...1111',
+          credentialOrigin: 'https://api.example-shared.test',
+          extraConfig: {},
+          enabled: true,
+          eligibleSlots: ['fast_extract', 'deep_reasoning'],
+          lastTestedAt: null,
+          lastTestOk: null,
+        },
+        {
+          id: 'acct-2',
+          kind: 'openai_compatible',
+          label: 'Direct Two',
+          baseUrl: 'https://api.example-shared.test/v1',
+          defaultModel: 'gpt-4o-two',
+          hasApiKey: true,
+          maskedApiKey: 'sk-...2222',
+          credentialOrigin: 'https://api.example-shared.test',
+          extraConfig: {},
+          enabled: true,
+          eligibleSlots: ['fast_extract', 'deep_reasoning'],
+          lastTestedAt: '2026-12-17T00:00:00.000Z',
+          lastTestOk: true,
+          hasUnverifiedDraft: true,
+          unverifiedDraft: {
+            kind: 'openai_compatible',
+            label: 'Direct Two',
+            baseUrl: 'https://api.draft.test/v1',
+            defaultModel: 'draft-model',
+            hasApiKey: true,
+            maskedApiKey: 'sk-...9999',
+            hasCredentialsJson: false,
+            lastTestError: 'HTTP 401',
+            savedAt: '2026-12-17T01:00:00.000Z',
+          },
+        },
+      ],
+      codexCli: {
+        installed: false,
+        loggedIn: false,
+        authMode: 'none',
+        statusText: '',
+        eligibleSlots: ['fast_extract', 'deep_reasoning'],
+        loginHint: '',
+      },
+      envDetected: { geminiApiKey: false, openaiApiKey: false, vertexAdc: false },
+      complianceNotice: {
+        headline: '',
+        summary: '',
+        prohibitedChannelWarning: '',
+        recommendedChannels: [],
+      },
+    };
+    const apiHtml = renderToStaticMarkup(
+      React.createElement(
+        LocaleProvider,
+        { locale: 'en', setLocale: noop },
+        React.createElement(PluginConnectModal, {
+          open: true,
+          onClose: noop,
+          initialMode: 'api',
+          modelStatus: multiOaiStatus,
+        }),
+      ),
+    );
+    assert.match(apiHtml, /data-testid="direct-api-profile-selector"/);
+    assert.match(apiHtml, /<option value="acct-2" selected="">Direct Two/);
+    assert.match(apiHtml, /data-testid="direct-unverified-draft-notice"/);
+    assert.match(apiHtml, /https:\/\/api\.draft\.test\/v1/);
+  });
+
+  it('8. F08 + F03 + F04 + F10 interactive DOM: discards stale Direct API & Builtin test responses, enforces verification gate, saves isolated draft, and targets only selectedDirectProfileId', async () => {
+    await withModalDomEnvironment(async ({ container, typeInput, selectOption, clickEl }) => {
+      const testDeferred = makeDeferred<TestProviderResponse>();
+      const builtinDeferred = makeDeferred<TestProviderResponse>();
+      const testCalls: TestProviderRequest[] = [];
+      const upsertCalls: UpsertProviderRequest[] = [];
+
+      const emptyHosts: HostsStatusResponse = {
+        serverOrigin: 'http://127.0.0.1:3000',
+        mcpEndpointUrl: 'http://127.0.0.1:3000/api/mcp',
+        ppStructureUrl: 'http://127.0.0.1:8080',
+        runtimeEnvironment: 'local',
+        builtInGeminiReady: true,
+        hosts: [],
+      };
+
+      let currentStatus: ModelOnboardingStatus = {
+        configured: true,
+        allSlotsConfigured: false,
+        activeConversationEngine: {
+          configured: true,
+          sourceSlot: 'deep_reasoning',
+          providerId: 'acct-2',
+          providerKind: 'openai_compatible',
+          serviceLabel: 'Direct Two',
+          modelId: 'gpt-4o-two',
+          lastVerifiedAt: '2026-12-17T00:00:00.000Z',
+          lastTestOk: true,
+        },
+        slots: {
+          multimodal_ingest: {
+            slot: 'multimodal_ingest',
+            providerId: null,
+            providerKind: null,
+            providerLabel: null,
+            modelId: null,
+            configured: false,
+          },
+          fast_extract: {
+            slot: 'fast_extract',
+            providerId: 'acct-2',
+            providerKind: 'openai_compatible',
+            providerLabel: 'Direct Two',
+            modelId: 'gpt-4o-two',
+            configured: true,
+          },
+          deep_reasoning: {
+            slot: 'deep_reasoning',
+            providerId: 'acct-2',
+            providerKind: 'openai_compatible',
+            providerLabel: 'Direct Two',
+            modelId: 'gpt-4o-two',
+            configured: true,
+          },
+          embedding: {
+            slot: 'embedding',
+            providerId: null,
+            providerKind: null,
+            providerLabel: null,
+            modelId: null,
+            configured: false,
+          },
+        },
+        providers: [
+          {
+            id: 'acct-1',
+            kind: 'openai_compatible',
+            label: 'Direct One',
+            baseUrl: 'https://api.example-shared.test/v1',
+            defaultModel: 'gpt-4o-one',
+            hasApiKey: true,
+            maskedApiKey: 'sk-...1111',
+            credentialOrigin: 'https://api.example-shared.test',
+            extraConfig: {},
+            enabled: true,
+            eligibleSlots: ['fast_extract', 'deep_reasoning'],
+            lastTestedAt: null,
+            lastTestOk: null,
+          },
+          {
+            id: 'acct-2',
+            kind: 'openai_compatible',
+            label: 'Direct Two',
+            baseUrl: 'https://api.example-shared.test/v1',
+            defaultModel: 'gpt-4o-two',
+            hasApiKey: true,
+            maskedApiKey: 'sk-...2222',
+            credentialOrigin: 'https://api.example-shared.test',
+            extraConfig: {},
+            enabled: true,
+            eligibleSlots: ['fast_extract', 'deep_reasoning'],
+            lastTestedAt: '2026-12-17T00:00:00.000Z',
+            lastTestOk: true,
+          },
+        ],
+        codexCli: {
+          installed: false,
+          loggedIn: false,
+          authMode: 'none',
+          statusText: '',
+          eligibleSlots: ['fast_extract', 'deep_reasoning'],
+          loginHint: '',
+        },
+        envDetected: { geminiApiKey: true, openaiApiKey: false, vertexAdc: false },
+        complianceNotice: {
+          headline: '',
+          summary: '',
+          prohibitedChannelWarning: '',
+          recommendedChannels: [],
+        },
+      };
+
+      const { createRoot } = await import('react-dom/client');
+      const mountDiv = container.ownerDocument.createElement('div');
+      container.appendChild(mountDiv);
+      const root = createRoot(mountDiv as unknown as Element);
+
+      const renderModal = (initialMode: 'api' | 'builtin' = 'api') =>
+        React.createElement(
+          LocaleProvider,
+          { locale: 'en', setLocale: noop },
+          React.createElement(PluginConnectModal, {
+            open: true,
+            onClose: noop,
+            initialMode,
+            initialHostsData: emptyHosts,
+            modelStatus: currentStatus,
+            onModelStatusUpdated: (next) => {
+              currentStatus = next;
+              root.render(renderModal(initialMode));
+            },
+            onTestProvider: async (req) => {
+              testCalls.push(req);
+              if (req.kind === 'gemini_api' && req.authMode === 'saved') {
+                return builtinDeferred.promise;
+              }
+              if (req.modelId === 'alpha') {
+                return testDeferred.promise;
+              }
+              return {
+                ok: true,
+                latencyMs: 15,
+                capability: 'chat',
+                message: `Connected ${req.modelId ?? ''}`,
+              };
+            },
+            onUpsertProvider: async (req) => {
+              upsertCalls.push(req);
+              return currentStatus;
+            },
+          }),
+        );
+
+      try {
+        await act(async () => {
+          root.render(renderModal('api'));
+        });
+
+        const selector = mountDiv.querySelector(
+          '[data-testid="direct-api-profile-selector"]',
+        ) as TestModalInputElement;
+        const modelInput = mountDiv.querySelector(
+          '#direct-model-id',
+        ) as TestModalInputElement;
+        const testBtn = mountDiv.querySelector(
+          '[data-testid="test-direct-model-btn"]',
+        )!;
+        const saveBtn = mountDiv.querySelector(
+          '[data-testid="save-direct-model-btn"]',
+        )!;
+        assert.equal(selector.value, 'acct-2');
+        assert.equal(modelInput.value, 'gpt-4o-two');
+        assert.equal(saveBtn.disabled, false);
+
+        // Switch to untested sibling acct-1 -> Save becomes disabled
+        await selectOption(selector, 'acct-1');
+        assert.equal(modelInput.value, 'gpt-4o-one');
+        assert.equal(saveBtn.disabled, true);
+
+        // Trigger async test for alpha, edit to beta while in flight -> stale alpha response discarded
+        await typeInput(modelInput, 'alpha');
+        await clickEl(testBtn);
+        assert.equal(testCalls[0]!.providerId, 'acct-1');
+        await typeInput(modelInput, 'beta');
+        await act(async () => {
+          testDeferred.resolve({
+            ok: true,
+            latencyMs: 9,
+            capability: 'chat',
+            message: 'Connected alpha',
+          });
+        });
+        assert.equal(
+          mountDiv.querySelector('[data-testid="direct-api-test-result"]'),
+          null,
+          'Stale alpha response must be discarded in Direct API panel',
+        );
+        assert.equal(saveBtn.disabled, true);
+
+        // Save unverified draft -> targets ONLY acct-1 with saveAsDraft: true, shows notice
+        const draftBtn = mountDiv.querySelector(
+          '[data-testid="save-direct-draft-btn"]',
+        )!;
+        assert.ok(draftBtn);
+        await clickEl(draftBtn);
+        assert.equal(upsertCalls.length, 1);
+        assert.equal(upsertCalls[0]!.id, 'acct-1');
+        assert.equal(upsertCalls[0]!.saveAsDraft, true);
+        assert.equal(upsertCalls[0]!.enabled, false);
+        assert.equal(upsertCalls[0]!.bindSlots, undefined);
+        const draftNotice = mountDiv.querySelector(
+          '[data-testid="direct-unverified-draft-notice"]',
+        );
+        assert.ok(draftNotice);
+        assert.match(draftNotice.textContent, /Direct Two · gpt-4o-two/);
+
+        // Now test beta -> unlocks Save & targets ONLY acct-1 (never prov-aistudio-builtin-gemini!)
+        await clickEl(testBtn);
+        const betaResEl = mountDiv.querySelector(
+          '[data-testid="direct-api-test-result"]',
+        );
+        assert.ok(betaResEl);
+        assert.match(betaResEl.textContent, /Connected beta/);
+        assert.equal(saveBtn.disabled, false);
+
+        await clickEl(saveBtn);
+        assert.equal(upsertCalls.length, 2);
+        assert.equal(upsertCalls[1]!.id, 'acct-1');
+        assert.equal(upsertCalls[1]!.saveAsDraft, undefined);
+
+        // Builtin Gemini preset switch while test in flight discards stale response
+        const builtinTab = mountDiv.querySelector(
+          '[data-testid="connect-mode-builtin"]',
+        )!;
+        await clickEl(builtinTab);
+        const testBuiltinBtn = mountDiv.querySelector(
+          '[data-testid="test-builtin-gemini-btn"]',
+        )!;
+        await clickEl(testBuiltinBtn);
+        const flashPreset = mountDiv.querySelector(
+          '[data-testid="builtin-preset-gemini-3.1-flash-lite"]',
+        )!;
+        await clickEl(flashPreset);
+        await act(async () => {
+          builtinDeferred.resolve({
+            ok: true,
+            latencyMs: 8,
+            message: 'Stale hydrogen live',
+          });
+        });
+        assert.equal(
+          mountDiv.querySelector('[data-testid="builtin-gemini-test-result"]'),
+          null,
+          'Stale builtin test result must be discarded after switching preset',
+        );
+      } finally {
+        await act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
 });
+
+// --- Lightweight DOM Harness for PluginConnectModal Interactive React 19 Tests ---
+class TestModalEvent {
+  type: string;
+  bubbles: boolean;
+  cancelable: boolean;
+  defaultPrevented = false;
+  target: unknown = null;
+  currentTarget: unknown = null;
+  constructor(type: string, init?: { bubbles?: boolean; cancelable?: boolean }) {
+    this.type = type;
+    this.bubbles = Boolean(init?.bubbles);
+    this.cancelable = Boolean(init?.cancelable);
+  }
+  preventDefault() {
+    if (this.cancelable) this.defaultPrevented = true;
+  }
+  stopPropagation() {}
+  stopImmediatePropagation() {}
+}
+
+class TestModalNode {
+  nodeType: number;
+  childNodes: TestModalNode[] = [];
+  parentNode: TestModalNode | null = null;
+  ownerDocument: TestModalDocument;
+  private listeners = new Map<string, Array<{ fn: (e: TestModalEvent) => void; capture: boolean }>>();
+
+  constructor(nodeType: number, doc: TestModalDocument) {
+    this.nodeType = nodeType;
+    this.ownerDocument = doc;
+  }
+  get nodeName(): string {
+    return '#node';
+  }
+  get firstChild(): TestModalNode | null {
+    return this.childNodes[0] ?? null;
+  }
+  get lastChild(): TestModalNode | null {
+    return this.childNodes[this.childNodes.length - 1] ?? null;
+  }
+  get nextSibling(): TestModalNode | null {
+    if (!this.parentNode) return null;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    return idx >= 0 ? (this.parentNode.childNodes[idx + 1] ?? null) : null;
+  }
+  get previousSibling(): TestModalNode | null {
+    if (!this.parentNode) return null;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    return idx > 0 ? (this.parentNode.childNodes[idx - 1] ?? null) : null;
+  }
+  get isConnected(): boolean {
+    let cur: TestModalNode | null = this;
+    while (cur) {
+      if (cur === this.ownerDocument.documentElement || cur === this.ownerDocument) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+  contains(other: TestModalNode | null): boolean {
+    let cur = other;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+  appendChild(child: TestModalNode): TestModalNode {
+    return this.insertBefore(child, null);
+  }
+  insertBefore(child: TestModalNode, ref: TestModalNode | null): TestModalNode {
+    if (child.nodeType === 11) {
+      for (const c of [...child.childNodes]) this.insertBefore(c, ref);
+      return child;
+    }
+    if (child.parentNode) child.parentNode.removeChild(child);
+    child.parentNode = this;
+    if (!ref) this.childNodes.push(child);
+    else {
+      const idx = this.childNodes.indexOf(ref);
+      if (idx === -1) this.childNodes.push(child);
+      else this.childNodes.splice(idx, 0, child);
+    }
+    return child;
+  }
+  removeChild(child: TestModalNode): TestModalNode {
+    const idx = this.childNodes.indexOf(child);
+    if (idx !== -1) {
+      this.childNodes.splice(idx, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+  addEventListener(type: string, fn: (e: TestModalEvent) => void, opts?: boolean | { capture?: boolean }) {
+    const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+    const list = this.listeners.get(type) ?? [];
+    list.push({ fn, capture });
+    this.listeners.set(type, list);
+  }
+  removeEventListener(type: string, fn: (e: TestModalEvent) => void, opts?: boolean | { capture?: boolean }) {
+    const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+    const list = this.listeners.get(type) ?? [];
+    this.listeners.set(type, list.filter((l) => l.fn !== fn || l.capture !== capture));
+  }
+  dispatchEvent(ev: TestModalEvent): boolean {
+    ev.target = this;
+    const chain: TestModalNode[] = [];
+    let cur: TestModalNode | null = this;
+    while (cur) {
+      chain.push(cur);
+      cur = cur.parentNode;
+    }
+    if (this.ownerDocument && chain[chain.length - 1] !== this.ownerDocument) chain.push(this.ownerDocument);
+    for (let i = chain.length - 1; i >= 0; i -= 1) {
+      ev.currentTarget = chain[i];
+      for (const l of [...(chain[i]!.listeners.get(ev.type) ?? [])]) {
+        if (l.capture) l.fn.call(chain[i], ev);
+      }
+    }
+    if (ev.bubbles) {
+      for (let i = 0; i < chain.length; i += 1) {
+        ev.currentTarget = chain[i];
+        for (const l of [...(chain[i]!.listeners.get(ev.type) ?? [])]) {
+          if (!l.capture) l.fn.call(chain[i], ev);
+        }
+      }
+    } else {
+      ev.currentTarget = this;
+      for (const l of [...(this.listeners.get(ev.type) ?? [])]) {
+        if (!l.capture) l.fn.call(this, ev);
+      }
+    }
+    return !ev.defaultPrevented;
+  }
+}
+
+class TestModalText extends TestModalNode {
+  data: string;
+  constructor(data: string, doc: TestModalDocument) {
+    super(3, doc);
+    this.data = String(data);
+  }
+  override get nodeName(): string {
+    return '#text';
+  }
+  get nodeValue(): string {
+    return this.data;
+  }
+  set nodeValue(v: string) {
+    this.data = String(v);
+  }
+  get textContent(): string {
+    return this.data;
+  }
+  set textContent(v: string) {
+    this.data = String(v);
+  }
+}
+
+class TestModalComment extends TestModalNode {
+  data: string;
+  constructor(data: string, doc: TestModalDocument) {
+    super(8, doc);
+    this.data = String(data);
+  }
+  override get nodeName(): string {
+    return '#comment';
+  }
+}
+
+function matchesModalSelector(el: TestModalElement, sel: string): boolean {
+  let rem = sel.trim();
+  let tagReq: string | null = null;
+  const tagMatch = /^[a-zA-Z0-9_-]+/.exec(rem);
+  if (tagMatch) {
+    tagReq = tagMatch[0].toLowerCase();
+    rem = rem.slice(tagMatch[0].length);
+  }
+  if (tagReq && el.tagName.toLowerCase() !== tagReq) return false;
+  while (rem.length > 0) {
+    if (rem.startsWith('#')) {
+      const m = /^#([^\s\[#.]+)/.exec(rem);
+      if (!m || el.getAttribute('id') !== m[1]) return false;
+      rem = rem.slice(m[0].length);
+    } else if (rem.startsWith('[')) {
+      const m = /^\[([a-zA-Z0-9_-]+)="([^"]*)"\]/.exec(rem);
+      if (!m || el.getAttribute(m[1]!) !== m[2]) return false;
+      rem = rem.slice(m[0].length);
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+class TestModalElement extends TestModalNode {
+  tagName: string;
+  namespaceURI = 'http://www.w3.org/1999/xhtml';
+  attrs = new Map<string, string>();
+  style: Record<string, string> = {};
+  disabled = false;
+  inert = false;
+  selected = false;
+  type = '';
+  name = '';
+  _value = '';
+  _checked = false;
+  private classes = new Set<string>();
+  classList = {
+    add: (...tokens: string[]) => {
+      for (const t of tokens) this.classes.add(t);
+    },
+    remove: (...tokens: string[]) => {
+      for (const t of tokens) this.classes.delete(t);
+    },
+    toggle: (token: string, force?: boolean) => {
+      const next = force !== undefined ? Boolean(force) : !this.classes.has(token);
+      if (next) this.classes.add(token);
+      else this.classes.delete(token);
+      return next;
+    },
+    contains: (token: string) => this.classes.has(token),
+  };
+
+  constructor(tag: string, doc: TestModalDocument) {
+    super(1, doc);
+    this.tagName = tag.toUpperCase();
+  }
+  override get nodeName(): string {
+    return this.tagName;
+  }
+  setAttribute(k: string, v: string) {
+    this.attrs.set(k, String(v));
+    if (k === 'disabled') this.disabled = true;
+    if (k === 'inert') this.inert = true;
+    if (k === 'type') this.type = String(v);
+    if (k === 'name') this.name = String(v);
+    if (k === 'value') this._value = String(v);
+    if (k === 'class') this.classes = new Set(String(v).split(/\s+/).filter(Boolean));
+  }
+  removeAttribute(k: string) {
+    this.attrs.delete(k);
+    if (k === 'disabled') this.disabled = false;
+    if (k === 'inert') this.inert = false;
+    if (k === 'class') this.classes.clear();
+  }
+  getAttribute(k: string): string | null {
+    if (k === 'disabled') return this.disabled ? '' : null;
+    if (k === 'inert') return this.inert ? '' : null;
+    if (k === 'type' && this.type) return this.type;
+    if (k === 'name' && this.name) return this.name;
+    return this.attrs.get(k) ?? null;
+  }
+  hasAttribute(k: string): boolean {
+    return this.getAttribute(k) !== null;
+  }
+  get textContent(): string {
+    return this.childNodes.map((c) => (c as { textContent?: string }).textContent ?? '').join('');
+  }
+  set textContent(v: string) {
+    this.childNodes = [];
+    if (v !== '' && v != null) this.appendChild(new TestModalText(String(v), this.ownerDocument));
+  }
+  querySelectorAll(sel: string): TestModalElement[] {
+    const out: TestModalElement[] = [];
+    const walk = (n: TestModalNode) => {
+      for (const c of n.childNodes) {
+        if (c instanceof TestModalElement) {
+          if (matchesModalSelector(c, sel)) out.push(c);
+          walk(c);
+        }
+      }
+    };
+    walk(this);
+    return out;
+  }
+  querySelector(sel: string): TestModalElement | null {
+    return this.querySelectorAll(sel)[0] ?? null;
+  }
+  focus() {
+    this.ownerDocument.activeElement = this;
+  }
+  click() {
+    this.dispatchEvent(new TestModalEvent('click', { bubbles: true, cancelable: true }));
+  }
+}
+
+class TestModalInputElement extends TestModalElement {
+  get value(): string {
+    if (this.tagName === 'SELECT') {
+      const selectedOpt = this.querySelectorAll('option').find((o) => o.selected);
+      if (selectedOpt) {
+        return selectedOpt.getAttribute('value') ?? selectedOpt._value ?? selectedOpt.textContent;
+      }
+    }
+    return this._value;
+  }
+  set value(v: string) {
+    this._value = String(v ?? '');
+    if (this.tagName === 'SELECT') {
+      for (const opt of this.querySelectorAll('option')) {
+        opt.selected = (opt.getAttribute('value') ?? opt._value) === this._value;
+      }
+    }
+  }
+  get options(): TestModalElement[] {
+    return this.querySelectorAll('option');
+  }
+  get checked(): boolean {
+    return this._checked;
+  }
+  set checked(v: boolean) {
+    this._checked = Boolean(v);
+  }
+}
+
+class TestModalIFrameElement extends TestModalElement {}
+
+class TestModalDocument extends TestModalNode {
+  documentElement: TestModalElement;
+  body: TestModalElement;
+  head: TestModalElement;
+  activeElement: unknown = null;
+  defaultView: unknown = null;
+  HTMLIFrameElement = TestModalIFrameElement;
+  oninput = null;
+
+  constructor() {
+    super(9, null as unknown as TestModalDocument);
+    this.ownerDocument = this;
+    this.documentElement = new TestModalElement('html', this);
+    this.head = new TestModalElement('head', this);
+    this.body = new TestModalElement('body', this);
+    this.documentElement.appendChild(this.head);
+    this.documentElement.appendChild(this.body);
+    this.childNodes.push(this.documentElement);
+  }
+  override get nodeName(): string {
+    return '#document';
+  }
+  createElement(tag: string): TestModalElement {
+    const lower = tag.toLowerCase();
+    return lower === 'input' ||
+      lower === 'textarea' ||
+      lower === 'select' ||
+      lower === 'option'
+      ? new TestModalInputElement(tag, this)
+      : new TestModalElement(tag, this);
+  }
+  createElementNS(_ns: string, tag: string): TestModalElement {
+    return new TestModalElement(tag, this);
+  }
+  createTextNode(t: string): TestModalText {
+    return new TestModalText(t, this);
+  }
+  createComment(t: string): TestModalComment {
+    return new TestModalComment(t, this);
+  }
+  createDocumentFragment(): TestModalNode {
+    return new TestModalNode(11, this);
+  }
+}
+
+function makeDeferred<T>() {
+  let resolve!: (val: T) => void;
+  let reject!: (err: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function withModalDomEnvironment(
+  fn: (ctx: {
+    container: TestModalElement;
+    typeInput: (input: TestModalInputElement, val: string) => Promise<void>;
+    selectOption: (selectEl: TestModalInputElement, val: string) => Promise<void>;
+    clickEl: (el: TestModalElement) => Promise<void>;
+  }) => Promise<void>,
+): Promise<void> {
+  const g = globalThis as Record<string, unknown>;
+  const prev = new Map<string, unknown>();
+  const keys = [
+    'window',
+    'document',
+    'HTMLElement',
+    'HTMLInputElement',
+    'HTMLIFrameElement',
+    'HTMLSelectElement',
+    'HTMLTextAreaElement',
+    'Node',
+    'Element',
+    'Event',
+    'IS_REACT_ACT_ENVIRONMENT',
+  ];
+  for (const k of keys) {
+    prev.set(k, Object.prototype.hasOwnProperty.call(g, k) ? g[k] : undefined);
+  }
+
+  const doc = new TestModalDocument();
+  const win: Record<string, unknown> = {
+    document: doc,
+    navigator: { userAgent: 'node-test' },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    HTMLElement: TestModalElement,
+    HTMLInputElement: TestModalInputElement,
+    HTMLIFrameElement: TestModalIFrameElement,
+    HTMLSelectElement: TestModalInputElement,
+    HTMLTextAreaElement: TestModalInputElement,
+    Node: TestModalNode,
+    Element: TestModalElement,
+    Event: TestModalEvent,
+  };
+  doc.defaultView = win;
+  Object.assign(g, {
+    window: win,
+    document: doc,
+    HTMLElement: TestModalElement,
+    HTMLInputElement: TestModalInputElement,
+    HTMLIFrameElement: TestModalIFrameElement,
+    HTMLSelectElement: TestModalInputElement,
+    HTMLTextAreaElement: TestModalInputElement,
+    Node: TestModalNode,
+    Element: TestModalElement,
+    Event: TestModalEvent,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+
+  const container = doc.createElement('div');
+  doc.body.appendChild(container);
+
+  const findForm = (el: TestModalNode | null): TestModalElement | null => {
+    let cur = el?.parentNode ?? null;
+    while (cur) {
+      if (cur instanceof TestModalElement && cur.tagName === 'FORM') return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  };
+
+  const typeInput = async (input: TestModalInputElement, val: string) => {
+    const setter = Object.getOwnPropertyDescriptor(TestModalInputElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setter.call(input, val);
+      input.dispatchEvent(new TestModalEvent('input', { bubbles: true }));
+    });
+  };
+
+  const selectOption = async (selectEl: TestModalInputElement, val: string) => {
+    const setter = Object.getOwnPropertyDescriptor(TestModalInputElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setter.call(selectEl, val);
+      selectEl.dispatchEvent(new TestModalEvent('change', { bubbles: true }));
+    });
+  };
+
+  const clickEl = async (el: TestModalElement) => {
+    assert.equal(el.disabled, false, 'Clicked control must not be disabled');
+    await act(async () => {
+      const ev = new TestModalEvent('click', { bubbles: true, cancelable: true });
+      const notPrevented = el.dispatchEvent(ev);
+      if (notPrevented && el.tagName === 'BUTTON' && el.getAttribute('type') === 'submit') {
+        const form = findForm(el);
+        form?.dispatchEvent(new TestModalEvent('submit', { bubbles: true, cancelable: true }));
+      }
+    });
+  };
+
+  try {
+    await fn({ container, typeInput, selectOption, clickEl });
+  } finally {
+    for (const k of keys) {
+      const orig = prev.get(k);
+      if (orig === undefined) delete g[k];
+      else g[k] = orig;
+    }
+  }
+}
+

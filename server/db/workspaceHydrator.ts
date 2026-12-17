@@ -1791,6 +1791,9 @@ export async function listProjects(db: AppDatabase): Promise<ProjectSummary[]> {
 
 const activeProjectIdCache = new WeakMap<AppDatabase, string>();
 const activeProjectIdEpoch = new WeakMap<AppDatabase, number>();
+const activeProjectMutationsInFlight = new WeakMap<AppDatabase, number>();
+const latestCommittedProjectSeq = new WeakMap<AppDatabase, number>();
+let nextProjectCommitSeq = 0;
 
 function bumpActiveProjectEpoch(db: AppDatabase): number {
   const next = (activeProjectIdEpoch.get(db) ?? 0) + 1;
@@ -1805,20 +1808,53 @@ export function invalidateActiveProjectIdCache(db: AppDatabase): void {
 
 export function setCachedActiveProjectId(
   db: AppDatabase,
-  projectId: string | null,
+  _projectId: string | null,
 ): void {
-  bumpActiveProjectEpoch(db);
-  if (projectId) {
-    activeProjectIdCache.set(db, projectId);
-  } else {
-    activeProjectIdCache.delete(db);
+  invalidateActiveProjectIdCache(db);
+}
+
+function beginActiveProjectMutation(db: AppDatabase): void {
+  activeProjectMutationsInFlight.set(
+    db,
+    (activeProjectMutationsInFlight.get(db) ?? 0) + 1,
+  );
+  invalidateActiveProjectIdCache(db);
+}
+
+function endActiveProjectMutationSuccess(
+  db: AppDatabase,
+  _activeProjectId: string | null,
+  commitSeq: number,
+  _shouldCache = true,
+): void {
+  const remaining = Math.max(
+    0,
+    (activeProjectMutationsInFlight.get(db) ?? 1) - 1,
+  );
+  activeProjectMutationsInFlight.set(db, remaining);
+  const prevSeq = latestCommittedProjectSeq.get(db) ?? 0;
+  if (commitSeq >= prevSeq) {
+    latestCommittedProjectSeq.set(db, commitSeq);
   }
+  invalidateActiveProjectIdCache(db);
+}
+
+function endActiveProjectMutationFailure(db: AppDatabase): void {
+  const remaining = Math.max(
+    0,
+    (activeProjectMutationsInFlight.get(db) ?? 1) - 1,
+  );
+  activeProjectMutationsInFlight.set(db, remaining);
+  invalidateActiveProjectIdCache(db);
 }
 
 export async function getActiveProjectId(db: AppDatabase): Promise<string | null> {
-  const cached = activeProjectIdCache.get(db);
-  if (cached !== undefined) {
-    return cached;
+  const inFlight = activeProjectMutationsInFlight.get(db) ?? 0;
+  if (inFlight === 0) {
+    const cached = activeProjectIdCache.get(db);
+    if (cached !== undefined) {
+      return cached;
+    }
   }
 
   const readEpoch = activeProjectIdEpoch.get(db) ?? 0;
@@ -1829,7 +1865,10 @@ export async function getActiveProjectId(db: AppDatabase): Promise<string | null
 
   if (activeRows.length > 0) {
     const activeId = activeRows[0]!.id;
-    if ((activeProjectIdEpoch.get(db) ?? 0) === readEpoch) {
+    if (
+      (activeProjectMutationsInFlight.get(db) ?? 0) === 0 &&
+      (activeProjectIdEpoch.get(db) ?? 0) === readEpoch
+    ) {
       activeProjectIdCache.set(db, activeId);
     }
     return activeId;
@@ -1838,9 +1877,18 @@ export async function getActiveProjectId(db: AppDatabase): Promise<string | null
   const fallback = await db
     .select({ id: schema.projects.id })
     .from(schema.projects)
-    .orderBy(desc(schema.projects.updatedAt), asc(schema.projects.id));
+    .orderBy(desc(schema.projects.updatedAt), asc(schema.projects.id))
+    .limit(1);
 
-  return fallback[0]?.id ?? null;
+  const fallbackId = fallback[0]?.id ?? null;
+  if (
+    fallbackId &&
+    (activeProjectMutationsInFlight.get(db) ?? 0) === 0 &&
+    (activeProjectIdEpoch.get(db) ?? 0) === readEpoch
+  ) {
+    activeProjectIdCache.set(db, fallbackId);
+  }
+  return fallbackId;
 }
 
 function slugifyProjectId(title: string): string {
@@ -1872,52 +1920,59 @@ export async function createBlankProject(
 
   let insertedRow!: typeof schema.projects.$inferSelect;
 
-  invalidateActiveProjectIdCache(db);
-  await db.transaction(async (tx) => {
-    await lockProjectLifecycle(tx);
-    await tx.update(schema.projects).set({ isActive: false });
-    const [created] = await tx
-      .insert(schema.projects)
-      .values({
-        id: projectId,
-        title: cleanTitle,
-        description: cleanDesc,
-        caseDossierTitle: cleanTitle,
-        isCase04Seed: false,
-        isActive: true,
-        activeStage: 'sources',
-        activeLensId: null,
-        ontologyColdStart: true,
-        schemaVersion: 0,
-        embeddingModelId: null,
-        uiStateJson: {
-          sourcesSubPage: 'curation',
-          highlightedSliceId: null,
-          sourceFilterId: null,
-          curateModalityFilter: null,
-          curateContentCategoryFilter: null,
-          curateSignalFilterId: null,
-          activeSliceTheme: 'all',
-          activeThemeSlug: 'all',
-          sourcesSidebarCollapsed: false,
-          selectedGraphItemId: null,
-          graphCanvasFilter: null,
-          includeSuggestedInGraph: true,
-          activeArtifactKind: 'framework',
-          customSynthesisPrompt: '',
-          dismissedNudgeIds: [],
-          agentDrawerOpen: false,
-          addSourceModalOpen: false,
-          notice: '',
-          seq: 1,
-        },
-        createdAt: now,
-        updatedAt: now,
-      })
-      .returning();
-    insertedRow = created!;
-  });
-  setCachedActiveProjectId(db, projectId);
+  beginActiveProjectMutation(db);
+  try {
+    const commitSeq = await db.transaction(async (tx) => {
+      await lockProjectLifecycle(tx);
+      await tx.update(schema.projects).set({ isActive: false });
+      const [created] = await tx
+        .insert(schema.projects)
+        .values({
+          id: projectId,
+          title: cleanTitle,
+          description: cleanDesc,
+          caseDossierTitle: cleanTitle,
+          isCase04Seed: false,
+          isActive: true,
+          activeStage: 'sources',
+          activeLensId: null,
+          ontologyColdStart: true,
+          schemaVersion: 0,
+          embeddingModelId: null,
+          uiStateJson: {
+            sourcesSubPage: 'curation',
+            highlightedSliceId: null,
+            sourceFilterId: null,
+            curateModalityFilter: null,
+            curateContentCategoryFilter: null,
+            curateSignalFilterId: null,
+            activeSliceTheme: 'all',
+            activeThemeSlug: 'all',
+            sourcesSidebarCollapsed: false,
+            selectedGraphItemId: null,
+            graphCanvasFilter: null,
+            includeSuggestedInGraph: true,
+            activeArtifactKind: 'framework',
+            customSynthesisPrompt: '',
+            dismissedNudgeIds: [],
+            agentDrawerOpen: false,
+            addSourceModalOpen: false,
+            notice: '',
+            seq: 1,
+          },
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+      insertedRow = created!;
+      nextProjectCommitSeq += 1;
+      return nextProjectCommitSeq;
+    });
+    endActiveProjectMutationSuccess(db, projectId, commitSeq);
+  } catch (err) {
+    endActiveProjectMutationFailure(db);
+    throw err;
+  }
 
   const [project, workspace] = await Promise.all([
     buildProjectSummary(db, insertedRow),
@@ -1931,22 +1986,29 @@ export async function activateProject(
   db: AppDatabase,
   projectId: string,
 ): Promise<{ activeProjectId: string; workspace: StudioState }> {
-  invalidateActiveProjectIdCache(db);
-  await db.transaction(async (tx) => {
-    await lockProjectLifecycle(tx);
-    const [existing] = await tx
-      .select({ id: schema.projects.id })
-      .from(schema.projects)
-      .where(eq(schema.projects.id, projectId));
-    if (!existing) throw new ProjectNotFoundError(projectId);
+  beginActiveProjectMutation(db);
+  try {
+    const commitSeq = await db.transaction(async (tx) => {
+      await lockProjectLifecycle(tx);
+      const [existing] = await tx
+        .select({ id: schema.projects.id })
+        .from(schema.projects)
+        .where(eq(schema.projects.id, projectId));
+      if (!existing) throw new ProjectNotFoundError(projectId);
 
-    await tx.update(schema.projects).set({ isActive: false });
-    await tx
-      .update(schema.projects)
-      .set({ isActive: true, updatedAt: new Date() })
-      .where(eq(schema.projects.id, projectId));
-  });
-  setCachedActiveProjectId(db, projectId);
+      await tx.update(schema.projects).set({ isActive: false });
+      await tx
+        .update(schema.projects)
+        .set({ isActive: true, updatedAt: new Date() })
+        .where(eq(schema.projects.id, projectId));
+      nextProjectCommitSeq += 1;
+      return nextProjectCommitSeq;
+    });
+    endActiveProjectMutationSuccess(db, projectId, commitSeq);
+  } catch (err) {
+    endActiveProjectMutationFailure(db);
+    throw err;
+  }
 
   const workspace = await hydrateWorkspaceState(db, projectId);
   return { activeProjectId: projectId, workspace };
@@ -1962,50 +2024,61 @@ export async function deleteProject(
   blobStorage: BlobStorageAdapter,
   projectId: string,
 ): Promise<{ ok: true; activeProjectId: string | null; workspace: StudioState | null }> {
-  invalidateActiveProjectIdCache(db);
-  const result = await db.transaction(async (tx) => {
-    await lockProjectLifecycle(tx);
-    const [deleted] = await tx
-      .delete(schema.projects)
-      .where(eq(schema.projects.id, projectId))
-      .returning({ id: schema.projects.id });
-    if (!deleted) throw new ProjectNotFoundError(projectId);
+  beginActiveProjectMutation(db);
+  try {
+    const result = await db.transaction(async (tx) => {
+      await lockProjectLifecycle(tx);
+      const [deleted] = await tx
+        .delete(schema.projects)
+        .where(eq(schema.projects.id, projectId))
+        .returning({ id: schema.projects.id });
+      if (!deleted) throw new ProjectNotFoundError(projectId);
 
-    const [nextProject] = await tx
-      .select({ id: schema.projects.id, isActive: schema.projects.isActive })
-      .from(schema.projects)
-      .orderBy(desc(schema.projects.isActive), desc(schema.projects.updatedAt), asc(schema.projects.id))
-      .limit(1);
+      const [nextProject] = await tx
+        .select({ id: schema.projects.id, isActive: schema.projects.isActive })
+        .from(schema.projects)
+        .orderBy(desc(schema.projects.isActive), desc(schema.projects.updatedAt), asc(schema.projects.id))
+        .limit(1);
 
-    let workspace: StudioState | null = null;
-    let activeProjectId: string | null = null;
-    if (nextProject) {
-      activeProjectId = nextProject.id;
-      if (!nextProject.isActive) {
-        await tx
-          .update(schema.projects)
-          .set({ isActive: true, updatedAt: new Date() })
-          .where(eq(schema.projects.id, activeProjectId));
+      let workspace: StudioState | null = null;
+      let activeProjectId: string | null = null;
+      if (nextProject) {
+        activeProjectId = nextProject.id;
+        if (!nextProject.isActive) {
+          await tx
+            .update(schema.projects)
+            .set({ isActive: true, updatedAt: new Date() })
+            .where(eq(schema.projects.id, activeProjectId));
+        }
+        workspace = await hydrateWorkspaceState(tx, activeProjectId);
       }
-      workspace = await hydrateWorkspaceState(tx, activeProjectId);
-    }
 
-    // A failed or partial blob purge leaves the project ID available for retry.
-    // Both storage adapters make deletion of already removed blobs idempotent.
-    try {
-      await blobStorage.deleteProjectBlobs(projectId);
-    } catch (err) {
-      if (err instanceof BlobDeletionError) throw err;
-      throw new BlobDeletionError(projectId, { cause: err });
-    }
+      // A failed or partial blob purge leaves the project ID available for retry.
+      // Both storage adapters make deletion of already removed blobs idempotent.
+      try {
+        await blobStorage.deleteProjectBlobs(projectId);
+      } catch (err) {
+        if (err instanceof BlobDeletionError) throw err;
+        throw new BlobDeletionError(projectId, { cause: err });
+      }
+      nextProjectCommitSeq += 1;
+      return {
+        ok: true as const,
+        activeProjectId,
+        workspace,
+        commitSeq: nextProjectCommitSeq,
+      };
+    });
+    endActiveProjectMutationSuccess(db, result.activeProjectId, result.commitSeq);
     return {
-      ok: true as const,
-      activeProjectId,
-      workspace,
+      ok: result.ok,
+      activeProjectId: result.activeProjectId,
+      workspace: result.workspace,
     };
-  });
-  setCachedActiveProjectId(db, result.activeProjectId);
-  return result;
+  } catch (err) {
+    endActiveProjectMutationFailure(db);
+    throw err;
+  }
 }
 
 /**
@@ -3926,9 +3999,10 @@ export async function importProjectBundle(
   const now = new Date();
   const baseEpoch = now.getTime();
 
-  invalidateActiveProjectIdCache(db);
-  const result = await db.transaction(async (tx) => {
-    await lockProjectLifecycle(tx);
+  beginActiveProjectMutation(db);
+  try {
+    const result = await db.transaction(async (tx) => {
+      await lockProjectLifecycle(tx);
 
     let targetProjectId = requestedTargetProjectId;
     let existingProjectRow: typeof schema.projects.$inferSelect | undefined;
@@ -5368,19 +5442,31 @@ export async function importProjectBundle(
       missingBlobSources,
     };
 
+      nextProjectCommitSeq += 1;
+      return {
+        project,
+        workspace,
+        summary,
+        missingBlobSources,
+        commitSeq: nextProjectCommitSeq,
+      };
+    });
+    endActiveProjectMutationSuccess(
+      db,
+      result.project.isActive ? result.project.id : null,
+      result.commitSeq,
+      result.project.isActive,
+    );
     return {
-      project,
-      workspace,
-      summary,
-      missingBlobSources,
+      project: result.project,
+      workspace: result.workspace,
+      summary: result.summary,
+      missingBlobSources: result.missingBlobSources,
     };
-  });
-  if (result.project.isActive) {
-    setCachedActiveProjectId(db, result.project.id);
-  } else {
-    invalidateActiveProjectIdCache(db);
+  } catch (err) {
+    endActiveProjectMutationFailure(db);
+    throw err;
   }
-  return result;
 }
 
 export type SourceMediaFamily = 'image' | 'pdf' | 'audio' | 'video' | 'text';

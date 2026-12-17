@@ -189,6 +189,21 @@ export const ModelOnboardingInputSchema = z.object({
 
 export type ModelOnboardingInput = z.infer<typeof ModelOnboardingInputSchema>;
 
+export const ProviderUnverifiedDraftSummarySchema = z.object({
+  kind: ProviderKindSchema,
+  label: z.string(),
+  baseUrl: z.string().nullable(),
+  defaultModel: z.string().nullable(),
+  timeoutSec: z.number().optional(),
+  project: z.string().optional(),
+  location: z.string().optional(),
+  hasApiKey: z.boolean(),
+  maskedApiKey: z.string().nullable(),
+  hasCredentialsJson: z.boolean(),
+  lastTestError: z.string().nullable().optional(),
+  savedAt: z.string(),
+});
+
 export const ProviderProfileDTOSchema = z.object({
   id: z.string(),
   kind: ProviderKindSchema,
@@ -209,8 +224,18 @@ export const ProviderProfileDTOSchema = z.object({
   lastTestedAt: z.string().nullable(),
   lastTestOk: z.boolean().nullable(),
   credentialOrigin: z.string().nullable().optional(),
+  configVersion: z.number().int().optional(),
+  credentialVersion: z.number().int().optional(),
+  verifiedOrigin: z.string().nullable().optional(),
+  verifiedCredentialVersion: z.number().int().optional(),
+  verifiedModel: z.string().nullable().optional(),
+  verifiedCapabilities: z
+    .array(z.enum(['chat', 'embedding', 'multimodal', 'cli_text']))
+    .optional(),
   lastTestError: z.string().nullable().optional(),
   verifiedModels: z.array(z.string()).optional(),
+  hasUnverifiedDraft: z.boolean().optional(),
+  unverifiedDraft: ProviderUnverifiedDraftSummarySchema.nullable().optional(),
 });
 
 export const TaskModelBindingDTOSchema = z.object({
@@ -497,6 +522,7 @@ export const TestProviderErrorKindSchema = z.enum([
   'server_error',
   'invalid_credentials_json',
   'model_not_found',
+  'model_mismatch',
   'cli_not_logged_in',
   'inference_failed',
   'origin_mismatch',
@@ -513,6 +539,7 @@ export const TestProviderResponseSchema = z.object({
   modelInCatalog: z.boolean().nullable().optional(),
   inferenceVerified: z.boolean().optional(),
   embeddingVerified: z.boolean().optional(),
+  modelMismatch: z.boolean().optional(),
   capability: z.enum(['chat', 'embedding', 'multimodal', 'cli_text']).optional(),
   checkedAt: z.string().optional(),
   requestedModel: z.string().nullable().optional(),

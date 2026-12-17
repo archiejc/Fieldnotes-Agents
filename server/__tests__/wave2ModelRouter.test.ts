@@ -5,19 +5,36 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { eq } from 'drizzle-orm';
 import express from 'express';
 import { createApp } from '../app';
 import { createDatabase } from '../db/client';
 import * as dbSchema from '../db/schema';
 import {
+  activateProject,
+  createBlankProject,
+  deleteProject,
+  getActiveProjectId,
+  setCachedActiveProjectId,
+} from '../db/workspaceHydrator';
+import {
   PPStructureV3DocumentParser,
   getUnifiedParserServiceStatus,
 } from '../parsers/ppStructureV3Parser';
+import { ModelNotConfiguredError } from '../skills/types';
 import { detectAllCliHarnesses } from '../providers/cliHarnessRegistry';
-import { createModelRouter } from '../providers/modelRouter';
+import {
+  canAttachStoredCredentials,
+  createModelRouter,
+  hasAuthHeaders,
+  isAuthHeaderName,
+  resolveEffectiveAuthMode,
+  stripAuthHeaders,
+} from '../providers/modelRouter';
 import { createModelsRouter } from '../routes/models';
 import { createParsersRouter } from '../routes/parsers';
-import { HttpRequestError } from '../routes/projects';
+import { createProjectsRouter, HttpRequestError } from '../routes/projects';
+import { LocalFsBlobStorage } from '../storage/blobStorage';
 import { ModelOnboardingStatusSchema } from '../skills/model-onboarding/schema';
 import type {
   DeleteProviderResponse,
@@ -65,16 +82,28 @@ async function startMockOpenAiEndpoint(opts: {
   models: string[];
   requireBearer?: string | null;
   rejectModel?: string;
+  omitModelsEndpoint?: boolean;
+  omitEmbeddingsEndpoint?: boolean;
+  responseModelOverride?: string;
+  embedModelOverride?: string;
+  delayMs?: number;
 }): Promise<{
   origin: string;
   baseUrl: string;
-  requests: Array<{ method: string; path: string; authHeader: string | null; body: unknown }>;
+  requests: Array<{
+    method: string;
+    path: string;
+    authHeader: string | null;
+    headers: Record<string, string | string[] | undefined>;
+    body: unknown;
+  }>;
   close: () => Promise<void>;
 }> {
   const requests: Array<{
     method: string;
     path: string;
     authHeader: string | null;
+    headers: Record<string, string | string[] | undefined>;
     body: unknown;
   }> = [];
 
@@ -83,7 +112,10 @@ async function startMockOpenAiEndpoint(opts: {
     req.on('data', (chunk) => {
       rawBody += chunk;
     });
-    req.on('end', () => {
+    req.on('end', async () => {
+      if (opts.delayMs && opts.delayMs > 0) {
+        await new Promise((r) => setTimeout(r, opts.delayMs));
+      }
       const urlPath = req.url ?? '/';
       const authHeader =
         typeof req.headers.authorization === 'string'
@@ -101,6 +133,7 @@ async function startMockOpenAiEndpoint(opts: {
         method: req.method ?? 'GET',
         path: urlPath,
         authHeader,
+        headers: { ...req.headers },
         body: parsedBody,
       });
 
@@ -123,6 +156,11 @@ async function startMockOpenAiEndpoint(opts: {
       }
 
       if (req.method === 'GET' && urlPath === '/v1/models') {
+        if (opts.omitModelsEndpoint) {
+          res.statusCode = 404;
+          res.end('Not Found');
+          return;
+        }
         res.statusCode = 200;
         res.setHeader('Content-Type', 'application/json');
         res.end(
@@ -154,7 +192,7 @@ async function startMockOpenAiEndpoint(opts: {
           JSON.stringify({
             id: 'chatcmpl-w2',
             object: 'chat.completion',
-            model: reqModel,
+            model: opts.responseModelOverride ?? reqModel,
             choices: [
               {
                 index: 0,
@@ -168,6 +206,15 @@ async function startMockOpenAiEndpoint(opts: {
       }
 
       if (req.method === 'POST' && urlPath === '/v1/embeddings') {
+        if (opts.omitEmbeddingsEndpoint) {
+          res.statusCode = 404;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ error: { message: 'Embeddings unsupported' } }));
+          return;
+        }
+        const reqModel = String(
+          (parsedBody as { model?: unknown } | null)?.model ?? 'text-embedding-3-small',
+        );
         const vec = new Array<number>(768).fill(0);
         vec[0] = 1;
         res.statusCode = 200;
@@ -175,6 +222,7 @@ async function startMockOpenAiEndpoint(opts: {
         res.end(
           JSON.stringify({
             object: 'list',
+            model: opts.embedModelOverride ?? reqModel,
             data: [{ object: 'embedding', index: 0, embedding: vec }],
           }),
         );
@@ -1091,6 +1139,1262 @@ process.exit(0);
       await slowDb.close();
       await appInstance.close();
       await fs.rm(tmpDataDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  });
+
+  it('F01 & F02: enforces conditional async test writeback, monotonic config/credential versions, canAttachStoredCredentials, resolveEffectiveAuthMode, and auth-header stripping', async () => {
+    assert.equal(isAuthHeaderName('Authorization'), true);
+    assert.equal(isAuthHeaderName('X-Api-Key'), true);
+    assert.equal(isAuthHeaderName('X-Goog-Api-Key'), true);
+    assert.equal(isAuthHeaderName('X-Custom-Auth-Token'), true);
+    assert.equal(isAuthHeaderName('X-Fieldnotes-Client'), false);
+    assert.equal(isAuthHeaderName('Content-Type'), false);
+
+    assert.equal(hasAuthHeaders({ 'X-Fieldnotes-Client': '1' }), false);
+    assert.equal(hasAuthHeaders({ 'X-Api-Key': 'sec', 'X-Fieldnotes-Client': '1' }), true);
+    assert.deepEqual(
+      stripAuthHeaders({ Authorization: 'Bearer a', 'X-Api-Key': 'sec', 'X-Fieldnotes-Client': '1' }),
+      { 'X-Fieldnotes-Client': '1' },
+    );
+
+    assert.equal(resolveEffectiveAuthMode({ authMode: 'anonymous', apiKey: 'sk-1' }), 'anonymous');
+    assert.equal(resolveEffectiveAuthMode({ apiKey: 'sk-1' }), 'replace');
+    assert.equal(resolveEffectiveAuthMode({ extraConfig: { headers: { 'X-Api-Key': 'x' } } }), 'replace');
+    assert.equal(resolveEffectiveAuthMode({ apiKey: null }), 'anonymous');
+    assert.equal(resolveEffectiveAuthMode({ apiKey: '' }), 'anonymous');
+    assert.equal(
+      resolveEffectiveAuthMode({
+        apiKey: '',
+        hasExplicitProfileId: true,
+        canReuseStoredCredentials: true,
+      }),
+      'saved',
+    );
+    assert.equal(resolveEffectiveAuthMode({}), 'saved');
+
+    assert.equal(
+      canAttachStoredCredentials(
+        {
+          kind: 'openai_compatible',
+          baseUrl: 'https://a.example/v1',
+          apiKeyEncrypted: 'enc',
+          extraConfigJson: { credentialOrigin: 'https://a.example', credentialKind: 'openai_compatible' },
+        },
+        'openai_compatible',
+        'https://a.example/v2',
+        'saved',
+      ),
+      true,
+    );
+    assert.equal(
+      canAttachStoredCredentials(
+        {
+          kind: 'openai_compatible',
+          baseUrl: 'https://a.example/v1',
+          apiKeyEncrypted: 'enc',
+          extraConfigJson: { credentialOrigin: 'https://a.example', credentialKind: 'openai_compatible' },
+        },
+        'openai_compatible',
+        'https://b.example/v1',
+        'saved',
+      ),
+      false,
+    );
+    assert.equal(
+      canAttachStoredCredentials(
+        {
+          kind: 'gemini_api',
+          baseUrl: null,
+          apiKeyEncrypted: 'enc',
+          extraConfigJson: { credentialOrigin: null, credentialKind: 'gemini_api' },
+        },
+        'gemini_api',
+        'https://evil-proxy.example/v1',
+        'saved',
+      ),
+      false,
+    );
+
+    const slowOriginA = await startMockOpenAiEndpoint({
+      models: ['model-a'],
+      requireBearer: 'sk-origin-a-race-1111',
+      delayMs: 320,
+    });
+    const serverB = await startMockOpenAiEndpoint({
+      models: ['model-b'],
+      requireBearer: null,
+    });
+    const dbCtx = await createDatabase({ inMemory: true });
+    const router = createModelRouter({
+      db: dbCtx.db,
+      masterKey: 'wave2-test-master-key-32-bytes-ok',
+      env: { HOME: unauthHome, PATH: '' },
+      enableEnvFallback: false,
+      enableCliAutoDetect: false,
+    });
+
+    try {
+      await router.upsertProviderProfile({
+        id: 'prov-f01-race',
+        kind: 'openai_compatible',
+        label: 'Race Provider',
+        baseUrl: slowOriginA.baseUrl,
+        apiKey: 'sk-origin-a-race-1111',
+        defaultModel: 'model-a',
+        extraConfig: {
+          headers: { 'X-Api-Key': 'hdr-secret-a', 'X-Fieldnotes-Client': 'fn-v1' },
+        },
+      });
+
+      // Verify auth header isolation across origin_mismatch, anonymous, and replace
+      const hdrMismatch = await router.testProviderConnection({
+        providerId: 'prov-f01-race',
+        baseUrl: serverB.baseUrl,
+        authMode: 'saved',
+        modelId: 'model-b',
+      });
+      assert.equal(hdrMismatch.ok, false);
+      assert.equal(hdrMismatch.errorKind, 'origin_mismatch');
+      assert.equal(serverB.requests.length, 0);
+
+      const hdrAnon = await router.testProviderConnection({
+        providerId: 'prov-f01-race',
+        baseUrl: serverB.baseUrl,
+        authMode: 'anonymous',
+        modelId: 'model-b',
+      });
+      assert.equal(hdrAnon.ok, true);
+      assert.ok(serverB.requests.length > 0);
+      for (const r of serverB.requests) {
+        assert.equal(r.authHeader, null);
+        assert.equal(r.headers['x-api-key'], undefined);
+        assert.equal(r.headers['x-fieldnotes-client'], 'fn-v1');
+      }
+
+      // Async test race: start slow test on origin A (v1), mutate provider mid-flight to origin B (v2),
+      // and verify slow v1 result does NOT overwrite newer v2 saved settings or mark v2 verified!
+      const inFlightTest = router.testProviderConnection({
+        providerId: 'prov-f01-race',
+        modelId: 'model-a',
+      });
+      await new Promise((r) => setTimeout(r, 80));
+      const updated = await router.upsertProviderProfile({
+        id: 'prov-f01-race',
+        kind: 'openai_compatible',
+        label: 'Race Provider Moved',
+        baseUrl: serverB.baseUrl,
+      });
+      const afterWait = await inFlightTest;
+      assert.equal(afterWait.ok, true);
+
+      const currentStatus = await router.getOnboardingStatus();
+      const prof = currentStatus.providers.find((p) => p.id === 'prov-f01-race');
+      assert.ok(prof);
+      assert.equal(prof.baseUrl, serverB.baseUrl);
+      assert.equal(prof.hasApiKey, false);
+      assert.equal(prof.lastTestOk, null, 'Stale v1 probe must NOT overwrite v2 lastTestOk');
+      assert.ok((prof.configVersion ?? 0) > 1);
+      assert.ok((prof.credentialVersion ?? 0) > 1);
+      assert.equal(updated.providers[0]?.id, 'prov-f01-race');
+      assert.deepEqual(ModelOnboardingStatusSchema.parse(currentStatus), currentStatus);
+    } finally {
+      await slowOriginA.close();
+      await serverB.close();
+      await dbCtx.close();
+    }
+  });
+
+  it('F03, F04, F05 & F06: enforces HTTP verification gate, Vertex ADC guard, model_mismatch rejection, honest lastVerifiedAt, and /models/test kind/providerId validation', async () => {
+    const authSrv = await startMockOpenAiEndpoint({
+      models: ['gpt-4o', 'embed-v1'],
+      requireBearer: 'sk-valid-key-9999',
+    });
+    const mismatchChatSrv = await startMockOpenAiEndpoint({
+      models: ['pinned-chat-model'],
+      omitModelsEndpoint: true,
+      responseModelOverride: 'silent-downgrade-mini',
+    });
+    const mismatchEmbedSrv = await startMockOpenAiEndpoint({
+      models: ['pinned-embed-model'],
+      omitModelsEndpoint: true,
+      embedModelOverride: 'wrong-embed-model',
+    });
+    const snapshotAliasSrv = await startMockOpenAiEndpoint({
+      models: ['gpt-4o'],
+      omitModelsEndpoint: true,
+      responseModelOverride: 'gpt-4o-2024-08-06',
+    });
+
+    const dbCtx = await createDatabase({ inMemory: true });
+    const router = createModelRouter({
+      db: dbCtx.db,
+      masterKey: 'wave2-test-master-key-32-bytes-ok',
+      env: { HOME: unauthHome, PATH: '' },
+      enableEnvFallback: false,
+      enableCliAutoDetect: false,
+    });
+    const app = express();
+    app.use(express.json());
+    app.use('/api', createModelsRouter({ modelRouter: router }));
+    app.use(
+      (
+        err: unknown,
+        _req: express.Request,
+        res: express.Response,
+        _next: express.NextFunction,
+      ) => {
+        if (err instanceof HttpRequestError) {
+          res.status(err.statusCode).json({
+            ok: false,
+            errorCode: err.code,
+            message: err.message,
+          });
+          return;
+        }
+        res.status(500).json({ ok: false, errorCode: 'INTERNAL_ERROR' });
+      },
+    );
+    const srv = http.createServer(app);
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const apiOrigin = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+
+    try {
+      // 1. Seed a working verified provider first
+      const goodRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-good',
+          kind: 'openai_compatible',
+          label: 'Good Provider',
+          baseUrl: authSrv.baseUrl,
+          apiKey: 'sk-valid-key-9999',
+          defaultModel: 'gpt-4o',
+          bindSlots: { fast_extract: 'gpt-4o', deep_reasoning: 'gpt-4o' },
+        }),
+      });
+      assert.equal(goodRes.status, 200);
+      const goodStatus = (await goodRes.json()) as ModelOnboardingStatus;
+      assert.equal(goodStatus.activeConversationEngine?.lastTestOk, true);
+      assert.ok(goodStatus.activeConversationEngine?.lastVerifiedAt);
+      assert.deepEqual(ModelOnboardingStatusSchema.parse(goodStatus), goodStatus);
+
+      // 2. HTTP POST /api/models/providers with bad 401 key + bindSlots -> 400 PROVIDER_VERIFICATION_FAILED, leaves prov-good intact
+      const badUpsertRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-bad-401',
+          kind: 'openai_compatible',
+          label: 'Bad Key Provider',
+          baseUrl: authSrv.baseUrl,
+          apiKey: 'sk-wrong-key-401',
+          defaultModel: 'gpt-4o',
+          bindSlots: { fast_extract: 'gpt-4o' },
+        }),
+      });
+      assert.equal(badUpsertRes.status, 400);
+      const badUpsertErr = (await badUpsertRes.json()) as { errorCode?: string };
+      assert.equal(badUpsertErr.errorCode, 'PROVIDER_VERIFICATION_FAILED');
+
+      const afterBadStatus = await router.getOnboardingStatus();
+      assert.equal(afterBadStatus.providers.some((p) => p.id === 'prov-bad-401'), false);
+      assert.equal(afterBadStatus.slots.fast_extract.providerId, 'prov-good');
+
+      // 3. HTTP POST /api/models/bindings with bogus unverified model -> 400 PROVIDER_VERIFICATION_FAILED
+      const badBindRes = await fetch(`${apiOrigin}/api/models/bindings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bindings: [{ slot: 'fast_extract', providerId: 'prov-good', modelId: 'nonexistent-model' }],
+        }),
+      });
+      assert.equal(badBindRes.status, 400);
+      const badBindErr = (await badBindRes.json()) as { errorCode?: string };
+      assert.equal(badBindErr.errorCode, 'PROVIDER_VERIFICATION_FAILED');
+      assert.equal((await router.getOnboardingStatus()).slots.fast_extract.modelId, 'gpt-4o');
+
+      // 4. Failed /models/test blocks even programmatic router.upsertProviderProfile with same failed config
+      const failTestRes = await fetch(`${apiOrigin}/api/models/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'openai_compatible',
+          baseUrl: authSrv.baseUrl,
+          apiKey: 'sk-failed-ledger-key',
+          modelId: 'gpt-4o',
+        }),
+      });
+      assert.equal(failTestRes.status, 200);
+      const failTestBody = (await failTestRes.json()) as TestProviderResponse;
+      assert.equal(failTestBody.ok, false);
+      await assert.rejects(
+        () =>
+          router.upsertProviderProfile({
+            kind: 'openai_compatible',
+            label: 'Should Fail From Ledger',
+            baseUrl: authSrv.baseUrl,
+            apiKey: 'sk-failed-ledger-key',
+            bindSlots: { fast_extract: 'gpt-4o' },
+          }),
+        /PROVIDER_VERIFICATION_FAILED|Authentication failed|Invalid Bearer/i,
+      );
+
+      // 5. F03 Vertex ADC guard without credentialsJson or env ADC -> 400 VERTEX_ADC_NOT_CONFIGURED, never configured: true
+      const vertexFailRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-vertex-no-adc',
+          kind: 'vertex_adc',
+          label: 'Vertex No ADC',
+          extraConfig: { project: 'proj-x', location: 'us-central1' },
+          bindSlots: { fast_extract: 'gemini-3.1-flash-lite' },
+        }),
+      });
+      assert.equal(vertexFailRes.status, 400);
+      assert.equal(((await vertexFailRes.json()) as { errorCode?: string }).errorCode, 'VERTEX_ADC_NOT_CONFIGURED');
+
+      const vertexDraftRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-vertex-draft',
+          kind: 'vertex_adc',
+          label: 'Vertex Draft',
+          saveAsDraft: true,
+          extraConfig: { project: 'proj-x', location: 'us-central1' },
+        }),
+      });
+      assert.equal(vertexDraftRes.status, 200);
+      const fastHealth = await router.getFastHealthConfiguredSummary();
+      assert.equal(fastHealth.modelConfigured, true); // still only prov-good!
+
+      // 6. F04 model_mismatch rejection on chat & embeddings + F06 never fabricate catalogModels/detectedModels
+      const mismatchChatRes = await router.testProviderConnection({
+        kind: 'openai_compatible',
+        baseUrl: mismatchChatSrv.baseUrl,
+        modelId: 'pinned-chat-model',
+        exactModelRequired: true,
+      });
+      assert.equal(mismatchChatRes.ok, false);
+      assert.equal(mismatchChatRes.errorKind, 'model_mismatch');
+      assert.equal(mismatchChatRes.modelMismatch, true);
+      assert.equal(mismatchChatRes.inferenceVerified, false);
+      assert.deepEqual(mismatchChatRes.catalogModels, []);
+      assert.equal(mismatchChatRes.detectedModels, undefined);
+
+      const mismatchEmbedRes = await router.testProviderConnection({
+        kind: 'openai_compatible',
+        baseUrl: mismatchEmbedSrv.baseUrl,
+        modelId: 'pinned-embed-model',
+        slot: 'embedding',
+        exactModelRequired: true,
+      });
+      assert.equal(mismatchEmbedRes.ok, false);
+      assert.equal(mismatchEmbedRes.errorKind, 'model_mismatch');
+      assert.equal(mismatchEmbedRes.modelMismatch, true);
+      assert.equal(mismatchEmbedRes.embeddingVerified, false);
+
+      // Dated OpenAI snapshot alias (gpt-4o -> gpt-4o-2024-08-06) passes cleanly
+      const snapRes = await router.testProviderConnection({
+        kind: 'openai_compatible',
+        baseUrl: snapshotAliasSrv.baseUrl,
+        modelId: 'gpt-4o',
+        exactModelRequired: true,
+      });
+      assert.equal(snapRes.ok, true);
+      assert.equal(snapRes.effectiveModel, 'gpt-4o-2024-08-06');
+
+      // 7. F06 /api/models/test omitted kind with providerId, unknown providerId -> 400, mismatched kind -> 400
+      const omittedKindRes = await fetch(`${apiOrigin}/api/models/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ providerId: 'prov-good', modelId: 'gpt-4o' }),
+      });
+      assert.equal(omittedKindRes.status, 200);
+      assert.equal(((await omittedKindRes.json()) as TestProviderResponse).ok, true);
+
+      const unknownPidRes = await fetch(`${apiOrigin}/api/models/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ providerId: 'prov-does-not-exist' }),
+      });
+      assert.equal(unknownPidRes.status, 400);
+
+      const mismatchedKindRes = await fetch(`${apiOrigin}/api/models/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ providerId: 'prov-good', kind: 'gemini_api' }),
+      });
+      assert.equal(mismatchedKindRes.status, 400);
+
+      // 8. F05 honest activeConversationEngine.lastVerifiedAt when failed or edited
+      await router.testProviderConnection({
+        providerId: 'prov-good',
+        modelId: 'nonexistent-model',
+        exactModelRequired: true,
+      });
+      const failedEngineStatus = await router.getOnboardingStatus();
+      assert.equal(failedEngineStatus.activeConversationEngine?.lastTestOk, false);
+      assert.equal(failedEngineStatus.activeConversationEngine?.lastVerifiedAt, null);
+    } finally {
+      srv.closeAllConnections?.();
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+      await authSrv.close();
+      await mismatchChatSrv.close();
+      await mismatchEmbedSrv.close();
+      await snapshotAliasSrv.close();
+      await dbCtx.close();
+    }
+  });
+
+  it('F07, F08 & F12: enforces atomic delete (404 on missing/concurrent double-delete), atomic unverifiedDraft save/promote/discard, and strict 400 input validation', async () => {
+    const srvA = await startMockOpenAiEndpoint({
+      models: ['model-live'],
+      requireBearer: 'sk-live-secret-1234',
+    });
+    const srvB = await startMockOpenAiEndpoint({
+      models: ['model-draft'],
+      requireBearer: 'sk-draft-secret-5678',
+    });
+
+    const dbCtx = await createDatabase({ inMemory: true });
+    const router = createModelRouter({
+      db: dbCtx.db,
+      masterKey: 'wave2-test-master-key-32-bytes-ok',
+      env: { HOME: unauthHome, PATH: '' },
+      enableEnvFallback: false,
+      enableCliAutoDetect: false,
+    });
+    const app = express();
+    app.use(express.json());
+    app.use('/api', createModelsRouter({ modelRouter: router }));
+    app.use(
+      (
+        err: unknown,
+        _req: express.Request,
+        res: express.Response,
+        _next: express.NextFunction,
+      ) => {
+        if (err instanceof HttpRequestError) {
+          res.status(err.statusCode).json({
+            ok: false,
+            errorCode: err.code,
+            message: err.message,
+          });
+          return;
+        }
+        res.status(500).json({ ok: false, errorCode: 'INTERNAL_ERROR' });
+      },
+    );
+    const srv = http.createServer(app);
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const apiOrigin = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+
+    try {
+      // 1. Create active, verified, bound live provider on srvA
+      const initRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-draft-host',
+          kind: 'openai_compatible',
+          label: 'Live Active',
+          baseUrl: srvA.baseUrl,
+          apiKey: 'sk-live-secret-1234',
+          defaultModel: 'model-live',
+          bindSlots: { fast_extract: 'model-live', deep_reasoning: 'model-live' },
+        }),
+      });
+      assert.equal(initRes.status, 200);
+
+      // 2. Save unverified draft on ALREADY active/verified/bound provider -> live config & bindings stay untouched!
+      const saveDraftRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-draft-host',
+          kind: 'openai_compatible',
+          label: 'Draft Next',
+          baseUrl: srvB.baseUrl,
+          apiKey: 'sk-wrong-draft-key',
+          defaultModel: 'model-draft',
+          saveAsDraft: true,
+        }),
+      });
+      assert.equal(saveDraftRes.status, 200);
+      const draftRawText = await saveDraftRes.text();
+      assert.equal(draftRawText.includes('sk-wrong-draft-key'), false);
+      const draftStatus = JSON.parse(draftRawText) as ModelOnboardingStatus;
+      assert.deepEqual(ModelOnboardingStatusSchema.parse(draftStatus), draftStatus);
+      const pDraft = draftStatus.providers.find((p) => p.id === 'prov-draft-host');
+      assert.ok(pDraft);
+      assert.equal(pDraft.enabled, true);
+      assert.equal(pDraft.baseUrl, srvA.baseUrl);
+      assert.equal(pDraft.lastTestOk, true);
+      assert.equal(pDraft.hasUnverifiedDraft, true);
+      assert.equal(pDraft.unverifiedDraft?.baseUrl, srvB.baseUrl);
+      assert.equal(pDraft.unverifiedDraft?.hasApiKey, true);
+      assert.equal(draftStatus.slots.fast_extract.configured, true);
+
+      // 3. Promoting failing draft returns 400 and preserves both live profile AND draft
+      const badPromoteRes = await fetch(
+        `${apiOrigin}/api/models/providers/prov-draft-host/draft/promote`,
+        { method: 'POST' },
+      );
+      assert.equal(badPromoteRes.status, 400);
+      const afterBadPromote = await router.getOnboardingStatus();
+      assert.equal(afterBadPromote.providers[0]?.baseUrl, srvA.baseUrl);
+      assert.equal(afterBadPromote.providers[0]?.hasUnverifiedDraft, true);
+
+      // 4. Discard draft via DELETE /draft -> clears draft cleanly
+      const discardRes = await fetch(
+        `${apiOrigin}/api/models/providers/prov-draft-host/draft`,
+        { method: 'DELETE' },
+      );
+      assert.equal(discardRes.status, 200);
+      const afterDiscard = (await discardRes.json()) as ModelOnboardingStatus;
+      assert.equal(afterDiscard.providers[0]?.hasUnverifiedDraft, false);
+      assert.equal(afterDiscard.providers[0]?.unverifiedDraft, null);
+
+      // 5. Save valid draft & promote -> updates live profile and clears unverifiedDraft
+      await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-draft-host',
+          kind: 'openai_compatible',
+          label: 'Draft Valid',
+          baseUrl: srvB.baseUrl,
+          apiKey: 'sk-draft-secret-5678',
+          defaultModel: 'model-draft',
+          saveAsDraft: true,
+        }),
+      });
+      const promoteOkRes = await fetch(
+        `${apiOrigin}/api/models/providers/prov-draft-host/draft/promote`,
+        { method: 'POST' },
+      );
+      assert.equal(promoteOkRes.status, 200);
+      const afterPromote = (await promoteOkRes.json()) as ModelOnboardingStatus;
+      assert.deepEqual(ModelOnboardingStatusSchema.parse(afterPromote), afterPromote);
+      const promotedProv = afterPromote.providers.find((p) => p.id === 'prov-draft-host');
+      assert.equal(promotedProv?.baseUrl, srvB.baseUrl);
+      assert.equal(promotedProv?.label, 'Draft Valid');
+      assert.equal(promotedProv?.hasUnverifiedDraft, false);
+      assert.equal(promotedProv?.lastTestOk, true);
+
+      // 6. F07: Concurrent double DELETE on provider -> one 200 with affectedSlots, one 404 PROVIDER_NOT_FOUND
+      const [del1, del2] = await Promise.all([
+        fetch(`${apiOrigin}/api/models/providers/prov-draft-host`, { method: 'DELETE' }),
+        fetch(`${apiOrigin}/api/models/providers/prov-draft-host`, { method: 'DELETE' }),
+      ]);
+      const statuses = [del1.status, del2.status].sort((a, b) => a - b);
+      assert.deepEqual(statuses, [200, 404]);
+      const winBody = (del1.status === 200 ? await del1.json() : await del2.json()) as DeleteProviderResponse;
+      assert.deepEqual(winBody.affectedSlots.sort(), ['deep_reasoning', 'fast_extract']);
+
+      // 7. F12: Strict 400 validation across invalid field types
+      const invalidPayloads: Array<{ path: string; body: unknown }> = [
+        { path: '/api/models/providers', body: { kind: 'openai_compatible', label: 'X', id: 123 } },
+        { path: '/api/models/providers', body: { kind: 'openai_compatible', label: 'X', baseUrl: { bad: 1 } } },
+        { path: '/api/models/providers', body: { kind: 'openai_compatible', label: 'X', enabled: 'yes' } },
+        { path: '/api/models/providers', body: { kind: 'openai_compatible', label: 'X', authMode: 'bogus' } },
+        { path: '/api/models/providers', body: { kind: 'openai_compatible', label: 'X', timeoutSec: 999 } },
+        { path: '/api/models/providers', body: { kind: 'openai_compatible', label: 'X', bindSlots: { unknown_slot: 'm' } } },
+        { path: '/api/models/bindings', body: { bindings: [{ slot: 'bad_slot', mode: 'auto' }] } },
+        { path: '/api/models/test', body: {} },
+        { path: '/api/models/test', body: { kind: 'openai_compatible', slot: 'bad_slot' } },
+      ];
+      for (const tc of invalidPayloads) {
+        const res = await fetch(`${apiOrigin}${tc.path}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(tc.body),
+        });
+        assert.equal(res.status, 400, `Expected 400 for ${tc.path} payload ${JSON.stringify(tc.body)}`);
+      }
+    } finally {
+      srv.closeAllConnections?.();
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+      await srvA.close();
+      await srvB.close();
+      await dbCtx.close();
+    }
+  });
+
+  it('F11: keeps activeProjectIdCache and /api/health consistent under concurrent createBlankProject, activateProject, and deleteProject', async () => {
+    const dbCtx = await createDatabase({ inMemory: true });
+    const blobTmp = await fs.mkdtemp(path.join(suiteTmp, 'f11-blobs-'));
+    const blobStorage = new LocalFsBlobStorage(blobTmp);
+    const router = createModelRouter({
+      db: dbCtx.db,
+      masterKey: 'wave2-test-master-key-32-bytes-ok',
+      env: { HOME: unauthHome, PATH: '' },
+      enableEnvFallback: false,
+      enableCliAutoDetect: false,
+    });
+    const app = express();
+    app.use(express.json());
+    app.use('/api', createProjectsRouter({ dbCtx, blobStorage, modelRouter: router }));
+    const srv = http.createServer(app);
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const apiOrigin = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+
+    try {
+      const p1 = await createBlankProject(dbCtx.db, { title: 'Proj One' });
+      const p2 = await createBlankProject(dbCtx.db, { title: 'Proj Two' });
+
+      // Concurrently race activation, blank creation, deletion, and /api/health reads
+      const [actRes, createRes, delRes, health1, health2] = await Promise.all([
+        activateProject(dbCtx.db, p1.project.id),
+        createBlankProject(dbCtx.db, { title: 'Proj Three' }),
+        deleteProject(dbCtx.db, blobStorage, p2.project.id),
+        fetch(`${apiOrigin}/api/health`),
+        fetch(`${apiOrigin}/api/health`),
+      ]);
+      assert.ok(actRes.activeProjectId);
+      assert.ok(createRes.project.id);
+      assert.equal(delRes.ok, true);
+      assert.equal(health1.status, 200);
+      assert.equal(health2.status, 200);
+
+      // Cached active project ID MUST match actual DB active row and NEVER be deleted p2
+      const [dbActive] = await dbCtx.db
+        .select({ id: dbSchema.projects.id })
+        .from(dbSchema.projects)
+        .where(
+          (await import('drizzle-orm')).eq(dbSchema.projects.isActive, true),
+        );
+      const cachedActive = await getActiveProjectId(dbCtx.db);
+      assert.notEqual(cachedActive, p2.project.id);
+      assert.equal(cachedActive, dbActive?.id ?? null);
+
+      const finalHealth = (await (await fetch(`${apiOrigin}/api/health`)).json()) as HealthResponse;
+      assert.equal(finalHealth.activeProjectId, cachedActive);
+    } finally {
+      srv.closeAllConnections?.();
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+      await dbCtx.close();
+      await fs.rm(blobTmp, { recursive: true, force: true }).catch(() => undefined);
+    }
+  });
+
+  it('F05: persists disabled slot mode across PGlite reopen, rolls back cleanly on tx throw, resists delayed disable over explicit, and rejects embedTexts when disabled', async () => {
+    const pgDir = path.join(suiteTmp, 'f05-disk-pg');
+    const secPath = path.join(suiteTmp, 'f05-secret.key');
+    await fs.mkdir(pgDir, { recursive: true });
+
+    const srv = http.createServer(async (req, res) => {
+      let bodyStr = '';
+      for await (const chunk of req) bodyStr += String(chunk);
+      if (req.url?.endsWith('/models') && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            object: 'list',
+            data: [{ id: 'gpt-f05' }, { id: 'text-embedding-f05' }],
+          }),
+        );
+        return;
+      }
+      if (req.url?.endsWith('/chat/completions') && req.method === 'POST') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            model: 'gpt-f05',
+            choices: [{ message: { content: 'OK' } }],
+          }),
+        );
+        return;
+      }
+      if (req.url?.endsWith('/embeddings') && req.method === 'POST') {
+        const parsed = bodyStr ? (JSON.parse(bodyStr) as { input?: string[] }) : {};
+        const count = Array.isArray(parsed.input) ? parsed.input.length : 1;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            model: 'text-embedding-f05',
+            data: Array.from({ length: count }, (_, index) => ({
+              index,
+              embedding: [0.25, 0.5, 0.75, 1.0],
+            })),
+          }),
+        );
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${(srv.address() as AddressInfo).port}/v1`;
+
+    let db1: Awaited<ReturnType<typeof createDatabase>> | null = null;
+    let db2: Awaited<ReturnType<typeof createDatabase>> | null = null;
+    try {
+      db1 = await createDatabase({ dataDir: pgDir });
+      const router1 = createModelRouter({
+        db: db1.db,
+        secretKeyPath: secPath,
+        env: { HOME: unauthHome, PATH: '' },
+        enableEnvFallback: false,
+        enableCliAutoDetect: false,
+        enableLocalEmbeddingFallback: true,
+      });
+
+      await router1.upsertProviderProfile({
+        id: 'prov-f05',
+        kind: 'openai_compatible',
+        label: 'F05 OpenAI',
+        baseUrl,
+        defaultModel: 'gpt-f05',
+        authMode: 'anonymous',
+        enabled: true,
+        bindSlots: {
+          fast_extract: 'gpt-f05',
+          embedding: 'text-embedding-f05',
+        },
+      });
+
+      await router1.updateSlotBindings({
+        bindings: [
+          { slot: 'fast_extract', mode: 'disabled' },
+          { slot: 'embedding', mode: 'disabled' },
+        ],
+      });
+
+      await assert.rejects(
+        () => router1.embedTexts(['must reject when disabled']),
+        ModelNotConfiguredError,
+      );
+
+      await db1.close();
+      db1 = null;
+
+      db2 = await createDatabase({ dataDir: pgDir });
+      const router2 = createModelRouter({
+        db: db2.db,
+        secretKeyPath: secPath,
+        env: { HOME: unauthHome, PATH: '' },
+        enableEnvFallback: false,
+        enableCliAutoDetect: false,
+        enableLocalEmbeddingFallback: true,
+      });
+
+      const reopenedStatus = await router2.getOnboardingStatus();
+      assert.equal(reopenedStatus.slots.fast_extract.bindingMode, 'disabled');
+      assert.equal(reopenedStatus.slots.fast_extract.configured, false);
+      assert.equal(reopenedStatus.slots.embedding.bindingMode, 'disabled');
+      assert.equal(reopenedStatus.slots.embedding.configured, false);
+      const reopenedFast = await router2.getFastHealthConfiguredSummary();
+      assert.equal(reopenedFast.fastConfigured, false);
+
+      await assert.rejects(
+        () => router2.embedTexts(['must still reject after reopen']),
+        ModelNotConfiguredError,
+      );
+
+      // Restore explicit binding on both slots
+      await router2.updateSlotBindings({
+        bindings: [
+          { slot: 'fast_extract', providerId: 'prov-f05', modelId: 'gpt-f05', mode: 'explicit' },
+          {
+            slot: 'embedding',
+            providerId: 'prov-f05',
+            modelId: 'text-embedding-f05',
+            mode: 'explicit',
+          },
+        ],
+      });
+      const workingVec = await router2.embedTexts(['working again']);
+      assert.equal(workingVec.vectors.length, 1);
+
+      // Rollback test: pre-commit throw MUST leave SQL + status + embedTexts intact
+      const rawDb = db2.db as unknown as {
+        transaction: <T>(cb: (tx: unknown) => Promise<T>) => Promise<T>;
+      };
+      const origTx = rawDb.transaction.bind(db2.db);
+      rawDb.transaction = async <T>(cb: (tx: unknown) => Promise<T>): Promise<T> =>
+        origTx(async (tx: unknown) => {
+          await cb(tx);
+          throw new Error('injected pre-commit rollback');
+        });
+      try {
+        await assert.rejects(
+          () =>
+            router2.updateSlotBindings({
+              bindings: [{ slot: 'embedding', mode: 'disabled' }],
+            }),
+          /injected pre-commit rollback/,
+        );
+      } finally {
+        rawDb.transaction = origTx;
+      }
+
+      const postRollback = await router2.getOnboardingStatus();
+      assert.equal(postRollback.slots.embedding.bindingMode, 'explicit');
+      assert.equal(postRollback.slots.embedding.configured, true);
+      const postRollbackVec = await router2.embedTexts(['still works after rollback']);
+      assert.equal(postRollbackVec.vectors.length, 1);
+
+      // Concurrency: delayed post-commit continuation of earlier disable MUST NOT clobber later explicit bind
+      let disableCommittedResolve!: () => void;
+      const disableCommitted = new Promise<void>((r) => {
+        disableCommittedResolve = r;
+      });
+      let allowDisableFinishResolve!: () => void;
+      const allowDisableFinish = new Promise<void>((r) => {
+        allowDisableFinishResolve = r;
+      });
+
+      rawDb.transaction = async <T>(cb: (tx: unknown) => Promise<T>): Promise<T> => {
+        rawDb.transaction = origTx;
+        const result = await origTx(cb);
+        disableCommittedResolve();
+        await allowDisableFinish;
+        return result;
+      };
+
+      const delayedDisablePromise = router2.updateSlotBindings({
+        bindings: [{ slot: 'embedding', mode: 'disabled' }],
+      });
+      await disableCommitted;
+
+      await router2.updateSlotBindings({
+        bindings: [
+          {
+            slot: 'embedding',
+            providerId: 'prov-f05',
+            modelId: 'text-embedding-f05',
+            mode: 'explicit',
+          },
+        ],
+      });
+      allowDisableFinishResolve();
+      await delayedDisablePromise;
+
+      const finalStatus = await router2.getOnboardingStatus();
+      assert.equal(finalStatus.slots.embedding.bindingMode, 'explicit');
+      assert.equal(finalStatus.slots.embedding.providerId, 'prov-f05');
+      assert.equal(finalStatus.slots.embedding.configured, true);
+    } finally {
+      await db1?.close().catch(() => undefined);
+      await db2?.close().catch(() => undefined);
+      srv.closeAllConnections?.();
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+  });
+
+  it('F06: out-of-order delayed post-commit callback from transaction A after transaction B never resurrects stale project A in /api/health', async () => {
+    const dbCtx = await createDatabase({ inMemory: true });
+    const blobTmp = await fs.mkdtemp(path.join(suiteTmp, 'fn-f06-'));
+    const blobStorage = new LocalFsBlobStorage(blobTmp);
+    const router = createModelRouter({
+      db: dbCtx.db,
+      masterKey: 'wave2-test-master-key-32-bytes-ok',
+      env: { HOME: unauthHome, PATH: '' },
+      enableEnvFallback: false,
+      enableCliAutoDetect: false,
+    });
+    const app = express();
+    app.use(express.json());
+    app.use('/api', createProjectsRouter({ dbCtx, blobStorage, modelRouter: router }));
+    const srv = http.createServer(app);
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const apiOrigin = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+
+    try {
+      const projA = await createBlankProject(dbCtx.db, { title: 'F06 Alpha' });
+      const projB = await createBlankProject(dbCtx.db, { title: 'F06 Beta' });
+
+      // Transaction A commits first, Transaction B commits second, then A's delayed post-commit setter fires last
+      await activateProject(dbCtx.db, projA.project.id);
+      const delayedCallbackFromTxA = () => setCachedActiveProjectId(dbCtx.db, projA.project.id);
+      await activateProject(dbCtx.db, projB.project.id);
+      delayedCallbackFromTxA();
+
+      assert.equal(await getActiveProjectId(dbCtx.db), projB.project.id);
+      const healthRes = await fetch(`${apiOrigin}/api/health`);
+      assert.equal(healthRes.status, 200);
+      const healthBody = (await healthRes.json()) as HealthResponse;
+      assert.equal(healthBody.activeProjectId, projB.project.id);
+    } finally {
+      srv.closeAllConnections?.();
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+      await dbCtx.close();
+      await fs.rm(blobTmp, { recursive: true, force: true }).catch(() => undefined);
+    }
+  });
+
+  it('F07: discards stale in-flight probe/refresh writeback when key swaps to a 401 credential before probe finishes', async () => {
+    const dbCtx = await createDatabase({ inMemory: true });
+
+    let gateGoodProbe = false;
+    let probeEnteredResolve: () => void = () => undefined;
+    const probeEnteredPromise = new Promise<void>((r) => {
+      probeEnteredResolve = r;
+    });
+    let releaseProbeResolve: () => void = () => undefined;
+    const releaseProbePromise = new Promise<void>((r) => {
+      releaseProbeResolve = r;
+    });
+
+    const srv = http.createServer(async (req, res) => {
+      let bodyStr = '';
+      for await (const chunk of req) bodyStr += String(chunk);
+      const auth = req.headers.authorization;
+      if (auth === 'Bearer tok-good-f07-valid') {
+        if (req.url?.endsWith('/models') && req.method === 'GET') {
+          if (gateGoodProbe) {
+            probeEnteredResolve();
+            await releaseProbePromise;
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ object: 'list', data: [{ id: 'kapitsa-good-v1' }] }));
+          return;
+        }
+        if (req.url?.endsWith('/chat/completions') && req.method === 'POST') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              model: 'kapitsa-good-v1',
+              choices: [{ message: { content: 'OK' } }],
+            }),
+          );
+          return;
+        }
+      }
+      if (req.url?.endsWith('/health') || req.url?.endsWith('/models') || bodyStr.length >= 0) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Invalid key' } }));
+        return;
+      }
+    });
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${(srv.address() as AddressInfo).port}/v1`;
+
+    const router = createModelRouter({
+      db: dbCtx.db,
+      masterKey: 'wave2-test-master-key-32-bytes-ok',
+      env: { HOME: unauthHome, PATH: '' },
+      enableEnvFallback: false,
+      enableCliAutoDetect: false,
+    });
+
+    try {
+      await router.upsertProviderProfile({
+        id: 'prov-pi-f07',
+        kind: 'pi_cli',
+        label: 'Local F07',
+        baseUrl,
+        apiKey: 'tok-good-f07-valid',
+        defaultModel: 'kapitsa-good-v1',
+        enabled: true,
+      });
+
+      const warmStatus = await router.getOnboardingStatus({ refresh: true });
+      assert.equal(warmStatus.localDeploy?.healthy, true);
+
+      // Hold the next good-key probe in flight
+      gateGoodProbe = true;
+      const slowRefreshPromise = router.getOnboardingStatus({ refresh: true });
+      await probeEnteredPromise;
+
+      // While old healthy probe is in flight, swap profile to a 401 key (bumps probeCacheEpoch & credentialVersion)
+      await router.upsertProviderProfile({
+        id: 'prov-pi-f07',
+        kind: 'pi_cli',
+        label: 'Local F07',
+        baseUrl,
+        apiKey: 'tok-bad-401-f07-invalid',
+        defaultModel: 'kapitsa-good-v1',
+        enabled: false,
+      });
+
+      // Now let the old healthy probe resolve AFTER the 401 key swap
+      gateGoodProbe = false;
+      releaseProbeResolve();
+      await slowRefreshPromise;
+
+      // Non-refresh read MUST NOT resurrect the stale healthy probe from before the key swap
+      const statusAfter = await router.getOnboardingStatus();
+      assert.equal(statusAfter.localDeploy?.healthy, false);
+      assert.equal(statusAfter.localDeploy?.probeState, 'offline');
+      assert.equal(
+        statusAfter.localDeploy?.availableModels?.includes('kapitsa-good-v1') ?? false,
+        false,
+      );
+      assert.match(statusAfter.localDeploy?.error ?? '', /401|auth|unauthor/i);
+    } finally {
+      releaseProbeResolve();
+      srv.closeAllConnections?.();
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+      await dbCtx.close();
+    }
+  });
+
+  it('F11: enforces omitted-authMode empty-apiKey parity between /test and /providers and wipes credentials on kind change', async () => {
+    const dbCtx = await createDatabase({ inMemory: true });
+    const blobTmp = await fs.mkdtemp(path.join(suiteTmp, 'fn-f11-'));
+    const blobStorage = new LocalFsBlobStorage(blobTmp);
+
+    const seenAuthHeaders: Array<string | undefined> = [];
+    const srv = http.createServer(async (req, res) => {
+      seenAuthHeaders.push(req.headers.authorization);
+      let bodyStr = '';
+      for await (const chunk of req) bodyStr += String(chunk);
+      void bodyStr;
+      if (req.url?.endsWith('/models') && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ object: 'list', data: [{ id: 'mock-gpt-4o' }] }));
+        return;
+      }
+      if (req.url?.endsWith('/chat/completions') && req.method === 'POST') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            model: 'mock-gpt-4o',
+            choices: [{ message: { content: 'OK' } }],
+          }),
+        );
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${(srv.address() as AddressInfo).port}/v1`;
+
+    const router = createModelRouter({
+      db: dbCtx.db,
+      masterKey: 'wave2-test-master-key-32-bytes-ok',
+      env: { HOME: unauthHome, PATH: '' },
+      enableEnvFallback: false,
+      enableCliAutoDetect: false,
+    });
+    const app = express();
+    app.use(express.json());
+    app.use('/api', createModelsRouter({ modelRouter: router }));
+    app.use('/api', createProjectsRouter({ dbCtx, blobStorage, modelRouter: router }));
+    const apiSrv = http.createServer(app);
+    await new Promise<void>((resolve) => apiSrv.listen(0, '127.0.0.1', resolve));
+    const apiOrigin = `http://127.0.0.1:${(apiSrv.address() as AddressInfo).port}`;
+
+    try {
+      const saveInitRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-f11',
+          kind: 'openai_compatible',
+          label: 'F11 OpenAI',
+          baseUrl,
+          apiKey: 'tok-f11-saved-valid',
+          defaultModel: 'mock-gpt-4o',
+          extraConfig: {
+            headers: {
+              'X-API-Key': 'hdr-secret-f11',
+              'X-Trace': 'keep-non-auth',
+            },
+          },
+          enabled: true,
+        }),
+      });
+      assert.equal(saveInitRes.status, 200);
+
+      // Omitted providerId + omitted authMode + apiKey: '' -> anonymous in /test AND /providers
+      seenAuthHeaders.length = 0;
+      const testEmptyRes = await fetch(`${apiOrigin}/api/models/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'openai_compatible',
+          baseUrl,
+          apiKey: '',
+          modelId: 'mock-gpt-4o',
+        }),
+      });
+      assert.equal(testEmptyRes.status, 200);
+      assert.ok(seenAuthHeaders.length > 0);
+      assert.equal(
+        seenAuthHeaders.every((h) => h === undefined),
+        true,
+        'Omitted providerId/authMode with empty apiKey MUST send zero Authorization header',
+      );
+
+      const saveEmptyRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'openai_compatible',
+          label: 'F11 OpenAI Updated',
+          baseUrl,
+          apiKey: '',
+          defaultModel: 'mock-gpt-4o',
+          enabled: true,
+        }),
+      });
+      assert.equal(saveEmptyRes.status, 200);
+      const saveEmptyStatus = (await saveEmptyRes.json()) as ModelOnboardingStatus;
+      const clearedProfile = saveEmptyStatus.providers.find((p) => p.id === 'prov-f11');
+      assert.equal(clearedProfile?.hasApiKey, false);
+
+      // Re-save key + auth header with explicit id, then change kind -> wipes key & auth headers + bumps credentialVersion
+      const reSaveRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-f11',
+          kind: 'openai_compatible',
+          label: 'F11 OpenAI Restored',
+          baseUrl,
+          apiKey: 'tok-f11-saved-valid',
+          defaultModel: 'mock-gpt-4o',
+          extraConfig: {
+            headers: {
+              'X-API-Key': 'hdr-secret-f11',
+              'X-Trace': 'keep-non-auth',
+            },
+          },
+          enabled: true,
+        }),
+      });
+      assert.equal(reSaveRes.status, 200);
+
+      const [beforeRow] = await dbCtx.db
+        .select()
+        .from(dbSchema.providerProfiles)
+        .where(eq(dbSchema.providerProfiles.id, 'prov-f11'));
+      const credVerBefore = beforeRow?.extraConfigJson?.credentialVersion ?? 0;
+
+      await router.upsertProviderProfile({
+        id: 'prov-f11',
+        kind: 'pi_cli',
+        label: 'F11 Switched to Local Deploy',
+        baseUrl,
+        defaultModel: 'mock-gpt-4o',
+        enabled: false,
+      });
+
+      const [afterRow] = await dbCtx.db
+        .select()
+        .from(dbSchema.providerProfiles)
+        .where(eq(dbSchema.providerProfiles.id, 'prov-f11'));
+      assert.equal(afterRow?.kind, 'pi_cli');
+      assert.equal(afterRow?.apiKeyEncrypted, null);
+      assert.equal(afterRow?.apiKeyHint, null);
+      assert.equal(hasAuthHeaders(afterRow?.extraConfigJson?.headers), false);
+      assert.equal(afterRow?.extraConfigJson?.headers?.['X-Trace'], 'keep-non-auth');
+      assert.ok((afterRow?.extraConfigJson?.credentialVersion ?? 0) > credVerBefore);
+    } finally {
+      apiSrv.closeAllConnections?.();
+      await new Promise<void>((resolve) => apiSrv.close(() => resolve()));
+      srv.closeAllConnections?.();
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+      await dbCtx.close();
+      await fs.rm(blobTmp, { recursive: true, force: true }).catch(() => undefined);
+    }
+  });
+
+  it('F12: reflects pi_cli 503 unhealthy probe and failed test in /api/health modelConfigured consistently with slots (<5ms fast path)', async () => {
+    const dbCtx = await createDatabase({ inMemory: true });
+    const blobTmp = await fs.mkdtemp(path.join(suiteTmp, 'fn-f12-'));
+    const blobStorage = new LocalFsBlobStorage(blobTmp);
+
+    let localHealthy = true;
+    const srv = http.createServer(async (req, res) => {
+      let bodyStr = '';
+      for await (const chunk of req) bodyStr += String(chunk);
+      void bodyStr;
+      if (!localHealthy) {
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Service Unavailable' } }));
+        return;
+      }
+      if (req.url?.endsWith('/models') && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ object: 'list', data: [{ id: 'kapitsa-f12' }] }));
+        return;
+      }
+      if (req.url?.endsWith('/chat/completions') && req.method === 'POST') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            model: 'kapitsa-f12',
+            choices: [{ message: { content: 'OK' } }],
+          }),
+        );
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${(srv.address() as AddressInfo).port}/v1`;
+
+    const router = createModelRouter({
+      db: dbCtx.db,
+      masterKey: 'wave2-test-master-key-32-bytes-ok',
+      env: { HOME: unauthHome, PATH: '' },
+      enableEnvFallback: false,
+      enableCliAutoDetect: false,
+    });
+    const app = express();
+    app.use(express.json());
+    app.use('/api', createModelsRouter({ modelRouter: router }));
+    app.use('/api', createProjectsRouter({ dbCtx, blobStorage, modelRouter: router }));
+    const apiSrv = http.createServer(app);
+    await new Promise<void>((resolve) => apiSrv.listen(0, '127.0.0.1', resolve));
+    const apiOrigin = `http://127.0.0.1:${(apiSrv.address() as AddressInfo).port}`;
+
+    try {
+      const bindRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-pi-f12',
+          kind: 'pi_cli',
+          label: 'Kapitsa F12',
+          baseUrl,
+          apiKey: '',
+          defaultModel: 'kapitsa-f12',
+          bindSlots: {
+            fast_extract: 'kapitsa-f12',
+            deep_reasoning: 'kapitsa-f12',
+          },
+          enabled: true,
+        }),
+      });
+      assert.equal(bindRes.status, 200);
+
+      const healthyCheck = (await (await fetch(`${apiOrigin}/api/health`)).json()) as HealthResponse;
+      assert.equal(healthyCheck.modelConfigured, true);
+
+      // Simulate local service returning 503
+      localHealthy = false;
+      const refreshed = (await (
+        await fetch(`${apiOrigin}/api/models/status?refresh=1`)
+      ).json()) as ModelOnboardingStatus;
+      assert.equal(refreshed.localDeploy?.healthy, false);
+      assert.equal(refreshed.slots.fast_extract.configured, false);
+      assert.equal(refreshed.slots.deep_reasoning.configured, false);
+
+      // Warm snapshot once, verify fast summary stays <5ms and reports false consistently
+      const fast1 = await router.getFastHealthConfiguredSummary();
+      assert.equal(fast1.modelConfigured, false);
+      const t0 = performance.now();
+      const fast2 = await router.getFastHealthConfiguredSummary();
+      const elapsedMs = performance.now() - t0;
+      assert.equal(fast2.modelConfigured, false);
+      assert.ok(elapsedMs < 5, `Expected cached fast health <5ms, got ${elapsedMs.toFixed(2)}ms`);
+
+      const unhealthyCheck = (await (await fetch(`${apiOrigin}/api/health`)).json()) as HealthResponse;
+      assert.equal(unhealthyCheck.modelConfigured, false);
+    } finally {
+      apiSrv.closeAllConnections?.();
+      await new Promise<void>((resolve) => apiSrv.close(() => resolve()));
+      srv.closeAllConnections?.();
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+      await dbCtx.close();
+      await fs.rm(blobTmp, { recursive: true, force: true }).catch(() => undefined);
     }
   });
 });

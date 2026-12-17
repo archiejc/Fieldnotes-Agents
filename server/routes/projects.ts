@@ -35,8 +35,10 @@ import {
   getActiveProjectId,
   hydrateWorkspaceState,
   importProjectBundle,
+  invalidateActiveProjectIdCache,
   listProjects,
   ProjectBundleValidationError,
+  ProjectNotFoundError,
 } from '../db/workspaceHydrator';
 import type { ImportPayloadByteRanges } from '../parsers/jsonRawRangeScanner';
 import { getParserAcceleratorHealthSummary } from '../parsers/ppStructureV3Parser';
@@ -260,16 +262,27 @@ export function enrichExportBundleNonSeedSlices(
 async function resolveOrActivateExistingProjectId(
   db: AppDatabase,
 ): Promise<string | null> {
-  const currentActive = await getActiveProjectId(db);
-  if (currentActive) {
-    return currentActive;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const currentActive = await getActiveProjectId(db);
+    if (currentActive) {
+      return currentActive;
+    }
+    const existing = await listProjects(db);
+    if (existing.length === 0) {
+      return null;
+    }
+    try {
+      const activated = await activateProject(db, existing[0]!.id);
+      return activated.activeProjectId;
+    } catch (err) {
+      if (err instanceof ProjectNotFoundError) {
+        invalidateActiveProjectIdCache(db);
+        continue;
+      }
+      throw err;
+    }
   }
-  const existing = await listProjects(db);
-  if (existing.length > 0) {
-    const activated = await activateProject(db, existing[0]!.id);
-    return activated.activeProjectId;
-  }
-  return null;
+  return getActiveProjectId(db);
 }
 
 export interface ProjectsRouterDeps {

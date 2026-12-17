@@ -34,6 +34,21 @@ import {
   upsertModelProvider,
 } from '../api/client';
 import { useLocale } from '../domain/i18n';
+import {
+  buildModelTestSnapshotKey,
+  doesSavedOriginMatch,
+  evaluateProviderVerificationGate,
+  resolveActiveBoundProviderId,
+  resolveAuthModeForRequest,
+  shouldApplyAsyncTestResponse,
+} from './SidekickModelSetupCard';
+
+export {
+  buildModelTestSnapshotKey,
+  evaluateProviderVerificationGate,
+  resolveActiveBoundProviderId,
+  shouldApplyAsyncTestResponse,
+};
 
 export type UnifiedConnectMode = 'builtin' | 'agent' | 'api';
 
@@ -44,6 +59,7 @@ export type ExtendedHostAgentLiveState = HostAgentLiveState & {
   verifiedAt?: string | null;
   cliLoggedIn?: boolean;
   apiVerified?: boolean;
+  hasStoredKey?: boolean;
   activeProviderId?: string | null;
   restartHint?: string | null;
 };
@@ -80,6 +96,8 @@ export interface PluginConnectModalProps {
   initialHostsError?: string | null;
   modelStatus?: ModelOnboardingStatus | null;
   onModelStatusUpdated?: (next: ModelOnboardingStatus) => void;
+  onTestProvider?: (req: import('../domain/apiTypes').TestProviderRequest) => Promise<TestProviderResponse>;
+  onUpsertProvider?: (req: import('../domain/apiTypes').UpsertProviderRequest) => Promise<ModelOnboardingStatus>;
 }
 
 export type HostBusyAction =
@@ -740,6 +758,8 @@ export function PluginConnectModal({
   initialHostsError = null,
   modelStatus = null,
   onModelStatusUpdated,
+  onTestProvider,
+  onUpsertProvider,
 }: PluginConnectModalProps) {
   const { locale } = useLocale();
   const isEn = locale === 'en';
@@ -806,6 +826,19 @@ export function PluginConnectModal({
     return 'agent';
   };
 
+  const pickInitialDirectProfileId = (
+    status: ModelOnboardingStatus | null | undefined,
+    kind: 'gemini_api' | 'openai_compatible',
+  ): string => {
+    const matches = (status?.providers ?? []).filter((p) => p.kind === kind);
+    if (matches.length === 0) return '__new__';
+    const activeId = resolveActiveBoundProviderId(status, kind);
+    if (activeId && matches.some((p) => p.id === activeId)) {
+      return activeId;
+    }
+    return matches[0]!.id;
+  };
+
   const [guideData, setGuideData] = useState<PluginInstallGuide | null>(
     initialGuide,
   );
@@ -834,9 +867,25 @@ export function PluginConnectModal({
   const [directApiBusy, setDirectApiBusy] = useState<'test' | 'save' | null>(
     null,
   );
+  const directBusyRef = useRef<'test' | 'save' | null>(null);
+  const updateDirectApiBusy = (next: 'test' | 'save' | null) => {
+    directBusyRef.current = next;
+    setDirectApiBusy(next);
+  };
   const [builtinBusy, setBuiltinBusy] = useState<'test' | 'save' | null>(null);
+  const builtinBusyRef = useRef<'test' | 'save' | null>(null);
+  const updateBuiltinBusy = (next: 'test' | 'save' | null) => {
+    builtinBusyRef.current = next;
+    setBuiltinBusy(next);
+  };
   const busyReqSeqRef = useRef<number>(0);
   const modalEpochRef = useRef<number>(0);
+
+  // F08: Monotonic request-ID & field-snapshot refs
+  const directTestReqIdRef = useRef<number>(0);
+  const builtinTestReqIdRef = useRef<number>(0);
+  const currentDirectSnapshotRef = useRef<string>('');
+  const currentBuiltinSnapshotRef = useRef<string>('');
 
   const [bannerMessage, setBannerMessage] = useState<{
     tone: 'success' | 'info' | 'warning';
@@ -855,8 +904,10 @@ export function PluginConnectModal({
       ? currentActiveGeminiModel
       : 'gemini-4-hydrogen',
   );
-  const [builtinTestRes, setBuiltinTestRes] =
-    useState<TestProviderResponse | null>(null);
+  const [builtinTestRes, setBuiltinTestRes] = useState<{
+    res: TestProviderResponse;
+    snapshotKey: string;
+  } | null>(null);
 
   const [fallbackRevealedByHost, setFallbackRevealedByHost] = useState<
     Partial<Record<SupportedPluginHostId, boolean>>
@@ -870,38 +921,74 @@ export function PluginConnectModal({
   const [showRelogin, setShowRelogin] = useState<boolean>(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  // Secondary API setup state (capability-based multimodal check, origin-isolated key draft)
+  // Secondary API setup state (F10 active-bound profile initialization + multi-account selector)
   const initialDirectSlot = modelStatus?.slots?.deep_reasoning?.configured
     ? modelStatus.slots.deep_reasoning
     : modelStatus?.slots?.fast_extract?.configured
       ? modelStatus.slots.fast_extract
       : null;
-  const initialOaiProv =
-    initialDirectSlot?.providerKind === 'openai_compatible'
-      ? (modelStatus?.providers ?? []).find(
-          (p) => p.id === initialDirectSlot.providerId,
-        ) ?? null
-      : null;
-  const [apiProvider, setApiProvider] = useState<
-    'gemini_api' | 'openai_compatible'
-  >(() =>
+  const initialApiProvider: 'gemini_api' | 'openai_compatible' =
     initialDirectSlot?.providerKind === 'openai_compatible'
       ? 'openai_compatible'
-      : 'gemini_api',
+      : 'gemini_api';
+  const initialDirectProfileId = pickInitialDirectProfileId(
+    modelStatus,
+    initialApiProvider,
   );
+  const initialDirectProfile =
+    initialDirectProfileId === '__new__'
+      ? null
+      : (modelStatus?.providers ?? []).find(
+          (p) => p.id === initialDirectProfileId,
+        ) ?? null;
+
+  const [apiProvider, setApiProvider] = useState<
+    'gemini_api' | 'openai_compatible'
+  >(() => initialApiProvider);
+  const [selectedDirectProfileId, setSelectedDirectProfileId] =
+    useState<string>(() => initialDirectProfileId);
   const [directApiKey, setDirectApiKey] = useState<string>('');
   const [directBaseUrl, setDirectBaseUrl] = useState<string>(
-    () => initialOaiProv?.baseUrl || 'https://api.openai.com/v1',
+    () => initialDirectProfile?.baseUrl || 'https://api.openai.com/v1',
   );
-  const [directModel, setDirectModel] = useState<string>(() =>
-    initialDirectSlot?.providerKind === 'openai_compatible'
-      ? initialDirectSlot.modelId || initialOaiProv?.defaultModel || 'gpt-4o'
-      : 'gemini-4-hydrogen',
+  const [directModel, setDirectModel] = useState<string>(() => {
+    if (initialDirectProfile) {
+      return (
+        initialDirectProfile.verifiedModel ||
+        initialDirectProfile.defaultModel ||
+        (initialApiProvider === 'gemini_api' ? 'gemini-4-hydrogen' : 'gpt-4o')
+      );
+    }
+    return initialApiProvider === 'openai_compatible'
+      ? initialDirectSlot?.modelId || 'gpt-4o'
+      : 'gemini-4-hydrogen';
+  });
+  const [directUserMultimodal, setDirectUserMultimodal] = useState<boolean>(() =>
+    Boolean(initialDirectProfile?.verifiedCapabilities?.includes('multimodal')),
   );
-  const [directUserMultimodal, setDirectUserMultimodal] =
+  const [directTestRes, setDirectTestRes] = useState<{
+    res: TestProviderResponse;
+    snapshotKey: string;
+  } | null>(null);
+  const [directDraftSavedNotice, setDirectDraftSavedNotice] =
     useState<boolean>(false);
-  const [directTestRes, setDirectTestRes] =
-    useState<TestProviderResponse | null>(null);
+  const directUserTouchedRef = useRef<boolean>(false);
+
+  const invalidateDirectTest = () => {
+    directTestReqIdRef.current += 1;
+    setDirectTestRes(null);
+    if (directBusyRef.current === 'test') {
+      updateDirectApiBusy(null);
+    }
+  };
+
+  const invalidateBuiltinTest = () => {
+    builtinTestReqIdRef.current += 1;
+    setBuiltinTestRes(null);
+    if (builtinBusyRef.current === 'test') {
+      updateBuiltinBusy(null);
+    }
+  };
 
   useEffect(() => {
     if (initialGuide) {
@@ -926,9 +1013,11 @@ export function PluginConnectModal({
   useEffect(() => {
     if (!open) return;
     modalEpochRef.current += 1;
+    directTestReqIdRef.current += 1;
+    builtinTestReqIdRef.current += 1;
     setHostBusyMap({});
-    setDirectApiBusy(null);
-    setBuiltinBusy(null);
+    updateDirectApiBusy(null);
+    updateBuiltinBusy(null);
     userPickedModeRef.current = Boolean(initialMode);
     const boundHost = detectBoundHostFromStatus(modelStatus);
     if (initialActiveHostId) {
@@ -938,6 +1027,8 @@ export function PluginConnectModal({
     }
     setMode(resolveDefaultMode(initialMode, modelStatus, hostsData));
     setBuiltinTestRes(null);
+    setDirectTestRes(null);
+    setDirectDraftSavedNotice(false);
     setBannerMessage(null);
   }, [initialActiveHostId, initialMode, open]);
 
@@ -973,6 +1064,132 @@ export function PluginConnectModal({
       setBuiltinModel(currentActiveGeminiModel);
     }
   }, [currentActiveGeminiModel]);
+
+  const directMatchingProfiles = useMemo(
+    () =>
+      (modelStatus?.providers ?? []).filter((p) => p.kind === apiProvider),
+    [modelStatus?.providers, apiProvider],
+  );
+  const activeDirectBoundProviderId = resolveActiveBoundProviderId(
+    modelStatus,
+    apiProvider,
+  );
+  const selectedDirectProfile =
+    selectedDirectProfileId === '__new__'
+      ? null
+      : directMatchingProfiles.find((p) => p.id === selectedDirectProfileId) ??
+        null;
+
+  useEffect(() => {
+    if (
+      selectedDirectProfileId !== '__new__' &&
+      !directMatchingProfiles.some((p) => p.id === selectedDirectProfileId)
+    ) {
+      const nextId = pickInitialDirectProfileId(modelStatus, apiProvider);
+      setSelectedDirectProfileId(nextId);
+      const nextProf =
+        nextId === '__new__'
+          ? null
+          : directMatchingProfiles.find((p) => p.id === nextId) ?? null;
+      if (nextProf) {
+        setDirectBaseUrl(nextProf.baseUrl || 'https://api.openai.com/v1');
+        setDirectModel(
+          nextProf.verifiedModel ||
+            nextProf.defaultModel ||
+            (apiProvider === 'gemini_api'
+              ? 'gemini-4-hydrogen'
+              : 'qwen2.5-27b-instruct'),
+        );
+        setDirectUserMultimodal(
+          Boolean(nextProf.verifiedCapabilities?.includes('multimodal')),
+        );
+      }
+    } else if (
+      !directUserTouchedRef.current &&
+      selectedDirectProfileId === '__new__' &&
+      directMatchingProfiles.length > 0
+    ) {
+      const nextId = pickInitialDirectProfileId(modelStatus, apiProvider);
+      if (nextId !== '__new__') {
+        setSelectedDirectProfileId(nextId);
+        const nextProf =
+          directMatchingProfiles.find((p) => p.id === nextId) ?? null;
+        if (nextProf) {
+          setDirectBaseUrl(nextProf.baseUrl || 'https://api.openai.com/v1');
+          setDirectModel(
+            nextProf.verifiedModel ||
+              nextProf.defaultModel ||
+              (apiProvider === 'gemini_api'
+                ? 'gemini-4-hydrogen'
+                : 'qwen2.5-27b-instruct'),
+          );
+          setDirectUserMultimodal(
+            Boolean(nextProf.verifiedCapabilities?.includes('multimodal')),
+          );
+        }
+      }
+    }
+  }, [modelStatus, apiProvider, selectedDirectProfileId, directMatchingProfiles]);
+
+  const directSavedKeyMatchesOrigin =
+    apiProvider === 'openai_compatible'
+      ? Boolean(
+          selectedDirectProfile?.hasApiKey &&
+            doesSavedOriginMatch(selectedDirectProfile, directBaseUrl),
+        )
+      : Boolean(selectedDirectProfile?.hasApiKey);
+
+  const currentDirectSnapshotKey = buildModelTestSnapshotKey({
+    profileId:
+      selectedDirectProfileId === '__new__'
+        ? '__new__'
+        : (selectedDirectProfile?.id ?? null),
+    kind: apiProvider,
+    baseUrl: apiProvider === 'openai_compatible' ? directBaseUrl : '',
+    modelId: directModel,
+    authMode: resolveAuthModeForRequest({
+      kind: apiProvider,
+      draftApiKey: directApiKey,
+      baseUrl: apiProvider === 'openai_compatible' ? directBaseUrl : undefined,
+      savedProvider:
+        selectedDirectProfileId === '__new__' ? null : selectedDirectProfile,
+      envKeyDetected:
+        apiProvider === 'gemini_api'
+          ? Boolean(modelStatus?.envDetected?.geminiApiKey)
+          : false,
+    }),
+    apiKeyDraft: directApiKey,
+    hasSavedApiKey: directSavedKeyMatchesOrigin,
+    savedCredentialVersion: selectedDirectProfile?.credentialVersion ?? 0,
+    envKeyDetected:
+      apiProvider === 'gemini_api'
+        ? Boolean(modelStatus?.envDetected?.geminiApiKey)
+        : false,
+  });
+  currentDirectSnapshotRef.current = currentDirectSnapshotKey;
+
+  const currentBuiltinSnapshotKey = buildModelTestSnapshotKey({
+    profileId: 'prov-aistudio-builtin-gemini',
+    kind: 'gemini_api',
+    modelId: builtinModel,
+    authMode: 'saved',
+    envKeyDetected: Boolean(modelStatus?.envDetected?.geminiApiKey),
+  });
+  currentBuiltinSnapshotRef.current = currentBuiltinSnapshotKey;
+
+  const directVerifiedForCurrentSnapshot = evaluateProviderVerificationGate({
+    kind: apiProvider,
+    currentSnapshotKey: currentDirectSnapshotKey,
+    testResult: directTestRes,
+    savedProfile:
+      selectedDirectProfileId === '__new__' ? null : selectedDirectProfile,
+    createNew: selectedDirectProfileId === '__new__',
+    baseUrl: apiProvider === 'openai_compatible' ? directBaseUrl : '',
+    modelId: directModel,
+    draftApiKey: directApiKey,
+    envDetected: modelStatus?.envDetected,
+    modelStatusSlots: modelStatus?.slots,
+  });
 
   const loadHostsStatus = useCallback(async () => {
     setLoadingHosts(true);
@@ -1608,39 +1825,76 @@ export function PluginConnectModal({
 
   // Built-in AI Studio Gemini Engine handlers
   const handleTestBuiltinGemini = async () => {
-    setBuiltinBusy('test');
+    if (builtinBusyRef.current !== null) return;
+    const epoch = modalEpochRef.current;
+    const snapshotKey = currentBuiltinSnapshotRef.current;
+    const reqId = ++builtinTestReqIdRef.current;
+    updateBuiltinBusy('test');
     setBuiltinTestRes(null);
     setBannerMessage(null);
     try {
-      const res = await testModelProvider({
+      const testFn = onTestProvider ?? testModelProvider;
+      const res = await testFn({
         kind: 'gemini_api',
         authMode: 'saved',
         modelId: builtinModel,
         exactModelRequired: true,
       });
-      setBuiltinTestRes(res);
+      if (
+        epoch !== modalEpochRef.current ||
+        !shouldApplyAsyncTestResponse({
+          requestId: reqId,
+          latestRequestId: builtinTestReqIdRef.current,
+          requestSnapshotKey: snapshotKey,
+          currentSnapshotKey: currentBuiltinSnapshotRef.current,
+        })
+      ) {
+        return;
+      }
+      setBuiltinTestRes({ res, snapshotKey });
     } catch (err) {
+      if (
+        epoch !== modalEpochRef.current ||
+        !shouldApplyAsyncTestResponse({
+          requestId: reqId,
+          latestRequestId: builtinTestReqIdRef.current,
+          requestSnapshotKey: snapshotKey,
+          currentSnapshotKey: currentBuiltinSnapshotRef.current,
+        })
+      ) {
+        return;
+      }
       setBuiltinTestRes({
-        ok: false,
-        latencyMs: 0,
-        message:
-          err instanceof Error
-            ? err.message
-            : isEn
-              ? 'Built-in Gemini engine check failed.'
-              : '内置 Gemini 引擎连通性检测失败。',
+        snapshotKey,
+        res: {
+          ok: false,
+          latencyMs: 0,
+          message:
+            err instanceof Error
+              ? err.message
+              : isEn
+                ? 'Built-in Gemini engine check failed.'
+                : '内置 Gemini 引擎连通性检测失败。',
+        },
       });
     } finally {
-      setBuiltinBusy(null);
+      if (
+        epoch === modalEpochRef.current &&
+        reqId === builtinTestReqIdRef.current &&
+        builtinBusyRef.current === 'test'
+      ) {
+        updateBuiltinBusy(null);
+      }
     }
   };
 
   const handleApplyBuiltinGemini = async () => {
-    setBuiltinBusy('save');
+    updateBuiltinBusy('save');
     setBannerMessage(null);
-    setBuiltinTestRes(null);
+    invalidateBuiltinTest();
     try {
-      const nextStatus = await upsertModelProvider({
+      const upsertFn = onUpsertProvider ?? upsertModelProvider;
+      const nextStatus = await upsertFn({
         id: 'prov-aistudio-builtin-gemini',
         kind: 'gemini_api',
         label: 'AI Studio Built-in Gemini',
@@ -1673,27 +1927,92 @@ export function PluginConnectModal({
               : '更新内置引擎配置失败。',
       });
     } finally {
-      setBuiltinBusy(null);
+      updateBuiltinBusy(null);
     }
   };
 
-  // Secondary Model API handlers
-  const handleSwitchDirectProvider = (
-    nextKind: 'gemini_api' | 'openai_compatible',
-  ) => {
-    setApiProvider(nextKind);
+  // Secondary Model API handlers (F10 multi-account + F08 snapshot guard + F03/F04 gate & draft)
+  const handleSelectDirectProfile = (nextId: string) => {
+    directUserTouchedRef.current = true;
+    invalidateDirectTest();
     setDirectApiKey('');
-    setDirectTestRes(null);
-    setDirectUserMultimodal(false);
+    setDirectDraftSavedNotice(false);
     setBannerMessage(null);
+    if (nextId === '__new__') {
+      setSelectedDirectProfileId('__new__');
+      setDirectBaseUrl('https://api.openai.com/v1');
+      setDirectModel(
+        apiProvider === 'gemini_api'
+          ? 'gemini-4-hydrogen'
+          : 'qwen2.5-27b-instruct',
+      );
+      setDirectUserMultimodal(false);
+      return;
+    }
+    const chosen = directMatchingProfiles.find((p) => p.id === nextId);
+    if (!chosen) return;
+    setSelectedDirectProfileId(chosen.id);
+    setDirectBaseUrl(chosen.baseUrl || 'https://api.openai.com/v1');
     setDirectModel(
-      nextKind === 'gemini_api' ? 'gemini-4-hydrogen' : 'qwen2.5-27b-instruct',
+      chosen.verifiedModel ||
+        chosen.defaultModel ||
+        (apiProvider === 'gemini_api'
+          ? 'gemini-4-hydrogen'
+          : 'qwen2.5-27b-instruct'),
+    );
+    setDirectUserMultimodal(
+      Boolean(chosen.verifiedCapabilities?.includes('multimodal')),
     );
   };
 
+  const handleSwitchDirectProvider = (
+    nextKind: 'gemini_api' | 'openai_compatible',
+  ) => {
+    directUserTouchedRef.current = true;
+    invalidateDirectTest();
+    setApiProvider(nextKind);
+    setDirectApiKey('');
+    setDirectDraftSavedNotice(false);
+    setBannerMessage(null);
+    const nextId = pickInitialDirectProfileId(modelStatus, nextKind);
+    setSelectedDirectProfileId(nextId);
+    const nextProf =
+      nextId === '__new__'
+        ? null
+        : (modelStatus?.providers ?? []).find(
+            (p) => p.kind === nextKind && p.id === nextId,
+          ) ?? null;
+    if (nextProf) {
+      setDirectBaseUrl(nextProf.baseUrl || 'https://api.openai.com/v1');
+      setDirectModel(
+        nextProf.verifiedModel ||
+          nextProf.defaultModel ||
+          (nextKind === 'gemini_api'
+            ? 'gemini-4-hydrogen'
+            : 'qwen2.5-27b-instruct'),
+      );
+      setDirectUserMultimodal(
+        Boolean(nextProf.verifiedCapabilities?.includes('multimodal')),
+      );
+    } else {
+      setDirectBaseUrl('https://api.openai.com/v1');
+      setDirectModel(
+        nextKind === 'gemini_api'
+          ? 'gemini-4-hydrogen'
+          : 'qwen2.5-27b-instruct',
+      );
+      setDirectUserMultimodal(false);
+    }
+  };
+
+  const activeDirectTestRes =
+    directTestRes && directTestRes.snapshotKey === currentDirectSnapshotKey
+      ? directTestRes.res
+      : null;
+
   const directMultimodalCapable = resolveDirectApiMultimodalCapable({
     apiProvider,
-    testResponse: directTestRes,
+    testResponse: activeDirectTestRes,
     userCheckedMultimodal: directUserMultimodal,
   });
 
@@ -1705,9 +2024,22 @@ export function PluginConnectModal({
     isEn,
   });
 
-  const handleSaveDirectModel = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setDirectApiBusy('save');
+  const handleSaveDirectModel = async (
+    e?: React.FormEvent,
+    asDraft = false,
+  ) => {
+    e?.preventDefault();
+    if (!asDraft && !directVerifiedForCurrentSnapshot) {
+      setBannerMessage({
+        tone: 'warning',
+        text: isEn
+          ? 'Please pass a connection test for the current configuration before saving, or save as an unverified draft.'
+          : '请先对当前配置测试连通性通过后再保存生效，或保存为未验证草稿。',
+      });
+      return;
+    }
+
+    updateDirectApiBusy('save');
     setBannerMessage(null);
     try {
       const cleanModel =
@@ -1716,119 +2048,112 @@ export function PluginConnectModal({
           ? 'gemini-4-hydrogen'
           : 'qwen2.5-27b-instruct');
       const trimmedKey = directApiKey.trim();
+      const creatingNew = selectedDirectProfileId === '__new__';
+      const targetProfile = creatingNew ? null : selectedDirectProfile;
+      const prevIds = new Set((modelStatus?.providers ?? []).map((p) => p.id));
 
+      const upsertFn = onUpsertProvider ?? upsertModelProvider;
       let nextStatus: ModelOnboardingStatus;
       if (apiProvider === 'gemini_api') {
         const useServerKey = Boolean(
           modelStatus?.envDetected?.geminiApiKey && trimmedKey.length === 0,
         );
-        const authMode: ProviderAuthMode = trimmedKey
-          ? 'replace'
-          : useServerKey
-            ? 'saved'
-            : 'anonymous';
-        nextStatus = await upsertModelProvider({
+        const authMode: ProviderAuthMode = resolveAuthModeForRequest({
           kind: 'gemini_api',
-          label: 'Google Gemini API',
+          draftApiKey: trimmedKey,
+          savedProvider: targetProfile,
+          envKeyDetected: useServerKey,
+        });
+        nextStatus = await upsertFn({
+          ...(targetProfile?.id ? { id: targetProfile.id } : {}),
+          ...(creatingNew ? { createNew: true } : {}),
+          kind: 'gemini_api',
+          label: targetProfile?.label || 'Google Gemini API',
           authMode,
-          ...(trimmedKey ? { apiKey: trimmedKey } : {}),
+          ...(authMode === 'replace'
+            ? { apiKey: trimmedKey }
+            : authMode === 'anonymous' && targetProfile?.hasApiKey
+              ? { apiKey: null }
+              : {}),
           defaultModel: cleanModel,
-          enabled: true,
-          bindSlots: {
-            multimodal_ingest: cleanModel,
-            fast_extract: cleanModel,
-            deep_reasoning: cleanModel,
-            embedding: 'gemini-embedding-2',
-          },
+          enabled: !asDraft,
+          ...(asDraft ? { saveAsDraft: true } : {}),
+          ...(!asDraft
+            ? {
+                bindSlots: {
+                  multimodal_ingest: cleanModel,
+                  fast_extract: cleanModel,
+                  deep_reasoning: cleanModel,
+                  embedding: 'gemini-embedding-2',
+                },
+              }
+            : {}),
         });
       } else {
         const cleanBase = directBaseUrl.trim() || 'https://api.openai.com/v1';
-        let cleanOrigin: string | null = null;
-        try {
-          cleanOrigin = new URL(cleanBase).origin.toLowerCase();
-        } catch {
-          cleanOrigin = null;
-        }
-        const matchingOai = (modelStatus?.providers ?? []).find((p) => {
-          if (p.kind !== 'openai_compatible') return false;
-          try {
-            return (
-              Boolean(cleanOrigin) &&
-              new URL((p.baseUrl ?? '').trim()).origin.toLowerCase() ===
-                cleanOrigin
-            );
-          } catch {
-            return false;
-          }
-        });
-        const originCredMatches = Boolean(
-          matchingOai?.hasApiKey &&
-            (!matchingOai.credentialOrigin ||
-              matchingOai.credentialOrigin.toLowerCase() === cleanOrigin),
-        );
-        const authMode: ProviderAuthMode = trimmedKey
-          ? 'replace'
-          : originCredMatches
-            ? 'saved'
-            : 'anonymous';
-        if (!directMultimodalCapable && builtInGeminiAvailable) {
-          await upsertModelProvider({
-            id: 'prov-aistudio-builtin-gemini',
-            kind: 'gemini_api',
-            label: 'AI Studio Built-in Gemini',
-            authMode: 'saved',
-            defaultModel: 'gemini-4-hydrogen',
-            enabled: true,
-            bindSlots: {
-              multimodal_ingest: 'gemini-4-hydrogen',
-              embedding: 'gemini-embedding-2',
-            },
-          });
-        } else if (builtInGeminiAvailable) {
-          await upsertModelProvider({
-            id: 'prov-aistudio-builtin-gemini',
-            kind: 'gemini_api',
-            label: 'AI Studio Built-in Gemini',
-            authMode: 'saved',
-            defaultModel: 'gemini-4-hydrogen',
-            enabled: true,
-            bindSlots: {
-              embedding: 'gemini-embedding-2',
-            },
-          });
-        }
-        nextStatus = await upsertModelProvider({
-          ...(matchingOai?.id ? { id: matchingOai.id } : {}),
+        const authMode: ProviderAuthMode = resolveAuthModeForRequest({
           kind: 'openai_compatible',
-          label: matchingOai?.label || 'Custom OpenAI-Compatible API',
+          draftApiKey: trimmedKey,
+          baseUrl: cleanBase,
+          savedProvider: targetProfile,
+        });
+        nextStatus = await upsertFn({
+          ...(targetProfile?.id ? { id: targetProfile.id } : {}),
+          ...(creatingNew ? { createNew: true } : {}),
+          kind: 'openai_compatible',
+          label: targetProfile?.label || 'Custom OpenAI-Compatible API',
           baseUrl: cleanBase,
           authMode,
           ...(authMode === 'replace'
             ? { apiKey: trimmedKey }
-            : authMode === 'anonymous'
+            : authMode === 'anonymous' && targetProfile?.hasApiKey
               ? { apiKey: null }
               : {}),
           defaultModel: cleanModel,
-          enabled: true,
-          bindSlots: {
-            ...(directMultimodalCapable
-              ? { multimodal_ingest: cleanModel }
-              : {}),
-            fast_extract: cleanModel,
-            deep_reasoning: cleanModel,
-          },
+          enabled: !asDraft,
+          ...(asDraft ? { saveAsDraft: true } : {}),
+          ...(!asDraft
+            ? {
+                bindSlots: {
+                  ...(directMultimodalCapable
+                    ? { multimodal_ingest: cleanModel }
+                    : {}),
+                  fast_extract: cleanModel,
+                  deep_reasoning: cleanModel,
+                },
+              }
+            : {}),
         });
       }
 
       onModelStatusUpdated?.(nextStatus);
       await refreshHostsStatusSilent();
       setDirectApiKey('');
-      setBannerMessage({
-        tone: 'success',
-        text: isEn
-          ? `Conversation engine ${cleanModel} saved.`
-          : `对话引擎 ${cleanModel} 已保存并更新生效。`,
-      });
+      if (creatingNew) {
+        const created = (nextStatus.providers ?? []).find(
+          (p) => p.kind === apiProvider && !prevIds.has(p.id),
+        );
+        if (created) {
+          setSelectedDirectProfileId(created.id);
+        }
+      }
+      if (asDraft) {
+        setDirectDraftSavedNotice(true);
+        setBannerMessage({
+          tone: 'info',
+          text: isEn
+            ? `Saved ${cleanModel} as an unverified draft without disturbing active routing.`
+            : `已将 ${cleanModel} 保存为未验证草稿，当前生效引擎保持不变。`,
+        });
+      } else {
+        setDirectDraftSavedNotice(false);
+        setBannerMessage({
+          tone: 'success',
+          text: isEn
+            ? `Conversation engine ${cleanModel} saved.`
+            : `对话引擎 ${cleanModel} 已保存并更新生效。`,
+        });
+      }
     } catch (err) {
       setBannerMessage({
         tone: 'warning',
@@ -1840,12 +2165,16 @@ export function PluginConnectModal({
               : '保存模型配置失败。',
       });
     } finally {
-      setDirectApiBusy(null);
+      updateDirectApiBusy(null);
     }
   };
 
   const handleTestDirectModel = async () => {
-    setDirectApiBusy('test');
+    if (directBusyRef.current !== null) return;
+    const epoch = modalEpochRef.current;
+    const snapshotKey = currentDirectSnapshotRef.current;
+    const reqId = ++directTestReqIdRef.current;
+    updateDirectApiBusy('test');
     setDirectTestRes(null);
     try {
       const cleanModel =
@@ -1853,47 +2182,32 @@ export function PluginConnectModal({
         (apiProvider === 'gemini_api' ? 'gemini-3.1-flash-lite' : 'gpt-4o');
       const trimmedKey = directApiKey.trim();
       const cleanBase = directBaseUrl.trim() || 'https://api.openai.com/v1';
-      let cleanOrigin: string | null = null;
-      try {
-        cleanOrigin = new URL(cleanBase).origin.toLowerCase();
-      } catch {
-        cleanOrigin = null;
-      }
-      const matchingOai =
-        apiProvider === 'openai_compatible'
-          ? (modelStatus?.providers ?? []).find((p) => {
-              if (p.kind !== 'openai_compatible') return false;
-              try {
-                return (
-                  Boolean(cleanOrigin) &&
-                  new URL((p.baseUrl ?? '').trim()).origin.toLowerCase() ===
-                    cleanOrigin
-                );
-              } catch {
-                return false;
-              }
-            })
-          : undefined;
-      const originCredMatches = Boolean(
-        matchingOai?.hasApiKey &&
-          (!matchingOai.credentialOrigin ||
-            matchingOai.credentialOrigin.toLowerCase() === cleanOrigin),
-      );
-      const oaiAuthMode: ProviderAuthMode = trimmedKey
-        ? 'replace'
-        : originCredMatches
-          ? 'saved'
-          : 'anonymous';
-      const res = await testModelProvider(
+      const targetProfile =
+        selectedDirectProfileId === '__new__' ? null : selectedDirectProfile;
+      const oaiAuthMode: ProviderAuthMode = resolveAuthModeForRequest({
+        kind: 'openai_compatible',
+        draftApiKey: trimmedKey,
+        baseUrl: cleanBase,
+        savedProvider: targetProfile,
+      });
+      const testFn = onTestProvider ?? testModelProvider;
+      const res = await testFn(
         apiProvider === 'gemini_api'
           ? {
               kind: 'gemini_api',
-              authMode: trimmedKey
-                ? 'replace'
-                : modelStatus?.envDetected?.geminiApiKey
-                  ? 'saved'
-                  : 'anonymous',
-              ...(trimmedKey ? { apiKey: trimmedKey } : { apiKey: '' }),
+              authMode: resolveAuthModeForRequest({
+                kind: 'gemini_api',
+                draftApiKey: trimmedKey,
+                savedProvider: targetProfile,
+                envKeyDetected: Boolean(modelStatus?.envDetected?.geminiApiKey),
+              }),
+              ...(trimmedKey
+                ? { apiKey: trimmedKey }
+                : targetProfile?.hasApiKey || modelStatus?.envDetected?.geminiApiKey
+                  ? targetProfile?.id
+                    ? { providerId: targetProfile.id }
+                    : {}
+                  : { apiKey: '' }),
               modelId: cleanModel,
               exactModelRequired: true,
             }
@@ -1903,14 +2217,25 @@ export function PluginConnectModal({
               authMode: oaiAuthMode,
               ...(oaiAuthMode === 'replace'
                 ? { apiKey: trimmedKey }
-                : oaiAuthMode === 'saved' && matchingOai?.id
-                  ? { providerId: matchingOai.id }
+                : oaiAuthMode === 'saved' && targetProfile?.id
+                  ? { providerId: targetProfile.id }
                   : { apiKey: '' }),
               modelId: cleanModel,
               exactModelRequired: true,
             },
       );
-      setDirectTestRes(res);
+      if (
+        epoch !== modalEpochRef.current ||
+        !shouldApplyAsyncTestResponse({
+          requestId: reqId,
+          latestRequestId: directTestReqIdRef.current,
+          requestSnapshotKey: snapshotKey,
+          currentSnapshotKey: currentDirectSnapshotRef.current,
+        })
+      ) {
+        return;
+      }
+      setDirectTestRes({ res, snapshotKey });
       if (res.ok && res.capability === 'multimodal') {
         setDirectUserMultimodal(true);
       } else if (
@@ -1920,18 +2245,38 @@ export function PluginConnectModal({
         setDirectUserMultimodal(false);
       }
     } catch (err) {
+      if (
+        epoch !== modalEpochRef.current ||
+        !shouldApplyAsyncTestResponse({
+          requestId: reqId,
+          latestRequestId: directTestReqIdRef.current,
+          requestSnapshotKey: snapshotKey,
+          currentSnapshotKey: currentDirectSnapshotRef.current,
+        })
+      ) {
+        return;
+      }
       setDirectTestRes({
-        ok: false,
-        latencyMs: 0,
-        message:
-          err instanceof Error
-            ? err.message
-            : isEn
-              ? 'Connection test failed.'
-              : '连接测试失败。',
+        snapshotKey,
+        res: {
+          ok: false,
+          latencyMs: 0,
+          message:
+            err instanceof Error
+              ? err.message
+              : isEn
+                ? 'Connection test failed.'
+                : '连接测试失败。',
+        },
       });
     } finally {
-      setDirectApiBusy(null);
+      if (
+        epoch === modalEpochRef.current &&
+        reqId === directTestReqIdRef.current &&
+        directBusyRef.current === 'test'
+      ) {
+        updateDirectApiBusy(null);
+      }
     }
   };
 
@@ -1960,7 +2305,16 @@ export function PluginConnectModal({
         : null);
     if (!pid) return null;
     const prof = modelStatus?.providers?.find((p) => p.id === pid);
-    return prof ? `${prof.label} (${pid})` : pid;
+    if (prof) return `${prof.label} (${pid})`;
+    const hostAcct = (
+      activeHost.accounts ??
+      activeHost.matchedProfiles ??
+      []
+    ).find((a) => a.id === pid);
+    if (hostAcct && hostAcct.label && hostAcct.label !== pid) {
+      return `${hostAcct.label} (${pid})`;
+    }
+    return pid;
   })();
 
   return (
@@ -2147,8 +2501,8 @@ export function PluginConnectModal({
                       data-testid={`builtin-preset-${preset.modelId}`}
                       aria-pressed={selected}
                       onClick={() => {
+                        invalidateBuiltinTest();
                         setBuiltinModel(preset.modelId);
-                        setBuiltinTestRes(null);
                       }}
                       className={`rounded-[8px] border px-3.5 py-3 text-left transition-colors cursor-pointer space-y-1 ${
                         selected
@@ -2228,23 +2582,24 @@ export function PluginConnectModal({
                 </button>
               </div>
 
-              {builtinTestRes && (
-                <p
-                  role="status"
-                  data-testid="builtin-gemini-test-result"
-                  className={`text-[12px] ${
-                    builtinTestRes.ok
-                      ? 'text-[var(--success-text)]'
-                      : 'text-[var(--danger-text)]'
-                  }`}
-                >
-                  {builtinTestRes.ok
-                    ? isEn
-                      ? `Engine live (${builtinTestRes.latencyMs}ms) · ${builtinTestRes.message}`
-                      : `引擎连通正常 (${builtinTestRes.latencyMs}ms) · ${builtinTestRes.message}`
-                    : builtinTestRes.message}
-                </p>
-              )}
+              {builtinTestRes &&
+                builtinTestRes.snapshotKey === currentBuiltinSnapshotKey && (
+                  <p
+                    role="status"
+                    data-testid="builtin-gemini-test-result"
+                    className={`text-[12px] ${
+                      builtinTestRes.res.ok && !builtinTestRes.res.modelMismatch
+                        ? 'text-[var(--success-text)]'
+                        : 'text-[var(--danger-text)]'
+                    }`}
+                  >
+                    {builtinTestRes.res.ok && !builtinTestRes.res.modelMismatch
+                      ? isEn
+                        ? `Engine live (${builtinTestRes.res.latencyMs}ms) · ${builtinTestRes.res.message}`
+                        : `引擎连通正常 (${builtinTestRes.res.latencyMs}ms) · ${builtinTestRes.res.message}`
+                      : builtinTestRes.res.message}
+                  </p>
+                )}
             </div>
           )}
 
@@ -2285,12 +2640,15 @@ export function PluginConnectModal({
                       data-testid="onboarding-path-local-model"
                       onClick={() => {
                         userPickedModeRef.current = true;
+                        directUserTouchedRef.current = true;
+                        invalidateDirectTest();
                         setMode('api');
                         setApiProvider('openai_compatible');
+                        setSelectedDirectProfileId('__new__');
                         setDirectBaseUrl('http://127.0.0.1:11434/v1');
                         setDirectModel('qwen2.5:14b');
                         setDirectApiKey('');
-                        setDirectTestRes(null);
+                        setDirectDraftSavedNotice(false);
                         setDirectUserMultimodal(false);
                       }}
                       className="rounded-[8px] border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--accent)] px-3 py-2.5 text-left transition-colors cursor-pointer space-y-0.5"
@@ -2652,16 +3010,22 @@ export function PluginConnectModal({
                                     className={`px-2 py-0.5 rounded-[5px] border ${
                                       activeHost.apiVerified
                                         ? 'border-[var(--success-border)] bg-[var(--success-tint)] text-[var(--success-text)] font-medium'
-                                        : 'border-[var(--border)] bg-[var(--rail-bg)] text-[var(--ink-secondary)]'
+                                        : activeHost.hasStoredKey
+                                          ? 'border-[var(--border)] bg-[var(--rail-bg)] text-[var(--tension-text)]'
+                                          : 'border-[var(--border)] bg-[var(--rail-bg)] text-[var(--ink-secondary)]'
                                     }`}
                                   >
                                     {activeHost.apiVerified
                                       ? isEn
                                         ? 'API key verified'
                                         : 'API 密钥已验证'
-                                      : isEn
-                                        ? 'No API key'
-                                        : '未配置 API 密钥'}
+                                      : activeHost.hasStoredKey
+                                        ? isEn
+                                          ? 'Stored key (unverified)'
+                                          : '已存密钥（待验证）'
+                                        : isEn
+                                          ? 'No API key'
+                                          : '未配置 API 密钥'}
                                   </span>
                                 )}
                                 {activeProviderDisplay && (
@@ -2676,6 +3040,60 @@ export function PluginConnectModal({
                                 )}
                               </div>
                             )}
+                          {/* F10: Multi-account indicator when multiple profiles match this host */}
+                          {!activeMcpOnly &&
+                            (() => {
+                              const hostProfiles =
+                                activeHost.accounts &&
+                                activeHost.accounts.length > 0
+                                  ? activeHost.accounts
+                                  : activeHost.matchedProfiles ?? [];
+                              if (hostProfiles.length <= 1) return null;
+                              return (
+                                <div
+                                  data-testid="host-matched-accounts-indicator"
+                                  className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px] text-[var(--ink-secondary)]"
+                                >
+                                  <span className="font-medium text-[var(--ink-body)]">
+                                    {isEn
+                                      ? `Configured accounts (${hostProfiles.length}):`
+                                      : `已配置账号（${hostProfiles.length}）：`}
+                                  </span>
+                                  {hostProfiles.map((acct) => {
+                                    const isAcctActive = Boolean(
+                                      acct.active ||
+                                        (activeHost.activeProviderId &&
+                                          acct.id ===
+                                            activeHost.activeProviderId),
+                                    );
+                                    return (
+                                      <span
+                                        key={acct.id}
+                                        data-testid={`host-account-badge-${acct.id}`}
+                                        data-active={
+                                          isAcctActive ? 'true' : 'false'
+                                        }
+                                        className={`px-2 py-0.5 rounded-[5px] border tabular-nums ${
+                                          isAcctActive
+                                            ? 'border-[var(--accent)] bg-[var(--accent-tint)] text-[var(--accent-text)] font-semibold'
+                                            : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)]'
+                                        }`}
+                                      >
+                                        {acct.label || acct.id}
+                                        {acct.maskedApiKey
+                                          ? ` · ${acct.maskedApiKey}`
+                                          : ''}
+                                        {isAcctActive
+                                          ? isEn
+                                            ? ' · Active'
+                                            : ' · 当前生效'
+                                          : ''}
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              );
+                            })()}
                         </div>
 
                         {/* Router controls: NEVER shown for MCP-only hosts (A01-A04) */}
@@ -3327,7 +3745,7 @@ export function PluginConnectModal({
           {/* MODE 2: Clean Direct Model API Setup */}
           {mode === 'api' && (
             <form
-              onSubmit={(e) => void handleSaveDirectModel(e)}
+              onSubmit={(e) => void handleSaveDirectModel(e, false)}
               data-testid="direct-model-api-panel"
               className="space-y-4 pt-1 border-t border-[var(--border)]"
             >
@@ -3367,6 +3785,47 @@ export function PluginConnectModal({
                 )}
               </div>
 
+              {/* F10: Multi-account / multi-profile selector */}
+              <div className="space-y-1">
+                <label
+                  htmlFor="direct-api-profile-selector"
+                  className="block text-[12px] font-medium text-[var(--ink-body)]"
+                >
+                  {isEn ? 'Account / Profile' : '服务配置 / 账号'}
+                </label>
+                <select
+                  id="direct-api-profile-selector"
+                  data-testid="direct-api-profile-selector"
+                  value={selectedDirectProfileId}
+                  onChange={(e) => handleSelectDirectProfile(e.target.value)}
+                  className="w-full h-9 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 text-[12px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+                >
+                  {directMatchingProfiles.map((p) => {
+                    const isAcctActive =
+                      p.id === activeDirectBoundProviderId ||
+                      Object.values(modelStatus?.slots ?? {}).some(
+                        (s) => s?.configured && s.providerId === p.id,
+                      );
+                    const metaParts = [
+                      isAcctActive ? (isEn ? 'Active' : '当前生效') : null,
+                      p.maskedApiKey || null,
+                      p.defaultModel || null,
+                    ].filter(Boolean);
+                    return (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                        {metaParts.length > 0
+                          ? ` (${metaParts.join(' · ')})`
+                          : ''}
+                      </option>
+                    );
+                  })}
+                  <option value="__new__">
+                    {isEn ? '+ New Profile' : '+ 新建配置'}
+                  </option>
+                </select>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {apiProvider === 'openai_compatible' && (
                   <div className="sm:col-span-2 space-y-2">
@@ -3385,10 +3844,12 @@ export function PluginConnectModal({
                           type="button"
                           data-testid="preset-endpoint-ollama"
                           onClick={() => {
+                            directUserTouchedRef.current = true;
+                            invalidateDirectTest();
+                            setDirectDraftSavedNotice(false);
                             setDirectBaseUrl('http://127.0.0.1:11434/v1');
                             setDirectModel('qwen2.5:14b');
                             setDirectApiKey('');
-                            setDirectTestRes(null);
                             setDirectUserMultimodal(false);
                           }}
                           className="px-2 py-0.5 rounded-[6px] border border-[var(--border)] bg-[var(--rail-bg)] hover:bg-[var(--surface)] text-[11px] font-medium text-[var(--ink-body)] cursor-pointer transition-colors"
@@ -3399,10 +3860,12 @@ export function PluginConnectModal({
                           type="button"
                           data-testid="preset-endpoint-lmstudio"
                           onClick={() => {
+                            directUserTouchedRef.current = true;
+                            invalidateDirectTest();
+                            setDirectDraftSavedNotice(false);
                             setDirectBaseUrl('http://127.0.0.1:1234/v1');
                             setDirectModel('qwen2.5-14b-instruct');
                             setDirectApiKey('');
-                            setDirectTestRes(null);
                             setDirectUserMultimodal(false);
                           }}
                           className="px-2 py-0.5 rounded-[6px] border border-[var(--border)] bg-[var(--rail-bg)] hover:bg-[var(--surface)] text-[11px] font-medium text-[var(--ink-body)] cursor-pointer transition-colors"
@@ -3413,10 +3876,12 @@ export function PluginConnectModal({
                           type="button"
                           data-testid="preset-endpoint-openai"
                           onClick={() => {
+                            directUserTouchedRef.current = true;
+                            invalidateDirectTest();
+                            setDirectDraftSavedNotice(false);
                             setDirectBaseUrl('https://api.openai.com/v1');
                             setDirectModel('gpt-4o');
                             setDirectApiKey('');
-                            setDirectTestRes(null);
                             setDirectUserMultimodal(false);
                           }}
                           className="px-2 py-0.5 rounded-[6px] border border-[var(--border)] bg-[var(--rail-bg)] hover:bg-[var(--surface)] text-[11px] font-medium text-[var(--ink-body)] cursor-pointer transition-colors"
@@ -3430,9 +3895,11 @@ export function PluginConnectModal({
                       type="url"
                       value={directBaseUrl}
                       onChange={(e) => {
+                        directUserTouchedRef.current = true;
+                        invalidateDirectTest();
+                        setDirectDraftSavedNotice(false);
                         setDirectBaseUrl(e.target.value);
                         setDirectApiKey('');
-                        setDirectTestRes(null);
                       }}
                       placeholder="https://api.openai.com/v1"
                       className="w-full h-9 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 text-[12px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
@@ -3474,11 +3941,19 @@ export function PluginConnectModal({
                       type="password"
                       value={directApiKey}
                       onChange={(e) => {
+                        directUserTouchedRef.current = true;
+                        invalidateDirectTest();
+                        setDirectDraftSavedNotice(false);
                         setDirectApiKey(e.target.value);
-                        setDirectTestRes(null);
                       }}
                       placeholder={
-                        apiProvider === 'gemini_api' ? 'AIza...' : 'sk-...'
+                        directSavedKeyMatchesOrigin
+                          ? isEn
+                            ? 'Saved for this origin (leave blank to keep)'
+                            : '已安全保存（留空保持不变）'
+                          : apiProvider === 'gemini_api'
+                            ? 'AIza...'
+                            : 'sk-...'
                       }
                       className="w-full h-9 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 text-[12.5px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
                     />
@@ -3497,8 +3972,10 @@ export function PluginConnectModal({
                     type="text"
                     value={directModel}
                     onChange={(e) => {
+                      directUserTouchedRef.current = true;
+                      invalidateDirectTest();
+                      setDirectDraftSavedNotice(false);
                       setDirectModel(e.target.value);
-                      setDirectTestRes(null);
                     }}
                     placeholder={
                       apiProvider === 'gemini_api'
@@ -3562,6 +4039,7 @@ export function PluginConnectModal({
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <button
                   type="button"
+                  data-testid="test-direct-model-btn"
                   disabled={directApiBusy !== null}
                   onClick={() => void handleTestDirectModel()}
                   className="min-h-[36px] px-3.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed whitespace-nowrap transition-colors"
@@ -3575,41 +4053,95 @@ export function PluginConnectModal({
                   <span>{isEn ? 'Test Connection' : '测试连通性'}</span>
                 </button>
 
-                <button
-                  type="submit"
-                  data-testid="save-direct-model-btn"
-                  disabled={directApiBusy !== null}
-                  className="min-h-[36px] px-4 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-ink)] disabled:bg-[var(--disabled-bg)] disabled:border disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
-                >
-                  {directApiBusy === 'save' ? (
-                    <Loader2
-                      className="w-3.5 h-3.5 animate-spin"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                <div className="flex flex-wrap items-center gap-2">
+                  {!directVerifiedForCurrentSnapshot && (
+                    <button
+                      type="button"
+                      data-testid="save-direct-draft-btn"
+                      disabled={directApiBusy !== null}
+                      onClick={() => void handleSaveDirectModel(undefined, true)}
+                      className="min-h-[36px] px-3 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink-body)] cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed whitespace-nowrap transition-colors"
+                    >
+                      {isEn ? 'Save as Unverified Draft' : '保存为未验证草稿'}
+                    </button>
                   )}
-                  <span>{isEn ? 'Save Model Settings' : '保存模型设置'}</span>
-                </button>
+
+                  <button
+                    type="submit"
+                    data-testid="save-direct-model-btn"
+                    disabled={
+                      directApiBusy !== null || !directVerifiedForCurrentSnapshot
+                    }
+                    className="min-h-[36px] px-4 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-ink)] disabled:bg-[var(--disabled-bg)] disabled:border disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+                  >
+                    {directApiBusy === 'save' ? (
+                      <Loader2
+                        className="w-3.5 h-3.5 animate-spin"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                    <span>{isEn ? 'Save Model Settings' : '保存模型设置'}</span>
+                  </button>
+                </div>
               </div>
 
-              {directTestRes && (
-                <p
-                  role="status"
-                  data-testid="direct-api-test-result"
-                  className={`text-[12px] ${
-                    directTestRes.ok
-                      ? 'text-[var(--success-text)]'
-                      : 'text-[var(--danger-text)]'
-                  }`}
-                >
-                  {directTestRes.ok
-                    ? isEn
-                      ? `Connected (${directTestRes.latencyMs}ms) · ${directTestRes.message}`
-                      : `连接正常 (${directTestRes.latencyMs}ms) · ${directTestRes.message}`
-                    : directTestRes.message}
-                </p>
-              )}
+              {(selectedDirectProfile?.hasUnverifiedDraft ||
+                Boolean(selectedDirectProfile?.unverifiedDraft) ||
+                directDraftSavedNotice) &&
+                (() => {
+                  const draft = selectedDirectProfile?.unverifiedDraft ?? null;
+                  const activeEngineLabel = modelStatus?.activeConversationEngine
+                    ?.configured
+                    ? `${modelStatus.activeConversationEngine.serviceLabel}${modelStatus.activeConversationEngine.modelId ? ` · ${modelStatus.activeConversationEngine.modelId}` : ''}`
+                    : modelStatus?.slots?.deep_reasoning?.configured
+                      ? `${modelStatus.slots.deep_reasoning.providerLabel ?? modelStatus.slots.deep_reasoning.providerId ?? ''}${modelStatus.slots.deep_reasoning.modelId ? ` · ${modelStatus.slots.deep_reasoning.modelId}` : ''}`
+                      : isEn
+                        ? 'existing active engine'
+                        : '当前已生效引擎';
+                  const draftParts = [
+                    draft?.baseUrl || null,
+                    draft?.defaultModel || null,
+                  ].filter(Boolean);
+                  return (
+                    <div
+                      role="status"
+                      data-testid="direct-unverified-draft-notice"
+                      className="rounded-[6px] border border-[var(--border)] bg-[var(--rail-bg)] px-3 py-2 text-[11.5px] text-[var(--ink-body)] space-y-1"
+                    >
+                      <p className="font-medium text-[var(--ink)]">
+                        {isEn
+                          ? `Unverified draft saved separately${draftParts.length > 0 ? ` (${draftParts.join(' · ')})` : ''}.`
+                          : `未验证草稿已单独保存${draftParts.length > 0 ? `（${draftParts.join(' · ')}）` : ''}。`}
+                      </p>
+                      <p className="text-[11px] text-[var(--ink-secondary)]">
+                        {isEn
+                          ? `Your active working engine (${activeEngineLabel}) remains enabled and undisturbed.`
+                          : `当前正在使用的引擎（${activeEngineLabel}）保持启用且未受影响。`}
+                      </p>
+                    </div>
+                  );
+                })()}
+
+              {directTestRes &&
+                directTestRes.snapshotKey === currentDirectSnapshotKey && (
+                  <p
+                    role="status"
+                    data-testid="direct-api-test-result"
+                    className={`text-[12px] ${
+                      directTestRes.res.ok && !directTestRes.res.modelMismatch
+                        ? 'text-[var(--success-text)]'
+                        : 'text-[var(--danger-text)]'
+                    }`}
+                  >
+                    {directTestRes.res.ok && !directTestRes.res.modelMismatch
+                      ? isEn
+                        ? `Connected (${directTestRes.res.latencyMs}ms) · ${directTestRes.res.message}`
+                        : `连接正常 (${directTestRes.res.latencyMs}ms) · ${directTestRes.res.message}`
+                      : directTestRes.res.message}
+                  </p>
+                )}
             </form>
           )}
         </section>

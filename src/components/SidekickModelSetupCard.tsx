@@ -113,25 +113,322 @@ function isUrlBasedProviderKind(
   return false;
 }
 
+export function resolveActiveBoundProviderId(
+  modelStatus: ModelOnboardingStatus | null | undefined,
+  kind?: ProviderKind | null,
+): string | null {
+  if (!modelStatus?.slots) return null;
+  const orderedSlots: TaskModelSlot[] = [
+    'deep_reasoning',
+    'fast_extract',
+    'multimodal_ingest',
+    'embedding',
+  ];
+  for (const slotName of orderedSlots) {
+    const binding = modelStatus.slots[slotName];
+    if (
+      !binding?.configured ||
+      !binding.providerId ||
+      isVirtualProviderId(binding.providerId)
+    ) {
+      continue;
+    }
+    if (!kind) {
+      return binding.providerId;
+    }
+    if (
+      binding.providerKind === kind ||
+      modelStatus.providers?.some(
+        (p) => p.id === binding.providerId && p.kind === kind,
+      )
+    ) {
+      return binding.providerId;
+    }
+  }
+  return null;
+}
+
 export function findMatchingSavedProvider(
   providers: ReadonlyArray<ProviderProfileDTO> | null | undefined,
   kind: ProviderKind,
   baseUrl?: string | null,
+  preferredActiveProviderId?: string | null,
 ): ProviderProfileDTO | null {
   if (!providers || providers.length === 0) return null;
   const targetOrigin = normalizeProviderOrigin(baseUrl);
   if (kind === 'openai_compatible') {
-    if (targetOrigin) {
-      const originMatch = providers.find(
-        (p) =>
-          p.kind === kind &&
-          normalizeProviderOrigin(p.baseUrl) === targetOrigin,
+    if (!targetOrigin) return null;
+    const originMatches = providers.filter(
+      (p) =>
+        p.kind === kind &&
+        normalizeProviderOrigin(p.baseUrl) === targetOrigin,
+    );
+    if (originMatches.length === 0) return null;
+    if (preferredActiveProviderId) {
+      const preferred = originMatches.find(
+        (p) => p.id === preferredActiveProviderId,
       );
-      if (originMatch) return originMatch;
+      if (preferred) return preferred;
     }
-    return null;
+    return originMatches[0] ?? null;
   }
-  return providers.find((p) => p.kind === kind) ?? null;
+  const kindMatches = providers.filter((p) => p.kind === kind);
+  if (kindMatches.length === 0) return null;
+  if (preferredActiveProviderId) {
+    const preferred = kindMatches.find(
+      (p) => p.id === preferredActiveProviderId,
+    );
+    if (preferred) return preferred;
+  }
+  return kindMatches[0] ?? null;
+}
+
+export interface AsyncTestResponseGuardInput {
+  requestId: number;
+  latestRequestId: number;
+  requestSnapshotKey: string;
+  currentSnapshotKey: string;
+}
+
+export function shouldApplyAsyncTestResponse(
+  input: AsyncTestResponseGuardInput,
+): boolean {
+  return (
+    input.requestId === input.latestRequestId &&
+    input.requestSnapshotKey === input.currentSnapshotKey
+  );
+}
+
+export interface ModelTestSnapshotParams {
+  profileId?: string | null;
+  kind: ProviderKind | string;
+  googleMode?: 'gemini_api' | 'vertex_adc' | null;
+  baseUrl?: string | null;
+  modelId?: string | null;
+  deepModel?: string | null;
+  embedModel?: string | null;
+  authMode?: ProviderAuthMode | string | null;
+  apiKeyDraft?: string | null;
+  hasSavedApiKey?: boolean;
+  savedCredentialVersion?: number | null;
+  headers?: Record<string, string> | null;
+  timeoutSec?: string | number | null;
+  vertexProject?: string | null;
+  vertexLocation?: string | null;
+  vertexCredentialsJson?: string | null;
+  hasSavedCredentialsJson?: boolean;
+  envKeyDetected?: boolean;
+}
+
+function canonicalizeHeadersForSnapshot(
+  headers: Record<string, string> | null | undefined,
+): Array<[string, string]> {
+  if (!headers) return [];
+  return Object.keys(headers)
+    .sort()
+    .map((k) => [k, headers[k] ?? '']);
+}
+
+export function buildModelTestSnapshotKey(
+  params: ModelTestSnapshotParams,
+): string {
+  return JSON.stringify({
+    profileId: params.profileId ?? null,
+    kind: params.kind,
+    googleMode: params.googleMode ?? null,
+    baseUrl: (params.baseUrl ?? '').trim(),
+    modelId: (params.modelId ?? '').trim(),
+    deepModel: (params.deepModel ?? '').trim(),
+    embedModel: (params.embedModel ?? '').trim(),
+    authMode: params.authMode ?? null,
+    apiKeyDraft: params.apiKeyDraft ?? '',
+    hasSavedApiKey: Boolean(params.hasSavedApiKey),
+    savedCredentialVersion: params.savedCredentialVersion ?? 0,
+    headers: canonicalizeHeadersForSnapshot(params.headers),
+    timeoutSec:
+      params.timeoutSec !== undefined && params.timeoutSec !== null
+        ? String(params.timeoutSec).trim()
+        : '',
+    vertexProject: (params.vertexProject ?? '').trim(),
+    vertexLocation: (params.vertexLocation ?? '').trim(),
+    vertexCredentialsJson: (params.vertexCredentialsJson ?? '').trim(),
+    hasSavedCredentialsJson: Boolean(params.hasSavedCredentialsJson),
+    envKeyDetected: Boolean(params.envKeyDetected),
+  });
+}
+
+export interface ProviderVerificationGateParams {
+  kind: ProviderKind;
+  currentSnapshotKey: string;
+  testResult: { res: TestProviderResponse; snapshotKey: string } | null;
+  savedProfile: ProviderProfileDTO | null;
+  createNew?: boolean;
+  baseUrl?: string | null;
+  modelId?: string | null;
+  deepModel?: string | null;
+  embedModel?: string | null;
+  draftApiKey?: string | null;
+  vertexProject?: string | null;
+  vertexLocation?: string | null;
+  vertexCredentialsJson?: string | null;
+  timeoutSec?: string | number | null;
+  envDetected?: ModelOnboardingStatus['envDetected'] | null;
+  modelStatusSlots?: ModelOnboardingStatus['slots'] | null;
+}
+
+function normalizeBaseUrlForMatch(raw: string | null | undefined): string {
+  return (raw ?? '').trim().replace(/\/+$/, '');
+}
+
+export function evaluateProviderVerificationGate(
+  params: ProviderVerificationGateParams,
+): boolean {
+  if (params.kind === 'vertex_adc') {
+    const rawCreds = (params.vertexCredentialsJson ?? '').trim();
+    const validation = validateVertexCredentialsJson(rawCreds);
+    if (!validation.valid) {
+      return false;
+    }
+    const hasVertexAuthSource = Boolean(
+      params.envDetected?.vertexAdc ||
+        rawCreds.length > 0 ||
+        params.savedProfile?.extraConfig?.hasCredentialsJson,
+    );
+    if (!hasVertexAuthSource) {
+      return false;
+    }
+  }
+
+  if (
+    params.testResult &&
+    params.testResult.snapshotKey === params.currentSnapshotKey &&
+    params.testResult.res.ok === true &&
+    params.testResult.res.modelMismatch !== true
+  ) {
+    return true;
+  }
+
+  if (params.createNew || !params.savedProfile) {
+    return false;
+  }
+  const prof = params.savedProfile;
+  if (prof.enabled !== true || prof.lastTestOk !== true) {
+    return false;
+  }
+  if ((params.draftApiKey ?? '').trim().length > 0) {
+    return false;
+  }
+  if ((params.vertexCredentialsJson ?? '').trim().length > 0) {
+    return false;
+  }
+
+  if (
+    params.kind === 'pi_cli' ||
+    params.kind === 'openai_compatible' ||
+    (params.kind === 'gemini_api' &&
+      ((params.baseUrl ?? '').trim().length > 0 ||
+        Boolean(prof.baseUrl?.trim())))
+  ) {
+    const currentNormUrl = normalizeBaseUrlForMatch(params.baseUrl);
+    const savedNormUrl = normalizeBaseUrlForMatch(prof.baseUrl);
+    if (currentNormUrl !== savedNormUrl) {
+      return false;
+    }
+    if (prof.verifiedOrigin) {
+      const currentOrigin = normalizeProviderOrigin(params.baseUrl);
+      if (
+        !currentOrigin ||
+        currentOrigin !== prof.verifiedOrigin.trim().toLowerCase()
+      ) {
+        return false;
+      }
+    }
+    if (prof.hasApiKey && !doesSavedOriginMatch(prof, params.baseUrl)) {
+      return false;
+    }
+  }
+
+  if (params.kind === 'gemini_api') {
+    if (!prof.hasApiKey && !params.envDetected?.geminiApiKey) {
+      return false;
+    }
+  }
+
+  const savedModel = (prof.verifiedModel ?? prof.defaultModel ?? '').trim();
+  const currentModel = (params.modelId ?? '').trim();
+  if (currentModel !== savedModel) {
+    return false;
+  }
+
+  if (params.deepModel !== undefined && params.deepModel !== null) {
+    const deepSlot = params.modelStatusSlots?.deep_reasoning;
+    const expectedDeep =
+      deepSlot?.providerId === prof.id && deepSlot.modelId
+        ? deepSlot.modelId.trim()
+        : 'gemini-4-hydrogen';
+    if (params.deepModel.trim() !== expectedDeep) {
+      return false;
+    }
+  }
+
+  if (params.embedModel !== undefined && params.embedModel !== null) {
+    const embSlot = params.modelStatusSlots?.embedding;
+    if (params.kind === 'openai_compatible') {
+      if (
+        embSlot?.providerId !== prof.id &&
+        !prof.verifiedCapabilities?.includes('embedding')
+      ) {
+        return false;
+      }
+      const expectedOaiEmb =
+        embSlot?.providerId === prof.id && embSlot.modelId
+          ? embSlot.modelId.trim()
+          : 'text-embedding-3-small';
+      if (params.embedModel.trim() !== expectedOaiEmb) {
+        return false;
+      }
+    } else {
+      const expectedEmb =
+        embSlot?.providerId === prof.id && embSlot.modelId
+          ? embSlot.modelId.trim()
+          : 'gemini-embedding-2';
+      if (params.embedModel.trim() !== expectedEmb) {
+        return false;
+      }
+    }
+  }
+
+  if (
+    params.kind === 'pi_cli' &&
+    params.timeoutSec !== undefined &&
+    params.timeoutSec !== null
+  ) {
+    const savedTimeout =
+      prof.timeoutSec ??
+      prof.extraConfig?.timeoutSec ??
+      DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC;
+    const curTimeout = Number(String(params.timeoutSec).trim());
+    if (
+      !Number.isFinite(curTimeout) ||
+      Math.round(curTimeout) !== Math.round(savedTimeout)
+    ) {
+      return false;
+    }
+  }
+
+  if (params.kind === 'vertex_adc') {
+    const savedProj = (prof.extraConfig?.project ?? '').trim();
+    if ((params.vertexProject ?? '').trim() !== savedProj) {
+      return false;
+    }
+    const savedLoc = (prof.extraConfig?.location ?? 'us-central1').trim();
+    const curLoc = (params.vertexLocation ?? '').trim() || 'us-central1';
+    if (curLoc !== savedLoc) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 export function doesSavedOriginMatch(
@@ -597,7 +894,7 @@ export function formatLocalDeployTestDiagnostic(
   isEn: boolean,
   serviceName?: string | null,
 ): LocalDeployTestDiagnostic {
-  if (res.ok) {
+  if (res.ok && !res.modelMismatch) {
     const modelsCount = res.detectedModels?.length ?? 0;
     const svc = serviceName?.trim() || (isEn ? 'Local Service' : '本地服务');
     const title = isEn
@@ -610,7 +907,9 @@ export function formatLocalDeployTestDiagnostic(
     };
   }
 
-  const kind: TestProviderErrorKind = res.errorKind ?? 'unknown';
+  const kind: TestProviderErrorKind = res.modelMismatch
+    ? 'model_mismatch'
+    : (res.errorKind ?? 'unknown');
   switch (kind) {
     case 'timeout': {
       const sec = res.timeoutSec ?? DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC;
@@ -672,6 +971,23 @@ export function formatLocalDeployTestDiagnostic(
         detail: res.message,
         errorKind: 'model_not_found',
       };
+    case 'model_mismatch': {
+      const requested = res.requestedModel?.trim();
+      const effective = res.effectiveModel?.trim();
+      const fallbackDetail =
+        requested && effective
+          ? isEn
+            ? `Requested model "${requested}" did not match server response model "${effective}".`
+            : `请求模型“${requested}”与服务端实际返回模型“${effective}”不一致。`
+          : res.message;
+      return {
+        title: isEn
+          ? 'Model Mismatch (Requested vs Effective)'
+          : '模型不匹配（请求模型与实际生效模型不一致）',
+        detail: res.message || fallbackDetail,
+        errorKind: 'model_mismatch',
+      };
+    }
     case 'origin_mismatch':
       return {
         title: isEn
@@ -973,6 +1289,90 @@ export function SidekickModelSetupCard({
 }: SidekickModelSetupCardProps) {
   const { locale } = useLocale();
   const isEn = locale === 'en';
+  const providers = (modelStatus?.providers ?? []).filter(
+    (p) => (p.kind as string) !== 'gemini_cli',
+  );
+  const oaiProviders = providers.filter((p) => p.kind === 'openai_compatible');
+  const activeBoundOaiProviderId = resolveActiveBoundProviderId(
+    modelStatus,
+    'openai_compatible',
+  );
+  const activeBoundGoogleProviderId = resolveActiveBoundProviderId(
+    modelStatus,
+    'gemini_api',
+  );
+  const activeBoundVertexProviderId = resolveActiveBoundProviderId(
+    modelStatus,
+    'vertex_adc',
+  );
+  const initialSavedGoogleProvider = findMatchingSavedProvider(
+    providers,
+    'gemini_api',
+    undefined,
+    activeBoundGoogleProviderId,
+  );
+  const initialSavedVertexProvider = findMatchingSavedProvider(
+    providers,
+    'vertex_adc',
+    undefined,
+    activeBoundVertexProviderId,
+  );
+
+  const pickInitialOaiProfileId = (
+    list: ReadonlyArray<ProviderProfileDTO>,
+    preferredId: string | null,
+  ): string => {
+    if (preferredId && list.some((p) => p.id === preferredId)) {
+      return preferredId;
+    }
+    return list[0]?.id ?? '__new__';
+  };
+
+  const buildOaiSlotsForProfile = (
+    status: ModelOnboardingStatus | null | undefined,
+    profileId: string | null | undefined,
+  ): Record<TaskModelSlot, boolean> => {
+    if (profileId && status?.slots) {
+      const bound: Record<TaskModelSlot, boolean> = {
+        multimodal_ingest:
+          status.slots.multimodal_ingest?.providerId === profileId &&
+          Boolean(status.slots.multimodal_ingest?.configured),
+        fast_extract:
+          status.slots.fast_extract?.providerId === profileId &&
+          Boolean(status.slots.fast_extract?.configured),
+        deep_reasoning:
+          status.slots.deep_reasoning?.providerId === profileId &&
+          Boolean(status.slots.deep_reasoning?.configured),
+        embedding:
+          status.slots.embedding?.providerId === profileId &&
+          Boolean(status.slots.embedding?.configured),
+      };
+      if (
+        bound.multimodal_ingest ||
+        bound.fast_extract ||
+        bound.deep_reasoning ||
+        bound.embedding
+      ) {
+        return bound;
+      }
+    }
+    return {
+      multimodal_ingest: false,
+      fast_extract: true,
+      deep_reasoning: true,
+      embedding: false,
+    };
+  };
+
+  const initialOaiProfileId = pickInitialOaiProfileId(
+    oaiProviders,
+    activeBoundOaiProviderId,
+  );
+  const initialOaiProfile =
+    initialOaiProfileId === '__new__'
+      ? null
+      : oaiProviders.find((p) => p.id === initialOaiProfileId) ?? null;
+
   const resolvedInitialChannel = initialChannel ?? defaultChannel;
   const [activeChannel, setActiveChannel] = useState<SetupChannelTab>(
     resolvedInitialChannel,
@@ -1002,23 +1402,58 @@ export function SidekickModelSetupCard({
 
   // Google AI Studio drafts (isolated from Vertex ADC drafts — B09)
   const [geminiApiKey, setGeminiApiKey] = useState('');
-  const [geminiChatModel, setGeminiChatModel] = useState(
-    'gemini-3.1-flash-lite',
-  );
-  const [geminiDeepModel, setGeminiDeepModel] = useState('gemini-4-hydrogen');
-  const [geminiEmbedModel, setGeminiEmbedModel] =
-    useState('gemini-embedding-2');
+  const [geminiChatModel, setGeminiChatModel] = useState(() => {
+    const fastSlot = modelStatus?.slots?.fast_extract;
+    if (fastSlot?.providerKind === 'gemini_api' && fastSlot.modelId) {
+      return fastSlot.modelId;
+    }
+    return initialSavedGoogleProvider?.defaultModel || 'gemini-3.1-flash-lite';
+  });
+  const [geminiDeepModel, setGeminiDeepModel] = useState(() => {
+    const deepSlot = modelStatus?.slots?.deep_reasoning;
+    if (deepSlot?.providerKind === 'gemini_api' && deepSlot.modelId) {
+      return deepSlot.modelId;
+    }
+    return 'gemini-4-hydrogen';
+  });
+  const [geminiEmbedModel, setGeminiEmbedModel] = useState(() => {
+    const embSlot = modelStatus?.slots?.embedding;
+    if (embSlot?.providerKind === 'gemini_api' && embSlot.modelId) {
+      return embSlot.modelId;
+    }
+    return 'gemini-embedding-2';
+  });
 
   // Vertex ADC drafts (isolated from Google AI Studio drafts — B09)
-  const [vertexProject, setVertexProject] = useState('');
-  const [vertexLocation, setVertexLocation] = useState('us-central1');
-  const [vertexCredentialsJson, setVertexCredentialsJson] = useState('');
-  const [vertexChatModel, setVertexChatModel] = useState(
-    'gemini-3.1-flash-lite',
+  const [vertexProject, setVertexProject] = useState(
+    () => initialSavedVertexProvider?.extraConfig?.project ?? '',
   );
-  const [vertexDeepModel, setVertexDeepModel] = useState('gemini-4-hydrogen');
-  const [vertexEmbedModel, setVertexEmbedModel] =
-    useState('gemini-embedding-2');
+  const [vertexLocation, setVertexLocation] = useState(
+    () => initialSavedVertexProvider?.extraConfig?.location ?? 'us-central1',
+  );
+  const [vertexCredentialsJson, setVertexCredentialsJson] = useState('');
+  const [vertexChatModel, setVertexChatModel] = useState(() => {
+    const fastSlot = modelStatus?.slots?.fast_extract;
+    if (fastSlot?.providerKind === 'vertex_adc' && fastSlot.modelId) {
+      return fastSlot.modelId;
+    }
+    return initialSavedVertexProvider?.defaultModel || 'gemini-3.1-flash-lite';
+  });
+  const [vertexDeepModel, setVertexDeepModel] = useState(() => {
+    const deepSlot = modelStatus?.slots?.deep_reasoning;
+    if (deepSlot?.providerKind === 'vertex_adc' && deepSlot.modelId) {
+      return deepSlot.modelId;
+    }
+    return 'gemini-4-hydrogen';
+  });
+  const [vertexEmbedModel, setVertexEmbedModel] = useState(() => {
+    const embSlot = modelStatus?.slots?.embedding;
+    if (embSlot?.providerKind === 'vertex_adc' && embSlot.modelId) {
+      return embSlot.modelId;
+    }
+    return 'gemini-embedding-2';
+  });
+  const googleFormTouchedRef = useRef<boolean>(false);
 
   // Codex CLI state
   const [codexStatus, setCodexStatus] = useState<CodexCliStatus>(
@@ -1038,20 +1473,37 @@ export function SidekickModelSetupCard({
   const [agyBindFast, setAgyBindFast] = useState(true);
   const [agyBindDeep, setAgyBindDeep] = useState(true);
 
-  // OpenAI-Compatible form state
-  const [oaiLabel, setOaiLabel] = useState(() =>
-    isEn ? 'OpenAI-Compatible API' : 'OpenAI 兼容接口',
+  // OpenAI-Compatible multi-account selector & form state (F10)
+  const [selectedOaiProfileId, setSelectedOaiProfileId] = useState<string>(
+    () => initialOaiProfileId,
   );
-  const [oaiBaseUrl, setOaiBaseUrl] = useState('https://api.openai.com/v1');
+  const [oaiLabel, setOaiLabel] = useState(
+    () =>
+      initialOaiProfile?.label ||
+      (isEn ? 'OpenAI-Compatible API' : 'OpenAI 兼容接口'),
+  );
+  const [oaiBaseUrl, setOaiBaseUrl] = useState(
+    () => initialOaiProfile?.baseUrl || 'https://api.openai.com/v1',
+  );
   const [oaiApiKey, setOaiApiKey] = useState('');
-  const [oaiModel, setOaiModel] = useState('gpt-4o');
-  const [oaiEmbedModel, setOaiEmbedModel] = useState('text-embedding-3-small');
-  const [oaiSlots, setOaiSlots] = useState<Record<TaskModelSlot, boolean>>({
-    multimodal_ingest: false,
-    fast_extract: true,
-    deep_reasoning: true,
-    embedding: false,
+  const [oaiModel, setOaiModel] = useState(
+    () => initialOaiProfile?.defaultModel || 'gpt-4o',
+  );
+  const [oaiEmbedModel, setOaiEmbedModel] = useState(() => {
+    const embSlot = modelStatus?.slots?.embedding;
+    if (
+      initialOaiProfile &&
+      embSlot?.providerId === initialOaiProfile.id &&
+      embSlot.modelId
+    ) {
+      return embSlot.modelId;
+    }
+    return 'text-embedding-3-small';
   });
+  const [oaiSlots, setOaiSlots] = useState<Record<TaskModelSlot, boolean>>(() =>
+    buildOaiSlotsForProfile(modelStatus, initialOaiProfile?.id),
+  );
+  const oaiFormTouchedRef = useRef<boolean>(false);
 
   // 4-task binding matrix state (B01: auto mode for builtin vector)
   const [slotDrafts, setSlotDrafts] = useState<
@@ -1095,9 +1547,7 @@ export function SidekickModelSetupCard({
   const [checkingRuntime, setCheckingRuntime] = useState(false);
 
   // Local Deploy (`pi_cli` + local HTTP OpenAI-compatible inference server) state
-  const savedLocalProvider = (modelStatus?.providers ?? []).find(
-    (p) => p.kind === 'pi_cli',
-  );
+  const savedLocalProvider = providers.find((p) => p.kind === 'pi_cli');
   const [localBaseUrl, setLocalBaseUrl] = useState<string>(
     () =>
       savedLocalProvider?.baseUrl ||
@@ -1120,20 +1570,36 @@ export function SidekickModelSetupCard({
       modelStatus?.localDeploy?.availableModels?.[0] ||
       '',
   );
-  const [localTestResult, setLocalTestResult] =
-    useState<TestProviderResponse | null>(null);
+  const [localTestResult, setLocalTestResult] = useState<{
+    res: TestProviderResponse;
+    snapshotKey: string;
+  } | null>(null);
   const [localDetectedModels, setLocalDetectedModels] = useState<string[]>(
     () => modelStatus?.localDeploy?.availableModels ?? [],
   );
   // Track unsaved Local Deploy draft edits so Clear Credential NEVER overwrites unsaved baseUrl/model/timeout (B04)
   const localDraftDirtyRef = useRef<boolean>(false);
 
-  // Feedback / async state
+  // Feedback / async state + F08 monotonic request-ID & snapshot refs
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const busyActionRef = useRef<string | null>(null);
+  const updateBusyAction = (next: string | null) => {
+    busyActionRef.current = next;
+    setBusyAction(next);
+  };
   const [testResult, setTestResult] = useState<{
     channel: SetupChannelTab;
     res: TestProviderResponse;
+    snapshotKey: string;
   } | null>(null);
+  const localTestReqIdRef = useRef<number>(0);
+  const channelTestReqIdRef = useRef<number>(0);
+  const currentLocalSnapshotRef = useRef<string>('');
+  const currentChannelSnapshotRef = useRef<string>('');
+
+  const [savedDraftBannerTarget, setSavedDraftBannerTarget] = useState<
+    'local' | 'google' | 'openai' | null
+  >(null);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null);
   const [resetConfirmation, setResetConfirmation] = useState<string | null>(
@@ -1222,22 +1688,83 @@ export function SidekickModelSetupCard({
       setLocalDetectedModels(modelStatus.localDeploy.availableModels);
     }
 
+    const nextProviders = (modelStatus?.providers ?? []).filter(
+      (p) => (p.kind as string) !== 'gemini_cli',
+    );
+    const nextOaiProviders = nextProviders.filter(
+      (p) => p.kind === 'openai_compatible',
+    );
+    const nextActiveOaiId = resolveActiveBoundProviderId(
+      modelStatus,
+      'openai_compatible',
+    );
+    if (
+      selectedOaiProfileId !== '__new__' &&
+      !nextOaiProviders.some((p) => p.id === selectedOaiProfileId)
+    ) {
+      const fallbackId = pickInitialOaiProfileId(
+        nextOaiProviders,
+        nextActiveOaiId,
+      );
+      setSelectedOaiProfileId(fallbackId);
+      const fallbackProf =
+        fallbackId === '__new__'
+          ? null
+          : nextOaiProviders.find((p) => p.id === fallbackId) ?? null;
+      if (fallbackProf) {
+        setOaiLabel(fallbackProf.label);
+        setOaiBaseUrl(fallbackProf.baseUrl || 'https://api.openai.com/v1');
+        setOaiModel(fallbackProf.defaultModel || 'gpt-4o');
+        setOaiSlots(buildOaiSlotsForProfile(modelStatus, fallbackProf.id));
+      }
+    } else if (
+      !oaiFormTouchedRef.current &&
+      selectedOaiProfileId === '__new__' &&
+      nextOaiProviders.length > 0
+    ) {
+      const initId = pickInitialOaiProfileId(nextOaiProviders, nextActiveOaiId);
+      setSelectedOaiProfileId(initId);
+      const initProf = nextOaiProviders.find((p) => p.id === initId) ?? null;
+      if (initProf) {
+        setOaiLabel(initProf.label);
+        setOaiBaseUrl(initProf.baseUrl || 'https://api.openai.com/v1');
+        setOaiModel(initProf.defaultModel || 'gpt-4o');
+        setOaiSlots(buildOaiSlotsForProfile(modelStatus, initProf.id));
+      }
+    }
+
     const fastSlot = modelStatus?.slots?.fast_extract;
     const deepSlot = modelStatus?.slots?.deep_reasoning;
-    if (fastSlot?.providerKind === 'gemini_api' && fastSlot.modelId) {
-      setGeminiChatModel(fastSlot.modelId);
-    }
-    if (deepSlot?.providerKind === 'gemini_api' && deepSlot.modelId) {
-      setGeminiDeepModel(deepSlot.modelId);
-    }
-    if (fastSlot?.providerKind === 'vertex_adc' && fastSlot.modelId) {
-      setVertexChatModel(fastSlot.modelId);
-    }
-    if (deepSlot?.providerKind === 'vertex_adc' && deepSlot.modelId) {
-      setVertexDeepModel(deepSlot.modelId);
+    if (!googleFormTouchedRef.current) {
+      if (fastSlot?.providerKind === 'gemini_api' && fastSlot.modelId) {
+        setGeminiChatModel(fastSlot.modelId);
+      }
+      if (deepSlot?.providerKind === 'gemini_api' && deepSlot.modelId) {
+        setGeminiDeepModel(deepSlot.modelId);
+      }
+      if (fastSlot?.providerKind === 'vertex_adc' && fastSlot.modelId) {
+        setVertexChatModel(fastSlot.modelId);
+      }
+      if (deepSlot?.providerKind === 'vertex_adc' && deepSlot.modelId) {
+        setVertexDeepModel(deepSlot.modelId);
+      }
+      const nextVertexProf = findMatchingSavedProvider(
+        nextProviders,
+        'vertex_adc',
+        undefined,
+        resolveActiveBoundProviderId(modelStatus, 'vertex_adc'),
+      );
+      if (nextVertexProf?.extraConfig?.project !== undefined) {
+        setVertexProject(nextVertexProf.extraConfig.project ?? '');
+      }
+      if (nextVertexProf?.extraConfig?.location !== undefined) {
+        setVertexLocation(
+          nextVertexProf.extraConfig.location ?? 'us-central1',
+        );
+      }
     }
     setSlotDrafts(buildInitialSlotDrafts(modelStatus));
-  }, [modelStatus, locale]);
+  }, [modelStatus, locale, selectedOaiProfileId]);
 
   const rawCompliance =
     modelStatus?.complianceNotice ?? DEFAULT_COMPLIANCE_NOTICE;
@@ -1245,9 +1772,6 @@ export function SidekickModelSetupCard({
     isEn && /[\u4e00-\u9fff]/.test(rawCompliance.headline)
       ? DEFAULT_COMPLIANCE_NOTICE_EN
       : rawCompliance;
-  const providers = (modelStatus?.providers ?? []).filter(
-    (p) => (p.kind as string) !== 'gemini_cli',
-  );
   const localDeployStatus = modelStatus?.localDeploy ?? null;
   const localSavedKeyOriginMatches = Boolean(
     savedLocalProvider?.hasApiKey &&
@@ -1262,17 +1786,197 @@ export function SidekickModelSetupCard({
   const localHasAnySavedKey = Boolean(
     savedLocalProvider?.hasApiKey || localDeployStatus?.hasApiKey,
   );
-  const savedGoogleProvider = findMatchingSavedProvider(providers, 'gemini_api');
-  const savedVertexProvider = findMatchingSavedProvider(providers, 'vertex_adc');
-  const savedOaiProvider = findMatchingSavedProvider(
+  const savedGoogleProvider = findMatchingSavedProvider(
     providers,
-    'openai_compatible',
-    oaiBaseUrl,
+    'gemini_api',
+    undefined,
+    activeBoundGoogleProviderId,
   );
+  const savedVertexProvider = findMatchingSavedProvider(
+    providers,
+    'vertex_adc',
+    undefined,
+    activeBoundVertexProviderId,
+  );
+  const selectedOaiProfile =
+    selectedOaiProfileId === '__new__'
+      ? null
+      : oaiProviders.find((p) => p.id === selectedOaiProfileId) ?? null;
+  const savedOaiProvider = selectedOaiProfile;
   const oaiSavedKeyOriginMatches = Boolean(
     savedOaiProvider?.hasApiKey &&
       doesSavedOriginMatch(savedOaiProvider, oaiBaseUrl),
   );
+
+  // Canonical field-snapshot keys for F08 & F03
+  const currentLocalSnapshotKey = buildModelTestSnapshotKey({
+    profileId: savedLocalProvider?.id ?? null,
+    kind: 'pi_cli',
+    baseUrl: localBaseUrl,
+    modelId: localModel,
+    authMode: resolveAuthModeForRequest({
+      kind: 'pi_cli',
+      draftApiKey: localApiKey,
+      baseUrl: localBaseUrl,
+      savedProvider: savedLocalProvider,
+    }),
+    apiKeyDraft: localApiKey,
+    hasSavedApiKey: localSavedKeyOriginMatches,
+    savedCredentialVersion: savedLocalProvider?.credentialVersion ?? 0,
+    timeoutSec: localTimeoutSec,
+  });
+  currentLocalSnapshotRef.current = currentLocalSnapshotKey;
+
+  const currentGoogleSnapshotKey =
+    googleMode === 'gemini_api'
+      ? buildModelTestSnapshotKey({
+          profileId: savedGoogleProvider?.id ?? null,
+          kind: 'gemini_api',
+          googleMode: 'gemini_api',
+          baseUrl: '',
+          modelId: geminiChatModel.trim() || 'gemini-3.1-flash-lite',
+          deepModel: geminiDeepModel.trim() || 'gemini-4-hydrogen',
+          embedModel: geminiEmbedModel.trim() || 'gemini-embedding-2',
+          authMode: resolveAuthModeForRequest({
+            kind: 'gemini_api',
+            draftApiKey: geminiApiKey,
+            savedProvider: savedGoogleProvider,
+            envKeyDetected: modelStatus?.envDetected?.geminiApiKey,
+          }),
+          apiKeyDraft: geminiApiKey,
+          hasSavedApiKey: Boolean(savedGoogleProvider?.hasApiKey),
+          savedCredentialVersion: savedGoogleProvider?.credentialVersion ?? 0,
+          envKeyDetected: Boolean(modelStatus?.envDetected?.geminiApiKey),
+        })
+      : buildModelTestSnapshotKey({
+          profileId: savedVertexProvider?.id ?? null,
+          kind: 'vertex_adc',
+          googleMode: 'vertex_adc',
+          baseUrl: '',
+          modelId: vertexChatModel.trim() || 'gemini-3.1-flash-lite',
+          deepModel: vertexDeepModel.trim() || 'gemini-4-hydrogen',
+          embedModel: vertexEmbedModel.trim() || 'gemini-embedding-2',
+          authMode:
+            vertexCredentialsJson.trim().length > 0
+              ? 'replace'
+              : savedVertexProvider?.extraConfig?.hasCredentialsJson ||
+                  modelStatus?.envDetected?.vertexAdc
+                ? 'saved'
+                : 'anonymous',
+          savedCredentialVersion: savedVertexProvider?.credentialVersion ?? 0,
+          vertexProject,
+          vertexLocation: vertexLocation.trim() || 'us-central1',
+          vertexCredentialsJson,
+          hasSavedCredentialsJson: Boolean(
+            savedVertexProvider?.extraConfig?.hasCredentialsJson,
+          ),
+          envKeyDetected: Boolean(modelStatus?.envDetected?.vertexAdc),
+        });
+
+  const currentOaiSnapshotKey = buildModelTestSnapshotKey({
+    profileId:
+      selectedOaiProfileId === '__new__'
+        ? '__new__'
+        : (selectedOaiProfile?.id ?? null),
+    kind: 'openai_compatible',
+    baseUrl: oaiBaseUrl,
+    modelId: oaiModel,
+    embedModel: oaiEmbedModel,
+    authMode: resolveAuthModeForRequest({
+      kind: 'openai_compatible',
+      draftApiKey: oaiApiKey,
+      baseUrl: oaiBaseUrl,
+      savedProvider: selectedOaiProfile,
+    }),
+    apiKeyDraft: oaiApiKey,
+    hasSavedApiKey: oaiSavedKeyOriginMatches,
+    savedCredentialVersion: selectedOaiProfile?.credentialVersion ?? 0,
+  });
+
+  const existingAgyProvider = providers.find(
+    (p) => p.kind === 'antigravity_acp',
+  );
+  const currentAgySnapshotKey = buildModelTestSnapshotKey({
+    profileId: existingAgyProvider?.id ?? null,
+    kind: 'antigravity_acp',
+    modelId: agyModel.trim() || 'gemini-4-hydrogen',
+  });
+
+  const currentActiveChannelSnapshotKey =
+    activeChannel === 'google'
+      ? currentGoogleSnapshotKey
+      : activeChannel === 'openai_compatible'
+        ? currentOaiSnapshotKey
+        : activeChannel === 'antigravity_acp'
+          ? currentAgySnapshotKey
+          : currentLocalSnapshotKey;
+  currentChannelSnapshotRef.current = currentActiveChannelSnapshotKey;
+
+  // F03 verification gates for primary Enable/Save buttons
+  const localVerifiedForCurrentSnapshot = evaluateProviderVerificationGate({
+    kind: 'pi_cli',
+    currentSnapshotKey: currentLocalSnapshotKey,
+    testResult: localTestResult,
+    savedProfile: savedLocalProvider ?? null,
+    baseUrl: localBaseUrl,
+    modelId: localModel,
+    draftApiKey: localApiKey,
+    timeoutSec: localTimeoutSec,
+    envDetected: modelStatus?.envDetected,
+  });
+
+  const googleVerifiedForCurrentSnapshot =
+    googleMode === 'gemini_api'
+      ? evaluateProviderVerificationGate({
+          kind: 'gemini_api',
+          currentSnapshotKey: currentGoogleSnapshotKey,
+          testResult:
+            testResult?.channel === 'google'
+              ? { res: testResult.res, snapshotKey: testResult.snapshotKey }
+              : null,
+          savedProfile: savedGoogleProvider,
+          baseUrl: '',
+          modelId: geminiChatModel,
+          deepModel: geminiDeepModel,
+          embedModel: geminiEmbedModel,
+          draftApiKey: geminiApiKey,
+          envDetected: modelStatus?.envDetected,
+          modelStatusSlots: modelStatus?.slots,
+        })
+      : evaluateProviderVerificationGate({
+          kind: 'vertex_adc',
+          currentSnapshotKey: currentGoogleSnapshotKey,
+          testResult:
+            testResult?.channel === 'google'
+              ? { res: testResult.res, snapshotKey: testResult.snapshotKey }
+              : null,
+          savedProfile: savedVertexProvider,
+          modelId: vertexChatModel,
+          deepModel: vertexDeepModel,
+          embedModel: vertexEmbedModel,
+          vertexProject,
+          vertexLocation,
+          vertexCredentialsJson,
+          envDetected: modelStatus?.envDetected,
+          modelStatusSlots: modelStatus?.slots,
+        });
+
+  const oaiVerifiedForCurrentSnapshot = evaluateProviderVerificationGate({
+    kind: 'openai_compatible',
+    currentSnapshotKey: currentOaiSnapshotKey,
+    testResult:
+      testResult?.channel === 'openai_compatible'
+        ? { res: testResult.res, snapshotKey: testResult.snapshotKey }
+        : null,
+    savedProfile: selectedOaiProfile,
+    createNew: selectedOaiProfileId === '__new__',
+    baseUrl: oaiBaseUrl,
+    modelId: oaiModel,
+    ...(oaiSlots.embedding ? { embedModel: oaiEmbedModel } : {}),
+    draftApiKey: oaiApiKey,
+    envDetected: modelStatus?.envDetected,
+    modelStatusSlots: modelStatus?.slots,
+  });
 
   const localEmbeddingFallback = modelStatus?.localEmbeddingFallback;
   const localEmbeddingEnabled = localEmbeddingFallback?.enabled !== false;
@@ -1283,39 +1987,116 @@ export function SidekickModelSetupCard({
     return Math.min(600, Math.max(5, Math.round(num)));
   };
 
-  // B02: Changing Base URL immediately clears unsaved key draft & prior test badge
-  const handleLocalBaseUrlChange = (nextUrl: string) => {
-    localDraftDirtyRef.current = true;
-    setLocalBaseUrl(nextUrl);
-    setLocalApiKey('');
+  const invalidateLocalTest = () => {
+    localTestReqIdRef.current += 1;
     setLocalTestResult(null);
-  };
-
-  const handleOaiBaseUrlChange = (nextUrl: string) => {
-    setOaiBaseUrl(nextUrl);
-    setOaiApiKey('');
-    if (testResult?.channel === 'openai_compatible') {
-      setTestResult(null);
+    if (busyActionRef.current === 'test-local-deploy') {
+      updateBusyAction(null);
     }
   };
 
+  const invalidateChannelTest = () => {
+    channelTestReqIdRef.current += 1;
+    setTestResult(null);
+    if (
+      busyActionRef.current === 'test-google' ||
+      busyActionRef.current === 'test-oai' ||
+      busyActionRef.current === 'test-agy'
+    ) {
+      updateBusyAction(null);
+    }
+  };
+
+  // B02: Changing Base URL immediately clears unsaved key draft & prior test badge
+  const handleLocalBaseUrlChange = (nextUrl: string) => {
+    localDraftDirtyRef.current = true;
+    invalidateLocalTest();
+    setLocalBaseUrl(nextUrl);
+    setLocalApiKey('');
+  };
+
+  const handleOaiBaseUrlChange = (nextUrl: string) => {
+    oaiFormTouchedRef.current = true;
+    invalidateChannelTest();
+    setOaiBaseUrl(nextUrl);
+    setOaiApiKey('');
+  };
+
+  const handleSelectOaiProfile = (nextId: string) => {
+    oaiFormTouchedRef.current = true;
+    invalidateChannelTest();
+    setOaiApiKey('');
+    setFeedbackError(null);
+    setFeedbackSuccess(null);
+    if (savedDraftBannerTarget === 'openai') {
+      setSavedDraftBannerTarget(null);
+    }
+    if (nextId === '__new__') {
+      setSelectedOaiProfileId('__new__');
+      setOaiLabel(isEn ? 'OpenAI-Compatible API' : 'OpenAI 兼容接口');
+      setOaiBaseUrl('https://api.openai.com/v1');
+      setOaiModel('gpt-4o');
+      setOaiEmbedModel('text-embedding-3-small');
+      setOaiSlots({
+        multimodal_ingest: false,
+        fast_extract: true,
+        deep_reasoning: true,
+        embedding: false,
+      });
+      return;
+    }
+    const chosen = oaiProviders.find((p) => p.id === nextId);
+    if (!chosen) return;
+    setSelectedOaiProfileId(chosen.id);
+    setOaiLabel(chosen.label);
+    setOaiBaseUrl(chosen.baseUrl || 'https://api.openai.com/v1');
+    setOaiModel(chosen.defaultModel || 'gpt-4o');
+    const embSlot = modelStatus?.slots?.embedding;
+    setOaiEmbedModel(
+      embSlot?.providerId === chosen.id && embSlot.modelId
+        ? embSlot.modelId
+        : 'text-embedding-3-small',
+    );
+    setOaiSlots(buildOaiSlotsForProfile(modelStatus, chosen.id));
+  };
+
   const handleSwitchChannel = (nextChannel: SetupChannelTab) => {
+    invalidateChannelTest();
     setActiveChannel(nextChannel);
     setGeminiApiKey('');
     setOaiApiKey('');
-    setTestResult(null);
     setFeedbackError(null);
     setFeedbackSuccess(null);
   };
 
   const handleTestLocalDeploy = async () => {
-    if (busyAction !== null) return;
-    setBusyAction('test-local-deploy');
+    if (busyActionRef.current !== null) return;
+    const timeoutSec = parseLocalTimeoutSecInput();
+    const timeoutStr = String(timeoutSec);
+    setLocalTimeoutSec(timeoutStr);
+    const snapshotKey = buildModelTestSnapshotKey({
+      profileId: savedLocalProvider?.id ?? null,
+      kind: 'pi_cli',
+      baseUrl: localBaseUrl,
+      modelId: localModel,
+      authMode: resolveAuthModeForRequest({
+        kind: 'pi_cli',
+        draftApiKey: localApiKey,
+        baseUrl: localBaseUrl,
+        savedProvider: savedLocalProvider,
+      }),
+      apiKeyDraft: localApiKey,
+      hasSavedApiKey: localSavedKeyOriginMatches,
+      savedCredentialVersion: savedLocalProvider?.credentialVersion ?? 0,
+      timeoutSec: timeoutStr,
+    });
+    currentLocalSnapshotRef.current = snapshotKey;
+    const reqId = ++localTestReqIdRef.current;
+
+    updateBusyAction('test-local-deploy');
     setFeedbackError(null);
     setFeedbackSuccess(null);
     setLocalTestResult(null);
-    const timeoutSec = parseLocalTimeoutSecInput();
-    setLocalTimeoutSec(String(timeoutSec));
     try {
       const fn =
         onTestProvider ?? ((r: TestProviderRequest) => testModelProvider(r));
@@ -1329,29 +2110,77 @@ export function SidekickModelSetupCard({
         savedProvider: savedLocalProvider,
       });
       const res = await fn(payload);
-      setLocalTestResult(res);
+      if (
+        !shouldApplyAsyncTestResponse({
+          requestId: reqId,
+          latestRequestId: localTestReqIdRef.current,
+          requestSnapshotKey: snapshotKey,
+          currentSnapshotKey: currentLocalSnapshotRef.current,
+        })
+      ) {
+        return;
+      }
+
+      let appliedSnapshotKey = snapshotKey;
       if (res.ok && res.detectedModels && res.detectedModels.length > 0) {
         setLocalDetectedModels(res.detectedModels);
-        if (!localModel.trim()) {
-          setLocalModel(res.detectedModels[0] ?? '');
+        if (!localModel.trim() && res.detectedModels[0]) {
+          const autoModel = res.detectedModels[0];
+          setLocalModel(autoModel);
+          appliedSnapshotKey = buildModelTestSnapshotKey({
+            profileId: savedLocalProvider?.id ?? null,
+            kind: 'pi_cli',
+            baseUrl: localBaseUrl,
+            modelId: autoModel,
+            authMode: resolveAuthModeForRequest({
+              kind: 'pi_cli',
+              draftApiKey: localApiKey,
+              baseUrl: localBaseUrl,
+              savedProvider: savedLocalProvider,
+            }),
+            apiKeyDraft: localApiKey,
+            hasSavedApiKey: localSavedKeyOriginMatches,
+            savedCredentialVersion: savedLocalProvider?.credentialVersion ?? 0,
+            timeoutSec: timeoutStr,
+          });
+          currentLocalSnapshotRef.current = appliedSnapshotKey;
         }
       }
+      setLocalTestResult({ res, snapshotKey: appliedSnapshotKey });
     } catch (err) {
+      if (
+        !shouldApplyAsyncTestResponse({
+          requestId: reqId,
+          latestRequestId: localTestReqIdRef.current,
+          requestSnapshotKey: snapshotKey,
+          currentSnapshotKey: currentLocalSnapshotRef.current,
+        })
+      ) {
+        return;
+      }
       setLocalTestResult({
-        ok: false,
-        latencyMs: 1,
-        errorKind: 'network_unreachable',
-        serviceReachable: false,
-        inferenceVerified: false,
-        message:
-          err instanceof Error
-            ? err.message
-            : isEn
-              ? 'Local deployment connectivity test failed.'
-              : '本地部署连接测试失败。',
+        snapshotKey,
+        res: {
+          ok: false,
+          latencyMs: 1,
+          errorKind: 'network_unreachable',
+          serviceReachable: false,
+          inferenceVerified: false,
+          message:
+            err instanceof Error
+              ? err.message
+              : isEn
+                ? 'Local deployment connectivity test failed.'
+                : '本地部署连接测试失败。',
+        },
       });
     } finally {
-      setBusyAction(null);
+      if (
+        reqId === localTestReqIdRef.current &&
+        busyActionRef.current === 'test-local-deploy'
+      ) {
+        updateBusyAction(null);
+      }
     }
   };
 
@@ -1360,6 +2189,14 @@ export function SidekickModelSetupCard({
     asDraft = false,
   ) => {
     e?.preventDefault();
+    if (!asDraft && !localVerifiedForCurrentSnapshot) {
+      setFeedbackError(
+        isEn
+          ? 'Please pass a connection test for the current configuration before enabling, or save as an unverified draft.'
+          : '请先对当前配置测试连通性通过后再启用，或保存为未验证草稿。',
+      );
+      return;
+    }
     const cleanBase = localBaseUrl.trim() || DEFAULT_LOCAL_DEPLOY_BASE_URL;
     const timeoutSec = parseLocalTimeoutSecInput();
     setLocalTimeoutSec(String(timeoutSec));
@@ -1387,13 +2224,20 @@ export function SidekickModelSetupCard({
           },
       savedProvider: savedLocalProvider,
     });
-    const ok = await runUpsert(
+    const nextStatus = await runUpsert(
       payload,
       asDraft ? 'save-local-draft' : 'save-local-deploy',
       asDraft,
     );
-    if (ok) {
-      localDraftDirtyRef.current = false;
+    if (nextStatus) {
+      if (asDraft) {
+        setSavedDraftBannerTarget('local');
+      } else {
+        localDraftDirtyRef.current = false;
+        if (savedDraftBannerTarget === 'local') {
+          setSavedDraftBannerTarget(null);
+        }
+      }
       setLocalApiKey('');
     }
   };
@@ -1403,8 +2247,8 @@ export function SidekickModelSetupCard({
     providerId: string,
     clearTarget: 'local' | 'google' | 'openai',
   ) => {
-    if (busyAction !== null) return;
-    setBusyAction(`clear-key-${providerId}`);
+    if (busyActionRef.current !== null) return;
+    updateBusyAction(`clear-key-${providerId}`);
     setFeedbackError(null);
     setFeedbackSuccess(null);
     try {
@@ -1414,14 +2258,14 @@ export function SidekickModelSetupCard({
       const nextStatus = await fn(providerId);
       onStatusUpdated?.(nextStatus);
       if (clearTarget === 'local') {
+        invalidateLocalTest();
         setLocalApiKey('');
-        setLocalTestResult(null);
       } else if (clearTarget === 'google') {
+        invalidateChannelTest();
         setGeminiApiKey('');
-        setTestResult(null);
       } else if (clearTarget === 'openai') {
+        invalidateChannelTest();
         setOaiApiKey('');
-        setTestResult(null);
       }
       setFeedbackSuccess(
         isEn
@@ -1437,7 +2281,7 @@ export function SidekickModelSetupCard({
             : '清空密钥失败。',
       );
     } finally {
-      setBusyAction(null);
+      updateBusyAction(null);
     }
   };
 
@@ -1445,8 +2289,8 @@ export function SidekickModelSetupCard({
     req: UpsertProviderRequest,
     tag: string,
     isDraft = false,
-  ): Promise<boolean> => {
-    setBusyAction(tag);
+  ): Promise<ModelOnboardingStatus | null> => {
+    updateBusyAction(tag);
     setFeedbackError(null);
     setFeedbackSuccess(null);
     setResetConfirmation(null);
@@ -1464,7 +2308,7 @@ export function SidekickModelSetupCard({
             ? `Saved "${req.label}" and updated model bindings across research stages.`
             : `已保存“${req.label}”并更新各研究环节模型绑定。`,
       );
-      return true;
+      return nextStatus;
     } catch (err) {
       setFeedbackError(
         err instanceof Error
@@ -1473,15 +2317,15 @@ export function SidekickModelSetupCard({
             ? 'Failed to save model configuration.'
             : '保存模型配置失败。',
       );
-      return false;
+      return null;
     } finally {
-      setBusyAction(null);
+      updateBusyAction(null);
     }
   };
 
   const handleSwitchCliHarness = async (harnessId: CliHarnessId) => {
-    if (busyAction !== null) return;
-    setBusyAction(`switch-cli-${harnessId}`);
+    if (busyActionRef.current !== null) return;
+    updateBusyAction(`switch-cli-${harnessId}`);
     setFeedbackError(null);
     setFeedbackSuccess(null);
     setResetConfirmation(null);
@@ -1543,14 +2387,14 @@ export function SidekickModelSetupCard({
             : '切换默认引擎失败。',
       );
     } finally {
-      setBusyAction(null);
+      updateBusyAction(null);
     }
   };
 
   // B08: Explicit confirmed reset via POST /api/models/reset (NEVER force-binds Codex)
   const handleConfirmReset = async (mode: ModelResetMode) => {
-    if (busyAction !== null) return;
-    setBusyAction(`reset-${mode}`);
+    if (busyActionRef.current !== null) return;
+    updateBusyAction(`reset-${mode}`);
     setFeedbackError(null);
     setFeedbackSuccess(null);
     setResetConfirmation(null);
@@ -1560,17 +2404,21 @@ export function SidekickModelSetupCard({
       const res = await fn({ mode });
       setResetMenuOpen(false);
       // Clear all unsaved key drafts & stale test results
+      invalidateLocalTest();
+      invalidateChannelTest();
+      setSavedDraftBannerTarget(null);
       setGeminiApiKey('');
       setOaiApiKey('');
       setLocalApiKey('');
       setVertexCredentialsJson('');
-      setTestResult(null);
-      setLocalTestResult(null);
       if (mode === 'full_local_reset') {
         localDraftDirtyRef.current = false;
+        googleFormTouchedRef.current = false;
+        oaiFormTouchedRef.current = false;
         setLocalBaseUrl(DEFAULT_LOCAL_DEPLOY_BASE_URL);
         setLocalTimeoutSec(String(DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC));
         setLocalModel('');
+        setSelectedOaiProfileId('__new__');
       }
       onStatusUpdated?.(res);
       setResetConfirmation(
@@ -1591,13 +2439,13 @@ export function SidekickModelSetupCard({
             : '重置模型配置失败。',
       );
     } finally {
-      setBusyAction(null);
+      updateBusyAction(null);
     }
   };
 
   const handleConfirmDeleteProvider = async (providerId: string) => {
-    if (busyAction !== null) return;
-    setBusyAction(`delete-${providerId}`);
+    if (busyActionRef.current !== null) return;
+    updateBusyAction(`delete-${providerId}`);
     setFeedbackError(null);
     setFeedbackSuccess(null);
     try {
@@ -1627,7 +2475,7 @@ export function SidekickModelSetupCard({
             : '删除服务配置失败。',
       );
     } finally {
-      setBusyAction(null);
+      updateBusyAction(null);
     }
   };
 
@@ -1635,18 +2483,43 @@ export function SidekickModelSetupCard({
     channel: SetupChannelTab,
     req: TestProviderRequest,
     tag: string,
+    snapshotKey: string,
   ) => {
-    setBusyAction(tag);
+    if (busyActionRef.current !== null) return;
+    currentChannelSnapshotRef.current = snapshotKey;
+    const reqId = ++channelTestReqIdRef.current;
+    updateBusyAction(tag);
     setFeedbackError(null);
     setTestResult(null);
     try {
       const fn =
         onTestProvider ?? ((r: TestProviderRequest) => testModelProvider(r));
       const res = await fn(req);
-      setTestResult({ channel, res });
+      if (
+        !shouldApplyAsyncTestResponse({
+          requestId: reqId,
+          latestRequestId: channelTestReqIdRef.current,
+          requestSnapshotKey: snapshotKey,
+          currentSnapshotKey: currentChannelSnapshotRef.current,
+        })
+      ) {
+        return;
+      }
+      setTestResult({ channel, res, snapshotKey });
     } catch (err) {
+      if (
+        !shouldApplyAsyncTestResponse({
+          requestId: reqId,
+          latestRequestId: channelTestReqIdRef.current,
+          requestSnapshotKey: snapshotKey,
+          currentSnapshotKey: currentChannelSnapshotRef.current,
+        })
+      ) {
+        return;
+      }
       setTestResult({
         channel,
+        snapshotKey,
         res: {
           ok: false,
           latencyMs: 0,
@@ -1661,7 +2534,12 @@ export function SidekickModelSetupCard({
         },
       });
     } finally {
-      setBusyAction(null);
+      if (
+        reqId === channelTestReqIdRef.current &&
+        busyActionRef.current === tag
+      ) {
+        updateBusyAction(null);
+      }
     }
   };
 
@@ -1800,7 +2678,7 @@ export function SidekickModelSetupCard({
   };
 
   const handleSaveSlotBindings = async () => {
-    setBusyAction('save-bindings');
+    updateBusyAction('save-bindings');
     setFeedbackError(null);
     setFeedbackSuccess(null);
     try {
@@ -1824,7 +2702,7 @@ export function SidekickModelSetupCard({
             : '更新研究环节绑定失败。',
       );
     } finally {
-      setBusyAction(null);
+      updateBusyAction(null);
     }
   };
 
@@ -1841,14 +2719,17 @@ export function SidekickModelSetupCard({
           envKeyDetected: modelStatus?.envDetected?.geminiApiKey,
         }),
         'test-google',
+        currentGoogleSnapshotKey,
       );
       return;
     }
 
     const validation = validateVertexCredentialsJson(vertexCredentialsJson);
     if (!validation.valid) {
+      channelTestReqIdRef.current += 1;
       setTestResult({
         channel: 'google',
+        snapshotKey: currentGoogleSnapshotKey,
         res: {
           ok: false,
           latencyMs: 0,
@@ -1875,11 +2756,20 @@ export function SidekickModelSetupCard({
         savedProvider: savedVertexProvider,
       }),
       'test-google',
+      currentGoogleSnapshotKey,
     );
   };
 
   const handleSaveGoogle = async (e?: React.FormEvent, asDraft = false) => {
     e?.preventDefault();
+    if (!asDraft && !googleVerifiedForCurrentSnapshot) {
+      setFeedbackError(
+        isEn
+          ? 'Please pass a Gemini connection test for the current configuration before enabling, or save as an unverified draft.'
+          : '请先对当前配置测试连通性通过后再启用，或保存为未验证草稿。',
+      );
+      return;
+    }
     if (googleMode === 'gemini_api') {
       const payload = buildSaveProviderPayload({
         id: savedGoogleProvider?.id,
@@ -1901,9 +2791,14 @@ export function SidekickModelSetupCard({
         savedProvider: savedGoogleProvider,
         envKeyDetected: modelStatus?.envDetected?.geminiApiKey,
       });
-      const ok = await runUpsert(payload, 'save-google', asDraft);
-      if (ok) {
+      const nextStatus = await runUpsert(payload, 'save-google', asDraft);
+      if (nextStatus) {
         setGeminiApiKey('');
+        if (asDraft) {
+          setSavedDraftBannerTarget('google');
+        } else if (savedDraftBannerTarget === 'google') {
+          setSavedDraftBannerTarget(null);
+        }
       }
       return;
     }
@@ -1938,7 +2833,17 @@ export function SidekickModelSetupCard({
           },
       savedProvider: savedVertexProvider,
     });
-    await runUpsert(payload, 'save-vertex', asDraft);
+    const nextStatus = await runUpsert(payload, 'save-vertex', asDraft);
+    if (nextStatus) {
+      if (asDraft) {
+        setSavedDraftBannerTarget('google');
+      } else {
+        setVertexCredentialsJson('');
+        if (savedDraftBannerTarget === 'google') {
+          setSavedDraftBannerTarget(null);
+        }
+      }
+    }
   };
 
   const handleSaveCodex = (e: React.FormEvent) => {
@@ -1987,6 +2892,14 @@ export function SidekickModelSetupCard({
 
   const handleSaveOpenAi = async (e?: React.FormEvent, asDraft = false) => {
     e?.preventDefault();
+    if (!asDraft && !oaiVerifiedForCurrentSnapshot) {
+      setFeedbackError(
+        isEn
+          ? 'Please pass a connection test for the current configuration before binding, or save as an unverified draft.'
+          : '请先对当前配置测试连通性通过后再保存并绑定，或保存为未验证草稿。',
+      );
+      return;
+    }
     const chatModel = oaiModel.trim() || 'gpt-4o';
     const embedModel = oaiEmbedModel.trim() || 'text-embedding-3-small';
     const cleanBase = oaiBaseUrl.trim() || 'https://api.openai.com/v1';
@@ -1996,8 +2909,10 @@ export function SidekickModelSetupCard({
     if (oaiSlots.deep_reasoning) bindSlots.deep_reasoning = chatModel;
     if (oaiSlots.embedding) bindSlots.embedding = embedModel;
 
+    const creatingNew = selectedOaiProfileId === '__new__';
+    const prevOaiIds = new Set(oaiProviders.map((p) => p.id));
     const payload = buildSaveProviderPayload({
-      id: savedOaiProvider?.id,
+      id: creatingNew ? undefined : selectedOaiProfile?.id,
       kind: 'openai_compatible',
       label: oaiLabel.trim() || 'OpenAI-Compatible API',
       baseUrl: cleanBase,
@@ -2005,16 +2920,30 @@ export function SidekickModelSetupCard({
       defaultModel: chatModel,
       enabled: !asDraft,
       saveAsDraft: asDraft,
+      createNew: creatingNew,
       bindSlots: asDraft ? undefined : bindSlots,
-      savedProvider: savedOaiProvider,
+      savedProvider: creatingNew ? null : selectedOaiProfile,
     });
-    const ok = await runUpsert(
+    const nextStatus = await runUpsert(
       payload,
       asDraft ? 'save-oai-draft' : 'save-oai',
       asDraft,
     );
-    if (ok) {
+    if (nextStatus) {
       setOaiApiKey('');
+      if (asDraft) {
+        setSavedDraftBannerTarget('openai');
+      } else if (savedDraftBannerTarget === 'openai') {
+        setSavedDraftBannerTarget(null);
+      }
+      if (creatingNew) {
+        const created = (nextStatus.providers ?? []).find(
+          (p) => p.kind === 'openai_compatible' && !prevOaiIds.has(p.id),
+        );
+        if (created) {
+          setSelectedOaiProfileId(created.id);
+        }
+      }
     }
   };
 
@@ -2113,6 +3042,51 @@ export function SidekickModelSetupCard({
               {res.downgradeReason ? ` (${res.downgradeReason})` : ''}
             </span>
           )}
+      </div>
+    );
+  };
+
+  const renderUnverifiedDraftNotice = (
+    target: 'local' | 'google' | 'openai',
+    profile: ProviderProfileDTO | null | undefined,
+  ) => {
+    const draft = profile?.unverifiedDraft ?? null;
+    const hasDraftOnProfile = Boolean(profile?.hasUnverifiedDraft || draft);
+    const showSavedHere = savedDraftBannerTarget === target;
+    if (!hasDraftOnProfile && !showSavedHere) return null;
+
+    const activeLabel = activeEngine?.configured
+      ? `${activeEngine.serviceLabel}${activeEngine.modelId ? ` · ${activeEngine.modelId}` : ''}`
+      : isEn
+        ? 'existing active configuration'
+        : '当前已生效配置';
+
+    const draftSummaryParts: string[] = [];
+    if (draft?.baseUrl) draftSummaryParts.push(draft.baseUrl);
+    if (draft?.defaultModel) draftSummaryParts.push(draft.defaultModel);
+    const draftSummary = draftSummaryParts.join(' · ');
+
+    return (
+      <div
+        role="status"
+        data-testid="unverified-draft-notice"
+        className="rounded-[6px] border border-[var(--border)] bg-[var(--rail-bg)] px-2.5 py-2 text-[11px] text-[var(--ink-body)] space-y-1"
+      >
+        <p className="font-medium text-[var(--ink)]">
+          {isEn
+            ? `Unverified draft saved separately${draftSummary ? ` (${draftSummary})` : ''}.`
+            : `未验证草稿已单独保存${draftSummary ? `（${draftSummary}）` : ''}。`}
+        </p>
+        <p className="text-[10.5px] text-[var(--ink-secondary)]">
+          {isEn
+            ? `Your currently active working engine (${activeLabel}) stays enabled and undisturbed.`
+            : `当前正在使用的引擎（${activeLabel}）保持启用且未受影响。`}
+        </p>
+        {draft?.lastTestError && (
+          <p className="text-[10.5px] text-[var(--ink-secondary)]">
+            {draft.lastTestError}
+          </p>
+        )}
       </div>
     );
   };
@@ -2898,6 +3872,7 @@ export function SidekickModelSetupCard({
                 type="button"
                 data-testid="local-deploy-use-detected-btn"
                 onClick={() => {
+                  invalidateLocalTest();
                   if (localDeployStatus.autoDetectedBaseUrl) {
                     handleLocalBaseUrlChange(
                       localDeployStatus.autoDetectedBaseUrl,
@@ -3032,8 +4007,9 @@ export function SidekickModelSetupCard({
                     : '留空即可直接连接（可选）'
               }
               onChange={(e) => {
+                localDraftDirtyRef.current = true;
+                invalidateLocalTest();
                 setLocalApiKey(e.target.value);
-                setLocalTestResult(null);
               }}
               className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 min-w-0 focus:outline-none focus:border-[var(--accent)]"
             />
@@ -3057,6 +4033,7 @@ export function SidekickModelSetupCard({
                 value={localTimeoutSec}
                 onChange={(e) => {
                   localDraftDirtyRef.current = true;
+                  invalidateLocalTest();
                   setLocalTimeoutSec(e.target.value);
                 }}
                 className="w-24 h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 tabular-nums focus:outline-none focus:border-[var(--accent)]"
@@ -3088,8 +4065,8 @@ export function SidekickModelSetupCard({
             }
             onChange={(e) => {
               localDraftDirtyRef.current = true;
+              invalidateLocalTest();
               setLocalModel(e.target.value);
-              setLocalTestResult(null);
             }}
             className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 min-w-0 focus:outline-none focus:border-[var(--accent)]"
           />
@@ -3101,8 +4078,8 @@ export function SidekickModelSetupCard({
                   type="button"
                   onClick={() => {
                     localDraftDirtyRef.current = true;
+                    invalidateLocalTest();
                     setLocalModel(m);
-                    setLocalTestResult(null);
                   }}
                   className={`h-5 px-1.5 rounded-[4px] border text-[10px] tabular-nums cursor-pointer transition-colors ${
                     localModel.trim() === m
@@ -3117,7 +4094,7 @@ export function SidekickModelSetupCard({
           )}
         </div>
 
-        {/* Action Row: Test Connection + Save & Enable (+ Draft fallback if test failed) */}
+        {/* Action Row: Test Connection + Save & Enable (+ Draft fallback when unverified/failed) */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
           <button
             type="button"
@@ -3143,7 +4120,7 @@ export function SidekickModelSetupCard({
           </button>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            {localTestResult && !localTestResult.ok && (
+            {!localVerifiedForCurrentSnapshot && (
               <button
                 type="button"
                 data-testid="local-deploy-save-draft-btn"
@@ -3157,7 +4134,7 @@ export function SidekickModelSetupCard({
             <button
               type="submit"
               data-testid="local-deploy-save-btn"
-              disabled={busyAction !== null}
+              disabled={busyAction !== null || !localVerifiedForCurrentSnapshot}
               className="h-8 px-3.5 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-ink)] disabled:bg-[var(--disabled-bg)] disabled:border disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
             >
               {busyAction === 'save-local-deploy' ? (
@@ -3170,27 +4147,32 @@ export function SidekickModelSetupCard({
           </div>
         </div>
 
-        {/* Immediate Live Probe Result Banner + 3-Stage Badges */}
+        {renderUnverifiedDraftNotice('local', savedLocalProvider)}
+
+        {/* Immediate Live Probe Result Banner + 3-Stage Badges (strictly guarded by snapshot match) */}
         {localTestResult &&
+          localTestResult.snapshotKey === currentLocalSnapshotKey &&
           (() => {
+            const res = localTestResult.res;
             const diag = formatLocalDeployTestDiagnostic(
-              localTestResult,
+              res,
               isEn,
               localDeployStatus?.serviceName,
             );
+            const isPassing = Boolean(res.ok && !res.modelMismatch);
             return (
               <div
                 role="status"
                 data-testid="local-deploy-test-result"
                 data-error-kind={diag.errorKind}
                 className={`rounded-[6px] border px-2.5 py-2 text-[11px] space-y-1 ${
-                  localTestResult.ok
+                  isPassing
                     ? 'border-[var(--success-border)] bg-[var(--success-tint)] text-[var(--success-text)]'
                     : 'border-[var(--danger-border)] bg-[var(--danger-tint)] text-[var(--danger-text)]'
                 }`}
               >
                 <div className="flex items-center gap-1.5 font-semibold">
-                  {localTestResult.ok ? (
+                  {isPassing ? (
                     <CheckCircle2
                       className="w-3.5 h-3.5 shrink-0"
                       aria-hidden="true"
@@ -3206,7 +4188,7 @@ export function SidekickModelSetupCard({
                 <p className="text-[10.5px] text-[var(--ink-body)] break-words">
                   {diag.detail}
                 </p>
-                {renderThreeStageBadges(localTestResult, 'local-deploy')}
+                {renderThreeStageBadges(res, 'local-deploy')}
               </div>
             );
           })()}
@@ -3442,6 +4424,11 @@ export function SidekickModelSetupCard({
                                 {isEn ? 'Draft' : '草稿'}
                               </span>
                             )}
+                            {p.hasUnverifiedDraft && (
+                              <span className="text-[10px] text-[var(--tension-text)]">
+                                {isEn ? 'Has unverified draft' : '含未验证草稿'}
+                              </span>
+                            )}
                           </div>
                           {p.baseUrl && (
                             <p className="text-[10px] text-[var(--ink-secondary)] truncate tabular-nums">
@@ -3622,8 +4609,8 @@ export function SidekickModelSetupCard({
               type="button"
               data-testid="google-mode-gemini-btn"
               onClick={() => {
+                invalidateChannelTest();
                 setGoogleMode('gemini_api');
-                setTestResult(null);
                 setFeedbackError(null);
               }}
               className={`px-2.5 py-1 rounded-[5px] cursor-pointer transition-colors ${
@@ -3638,8 +4625,8 @@ export function SidekickModelSetupCard({
               type="button"
               data-testid="google-mode-vertex-btn"
               onClick={() => {
+                invalidateChannelTest();
                 setGoogleMode('vertex_adc');
-                setTestResult(null);
                 setFeedbackError(null);
               }}
               className={`px-2.5 py-1 rounded-[5px] cursor-pointer transition-colors ${
@@ -3713,10 +4700,9 @@ export function SidekickModelSetupCard({
                       type="password"
                       value={geminiApiKey}
                       onChange={(e) => {
+                        googleFormTouchedRef.current = true;
+                        invalidateChannelTest();
                         setGeminiApiKey(e.target.value);
-                        if (testResult?.channel === 'google') {
-                          setTestResult(null);
-                        }
                       }}
                       placeholder="AIza..."
                       className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
@@ -3738,8 +4724,9 @@ export function SidekickModelSetupCard({
                   type="text"
                   value={geminiChatModel}
                   onChange={(e) => {
+                    googleFormTouchedRef.current = true;
+                    invalidateChannelTest();
                     setGeminiChatModel(e.target.value);
-                    if (testResult?.channel === 'google') setTestResult(null);
                   }}
                   className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
                 />
@@ -3759,8 +4746,9 @@ export function SidekickModelSetupCard({
                     type="text"
                     value={geminiDeepModel}
                     onChange={(e) => {
+                      googleFormTouchedRef.current = true;
+                      invalidateChannelTest();
                       setGeminiDeepModel(e.target.value);
-                      if (testResult?.channel === 'google') setTestResult(null);
                     }}
                     aria-label={
                       isEn
@@ -3774,8 +4762,9 @@ export function SidekickModelSetupCard({
                     type="text"
                     value={geminiEmbedModel}
                     onChange={(e) => {
+                      googleFormTouchedRef.current = true;
+                      invalidateChannelTest();
                       setGeminiEmbedModel(e.target.value);
-                      if (testResult?.channel === 'google') setTestResult(null);
                     }}
                     aria-label={
                       isEn
@@ -3807,8 +4796,9 @@ export function SidekickModelSetupCard({
                   type="text"
                   value={vertexProject}
                   onChange={(e) => {
+                    googleFormTouchedRef.current = true;
+                    invalidateChannelTest();
                     setVertexProject(e.target.value);
-                    if (testResult?.channel === 'google') setTestResult(null);
                   }}
                   placeholder="my-research-gcp-project"
                   className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
@@ -3827,8 +4817,9 @@ export function SidekickModelSetupCard({
                   type="text"
                   value={vertexLocation}
                   onChange={(e) => {
+                    googleFormTouchedRef.current = true;
+                    invalidateChannelTest();
                     setVertexLocation(e.target.value);
-                    if (testResult?.channel === 'google') setTestResult(null);
                   }}
                   placeholder="us-central1"
                   className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
@@ -3850,8 +4841,9 @@ export function SidekickModelSetupCard({
                   type="text"
                   value={vertexChatModel}
                   onChange={(e) => {
+                    googleFormTouchedRef.current = true;
+                    invalidateChannelTest();
                     setVertexChatModel(e.target.value);
-                    if (testResult?.channel === 'google') setTestResult(null);
                   }}
                   className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
                 />
@@ -3872,8 +4864,9 @@ export function SidekickModelSetupCard({
                     type="text"
                     value={vertexDeepModel}
                     onChange={(e) => {
+                      googleFormTouchedRef.current = true;
+                      invalidateChannelTest();
                       setVertexDeepModel(e.target.value);
-                      if (testResult?.channel === 'google') setTestResult(null);
                     }}
                     aria-label={
                       isEn ? 'Vertex deep reasoning model' : 'Vertex 深度推理模型'
@@ -3886,8 +4879,9 @@ export function SidekickModelSetupCard({
                     type="text"
                     value={vertexEmbedModel}
                     onChange={(e) => {
+                      googleFormTouchedRef.current = true;
+                      invalidateChannelTest();
                       setVertexEmbedModel(e.target.value);
-                      if (testResult?.channel === 'google') setTestResult(null);
                     }}
                     aria-label={
                       isEn ? 'Vertex embedding model' : 'Vertex 向量模型'
@@ -3911,8 +4905,9 @@ export function SidekickModelSetupCard({
                   rows={2}
                   value={vertexCredentialsJson}
                   onChange={(e) => {
+                    googleFormTouchedRef.current = true;
+                    invalidateChannelTest();
                     setVertexCredentialsJson(e.target.value);
-                    if (testResult?.channel === 'google') setTestResult(null);
                   }}
                   placeholder='{"type":"service_account", ...}'
                   className="w-full rounded-[6px] border border-[var(--border)] bg-[var(--surface)] p-2 text-[11px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 resize-none focus:outline-none focus:border-[var(--accent)]"
@@ -3938,10 +4933,7 @@ export function SidekickModelSetupCard({
             </button>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              {(testResult?.channel === 'google' && !testResult.res.ok) ||
-              (googleMode === 'vertex_adc' &&
-                vertexCredentialsJson.trim().length > 0 &&
-                !validateVertexCredentialsJson(vertexCredentialsJson).valid) ? (
+              {!googleVerifiedForCurrentSnapshot && (
                 <button
                   type="button"
                   data-testid="save-google-draft-btn"
@@ -3951,12 +4943,12 @@ export function SidekickModelSetupCard({
                 >
                   {isEn ? 'Save as Unverified Draft' : '保存为未验证草稿'}
                 </button>
-              ) : null}
+              )}
 
               <button
                 type="submit"
                 data-testid="save-google-provider-btn"
-                disabled={busyAction !== null}
+                disabled={busyAction !== null || !googleVerifiedForCurrentSnapshot}
                 className="min-h-[30px] px-4 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[var(--ink)] disabled:bg-[var(--disabled-bg)] disabled:border disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
               >
                 {busyAction === 'save-google' || busyAction === 'save-vertex' ? (
@@ -3976,27 +4968,35 @@ export function SidekickModelSetupCard({
             </div>
           </div>
 
-          {testResult?.channel === 'google' && (
-            <div
-              role="status"
-              data-testid="google-test-result"
-              className={`rounded-[6px] border px-3 py-2 text-[11.5px] space-y-1 ${
-                testResult.res.ok
-                  ? 'border-[var(--success-border)] bg-[var(--success-tint)] text-[var(--success-text)]'
-                  : 'border-[var(--danger-border)] bg-[var(--danger-tint)] text-[var(--danger-text)]'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span>{testResult.res.message}</span>
-                {testResult.res.latencyMs > 0 && (
-                  <span className="tabular-nums shrink-0">
-                    {testResult.res.latencyMs}ms
-                  </span>
-                )}
-              </div>
-              {renderThreeStageBadges(testResult.res, 'google')}
-            </div>
+          {renderUnverifiedDraftNotice(
+            'google',
+            googleMode === 'gemini_api'
+              ? savedGoogleProvider
+              : savedVertexProvider,
           )}
+
+          {testResult?.channel === 'google' &&
+            testResult.snapshotKey === currentGoogleSnapshotKey && (
+              <div
+                role="status"
+                data-testid="google-test-result"
+                className={`rounded-[6px] border px-3 py-2 text-[11.5px] space-y-1 ${
+                  testResult.res.ok && !testResult.res.modelMismatch
+                    ? 'border-[var(--success-border)] bg-[var(--success-tint)] text-[var(--success-text)]'
+                    : 'border-[var(--danger-border)] bg-[var(--danger-tint)] text-[var(--danger-text)]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span>{testResult.res.message}</span>
+                  {testResult.res.latencyMs > 0 && (
+                    <span className="tabular-nums shrink-0">
+                      {testResult.res.latencyMs}ms
+                    </span>
+                  )}
+                </div>
+                {renderThreeStageBadges(testResult.res, 'google')}
+              </div>
+            )}
         </form>
 
         {/* Channel 2: Local Official OpenAI Codex CLI */}
@@ -4221,6 +5221,43 @@ export function SidekickModelSetupCard({
             activeChannel === 'openai_compatible' ? 'space-y-3' : 'hidden'
           }
         >
+          {/* F10: Multi-account / multi-profile selector */}
+          <div className="space-y-1">
+            <label
+              htmlFor="fn-oai-profile-selector"
+              className="block text-[11px] font-medium text-[var(--ink-secondary)]"
+            >
+              {isEn ? 'Account / Profile' : '服务配置 / 账号'}
+            </label>
+            <select
+              id="fn-oai-profile-selector"
+              data-testid="openai-profile-selector"
+              value={selectedOaiProfileId}
+              onChange={(e) => handleSelectOaiProfile(e.target.value)}
+              className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+            >
+              {oaiProviders.map((p) => {
+                const isActive =
+                  p.id === activeBoundOaiProviderId ||
+                  computeProviderAffectedSlots(modelStatus, p.id).length > 0;
+                const metaParts = [
+                  isActive ? (isEn ? 'Active' : '当前生效') : null,
+                  p.maskedApiKey || null,
+                  p.defaultModel || null,
+                ].filter(Boolean);
+                return (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                    {metaParts.length > 0 ? ` (${metaParts.join(' · ')})` : ''}
+                  </option>
+                );
+              })}
+              <option value="__new__">
+                {isEn ? '+ New Profile' : '+ 新建配置'}
+              </option>
+            </select>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div>
               <label
@@ -4233,7 +5270,10 @@ export function SidekickModelSetupCard({
                 id="fn-oai-label"
                 type="text"
                 value={oaiLabel}
-                onChange={(e) => setOaiLabel(e.target.value)}
+                onChange={(e) => {
+                  oaiFormTouchedRef.current = true;
+                  setOaiLabel(e.target.value);
+                }}
                 placeholder={
                   isEn
                     ? 'OpenAI / DeepSeek / Local endpoint'
@@ -4305,10 +5345,9 @@ export function SidekickModelSetupCard({
                 type="password"
                 value={oaiApiKey}
                 onChange={(e) => {
+                  oaiFormTouchedRef.current = true;
+                  invalidateChannelTest();
                   setOaiApiKey(e.target.value);
-                  if (testResult?.channel === 'openai_compatible') {
-                    setTestResult(null);
-                  }
                 }}
                 placeholder={
                   oaiSavedKeyOriginMatches
@@ -4335,10 +5374,9 @@ export function SidekickModelSetupCard({
                   type="text"
                   value={oaiModel}
                   onChange={(e) => {
+                    oaiFormTouchedRef.current = true;
+                    invalidateChannelTest();
                     setOaiModel(e.target.value);
-                    if (testResult?.channel === 'openai_compatible') {
-                      setTestResult(null);
-                    }
                   }}
                   placeholder="gpt-4o / deepseek-chat"
                   className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2 text-[11.5px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
@@ -4357,10 +5395,9 @@ export function SidekickModelSetupCard({
                   type="text"
                   value={oaiEmbedModel}
                   onChange={(e) => {
+                    oaiFormTouchedRef.current = true;
+                    invalidateChannelTest();
                     setOaiEmbedModel(e.target.value);
-                    if (testResult?.channel === 'openai_compatible') {
-                      setTestResult(null);
-                    }
                   }}
                   placeholder="text-embedding-3-small"
                   className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2 text-[11px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
@@ -4422,9 +5459,13 @@ export function SidekickModelSetupCard({
                     draftApiKey: oaiApiKey,
                     modelId: oaiModel.trim() || 'gpt-4o',
                     exactModelRequired: true,
-                    savedProvider: savedOaiProvider,
+                    savedProvider:
+                      selectedOaiProfileId === '__new__'
+                        ? null
+                        : selectedOaiProfile,
                   }),
                   'test-oai',
+                  currentOaiSnapshotKey,
                 )
               }
               className="min-h-[30px] px-3 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[11.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed transition-colors"
@@ -4436,23 +5477,22 @@ export function SidekickModelSetupCard({
             </button>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              {testResult?.channel === 'openai_compatible' &&
-                !testResult.res.ok && (
-                  <button
-                    type="button"
-                    data-testid="save-openai-draft-btn"
-                    disabled={busyAction !== null}
-                    onClick={() => void handleSaveOpenAi(undefined, true)}
-                    className="min-h-[30px] px-3 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[11px] font-medium text-[var(--ink-body)] cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed transition-colors"
-                  >
-                    {isEn ? 'Save as Unverified Draft' : '保存为未验证草稿'}
-                  </button>
-                )}
+              {!oaiVerifiedForCurrentSnapshot && (
+                <button
+                  type="button"
+                  data-testid="save-openai-draft-btn"
+                  disabled={busyAction !== null}
+                  onClick={() => void handleSaveOpenAi(undefined, true)}
+                  className="min-h-[30px] px-3 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[11px] font-medium text-[var(--ink-body)] cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed transition-colors"
+                >
+                  {isEn ? 'Save as Unverified Draft' : '保存为未验证草稿'}
+                </button>
+              )}
 
               <button
                 type="submit"
                 data-testid="save-openai-provider-btn"
-                disabled={busyAction !== null}
+                disabled={busyAction !== null || !oaiVerifiedForCurrentSnapshot}
                 className="min-h-[30px] px-4 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[var(--ink)] disabled:bg-[var(--disabled-bg)] disabled:border disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
               >
                 {busyAction === 'save-oai' ? (
@@ -4468,46 +5508,50 @@ export function SidekickModelSetupCard({
             </div>
           </div>
 
-          {testResult?.channel === 'openai_compatible' && (
-            <div
-              role="status"
-              data-testid="openai-test-result"
-              className={`rounded-[6px] border px-3 py-2 text-[11.5px] space-y-1.5 ${
-                testResult.res.ok
-                  ? 'border-[var(--success-border)] bg-[var(--success-tint)] text-[var(--success-text)]'
-                  : 'border-[var(--danger-border)] bg-[var(--danger-tint)] text-[var(--danger-text)]'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span>
-                  {testResult.res.ok
-                    ? isEn
-                      ? `Connected · ${testResult.res.latencyMs}ms — ${testResult.res.message}`
-                      : `已连通 · ${testResult.res.latencyMs}ms — ${testResult.res.message}`
-                    : testResult.res.message}
-                </span>
+          {renderUnverifiedDraftNotice('openai', selectedOaiProfile)}
+
+          {testResult?.channel === 'openai_compatible' &&
+            testResult.snapshotKey === currentOaiSnapshotKey && (
+              <div
+                role="status"
+                data-testid="openai-test-result"
+                className={`rounded-[6px] border px-3 py-2 text-[11.5px] space-y-1.5 ${
+                  testResult.res.ok && !testResult.res.modelMismatch
+                    ? 'border-[var(--success-border)] bg-[var(--success-tint)] text-[var(--success-text)]'
+                    : 'border-[var(--danger-border)] bg-[var(--danger-tint)] text-[var(--danger-text)]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span>
+                    {testResult.res.ok && !testResult.res.modelMismatch
+                      ? isEn
+                        ? `Connected · ${testResult.res.latencyMs}ms — ${testResult.res.message}`
+                        : `已连通 · ${testResult.res.latencyMs}ms — ${testResult.res.message}`
+                      : testResult.res.message}
+                  </span>
+                </div>
+                {renderThreeStageBadges(testResult.res, 'openai')}
+                {testResult.res.detectedModels &&
+                  testResult.res.detectedModels.length > 0 && (
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {testResult.res.detectedModels.slice(0, 6).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => {
+                            oaiFormTouchedRef.current = true;
+                            invalidateChannelTest();
+                            setOaiModel(m);
+                          }}
+                          className="px-2 py-0.5 rounded-[4px] bg-[var(--surface)] border border-[var(--border)] text-[10.5px] tabular-nums text-[var(--ink)] cursor-pointer hover:border-[var(--accent)] hover:text-[var(--accent-text)] transition-colors"
+                        >
+                          {m}
+                        </button>
+                      ))}
+                    </div>
+                  )}
               </div>
-              {renderThreeStageBadges(testResult.res, 'openai')}
-              {testResult.res.detectedModels &&
-                testResult.res.detectedModels.length > 0 && (
-                  <div className="flex flex-wrap gap-1 pt-0.5">
-                    {testResult.res.detectedModels.slice(0, 6).map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => {
-                          setOaiModel(m);
-                          setTestResult(null);
-                        }}
-                        className="px-2 py-0.5 rounded-[4px] bg-[var(--surface)] border border-[var(--border)] text-[10.5px] tabular-nums text-[var(--ink)] cursor-pointer hover:border-[var(--accent)] hover:text-[var(--accent-text)] transition-colors"
-                      >
-                        {m}
-                      </button>
-                    ))}
-                  </div>
-                )}
-            </div>
-          )}
+            )}
         </form>
 
         {/* Channel 4: Official Local Antigravity CLI ACP */}
@@ -4714,7 +5758,10 @@ export function SidekickModelSetupCard({
                 id="fn-agy-model"
                 type="text"
                 value={agyModel}
-                onChange={(e) => setAgyModel(e.target.value)}
+                onChange={(e) => {
+                  invalidateChannelTest();
+                  setAgyModel(e.target.value);
+                }}
                 placeholder="gemini-4-hydrogen"
                 className="w-full h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--ink)] placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100 focus:outline-none focus:border-[var(--accent)]"
               />
@@ -4734,6 +5781,7 @@ export function SidekickModelSetupCard({
                       exactModelRequired: true,
                     },
                     'test-agy',
+                    currentAgySnapshotKey,
                   )
                 }
                 className="min-h-[30px] px-3 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[11.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed transition-colors"
@@ -4765,24 +5813,25 @@ export function SidekickModelSetupCard({
             </div>
           </div>
 
-          {testResult?.channel === 'antigravity_acp' && (
-            <div
-              role="status"
-              data-testid="agy-test-result"
-              className={`rounded-[6px] border px-3 py-2 text-[11.5px] flex items-center justify-between gap-2 ${
-                testResult.res.ok
-                  ? 'border-[var(--success-border)] bg-[var(--success-tint)] text-[var(--success-text)]'
-                  : 'border-[var(--danger-border)] bg-[var(--danger-tint)] text-[var(--danger-text)]'
-              }`}
-            >
-              <span>{testResult.res.message}</span>
-              {testResult.res.latencyMs > 0 && (
-                <span className="tabular-nums shrink-0">
-                  {testResult.res.latencyMs}ms
-                </span>
-              )}
-            </div>
-          )}
+          {testResult?.channel === 'antigravity_acp' &&
+            testResult.snapshotKey === currentAgySnapshotKey && (
+              <div
+                role="status"
+                data-testid="agy-test-result"
+                className={`rounded-[6px] border px-3 py-2 text-[11.5px] flex items-center justify-between gap-2 ${
+                  testResult.res.ok && !testResult.res.modelMismatch
+                    ? 'border-[var(--success-border)] bg-[var(--success-tint)] text-[var(--success-text)]'
+                    : 'border-[var(--danger-border)] bg-[var(--danger-tint)] text-[var(--danger-text)]'
+                }`}
+              >
+                <span>{testResult.res.message}</span>
+                {testResult.res.latencyMs > 0 && (
+                  <span className="tabular-nums shrink-0">
+                    {testResult.res.latencyMs}ms
+                  </span>
+                )}
+              </div>
+            )}
         </form>
       </div>
 

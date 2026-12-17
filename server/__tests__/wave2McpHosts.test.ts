@@ -8,7 +8,9 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { eq } from 'drizzle-orm';
 import { createApp } from '../app';
+import * as dbSchema from '../db/schema';
 import type {
   HostAgentLiveState,
   HostLoginResponse,
@@ -885,5 +887,376 @@ describe('Wave 2 MCP Hosts & Discovery (W2-03, W2-04, W2-05, W2-06)', () => {
       rpcElapsed < 1_500,
       `MCP initialize + tools/list + list_projects must not stall on 2.4s local /models (took ${rpcElapsed}ms)`,
     );
+  });
+
+  it('W2-05 [F09]: hostSetupService CLI probes require positive auth signals across Codex, Claude Code, and Antigravity', async (t) => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'fn-w2-f09-'));
+    const fakeHome = path.join(tmpRoot, 'home');
+    const fakeData = path.join(tmpRoot, 'data');
+    const fakeScratch = path.join(tmpRoot, 'scratch');
+    const fakeBin = path.join(tmpRoot, 'bin');
+    await fs.mkdir(fakeHome, { recursive: true });
+    await fs.mkdir(fakeBin, { recursive: true });
+
+    const fakeCodexBin = path.join(fakeBin, 'codex');
+    const fakeClaudeBin = path.join(fakeBin, 'claude');
+    const fakeAgyBin = path.join(fakeBin, 'agy');
+    await createExecutableStub(fakeCodexBin, 'exit 0');
+    await createExecutableStub(fakeClaudeBin, 'exit 0');
+    await createExecutableStub(fakeAgyBin, 'exit 0');
+
+    const appInstance = await createApp({
+      inMemory: true,
+      enableFrontend: false,
+      seedOnBoot: false,
+      enableEnvFallback: false,
+      enableCliAutoDetect: false,
+      dataDir: fakeData,
+      scratchDir: fakeScratch,
+      homeDir: fakeHome,
+    });
+    const httpServer = http.createServer(appInstance.app);
+    await new Promise<void>((r) => httpServer.listen(0, '127.0.0.1', r));
+    const origin = `http://127.0.0.1:${(httpServer.address() as AddressInfo).port}`;
+
+    let probeMode:
+      | 'usage_exit_0'
+      | 'empty_exit_0'
+      | 'json_logged_in_false'
+      | 'json_authenticated_false'
+      | 'noise_exit_0'
+      | 'valid_auth' = 'usage_exit_0';
+
+    const service = createHostSetupService({
+      repoRoot: REPO_ROOT,
+      baseDataDir: fakeData,
+      scratchDir: fakeScratch,
+      homeDir: fakeHome,
+      modelRouter: appInstance.modelRouter,
+      verifyMcpHandshake: false,
+      env: {
+        HOME: fakeHome,
+        FIELDNOTES_DATA_DIR: fakeData,
+        FIELDNOTES_CODEX_PATH: fakeCodexBin,
+        FIELDNOTES_CLAUDE_PATH: fakeClaudeBin,
+        FIELDNOTES_AGY_PATH: fakeAgyBin,
+      },
+      execRunner: async (bin, args) => {
+        if (args[0] === '--version') {
+          return { ok: true, code: 0, stdout: '2.2.0', stderr: '' };
+        }
+        const isCodex = bin.includes('codex') && args[0] === 'login' && args[1] === 'status';
+        const isClaude = bin.includes('claude') && args[0] === 'auth' && args[1] === 'status';
+        const isAgy = bin.includes('agy') && args[0] === 'acp' && args[1] === '--help';
+        if (!isCodex && !isClaude && !isAgy) {
+          return { ok: false, code: 1, stdout: '', stderr: 'unexpected args' };
+        }
+        if (probeMode === 'usage_exit_0') {
+          return {
+            ok: true,
+            code: 0,
+            stdout: isCodex
+              ? 'Usage: codex [OPTIONS] <COMMAND>'
+              : isClaude
+                ? 'Usage: claude [options]\n\nOptions:\n  -h, --help'
+                : 'Usage: agy acp [--login]',
+            stderr: '',
+          };
+        }
+        if (probeMode === 'empty_exit_0') {
+          return { ok: true, code: 0, stdout: '   \n  ', stderr: '' };
+        }
+        if (probeMode === 'json_logged_in_false') {
+          return { ok: true, code: 0, stdout: '{"loggedIn":false}', stderr: '' };
+        }
+        if (probeMode === 'json_authenticated_false') {
+          return { ok: true, code: 0, stdout: '{"authenticated":false}', stderr: '' };
+        }
+        if (probeMode === 'noise_exit_0') {
+          return {
+            ok: true,
+            code: 0,
+            stdout: isClaude ? 'claude cli 2.2.0 ok' : 'cli status check complete',
+            stderr: '',
+          };
+        }
+        return {
+          ok: true,
+          code: 0,
+          stdout: isCodex
+            ? 'Logged in using ChatGPT'
+            : isClaude
+              ? '{"loggedIn":true,"authMethod":"claude.ai","analyticsDisabled":false}'
+              : 'Authenticated as researcher@example.com',
+          stderr: '',
+        };
+      },
+    });
+
+    t.after(async () => {
+      service.closeAllSessions();
+      await new Promise<void>((resolve) => {
+        httpServer.close(() => resolve());
+        httpServer.closeAllConnections?.();
+      });
+      await appInstance.close().catch(() => undefined);
+      await fs.rm(tmpRoot, { recursive: true, force: true });
+    });
+
+    // Deploy plugin configs first (without router activation) so `ready` strictly reflects auth state
+    for (const hostId of ['codex', 'claude_code', 'antigravity'] as const) {
+      const setupRes = await service.setupHost(hostId, origin, {
+        autoInstallCli: false,
+        activateInRouter: false,
+      });
+      assert.equal(setupRes.ok, true);
+      assert.equal(setupRes.host.pluginConfigured, true);
+      assert.equal(setupRes.host.handshakeVerified, true);
+    }
+
+    for (const negMode of [
+      'usage_exit_0',
+      'empty_exit_0',
+      'json_logged_in_false',
+      'json_authenticated_false',
+      'noise_exit_0',
+    ] as const) {
+      probeMode = negMode;
+      const status = await service.getHostsStatus(origin);
+      for (const hostId of ['codex', 'claude_code', 'antigravity'] as const) {
+        const host = status.hosts.find((h) => h.id === hostId)!;
+        assert.equal(host.cliInstalled, true, `${hostId} (${negMode}) installed`);
+        assert.equal(host.cliLoggedIn, false, `${hostId} (${negMode}) cliLoggedIn=false`);
+        assert.equal(host.loggedIn, false, `${hostId} (${negMode}) loggedIn=false`);
+        assert.equal(host.ready, false, `${hostId} (${negMode}) ready=false`);
+      }
+    }
+
+    probeMode = 'valid_auth';
+    const validStatus = await service.getHostsStatus(origin);
+    for (const hostId of ['codex', 'claude_code', 'antigravity'] as const) {
+      const host = validStatus.hosts.find((h) => h.id === hostId)!;
+      assert.equal(host.cliInstalled, true, `${hostId} valid installed`);
+      assert.equal(host.cliLoggedIn, true, `${hostId} valid cliLoggedIn=true`);
+      assert.equal(host.loggedIn, true, `${hostId} valid loggedIn=true`);
+      assert.equal(host.ready, true, `${hostId} valid ready=true`);
+    }
+  });
+
+  it('W2-05 [F10]: tracks exact bound providerId across same-origin accounts (unit-first -> unit-later) and separates hasStoredKey from apiVerified', async (t) => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'fn-w2-f10-'));
+    const fakeHome = path.join(tmpRoot, 'home');
+    const fakeData = path.join(tmpRoot, 'data');
+    const fakeScratch = path.join(tmpRoot, 'scratch');
+    await fs.mkdir(fakeHome, { recursive: true });
+
+    const appInstance = await createApp({
+      inMemory: true,
+      enableFrontend: false,
+      seedOnBoot: false,
+      enableEnvFallback: false,
+      enableCliAutoDetect: false,
+      dataDir: fakeData,
+      scratchDir: fakeScratch,
+      homeDir: fakeHome,
+      env: {
+        HOME: fakeHome,
+        FIELDNOTES_DATA_DIR: fakeData,
+        PATH: '',
+      },
+    });
+    const httpServer = http.createServer(appInstance.app);
+    await new Promise<void>((r) => httpServer.listen(0, '127.0.0.1', r));
+    const origin = `http://127.0.0.1:${(httpServer.address() as AddressInfo).port}`;
+
+    t.after(async () => {
+      await new Promise<void>((resolve) => {
+        httpServer.close(() => resolve());
+        httpServer.closeAllConnections?.();
+      });
+      await appInstance.close().catch(() => undefined);
+      await fs.rm(tmpRoot, { recursive: true, force: true });
+    });
+
+    // Deploy host configs so pluginConfigured & handshakeVerified are true (only auth/verification gates `ready`)
+    for (const hostId of ['codex', 'claude_code', 'deepseek_harness', 'antigravity'] as const) {
+      const setupRes = await fetch(`${origin}/api/mcp/hosts/${hostId}/setup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ autoInstallCli: false, activateInRouter: false }),
+      });
+      assert.equal(setupRes.status, 200);
+      const setupBody = (await setupRes.json()) as HostSetupResponse;
+      assert.equal(setupBody.ok, true);
+      assert.equal(setupBody.host.pluginConfigured, true);
+      assert.equal(setupBody.host.handshakeVerified, true);
+    }
+
+    // 1. Unverified stored key rows MUST set hasStoredKey=true, apiVerified=false, loggedIn=false, ready=false
+    await appInstance.modelRouter.upsertProviderProfile({
+      id: 'prov-host-codex-key',
+      kind: 'openai_compatible',
+      label: 'Unverified Codex Key',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'test-fixture-token-codex-unverified',
+      defaultModel: 'gpt-4o',
+      enabled: true,
+    });
+    await appInstance.modelRouter.upsertProviderProfile({
+      id: 'prov-host-claude',
+      kind: 'openai_compatible',
+      label: 'Unverified Claude Key',
+      baseUrl: 'https://api.anthropic.com/v1',
+      apiKey: 'test-fixture-token-claude-unverified',
+      defaultModel: 'claude-sonnet-4-20250514',
+      enabled: true,
+    });
+    await appInstance.modelRouter.upsertProviderProfile({
+      id: 'prov-host-deepseek',
+      kind: 'openai_compatible',
+      label: 'Unverified DeepSeek Key',
+      baseUrl: 'https://api.deepseek.com',
+      apiKey: 'test-fixture-token-ds-unverified',
+      defaultModel: 'deepseek-chat',
+      enabled: true,
+    });
+    await appInstance.modelRouter.upsertProviderProfile({
+      id: 'prov-host-agy-gemini',
+      kind: 'gemini_api',
+      label: 'Unverified Gemini Key',
+      apiKey: 'test-fixture-token-agy-unverified',
+      defaultModel: 'gemini-4-hydrogen',
+      enabled: true,
+    });
+
+    const unverifiedStatus = (await (
+      await fetch(`${origin}/api/mcp/hosts/status`)
+    ).json()) as HostsStatusResponse;
+
+    for (const hostId of ['codex', 'claude_code', 'deepseek_harness', 'antigravity'] as const) {
+      const host = unverifiedStatus.hosts.find((h) => h.id === hostId)!;
+      assert.equal(host.hasStoredKey, true, `${hostId} must expose hasStoredKey=true`);
+      assert.equal(host.apiVerified, false, `${hostId} must keep apiVerified=false for unverified key`);
+      assert.equal(host.loggedIn, false, `${hostId} must NOT mark unverified key as loggedIn=true`);
+      assert.equal(host.ready, false, `${hostId} must NOT mark unverified key as ready=true`);
+      assert.equal(host.matchedProfiles?.length, 1);
+      assert.equal(host.matchedProfiles?.[0]?.hasApiKey, true);
+      assert.equal(host.matchedProfiles?.[0]?.apiVerified, false);
+      assert.equal(host.matchedProfiles?.[0]?.active, false);
+      assert.equal(host.accounts?.length, 1);
+    }
+
+    // 2. Two verified same-origin accounts (unit-first, unit-later) on Codex -> switch to unit-later
+    await appInstance.modelRouter.deleteProviderProfile('prov-host-codex-key');
+    await appInstance.modelRouter.upsertProviderProfile({
+      id: 'unit-first',
+      kind: 'openai_compatible',
+      label: 'OpenAI Unit First',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'test-fixture-token-unit-first',
+      defaultModel: 'gpt-4o-mini',
+      enabled: true,
+      createNew: true,
+    });
+    await appInstance.modelRouter.upsertProviderProfile({
+      id: 'unit-later',
+      kind: 'openai_compatible',
+      label: 'OpenAI Unit Later',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'test-fixture-token-unit-later',
+      defaultModel: 'gpt-4o',
+      enabled: true,
+      createNew: true,
+    });
+
+    const verifiedNow = new Date();
+    for (const id of ['unit-first', 'unit-later']) {
+      await appInstance.dbCtx.db
+        .update(dbSchema.providerProfiles)
+        .set({ lastTestOk: true, lastTestedAt: verifiedNow })
+        .where(eq(dbSchema.providerProfiles.id, id));
+    }
+
+    // Bind unit-first first
+    await appInstance.modelRouter.updateSlotBindings({
+      bindings: [
+        { slot: 'fast_extract', providerId: 'unit-first', modelId: 'gpt-4o-mini' },
+        { slot: 'deep_reasoning', providerId: 'unit-first', modelId: 'gpt-4o-mini' },
+      ],
+    });
+
+    const firstBoundRes = (await (
+      await fetch(`${origin}/api/mcp/hosts/status`)
+    ).json()) as HostsStatusResponse;
+    const codexFirst = firstBoundRes.hosts.find((h) => h.id === 'codex')!;
+    assert.equal(codexFirst.activeProviderId, 'unit-first');
+    assert.equal(codexFirst.boundInRouter, true);
+    assert.equal(codexFirst.hasStoredKey, true);
+    assert.equal(codexFirst.apiVerified, true);
+    assert.equal(codexFirst.loggedIn, true);
+    assert.equal(codexFirst.ready, true);
+    assert.equal(codexFirst.defaultModel, 'gpt-4o-mini');
+    assert.deepEqual(
+      codexFirst.accounts?.map((a) => ({ id: a.id, active: a.active, apiVerified: a.apiVerified })),
+      [
+        { id: 'unit-first', active: true, apiVerified: true },
+        { id: 'unit-later', active: false, apiVerified: true },
+      ],
+    );
+    assert.deepEqual(codexFirst.matchedProfiles, codexFirst.accounts);
+
+    // Switch router binding to unit-later (same origin!)
+    await appInstance.modelRouter.updateSlotBindings({
+      bindings: [
+        { slot: 'fast_extract', providerId: 'unit-later', modelId: 'gpt-4o' },
+        { slot: 'deep_reasoning', providerId: 'unit-later', modelId: 'gpt-4o' },
+      ],
+    });
+
+    const laterBoundRes = (await (
+      await fetch(`${origin}/api/mcp/hosts/status`)
+    ).json()) as HostsStatusResponse;
+    const codexLater = laterBoundRes.hosts.find((h) => h.id === 'codex')!;
+    assert.equal(codexLater.activeProviderId, 'unit-later');
+    assert.equal(codexLater.boundInRouter, true);
+    assert.equal(codexLater.hasStoredKey, true);
+    assert.equal(codexLater.apiVerified, true);
+    assert.equal(codexLater.loggedIn, true);
+    assert.equal(codexLater.ready, true);
+    assert.equal(codexLater.defaultModel, 'gpt-4o');
+    assert.deepEqual(
+      codexLater.accounts?.map((a) => ({ id: a.id, active: a.active, apiVerified: a.apiVerified })),
+      [
+        { id: 'unit-first', active: false, apiVerified: true },
+        { id: 'unit-later', active: true, apiVerified: true },
+      ],
+    );
+    assert.deepEqual(codexLater.matchedProfiles, codexLater.accounts);
+    assert.equal(codexLater.accounts?.filter((a) => a.active).length, 1);
+    assert.equal(codexLater.matchedProfiles?.filter((m) => m.active).length, 1);
+
+    // 3. If unit-later becomes unverified (lastTestOk=null) while active, host must report apiVerified=false & loggedIn=false
+    await appInstance.dbCtx.db
+      .update(dbSchema.providerProfiles)
+      .set({ lastTestOk: null, lastTestedAt: null })
+      .where(eq(dbSchema.providerProfiles.id, 'unit-later'));
+    // Force router cache refresh via harmless updateSlotBindings
+    await appInstance.modelRouter.updateSlotBindings({
+      bindings: [
+        { slot: 'fast_extract', providerId: 'unit-later', modelId: 'gpt-4o' },
+        { slot: 'deep_reasoning', providerId: 'unit-later', modelId: 'gpt-4o' },
+      ],
+    });
+
+    const unverifiedLaterRes = (await (
+      await fetch(`${origin}/api/mcp/hosts/status`)
+    ).json()) as HostsStatusResponse;
+    const codexUnverifiedLater = unverifiedLaterRes.hosts.find((h) => h.id === 'codex')!;
+    assert.equal(codexUnverifiedLater.activeProviderId, 'unit-later');
+    assert.equal(codexUnverifiedLater.boundInRouter, true);
+    assert.equal(codexUnverifiedLater.hasStoredKey, true);
+    assert.equal(codexUnverifiedLater.apiVerified, false);
+    assert.equal(codexUnverifiedLater.loggedIn, false);
+    assert.equal(codexUnverifiedLater.ready, false);
   });
 });

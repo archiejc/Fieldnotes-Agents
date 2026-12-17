@@ -288,6 +288,37 @@ export interface ParserServiceStatus {
   probeError?: string | null;
 }
 
+export interface ProviderUnverifiedDraftStored {
+  kind: ProviderKind;
+  label: string;
+  baseUrl: string | null;
+  defaultModel: string | null;
+  timeoutSec?: number;
+  project?: string;
+  location?: string;
+  apiKeyEncrypted?: string | null;
+  apiKeyHint?: string | null;
+  credentialsJsonEncrypted?: string | null;
+  headers?: Record<string, string>;
+  lastTestError?: string | null;
+  savedAt: string;
+}
+
+export interface ProviderUnverifiedDraftSummary {
+  kind: ProviderKind;
+  label: string;
+  baseUrl: string | null;
+  defaultModel: string | null;
+  timeoutSec?: number;
+  project?: string;
+  location?: string;
+  hasApiKey: boolean;
+  maskedApiKey: string | null;
+  hasCredentialsJson: boolean;
+  lastTestError?: string | null;
+  savedAt: string;
+}
+
 export interface ProviderExtraConfigJson {
   project?: string;
   location?: string;
@@ -295,8 +326,24 @@ export interface ProviderExtraConfigJson {
   headers?: Record<string, string>;
   timeoutSec?: number;
   credentialOrigin?: string | null;
+  credentialKind?: ProviderKind | null;
+  configVersion?: number;
+  credentialVersion?: number;
+  authHeadersOrigin?: string | null;
+  authHeadersKind?: ProviderKind | null;
+  authHeadersCredentialVersion?: number;
+  verifiedOrigin?: string | null;
+  verifiedKind?: ProviderKind | null;
+  verifiedCredentialVersion?: number;
+  verifiedModel?: string | null;
+  verifiedCapabilities?: Array<'chat' | 'embedding' | 'multimodal' | 'cli_text'>;
   lastTestError?: string | null;
+  lastTestDetail?: string | null;
+  lastTestErrorKind?: TestProviderErrorKind | null;
+  lastTestOrigin?: string | null;
+  lastTestCredentialVersion?: number;
   verifiedModels?: string[];
+  unverifiedDraft?: ProviderUnverifiedDraftStored | null;
 }
 
 export interface ProviderProfileDTO {
@@ -321,8 +368,16 @@ export interface ProviderProfileDTO {
   lastTestedAt: string | null;
   lastTestOk: boolean | null;
   credentialOrigin?: string | null;
+  configVersion?: number;
+  credentialVersion?: number;
+  verifiedOrigin?: string | null;
+  verifiedCredentialVersion?: number;
+  verifiedModel?: string | null;
+  verifiedCapabilities?: Array<'chat' | 'embedding' | 'multimodal' | 'cli_text'>;
   lastTestError?: string | null;
   verifiedModels?: string[];
+  hasUnverifiedDraft?: boolean;
+  unverifiedDraft?: ProviderUnverifiedDraftSummary | null;
 }
 
 export type ProviderProfileSummary = ProviderProfileDTO;
@@ -838,6 +893,7 @@ export type TestProviderErrorKind =
   | 'server_error'
   | 'invalid_credentials_json'
   | 'model_not_found'
+  | 'model_mismatch'
   | 'cli_not_logged_in'
   | 'inference_failed'
   | 'origin_mismatch'
@@ -853,6 +909,7 @@ export interface TestProviderResponse {
   modelInCatalog?: boolean | null;
   inferenceVerified?: boolean;
   embeddingVerified?: boolean;
+  modelMismatch?: boolean;
   capability?: 'chat' | 'embedding' | 'multimodal' | 'cli_text';
   checkedAt?: string;
   requestedModel?: string | null;

@@ -119,6 +119,70 @@ function validateOptionalAuthMode(raw: unknown): ProviderAuthMode | undefined {
   return raw as ProviderAuthMode;
 }
 
+function validateOptionalNullableString(
+  raw: unknown,
+  fieldName: string,
+  code = 'BAD_REQUEST',
+): string | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  if (typeof raw !== 'string') {
+    throw new HttpRequestError(
+      400,
+      code,
+      `Field "${fieldName}" must be a string or null.`,
+      fieldName,
+    );
+  }
+  return raw;
+}
+
+function validateOptionalString(
+  raw: unknown,
+  fieldName: string,
+  code = 'BAD_REQUEST',
+): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'string') {
+    throw new HttpRequestError(
+      400,
+      code,
+      `Field "${fieldName}" must be a string.`,
+      fieldName,
+    );
+  }
+  return raw;
+}
+
+function validateOptionalBoolean(
+  raw: unknown,
+  fieldName: string,
+): boolean | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'boolean') {
+    throw new HttpRequestError(
+      400,
+      'BAD_REQUEST',
+      `Field "${fieldName}" must be a boolean.`,
+      fieldName,
+    );
+  }
+  return raw;
+}
+
+function validateOptionalSlot(raw: unknown, fieldName = 'slot'): TaskModelSlot | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'string' || !ALL_TASK_MODEL_SLOTS.includes(raw as TaskModelSlot)) {
+    throw new HttpRequestError(
+      400,
+      'INVALID_SLOT_BINDING',
+      `Invalid slot "${formatSafePrimitive(raw)}" in "${fieldName}".`,
+      fieldName,
+    );
+  }
+  return raw as TaskModelSlot;
+}
+
 function parseAndValidateExtraHeaders(
   rawHeaders: unknown,
 ): Record<string, string> | undefined {
@@ -309,16 +373,13 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
         );
       }
 
-      const clearApiKeyOnly = req.body.clearApiKeyOnly === true;
-      if (req.body.clearApiKeyOnly !== undefined && typeof req.body.clearApiKeyOnly !== 'boolean') {
-        throw new HttpRequestError(400, 'BAD_REQUEST', 'Field "clearApiKeyOnly" must be a boolean.');
-      }
-      if (req.body.saveAsDraft !== undefined && typeof req.body.saveAsDraft !== 'boolean') {
-        throw new HttpRequestError(400, 'BAD_REQUEST', 'Field "saveAsDraft" must be a boolean.');
-      }
-      if (req.body.createNew !== undefined && typeof req.body.createNew !== 'boolean') {
-        throw new HttpRequestError(400, 'BAD_REQUEST', 'Field "createNew" must be a boolean.');
-      }
+      const clearApiKeyOnly = validateOptionalBoolean(
+        req.body.clearApiKeyOnly,
+        'clearApiKeyOnly',
+      ) === true;
+      const saveAsDraft = validateOptionalBoolean(req.body.saveAsDraft, 'saveAsDraft') === true;
+      const createNew = validateOptionalBoolean(req.body.createNew, 'createNew') === true;
+      const validatedEnabled = validateOptionalBoolean(req.body.enabled, 'enabled');
 
       if (!clearApiKeyOnly && typeof req.body.label !== 'string') {
         throw new HttpRequestError(
@@ -327,7 +388,15 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
           'Provider "label" must be a non-empty string.',
         );
       }
+      const validatedLabel =
+        validateOptionalString(req.body.label, 'label', 'INVALID_PROVIDER_LABEL') ?? '';
 
+      const validatedId = validateOptionalString(req.body.id, 'id');
+      const validatedBaseUrl = validateOptionalNullableString(req.body.baseUrl, 'baseUrl');
+      const validatedDefaultModel = validateOptionalNullableString(
+        req.body.defaultModel,
+        'defaultModel',
+      );
       const validatedAuthMode = validateOptionalAuthMode(req.body.authMode);
 
       if (req.body.bindSlots !== undefined && req.body.bindSlots !== null) {
@@ -339,6 +408,13 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
           );
         }
         for (const [slotKey, modelVal] of Object.entries(req.body.bindSlots)) {
+          if (!ALL_TASK_MODEL_SLOTS.includes(slotKey as TaskModelSlot)) {
+            throw new HttpRequestError(
+              400,
+              'INVALID_SLOT_BINDING',
+              `Unknown slot "${formatSafePrimitive(slotKey)}" in "bindSlots".`,
+            );
+          }
           if (
             modelVal !== undefined &&
             modelVal !== null &&
@@ -397,6 +473,19 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
       const validatedHeaders = isPlainObject(req.body.extraConfig)
         ? parseAndValidateExtraHeaders(req.body.extraConfig.headers)
         : undefined;
+      const validatedExtraProject = isPlainObject(req.body.extraConfig)
+        ? validateOptionalString(req.body.extraConfig.project, 'extraConfig.project')
+        : undefined;
+      const validatedExtraLocation = isPlainObject(req.body.extraConfig)
+        ? validateOptionalString(req.body.extraConfig.location, 'extraConfig.location')
+        : undefined;
+      const validatedExtraCredentialsJson = isPlainObject(req.body.extraConfig)
+        ? validateOptionalString(
+            req.body.extraConfig.credentialsJson,
+            'extraConfig.credentialsJson',
+            'INVALID_CREDENTIALS_JSON',
+          )
+        : undefined;
       const validatedTimeoutSec = validateOptionalTimeoutSec(
         req.body.timeoutSec !== undefined
           ? req.body.timeoutSec
@@ -407,44 +496,25 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
 
       try {
         const payload: UpsertProviderRequest = {
-          id: typeof req.body.id === 'string' ? req.body.id : undefined,
+          id: validatedId,
           kind: rawKind as ProviderKind,
-          label: typeof req.body.label === 'string' ? req.body.label : '',
-          baseUrl:
-            req.body.baseUrl === null
-              ? null
-              : typeof req.body.baseUrl === 'string'
-                ? req.body.baseUrl
-                : undefined,
+          label: validatedLabel,
+          baseUrl: validatedBaseUrl,
           apiKey: validatedApiKey,
           ...(validatedAuthMode ? { authMode: validatedAuthMode } : {}),
           ...(clearApiKeyOnly ? { clearApiKeyOnly: true } : {}),
-          ...(req.body.saveAsDraft === true ? { saveAsDraft: true } : {}),
-          ...(req.body.createNew === true ? { createNew: true } : {}),
-          defaultModel:
-            req.body.defaultModel === null
-              ? null
-              : typeof req.body.defaultModel === 'string'
-                ? req.body.defaultModel
-                : undefined,
+          ...(saveAsDraft ? { saveAsDraft: true } : {}),
+          ...(createNew ? { createNew: true } : {}),
+          defaultModel: validatedDefaultModel,
           timeoutSec: validatedTimeoutSec,
           extraConfig:
             isPlainObject(req.body.extraConfig) || validatedTimeoutSec !== undefined
               ? {
                   ...(isPlainObject(req.body.extraConfig)
                     ? {
-                        project:
-                          typeof req.body.extraConfig.project === 'string'
-                            ? req.body.extraConfig.project
-                            : undefined,
-                        location:
-                          typeof req.body.extraConfig.location === 'string'
-                            ? req.body.extraConfig.location
-                            : undefined,
-                        credentialsJson:
-                          typeof req.body.extraConfig.credentialsJson === 'string'
-                            ? req.body.extraConfig.credentialsJson
-                            : undefined,
+                        project: validatedExtraProject,
+                        location: validatedExtraLocation,
+                        credentialsJson: validatedExtraCredentialsJson,
                         headers: validatedHeaders,
                       }
                     : {}),
@@ -453,15 +523,56 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
                     : {}),
                 }
               : undefined,
-          enabled:
-            typeof req.body.enabled === 'boolean' ? req.body.enabled : undefined,
+          enabled: validatedEnabled,
           bindSlots: isPlainObject(req.body.bindSlots)
             ? (req.body.bindSlots as Partial<Record<TaskModelSlot, string>>)
             : undefined,
           ...(validatedSlotModes ? { slotModes: validatedSlotModes } : {}),
         };
 
-        const updatedStatus = await modelRouter.upsertProviderProfile(payload);
+        const updatedStatus = await modelRouter.upsertProviderProfile(payload, {
+          requireVerification: true,
+        });
+        res.status(200).json(updatedStatus);
+      } catch (err: unknown) {
+        if (err instanceof InvalidSlotBindingError) {
+          throw new HttpRequestError(err.statusCode, err.code, err.message);
+        }
+        throw err;
+      }
+    }),
+  );
+
+  router.post(
+    '/models/providers/:providerId/draft/promote',
+    asyncHandler(async (req, res) => {
+      const providerId = String(req.params.providerId ?? '').trim();
+      if (!providerId) {
+        throw new HttpRequestError(400, 'BAD_REQUEST', 'Provider ID is required.');
+      }
+      try {
+        const updatedStatus = await modelRouter.promoteUnverifiedDraft(providerId, {
+          requireVerification: true,
+        });
+        res.status(200).json(updatedStatus);
+      } catch (err: unknown) {
+        if (err instanceof InvalidSlotBindingError) {
+          throw new HttpRequestError(err.statusCode, err.code, err.message);
+        }
+        throw err;
+      }
+    }),
+  );
+
+  router.delete(
+    '/models/providers/:providerId/draft',
+    asyncHandler(async (req, res) => {
+      const providerId = String(req.params.providerId ?? '').trim();
+      if (!providerId) {
+        throw new HttpRequestError(400, 'BAD_REQUEST', 'Provider ID is required.');
+      }
+      try {
+        const updatedStatus = await modelRouter.discardUnverifiedDraft(providerId);
         res.status(200).json(updatedStatus);
       } catch (err: unknown) {
         if (err instanceof InvalidSlotBindingError) {
@@ -547,11 +658,15 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
 
       const normalizedBindings: UpdateBindingsRequest['bindings'] = [];
       for (const item of req.body.bindings) {
-        if (!isPlainObject(item) || typeof item.slot !== 'string') {
+        if (
+          !isPlainObject(item) ||
+          typeof item.slot !== 'string' ||
+          !ALL_TASK_MODEL_SLOTS.includes(item.slot as TaskModelSlot)
+        ) {
           throw new HttpRequestError(
             400,
             'INVALID_SLOT_BINDING',
-            'Each binding entry must be an object with a string "slot".',
+            'Each binding entry must be an object with a valid task model "slot".',
           );
         }
         if (
@@ -604,9 +719,10 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
       }
 
       try {
-        const updatedStatus = await modelRouter.updateSlotBindings({
-          bindings: normalizedBindings,
-        });
+        const updatedStatus = await modelRouter.updateSlotBindings(
+          { bindings: normalizedBindings },
+          { requireVerification: true },
+        );
         res.status(200).json(updatedStatus);
       } catch (err: unknown) {
         if (err instanceof InvalidSlotBindingError) {
@@ -628,6 +744,10 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
         );
       }
 
+      const validatedTestProviderId = validateOptionalString(
+        req.body.providerId,
+        'providerId',
+      );
       if (
         req.body.kind !== undefined &&
         (typeof req.body.kind !== 'string' ||
@@ -639,18 +759,28 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
           `Invalid provider kind "${formatSafePrimitive(req.body.kind)}".`,
         );
       }
-
-      const validatedTestAuthMode = validateOptionalAuthMode(req.body.authMode);
-      if (
-        req.body.exactModelRequired !== undefined &&
-        typeof req.body.exactModelRequired !== 'boolean'
-      ) {
+      if (req.body.kind === undefined && !validatedTestProviderId?.trim()) {
         throw new HttpRequestError(
           400,
-          'BAD_REQUEST',
-          'Field "exactModelRequired" must be a boolean.',
+          'INVALID_PROVIDER_KIND',
+          'Provider "kind" is required when "providerId" is omitted.',
         );
       }
+
+      const validatedTestAuthMode = validateOptionalAuthMode(req.body.authMode);
+      const validatedExactModelRequired = validateOptionalBoolean(
+        req.body.exactModelRequired,
+        'exactModelRequired',
+      );
+      const validatedTestBaseUrl = validateOptionalNullableString(
+        req.body.baseUrl,
+        'baseUrl',
+      );
+      const validatedTestModelId = validateOptionalNullableString(
+        req.body.modelId,
+        'modelId',
+      );
+      const validatedTestSlot = validateOptionalSlot(req.body.slot, 'slot');
 
       const validatedTestApiKey = validateOptionalApiKey(req.body.apiKey);
       if (
@@ -667,6 +797,19 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
       const validatedTestHeaders = isPlainObject(req.body.extraConfig)
         ? parseAndValidateExtraHeaders(req.body.extraConfig.headers)
         : undefined;
+      const validatedTestProject = isPlainObject(req.body.extraConfig)
+        ? validateOptionalString(req.body.extraConfig.project, 'extraConfig.project')
+        : undefined;
+      const validatedTestLocation = isPlainObject(req.body.extraConfig)
+        ? validateOptionalString(req.body.extraConfig.location, 'extraConfig.location')
+        : undefined;
+      const validatedTestCredentialsJson = isPlainObject(req.body.extraConfig)
+        ? validateOptionalString(
+            req.body.extraConfig.credentialsJson,
+            'extraConfig.credentialsJson',
+            'INVALID_CREDENTIALS_JSON',
+          )
+        : undefined;
       const validatedTestTimeoutSec = validateOptionalTimeoutSec(
         req.body.timeoutSec !== undefined
           ? req.body.timeoutSec
@@ -678,50 +821,27 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
       const startMs = Date.now();
       try {
         const input: TestProviderConnectionInput = {
-          providerId:
-            typeof req.body.providerId === 'string'
-              ? req.body.providerId
-              : undefined,
-          kind: (req.body.kind as ProviderKind) ?? 'openai_compatible',
-          baseUrl:
-            req.body.baseUrl === null
-              ? null
-              : typeof req.body.baseUrl === 'string'
-                ? req.body.baseUrl
-                : undefined,
+          providerId: validatedTestProviderId,
+          ...(req.body.kind !== undefined
+            ? { kind: req.body.kind as ProviderKind }
+            : {}),
+          baseUrl: validatedTestBaseUrl,
           apiKey: validatedTestApiKey,
           ...(validatedTestAuthMode ? { authMode: validatedTestAuthMode } : {}),
-          ...(typeof req.body.exactModelRequired === 'boolean'
-            ? { exactModelRequired: req.body.exactModelRequired }
+          ...(validatedExactModelRequired !== undefined
+            ? { exactModelRequired: validatedExactModelRequired }
             : {}),
-          modelId:
-            req.body.modelId === null
-              ? null
-              : typeof req.body.modelId === 'string'
-                ? req.body.modelId
-                : undefined,
-          slot:
-            typeof req.body.slot === 'string'
-              ? (req.body.slot as TaskModelSlot)
-              : undefined,
+          modelId: validatedTestModelId,
+          slot: validatedTestSlot,
           timeoutSec: validatedTestTimeoutSec,
           extraConfig:
             isPlainObject(req.body.extraConfig) || validatedTestTimeoutSec !== undefined
               ? {
                   ...(isPlainObject(req.body.extraConfig)
                     ? {
-                        project:
-                          typeof req.body.extraConfig.project === 'string'
-                            ? req.body.extraConfig.project
-                            : undefined,
-                        location:
-                          typeof req.body.extraConfig.location === 'string'
-                            ? req.body.extraConfig.location
-                            : undefined,
-                        credentialsJson:
-                          typeof req.body.extraConfig.credentialsJson === 'string'
-                            ? req.body.extraConfig.credentialsJson
-                            : undefined,
+                        project: validatedTestProject,
+                        location: validatedTestLocation,
+                        credentialsJson: validatedTestCredentialsJson,
                         headers: validatedTestHeaders,
                       }
                     : {}),
@@ -735,6 +855,9 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
         const result = await modelRouter.testProviderConnection(input);
         res.status(200).json(result);
       } catch (err: unknown) {
+        if (err instanceof InvalidSlotBindingError) {
+          throw new HttpRequestError(err.statusCode, err.code, err.message);
+        }
         const rawErrMsg = scrubSecretFromMessage(
           err instanceof Error ? err.message : '',
           validatedTestApiKey,

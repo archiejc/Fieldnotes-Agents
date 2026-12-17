@@ -237,6 +237,17 @@ describe('Harness² Three Pillars (Modules A + B + C)', () => {
       const bodyStr = Buffer.concat(chunks).toString('utf8');
       res.writeHead(200, { 'Content-Type': 'application/json' });
 
+      const reqPath = (req.url ?? '').split('?')[0];
+      if (req.method === 'GET' && reqPath?.endsWith('/models')) {
+        res.end(
+          JSON.stringify({
+            object: 'list',
+            data: [{ id: 'gpt-4o', object: 'model' }],
+          }),
+        );
+        return;
+      }
+
       if (bodyStr.includes('deliverable_synthesis') || bodyStr.includes('Requested Deliverable Kind')) {
         synthMockCalls += 1;
         const sliceMatches = Array.from(bodyStr.matchAll(/\[([A-Za-z0-9_-]*SLC-\d+)\]/gi)).map((m) => m[1]);

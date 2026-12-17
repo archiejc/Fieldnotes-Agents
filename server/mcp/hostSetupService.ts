@@ -11,6 +11,7 @@ import {
   resolveCliSpawnTarget,
   UnsafeWindowsBatchArgumentError,
 } from '../providers/cliExecutableResolver';
+import { classifyCliAuthProbeOutput } from '../providers/cliHarnessRegistry';
 import type {
   ModelOnboardingStatus,
   ProviderProfileDTO,
@@ -29,6 +30,7 @@ import {
   type HostLoginRequest,
   type HostLoginResponse,
   type HostLoginSessionSnapshot,
+  type HostMatchedProfileSummary,
   type HostPluginConfigSpec,
   type HostSetupResponse,
   type HostsStatusResponse,
@@ -339,7 +341,27 @@ function isHostApiProfileVerified(
   opts?: { allowKeylessBuiltIn?: boolean },
 ): boolean {
   if (!profile || !profile.enabled) return false;
-  if (!profile.hasApiKey && !opts?.allowKeylessBuiltIn) return false;
+  const isKeylessBuiltIn = Boolean(
+    opts?.allowKeylessBuiltIn &&
+      !profile.hasApiKey &&
+      (profile.kind === 'gemini_api' || profile.kind === 'vertex_adc'),
+  );
+  if (!profile.hasApiKey && !isKeylessBuiltIn) return false;
+  const profileOrigin = normalizeOrigin(profile.baseUrl);
+  if (
+    profile.verifiedOrigin &&
+    profileOrigin &&
+    profile.verifiedOrigin !== profileOrigin
+  ) {
+    return false;
+  }
+  if (
+    typeof profile.credentialVersion === 'number' &&
+    typeof profile.verifiedCredentialVersion === 'number' &&
+    profile.verifiedCredentialVersion !== profile.credentialVersion
+  ) {
+    return false;
+  }
   if (profile.lastTestOk === false) return false;
   if (profile.lastTestOk === true) return true;
   const entry = apiAuthLedger[hostId];
@@ -348,92 +370,182 @@ function isHostApiProfileVerified(
   }
   if (
     entry.maskedApiKey &&
-    profile.maskedApiKey &&
-    entry.maskedApiKey !== profile.maskedApiKey
+    profile.maskedApiKey !== entry.maskedApiKey
   ) {
     return false;
   }
-  const profileOrigin = normalizeOrigin(profile.baseUrl);
   if (entry.normalizedOrigin && profileOrigin && entry.normalizedOrigin !== profileOrigin) {
     return false;
   }
   return true;
 }
 
+function orderProfilesCanonicalFirst(
+  profiles: ReadonlyArray<ProviderProfileDTO>,
+  canonicalId: string,
+): ProviderProfileDTO[] {
+  const canonical: ProviderProfileDTO[] = [];
+  const rest: ProviderProfileDTO[] = [];
+  for (const p of profiles) {
+    if (p.id === canonicalId) {
+      canonical.push(p);
+    } else {
+      rest.push(p);
+    }
+  }
+  return [...canonical, ...rest];
+}
+
+function pickPrimaryKeyProfile(
+  keyProfiles: ReadonlyArray<ProviderProfileDTO>,
+  activeProviderId: string | null,
+  canonicalId: string,
+  isVerified: (p: ProviderProfileDTO) => boolean,
+): ProviderProfileDTO | undefined {
+  if (keyProfiles.length === 0) return undefined;
+  return (
+    (activeProviderId
+      ? keyProfiles.find((p) => p.id === activeProviderId)
+      : undefined) ??
+    keyProfiles.find((p) => isVerified(p)) ??
+    keyProfiles.find((p) => p.id === canonicalId) ??
+    keyProfiles[0]
+  );
+}
+
+function toHostMatchedProfileSummary(
+  profile: ProviderProfileDTO,
+  apiVerified: boolean,
+  activeProviderId: string | null,
+): HostMatchedProfileSummary {
+  return {
+    id: profile.id,
+    kind: profile.kind,
+    label: profile.label,
+    baseUrl: profile.baseUrl ?? null,
+    defaultModel: profile.defaultModel ?? null,
+    hasApiKey: Boolean(profile.hasApiKey),
+    maskedApiKey: profile.maskedApiKey ?? null,
+    apiVerified,
+    active: Boolean(activeProviderId && profile.id === activeProviderId),
+  };
+}
+
 function findCodexProfiles(providers: ReadonlyArray<ProviderProfileDTO>): {
+  cliProfiles: ProviderProfileDTO[];
+  keyProfiles: ProviderProfileDTO[];
   cliProfile: ProviderProfileDTO | undefined;
   keyProfile: ProviderProfileDTO | undefined;
 } {
   const enabled = providers.filter((p) => p.enabled);
-  const cliProfile =
-    enabled.find((p) => p.id === 'prov-host-codex') ??
-    enabled.find((p) => p.kind === 'codex_cli');
-  const keyProfile =
-    enabled.find((p) => p.id === 'prov-host-codex-key' && Boolean(p.hasApiKey)) ??
-    enabled.find(
-      (p) =>
-        p.kind === 'openai_compatible' &&
-        Boolean(p.hasApiKey) &&
-        normalizeOrigin(p.baseUrl) === 'https://api.openai.com',
-    );
-  return { cliProfile, keyProfile };
+  const cliProfiles = orderProfilesCanonicalFirst(
+    enabled.filter((p) => p.kind === 'codex_cli'),
+    'prov-host-codex',
+  );
+  const keyProfiles = enabled.filter(
+    (p) =>
+      p.id === 'prov-host-codex-key' ||
+      (p.kind === 'openai_compatible' &&
+        normalizeOrigin(p.baseUrl) === 'https://api.openai.com'),
+  );
+  return {
+    cliProfiles,
+    keyProfiles,
+    cliProfile: cliProfiles[0],
+    keyProfile:
+      keyProfiles.find((p) => p.id === 'prov-host-codex-key' && Boolean(p.hasApiKey)) ??
+      keyProfiles.find((p) => Boolean(p.hasApiKey)) ??
+      keyProfiles[0],
+  };
 }
 
 function findAntigravityProfiles(
   providers: ReadonlyArray<ProviderProfileDTO>,
-  builtInGeminiAvailable: boolean,
+  _builtInGeminiAvailable: boolean,
 ): {
+  cliProfiles: ProviderProfileDTO[];
+  geminiProfiles: ProviderProfileDTO[];
   cliProfile: ProviderProfileDTO | undefined;
   geminiProfile: ProviderProfileDTO | undefined;
 } {
   const enabled = providers.filter((p) => p.enabled);
-  const cliProfile =
-    enabled.find((p) => p.id === 'prov-host-agy') ??
-    enabled.find((p) => p.kind === 'antigravity_acp');
-  const geminiProfile = enabled.find(
-    (p) =>
-      p.id === 'prov-host-agy-gemini' &&
-      (Boolean(p.hasApiKey) || p.kind === 'vertex_adc' || builtInGeminiAvailable),
+  const cliProfiles = orderProfilesCanonicalFirst(
+    enabled.filter((p) => p.kind === 'antigravity_acp'),
+    'prov-host-agy',
   );
-  return { cliProfile, geminiProfile };
+  const geminiProfiles = enabled.filter(
+    (p) =>
+      p.id === 'prov-host-agy-gemini' ||
+      (p.id !== 'prov-aistudio-builtin-gemini' &&
+        ((p.kind === 'gemini_api' &&
+          (!p.baseUrl?.trim() ||
+            normalizeOrigin(p.baseUrl) === 'https://generativelanguage.googleapis.com')) ||
+          p.kind === 'vertex_adc')),
+  );
+  return {
+    cliProfiles,
+    geminiProfiles,
+    cliProfile: cliProfiles[0],
+    geminiProfile:
+      geminiProfiles.find((p) => p.id === 'prov-host-agy-gemini') ??
+      geminiProfiles[0],
+  };
 }
 
 function findClaudeProfiles(providers: ReadonlyArray<ProviderProfileDTO>): {
+  cliProfiles: ProviderProfileDTO[];
+  keyProfiles: ProviderProfileDTO[];
   cliProfile: ProviderProfileDTO | undefined;
   keyProfile: ProviderProfileDTO | undefined;
 } {
   const enabled = providers.filter((p) => p.enabled);
-  const cliProfile =
-    enabled.find((p) => p.id === 'prov-host-claude-cli') ??
-    enabled.find((p) => p.kind === 'claude_cli');
-  const keyProfile =
-    enabled.find((p) => p.id === 'prov-host-claude' && Boolean(p.hasApiKey)) ??
-    enabled.find(
-      (p) =>
-        p.kind === 'openai_compatible' &&
-        Boolean(p.hasApiKey) &&
-        normalizeOrigin(p.baseUrl) === 'https://api.anthropic.com',
-    );
-  return { cliProfile, keyProfile };
+  const cliProfiles = orderProfilesCanonicalFirst(
+    enabled.filter((p) => p.kind === 'claude_cli'),
+    'prov-host-claude-cli',
+  );
+  const keyProfiles = enabled.filter(
+    (p) =>
+      p.id === 'prov-host-claude' ||
+      (p.kind === 'openai_compatible' &&
+        normalizeOrigin(p.baseUrl) === 'https://api.anthropic.com'),
+  );
+  return {
+    cliProfiles,
+    keyProfiles,
+    cliProfile: cliProfiles[0],
+    keyProfile:
+      keyProfiles.find((p) => p.id === 'prov-host-claude' && Boolean(p.hasApiKey)) ??
+      keyProfiles.find((p) => Boolean(p.hasApiKey)) ??
+      keyProfiles[0],
+  };
 }
 
 function findDeepSeekProfiles(providers: ReadonlyArray<ProviderProfileDTO>): {
+  cliProfiles: ProviderProfileDTO[];
+  keyProfiles: ProviderProfileDTO[];
   cliProfile: ProviderProfileDTO | undefined;
   keyProfile: ProviderProfileDTO | undefined;
 } {
   const enabled = providers.filter((p) => p.enabled);
-  const cliProfile =
-    enabled.find((p) => p.id === 'prov-host-dsh-cli') ??
-    enabled.find((p) => p.kind === 'dsh_cli');
-  const keyProfile =
-    enabled.find((p) => p.id === 'prov-host-deepseek' && Boolean(p.hasApiKey)) ??
-    enabled.find(
-      (p) =>
-        p.kind === 'openai_compatible' &&
-        Boolean(p.hasApiKey) &&
-        normalizeOrigin(p.baseUrl) === 'https://api.deepseek.com',
-    );
-  return { cliProfile, keyProfile };
+  const cliProfiles = orderProfilesCanonicalFirst(
+    enabled.filter((p) => p.kind === 'dsh_cli'),
+    'prov-host-dsh-cli',
+  );
+  const keyProfiles = enabled.filter(
+    (p) =>
+      p.id === 'prov-host-deepseek' ||
+      (p.kind === 'openai_compatible' &&
+        normalizeOrigin(p.baseUrl) === 'https://api.deepseek.com'),
+  );
+  return {
+    cliProfiles,
+    keyProfiles,
+    cliProfile: cliProfiles[0],
+    keyProfile:
+      keyProfiles.find((p) => p.id === 'prov-host-deepseek' && Boolean(p.hasApiKey)) ??
+      keyProfiles.find((p) => Boolean(p.hasApiKey)) ??
+      keyProfiles[0],
+  };
 }
 
 const SCRIPT_ARG_RE = /\.(?:mjs|cjs|js|ts)$/i;
@@ -1505,35 +1617,12 @@ export function createHostSetupService(
       timeoutMs: 4_000,
       env: childEnv,
     });
-    const trimmedStdout = auth.stdout.trim();
-    let loggedIn = false;
-    if (trimmedStdout.startsWith('{')) {
-      try {
-        const parsed = JSON.parse(trimmedStdout) as {
-          loggedIn?: unknown;
-          authenticated?: unknown;
-        };
-        if (typeof parsed.loggedIn === 'boolean') {
-          loggedIn = parsed.loggedIn;
-        } else if (typeof parsed.authenticated === 'boolean') {
-          loggedIn = parsed.authenticated;
-        }
-      } catch {
-        loggedIn = false;
-      }
-    } else {
-      const combined = `${auth.stdout}\n${auth.stderr}`.toLowerCase();
-      loggedIn =
-        auth.ok &&
-        !/not logged in|unauthenticated|logged out|login required|"loggedin"\s*:\s*false/.test(
-          combined,
-        ) &&
-        (combined.includes('logged') ||
-          combined.includes('authenticated') ||
-          combined.includes('claude') ||
-          combined.includes('account') ||
-          combined.includes('active'));
-    }
+    const probeClass = classifyCliAuthProbeOutput(
+      auth.stdout,
+      auth.stderr,
+      auth.ok,
+    );
+    const loggedIn = probeClass.loggedIn;
 
     return {
       installed: true,
@@ -1561,17 +1650,16 @@ export function createHostSetupService(
           : '尚未检测到本机 Codex CLI，可点击一键安装或直接粘贴 OpenAI 密钥登录。',
       };
     }
-    const combined = `${res.stdout}\n${res.stderr}`.trim();
-    const lower = combined.toLowerCase();
-    const loggedOut =
-      !res.ok ||
-      /not logged in|logged out|unauthenticated|no active|not authenticated|please log in|session expired/.test(
-        lower,
-      );
+    const probeClass = classifyCliAuthProbeOutput(
+      res.stdout,
+      res.stderr,
+      res.ok,
+    );
+    const loggedIn = probeClass.loggedIn;
     return {
       installed: true,
-      loggedIn: !loggedOut,
-      detail: !loggedOut
+      loggedIn,
+      detail: loggedIn
         ? 'OpenAI Codex 账号已登录并就绪。'
         : 'Codex CLI 已就绪，请在当前页面完成账号登录。',
     };
@@ -1618,10 +1706,16 @@ export function createHostSetupService(
       timeoutMs: 4_000,
       env: childEnv,
     });
+    const helpClass = classifyCliAuthProbeOutput(
+      help.stdout,
+      help.stderr,
+      help.ok,
+    );
+    const loggedIn = helpClass.loggedIn;
     return {
       installed: true,
-      loggedIn: help.ok,
-      detail: help.ok
+      loggedIn,
+      detail: loggedIn
         ? 'Google Antigravity ACP 已就绪。'
         : '已安装 Antigravity CLI，请完成账号授权登录。',
     };
@@ -1639,20 +1733,36 @@ export function createHostSetupService(
     }
     try {
       const childEnv = buildChildEnv();
-      const onboarding = await options.modelRouter
-        .getOnboardingStatus()
-        .catch(() => null);
+      const [onboarding, apiAuthLedger] = await Promise.all([
+        options.modelRouter.getOnboardingStatus().catch(() => null),
+        readApiAuthLedger(),
+      ]);
       const providers = onboarding?.providers ?? [];
-      const activeSlotIds = new Set(
-        [
-          onboarding?.slots?.deep_reasoning?.configured
-            ? onboarding.slots.deep_reasoning.providerId
-            : null,
-          onboarding?.slots?.fast_extract?.configured
-            ? onboarding.slots.fast_extract.providerId
-            : null,
-        ].filter((v): v is string => Boolean(v)),
-      );
+      const activeSlotOrder: string[] = [];
+      if (
+        onboarding?.slots?.deep_reasoning?.configured &&
+        onboarding.slots.deep_reasoning.providerId
+      ) {
+        activeSlotOrder.push(onboarding.slots.deep_reasoning.providerId);
+      }
+      if (
+        onboarding?.slots?.fast_extract?.configured &&
+        onboarding.slots.fast_extract.providerId
+      ) {
+        activeSlotOrder.push(onboarding.slots.fast_extract.providerId);
+      }
+      const activeSlotIds = new Set(activeSlotOrder);
+      const pickActiveFrom = (
+        profiles: ReadonlyArray<ProviderProfileDTO>,
+      ): string | null => {
+        const ids = profiles.map((p) => p.id);
+        for (const slotProvId of activeSlotOrder) {
+          if (ids.includes(slotProvId)) {
+            return slotProvId;
+          }
+        }
+        return null;
+      };
 
       const ensureCompanionGeminiSlots = async () => {
         if (!options.modelRouter) return;
@@ -1687,7 +1797,16 @@ export function createHostSetupService(
       let targetProviderId: string | null = null;
 
       if (hostId === 'codex') {
-        const { keyProfile } = findCodexProfiles(providers);
+        const { keyProfiles } = findCodexProfiles(providers);
+        const verifiedKeys = keyProfiles.filter((p) =>
+          isHostApiProfileVerified('codex', p, apiAuthLedger),
+        );
+        const keyProfile = pickPrimaryKeyProfile(
+          verifiedKeys,
+          pickActiveFrom(verifiedKeys),
+          'prov-host-codex-key',
+          () => true,
+        );
         const cli = await probeCodexCli(childEnv);
         const preferKey =
           Boolean(keyProfile) &&
@@ -1746,9 +1865,33 @@ export function createHostSetupService(
             envSource.GEMINI_API_KEY?.trim() ||
             onboarding?.envDetected?.vertexAdc,
         );
-        const { geminiProfile } = findAntigravityProfiles(
+        const { geminiProfiles } = findAntigravityProfiles(
           providers,
           builtInGeminiAvailable,
+        );
+        const isAgyProfileVerified = (p: ProviderProfileDTO): boolean => {
+          const allowKeylessBuiltIn =
+            p.kind === 'vertex_adc'
+              ? Boolean(
+                  p.extraConfig?.hasCredentialsJson ||
+                    onboarding?.envDetected?.vertexAdc,
+                )
+              : p.kind === 'gemini_api' && !normalizeOrigin(p.baseUrl)
+                ? Boolean(
+                    onboarding?.envDetected?.geminiApiKey ||
+                      envSource.GEMINI_API_KEY?.trim(),
+                  )
+                : false;
+          return isHostApiProfileVerified('antigravity', p, apiAuthLedger, {
+            allowKeylessBuiltIn,
+          });
+        };
+        const verifiedGeminiProfiles = geminiProfiles.filter(isAgyProfileVerified);
+        const verifiedGeminiProfile = pickPrimaryKeyProfile(
+          verifiedGeminiProfiles,
+          pickActiveFrom(verifiedGeminiProfiles),
+          'prov-host-agy-gemini',
+          () => true,
         );
         if (opts?.prefer !== 'api' && cli.installed && cli.loggedIn) {
           await options.modelRouter.upsertProviderProfile({
@@ -1764,14 +1907,41 @@ export function createHostSetupService(
           });
           await ensureCompanionGeminiSlots();
           targetProviderId = 'prov-host-agy';
+        } else if (verifiedGeminiProfile && verifiedGeminiProfile.hasApiKey) {
+          const deepModel = verifiedGeminiProfile.defaultModel || 'gemini-4-hydrogen';
+          await options.modelRouter.updateSlotBindings({
+            bindings: [
+              {
+                slot: 'multimodal_ingest',
+                providerId: verifiedGeminiProfile.id,
+                modelId: deepModel,
+              },
+              {
+                slot: 'fast_extract',
+                providerId: verifiedGeminiProfile.id,
+                modelId: 'gemini-3.1-flash-lite',
+              },
+              {
+                slot: 'deep_reasoning',
+                providerId: verifiedGeminiProfile.id,
+                modelId: deepModel,
+              },
+              {
+                slot: 'embedding',
+                providerId: verifiedGeminiProfile.id,
+                modelId: 'gemini-embedding-2',
+              },
+            ],
+          });
+          targetProviderId = verifiedGeminiProfile.id;
         } else {
-          const hasGeminiKey = Boolean(
-            geminiProfile?.hasApiKey ||
-              onboarding?.envDetected?.geminiApiKey ||
+          const hasBuiltInGeminiKey = Boolean(
+            onboarding?.envDetected?.geminiApiKey ||
               envSource.GEMINI_API_KEY?.trim(),
           );
-          if (hasGeminiKey) {
-            const deepModel = geminiProfile?.defaultModel || 'gemini-4-hydrogen';
+          if (hasBuiltInGeminiKey) {
+            const deepModel =
+              verifiedGeminiProfile?.defaultModel || 'gemini-4-hydrogen';
             await options.modelRouter.upsertProviderProfile({
               id: 'prov-host-agy-gemini',
               kind: 'gemini_api',
@@ -1784,6 +1954,14 @@ export function createHostSetupService(
                 deep_reasoning: deepModel,
                 embedding: 'gemini-embedding-2',
               },
+            });
+            await recordApiAuthOutcome('antigravity', {
+              verified: true,
+              providerId: 'prov-host-agy-gemini',
+              maskedApiKey: null,
+              normalizedOrigin: null,
+              modelId: deepModel,
+              verifiedAt: new Date().toISOString(),
             });
             targetProviderId = 'prov-host-agy-gemini';
           } else if (onboarding?.envDetected?.vertexAdc) {
@@ -1800,6 +1978,14 @@ export function createHostSetupService(
                 embedding: 'gemini-embedding-2',
               },
             });
+            await recordApiAuthOutcome('antigravity', {
+              verified: true,
+              providerId: 'prov-host-agy-gemini',
+              maskedApiKey: null,
+              normalizedOrigin: null,
+              modelId: 'gemini-4-hydrogen',
+              verifiedAt: new Date().toISOString(),
+            });
             targetProviderId = 'prov-host-agy-gemini';
           } else {
             return {
@@ -1810,7 +1996,16 @@ export function createHostSetupService(
           }
         }
       } else if (hostId === 'claude_code') {
-        const { keyProfile } = findClaudeProfiles(providers);
+        const { keyProfiles } = findClaudeProfiles(providers);
+        const verifiedKeys = keyProfiles.filter((p) =>
+          isHostApiProfileVerified('claude_code', p, apiAuthLedger),
+        );
+        const keyProfile = pickPrimaryKeyProfile(
+          verifiedKeys,
+          pickActiveFrom(verifiedKeys),
+          'prov-host-claude',
+          () => true,
+        );
         const cli = await probeClaudeCodeStatus(childEnv);
         const preferKey =
           Boolean(keyProfile) &&
@@ -1860,7 +2055,16 @@ export function createHostSetupService(
           };
         }
       } else if (hostId === 'deepseek_harness') {
-        const { keyProfile } = findDeepSeekProfiles(providers);
+        const { keyProfiles } = findDeepSeekProfiles(providers);
+        const verifiedKeys = keyProfiles.filter((p) =>
+          isHostApiProfileVerified('deepseek_harness', p, apiAuthLedger),
+        );
+        const keyProfile = pickPrimaryKeyProfile(
+          verifiedKeys,
+          pickActiveFrom(verifiedKeys),
+          'prov-host-deepseek',
+          () => true,
+        );
         const dshHarness = onboarding?.cliHarnesses?.find((h) => h.id === 'dsh');
         if (keyProfile && keyProfile.hasApiKey) {
           const modelId = keyProfile.defaultModel || 'deepseek-chat';
@@ -1988,26 +2192,64 @@ export function createHostSetupService(
       return null;
     };
 
+    const buildMatchedSummaries = (
+      keyProfiles: ReadonlyArray<ProviderProfileDTO>,
+      cliProfiles: ReadonlyArray<ProviderProfileDTO>,
+      isVerified: (p: ProviderProfileDTO) => boolean,
+      activeProviderId: string | null,
+    ): HostMatchedProfileSummary[] => {
+      const seen = new Set<string>();
+      const out: HostMatchedProfileSummary[] = [];
+      for (const p of keyProfiles) {
+        if (seen.has(p.id)) continue;
+        seen.add(p.id);
+        out.push(
+          toHostMatchedProfileSummary(p, isVerified(p), activeProviderId),
+        );
+      }
+      for (const p of cliProfiles) {
+        if (seen.has(p.id)) continue;
+        seen.add(p.id);
+        out.push(toHostMatchedProfileSummary(p, false, activeProviderId));
+      }
+      return out;
+    };
+
     const sessionSnap = getSessionSnapshot(spec.id);
 
     if (spec.id === 'codex') {
       const cli = await probeCodexCli(childEnv);
-      const { cliProfile, keyProfile } = findCodexProfiles(providers);
-      const apiVerified = isHostApiProfileVerified(
-        'codex',
-        keyProfile,
-        apiAuthLedger,
-      );
-      const hasKeyLogin = Boolean(keyProfile?.hasApiKey);
+      const { cliProfiles, keyProfiles } = findCodexProfiles(providers);
       const activeProviderId = pickActiveProviderId([
-        keyProfile?.id,
-        cliProfile?.id,
+        ...keyProfiles.map((p) => p.id),
+        ...cliProfiles.map((p) => p.id),
         'cli:codex',
       ]);
       const boundInRouter = Boolean(activeProviderId);
+      const isKeyVerified = (p: ProviderProfileDTO) =>
+        isHostApiProfileVerified('codex', p, apiAuthLedger);
+      const keyProfile = pickPrimaryKeyProfile(
+        keyProfiles,
+        activeProviderId,
+        'prov-host-codex-key',
+        isKeyVerified,
+      );
+      const activeMatchedKey = activeProviderId
+        ? keyProfiles.find((p) => p.id === activeProviderId)
+        : undefined;
+      const hasStoredKey = keyProfiles.some((p) => Boolean(p.hasApiKey));
+      const apiVerified = activeMatchedKey
+        ? isKeyVerified(activeMatchedKey)
+        : keyProfiles.some(isKeyVerified);
       const cliLoggedIn = Boolean(cli.loggedIn);
-      const loggedIn = cliLoggedIn || hasKeyLogin;
+      const loggedIn = cliLoggedIn || apiVerified;
       const ready = pluginConfigured && handshakeVerified && loggedIn;
+      const matchedProfiles = buildMatchedSummaries(
+        keyProfiles,
+        cliProfiles,
+        isKeyVerified,
+        activeProviderId,
+      );
 
       if (cliLoggedIn && sessionSnap?.active) {
         clearSession('codex');
@@ -2025,7 +2267,8 @@ export function createHostSetupService(
 
       const usingKeyDetails =
         Boolean(keyProfile) &&
-        (activeProviderId === keyProfile!.id || (!cliLoggedIn && hasKeyLogin));
+        apiVerified &&
+        (activeProviderId === keyProfile!.id || !cliLoggedIn);
 
       return {
         id: 'codex',
@@ -2043,7 +2286,10 @@ export function createHostSetupService(
         verifiedAt,
         cliLoggedIn,
         apiVerified,
+        hasStoredKey,
         activeProviderId,
+        accounts: matchedProfiles,
+        matchedProfiles,
         restartHint: buildRestartHint(
           'Codex CLI',
           false,
@@ -2088,25 +2334,55 @@ export function createHostSetupService(
           envSource.GEMINI_API_KEY?.trim() ||
           onboarding?.envDetected?.vertexAdc,
       );
-      const { cliProfile, geminiProfile } = findAntigravityProfiles(
+      const { cliProfiles, geminiProfiles } = findAntigravityProfiles(
         providers,
         builtInGeminiAvailable,
       );
-      const hasGeminiEngine = Boolean(geminiProfile);
-      const apiVerified = isHostApiProfileVerified(
-        'antigravity',
-        geminiProfile,
-        apiAuthLedger,
-      );
       const activeProviderId = pickActiveProviderId([
-        geminiProfile?.id,
-        cliProfile?.id,
+        ...geminiProfiles.map((p) => p.id),
+        ...cliProfiles.map((p) => p.id),
         'cli:agy',
       ]);
       const boundInRouter = Boolean(activeProviderId);
+      const isAgyKeyVerified = (p: ProviderProfileDTO): boolean => {
+        const allowKeylessBuiltIn =
+          p.kind === 'vertex_adc'
+            ? Boolean(
+                p.extraConfig?.hasCredentialsJson ||
+                  onboarding?.envDetected?.vertexAdc,
+              )
+            : p.kind === 'gemini_api' && !normalizeOrigin(p.baseUrl)
+              ? Boolean(
+                  onboarding?.envDetected?.geminiApiKey ||
+                    envSource.GEMINI_API_KEY?.trim(),
+                )
+              : false;
+        return isHostApiProfileVerified('antigravity', p, apiAuthLedger, {
+          allowKeylessBuiltIn,
+        });
+      };
+      const geminiProfile = pickPrimaryKeyProfile(
+        geminiProfiles,
+        activeProviderId,
+        'prov-host-agy-gemini',
+        isAgyKeyVerified,
+      );
+      const activeMatchedKey = activeProviderId
+        ? geminiProfiles.find((p) => p.id === activeProviderId)
+        : undefined;
+      const hasStoredKey = geminiProfiles.some((p) => Boolean(p.hasApiKey));
+      const apiVerified = activeMatchedKey
+        ? isAgyKeyVerified(activeMatchedKey)
+        : geminiProfiles.some(isAgyKeyVerified);
       const cliLoggedIn = Boolean(cli.loggedIn);
-      const loggedIn = cliLoggedIn || hasGeminiEngine;
+      const loggedIn = cliLoggedIn || apiVerified;
       const ready = pluginConfigured && handshakeVerified && loggedIn;
+      const matchedProfiles = buildMatchedSummaries(
+        geminiProfiles,
+        cliProfiles,
+        isAgyKeyVerified,
+        activeProviderId,
+      );
 
       if (loggedIn && sessionSnap?.active) {
         clearSession('antigravity');
@@ -2129,7 +2405,7 @@ export function createHostSetupService(
       const detailMessage =
         pluginConfigured && !handshakeVerified
           ? unverifiedDetail
-          : hasGeminiEngine && !cliLoggedIn
+          : apiVerified && !cliLoggedIn
             ? geminiProfile?.hasApiKey
               ? '已通过 Google Gemini 密钥直连，并自动部署好 Antigravity MCP 与研究技能。'
               : '已自动部署 Antigravity MCP 与研究技能，并启用内置 Gemini 深度推理引擎。'
@@ -2153,7 +2429,10 @@ export function createHostSetupService(
         verifiedAt,
         cliLoggedIn,
         apiVerified,
+        hasStoredKey,
         activeProviderId,
+        accounts: matchedProfiles,
+        matchedProfiles,
         restartHint: buildRestartHint(
           'Antigravity',
           false,
@@ -2182,22 +2461,37 @@ export function createHostSetupService(
 
     if (spec.id === 'claude_code') {
       const cli = await probeClaudeCodeStatus(childEnv);
-      const { cliProfile, keyProfile } = findClaudeProfiles(providers);
-      const hasKeyLogin = Boolean(keyProfile?.hasApiKey);
-      const apiVerified = isHostApiProfileVerified(
-        'claude_code',
-        keyProfile,
-        apiAuthLedger,
-      );
+      const { cliProfiles, keyProfiles } = findClaudeProfiles(providers);
       const activeProviderId = pickActiveProviderId([
-        keyProfile?.id,
-        cliProfile?.id,
+        ...keyProfiles.map((p) => p.id),
+        ...cliProfiles.map((p) => p.id),
         'cli:claude',
       ]);
       const boundInRouter = Boolean(activeProviderId);
+      const isKeyVerified = (p: ProviderProfileDTO) =>
+        isHostApiProfileVerified('claude_code', p, apiAuthLedger);
+      const keyProfile = pickPrimaryKeyProfile(
+        keyProfiles,
+        activeProviderId,
+        'prov-host-claude',
+        isKeyVerified,
+      );
+      const activeMatchedKey = activeProviderId
+        ? keyProfiles.find((p) => p.id === activeProviderId)
+        : undefined;
+      const hasStoredKey = keyProfiles.some((p) => Boolean(p.hasApiKey));
+      const apiVerified = activeMatchedKey
+        ? isKeyVerified(activeMatchedKey)
+        : keyProfiles.some(isKeyVerified);
       const cliLoggedIn = Boolean(cli.loggedIn);
-      const loggedIn = cliLoggedIn || hasKeyLogin;
+      const loggedIn = cliLoggedIn || apiVerified;
       const ready = pluginConfigured && handshakeVerified && loggedIn;
+      const matchedProfiles = buildMatchedSummaries(
+        keyProfiles,
+        cliProfiles,
+        isKeyVerified,
+        activeProviderId,
+      );
 
       if (cliLoggedIn && sessionSnap?.active) {
         clearSession('claude_code');
@@ -2215,7 +2509,8 @@ export function createHostSetupService(
 
       const usingKeyDetails =
         Boolean(keyProfile) &&
-        (activeProviderId === keyProfile!.id || (!cliLoggedIn && hasKeyLogin));
+        apiVerified &&
+        (activeProviderId === keyProfile!.id || !cliLoggedIn);
 
       return {
         id: 'claude_code',
@@ -2233,7 +2528,10 @@ export function createHostSetupService(
         verifiedAt,
         cliLoggedIn,
         apiVerified,
+        hasStoredKey,
         activeProviderId,
+        accounts: matchedProfiles,
+        matchedProfiles,
         restartHint: buildRestartHint(
           'Claude Code',
           false,
@@ -2294,7 +2592,10 @@ export function createHostSetupService(
         verifiedAt,
         cliLoggedIn: false,
         apiVerified: false,
+        hasStoredKey: false,
         activeProviderId: null,
+        accounts: [],
+        matchedProfiles: [],
         restartHint: buildRestartHint(
           displayName,
           true,
@@ -2330,23 +2631,39 @@ export function createHostSetupService(
     }
 
     // deepseek_harness
-    const { cliProfile: dshCliProfile, keyProfile: dsKeyProfile } =
+    const { cliProfiles: dshCliProfiles, keyProfiles: dsKeyProfiles } =
       findDeepSeekProfiles(providers);
     const dshHarness = onboarding?.cliHarnesses?.find((h) => h.id === 'dsh');
     const cliLoggedIn = Boolean(dshHarness?.loggedIn && dshHarness?.ready);
-    const apiVerified = isHostApiProfileVerified(
-      'deepseek_harness',
-      dsKeyProfile,
-      apiAuthLedger,
-    );
     const activeProviderId = pickActiveProviderId([
-      dsKeyProfile?.id,
-      dshCliProfile?.id,
+      ...dsKeyProfiles.map((p) => p.id),
+      ...dshCliProfiles.map((p) => p.id),
       'cli:dsh',
     ]);
     const boundInRouter = Boolean(activeProviderId);
-    const loggedIn = Boolean(dsKeyProfile?.hasApiKey || cliLoggedIn);
+    const isDsKeyVerified = (p: ProviderProfileDTO) =>
+      isHostApiProfileVerified('deepseek_harness', p, apiAuthLedger);
+    const dsKeyProfile = pickPrimaryKeyProfile(
+      dsKeyProfiles,
+      activeProviderId,
+      'prov-host-deepseek',
+      isDsKeyVerified,
+    );
+    const activeMatchedKey = activeProviderId
+      ? dsKeyProfiles.find((p) => p.id === activeProviderId)
+      : undefined;
+    const hasStoredKey = dsKeyProfiles.some((p) => Boolean(p.hasApiKey));
+    const apiVerified = activeMatchedKey
+      ? isDsKeyVerified(activeMatchedKey)
+      : dsKeyProfiles.some(isDsKeyVerified);
+    const loggedIn = cliLoggedIn || apiVerified;
     const ready = pluginConfigured && handshakeVerified && loggedIn;
+    const matchedProfiles = buildMatchedSummaries(
+      dsKeyProfiles,
+      dshCliProfiles,
+      isDsKeyVerified,
+      activeProviderId,
+    );
 
     return {
       id: 'deepseek_harness',
@@ -2364,7 +2681,10 @@ export function createHostSetupService(
       verifiedAt,
       cliLoggedIn,
       apiVerified,
+      hasStoredKey,
       activeProviderId,
+      accounts: matchedProfiles,
+      matchedProfiles,
       restartHint: buildRestartHint(
         'DeepSeek',
         false,
@@ -2385,7 +2705,9 @@ export function createHostSetupService(
         pluginConfigured && !handshakeVerified
           ? unverifiedDetail
           : ready
-            ? `DeepSeek 账号已连接（${dsKeyProfile?.defaultModel ?? 'deepseek-chat'}），插件与内置引擎均已生效。`
+            ? apiVerified
+              ? `DeepSeek 账号已连接（${dsKeyProfile?.defaultModel ?? 'deepseek-chat'}），插件与内置引擎均已生效。`
+              : 'DeepSeek Harness CLI 已登录并就绪，插件与内置引擎均已生效。'
             : '插件支持零命令行一键部署，输入你的 DeepSeek 账号密钥即可完成登录。',
       supportsAutoCliInstall: false,
       supportsBrowserLogin: false,
@@ -2938,9 +3260,13 @@ export function createHostSetupService(
           const dshCliLoggedIn = Boolean(
             onboarding?.cliHarnesses?.find((h) => h.id === 'dsh')?.loggedIn,
           );
-          const { keyProfile: existingDs } = findDeepSeekProfiles(
+          const { keyProfiles: dsProfiles } = findDeepSeekProfiles(
             onboarding?.providers ?? [],
           );
+          const existingDs =
+            dsProfiles.find(
+              (p) => p.id === 'prov-host-deepseek' && Boolean(p.hasApiKey),
+            ) ?? dsProfiles.find((p) => Boolean(p.hasApiKey));
           const chosenModel = (req.modelId ?? '').trim() || 'deepseek-chat';
           if (!trimmedKey && !existingDs?.hasApiKey) {
             return buildFailedLoginResponse({
@@ -2949,10 +3275,15 @@ export function createHostSetupService(
             });
           }
 
+          const targetDsId = trimmedKey
+            ? 'prov-host-deepseek'
+            : existingDs?.id ?? 'prov-host-deepseek';
+          const targetDsBaseUrl = existingDs?.baseUrl ?? 'https://api.deepseek.com';
+
           const testRes = await runSafeTestConnection({
-            ...(trimmedKey ? {} : { providerId: existingDs!.id }),
+            ...(trimmedKey ? {} : { providerId: targetDsId }),
             kind: 'openai_compatible',
-            baseUrl: existingDs?.baseUrl ?? 'https://api.deepseek.com',
+            baseUrl: targetDsBaseUrl,
             apiKey: trimmedKey || undefined,
             authMode: trimmedKey ? 'replace' : 'saved',
             exactModelRequired: true,
@@ -2966,10 +3297,10 @@ export function createHostSetupService(
           }
 
           const savedStatus = await options.modelRouter.upsertProviderProfile({
-            id: 'prov-host-deepseek',
+            id: targetDsId,
             kind: 'openai_compatible',
-            label: 'DeepSeek',
-            baseUrl: 'https://api.deepseek.com',
+            label: existingDs?.id === targetDsId ? existingDs.label : 'DeepSeek',
+            baseUrl: targetDsBaseUrl,
             apiKey: trimmedKey || undefined,
             defaultModel: chosenModel,
             enabled: true,
@@ -2979,13 +3310,13 @@ export function createHostSetupService(
             },
           });
           const savedProfile = savedStatus.providers.find(
-            (p) => p.id === 'prov-host-deepseek',
+            (p) => p.id === targetDsId,
           );
           await recordApiAuthOutcome('deepseek_harness', {
             verified: true,
-            providerId: 'prov-host-deepseek',
+            providerId: targetDsId,
             maskedApiKey: savedProfile?.maskedApiKey ?? null,
-            normalizedOrigin: normalizeOrigin('https://api.deepseek.com'),
+            normalizedOrigin: normalizeOrigin(targetDsBaseUrl),
             modelId: chosenModel,
             verifiedAt: new Date().toISOString(),
           });
@@ -2996,7 +3327,7 @@ export function createHostSetupService(
             ok: true,
             verified: true,
             boundInRouter: hostState.boundInRouter,
-            providerId: hostState.activeProviderId ?? 'prov-host-deepseek',
+            providerId: hostState.activeProviderId ?? targetDsId,
             cliLoggedIn: Boolean(hostState.cliLoggedIn),
             apiVerified: true,
             mcpHandshakeVerified: hostState.handshakeVerified,

@@ -8487,7 +8487,7 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
               defaultModel: 'mock-gpt-4o',
               enabled: true,
               bindSlots: {
-                fast_extract: 'mock-gpt-4o-mini',
+                fast_extract: 'mock-gpt-4o',
               },
             }),
           },
@@ -8516,7 +8516,7 @@ describe('M5 — Skill Registry, Sidekick SSE Orchestrator & Unified Express+Vit
                 {
                   slot: 'fast_extract',
                   providerId: 'prov-r13-openai',
-                  modelId: 'mock-gpt-4o-mini',
+                  modelId: 'mock-gpt-4o',
                 },
                 {
                   slot: 'deep_reasoning',

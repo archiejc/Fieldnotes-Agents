@@ -28,10 +28,72 @@ import {
   scrubSecretFromMessage,
 } from './localDeployConfig';
 
+const AUTH_HEADER_NAMES = new Set([
+  'authorization',
+  'proxy-authorization',
+  'x-api-key',
+  'api-key',
+  'apikey',
+  'x-goog-api-key',
+  'anthropic-api-key',
+  'x-auth-token',
+  'x-access-token',
+  'x-secret-key',
+  'cookie',
+]);
+const AUTH_HEADER_PATTERN =
+  /(^|[-_])(api[-_]?key|auth|token|secret|bearer|credential)($|[-_])/i;
+
+export function isAuthHeaderName(name: string): boolean {
+  const trimmed = name.trim().toLowerCase();
+  if (!trimmed) return false;
+  return AUTH_HEADER_NAMES.has(trimmed) || AUTH_HEADER_PATTERN.test(trimmed);
+}
+
+export function stripAuthHeaders(
+  headers: Record<string, string> | undefined | null,
+): Record<string, string> | undefined {
+  if (!headers || typeof headers !== 'object') return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) {
+    if (!isAuthHeaderName(k) && v !== undefined && v !== null) {
+      out[k] = String(v);
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function hasAuthHeaders(
+  headers: Record<string, string> | undefined | null,
+): boolean {
+  if (!headers || typeof headers !== 'object') return false;
+  return Object.entries(headers).some(
+    ([k, v]) => isAuthHeaderName(k) && v !== undefined && v !== null,
+  );
+}
+
+function escapeRegExp(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function isAcceptableExactModelMatch(requested: string, returned: string): boolean {
+  const reqNorm = requested.trim().toLowerCase();
+  const retNorm = returned.trim().toLowerCase();
+  if (!reqNorm || !retNorm) return true;
+  if (reqNorm === retNorm) return true;
+  // Allow canonical dated OpenAI/Anthropic snapshot suffixes (e.g. gpt-4o-2024-08-06 or -20250514),
+  // NEVER different model tiers/variants like gpt-4o -> gpt-4o-mini.
+  const snapshotRe = new RegExp(
+    `^${escapeRegExp(reqNorm)}-(?:\\d{4}(?:-\\d{2}-\\d{2})?|\\d{8})$`,
+  );
+  return snapshotRe.test(retNorm);
+}
+
 export interface OpenAICompatibleProviderConfig {
   apiKey?: string | null;
   baseUrl?: string | null;
   headers?: Record<string, string>;
+  anonymous?: boolean;
   timeoutMs?: number;
   maxRetries?: number;
   fetchFn?: typeof fetch;
@@ -419,20 +481,23 @@ export class OpenAICompatibleProviderAdapter {
   }
 
   private createClient(): OpenAI {
-    const cleanApiKey = this.config.apiKey?.trim() ?? '';
+    const isAnonymous = this.config.anonymous === true;
+    const cleanApiKey = isAnonymous ? '' : (this.config.apiKey?.trim() ?? '');
     const hasApiKey = cleanApiKey.length > 0;
     const apiKey = hasApiKey ? cleanApiKey : 'sk-local-no-key';
     const baseURL = this.config.baseUrl?.trim() || undefined;
-    const customHeaders =
-      this.config.headers && Object.keys(this.config.headers).length > 0
+    const customHeaders = isAnonymous
+      ? stripAuthHeaders(this.config.headers)
+      : this.config.headers && Object.keys(this.config.headers).length > 0
         ? { ...this.config.headers }
         : undefined;
     const hasExplicitAuthHeader = Boolean(
-      customHeaders &&
+      !isAnonymous &&
+        customHeaders &&
         Object.keys(customHeaders).some((k) => k.toLowerCase() === 'authorization'),
     );
     const defaultHeaders: Record<string, string | null> | undefined =
-      !hasApiKey && !hasExplicitAuthHeader
+      isAnonymous || (!hasApiKey && !hasExplicitAuthHeader)
         ? { ...(customHeaders ?? {}), Authorization: null }
         : customHeaders;
 
@@ -650,9 +715,12 @@ export class OpenAICompatibleProviderAdapter {
     return runThreeTier('native');
   }
 
-  async embedTexts(modelId: string, texts: string[]): Promise<number[][]> {
+  private async embedTextsWithMeta(
+    modelId: string,
+    texts: string[],
+  ): Promise<{ vectors: number[][]; returnedModel: string | null }> {
     if (texts.length === 0) {
-      return [];
+      return { vectors: [], returnedModel: null };
     }
     const cleanModel = modelId.trim();
     if (!cleanModel) {
@@ -661,6 +729,7 @@ export class OpenAICompatibleProviderAdapter {
 
     const client = this.createClient();
     const vectors: number[][] = [];
+    let returnedModel: string | null = null;
 
     for (let i = 0; i < texts.length; i += EMBED_BATCH_LIMIT) {
       const batch = texts.slice(i, i + EMBED_BATCH_LIMIT);
@@ -694,6 +763,10 @@ export class OpenAICompatibleProviderAdapter {
         }
       }
 
+      if (typeof response.model === 'string' && response.model.trim()) {
+        returnedModel = response.model.trim();
+      }
+
       const sorted = [...(response.data ?? [])].sort((a, b) => a.index - b.index);
       if (sorted.length !== batch.length) {
         throw new Error(
@@ -707,7 +780,12 @@ export class OpenAICompatibleProviderAdapter {
       }
     }
 
-    return vectors;
+    return { vectors, returnedModel };
+  }
+
+  async embedTexts(modelId: string, texts: string[]): Promise<number[][]> {
+    const res = await this.embedTextsWithMeta(modelId, texts);
+    return res.vectors;
   }
 
   async testConnection(opts?: {
@@ -718,6 +796,11 @@ export class OpenAICompatibleProviderAdapter {
     const started = Date.now();
     const checkedAt = new Date().toISOString();
     const requestedModel = opts?.modelId?.trim() || null;
+    const isExplicitRequestedModel = Boolean(
+      requestedModel &&
+        requestedModel !== 'default' &&
+        requestedModel.toLowerCase() !== 'auto',
+    );
     const isEmbeddingProbe =
       opts?.slot === 'embedding' ||
       Boolean(requestedModel && requestedModel.toLowerCase().includes('embed'));
@@ -750,6 +833,8 @@ export class OpenAICompatibleProviderAdapter {
     let modelsListed = false;
     const catalogModels: string[] = [];
     let modelInCatalog: boolean | null = null;
+    const effectiveProbeApiKey =
+      this.config.anonymous === true ? null : this.config.apiKey;
 
     try {
       const client = this.createClient();
@@ -758,13 +843,20 @@ export class OpenAICompatibleProviderAdapter {
 
       try {
         const listPage = await client.models.list();
-        for (const item of listPage.data ?? []) {
-          if (item.id && !catalogModels.includes(item.id)) {
-            catalogModels.push(item.id);
+        if (Array.isArray(listPage?.data)) {
+          for (const item of listPage.data) {
+            if (
+              item &&
+              typeof item.id === 'string' &&
+              item.id.trim() &&
+              !catalogModels.includes(item.id.trim())
+            ) {
+              catalogModels.push(item.id.trim());
+            }
           }
+          modelsListed = true;
+          serviceReachable = true;
         }
-        modelsListed = true;
-        serviceReachable = true;
       } catch (listErr) {
         listStatus = getErrorStatus(listErr);
         listError = listErr;
@@ -791,13 +883,16 @@ export class OpenAICompatibleProviderAdapter {
       ) {
         const healthProbe = await probeLocalDeployEndpoint({
           baseUrl: this.config.baseUrl.trim(),
-          apiKey: this.config.apiKey,
+          apiKey: effectiveProbeApiKey,
           configuredModels: [],
           timeoutMs: this.config.timeoutMs,
           fetchFn: this.config.fetchFn,
         });
         if (healthProbe.errorKind === 'auth_failed') {
-          const safeMsg = scrubSecretFromMessage(healthProbe.statusText, this.config.apiKey);
+          const safeMsg = scrubSecretFromMessage(
+            healthProbe.statusText,
+            effectiveProbeApiKey,
+          );
           return {
             ok: false,
             latencyMs: Math.max(1, Date.now() - started),
@@ -821,7 +916,10 @@ export class OpenAICompatibleProviderAdapter {
           healthProbe.errorKind === 'network_unreachable' ||
           healthProbe.errorKind === 'timeout'
         ) {
-          const safeMsg = scrubSecretFromMessage(healthProbe.statusText, this.config.apiKey);
+          const safeMsg = scrubSecretFromMessage(
+            healthProbe.statusText,
+            effectiveProbeApiKey,
+          );
           return {
             ok: false,
             latencyMs: Math.max(1, Date.now() - started),
@@ -855,8 +953,36 @@ export class OpenAICompatibleProviderAdapter {
       }
 
       const cleanCatalog = catalogModels.slice(0, 20);
+      if (
+        opts?.exactModelRequired &&
+        isExplicitRequestedModel &&
+        modelsListed &&
+        cleanCatalog.length > 0 &&
+        !cleanCatalog.includes(requestedModel!)
+      ) {
+        const notFoundMsg = `Requested model "${requestedModel}" was not found in /models catalog.`;
+        return {
+          ok: false,
+          latencyMs: Math.max(1, Date.now() - started),
+          message: notFoundMsg,
+          error: notFoundMsg,
+          errorKind: 'model_not_found',
+          serviceReachable: true,
+          modelInCatalog: false,
+          inferenceVerified: false,
+          embeddingVerified: false,
+          capability,
+          checkedAt,
+          requestedModel,
+          effectiveModel: null,
+          downgradeReason: null,
+          catalogModels: cleanCatalog,
+          detectedModels: cleanCatalog,
+        };
+      }
+
       const effectiveTarget =
-        (requestedModel && requestedModel !== 'default' ? requestedModel : null) ||
+        (isExplicitRequestedModel ? requestedModel : null) ||
         cleanCatalog[0] ||
         (isEmbeddingProbe ? 'text-embedding-3-small' : 'gpt-4o-mini');
 
@@ -866,13 +992,18 @@ export class OpenAICompatibleProviderAdapter {
           : null;
 
       let effectiveModel = effectiveTarget;
+      let returnedResponseModel: string | null = null;
       let inferenceVerified = false;
       let embeddingVerified = false;
 
       if (isEmbeddingProbe) {
-        const vectors = await this.embedTexts(effectiveTarget, ['connectivity check']);
-        if (vectors.length !== 1 || !vectors[0] || vectors[0].length === 0) {
+        const embRes = await this.embedTextsWithMeta(effectiveTarget, ['connectivity check']);
+        if (embRes.vectors.length !== 1 || !embRes.vectors[0] || embRes.vectors[0].length === 0) {
           throw new Error('Embedding probe returned empty vector output.');
+        }
+        if (embRes.returnedModel) {
+          returnedResponseModel = embRes.returnedModel;
+          effectiveModel = embRes.returnedModel;
         }
         embeddingVerified = true;
       } else {
@@ -885,15 +1016,44 @@ export class OpenAICompatibleProviderAdapter {
           throw new Error('Chat completion probe returned empty choices.');
         }
         if (typeof completion.model === 'string' && completion.model.trim()) {
-          effectiveModel = completion.model.trim();
+          returnedResponseModel = completion.model.trim();
+          effectiveModel = returnedResponseModel;
         }
         inferenceVerified = true;
       }
 
       serviceReachable = true;
+
+      if (
+        opts?.exactModelRequired &&
+        isExplicitRequestedModel &&
+        returnedResponseModel &&
+        !isAcceptableExactModelMatch(requestedModel!, returnedResponseModel)
+      ) {
+        const mismatchMsg = `Requested model "${requestedModel}" resolved to "${returnedResponseModel}" instead.`;
+        return {
+          ok: false,
+          latencyMs: Math.max(1, Date.now() - started),
+          message: mismatchMsg,
+          error: mismatchMsg,
+          errorKind: 'model_mismatch',
+          modelMismatch: true,
+          serviceReachable,
+          modelInCatalog,
+          inferenceVerified: false,
+          embeddingVerified: false,
+          capability,
+          checkedAt,
+          requestedModel,
+          effectiveModel: returnedResponseModel,
+          downgradeReason: mismatchMsg,
+          catalogModels: cleanCatalog,
+          ...(cleanCatalog.length > 0 ? { detectedModels: cleanCatalog } : {}),
+        };
+      }
+
       const downgradeReason =
-        requestedModel &&
-        requestedModel !== 'default' &&
+        isExplicitRequestedModel &&
         effectiveModel !== requestedModel
           ? `Requested model "${requestedModel}" resolved to "${effectiveModel}".`
           : null;
@@ -919,7 +1079,7 @@ export class OpenAICompatibleProviderAdapter {
     } catch (err) {
       const latencyMs = Math.max(1, Date.now() - started);
       const rawMessage = err instanceof Error ? err.message : String(err);
-      const safeMessage = scrubSecretFromMessage(rawMessage, this.config.apiKey);
+      const safeMessage = scrubSecretFromMessage(rawMessage, effectiveProbeApiKey);
       const classified = this.classifyTestError(err, {
         duringInference: serviceReachable,
         requestedModel,

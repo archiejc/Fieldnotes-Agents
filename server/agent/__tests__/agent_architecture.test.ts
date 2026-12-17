@@ -601,14 +601,50 @@ process.exit(2);
     const toolCallingOpenAiServer = http.createServer(async (req, res) => {
       const chunks: Buffer[] = [];
       for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
-      const payload = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+      const rawBody = Buffer.concat(chunks).toString('utf8');
+      const payload = (rawBody.trim() ? JSON.parse(rawBody) : {}) as {
         tools?: Array<{ function?: { name?: string } }>;
         response_format?: { type?: string };
         messages?: Array<{ role: string; content?: string }>;
       };
 
       const urlPath = (req.url ?? '').split('?')[0];
+      if (req.method === 'GET' && urlPath?.endsWith('/models')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            object: 'list',
+            data: [{ id: 'gpt-4o', object: 'model' }],
+          }),
+        );
+        return;
+      }
+
       if (urlPath?.endsWith('/chat/completions')) {
+        // Lightweight connectivity probe from F03 server-side verification gate
+        if (
+          !payload.response_format &&
+          !payload.tools &&
+          (payload as { max_tokens?: number }).max_tokens === 8
+        ) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              id: 'chatcmpl-probe',
+              object: 'chat.completion',
+              model: String((payload as { model?: string }).model ?? 'gpt-4o'),
+              choices: [
+                {
+                  index: 0,
+                  message: { role: 'assistant', content: 'OK' },
+                  finish_reason: 'stop',
+                },
+              ],
+            }),
+          );
+          return;
+        }
+
         // Sub-skill structured generation call inside run_curation_scoper
         if (payload.response_format) {
           res.writeHead(200, { 'Content-Type': 'application/json' });
