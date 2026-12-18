@@ -48,6 +48,7 @@ import type {
   HealthResponse,
   ModelOnboardingStatus,
   ParserServiceStatus,
+  ProviderExtraConfigJson,
   ResetModelsResponse,
   TestProviderResponse,
 } from '../../src/domain/apiTypes';
@@ -94,6 +95,11 @@ async function startMockOpenAiEndpoint(opts: {
   responseModelOverride?: string;
   embedModelOverride?: string;
   delayMs?: number;
+  rejectWhen?: (
+    parsed: URL,
+    headers: Record<string, string | string[] | undefined>,
+  ) => boolean;
+  gate?: (parsed: URL, body: unknown) => Promise<void> | void;
 }): Promise<{
   origin: string;
   baseUrl: string;
@@ -124,6 +130,7 @@ async function startMockOpenAiEndpoint(opts: {
         await new Promise((r) => setTimeout(r, opts.delayMs));
       }
       const urlPath = req.url ?? '/';
+      const pathOnly = urlPath.split('?')[0] ?? '/';
       const authHeader =
         typeof req.headers.authorization === 'string'
           ? req.headers.authorization
@@ -144,6 +151,17 @@ async function startMockOpenAiEndpoint(opts: {
         body: parsedBody,
       });
 
+      const parsedUrl = new URL(urlPath, 'http://127.0.0.1');
+      if (opts.gate) {
+        await opts.gate(parsedUrl, parsedBody);
+      }
+      if (opts.rejectWhen && opts.rejectWhen(parsedUrl, req.headers)) {
+        res.statusCode = 401;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ error: { message: 'Rejected by test fixture' } }));
+        return;
+      }
+
       if (opts.requireBearer !== undefined) {
         if (opts.requireBearer === null && authHeader) {
           res.statusCode = 400;
@@ -162,7 +180,7 @@ async function startMockOpenAiEndpoint(opts: {
         }
       }
 
-      if (req.method === 'GET' && urlPath === '/v1/models') {
+      if (req.method === 'GET' && (pathOnly === '/v1/models' || pathOnly.endsWith('/models'))) {
         if (opts.omitModelsEndpoint) {
           res.statusCode = 404;
           res.end('Not Found');
@@ -179,7 +197,7 @@ async function startMockOpenAiEndpoint(opts: {
         return;
       }
 
-      if (req.method === 'POST' && urlPath === '/v1/chat/completions') {
+      if (req.method === 'POST' && pathOnly.endsWith('/chat/completions')) {
         const reqModel = String(
           (parsedBody as { model?: unknown } | null)?.model ?? opts.models[0] ?? 'gpt-4o-mini',
         );
@@ -212,7 +230,7 @@ async function startMockOpenAiEndpoint(opts: {
         return;
       }
 
-      if (req.method === 'POST' && urlPath === '/v1/embeddings') {
+      if (req.method === 'POST' && pathOnly.endsWith('/embeddings')) {
         if (opts.omitEmbeddingsEndpoint) {
           res.statusCode = 404;
           res.setHeader('Content-Type', 'application/json');
@@ -250,6 +268,90 @@ async function startMockOpenAiEndpoint(opts: {
     close: async () => {
       server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+function createOneShotGate(): {
+  promise: Promise<void>;
+  release: () => void;
+} {
+  let releaseResolve: () => void = () => {};
+  const promise = new Promise<void>((resolve) => {
+    releaseResolve = resolve;
+  });
+  let released = false;
+  return {
+    promise,
+    release: () => {
+      if (!released) {
+        released = true;
+        releaseResolve();
+      }
+    },
+  };
+}
+
+async function waitForCondition(
+  cond: () => boolean,
+  timeoutMs = 15_000,
+  label = 'condition',
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!cond()) {
+    if (Date.now() > deadline) {
+      throw new Error(`Timed out waiting for ${label}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+async function startWave2ModelsApi(
+  env: Record<string, string | undefined>,
+): Promise<{
+  origin: string;
+  close: () => Promise<void>;
+  dbCtx: Awaited<ReturnType<typeof createDatabase>>;
+  router: ReturnType<typeof createModelRouter>;
+}> {
+  const dbCtx = await createDatabase({ inMemory: true });
+  const router = createModelRouter({
+    db: dbCtx.db,
+    masterKey: 'wave2-test-master-key-32-bytes-ok',
+    env,
+    enableEnvFallback: false,
+    enableCliAutoDetect: false,
+  });
+  const app = express();
+  app.use(express.json());
+  app.use('/api', createModelsRouter({ modelRouter: router }));
+  app.use(
+    (
+      err: unknown,
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction,
+    ) => {
+      if (err instanceof HttpRequestError) {
+        res
+          .status(err.statusCode)
+          .json({ ok: false, errorCode: err.code, message: err.message });
+        return;
+      }
+      res.status(500).json({ ok: false, errorCode: 'INTERNAL_ERROR' });
+    },
+  );
+  const apiSrv = http.createServer(app);
+  await new Promise<void>((resolve) => apiSrv.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${(apiSrv.address() as AddressInfo).port}`;
+  return {
+    origin,
+    dbCtx,
+    router,
+    close: async () => {
+      apiSrv.closeAllConnections?.();
+      await new Promise<void>((resolve) => apiSrv.close(() => resolve()));
+      await dbCtx.close();
     },
   };
 }
@@ -3102,7 +3204,7 @@ process.exit(0);
   it('R2-03: binds connectivity verification and testLedger strictly to full normalized endpoint URL (not just origin)', async () => {
     assert.equal(
       normalizeEndpointUrl('HTTPS://Api.Example.COM:443/proxy-a//v1/?q=1#frag'),
-      'https://api.example.com/proxy-a/v1',
+      'https://api.example.com/proxy-a//v1?q=1',
     );
     assert.equal(normalizeEndpointUrl('http://127.0.0.1:8080/'), 'http://127.0.0.1:8080');
     assert.equal(normalizeEndpointUrl('ftp://invalid.example/v1'), null);
@@ -3110,6 +3212,19 @@ process.exit(0);
     assert.notEqual(
       normalizeEndpointUrl('http://127.0.0.1:8080/proxy-a/v1'),
       normalizeEndpointUrl('http://127.0.0.1:8080/proxy-b/v1'),
+    );
+    // R3-02: query strings and internal slash differences are part of the identity
+    assert.notEqual(
+      normalizeEndpointUrl('http://127.0.0.1:8080/v1'),
+      normalizeEndpointUrl('http://127.0.0.1:8080/v1?tenant=b'),
+    );
+    assert.notEqual(
+      normalizeEndpointUrl('http://127.0.0.1:8080/v1/x/y'),
+      normalizeEndpointUrl('http://127.0.0.1:8080/v1/x//y'),
+    );
+    assert.equal(
+      normalizeEndpointUrl('http://127.0.0.1:8080/v1?tenant=b'),
+      'http://127.0.0.1:8080/v1?tenant=b',
     );
 
     const pathRequests: string[] = [];
@@ -3208,7 +3323,7 @@ process.exit(0);
       assert.equal(moveBRes.status, 400);
       assert.ok(pathRequests.some((p) => p.startsWith('/proxy-b/v1/')));
 
-      // Equivalent normalized path on /proxy-a/v1 reuses DB verification proof cleanly
+      // Trailing slash + fragment normalize away: the same endpoint reuses the DB proof cleanly
       pathRequests.length = 0;
       const equivalentRes = await fetch(`${apiOrigin}/api/models/providers`, {
         method: 'POST',
@@ -3217,7 +3332,7 @@ process.exit(0);
           id: 'prov-r203',
           kind: 'openai_compatible',
           label: 'Proxy A Normalized',
-          baseUrl: `${origin}/proxy-a//v1/?q=1#frag`,
+          baseUrl: `${origin}/proxy-a/v1/#frag`,
           defaultModel: 'm-a',
         }),
       });
@@ -3956,6 +4071,17 @@ process.exit(0);
         piPath: path.join(agyStubDir, 'missing-pi'),
         claudePath: path.join(agyStubDir, 'missing-claude'),
         dshPath: path.join(agyStubDir, 'missing-dsh'),
+        // Hermetic isolation: a real host Kapitsa/Local-Deploy service on loopback
+        // (127.0.0.1:8000 / :18012) must not auto-configure slots via the HTTP
+        // local-deploy probe while CLI auto-detection runs.
+        localFetchFn: (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const probeUrl =
+            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          if (/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])([:/]|$)/i.test(probeUrl)) {
+            throw new Error('LOOPBACK_BLOCKED_IN_R2_08: ' + probeUrl);
+          }
+          return fetch(input, init);
+        }) as typeof fetch,
         env: { HOME: unauthHome, PATH: '', FIELDNOTES_CLI_HARNESS: 'agy' },
         enableEnvFallback: true,
         enableCliAutoDetect: true,
@@ -4657,6 +4783,635 @@ process.exit(1);
       serverB.closeAllConnections?.();
       await new Promise<void>((resolve) => serverB.close(() => resolve()));
       await dbCtx.close();
+    }
+  });
+  it('R3-02: endpoint identity preserves query strings and internal slashes - a changed endpoint always re-probes the new target', async () => {
+    const srv = await startMockOpenAiEndpoint({
+      models: ['m-slash'],
+      requireBearer: 'sk-r3-02',
+      rejectWhen: (parsed) =>
+        parsed.searchParams.get('tenant') === 'b' ||
+        parsed.pathname.includes('//'),
+    });
+    const api = await startWave2ModelsApi({ HOME: unauthHome, PATH: '' });
+    try {
+      const saveBody = (baseUrl: string) =>
+        JSON.stringify({
+          id: 'prov-r3-02',
+          kind: 'openai_compatible',
+          label: 'R3-02 Endpoint Identity',
+          baseUrl,
+          apiKey: 'sk-r3-02',
+          defaultModel: 'm-slash',
+          bindSlots: { fast_extract: 'm-slash' },
+        });
+
+      // 1. Verify /v1 with an explicit binding
+      const baseRes = await fetch(`${api.origin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: saveBody(`${srv.origin}/v1`),
+      });
+      assert.equal(baseRes.status, 200);
+
+      // 2. Move to /v1?tenant=b (fixture answers 401): MUST re-probe the new
+      //    target, never reuse the old pass with 0 requests
+      srv.requests.length = 0;
+      const tenantRes = await fetch(`${api.origin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: saveBody(`${srv.origin}/v1?tenant=b`),
+      });
+      assert.equal(tenantRes.status, 400);
+      assert.ok(
+        srv.requests.some((r) => r.path.includes('tenant=b')),
+        'a query-string change must trigger a fresh probe against the new target',
+      );
+      let stRes = await fetch(`${api.origin}/api/models/status`);
+      let st = (await stRes.json()) as ModelOnboardingStatus;
+      assert.equal(
+        st.providers.find((p) => p.id === 'prov-r3-02')?.baseUrl,
+        `${srv.origin}/v1`,
+        'a failed save must not change the stored endpoint',
+      );
+
+      // 3. A genuinely new endpoint /v1/x/y verifies cleanly
+      const slashRes = await fetch(`${api.origin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: saveBody(`${srv.origin}/v1/x/y`),
+      });
+      assert.equal(slashRes.status, 200);
+
+      // 4. /v1/x//y (fixture answers 401) MUST NOT fold into the verified /v1/x/y
+      srv.requests.length = 0;
+      const dblRes = await fetch(`${api.origin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: saveBody(`${srv.origin}/v1/x//y`),
+      });
+      assert.equal(dblRes.status, 400);
+      assert.ok(
+        srv.requests.some((r) => r.path.includes('/v1/x//y')),
+        'an internal slash change must trigger a fresh probe against the new target',
+      );
+      stRes = await fetch(`${api.origin}/api/models/status`);
+      st = (await stRes.json()) as ModelOnboardingStatus;
+      assert.equal(
+        st.providers.find((p) => p.id === 'prov-r3-02')?.baseUrl,
+        `${srv.origin}/v1/x/y`,
+        'a failed save must not change the stored endpoint',
+      );
+    } finally {
+      await srv.close();
+      await api.close();
+    }
+  });
+
+  it('R3-03: non-auth custom headers are part of the verification identity - changing any header forces a fresh probe', async () => {
+    const srv = await startMockOpenAiEndpoint({
+      models: ['m-hdr'],
+      requireBearer: 'sk-r3-03',
+      rejectWhen: (_parsed, headers) => headers['x-tenant'] === 'denied',
+    });
+    const api = await startWave2ModelsApi({ HOME: unauthHome, PATH: '' });
+    try {
+      const saveBody = (tenant: string) =>
+        JSON.stringify({
+          id: 'prov-r3-03',
+          kind: 'openai_compatible',
+          label: 'R3-03 Header Identity',
+          baseUrl: srv.baseUrl,
+          apiKey: 'sk-r3-03',
+          defaultModel: 'm-hdr',
+          bindSlots: { fast_extract: 'm-hdr' },
+          extraConfig: { headers: { 'X-Tenant': tenant } },
+        });
+
+      // 1. X-Tenant: good verifies cleanly
+      const goodRes = await fetch(`${api.origin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: saveBody('good'),
+      });
+      assert.equal(goodRes.status, 200);
+
+      // 2. Only the custom header flips to denied (fixture answers 401):
+      //    MUST re-probe with the new header, never reuse the old pass
+      srv.requests.length = 0;
+      const deniedRes = await fetch(`${api.origin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: saveBody('denied'),
+      });
+      assert.equal(deniedRes.status, 400);
+      assert.ok(
+        srv.requests.some((r) => r.headers['x-tenant'] === 'denied'),
+        'the fresh probe must carry the changed custom header',
+      );
+      assert.ok(
+        srv.requests.length > 0,
+        'a header change must never be served with 0 requests from the old verification',
+      );
+    } finally {
+      await srv.close();
+      await api.close();
+    }
+  });
+
+  it('R3-04: delete + recreate with the same ID cannot be overwritten by an in-flight save (409, rebuilt config preserved)', async () => {
+    const srvA = await startMockOpenAiEndpoint({
+      models: ['m-aba-old'],
+      requireBearer: 'sk-aba-old',
+    });
+    const gate = createOneShotGate();
+    const srvB = await startMockOpenAiEndpoint({
+      models: ['m-aba-b', 'm-aba-old'],
+      requireBearer: 'sk-aba-b',
+      gate: async (parsed) => {
+        if (parsed.pathname.endsWith('/chat/completions')) {
+          await gate.promise;
+        }
+      },
+    });
+    const srvC = await startMockOpenAiEndpoint({
+      models: ['m-aba-new'],
+      requireBearer: 'sk-aba-new',
+    });
+    const api = await startWave2ModelsApi({ HOME: unauthHome, PATH: '' });
+    try {
+      // 1. Original config A bound on srvA (versions 1/1)
+      const createRes = await fetch(`${api.origin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-aba',
+          kind: 'openai_compatible',
+          label: 'ABA Original',
+          baseUrl: `${srvA.origin}/v1`,
+          apiKey: 'sk-aba-old',
+          defaultModel: 'm-aba-old',
+          bindSlots: { fast_extract: 'm-aba-old' },
+        }),
+      });
+      assert.equal(createRes.status, 200);
+
+      // 2. In-flight slow save: move the same ID to srvB with a new key
+      //    (parked inside the verification probe)
+      const slowSavePromise = fetch(`${api.origin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-aba',
+          kind: 'openai_compatible',
+          label: 'ABA Slow Move',
+          baseUrl: `${srvB.origin}/v1`,
+          apiKey: 'sk-aba-b',
+          timeoutSec: 555,
+        }),
+      });
+      slowSavePromise.catch(() => {});
+      await waitForCondition(
+        () => srvB.requests.some((r) => r.path.includes('/chat/completions')),
+        15_000,
+        'the slow save chat probe to reach srvB',
+      );
+
+      // 3. Delete the original config while the slow save is parked
+      const delRes = await fetch(`${api.origin}/api/models/providers/prov-aba`, {
+        method: 'DELETE',
+      });
+      assert.equal(delRes.status, 200);
+
+      // 4. Recreate the same ID immediately (new key, timeout 333, versions back to 1/1)
+      const recreateRes = await fetch(`${api.origin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-aba',
+          kind: 'openai_compatible',
+          label: 'ABA Rebuilt',
+          baseUrl: `${srvC.origin}/v1`,
+          apiKey: 'sk-aba-new',
+          timeoutSec: 333,
+          defaultModel: 'm-aba-new',
+          bindSlots: { fast_extract: 'm-aba-new' },
+        }),
+      });
+      assert.equal(recreateRes.status, 200);
+
+      // 5. Release the slow save: it MUST be rejected with 409 (ABA conflict)
+      gate.release();
+      const slowRes = await slowSavePromise;
+      assert.equal(slowRes.status, 409);
+
+      // 6. The rebuilt config and key survive untouched
+      const stRes = await fetch(`${api.origin}/api/models/status`);
+      const st = (await stRes.json()) as ModelOnboardingStatus;
+      const prov = st.providers.find((p) => p.id === 'prov-aba');
+      assert.ok(prov, 'the rebuilt provider must still exist');
+      assert.equal(prov?.baseUrl, `${srvC.origin}/v1`);
+      assert.equal(prov?.hasApiKey, true);
+      assert.equal(prov?.timeoutSec, 333);
+      assert.equal(st.slots.fast_extract.providerId, 'prov-aba');
+      assert.equal(st.slots.fast_extract.modelId, 'm-aba-new');
+    } finally {
+      gate.release();
+      await srvA.close();
+      await srvB.close();
+      await srvC.close();
+      await api.close();
+    }
+  });
+
+  it('R3-05: an in-flight binding cannot overwrite a slot concurrently set to disabled (409)', async () => {
+    const gate = createOneShotGate();
+    const srv = await startMockOpenAiEndpoint({
+      models: ['m-deep-a', 'm-deep-b'],
+      gate: async (parsed, body) => {
+        if (parsed.pathname.endsWith('/chat/completions')) {
+          const model = (body as { model?: unknown } | null)?.model;
+          if (model === 'm-deep-b') {
+            await gate.promise;
+          }
+        }
+      },
+    });
+    const api = await startWave2ModelsApi({ HOME: unauthHome, PATH: '' });
+    try {
+      // 1. Deep slot starts on m-deep-a
+      const createRes = await fetch(`${api.origin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r3-05',
+          kind: 'openai_compatible',
+          label: 'R3-05 Deep Slot',
+          baseUrl: srv.baseUrl,
+          apiKey: 'sk-r3-05',
+          defaultModel: 'm-deep-a',
+          bindSlots: { deep_reasoning: 'm-deep-a' },
+        }),
+      });
+      assert.equal(createRes.status, 200);
+
+      // 2. In-flight rebind of the deep slot to m-deep-b (parked in verification)
+      const rebindPromise = fetch(`${api.origin}/api/models/bindings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bindings: [
+            { slot: 'deep_reasoning', providerId: 'prov-r3-05', modelId: 'm-deep-b' },
+          ],
+        }),
+      });
+      rebindPromise.catch(() => {});
+      await waitForCondition(
+        () =>
+          srv.requests.some(
+            (r) =>
+              r.path.includes('/chat/completions') &&
+              (r.body as { model?: string } | null)?.model === 'm-deep-b',
+          ),
+        15_000,
+        'the gated rebind probe to reach the fixture',
+      );
+
+      // 3. A concurrent request disables the deep slot
+      const disableRes = await fetch(`${api.origin}/api/models/bindings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bindings: [{ slot: 'deep_reasoning', mode: 'disabled' }],
+        }),
+      });
+      assert.equal(disableRes.status, 200);
+
+      // 4. Release the in-flight rebind: it MUST be rejected with 409
+      gate.release();
+      const rebindRes = await rebindPromise;
+      assert.equal(rebindRes.status, 409);
+
+      // 5. The deep slot stays disabled
+      const stRes = await fetch(`${api.origin}/api/models/status`);
+      const st = (await stRes.json()) as ModelOnboardingStatus;
+      assert.equal(st.slots.deep_reasoning.configured, false);
+      assert.equal(st.slots.deep_reasoning.bindingMode, 'disabled');
+    } finally {
+      gate.release();
+      await srv.close();
+      await api.close();
+    }
+  });
+
+  it('R3-05: an in-flight provider creation cannot overwrite a slot concurrently set to disabled (409)', async () => {
+    const gate = createOneShotGate();
+    const srv = await startMockOpenAiEndpoint({
+      models: ['m-new-fast', 'm-new-deep'],
+      gate: async (parsed, body) => {
+        if (parsed.pathname.endsWith('/chat/completions')) {
+          const model = (body as { model?: unknown } | null)?.model;
+          if (model === 'm-new-fast' || model === 'm-new-deep') {
+            await gate.promise;
+          }
+        }
+      },
+    });
+    const api = await startWave2ModelsApi({ HOME: unauthHome, PATH: '' });
+    try {
+      // 1. In-flight creation of a new provider bound to two slots
+      //    (parked inside the verification probes)
+      const createPromise = fetch(`${api.origin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r3-05b',
+          kind: 'openai_compatible',
+          label: 'R3-05 New Provider',
+          baseUrl: srv.baseUrl,
+          apiKey: 'sk-r3-05b',
+          defaultModel: 'm-new-fast',
+          bindSlots: { fast_extract: 'm-new-fast', deep_reasoning: 'm-new-deep' },
+        }),
+      });
+      createPromise.catch(() => {});
+      await waitForCondition(
+        () => srv.requests.some((r) => r.path.includes('/chat/completions')),
+        15_000,
+        'the gated creation probe to reach the fixture',
+      );
+
+      // 2. A concurrent request disables the fast slot
+      const disableRes = await fetch(`${api.origin}/api/models/bindings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bindings: [{ slot: 'fast_extract', mode: 'disabled' }],
+        }),
+      });
+      assert.equal(disableRes.status, 200);
+
+      // 3. Release the in-flight creation: it MUST be rejected with 409
+      gate.release();
+      const createRes = await createPromise;
+      assert.equal(createRes.status, 409);
+
+      // 4. The fast slot stays disabled and the new provider was never written
+      const stRes = await fetch(`${api.origin}/api/models/status`);
+      const st = (await stRes.json()) as ModelOnboardingStatus;
+      assert.equal(st.slots.fast_extract.configured, false);
+      assert.equal(st.slots.fast_extract.bindingMode, 'disabled');
+      assert.ok(
+        !st.providers.some((p) => p.id === 'prov-r3-05b'),
+        'the rejected creation must not leave a provider row behind',
+      );
+    } finally {
+      gate.release();
+      await srv.close();
+      await api.close();
+    }
+  });
+
+  it('R3-06: consecutive credential swaps across the retry limit never republish a stale online verdict', async () => {
+    let activeGate: { promise: Promise<void>; release: () => void } | null = null;
+    let probeArrivals = 0;
+    const srv = await startMockOpenAiEndpoint({
+      models: ['m-r3-06'],
+      gate: async (parsed) => {
+        if (parsed.pathname.endsWith('/models')) {
+          const gate = activeGate;
+          if (gate) {
+            probeArrivals += 1;
+            await gate.promise;
+          }
+        }
+      },
+    });
+    const api = await startWave2ModelsApi({ HOME: unauthHome, PATH: '' });
+    try {
+      // 1. Verified pi_cli provider at credential version 1
+      const createRes = await fetch(`${api.origin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r3-06',
+          kind: 'pi_cli',
+          label: 'R3-06 Stale Refresh',
+          baseUrl: srv.baseUrl,
+          apiKey: 'sk-r3-06-v1',
+          defaultModel: 'm-r3-06',
+          bindSlots: { deep_reasoning: 'm-r3-06' },
+        }),
+      });
+      assert.equal(createRes.status, 200);
+
+      const bumpCredentialVersion = async (nextVersion: number) => {
+        const rows = await api.dbCtx.db
+          .select({ extraConfigJson: dbSchema.providerProfiles.extraConfigJson })
+          .from(dbSchema.providerProfiles)
+          .where(eq(dbSchema.providerProfiles.id, 'prov-r3-06'));
+        const extra: ProviderExtraConfigJson = rows[0]!.extraConfigJson ?? {};
+        await api.dbCtx.db
+          .update(dbSchema.providerProfiles)
+          .set({ extraConfigJson: { ...extra, credentialVersion: nextVersion } })
+          .where(eq(dbSchema.providerProfiles.id, 'prov-r3-06'));
+      };
+
+      // 2. One refresh request; every probe round is parked in a gate while
+      //    the credential version is swapped underneath it (1->2->3->4->5).
+      const gates = [
+        createOneShotGate(),
+        createOneShotGate(),
+        createOneShotGate(),
+        createOneShotGate(),
+      ];
+      activeGate = gates[0]!;
+      const refreshPromise = fetch(`${api.origin}/api/models/status?refresh=1`);
+      refreshPromise.catch(() => {});
+
+      for (let round = 0; round < 4; round += 1) {
+        await waitForCondition(
+          () => probeArrivals >= round + 1,
+          15_000,
+          `refresh round ${round} probe to reach the fixture`,
+        );
+        await bumpCredentialVersion(round + 2);
+        if (round < 3) {
+          activeGate = gates[round + 1]!;
+        }
+        gates[round]!.release();
+      }
+
+      // 3. The final (4th) probe returns online for the OLD credential version
+      //    while the DB already holds version 5: the response must never be
+      //    published as online.
+      const refreshRes = await refreshPromise;
+      assert.equal(refreshRes.status, 200);
+      const st = (await refreshRes.json()) as ModelOnboardingStatus;
+      const provider = st.providers.find((p) => p.id === 'prov-r3-06');
+      assert.equal(provider?.credentialVersion, 5);
+      assert.equal(
+        st.localDeploy?.healthy,
+        false,
+        'a stale probe must never be republished as online after the retry limit',
+      );
+      assert.equal(st.localDeploy?.probeState, 'offline');
+      assert.equal(st.localDeploy?.stale, true);
+      assert.notEqual(
+        st.activeConversationEngine?.lastTestOk,
+        true,
+        'the stale verification must not surface as Passed',
+      );
+    } finally {
+      activeGate = null;
+      await srv.close();
+      await api.close();
+    }
+  });
+
+  it('R3-08: /api/health stays under 50ms while a provider write tx is paused pre-commit, flips atomically after commit, and survives rollback', async () => {
+    const dbCtx = await createDatabase({ inMemory: true });
+    const blobTmp = await fs.mkdtemp(path.join(suiteTmp, 'r3-08-blobs-'));
+    const blobStorage = new LocalFsBlobStorage(blobTmp);
+    let hookMode: 'off' | 'pause' | 'throw' = 'off';
+    let hookCalls = 0;
+    const pauseGate = createOneShotGate();
+    const router = createModelRouter({
+      db: dbCtx.db,
+      masterKey: 'wave2-test-master-key-32-bytes-ok',
+      env: { HOME: unauthHome, PATH: '' },
+      enableEnvFallback: false,
+      enableCliAutoDetect: false,
+      beforeCommitHook: async () => {
+        hookCalls += 1;
+        if (hookMode === 'pause') {
+          await pauseGate.promise;
+        } else if (hookMode === 'throw') {
+          throw new Error('R3-08 simulated commit failure');
+        }
+      },
+    });
+    const app = express();
+    app.use(express.json());
+    app.use('/api', createProjectsRouter({ dbCtx, blobStorage, modelRouter: router }));
+    app.use('/api', createModelsRouter({ modelRouter: router }));
+    app.use(
+      (
+        err: unknown,
+        _req: express.Request,
+        res: express.Response,
+        _next: express.NextFunction,
+      ) => {
+        if (err instanceof HttpRequestError) {
+          res
+            .status(err.statusCode)
+            .json({ ok: false, errorCode: err.code, message: err.message });
+          return;
+        }
+        res.status(500).json({ ok: false, errorCode: 'INTERNAL_ERROR' });
+      },
+    );
+    const srv = http.createServer(app);
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const apiOrigin = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+    const mock = await startMockOpenAiEndpoint({ models: ['m-r3-08'] });
+
+    try {
+      const project = await createBlankProject(dbCtx.db, { title: 'R3-08 Project' });
+      await activateProject(dbCtx.db, project.project.id);
+
+      // Warm-up: the health snapshot cache is populated from the committed empty state
+      const warmRes = await fetch(`${apiOrigin}/api/health`);
+      assert.equal(warmRes.status, 200);
+      const warmHealth = (await warmRes.json()) as HealthResponse;
+      assert.equal(warmHealth.modelConfigured, false);
+
+      // 1. Start a provider save that binds both slots; the transaction
+      //    parks at the test hook right before commit.
+      hookMode = 'pause';
+      const savePromise = fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r3-08-a',
+          kind: 'openai_compatible',
+          label: 'R3-08 Paused Save',
+          baseUrl: mock.baseUrl,
+          apiKey: 'sk-r3-08',
+          defaultModel: 'm-r3-08',
+          bindSlots: { fast_extract: 'm-r3-08', deep_reasoning: 'm-r3-08' },
+        }),
+      });
+      savePromise.catch(() => {});
+      await waitForCondition(
+        () => hookCalls === 1,
+        15_000,
+        'the provider save to reach the pre-commit hook',
+      );
+
+      // 2. While the write transaction is parked, /api/health must keep
+      //    serving the last committed snapshot without queueing behind the tx.
+      for (let probe = 0; probe < 12; probe += 1) {
+        const startedAt = Date.now();
+        const res = await fetch(`${apiOrigin}/api/health`);
+        const latencyMs = Date.now() - startedAt;
+        const body = (await res.json()) as HealthResponse;
+        assert.equal(res.status, 200);
+        assert.ok(
+          latencyMs < 50,
+          `health probe ${probe} took ${latencyMs}ms while the write tx was paused`,
+        );
+        assert.equal(
+          body.modelConfigured,
+          false,
+          'health must keep serving the last committed snapshot during the paused tx',
+        );
+        await new Promise((resolve) => setTimeout(resolve, 210));
+      }
+
+      // 3. Commit: the save completes and health flips atomically to the
+      //    newly committed state immediately afterwards.
+      pauseGate.release();
+      const saveRes = await savePromise;
+      assert.equal(saveRes.status, 200);
+      const postCommit = (await (await fetch(`${apiOrigin}/api/health`)).json()) as HealthResponse;
+      assert.equal(postCommit.modelConfigured, true);
+
+      // 4. Rollback: a second save that fails inside the hook must leave the
+      //    committed snapshot and the database untouched.
+      hookMode = 'throw';
+      const failRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r3-08-b',
+          kind: 'openai_compatible',
+          label: 'R3-08 Rolled Back Save',
+          baseUrl: mock.baseUrl,
+          apiKey: 'sk-r3-08-b',
+          defaultModel: 'm-r3-08',
+          bindSlots: { fast_extract: 'm-r3-08', deep_reasoning: 'm-r3-08' },
+        }),
+      });
+      assert.ok(
+        failRes.status >= 400,
+        `the failed save must not return success, got ${failRes.status}`,
+      );
+      const afterRollback = (await (await fetch(`${apiOrigin}/api/health`)).json()) as HealthResponse;
+      assert.equal(afterRollback.modelConfigured, true);
+      const rolledBackRows = await dbCtx.db
+        .select({ id: dbSchema.providerProfiles.id })
+        .from(dbSchema.providerProfiles)
+        .where(eq(dbSchema.providerProfiles.id, 'prov-r3-08-b'));
+      assert.equal(rolledBackRows.length, 0);
+    } finally {
+      hookMode = 'off';
+      pauseGate.release();
+      await mock.close();
+      srv.closeAllConnections?.();
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+      await dbCtx.close();
+      await fs.rm(blobTmp, { recursive: true, force: true }).catch(() => undefined);
     }
   });
 });
