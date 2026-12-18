@@ -2893,4 +2893,230 @@ process.exit(0);
       }
     }
   });
+
+  it('14. R3-07 R1: strict negation-first / strict-affirmative agy login parsing rejects 8 extended negative and empty-account texts', async () => {
+    const r1NegativeTexts = [
+      'No longer logged in',
+      'Not currently authenticated as user',
+      'Active session: false',
+      'Logged in: 0',
+      'Signed in: 0',
+      'Logged in: null',
+      'Account: ""',
+      'Account: (none)',
+    ] as const;
+    const r1ExtraNegativeTexts = [
+      "Account: ''",
+      'Account:',
+      'Email: ""',
+      'Authenticated: 0',
+      'Authenticated: unknown',
+      'Active session: (none)',
+      'Active session: null',
+      'Signed in: unauthenticated',
+      'logged in = 0',
+      'Session: false',
+      'Not yet signed in',
+    ];
+
+    // 14a. Pure classifier
+    for (const negText of [...r1NegativeTexts, ...r1ExtraNegativeTexts]) {
+      const cls = classifyAgyAuthProbeOutput(negText, '', true);
+      assert.equal(cls.loggedIn, false, `${negText}: loggedIn=false`);
+      assert.equal(cls.explicitlyLoggedOut, true, `${negText}: explicitlyLoggedOut=true`);
+    }
+    // A negative line wins over affirmative-looking lines in the same output
+    assert.equal(
+      classifyAgyAuthProbeOutput('Authenticated\nSession active\nAccount: (none)', '', true).loggedIn,
+      false,
+    );
+    // Unrecognised exit-0 text never defaults to logged in
+    for (const noise of ['Everything looks fine', 'agy 2.5.0 ready', 'Account status: pending']) {
+      assert.equal(classifyAgyAuthProbeOutput(noise, '', true).loggedIn, false, `${noise}: not logged in`);
+    }
+    // Existing affirmative evidence stays accepted
+    for (const posText of [
+      '{"loggedIn":true}',
+      '{"authenticated":true}',
+      'Authenticated\nSession active',
+      'Active session: agy-user',
+      'Signed in as researcher',
+      'Signed in as researcher@example.com',
+      'Logged in via Google',
+      'Authenticated as researcher@example.com',
+      'Auth: ok',
+      'Account: research-org',
+      'Email: researcher@example.com',
+      'Logged in: yes',
+      'Signed in: true',
+      'Authenticated: true',
+      'Active session: true',
+    ]) {
+      assert.equal(
+        classifyAgyAuthProbeOutput(posText, '', true).loggedIn,
+        true,
+        `Expected positive auth signal for: ${posText}`,
+      );
+    }
+
+    // 14b. Stub binary end-to-end: "agy acp --help" prints usage, "agy auth status"
+    // prints R1_AGY_TEXT verbatim with exit 0.
+    const r1Root = path.join(suiteRoot, 'r307-r1-agy-probe');
+    const r1BinDir = path.join(r1Root, 'bin');
+    const r1Home = path.join(r1Root, 'home');
+    const r1Scratch = path.join(r1Root, 'scratch');
+    await fs.mkdir(r1BinDir, { recursive: true });
+    await fs.mkdir(r1Home, { recursive: true });
+
+    const r1AgyBin = path.join(r1BinDir, 'agy');
+    await fs.writeFile(
+      r1AgyBin,
+      `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args[0] === '--version') { console.log('agy 2.5.1-r307r1'); process.exit(0); }
+if (args[0] === 'acp' && args[1] === '--help') { console.log('Usage: agy acp'); process.exit(0); }
+if (args[0] === 'auth' && args[1] === 'status') {
+  console.log(process.env.R1_AGY_TEXT || '');
+  process.exit(0);
+}
+if (args[0] === 'acp') {
+  let buf = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => {
+    buf += chunk;
+    let nl = buf.indexOf('\\n');
+    while (nl >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      nl = buf.indexOf('\\n');
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      if (msg.method === 'initialize') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } }) + '\\n');
+      } else if (msg.method === 'session/new') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'r1-sess-1' } }) + '\\n');
+      }
+    }
+  });
+  return;
+}
+process.exit(0);
+`,
+      { mode: 0o755 },
+    );
+
+    const nodeDir = path.dirname(process.execPath);
+    const missingBin = (name: string) => path.join(r1Root, 'missing-bins', name);
+    const offlineLocalFetch: typeof fetch = async () => {
+      throw new Error('local deploy probe disabled for hermetic test');
+    };
+
+    for (const [idx, negText] of r1NegativeTexts.entries()) {
+      const testEnv: NodeJS.ProcessEnv = {
+        PATH: `${r1BinDir}${path.delimiter}${nodeDir}`,
+        HOME: r1Home,
+        R1_AGY_TEXT: negText,
+      };
+
+      const agyStatus = await getAntigravityAcpStatus({
+        agyPath: r1AgyBin,
+        scratchDir: r1Scratch,
+        statusTimeoutMs: 1_500,
+        env: testEnv,
+      });
+      assert.equal(agyStatus.installed, true, `${negText}: installed`);
+      assert.equal(agyStatus.acpSupported, true, `${negText}: acpSupported`);
+      assert.equal(agyStatus.loggedIn, false, `${negText}: loggedIn=false`);
+      assert.equal(agyStatus.authMode, 'none', `${negText}: authMode=none`);
+
+      const harness = await detectCliHarness('agy', {
+        agyPath: r1AgyBin,
+        scratchDir: r1Scratch,
+        probeTimeoutMs: 1_500,
+        env: testEnv,
+      });
+      assert.equal(harness.installed, true, `${negText}: harness installed`);
+      assert.equal(harness.loggedIn, false, `${negText}: harness loggedIn=false`);
+      assert.equal(harness.ready, false, `${negText}: harness ready=false`);
+
+      const dbCtx = await createDatabase({ inMemory: true });
+      try {
+        const router = createModelRouter({
+          db: dbCtx.db,
+          secretKeyPath: path.join(r1Root, `key-${idx}`, '.secret.key'),
+          agyPath: r1AgyBin,
+          codexPath: missingBin('codex'),
+          piPath: missingBin('pi'),
+          claudePath: missingBin('claude'),
+          dshPath: missingBin('dsh'),
+          scratchDir: r1Scratch,
+          enableEnvFallback: false,
+          enableCliAutoDetect: true,
+          localFetchFn: offlineLocalFetch,
+          env: testEnv,
+        });
+
+        const onboarding = await router.getOnboardingStatus({ refresh: true });
+        assert.equal(onboarding.configured, false, `${negText}: onboarding.configured=false`);
+        assert.equal(onboarding.activeCliHarnessId ?? null, null, `${negText}: no active CLI`);
+        assert.notEqual(onboarding.slots.fast_extract.providerId, 'cli:agy');
+        assert.notEqual(onboarding.slots.deep_reasoning.providerId, 'cli:agy');
+
+        const fastHealth = await router.getFastHealthConfiguredSummary();
+        assert.equal(fastHealth.modelConfigured, false, `${negText}: modelConfigured=false`);
+        assert.equal(fastHealth.fastConfigured, false);
+        assert.equal(fastHealth.deepConfigured, false);
+      } finally {
+        await dbCtx.close();
+      }
+    }
+
+    // 14c. Affirmative regression guard through the stub: still auto-routes cli:agy
+    for (const [idx, posText] of [
+      'Authenticated\nSession active',
+      'Active session: agy-user',
+      'Signed in as researcher',
+      '{"loggedIn":true}',
+    ].entries()) {
+      const testEnv: NodeJS.ProcessEnv = {
+        PATH: `${r1BinDir}${path.delimiter}${nodeDir}`,
+        HOME: r1Home,
+        R1_AGY_TEXT: posText,
+      };
+      const harness = await detectCliHarness('agy', {
+        agyPath: r1AgyBin,
+        scratchDir: r1Scratch,
+        probeTimeoutMs: 1_500,
+        env: testEnv,
+      });
+      assert.equal(harness.loggedIn, true, `${posText}: harness loggedIn=true`);
+      assert.equal(harness.ready, true, `${posText}: harness ready=true`);
+
+      const dbCtx = await createDatabase({ inMemory: true });
+      try {
+        const router = createModelRouter({
+          db: dbCtx.db,
+          secretKeyPath: path.join(r1Root, `key-pos-${idx}`, '.secret.key'),
+          agyPath: r1AgyBin,
+          codexPath: missingBin('codex'),
+          piPath: missingBin('pi'),
+          claudePath: missingBin('claude'),
+          dshPath: missingBin('dsh'),
+          scratchDir: r1Scratch,
+          enableEnvFallback: false,
+          enableCliAutoDetect: true,
+          localFetchFn: offlineLocalFetch,
+          env: testEnv,
+        });
+        const onboarding = await router.getOnboardingStatus({ refresh: true });
+        assert.equal(onboarding.configured, true, `${posText}: onboarding.configured=true`);
+        assert.equal(onboarding.activeCliHarnessId, 'agy');
+        assert.equal(onboarding.slots.fast_extract.providerId, 'cli:agy');
+        const fastHealth = await router.getFastHealthConfiguredSummary();
+        assert.equal(fastHealth.modelConfigured, true, `${posText}: modelConfigured=true`);
+      } finally {
+        await dbCtx.close();
+      }
+    }
+  });
 });
