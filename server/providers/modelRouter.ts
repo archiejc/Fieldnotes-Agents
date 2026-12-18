@@ -112,10 +112,11 @@ export function normalizeEndpointUrl(
       return null;
     }
     const origin = parsed.origin.toLowerCase();
-    const normalizedPath = parsed.pathname
-      .replace(/\/+/g, '/')
-      .replace(/\/+$/, '');
-    return `${origin}${normalizedPath}`;
+    // R3-02: the OpenAI-compatible client sends internal slashes and the query
+    // string verbatim, so verification identity must preserve both - collapsing
+    // them would let a changed endpoint reuse an old pass with 0 requests.
+    const normalizedPath = parsed.pathname.replace(/\/+$/, '');
+    return `${origin}${normalizedPath}${parsed.search}`;
   } catch {
     return null;
   }
@@ -497,6 +498,7 @@ type InternalProviderUnverifiedDraftStored = ProviderUnverifiedDraftStored & {
 };
 
 type InternalProviderExtraConfigJson = ProviderExtraConfigJson & {
+  instanceToken?: string;
   verifiedEndpoint?: string | null;
   lastTestEndpoint?: string | null;
   verifiedModelsByCapability?: {
@@ -515,6 +517,40 @@ function parseExtraConfig(raw: unknown): InternalProviderExtraConfigJson {
   return raw && typeof raw === 'object' && !Array.isArray(raw)
     ? { ...(raw as InternalProviderExtraConfigJson) }
     : {};
+}
+
+// R3-04: unique per-row instance identity so a delete + recreate with the same
+// profile ID (which resets configVersion/credentialVersion back to 1/1) can
+// never be overwritten by an in-flight save of the previous instance (ABA).
+function providerInstanceTokenOf(
+  extra: InternalProviderExtraConfigJson,
+): string | null {
+  return typeof extra.instanceToken === 'string' && extra.instanceToken.trim()
+    ? extra.instanceToken
+    : null;
+}
+
+// R3-05: per-slot state signature (mode + owning binding) used to detect
+// concurrent slot changes (especially disabled) during in-flight verification.
+function slotStateSignature(
+  slotModes: Partial<Record<TaskModelSlot, SlotBindingMode>>,
+  bindings: ReadonlyArray<{
+    slot: TaskModelSlot;
+    providerId: string;
+    modelId: string;
+  }>,
+): Record<string, string> {
+  const bySlot = new Map<TaskModelSlot, { providerId: string; modelId: string }>();
+  for (const b of bindings) {
+    bySlot.set(b.slot, { providerId: b.providerId, modelId: b.modelId });
+  }
+  const out: Record<string, string> = {};
+  for (const slot of ALL_TASK_MODEL_SLOTS) {
+    const mode = slotModes[slot] ?? '';
+    const binding = bySlot.get(slot);
+    out[slot] = `${mode}|${binding ? `${binding.providerId}:${binding.modelId}` : ''}`;
+  }
+  return out;
 }
 
 function parsePgInt(raw: unknown, fallback = 1): number {
@@ -652,7 +688,9 @@ function computeCredentialFingerprint(params: {
       kind: params.kind,
       apiKey: params.apiKey?.trim() ?? '',
       credentialsJson: params.credentialsJson?.trim() ?? '',
-      authHeaders: canonicalAuthHeadersSignature(params.headers),
+      // R3-03: non-auth custom headers (e.g. X-Tenant) affect request routing,
+      // so every header is part of the verification fingerprint.
+      headers: canonicalHeadersSignature(params.headers),
     }),
   );
 }
@@ -1169,6 +1207,23 @@ export class ModelRouter implements ManageableModelRouter {
       return { failedEntry: null, passedEntry: baseCapEntry };
     }
     return { failedEntry: null, passedEntry: null };
+  }
+
+  private assertSameProviderInstance(
+    fresh: typeof schema.providerProfiles.$inferSelect,
+    initialInstanceToken: string | null,
+    initialCreatedAtMs: number | null,
+    message: string,
+    code: string,
+  ): void {
+    const freshToken = providerInstanceTokenOf(parseExtraConfig(fresh.extraConfigJson));
+    const sameInstance =
+      initialInstanceToken !== null
+        ? freshToken === initialInstanceToken
+        : fresh.createdAt.getTime() === initialCreatedAtMs;
+    if (!sameInstance) {
+      throw new InvalidSlotBindingError(message, 409, code);
+    }
   }
 
   private hasDbVerificationProof(params: {
@@ -2916,6 +2971,39 @@ export class ModelRouter implements ManageableModelRouter {
       initialSlotModes,
     );
 
+    // R3-04: capture the instance identity of the row being saved so a
+    // delete + recreate with the same ID cannot be silently overwritten.
+    const initialInstanceToken = existing
+      ? providerInstanceTokenOf(parseExtraConfig(existing.extraConfigJson))
+      : null;
+    const initialCreatedAtMs = existing ? existing.createdAt.getTime() : null;
+    // R3-05: snapshot every slot's state before verification so concurrent
+    // changes (especially disabled) to slots written by this save are caught
+    // at commit time.
+    const allSlotBindings = await this.db
+      .select()
+      .from(schema.taskModelBindings);
+    const initialSlotState = slotStateSignature(initialSlotModes, allSlotBindings);
+    const writtenSlots = new Set<TaskModelSlot>();
+    if (req.bindSlots && !req.saveAsDraft) {
+      for (const [rawSlot, rawModel] of Object.entries(req.bindSlots)) {
+        if (
+          ALL_TASK_MODEL_SLOTS.includes(rawSlot as TaskModelSlot) &&
+          typeof rawModel === 'string' &&
+          rawModel.trim().length > 0
+        ) {
+          writtenSlots.add(rawSlot as TaskModelSlot);
+        }
+      }
+    }
+    if (req.slotModes && !req.saveAsDraft) {
+      for (const rawSlot of Object.keys(req.slotModes)) {
+        if (ALL_TASK_MODEL_SLOTS.includes(rawSlot as TaskModelSlot)) {
+          writtenSlots.add(rawSlot as TaskModelSlot);
+        }
+      }
+    }
+
     const prevExtra = parseExtraConfig(existing?.extraConfigJson);
     const autoConfig = readLocalDeployAutoConfig(this.envSource);
 
@@ -3158,6 +3246,13 @@ export class ModelRouter implements ManageableModelRouter {
                   'STATE_CONFLICT',
                 );
               }
+              this.assertSameProviderInstance(
+                fresh,
+                initialInstanceToken,
+                initialCreatedAtMs,
+                `Provider profile "${providerId}" was deleted and recreated concurrently while saving draft.`,
+                'STATE_CONFLICT',
+              );
               const freshBindings = await tx
                 .select()
                 .from(schema.taskModelBindings)
@@ -3747,6 +3842,22 @@ export class ModelRouter implements ManageableModelRouter {
             );
           }
 
+          // R3-05: reject the save when any slot written by this request
+          // changed since the snapshot (especially set to disabled).
+          const freshSlotState = slotStateSignature(
+            await this.readSlotModes(tx),
+            await tx.select().from(schema.taskModelBindings),
+          );
+          for (const slot of writtenSlots) {
+            if (freshSlotState[slot] !== initialSlotState[slot]) {
+              throw new InvalidSlotBindingError(
+                `Slot "${slot}" changed concurrently while saving provider profile.`,
+                409,
+                'STATE_CONFLICT',
+              );
+            }
+          }
+
           if (existedBefore) {
             await tx.execute(
               sql`SELECT id FROM provider_profiles WHERE id = ${providerId} FOR UPDATE`,
@@ -3772,6 +3883,13 @@ export class ModelRouter implements ManageableModelRouter {
                 'STATE_CONFLICT',
               );
             }
+            this.assertSameProviderInstance(
+              fresh,
+              initialInstanceToken,
+              initialCreatedAtMs,
+              `Provider profile "${providerId}" was deleted and recreated concurrently.`,
+              'STATE_CONFLICT',
+            );
             const freshBindings = await tx
               .select()
               .from(schema.taskModelBindings)
@@ -3842,6 +3960,9 @@ export class ModelRouter implements ManageableModelRouter {
                 );
               }
             }
+
+            // R3-04: stamp a unique instance token on every new row.
+            nextExtra.instanceToken = crypto.randomUUID();
 
             await tx.insert(schema.providerProfiles).values({
               id: providerId,
@@ -3976,6 +4097,9 @@ export class ModelRouter implements ManageableModelRouter {
       existingProfileBindings,
       initialSlotModes,
     );
+    // R3-04: instance identity guard against delete + recreate (ABA).
+    const initialInstanceToken = providerInstanceTokenOf(prevExtra);
+    const initialCreatedAtMs = existing.createdAt.getTime();
 
     if (draft.kind === 'vertex_adc') {
       if (draft.credentialsJsonEncrypted) {
@@ -4336,6 +4460,13 @@ export class ModelRouter implements ManageableModelRouter {
               'DRAFT_CONFLICT',
             );
           }
+          this.assertSameProviderInstance(
+            fresh,
+            initialInstanceToken,
+            initialCreatedAtMs,
+            `Provider profile "${cleanId}" was deleted and recreated concurrently while promoting draft.`,
+            'DRAFT_CONFLICT',
+          );
 
           const freshBindings = await tx
             .select()
@@ -4451,6 +4582,13 @@ export class ModelRouter implements ManageableModelRouter {
     opts?: { requireVerification?: boolean },
   ): Promise<ModelOnboardingStatus> {
     const initialResetGeneration = await this.readResetGeneration();
+    // R3-05: snapshot every slot's state before verification so concurrent
+    // changes (especially disabled) to slots written by this request are
+    // caught at commit time.
+    const initialSlotState = slotStateSignature(
+      await this.readSlotModes(),
+      await this.db.select().from(schema.taskModelBindings),
+    );
     const providerRows = await this.db.select().from(schema.providerProfiles);
     const providerMap = new Map(providerRows.map((p) => [p.id, p]));
     const initialProviderSnapshots = new Map<
@@ -4471,11 +4609,13 @@ export class ModelRouter implements ManageableModelRouter {
       Array<{ res: TestProviderResponse; requestedModel: string | null }>
     >();
     const verifiedCombosThisCall = new Set<string>();
+    const affectedSlots = new Set<TaskModelSlot>();
 
     for (const entry of req.bindings ?? []) {
       if (!ALL_TASK_MODEL_SLOTS.includes(entry.slot)) {
         throw new InvalidSlotBindingError(`Unknown task model slot "${String(entry.slot)}".`);
       }
+      affectedSlots.add(entry.slot);
 
       const mode: SlotBindingMode | undefined = entry.mode;
       if (
@@ -4799,6 +4939,22 @@ export class ModelRouter implements ManageableModelRouter {
               );
             }
             lockedProviders.set(pid, cur);
+          }
+
+          // R3-05: reject the write when any slot this request modifies
+          // changed since the snapshot (especially set to disabled).
+          const freshSlotState = slotStateSignature(
+            await this.readSlotModes(tx),
+            await tx.select().from(schema.taskModelBindings),
+          );
+          for (const slot of affectedSlots) {
+            if (freshSlotState[slot] !== initialSlotState[slot]) {
+              throw new InvalidSlotBindingError(
+                `Slot "${slot}" changed concurrently while updating slot bindings.`,
+                409,
+                'STATE_CONFLICT',
+              );
+            }
           }
 
           for (const [pid, outcomes] of providerVerificationUpdates.entries()) {
