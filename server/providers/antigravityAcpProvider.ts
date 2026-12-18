@@ -987,6 +987,7 @@ class AcpStdioSession {
           new AcpSessionError(
             'spawn_error',
             `Failed to launch Antigravity ACP (${agyBin} acp): ${err.message}`,
+            { rawStderr: this.stderrText },
           ),
         );
         resolveExit();
@@ -1022,6 +1023,11 @@ class AcpStdioSession {
         resolveExit();
       });
     });
+  }
+
+  /** Everything the child has written to stderr so far (unprefixed, capped at the global limit). */
+  getStderrText(): string {
+    return this.stderrText;
   }
 
   private buildProcessExitError(code: number | null): AcpSessionError {
@@ -1098,6 +1104,8 @@ class AcpStdioSession {
             {
               ...(typeof errObj.code === 'number' ? { rpcCode: errObj.code } : {}),
               rawRpcMessage: typeof errObj.message === 'string' ? errObj.message : '',
+              // stderr collected so far: auth denials may arrive on either stream.
+              rawStderr: this.stderrText,
             },
           ),
         );
@@ -1138,13 +1146,16 @@ class AcpStdioSession {
         new AcpSessionError(
           'process_exit',
           'Antigravity ACP stdio session is already closed.',
+          { rawStderr: this.stderrText },
         ),
       );
     }
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       const makeAbortErr = () => {
-        const err = new AcpSessionError('aborted', 'Antigravity ACP turn aborted.');
+        const err = new AcpSessionError('aborted', 'Antigravity ACP turn aborted.', {
+          rawStderr: this.stderrText,
+        });
         err.name = 'AbortError';
         return err;
       };
@@ -1168,6 +1179,7 @@ class AcpStdioSession {
             new AcpSessionError(
               'timeout',
               `Antigravity ACP "${method}" timed out after ${timeoutMs}ms.`,
+              { rawStderr: this.stderrText },
             ),
           );
         }
@@ -1342,7 +1354,9 @@ async function probeAcpSessionLoginOnce(
         initializeFailure: {
           ...(structured ? { kind: structured.kind } : {}),
           ...(structured?.rpcCode !== undefined ? { rpcCode: structured.rpcCode } : {}),
-          ...(structured?.rawStderr !== undefined ? { rawStderr: structured.rawStderr } : {}),
+          rawStderr: [structured?.rawStderr, session.getStderrText()]
+            .filter((t): t is string => typeof t === 'string' && t.length > 0)
+            .join('\n'),
           ...(structured?.rawRpcMessage !== undefined
             ? { rawRpcMessage: structured.rawRpcMessage }
             : {}),
@@ -1396,9 +1410,51 @@ async function probeAcpSessionLoginOnce(
 const AGY_CUSTOMIZATIONS_FLAG_HELP_RE =
   /(?:^|[\s,[(|])--include-default-customizations(?=$|[\s=,\])|])/;
 
-const AGY_CUSTOMIZATIONS_OPTION_RE = /(?<![\w-])--include-default-customizations(?![\w-])/;
-const AGY_OPTION_REJECTION_RE =
-  /unknown|unrecognized|unsupported|unexpected|invalid|not\s+(?:supported|recognized|allowed)|no\s+such/i;
+const AGY_CUSTOMIZATIONS_OPTION_SRC = '(?<![\\w-])--include-default-customizations(?![\\w-])';
+const AGY_CUSTOMIZATIONS_OPTION_RE = new RegExp(AGY_CUSTOMIZATIONS_OPTION_SRC);
+// Rejection wording directly in front of the target option (no other `--opt` in between).
+const AGY_OPTION_REJECT_PREFIX_RE = new RegExp(
+  '(?:flag\\s+provided\\s+but\\s+not\\s+defined|provided\\s+but\\s+not\\s+defined|not\\s+defined|unknown|unrecognized|unrecognised|unsupported|unexpected|invalid|disallowed|not\\s+supported|not\\s+accepted|no\\s+such)' +
+    '(?:(?!--)[^\\n])*?' +
+    AGY_CUSTOMIZATIONS_OPTION_SRC,
+  'i',
+);
+// Rejection wording right behind the target option (same clause).
+const AGY_OPTION_REJECT_SUFFIX_RE = new RegExp(
+  AGY_CUSTOMIZATIONS_OPTION_SRC +
+    '(?:=[^\\s,;]*)?\\s*(?:is\\s+|was\\s+|are\\s+)?(?:not\\s+(?:accepted|supported|defined|allowed|recognized|recognised)|unsupported|unknown|unrecognized|unrecognised|invalid|rejected|disallowed)',
+  'i',
+);
+const AGY_NON_ERROR_CLAUSE_RE =
+  /^\s*(?:(?:usage|flags?|options?|commands?)\s*:|available\b|(?:try|see|use|hint|help|did\s+you\s+mean|maybe|run)\b)/i;
+
+/**
+ * True only when one error clause itself rejects the full target option. Usage /
+ * help / suggestion clauses and bracketed help syntax are ignored, and a clause
+ * rejecting some other option (`--dry-run`, `protocolVersion`) never qualifies.
+ */
+function rpcMessageRejectsCustomizationsOption(
+  rawRpcMessage: string,
+  rpcCode: number | undefined,
+): boolean {
+  const text = stripAgyProbeAnsi(rawRpcMessage);
+  for (const rawClause of text.split(/[;,\n]|\.(?=\s|$)/)) {
+    const clause = rawClause.replace(/\[[^\]]*\]/g, ' ').trim();
+    if (!clause || AGY_NON_ERROR_CLAUSE_RE.test(clause)) continue;
+    if (!AGY_CUSTOMIZATIONS_OPTION_RE.test(clause)) continue;
+    if (
+      AGY_OPTION_REJECT_PREFIX_RE.test(clause) ||
+      AGY_OPTION_REJECT_SUFFIX_RE.test(clause)
+    ) {
+      return true;
+    }
+    // Bare -32602 naming only the target option as the offending parameter.
+    if (rpcCode === -32602 && !/--(?!include-default-customizations(?![\w-]))[\w]/i.test(clause)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /** Raw (unprefixed, untruncated) texts checked for an explicit authentication rejection. */
 function isAuthRejectionFailure(failure: AcpInitializeFailure): boolean {
@@ -1412,13 +1468,9 @@ function isAuthRejectionFailure(failure: AcpInitializeFailure): boolean {
 function isOptionRejectionFailure(failure: AcpInitializeFailure): boolean {
   if (failure.kind === 'process_exit') return true;
   if (failure.kind !== 'rpc_error') return false;
-  const rpcText = failure.rawRpcMessage ?? '';
-  // Only an explicit rejection of the full target option qualifies; unrelated
-  // -32602/-32000 errors (protocolVersion, --dry-run, ...-file) never do.
-  return (
-    AGY_CUSTOMIZATIONS_OPTION_RE.test(rpcText) &&
-    (failure.rpcCode === -32602 || AGY_OPTION_REJECTION_RE.test(rpcText))
-  );
+  // Only a clause that itself rejects the full target option qualifies; unrelated
+  // -32602/-32000 errors (protocolVersion, --dry-run, ...-file, usage hints) never do.
+  return rpcMessageRejectsCustomizationsOption(failure.rawRpcMessage ?? '', failure.rpcCode);
 }
 
 /**
