@@ -22,8 +22,17 @@ export const ANTIGRAVITY_ELIGIBLE_SLOTS: ReadonlyArray<TaskModelSlot> = [
 ];
 
 const DEFAULT_PROBE_TIMEOUT_MS = 5_000;
+// Real `agy acp` handshakes (initialize + session/new) take ~2.5-4.5s, so the ACP
+// session probe gets its own, larger budget than the light `--version`/`--help` probes.
+const DEFAULT_ACP_SESSION_PROBE_TIMEOUT_MS = 12_000;
 const DEFAULT_EXEC_TIMEOUT_MS = 180_000;
 const KILL_GRACE_MS = 1_500;
+// Probe sessions reap their process group quickly and only wait briefly for buffered
+// stdout after the direct child exits (descendants may keep stdio pipes open).
+const PROBE_KILL_GRACE_MS = 150;
+const PROBE_EXIT_DRAIN_MS = 40;
+// After an RPC error from a live child, give trailing stderr (auth denials) a bounded chance to land.
+const PROBE_STDERR_DRAIN_MS = 50;
 const MAX_STDOUT_BYTES = 4 * 1024 * 1024; // 4 MB
 const MAX_STDERR_BYTES = 1 * 1024 * 1024; // 1 MB
 
@@ -139,25 +148,57 @@ function buildSafeChildEnv(
   return childEnv;
 }
 
-function terminateChildWithGrace(
+function signalChild(
   child: ReturnType<typeof spawn>,
-  graceMs = KILL_GRACE_MS,
+  signal: NodeJS.Signals,
+  killGroup: boolean,
 ): void {
-  if (child.exitCode !== null || child.signalCode !== null) {
-    return;
+  if (killGroup && process.platform !== 'win32' && typeof child.pid === 'number') {
+    try {
+      process.kill(-child.pid, signal);
+      return;
+    } catch {
+      // ESRCH (group already gone) or EPERM: fall back to the direct child below.
+    }
   }
   try {
-    child.kill('SIGTERM');
+    child.kill(signal);
   } catch {
     // ignore
   }
+}
+
+function processGroupAlive(child: ReturnType<typeof spawn>): boolean {
+  if (typeof child.pid !== 'number') return false;
+  try {
+    process.kill(-child.pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * SIGTERM, then SIGKILL after `graceMs`. With `killGroup` the signals target the
+ * whole process group (the child must have been spawned `detached`), so descendants
+ * holding stdio pipes are reaped too.
+ */
+function terminateChildWithGrace(
+  child: ReturnType<typeof spawn>,
+  graceMs = KILL_GRACE_MS,
+  killGroup = false,
+): void {
+  const directAlive = child.exitCode === null && child.signalCode === null;
+  if (!directAlive && !(killGroup && processGroupAlive(child))) {
+    return;
+  }
+  signalChild(child, 'SIGTERM', killGroup);
   const forceTimer = setTimeout(() => {
-    if (child.exitCode === null && child.signalCode === null) {
-      try {
-        child.kill('SIGKILL');
-      } catch {
-        // ignore
-      }
+    const stillAlive = killGroup
+      ? processGroupAlive(child)
+      : child.exitCode === null && child.signalCode === null;
+    if (stillAlive) {
+      signalChild(child, 'SIGKILL', killGroup);
     }
   }, graceMs);
   forceTimer.unref?.();
@@ -631,7 +672,21 @@ export async function getAntigravityAcpStatus(
     };
   }
 
-  const timeout = options?.statusTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+  const timeout = normalizeProbeTimeoutMs(options?.statusTimeoutMs, DEFAULT_PROBE_TIMEOUT_MS);
+  if (timeout === null) {
+    // Explicit non-finite / non-positive budgets fail closed deterministically:
+    // no subprocess, no handshake, no timer.
+    return {
+      installed: true,
+      loggedIn: false,
+      authMode: 'none',
+      acpSupported: false,
+      binaryPath: resolvedBin,
+      statusText: INVALID_PROBE_TIMEOUT_TEXT,
+      eligibleSlots: [...ANTIGRAVITY_ELIGIBLE_SLOTS],
+      loginHint: DEFAULT_AGY_LOGIN_HINT,
+    };
+  }
   const versionProbe = await runProbeSubprocess(resolvedBin, ['--version'], timeout, options);
   if (versionProbe.errnoCode === 'ENOENT' || versionProbe.errnoCode === 'EACCES') {
     return {
@@ -749,12 +804,17 @@ export async function getAntigravityAcpStatus(
     };
   }
 
-  const acpSessionVerified = await probeAcpSessionLogin(
+  const acpSessionTimeoutMs =
+    options?.statusTimeoutMs === undefined || options.statusTimeoutMs === null
+      ? DEFAULT_ACP_SESSION_PROBE_TIMEOUT_MS
+      : timeout;
+  const acpSessionProbe = await probeAcpSessionLogin(
     resolvedBin,
-    Math.min(timeout, 2_000),
+    acpSessionTimeoutMs,
     options,
+    combinedHelp,
   );
-  if (acpSessionVerified) {
+  if (acpSessionProbe.verified) {
     return {
       installed: true,
       loggedIn: true,
@@ -776,18 +836,64 @@ export async function getAntigravityAcpStatus(
     authMode: 'none',
     acpSupported: true,
     binaryPath: resolvedBin,
-    statusText:
-      'Antigravity CLI (`agy acp`) is installed, but no active authenticated session was detected.',
+    statusText: acpSessionProbe.timedOut
+      ? `Antigravity CLI (\`agy acp\`) session probe timed out after ${acpSessionTimeoutMs}ms.`
+      : 'Antigravity CLI (`agy acp`) is installed, but no active authenticated session was detected.',
     eligibleSlots: [...ANTIGRAVITY_ELIGIBLE_SLOTS],
     loginHint: DEFAULT_AGY_LOGIN_HINT,
     ...(versionText ? { versionText } : {}),
   };
 }
 
+type AcpSessionErrorKind =
+  | 'timeout'
+  | 'process_exit'
+  | 'spawn_error'
+  | 'rpc_error'
+  | 'aborted';
+
+/** Structured ACP session failure; callers classify on `kind`, never on message text. */
+class AcpSessionError extends Error {
+  readonly kind: AcpSessionErrorKind;
+  readonly rpcCode?: number;
+  readonly exitCode?: number | null;
+  /** Full child stderr, no prefix and no truncation (for auth-rejection checks). */
+  readonly rawStderr?: string;
+  /** Remote JSON-RPC error message exactly as received (no prefix). */
+  readonly rawRpcMessage?: string;
+
+  constructor(
+    kind: AcpSessionErrorKind,
+    message: string,
+    extra?: {
+      rpcCode?: number;
+      exitCode?: number | null;
+      rawStderr?: string;
+      rawRpcMessage?: string;
+    },
+  ) {
+    super(message);
+    this.name = 'AcpSessionError';
+    this.kind = kind;
+    if (extra?.rpcCode !== undefined) this.rpcCode = extra.rpcCode;
+    if (extra?.exitCode !== undefined) this.exitCode = extra.exitCode;
+    if (extra?.rawStderr !== undefined) this.rawStderr = extra.rawStderr;
+    if (extra?.rawRpcMessage !== undefined) this.rawRpcMessage = extra.rawRpcMessage;
+  }
+}
+
 interface PendingRpcRequest {
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
   timer: NodeJS.Timeout;
+}
+
+interface AcpStdioSessionOptions {
+  /** Probe mode: own process group, early exit detection, compact kill grace. */
+  probe?: boolean;
+  /** Absolute deadline used to bound the post-exit stdout drain window. */
+  deadlineMs?: number;
+  killGraceMs?: number;
 }
 
 /**
@@ -802,6 +908,10 @@ class AcpStdioSession {
   private stderrText = '';
   private closed = false;
   private readonly onNotification?: (method: string, params: Record<string, unknown>) => void;
+  private readonly probeMode: boolean;
+  private readonly detachedGroup: boolean;
+  private readonly killGraceMs: number;
+  private readonly deadlineMs?: number;
 
   constructor(
     agyBin: string,
@@ -809,8 +919,15 @@ class AcpStdioSession {
     sessionTempDir: string,
     env: NodeJS.ProcessEnv,
     onNotification?: (method: string, params: Record<string, unknown>) => void,
+    sessionOptions?: AcpStdioSessionOptions,
   ) {
     this.onNotification = onNotification;
+    this.probeMode = sessionOptions?.probe === true;
+    this.detachedGroup = this.probeMode && process.platform !== 'win32';
+    this.killGraceMs = sessionOptions?.killGraceMs ?? KILL_GRACE_MS;
+    if (sessionOptions?.deadlineMs !== undefined) {
+      this.deadlineMs = sessionOptions.deadlineMs;
+    }
     const rawArgs = ['acp', ...extraArgs];
     const spawnTarget = resolveCliSpawnTarget(agyBin, rawArgs, { env });
     const command = spawnTarget ? spawnTarget.command : agyBin;
@@ -818,12 +935,23 @@ class AcpStdioSession {
     const mergedEnv = spawnTarget?.extraEnv
       ? { ...env, ...spawnTarget.extraEnv }
       : env;
+    // Target resolution can block (sync fs): never launch once the budget is gone.
+    if (this.deadlineMs !== undefined && Date.now() >= this.deadlineMs) {
+      throw new AcpSessionError(
+        'timeout',
+        'Antigravity ACP session probe deadline elapsed before spawn.',
+      );
+    }
     this.child = spawn(command, finalArgs, {
       cwd: sessionTempDir,
       stdio: ['pipe', 'pipe', 'pipe'],
       shell: false,
       env: mergedEnv,
+      ...(this.detachedGroup ? { detached: true } : {}),
     });
+    if (this.detachedGroup) {
+      this.child.unref();
+    }
 
     this.child.stdout?.setEncoding('utf8');
     this.child.stderr?.setEncoding('utf8');
@@ -858,25 +986,102 @@ class AcpStdioSession {
       this.child.on('error', (err) => {
         this.closed = true;
         this.rejectAll(
-          new Error(`Failed to launch Antigravity ACP (${agyBin} acp): ${err.message}`),
+          new AcpSessionError(
+            'spawn_error',
+            `Failed to launch Antigravity ACP (${agyBin} acp): ${err.message}`,
+            { rawStderr: this.stderrText },
+          ),
         );
         resolveExit();
+      });
+
+      // `exit` fires when the direct process dies; `close` additionally waits for
+      // every stdio pipe, which a lingering descendant can hold open. In probe mode
+      // give buffered stdout a short drain window, then fail pending RPCs and reap
+      // the whole process group instead of waiting for descendants.
+      this.child.on('exit', (code) => {
+        if (!this.probeMode) return;
+        const remaining =
+          this.deadlineMs !== undefined ? this.deadlineMs - Date.now() : PROBE_EXIT_DRAIN_MS;
+        const drainMs = Math.max(0, Math.min(PROBE_EXIT_DRAIN_MS, remaining));
+        const drainTimer = setTimeout(() => {
+          if (this.closed) return;
+          this.closed = true;
+          this.rejectAll(this.buildProcessExitError(code));
+          this.destroyStdio();
+          this.reapProcessTree();
+        }, drainMs);
+        drainTimer.unref?.();
       });
 
       this.child.on('close', (code) => {
         this.closed = true;
         if (this.pending.size > 0) {
-          this.rejectAll(
-            new Error(
-              `Antigravity ACP process exited unexpectedly (code ${String(code)}): ${this.stderrText
-                .trim()
-                .slice(0, 400)}`,
-            ),
-          );
+          this.rejectAll(this.buildProcessExitError(code));
+        }
+        if (this.detachedGroup) {
+          this.reapProcessTree();
         }
         resolveExit();
       });
     });
+  }
+
+  /**
+   * Signals EOF on stdin and waits (bounded by `maxMs`) for stderr to end or the
+   * process to close, so stderr written right after an RPC reply is not lost.
+   */
+  async drainStderr(maxMs: number): Promise<void> {
+    if (maxMs <= 0 || this.closed) return;
+    const stderr = this.child.stderr;
+    if (!stderr || stderr.readableEnded || stderr.destroyed) return;
+    try {
+      this.child.stdin?.end();
+    } catch {
+      // ignore
+    }
+    await new Promise<void>((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        stderr.off('end', finish);
+        stderr.off('close', finish);
+        this.child.off('close', finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, maxMs);
+      stderr.once('end', finish);
+      stderr.once('close', finish);
+      this.child.once('close', finish);
+    });
+  }
+
+  /** Everything the child has written to stderr so far (unprefixed, capped at the global limit). */
+  getStderrText(): string {
+    return this.stderrText;
+  }
+
+  private buildProcessExitError(code: number | null): AcpSessionError {
+    return new AcpSessionError(
+      'process_exit',
+      `Antigravity ACP process exited unexpectedly (code ${String(code)}): ${this.stderrText
+        .trim()
+        .slice(0, 400)}`,
+      { exitCode: code, rawStderr: this.stderrText },
+    );
+  }
+
+  private destroyStdio(): void {
+    for (const stream of [this.child.stdin, this.child.stdout, this.child.stderr]) {
+      try {
+        stream?.destroy();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private reapProcessTree(): void {
+    terminateChildWithGrace(this.child, this.killGraceMs, this.detachedGroup);
   }
 
   private rejectAll(err: Error): void {
@@ -921,10 +1126,17 @@ class AcpStdioSession {
       if (parsed.error && typeof parsed.error === 'object') {
         const errObj = parsed.error as { message?: string; code?: number };
         entry.reject(
-          new Error(
+          new AcpSessionError(
+            'rpc_error',
             `ACP RPC error${errObj.code !== undefined ? ` (${errObj.code})` : ''}: ${
               errObj.message || 'Unknown error'
             }`,
+            {
+              ...(typeof errObj.code === 'number' ? { rpcCode: errObj.code } : {}),
+              rawRpcMessage: typeof errObj.message === 'string' ? errObj.message : '',
+              // stderr collected so far: auth denials may arrive on either stream.
+              rawStderr: this.stderrText,
+            },
           ),
         );
         return;
@@ -960,12 +1172,20 @@ class AcpStdioSession {
     closeOnTimeout = true,
   ): Promise<unknown> {
     if (this.closed) {
-      return Promise.reject(new Error('Antigravity ACP stdio session is already closed.'));
+      return Promise.reject(
+        new AcpSessionError(
+          'process_exit',
+          'Antigravity ACP stdio session is already closed.',
+          { rawStderr: this.stderrText },
+        ),
+      );
     }
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       const makeAbortErr = () => {
-        const err = new Error('Antigravity ACP turn aborted.');
+        const err = new AcpSessionError('aborted', 'Antigravity ACP turn aborted.', {
+          rawStderr: this.stderrText,
+        });
         err.name = 'AbortError';
         return err;
       };
@@ -985,7 +1205,13 @@ class AcpStdioSession {
         const entry = this.pending.get(id);
         if (entry) {
           this.pending.delete(id);
-          entry.reject(new Error(`Antigravity ACP "${method}" timed out after ${timeoutMs}ms.`));
+          entry.reject(
+            new AcpSessionError(
+              'timeout',
+              `Antigravity ACP "${method}" timed out after ${timeoutMs}ms.`,
+              { rawStderr: this.stderrText },
+            ),
+          );
         }
         if (closeOnTimeout) {
           this.close(true);
@@ -1022,32 +1248,37 @@ class AcpStdioSession {
   }
 
   close(immediateSignal = false): void {
-    if (this.closed && !immediateSignal) return;
+    if (this.closed && !immediateSignal && !this.detachedGroup) return;
     this.closed = true;
     try {
       this.child.stdin?.end();
     } catch {
       // ignore
     }
-    if (immediateSignal) {
-      terminateChildWithGrace(this.child, KILL_GRACE_MS);
+    if (immediateSignal || this.probeMode) {
+      this.reapProcessTree();
+      if (this.probeMode) this.destroyStdio();
       return;
     }
     const termTimer = setTimeout(() => {
-      terminateChildWithGrace(this.child, KILL_GRACE_MS);
+      terminateChildWithGrace(this.child, this.killGraceMs);
     }, 150);
     termTimer.unref?.();
   }
 
   async closeAndWait(): Promise<void> {
     this.close(false);
+    const boundMs = this.probeMode ? this.killGraceMs + 100 : this.killGraceMs + 350;
     await Promise.race([
       this.exitPromise,
       new Promise<void>((resolve) => {
-        const t = setTimeout(resolve, KILL_GRACE_MS + 350);
-        t.unref?.();
+        const t = setTimeout(resolve, boundMs);
+        // Probe sessions unref the child; this bound timer must stay ref'd so a
+        // sole in-flight probe can never let the event loop drain mid-await.
+        if (!this.probeMode) t.unref?.();
       }),
     ]);
+    if (this.probeMode) this.destroyStdio();
   }
 }
 
@@ -1065,44 +1296,125 @@ function hasDisallowedAcpAuthFlag(rec: Record<string, unknown>): boolean {
   );
 }
 
-async function probeAcpSessionLogin(
+export interface AcpSessionProbeResult {
+  verified: boolean;
+  timedOut: boolean;
+  errorMessage?: string;
+}
+
+export interface AcpInitializeFailure {
+  kind?: AcpSessionErrorKind;
+  rpcCode?: number;
+  message: string;
+  rawStderr?: string;
+  rawRpcMessage?: string;
+}
+
+interface AcpSessionProbeAttempt extends AcpSessionProbeResult {
+  /** Set only when the `initialize` request itself failed. */
+  initializeFailure?: AcpInitializeFailure;
+}
+
+const MAX_TIMER_MS = 2_147_483_647;
+const INVALID_PROBE_TIMEOUT_TEXT = 'Invalid Antigravity CLI probe timeout.';
+
+/**
+ * undefined/null => default; finite positive => used as-is (clamped to the Node
+ * timer ceiling); anything else (NaN, +/-Infinity, <= 0, non-number) => null.
+ */
+function normalizeProbeTimeoutMs(
+  raw: number | undefined | null,
+  defaultMs: number,
+): number | null {
+  if (raw === undefined || raw === null) return defaultMs;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return null;
+  return Math.min(raw, MAX_TIMER_MS);
+}
+
+async function probeAcpSessionLoginOnce(
   resolvedBin: string,
-  timeoutMs: number,
+  extraArgs: string[],
+  deadlineMs: number,
   options?: AntigravityAcpProviderOptions,
-): Promise<boolean> {
+  autoFlagAttached = false,
+): Promise<AcpSessionProbeAttempt> {
   const tempDir = await createIsolatedTurnDir(options);
-  const childEnv = buildSafeChildEnv(tempDir, options?.env);
   let session: AcpStdioSession | null = null;
-  const deadlineMs = Date.now() + Math.max(100, timeoutMs);
+  const fail = (extra?: Partial<AcpSessionProbeAttempt>): AcpSessionProbeAttempt => ({
+    verified: false,
+    timedOut: false,
+    ...extra,
+  });
 
   try {
-    session = new AcpStdioSession(
-      resolvedBin,
-      options?.extraAcpArgs ?? [],
-      tempDir,
-      childEnv,
-    );
+    // The directory creation above may have consumed the whole budget: never spawn then.
+    if (Date.now() >= deadlineMs) {
+      return fail({ timedOut: true });
+    }
+    const childEnv = buildSafeChildEnv(tempDir, options?.env);
+    session = new AcpStdioSession(resolvedBin, extraArgs, tempDir, childEnv, undefined, {
+      probe: true,
+      deadlineMs,
+      killGraceMs: PROBE_KILL_GRACE_MS,
+    });
 
-    const initRemainingMs = Math.max(50, deadlineMs - Date.now());
-    const initRes = await session.request(
-      'initialize',
-      {
-        protocolVersion: 1,
-        clientInfo: {
-          name: 'fieldnotes-studio',
-          version: '1.0.0',
+    const initRemainingMs = deadlineMs - Date.now();
+    if (initRemainingMs <= 0) {
+      return fail({ timedOut: true });
+    }
+    let initRes: unknown;
+    try {
+      initRes = await session.request(
+        'initialize',
+        {
+          protocolVersion: 1,
+          clientInfo: {
+            name: 'fieldnotes-studio',
+            version: '1.0.0',
+          },
+          clientCapabilities: {},
         },
-        clientCapabilities: {},
-      },
-      initRemainingMs,
-    );
+        initRemainingMs,
+      );
+    } catch (initErr) {
+      const structured = initErr instanceof AcpSessionError ? initErr : undefined;
+      const message = initErr instanceof Error ? initErr.message : String(initErr);
+      const activeSession = session;
+      const buildFailure = (): AcpInitializeFailure => ({
+        ...(structured ? { kind: structured.kind } : {}),
+        ...(structured?.rpcCode !== undefined ? { rpcCode: structured.rpcCode } : {}),
+        rawStderr: [structured?.rawStderr, activeSession.getStderrText()]
+          .filter((t): t is string => typeof t === 'string' && t.length > 0)
+          .join('\n'),
+        ...(structured?.rawRpcMessage !== undefined
+          ? { rawRpcMessage: structured.rawRpcMessage }
+          : {}),
+        message,
+      });
+      let failure = buildFailure();
+      if (shouldDrainStderrAfterRpcError(failure, autoFlagAttached)) {
+        // Fallback candidate only: the RPC reply can beat the child's stderr (e.g.
+        // "Account: none"), so wait a short, deadline-bounded moment before deciding.
+        await session.drainStderr(
+          Math.min(PROBE_STDERR_DRAIN_MS, Math.max(0, deadlineMs - Date.now())),
+        );
+        failure = buildFailure();
+      }
+      // An explicit auth rejection is final and is never reported as a local timeout.
+      const authRejected = isAuthRejectionFailure(failure);
+      return fail({
+        timedOut: !authRejected && (structured?.kind === 'timeout' || Date.now() >= deadlineMs),
+        errorMessage: message,
+        initializeFailure: failure,
+      });
+    }
     if (!isPlainObjectRecord(initRes) || hasDisallowedAcpAuthFlag(initRes)) {
-      return false;
+      return fail();
     }
 
     const sessionRemainingMs = deadlineMs - Date.now();
     if (sessionRemainingMs <= 0) {
-      return false;
+      return fail({ timedOut: true });
     }
 
     const sessionRes = await session.request(
@@ -1111,23 +1423,234 @@ async function probeAcpSessionLogin(
         cwd: tempDir,
         mcpServers: [],
       },
-      Math.max(50, sessionRemainingMs),
+      sessionRemainingMs,
     );
+    // A response that lands after the deadline is not a verification.
+    if (Date.now() >= deadlineMs) {
+      return fail({ timedOut: true });
+    }
     if (!isPlainObjectRecord(sessionRes) || hasDisallowedAcpAuthFlag(sessionRes)) {
-      return false;
+      return fail();
     }
 
     const sessionId =
       typeof sessionRes.sessionId === 'string' ? sessionRes.sessionId.trim() : '';
-    return sessionId.length > 0;
-  } catch {
-    return false;
+    return sessionId.length > 0 ? { verified: true, timedOut: false } : fail();
+  } catch (err) {
+    const structured = err instanceof AcpSessionError ? err : undefined;
+    const message = err instanceof Error ? err.message : String(err);
+    return fail({
+      timedOut: structured?.kind === 'timeout' || Date.now() >= deadlineMs,
+      errorMessage: message,
+    });
   } finally {
     if (session) {
       await session.closeAndWait();
     }
     await fs.rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
   }
+}
+
+const AGY_CUSTOMIZATIONS_FLAG_HELP_RE =
+  /(?:^|[\s,[(|])--include-default-customizations(?=$|[\s=,\])|])/;
+
+const AGY_CUSTOMIZATIONS_OPTION_SRC = '(?<![\\w-])--include-default-customizations(?![\\w-])';
+const AGY_CUSTOMIZATIONS_OPTION_RE = new RegExp(AGY_CUSTOMIZATIONS_OPTION_SRC);
+// Target option as the object/subject of a rejection: optional quotes/backticks and
+// an optional `=true|false`; the trailing guard keeps `-file` style names out.
+const AGY_TARGET_OPT_SRC =
+  '[\'"`]?--include-default-customizations(?:=(?:true|false))?[\'"`]?(?![\\w-])';
+const AGY_CLAUSE_BOUNDARY_SRC = '(?:^|[\\s:;,.(])';
+const AGY_OPTION_NOUN_SRC = '(?:cli|acp|command[- ]?line)\\s+';
+const AGY_OPTION_KIND_SRC = '(?:flags?|options?|arguments?|param(?:eter)?s?)';
+// Prefix form: the rejection word directly modifies the option that follows
+// (nothing may sit in between, so `invalid protocolVersion, try --x` never matches).
+const AGY_OPTION_REJECT_PREFIX_RE = new RegExp(
+  AGY_CLAUSE_BOUNDARY_SRC +
+    '(?:(?:unknown|unrecognized|unrecognised|unsupported|unexpected|invalid|disallowed|no\\s+such|not\\s+(?:supported|accepted|defined|allowed))\\s+(?:' +
+    AGY_OPTION_NOUN_SRC +
+    ')?(?:' +
+    AGY_OPTION_KIND_SRC +
+    '\\s*)?|(?:flag|option)\\s+provided\\s+but\\s+not\\s+defined\\s*)[:=]?\\s*' +
+    AGY_TARGET_OPT_SRC,
+  'gi',
+);
+// Suffix form: the option is the subject followed by a negative predicate.
+const AGY_OPTION_REJECT_SUFFIX_RE = new RegExp(
+  AGY_CLAUSE_BOUNDARY_SRC +
+    '(?:(?:' +
+    AGY_OPTION_NOUN_SRC +
+    ')?' +
+    AGY_OPTION_KIND_SRC +
+    '\\s+)?' +
+    AGY_TARGET_OPT_SRC +
+    '\\s+(?:is\\s+|was\\s+|are\\s+)?(?:not\\s+(?:accepted|supported|defined|allowed|recognized|recognised)|unsupported|unknown|unrecognized|unrecognised|invalid|rejected|disallowed)\\b',
+  'gi',
+);
+// A match preceded by a suggestion/command-echo word is advice, not a rejection.
+const AGY_SUGGESTION_BEFORE_RE =
+  /(?:\b(?:try|see|use|run|running|hint|maybe)|did\s+you\s+mean)\s*$/i;
+// Help / option-list headings are only recognised at the start of a line or clause.
+const AGY_HELP_HEADING_RE =
+  /^\s*(?:(?:supported|available|valid|allowed)\s+)?(?:usage|flags?|options?|commands?|arguments?)\s*:/i;
+// ...or as a trailing help list after a finished sentence (`. Supported options: ...`).
+const AGY_INLINE_HELP_TAIL_RE =
+  /[.;]\s+(?:(?:supported|available|valid|allowed)\s+)?(?:usage|flags?|options?|commands?|arguments?)\s*:/i;
+const AGY_SUGGESTION_RE =
+  /^\s*(?:try|see|use|hint|help|did\s+you\s+mean|maybe|run|available)\b/i;
+
+function clauseRejectsCustomizationsOption(clause: string): boolean {
+  for (const re of [AGY_OPTION_REJECT_PREFIX_RE, AGY_OPTION_REJECT_SUFFIX_RE]) {
+    for (const m of clause.matchAll(re)) {
+      if (!AGY_SUGGESTION_BEFORE_RE.test(clause.slice(0, m.index ?? 0))) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * True only when one error clause itself rejects the full target option. Heading
+ * lines (and their indented continuations) and suggestion clauses are skipped, a
+ * trailing inline help list is cut off while the error sentence before it is kept,
+ * bracketed help syntax is ignored, and a clause rejecting another option
+ * (`--dry-run`, `protocolVersion`) never qualifies. Clauses split on `;` and
+ * sentence periods only, so option enumerations keep their heading context.
+ */
+function rpcMessageRejectsCustomizationsOption(rawRpcMessage: string): boolean {
+  const text = stripAgyProbeAnsi(rawRpcMessage);
+  let inHelpBlock = false;
+  for (const rawLine of text.split('\n')) {
+    if (!rawLine.trim()) {
+      inHelpBlock = false;
+      continue;
+    }
+    const indented = /^\s+/.test(rawLine);
+    // Only list headings drop a whole line; suggestion sentences are filtered per clause
+    // below so a real rejection sharing the line (`Hint: ...; unsupported option ...`) survives.
+    if (AGY_HELP_HEADING_RE.test(rawLine)) {
+      inHelpBlock = true;
+      continue;
+    }
+    if (indented && inHelpBlock) continue;
+    if (!indented) inHelpBlock = false;
+    if (AGY_SUGGESTION_RE.test(rawLine)) inHelpBlock = true;
+    let line = rawLine;
+    const tail = AGY_INLINE_HELP_TAIL_RE.exec(line);
+    if (tail) {
+      line = line.slice(0, tail.index);
+      inHelpBlock = true;
+    }
+    for (const rawClause of line.split(/;|\.(?=\s|$)/)) {
+      const clause = rawClause.replace(/\[[^\]]*\]/g, ' ').trim();
+      if (!clause || AGY_HELP_HEADING_RE.test(clause) || AGY_SUGGESTION_RE.test(clause)) continue;
+      if (!AGY_CUSTOMIZATIONS_OPTION_RE.test(clause)) continue;
+      if (clauseRejectsCustomizationsOption(clause)) return true;
+    }
+  }
+  return false;
+}
+
+/** Raw (unprefixed, untruncated) texts checked for an explicit authentication rejection. */
+function isAuthRejectionFailure(failure: AcpInitializeFailure): boolean {
+  if (failure.rpcCode === -32001) return true;
+  return [failure.rawStderr, failure.rawRpcMessage, failure.message].some(
+    (text) =>
+      typeof text === 'string' && text.length > 0 && isAuthErrorText(stripAgyProbeAnsi(text)),
+  );
+}
+
+/**
+ * Whether a failed `initialize` is worth a short stderr drain: only an RPC error from
+ * a probe that auto-attached `--include-default-customizations=false`, that is not
+ * already an explicit auth rejection, and that is a fallback candidate (it explicitly
+ * rejects that option). Everything else is final immediately.
+ */
+export function shouldDrainStderrAfterRpcError(
+  failure: AcpInitializeFailure,
+  autoFlagAttached: boolean,
+): boolean {
+  return (
+    autoFlagAttached &&
+    failure.kind === 'rpc_error' &&
+    !isAuthRejectionFailure(failure) &&
+    rpcMessageRejectsCustomizationsOption(failure.rawRpcMessage ?? '')
+  );
+}
+
+function isOptionRejectionFailure(failure: AcpInitializeFailure): boolean {
+  if (failure.kind === 'process_exit') return true;
+  if (failure.kind !== 'rpc_error') return false;
+  // Only a clause that itself rejects the full target option qualifies; unrelated
+  // -32602/-32000 errors (protocolVersion, --dry-run, ...-file, usage hints) never do.
+  return rpcMessageRejectsCustomizationsOption(failure.rawRpcMessage ?? '');
+}
+
+/**
+ * Verifies a login by completing `initialize` + `session/new` against `agy acp`.
+ * Fail-closed: only a valid non-empty `sessionId` received before the deadline
+ * yields `verified: true`. When `agy acp --help` advertises the exact option
+ * `--include-default-customizations`, the probe passes `=false` for a faster
+ * handshake and retries once without it only if that attempt failed before
+ * `initialize` completed because of an early process exit or an explicit option
+ * rejection (never for authentication rejections), within the remaining budget.
+ */
+async function probeAcpSessionLogin(
+  resolvedBin: string,
+  timeoutMs: number,
+  options?: AntigravityAcpProviderOptions,
+  combinedHelp = '',
+): Promise<AcpSessionProbeResult> {
+  const effectiveTimeoutMs = normalizeProbeTimeoutMs(
+    timeoutMs,
+    DEFAULT_ACP_SESSION_PROBE_TIMEOUT_MS,
+  );
+  if (effectiveTimeoutMs === null) {
+    return { verified: false, timedOut: false, errorMessage: INVALID_PROBE_TIMEOUT_TEXT };
+  }
+  const deadlineMs = Date.now() + effectiveTimeoutMs;
+  const baseExtraArgs = options?.extraAcpArgs ?? [];
+  const hasCustomizationFlag = baseExtraArgs.some(
+    (arg) =>
+      arg === '--include-default-customizations' ||
+      arg.startsWith('--include-default-customizations='),
+  );
+  const useDisableFlag =
+    AGY_CUSTOMIZATIONS_FLAG_HELP_RE.test(combinedHelp) && !hasCustomizationFlag;
+
+  const toResult = (a: AcpSessionProbeAttempt): AcpSessionProbeResult => ({
+    verified: a.verified,
+    timedOut: a.timedOut,
+    ...(a.errorMessage ? { errorMessage: a.errorMessage } : {}),
+  });
+
+  if (!useDisableFlag) {
+    return toResult(
+      await probeAcpSessionLoginOnce(resolvedBin, baseExtraArgs, deadlineMs, options, false),
+    );
+  }
+
+  const first = await probeAcpSessionLoginOnce(
+    resolvedBin,
+    [...baseExtraArgs, '--include-default-customizations=false'],
+    deadlineMs,
+    options,
+    true,
+  );
+  const failure = first.initializeFailure;
+  const authRejected = failure !== undefined && isAuthRejectionFailure(failure);
+  const shouldRetry =
+    !first.verified &&
+    !first.timedOut &&
+    failure !== undefined &&
+    !authRejected &&
+    isOptionRejectionFailure(failure) &&
+    Date.now() < deadlineMs;
+  if (!shouldRetry) {
+    return toResult(first);
+  }
+  return toResult(
+    await probeAcpSessionLoginOnce(resolvedBin, baseExtraArgs, deadlineMs, options),
+  );
 }
 
 interface AcpAvailableModelInfo {
