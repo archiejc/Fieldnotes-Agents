@@ -3875,4 +3875,134 @@ process.exit(0);
       assert.deepEqual(r.lines, [FLAG, 'ARGS:'], `${retry.msg}: exactly one retry`);
     }
   });
+
+  it('20. hq#17 R4: trailing stderr after an RPC error is drained, option-list headings keep their context, and quoted options are rejected explicitly', async () => {
+    const root = path.join(suiteRoot, 'hq17r4-agy-probe');
+    const binDir = path.join(root, 'bin');
+    const home = path.join(root, 'home');
+    const scratch = path.join(root, 'scratch');
+    await fs.mkdir(binDir, { recursive: true });
+    await fs.mkdir(home, { recursive: true });
+
+    const agyBin = path.join(binDir, 'agy');
+    await fs.writeFile(
+      agyBin,
+      `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+if (args[0] === '--version') { console.log('agy 1.6.0-hq17r4'); process.exit(0); }
+if (args[0] === 'acp' && args[1] === '--help') {
+  console.log('Usage: agy acp [--login]');
+  console.log('  --include-default-customizations <bool>  Load default plugins');
+  process.exit(0);
+}
+if (args[0] === 'auth') { console.error('Error: unexpected argument "auth"'); process.exit(2); }
+if (args[0] === 'acp') {
+  fs.appendFileSync(process.env.HQ17R4_ARGS_LOG, 'ARGS:' + args.slice(1).join(' ') + '\\n');
+  const hasFlag = args.some((a) => a.startsWith('--include-default-customizations'));
+  let buf = '';
+  const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => {
+    buf += chunk;
+    let nl = buf.indexOf('\\n');
+    while (nl >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      nl = buf.indexOf('\\n');
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      if (msg.method === 'initialize') {
+        if (hasFlag && process.env.HQ17R4_RPC_MSG) {
+          send({
+            jsonrpc: '2.0',
+            id: msg.id,
+            error: { code: Number(process.env.HQ17R4_RPC_CODE), message: process.env.HQ17R4_RPC_MSG },
+          });
+          // stderr lands AFTER the RPC reply
+          if (process.env.HQ17R4_LATE_STDERR) {
+            setTimeout(() => process.stderr.write(process.env.HQ17R4_LATE_STDERR + '\\n'), 15);
+          }
+          continue;
+        }
+        send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } });
+      } else if (msg.method === 'session/new') {
+        send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'hq17r4-sess' } });
+      }
+    }
+  });
+  return;
+}
+process.exit(0);
+`,
+      { mode: 0o755 },
+    );
+
+    const nodeDir = path.dirname(process.execPath);
+    const FLAG = 'ARGS:--include-default-customizations=false';
+    let idx = 0;
+    const run = async (opts: {
+      code: number;
+      msg: string;
+      lateStderr?: string;
+    }): Promise<{ loggedIn: boolean; ready: boolean; lines: string[] }> => {
+      idx += 1;
+      const argsLog = path.join(root, `args-${idx}.log`);
+      const env: NodeJS.ProcessEnv = {
+        PATH: `${binDir}${path.delimiter}${nodeDir}`,
+        HOME: home,
+        HQ17R4_ARGS_LOG: argsLog,
+        HQ17R4_RPC_CODE: String(opts.code),
+        HQ17R4_RPC_MSG: opts.msg,
+        ...(opts.lateStderr ? { HQ17R4_LATE_STDERR: opts.lateStderr } : {}),
+      };
+      const status = await getAntigravityAcpStatus({ agyPath: agyBin, scratchDir: scratch, env });
+      const lines: string[] = (await fs.readFile(argsLog, 'utf8').catch(() => ''))
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const harness = await detectCliHarness('agy', { agyPath: agyBin, scratchDir: scratch, env });
+      return { loggedIn: status.loggedIn, ready: harness.ready, lines };
+    };
+
+    // (1) RPC error first, denial on stderr right after it => never retried
+    for (const denial of ['Account: none', 'Logged in: no', 'Signed in: no', 'Not signed in']) {
+      const r = await run({
+        code: -32602,
+        msg: 'unsupported option --include-default-customizations=false',
+        lateStderr: denial,
+      });
+      assert.equal(r.loggedIn, false, `${denial}: loggedIn=false`);
+      assert.equal(r.ready, false, `${denial}: ready=false`);
+      assert.deepEqual(r.lines, [FLAG], `${denial}: single handshake`);
+    }
+
+    // (2) option-list headings keep their context (no comma splitting, no bare -32602)
+    for (const msg of [
+      'invalid protocolVersion\nSupported options: --include-default-customizations',
+      'invalid protocolVersion\nOptions: --foo, --include-default-customizations',
+      'invalid protocolVersion\nOptions: --include-default-customizations, --foo',
+      'invalid protocolVersion\nAvailable flags:\n  --include-default-customizations  Load default plugins',
+    ]) {
+      const r = await run({ code: -32602, msg });
+      assert.equal(r.loggedIn, false, `${msg}: loggedIn=false`);
+      assert.deepEqual(r.lines, [FLAG], `${msg}: no retry`);
+    }
+    {
+      const r = await run({ code: -32602, msg: '--include-default-customizations' });
+      assert.equal(r.loggedIn, false, 'bare -32602 naming the option is not an explicit rejection');
+      assert.deepEqual(r.lines, [FLAG]);
+    }
+
+    // (3) quoted / backticked option names are explicit rejections
+    for (const msg of [
+      "option '--include-default-customizations' is not supported",
+      'option "--include-default-customizations=false" is not accepted',
+      '`--include-default-customizations` is unknown',
+    ]) {
+      const r = await run({ code: -32000, msg });
+      assert.equal(r.loggedIn, true, `${msg}: falls back and logs in`);
+      assert.deepEqual(r.lines, [FLAG, 'ARGS:'], `${msg}: exactly one retry`);
+    }
+  });
 });

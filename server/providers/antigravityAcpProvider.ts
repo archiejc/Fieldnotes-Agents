@@ -31,6 +31,8 @@ const KILL_GRACE_MS = 1_500;
 // stdout after the direct child exits (descendants may keep stdio pipes open).
 const PROBE_KILL_GRACE_MS = 150;
 const PROBE_EXIT_DRAIN_MS = 40;
+// After an RPC error from a live child, give trailing stderr (auth denials) a bounded chance to land.
+const PROBE_STDERR_DRAIN_MS = 50;
 const MAX_STDOUT_BYTES = 4 * 1024 * 1024; // 4 MB
 const MAX_STDERR_BYTES = 1 * 1024 * 1024; // 1 MB
 
@@ -1025,6 +1027,34 @@ class AcpStdioSession {
     });
   }
 
+  /**
+   * Signals EOF on stdin and waits (bounded by `maxMs`) for stderr to end or the
+   * process to close, so stderr written right after an RPC reply is not lost.
+   */
+  async drainStderr(maxMs: number): Promise<void> {
+    if (maxMs <= 0 || this.closed) return;
+    const stderr = this.child.stderr;
+    if (!stderr || stderr.readableEnded || stderr.destroyed) return;
+    try {
+      this.child.stdin?.end();
+    } catch {
+      // ignore
+    }
+    await new Promise<void>((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        stderr.off('end', finish);
+        stderr.off('close', finish);
+        this.child.off('close', finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, maxMs);
+      stderr.once('end', finish);
+      stderr.once('close', finish);
+      this.child.once('close', finish);
+    });
+  }
+
   /** Everything the child has written to stderr so far (unprefixed, capped at the global limit). */
   getStderrText(): string {
     return this.stderrText;
@@ -1348,6 +1378,13 @@ async function probeAcpSessionLoginOnce(
     } catch (initErr) {
       const structured = initErr instanceof AcpSessionError ? initErr : undefined;
       const message = initErr instanceof Error ? initErr.message : String(initErr);
+      if (structured?.kind === 'rpc_error') {
+        // The RPC reply can beat the child's stderr (e.g. "Account: none"): wait a
+        // short, deadline-bounded moment so the denial is seen before deciding.
+        await session.drainStderr(
+          Math.min(PROBE_STDERR_DRAIN_MS, Math.max(0, deadlineMs - Date.now())),
+        );
+      }
       return fail({
         timedOut: structured?.kind === 'timeout' || Date.now() >= deadlineMs,
         errorMessage: message,
@@ -1419,38 +1456,51 @@ const AGY_OPTION_REJECT_PREFIX_RE = new RegExp(
     AGY_CUSTOMIZATIONS_OPTION_SRC,
   'i',
 );
-// Rejection wording right behind the target option (same clause).
+// Rejection wording right behind the target option (same clause); the option may be
+// wrapped in quotes/backticks and carry an `=value`.
 const AGY_OPTION_REJECT_SUFFIX_RE = new RegExp(
   AGY_CUSTOMIZATIONS_OPTION_SRC +
-    '(?:=[^\\s,;]*)?\\s*(?:is\\s+|was\\s+|are\\s+)?(?:not\\s+(?:accepted|supported|defined|allowed|recognized|recognised)|unsupported|unknown|unrecognized|unrecognised|invalid|rejected|disallowed)',
+    '(?:=[^\\s\'"`,;]*)?[\'"`]?\\s*(?:is\\s+|was\\s+|are\\s+)?(?:not\\s+(?:accepted|supported|defined|allowed|recognized|recognised)|unsupported|unknown|unrecognized|unrecognised|invalid|rejected|disallowed)',
   'i',
 );
-const AGY_NON_ERROR_CLAUSE_RE =
-  /^\s*(?:(?:usage|flags?|options?|commands?)\s*:|available\b|(?:try|see|use|hint|help|did\s+you\s+mean|maybe|run)\b)/i;
+// Help / option-list headings and suggestion sentences are never error clauses.
+const AGY_HELP_HEADING_RE =
+  /^\s*(?:usage|flags?|options?|commands?|arguments?)\s*:|\b(?:supported|available|valid|allowed)\s+(?:options|flags|commands|arguments)\s*:/i;
+const AGY_SUGGESTION_RE =
+  /^\s*(?:try|see|use|hint|help|did\s+you\s+mean|maybe|run|available)\b/i;
 
 /**
- * True only when one error clause itself rejects the full target option. Usage /
- * help / suggestion clauses and bracketed help syntax are ignored, and a clause
- * rejecting some other option (`--dry-run`, `protocolVersion`) never qualifies.
+ * True only when one error clause itself rejects the full target option. Whole
+ * help/option-list lines (and their indented continuations) and suggestion clauses
+ * are skipped, bracketed help syntax is ignored, and a clause rejecting another
+ * option (`--dry-run`, `protocolVersion`) never qualifies. Clauses split on `;` and
+ * sentence periods only, so comma-separated option lists keep their heading context.
  */
-function rpcMessageRejectsCustomizationsOption(
-  rawRpcMessage: string,
-  rpcCode: number | undefined,
-): boolean {
+function rpcMessageRejectsCustomizationsOption(rawRpcMessage: string): boolean {
   const text = stripAgyProbeAnsi(rawRpcMessage);
-  for (const rawClause of text.split(/[;,\n]|\.(?=\s|$)/)) {
-    const clause = rawClause.replace(/\[[^\]]*\]/g, ' ').trim();
-    if (!clause || AGY_NON_ERROR_CLAUSE_RE.test(clause)) continue;
-    if (!AGY_CUSTOMIZATIONS_OPTION_RE.test(clause)) continue;
-    if (
-      AGY_OPTION_REJECT_PREFIX_RE.test(clause) ||
-      AGY_OPTION_REJECT_SUFFIX_RE.test(clause)
-    ) {
-      return true;
+  let inHelpBlock = false;
+  for (const line of text.split('\n')) {
+    if (!line.trim()) {
+      inHelpBlock = false;
+      continue;
     }
-    // Bare -32602 naming only the target option as the offending parameter.
-    if (rpcCode === -32602 && !/--(?!include-default-customizations(?![\w-]))[\w]/i.test(clause)) {
-      return true;
+    const indented = /^\s+/.test(line);
+    if (AGY_HELP_HEADING_RE.test(line) || AGY_SUGGESTION_RE.test(line)) {
+      inHelpBlock = true;
+      continue;
+    }
+    if (indented && inHelpBlock) continue;
+    if (!indented) inHelpBlock = false;
+    for (const rawClause of line.split(/;|\.(?=\s|$)/)) {
+      const clause = rawClause.replace(/\[[^\]]*\]/g, ' ').trim();
+      if (!clause || AGY_HELP_HEADING_RE.test(clause) || AGY_SUGGESTION_RE.test(clause)) continue;
+      if (!AGY_CUSTOMIZATIONS_OPTION_RE.test(clause)) continue;
+      if (
+        AGY_OPTION_REJECT_PREFIX_RE.test(clause) ||
+        AGY_OPTION_REJECT_SUFFIX_RE.test(clause)
+      ) {
+        return true;
+      }
     }
   }
   return false;
@@ -1470,7 +1520,7 @@ function isOptionRejectionFailure(failure: AcpInitializeFailure): boolean {
   if (failure.kind !== 'rpc_error') return false;
   // Only a clause that itself rejects the full target option qualifies; unrelated
   // -32602/-32000 errors (protocolVersion, --dry-run, ...-file, usage hints) never do.
-  return rpcMessageRejectsCustomizationsOption(failure.rawRpcMessage ?? '', failure.rpcCode);
+  return rpcMessageRejectsCustomizationsOption(failure.rawRpcMessage ?? '');
 }
 
 /**
