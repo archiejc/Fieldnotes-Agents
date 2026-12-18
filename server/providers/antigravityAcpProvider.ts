@@ -1525,12 +1525,15 @@ function rpcMessageRejectsCustomizationsOption(rawRpcMessage: string): boolean {
       continue;
     }
     const indented = /^\s+/.test(rawLine);
-    if (AGY_HELP_HEADING_RE.test(rawLine) || AGY_SUGGESTION_RE.test(rawLine)) {
+    // Only list headings drop a whole line; suggestion sentences are filtered per clause
+    // below so a real rejection sharing the line (`Hint: ...; unsupported option ...`) survives.
+    if (AGY_HELP_HEADING_RE.test(rawLine)) {
       inHelpBlock = true;
       continue;
     }
     if (indented && inHelpBlock) continue;
     if (!indented) inHelpBlock = false;
+    if (AGY_SUGGESTION_RE.test(rawLine)) inHelpBlock = true;
     let line = rawLine;
     const tail = AGY_INLINE_HELP_TAIL_RE.exec(line);
     if (tail) {

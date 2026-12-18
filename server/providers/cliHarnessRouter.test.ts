@@ -4123,6 +4123,24 @@ process.exit(0);
       assert.deepEqual(r.lines, [FLAG, 'ARGS:']);
     }
 
+    // (2b) a hint/suggestion only drops its own clause, never a real rejection beside it
+    for (const msg of [
+      'Hint: see agy acp --help; unsupported option --include-default-customizations=false',
+      'Hint: see agy acp --help\nunsupported option --include-default-customizations=false',
+    ]) {
+      const r = await run({ code: -32000, msg });
+      assert.equal(r.loggedIn, true, `${msg}: real rejection clause still falls back`);
+      assert.deepEqual(r.lines, [FLAG, 'ARGS:'], `${msg}: exactly one retry`);
+    }
+    for (const msg of [
+      'Hint: try --include-default-customizations=false',
+      'Hint: see --include-default-customizations',
+    ]) {
+      const r = await run({ code: -32000, msg });
+      assert.equal(r.loggedIn, false, `${msg}: pure hint is not a rejection`);
+      assert.deepEqual(r.lines, [FLAG], `${msg}: single handshake`);
+    }
+
     // (3) explicit auth rejection with stderr left open: final auth failure, never a timeout
     {
       const r = await run({ code: -32001, msg: 'Not signed in', statusTimeoutMs: 400 });
