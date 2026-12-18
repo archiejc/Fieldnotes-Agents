@@ -115,8 +115,11 @@ export function normalizeEndpointUrl(
     // R3-02: the OpenAI-compatible client sends internal slashes and the query
     // string verbatim, so verification identity must preserve both - collapsing
     // them would let a changed endpoint reuse an old pass with 0 requests.
-    const normalizedPath = parsed.pathname.replace(/\/+$/, '');
-    return `${origin}${normalizedPath}${parsed.search}`;
+    // The SDK joins `${baseURL}/models` and drops at most ONE trailing slash, so
+    // `/v1//` is sent as `/v1//models`: only a single trailing slash may fold.
+    // A `#fragment` also alters the final request path, so it stays in the identity.
+    const normalizedPath = parsed.pathname.replace(/\/$/, '');
+    return `${origin}${normalizedPath}${parsed.search}${parsed.hash}`;
   } catch {
     return null;
   }
@@ -569,7 +572,12 @@ function slotStateSignature(
   for (const slot of ALL_TASK_MODEL_SLOTS) {
     const mode = slotModes[slot] ?? '';
     const binding = bySlot.get(slot);
-    out[slot] = `${mode}|${binding ? `${binding.providerId}:${binding.modelId}` : ''}`;
+    // Unambiguous tuple serialization: IDs may legally contain ':' or '|'.
+    out[slot] = JSON.stringify([
+      mode,
+      binding?.providerId ?? null,
+      binding?.modelId ?? null,
+    ]);
   }
   return out;
 }
@@ -648,6 +656,21 @@ function cleanHeaderRecord(
     cleaned[trimmedKey] = String(v);
   }
   return Object.keys(cleaned).length > 0 ? cleaned : undefined;
+}
+
+// Order- and header-name-case-insensitive equality of two header records
+// (undefined === empty). Values compare exactly.
+function headerRecordsEqual(
+  a?: Record<string, string> | null,
+  b?: Record<string, string> | null,
+): boolean {
+  const toSorted = (h?: Record<string, string> | null): string =>
+    JSON.stringify(
+      Object.entries(cleanHeaderRecord(h) ?? {})
+        .map(([k, v]) => [k.toLowerCase(), v])
+        .sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0)),
+    );
+  return toSorted(a) === toSorted(b);
 }
 
 function normalizeModelToken(modelId?: string | null): string {
@@ -1490,6 +1513,9 @@ export class ModelRouter implements ManageableModelRouter {
       credentialOrigin: inferredOrigin,
       configVersion,
       credentialVersion,
+      ...(providerInstanceTokenOf(extra)
+        ? { instanceToken: providerInstanceTokenOf(extra)! }
+        : {}),
       ...(extra.verifiedOrigin !== undefined ? { verifiedOrigin: extra.verifiedOrigin } : {}),
       ...(typeof extra.verifiedCredentialVersion === 'number' &&
       Number.isFinite(extra.verifiedCredentialVersion)
@@ -2355,21 +2381,43 @@ export class ModelRouter implements ManageableModelRouter {
       }
     } else if (opts?.probeMode === 'stale-snapshot' && opts.carryProbeState) {
       // R3-06: retry budget exhausted while the configuration kept changing.
-      // Never publish the stale probe's online verdict: keep the carried
-      // snapshot only as a structural base and force the Local Deploy probe
-      // into an explicit offline/expired state for the CURRENT config version.
+      // Never publish the stale probe's online verdict. The carried snapshot is
+      // only a structural base: every availability field derived from the Local
+      // Deploy probe (the probe itself AND the pi harness readiness that feeds
+      // slot / conversation-engine `configured` and `lastTestOk`) is forced to
+      // an explicit offline/expired state for the CURRENT persisted config.
+      const carry = opts.carryProbeState;
+      const expiredText =
+        'Verification result discarded: configuration changed during probe; re-verification required.';
       probeState = {
-        ...opts.carryProbeState,
+        ...carry,
+        cliHarnesses: carry.cliHarnesses.map((h) =>
+          h.providerKind === 'pi_cli'
+            ? {
+                ...h,
+                loggedIn: false,
+                ready: false,
+                baseUrl: savedLocalBaseUrl ?? h.baseUrl,
+                availableModels: [],
+                statusText: expiredText,
+                probeError: null,
+              }
+            : h,
+        ),
         localProbe: {
-          ...opts.carryProbeState.localProbe,
+          ...carry.localProbe,
+          baseUrl: savedLocalBaseUrl ?? carry.localProbe.baseUrl,
+          isCustomBaseUrl: Boolean(savedLocalBaseUrl),
+          defaultModel:
+            savedLocalRow?.defaultModel ?? carry.localProbe.defaultModel ?? null,
+          availableModels: [],
           reachable: false,
           healthy: false,
           probeKind: 'none',
           probeState: 'offline',
           latencyMs: 0,
           error: null,
-          statusText:
-            'Verification result discarded: configuration changed during probe; re-verification required.',
+          statusText: expiredText,
         },
       };
       isStale = true;
@@ -2410,12 +2458,12 @@ export class ModelRouter implements ManageableModelRouter {
           return this.getOnboardingStatus({ refresh: true }, attempt + 1);
         }
         // R3-06: retry limit reached - refuse to republish the stale probe
-        // as online. Re-enter carrying the stale snapshot so the DTO is
-        // rebuilt against the current persisted config in an offline state.
-        this.invalidateProbeCaches();
+        // as online. Re-enter WITHOUT `refresh` and WITHOUT clearing caches so a
+        // newer confirmed probe for the current config version (e.g. the
+        // offline v5 result) is preferred; only when none exists is the DTO
+        // rebuilt from the carried snapshot forced into an offline state.
         return this.getOnboardingStatus(
           {
-            refresh: true,
             probeMode: 'stale-snapshot',
             carryProbeState: probeState,
           },
@@ -2878,7 +2926,6 @@ export class ModelRouter implements ManageableModelRouter {
     await this.withDbWriteLock(async () => {
       await this.ensureRouterMetaTable();
       this.healthDbMutationsInFlight += 1;
-      this.invalidateProbeCaches();
       try {
         await this.db.transaction(async (tx) => {
           await this.lockResetGenerationInTx(tx);
@@ -3289,7 +3336,6 @@ export class ModelRouter implements ManageableModelRouter {
         await this.withDbWriteLock(async () => {
           await this.ensureRouterMetaTable();
           this.healthDbMutationsInFlight += 1;
-          this.invalidateProbeCaches();
           try {
             await this.db.transaction(async (tx) => {
               const curResetGen = await this.lockResetGenerationInTx(tx);
@@ -3907,7 +3953,6 @@ export class ModelRouter implements ManageableModelRouter {
       }
 
       this.healthDbMutationsInFlight += 1;
-      this.invalidateProbeCaches();
       try {
         await this.db.transaction(async (tx) => {
           const curResetGen = await this.lockResetGenerationInTx(tx);
@@ -4491,7 +4536,6 @@ export class ModelRouter implements ManageableModelRouter {
     await this.withDbWriteLock(async () => {
       await this.ensureRouterMetaTable();
       this.healthDbMutationsInFlight += 1;
-      this.invalidateProbeCaches();
       try {
         await this.db.transaction(async (tx) => {
           const curResetGen = await this.lockResetGenerationInTx(tx);
@@ -4613,7 +4657,6 @@ export class ModelRouter implements ManageableModelRouter {
     await this.withDbWriteLock(async () => {
       await this.ensureRouterMetaTable();
       this.healthDbMutationsInFlight += 1;
-      this.invalidateProbeCaches();
       try {
         await this.db.transaction(async (tx) => {
           await this.lockResetGenerationInTx(tx);
@@ -4676,6 +4719,8 @@ export class ModelRouter implements ManageableModelRouter {
         credentialVersion: number;
         kind: ProviderKind;
         endpoint: string | null;
+        instanceToken: string | null;
+        createdAtMs: number;
       }
     >();
 
@@ -4744,6 +4789,10 @@ export class ModelRouter implements ManageableModelRouter {
           credentialVersion: this.resolveStoredCredentialVersion(provider),
           kind: provider.kind,
           endpoint: normalizeEndpointUrl(provider.baseUrl),
+          instanceToken: providerInstanceTokenOf(
+            parseExtraConfig(provider.extraConfigJson),
+          ),
+          createdAtMs: provider.createdAt.getTime(),
         });
       }
 
@@ -4975,7 +5024,6 @@ export class ModelRouter implements ManageableModelRouter {
       }
 
       this.healthDbMutationsInFlight += 1;
-      this.invalidateProbeCaches();
       try {
         await this.db.transaction(async (tx) => {
           const curResetGen = await this.lockResetGenerationInTx(tx);
@@ -5015,6 +5063,15 @@ export class ModelRouter implements ManageableModelRouter {
                 'STATE_CONFLICT',
               );
             }
+            // R3-04/R3-06: delete + same-ID recreate resets versions to 1/1;
+            // only the instance identity distinguishes the new row.
+            this.assertSameProviderInstance(
+              cur,
+              snap.instanceToken,
+              snap.createdAtMs,
+              `Provider profile "${pid}" was deleted and recreated while updating slot bindings.`,
+              'STATE_CONFLICT',
+            );
             lockedProviders.set(pid, cur);
           }
 
@@ -5116,7 +5173,6 @@ export class ModelRouter implements ManageableModelRouter {
     await this.withDbWriteLock(async () => {
       await this.ensureRouterMetaTable();
       this.healthDbMutationsInFlight += 1;
-      this.invalidateProbeCaches();
       try {
         await this.db.transaction(async (tx) => {
           await this.lockResetGenerationInTx(tx);
@@ -5179,7 +5235,6 @@ export class ModelRouter implements ManageableModelRouter {
     await this.withDbWriteLock(async () => {
       await this.ensureRouterMetaTable();
       this.healthDbMutationsInFlight += 1;
-      this.invalidateProbeCaches();
       try {
         await this.db.transaction(async (tx) => {
           await this.lockResetGenerationInTx(tx);
@@ -5467,6 +5522,9 @@ export class ModelRouter implements ManageableModelRouter {
           endpoint: normalizeEndpointUrl(stored.baseUrl),
           configVersion: this.resolveStoredConfigVersion(stored),
           credentialVersion: this.resolveStoredCredentialVersion(stored),
+          instanceToken: providerInstanceTokenOf(storedExtra),
+          createdAtMs: stored.createdAt.getTime(),
+          headers: cleanHeaderRecord(storedExtra.headers),
         }
       : null;
 
@@ -5647,10 +5705,17 @@ export class ModelRouter implements ManageableModelRouter {
         (typeof req.extraConfig?.credentialsJson === 'string' &&
           req.extraConfig.credentialsJson.trim().length > 0),
     );
+    // R3-03: only write back when the effective request headers (ALL custom
+    // headers, not just auth) equal the persisted ones; a temporary override such
+    // as `X-Tenant: other` must never touch the saved credential's proof.
+    const headersMatchStored =
+      snapshot !== null &&
+      headerRecordsEqual(effectiveHeaders, snapshot.headers);
     const shouldWriteBack = Boolean(
       snapshot &&
         effectiveAuthMode === 'saved' &&
         !hasInlineCredOverride &&
+        headersMatchStored &&
         kind === snapshot.kind &&
         targetOrigin === snapshot.origin &&
         targetEndpoint === snapshot.endpoint,
@@ -5660,9 +5725,6 @@ export class ModelRouter implements ManageableModelRouter {
       await this.withDbWriteLock(async () => {
         await this.ensureRouterMetaTable();
         this.healthDbMutationsInFlight += 1;
-        if (snapshot.kind === 'pi_cli') {
-          this.invalidateProbeCaches();
-        }
         try {
           await this.db.transaction(async (tx) => {
             const curResetGen = await this.lockResetGenerationInTx(tx);
@@ -5677,6 +5739,17 @@ export class ModelRouter implements ManageableModelRouter {
               .from(schema.providerProfiles)
               .where(eq(schema.providerProfiles.id, snapshot.id));
             if (!current) return;
+
+            // R3-04/R3-06: a delete + same-ID recreate resets versions to 1/1;
+            // discard the late result unless this is still the original instance.
+            const curToken = providerInstanceTokenOf(
+              parseExtraConfig(current.extraConfigJson),
+            );
+            const sameInstance =
+              snapshot.instanceToken !== null
+                ? curToken === snapshot.instanceToken
+                : current.createdAt.getTime() === snapshot.createdAtMs;
+            if (!sameInstance) return;
 
             const curConfigVer = this.resolveStoredConfigVersion(current);
             const curCredVer = this.resolveStoredCredentialVersion(current);
