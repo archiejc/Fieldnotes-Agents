@@ -38,12 +38,12 @@ FieldNotes is built for researchers, analysts, and agentic workflows that requir
 
 | Capability | What Makes It Different |
 | :--- | :--- |
-| **4-Stage Grounded Thread** | **01 Curate** (atomic sourced slices) &rarr; **02 Ontology** (multi-lens entity &amp; relation schemas) &rarr; **03 Graph** (citation-locked knowledge graphs) &rarr; **04 Synthesis** (traceable deliverables linked back to exact PDF pages and figures). |
+| **4-Stage Grounded Thread** | **01 Curate** (atomic sourced excerpts) &rarr; **02 Ontology** (multi-lens entity &amp; relation schemas) &rarr; **03 Graph** (citation-locked knowledge graphs) &rarr; **04 Synthesis** (traceable deliverables linked back to exact PDF pages and figures). |
 | **Zero-API-Key Agent Routing** | Auto-detects locally signed-in coding assistants (**Claude Code**, **OpenAI Codex CLI**, **Google Antigravity (`agy`)**, **Cindy**, **Cursor**, **DeepSeek Harness**) as well as local OpenAI-compatible runtimes (**Ollama**, **LM Studio**) — or connect Gemini / OpenAI-compatible API keys anytime. |
 | **Local-First &amp; Single-Instance Safe** | Bundles the full studio UI and embedded `PGlite` + `pgvector` database on `127.0.0.1`. Desktop, standalone CLI (`fieldnotes`), and MCP server (`fieldnotes-mcp`) share one local data directory coordinated via `startup.lock` + `instance.json` with real-time SSE sync. |
 | **Prebuilt Zero-`tsx` MCP &amp; Skills** | One-line stdio JSON-RPC 2.0 MCP server (`fieldnotes-mcp`) paired with a single-source `skills/fieldnotes/SKILL.md` so external agents drive curation, ontology modeling, and graph synthesis directly on your live workspace. |
 | **Multimodal &amp; Layout-Aware Parsing** | Native multimodal document ingestion plus an optional local **PP-Structure v3** OCR, table, and formula parser microservice (`services/pp-structure`) for dense academic PDFs and scanned records. |
-| **Desktop Polish &amp; Portable Backups** | Native macOS (Apple Silicon &amp; Intel) and Windows installers, Light / Dark / System themes, a preloaded `Case #04` urban courtyard sample project for instant exploration, and optional Desktop OAuth 2.0 PKCE Google Drive project backup &amp; restore (zero Firebase dependency). |
+| **Desktop Polish &amp; Portable Backups** | Native macOS (Apple Silicon &amp; Intel) and Windows installers, Light / Dark / System themes, a built-in urban courtyard sample project for instant exploration, and optional Desktop OAuth 2.0 PKCE Google Drive project backup &amp; restore (zero Firebase dependency). |
 
 ---
 
@@ -82,7 +82,7 @@ Official tagged macOS releases built with Apple Developer ID credentials are sig
 
 ### Quick Onboarding (Zero CLI Required)
 
-Launch FieldNotes Desktop to immediately explore the preloaded `Case #04` urban courtyard research project, or connect a model in three ways from the setup panel:
+Launch FieldNotes Desktop to immediately explore the built-in urban courtyard sample project, or connect a model in three ways from the setup panel:
 
 1. **Local Coding Assistant** — Auto-detect and use your signed-in **Claude Code**, **OpenAI Codex CLI**, **Google Antigravity (`agy`)**, **Cindy**, **Cursor**, or **DeepSeek Harness** with no commercial API key.
 2. **Local Model Service** — Connect **Ollama** (`http://127.0.0.1:11434/v1`) or **LM Studio** (`http://127.0.0.1:1234/v1`) with zero API keys.
