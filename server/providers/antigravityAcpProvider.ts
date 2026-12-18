@@ -286,29 +286,156 @@ const AGY_EXPLICIT_UNAUTHENTICATED_RE =
   /\b(?:not\s+logged\s+in|logged\s+out|unauthenticated|not\s+authenticated|authentication\s+required|please\s+log\s*in|login\s+required|session\s+expired|no\s+active|missing\s+api\s+key|api\s+key\s+required)\b|oauth.*missing/i;
 
 const AGY_JSON_FALSE_AUTH_TEXT_RE =
-  /["']?(?:loggedIn|logged_in|authenticated|signedIn|signed_in)["']?\s*[:=]\s*false\b/i;
+  /["']?(?:loggedIn|logged_in|authenticated|signedIn|signed_in|activeSession|active_session)["']?\s*[:=]\s*(?:false|0|null)\b/i;
 
-// R3-07: Negative and empty-account semantics are evaluated before any positive
-// allowlist match, so exit-0 text such as "Not signed in", "Logged in: no", or
-// "Account: none" can never be read as an affirmative login.
-const AGY_NEGATIVE_OR_EMPTY_ACCOUNT_RE =
-  /\bnot\s+(?:currently\s+|longer\s+|yet\s+)?(?:logged|signed)\s+in\b|(?:logged|signed)\s+in\s*[:=]?\s*["']?(?:no|none|not|false)\b|\bauthenticated["']?\s*[:=]?\s*["']?(?:no|none|not|false)\b|\baccount["']?\s*[:=]\s*["']?(?:(?:none|null|n\/?a|unknown|empty)\b|-)|\bsigned\s+out\b/i;
+// R3-07 (R1 hardening): negation is evaluated first and strictly. Phrase-level
+// negations ("not signed in", "no longer logged in", "not currently
+// authenticated as ...") and any auth-related `key: <negative-or-empty value>`
+// line ("Logged in: 0", "Account: (none)", 'Account: ""', "Active session:
+// false") mark the probe as logged out before any affirmative evidence is read.
+const AGY_NEGATIVE_PHRASE_RE =
+  /\b(?:not|no\s+longer|never)\s+(?:currently\s+|yet\s+|presently\s+)?(?:logged|signed)\s+in\b|\bnot\s+(?:currently\s+|yet\s+|presently\s+)?authenticated\b|\b(?:signed|logged)\s+out\b/i;
+
+const AGY_AUTH_KEY_VALUE_LINE_RE =
+  /^\s*[-*\u2022]?\s*["']?([A-Za-z][A-Za-z_ ]*?)["']?\s*[:=]\s*(.*?)\s*$/;
+
+const AGY_AUTH_STATE_KEYS: ReadonlySet<string> = new Set([
+  'loggedin',
+  'isloggedin',
+  'signedin',
+  'issignedin',
+  'authenticated',
+  'isauthenticated',
+  'activesession',
+  'session',
+  'auth',
+  'authentication',
+  'authstatus',
+  'login',
+  'loginstatus',
+]);
+const AGY_AUTH_IDENTITY_KEYS: ReadonlySet<string> = new Set([
+  'account',
+  'activeaccount',
+  'user',
+  'username',
+  'email',
+  'identity',
+]);
+const AGY_AUTH_NEGATIVE_ONLY_KEYS: ReadonlySet<string> = new Set(['status']);
+
+const AGY_NEGATIVE_VALUE_TOKENS: ReadonlySet<string> = new Set([
+  '',
+  'no',
+  'none',
+  'null',
+  'nil',
+  'undefined',
+  'false',
+  '0',
+  'n/a',
+  'na',
+  'unknown',
+  'empty',
+  'unauthenticated',
+  'unauthorized',
+  'inactive',
+  'expired',
+  'absent',
+  'missing',
+  'off',
+  'anonymous',
+]);
+const AGY_POSITIVE_STATE_TOKENS: ReadonlySet<string> = new Set([
+  'yes',
+  'true',
+  '1',
+  'ok',
+  'active',
+  'valid',
+  'authenticated',
+  'logged in',
+  'logged_in',
+  'signed in',
+]);
+
+function normalizeAgyAuthValue(raw: string): string {
+  let v = raw.trim();
+  let prev = '';
+  while (v !== prev) {
+    prev = v;
+    v = v
+      .replace(/^(?:"([^"]*)"|'([^']*)'|\(([^)]*)\)|\[([^\]]*)\]|<([^>]*)>)[,;.]?$/, (_m, ...g: string[]) => g.find((x) => x !== undefined) ?? '')
+      .trim();
+  }
+  v = v.replace(/[,;.]+$/, '').trim().toLowerCase();
+  return v;
+}
+
+function isAgyNegativeAuthValue(raw: string): boolean {
+  const v = normalizeAgyAuthValue(raw);
+  return AGY_NEGATIVE_VALUE_TOKENS.has(v) || /^[-\u2013\u2014_.*?]+$/.test(v);
+}
+
+function parseAgyAuthKeyValue(
+  line: string,
+): { key: string; value: string } | undefined {
+  const m = AGY_AUTH_KEY_VALUE_LINE_RE.exec(line);
+  if (!m) return undefined;
+  const key = (m[1] ?? '').toLowerCase().replace(/[^a-z]/g, '');
+  return { key, value: m[2] ?? '' };
+}
+
+function hasAgyNegativeAuthSemantics(text: string): boolean {
+  if (AGY_NEGATIVE_PHRASE_RE.test(text)) return true;
+  for (const line of text.split('\n')) {
+    const kv = parseAgyAuthKeyValue(line);
+    if (!kv) continue;
+    const relevant =
+      AGY_AUTH_STATE_KEYS.has(kv.key) ||
+      AGY_AUTH_IDENTITY_KEYS.has(kv.key) ||
+      AGY_AUTH_NEGATIVE_ONLY_KEYS.has(kv.key);
+    if (relevant && isAgyNegativeAuthValue(kv.value)) return true;
+  }
+  return false;
+}
+
+// Strict affirmative evidence only: a recognised positive phrase or an
+// auth-related key whose value is an explicit truthy token / real identity.
+// Anything else (unknown banners, version strings, empty shells) is NOT logged in.
+function hasAgyAffirmativeAuthEvidence(text: string): boolean {
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (/^(?:you\s+are\s+|currently\s+)?(?:logged|signed)\s+in\s+(?:as|via|with|using|to)\s+\S+/i.test(line)) return true;
+    if (/^authenticated\s+(?:as|via|with|using)\s+\S+/i.test(line)) return true;
+    if (/^authenticated\s*[.!]?$/i.test(line)) return true;
+    if (/^(?:you\s+are\s+)?(?:logged|signed)\s+in\s*[.!]?$/i.test(line)) return true;
+    if (/^active\s+(?:session|account|login)\s*[.!]?$/i.test(line)) return true;
+    const kv = parseAgyAuthKeyValue(line);
+    if (!kv || isAgyNegativeAuthValue(kv.value)) continue;
+    const v = normalizeAgyAuthValue(kv.value);
+    if (AGY_AUTH_STATE_KEYS.has(kv.key)) {
+      if (AGY_POSITIVE_STATE_TOKENS.has(v)) return true;
+      if (kv.key === 'activesession' && v) return true;
+    }
+    if (kv.key === 'email' && /\S+@\S+/.test(v)) return true;
+    if (
+      AGY_AUTH_IDENTITY_KEYS.has(kv.key) &&
+      kv.key !== 'email' &&
+      v &&
+      !AGY_POSITIVE_STATE_TOKENS.has(v)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 const AGY_USAGE_LINE_RE = /(?:^|\n)\s*usage\s*:/i;
 const AGY_CLI_ARG_ERROR_RE =
   /\b(?:unknown\s+command|unrecognized|invalid\s+option|unknown\s+option)\b/i;
 const AGY_HELP_SECTION_RE = /(?:^|\n)\s*(?:options|commands)\s*:/i;
-
-const AGY_POSITIVE_AUTH_ALLOWLIST: ReadonlyArray<RegExp> = [
-  /\blogged\s+in\b(?!\s*[:=]?\s*["']?(?:no|none|not|false)\b)/i,
-  /\bauthenticated\s+(?:as|via|with|using)\b/i,
-  /^authenticated\b(?!\s*[:=]?\s*["']?(?:no|none|not|false)\b)/im,
-  /\bsigned\s+in\b(?!\s*[:=]?\s*["']?(?:no|none|not|false)\b)/i,
-  /\bactive\s+(?:session|account|login)\b/i,
-  /\bauth(?:entication)?\s*:\s*(?:ok|active|valid|authenticated|logged[_ ]?in)\b/i,
-  /\baccount\s*:\s*(?!["']?(?:none|null|n\/?a|unknown|empty)\b|["']?-)\S+/i,
-  /\bemail\s*:\s*\S+@\S+/i,
-];
 
 function stripAgyProbeAnsi(raw: string): string {
   return raw.replace(AGY_PROBE_ANSI_RE, '').replace(/\r\n?/g, '\n');
@@ -326,7 +453,7 @@ function isAgyUsageOrHelpOutput(text: string): boolean {
 function isAuthErrorText(text: string): boolean {
   return (
     AGY_EXPLICIT_UNAUTHENTICATED_RE.test(text) ||
-    AGY_NEGATIVE_OR_EMPTY_ACCOUNT_RE.test(text) ||
+    hasAgyNegativeAuthSemantics(text) ||
     AGY_JSON_FALSE_AUTH_TEXT_RE.test(text) ||
     (!isAgyUsageOrHelpOutput(text) && /\bagy acp --login\b/i.test(text))
   );
@@ -463,9 +590,7 @@ export function classifyAgyAuthProbeOutput(
     };
   }
 
-  const hasPositiveSignal = AGY_POSITIVE_AUTH_ALLOWLIST.some((re) =>
-    re.test(combined),
-  );
+  const hasPositiveSignal = hasAgyAffirmativeAuthEvidence(combined);
   if (!hasPositiveSignal) {
     return {
       loggedIn: false,
