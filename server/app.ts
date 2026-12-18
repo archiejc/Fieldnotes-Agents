@@ -65,6 +65,7 @@ import {
   type WorkspaceEventBus,
 } from './events/workspaceBus';
 import { createMcpRouter } from './routes/mcp';
+import { createCloudAuthRouterAndMiddleware } from './auth/cloudAuth';
 import { createHostSetupService } from './mcp/hostSetupService';
 import {
   createGoogleDriveDesktopOAuthService,
@@ -689,7 +690,15 @@ export async function createApp(
   });
 
   // 4. Mount all /api routers + catch-all /api 404 JSON barrier + /api error handler
+  const appPackageRoot = resolvePackageRoot(import.meta.url, routerEnv);
   const apiRouter = Router();
+  apiRouter.use(
+    createCloudAuthRouterAndMiddleware({
+      db: dbCtx.db,
+      env: routerEnv,
+      packageRoot: appPackageRoot,
+    }),
+  );
   apiRouter.use(
     createProjectsRouter({
       dbCtx,
@@ -723,7 +732,6 @@ export async function createApp(
   );
   apiRouter.use(createArtifactsRouter({ db: dbCtx.db }));
   const eventBus = createWorkspaceEventBus();
-  const appPackageRoot = resolvePackageRoot(import.meta.url, routerEnv);
   const resolvedHomeDir =
     options.homeDir?.trim() || env.HOME?.trim() || undefined;
   const hostSetupService = createHostSetupService({

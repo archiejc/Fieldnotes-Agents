@@ -17,6 +17,11 @@ import {
   resolvePackageAssetPathFrom,
   resolvePackageRoot,
 } from '../runtimePaths';
+import {
+  isCloudAuthEnabled,
+  resolveAdminUidByEmail,
+  resolvePersonalMcpToken,
+} from '../auth/cloudAuth';
 
 function resolveSkillMarkdownFile(
   envSource: Record<string, string | undefined>,
@@ -322,11 +327,29 @@ export function createMcpRouter(deps: CreateMcpRouterDeps): Router {
    * - Otherwise restricts access strictly to loopback (`127.0.0.1` / `::1`).
    */
   router.post('/mcp', async (req: Request, res: Response) => {
+    const cloudAuthActive = isCloudAuthEnabled(envSource);
     const configuredToken = envSource.FIELDNOTES_MCP_TOKEN?.trim() || '';
-    if (configuredToken) {
-      const authHeader = String(req.headers.authorization ?? '');
-      const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
-      if (!match || !constantTimeMatch(configuredToken, match[1]!.trim())) {
+    const authHeader = String(req.headers.authorization ?? '');
+    const bearerMatch = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+    const providedToken = bearerMatch?.[1]?.trim() || '';
+
+    let mcpAuthUser: { uid: string; email?: string | null } | null = null;
+    if (providedToken) {
+      const personalUser = await resolvePersonalMcpToken(deps.db, providedToken);
+      if (personalUser) {
+        mcpAuthUser = personalUser;
+      } else if (configuredToken && constantTimeMatch(configuredToken, providedToken)) {
+        if (cloudAuthActive) {
+          const adminUid = await resolveAdminUidByEmail(
+            deps.db,
+            envSource.FIELDNOTES_ADMIN_EMAIL,
+          );
+          mcpAuthUser = {
+            uid: adminUid || '__legacy_team_only__',
+            email: envSource.FIELDNOTES_ADMIN_EMAIL?.trim() || null,
+          };
+        }
+      } else {
         res.status(401).json({
           jsonrpc: '2.0',
           id: null,
@@ -334,6 +357,13 @@ export function createMcpRouter(deps: CreateMcpRouterDeps): Router {
         });
         return;
       }
+    } else if (cloudAuthActive || configuredToken) {
+      res.status(401).json({
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32001, message: 'Unauthorized MCP access.' },
+      });
+      return;
     } else if (!isLoopbackAddress(req.socket.remoteAddress)) {
       res.status(403).json({
         jsonrpc: '2.0',
@@ -373,6 +403,7 @@ export function createMcpRouter(deps: CreateMcpRouterDeps): Router {
       eventBus: deps.eventBus,
       viewerOrigin,
       ppStructureUrl: envSource.FIELDNOTES_PP_STRUCTURE_URL?.trim() || null,
+      authUser: mcpAuthUser,
     });
 
     if (method === 'initialize') {

@@ -11,11 +11,16 @@ import '@fontsource/jetbrains-mono/400.css';
 import '@fontsource/jetbrains-mono/500.css';
 import 'katex/dist/katex.min.css';
 import App from './App.tsx';
+import {CloudAuthGate, CloudAuthProvider} from './auth/CloudAuthContext.tsx';
 import {ThemeProvider} from './domain/theme.tsx';
 import './index.css';
 
 createRoot(document.getElementById('root')!).render(
   <ThemeProvider>
-    <App />
+    <CloudAuthProvider>
+      <CloudAuthGate>
+        <App />
+      </CloudAuthGate>
+    </CloudAuthProvider>
   </ThemeProvider>,
 );

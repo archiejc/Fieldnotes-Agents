@@ -37,11 +37,14 @@ export interface HostMcpToolDefinition {
   inputSchema: Record<string, unknown>;
 }
 
+import { canUserAccessProject } from '../auth/cloudAuth';
+
 export interface HostMcpDispatcherParams {
   db: AppDatabase;
   eventBus?: WorkspaceEventBus;
   viewerOrigin: string;
   ppStructureUrl?: string | null;
+  authUser?: { uid: string; email?: string | null } | null;
 }
 
 function toJsonSchema(def: z.ZodType): Record<string, unknown> {
@@ -407,12 +410,28 @@ export const HOST_PLUGIN_MCP_TOOLS: ReadonlyArray<HostMcpToolDefinition> = [
 
 export function createHostPluginMcpDispatcher(params: HostMcpDispatcherParams) {
   const { db, eventBus } = params;
+  const authUser = params.authUser ?? null;
   const cleanOrigin = params.viewerOrigin.replace(/\/+$/, '');
   const ppStructureUrl = params.ppStructureUrl?.trim() || null;
 
   async function resolveProjectId(requested?: string | null): Promise<string> {
     if (requested && requested.trim()) {
-      return requested.trim();
+      const targetId = requested.trim();
+      if (authUser) {
+        const access = await canUserAccessProject(db, targetId, authUser, 'read_write');
+        if (access.found && !access.allowed) {
+          throw new Error(
+            `Access denied: project "${targetId}" is private to another team member.`,
+          );
+        }
+      }
+      return targetId;
+    }
+    if (authUser) {
+      const accessible = await listProjects(db, authUser);
+      const activeMatch = accessible.find((p) => p.isActive) ?? accessible[0];
+      if (activeMatch) return activeMatch.id;
+      throw new Error('No FieldNotes project exists yet. Call fieldnotes_create_project first.');
     }
     const active = await getActiveProjectId(db);
     if (active) return active;
@@ -457,8 +476,10 @@ export function createHostPluginMcpDispatcher(params: HostMcpDispatcherParams) {
     try {
       switch (toolName) {
         case 'fieldnotes_list_projects': {
-          const projects = await listProjects(db);
-          const activeProjectId = await getActiveProjectId(db);
+          const projects = await listProjects(db, authUser);
+          const activeProjectId = authUser
+            ? (projects.find((p) => p.isActive)?.id ?? projects[0]?.id ?? null)
+            : await getActiveProjectId(db);
           return {
             ok: true,
             result: {
@@ -475,6 +496,9 @@ export function createHostPluginMcpDispatcher(params: HostMcpDispatcherParams) {
           const created = await createBlankProject(db, {
             title: args.title.trim(),
             description: args.description?.trim() || '',
+            ownerUid: authUser?.uid ?? null,
+            ownerEmail: authUser?.email ?? null,
+            visibility: 'private',
           });
           if (args.activate !== false) {
             await activateProject(db, created.project.id);

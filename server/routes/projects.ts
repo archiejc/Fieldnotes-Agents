@@ -22,9 +22,11 @@ import {
   type ProjectExportBundle,
   type SeedCase04Response,
   type StudioState,
+  type UpdateProjectVisibilityResponse,
   type WorkspaceResponse,
 } from '../../src/domain/apiTypes';
 import { case04TemplateId } from '../../src/domain/case04Ids';
+import type { CloudAuthRequest } from '../auth/cloudAuth';
 import { schema, type AppDatabase, type DatabaseContext } from '../db/client';
 import { CASE_04_PROJECT_ID, seedCase04 } from '../db/seedCase04';
 import {
@@ -39,6 +41,7 @@ import {
   listProjects,
   ProjectBundleValidationError,
   ProjectNotFoundError,
+  updateProjectVisibility,
 } from '../db/workspaceHydrator';
 import type { ImportPayloadByteRanges } from '../parsers/jsonRawRangeScanner';
 import { getParserAcceleratorHealthSummary } from '../parsers/ppStructureV3Parser';
@@ -343,7 +346,27 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
 
   router.get(
     '/bootstrap',
-    asyncHandler(async (_req, res) => {
+    asyncHandler(async (req, res) => {
+      const cloudUser = (req as CloudAuthRequest).cloudUser ?? null;
+      if (cloudUser) {
+        const [projects, modelStatus] = await Promise.all([
+          listProjects(db, cloudUser),
+          modelRouter.getOnboardingStatus(),
+        ]);
+        const activeProject = projects.find((p) => p.isActive) ?? projects[0] ?? null;
+        const workspace = activeProject
+          ? await hydrateEnrichedWorkspace(db, activeProject.id)
+          : null;
+        const payload: BootstrapResponse = {
+          projects,
+          activeProjectId: activeProject?.id ?? null,
+          workspace,
+          modelStatus,
+        };
+        res.status(200).json(payload);
+        return;
+      }
+
       const activeProjectId = await resolveOrActivateExistingProjectId(db);
       if (!activeProjectId) {
         const modelStatus = await modelRouter.getOnboardingStatus();
@@ -374,7 +397,20 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
 
   router.get(
     '/projects',
-    asyncHandler(async (_req, res) => {
+    asyncHandler(async (req, res) => {
+      const cloudUser = (req as CloudAuthRequest).cloudUser ?? null;
+      if (cloudUser) {
+        const projects = await listProjects(db, cloudUser);
+        const activeProjectId =
+          projects.find((p) => p.isActive)?.id ?? projects[0]?.id ?? null;
+        const payload: ListProjectsResponse = {
+          projects,
+          activeProjectId,
+        };
+        res.status(200).json(payload);
+        return;
+      }
+
       const activeProjectId = await resolveOrActivateExistingProjectId(db);
       const projects = activeProjectId ? await listProjects(db) : [];
       const payload: ListProjectsResponse = {
@@ -387,11 +423,22 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
 
   router.post(
     '/projects/seed-case04',
-    asyncHandler(async (_req, res) => {
+    asyncHandler(async (req, res) => {
+      const cloudUser = (req as CloudAuthRequest).cloudUser ?? null;
       const seededRes = await seedCase04(db, { makeActive: true });
+      if (cloudUser && seededRes.seeded) {
+        await db
+          .update(schema.projects)
+          .set({
+            ownerUid: cloudUser.uid,
+            ownerEmail: cloudUser.email,
+            visibility: 'private',
+          })
+          .where(eq(schema.projects.id, CASE_04_PROJECT_ID));
+      }
       await activateProject(db, CASE_04_PROJECT_ID);
       const [projects, workspace] = await Promise.all([
-        listProjects(db),
+        listProjects(db, cloudUser),
         hydrateEnrichedWorkspace(db, CASE_04_PROJECT_ID),
       ]);
       const project = projects.find((p) => p.id === CASE_04_PROJECT_ID);
@@ -411,6 +458,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
   router.post(
     '/projects',
     asyncHandler(async (req, res) => {
+      const cloudUser = (req as CloudAuthRequest).cloudUser ?? null;
       const rawBody: unknown = req.body;
       if (
         rawBody !== undefined &&
@@ -442,11 +490,16 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
           'Project "description" must be a string.',
         );
       }
+      const requestedVisibility =
+        bodyObj.visibility === 'team' ? 'team' : 'private';
 
       const created = await createBlankProject(db, {
         title: typeof bodyObj.title === 'string' ? bodyObj.title : '',
         description:
           typeof bodyObj.description === 'string' ? bodyObj.description : undefined,
+        ownerUid: cloudUser?.uid ?? null,
+        ownerEmail: cloudUser?.email ?? null,
+        visibility: requestedVisibility,
       });
       const workspace = await enrichWorkspaceNonSeedSlices(db, created.workspace);
       const payload: CreateProjectResponse = {
@@ -682,11 +735,15 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
 
       let imported: ImportProjectResponse;
       try {
+        const cloudUser = (req as CloudAuthRequest).cloudUser ?? null;
         imported = await importProjectBundle(db, rawBundle, {
           mode,
           targetProjectId,
           title,
           activate,
+          ownerUid: cloudUser?.uid ?? null,
+          ownerEmail: cloudUser?.email ?? null,
+          visibility: 'private',
         });
       } catch (err) {
         if (err instanceof ProjectBundleValidationError) {
@@ -711,6 +768,28 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
     }),
   );
 
+  router.patch(
+    '/projects/:projectId/visibility',
+    asyncHandler(async (req, res) => {
+      const { projectId } = req.params;
+      const bodyObj =
+        req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+          ? (req.body as Record<string, unknown>)
+          : {};
+      const nextVis = bodyObj.visibility;
+      if (nextVis !== 'private' && nextVis !== 'team') {
+        throw new HttpRequestError(
+          400,
+          'BAD_REQUEST',
+          'visibility must be "private" or "team".',
+        );
+      }
+      const project = await updateProjectVisibility(db, projectId, nextVis);
+      const payload: UpdateProjectVisibilityResponse = { project };
+      res.status(200).json(payload);
+    }),
+  );
+
   router.post(
     '/projects/:projectId/activate',
     asyncHandler(async (req, res) => {
@@ -729,7 +808,22 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
     '/projects/:projectId',
     asyncHandler(async (req, res) => {
       const { projectId } = req.params;
+      const cloudUser = (req as CloudAuthRequest).cloudUser ?? null;
       const deleted = await deleteProject(db, blobStorage, projectId);
+      if (cloudUser) {
+        const remaining = await listProjects(db, cloudUser);
+        const nextProject = remaining.find((p) => p.isActive) ?? remaining[0] ?? null;
+        const workspace = nextProject
+          ? await hydrateEnrichedWorkspace(db, nextProject.id)
+          : null;
+        const payload: DeleteProjectResponse = {
+          ok: true,
+          activeProjectId: nextProject?.id ?? null,
+          workspace,
+        };
+        res.status(200).json(payload);
+        return;
+      }
       const workspace = deleted.workspace
         ? await enrichWorkspaceNonSeedSlices(db, deleted.workspace)
         : null;

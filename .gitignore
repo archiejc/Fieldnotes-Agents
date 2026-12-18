@@ -13,6 +13,8 @@ coverage/
 *.log
 .env*
 !.env.example
+.firebaserc
+firebase-applet-config.json
 .agents/*
 !.agents/rules/
 !.agents/skills/

@@ -546,6 +546,8 @@ export interface UserGraphOverrideRecord {
   createdAt: string;
 }
 
+export type ProjectVisibility = 'private' | 'team';
+
 export interface ProjectSummary {
   id: string;
   title: string;
@@ -558,8 +560,56 @@ export interface ProjectSummary {
   sliceCount: number;
   nodeCount: number;
   edgeCount: number;
+  ownerUid?: string | null;
+  ownerEmail?: string | null;
+  visibility?: ProjectVisibility;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface FirebaseWebConfigDTO {
+  apiKey: string;
+  authDomain: string;
+  projectId: string;
+  appId: string;
+}
+
+export interface CloudAuthUserDTO {
+  uid: string;
+  email: string | null;
+  displayName: string | null;
+  photoURL: string | null;
+}
+
+export interface CloudAuthConfigResponse {
+  mode: 'local' | 'firebase';
+  firebaseConfig: FirebaseWebConfigDTO | null;
+  user: CloudAuthUserDTO | null;
+}
+
+export interface UserMcpTokenDTO {
+  id: string;
+  label: string;
+  tokenPrefix: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
+export interface ListUserMcpTokensResponse {
+  tokens: UserMcpTokenDTO[];
+  mcpEndpointUrl: string;
+  skillUrl: string;
+}
+
+export interface CreateUserMcpTokenResponse {
+  tokenRecord: UserMcpTokenDTO;
+  token: string;
+  mcpEndpointUrl: string;
+  skillUrl: string;
+}
+
+export interface UpdateProjectVisibilityResponse {
+  project: ProjectSummary;
 }
 
 export const MAX_PROJECT_BACKUP_BYTES = 50 * 1024 * 1024;

@@ -50,10 +50,30 @@ CREATE TABLE IF NOT EXISTS projects (
   schema_version INTEGER NOT NULL DEFAULT 1,
   embedding_model_id TEXT,
   ui_state_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  owner_uid TEXT,
+  owner_email TEXT,
+  visibility TEXT NOT NULL DEFAULT 'private',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS owner_uid TEXT;
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS owner_email TEXT;
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS visibility TEXT NOT NULL DEFAULT 'private';
 CREATE INDEX IF NOT EXISTS idx_projects_is_active ON projects(is_active);
+CREATE INDEX IF NOT EXISTS idx_projects_owner_visibility ON projects(owner_uid, visibility);
+
+CREATE TABLE IF NOT EXISTS user_mcp_tokens (
+  id TEXT PRIMARY KEY,
+  user_uid TEXT NOT NULL,
+  user_email TEXT,
+  label TEXT NOT NULL DEFAULT 'Personal Agent Token',
+  token_hash TEXT NOT NULL UNIQUE,
+  token_prefix TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  last_used_at TIMESTAMPTZ,
+  revoked_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_user_mcp_tokens_uid ON user_mcp_tokens(user_uid);
 
 -- 4. sources
 CREATE TABLE IF NOT EXISTS sources (

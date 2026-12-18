@@ -13,9 +13,11 @@ import type {
   BuildKnowledgeGraphResponse,
   CliHarnessId,
   CliHarnessStatus,
+  CloudAuthConfigResponse,
   CodexCliStatus,
   CreateProjectRequest,
   CreateProjectResponse,
+  CreateUserMcpTokenResponse,
   CurationPatchRequest,
   DeleteProjectResponse,
   DeleteProviderResponse,
@@ -24,10 +26,12 @@ import type {
   ImportProjectResponse,
   ListArtifactsResponse,
   ListProjectsResponse,
+  ListUserMcpTokensResponse,
   ModelNotConfiguredHttpError,
   ModelOnboardingStatus,
   ParserServiceStatus,
   ProjectExportBundle,
+  ProjectVisibility,
   RebindSourceBlobResponse,
   ResetModelsRequest,
   ResetModelsResponse,
@@ -48,6 +52,7 @@ import type {
   TestProviderRequest,
   TestProviderResponse,
   UpdateBindingsRequest,
+  UpdateProjectVisibilityResponse,
   UploadSourceResponse,
   UpsertProviderRequest,
   WorkspaceResponse,
@@ -60,6 +65,13 @@ export interface CliHarnessesStatusResponse {
 }
 
 let defaultApiBaseUrl = '';
+let defaultAuthTokenProvider: (() => Promise<string | null>) | null = null;
+
+export function setApiAuthTokenProvider(
+  provider: (() => Promise<string | null>) | null,
+): void {
+  defaultAuthTokenProvider = provider;
+}
 
 export function setApiBaseUrl(baseUrl: string): void {
   defaultApiBaseUrl = baseUrl.replace(/\/+$/, '');
@@ -788,7 +800,29 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
   };
 
   const resolveFetch = (callOpts?: ApiClientOptions): typeof fetch => {
-    return callOpts?.fetchImpl ?? defaultOpts?.fetchImpl ?? fetch;
+    const baseFetch = callOpts?.fetchImpl ?? defaultOpts?.fetchImpl ?? fetch;
+    if (!defaultAuthTokenProvider || callOpts?.fetchImpl || defaultOpts?.fetchImpl) {
+      return baseFetch;
+    }
+    const tokenProvider = defaultAuthTokenProvider;
+    return (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      if (!headers.has('Authorization')) {
+        try {
+          const token = await tokenProvider();
+          if (token) {
+            headers.set('Authorization', `Bearer ${token}`);
+          }
+        } catch {
+          // Proceed without Bearer header if token refresh fails
+        }
+      }
+      return baseFetch(input, {
+        ...init,
+        credentials: init?.credentials ?? 'same-origin',
+        headers,
+      });
+    }) as typeof fetch;
   };
 
   const requestJson = async <T>(
@@ -1605,6 +1639,51 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
         { method: 'GET' },
         opts,
       ),
+    getCloudAuthConfig: (opts?: ApiRequestOptions) =>
+      requestJson<CloudAuthConfigResponse>('/api/auth/config', { method: 'GET' }, opts),
+    syncCloudAuthSession: (idToken: string, opts?: ApiRequestOptions) =>
+      requestJson<{ ok: boolean }>(
+        '/api/auth/session',
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${idToken}` },
+        },
+        opts,
+      ),
+    logoutCloudAuthSession: (opts?: ApiRequestOptions) =>
+      requestJson<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }, opts),
+    listUserMcpTokens: (opts?: ApiRequestOptions) =>
+      requestJson<ListUserMcpTokensResponse>('/api/auth/mcp-tokens', { method: 'GET' }, opts),
+    createUserMcpToken: (label?: string, opts?: ApiRequestOptions) =>
+      requestJson<CreateUserMcpTokenResponse>(
+        '/api/auth/mcp-tokens',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ label: label ?? 'Personal Agent Token' }),
+        },
+        opts,
+      ),
+    revokeUserMcpToken: (tokenId: string, opts?: ApiRequestOptions) =>
+      requestJson<{ ok: boolean; id: string }>(
+        `/api/auth/mcp-tokens/${enc(tokenId)}`,
+        { method: 'DELETE' },
+        opts,
+      ),
+    updateProjectVisibility: (
+      projectId: string,
+      visibility: ProjectVisibility,
+      opts?: ApiRequestOptions,
+    ) =>
+      requestJson<UpdateProjectVisibilityResponse>(
+        `/api/projects/${enc(projectId)}/visibility`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ visibility }),
+        },
+        opts,
+      ),
     getArtifactMarkdownUrl,
     fetchArtifactMarkdown,
     downloadArtifactMarkdown,
@@ -1654,3 +1733,10 @@ export const getArtifactMarkdownUrl = defaultClient.getArtifactMarkdownUrl;
 export const fetchArtifactMarkdown = defaultClient.fetchArtifactMarkdown;
 export const downloadArtifactMarkdown = defaultClient.downloadArtifactMarkdown;
 export const streamSidekick = defaultClient.streamSidekick;
+export const getCloudAuthConfig = defaultClient.getCloudAuthConfig;
+export const syncCloudAuthSession = defaultClient.syncCloudAuthSession;
+export const logoutCloudAuthSession = defaultClient.logoutCloudAuthSession;
+export const listUserMcpTokens = defaultClient.listUserMcpTokens;
+export const createUserMcpToken = defaultClient.createUserMcpToken;
+export const revokeUserMcpToken = defaultClient.revokeUserMcpToken;
+export const updateProjectVisibility = defaultClient.updateProjectVisibility;

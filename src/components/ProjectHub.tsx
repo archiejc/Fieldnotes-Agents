@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, Search, X } from 'lucide-react';
+import { Lock, Plus, Search, Users, X } from 'lucide-react';
 import type {
   ModelOnboardingStatus,
   ProjectSummary,
+  ProjectVisibility,
 } from '../domain/apiTypes';
 import {
   CASE_04_PROJECT_ID,
@@ -17,6 +18,7 @@ import {
   formatEditorialProjectTitle,
   useLocale,
 } from '../domain/i18n';
+import { useCloudAuth } from '../auth/CloudAuthContext';
 import { TopBarControls } from './TopBarControls';
 
 export { formatEditorialProjectDescription, formatEditorialProjectTitle };
@@ -35,6 +37,10 @@ export interface ProjectHubProps {
   onCreateProject: (title: string, description?: string) => void | Promise<boolean | void>;
   onRequestDeleteProject: (projectId: string) => void;
   onExportProject: (projectId: string) => void | Promise<void>;
+  onToggleProjectVisibility?: (
+    projectId: string,
+    nextVisibility: ProjectVisibility,
+  ) => void | Promise<void>;
   onLoadSampleCase04: () => void | Promise<void>;
   onOpenModelSetup: () => void;
   onReturnToCover: () => void;
@@ -156,12 +162,14 @@ export function ProjectHub({
   onCreateProject,
   onRequestDeleteProject,
   onExportProject,
+  onToggleProjectVisibility,
   onLoadSampleCase04,
   onOpenModelSetup,
   onReturnToCover,
 }: ProjectHubProps) {
   const { locale, toggleLocale } = useLocale();
   const isEn = locale === 'en';
+  const cloudAuth = useCloudAuth();
   const isEmpty = projects.length === 0;
 
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -611,6 +619,69 @@ export function ProjectHub({
                       )}
 
                       <div className="fn-hub-tools">
+                        {cloudAuth.enabled && (() => {
+                          const isTeam = proj.visibility === 'team';
+                          const isOwner =
+                            !proj.ownerUid || proj.ownerUid === cloudAuth.user?.uid;
+                          if (isOwner && onToggleProjectVisibility) {
+                            return (
+                              <button
+                                type="button"
+                                data-testid={`hub-visibility-project-${proj.id}`}
+                                className="fn-hub-icon-btn"
+                                title={
+                                  isTeam
+                                    ? isEn
+                                      ? 'Shared with team (click to make private)'
+                                      : '团队共享中（点击改为仅自己可见）'
+                                    : isEn
+                                      ? 'Private to you (click to share with team)'
+                                      : '仅自己可见（点击共享给团队）'
+                                }
+                                aria-label={
+                                  isTeam
+                                    ? isEn
+                                      ? `Make ${displayTitle} private`
+                                      : `将 ${displayTitle} 设为私密`
+                                    : isEn
+                                      ? `Share ${displayTitle} with team`
+                                      : `将 ${displayTitle} 共享给团队`
+                                }
+                                disabled={busy}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void onToggleProjectVisibility(
+                                    proj.id,
+                                    isTeam ? 'private' : 'team',
+                                  );
+                                }}
+                              >
+                                {isTeam ? (
+                                  <Users className="w-3.5 h-3.5 text-[var(--accent-text)]" aria-hidden="true" />
+                                ) : (
+                                  <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                                )}
+                              </button>
+                            );
+                          }
+                          return (
+                            <span
+                              className="inline-flex items-center text-[var(--accent-text)] px-1"
+                              title={
+                                proj.ownerEmail
+                                  ? isEn
+                                    ? `Shared by ${proj.ownerEmail}`
+                                    : `由 ${proj.ownerEmail} 共享`
+                                  : isEn
+                                    ? 'Shared with team'
+                                    : '团队共享'
+                              }
+                            >
+                              <Users className="w-3.5 h-3.5" aria-hidden="true" />
+                            </span>
+                          );
+                        })()}
+
                         <button
                           type="button"
                           data-testid={`hub-export-project-${proj.id}`}
@@ -644,38 +715,42 @@ export function ProjectHub({
                           </svg>
                         </button>
 
-                        <button
-                          type="button"
-                          data-testid={`hub-delete-project-${proj.id}`}
-                          className="fn-hub-icon-btn fn-hub-icon-btn--danger"
-                          title={isEn ? 'Delete project' : '删除项目'}
-                          aria-label={
-                            isEn
-                              ? `Delete project ${displayTitle}`
-                              : `删除项目 ${displayTitle}`
-                          }
-                          disabled={busy}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onRequestDeleteProject(proj.id);
-                          }}
-                        >
-                          <svg
-                            width="15"
-                            height="15"
-                            viewBox="0 0 16 16"
-                            aria-hidden="true"
+                        {(!cloudAuth.enabled ||
+                          !proj.ownerUid ||
+                          proj.ownerUid === cloudAuth.user?.uid) && (
+                          <button
+                            type="button"
+                            data-testid={`hub-delete-project-${proj.id}`}
+                            className="fn-hub-icon-btn fn-hub-icon-btn--danger"
+                            title={isEn ? 'Delete project' : '删除项目'}
+                            aria-label={
+                              isEn
+                                ? `Delete project ${displayTitle}`
+                                : `删除项目 ${displayTitle}`
+                            }
+                            disabled={busy}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onRequestDeleteProject(proj.id);
+                            }}
                           >
-                            <path
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="1.45"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              d="M3.5 4.5h9M6 4.5V3.2c0-.4.3-.7.7-.7h2.6c.4 0 .7.3.7.7v1.3m-5.2 0l.5 8.1c0 .5.4.9.9.9h3.6c.5 0 .9-.4.9-.9l.5-8.1"
-                            />
-                          </svg>
-                        </button>
+                            <svg
+                              width="15"
+                              height="15"
+                              viewBox="0 0 16 16"
+                              aria-hidden="true"
+                            >
+                              <path
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="1.45"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                d="M3.5 4.5h9M6 4.5V3.2c0-.4.3-.7.7-.7h2.6c.4 0 .7.3.7.7v1.3m-5.2 0l.5 8.1c0 .5.4.9.9.9h3.6c.5 0 .9-.4.9-.9l.5-8.1"
+                              />
+                            </svg>
+                          </button>
+                        )}
                       </div>
                     </div>
                   </article>

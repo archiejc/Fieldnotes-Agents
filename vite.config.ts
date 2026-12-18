@@ -21,6 +21,21 @@ export default defineConfig(() => {
           if (fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, path.join(dir, 'src/assets'), {recursive: true, force: true});
           }
+          const pdfjsRoot = path.resolve(import.meta.dirname, 'node_modules/pdfjs-dist');
+          const pdfjsOut = path.join(dir, 'pdfjs');
+          const workerSrc = path.join(pdfjsRoot, 'build/pdf.worker.min.mjs');
+          if (fs.existsSync(workerSrc)) {
+            fs.mkdirSync(pdfjsOut, {recursive: true});
+            fs.cpSync(workerSrc, path.join(pdfjsOut, 'pdf.worker.min.mjs'), {force: true});
+          }
+          const cmapsSrc = path.join(pdfjsRoot, 'cmaps');
+          if (fs.existsSync(cmapsSrc)) {
+            fs.cpSync(cmapsSrc, path.join(pdfjsOut, 'cmaps'), {recursive: true, force: true});
+          }
+          const fontsSrc = path.join(pdfjsRoot, 'standard_fonts');
+          if (fs.existsSync(fontsSrc)) {
+            fs.cpSync(fontsSrc, path.join(pdfjsOut, 'standard_fonts'), {recursive: true, force: true});
+          }
         },
       },
     ],

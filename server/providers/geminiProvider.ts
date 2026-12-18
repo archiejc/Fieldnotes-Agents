@@ -146,6 +146,31 @@ function isGemini4SeriesModel(modelId: string): boolean {
   return /^gemini-4-(?:hydrogen|neon|argon|carbon)\b/i.test(modelId.trim());
 }
 
+function parseThinkingLevelName(raw: string | undefined): ThinkingLevel | null {
+  const normalized = raw?.trim().toLowerCase();
+  if (normalized === 'minimal') return ThinkingLevel.MINIMAL;
+  if (normalized === 'low') return ThinkingLevel.LOW;
+  if (normalized === 'medium') return ThinkingLevel.MEDIUM;
+  if (normalized === 'high') return ThinkingLevel.HIGH;
+  return null;
+}
+
+function resolveGemini4ThinkingLevel(
+  envSource: Record<string, string | undefined> = process.env,
+  slot?: string,
+): ThinkingLevel {
+  if (slot === 'multimodal_ingest') {
+    return (
+      parseThinkingLevelName(envSource.FIELDNOTES_GEMINI_INGEST_THINKING_LEVEL) ??
+      ThinkingLevel.LOW
+    );
+  }
+  return (
+    parseThinkingLevelName(envSource.FIELDNOTES_GEMINI_THINKING_LEVEL) ??
+    ThinkingLevel.MEDIUM
+  );
+}
+
 function isLightweightGeminiModel(modelId: string): boolean {
   return /flash|lite/i.test(modelId.trim());
 }
@@ -476,7 +501,11 @@ export class GeminiProviderAdapter {
               ? { systemInstruction: input.systemInstruction }
               : {}),
             ...(isGemini4SeriesModel(targetModel)
-              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+              ? {
+                  thinkingConfig: {
+                    thinkingLevel: resolveGemini4ThinkingLevel(this.config.env, input.slot),
+                  },
+                }
               : { maxOutputTokens: 16384 }),
             responseMimeType: 'application/json',
             responseJsonSchema: jsonSchema,
@@ -953,7 +982,11 @@ export class GeminiProviderAdapter {
                 ? { systemInstruction: input.systemInstruction }
                 : {}),
               ...(isGemini4SeriesModel(targetModel)
-                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                ? {
+                    thinkingConfig: {
+                      thinkingLevel: resolveGemini4ThinkingLevel(this.config.env),
+                    },
+                  }
                 : {}),
               tools: [{ functionDeclarations }],
               ...(input.signal ? { abortSignal: input.signal } : {}),

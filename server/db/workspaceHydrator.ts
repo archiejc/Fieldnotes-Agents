@@ -1775,18 +1775,46 @@ async function buildProjectSummary(
     sliceCount: slRows.length,
     nodeCount,
     edgeCount,
+    ownerUid: project.ownerUid ?? null,
+    ownerEmail: project.ownerEmail ?? null,
+    visibility: project.visibility === 'team' ? 'team' : 'private',
     createdAt: project.createdAt.toISOString(),
     updatedAt: project.updatedAt.toISOString(),
   };
 }
 
-export async function listProjects(db: AppDatabase): Promise<ProjectSummary[]> {
-  const rows = await db
-    .select()
-    .from(schema.projects)
-    .orderBy(desc(schema.projects.isCase04Seed), desc(schema.projects.updatedAt), asc(schema.projects.id));
+export async function listProjects(
+  db: AppDatabase,
+  scope?: { uid: string } | null,
+): Promise<ProjectSummary[]> {
+  const baseQuery = db.select().from(schema.projects);
+  const rows = scope?.uid
+    ? await baseQuery
+        .where(or(eq(schema.projects.visibility, 'team'), eq(schema.projects.ownerUid, scope.uid)))
+        .orderBy(desc(schema.projects.isCase04Seed), desc(schema.projects.updatedAt), asc(schema.projects.id))
+    : await baseQuery.orderBy(
+        desc(schema.projects.isCase04Seed),
+        desc(schema.projects.updatedAt),
+        asc(schema.projects.id),
+      );
 
   return Promise.all(rows.map((row) => buildProjectSummary(db, row)));
+}
+
+export async function updateProjectVisibility(
+  db: AppDatabase,
+  projectId: string,
+  visibility: 'private' | 'team',
+): Promise<ProjectSummary> {
+  const [updated] = await db
+    .update(schema.projects)
+    .set({ visibility, updatedAt: new Date() })
+    .where(eq(schema.projects.id, projectId))
+    .returning();
+  if (!updated) {
+    throw new ProjectNotFoundError(projectId);
+  }
+  return buildProjectSummary(db, updated);
 }
 
 const activeProjectIdCache = new WeakMap<AppDatabase, string>();
@@ -1911,7 +1939,14 @@ export async function lockProjectLifecycle(db: AppDatabase): Promise<void> {
  */
 export async function createBlankProject(
   db: AppDatabase,
-  input: { id?: string; title: string; description?: string },
+  input: {
+    id?: string;
+    title: string;
+    description?: string;
+    ownerUid?: string | null;
+    ownerEmail?: string | null;
+    visibility?: 'private' | 'team';
+  },
 ): Promise<{ project: ProjectSummary; workspace: StudioState }> {
   const cleanTitle = (input.title ?? '').trim() || 'Untitled Research Project';
   const cleanDesc = (input.description ?? '').trim();
@@ -1939,6 +1974,9 @@ export async function createBlankProject(
           ontologyColdStart: true,
           schemaVersion: 0,
           embeddingModelId: null,
+          ownerUid: input.ownerUid ?? null,
+          ownerEmail: input.ownerEmail ?? null,
+          visibility: input.visibility === 'team' ? 'team' : 'private',
           uiStateJson: {
             sourcesSubPage: 'curation',
             highlightedSliceId: null,
@@ -2302,6 +2340,9 @@ export interface ImportProjectBundleOptions {
   targetProjectId?: string;
   title?: string;
   activate?: boolean;
+  ownerUid?: string | null;
+  ownerEmail?: string | null;
+  visibility?: 'private' | 'team';
 }
 
 const VALID_BUNDLE_MODALITIES: ReadonlySet<string> = new Set([
@@ -4653,6 +4694,9 @@ export async function importProjectBundle(
               ? bundle.project.embeddingModelId
               : null,
           uiStateJson: nextUiState,
+          ownerUid: opts.ownerUid ?? null,
+          ownerEmail: opts.ownerEmail ?? null,
+          visibility: opts.visibility === 'team' ? 'team' : 'private',
           createdAt: now,
           updatedAt: now,
         })

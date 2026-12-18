@@ -3528,7 +3528,13 @@ async function runHybridVlmPdfCuration(
     'Return structured JSON matching the schema with `summary`, `meta`, `dateRecorded`, `durationSec: null`, and `anchors`.',
   ].join('\n');
 
-  const VLM_TIMEOUT_MS = extracted.numPages > 5 ? 75_000 : 50_000;
+  const rawVlmTimeout = Number(process.env.FIELDNOTES_VLM_PDF_TIMEOUT_MS);
+  const VLM_TIMEOUT_MS =
+    Number.isFinite(rawVlmTimeout) && rawVlmTimeout >= 10_000
+      ? Math.floor(rawVlmTimeout)
+      : extracted.numPages > 5
+        ? 180_000
+        : 120_000;
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
     const vlmPromise = ctx.modelRouter.generateStructured({

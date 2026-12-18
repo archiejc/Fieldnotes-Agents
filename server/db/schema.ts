@@ -124,10 +124,16 @@ export const projects = pgTable(
       .$type<ProjectUiStateJson>()
       .default(sql`'{}'::jsonb`)
       .notNull(),
+    ownerUid: text('owner_uid'),
+    ownerEmail: text('owner_email'),
+    visibility: text('visibility').$type<'private' | 'team'>().default('private').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  (t) => [index('idx_projects_is_active').on(t.isActive)],
+  (t) => [
+    index('idx_projects_is_active').on(t.isActive),
+    index('idx_projects_owner_visibility').on(t.ownerUid, t.visibility),
+  ],
 );
 
 // 4. sources
@@ -614,6 +620,26 @@ export const agentSkillRuns = pgTable(
   (t) => [
     index('idx_agent_skill_runs_project_started').on(t.projectId, t.startedAt),
     index('idx_agent_skill_runs_skill_status').on(t.skillName, t.status),
+  ],
+);
+
+// 20. user_mcp_tokens (optional cloud multi-tenant personal MCP tokens)
+export const userMcpTokens = pgTable(
+  'user_mcp_tokens',
+  {
+    id: text('id').primaryKey(),
+    userUid: text('user_uid').notNull(),
+    userEmail: text('user_email'),
+    label: text('label').default('Personal Agent Token').notNull(),
+    tokenHash: text('token_hash').notNull(),
+    tokenPrefix: text('token_prefix').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex('uq_user_mcp_tokens_hash').on(t.tokenHash),
+    index('idx_user_mcp_tokens_uid').on(t.userUid),
   ],
 );
 

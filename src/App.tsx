@@ -71,6 +71,7 @@ import {
   resliceSource,
   seedCase04Project,
   streamSidekick,
+  updateProjectVisibility,
   switchOntologyLens,
   uploadSourceFile,
 } from './api/client';
@@ -2023,6 +2024,26 @@ export default function App() {
     return JSON.stringify({ project, workspace: saved });
   };
 
+  const handleToggleProjectVisibility = async (
+    projectId: string,
+    nextVisibility: 'private' | 'team',
+  ) => {
+    setProjectError(null);
+    setProjectBusy(true);
+    try {
+      const res = await updateProjectVisibility(projectId, nextVisibility);
+      setProjects((prev) =>
+        prev.map((p) => (p.id === projectId ? { ...p, ...res.project } : p)),
+      );
+    } catch (err) {
+      setProjectError(
+        err instanceof Error ? err.message : 'Failed to update project visibility.',
+      );
+    } finally {
+      setProjectBusy(false);
+    }
+  };
+
   const handleExportProject = async (projectId?: string) => {
     const targetId = projectId || activeProjectIdRef.current;
     if (!targetId) return;
@@ -3436,6 +3457,7 @@ export default function App() {
             onCreateProject={handleCreateProject}
             onRequestDeleteProject={handleRequestDeleteProject}
             onExportProject={handleExportProject}
+            onToggleProjectVisibility={handleToggleProjectVisibility}
             onLoadSampleCase04={handleLoadSampleCase04}
             onOpenModelSetup={handleOpenModelSetup}
             onReturnToCover={handleReturnToCover}

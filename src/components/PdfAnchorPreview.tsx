@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Eye, FileText, Loader2, Maximize2, Minimize2 } from 'lucide-react';
+import { ExternalLink, Eye, FileText, Loader2, Maximize2, Minimize2 } from 'lucide-react';
 import type { SourceAnchorKind } from '../domain/data';
 import { InlineAcademicText } from './AcademicContent';
 
@@ -15,6 +15,139 @@ export interface PdfAnchorPreviewProps {
   figureCaption?: string | null;
   defaultCollapsed?: boolean;
   isEn: boolean;
+}
+
+type RenderSourceBitmap = HTMLCanvasElement | HTMLImageElement;
+
+interface PdfJsDocumentLike {
+  numPages: number;
+  getPage(pageNumber: number): Promise<{
+    getViewport(params: { scale: number }): { width: number; height: number };
+    render(params: {
+      canvasContext: CanvasRenderingContext2D;
+      canvas?: HTMLCanvasElement;
+      viewport: { width: number; height: number };
+    }): { promise: Promise<void> };
+  }>;
+  destroy(): Promise<void>;
+}
+
+const PDF_DOC_CACHE_MAX = 6;
+const PDF_PAGE_CANVAS_CACHE_MAX = 24;
+const pdfDocCache = new Map<string, Promise<PdfJsDocumentLike>>();
+const renderedPageCanvasCache = new Map<string, Promise<HTMLCanvasElement>>();
+
+function getBitmapDimensions(src: RenderSourceBitmap): { w: number; h: number } {
+  if (typeof HTMLCanvasElement !== 'undefined' && src instanceof HTMLCanvasElement) {
+    return { w: Math.max(1, src.width), h: Math.max(1, src.height) };
+  }
+  const img = src as HTMLImageElement;
+  return { w: Math.max(1, img.naturalWidth), h: Math.max(1, img.naturalHeight) };
+}
+
+async function loadPdfDocument(mediaUrl: string): Promise<PdfJsDocumentLike> {
+  const existing = pdfDocCache.get(mediaUrl);
+  if (existing) {
+    return existing;
+  }
+
+  const pending = (async (): Promise<PdfJsDocumentLike> => {
+    const pdfjsLib = await import('pdfjs-dist');
+    if (pdfjsLib.GlobalWorkerOptions && !pdfjsLib.GlobalWorkerOptions.workerSrc) {
+      pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdfjs/pdf.worker.min.mjs';
+    }
+    const resp = await fetch(mediaUrl);
+    if (!resp.ok) {
+      throw new Error(`PDF fetch failed with HTTP ${resp.status}`);
+    }
+    const arrayBuffer = await resp.arrayBuffer();
+    const loadingTask = pdfjsLib.getDocument({
+      data: new Uint8Array(arrayBuffer),
+      cMapUrl: '/pdfjs/cmaps/',
+      cMapPacked: true,
+      standardFontDataUrl: '/pdfjs/standard_fonts/',
+    });
+    return (await loadingTask.promise) as unknown as PdfJsDocumentLike;
+  })().catch((err) => {
+    pdfDocCache.delete(mediaUrl);
+    throw err;
+  });
+
+  if (pdfDocCache.size >= PDF_DOC_CACHE_MAX) {
+    const oldestKey = pdfDocCache.keys().next().value;
+    if (oldestKey) {
+      const oldestPromise = pdfDocCache.get(oldestKey);
+      pdfDocCache.delete(oldestKey);
+      oldestPromise?.then((doc) => doc.destroy().catch(() => {})).catch(() => {});
+    }
+  }
+  pdfDocCache.set(mediaUrl, pending);
+  return pending;
+}
+
+async function renderPdfPageViaPdfJs(
+  mediaUrl: string,
+  pageNo: number,
+): Promise<HTMLCanvasElement> {
+  const cacheKey = `${mediaUrl}::p${pageNo}`;
+  const cached = renderedPageCanvasCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
+  const pending = (async (): Promise<HTMLCanvasElement> => {
+    const doc = await loadPdfDocument(mediaUrl);
+    const safePage = Math.max(1, Math.min(doc.numPages, Math.floor(pageNo)));
+    const page = await doc.getPage(safePage);
+    const baseViewport = page.getViewport({ scale: 1 });
+    const targetScale = Math.min(2.0, 2000 / Math.max(1, baseViewport.width));
+    const viewport = page.getViewport({ scale: Math.max(1.2, targetScale) });
+
+    const offscreen = document.createElement('canvas');
+    offscreen.width = Math.max(1, Math.round(viewport.width));
+    offscreen.height = Math.max(1, Math.round(viewport.height));
+    const ctx = offscreen.getContext('2d');
+    if (!ctx) {
+      throw new Error('2D canvas context unavailable.');
+    }
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, offscreen.width, offscreen.height);
+
+    await page.render({
+      canvasContext: ctx,
+      canvas: offscreen,
+      viewport,
+    }).promise;
+
+    return offscreen;
+  })().catch((err) => {
+    renderedPageCanvasCache.delete(cacheKey);
+    throw err;
+  });
+
+  if (renderedPageCanvasCache.size >= PDF_PAGE_CANVAS_CACHE_MAX) {
+    const oldestKey = renderedPageCanvasCache.keys().next().value;
+    if (oldestKey) renderedPageCanvasCache.delete(oldestKey);
+  }
+  renderedPageCanvasCache.set(cacheKey, pending);
+  return pending;
+}
+
+function loadServerRenderedPagePng(pageImageUrl: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.referrerPolicy = 'no-referrer';
+    img.onload = () => {
+      // Reject tiny pure_js_fallback placeholder PNGs (typically <= 96px wide blank white boxes)
+      if (img.naturalWidth < 120 || img.naturalHeight < 120) {
+        reject(new Error('Server returned placeholder PNG without native PDF rasterizer.'));
+        return;
+      }
+      resolve(img);
+    };
+    img.onerror = () => reject(new Error('Server PDF page PNG unavailable.'));
+    img.src = pageImageUrl;
+  });
 }
 
 export const PdfAnchorPreview: React.FC<PdfAnchorPreviewProps> = ({
@@ -49,18 +182,19 @@ export const PdfAnchorPreview: React.FC<PdfAnchorPreviewProps> = ({
   );
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const loadedImageRef = useRef<HTMLImageElement | null>(null);
+  const loadedBitmapRef = useRef<{ key: string; bitmap: RenderSourceBitmap } | null>(null);
 
+  const mediaUrl = `/api/projects/${encodeURIComponent(projectId)}/sources/${encodeURIComponent(sourceId)}/media`;
   const pageImageUrl = `/api/projects/${encodeURIComponent(projectId)}/sources/${encodeURIComponent(sourceId)}/pdf-page/${pageNo}`;
+  const bitmapKey = `${mediaUrl}::p${pageNo}`;
 
-  const drawToCanvas = (img: HTMLImageElement, mode: 'crop' | 'page') => {
+  const drawToCanvas = (bitmap: RenderSourceBitmap, mode: 'crop' | 'page') => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const natW = Math.max(1, img.naturalWidth);
-    const natH = Math.max(1, img.naturalHeight);
+    const { w: natW, h: natH } = getBitmapDimensions(bitmap);
 
     if (mode === 'crop' && hasValidBBox && bbox) {
       const padX = anchorKind === 'formula' ? 5 : 3.5;
@@ -79,7 +213,7 @@ export const PdfAnchorPreview: React.FC<PdfAnchorPreviewProps> = ({
       canvas.height = sh;
       ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(0, 0, sw, sh);
-      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+      ctx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, sw, sh);
       return;
     }
 
@@ -87,7 +221,7 @@ export const PdfAnchorPreview: React.FC<PdfAnchorPreviewProps> = ({
     canvas.height = natH;
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, natW, natH);
-    ctx.drawImage(img, 0, 0, natW, natH);
+    ctx.drawImage(bitmap, 0, 0, natW, natH);
 
     if (hasValidBBox && bbox) {
       const rx = (bbox.x / 100) * natW;
@@ -95,10 +229,10 @@ export const PdfAnchorPreview: React.FC<PdfAnchorPreviewProps> = ({
       const rw = (bbox.w / 100) * natW;
       const rh = (bbox.h / 100) * natH;
 
-      ctx.fillStyle = 'rgba(18, 88, 220, 0.12)';
+      ctx.fillStyle = 'rgba(18, 88, 220, 0.10)';
       ctx.fillRect(rx, ry, rw, rh);
       ctx.strokeStyle = '#1258DC';
-      ctx.lineWidth = Math.max(2, Math.round(natW * 0.003));
+      ctx.lineWidth = Math.max(2, Math.round(natW * 0.0025));
       ctx.strokeRect(rx, ry, rw, rh);
     }
   };
@@ -106,39 +240,46 @@ export const PdfAnchorPreview: React.FC<PdfAnchorPreviewProps> = ({
   useEffect(() => {
     if (collapsed) return;
 
-    if (loadedImageRef.current) {
+    if (loadedBitmapRef.current && loadedBitmapRef.current.key === bitmapKey) {
       setLoadState('ready');
-      drawToCanvas(loadedImageRef.current, viewMode);
+      drawToCanvas(loadedBitmapRef.current.bitmap, viewMode);
       return;
     }
 
     let cancelled = false;
     setLoadState('loading');
 
-    const img = new Image();
-    img.referrerPolicy = 'no-referrer';
-    img.onload = () => {
+    (async () => {
+      let bitmap: RenderSourceBitmap;
+      try {
+        bitmap = await renderPdfPageViaPdfJs(mediaUrl, pageNo);
+      } catch {
+        bitmap = await loadServerRenderedPagePng(pageImageUrl);
+      }
       if (cancelled) return;
-      loadedImageRef.current = img;
+      loadedBitmapRef.current = { key: bitmapKey, bitmap };
       setLoadState('ready');
-      drawToCanvas(img, viewMode);
-    };
-    img.onerror = () => {
+      drawToCanvas(bitmap, viewMode);
+    })().catch(() => {
       if (cancelled) return;
       setLoadState('error');
-    };
-    img.src = pageImageUrl;
+    });
 
     return () => {
       cancelled = true;
     };
-  }, [collapsed, pageImageUrl]);
+  }, [collapsed, bitmapKey, mediaUrl, pageImageUrl, pageNo]);
 
   useEffect(() => {
-    if (!collapsed && loadedImageRef.current && loadState === 'ready') {
-      drawToCanvas(loadedImageRef.current, viewMode);
+    if (
+      !collapsed &&
+      loadedBitmapRef.current &&
+      loadedBitmapRef.current.key === bitmapKey &&
+      loadState === 'ready'
+    ) {
+      drawToCanvas(loadedBitmapRef.current.bitmap, viewMode);
     }
-  }, [collapsed, viewMode, loadState, bbox?.x, bbox?.y, bbox?.w, bbox?.h]);
+  }, [collapsed, bitmapKey, viewMode, loadState, bbox?.x, bbox?.y, bbox?.w, bbox?.h]);
 
   if (collapsed) {
     return (
@@ -179,7 +320,7 @@ export const PdfAnchorPreview: React.FC<PdfAnchorPreviewProps> = ({
           </span>
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-3 shrink-0">
           {hasValidBBox && loadState === 'ready' && (
             <button
               type="button"
@@ -202,6 +343,16 @@ export const PdfAnchorPreview: React.FC<PdfAnchorPreviewProps> = ({
               )}
             </button>
           )}
+          <a
+            href={`${mediaUrl}#page=${pageNo}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid={`slice-pdf-open-${sliceId}`}
+            className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--accent-text)] hover:underline whitespace-nowrap transition-colors"
+          >
+            <ExternalLink className="w-3 h-3" aria-hidden="true" />
+            <span>{isEn ? 'Open PDF' : '打开原件'}</span>
+          </a>
           {defaultCollapsed && (
             <button
               type="button"
@@ -228,7 +379,7 @@ export const PdfAnchorPreview: React.FC<PdfAnchorPreviewProps> = ({
       <canvas
         ref={canvasRef}
         aria-label={`${sourceTitle} — ${locator}`}
-        className={`w-full max-h-[360px] object-contain rounded-[6px] bg-[#FFFFFF] border border-[var(--border)] ${
+        className={`w-full max-h-[420px] object-contain rounded-[6px] bg-[#FFFFFF] border border-[var(--border)] ${
           loadState === 'ready' ? 'block' : 'hidden'
         }`}
       />

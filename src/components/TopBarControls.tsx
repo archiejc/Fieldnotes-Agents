@@ -1,9 +1,11 @@
-import React from 'react';
-import { Monitor, Moon, Settings, Sun } from 'lucide-react';
+import React, { useState } from 'react';
+import { KeyRound, Monitor, Moon, Settings, Sun } from 'lucide-react';
 import type { ModelOnboardingStatus } from '../domain/apiTypes';
 import { resolveActiveConversationEngine } from '../domain/aiReadiness';
 import type { AppLocale } from '../domain/i18n';
 import { useTheme, type ThemeMode } from '../domain/theme';
+import { useCloudAuth } from '../auth/CloudAuthContext';
+import { CloudAccountModal } from './CloudAccountModal';
 
 export interface TopBarControlsProps {
   locale: AppLocale;
@@ -41,6 +43,8 @@ export function TopBarControls({
 }: TopBarControlsProps) {
   const isEn = locale === 'en';
   const { mode, setMode } = useTheme();
+  const cloudAuth = useCloudAuth();
+  const [accountModalOpen, setAccountModalOpen] = useState(false);
   const activeEngine = resolveActiveConversationEngine(
     offline ? null : modelStatus,
     offline ? false : modelConfigured,
@@ -152,6 +156,33 @@ export function TopBarControls({
           aria-hidden="true"
         />
       </button>
+
+      {cloudAuth.enabled && cloudAuth.user && (
+        <>
+          <button
+            type="button"
+            data-testid="cloud-account-btn"
+            aria-label={
+              isEn
+                ? `Account & Personal MCP Key (${cloudAuth.user.email ?? 'Signed in'})`
+                : `账号与个人 MCP Key（${cloudAuth.user.email ?? '已登录'}）`
+            }
+            title={cloudAuth.user.email ?? (isEn ? 'Account & MCP Key' : '账号与 MCP Key')}
+            onClick={() => setAccountModalOpen(true)}
+            className="fn-hub-ctrl-btn"
+          >
+            <KeyRound className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 text-[var(--accent-text)]" aria-hidden="true" />
+            <span className="hidden md:inline whitespace-nowrap max-w-[110px] truncate">
+              {cloudAuth.user.displayName || cloudAuth.user.email?.split('@')[0] || (isEn ? 'Account' : '账号')}
+            </span>
+          </button>
+          <CloudAccountModal
+            open={accountModalOpen}
+            locale={locale}
+            onClose={() => setAccountModalOpen(false)}
+          />
+        </>
+      )}
     </div>
   );
 }
