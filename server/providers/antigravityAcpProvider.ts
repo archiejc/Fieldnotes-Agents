@@ -1210,7 +1210,9 @@ class AcpStdioSession {
       this.exitPromise,
       new Promise<void>((resolve) => {
         const t = setTimeout(resolve, boundMs);
-        t.unref?.();
+        // Probe sessions unref the child; this bound timer must stay ref'd so a
+        // sole in-flight probe can never let the event loop drain mid-await.
+        if (!this.probeMode) t.unref?.();
       }),
     ]);
     if (this.probeMode) this.destroyStdio();

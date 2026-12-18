@@ -3532,4 +3532,62 @@ process.exit(0);
       assert.equal(isAlive(), false, 'lingering descendant was reaped');
     }
   });
+
+  it('17. hq#17 R1: a sole in-flight agy session probe keeps the event loop alive until it settles', async () => {
+    const root = path.join(suiteRoot, 'hq17r1-solo-probe');
+    const binDir = path.join(root, 'bin');
+    await fs.mkdir(binDir, { recursive: true });
+    const agyBin = path.join(binDir, 'agy');
+    await fs.writeFile(
+      agyBin,
+      `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args[0] === '--version') { console.log('agy 1.6.0-solo'); process.exit(0); }
+if (args[0] === 'acp' && args[1] === '--help') { console.log('Usage: agy acp'); process.exit(0); }
+if (args[0] === 'auth') { console.error('Error: unexpected argument "auth"'); process.exit(2); }
+if (args[0] === 'acp') {
+  let buf = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => {
+    buf += chunk;
+    let nl = buf.indexOf('\\n');
+    while (nl >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      nl = buf.indexOf('\\n');
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      const result = msg.method === 'initialize' ? { protocolVersion: 1 } : { sessionId: 'solo-sess' };
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }) + '\\n');
+    }
+  });
+  return;
+}
+process.exit(0);
+`,
+      { mode: 0o755 },
+    );
+
+    const providerModule = path.resolve('server/providers/antigravityAcpProvider.ts');
+    const script = `import { getAntigravityAcpStatus } from ${JSON.stringify(providerModule)};
+getAntigravityAcpStatus({ agyPath: ${JSON.stringify(agyBin)}, scratchDir: ${JSON.stringify(path.join(root, 'scratch'))} }).then((r) => {
+  console.log('SOLO_RESULT:' + JSON.stringify({ loggedIn: r.loggedIn }));
+});`;
+    const { execFile } = await import('node:child_process');
+    const out = await new Promise<{ stdout: string; code: number | null }>((resolve) => {
+      execFile(
+        process.execPath,
+        ['--import', 'tsx', '--input-type=module', '-e', script],
+        {
+          cwd: path.resolve('.'),
+          env: { ...process.env, PATH: `${binDir}${path.delimiter}${path.dirname(process.execPath)}` },
+          timeout: 30_000,
+        },
+        (err, stdout) => {
+          resolve({ stdout, code: err ? ((err as { code?: number }).code ?? 1) : 0 });
+        },
+      );
+    });
+    assert.match(out.stdout, /SOLO_RESULT:\{"loggedIn":true\}/, `solo probe must settle (exit ${String(out.code)})`);
+  });
 });
