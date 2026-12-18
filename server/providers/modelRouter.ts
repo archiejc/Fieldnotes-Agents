@@ -242,6 +242,18 @@ export class InvalidSlotBindingError extends Error {
   }
 }
 
+export interface ProbeStateSnapshot {
+  key: string;
+  checkedAtMs: number;
+  checkedAt: string;
+  codexCli: CodexCliStatus;
+  antigravityAcp: AntigravityAcpStatus;
+  localProbe: ResolvedLocalDeployProbe;
+  cliHarnesses: CliHarnessStatus[];
+  parserService?: ParserServiceStatus;
+  parserProbeError?: string | null;
+}
+
 export interface CreateModelRouterOptions {
   db: AppDatabase;
   secretKeyPath?: string;
@@ -274,6 +286,11 @@ export interface CreateModelRouterOptions {
    * Optional probe callback reporting local `PP-StructureV3` Docker / built-in parser status.
    */
   getParserStatus?: () => Promise<ParserServiceStatus>;
+  /**
+   * Test hook (R3-08): invoked immediately before the main provider-profile
+   * write transaction commits, so tests can pause a real in-flight commit.
+   */
+  beforeCommitHook?: (info: { op: string }) => Promise<void> | void;
 }
 
 export type TestProviderConnectionInput = Omit<TestProviderRequest, 'kind'> & {
@@ -320,7 +337,11 @@ export interface FastHealthConfiguredSummary {
 }
 
 export interface ManageableModelRouter extends ModelRouterInterface {
-  getOnboardingStatus(opts?: { refresh?: boolean }): Promise<ModelOnboardingStatus>;
+  getOnboardingStatus(opts?: {
+    refresh?: boolean;
+    probeMode?: 'stale-snapshot';
+    carryProbeState?: ProbeStateSnapshot | null;
+  }): Promise<ModelOnboardingStatus>;
   upsertProviderProfile(
     req: UpsertProviderRequest,
     opts?: { requireVerification?: boolean },
@@ -710,20 +731,11 @@ export class ModelRouter implements ManageableModelRouter {
   private readonly enableCliAutoDetect: boolean;
   private readonly enableLocalEmbeddingFallback: boolean;
   private readonly getParserStatus?: () => Promise<ParserServiceStatus>;
+  private readonly beforeCommitHook?: (info: { op: string }) => Promise<void> | void;
   private static readonly PROBE_CACHE_TTL_MS = 15_000;
   private static readonly TEST_LEDGER_TTL_MS = 10 * 60 * 1000;
   private readonly testLedger = new Map<string, TestLedgerEntry>();
-  private cachedProbeState: {
-    key: string;
-    checkedAtMs: number;
-    checkedAt: string;
-    codexCli: CodexCliStatus;
-    antigravityAcp: AntigravityAcpStatus;
-    localProbe: ResolvedLocalDeployProbe;
-    cliHarnesses: CliHarnessStatus[];
-    parserService?: ParserServiceStatus;
-    parserProbeError?: string | null;
-  } | null = null;
+  private cachedProbeState: ProbeStateSnapshot | null = null;
   private probeCacheEpoch = 0;
   private inflightProbeRefresh: Promise<void> | null = null;
   private inflightProbeRefreshEpoch = 0;
@@ -734,6 +746,7 @@ export class ModelRouter implements ManageableModelRouter {
   } | null = null;
   private healthDbSnapshotEpoch = 0;
   private healthDbMutationsInFlight = 0;
+  private healthDbRefreshSeq = 0;
   private dbWriteMutex: Promise<void> = Promise.resolve();
   private routerMetaEnsured = false;
 
@@ -758,6 +771,7 @@ export class ModelRouter implements ManageableModelRouter {
     this.enableCliAutoDetect = options.enableCliAutoDetect ?? this.enableEnvFallback;
     this.enableLocalEmbeddingFallback = options.enableLocalEmbeddingFallback ?? true;
     this.getParserStatus = options.getParserStatus;
+    this.beforeCommitHook = options.beforeCommitHook;
   }
 
   private async withDbWriteLock<T>(fn: () => Promise<T>): Promise<T> {
@@ -777,6 +791,34 @@ export class ModelRouter implements ManageableModelRouter {
   private invalidateHealthDbSnapshot(): void {
     this.healthDbSnapshotEpoch += 1;
     this.cachedHealthDbSnapshot = null;
+  }
+
+  /**
+   * R3-08: atomically re-capture the committed health snapshot AFTER a write
+   * transaction has finished (committed or rolled back). Unlike
+   * invalidateHealthDbSnapshot, this never leaves the read path without a
+   * snapshot, so /api/health keeps serving the last committed state and stays
+   * non-blocking while a write transaction is in flight.
+   */
+  private async refreshHealthDbSnapshot(): Promise<void> {
+    const seq = ++this.healthDbRefreshSeq;
+    const readEpoch = this.healthDbSnapshotEpoch;
+    try {
+      const [providerRows, bindingRows, slotModes] = await Promise.all([
+        this.db.select().from(schema.providerProfiles),
+        this.db.select().from(schema.taskModelBindings),
+        this.readSlotModes(),
+      ]);
+      if (
+        seq === this.healthDbRefreshSeq &&
+        this.healthDbMutationsInFlight === 0 &&
+        this.healthDbSnapshotEpoch === readEpoch
+      ) {
+        this.cachedHealthDbSnapshot = { providerRows, bindingRows, slotModes };
+      }
+    } catch {
+      this.invalidateHealthDbSnapshot();
+    }
   }
 
   private invalidateProbeCaches(): void {
@@ -1835,7 +1877,9 @@ export class ModelRouter implements ManageableModelRouter {
     let providerRows: Array<typeof schema.providerProfiles.$inferSelect>;
     let bindingRows: Array<typeof schema.taskModelBindings.$inferSelect>;
     let slotModes: Partial<Record<TaskModelSlot, SlotBindingMode>>;
-    if (this.cachedHealthDbSnapshot && this.healthDbMutationsInFlight === 0) {
+    // R3-08: serve the last committed snapshot even while a write transaction
+    // is in flight - never queue this read behind the paused PGlite tx.
+    if (this.cachedHealthDbSnapshot) {
       ({ providerRows, bindingRows, slotModes } = this.cachedHealthDbSnapshot);
     } else {
       const readEpoch = this.healthDbSnapshotEpoch;
@@ -2027,7 +2071,7 @@ export class ModelRouter implements ManageableModelRouter {
     startLocalConfigVersion?: number | null;
     startLocalEnabled?: boolean | null;
     startLocalCredVersion?: number | null;
-  }): Promise<NonNullable<ModelRouter['cachedProbeState']>> {
+  }): Promise<ProbeStateSnapshot> {
     const capturedEpoch = params.startEpoch ?? this.probeCacheEpoch;
     const {
       cacheKey,
@@ -2131,7 +2175,7 @@ export class ModelRouter implements ManageableModelRouter {
       precomputedCodexStatus: codexCli,
     });
 
-    const entry: NonNullable<ModelRouter['cachedProbeState']> = {
+    const entry: ProbeStateSnapshot = {
       key: cacheKey,
       checkedAtMs: Date.now(),
       checkedAt: localProbeResult.checkedAt || checkedAt,
@@ -2224,7 +2268,11 @@ export class ModelRouter implements ManageableModelRouter {
   }
 
   async getOnboardingStatus(
-    opts?: { refresh?: boolean },
+    opts?: {
+      refresh?: boolean;
+      probeMode?: 'stale-snapshot';
+      carryProbeState?: ProbeStateSnapshot | null;
+    },
     attempt = 0,
   ): Promise<ModelOnboardingStatus> {
     const startEpoch = this.probeCacheEpoch;
@@ -2294,7 +2342,7 @@ export class ModelRouter implements ManageableModelRouter {
       startLocalCredVersion: savedLocalCredVersion,
     };
 
-    let probeState: NonNullable<ModelRouter['cachedProbeState']>;
+    let probeState: ProbeStateSnapshot;
     let isStale = false;
     const cached = this.cachedProbeState;
 
@@ -2305,42 +2353,74 @@ export class ModelRouter implements ManageableModelRouter {
         isStale = true;
         this.triggerBackgroundProbeRefresh(probeParams);
       }
+    } else if (opts?.probeMode === 'stale-snapshot' && opts.carryProbeState) {
+      // R3-06: retry budget exhausted while the configuration kept changing.
+      // Never publish the stale probe's online verdict: keep the carried
+      // snapshot only as a structural base and force the Local Deploy probe
+      // into an explicit offline/expired state for the CURRENT config version.
+      probeState = {
+        ...opts.carryProbeState,
+        localProbe: {
+          ...opts.carryProbeState.localProbe,
+          reachable: false,
+          healthy: false,
+          probeKind: 'none',
+          probeState: 'offline',
+          latencyMs: 0,
+          error: null,
+          statusText:
+            'Verification result discarded: configuration changed during probe; re-verification required.',
+        },
+      };
+      isStale = true;
     } else {
       probeState = await this.runLiveProbes(probeParams);
       isStale = false;
 
-      if (attempt < 3) {
-        let drifted = this.probeCacheEpoch !== startEpoch;
-        if (!drifted) {
-          const [curResetGen, curPiRows] = await Promise.all([
-            this.readResetGeneration(),
-            this.db
-              .select()
-              .from(schema.providerProfiles)
-              .where(eq(schema.providerProfiles.kind, 'pi_cli')),
-          ]);
-          if (curResetGen !== startResetGen) {
-            drifted = true;
-          } else if (savedLocalRow) {
-            const curLocal = curPiRows.find((r) => r.id === savedLocalRow.id);
-            if (
-              !curLocal ||
-              curLocal.kind !== savedLocalRow.kind ||
-              Boolean(curLocal.enabled) !== Boolean(savedLocalEnabled) ||
-              normalizeEndpointUrl(curLocal.baseUrl) !==
-                normalizeEndpointUrl(savedLocalBaseUrl) ||
-              this.resolveStoredConfigVersion(curLocal) !== savedLocalConfigVersion ||
-              this.resolveStoredCredentialVersion(curLocal) !== savedLocalCredVersion
-            ) {
-              drifted = true;
-            }
-          } else if (curPiRows.length > 0) {
+      let drifted = this.probeCacheEpoch !== startEpoch;
+      if (!drifted) {
+        const [curResetGen, curPiRows] = await Promise.all([
+          this.readResetGeneration(),
+          this.db
+            .select()
+            .from(schema.providerProfiles)
+            .where(eq(schema.providerProfiles.kind, 'pi_cli')),
+        ]);
+        if (curResetGen !== startResetGen) {
+          drifted = true;
+        } else if (savedLocalRow) {
+          const curLocal = curPiRows.find((r) => r.id === savedLocalRow.id);
+          if (
+            !curLocal ||
+            curLocal.kind !== savedLocalRow.kind ||
+            Boolean(curLocal.enabled) !== Boolean(savedLocalEnabled) ||
+            normalizeEndpointUrl(curLocal.baseUrl) !==
+              normalizeEndpointUrl(savedLocalBaseUrl) ||
+            this.resolveStoredConfigVersion(curLocal) !== savedLocalConfigVersion ||
+            this.resolveStoredCredentialVersion(curLocal) !== savedLocalCredVersion
+          ) {
             drifted = true;
           }
+        } else if (curPiRows.length > 0) {
+          drifted = true;
         }
-        if (drifted) {
+      }
+      if (drifted) {
+        if (attempt < 3) {
           return this.getOnboardingStatus({ refresh: true }, attempt + 1);
         }
+        // R3-06: retry limit reached - refuse to republish the stale probe
+        // as online. Re-enter carrying the stale snapshot so the DTO is
+        // rebuilt against the current persisted config in an offline state.
+        this.invalidateProbeCaches();
+        return this.getOnboardingStatus(
+          {
+            refresh: true,
+            probeMode: 'stale-snapshot',
+            carryProbeState: probeState,
+          },
+          attempt + 1,
+        );
       }
     }
 
@@ -2798,7 +2878,6 @@ export class ModelRouter implements ManageableModelRouter {
     await this.withDbWriteLock(async () => {
       await this.ensureRouterMetaTable();
       this.healthDbMutationsInFlight += 1;
-      this.invalidateHealthDbSnapshot();
       this.invalidateProbeCaches();
       try {
         await this.db.transaction(async (tx) => {
@@ -2860,7 +2939,7 @@ export class ModelRouter implements ManageableModelRouter {
         });
       } finally {
         this.healthDbMutationsInFlight = Math.max(0, this.healthDbMutationsInFlight - 1);
-        this.invalidateHealthDbSnapshot();
+        await this.refreshHealthDbSnapshot();
       }
     });
 
@@ -3210,7 +3289,6 @@ export class ModelRouter implements ManageableModelRouter {
         await this.withDbWriteLock(async () => {
           await this.ensureRouterMetaTable();
           this.healthDbMutationsInFlight += 1;
-          this.invalidateHealthDbSnapshot();
           this.invalidateProbeCaches();
           try {
             await this.db.transaction(async (tx) => {
@@ -3294,7 +3372,7 @@ export class ModelRouter implements ManageableModelRouter {
               0,
               this.healthDbMutationsInFlight - 1,
             );
-            this.invalidateHealthDbSnapshot();
+            await this.refreshHealthDbSnapshot();
           }
         });
         this.invalidateProbeCaches();
@@ -3829,7 +3907,6 @@ export class ModelRouter implements ManageableModelRouter {
       }
 
       this.healthDbMutationsInFlight += 1;
-      this.invalidateHealthDbSnapshot();
       this.invalidateProbeCaches();
       try {
         await this.db.transaction(async (tx) => {
@@ -4037,10 +4114,13 @@ export class ModelRouter implements ManageableModelRouter {
               }
             }
           }
+          if (this.beforeCommitHook) {
+            await this.beforeCommitHook({ op: 'upsertProviderProfile' });
+          }
         });
       } finally {
         this.healthDbMutationsInFlight = Math.max(0, this.healthDbMutationsInFlight - 1);
-        this.invalidateHealthDbSnapshot();
+        await this.refreshHealthDbSnapshot();
       }
     });
 
@@ -4411,7 +4491,6 @@ export class ModelRouter implements ManageableModelRouter {
     await this.withDbWriteLock(async () => {
       await this.ensureRouterMetaTable();
       this.healthDbMutationsInFlight += 1;
-      this.invalidateHealthDbSnapshot();
       this.invalidateProbeCaches();
       try {
         await this.db.transaction(async (tx) => {
@@ -4517,7 +4596,7 @@ export class ModelRouter implements ManageableModelRouter {
         });
       } finally {
         this.healthDbMutationsInFlight = Math.max(0, this.healthDbMutationsInFlight - 1);
-        this.invalidateHealthDbSnapshot();
+        await this.refreshHealthDbSnapshot();
       }
     });
 
@@ -4534,7 +4613,6 @@ export class ModelRouter implements ManageableModelRouter {
     await this.withDbWriteLock(async () => {
       await this.ensureRouterMetaTable();
       this.healthDbMutationsInFlight += 1;
-      this.invalidateHealthDbSnapshot();
       this.invalidateProbeCaches();
       try {
         await this.db.transaction(async (tx) => {
@@ -4569,7 +4647,7 @@ export class ModelRouter implements ManageableModelRouter {
         });
       } finally {
         this.healthDbMutationsInFlight = Math.max(0, this.healthDbMutationsInFlight - 1);
-        this.invalidateHealthDbSnapshot();
+        await this.refreshHealthDbSnapshot();
       }
     });
 
@@ -4897,7 +4975,6 @@ export class ModelRouter implements ManageableModelRouter {
       }
 
       this.healthDbMutationsInFlight += 1;
-      this.invalidateHealthDbSnapshot();
       this.invalidateProbeCaches();
       try {
         await this.db.transaction(async (tx) => {
@@ -5019,7 +5096,7 @@ export class ModelRouter implements ManageableModelRouter {
         });
       } finally {
         this.healthDbMutationsInFlight = Math.max(0, this.healthDbMutationsInFlight - 1);
-        this.invalidateHealthDbSnapshot();
+        await this.refreshHealthDbSnapshot();
       }
     });
 
@@ -5039,7 +5116,6 @@ export class ModelRouter implements ManageableModelRouter {
     await this.withDbWriteLock(async () => {
       await this.ensureRouterMetaTable();
       this.healthDbMutationsInFlight += 1;
-      this.invalidateHealthDbSnapshot();
       this.invalidateProbeCaches();
       try {
         await this.db.transaction(async (tx) => {
@@ -5067,7 +5143,7 @@ export class ModelRouter implements ManageableModelRouter {
         });
       } finally {
         this.healthDbMutationsInFlight = Math.max(0, this.healthDbMutationsInFlight - 1);
-        this.invalidateHealthDbSnapshot();
+        await this.refreshHealthDbSnapshot();
       }
     });
 
@@ -5103,7 +5179,6 @@ export class ModelRouter implements ManageableModelRouter {
     await this.withDbWriteLock(async () => {
       await this.ensureRouterMetaTable();
       this.healthDbMutationsInFlight += 1;
-      this.invalidateHealthDbSnapshot();
       this.invalidateProbeCaches();
       try {
         await this.db.transaction(async (tx) => {
@@ -5146,7 +5221,7 @@ export class ModelRouter implements ManageableModelRouter {
         }
       } finally {
         this.healthDbMutationsInFlight = Math.max(0, this.healthDbMutationsInFlight - 1);
-        this.invalidateHealthDbSnapshot();
+        await this.refreshHealthDbSnapshot();
       }
     });
 
@@ -5585,7 +5660,6 @@ export class ModelRouter implements ManageableModelRouter {
       await this.withDbWriteLock(async () => {
         await this.ensureRouterMetaTable();
         this.healthDbMutationsInFlight += 1;
-        this.invalidateHealthDbSnapshot();
         if (snapshot.kind === 'pi_cli') {
           this.invalidateProbeCaches();
         }
@@ -5691,7 +5765,7 @@ export class ModelRouter implements ManageableModelRouter {
           });
         } finally {
           this.healthDbMutationsInFlight = Math.max(0, this.healthDbMutationsInFlight - 1);
-          this.invalidateHealthDbSnapshot();
+          await this.refreshHealthDbSnapshot();
         }
       });
       if (snapshot.kind === 'pi_cli') {

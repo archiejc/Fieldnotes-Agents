@@ -48,6 +48,7 @@ import type {
   HealthResponse,
   ModelOnboardingStatus,
   ParserServiceStatus,
+  ProviderExtraConfigJson,
   ResetModelsResponse,
   TestProviderResponse,
 } from '../../src/domain/apiTypes';
@@ -310,6 +311,8 @@ async function startWave2ModelsApi(
 ): Promise<{
   origin: string;
   close: () => Promise<void>;
+  dbCtx: Awaited<ReturnType<typeof createDatabase>>;
+  router: ReturnType<typeof createModelRouter>;
 }> {
   const dbCtx = await createDatabase({ inMemory: true });
   const router = createModelRouter({
@@ -343,6 +346,8 @@ async function startWave2ModelsApi(
   const origin = `http://127.0.0.1:${(apiSrv.address() as AddressInfo).port}`;
   return {
     origin,
+    dbCtx,
+    router,
     close: async () => {
       apiSrv.closeAllConnections?.();
       await new Promise<void>((resolve) => apiSrv.close(() => resolve()));
@@ -5167,4 +5172,246 @@ process.exit(1);
     }
   });
 
+  it('R3-06: consecutive credential swaps across the retry limit never republish a stale online verdict', async () => {
+    let activeGate: { promise: Promise<void>; release: () => void } | null = null;
+    let probeArrivals = 0;
+    const srv = await startMockOpenAiEndpoint({
+      models: ['m-r3-06'],
+      gate: async (parsed) => {
+        if (parsed.pathname.endsWith('/models')) {
+          const gate = activeGate;
+          if (gate) {
+            probeArrivals += 1;
+            await gate.promise;
+          }
+        }
+      },
+    });
+    const api = await startWave2ModelsApi({ HOME: unauthHome, PATH: '' });
+    try {
+      // 1. Verified pi_cli provider at credential version 1
+      const createRes = await fetch(`${api.origin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r3-06',
+          kind: 'pi_cli',
+          label: 'R3-06 Stale Refresh',
+          baseUrl: srv.baseUrl,
+          apiKey: 'sk-r3-06-v1',
+          defaultModel: 'm-r3-06',
+          bindSlots: { deep_reasoning: 'm-r3-06' },
+        }),
+      });
+      assert.equal(createRes.status, 200);
+
+      const bumpCredentialVersion = async (nextVersion: number) => {
+        const rows = await api.dbCtx.db
+          .select({ extraConfigJson: dbSchema.providerProfiles.extraConfigJson })
+          .from(dbSchema.providerProfiles)
+          .where(eq(dbSchema.providerProfiles.id, 'prov-r3-06'));
+        const extra: ProviderExtraConfigJson = rows[0]!.extraConfigJson ?? {};
+        await api.dbCtx.db
+          .update(dbSchema.providerProfiles)
+          .set({ extraConfigJson: { ...extra, credentialVersion: nextVersion } })
+          .where(eq(dbSchema.providerProfiles.id, 'prov-r3-06'));
+      };
+
+      // 2. One refresh request; every probe round is parked in a gate while
+      //    the credential version is swapped underneath it (1->2->3->4->5).
+      const gates = [
+        createOneShotGate(),
+        createOneShotGate(),
+        createOneShotGate(),
+        createOneShotGate(),
+      ];
+      activeGate = gates[0]!;
+      const refreshPromise = fetch(`${api.origin}/api/models/status?refresh=1`);
+      refreshPromise.catch(() => {});
+
+      for (let round = 0; round < 4; round += 1) {
+        await waitForCondition(
+          () => probeArrivals >= round + 1,
+          15_000,
+          `refresh round ${round} probe to reach the fixture`,
+        );
+        await bumpCredentialVersion(round + 2);
+        if (round < 3) {
+          activeGate = gates[round + 1]!;
+        }
+        gates[round]!.release();
+      }
+
+      // 3. The final (4th) probe returns online for the OLD credential version
+      //    while the DB already holds version 5: the response must never be
+      //    published as online.
+      const refreshRes = await refreshPromise;
+      assert.equal(refreshRes.status, 200);
+      const st = (await refreshRes.json()) as ModelOnboardingStatus;
+      const provider = st.providers.find((p) => p.id === 'prov-r3-06');
+      assert.equal(provider?.credentialVersion, 5);
+      assert.equal(
+        st.localDeploy?.healthy,
+        false,
+        'a stale probe must never be republished as online after the retry limit',
+      );
+      assert.equal(st.localDeploy?.probeState, 'offline');
+      assert.equal(st.localDeploy?.stale, true);
+      assert.notEqual(
+        st.activeConversationEngine?.lastTestOk,
+        true,
+        'the stale verification must not surface as Passed',
+      );
+    } finally {
+      activeGate = null;
+      await srv.close();
+      await api.close();
+    }
+  });
+
+  it('R3-08: /api/health stays under 50ms while a provider write tx is paused pre-commit, flips atomically after commit, and survives rollback', async () => {
+    const dbCtx = await createDatabase({ inMemory: true });
+    const blobTmp = await fs.mkdtemp(path.join(suiteTmp, 'r3-08-blobs-'));
+    const blobStorage = new LocalFsBlobStorage(blobTmp);
+    let hookMode: 'off' | 'pause' | 'throw' = 'off';
+    let hookCalls = 0;
+    const pauseGate = createOneShotGate();
+    const router = createModelRouter({
+      db: dbCtx.db,
+      masterKey: 'wave2-test-master-key-32-bytes-ok',
+      env: { HOME: unauthHome, PATH: '' },
+      enableEnvFallback: false,
+      enableCliAutoDetect: false,
+      beforeCommitHook: async () => {
+        hookCalls += 1;
+        if (hookMode === 'pause') {
+          await pauseGate.promise;
+        } else if (hookMode === 'throw') {
+          throw new Error('R3-08 simulated commit failure');
+        }
+      },
+    });
+    const app = express();
+    app.use(express.json());
+    app.use('/api', createProjectsRouter({ dbCtx, blobStorage, modelRouter: router }));
+    app.use('/api', createModelsRouter({ modelRouter: router }));
+    app.use(
+      (
+        err: unknown,
+        _req: express.Request,
+        res: express.Response,
+        _next: express.NextFunction,
+      ) => {
+        if (err instanceof HttpRequestError) {
+          res
+            .status(err.statusCode)
+            .json({ ok: false, errorCode: err.code, message: err.message });
+          return;
+        }
+        res.status(500).json({ ok: false, errorCode: 'INTERNAL_ERROR' });
+      },
+    );
+    const srv = http.createServer(app);
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const apiOrigin = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+    const mock = await startMockOpenAiEndpoint({ models: ['m-r3-08'] });
+
+    try {
+      const project = await createBlankProject(dbCtx.db, { title: 'R3-08 Project' });
+      await activateProject(dbCtx.db, project.project.id);
+
+      // Warm-up: the health snapshot cache is populated from the committed empty state
+      const warmRes = await fetch(`${apiOrigin}/api/health`);
+      assert.equal(warmRes.status, 200);
+      const warmHealth = (await warmRes.json()) as HealthResponse;
+      assert.equal(warmHealth.modelConfigured, false);
+
+      // 1. Start a provider save that binds both slots; the transaction
+      //    parks at the test hook right before commit.
+      hookMode = 'pause';
+      const savePromise = fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r3-08-a',
+          kind: 'openai_compatible',
+          label: 'R3-08 Paused Save',
+          baseUrl: mock.baseUrl,
+          apiKey: 'sk-r3-08',
+          defaultModel: 'm-r3-08',
+          bindSlots: { fast_extract: 'm-r3-08', deep_reasoning: 'm-r3-08' },
+        }),
+      });
+      savePromise.catch(() => {});
+      await waitForCondition(
+        () => hookCalls === 1,
+        15_000,
+        'the provider save to reach the pre-commit hook',
+      );
+
+      // 2. While the write transaction is parked, /api/health must keep
+      //    serving the last committed snapshot without queueing behind the tx.
+      for (let probe = 0; probe < 12; probe += 1) {
+        const startedAt = Date.now();
+        const res = await fetch(`${apiOrigin}/api/health`);
+        const latencyMs = Date.now() - startedAt;
+        const body = (await res.json()) as HealthResponse;
+        assert.equal(res.status, 200);
+        assert.ok(
+          latencyMs < 50,
+          `health probe ${probe} took ${latencyMs}ms while the write tx was paused`,
+        );
+        assert.equal(
+          body.modelConfigured,
+          false,
+          'health must keep serving the last committed snapshot during the paused tx',
+        );
+        await new Promise((resolve) => setTimeout(resolve, 210));
+      }
+
+      // 3. Commit: the save completes and health flips atomically to the
+      //    newly committed state immediately afterwards.
+      pauseGate.release();
+      const saveRes = await savePromise;
+      assert.equal(saveRes.status, 200);
+      const postCommit = (await (await fetch(`${apiOrigin}/api/health`)).json()) as HealthResponse;
+      assert.equal(postCommit.modelConfigured, true);
+
+      // 4. Rollback: a second save that fails inside the hook must leave the
+      //    committed snapshot and the database untouched.
+      hookMode = 'throw';
+      const failRes = await fetch(`${apiOrigin}/api/models/providers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'prov-r3-08-b',
+          kind: 'openai_compatible',
+          label: 'R3-08 Rolled Back Save',
+          baseUrl: mock.baseUrl,
+          apiKey: 'sk-r3-08-b',
+          defaultModel: 'm-r3-08',
+          bindSlots: { fast_extract: 'm-r3-08', deep_reasoning: 'm-r3-08' },
+        }),
+      });
+      assert.ok(
+        failRes.status >= 400,
+        `the failed save must not return success, got ${failRes.status}`,
+      );
+      const afterRollback = (await (await fetch(`${apiOrigin}/api/health`)).json()) as HealthResponse;
+      assert.equal(afterRollback.modelConfigured, true);
+      const rolledBackRows = await dbCtx.db
+        .select({ id: dbSchema.providerProfiles.id })
+        .from(dbSchema.providerProfiles)
+        .where(eq(dbSchema.providerProfiles.id, 'prov-r3-08-b'));
+      assert.equal(rolledBackRows.length, 0);
+    } finally {
+      hookMode = 'off';
+      pauseGate.release();
+      await mock.close();
+      srv.closeAllConnections?.();
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+      await dbCtx.close();
+      await fs.rm(blobTmp, { recursive: true, force: true }).catch(() => undefined);
+    }
+  });
 });
