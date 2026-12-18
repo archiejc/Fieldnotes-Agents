@@ -3402,18 +3402,53 @@ process.exit(0);
     const FLAG_HELP = '  --include-default-customizations <bool>  Load default plugins';
     const FLAG = 'ARGS:--include-default-customizations=false';
 
-    // (1) explicit tiny positive budget is honoured as-is (no 100ms floor) and reported verbatim
+    // (1) explicit tiny positive budget is honoured as-is (no 100ms floor) and reported verbatim.
+    // POSIX uses a pure /bin/sh stub (no Node cold start, so --version / acp --help / auth
+    // finish in a few ms even on slow CI): session/new answers after 70ms, which is below the
+    // legacy 100ms floor yet above the 35ms budget. Windows keeps the Node stub.
     {
-      const env = mkEnv({ HQ17R_SESSION_DELAY_MS: '55' });
+      let tinyAgy = agyBin;
+      let env = mkEnv({ HQ17R_SESSION_DELAY_MS: '55' });
+      let tinyBudgetMs = 20;
+      if (process.platform !== 'win32') {
+        const shBinDir = path.join(root, 'bin-sh');
+        await fs.mkdir(shBinDir, { recursive: true });
+        tinyAgy = path.join(shBinDir, 'agy');
+        await fs.writeFile(
+          tinyAgy,
+          `#!/bin/sh
+case "$1" in
+  --version) echo "agy 1.6.0-hq17r-sh"; exit 0 ;;
+  auth) echo 'Error: unexpected argument "auth"' >&2; exit 2 ;;
+  acp)
+    if [ "$2" = "--help" ]; then echo "Usage: agy acp [--login]"; exit 0; fi
+    while IFS= read -r line; do
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\\([0-9][0-9]*\\).*/\\1/p')
+      case "$line" in
+        *'"method":"initialize"'*)
+          printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\\n' "$id" ;;
+        *'"method":"session/new"'*)
+          ( sleep 0.07; printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"hq17r-sh"}}\\n' "$id" ) & ;;
+      esac
+    done
+    exit 0 ;;
+esac
+exit 0
+`,
+          { mode: 0o755 },
+        );
+        env = { PATH: `${shBinDir}${path.delimiter}/usr/bin${path.delimiter}/bin`, HOME: home };
+        tinyBudgetMs = 35;
+      }
       const status = await getAntigravityAcpStatus({
-        agyPath: agyBin,
+        agyPath: tinyAgy,
         scratchDir: scratch,
-        statusTimeoutMs: 20,
+        statusTimeoutMs: tinyBudgetMs,
         env,
       });
       assert.equal(status.loggedIn, false);
       assert.equal(status.authMode, 'none');
-      assert.match(status.statusText, /timed out after 20ms/);
+      assert.match(status.statusText, new RegExp(`timed out after ${tinyBudgetMs}ms`));
     }
 
     // (2) invalid budgets fail closed deterministically, without any handshake
