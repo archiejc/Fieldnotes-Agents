@@ -35,8 +35,10 @@ import {
   findMatchingSavedProvider,
   formatLocalDeployTestDiagnostic,
   formatThreeStageTestDiagnostics,
+  isStaleRefreshedStatusResponse,
   isVirtualProviderId,
   normalizeProviderOrigin,
+  providerStatusVersionOf,
   resolveActiveBoundProviderId,
   resolveAuthModeForRequest,
   shouldApplyAsyncTestResponse,
@@ -1547,6 +1549,404 @@ describe('Wave 2 AI Settings — Client API, Origin Isolation, Builtin Auto & Va
           'In-flight refresh started before mutation MUST be discarded',
         );
         assert.equal(refreshBtn.disabled, false);
+      } finally {
+        await act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
+  it('12. R3-06 unit: providerStatusVersionOf sums versions and isStaleRefreshedStatusResponse rejects older-version refresh payloads', () => {
+    assert.equal(providerStatusVersionOf({ configVersion: 2, credentialVersion: 3 }), 5);
+    assert.equal(providerStatusVersionOf({}), 0);
+
+    const withCredentialVersion = (credentialVersion: number): ModelOnboardingStatus => {
+      const base = buildBaseStatus();
+      return {
+        ...base,
+        providers: base.providers.map((p) =>
+          p.id === 'prov-oai-main'
+            ? { ...p, configVersion: 1, credentialVersion }
+            : p,
+        ),
+      };
+    };
+
+    const latestStatus = withCredentialVersion(4);
+    assert.equal(
+      isStaleRefreshedStatusResponse(withCredentialVersion(3), latestStatus),
+      true,
+      'a refresh payload older than the latest seen version is stale',
+    );
+    assert.equal(
+      isStaleRefreshedStatusResponse(withCredentialVersion(4), latestStatus),
+      false,
+      'an equal-version refresh payload is not stale',
+    );
+    assert.equal(
+      isStaleRefreshedStatusResponse(withCredentialVersion(6), latestStatus),
+      false,
+      'a newer refresh payload is not stale',
+    );
+    assert.equal(isStaleRefreshedStatusResponse(null, latestStatus), false);
+    assert.equal(
+      isStaleRefreshedStatusResponse(withCredentialVersion(3), null),
+      false,
+    );
+
+    // A provider missing from the refresh payload (deleted upstream) must not
+    // mark the response stale.
+    const base = buildBaseStatus();
+    const deletedProviderStatus: ModelOnboardingStatus = {
+      ...base,
+      providers: base.providers.filter((p) => p.id !== 'prov-oai-main'),
+    };
+    assert.equal(
+      isStaleRefreshedStatusResponse(deletedProviderStatus, latestStatus),
+      false,
+      'a provider missing from the refresh payload must not mark the response stale',
+    );
+  });
+
+  it('13. R3-06 interactive DOM: discards a refresh response carrying older provider versions than the latest seen status', async () => {
+    await withSetupDomEnvironment(async ({ container, clickEl }) => {
+      const refreshDeferred = makeDeferred<ModelOnboardingStatus>();
+      const parserDeferred = makeDeferred<{
+        mode: 'builtin_local';
+        endpoint: null;
+        healthy: true;
+        reachable: true;
+        capabilities: {
+          layout: boolean;
+          tableMarkdown: boolean;
+          formulaLatex: boolean;
+          figureCrop: boolean;
+          page1CoverFilter: boolean;
+        };
+        statusText: string;
+      }>();
+      const statusUpdates: ModelOnboardingStatus[] = [];
+
+      const base = buildBaseStatus();
+      const latestStatus: ModelOnboardingStatus = {
+        ...base,
+        providers: base.providers.map((p) =>
+          p.id === 'prov-oai-main'
+            ? { ...p, configVersion: 1, credentialVersion: 4 }
+            : p,
+        ),
+        localDeploy: {
+          serviceName: 'Kapitsa',
+          baseUrl: 'http://127.0.0.1:8000/v1',
+          autoDetectedBaseUrl: null,
+          isCustomBaseUrl: false,
+          defaultModel: 'qwen-local',
+          autoDetectedModel: null,
+          availableModels: [],
+          timeoutSec: 60,
+          hasApiKey: true,
+          maskedApiKey: 'a1b2',
+          reachable: false,
+          healthy: false,
+          probeKind: 'openai_models',
+          configSource: 'override',
+          statusText: 'HTTP 401 Unauthorized',
+          probeState: 'offline',
+          error: 'HTTP 401 Unauthorized',
+        },
+        activeConversationEngine: {
+          configured: false,
+          sourceSlot: null,
+          providerId: null,
+          providerKind: null,
+          serviceLabel: 'Not configured',
+          modelId: null,
+          lastVerifiedAt: null,
+          lastTestOk: null,
+        },
+        probeDiagnostics: {
+          checkedAt: '2026-12-17T18:00:00.000Z',
+          stale: false,
+          localDeployError: 'HTTP 401 Unauthorized',
+        },
+      };
+
+      // A refresh response that claims online but carries the OLD credential
+      // version (3) of prov-oai-main while the latest seen state is version 4.
+      const staleOnlineRefresh: ModelOnboardingStatus = {
+        ...buildBaseStatus(),
+        providers: base.providers.map((p) =>
+          p.id === 'prov-oai-main'
+            ? { ...p, configVersion: 1, credentialVersion: 3 }
+            : p,
+        ),
+        localDeploy: {
+          serviceName: 'Kapitsa',
+          baseUrl: 'http://127.0.0.1:8000/v1',
+          autoDetectedBaseUrl: null,
+          isCustomBaseUrl: false,
+          defaultModel: 'qwen-local',
+          autoDetectedModel: null,
+          availableModels: ['qwen-local'],
+          timeoutSec: 60,
+          hasApiKey: true,
+          maskedApiKey: 'a1b2',
+          reachable: true,
+          healthy: true,
+          probeKind: 'openai_models',
+          configSource: 'override',
+          statusText: 'Online',
+          probeState: 'online',
+        },
+      };
+
+      let currentStatus = latestStatus;
+
+      const { createRoot } = await import('react-dom/client');
+      const mountDiv = container.ownerDocument.createElement('div');
+      container.appendChild(mountDiv);
+      const root = createRoot(mountDiv as unknown as Element);
+
+      const renderCard = () =>
+        React.createElement(
+          LocaleProvider,
+          { locale: 'en', setLocale: noop },
+          React.createElement(SidekickModelSetupCard, {
+            modelStatus: currentStatus,
+            onStatusUpdated: (next) => {
+              statusUpdates.push(next);
+              currentStatus = next;
+              root.render(renderCard());
+            },
+            onRefreshModelStatus: async () => refreshDeferred.promise,
+            onCheckParserServiceStatus: async () => parserDeferred.promise,
+          }),
+        );
+
+      try {
+        await act(async () => {
+          root.render(renderCard());
+        });
+
+        const refreshBtn = mountDiv.querySelector(
+          '[data-testid="refresh-local-runtime-btn"]',
+        )!;
+        assert.ok(refreshBtn);
+        assert.match(
+          mountDiv.querySelector('[data-testid="local-deploy-service-subtitle"]')?.textContent ?? '',
+          /Probe Error/,
+        );
+
+        await clickEl(refreshBtn);
+        assert.equal(
+          refreshBtn.disabled,
+          true,
+          'Refresh spinner should be active while in flight',
+        );
+
+        // The refresh resolves with an older-version online payload: it must
+        // never be written back over the newer latest state.
+        await act(async () => {
+          refreshDeferred.resolve(staleOnlineRefresh);
+          parserDeferred.resolve({
+            mode: 'builtin_local',
+            endpoint: null,
+            healthy: true,
+            reachable: true,
+            capabilities: {
+              layout: true,
+              tableMarkdown: true,
+              formulaLatex: true,
+              figureCrop: true,
+              page1CoverFilter: true,
+            },
+            statusText: 'Built-in Local',
+          });
+        });
+
+        assert.equal(
+          statusUpdates.length,
+          0,
+          'a refresh response with older provider versions MUST NOT call onStatusUpdated',
+        );
+        assert.match(
+          mountDiv.querySelector('[data-testid="local-deploy-service-subtitle"]')?.textContent ?? '',
+          /Probe Error/,
+          'UI must remain on the newer offline state rather than flipping back to Online',
+        );
+        assert.match(
+          mountDiv.querySelector('[data-testid="active-conversation-engine-section"]')?.textContent ?? '',
+          /Not configured/,
+          'the stale online verdict must not surface as Passed',
+        );
+        assert.equal(
+          refreshBtn.disabled,
+          false,
+          'Refresh button spinner MUST stop even when the stale response is discarded',
+        );
+      } finally {
+        await act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
+  it('14. R3-06 unit: a different instanceToken (same ID deleted + recreated, versions restart at 1/1) is never classified as stale', () => {
+    const withProvider = (
+      configVersion: number,
+      credentialVersion: number,
+      instanceToken?: string,
+    ): ModelOnboardingStatus => {
+      const base = buildBaseStatus();
+      return {
+        ...base,
+        providers: base.providers.map((p) =>
+          p.id === 'prov-oai-main'
+            ? { ...p, configVersion, credentialVersion, ...(instanceToken ? { instanceToken } : {}) }
+            : p,
+        ),
+      };
+    };
+    const latest = withProvider(2, 2, 'inst-old');
+    assert.equal(
+      isStaleRefreshedStatusResponse(withProvider(1, 1, 'inst-new'), latest),
+      false,
+      '1/1 of a rebuilt instance must be accepted over 2/2 of the deleted one',
+    );
+    assert.equal(
+      isStaleRefreshedStatusResponse(withProvider(1, 1, 'inst-old'), latest),
+      true,
+      'the same instance with lower versions is still stale',
+    );
+    assert.equal(
+      isStaleRefreshedStatusResponse(withProvider(1, 1, 'inst-new'), withProvider(2, 2)),
+      false,
+      'a token appearing where a legacy row had none is an instance change',
+    );
+  });
+
+  it('15. R3-06 interactive DOM: a same-ID delete + recreate (2/2 -> 1/1, new instanceToken) is accepted on the FIRST refresh and flips the page to Not configured', async () => {
+    await withSetupDomEnvironment(async ({ container, clickEl }) => {
+      const statusUpdates: ModelOnboardingStatus[] = [];
+      const base = buildBaseStatus();
+      const onlineOld: ModelOnboardingStatus = {
+        ...base,
+        providers: base.providers.map((p) =>
+          p.id === 'prov-oai-main'
+            ? { ...p, configVersion: 2, credentialVersion: 2, instanceToken: 'inst-old' }
+            : p,
+        ),
+      };
+      const offlineRebuilt: ModelOnboardingStatus = {
+        ...base,
+        providers: base.providers.map((p) =>
+          p.id === 'prov-oai-main'
+            ? { ...p, configVersion: 1, credentialVersion: 1, instanceToken: 'inst-new' }
+            : p,
+        ),
+        localDeploy: {
+          serviceName: 'Kapitsa',
+          baseUrl: 'http://127.0.0.1:8000/v1',
+          autoDetectedBaseUrl: null,
+          isCustomBaseUrl: false,
+          defaultModel: 'qwen-local',
+          autoDetectedModel: null,
+          availableModels: [],
+          timeoutSec: 60,
+          hasApiKey: true,
+          maskedApiKey: 'a1b2',
+          reachable: false,
+          healthy: false,
+          probeKind: 'openai_models',
+          configSource: 'override',
+          statusText: 'HTTP 401 Unauthorized',
+          probeState: 'offline',
+          error: 'HTTP 401 Unauthorized',
+        },
+        activeConversationEngine: {
+          configured: false,
+          sourceSlot: null,
+          providerId: null,
+          providerKind: null,
+          serviceLabel: 'Not configured',
+          modelId: null,
+          lastVerifiedAt: null,
+          lastTestOk: null,
+        },
+        probeDiagnostics: {
+          checkedAt: '2026-12-18T00:00:00.000Z',
+          stale: false,
+          localDeployError: 'HTTP 401 Unauthorized',
+        },
+      };
+
+      let currentStatus = onlineOld;
+      const { createRoot } = await import('react-dom/client');
+      const mountDiv = container.ownerDocument.createElement('div');
+      container.appendChild(mountDiv);
+      const root = createRoot(mountDiv as unknown as Element);
+      const renderCard = () =>
+        React.createElement(
+          LocaleProvider,
+          { locale: 'en', setLocale: noop },
+          React.createElement(SidekickModelSetupCard, {
+            modelStatus: currentStatus,
+            onStatusUpdated: (next) => {
+              statusUpdates.push(next);
+              currentStatus = next;
+              root.render(renderCard());
+            },
+            onRefreshModelStatus: async () => offlineRebuilt,
+            onCheckParserServiceStatus: async () => ({
+              mode: 'builtin_local' as const,
+              endpoint: null,
+              healthy: true,
+              reachable: true,
+              capabilities: {
+                layout: true,
+                tableMarkdown: true,
+                formulaLatex: true,
+                figureCrop: true,
+                page1CoverFilter: true,
+              },
+              statusText: 'Built-in Local',
+            }),
+          }),
+        );
+
+      try {
+        await act(async () => {
+          root.render(renderCard());
+        });
+        assert.match(
+          mountDiv.querySelector('[data-testid="active-conversation-engine-section"]')?.textContent ?? '',
+          /Passed/,
+          'the page starts on the old instance showing Passed',
+        );
+        const refreshBtn = mountDiv.querySelector('[data-testid="refresh-local-runtime-btn"]')!;
+        assert.ok(refreshBtn);
+
+        await clickEl(refreshBtn);
+        await act(async () => {
+          await Promise.resolve();
+        });
+
+        assert.equal(
+          statusUpdates.length,
+          1,
+          'the legitimate 1/1 refresh of the rebuilt instance must be accepted on the first click',
+        );
+        assert.match(
+          mountDiv.querySelector('[data-testid="local-deploy-service-subtitle"]')?.textContent ?? '',
+          /Probe Error/,
+        );
+        assert.match(
+          mountDiv.querySelector('[data-testid="active-conversation-engine-section"]')?.textContent ?? '',
+          /Not configured/,
+          'the page must flip to Not configured instead of keeping Online / Passed',
+        );
       } finally {
         await act(async () => {
           root.unmount();

@@ -226,6 +226,7 @@ export const ProviderProfileDTOSchema = z.object({
   credentialOrigin: z.string().nullable().optional(),
   configVersion: z.number().int().optional(),
   credentialVersion: z.number().int().optional(),
+  instanceToken: z.string().optional(),
   verifiedOrigin: z.string().nullable().optional(),
   verifiedCredentialVersion: z.number().int().optional(),
   verifiedModel: z.string().nullable().optional(),

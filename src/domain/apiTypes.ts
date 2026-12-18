@@ -370,6 +370,8 @@ export interface ProviderProfileDTO {
   credentialOrigin?: string | null;
   configVersion?: number;
   credentialVersion?: number;
+  /** Opaque per-row identity (NOT a credential); changes when the same ID is deleted and recreated. */
+  instanceToken?: string;
   verifiedOrigin?: string | null;
   verifiedCredentialVersion?: number;
   verifiedModel?: string | null;

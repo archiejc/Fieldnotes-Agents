@@ -199,6 +199,45 @@ export function shouldApplyAsyncTestResponse(
   );
 }
 
+/**
+ * R3-06: monotonic version stamp of a provider profile (config + credential
+ * versions). Used to detect refresh responses that lag behind newer state.
+ */
+export function providerStatusVersionOf(
+  provider: Pick<ProviderProfileDTO, "configVersion" | "credentialVersion">,
+): number {
+  return (provider.configVersion ?? 0) + (provider.credentialVersion ?? 0);
+}
+
+/**
+ * R3-06: true when a refreshed status response carries an OLDER version of
+ * any provider that also exists in the latest seen status. Providers only
+ * present in the latest status (deletions) do not make the response stale.
+ */
+export function isStaleRefreshedStatusResponse(
+  nextStatus: ModelOnboardingStatus | null | undefined,
+  latestStatus: ModelOnboardingStatus | null | undefined,
+): boolean {
+  if (!nextStatus || !latestStatus) return false;
+  const latestProviders = latestStatus.providers ?? [];
+  if (latestProviders.length === 0) return false;
+  const nextById = new Map((nextStatus.providers ?? []).map((p) => [p.id, p]));
+  for (const latestProvider of latestProviders) {
+    const nextProvider = nextById.get(latestProvider.id);
+    if (!nextProvider) continue;
+    // A different instance token means the same ID was deleted and recreated
+    // (versions restart at 1/1): the response is newer, never stale.
+    if (nextProvider.instanceToken !== latestProvider.instanceToken) continue;
+    if (
+      providerStatusVersionOf(nextProvider) <
+      providerStatusVersionOf(latestProvider)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export interface ModelTestSnapshotParams {
   profileId?: string | null;
   kind: ProviderKind | string;
@@ -1599,6 +1638,7 @@ export function SidekickModelSetupCard({
   const statusFetchSeqRef = useRef<number>(0);
   const refreshRunIdRef = useRef<number>(0);
   const prevModelStatusRef = useRef<ModelOnboardingStatus | null>(modelStatus);
+  const latestModelStatusRef = useRef<ModelOnboardingStatus | null>(modelStatus);
 
   const [savedDraftBannerTarget, setSavedDraftBannerTarget] = useState<
     'local' | 'google' | 'openai' | null
@@ -1616,6 +1656,7 @@ export function SidekickModelSetupCard({
   useEffect(() => {
     if (prevModelStatusRef.current !== modelStatus) {
       prevModelStatusRef.current = modelStatus;
+      latestModelStatusRef.current = modelStatus;
       statusFetchSeqRef.current += 1;
     }
   }, [modelStatus]);
@@ -2632,6 +2673,14 @@ export function SidekickModelSetupCard({
 
       if (statusRes.status === 'fulfilled' && statusRes.value) {
         const nextStatus = statusRes.value;
+        // R3-06: never let a stale refresh response (older provider config /
+        // credential versions than the latest seen state) republish an online
+        // verdict over newer state.
+        if (
+          isStaleRefreshedStatusResponse(nextStatus, latestModelStatusRef.current)
+        ) {
+          return;
+        }
         onStatusUpdated?.(nextStatus);
         if (nextStatus.cliHarnesses && nextStatus.cliHarnesses.length > 0) {
           setCliHarnesses(
