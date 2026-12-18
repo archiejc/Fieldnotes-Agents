@@ -288,19 +288,25 @@ const AGY_EXPLICIT_UNAUTHENTICATED_RE =
 const AGY_JSON_FALSE_AUTH_TEXT_RE =
   /["']?(?:loggedIn|logged_in|authenticated|signedIn|signed_in)["']?\s*[:=]\s*false\b/i;
 
+// R3-07: Negative and empty-account semantics are evaluated before any positive
+// allowlist match, so exit-0 text such as "Not signed in", "Logged in: no", or
+// "Account: none" can never be read as an affirmative login.
+const AGY_NEGATIVE_OR_EMPTY_ACCOUNT_RE =
+  /\bnot\s+(?:currently\s+|longer\s+|yet\s+)?(?:logged|signed)\s+in\b|(?:logged|signed)\s+in\s*[:=]?\s*["']?(?:no|none|not|false)\b|\bauthenticated["']?\s*[:=]?\s*["']?(?:no|none|not|false)\b|\baccount["']?\s*[:=]\s*["']?(?:(?:none|null|n\/?a|unknown|empty)\b|-)|\bsigned\s+out\b/i;
+
 const AGY_USAGE_LINE_RE = /(?:^|\n)\s*usage\s*:/i;
 const AGY_CLI_ARG_ERROR_RE =
   /\b(?:unknown\s+command|unrecognized|invalid\s+option|unknown\s+option)\b/i;
 const AGY_HELP_SECTION_RE = /(?:^|\n)\s*(?:options|commands)\s*:/i;
 
 const AGY_POSITIVE_AUTH_ALLOWLIST: ReadonlyArray<RegExp> = [
-  /\blogged\s+in\b/i,
+  /\blogged\s+in\b(?!\s*[:=]?\s*["']?(?:no|none|not|false)\b)/i,
   /\bauthenticated\s+(?:as|via|with|using)\b/i,
-  /^authenticated\b/im,
-  /\bsigned\s+in\b/i,
+  /^authenticated\b(?!\s*[:=]?\s*["']?(?:no|none|not|false)\b)/im,
+  /\bsigned\s+in\b(?!\s*[:=]?\s*["']?(?:no|none|not|false)\b)/i,
   /\bactive\s+(?:session|account|login)\b/i,
   /\bauth(?:entication)?\s*:\s*(?:ok|active|valid|authenticated|logged[_ ]?in)\b/i,
-  /\baccount\s*:\s*\S+/i,
+  /\baccount\s*:\s*(?!["']?(?:none|null|n\/?a|unknown|empty)\b|["']?-)\S+/i,
   /\bemail\s*:\s*\S+@\S+/i,
 ];
 
@@ -320,6 +326,7 @@ function isAgyUsageOrHelpOutput(text: string): boolean {
 function isAuthErrorText(text: string): boolean {
   return (
     AGY_EXPLICIT_UNAUTHENTICATED_RE.test(text) ||
+    AGY_NEGATIVE_OR_EMPTY_ACCOUNT_RE.test(text) ||
     AGY_JSON_FALSE_AUTH_TEXT_RE.test(text) ||
     (!isAgyUsageOrHelpOutput(text) && /\bagy acp --login\b/i.test(text))
   );

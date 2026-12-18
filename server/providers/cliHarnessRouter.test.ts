@@ -2499,6 +2499,13 @@ process.exit(0);
     const nodeDir = path.dirname(process.execPath);
     const missingBin = (name: string) => path.join(r208Root, 'missing-bins', name);
 
+    // Hermetic local-deploy probe: a real Kapitsa service may be running on
+    // 127.0.0.1:8000 on the host; force the probe offline so the CLI
+    // auto-routing assertions below do not depend on host services.
+    const offlineLocalFetch: typeof fetch = async () => {
+      throw new Error('local deploy probe disabled for hermetic test');
+    };
+
     for (const negMode of [
       'help_flag_exit_0',
       'usage_exit_0',
@@ -2548,6 +2555,7 @@ process.exit(0);
           scratchDir: r208Scratch,
           enableEnvFallback: false,
           enableCliAutoDetect: true,
+          localFetchFn: offlineLocalFetch,
           env: testEnv,
         });
 
@@ -2613,6 +2621,262 @@ process.exit(0);
           scratchDir: r208Scratch,
           enableEnvFallback: false,
           enableCliAutoDetect: true,
+          localFetchFn: offlineLocalFetch,
+          env: testEnv,
+        });
+
+        const onboarding = await router.getOnboardingStatus({ refresh: true });
+        assert.equal(onboarding.configured, true, `${posMode}: onboarding.configured=true`);
+        assert.equal(onboarding.activeCliHarnessId, 'agy');
+        assert.equal(onboarding.slots.fast_extract.providerId, 'cli:agy');
+        assert.equal(onboarding.slots.deep_reasoning.providerId, 'cli:agy');
+
+        const fastHealth = await router.getFastHealthConfiguredSummary();
+        assert.equal(fastHealth.modelConfigured, true, `${posMode}: modelConfigured=true`);
+      } finally {
+        await dbCtx.close();
+      }
+    }
+  });
+
+  it('13. R3-07: agy login parsing rejects negative/empty-account exit-0 text and requires explicit affirmative evidence', async () => {
+    // 13a. Pure classifier: negative and empty-account semantics win over positive-looking substrings
+    const r307NegativeTexts = [
+      'Not signed in',
+      'Logged in: no',
+      'Account: none',
+      'Signed in: no',
+      'Not currently logged in',
+    ] as const;
+    for (const negText of r307NegativeTexts) {
+      const cls = classifyAgyAuthProbeOutput(negText, '', true);
+      assert.equal(cls.loggedIn, false, `${negText}: loggedIn=false`);
+      assert.equal(cls.explicitlyLoggedOut, true, `${negText}: explicitlyLoggedOut=true`);
+    }
+    // Audit control: explicit "Authenticated: false" stays offline
+    assert.equal(classifyAgyAuthProbeOutput('Authenticated: false', '', true).loggedIn, false);
+    assert.equal(
+      classifyAgyAuthProbeOutput('Authenticated: false', '', true).explicitlyLoggedOut,
+      true,
+    );
+    // Additional negated-value and empty-account variants
+    for (const negText of [
+      'Account: null',
+      'Account: n/a',
+      'Account: -',
+      'logged in = no',
+      'Signed in: none',
+      'not currently signed in',
+      'Signed out',
+    ]) {
+      assert.equal(classifyAgyAuthProbeOutput(negText, '', true).loggedIn, false, `${negText}: loggedIn=false`);
+    }
+    // Unknown exit-0 noise without affirmative credentials must NOT default to logged in
+    assert.equal(classifyAgyAuthProbeOutput('Everything looks fine', '', true).loggedIn, false);
+    // Explicit affirmative evidence (JSON + text) still classifies as logged in
+    for (const posText of [
+      '{"loggedIn":true}',
+      '{"authenticated":true}',
+      'Signed in as researcher@example.com',
+      'Email: researcher@example.com',
+      'Account: research-org',
+      'Logged in via Google',
+    ]) {
+      assert.equal(
+        classifyAgyAuthProbeOutput(posText, '', true).loggedIn,
+        true,
+        `Expected positive auth signal for: ${posText}`,
+      );
+    }
+
+    // 13b. Stub-binary reproduction: "agy acp --help" prints usage, "agy auth status"
+    // returns each negative text with exit 0; empty DB must never auto-select cli:agy.
+    const r307Root = path.join(suiteRoot, 'r307-agy-probe');
+    const r307BinDir = path.join(r307Root, 'bin');
+    const r307Home = path.join(r307Root, 'home');
+    const r307Scratch = path.join(r307Root, 'scratch');
+    await fs.mkdir(r307BinDir, { recursive: true });
+    await fs.mkdir(r307Home, { recursive: true });
+
+    const r307AgyBin = path.join(r307BinDir, 'agy');
+    await fs.writeFile(
+      r307AgyBin,
+      `#!/usr/bin/env node
+const args = process.argv.slice(2);
+const mode = process.env.R307_AGY_MODE || '';
+
+if (args[0] === '--version') {
+  console.log('agy 2.5.0-r307');
+  process.exit(0);
+}
+
+if (args[0] === 'acp' && args[1] === '--help') {
+  console.log('Usage: agy acp');
+  process.exit(0);
+}
+
+if (args[0] === 'auth' && args[1] === 'status') {
+  if (mode === 'not_signed_in') { console.log('Not signed in'); process.exit(0); }
+  if (mode === 'logged_in_colon_no') { console.log('Logged in: no'); process.exit(0); }
+  if (mode === 'account_none') { console.log('Account: none'); process.exit(0); }
+  if (mode === 'signed_in_colon_no') { console.log('Signed in: no'); process.exit(0); }
+  if (mode === 'not_currently_logged_in') { console.log('Not currently logged in'); process.exit(0); }
+  if (mode === 'authenticated_false_control') { console.log('Authenticated: false'); process.exit(0); }
+  if (mode === 'auth_status_json_true') { console.log('{"loggedIn":true}'); process.exit(0); }
+  if (mode === 'auth_status_signed_in_as') { console.log('Signed in as researcher@example.com'); process.exit(0); }
+  process.exit(0);
+}
+
+if (args[0] === 'acp') {
+  let buf = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => {
+    buf += chunk;
+    let nl = buf.indexOf('\\n');
+    while (nl >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      nl = buf.indexOf('\\n');
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      if (msg.method === 'initialize') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } }) + '\\n');
+      } else if (msg.method === 'session/new') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'r307-sess-1' } }) + '\\n');
+      }
+    }
+  });
+  return;
+}
+
+process.exit(0);
+`,
+      { mode: 0o755 },
+    );
+
+    const nodeDir = path.dirname(process.execPath);
+    const missingBin = (name: string) => path.join(r307Root, 'missing-bins', name);
+
+    // Hermetic local-deploy probe: a real Kapitsa service may be running on
+    // 127.0.0.1:8000 on the host; force the probe offline so the CLI
+    // auto-routing assertions below do not depend on host services.
+    const offlineLocalFetch: typeof fetch = async () => {
+      throw new Error('local deploy probe disabled for hermetic test');
+    };
+
+    for (const negMode of [
+      'not_signed_in',
+      'logged_in_colon_no',
+      'account_none',
+      'signed_in_colon_no',
+      'not_currently_logged_in',
+      'authenticated_false_control',
+    ] as const) {
+      const testEnv: NodeJS.ProcessEnv = {
+        PATH: `${r307BinDir}${path.delimiter}${nodeDir}`,
+        HOME: r307Home,
+        R307_AGY_MODE: negMode,
+      };
+
+      const agyStatus = await getAntigravityAcpStatus({
+        agyPath: r307AgyBin,
+        scratchDir: r307Scratch,
+        statusTimeoutMs: 1_500,
+        env: testEnv,
+      });
+      assert.equal(agyStatus.installed, true, `${negMode}: installed`);
+      assert.equal(agyStatus.acpSupported, true, `${negMode}: acpSupported`);
+      assert.equal(agyStatus.loggedIn, false, `${negMode}: loggedIn=false`);
+      assert.equal(agyStatus.authMode, 'none', `${negMode}: authMode=none`);
+
+      const harness = await detectCliHarness('agy', {
+        agyPath: r307AgyBin,
+        scratchDir: r307Scratch,
+        probeTimeoutMs: 1_500,
+        env: testEnv,
+      });
+      assert.equal(harness.installed, true, `${negMode}: harness installed`);
+      assert.equal(harness.loggedIn, false, `${negMode}: harness loggedIn=false`);
+      assert.equal(harness.ready, false, `${negMode}: harness ready=false`);
+      assert.equal(harness.authMode, 'none', `${negMode}: harness authMode=none`);
+
+      const dbCtx = await createDatabase({ inMemory: true });
+      try {
+        const router = createModelRouter({
+          db: dbCtx.db,
+          secretKeyPath: path.join(r307Root, `key-${negMode}`, '.secret.key'),
+          agyPath: r307AgyBin,
+          codexPath: missingBin('codex'),
+          piPath: missingBin('pi'),
+          claudePath: missingBin('claude'),
+          dshPath: missingBin('dsh'),
+          scratchDir: r307Scratch,
+          enableEnvFallback: false,
+          enableCliAutoDetect: true,
+          localFetchFn: offlineLocalFetch,
+          env: testEnv,
+        });
+
+        const onboarding = await router.getOnboardingStatus({ refresh: true });
+        assert.equal(onboarding.configured, false, `${negMode}: onboarding.configured=false`);
+        assert.equal(onboarding.activeCliHarnessId ?? null, null, `${negMode}: no active CLI`);
+        assert.notEqual(onboarding.slots.fast_extract.providerId, 'cli:agy');
+        assert.notEqual(onboarding.slots.deep_reasoning.providerId, 'cli:agy');
+        assert.equal(onboarding.slots.fast_extract.configured, false);
+        assert.equal(onboarding.slots.deep_reasoning.configured, false);
+
+        const fastHealth = await router.getFastHealthConfiguredSummary();
+        assert.equal(fastHealth.modelConfigured, false, `${negMode}: modelConfigured=false`);
+        assert.equal(fastHealth.fastConfigured, false);
+        assert.equal(fastHealth.deepConfigured, false);
+      } finally {
+        await dbCtx.close();
+      }
+    }
+
+    // 13c. Explicit affirmative evidence still auto-routes cli:agy (regression guard)
+    for (const posMode of ['auth_status_json_true', 'auth_status_signed_in_as'] as const) {
+      const testEnv: NodeJS.ProcessEnv = {
+        PATH: `${r307BinDir}${path.delimiter}${nodeDir}`,
+        HOME: r307Home,
+        R307_AGY_MODE: posMode,
+      };
+
+      const agyStatus = await getAntigravityAcpStatus({
+        agyPath: r307AgyBin,
+        scratchDir: r307Scratch,
+        statusTimeoutMs: 1_500,
+        env: testEnv,
+      });
+      assert.equal(agyStatus.installed, true, `${posMode}: installed`);
+      assert.equal(agyStatus.acpSupported, true, `${posMode}: acpSupported`);
+      assert.equal(agyStatus.loggedIn, true, `${posMode}: loggedIn=true`);
+      assert.notEqual(agyStatus.authMode, 'none', `${posMode}: authMode !== none`);
+
+      const harness = await detectCliHarness('agy', {
+        agyPath: r307AgyBin,
+        scratchDir: r307Scratch,
+        probeTimeoutMs: 1_500,
+        env: testEnv,
+      });
+      assert.equal(harness.installed, true, `${posMode}: harness installed`);
+      assert.equal(harness.loggedIn, true, `${posMode}: harness loggedIn=true`);
+      assert.equal(harness.ready, true, `${posMode}: harness ready=true`);
+
+      const dbCtx = await createDatabase({ inMemory: true });
+      try {
+        const router = createModelRouter({
+          db: dbCtx.db,
+          secretKeyPath: path.join(r307Root, `key-${posMode}`, '.secret.key'),
+          agyPath: r307AgyBin,
+          codexPath: missingBin('codex'),
+          piPath: missingBin('pi'),
+          claudePath: missingBin('claude'),
+          dshPath: missingBin('dsh'),
+          scratchDir: r307Scratch,
+          enableEnvFallback: false,
+          enableCliAutoDetect: true,
+          localFetchFn: offlineLocalFetch,
           env: testEnv,
         });
 
