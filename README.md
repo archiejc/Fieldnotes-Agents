@@ -102,17 +102,12 @@ Give your coding agent this repository URL and prompt:
 Install FieldNotes MCP (npx -y -p github:archiejc/Fieldnotes-Agents fieldnotes-mcp) and follow https://github.com/archiejc/Fieldnotes-Agents/blob/main/skills/fieldnotes/SKILL.md
 ```
 
-### One-Line Prebuilt Zero-`tsx` MCP Commands
+### One-Line Prebuilt Zero-`tsx` CLI &amp; MCP Commands
 
-- **Direct from GitHub:**
-  ```bash
-  npx -y -p github:archiejc/Fieldnotes-Agents fieldnotes-mcp
-  ```
-- **From npm registry (once published as `fieldnotes`):**
-  ```bash
-  npx -y fieldnotes mcp   # Stdio JSON-RPC 2.0 MCP server (Content-Length & NDJSON framing)
-  npx -y fieldnotes       # Standalone local studio server on 127.0.0.1
-  ```
+```bash
+npx -y -p github:archiejc/Fieldnotes-Agents fieldnotes-mcp   # Stdio JSON-RPC 2.0 MCP server
+npx -y -p github:archiejc/Fieldnotes-Agents fieldnotes       # Standalone local studio server on 127.0.0.1
+```
 
 ### Supported Agent Hosts (`skills/fieldnotes/SKILL.md`)
 
