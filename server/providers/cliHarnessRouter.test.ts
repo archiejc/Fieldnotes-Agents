@@ -23,6 +23,7 @@ import {
   AntigravityAcpProviderAdapter,
   classifyAgyAuthProbeOutput,
   getAntigravityAcpStatus,
+  shouldDrainStderrAfterRpcError,
 } from './antigravityAcpProvider';
 import {
   ALL_CLI_HARNESS_IDS,
@@ -4004,5 +4005,187 @@ process.exit(0);
       assert.equal(r.loggedIn, true, `${msg}: falls back and logs in`);
       assert.deepEqual(r.lines, [FLAG, 'ARGS:'], `${msg}: exactly one retry`);
     }
+  });
+
+  it('21. hq#17 R5: option rejection needs an adjacent subject/object, inline help tails are trimmed, and explicit auth rejections skip the stderr drain', async () => {
+    const root = path.join(suiteRoot, 'hq17r5-agy-probe');
+    const binDir = path.join(root, 'bin');
+    const home = path.join(root, 'home');
+    const scratch = path.join(root, 'scratch');
+    await fs.mkdir(binDir, { recursive: true });
+    await fs.mkdir(home, { recursive: true });
+
+    const agyBin = path.join(binDir, 'agy');
+    await fs.writeFile(
+      agyBin,
+      `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+if (args[0] === '--version') { console.log('agy 1.6.0-hq17r5'); process.exit(0); }
+if (args[0] === 'acp' && args[1] === '--help') {
+  console.log('Usage: agy acp [--login]');
+  console.log('  --include-default-customizations <bool>  Load default plugins');
+  process.exit(0);
+}
+if (args[0] === 'auth') { console.error('Error: unexpected argument "auth"'); process.exit(2); }
+if (args[0] === 'acp') {
+  fs.appendFileSync(process.env.HQ17R5_ARGS_LOG, 'ARGS:' + args.slice(1).join(' ') + '\\n');
+  const hasFlag = args.some((a) => a.startsWith('--include-default-customizations'));
+  let buf = '';
+  const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => {
+    buf += chunk;
+    let nl = buf.indexOf('\\n');
+    while (nl >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      nl = buf.indexOf('\\n');
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      if (msg.method === 'initialize') {
+        if (hasFlag && process.env.HQ17R5_RPC_MSG) {
+          send({
+            jsonrpc: '2.0',
+            id: msg.id,
+            error: { code: Number(process.env.HQ17R5_RPC_CODE), message: process.env.HQ17R5_RPC_MSG },
+          });
+          continue;
+        }
+        send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } });
+      } else if (msg.method === 'session/new') {
+        send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'hq17r5-sess' } });
+      }
+    }
+  });
+  // stay alive with stderr open until killed
+  setInterval(() => undefined, 1000);
+  return;
+}
+process.exit(0);
+`,
+      { mode: 0o755 },
+    );
+
+    const nodeDir = path.dirname(process.execPath);
+    const FLAG = 'ARGS:--include-default-customizations=false';
+    let idx = 0;
+    const run = async (opts: {
+      code: number;
+      msg: string;
+      statusTimeoutMs?: number;
+    }): Promise<{ loggedIn: boolean; authMode: string; statusText: string; lines: string[] }> => {
+      idx += 1;
+      const argsLog = path.join(root, `args-${idx}.log`);
+      const env: NodeJS.ProcessEnv = {
+        PATH: `${binDir}${path.delimiter}${nodeDir}`,
+        HOME: home,
+        HQ17R5_ARGS_LOG: argsLog,
+        HQ17R5_RPC_CODE: String(opts.code),
+        HQ17R5_RPC_MSG: opts.msg,
+      };
+      const status = await getAntigravityAcpStatus({
+        agyPath: agyBin,
+        scratchDir: scratch,
+        ...(opts.statusTimeoutMs !== undefined ? { statusTimeoutMs: opts.statusTimeoutMs } : {}),
+        env,
+      });
+      const lines: string[] = (await fs.readFile(argsLog, 'utf8').catch(() => ''))
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean);
+      return {
+        loggedIn: status.loggedIn,
+        authMode: status.authMode,
+        statusText: status.statusText,
+        lines,
+      };
+    };
+
+    // (1) comma suggestions and inline command echoes are not rejections of the option
+    for (const msg of [
+      'invalid protocolVersion, try --include-default-customizations=false',
+      'invalid protocolVersion (running agy acp --include-default-customizations=false)',
+      'invalid protocolVersion, see --include-default-customizations is unknown',
+    ]) {
+      const r = await run({ code: -32000, msg });
+      assert.equal(r.loggedIn, false, `${msg}: loggedIn=false`);
+      assert.deepEqual(r.lines, [FLAG], `${msg}: single handshake`);
+    }
+
+    // (2) an inline trailing help list is cut off; the error sentence before it still counts
+    {
+      const r = await run({
+        code: -32000,
+        msg: 'unsupported option --include-default-customizations=false. Supported options: --login',
+      });
+      assert.equal(r.loggedIn, true, 'leading error sentence is kept');
+      assert.deepEqual(r.lines, [FLAG, 'ARGS:']);
+    }
+
+    // (3) explicit auth rejection with stderr left open: final auth failure, never a timeout
+    {
+      const r = await run({ code: -32001, msg: 'Not signed in', statusTimeoutMs: 400 });
+      assert.equal(r.loggedIn, false);
+      assert.equal(r.authMode, 'none');
+      assert.doesNotMatch(r.statusText, /timed out/i);
+      assert.deepEqual(r.lines, [FLAG], 'single handshake');
+    }
+
+    // (3b) drain decision: candidates only
+    const baseFailure = { kind: 'rpc_error' as const, rpcCode: -32602, message: 'x' };
+    assert.equal(
+      shouldDrainStderrAfterRpcError(
+        { ...baseFailure, rawRpcMessage: 'unsupported option --include-default-customizations=false' },
+        true,
+      ),
+      true,
+    );
+    assert.equal(
+      shouldDrainStderrAfterRpcError(
+        { ...baseFailure, rawRpcMessage: 'unsupported option --include-default-customizations=false' },
+        false,
+      ),
+      false,
+      'no drain when the flag was not auto-attached',
+    );
+    assert.equal(
+      shouldDrainStderrAfterRpcError(
+        { kind: 'rpc_error', rpcCode: -32001, message: 'x', rawRpcMessage: 'Not signed in' },
+        true,
+      ),
+      false,
+      'explicit auth rejection skips the drain',
+    );
+    assert.equal(
+      shouldDrainStderrAfterRpcError(
+        {
+          kind: 'rpc_error',
+          rpcCode: -32602,
+          message: 'x',
+          rawRpcMessage: 'unsupported option --include-default-customizations=false',
+          rawStderr: 'Account: none',
+        },
+        true,
+      ),
+      false,
+      'stderr-side auth denial already known',
+    );
+    assert.equal(
+      shouldDrainStderrAfterRpcError(
+        { ...baseFailure, rawRpcMessage: 'invalid protocolVersion' },
+        true,
+      ),
+      false,
+      'unrelated rpc error is not a fallback candidate',
+    );
+    assert.equal(
+      shouldDrainStderrAfterRpcError(
+        { kind: 'process_exit', message: 'x', rawStderr: 'boom' },
+        true,
+      ),
+      false,
+      'process exits are already fully drained',
+    );
   });
 });

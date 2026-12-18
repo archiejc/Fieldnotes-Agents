@@ -1302,7 +1302,7 @@ export interface AcpSessionProbeResult {
   errorMessage?: string;
 }
 
-interface AcpInitializeFailure {
+export interface AcpInitializeFailure {
   kind?: AcpSessionErrorKind;
   rpcCode?: number;
   message: string;
@@ -1336,6 +1336,7 @@ async function probeAcpSessionLoginOnce(
   extraArgs: string[],
   deadlineMs: number,
   options?: AntigravityAcpProviderOptions,
+  autoFlagAttached = false,
 ): Promise<AcpSessionProbeAttempt> {
   const tempDir = await createIsolatedTurnDir(options);
   let session: AcpStdioSession | null = null;
@@ -1378,27 +1379,33 @@ async function probeAcpSessionLoginOnce(
     } catch (initErr) {
       const structured = initErr instanceof AcpSessionError ? initErr : undefined;
       const message = initErr instanceof Error ? initErr.message : String(initErr);
-      if (structured?.kind === 'rpc_error') {
-        // The RPC reply can beat the child's stderr (e.g. "Account: none"): wait a
-        // short, deadline-bounded moment so the denial is seen before deciding.
+      const activeSession = session;
+      const buildFailure = (): AcpInitializeFailure => ({
+        ...(structured ? { kind: structured.kind } : {}),
+        ...(structured?.rpcCode !== undefined ? { rpcCode: structured.rpcCode } : {}),
+        rawStderr: [structured?.rawStderr, activeSession.getStderrText()]
+          .filter((t): t is string => typeof t === 'string' && t.length > 0)
+          .join('\n'),
+        ...(structured?.rawRpcMessage !== undefined
+          ? { rawRpcMessage: structured.rawRpcMessage }
+          : {}),
+        message,
+      });
+      let failure = buildFailure();
+      if (shouldDrainStderrAfterRpcError(failure, autoFlagAttached)) {
+        // Fallback candidate only: the RPC reply can beat the child's stderr (e.g.
+        // "Account: none"), so wait a short, deadline-bounded moment before deciding.
         await session.drainStderr(
           Math.min(PROBE_STDERR_DRAIN_MS, Math.max(0, deadlineMs - Date.now())),
         );
+        failure = buildFailure();
       }
+      // An explicit auth rejection is final and is never reported as a local timeout.
+      const authRejected = isAuthRejectionFailure(failure);
       return fail({
-        timedOut: structured?.kind === 'timeout' || Date.now() >= deadlineMs,
+        timedOut: !authRejected && (structured?.kind === 'timeout' || Date.now() >= deadlineMs),
         errorMessage: message,
-        initializeFailure: {
-          ...(structured ? { kind: structured.kind } : {}),
-          ...(structured?.rpcCode !== undefined ? { rpcCode: structured.rpcCode } : {}),
-          rawStderr: [structured?.rawStderr, session.getStderrText()]
-            .filter((t): t is string => typeof t === 'string' && t.length > 0)
-            .join('\n'),
-          ...(structured?.rawRpcMessage !== undefined
-            ? { rawRpcMessage: structured.rawRpcMessage }
-            : {}),
-          message,
-        },
+        initializeFailure: failure,
       });
     }
     if (!isPlainObjectRecord(initRes) || hasDisallowedAcpAuthFlag(initRes)) {
@@ -1449,58 +1456,92 @@ const AGY_CUSTOMIZATIONS_FLAG_HELP_RE =
 
 const AGY_CUSTOMIZATIONS_OPTION_SRC = '(?<![\\w-])--include-default-customizations(?![\\w-])';
 const AGY_CUSTOMIZATIONS_OPTION_RE = new RegExp(AGY_CUSTOMIZATIONS_OPTION_SRC);
-// Rejection wording directly in front of the target option (no other `--opt` in between).
+// Target option as the object/subject of a rejection: optional quotes/backticks and
+// an optional `=true|false`; the trailing guard keeps `-file` style names out.
+const AGY_TARGET_OPT_SRC =
+  '[\'"`]?--include-default-customizations(?:=(?:true|false))?[\'"`]?(?![\\w-])';
+const AGY_CLAUSE_BOUNDARY_SRC = '(?:^|[\\s:;,.(])';
+const AGY_OPTION_NOUN_SRC = '(?:cli|acp|command[- ]?line)\\s+';
+const AGY_OPTION_KIND_SRC = '(?:flags?|options?|arguments?|param(?:eter)?s?)';
+// Prefix form: the rejection word directly modifies the option that follows
+// (nothing may sit in between, so `invalid protocolVersion, try --x` never matches).
 const AGY_OPTION_REJECT_PREFIX_RE = new RegExp(
-  '(?:flag\\s+provided\\s+but\\s+not\\s+defined|provided\\s+but\\s+not\\s+defined|not\\s+defined|unknown|unrecognized|unrecognised|unsupported|unexpected|invalid|disallowed|not\\s+supported|not\\s+accepted|no\\s+such)' +
-    '(?:(?!--)[^\\n])*?' +
-    AGY_CUSTOMIZATIONS_OPTION_SRC,
-  'i',
+  AGY_CLAUSE_BOUNDARY_SRC +
+    '(?:(?:unknown|unrecognized|unrecognised|unsupported|unexpected|invalid|disallowed|no\\s+such|not\\s+(?:supported|accepted|defined|allowed))\\s+(?:' +
+    AGY_OPTION_NOUN_SRC +
+    ')?(?:' +
+    AGY_OPTION_KIND_SRC +
+    '\\s*)?|(?:flag|option)\\s+provided\\s+but\\s+not\\s+defined\\s*)[:=]?\\s*' +
+    AGY_TARGET_OPT_SRC,
+  'gi',
 );
-// Rejection wording right behind the target option (same clause); the option may be
-// wrapped in quotes/backticks and carry an `=value`.
+// Suffix form: the option is the subject followed by a negative predicate.
 const AGY_OPTION_REJECT_SUFFIX_RE = new RegExp(
-  AGY_CUSTOMIZATIONS_OPTION_SRC +
-    '(?:=[^\\s\'"`,;]*)?[\'"`]?\\s*(?:is\\s+|was\\s+|are\\s+)?(?:not\\s+(?:accepted|supported|defined|allowed|recognized|recognised)|unsupported|unknown|unrecognized|unrecognised|invalid|rejected|disallowed)',
-  'i',
+  AGY_CLAUSE_BOUNDARY_SRC +
+    '(?:(?:' +
+    AGY_OPTION_NOUN_SRC +
+    ')?' +
+    AGY_OPTION_KIND_SRC +
+    '\\s+)?' +
+    AGY_TARGET_OPT_SRC +
+    '\\s+(?:is\\s+|was\\s+|are\\s+)?(?:not\\s+(?:accepted|supported|defined|allowed|recognized|recognised)|unsupported|unknown|unrecognized|unrecognised|invalid|rejected|disallowed)\\b',
+  'gi',
 );
-// Help / option-list headings and suggestion sentences are never error clauses.
+// A match preceded by a suggestion/command-echo word is advice, not a rejection.
+const AGY_SUGGESTION_BEFORE_RE =
+  /(?:\b(?:try|see|use|run|running|hint|maybe)|did\s+you\s+mean)\s*$/i;
+// Help / option-list headings are only recognised at the start of a line or clause.
 const AGY_HELP_HEADING_RE =
-  /^\s*(?:usage|flags?|options?|commands?|arguments?)\s*:|\b(?:supported|available|valid|allowed)\s+(?:options|flags|commands|arguments)\s*:/i;
+  /^\s*(?:(?:supported|available|valid|allowed)\s+)?(?:usage|flags?|options?|commands?|arguments?)\s*:/i;
+// ...or as a trailing help list after a finished sentence (`. Supported options: ...`).
+const AGY_INLINE_HELP_TAIL_RE =
+  /[.;]\s+(?:(?:supported|available|valid|allowed)\s+)?(?:usage|flags?|options?|commands?|arguments?)\s*:/i;
 const AGY_SUGGESTION_RE =
   /^\s*(?:try|see|use|hint|help|did\s+you\s+mean|maybe|run|available)\b/i;
 
+function clauseRejectsCustomizationsOption(clause: string): boolean {
+  for (const re of [AGY_OPTION_REJECT_PREFIX_RE, AGY_OPTION_REJECT_SUFFIX_RE]) {
+    for (const m of clause.matchAll(re)) {
+      if (!AGY_SUGGESTION_BEFORE_RE.test(clause.slice(0, m.index ?? 0))) return true;
+    }
+  }
+  return false;
+}
+
 /**
- * True only when one error clause itself rejects the full target option. Whole
- * help/option-list lines (and their indented continuations) and suggestion clauses
- * are skipped, bracketed help syntax is ignored, and a clause rejecting another
- * option (`--dry-run`, `protocolVersion`) never qualifies. Clauses split on `;` and
- * sentence periods only, so comma-separated option lists keep their heading context.
+ * True only when one error clause itself rejects the full target option. Heading
+ * lines (and their indented continuations) and suggestion clauses are skipped, a
+ * trailing inline help list is cut off while the error sentence before it is kept,
+ * bracketed help syntax is ignored, and a clause rejecting another option
+ * (`--dry-run`, `protocolVersion`) never qualifies. Clauses split on `;` and
+ * sentence periods only, so option enumerations keep their heading context.
  */
 function rpcMessageRejectsCustomizationsOption(rawRpcMessage: string): boolean {
   const text = stripAgyProbeAnsi(rawRpcMessage);
   let inHelpBlock = false;
-  for (const line of text.split('\n')) {
-    if (!line.trim()) {
+  for (const rawLine of text.split('\n')) {
+    if (!rawLine.trim()) {
       inHelpBlock = false;
       continue;
     }
-    const indented = /^\s+/.test(line);
-    if (AGY_HELP_HEADING_RE.test(line) || AGY_SUGGESTION_RE.test(line)) {
+    const indented = /^\s+/.test(rawLine);
+    if (AGY_HELP_HEADING_RE.test(rawLine) || AGY_SUGGESTION_RE.test(rawLine)) {
       inHelpBlock = true;
       continue;
     }
     if (indented && inHelpBlock) continue;
     if (!indented) inHelpBlock = false;
+    let line = rawLine;
+    const tail = AGY_INLINE_HELP_TAIL_RE.exec(line);
+    if (tail) {
+      line = line.slice(0, tail.index);
+      inHelpBlock = true;
+    }
     for (const rawClause of line.split(/;|\.(?=\s|$)/)) {
       const clause = rawClause.replace(/\[[^\]]*\]/g, ' ').trim();
       if (!clause || AGY_HELP_HEADING_RE.test(clause) || AGY_SUGGESTION_RE.test(clause)) continue;
       if (!AGY_CUSTOMIZATIONS_OPTION_RE.test(clause)) continue;
-      if (
-        AGY_OPTION_REJECT_PREFIX_RE.test(clause) ||
-        AGY_OPTION_REJECT_SUFFIX_RE.test(clause)
-      ) {
-        return true;
-      }
+      if (clauseRejectsCustomizationsOption(clause)) return true;
     }
   }
   return false;
@@ -1512,6 +1553,24 @@ function isAuthRejectionFailure(failure: AcpInitializeFailure): boolean {
   return [failure.rawStderr, failure.rawRpcMessage, failure.message].some(
     (text) =>
       typeof text === 'string' && text.length > 0 && isAuthErrorText(stripAgyProbeAnsi(text)),
+  );
+}
+
+/**
+ * Whether a failed `initialize` is worth a short stderr drain: only an RPC error from
+ * a probe that auto-attached `--include-default-customizations=false`, that is not
+ * already an explicit auth rejection, and that is a fallback candidate (it explicitly
+ * rejects that option). Everything else is final immediately.
+ */
+export function shouldDrainStderrAfterRpcError(
+  failure: AcpInitializeFailure,
+  autoFlagAttached: boolean,
+): boolean {
+  return (
+    autoFlagAttached &&
+    failure.kind === 'rpc_error' &&
+    !isAuthRejectionFailure(failure) &&
+    rpcMessageRejectsCustomizationsOption(failure.rawRpcMessage ?? '')
   );
 }
 
@@ -1563,7 +1622,7 @@ async function probeAcpSessionLogin(
 
   if (!useDisableFlag) {
     return toResult(
-      await probeAcpSessionLoginOnce(resolvedBin, baseExtraArgs, deadlineMs, options),
+      await probeAcpSessionLoginOnce(resolvedBin, baseExtraArgs, deadlineMs, options, false),
     );
   }
 
@@ -1572,6 +1631,7 @@ async function probeAcpSessionLogin(
     [...baseExtraArgs, '--include-default-customizations=false'],
     deadlineMs,
     options,
+    true,
   );
   const failure = first.initializeFailure;
   const authRejected = failure !== undefined && isAuthRejectionFailure(failure);
