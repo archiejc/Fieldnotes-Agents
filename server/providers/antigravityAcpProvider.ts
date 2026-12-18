@@ -22,6 +22,9 @@ export const ANTIGRAVITY_ELIGIBLE_SLOTS: ReadonlyArray<TaskModelSlot> = [
 ];
 
 const DEFAULT_PROBE_TIMEOUT_MS = 5_000;
+// Real `agy acp` handshakes (initialize + session/new) take ~2.5-4.5s, so the ACP
+// session probe gets its own, larger budget than the light `--version`/`--help` probes.
+const DEFAULT_ACP_SESSION_PROBE_TIMEOUT_MS = 12_000;
 const DEFAULT_EXEC_TIMEOUT_MS = 180_000;
 const KILL_GRACE_MS = 1_500;
 const MAX_STDOUT_BYTES = 4 * 1024 * 1024; // 4 MB
@@ -749,12 +752,15 @@ export async function getAntigravityAcpStatus(
     };
   }
 
-  const acpSessionVerified = await probeAcpSessionLogin(
+  const acpSessionTimeoutMs =
+    options?.statusTimeoutMs ?? DEFAULT_ACP_SESSION_PROBE_TIMEOUT_MS;
+  const acpSessionProbe = await probeAcpSessionLogin(
     resolvedBin,
-    Math.min(timeout, 2_000),
+    acpSessionTimeoutMs,
     options,
+    combinedHelp,
   );
-  if (acpSessionVerified) {
+  if (acpSessionProbe.verified) {
     return {
       installed: true,
       loggedIn: true,
@@ -776,8 +782,9 @@ export async function getAntigravityAcpStatus(
     authMode: 'none',
     acpSupported: true,
     binaryPath: resolvedBin,
-    statusText:
-      'Antigravity CLI (`agy acp`) is installed, but no active authenticated session was detected.',
+    statusText: acpSessionProbe.timedOut
+      ? `Antigravity CLI (\`agy acp\`) session probe timed out after ${acpSessionTimeoutMs}ms.`
+      : 'Antigravity CLI (`agy acp`) is installed, but no active authenticated session was detected.',
     eligibleSlots: [...ANTIGRAVITY_ELIGIBLE_SLOTS],
     loginHint: DEFAULT_AGY_LOGIN_HINT,
     ...(versionText ? { versionText } : {}),
@@ -1065,44 +1072,68 @@ function hasDisallowedAcpAuthFlag(rec: Record<string, unknown>): boolean {
   );
 }
 
-async function probeAcpSessionLogin(
+export interface AcpSessionProbeResult {
+  verified: boolean;
+  timedOut: boolean;
+  errorMessage?: string;
+}
+
+interface AcpSessionProbeAttempt extends AcpSessionProbeResult {
+  preInitializeExit: boolean;
+}
+
+async function probeAcpSessionLoginOnce(
   resolvedBin: string,
-  timeoutMs: number,
+  extraArgs: string[],
+  deadlineMs: number,
   options?: AntigravityAcpProviderOptions,
-): Promise<boolean> {
+): Promise<AcpSessionProbeAttempt> {
   const tempDir = await createIsolatedTurnDir(options);
   const childEnv = buildSafeChildEnv(tempDir, options?.env);
   let session: AcpStdioSession | null = null;
-  const deadlineMs = Date.now() + Math.max(100, timeoutMs);
+  const fail = (extra?: Partial<AcpSessionProbeAttempt>): AcpSessionProbeAttempt => ({
+    verified: false,
+    timedOut: false,
+    preInitializeExit: false,
+    ...extra,
+  });
 
   try {
-    session = new AcpStdioSession(
-      resolvedBin,
-      options?.extraAcpArgs ?? [],
-      tempDir,
-      childEnv,
-    );
+    session = new AcpStdioSession(resolvedBin, extraArgs, tempDir, childEnv);
 
-    const initRemainingMs = Math.max(50, deadlineMs - Date.now());
-    const initRes = await session.request(
-      'initialize',
-      {
-        protocolVersion: 1,
-        clientInfo: {
-          name: 'fieldnotes-studio',
-          version: '1.0.0',
+    const initRemainingMs = deadlineMs - Date.now();
+    if (initRemainingMs <= 0) {
+      return fail({ timedOut: true });
+    }
+    let initRes: unknown;
+    try {
+      initRes = await session.request(
+        'initialize',
+        {
+          protocolVersion: 1,
+          clientInfo: {
+            name: 'fieldnotes-studio',
+            version: '1.0.0',
+          },
+          clientCapabilities: {},
         },
-        clientCapabilities: {},
-      },
-      initRemainingMs,
-    );
+        initRemainingMs,
+      );
+    } catch (initErr) {
+      const msg = initErr instanceof Error ? initErr.message : String(initErr);
+      return fail({
+        timedOut: /timed out after/i.test(msg),
+        preInitializeExit: /exited unexpectedly/i.test(msg),
+        errorMessage: msg,
+      });
+    }
     if (!isPlainObjectRecord(initRes) || hasDisallowedAcpAuthFlag(initRes)) {
-      return false;
+      return fail();
     }
 
     const sessionRemainingMs = deadlineMs - Date.now();
     if (sessionRemainingMs <= 0) {
-      return false;
+      return fail({ timedOut: true });
     }
 
     const sessionRes = await session.request(
@@ -1111,23 +1142,72 @@ async function probeAcpSessionLogin(
         cwd: tempDir,
         mcpServers: [],
       },
-      Math.max(50, sessionRemainingMs),
+      sessionRemainingMs,
     );
     if (!isPlainObjectRecord(sessionRes) || hasDisallowedAcpAuthFlag(sessionRes)) {
-      return false;
+      return fail();
     }
 
     const sessionId =
       typeof sessionRes.sessionId === 'string' ? sessionRes.sessionId.trim() : '';
-    return sessionId.length > 0;
-  } catch {
-    return false;
+    return sessionId.length > 0 ? fail({ verified: true }) : fail();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return fail({ timedOut: /timed out after/i.test(msg), errorMessage: msg });
   } finally {
     if (session) {
       await session.closeAndWait();
     }
     await fs.rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
   }
+}
+
+/**
+ * Verifies a login by completing `initialize` + `session/new` against `agy acp`.
+ * Fail-closed: only a valid non-empty `sessionId` yields `verified: true`.
+ * When `agy acp --help` advertises `--include-default-customizations`, the probe
+ * passes `--include-default-customizations=false` for a faster handshake and
+ * retries once without it (within the remaining deadline) if the child exits
+ * before `initialize` completes.
+ */
+async function probeAcpSessionLogin(
+  resolvedBin: string,
+  timeoutMs: number,
+  options?: AntigravityAcpProviderOptions,
+  combinedHelp = '',
+): Promise<AcpSessionProbeResult> {
+  const deadlineMs = Date.now() + Math.max(100, timeoutMs);
+  const baseExtraArgs = options?.extraAcpArgs ?? [];
+  const hasCustomizationFlag = baseExtraArgs.some(
+    (arg) =>
+      arg === '--include-default-customizations' ||
+      arg.startsWith('--include-default-customizations='),
+  );
+  const useDisableFlag =
+    /--include-default-customizations\b/.test(combinedHelp) && !hasCustomizationFlag;
+
+  if (!useDisableFlag) {
+    const { verified, timedOut, errorMessage } = await probeAcpSessionLoginOnce(
+      resolvedBin,
+      baseExtraArgs,
+      deadlineMs,
+      options,
+    );
+    return { verified, timedOut, ...(errorMessage ? { errorMessage } : {}) };
+  }
+
+  const first = await probeAcpSessionLoginOnce(
+    resolvedBin,
+    [...baseExtraArgs, '--include-default-customizations=false'],
+    deadlineMs,
+    options,
+  );
+  const result =
+    !first.verified && first.preInitializeExit && deadlineMs - Date.now() > 0
+      ? await probeAcpSessionLoginOnce(resolvedBin, baseExtraArgs, deadlineMs, options)
+      : first;
+  const { verified, timedOut, errorMessage } = result;
+  return { verified, timedOut, ...(errorMessage ? { errorMessage } : {}) };
 }
 
 interface AcpAvailableModelInfo {

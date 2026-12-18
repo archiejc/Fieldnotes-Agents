@@ -3119,4 +3119,199 @@ process.exit(0);
       }
     }
   });
+
+  it('15. hq#17: agy ACP session probe uses a decoupled 12s budget, passes --include-default-customizations=false with fallback, and reports timeouts fail-closed', async () => {
+    const root = path.join(suiteRoot, 'hq17-agy-probe');
+    const binDir = path.join(root, 'bin');
+    const home = path.join(root, 'home');
+    const scratch = path.join(root, 'scratch');
+    await fs.mkdir(binDir, { recursive: true });
+    await fs.mkdir(home, { recursive: true });
+
+    const agyBin = path.join(binDir, 'agy');
+    await fs.writeFile(
+      agyBin,
+      `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+if (args[0] === '--version') { console.log('agy 1.6.0-hq17'); process.exit(0); }
+if (args[0] === 'acp' && args[1] === '--help') {
+  console.log('Usage: agy acp [--login]');
+  if (process.env.HQ17_HELP_FLAG === '1') console.log('  --include-default-customizations <bool>  Load default plugins');
+  process.exit(0);
+}
+if (args[0] === 'auth') {
+  console.error('Error: unexpected argument "auth"');
+  process.exit(2);
+}
+if (args[0] === 'acp') {
+  if (process.env.HQ17_ARGS_LOG) fs.appendFileSync(process.env.HQ17_ARGS_LOG, 'ARGS:' + args.slice(1).join(' ') + '\\n');
+  if (process.env.HQ17_REJECT_FLAG === '1' && args.some((a) => a.startsWith('--include-default-customizations'))) {
+    console.error('error: unexpected argument "--include-default-customizations=false"');
+    process.exit(2);
+  }
+  const sessionDelay = Number(process.env.HQ17_SESSION_DELAY_MS || '0');
+  const hang = process.env.HQ17_HANG_SESSION === '1';
+  let buf = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => {
+    buf += chunk;
+    let nl = buf.indexOf('\\n');
+    while (nl >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      nl = buf.indexOf('\\n');
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      if (msg.method === 'initialize') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } }) + '\\n');
+      } else if (msg.method === 'session/new') {
+        if (hang) continue;
+        setTimeout(() => {
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'hq17-sess-1' } }) + '\\n');
+        }, sessionDelay);
+      }
+    }
+  });
+  return;
+}
+process.exit(0);
+`,
+      { mode: 0o755 },
+    );
+
+    const nodeDir = path.dirname(process.execPath);
+    const missingBin = (name: string) => path.join(root, 'missing-bins', name);
+    const offlineLocalFetch: typeof fetch = async () => {
+      throw new Error('local deploy probe disabled for hermetic test');
+    };
+    const mkEnv = (extra: Record<string, string>): NodeJS.ProcessEnv => ({
+      PATH: `${binDir}${path.delimiter}${nodeDir}`,
+      HOME: home,
+      ...extra,
+    });
+    const readArgsLog = async (file: string): Promise<string[]> =>
+      (await fs.readFile(file, 'utf8').catch(() => ''))
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean);
+
+    // Scenario 1: no `auth` subcommand + session/new slower than the legacy 2s cap
+    {
+      const env = mkEnv({ HQ17_SESSION_DELAY_MS: '2300' });
+      const status = await getAntigravityAcpStatus({ agyPath: agyBin, scratchDir: scratch, env });
+      assert.equal(status.loggedIn, true, 'slow session/new within default budget => loggedIn');
+      assert.notEqual(status.authMode, 'none');
+
+      const harness = await detectCliHarness('agy', { agyPath: agyBin, scratchDir: scratch, env });
+      assert.equal(harness.loggedIn, true);
+      assert.equal(harness.ready, true);
+
+      const dbCtx = await createDatabase({ inMemory: true });
+      try {
+        const router = createModelRouter({
+          db: dbCtx.db,
+          secretKeyPath: path.join(root, 'key-1', '.secret.key'),
+          agyPath: agyBin,
+          codexPath: missingBin('codex'),
+          piPath: missingBin('pi'),
+          claudePath: missingBin('claude'),
+          dshPath: missingBin('dsh'),
+          scratchDir: scratch,
+          enableEnvFallback: false,
+          enableCliAutoDetect: true,
+          localFetchFn: offlineLocalFetch,
+          env,
+        });
+        const onboarding = await router.getOnboardingStatus({ refresh: true });
+        assert.equal(onboarding.configured, true);
+        assert.equal(onboarding.activeCliHarnessId, 'agy');
+      } finally {
+        await dbCtx.close();
+      }
+    }
+
+    // Scenario 2a: help advertises the flag => probe passes =false
+    {
+      const argsLog = path.join(root, 'args-2a.log');
+      const env = mkEnv({ HQ17_HELP_FLAG: '1', HQ17_ARGS_LOG: argsLog });
+      const status = await getAntigravityAcpStatus({ agyPath: agyBin, scratchDir: scratch, env });
+      assert.equal(status.loggedIn, true);
+      const lines = await readArgsLog(argsLog);
+      assert.deepEqual(lines, ['ARGS:--include-default-customizations=false']);
+    }
+
+    // Scenario 2b: agy rejects the flag before initialize => retry once without it
+    {
+      const argsLog = path.join(root, 'args-2b.log');
+      const env = mkEnv({
+        HQ17_HELP_FLAG: '1',
+        HQ17_REJECT_FLAG: '1',
+        HQ17_ARGS_LOG: argsLog,
+      });
+      const status = await getAntigravityAcpStatus({ agyPath: agyBin, scratchDir: scratch, env });
+      assert.equal(status.loggedIn, true, 'fallback without flag succeeds');
+      const lines = await readArgsLog(argsLog);
+      assert.deepEqual(lines, ['ARGS:--include-default-customizations=false', 'ARGS:']);
+    }
+
+    // Scenario 2c: help does not advertise the flag => never appended
+    {
+      const argsLog = path.join(root, 'args-2c.log');
+      const env = mkEnv({ HQ17_ARGS_LOG: argsLog });
+      const status = await getAntigravityAcpStatus({ agyPath: agyBin, scratchDir: scratch, env });
+      assert.equal(status.loggedIn, true);
+      assert.deepEqual(await readArgsLog(argsLog), ['ARGS:']);
+    }
+
+    // Scenario 2d: caller-supplied customization flag is respected (not duplicated)
+    {
+      const argsLog = path.join(root, 'args-2d.log');
+      const env = mkEnv({ HQ17_HELP_FLAG: '1', HQ17_ARGS_LOG: argsLog });
+      const status = await getAntigravityAcpStatus({
+        agyPath: agyBin,
+        scratchDir: scratch,
+        env,
+        extraAcpArgs: ['--include-default-customizations=true'],
+      });
+      assert.equal(status.loggedIn, true);
+      assert.deepEqual(await readArgsLog(argsLog), ['ARGS:--include-default-customizations=true']);
+    }
+
+    // Scenario 3: explicit short statusTimeoutMs + hanging session/new => fail-closed timeout
+    {
+      const env = mkEnv({ HQ17_HANG_SESSION: '1' });
+      const status = await getAntigravityAcpStatus({
+        agyPath: agyBin,
+        scratchDir: scratch,
+        statusTimeoutMs: 400,
+        env,
+      });
+      assert.equal(status.installed, true);
+      assert.equal(status.loggedIn, false);
+      assert.equal(status.authMode, 'none');
+      assert.match(status.statusText, /timed out after 400ms/);
+
+      const harness = await detectCliHarness('agy', {
+        agyPath: agyBin,
+        scratchDir: scratch,
+        probeTimeoutMs: 400,
+        env,
+      });
+      assert.equal(harness.loggedIn, false);
+      assert.equal(harness.ready, false);
+    }
+
+    // Scenario 3b: a non-timeout failure keeps the original statusText (no timeout wording)
+    {
+      const env = mkEnv({});
+      const status = await getAntigravityAcpStatus({
+        agyPath: path.join(root, 'missing-bins', 'agy-not-here'),
+        scratchDir: scratch,
+        env,
+      });
+      assert.equal(status.loggedIn, false);
+      assert.doesNotMatch(status.statusText, /timed out/);
+    }
+  });
 });
