@@ -5,7 +5,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { after, before, describe, it } from 'node:test';
+import { after, before, describe, it, mock } from 'node:test';
 import express from 'express';
 import { z } from 'zod';
 import type {
@@ -3589,5 +3589,169 @@ getAntigravityAcpStatus({ agyPath: ${JSON.stringify(agyBin)}, scratchDir: ${JSON
       );
     });
     assert.match(out.stdout, /SOLO_RESULT:\{"loggedIn":true\}/, `solo probe must settle (exit ${String(out.code)})`);
+  });
+
+  it('18. hq#17 R2: raw-text auth rejection wins over fallback, rpc_error retries only on the exact option, and no spawn after the budget is spent', async () => {
+    const root = path.join(suiteRoot, 'hq17r2-agy-probe');
+    const binDir = path.join(root, 'bin');
+    const home = path.join(root, 'home');
+    const scratch = path.join(root, 'scratch');
+    await fs.mkdir(binDir, { recursive: true });
+    await fs.mkdir(home, { recursive: true });
+
+    const agyBin = path.join(binDir, 'agy');
+    await fs.writeFile(
+      agyBin,
+      `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const mode = process.env.HQ17R2_MODE || '';
+if (args[0] === '--version') { console.log('agy 1.6.0-hq17r2'); process.exit(0); }
+if (args[0] === 'acp' && args[1] === '--help') {
+  console.log('Usage: agy acp [--login]');
+  console.log('  --include-default-customizations <bool>  Load default plugins');
+  process.exit(0);
+}
+if (args[0] === 'auth') { console.error('Error: unexpected argument "auth"'); process.exit(2); }
+if (args[0] === 'acp') {
+  if (process.env.HQ17R2_ARGS_LOG) fs.appendFileSync(process.env.HQ17R2_ARGS_LOG, 'ARGS:' + args.slice(1).join(' ') + '\\n');
+  const hasFlag = args.some((a) => a.startsWith('--include-default-customizations'));
+  if (mode === 'stderr_text' && hasFlag) {
+    process.stderr.write(process.env.HQ17R2_TEXT + '\\n', () => process.exit(2));
+    return;
+  }
+  let buf = '';
+  const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => {
+    buf += chunk;
+    let nl = buf.indexOf('\\n');
+    while (nl >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      nl = buf.indexOf('\\n');
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      if (msg.method === 'initialize') {
+        if (mode === 'rpc_text' && hasFlag) {
+          send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: process.env.HQ17R2_TEXT } });
+          continue;
+        }
+        if (mode === 'rpc_protocol' && hasFlag) {
+          send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'invalid params: protocolVersion must be a string' } });
+          continue;
+        }
+        if (mode === 'rpc_dry_run' && hasFlag) {
+          send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'unknown option --dry-run' } });
+          continue;
+        }
+        if (mode === 'rpc_file_option' && hasFlag) {
+          send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'unsupported option --include-default-customizations-file' } });
+          continue;
+        }
+        if (mode === 'rpc_exact_option' && hasFlag) {
+          send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'unsupported option --include-default-customizations=false' } });
+          continue;
+        }
+        send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } });
+      } else if (msg.method === 'session/new') {
+        send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'hq17r2-sess' } });
+      }
+    }
+  });
+  return;
+}
+process.exit(0);
+`,
+      { mode: 0o755 },
+    );
+
+    const nodeDir = path.dirname(process.execPath);
+    const mkEnv = (extra: Record<string, string>): NodeJS.ProcessEnv => ({
+      PATH: `${binDir}${path.delimiter}${nodeDir}`,
+      HOME: home,
+      ...extra,
+    });
+    const readArgsLog = async (file: string): Promise<string[]> =>
+      (await fs.readFile(file, 'utf8').catch(() => ''))
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean);
+    const FLAG = 'ARGS:--include-default-customizations=false';
+
+    // (1) explicit auth-denial text as the FIRST line of raw stderr / RPC message
+    //     must beat the option-rejection fallback (line-anchored negations survive prefixes)
+    const negativeFirstLines = ['Account: none', 'Logged in: no', 'Signed in: no', 'Account: ""'];
+    let runIdx = 0;
+    for (const mode of ['stderr_text', 'rpc_text'] as const) {
+      for (const firstLine of negativeFirstLines) {
+        runIdx += 1;
+        const argsLog = path.join(root, `args-auth-${runIdx}.log`);
+        const text =
+          mode === 'rpc_text'
+            ? `${firstLine}\nunsupported option --include-default-customizations=false`
+            : `${firstLine}\nerror: unexpected argument '--include-default-customizations=false'`;
+        const env = mkEnv({ HQ17R2_MODE: mode, HQ17R2_TEXT: text, HQ17R2_ARGS_LOG: argsLog });
+        const status = await getAntigravityAcpStatus({ agyPath: agyBin, scratchDir: scratch, env });
+        assert.equal(status.loggedIn, false, `${mode}/${firstLine}: loggedIn=false`);
+        assert.equal(status.authMode, 'none');
+        assert.deepEqual(await readArgsLog(argsLog), [FLAG], `${mode}/${firstLine}: no retry`);
+        const harness = await detectCliHarness('agy', { agyPath: agyBin, scratchDir: scratch, env });
+        assert.equal(harness.ready, false, `${mode}/${firstLine}: ready=false`);
+      }
+    }
+
+    // (2) rpc_error from a live child retries ONLY on an explicit rejection of the exact option
+    for (const noRetryMode of ['rpc_protocol', 'rpc_dry_run', 'rpc_file_option'] as const) {
+      const argsLog = path.join(root, `args-${noRetryMode}.log`);
+      const env = mkEnv({ HQ17R2_MODE: noRetryMode, HQ17R2_ARGS_LOG: argsLog });
+      const status = await getAntigravityAcpStatus({ agyPath: agyBin, scratchDir: scratch, env });
+      assert.equal(status.loggedIn, false, `${noRetryMode}: loggedIn=false`);
+      assert.deepEqual(await readArgsLog(argsLog), [FLAG], `${noRetryMode}: no retry`);
+    }
+    {
+      const argsLog = path.join(root, 'args-rpc-exact.log');
+      const env = mkEnv({ HQ17R2_MODE: 'rpc_exact_option', HQ17R2_ARGS_LOG: argsLog });
+      const status = await getAntigravityAcpStatus({ agyPath: agyBin, scratchDir: scratch, env });
+      assert.equal(status.loggedIn, true, 'exact option rejection still falls back once');
+      assert.deepEqual(await readArgsLog(argsLog), [FLAG, 'ARGS:']);
+    }
+
+    // (3) slow spawn-target resolution must exhaust the budget before spawn(), never after
+    {
+      const argsLog = path.join(root, 'args-slow-resolve.log');
+      const env = mkEnv({ HQ17R2_ARGS_LOG: argsLog });
+      const realStatSync = fsSync.statSync;
+      let slowStats = 0;
+      const statMock = mock.method(
+        fsSync,
+        'statSync',
+        ((...statArgs: Parameters<typeof fsSync.statSync>) => {
+          if (String(statArgs[0]) === agyBin) {
+            slowStats += 1;
+            const until = Date.now() + 165;
+            while (Date.now() < until) {
+              // synchronous stall emulating a slow filesystem during target resolution
+            }
+          }
+          return realStatSync.apply(fsSync, statArgs as never);
+        }) as typeof fsSync.statSync,
+      );
+      try {
+        const status = await getAntigravityAcpStatus({
+          agyPath: agyBin,
+          scratchDir: scratch,
+          statusTimeoutMs: 100,
+          env,
+        });
+        assert.ok(slowStats > 0, 'stall was exercised');
+        assert.equal(status.loggedIn, false);
+        assert.equal(status.authMode, 'none');
+        assert.match(status.statusText, /timed out after 100ms/);
+        assert.deepEqual(await readArgsLog(argsLog), [], 'no ACP session process was spawned');
+      } finally {
+        statMock.mock.restore();
+      }
+    }
   });
 });

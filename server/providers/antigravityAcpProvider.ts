@@ -855,17 +855,28 @@ class AcpSessionError extends Error {
   readonly kind: AcpSessionErrorKind;
   readonly rpcCode?: number;
   readonly exitCode?: number | null;
+  /** Full child stderr, no prefix and no truncation (for auth-rejection checks). */
+  readonly rawStderr?: string;
+  /** Remote JSON-RPC error message exactly as received (no prefix). */
+  readonly rawRpcMessage?: string;
 
   constructor(
     kind: AcpSessionErrorKind,
     message: string,
-    extra?: { rpcCode?: number; exitCode?: number | null },
+    extra?: {
+      rpcCode?: number;
+      exitCode?: number | null;
+      rawStderr?: string;
+      rawRpcMessage?: string;
+    },
   ) {
     super(message);
     this.name = 'AcpSessionError';
     this.kind = kind;
     if (extra?.rpcCode !== undefined) this.rpcCode = extra.rpcCode;
     if (extra?.exitCode !== undefined) this.exitCode = extra.exitCode;
+    if (extra?.rawStderr !== undefined) this.rawStderr = extra.rawStderr;
+    if (extra?.rawRpcMessage !== undefined) this.rawRpcMessage = extra.rawRpcMessage;
   }
 }
 
@@ -922,6 +933,13 @@ class AcpStdioSession {
     const mergedEnv = spawnTarget?.extraEnv
       ? { ...env, ...spawnTarget.extraEnv }
       : env;
+    // Target resolution can block (sync fs): never launch once the budget is gone.
+    if (this.deadlineMs !== undefined && Date.now() >= this.deadlineMs) {
+      throw new AcpSessionError(
+        'timeout',
+        'Antigravity ACP session probe deadline elapsed before spawn.',
+      );
+    }
     this.child = spawn(command, finalArgs, {
       cwd: sessionTempDir,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -1012,7 +1030,7 @@ class AcpStdioSession {
       `Antigravity ACP process exited unexpectedly (code ${String(code)}): ${this.stderrText
         .trim()
         .slice(0, 400)}`,
-      { exitCode: code },
+      { exitCode: code, rawStderr: this.stderrText },
     );
   }
 
@@ -1077,7 +1095,10 @@ class AcpStdioSession {
             `ACP RPC error${errObj.code !== undefined ? ` (${errObj.code})` : ''}: ${
               errObj.message || 'Unknown error'
             }`,
-            typeof errObj.code === 'number' ? { rpcCode: errObj.code } : undefined,
+            {
+              ...(typeof errObj.code === 'number' ? { rpcCode: errObj.code } : {}),
+              rawRpcMessage: typeof errObj.message === 'string' ? errObj.message : '',
+            },
           ),
         );
         return;
@@ -1243,6 +1264,8 @@ interface AcpInitializeFailure {
   kind?: AcpSessionErrorKind;
   rpcCode?: number;
   message: string;
+  rawStderr?: string;
+  rawRpcMessage?: string;
 }
 
 interface AcpSessionProbeAttempt extends AcpSessionProbeResult {
@@ -1319,6 +1342,10 @@ async function probeAcpSessionLoginOnce(
         initializeFailure: {
           ...(structured ? { kind: structured.kind } : {}),
           ...(structured?.rpcCode !== undefined ? { rpcCode: structured.rpcCode } : {}),
+          ...(structured?.rawStderr !== undefined ? { rawStderr: structured.rawStderr } : {}),
+          ...(structured?.rawRpcMessage !== undefined
+            ? { rawRpcMessage: structured.rawRpcMessage }
+            : {}),
           message,
         },
       });
@@ -1369,14 +1396,28 @@ async function probeAcpSessionLoginOnce(
 const AGY_CUSTOMIZATIONS_FLAG_HELP_RE =
   /(?:^|[\s,[(|])--include-default-customizations(?=$|[\s=,\])|])/;
 
+const AGY_CUSTOMIZATIONS_OPTION_RE = /(?<![\w-])--include-default-customizations(?![\w-])/;
+const AGY_OPTION_REJECTION_RE =
+  /unknown|unrecognized|unsupported|unexpected|invalid|not\s+(?:supported|recognized|allowed)|no\s+such/i;
+
+/** Raw (unprefixed, untruncated) texts checked for an explicit authentication rejection. */
+function isAuthRejectionFailure(failure: AcpInitializeFailure): boolean {
+  if (failure.rpcCode === -32001) return true;
+  return [failure.rawStderr, failure.rawRpcMessage, failure.message].some(
+    (text) =>
+      typeof text === 'string' && text.length > 0 && isAuthErrorText(stripAgyProbeAnsi(text)),
+  );
+}
+
 function isOptionRejectionFailure(failure: AcpInitializeFailure): boolean {
   if (failure.kind === 'process_exit') return true;
   if (failure.kind !== 'rpc_error') return false;
+  const rpcText = failure.rawRpcMessage ?? '';
+  // Only an explicit rejection of the full target option qualifies; unrelated
+  // -32602/-32000 errors (protocolVersion, --dry-run, ...-file) never do.
   return (
-    failure.rpcCode === -32602 ||
-    /--include-default-customizations|unknown\s+(?:argument|option)|unrecognized\s+(?:argument|option)|unexpected\s+argument|invalid\s+option/i.test(
-      failure.message,
-    )
+    AGY_CUSTOMIZATIONS_OPTION_RE.test(rpcText) &&
+    (failure.rpcCode === -32602 || AGY_OPTION_REJECTION_RE.test(rpcText))
   );
 }
 
@@ -1431,9 +1472,7 @@ async function probeAcpSessionLogin(
     options,
   );
   const failure = first.initializeFailure;
-  const authRejected =
-    failure !== undefined &&
-    (failure.rpcCode === -32001 || isAuthErrorText(failure.message));
+  const authRejected = failure !== undefined && isAuthRejectionFailure(failure);
   const shouldRetry =
     !first.verified &&
     !first.timedOut &&
