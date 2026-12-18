@@ -225,6 +225,9 @@ export function isStaleRefreshedStatusResponse(
   for (const latestProvider of latestProviders) {
     const nextProvider = nextById.get(latestProvider.id);
     if (!nextProvider) continue;
+    // A different instance token means the same ID was deleted and recreated
+    // (versions restart at 1/1): the response is newer, never stale.
+    if (nextProvider.instanceToken !== latestProvider.instanceToken) continue;
     if (
       providerStatusVersionOf(nextProvider) <
       providerStatusVersionOf(latestProvider)
