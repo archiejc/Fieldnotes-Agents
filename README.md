@@ -12,7 +12,7 @@
 <p align="center">
   <a href="https://github.com/archiejc/Fieldnotes-Agents/releases/latest"><strong>Download Latest Release</strong></a>
   &nbsp;&middot;&nbsp;
-  <a href="https://drive.google.com/file/d/1FiKEGRZpFMgwEWZR9BB9Unr7FtyEFVhH/view?usp=sharing"><strong>Watch Walkthrough Video (02:28 · 1080p60)</strong></a>
+  <a href="#walkthrough-demo"><strong>Watch Walkthrough Demo (02:28)</strong></a>
   &nbsp;&middot;&nbsp;
   <a href="#2-connect-coding-agents-via-mcp--skills"><strong>MCP &amp; Agent Setup</strong></a>
   &nbsp;&middot;&nbsp;
@@ -23,9 +23,9 @@
 
 ## Walkthrough Demo
 
-[![Watch the FieldNotes end-to-end research walkthrough on Google Drive (02:28, 1080p60)](docs/assets/demo-video-poster.jpg)](https://drive.google.com/file/d/1FiKEGRZpFMgwEWZR9BB9Unr7FtyEFVhH/view?usp=sharing)
+https://github.com/user-attachments/assets/09d1e0b6-768c-4696-8ff5-a73314fb9f72
 
-> **[Watch the full 1080p60 demo video on Google Drive (02:28) &rarr;](https://drive.google.com/file/d/1FiKEGRZpFMgwEWZR9BB9Unr7FtyEFVhH/view?usp=sharing)**
+> Full 1080p60 master also available on [Google Drive (02:28)](https://drive.google.com/file/d/1FiKEGRZpFMgwEWZR9BB9Unr7FtyEFVhH/view?usp=sharing).
 >
 > End-to-end urban renewal research walkthrough across all four stages:
 > **01 Data Curation** (ingesting PDFs, plans, and field surveys into page-anchored atomic excerpts) &rarr; **02 Multi-Lens Ontology** (structuring domain entities and relations) &rarr; **03 Knowledge Graph** (auditing cross-document evidence and missing records across graph hops) &rarr; **04 Grounded Synthesis** (generating an illustrated research report with click-through traceability back to original maps and source pages).
