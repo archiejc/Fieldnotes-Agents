@@ -52,7 +52,10 @@ import {
 } from './parsers/jsonRawRangeScanner';
 import { createDefaultModalityParser, type ModalityParserAdapter } from './parsers/modalityParser';
 import type { CliHarnessOptions } from './providers/cliHarnessRegistry';
-import { getUnifiedParserServiceStatus } from './parsers/ppStructureV3Parser';
+import {
+  getHostCliVisionCacheGeneration,
+  getUnifiedParserServiceStatus,
+} from './parsers/ppStructureV3Parser';
 import { createArtifactsRouter } from './routes/artifacts';
 import { createModelsRouter } from './routes/models';
 import { createOntologyAndGraphRouter } from './routes/ontologyAndGraph';
@@ -63,6 +66,7 @@ import { createSourcesRouter } from './routes/sources';
 import { createMultimodalSlicerSkill } from './skills/multimodal-slicer/handler';
 import {
   createSkillRegistry,
+  withAppModalityParser,
   type SkillRegistry,
 } from './skills/registry';
 import {
@@ -143,8 +147,8 @@ export interface CreateAppOptions {
 
 export interface AppInstance {
   app: Express;
-  /** The default modality parser registry created by `createApp` (absent with a custom skill registry). */
-  modalityParser?: ModalityParserAdapter;
+  /** The application's default modality parser (what the stock slicer parses PDFs with). */
+  modalityParser: ModalityParserAdapter;
   dbCtx: DatabaseContext;
   blobStorage: BlobStorageAdapter;
   modelRouter: ManageableModelRouter;
@@ -454,33 +458,81 @@ export async function createApp(
   const getParserStatus = async (
     opts?: ParserStatusProbeOptions,
   ): Promise<ParserServiceStatus> => {
+    // Cache generation observed BEFORE any CLI list is gathered: a list gathered here
+    // is only published into the host-vision cache while that generation is current.
+    const generation = opts?.precomputedGeneration ?? getHostCliVisionCacheGeneration();
     let preferredCliHarnessId: CliHarnessId | null | undefined;
+    let precomputedCliHarnesses = opts?.precomputedCliHarnesses;
+    let multimodal:
+      | { configured: boolean; providerLabel: string | null; isRemote: boolean }
+      | undefined =
+      opts?.multimodalConfigured !== undefined
+        ? {
+            configured: opts.multimodalConfigured,
+            providerLabel: opts.multimodalProviderLabel ?? null,
+            isRemote: opts.multimodalIsRemote ?? false,
+          }
+        : undefined;
+
+    // Resolve whatever the caller did not provide - concurrently, so the router's
+    // single-flighted CLI probes are shared instead of repeated one after another.
+    const pending: Array<Promise<void>> = [];
     if (opts && Object.prototype.hasOwnProperty.call(opts, 'preferredCliHarnessId')) {
       preferredCliHarnessId = opts.preferredCliHarnessId;
-    } else if (
-      modelRouter &&
-      typeof modelRouter.resolveActiveCliHarnessId === 'function'
+    } else if (typeof modelRouter?.resolveActiveCliHarnessId === 'function') {
+      pending.push(
+        modelRouter
+          .resolveActiveCliHarnessId()
+          .then((v) => {
+            preferredCliHarnessId = v;
+          })
+          .catch(() => {
+            preferredCliHarnessId = null;
+          }),
+      );
+    }
+    if (
+      !precomputedCliHarnesses &&
+      cliAutoDetectEnabled &&
+      typeof modelRouter?.getCliHarnessesStatus === 'function'
     ) {
-      try {
-        preferredCliHarnessId = await modelRouter.resolveActiveCliHarnessId();
-      } catch {
-        preferredCliHarnessId = null;
-      }
+      pending.push(
+        modelRouter
+          .getCliHarnessesStatus()
+          .then((h) => {
+            precomputedCliHarnesses = h;
+          })
+          .catch(() => undefined),
+      );
     }
-    let multimodalConfigured = opts?.multimodalConfigured;
-    if (multimodalConfigured === undefined && modelRouter) {
-      try {
-        multimodalConfigured = await modelRouter.isSlotConfigured('multimodal_ingest');
-      } catch {
-        multimodalConfigured = undefined;
-      }
+    if (!multimodal && modelRouter) {
+      pending.push(
+        (typeof modelRouter.getMultimodalPlanContext === 'function'
+          ? modelRouter.getMultimodalPlanContext()
+          : modelRouter
+              .isSlotConfigured('multimodal_ingest')
+              .then((configured) => ({ configured, providerLabel: null, isRemote: false }))
+        )
+          .then((m) => {
+            multimodal = m;
+          })
+          .catch(() => undefined),
+      );
     }
+    await Promise.all(pending);
+
     return getUnifiedParserServiceStatus(routerEnv, {
       cliHarnessOptions: parserCliHarnessOptions,
       preferredCliHarnessId,
-      ...(multimodalConfigured !== undefined ? { multimodalConfigured } : {}),
-      ...(opts?.precomputedCliHarnesses
-        ? { precomputedCliHarnesses: opts.precomputedCliHarnesses }
+      ...(multimodal
+        ? {
+            multimodalConfigured: multimodal.configured,
+            multimodalProviderLabel: multimodal.providerLabel,
+            multimodalIsRemote: multimodal.isRemote,
+          }
+        : {}),
+      ...(precomputedCliHarnesses
+        ? { precomputedCliHarnesses, precomputedGeneration: generation }
         : {}),
     });
   };
@@ -543,18 +595,22 @@ export async function createApp(
   }
 
   // The default PDF pipeline gets the SAME env / CLI paths as the status probes.
-  const defaultModalityParser = options.skillRegistry
-    ? undefined
-    : createDefaultModalityParser({
-        ppStructure: {
-          hostCliVisionOptions: { env: routerEnv, harnessOptions: parserCliHarnessOptions },
-        },
+  // The parser env is the SAME effective env the status probes use (not `process.env`), so
+  // `FIELDNOTES_PARSER_ACCELERATOR`, the global host-vision switch and the CLI search path
+  // can never disagree between what is announced and what is executed.
+  const defaultModalityParser = createDefaultModalityParser({
+    ppStructure: {
+      env: routerEnv,
+      hostCliVisionOptions: { env: routerEnv, harnessOptions: parserCliHarnessOptions },
+    },
+  });
+  // An externally supplied registry that still uses the stock slicer parses with the app
+  // parser too (via the execution context); a caller-provided parser/module is kept as is.
+  const skillRegistry = options.skillRegistry
+    ? withAppModalityParser(options.skillRegistry, defaultModalityParser)
+    : createSkillRegistry({
+        'multimodal-slicer': createMultimodalSlicerSkill({ parser: defaultModalityParser }),
       });
-  const skillRegistry =
-    options.skillRegistry ??
-    createSkillRegistry({
-      'multimodal-slicer': createMultimodalSlicerSkill({ parser: defaultModalityParser }),
-    });
   const sidekickOrchestrator = createSidekickOrchestrator({
     db: dbCtx.db,
     blobStorage,
@@ -1106,7 +1162,7 @@ export async function createApp(
 
   return {
     app,
-    ...(defaultModalityParser ? { modalityParser: defaultModalityParser } : {}),
+    modalityParser: defaultModalityParser,
     dbCtx,
     blobStorage,
     modelRouter,

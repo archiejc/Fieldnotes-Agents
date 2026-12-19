@@ -15,7 +15,10 @@ import {
   formatSafePrimitive,
   scrubSafeErrorMessage,
 } from '../orchestrator/sidekickOrchestrator';
-import { computePlannedParserRoute } from '../parsers/ppStructureV3Parser';
+import {
+  buildMultimodalPlanContext,
+  computePlannedParserRoute,
+} from '../parsers/ppStructureV3Parser';
 import {
   InvalidSlotBindingError,
   isVirtualProviderId,
@@ -283,12 +286,28 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
       recordedPreference !== undefined &&
       recordedPreference !== activeHarnessId;
 
-    if (getParserStatus && (refresh || !parserService || snapshotMismatch)) {
+    const mmSlotForProbe = status.slots.multimodal_ingest;
+    const mmProviderForProbe =
+      mmSlotForProbe.providerId && !isVirtualProviderId(mmSlotForProbe.providerId)
+        ? status.providers.find((p) => p.id === mmSlotForProbe.providerId)
+        : undefined;
+    const mmPlan = buildMultimodalPlanContext({
+      configured: mmSlotForProbe.configured,
+      providerLabel: mmSlotForProbe.providerLabel,
+      baseUrl: mmProviderForProbe?.baseUrl,
+    });
+
+    // The router hands over a snapshot that was freshly aligned in THIS call (also for
+    // `refresh=1`), so the route only probes when none exists or its input is wrong -
+    // never a second time for the same round. No CLI list from `status` is forwarded: it
+    // may predate a binding change that happened while this request was in flight.
+    if (getParserStatus && (!parserService || snapshotMismatch)) {
       try {
         const freshParser = await getParserStatus({
           preferredCliHarnessId: activeHarnessId,
-          multimodalConfigured: status.slots.multimodal_ingest.configured,
-          ...(status.probeDiagnostics?.stale ? {} : { precomputedCliHarnesses: status.cliHarnesses }),
+          multimodalConfigured: mmPlan.configured,
+          multimodalProviderLabel: mmPlan.providerLabel,
+          multimodalIsRemote: mmPlan.isRemote,
         });
         parserService = freshParser;
         parserProbeError = freshParser.probeError ?? null;
@@ -307,27 +326,17 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
       parserService &&
       (parserService.channels !== undefined || parserService.plannedRoute !== undefined)
     ) {
-      const mmSlot = status.slots.multimodal_ingest;
-      const mmProvider =
-        mmSlot.providerId && !isVirtualProviderId(mmSlot.providerId)
-          ? status.providers.find((p) => p.id === mmSlot.providerId)
-          : undefined;
-      const mmEndpoint = mmProvider?.baseUrl?.trim() || null;
-      const mmIsLocal = mmEndpoint
-        ? /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(mmEndpoint)
-        : false;
       parserService = {
         ...parserService,
-        plannedRoute: computePlannedParserRoute(parserService, {
-          configured: mmSlot.configured,
-          providerLabel: mmSlot.providerLabel,
-          isRemote: mmSlot.configured ? !mmIsLocal : false,
-        }),
+        plannedRoute: computePlannedParserRoute(parserService, mmPlan),
       };
     }
 
+    // The original `status.parserService` must not leak back through the spread when the
+    // route decided to revoke or replace it.
+    const { parserService: _routerParserService, ...statusWithoutParser } = status;
     const enriched = {
-      ...status,
+      ...statusWithoutParser,
       ...(parserService ? { parserService } : {}),
       ...(status.probeDiagnostics || parserProbeError
         ? {

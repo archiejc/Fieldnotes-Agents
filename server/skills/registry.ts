@@ -14,6 +14,7 @@ import type {
   ModelOnboardingInput,
   ModelOnboardingOutput,
 } from './model-onboarding/schema';
+import type { ModalityParserAdapter } from '../parsers/modalityParser';
 import { multimodalSlicerSkill } from './multimodal-slicer/handler';
 import type {
   MultimodalSlicerInput,
@@ -281,6 +282,59 @@ export function createSkillRegistry(
     listSkillMetadata(): ReadonlyArray<SkillMetadata> {
       return entries.map((e) => e.metadata);
     },
+  };
+}
+
+/**
+ * Returns a registry view in which the DEFAULT multimodal slicer parses with the given
+ * application parser (carried through the execution context). The shared registry is
+ * never mutated, and a slicer the caller created with its own `parser` (or any custom
+ * module) is left exactly as provided.
+ */
+export function withAppModalityParser(
+  registry: SkillRegistry,
+  parser: ModalityParserAdapter,
+): SkillRegistry {
+  const original = registry.modules['multimodal-slicer'];
+  if (original !== multimodalSlicerSkill) return registry;
+
+  const inject = (ctx: SkillExecutionContext): SkillExecutionContext =>
+    ctx.modalityParser ? ctx : { ...ctx, modalityParser: parser };
+  const wrappedModule: SkillModuleMap['multimodal-slicer'] = {
+    ...original,
+    run: (input, ctx) => original.run(input, inject(ctx)),
+  };
+  const wrapRegistered = (m: RegisteredSkillModule): RegisteredSkillModule =>
+    m.name === 'multimodal-slicer'
+      ? { ...m, run: (input, ctx) => m.run(input, inject(ctx)) }
+      : m;
+  const wrapEntry = (e: RegisteredSkillEntry): RegisteredSkillEntry =>
+    e.name === 'multimodal-slicer' ? { ...e, module: wrapRegistered(e.module) } : e;
+
+  function getSkillImpl<K extends SkillName>(name: K): SkillModuleMap[K];
+  function getSkillImpl(name: string): RegisteredSkillModule | undefined;
+  function getSkillImpl(
+    name: string,
+  ): SkillModuleMap[SkillName] | RegisteredSkillModule | undefined {
+    if (name === 'multimodal-slicer') return wrappedModule;
+    return registry.getSkill(name);
+  }
+
+  return {
+    modules: { ...registry.modules, 'multimodal-slicer': wrappedModule },
+    hasSkill: (name: string): name is SkillName => registry.hasSkill(name),
+    getSkill: getSkillImpl,
+    getEntry: (name) => {
+      const e = registry.getEntry(name);
+      return e ? wrapEntry(e) : e;
+    },
+    getByIndex: (index) => {
+      const e = registry.getByIndex(index);
+      return e ? wrapEntry(e) : e;
+    },
+    listSkills: () => registry.listSkills().map(wrapEntry),
+    getSkillMetadata: (name) => registry.getSkillMetadata(name),
+    listSkillMetadata: () => registry.listSkillMetadata(),
   };
 }
 

@@ -2377,6 +2377,11 @@ const HOST_CLI_VISION_CACHE_TTL_MS = 10_000;
 interface HostCliVisionRawCacheEntry {
   epoch: number;
   expiresAt: number;
+  /**
+   * When the PDF rasterizer availability inside `value` was actually probed. It has its
+   * own lifetime: reusing the renderers for a newer CLI list must never extend it.
+   */
+  renderersExpiresAt?: number;
   value?: HostCliVisionRawProbe;
   inflight?: Promise<HostCliVisionRawProbe>;
 }
@@ -2395,6 +2400,11 @@ let hostCliVisionCacheEpoch = 0;
 export function invalidateHostCliVisionStatusCache(): void {
   hostCliVisionCacheEpoch += 1;
   hostCliVisionStatusCache.clear();
+}
+
+/** Current cache generation (bumped by every invalidation); see `precomputedGeneration`. */
+export function getHostCliVisionCacheGeneration(): number {
+  return hostCliVisionCacheEpoch;
 }
 
 function hostCliVisionRawCacheKey(
@@ -2420,7 +2430,11 @@ function hostCliVisionRawCacheKey(
 async function getHostCliVisionRaw(
   effectiveEnv: Record<string, string | undefined>,
   cliOpts?: CliHarnessOptions,
-  precomputedHarnesses?: ReadonlyArray<CliHarnessStatus>,
+  precomputed?: {
+    harnesses: ReadonlyArray<CliHarnessStatus>;
+    /** Cache generation the list was captured under (see `invalidateHostCliVisionStatusCache`). */
+    generation?: number;
+  },
 ): Promise<HostCliVisionRawProbe> {
   const cacheKey = hostCliVisionRawCacheKey(effectiveEnv, cliOpts);
   const epoch = hostCliVisionCacheEpoch;
@@ -2428,22 +2442,36 @@ async function getHostCliVisionRaw(
   const cached = hostCliVisionStatusCache.get(cacheKey);
   const reusable = cached && cached.epoch === epoch ? cached : undefined;
 
-  if (!precomputedHarnesses) {
+  // A list captured before the latest invalidation (a binding changed in between) must
+  // neither be published into the newer cache nor answer for it: probe afresh instead.
+  const usablePrecomputed =
+    precomputed &&
+    (precomputed.generation === undefined || precomputed.generation === epoch)
+      ? precomputed.harnesses
+      : undefined;
+
+  if (!usablePrecomputed) {
     if (reusable?.value && reusable.expiresAt > now) return reusable.value;
     if (reusable?.inflight) return reusable.inflight;
   }
 
-  // A same-round harness list (model router probe) replaces whatever was cached; the
-  // rasterizer availability is reused while fresh because it is not CLI dependent.
+  // A same-round harness list (model router probe) replaces whatever was cached. The
+  // rasterizer availability is reused only inside ITS OWN original lifetime.
+  const reuseRenderers =
+    usablePrecomputed !== undefined &&
+    reusable?.value !== undefined &&
+    (reusable.renderersExpiresAt ?? reusable.expiresAt) > now;
   const probe = probeHostCliVisionRaw(effectiveEnv, cliOpts, {
-    ...(precomputedHarnesses ? { precomputedHarnesses } : {}),
-    ...(precomputedHarnesses && reusable?.value && reusable.expiresAt > now
-      ? { precomputedRenderers: reusable.value.renderers }
-      : {}),
+    ...(usablePrecomputed ? { precomputedHarnesses: usablePrecomputed } : {}),
+    ...(reuseRenderers ? { precomputedRenderers: reusable!.value!.renderers } : {}),
   });
+  const renderersExpiresAt = reuseRenderers
+    ? (reusable!.renderersExpiresAt ?? reusable!.expiresAt)
+    : now + HOST_CLI_VISION_CACHE_TTL_MS;
   const entry: HostCliVisionRawCacheEntry = {
     epoch,
     expiresAt: now + HOST_CLI_VISION_CACHE_TTL_MS,
+    renderersExpiresAt,
     inflight: probe,
   };
   hostCliVisionStatusCache.set(cacheKey, entry);
@@ -2457,6 +2485,7 @@ async function getHostCliVisionRaw(
       hostCliVisionStatusCache.set(cacheKey, {
         epoch,
         expiresAt: Date.now() + HOST_CLI_VISION_CACHE_TTL_MS,
+        renderersExpiresAt,
         value,
       });
     }
@@ -2476,6 +2505,8 @@ interface HostCliVisionStatusRequest {
   explicitHarnessId?: CliHarnessId | null;
   /** Already-probed harness statuses of the same probe round: no CLI is probed again. */
   precomputedHarnesses?: ReadonlyArray<CliHarnessStatus>;
+  /** Cache generation `precomputedHarnesses` was captured under. */
+  precomputedGeneration?: number;
 }
 
 async function getCachedHostCliVisionStatus(
@@ -2491,7 +2522,14 @@ async function getCachedHostCliVisionStatus(
   const raw = await getHostCliVisionRaw(
     effectiveEnv,
     cliOpts,
-    request?.precomputedHarnesses,
+    request?.precomputedHarnesses
+      ? {
+          harnesses: request.precomputedHarnesses,
+          ...(request.precomputedGeneration !== undefined
+            ? { generation: request.precomputedGeneration }
+            : {}),
+        }
+      : undefined,
   );
   return deriveHostCliVisionStatus(
     raw,
@@ -2519,6 +2557,29 @@ export interface UnifiedParserStatusOptions {
    * Host CLI vision then reuses them instead of probing every CLI again.
    */
   precomputedCliHarnesses?: ReadonlyArray<CliHarnessStatus>;
+  /** Cache generation `precomputedCliHarnesses` was captured under. */
+  precomputedGeneration?: number;
+}
+
+const LOOPBACK_ENDPOINT_RE = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i;
+
+/**
+ * The ONE definition of the multimodal_ingest plan metadata. `/api/models/status`,
+ * `/api/parsers/status` and the model router all derive `plannedRoute` from it, so
+ * `isGuaranteedOffline` / `mayUseRemoteModel` / the provider label can never disagree.
+ */
+export function buildMultimodalPlanContext(slot: {
+  configured: boolean;
+  providerLabel?: string | null;
+  baseUrl?: string | null;
+}): { configured: boolean; providerLabel: string | null; isRemote: boolean } {
+  const endpoint = slot.baseUrl?.trim() || null;
+  const isLocal = endpoint ? LOOPBACK_ENDPOINT_RE.test(endpoint) : false;
+  return {
+    configured: slot.configured,
+    providerLabel: slot.providerLabel ?? null,
+    isRemote: slot.configured ? !isLocal : false,
+  };
 }
 
 export function computePlannedParserRoute(
@@ -2628,7 +2689,12 @@ export async function getUnifiedParserServiceStatus(
     getCachedHostCliVisionStatus(env, opts?.cliHarnessOptions, {
       preferredCliHarnessId: opts?.preferredCliHarnessId,
       ...(opts?.precomputedCliHarnesses
-        ? { precomputedHarnesses: opts.precomputedCliHarnesses }
+        ? {
+            precomputedHarnesses: opts.precomputedCliHarnesses,
+            ...(opts.precomputedGeneration !== undefined
+              ? { precomputedGeneration: opts.precomputedGeneration }
+              : {}),
+          }
         : {}),
     }),
   ]);
@@ -4008,6 +4074,11 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
       string,
       string | undefined
     >;
+    // The global channel switch is honoured in BOTH the parser env and the nested host CLI
+    // env; neither a different nested env nor an explicit harnessId can lift it.
+    const isHostVisionOff = (): boolean =>
+      isGlobalHostCliVisionDisabled(env) ||
+      isHostCliVisionDisabled(hostCliBaseEnv, explicitHarnessId);
     const hasExplicitHarnessSelection =
       explicitHarnessId !== undefined ||
       this.options?.hostCliVisionOptions?.preferredHarnessId !== undefined;
@@ -4136,7 +4207,7 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
       if (!attemptedChain.includes('host_cli_vision')) {
         attemptedChain.push('host_cli_vision');
       }
-      if (isHostCliVisionDisabled(hostCliBaseEnv, explicitHarnessId)) {
+      if (isHostVisionOff()) {
         recordFailure('Host CLI vision disabled via environment configuration.');
         return null;
       }
@@ -4252,10 +4323,7 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
         } else if (ppHealth.healthy || allowLegacyNoHealth) {
           const cpuParsed = await tryPPStructureChannel(ppHealth);
           if (cpuParsed) return cpuParsed;
-        } else if (
-          !multimodalConfigured &&
-          !isHostCliVisionDisabled(hostCliBaseEnv, explicitHarnessId)
-        ) {
+        } else if (!multimodalConfigured && !isHostVisionOff()) {
           const sidekickPreferred = await resolveSidekickPreferredHarnessOnce();
           const hostStatus = await getCachedHostCliVisionStatus(
             hostCliBaseEnv,

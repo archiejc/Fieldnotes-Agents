@@ -2374,16 +2374,22 @@ export function visionHarnessesFromStatuses(
   for (const id of VISION_CLI_HARNESS_PRIORITY) {
     const status = byId.get(id);
     if (!status) continue;
+    // Vision needs the executable (`pi -p @image`); a Pi entry that is only an HTTP
+    // local-model endpoint (no binary, `authMode: local_openai`) can run text but can
+    // never receive images, so it must not count as a ready vision harness.
+    const visionCapable = status.id !== 'pi' || Boolean(status.binaryPath);
     out.push({
       id: status.id,
       providerKind: status.providerKind,
       displayName: status.displayName,
       binaryPath: status.binaryPath,
-      installed: status.installed,
+      installed: status.installed && visionCapable,
       loggedIn: status.loggedIn,
-      ready: status.ready,
+      ready: status.ready && visionCapable,
       protocol: HARNESS_VISION_PROTOCOL[status.id],
-      statusText: status.statusText,
+      statusText: visionCapable
+        ? status.statusText
+        : 'Pi CLI binary not found: the configured local model is HTTP-only and cannot receive images (vision needs the `pi` executable).',
     });
   }
   return out;

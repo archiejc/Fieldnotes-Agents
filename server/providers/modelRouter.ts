@@ -37,13 +37,16 @@ import {
 import type { AppDatabase } from '../db/client';
 import * as schema from '../db/schema';
 import {
+  buildMultimodalPlanContext,
   computePlannedParserRoute,
+  getHostCliVisionCacheGeneration,
   invalidateHostCliVisionStatusCache,
 } from '../parsers/ppStructureV3Parser';
 import {
   EMBEDDING_DIMENSIONS,
   ModelNotConfiguredError,
   type ModelRouterInterface,
+  type MultimodalPlanContext,
   type ParserStatusProbeOptions,
   type StructuredGenerateInput,
 } from '../skills/types';
@@ -268,6 +271,8 @@ export interface ProbeStateSnapshot {
 export interface ParserSnapshotInputs {
   preferredCliHarnessId: CliHarnessId | null;
   multimodalConfigured: boolean;
+  multimodalProviderLabel: string | null;
+  multimodalIsRemote: boolean;
 }
 
 export interface CreateModelRouterOptions {
@@ -771,6 +776,8 @@ export class ModelRouter implements ManageableModelRouter {
   private readonly getParserStatus?: (
     opts?: ParserStatusProbeOptions,
   ) => Promise<ParserServiceStatus>;
+  private readonly singleFlights = new Map<string, Promise<unknown>>();
+  private static readonly SINGLE_FLIGHT_LINGER_MS = 250;
   private readonly inflightParserAlignments = new Map<
     string,
     Promise<{ parserService?: ParserServiceStatus; parserProbeError: string | null }>
@@ -783,6 +790,7 @@ export class ModelRouter implements ManageableModelRouter {
   private probeCacheEpoch = 0;
   private inflightProbeRefresh: Promise<void> | null = null;
   private inflightProbeRefreshEpoch = 0;
+  private readonly settledProbeFlightKeys = new Set<string>();
   private cachedHealthDbSnapshot: {
     providerRows: Array<typeof schema.providerProfiles.$inferSelect>;
     bindingRows: Array<typeof schema.taskModelBindings.$inferSelect>;
@@ -865,10 +873,57 @@ export class ModelRouter implements ManageableModelRouter {
     }
   }
 
+  /**
+   * Coalesces concurrent identical probes of the same configuration version: callers that
+   * arrive while a probe is running (or within a short linger after it settled) share its
+   * result instead of spawning another CLI probe. Keyed by the probe-cache epoch, so a
+   * binding change never shares a result across versions.
+   */
+  private singleFlight<T>(name: string, run: () => Promise<T>): Promise<T> {
+    const key = `${this.probeCacheEpoch}:${name}`;
+    const existing = this.singleFlights.get(key);
+    if (existing) return existing as Promise<T>;
+    const promise: Promise<T> = run();
+    this.singleFlights.set(key, promise);
+    const release = () => {
+      const timer = setTimeout(() => {
+        if (this.singleFlights.get(key) === promise) this.singleFlights.delete(key);
+        this.settledProbeFlightKeys.delete(key);
+      }, ModelRouter.SINGLE_FLIGHT_LINGER_MS);
+      timer.unref?.();
+    };
+    promise.then(
+      () => {
+        this.settledProbeFlightKeys.add(key);
+        release();
+      },
+      () => {
+        if (this.singleFlights.get(key) === promise) this.singleFlights.delete(key);
+        this.settledProbeFlightKeys.delete(key);
+      },
+    );
+    return promise;
+  }
+
+  /**
+   * Drops every already-SETTLED shared probe result (including its short post-settle
+   * linger window) so a forced refresh never re-publishes - or lets consumers reuse -
+   * a verdict computed BEFORE the refresh (e.g. an offline `codex-status` or a stale
+   * `active-cli` harness resolution). Probes still IN FLIGHT stay shared, so
+   * concurrent forced refreshes coalesce into a single probe round.
+   */
+  private discardSettledProbeFlights(): void {
+    for (const key of this.settledProbeFlightKeys) {
+      this.singleFlights.delete(key);
+    }
+    this.settledProbeFlightKeys.clear();
+  }
+
   private invalidateProbeCaches(): void {
     this.probeCacheEpoch += 1;
     this.cachedProbeState = null;
     this.inflightProbeRefresh = null;
+    this.singleFlights.clear();
     this.inflightParserAlignments.clear();
     // Binding / preference changes also invalidate the host CLI vision probe cache
     // (and fence off probes still in flight) so no stale readiness can survive them.
@@ -2081,19 +2136,23 @@ export class ModelRouter implements ManageableModelRouter {
   }
 
   async getCodexCliStatus(): Promise<CodexCliStatus> {
-    return getCodexCliStatus({
-      codexPath: this.codexPath,
-      scratchDir: this.scratchDir,
-      env: this.envSource as NodeJS.ProcessEnv,
-    });
+    return this.singleFlight('codex-status', () =>
+      getCodexCliStatus({
+        codexPath: this.codexPath,
+        scratchDir: this.scratchDir,
+        env: this.envSource as NodeJS.ProcessEnv,
+      }),
+    );
   }
 
   async getAntigravityAcpStatus(): Promise<AntigravityAcpStatus> {
-    return getAntigravityAcpStatus({
-      agyPath: this.agyPath,
-      scratchDir: this.scratchDir,
-      env: this.envSource as NodeJS.ProcessEnv,
-    });
+    return this.singleFlight('agy-status', () =>
+      getAntigravityAcpStatus({
+        agyPath: this.agyPath,
+        scratchDir: this.scratchDir,
+        env: this.envSource as NodeJS.ProcessEnv,
+      }),
+    );
   }
 
   async getCliHarnessesStatus(opts?: { refresh?: boolean }): Promise<CliHarnessStatus[]> {
@@ -2103,7 +2162,22 @@ export class ModelRouter implements ManageableModelRouter {
         return this.cachedProbeState.cliHarnesses;
       }
     }
-    return detectAllCliHarnesses(this.getCliOptions());
+    if (opts?.refresh) {
+      // Forced refresh: never share a settled pre-refresh (lingering) harness result.
+      this.discardSettledProbeFlights();
+    }
+    return this.singleFlight('cli-harnesses', async () => {
+      // Share the (single-flighted) codex / agy probes instead of probing them again.
+      const [codexStatus, agyStatus] = await Promise.all([
+        this.getCodexCliStatus(),
+        this.getAntigravityAcpStatus(),
+      ]);
+      return detectAllCliHarnesses({
+        ...this.getCliOptions(),
+        precomputedAgyStatus: agyStatus,
+        precomputedCodexStatus: codexStatus,
+      });
+    });
   }
 
   async getSlotProviderKind(slot: TaskModelSlot): Promise<ProviderKind | null> {
@@ -2119,6 +2193,26 @@ export class ModelRouter implements ManageableModelRouter {
    * and degrades to `null` on any error.
    */
   async resolveActiveCliHarnessId(): Promise<CliHarnessId | null> {
+    return this.singleFlight('active-cli', () => this.resolveActiveCliHarnessIdOnce());
+  }
+
+  /** Multimodal slot metadata, identical to what the onboarding status uses for the plan. */
+  async getMultimodalPlanContext(): Promise<MultimodalPlanContext> {
+    return this.singleFlight('multimodal-plan', async () => {
+      try {
+        const target = await this.resolveSlotTarget('multimodal_ingest');
+        return buildMultimodalPlanContext({
+          configured: target !== null,
+          providerLabel: target?.providerLabel ?? null,
+          baseUrl: target?.baseUrl ?? null,
+        });
+      } catch {
+        return buildMultimodalPlanContext({ configured: false });
+      }
+    });
+  }
+
+  private async resolveActiveCliHarnessIdOnce(): Promise<CliHarnessId | null> {
     try {
       const deepKind = await this.getSlotProviderKind('deep_reasoning');
       if (deepKind && isCliProviderKind(deepKind)) {
@@ -2329,7 +2423,7 @@ export class ModelRouter implements ManageableModelRouter {
   private async alignParserServiceSnapshot(
     probeState: ProbeStateSnapshot,
     inputs: ParserSnapshotInputs,
-    reuseSameRoundHarnesses: boolean,
+    version: { epoch: number; generation: number; reuseSameRoundHarnesses: boolean },
   ): Promise<{ parserService?: ParserServiceStatus; parserProbeError: string | null }> {
     const getParserStatus = this.getParserStatus;
     if (!getParserStatus) {
@@ -2342,7 +2436,9 @@ export class ModelRouter implements ManageableModelRouter {
     if (
       recorded &&
       recorded.preferredCliHarnessId === inputs.preferredCliHarnessId &&
-      recorded.multimodalConfigured === inputs.multimodalConfigured
+      recorded.multimodalConfigured === inputs.multimodalConfigured &&
+      recorded.multimodalProviderLabel === inputs.multimodalProviderLabel &&
+      recorded.multimodalIsRemote === inputs.multimodalIsRemote
     ) {
       return {
         ...(probeState.parserService ? { parserService: probeState.parserService } : {}),
@@ -2350,13 +2446,19 @@ export class ModelRouter implements ManageableModelRouter {
       };
     }
 
-    const epoch = this.probeCacheEpoch;
+    // The CLI list of this probe round may only be handed down while the configuration
+    // version it belongs to is still current; an older list never feeds a newer cache.
+    const sameRoundIsCurrent =
+      version.reuseSameRoundHarnesses && this.probeCacheEpoch === version.epoch;
+    const epoch = version.epoch;
     const coalesceKey = [
       epoch,
       probeState.checkedAtMs,
       inputs.preferredCliHarnessId ?? '',
       inputs.multimodalConfigured ? 1 : 0,
-      reuseSameRoundHarnesses ? 1 : 0,
+      inputs.multimodalProviderLabel ?? '',
+      inputs.multimodalIsRemote ? 1 : 0,
+      sameRoundIsCurrent ? 1 : 0,
     ].join('|');
     const existing = this.inflightParserAlignments.get(coalesceKey);
     if (existing) return existing;
@@ -2370,8 +2472,13 @@ export class ModelRouter implements ManageableModelRouter {
         const ps = await getParserStatus({
           preferredCliHarnessId: inputs.preferredCliHarnessId,
           multimodalConfigured: inputs.multimodalConfigured,
-          ...(reuseSameRoundHarnesses
-            ? { precomputedCliHarnesses: probeState.cliHarnesses }
+          multimodalProviderLabel: inputs.multimodalProviderLabel,
+          multimodalIsRemote: inputs.multimodalIsRemote,
+          ...(sameRoundIsCurrent
+            ? {
+                precomputedCliHarnesses: probeState.cliHarnesses,
+                precomputedGeneration: version.generation,
+              }
             : {}),
         });
         result = { parserService: ps, parserProbeError: ps.probeError ?? null };
@@ -2409,7 +2516,17 @@ export class ModelRouter implements ManageableModelRouter {
     },
     attempt = 0,
   ): Promise<ModelOnboardingStatus> {
+    // A forced refresh must probe EVERYTHING afresh: drop all settled shared probe
+    // results (their lingering window included) so no verdict computed before the
+    // refresh - e.g. an offline `codex-status` or a stale `active-cli` harness
+    // resolution - can leak into this probe round or into consumers that run right
+    // after it (`resolveActiveCliHarnessId`, `GET /api/parsers/status`). In-flight
+    // probes stay shared so concurrent refreshes still coalesce.
+    if (opts?.refresh) {
+      this.discardSettledProbeFlights();
+    }
     const startEpoch = this.probeCacheEpoch;
+    const startHostGeneration = getHostCliVisionCacheGeneration();
     const [providerRows, bindingRows, slotModes, startResetGen] = await Promise.all([
       this.db
         .select()
@@ -2944,14 +3061,40 @@ export class ModelRouter implements ManageableModelRouter {
       parserService = probeState.parserService;
       parserProbeError = probeState.parserProbeError;
     } else {
+      const mmSlotForPlan = slots.multimodal_ingest;
+      const mmProviderForPlan =
+        mmSlotForPlan.providerId && !isVirtualProviderId(mmSlotForPlan.providerId)
+          ? providerMap.get(mmSlotForPlan.providerId)
+          : undefined;
+      const mmPlan = buildMultimodalPlanContext({
+        configured: mmSlotForPlan.configured,
+        providerLabel: mmSlotForPlan.providerLabel,
+        baseUrl: mmProviderForPlan?.baseUrl,
+      });
       const aligned = await this.alignParserServiceSnapshot(
         probeState,
         {
           preferredCliHarnessId: activeCliHarnessId,
-          multimodalConfigured: slots.multimodal_ingest.configured,
+          multimodalConfigured: mmPlan.configured,
+          multimodalProviderLabel: mmPlan.providerLabel,
+          multimodalIsRemote: mmPlan.isRemote,
         },
-        !isStale,
+        {
+          epoch: startEpoch,
+          generation: startHostGeneration,
+          reuseSameRoundHarnesses: !isStale,
+        },
       );
+      // The configuration may have changed while the parser status was probed: never
+      // return a snapshot derived for the old version. Re-read (bounded) instead.
+      if (this.probeCacheEpoch !== startEpoch) {
+        if (attempt < 3) {
+          return this.getOnboardingStatus({ refresh: false }, attempt + 1);
+        }
+        aligned.parserService = undefined;
+        aligned.parserProbeError =
+          'Parser status discarded: configuration changed during probe; re-read required.';
+      }
       parserService = aligned.parserService;
       parserProbeError = aligned.parserProbeError;
     }
@@ -2966,17 +3109,16 @@ export class ModelRouter implements ManageableModelRouter {
         mmSlot.providerId && !isVirtualProviderId(mmSlot.providerId)
           ? providerMap.get(mmSlot.providerId)
           : undefined;
-      const mmEndpoint = mmProvider?.baseUrl?.trim() || null;
-      const mmIsLocal = mmEndpoint
-        ? /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(mmEndpoint)
-        : false;
       parserService = {
         ...parserService,
-        plannedRoute: computePlannedParserRoute(parserService, {
-          configured: mmSlot.configured,
-          providerLabel: mmSlot.providerLabel,
-          isRemote: mmSlot.configured ? !mmIsLocal : false,
-        }),
+        plannedRoute: computePlannedParserRoute(
+          parserService,
+          buildMultimodalPlanContext({
+            configured: mmSlot.configured,
+            providerLabel: mmSlot.providerLabel,
+            baseUrl: mmProvider?.baseUrl,
+          }),
+        ),
       };
     }
 

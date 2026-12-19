@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
+import type { ModalityParserAdapter } from '../parsers/modalityParser';
 import type { StageId } from '../../src/domain/data';
 import {
   ALL_TASK_MODEL_SLOTS,
@@ -52,7 +53,26 @@ export interface StructuredGenerateInput<T> {
 export interface ParserStatusProbeOptions {
   preferredCliHarnessId?: CliHarnessId | null;
   multimodalConfigured?: boolean;
+  /** Metadata of the same multimodal_ingest slot, shared by every status surface. */
+  multimodalProviderLabel?: string | null;
+  multimodalIsRemote?: boolean;
   precomputedCliHarnesses?: ReadonlyArray<CliHarnessStatus>;
+  /**
+   * Host-CLI-vision cache generation observed when `precomputedCliHarnesses` was
+   * captured. A list from an older generation (a binding changed meanwhile) is ignored
+   * instead of being published into the newer cache.
+   */
+  precomputedGeneration?: number;
+}
+
+/**
+ * Plan metadata of the multimodal_ingest slot. Every surface that computes
+ * `plannedRoute` must use this same triple.
+ */
+export interface MultimodalPlanContext {
+  configured: boolean;
+  providerLabel: string | null;
+  isRemote: boolean;
 }
 
 export interface ModelRouterInterface {
@@ -66,6 +86,8 @@ export interface ModelRouterInterface {
    * never call the parser status probe (no recursion).
    */
   resolveActiveCliHarnessId?(): Promise<CliHarnessId | null>;
+  /** Same multimodal slot metadata the onboarding status uses for `plannedRoute`. */
+  getMultimodalPlanContext?(): Promise<MultimodalPlanContext>;
   getOnboardingStatus(): Promise<ModelOnboardingStatus>;
   generateStructured<T>(
     input: StructuredGenerateInput<T>,
@@ -80,6 +102,12 @@ export interface SkillExecutionContext {
   db: AppDatabase;
   blobStorage: BlobStorageAdapter;
   modelRouter: ModelRouterInterface;
+  /**
+   * Application-level default PDF/modality parser. The built-in multimodal slicer
+   * uses it when no explicit `parser` was given to `createMultimodalSlicerSkill`, so
+   * a shared/default skill registry still parses with the app's CLI environment.
+   */
+  modalityParser?: ModalityParserAdapter;
   projectId: string;
   stage?: StageId;
   emitStep?: (stepLabel: string) => void;
