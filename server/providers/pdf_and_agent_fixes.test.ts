@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { z } from 'zod';
 import { createApp } from '../app';
 import { CodexCliProviderAdapter } from './codexCliProvider';
 import { GeminiProviderAdapter } from './geminiProvider';
@@ -318,6 +319,92 @@ process.exit(0);
       assert.equal(out.summary, 'Recovered structured output');
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('6. recognizes gemini-helium and sends HIGH thinkingLevel for chat/deep_reasoning and MEDIUM for multimodal_ingest', async () => {
+    const capturedBodies: Array<{ url: string; body: Record<string, any> }> = [];
+
+    const server = http.createServer((req, res) => {
+      const url = req.url ?? '';
+      let raw = '';
+      req.on('data', (chunk) => {
+        raw += String(chunk);
+      });
+      req.on('end', () => {
+        const body = raw ? (JSON.parse(raw) as Record<string, any>) : {};
+        capturedBodies.push({ url, body });
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json');
+        const replyText = body.generationConfig?.responseMimeType === 'application/json'
+          ? '{"ok":true}'
+          : 'Helium answer';
+        res.end(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  role: 'model',
+                  parts: [{ text: replyText }],
+                },
+              },
+            ],
+          }),
+        );
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    try {
+      const adapter = new GeminiProviderAdapter({
+        kind: 'gemini_api',
+        apiKey: 'AIzaSy-test-helium-key-12345',
+        baseUrl,
+        env: {},
+      });
+
+      const chatRes = await adapter.generateAgentToolLoop({
+        modelId: 'gemini-helium',
+        systemInstruction: 'Answer concisely.',
+        userPrompt: 'Hi.',
+        tools: [],
+      });
+      assert.equal(chatRes.replyText, 'Helium answer');
+
+      await adapter.generateStructured('gemini-helium', {
+        slot: 'deep_reasoning',
+        schemaName: 'OkSchema',
+        systemInstruction: 'Return JSON.',
+        userPrompt: 'Check.',
+        outputSchema: z.object({ ok: z.boolean() }),
+      });
+
+      await adapter.generateStructured('gemini-helium', {
+        slot: 'multimodal_ingest',
+        schemaName: 'OkSchema',
+        systemInstruction: 'Return JSON.',
+        userPrompt: 'Parse PDF.',
+        outputSchema: z.object({ ok: z.boolean() }),
+      });
+
+      assert.equal(capturedBodies.length, 3);
+      assert.ok(capturedBodies.every((c) => c.url.includes('gemini-helium')));
+      assert.equal(
+        capturedBodies[0]!.body.generationConfig?.thinkingConfig?.thinkingLevel,
+        'HIGH',
+      );
+      assert.equal(
+        capturedBodies[1]!.body.generationConfig?.thinkingConfig?.thinkingLevel,
+        'HIGH',
+      );
+      assert.equal(
+        capturedBodies[2]!.body.generationConfig?.thinkingConfig?.thinkingLevel,
+        'MEDIUM',
+      );
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 });

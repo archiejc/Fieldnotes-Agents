@@ -143,7 +143,9 @@ function isVertexSingleItemEmbedModel(modelId: string): boolean {
 }
 
 function isGemini4SeriesModel(modelId: string): boolean {
-  return /^gemini-4-(?:hydrogen|neon|argon|carbon)\b/i.test(modelId.trim());
+  return /^(?:gemini-4-(?:hydrogen|neon|argon|carbon|helium)|gemini-helium)\b/i.test(
+    modelId.trim(),
+  );
 }
 
 function parseThinkingLevelName(raw: string | undefined): ThinkingLevel | null {
@@ -162,12 +164,12 @@ function resolveGemini4ThinkingLevel(
   if (slot === 'multimodal_ingest') {
     return (
       parseThinkingLevelName(envSource.FIELDNOTES_GEMINI_INGEST_THINKING_LEVEL) ??
-      ThinkingLevel.LOW
+      ThinkingLevel.MEDIUM
     );
   }
   return (
     parseThinkingLevelName(envSource.FIELDNOTES_GEMINI_THINKING_LEVEL) ??
-    ThinkingLevel.MEDIUM
+    ThinkingLevel.HIGH
   );
 }
 

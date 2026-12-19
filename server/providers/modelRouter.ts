@@ -496,10 +496,10 @@ function defaultEnvModelForSlot(
   }
   if (kind === 'vertex_adc') {
     if (slot === 'embedding') return 'gemini-embedding-001';
-    return 'gemini-4-neon';
+    return 'gemini-helium';
   }
   if (slot === 'embedding') return 'gemini-embedding-2';
-  return 'gemini-4-neon';
+  return 'gemini-helium';
 }
 
 interface TestLedgerEntry {
