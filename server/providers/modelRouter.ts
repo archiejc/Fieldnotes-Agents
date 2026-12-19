@@ -3246,6 +3246,27 @@ export class ModelRouter implements ManageableModelRouter {
         aligned.parserService = undefined;
         aligned.parserProbeError =
           'Parser status discarded: configuration changed during probe; re-read required.';
+      } else if (
+        // hq#18 R5 P2: this round was committed BY ITSELF (probeSeq=n) but a NEWER
+        // round B (probeSeq>n) committed for the SAME configuration while this
+        // response was still assembling - typically during the async DB re-check or
+        // the parser-alignment suspension above. Returning this round's OWN model /
+        // CLI fields glued onto B's parser verdict with `stale:false` would mix two
+        // rounds inside ONE HTTP body. Rebuild the WHOLE response from the newest
+        // committed snapshot (same bounded retry budget as the cross-config guard).
+        // NOTE: only the probe-sequence fence decides this - a differing
+        // `selectedHarness` vs `activeCliHarnessId` is a legitimate hard pin /
+        // soft fallback and must NOT be treated as a superseded round.
+        this.cachedProbeState &&
+        this.cachedProbeState.key === cacheKey &&
+        (probeState.probeSeq ?? 0) < (this.cachedProbeState.probeSeq ?? 0)
+      ) {
+        if (attempt < 3) {
+          return this.getOnboardingStatus({ refresh: false }, attempt + 1);
+        }
+        // Retry budget exhausted under continuous supersession: never claim this
+        // stitched response is fresh.
+        isStale = true;
       }
       parserService = aligned.parserService;
       parserProbeError = aligned.parserProbeError;

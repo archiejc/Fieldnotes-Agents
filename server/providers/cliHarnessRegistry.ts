@@ -1185,6 +1185,63 @@ export function detectDshConfigPresence(
   return { dshDirExists: true, hasLoginState, dshDir };
 }
 
+/**
+ * hq#18 R5 P1: the REAL `pi` CLI login probe, shared by the local-deploy
+ * CLI-only fallback AND the vision-capability projection of the healthy-HTTP
+ * short-circuit. Runs `pi --version`, rejects ANY non-zero exit code AND the
+ * explicit unauthenticated / session-expired negation wording (whether the
+ * process exits 0 or 1), and combines that verdict with the local credential
+ * presence. Existing credentials can NEVER override a failed process or an
+ * explicit negation - the same evidence the execution-time re-probe uses.
+ */
+interface PiCliLoginProbeEvidence {
+  /** binary launched at all (not ENOENT / EACCES) */
+  executableOk: boolean;
+  errnoCode?: string;
+  /** `--version` failed OR printed explicit unauthenticated/session-expired wording */
+  explicitlyUnauthenticated: boolean;
+  versionCombined: string;
+  hasAuth: boolean;
+  authMode: string;
+}
+
+async function probePiCliLoginEvidence(
+  binaryPath: string,
+  options?: CliHarnessOptions,
+): Promise<PiCliLoginProbeEvidence> {
+  const probeTimeoutMs = options?.probeTimeoutMs ?? DEFAULT_CLI_PROBE_TIMEOUT_MS;
+  const versionProbe = await runSafeCliCommand({
+    executablePath: binaryPath,
+    args: ['--version'],
+    timeoutMs: probeTimeoutMs,
+    killGraceMs: options?.killGraceMs,
+    env: options?.env,
+  });
+  const executableOk =
+    versionProbe.errnoCode !== 'ENOENT' && versionProbe.errnoCode !== 'EACCES';
+  const versionCombined = `${versionProbe.stdout}\n${versionProbe.stderr}`.trim();
+  const piAuth = detectPiAuthPresence(options?.env);
+  return {
+    executableOk,
+    ...(versionProbe.errnoCode ? { errnoCode: versionProbe.errnoCode } : {}),
+    explicitlyUnauthenticated:
+      !versionProbe.ok || EXPLICIT_UNAUTHENTICATED_RE.test(versionCombined),
+    versionCombined,
+    hasAuth: piAuth.hasAuth,
+    authMode: piAuth.authMode,
+  };
+}
+
+/**
+ * hq#18 R5 P1: INTERNAL per-status record (never part of the public
+ * `CliHarnessStatus` / `ModelOnboardingStatus` DTOs) of the SAME-ROUND real CLI
+ * probe verdict for `pi` statuses that short-circuited through the healthy-HTTP
+ * branch. `true` = the `pi` executable really is vision capable; `false` = the
+ * process failed, the session is explicitly expired/unauthenticated, or no
+ * credentials exist. Absent entry = no live probe was run for this status.
+ */
+const piHttpModeVisionVerdict = new WeakMap<CliHarnessStatus, boolean>();
+
 async function probeLocalDeployCli(
   options?: CliHarnessOptions,
 ): Promise<CliHarnessStatus> {
@@ -1213,7 +1270,7 @@ async function probeLocalDeployCli(
   // If live local OpenAI-compatible or Kapitsa /health endpoint is healthy, report ready immediately
   if (httpProbe?.healthy) {
     const svcLabel = httpProbe.serviceName || 'Local Service';
-    return {
+    const status: CliHarnessStatus = {
       id: 'pi',
       providerKind: 'pi_cli',
       displayName: meta.displayName,
@@ -1233,6 +1290,23 @@ async function probeLocalDeployCli(
       checkedAt,
       probeError: null,
     };
+    // hq#18 R5 P1: the healthy HTTP verdict proves TEXT inference only. When a
+    // `pi` executable exists, run the SAME real CLI probe (`--version` exit code
+    // + explicit unauthenticated / session-expired negation + local credentials)
+    // that the execution path uses, in THIS SAME round (zero extra HTTP probes),
+    // and record its verdict for the vision projection. A non-empty auth.json
+    // can never override a failed process or an explicit "Session expired. Please
+    // log in" negation - the status endpoint and the PDF receiver then agree.
+    if (binaryPath) {
+      const evidence = await probePiCliLoginEvidence(binaryPath, options);
+      piHttpModeVisionVerdict.set(
+        status,
+        evidence.executableOk &&
+          !evidence.explicitlyUnauthenticated &&
+          evidence.hasAuth,
+      );
+    }
+    return status;
   }
 
   // Otherwise check if underlying local CLI binary is installed & has real auth/credentials (CLI-only fallback)
@@ -1263,15 +1337,11 @@ async function probeLocalDeployCli(
     };
   }
 
-  const versionProbe = await runSafeCliCommand({
-    executablePath: binaryPath,
-    args: ['--version'],
-    timeoutMs: probeTimeoutMs,
-    killGraceMs: options?.killGraceMs,
-    env: options?.env,
-  });
+  // hq#18 R5 P1: the shared REAL CLI login probe (exit code + explicit
+  // unauthenticated/session-expired negation + local credentials).
+  const evidence = await probePiCliLoginEvidence(binaryPath, options);
 
-  if (versionProbe.errnoCode === 'ENOENT' || versionProbe.errnoCode === 'EACCES') {
+  if (evidence.errnoCode === 'ENOENT' || evidence.errnoCode === 'EACCES') {
     const msg = 'Local deployment CLI binary not executable.';
     return {
       id: 'pi',
@@ -1293,20 +1363,17 @@ async function probeLocalDeployCli(
     };
   }
 
-  const versionText = `${versionProbe.stdout}\n${versionProbe.stderr}`
+  const versionText = evidence.versionCombined
     .split(/\r?\n/)
     .map((l) => l.trim())
     .find(Boolean);
 
-  const piAuth = detectPiAuthPresence(options?.env);
-  const versionCombined = `${versionProbe.stdout}\n${versionProbe.stderr}`.trim();
-  const explicitlyUnauthenticated =
-    !versionProbe.ok || EXPLICIT_UNAUTHENTICATED_RE.test(versionCombined);
-
-  if (explicitlyUnauthenticated || !piAuth.hasAuth) {
+  if (evidence.explicitlyUnauthenticated || !evidence.hasAuth) {
     const statusText =
       httpProbe?.error ||
-      (explicitlyUnauthenticated && versionCombined ? versionCombined : null) ||
+      (evidence.explicitlyUnauthenticated && evidence.versionCombined
+        ? evidence.versionCombined
+        : null) ||
       'Local deployment runtime installed, but neither a live HTTP endpoint nor ~/.pi/agent auth credentials were detected.';
     return {
       id: 'pi',
@@ -1338,7 +1405,7 @@ async function probeLocalDeployCli(
     installed: true,
     loggedIn: true,
     ready: true,
-    authMode: piAuth.authMode,
+    authMode: evidence.authMode,
     ...(versionText ? { versionText } : {}),
     statusText: autoConfig.serviceName
       ? `${autoConfig.serviceName} local runtime ready.`
@@ -2377,6 +2444,14 @@ export async function detectVisionCliHarnesses(
  * credentials (`~/.pi/agent/auth.json` / `models.json` / provider API keys). No
  * binary -> not vision capable; binary without a real CLI login -> not vision
  * capable (text/HTTP capability is unaffected).
+ *
+ * R5 P1 tightens the HTTP short-circuit further: the local-deploy probe now
+ * runs the SAME real CLI login probe (`--version` exit code + explicit
+ * unauthenticated / session-expired negation + credentials) in the SAME round
+ * and records its verdict per status (internal WeakMap - never a public DTO
+ * field). That recorded verdict wins over the credentials-only check, so a
+ * non-empty `auth.json` can NEVER make a session-expired / failing `pi`
+ * binary vision-ready while the health HTTP endpoint stays healthy.
  */
 function piHasCliImageCapability(
   status: CliHarnessStatus,
@@ -2385,8 +2460,12 @@ function piHasCliImageCapability(
   if (!status.binaryPath) return false;
   const authMode = (status.authMode ?? '').trim().toLowerCase();
   if (authMode !== 'local_openai' && authMode !== 'local_health') return true;
-  // HTTP short-circuit: verify the `pi` CLI login independently instead of
-  // inheriting the (text-only) HTTP verdict in either direction.
+  // HTTP short-circuit: prefer the SAME-ROUND real CLI probe verdict recorded by
+  // the local-deploy probe (process failure or explicit negation always wins over
+  // existing credentials). Fall back to the credentials-only check only when no
+  // live probe verdict exists for this status object.
+  const recordedVerdict = piHttpModeVisionVerdict.get(status);
+  if (recordedVerdict !== undefined) return recordedVerdict;
   return detectPiAuthPresence(env).hasAuth;
 }
 
@@ -2421,7 +2500,7 @@ export function visionHarnessesFromStatuses(
       statusText: visionCapable
         ? status.statusText
         : status.binaryPath
-          ? 'Pi CLI executable is HTTP-endpoint-only (no verified `pi` CLI login): it cannot receive images (vision needs a logged-in `pi` executable).'
+          ? 'Pi CLI executable failed the real CLI login probe (process failure, expired session, or no verified `pi` CLI login): it cannot receive images (vision needs a logged-in `pi` executable).'
           : 'Pi CLI binary not found: the configured local model is HTTP-only and cannot receive images (vision needs the `pi` executable).',
     });
   }
