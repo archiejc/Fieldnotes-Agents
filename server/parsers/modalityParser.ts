@@ -8,6 +8,7 @@ import { type ModelRouterInterface } from '../skills/types';
 import {
   PPStructureV3DocumentParser,
   tryRemotePaddleXPStructureV3,
+  type PPStructureV3ParserOptions,
 } from './ppStructureV3Parser';
 
 export { PPStructureV3DocumentParser };
@@ -1332,13 +1333,23 @@ export class ModalityParserRegistry implements ModalityParserAdapter {
   }
 }
 
-export function createDefaultModalityParser(): ModalityParserRegistry {
+export interface CreateDefaultModalityParserOptions {
+  /**
+   * Options of the built-in PDF pipeline (env, host CLI paths/env). `createApp` passes the
+   * same env / CLI options its status probes use so probing and parsing agree.
+   */
+  ppStructure?: PPStructureV3ParserOptions;
+}
+
+export function createDefaultModalityParser(
+  options?: CreateDefaultModalityParserOptions,
+): ModalityParserRegistry {
   const registry = new ModalityParserRegistry();
   // Register built-ins in priority order (`append`): text notes first, PP-StructureV3 PDF pipeline second,
   // native multimodal media parser third. Any custom plugin calling `registry.register(plugin)`
   // defaults to `prepend: true` and automatically overrides built-ins for matching descriptors.
   registry.register(new DeterministicTextParser(), { prepend: false });
-  registry.register(new PPStructureV3DocumentParser(), { prepend: false });
+  registry.register(new PPStructureV3DocumentParser(options?.ppStructure), { prepend: false });
   registry.register(new GeminiNativeModalityParser(), { prepend: false });
   return registry;
 }

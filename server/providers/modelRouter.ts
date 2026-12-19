@@ -38,11 +38,13 @@ import type { AppDatabase } from '../db/client';
 import * as schema from '../db/schema';
 import {
   computePlannedParserRoute,
+  invalidateHostCliVisionStatusCache,
 } from '../parsers/ppStructureV3Parser';
 import {
   EMBEDDING_DIMENSIONS,
   ModelNotConfiguredError,
   type ModelRouterInterface,
+  type ParserStatusProbeOptions,
   type StructuredGenerateInput,
 } from '../skills/types';
 import {
@@ -255,6 +257,17 @@ export interface ProbeStateSnapshot {
   cliHarnesses: CliHarnessStatus[];
   parserService?: ParserServiceStatus;
   parserProbeError?: string | null;
+  /**
+   * hq#18: the inputs `parserService` was derived from. The snapshot is the single
+   * authority for parser/host-CLI-vision status and is only reused while the live
+   * Sidekick CLI (`null` = none) and the multimodal slot state still equal these.
+   */
+  parserInputs?: ParserSnapshotInputs;
+}
+
+export interface ParserSnapshotInputs {
+  preferredCliHarnessId: CliHarnessId | null;
+  multimodalConfigured: boolean;
 }
 
 export interface CreateModelRouterOptions {
@@ -287,13 +300,12 @@ export interface CreateModelRouterOptions {
   enableLocalEmbeddingFallback?: boolean;
   /**
    * Optional probe callback reporting local `PP-StructureV3` Docker / built-in
-   * parser status. hq#18: may receive the soft `preferredCliHarnessId`
-   * (the CLI currently selected in Sidekick) so probed host-CLI-vision status
-   * follows the live Sidekick selection instead of the static priority list.
+   * parser status. hq#18: receives the live Sidekick CLI (`preferredCliHarnessId`,
+   * `null` = none), the multimodal slot state and the CLI statuses of the same probe
+   * round, so probed host-CLI-vision status follows the live selection without
+   * probing every CLI again.
    */
-  getParserStatus?: (
-    opts?: { preferredCliHarnessId?: CliHarnessId | null },
-  ) => Promise<ParserServiceStatus>;
+  getParserStatus?: (opts?: ParserStatusProbeOptions) => Promise<ParserServiceStatus>;
   /**
    * Test hook (R3-08): invoked immediately before the main provider-profile
    * write transaction commits, so tests can pause a real in-flight commit.
@@ -757,8 +769,12 @@ export class ModelRouter implements ManageableModelRouter {
   private readonly enableCliAutoDetect: boolean;
   private readonly enableLocalEmbeddingFallback: boolean;
   private readonly getParserStatus?: (
-    opts?: { preferredCliHarnessId?: CliHarnessId | null },
+    opts?: ParserStatusProbeOptions,
   ) => Promise<ParserServiceStatus>;
+  private readonly inflightParserAlignments = new Map<
+    string,
+    Promise<{ parserService?: ParserServiceStatus; parserProbeError: string | null }>
+  >();
   private readonly beforeCommitHook?: (info: { op: string }) => Promise<void> | void;
   private static readonly PROBE_CACHE_TTL_MS = 15_000;
   private static readonly TEST_LEDGER_TTL_MS = 10 * 60 * 1000;
@@ -853,6 +869,10 @@ export class ModelRouter implements ManageableModelRouter {
     this.probeCacheEpoch += 1;
     this.cachedProbeState = null;
     this.inflightProbeRefresh = null;
+    this.inflightParserAlignments.clear();
+    // Binding / preference changes also invalidate the host CLI vision probe cache
+    // (and fence off probes still in flight) so no stale readiness can survive them.
+    invalidateHostCliVisionStatusCache();
   }
 
   private async ensureRouterMetaTable(): Promise<void> {
@@ -2141,31 +2161,9 @@ export class ModelRouter implements ManageableModelRouter {
     const autoConfig = readLocalDeployAutoConfig(this.envSource);
     const checkedAt = new Date().toISOString();
 
-    const [codexCli, antigravityAcp, parserOutcome, localProbeResult] = await Promise.all([
+    const [codexCli, antigravityAcp, localProbeResult] = await Promise.all([
       this.getCodexCliStatus(),
       this.getAntigravityAcpStatus(),
-      (async (): Promise<{
-        parserService?: ParserServiceStatus;
-        parserProbeError?: string | null;
-      }> => {
-        if (!this.getParserStatus) return {};
-        try {
-          // hq#18: probe the parser status with the CLI currently selected in
-          // Sidekick so `channels.hostCliVision.selectedHarness` matches the
-          // `activeCliHarnessId` computed for the same status response.
-          const preferredCliHarnessId = await this.resolveActiveCliHarnessId();
-          const ps = await this.getParserStatus({ preferredCliHarnessId });
-          return {
-            parserService: ps,
-            parserProbeError: ps.probeError ?? null,
-          };
-        } catch (err) {
-          const msg = scrubSecretFromMessage(
-            err instanceof Error ? err.message : String(err),
-          );
-          return { parserProbeError: msg };
-        }
-      })(),
       (async (): Promise<ResolvedLocalDeployProbe> => {
         if (!this.enableCliAutoDetect && !savedLocalRow && !this.localFetchFn) {
           return {
@@ -2241,12 +2239,6 @@ export class ModelRouter implements ManageableModelRouter {
       antigravityAcp,
       localProbe: localProbeResult,
       cliHarnesses,
-      ...(parserOutcome.parserService
-        ? { parserService: parserOutcome.parserService }
-        : {}),
-      ...(parserOutcome.parserProbeError !== undefined
-        ? { parserProbeError: parserOutcome.parserProbeError }
-        : {}),
     };
 
     let shouldCommitProbeCache = this.probeCacheEpoch === capturedEpoch;
@@ -2323,6 +2315,90 @@ export class ModelRouter implements ManageableModelRouter {
         }
       });
     this.inflightProbeRefresh = promise;
+  }
+
+  /**
+   * hq#18: returns the authoritative parser status snapshot for the given live inputs.
+   * The snapshot cached on the probe state is reused while its recorded inputs (live
+   * Sidekick CLI incl. `null`, multimodal slot state) are unchanged; otherwise it is
+   * rebuilt from the SAME probe round's CLI statuses (no second CLI probe round) and
+   * written back unless the probe cache was invalidated meanwhile (epoch fence). A
+   * failing callback revokes the mismatched old snapshot (so a stale `ready` can never
+   * outlive its inputs) and only keeps the diagnostic.
+   */
+  private async alignParserServiceSnapshot(
+    probeState: ProbeStateSnapshot,
+    inputs: ParserSnapshotInputs,
+    reuseSameRoundHarnesses: boolean,
+  ): Promise<{ parserService?: ParserServiceStatus; parserProbeError: string | null }> {
+    const getParserStatus = this.getParserStatus;
+    if (!getParserStatus) {
+      return {
+        ...(probeState.parserService ? { parserService: probeState.parserService } : {}),
+        parserProbeError: probeState.parserProbeError ?? null,
+      };
+    }
+    const recorded = probeState.parserInputs;
+    if (
+      recorded &&
+      recorded.preferredCliHarnessId === inputs.preferredCliHarnessId &&
+      recorded.multimodalConfigured === inputs.multimodalConfigured
+    ) {
+      return {
+        ...(probeState.parserService ? { parserService: probeState.parserService } : {}),
+        parserProbeError: probeState.parserProbeError ?? null,
+      };
+    }
+
+    const epoch = this.probeCacheEpoch;
+    const coalesceKey = [
+      epoch,
+      probeState.checkedAtMs,
+      inputs.preferredCliHarnessId ?? '',
+      inputs.multimodalConfigured ? 1 : 0,
+      reuseSameRoundHarnesses ? 1 : 0,
+    ].join('|');
+    const existing = this.inflightParserAlignments.get(coalesceKey);
+    if (existing) return existing;
+
+    const run = (async (): Promise<{
+      parserService?: ParserServiceStatus;
+      parserProbeError: string | null;
+    }> => {
+      let result: { parserService?: ParserServiceStatus; parserProbeError: string | null };
+      try {
+        const ps = await getParserStatus({
+          preferredCliHarnessId: inputs.preferredCliHarnessId,
+          multimodalConfigured: inputs.multimodalConfigured,
+          ...(reuseSameRoundHarnesses
+            ? { precomputedCliHarnesses: probeState.cliHarnesses }
+            : {}),
+        });
+        result = { parserService: ps, parserProbeError: ps.probeError ?? null };
+      } catch (err) {
+        result = {
+          parserProbeError: scrubSecretFromMessage(
+            err instanceof Error ? err.message : String(err),
+          ),
+        };
+      }
+      if (this.probeCacheEpoch === epoch && this.cachedProbeState === probeState) {
+        const { parserService: _oldParser, parserProbeError: _oldError, ...rest } = probeState;
+        this.cachedProbeState = {
+          ...rest,
+          ...(result.parserService ? { parserService: result.parserService } : {}),
+          parserProbeError: result.parserProbeError,
+          parserInputs: inputs,
+        };
+      }
+      return result;
+    })().finally(() => {
+      if (this.inflightParserAlignments.get(coalesceKey) === run) {
+        this.inflightParserAlignments.delete(coalesceKey);
+      }
+    });
+    this.inflightParserAlignments.set(coalesceKey, run);
+    return run;
   }
 
   async getOnboardingStatus(
@@ -2509,8 +2585,6 @@ export class ModelRouter implements ManageableModelRouter {
       antigravityAcp,
       localProbe,
       cliHarnesses,
-      parserService: rawParserService,
-      parserProbeError,
     } = probeState;
 
     const localDeploy: LocalDeployStatusDTO = {
@@ -2862,8 +2936,27 @@ export class ModelRouter implements ManageableModelRouter {
       };
     }
 
+    // hq#18: the parser snapshot is derived from THIS response's live CLI + slots (active
+    // CLI first, then the parser status from that preference) so both always agree.
+    let parserService: ParserServiceStatus | undefined;
+    let parserProbeError: string | null | undefined;
+    if (opts?.probeMode === 'stale-snapshot') {
+      parserService = probeState.parserService;
+      parserProbeError = probeState.parserProbeError;
+    } else {
+      const aligned = await this.alignParserServiceSnapshot(
+        probeState,
+        {
+          preferredCliHarnessId: activeCliHarnessId,
+          multimodalConfigured: slots.multimodal_ingest.configured,
+        },
+        !isStale,
+      );
+      parserService = aligned.parserService;
+      parserProbeError = aligned.parserProbeError;
+    }
+
     // W2-07: Enrich parserService.plannedRoute with multimodal_ingest slot state when unified status is present
-    let parserService = rawParserService;
     if (
       parserService &&
       (parserService.channels !== undefined || parserService.plannedRoute !== undefined)

@@ -234,6 +234,12 @@ export interface ParserServiceChannels {
   };
   hostCliVision?: {
     ready: boolean;
+    /**
+     * The soft (Sidekick-selected CLI) preference this snapshot was derived from:
+     * `null` = no CLI selected, absent = not provided. Distinct from
+     * `selectedHarness`, which also reflects hard pins and offline fallbacks.
+     */
+    preferredHarness?: CliHarnessId | null;
     selectedHarness: CliHarnessId | null;
     protocol: string | null;
     rasterizerBackend: string;

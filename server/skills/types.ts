@@ -5,6 +5,7 @@ import type { StageId } from '../../src/domain/data';
 import {
   ALL_TASK_MODEL_SLOTS,
   type CliHarnessId,
+  type CliHarnessStatus,
   type CodexCliStatus,
   type ModelOnboardingStatus,
   type ProviderKind,
@@ -39,6 +40,19 @@ export interface StructuredGenerateInput<T> {
     filename?: string;
     localPath?: string;
   }>;
+}
+
+/**
+ * hq#18: inputs of one parser status probe. `preferredCliHarnessId` is the live
+ * Sidekick CLI (an explicit `null` means "none selected" and is honoured verbatim);
+ * `multimodalConfigured` is the state of the multimodal_ingest slot; and
+ * `precomputedCliHarnesses` are CLI statuses of the SAME probe round so the probe
+ * never re-probes every CLI.
+ */
+export interface ParserStatusProbeOptions {
+  preferredCliHarnessId?: CliHarnessId | null;
+  multimodalConfigured?: boolean;
+  precomputedCliHarnesses?: ReadonlyArray<CliHarnessStatus>;
 }
 
 export interface ModelRouterInterface {

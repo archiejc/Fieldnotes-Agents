@@ -387,6 +387,7 @@ export const ParserServiceChannelsSchema = z.object({
   hostCliVision: z
     .object({
       ready: z.boolean(),
+      preferredHarness: CliHarnessIdSchema.nullable().optional(),
       selectedHarness: CliHarnessIdSchema.nullable(),
       protocol: z.string().nullable(),
       rasterizerBackend: z.string(),

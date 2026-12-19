@@ -2358,6 +2358,16 @@ export async function detectVisionCliHarnesses(
   },
 ): Promise<VisionCliHarnessInfo[]> {
   const all = await detectAllCliHarnesses(options);
+  return visionHarnessesFromStatuses(all);
+}
+
+/**
+ * Projects already-probed CLI harness statuses (e.g. the model router's same-round
+ * probe result) onto the vision harness list WITHOUT probing anything again.
+ */
+export function visionHarnessesFromStatuses(
+  all: ReadonlyArray<CliHarnessStatus>,
+): VisionCliHarnessInfo[] {
   const byId = new Map<CliHarnessId, CliHarnessStatus>(all.map((h) => [h.id, h]));
 
   const out: VisionCliHarnessInfo[] = [];

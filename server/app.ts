@@ -50,6 +50,8 @@ import {
   inspectImportPayloadRawRanges,
   type ImportPayloadByteRanges,
 } from './parsers/jsonRawRangeScanner';
+import { createDefaultModalityParser, type ModalityParserAdapter } from './parsers/modalityParser';
+import type { CliHarnessOptions } from './providers/cliHarnessRegistry';
 import { getUnifiedParserServiceStatus } from './parsers/ppStructureV3Parser';
 import { createArtifactsRouter } from './routes/artifacts';
 import { createModelsRouter } from './routes/models';
@@ -58,6 +60,7 @@ import { createParsersRouter } from './routes/parsers';
 import { createProjectsRouter, HttpRequestError } from './routes/projects';
 import { createSidekickRouter } from './routes/sidekick';
 import { createSourcesRouter } from './routes/sources';
+import { createMultimodalSlicerSkill } from './skills/multimodal-slicer/handler';
 import {
   createSkillRegistry,
   type SkillRegistry,
@@ -74,7 +77,7 @@ import {
   type GoogleDriveSecretProtector,
 } from './googleDrive/desktopOAuth';
 import { createGoogleDriveRouter } from './routes/googleDrive';
-import { ModelNotConfiguredError } from './skills/types';
+import { ModelNotConfiguredError, type ParserStatusProbeOptions } from './skills/types';
 import {
   BlobDeletionError,
   BlobNotFoundError,
@@ -140,6 +143,8 @@ export interface CreateAppOptions {
 
 export interface AppInstance {
   app: Express;
+  /** The default modality parser registry created by `createApp` (absent with a custom skill registry). */
+  modalityParser?: ModalityParserAdapter;
   dbCtx: DatabaseContext;
   blobStorage: BlobStorageAdapter;
   modelRouter: ManageableModelRouter;
@@ -426,15 +431,28 @@ export async function createApp(
       ? { FIELDNOTES_HOST_CLI_VISION: 'disabled' }
       : {}),
   };
-  // hq#18: unified parser status probe. When callers pass explicit options
-  // containing the `preferredCliHarnessId` key (e.g. the model router probe or
-  // `GET /api/models/status`, which already knows the active CLI), it is used
-  // verbatim. Otherwise (e.g. `GET /api/parsers/status`) the CLI currently
-  // selected in Sidekick is resolved from the model router
-  // (`resolveActiveCliHarnessId()`, zero recursion into parser probing) and
-  // threaded through as the soft host-CLI-vision preference.
+  // One CLI harness option set shared by the model router, the parser status probe
+  // and the REAL default PDF parser, so every consumer sees the same tool set (managed
+  // `cli-bin` PATH, explicit binary paths, scratch dir). Without it the actual PDF
+  // parser would probe from `process.env` alone and could hand pages to another CLI
+  // than the one the status endpoints announce.
+  const parserCliHarnessOptions: CliHarnessOptions = {
+    codexPath: options.codexPath ?? env.FIELDNOTES_CODEX_PATH?.trim(),
+    agyPath: options.agyPath ?? env.FIELDNOTES_AGY_PATH?.trim(),
+    piPath: options.piPath ?? env.FIELDNOTES_PI_PATH?.trim(),
+    claudePath: options.claudePath ?? env.FIELDNOTES_CLAUDE_PATH?.trim(),
+    dshPath: options.dshPath ?? env.FIELDNOTES_DSH_PATH?.trim(),
+    localFetchFn: options.localFetchFn,
+    scratchDir,
+    env: routerEnv,
+  };
+  // hq#18: unified parser status probe. Callers that already know the live Sidekick CLI
+  // (the model router alignment, `GET /api/models/status`) pass `preferredCliHarnessId`
+  // (including an explicit `null`), the multimodal slot state and the harness statuses
+  // of the same probe round. Otherwise (`GET /api/parsers/status`) the live CLI /
+  // multimodal slot are resolved from the router (zero recursion into parser probing).
   const getParserStatus = async (
-    opts?: { preferredCliHarnessId?: CliHarnessId | null },
+    opts?: ParserStatusProbeOptions,
   ): Promise<ParserServiceStatus> => {
     let preferredCliHarnessId: CliHarnessId | null | undefined;
     if (opts && Object.prototype.hasOwnProperty.call(opts, 'preferredCliHarnessId')) {
@@ -449,18 +467,21 @@ export async function createApp(
         preferredCliHarnessId = null;
       }
     }
+    let multimodalConfigured = opts?.multimodalConfigured;
+    if (multimodalConfigured === undefined && modelRouter) {
+      try {
+        multimodalConfigured = await modelRouter.isSlotConfigured('multimodal_ingest');
+      } catch {
+        multimodalConfigured = undefined;
+      }
+    }
     return getUnifiedParserServiceStatus(routerEnv, {
-      cliHarnessOptions: {
-        codexPath: options.codexPath ?? env.FIELDNOTES_CODEX_PATH?.trim(),
-        agyPath: options.agyPath ?? env.FIELDNOTES_AGY_PATH?.trim(),
-        piPath: options.piPath ?? env.FIELDNOTES_PI_PATH?.trim(),
-        claudePath: options.claudePath ?? env.FIELDNOTES_CLAUDE_PATH?.trim(),
-        dshPath: options.dshPath ?? env.FIELDNOTES_DSH_PATH?.trim(),
-        localFetchFn: options.localFetchFn,
-        scratchDir,
-        env: routerEnv,
-      },
+      cliHarnessOptions: parserCliHarnessOptions,
       preferredCliHarnessId,
+      ...(multimodalConfigured !== undefined ? { multimodalConfigured } : {}),
+      ...(opts?.precomputedCliHarnesses
+        ? { precomputedCliHarnesses: opts.precomputedCliHarnesses }
+        : {}),
     });
   };
 
@@ -521,7 +542,19 @@ export async function createApp(
     throw err;
   }
 
-  const skillRegistry = options.skillRegistry ?? createSkillRegistry();
+  // The default PDF pipeline gets the SAME env / CLI paths as the status probes.
+  const defaultModalityParser = options.skillRegistry
+    ? undefined
+    : createDefaultModalityParser({
+        ppStructure: {
+          hostCliVisionOptions: { env: routerEnv, harnessOptions: parserCliHarnessOptions },
+        },
+      });
+  const skillRegistry =
+    options.skillRegistry ??
+    createSkillRegistry({
+      'multimodal-slicer': createMultimodalSlicerSkill({ parser: defaultModalityParser }),
+    });
   const sidekickOrchestrator = createSidekickOrchestrator({
     db: dbCtx.db,
     blobStorage,
@@ -1073,6 +1106,7 @@ export async function createApp(
 
   return {
     app,
+    ...(defaultModalityParser ? { modalityParser: defaultModalityParser } : {}),
     dbCtx,
     blobStorage,
     modelRouter,

@@ -1,7 +1,6 @@
 import { Router } from 'express';
 import {
   ALL_TASK_MODEL_SLOTS,
-  type CliHarnessId,
   type ModelResetMode,
   type ParserServiceStatus,
   type ProviderAuthMode,
@@ -24,6 +23,7 @@ import {
   type TestProviderConnectionInput,
 } from '../providers/modelRouter';
 import { scrubSecretFromMessage } from '../providers/localDeployConfig';
+import type { ParserStatusProbeOptions } from '../skills/types';
 import { asyncHandler, HttpRequestError } from './projects';
 
 const VALID_PROVIDER_KINDS: ReadonlySet<ProviderKind> = new Set([
@@ -248,9 +248,7 @@ function parseAndValidateExtraHeaders(
 
 export interface ModelsRouterDeps {
   modelRouter: ManageableModelRouter;
-  getParserStatus?: (
-    opts?: { preferredCliHarnessId?: CliHarnessId | null },
-  ) => Promise<ParserServiceStatus>;
+  getParserStatus?: (opts?: ParserStatusProbeOptions) => Promise<ParserServiceStatus>;
 }
 
 export function createModelsRouter(deps: ModelsRouterDeps): Router {
@@ -272,25 +270,25 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
     let parserService = status.parserService;
     let parserProbeError = status.probeDiagnostics?.parserProbeError ?? null;
 
-    // hq#18: keep `parserService.channels.hostCliVision.selectedHarness` in strict
-    // sync with the `activeCliHarnessId` of THIS SAME response (including the
-    // `refresh=0` path right after switching the Sidekick CLI). Refetch the
-    // parser status with the live active CLI as the soft preference whenever the
-    // cached snapshot disagrees; no recursion (the callback resolves nothing
-    // from the onboarding status itself).
+    // hq#18: the parser snapshot must be derived from the SAME live inputs as this
+    // response (active CLI incl. `null`, multimodal slot state). The router already
+    // aligns its snapshot; this guard only repairs snapshots that record a different
+    // input preference (e.g. a router stub). It compares the recorded INPUT, never
+    // `selectedHarness`: a hard pin (`FIELDNOTES_VISION_CLI_HARNESS`) or an offline
+    // soft fallback legitimately selects another CLI and must not trigger re-probing.
     const activeHarnessId = status.activeCliHarnessId ?? null;
-    const snapshotHarnessId =
-      parserService?.channels?.hostCliVision?.selectedHarness ?? null;
-    const needsHarnessSync =
-      Boolean(activeHarnessId) && snapshotHarnessId !== activeHarnessId;
+    const recordedPreference = parserService?.channels?.hostCliVision?.preferredHarness;
+    const snapshotMismatch =
+      parserService !== undefined &&
+      recordedPreference !== undefined &&
+      recordedPreference !== activeHarnessId;
 
-    if (
-      getParserStatus &&
-      (refresh || !parserService || needsHarnessSync)
-    ) {
+    if (getParserStatus && (refresh || !parserService || snapshotMismatch)) {
       try {
         const freshParser = await getParserStatus({
           preferredCliHarnessId: activeHarnessId,
+          multimodalConfigured: status.slots.multimodal_ingest.configured,
+          ...(status.probeDiagnostics?.stale ? {} : { precomputedCliHarnesses: status.cliHarnesses }),
         });
         parserService = freshParser;
         parserProbeError = freshParser.probeError ?? null;
@@ -298,6 +296,10 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
         parserProbeError = scrubSecretFromMessage(
           err instanceof Error ? err.message : String(err),
         );
+        if (snapshotMismatch) {
+          // Never keep announcing a vision channel derived for another CLI.
+          parserService = undefined;
+        }
       }
     }
 

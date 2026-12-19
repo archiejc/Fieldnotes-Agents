@@ -1,10 +1,11 @@
 import fs from 'node:fs/promises';
-import type { CliHarnessId } from '../../src/domain/apiTypes';
+import type { CliHarnessId, CliHarnessStatus } from '../../src/domain/apiTypes';
 import { AntigravityAcpProviderAdapter } from '../providers/antigravityAcpProvider';
 import {
   VISION_CLI_HARNESS_PRIORITY,
   detectVisionCliHarnesses,
   normalizeHarnessId,
+  visionHarnessesFromStatuses,
   runClaudeVisionTurn,
   runDshVisionTurn,
   runPiVisionTurn,
@@ -225,27 +226,64 @@ async function runWithConcurrency<T, R>(
   return results;
 }
 
-/**
- * Probes host CLI harnesses (`codex`, `agy`, local deploy, `claude`, `dsh`) and PDF renderers
- * to determine whether host CLI vision acceleration is ready.
- */
-export async function getHostCliVisionStatus(
+/** Raw (preference-independent) probe result: what is installed/ready and which rasterizers exist. */
+export interface HostCliVisionRawProbe {
+  harnesses: VisionCliHarnessInfo[];
+  renderers: PdfRendererAvailability;
+}
+
+export interface HostCliVisionStatusExtras {
+  /** Explicit hard pin (wins over every env pin, never falls back). */
+  harnessId?: CliHarnessId;
+  /**
+   * Already-probed CLI harness statuses from the SAME probe round (e.g. the model
+   * router). When given, no CLI is probed again.
+   */
+  precomputedHarnesses?: ReadonlyArray<CliHarnessStatus>;
+  /** Reuse an already-probed renderer availability instead of probing PDF rasterizers again. */
+  precomputedRenderers?: PdfRendererAvailability;
+}
+
+/** Probes harnesses + PDF renderers without applying any selection policy. */
+export async function probeHostCliVisionRaw(
   env?: NodeJS.ProcessEnv | Record<string, string | undefined>,
   opts?: CliHarnessOptions,
-  preferredHarnessId?: CliHarnessId | null,
-): Promise<HostCliVisionStatus> {
+  extras?: Pick<HostCliVisionStatusExtras, 'precomputedHarnesses' | 'precomputedRenderers'>,
+): Promise<HostCliVisionRawProbe> {
   const sourceEnv = env ?? opts?.env ?? process.env;
   const mergedCliOpts: CliHarnessOptions = {
     ...opts,
     env: sourceEnv,
   };
-
   const [harnesses, renderers] = await Promise.all([
-    detectVisionCliHarnesses(mergedCliOpts),
-    detectAvailablePdfRenderers(sourceEnv),
+    extras?.precomputedHarnesses
+      ? Promise.resolve(visionHarnessesFromStatuses(extras.precomputedHarnesses))
+      : detectVisionCliHarnesses(mergedCliOpts),
+    extras?.precomputedRenderers
+      ? Promise.resolve(extras.precomputedRenderers)
+      : detectAvailablePdfRenderers(sourceEnv),
   ]);
+  return { harnesses, renderers };
+}
 
-  const selection = selectVisionHarness(harnesses, sourceEnv, undefined, preferredHarnessId);
+/**
+ * Pure selection policy over a raw probe: explicit hard pin > env hard pin >
+ * soft preference (Sidekick-selected CLI) > `FIELDNOTES_CLI_HARNESS` > priority list.
+ */
+export function deriveHostCliVisionStatus(
+  raw: HostCliVisionRawProbe,
+  env: NodeJS.ProcessEnv | Record<string, string | undefined>,
+  preferredHarnessId?: CliHarnessId | null,
+  explicitHarnessId?: CliHarnessId,
+): HostCliVisionStatus {
+  const { harnesses, renderers } = raw;
+  const sourceEnv = env;
+  const selection = selectVisionHarness(
+    harnesses,
+    sourceEnv,
+    explicitHarnessId,
+    preferredHarnessId,
+  );
   const hasNativeRenderer = renderers.preferredBackend !== 'pure_js_fallback';
   const available = Boolean(selection.selected);
   const ready = Boolean(selection.selected && hasNativeRenderer);
@@ -291,6 +329,21 @@ export async function getHostCliVisionStatus(
     ...(defaultConcurrency !== undefined ? { defaultConcurrency } : {}),
     statusText,
   };
+}
+
+/**
+ * Probes host CLI harnesses (`codex`, `agy`, local deploy, `claude`, `dsh`) and PDF renderers
+ * to determine whether host CLI vision acceleration is ready.
+ */
+export async function getHostCliVisionStatus(
+  env?: NodeJS.ProcessEnv | Record<string, string | undefined>,
+  opts?: CliHarnessOptions,
+  preferredHarnessId?: CliHarnessId | null,
+  extras?: HostCliVisionStatusExtras,
+): Promise<HostCliVisionStatus> {
+  const sourceEnv = env ?? opts?.env ?? process.env;
+  const raw = await probeHostCliVisionRaw(sourceEnv, opts, extras);
+  return deriveHostCliVisionStatus(raw, sourceEnv, preferredHarnessId, extras?.harnessId);
 }
 
 /**
