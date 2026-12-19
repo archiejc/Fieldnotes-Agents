@@ -827,6 +827,14 @@ export class ModelRouter implements ManageableModelRouter {
    */
   private probeRunSeq = 0;
   private latestCommittedProbeSeq = 0;
+  /**
+   * hq#18 R4 P1-2: bumped every time a NEW probe round commits. The shared
+   * short-lived caches (e.g. the 250ms `active-cli` linger) are keyed by this
+   * generation, so committing a newer round immediately retires every result
+   * computed for an older round - a forced refresh can never leave a stale
+   * `active-cli` behind for the first consumer (or the first PDF) right after it.
+   */
+  private probeRoundGen = 0;
   private inflightProbeRefresh: Promise<void> | null = null;
   private inflightProbeRefreshEpoch = 0;
   private cachedHealthDbSnapshot: {
@@ -918,7 +926,10 @@ export class ModelRouter implements ManageableModelRouter {
    * binding change never shares a result across versions.
    */
   private singleFlight<T>(name: string, run: () => Promise<T>): Promise<T> {
-    const key = `${this.probeCacheEpoch}:${name}`;
+    // R4 P1-2: the key is bound to the committed probe-round generation as well,
+    // so a newer committed round instantly invalidates every settled (or later
+    // re-requested) shared result of the previous round.
+    const key = `${this.probeCacheEpoch}:${this.probeRoundGen}:${name}`;
     const existing = this.singleFlights.get(key);
     if (existing) return existing.promise as Promise<T>;
     const entry: { promise: Promise<T>; settled: boolean } = {
@@ -2489,6 +2500,25 @@ export class ModelRouter implements ManageableModelRouter {
       // the committed snapshot back to its outdated verdict.
       this.cachedProbeState = entry;
       this.latestCommittedProbeSeq = probeSeq;
+      // R4 P1-2: retiring every settled shared probe (the `active-cli` linger
+      // window included) with the new committed round guarantees that any read -
+      // including `resolveActiveCliHarnessId()` and the FIRST PDF right after a
+      // concurrent `models/status?refresh=1` + `parsers/status` race - resolves
+      // against this round instead of a pre-commit verdict cached for 250ms.
+      this.probeRoundGen += 1;
+      this.discardSettledProbeFlights();
+    } else if (
+      probeSeq < this.latestCommittedProbeSeq &&
+      this.cachedProbeState &&
+      this.cachedProbeState.key === cacheKey &&
+      (this.cachedProbeState.probeSeq ?? 0) >= probeSeq
+    ) {
+      // R4 P2-1: this round was superseded by a NEWER committed round for the
+      // SAME configuration. Returning its own outdated snapshot would let a
+      // late response mix old active slots / CLI verdicts with the new round's
+      // vision list inside ONE HTTP body. Re-read the committed snapshot so
+      // every field of THIS response comes from one consistent round.
+      return this.cachedProbeState;
     }
     return entry;
   }

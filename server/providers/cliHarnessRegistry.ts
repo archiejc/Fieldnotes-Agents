@@ -2358,22 +2358,36 @@ export async function detectVisionCliHarnesses(
   },
 ): Promise<VisionCliHarnessInfo[]> {
   const all = await detectAllCliHarnesses(options);
-  return visionHarnessesFromStatuses(all);
+  return visionHarnessesFromStatuses(all, options?.env);
 }
 
 /**
- * hq#18 R3 P1-4: decides whether a `pi` harness entry can receive images via the
- * `pi` executable (`pi -p @image`). The executable must exist AND a REAL CLI
- * credential check must have verified the login. A healthy HTTP endpoint
- * (`authMode: local_openai` / `local_health`) proves text inference only - the
- * HTTP branch of the local-deploy probe returns before the version/login checks,
- * so an unauthenticated `pi` binary would otherwise inherit a false
- * `pi_at_file` ready verdict.
+ * hq#18 R3 P1-4 + R4 P1-1: decides whether a `pi` harness entry can receive images
+ * via the `pi` executable (`pi -p @image`). The executable must exist AND a REAL
+ * CLI credential check must have verified the login.
+ *
+ * A healthy HTTP endpoint (`authMode: local_openai` / `local_health`) proves TEXT
+ * inference only - the HTTP branch of the local-deploy probe returns before the
+ * version/login checks. R3 therefore rejected every HTTP-mode `pi` entry, which
+ * wrongly hid a genuinely LOGGED-IN `pi` binary (the runtime re-probe inside
+ * `parsePdfWithHostCliVision` still found its credentials and handed it the
+ * images). R4 now decides this capability independently of the stored authMode: for the
+ * HTTP short-circuit the SAME evidence the execution-time re-probe uses is
+ * checked directly - an existing executable plus `detectPiAuthPresence`
+ * credentials (`~/.pi/agent/auth.json` / `models.json` / provider API keys). No
+ * binary -> not vision capable; binary without a real CLI login -> not vision
+ * capable (text/HTTP capability is unaffected).
  */
-function piHasCliImageCapability(status: CliHarnessStatus): boolean {
+function piHasCliImageCapability(
+  status: CliHarnessStatus,
+  env?: NodeJS.ProcessEnv | Record<string, string | undefined>,
+): boolean {
   if (!status.binaryPath) return false;
   const authMode = (status.authMode ?? '').trim().toLowerCase();
-  return authMode !== 'local_openai' && authMode !== 'local_health';
+  if (authMode !== 'local_openai' && authMode !== 'local_health') return true;
+  // HTTP short-circuit: verify the `pi` CLI login independently instead of
+  // inheriting the (text-only) HTTP verdict in either direction.
+  return detectPiAuthPresence(env).hasAuth;
 }
 
 /**
@@ -2382,6 +2396,7 @@ function piHasCliImageCapability(status: CliHarnessStatus): boolean {
  */
 export function visionHarnessesFromStatuses(
   all: ReadonlyArray<CliHarnessStatus>,
+  env?: NodeJS.ProcessEnv | Record<string, string | undefined>,
 ): VisionCliHarnessInfo[] {
   const byId = new Map<CliHarnessId, CliHarnessStatus>(all.map((h) => [h.id, h]));
 
@@ -2393,7 +2408,7 @@ export function visionHarnessesFromStatuses(
     // entry that is only an HTTP local-model endpoint (no binary, or an unverified
     // `local_openai` / `local_health` auth mode) can run text but can never receive
     // images, so it must not count as a ready vision harness.
-    const visionCapable = status.id !== 'pi' || piHasCliImageCapability(status);
+    const visionCapable = status.id !== 'pi' || piHasCliImageCapability(status, env);
     out.push({
       id: status.id,
       providerKind: status.providerKind,

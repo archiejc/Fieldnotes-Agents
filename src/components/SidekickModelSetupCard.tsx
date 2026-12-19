@@ -2670,6 +2670,9 @@ export function SidekickModelSetupCard({
       }
 
       const errs: string[] = [];
+      // Set when the refreshed /api/models/status response already delivered a
+      // same-round parserService that supersedes the parallel /api/parsers/status.
+      let refreshedParserService: ModelOnboardingStatus['parserService'] | undefined;
 
       if (statusRes.status === 'fulfilled' && statusRes.value) {
         const nextStatus = statusRes.value;
@@ -2681,6 +2684,11 @@ export function SidekickModelSetupCard({
         ) {
           return;
         }
+        // hq#18 R4 P1-2: the parallel parser check below was issued ALONGSIDE (not
+        // after) the forced refresh, so its response may predate the refreshed
+        // probe round. Remember that the refreshed model status already carries a
+        // same-round parserService so the older parallel result cannot overwrite it.
+        refreshedParserService = nextStatus.parserService;
         onStatusUpdated?.(nextStatus);
         if (nextStatus.cliHarnesses && nextStatus.cliHarnesses.length > 0) {
           setCliHarnesses(
@@ -2730,7 +2738,12 @@ export function SidekickModelSetupCard({
       }
 
       if (parserRes.status === 'fulfilled' && parserRes.value) {
-        setParserStatus(parserRes.value);
+        // R4 P1-2: only adopt the parallel parser probe when the refreshed model
+        // status did NOT already return a newer same-round parserService - an
+        // older parallel response must never overwrite the fresh one.
+        if (!refreshedParserService) {
+          setParserStatus(parserRes.value);
+        }
         if (parserRes.value.probeError) {
           errs.push(parserRes.value.probeError);
         }

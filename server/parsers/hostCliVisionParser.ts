@@ -257,7 +257,7 @@ export async function probeHostCliVisionRaw(
   };
   const [harnesses, renderers] = await Promise.all([
     extras?.precomputedHarnesses
-      ? Promise.resolve(visionHarnessesFromStatuses(extras.precomputedHarnesses))
+      ? Promise.resolve(visionHarnessesFromStatuses(extras.precomputedHarnesses, sourceEnv))
       : detectVisionCliHarnesses(mergedCliOpts),
     extras?.precomputedRenderers
       ? Promise.resolve(extras.precomputedRenderers)

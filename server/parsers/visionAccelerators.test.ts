@@ -1709,6 +1709,7 @@ if (fs.existsSync(${JSON.stringify(agySlow)}) && process.argv[2] === '--version'
         label: string,
         extraEnv: Record<string, string> = {},
         appOptions: Partial<Parameters<typeof createApp>[0]> = {},
+        opts: { codexOfflineAtStart?: boolean } = {},
       ) {
         const root = path.join(suiteRoot, `hq18-app-${label}`);
         const mainBin = path.join(root, 'main-bin');
@@ -1717,6 +1718,9 @@ if (fs.existsSync(${JSON.stringify(agySlow)}) && process.argv[2] === '--version'
         const codexOff = path.join(root, 'codex.off');
         await fs.mkdir(mainBin, { recursive: true, mode: 0o700 });
         await fs.mkdir(managedBin, { recursive: true, mode: 0o700 });
+        if (opts.codexOfflineAtStart === true) {
+          await fs.writeFile(codexOff, 'off');
+        }
         await fs.copyFile(path.join(mockCliBin, 'pdftoppm'), path.join(mainBin, 'pdftoppm'));
         await fs.chmod(path.join(mainBin, 'pdftoppm'), 0o755);
         // agy on the process PATH; every ACP session start (not `--help`) is counted
@@ -1755,9 +1759,11 @@ require(${JSON.stringify(path.join(mockCliBin, 'codex'))});
           piPath: MISSING_CLI('pi'),
           claudePath: MISSING_CLI('claude'),
           dshPath: MISSING_CLI('dsh'),
-          localFetchFn: async () => {
-            throw new Error('local deploy probe disabled for hermetic test');
-          },
+          localFetchFn:
+            appOptions.localFetchFn ??
+            (async (): Promise<Response> => {
+              throw new Error('local deploy probe disabled for hermetic test');
+            }),
           env: {
             PATH: `${mainBin}${path.delimiter}${nodeOnlyBin}`,
             HOME: mockHome,
@@ -2524,6 +2530,346 @@ require(${JSON.stringify(path.join(mockCliBin, 'codex'))});
         await Promise.all([ctx.modelStatus(1), ctx.modelStatus(1), ctx.modelStatus(1), ctx.modelStatus(1)]);
         const refreshStarts = (await ctx.agyAcpStarts()) - startsBeforeRefresh;
         assert.ok(refreshStarts <= 2, `4 concurrent refreshes started ${refreshStarts} AGY probes`);
+      });
+
+      /**
+       * Shared fixture for the R4 P1-1 cases: an executable `pi` binary (optionally
+       * with a REAL `.pi/agent/auth.json` login) living next to a healthy loopback
+       * OpenAI-compatible local model service saved as the bound `pi_cli` profile.
+       */
+      async function createPiLocalDeployApp(
+        label: string,
+        opts: {
+          piLoggedIn: boolean;
+          piBinary?: boolean;
+          extraEnv?: Record<string, string>;
+        },
+      ) {
+        const root = path.join(suiteRoot, `hq18-pihttp-${label}`);
+        const mainBin = path.join(root, 'main-bin');
+        const home = path.join(root, 'home');
+        const dataDir = path.join(root, 'data');
+        const codexOff = path.join(root, 'codex.off');
+        const agyOff = path.join(root, 'agy.off');
+        await fs.mkdir(mainBin, { recursive: true, mode: 0o700 });
+        await fs.mkdir(home, { recursive: true, mode: 0o700 });
+        if (opts.piLoggedIn) {
+          await fs.mkdir(path.join(home, '.pi', 'agent'), { recursive: true, mode: 0o700 });
+          await fs.writeFile(
+            path.join(home, '.pi', 'agent', 'auth.json'),
+            '{"token":"pi-local-deploy-test"}',
+            { mode: 0o600 },
+          );
+        }
+        await fs.copyFile(path.join(mockCliBin, 'pdftoppm'), path.join(mainBin, 'pdftoppm'));
+        await fs.chmod(path.join(mainBin, 'pdftoppm'), 0o755);
+        if (opts.piBinary !== false) {
+          await fs.copyFile(path.join(mockCliBin, 'pi'), path.join(mainBin, 'pi'));
+          await fs.chmod(path.join(mainBin, 'pi'), 0o755);
+        }
+        await writeMockExecutable(
+          mainBin,
+          'agy',
+          `#!/usr/bin/env node
+const fs = require('node:fs');
+if (fs.existsSync(${JSON.stringify(agyOff)})) process.exit(1);
+require(${JSON.stringify(path.join(mockCliBin, 'agy'))});
+`,
+        );
+        await writeMockExecutable(
+          mainBin,
+          'codex',
+          `#!/usr/bin/env node
+const fs = require('node:fs');
+if (fs.existsSync(${JSON.stringify(codexOff)})) {
+  console.error('Not logged in');
+  process.exit(1);
+}
+require(${JSON.stringify(path.join(mockCliBin, 'codex'))});
+`,
+        );
+        // Healthy loopback OpenAI-compatible local model service (`pi_cli` HTTP endpoint)
+        const api = http.createServer((req, res) => {
+          res.setHeader('content-type', 'application/json');
+          if (req.url?.endsWith('/models')) {
+            res.end(
+              JSON.stringify({ object: 'list', data: [{ id: 'local-model', object: 'model' }] }),
+            );
+            return;
+          }
+          res.end(
+            JSON.stringify({
+              id: 'c1',
+              object: 'chat.completion',
+              choices: [{ index: 0, message: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }],
+            }),
+          );
+        });
+        await new Promise<void>((resolve) => api.listen(0, '127.0.0.1', resolve));
+        const appInstance = await createApp({
+          inMemory: true,
+          dataDir,
+          mode: 'api_only',
+          enableEnvFallback: false,
+          enableCliAutoDetect: true,
+          ...(opts.piBinary === false ? { piPath: MISSING_CLI('pi') } : {}),
+          claudePath: MISSING_CLI('claude'),
+          dshPath: MISSING_CLI('dsh'),
+          env: {
+            PATH: `${mainBin}${path.delimiter}${nodeOnlyBin}`,
+            HOME: home,
+            FIELDNOTES_PARSER_ACCELERATOR: 'auto',
+            FIELDNOTES_PP_STRUCTURE_URL: 'disabled',
+            FIELDNOTES_LOCAL_VLM_URL: '',
+            ...opts.extraEnv,
+          },
+        });
+        const srv = http.createServer(appInstance.app);
+        await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+        const origin = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+        const getJson = async <T,>(url: string): Promise<T> => {
+          const res = await fetch(`${origin}${url}`);
+          assert.equal(res.status, 200, url);
+          return (await res.json()) as T;
+        };
+        const modelStatus = (refresh: 0 | 1) =>
+          getJson<ModelOnboardingStatus>(`/api/models/status?refresh=${refresh}`);
+        const parserStatus = () => getJson<ParserServiceStatus>('/api/parsers/status');
+        const parsePdf = async () => {
+          const before = (await readAuditEntries()).length;
+          const res = await appInstance.modalityParser!.parse(
+            {
+              projectId: 'p',
+              sourceId: 's',
+              title: 't',
+              filename: 'pi-doc.pdf',
+              mimeType: 'application/pdf',
+              modality: 'document',
+              buffer: samplePdf1Page,
+            } as ModalityParseInput,
+            { modelRouter: appInstance.modelRouter },
+          );
+          return { res, entries: (await readAuditEntries()).slice(before) };
+        };
+        const saveLocalPi = (bindSlots: boolean) =>
+          appInstance.modelRouter.upsertProviderProfile({
+            kind: 'pi_cli',
+            label: 'Local Pi',
+            baseUrl: `http://127.0.0.1:${(api.address() as AddressInfo).port}/v1`,
+            defaultModel: 'local-model',
+            enabled: true,
+            ...(bindSlots
+              ? { bindSlots: { fast_extract: 'local-model', deep_reasoning: 'local-model' } }
+              : {}),
+          });
+        return {
+          appInstance,
+          origin,
+          codexOff,
+          agyOff,
+          modelStatus,
+          parserStatus,
+          parsePdf,
+          saveLocalPi,
+          close: async () => {
+            await new Promise<void>((resolve) => srv.close(() => resolve()));
+            await new Promise<void>((resolve) => api.close(() => resolve()));
+            await appInstance.close();
+          },
+        };
+      }
+
+      it('(g1) R4 P1-1: a LOGGED-IN pi binary beside a healthy HTTP local model keeps status, auto, FIELDNOTES_VISION_CLI_HARNESS=pi and the real PDF all on pi; an UNAUTHENTICATED pi binary still soft-falls back to AGY while its HTTP text capability survives', async (t) => {
+        invalidateHostCliVisionStatusCache();
+        const ctx = await createPiLocalDeployApp('coexist', { piLoggedIn: true });
+        t.after(() => ctx.close());
+        await ctx.saveLocalPi(true);
+
+        // 1. both status endpoints: pi stays the ACTIVE text engine AND the vision harness
+        for (const refresh of [1, 0] as const) {
+          const ms = await ctx.modelStatus(refresh);
+          assert.equal(ms.activeCliHarnessId, 'pi', `refresh=${refresh}: logged-in pi stays active (HTTP text intact)`);
+          assert.equal(ms.localDeploy?.healthy, true, `refresh=${refresh}: local model HTTP health unchanged`);
+          assert.equal(ms.slots.deep_reasoning.providerKind, 'pi_cli');
+          const hv = ms.parserService?.channels?.hostCliVision;
+          assert.equal(hv?.ready, true, `refresh=${refresh}: pi_at_file is ready next to healthy HTTP`);
+          assert.equal(hv?.selectedHarness, 'pi', `refresh=${refresh}: vision selects pi`);
+          assert.equal(hv?.protocol, 'pi_at_file');
+          assert.ok(hv?.availableHarnesses?.includes('pi'), `refresh=${refresh}: pi in the vision list`);
+        }
+        const ps = await ctx.parserStatus();
+        assert.equal(ps.channels?.hostCliVision?.selectedHarness, 'pi', 'parsers/status agrees');
+        assert.ok(ps.channels?.hostCliVision?.availableHarnesses?.includes('pi'));
+
+        // 2. the real PDF actually reaches pi (status and receiver no longer diverge)
+        const parsed = await ctx.parsePdf();
+        assert.equal(parsed.res.provenance, 'host_cli_vision');
+        assert.equal(parsed.res.modelId, 'pi', 'the PDF is dispatched to pi');
+        const piRuns = parsed.entries.filter((e) => e.bin === 'pi');
+        assert.ok(piRuns.length >= 1, 'the pi executable ran');
+        assert.ok(
+          piRuns.every(
+            (e) =>
+              Array.isArray(e.atPaths) &&
+              (e.atPaths as string[]).length > 0 &&
+              Array.isArray(e.existed) &&
+              (e.existed as boolean[]).every(Boolean),
+          ),
+          'pi received the rasterized page images via @<path>',
+        );
+        assert.equal(
+          parsed.entries.filter((e) => e.bin === 'agy' && Number(e.promptImageBlocks) > 0).length,
+          0,
+          'agy received no page image',
+        );
+
+        // 3. pi-only online: auto still selects the eligible logged-in pi (no builtin fallback)
+        await fs.writeFile(ctx.agyOff, 'off');
+        await fs.writeFile(ctx.codexOff, 'off');
+        const piOnly = await ctx.modelStatus(1);
+        assert.equal(piOnly.parserService?.channels?.hostCliVision?.selectedHarness, 'pi', 'pi-only auto selects pi');
+        assert.deepEqual(piOnly.parserService?.channels?.hostCliVision?.availableHarnesses, ['pi']);
+        const piOnlyParsed = await ctx.parsePdf();
+        assert.equal(piOnlyParsed.res.modelId, 'pi', 'pi-only PDF still goes to pi');
+        assert.ok(piOnlyParsed.entries.some((e) => e.bin === 'pi'));
+
+        // 4. FIELDNOTES_VISION_CLI_HARNESS=pi hard pin (unbound slots) also receives images
+        const pinned = await createPiLocalDeployApp('pin', {
+          piLoggedIn: true,
+          extraEnv: { FIELDNOTES_VISION_CLI_HARNESS: 'pi' },
+        });
+        t.after(() => pinned.close());
+        await pinned.saveLocalPi(false);
+        const pinMs = await pinned.modelStatus(1);
+        assert.equal(pinMs.activeCliHarnessId ?? null, null, 'unbound slots keep no active CLI');
+        assert.equal(pinMs.parserService?.channels?.hostCliVision?.selectedHarness, 'pi', 'the env pin selects pi');
+        const pinParsed = await pinned.parsePdf();
+        assert.equal(pinParsed.res.modelId, 'pi', 'pinned PDF goes to pi');
+        assert.ok(pinParsed.entries.some((e) => e.bin === 'pi'));
+
+        // 5. counter-example: executable pi WITHOUT a CLI login + healthy HTTP -> vision
+        //    soft-falls back to AGY while pi remains the active HTTP text engine
+        const unauth = await createPiLocalDeployApp('unauth', { piLoggedIn: false });
+        t.after(() => unauth.close());
+        await unauth.saveLocalPi(true);
+        const unauthMs = await unauth.modelStatus(1);
+        assert.equal(unauthMs.activeCliHarnessId, 'pi', 'the healthy HTTP text capability of pi survives');
+        assert.equal(unauthMs.localDeploy?.healthy, true);
+        const unauthHv = unauthMs.parserService?.channels?.hostCliVision;
+        assert.equal(unauthHv?.selectedHarness, 'agy', 'vision soft-falls back to AGY');
+        assert.ok(!unauthHv?.availableHarnesses?.includes('pi'), 'the unlogged-in pi is never vision-ready');
+        const unauthPs = await unauth.parserStatus();
+        assert.equal(unauthPs.channels?.hostCliVision?.selectedHarness, 'agy', 'parsers/status agrees');
+        const unauthParsed = await unauth.parsePdf();
+        assert.equal(unauthParsed.res.modelId, 'agy', 'the PDF soft-falls back to AGY');
+        assert.equal(unauthParsed.entries.filter((e) => e.bin === 'pi').length, 0, 'pi never receives an image');
+      });
+
+      it('(g2) R4 P1-2: after a concurrent models/status?refresh=1 + parsers/status race on an AGY-only warm-up, the active-CLI resolution AND the FIRST PDF right after the refresh already go to the recovered codex (zero stale-250ms window)', async (t) => {
+        invalidateHostCliVisionStatusCache();
+        const ctx = await createManagedCliApp(
+          'concurrent-refresh',
+          {},
+          {},
+          { codexOfflineAtStart: true },
+        );
+        t.after(() => ctx.close());
+
+        // warm-up with ONLY agy online (codex offline from boot)
+        const warm = await ctx.modelStatus(1);
+        assert.equal(warm.activeCliHarnessId, 'agy');
+        assert.equal(warm.parserService?.channels?.hostCliVision?.selectedHarness, 'agy');
+        await new Promise((r) => setTimeout(r, 360));
+
+        // codex recovers out of band; fire the refresh button's two reads CONCURRENTLY
+        await fs.rm(ctx.codexOff, { force: true });
+        await Promise.all([ctx.modelStatus(1), ctx.parserStatus()]);
+
+        // the forced refresh committed codex ... and IMMEDIATELY afterwards (no 250ms
+        // stale active-cli linger) every new read and the very first PDF agree on codex
+        const active = await ctx.appInstance.modelRouter.resolveActiveCliHarnessId?.();
+        assert.equal(active, 'codex', 'the stale active-cli cache must not survive the committed round');
+        const { res, entries } = await ctx.parsePdf();
+        assert.equal(res.provenance, 'host_cli_vision');
+        assert.equal(res.modelId, 'codex', 'the FIRST PDF right after the concurrent refresh goes to codex');
+        assert.equal(receiverOf(entries), 'codex', 'codex really received the page images');
+        const ms = await ctx.modelStatus(0);
+        assert.equal(ms.activeCliHarnessId, 'codex');
+        const ps = await ctx.parserStatus();
+        assert.equal(ps.channels?.hostCliVision?.selectedHarness, 'codex', 'a fresh parsers/status agrees too');
+      });
+
+      it('(g3) R4 P2-1: a late-finishing forced refresh A superseded by round B never mixes rounds - A OWN activeCliHarnessId / cliHarnesses and its parserService vision verdict all come from the committed B snapshot (no stitched stale-active + fresh-vision body)', async (t) => {
+        invalidateHostCliVisionStatusCache();
+        let gateHit = false;
+        let enteredGate!: () => void;
+        const gateEntered = new Promise<void>((resolve) => {
+          enteredGate = resolve;
+        });
+        let releaseGate!: () => void;
+        const gate = new Promise<void>((resolve) => {
+          releaseGate = resolve;
+        });
+        let pauseArmed = false;
+        const gatedFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+          if (pauseArmed) {
+            pauseArmed = false;
+            gateHit = true;
+            enteredGate();
+            await gate;
+          }
+          return fetch(input, init);
+        }) as typeof fetch;
+        const ctx = await createManagedCliApp('late-refresh', {}, {
+          localFetchFn: gatedFetch,
+        });
+        t.after(() => ctx.close());
+
+        // A: forced refresh whose local-model probe pauses mid-flight (codex+agy online)
+        pauseArmed = true;
+        const oldA = ctx.modelStatus(1);
+        for (let i = 0; i < 1_000 && !gateHit; i += 1) {
+          await new Promise((r) => setTimeout(r, 5));
+        }
+        assert.equal(gateHit, true, 'refresh A reached the paused local-model probe');
+        await gateEntered;
+
+        // switch the online CLI from codex to AGY while A is paused (NO binding change:
+        // the configuration epoch stays, so only the probe-sequence fence can help)
+        await fs.writeFile(ctx.codexOff, 'off');
+        // B: a newer forced refresh for the SAME configuration commits the AGY verdict
+        const newB = await ctx.modelStatus(1);
+        assert.equal(newB.activeCliHarnessId, 'agy');
+        assert.equal(newB.parserService?.channels?.hostCliVision?.selectedHarness, 'agy');
+
+        // release A: it finishes strictly AFTER B committed
+        releaseGate();
+        const respA = await oldA;
+
+        // A's OWN response must be internally consistent - every field from the
+        // committed B round, never a stitched old-active-slot + new-vision-list body
+        assert.equal(respA.activeCliHarnessId, 'agy', 'A must not report the pre-switch codex slot');
+        // the test app also brings up a healthy localDeploy loop, so pi is ready too;
+        // what must NOT happen is a stale codex leaking back in as ready
+        const readyIdsA = (respA.cliHarnesses ?? []).filter((h) => h.ready).map((h) => h.id);
+        assert.ok(readyIdsA.includes('agy'), 'A reports the committed agy round as ready');
+        assert.ok(!readyIdsA.includes('codex'), 'A must not report codex as a ready harness');
+        assert.deepEqual(
+          readyIdsA.filter((id) => id !== 'pi').sort(),
+          ['agy'],
+          'besides the healthy local pi slot, agy is the only ready harness',
+        );
+        const hvA = respA.parserService?.channels?.hostCliVision;
+        assert.equal(hvA?.selectedHarness, 'agy', 'A vision selection comes from the committed round');
+        assert.equal(hvA?.preferredHarness, respA.activeCliHarnessId, 'vision preference and active slot agree');
+        assert.ok(!hvA?.availableHarnesses?.includes('codex'), 'no stale codex in the vision list');
+        assert.equal(respA.probeDiagnostics?.stale, false);
+
+        // and every later read + the first PDF stay on the committed AGY round
+        const ms = await ctx.modelStatus(0);
+        assert.equal(ms.activeCliHarnessId, 'agy');
+        assert.equal(ms.parserService?.channels?.hostCliVision?.selectedHarness, 'agy');
+        assert.equal(receiverOf((await ctx.parsePdf()).entries), 'agy');
       });
     });
   });
