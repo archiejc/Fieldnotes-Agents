@@ -2362,6 +2362,21 @@ export async function detectVisionCliHarnesses(
 }
 
 /**
+ * hq#18 R3 P1-4: decides whether a `pi` harness entry can receive images via the
+ * `pi` executable (`pi -p @image`). The executable must exist AND a REAL CLI
+ * credential check must have verified the login. A healthy HTTP endpoint
+ * (`authMode: local_openai` / `local_health`) proves text inference only - the
+ * HTTP branch of the local-deploy probe returns before the version/login checks,
+ * so an unauthenticated `pi` binary would otherwise inherit a false
+ * `pi_at_file` ready verdict.
+ */
+function piHasCliImageCapability(status: CliHarnessStatus): boolean {
+  if (!status.binaryPath) return false;
+  const authMode = (status.authMode ?? '').trim().toLowerCase();
+  return authMode !== 'local_openai' && authMode !== 'local_health';
+}
+
+/**
  * Projects already-probed CLI harness statuses (e.g. the model router's same-round
  * probe result) onto the vision harness list WITHOUT probing anything again.
  */
@@ -2374,10 +2389,11 @@ export function visionHarnessesFromStatuses(
   for (const id of VISION_CLI_HARNESS_PRIORITY) {
     const status = byId.get(id);
     if (!status) continue;
-    // Vision needs the executable (`pi -p @image`); a Pi entry that is only an HTTP
-    // local-model endpoint (no binary, `authMode: local_openai`) can run text but can
-    // never receive images, so it must not count as a ready vision harness.
-    const visionCapable = status.id !== 'pi' || Boolean(status.binaryPath);
+    // Vision needs the executable (`pi -p @image`) AND real CLI login evidence: a Pi
+    // entry that is only an HTTP local-model endpoint (no binary, or an unverified
+    // `local_openai` / `local_health` auth mode) can run text but can never receive
+    // images, so it must not count as a ready vision harness.
+    const visionCapable = status.id !== 'pi' || piHasCliImageCapability(status);
     out.push({
       id: status.id,
       providerKind: status.providerKind,
@@ -2389,7 +2405,9 @@ export function visionHarnessesFromStatuses(
       protocol: HARNESS_VISION_PROTOCOL[status.id],
       statusText: visionCapable
         ? status.statusText
-        : 'Pi CLI binary not found: the configured local model is HTTP-only and cannot receive images (vision needs the `pi` executable).',
+        : status.binaryPath
+          ? 'Pi CLI executable is HTTP-endpoint-only (no verified `pi` CLI login): it cannot receive images (vision needs a logged-in `pi` executable).'
+          : 'Pi CLI binary not found: the configured local model is HTTP-only and cannot receive images (vision needs the `pi` executable).',
     });
   }
   return out;

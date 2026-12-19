@@ -44,6 +44,7 @@ import {
   type ModalityParserDescriptor,
   type ParsedAnchorDraft,
 } from './modalityParser';
+import { detectAvailablePdfRenderers } from './pdfPageRenderer';
 
 /**
  * Positioned text run extracted from a PDF page viewport (`[0..100]` percentages).
@@ -2382,6 +2383,13 @@ interface HostCliVisionRawCacheEntry {
    * own lifetime: reusing the renderers for a newer CLI list must never extend it.
    */
   renderersExpiresAt?: number;
+  /**
+   * hq#18 R3 P1-2/P1-3: the REAL sampling moment of `value.harnesses`. `expiresAt`
+   * always counts from this timestamp (never renewed by a consumer reading an old
+   * list), and a late-finishing older probe round may never replace an entry whose
+   * list was sampled NEWER.
+   */
+  harnessesCapturedAtMs?: number;
   value?: HostCliVisionRawProbe;
   inflight?: Promise<HostCliVisionRawProbe>;
 }
@@ -2434,6 +2442,8 @@ async function getHostCliVisionRaw(
     harnesses: ReadonlyArray<CliHarnessStatus>;
     /** Cache generation the list was captured under (see `invalidateHostCliVisionStatusCache`). */
     generation?: number;
+    /** hq#18 R3 P1-2: the REAL sampling moment of `harnesses` (model-router probe). */
+    capturedAtMs?: number;
   },
 ): Promise<HostCliVisionRawProbe> {
   const cacheKey = hostCliVisionRawCacheKey(effectiveEnv, cliOpts);
@@ -2444,14 +2454,43 @@ async function getHostCliVisionRaw(
 
   // A list captured before the latest invalidation (a binding changed in between) must
   // neither be published into the newer cache nor answer for it: probe afresh instead.
-  const usablePrecomputed =
+  const captured =
     precomputed &&
     (precomputed.generation === undefined || precomputed.generation === epoch)
-      ? precomputed.harnesses
+      ? precomputed
       : undefined;
+  // hq#18 R3 P1-2: a list from the (up to 15s old) model-router cache is NOT a fresh
+  // vision probe. Once it is older than the vision TTL it must never answer for a new
+  // round: a real probe runs instead.
+  const capturedAtMs = captured?.capturedAtMs;
+  const withinVisionTtl =
+    capturedAtMs === undefined || now - capturedAtMs < HOST_CLI_VISION_CACHE_TTL_MS;
+  // hq#18 R3 P1-3: a late-finishing OLDER probe round (same config epoch) may never
+  // replace - or overwrite - the vision cache entry published by a NEWER round.
+  const notOlderThanCached =
+    capturedAtMs === undefined ||
+    reusable?.harnessesCapturedAtMs === undefined ||
+    capturedAtMs >= reusable.harnessesCapturedAtMs;
+  const usablePrecomputed =
+    captured && withinVisionTtl && notOlderThanCached ? captured : undefined;
 
   if (!usablePrecomputed) {
-    if (reusable?.value && reusable.expiresAt > now) return reusable.value;
+    if (reusable?.value && reusable.expiresAt > now) {
+      // hq#18 R3 P2-2: the CLI list may still be fresh while the rasterizer
+      // availability already expired: re-probe ONLY the renderers and keep the fresh
+      // CLI list instead of silently reusing the expired renderers.
+      const renderersExpiry = reusable.renderersExpiresAt ?? reusable.expiresAt;
+      const cachedValue = reusable.value;
+      if (reusable.inflight) return reusable.inflight;
+      if (renderersExpiry > now) return cachedValue;
+      return refreshHostCliVisionRenderers(
+        cacheKey,
+        epoch,
+        reusable,
+        cachedValue.harnesses,
+        effectiveEnv,
+      );
+    }
     if (reusable?.inflight) return reusable.inflight;
   }
 
@@ -2462,16 +2501,23 @@ async function getHostCliVisionRaw(
     reusable?.value !== undefined &&
     (reusable.renderersExpiresAt ?? reusable.expiresAt) > now;
   const probe = probeHostCliVisionRaw(effectiveEnv, cliOpts, {
-    ...(usablePrecomputed ? { precomputedHarnesses: usablePrecomputed } : {}),
+    ...(usablePrecomputed ? { precomputedHarnesses: usablePrecomputed.harnesses } : {}),
     ...(reuseRenderers ? { precomputedRenderers: reusable!.value!.renderers } : {}),
   });
+  // hq#18 R3 P1-2: the cache lifetime ALWAYS counts from the moment the harness list
+  // was sampled - never renewed by `now` when an old list is consumed.
+  const harnessesCapturedAtMs = usablePrecomputed
+    ? (usablePrecomputed.capturedAtMs ?? now)
+    : now;
+  const expiresAt = harnessesCapturedAtMs + HOST_CLI_VISION_CACHE_TTL_MS;
   const renderersExpiresAt = reuseRenderers
     ? (reusable!.renderersExpiresAt ?? reusable!.expiresAt)
     : now + HOST_CLI_VISION_CACHE_TTL_MS;
   const entry: HostCliVisionRawCacheEntry = {
     epoch,
-    expiresAt: now + HOST_CLI_VISION_CACHE_TTL_MS,
+    expiresAt,
     renderersExpiresAt,
+    harnessesCapturedAtMs,
     inflight: probe,
   };
   hostCliVisionStatusCache.set(cacheKey, entry);
@@ -2484,8 +2530,9 @@ async function getHostCliVisionRaw(
     ) {
       hostCliVisionStatusCache.set(cacheKey, {
         epoch,
-        expiresAt: Date.now() + HOST_CLI_VISION_CACHE_TTL_MS,
+        expiresAt,
         renderersExpiresAt,
+        harnessesCapturedAtMs,
         value,
       });
     }
@@ -2498,6 +2545,44 @@ async function getHostCliVisionRaw(
   }
 }
 
+/**
+ * hq#18 R3 P2-2: re-probes ONLY the PDF rasterizer availability while the cached CLI
+ * harness list is still inside its own lifetime. The CLI list keeps its ORIGINAL
+ * sampled expiry; only `renderers` and `renderersExpiresAt` are refreshed.
+ */
+async function refreshHostCliVisionRenderers(
+  cacheKey: string,
+  epoch: number,
+  base: HostCliVisionRawCacheEntry,
+  baseHarnesses: HostCliVisionRawProbe['harnesses'],
+  effectiveEnv: Record<string, string | undefined>,
+): Promise<HostCliVisionRawProbe> {
+  const refresh = (async (): Promise<HostCliVisionRawProbe> => {
+    const renderers = await detectAvailablePdfRenderers(effectiveEnv);
+    const value: HostCliVisionRawProbe = { harnesses: baseHarnesses, renderers };
+    if (
+      hostCliVisionCacheEpoch === epoch &&
+      hostCliVisionStatusCache.get(cacheKey) === base
+    ) {
+      hostCliVisionStatusCache.set(cacheKey, {
+        epoch,
+        // The CLI list keeps its original sampled lifetime; only the renderer
+        // availability gets a fresh one.
+        expiresAt: base.expiresAt,
+        renderersExpiresAt: Date.now() + HOST_CLI_VISION_CACHE_TTL_MS,
+        harnessesCapturedAtMs: base.harnessesCapturedAtMs,
+        value,
+      });
+    }
+    return value;
+  })();
+  // Coalesce concurrent callers onto this renderer re-probe.
+  if (hostCliVisionStatusCache.get(cacheKey) === base) {
+    base.inflight = refresh;
+  }
+  return refresh;
+}
+
 interface HostCliVisionStatusRequest {
   /** Soft preference (usually the Sidekick-selected CLI). `undefined` = none provided. */
   preferredCliHarnessId?: CliHarnessId | null;
@@ -2507,6 +2592,8 @@ interface HostCliVisionStatusRequest {
   precomputedHarnesses?: ReadonlyArray<CliHarnessStatus>;
   /** Cache generation `precomputedHarnesses` was captured under. */
   precomputedGeneration?: number;
+  /** hq#18 R3 P1-2: the REAL sampling moment of `precomputedHarnesses`. */
+  precomputedHarnessesCheckedAtMs?: number;
 }
 
 async function getCachedHostCliVisionStatus(
@@ -2527,6 +2614,9 @@ async function getCachedHostCliVisionStatus(
           harnesses: request.precomputedHarnesses,
           ...(request.precomputedGeneration !== undefined
             ? { generation: request.precomputedGeneration }
+            : {}),
+          ...(request.precomputedHarnessesCheckedAtMs !== undefined
+            ? { capturedAtMs: request.precomputedHarnessesCheckedAtMs }
             : {}),
         }
       : undefined,
@@ -2559,6 +2649,8 @@ export interface UnifiedParserStatusOptions {
   precomputedCliHarnesses?: ReadonlyArray<CliHarnessStatus>;
   /** Cache generation `precomputedCliHarnesses` was captured under. */
   precomputedGeneration?: number;
+  /** hq#18 R3 P1-2: the REAL sampling moment of `precomputedCliHarnesses`. */
+  precomputedCliHarnessesCheckedAtMs?: number;
 }
 
 const LOOPBACK_ENDPOINT_RE = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i;
@@ -2693,6 +2785,9 @@ export async function getUnifiedParserServiceStatus(
             precomputedHarnesses: opts.precomputedCliHarnesses,
             ...(opts.precomputedGeneration !== undefined
               ? { precomputedGeneration: opts.precomputedGeneration }
+              : {}),
+            ...(opts.precomputedCliHarnessesCheckedAtMs !== undefined
+              ? { precomputedHarnessesCheckedAtMs: opts.precomputedCliHarnessesCheckedAtMs }
               : {}),
           }
         : {}),

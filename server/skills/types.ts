@@ -58,6 +58,13 @@ export interface ParserStatusProbeOptions {
   multimodalIsRemote?: boolean;
   precomputedCliHarnesses?: ReadonlyArray<CliHarnessStatus>;
   /**
+   * hq#18 R3 P1-2: the REAL sampling moment (`Date.now()` basis) of
+   * `precomputedCliHarnesses`. The host-CLI-vision cache lifetime always counts from
+   * this timestamp; a list older than the vision TTL is never reused as a fresh
+   * probe round and never renews the cached expiry.
+   */
+  precomputedCliHarnessesCheckedAtMs?: number;
+  /**
    * Host-CLI-vision cache generation observed when `precomputedCliHarnesses` was
    * captured. A list from an older generation (a binding changed meanwhile) is ignored
    * instead of being published into the newer cache.

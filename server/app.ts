@@ -463,6 +463,10 @@ export async function createApp(
     const generation = opts?.precomputedGeneration ?? getHostCliVisionCacheGeneration();
     let preferredCliHarnessId: CliHarnessId | null | undefined;
     let precomputedCliHarnesses = opts?.precomputedCliHarnesses;
+    // hq#18 R3 P1-2: the REAL sampling moment of the CLI list. A list served from the
+    // 15s model probe cache must never re-validate as a fresh vision probe round nor
+    // renew the 10s vision cache lifetime.
+    let precomputedCliHarnessesCheckedAtMs = opts?.precomputedCliHarnessesCheckedAtMs;
     let multimodal:
       | { configured: boolean; providerLabel: string | null; isRemote: boolean }
       | undefined =
@@ -497,10 +501,14 @@ export async function createApp(
       typeof modelRouter?.getCliHarnessesStatus === 'function'
     ) {
       pending.push(
-        modelRouter
-          .getCliHarnessesStatus()
-          .then((h) => {
-            precomputedCliHarnesses = h;
+        (typeof modelRouter.getCliHarnessesStatusSnapshot === 'function'
+          ? modelRouter.getCliHarnessesStatusSnapshot()
+          : modelRouter
+              .getCliHarnessesStatus()
+              .then((harnesses) => ({ harnesses, checkedAtMs: Date.now() })))
+          .then((snapshot) => {
+            precomputedCliHarnesses = snapshot.harnesses;
+            precomputedCliHarnessesCheckedAtMs = snapshot.checkedAtMs;
           })
           .catch(() => undefined),
       );
@@ -532,7 +540,13 @@ export async function createApp(
           }
         : {}),
       ...(precomputedCliHarnesses
-        ? { precomputedCliHarnesses, precomputedGeneration: generation }
+        ? {
+            precomputedCliHarnesses,
+            precomputedGeneration: generation,
+            ...(precomputedCliHarnessesCheckedAtMs !== undefined
+              ? { precomputedCliHarnessesCheckedAtMs }
+              : {}),
+          }
         : {}),
     });
   };

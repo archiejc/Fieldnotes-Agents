@@ -291,11 +291,22 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
       mmSlotForProbe.providerId && !isVirtualProviderId(mmSlotForProbe.providerId)
         ? status.providers.find((p) => p.id === mmSlotForProbe.providerId)
         : undefined;
-    const mmPlan = buildMultimodalPlanContext({
-      configured: mmSlotForProbe.configured,
-      providerLabel: mmSlotForProbe.providerLabel,
-      baseUrl: mmProviderForProbe?.baseUrl,
-    });
+    // hq#18 R3 P2-1: ask the router to resolve the slot's REAL endpoint - including
+    // `env:*` virtual fallback slots whose URL only exists in the environment - instead
+    // of recomputing `isRemote` from a possibly missing provider URL, so both status
+    // surfaces can never disagree about loopback vs remote. Because the returned plan is
+    // the SAME metadata the router used to align `parserService` (incl. its
+    // `plannedRoute`), the enrichment below can never overwrite a correct router-side
+    // plan with a URL-less one. Stub routers without the method keep the local fallback.
+    const mmPlan =
+      (typeof modelRouter.resolveMultimodalSlotPlan === 'function'
+        ? await modelRouter.resolveMultimodalSlotPlan(mmSlotForProbe, status.providers)
+        : undefined) ??
+      buildMultimodalPlanContext({
+        configured: mmSlotForProbe.configured,
+        providerLabel: mmSlotForProbe.providerLabel,
+        baseUrl: mmProviderForProbe?.baseUrl,
+      });
 
     // The router hands over a snapshot that was freshly aligned in THIS call (also for
     // `refresh=1`), so the route only probes when none exists or its input is wrong -
