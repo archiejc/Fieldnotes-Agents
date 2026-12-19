@@ -647,6 +647,7 @@ export const ALL_TABLE_NAMES = [
   'provider_profiles',
   'task_model_bindings',
   'projects',
+  'user_mcp_tokens',
   'sources',
   'source_anchors',
   'project_themes',

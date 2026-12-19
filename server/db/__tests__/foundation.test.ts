@@ -117,7 +117,7 @@ test.after(async () => {
   await fsp.rm(TEST_TMP_ROOT, { recursive: true, force: true }).catch(() => undefined);
 });
 
-test('1. PGlite + pgvector boot, exact 19 tables, idempotent BOOTSTRAP_SQL, persistent dir restart, and HNSW cosine similarity search', async (t) => {
+test('1. PGlite + pgvector boot, exact 20 tables, idempotent BOOTSTRAP_SQL, persistent dir restart, and HNSW cosine similarity search', async (t) => {
   const ctx = await createDatabase({ inMemory: true });
   t.after(async () => {
     await ctx.close();
@@ -125,7 +125,7 @@ test('1. PGlite + pgvector boot, exact 19 tables, idempotent BOOTSTRAP_SQL, pers
 
   assert.equal(ctx.storageMode, 'pglite');
 
-  // Verify exact 19 base tables in public schema
+  // Verify exact 20 base tables in public schema
   const tableResult = await ctx.db.execute(
     `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY table_name ASC`,
   );
@@ -133,7 +133,7 @@ test('1. PGlite + pgvector boot, exact 19 tables, idempotent BOOTSTRAP_SQL, pers
     (r) => r.table_name,
   );
   const expectedTables = [...schema.ALL_TABLE_NAMES].sort();
-  assert.equal(actualTables.length, 19);
+  assert.equal(actualTables.length, 20);
   assert.deepEqual(actualTables, expectedTables);
 
   // Verify HNSW vector_cosine_ops indexes exist on both data_slices and canonical_nodes
@@ -153,7 +153,7 @@ test('1. PGlite + pgvector boot, exact 19 tables, idempotent BOOTSTRAP_SQL, pers
   const afterRerun = await ctx.db.execute(
     `SELECT COUNT(*)::int AS cnt FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'`,
   );
-  assert.equal((afterRerun.rows[0] as { cnt: number }).cnt, 19);
+  assert.equal((afterRerun.rows[0] as { cnt: number }).cnt, 20);
 
   // Seed Case #04 and run pgvector cosineDistance similarity search over data_slices
   await seedCase04IfEmpty(ctx.db);
