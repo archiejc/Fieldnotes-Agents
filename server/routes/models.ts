@@ -15,7 +15,10 @@ import {
   formatSafePrimitive,
   scrubSafeErrorMessage,
 } from '../orchestrator/sidekickOrchestrator';
-import { computePlannedParserRoute } from '../parsers/ppStructureV3Parser';
+import {
+  buildMultimodalPlanContext,
+  computePlannedParserRoute,
+} from '../parsers/ppStructureV3Parser';
 import {
   InvalidSlotBindingError,
   isVirtualProviderId,
@@ -23,6 +26,7 @@ import {
   type TestProviderConnectionInput,
 } from '../providers/modelRouter';
 import { scrubSecretFromMessage } from '../providers/localDeployConfig';
+import type { ParserStatusProbeOptions } from '../skills/types';
 import { asyncHandler, HttpRequestError } from './projects';
 
 const VALID_PROVIDER_KINDS: ReadonlySet<ProviderKind> = new Set([
@@ -247,7 +251,7 @@ function parseAndValidateExtraHeaders(
 
 export interface ModelsRouterDeps {
   modelRouter: ManageableModelRouter;
-  getParserStatus?: () => Promise<ParserServiceStatus>;
+  getParserStatus?: (opts?: ParserStatusProbeOptions) => Promise<ParserServiceStatus>;
 }
 
 export function createModelsRouter(deps: ModelsRouterDeps): Router {
@@ -269,15 +273,63 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
     let parserService = status.parserService;
     let parserProbeError = status.probeDiagnostics?.parserProbeError ?? null;
 
-    if (getParserStatus && (refresh || !parserService)) {
+    // hq#18: the parser snapshot must be derived from the SAME live inputs as this
+    // response (active CLI incl. `null`, multimodal slot state). The router already
+    // aligns its snapshot; this guard only repairs snapshots that record a different
+    // input preference (e.g. a router stub). It compares the recorded INPUT, never
+    // `selectedHarness`: a hard pin (`FIELDNOTES_VISION_CLI_HARNESS`) or an offline
+    // soft fallback legitimately selects another CLI and must not trigger re-probing.
+    const activeHarnessId = status.activeCliHarnessId ?? null;
+    const recordedPreference = parserService?.channels?.hostCliVision?.preferredHarness;
+    const snapshotMismatch =
+      parserService !== undefined &&
+      recordedPreference !== undefined &&
+      recordedPreference !== activeHarnessId;
+
+    const mmSlotForProbe = status.slots.multimodal_ingest;
+    const mmProviderForProbe =
+      mmSlotForProbe.providerId && !isVirtualProviderId(mmSlotForProbe.providerId)
+        ? status.providers.find((p) => p.id === mmSlotForProbe.providerId)
+        : undefined;
+    // hq#18 R3 P2-1: ask the router to resolve the slot's REAL endpoint - including
+    // `env:*` virtual fallback slots whose URL only exists in the environment - instead
+    // of recomputing `isRemote` from a possibly missing provider URL, so both status
+    // surfaces can never disagree about loopback vs remote. Because the returned plan is
+    // the SAME metadata the router used to align `parserService` (incl. its
+    // `plannedRoute`), the enrichment below can never overwrite a correct router-side
+    // plan with a URL-less one. Stub routers without the method keep the local fallback.
+    const mmPlan =
+      (typeof modelRouter.resolveMultimodalSlotPlan === 'function'
+        ? await modelRouter.resolveMultimodalSlotPlan(mmSlotForProbe, status.providers)
+        : undefined) ??
+      buildMultimodalPlanContext({
+        configured: mmSlotForProbe.configured,
+        providerLabel: mmSlotForProbe.providerLabel,
+        baseUrl: mmProviderForProbe?.baseUrl,
+      });
+
+    // The router hands over a snapshot that was freshly aligned in THIS call (also for
+    // `refresh=1`), so the route only probes when none exists or its input is wrong -
+    // never a second time for the same round. No CLI list from `status` is forwarded: it
+    // may predate a binding change that happened while this request was in flight.
+    if (getParserStatus && (!parserService || snapshotMismatch)) {
       try {
-        const freshParser = await getParserStatus();
+        const freshParser = await getParserStatus({
+          preferredCliHarnessId: activeHarnessId,
+          multimodalConfigured: mmPlan.configured,
+          multimodalProviderLabel: mmPlan.providerLabel,
+          multimodalIsRemote: mmPlan.isRemote,
+        });
         parserService = freshParser;
         parserProbeError = freshParser.probeError ?? null;
       } catch (err) {
         parserProbeError = scrubSecretFromMessage(
           err instanceof Error ? err.message : String(err),
         );
+        if (snapshotMismatch) {
+          // Never keep announcing a vision channel derived for another CLI.
+          parserService = undefined;
+        }
       }
     }
 
@@ -285,27 +337,17 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
       parserService &&
       (parserService.channels !== undefined || parserService.plannedRoute !== undefined)
     ) {
-      const mmSlot = status.slots.multimodal_ingest;
-      const mmProvider =
-        mmSlot.providerId && !isVirtualProviderId(mmSlot.providerId)
-          ? status.providers.find((p) => p.id === mmSlot.providerId)
-          : undefined;
-      const mmEndpoint = mmProvider?.baseUrl?.trim() || null;
-      const mmIsLocal = mmEndpoint
-        ? /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(mmEndpoint)
-        : false;
       parserService = {
         ...parserService,
-        plannedRoute: computePlannedParserRoute(parserService, {
-          configured: mmSlot.configured,
-          providerLabel: mmSlot.providerLabel,
-          isRemote: mmSlot.configured ? !mmIsLocal : false,
-        }),
+        plannedRoute: computePlannedParserRoute(parserService, mmPlan),
       };
     }
 
+    // The original `status.parserService` must not leak back through the spread when the
+    // route decided to revoke or replace it.
+    const { parserService: _routerParserService, ...statusWithoutParser } = status;
     const enriched = {
-      ...status,
+      ...statusWithoutParser,
       ...(parserService ? { parserService } : {}),
       ...(status.probeDiagnostics || parserProbeError
         ? {

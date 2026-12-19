@@ -1,9 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
+import type { ModalityParserAdapter } from '../parsers/modalityParser';
 import type { StageId } from '../../src/domain/data';
 import {
   ALL_TASK_MODEL_SLOTS,
+  type CliHarnessId,
+  type CliHarnessStatus,
   type CodexCliStatus,
   type ModelOnboardingStatus,
   type ProviderKind,
@@ -40,9 +43,58 @@ export interface StructuredGenerateInput<T> {
   }>;
 }
 
+/**
+ * hq#18: inputs of one parser status probe. `preferredCliHarnessId` is the live
+ * Sidekick CLI (an explicit `null` means "none selected" and is honoured verbatim);
+ * `multimodalConfigured` is the state of the multimodal_ingest slot; and
+ * `precomputedCliHarnesses` are CLI statuses of the SAME probe round so the probe
+ * never re-probes every CLI.
+ */
+export interface ParserStatusProbeOptions {
+  preferredCliHarnessId?: CliHarnessId | null;
+  multimodalConfigured?: boolean;
+  /** Metadata of the same multimodal_ingest slot, shared by every status surface. */
+  multimodalProviderLabel?: string | null;
+  multimodalIsRemote?: boolean;
+  precomputedCliHarnesses?: ReadonlyArray<CliHarnessStatus>;
+  /**
+   * hq#18 R3 P1-2: the REAL sampling moment (`Date.now()` basis) of
+   * `precomputedCliHarnesses`. The host-CLI-vision cache lifetime always counts from
+   * this timestamp; a list older than the vision TTL is never reused as a fresh
+   * probe round and never renews the cached expiry.
+   */
+  precomputedCliHarnessesCheckedAtMs?: number;
+  /**
+   * Host-CLI-vision cache generation observed when `precomputedCliHarnesses` was
+   * captured. A list from an older generation (a binding changed meanwhile) is ignored
+   * instead of being published into the newer cache.
+   */
+  precomputedGeneration?: number;
+}
+
+/**
+ * Plan metadata of the multimodal_ingest slot. Every surface that computes
+ * `plannedRoute` must use this same triple.
+ */
+export interface MultimodalPlanContext {
+  configured: boolean;
+  providerLabel: string | null;
+  isRemote: boolean;
+}
+
 export interface ModelRouterInterface {
   isSlotConfigured(slot: TaskModelSlot): Promise<boolean>;
   getSlotProviderKind?(slot: TaskModelSlot): Promise<ProviderKind | null>;
+  /**
+   * hq#18: resolves the CLI harness currently selected in Sidekick
+   * (`activeCliHarnessId`), following the strict `deep_reasoning ->
+   * fast_extract` rule for BOTH auto-bound and manually bound slots.
+   * Returns `null` when no CLI provider kind is active. Implementations MUST
+   * never call the parser status probe (no recursion).
+   */
+  resolveActiveCliHarnessId?(): Promise<CliHarnessId | null>;
+  /** Same multimodal slot metadata the onboarding status uses for `plannedRoute`. */
+  getMultimodalPlanContext?(): Promise<MultimodalPlanContext>;
   getOnboardingStatus(): Promise<ModelOnboardingStatus>;
   generateStructured<T>(
     input: StructuredGenerateInput<T>,
@@ -57,6 +109,12 @@ export interface SkillExecutionContext {
   db: AppDatabase;
   blobStorage: BlobStorageAdapter;
   modelRouter: ModelRouterInterface;
+  /**
+   * Application-level default PDF/modality parser. The built-in multimodal slicer
+   * uses it when no explicit `parser` was given to `createMultimodalSlicerSkill`, so
+   * a shared/default skill registry still parses with the app's CLI environment.
+   */
+  modalityParser?: ModalityParserAdapter;
   projectId: string;
   stage?: StageId;
   emitStep?: (stepLabel: string) => void;

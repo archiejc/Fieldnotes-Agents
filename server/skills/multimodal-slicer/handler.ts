@@ -711,7 +711,10 @@ export function createMultimodalSlicerSkill(
         );
 
       // 3. Parse source into granular PP-Structure-compatible anchors (outside transaction)
-      const parseResult = await parserAdapter.parse(
+      // Precedence: explicit `parser` option (caller's own policy) > the application's
+      // default parser carried by the execution context > this module's default.
+      const activeParser = options?.parser ?? ctx.modalityParser ?? parserAdapter;
+      const parseResult = await activeParser.parse(
         {
           projectId: ctx.projectId,
           sourceId,

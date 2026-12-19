@@ -13,7 +13,9 @@ import type { ViteDevServer } from 'vite';
 import {
   MAX_PROJECT_BACKUP_BYTES,
   MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
+  type CliHarnessId,
   type ModelNotConfiguredHttpError,
+  type ParserServiceStatus,
 } from '../src/domain/apiTypes';
 import {
   createDatabase,
@@ -48,7 +50,12 @@ import {
   inspectImportPayloadRawRanges,
   type ImportPayloadByteRanges,
 } from './parsers/jsonRawRangeScanner';
-import { getUnifiedParserServiceStatus } from './parsers/ppStructureV3Parser';
+import { createDefaultModalityParser, type ModalityParserAdapter } from './parsers/modalityParser';
+import type { CliHarnessOptions } from './providers/cliHarnessRegistry';
+import {
+  getHostCliVisionCacheGeneration,
+  getUnifiedParserServiceStatus,
+} from './parsers/ppStructureV3Parser';
 import { createArtifactsRouter } from './routes/artifacts';
 import { createModelsRouter } from './routes/models';
 import { createOntologyAndGraphRouter } from './routes/ontologyAndGraph';
@@ -56,8 +63,10 @@ import { createParsersRouter } from './routes/parsers';
 import { createProjectsRouter, HttpRequestError } from './routes/projects';
 import { createSidekickRouter } from './routes/sidekick';
 import { createSourcesRouter } from './routes/sources';
+import { createMultimodalSlicerSkill } from './skills/multimodal-slicer/handler';
 import {
   createSkillRegistry,
+  withAppModalityParser,
   type SkillRegistry,
 } from './skills/registry';
 import {
@@ -72,7 +81,7 @@ import {
   type GoogleDriveSecretProtector,
 } from './googleDrive/desktopOAuth';
 import { createGoogleDriveRouter } from './routes/googleDrive';
-import { ModelNotConfiguredError } from './skills/types';
+import { ModelNotConfiguredError, type ParserStatusProbeOptions } from './skills/types';
 import {
   BlobDeletionError,
   BlobNotFoundError,
@@ -138,6 +147,8 @@ export interface CreateAppOptions {
 
 export interface AppInstance {
   app: Express;
+  /** The application's default modality parser (what the stock slicer parses PDFs with). */
+  modalityParser: ModalityParserAdapter;
   dbCtx: DatabaseContext;
   blobStorage: BlobStorageAdapter;
   modelRouter: ManageableModelRouter;
@@ -424,19 +435,121 @@ export async function createApp(
       ? { FIELDNOTES_HOST_CLI_VISION: 'disabled' }
       : {}),
   };
-  const getParserStatus = () =>
-    getUnifiedParserServiceStatus(routerEnv, {
-      cliHarnessOptions: {
-        codexPath: options.codexPath ?? env.FIELDNOTES_CODEX_PATH?.trim(),
-        agyPath: options.agyPath ?? env.FIELDNOTES_AGY_PATH?.trim(),
-        piPath: options.piPath ?? env.FIELDNOTES_PI_PATH?.trim(),
-        claudePath: options.claudePath ?? env.FIELDNOTES_CLAUDE_PATH?.trim(),
-        dshPath: options.dshPath ?? env.FIELDNOTES_DSH_PATH?.trim(),
-        localFetchFn: options.localFetchFn,
-        scratchDir,
-        env: routerEnv,
-      },
+  // One CLI harness option set shared by the model router, the parser status probe
+  // and the REAL default PDF parser, so every consumer sees the same tool set (managed
+  // `cli-bin` PATH, explicit binary paths, scratch dir). Without it the actual PDF
+  // parser would probe from `process.env` alone and could hand pages to another CLI
+  // than the one the status endpoints announce.
+  const parserCliHarnessOptions: CliHarnessOptions = {
+    codexPath: options.codexPath ?? env.FIELDNOTES_CODEX_PATH?.trim(),
+    agyPath: options.agyPath ?? env.FIELDNOTES_AGY_PATH?.trim(),
+    piPath: options.piPath ?? env.FIELDNOTES_PI_PATH?.trim(),
+    claudePath: options.claudePath ?? env.FIELDNOTES_CLAUDE_PATH?.trim(),
+    dshPath: options.dshPath ?? env.FIELDNOTES_DSH_PATH?.trim(),
+    localFetchFn: options.localFetchFn,
+    scratchDir,
+    env: routerEnv,
+  };
+  // hq#18: unified parser status probe. Callers that already know the live Sidekick CLI
+  // (the model router alignment, `GET /api/models/status`) pass `preferredCliHarnessId`
+  // (including an explicit `null`), the multimodal slot state and the harness statuses
+  // of the same probe round. Otherwise (`GET /api/parsers/status`) the live CLI /
+  // multimodal slot are resolved from the router (zero recursion into parser probing).
+  const getParserStatus = async (
+    opts?: ParserStatusProbeOptions,
+  ): Promise<ParserServiceStatus> => {
+    // Cache generation observed BEFORE any CLI list is gathered: a list gathered here
+    // is only published into the host-vision cache while that generation is current.
+    const generation = opts?.precomputedGeneration ?? getHostCliVisionCacheGeneration();
+    let preferredCliHarnessId: CliHarnessId | null | undefined;
+    let precomputedCliHarnesses = opts?.precomputedCliHarnesses;
+    // hq#18 R3 P1-2: the REAL sampling moment of the CLI list. A list served from the
+    // 15s model probe cache must never re-validate as a fresh vision probe round nor
+    // renew the 10s vision cache lifetime.
+    let precomputedCliHarnessesCheckedAtMs = opts?.precomputedCliHarnessesCheckedAtMs;
+    let multimodal:
+      | { configured: boolean; providerLabel: string | null; isRemote: boolean }
+      | undefined =
+      opts?.multimodalConfigured !== undefined
+        ? {
+            configured: opts.multimodalConfigured,
+            providerLabel: opts.multimodalProviderLabel ?? null,
+            isRemote: opts.multimodalIsRemote ?? false,
+          }
+        : undefined;
+
+    // Resolve whatever the caller did not provide - concurrently, so the router's
+    // single-flighted CLI probes are shared instead of repeated one after another.
+    const pending: Array<Promise<void>> = [];
+    if (opts && Object.prototype.hasOwnProperty.call(opts, 'preferredCliHarnessId')) {
+      preferredCliHarnessId = opts.preferredCliHarnessId;
+    } else if (typeof modelRouter?.resolveActiveCliHarnessId === 'function') {
+      pending.push(
+        modelRouter
+          .resolveActiveCliHarnessId()
+          .then((v) => {
+            preferredCliHarnessId = v;
+          })
+          .catch(() => {
+            preferredCliHarnessId = null;
+          }),
+      );
+    }
+    if (
+      !precomputedCliHarnesses &&
+      cliAutoDetectEnabled &&
+      typeof modelRouter?.getCliHarnessesStatus === 'function'
+    ) {
+      pending.push(
+        (typeof modelRouter.getCliHarnessesStatusSnapshot === 'function'
+          ? modelRouter.getCliHarnessesStatusSnapshot()
+          : modelRouter
+              .getCliHarnessesStatus()
+              .then((harnesses) => ({ harnesses, checkedAtMs: Date.now() })))
+          .then((snapshot) => {
+            precomputedCliHarnesses = snapshot.harnesses;
+            precomputedCliHarnessesCheckedAtMs = snapshot.checkedAtMs;
+          })
+          .catch(() => undefined),
+      );
+    }
+    if (!multimodal && modelRouter) {
+      pending.push(
+        (typeof modelRouter.getMultimodalPlanContext === 'function'
+          ? modelRouter.getMultimodalPlanContext()
+          : modelRouter
+              .isSlotConfigured('multimodal_ingest')
+              .then((configured) => ({ configured, providerLabel: null, isRemote: false }))
+        )
+          .then((m) => {
+            multimodal = m;
+          })
+          .catch(() => undefined),
+      );
+    }
+    await Promise.all(pending);
+
+    return getUnifiedParserServiceStatus(routerEnv, {
+      cliHarnessOptions: parserCliHarnessOptions,
+      preferredCliHarnessId,
+      ...(multimodal
+        ? {
+            multimodalConfigured: multimodal.configured,
+            multimodalProviderLabel: multimodal.providerLabel,
+            multimodalIsRemote: multimodal.isRemote,
+          }
+        : {}),
+      ...(precomputedCliHarnesses
+        ? {
+            precomputedCliHarnesses,
+            precomputedGeneration: generation,
+            ...(precomputedCliHarnessesCheckedAtMs !== undefined
+              ? { precomputedCliHarnessesCheckedAtMs }
+              : {}),
+          }
+        : {}),
     });
+  };
 
   try {
     const seed = options.seedOnBoot === true ? await seedCase04IfEmpty(dbCtx.db) : null;
@@ -495,7 +608,23 @@ export async function createApp(
     throw err;
   }
 
-  const skillRegistry = options.skillRegistry ?? createSkillRegistry();
+  // The default PDF pipeline gets the SAME env / CLI paths as the status probes.
+  // The parser env is the SAME effective env the status probes use (not `process.env`), so
+  // `FIELDNOTES_PARSER_ACCELERATOR`, the global host-vision switch and the CLI search path
+  // can never disagree between what is announced and what is executed.
+  const defaultModalityParser = createDefaultModalityParser({
+    ppStructure: {
+      env: routerEnv,
+      hostCliVisionOptions: { env: routerEnv, harnessOptions: parserCliHarnessOptions },
+    },
+  });
+  // An externally supplied registry that still uses the stock slicer parses with the app
+  // parser too (via the execution context); a caller-provided parser/module is kept as is.
+  const skillRegistry = options.skillRegistry
+    ? withAppModalityParser(options.skillRegistry, defaultModalityParser)
+    : createSkillRegistry({
+        'multimodal-slicer': createMultimodalSlicerSkill({ parser: defaultModalityParser }),
+      });
   const sidekickOrchestrator = createSidekickOrchestrator({
     db: dbCtx.db,
     blobStorage,
@@ -1047,6 +1176,7 @@ export async function createApp(
 
   return {
     app,
+    modalityParser: defaultModalityParser,
     dbCtx,
     blobStorage,
     modelRouter,

@@ -5,17 +5,25 @@ import type { SourceAnchorKind } from '../../src/domain/data';
 import type {
   AnchorBBoxJson,
   AnchorStructuredPayloadJson,
+  CliHarnessId,
+  CliHarnessStatus,
   HealthResponse,
   ParserAcceleratorMode,
   ParserServiceChannels,
   ParserServiceStatus,
 } from '../../src/domain/apiTypes';
-import type { CliHarnessOptions } from '../providers/cliHarnessRegistry';
+import {
+  harnessIdForProviderKind,
+  isCliProviderKind,
+  type CliHarnessOptions,
+} from '../providers/cliHarnessRegistry';
 import { ModelNotConfiguredError } from '../skills/types';
 import {
-  getHostCliVisionStatus,
+  deriveHostCliVisionStatus,
   parsePdfWithHostCliVision,
+  probeHostCliVisionRaw,
   type HostCliVisionParseOptions,
+  type HostCliVisionRawProbe,
   type HostCliVisionStatus,
 } from './hostCliVisionParser';
 import {
@@ -36,6 +44,7 @@ import {
   type ModalityParserDescriptor,
   type ParsedAnchorDraft,
 } from './modalityParser';
+import { detectAvailablePdfRenderers } from './pdfPageRenderer';
 
 /**
  * Positioned text run extracted from a PDF page viewport (`[0..100]` percentages).
@@ -2302,12 +2311,46 @@ export async function probePPStructureHealth(
   }
 }
 
-function isHostCliVisionDisabled(env: Record<string, string | undefined>): boolean {
+function isGlobalHostCliVisionDisabled(env: Record<string, string | undefined>): boolean {
   const hostVisionFlag = (env.FIELDNOTES_HOST_CLI_VISION ?? '').trim().toLowerCase();
-  if (DISABLED_ENDPOINT_VALUES.has(hostVisionFlag)) return true;
+  return DISABLED_ENDPOINT_VALUES.has(hostVisionFlag);
+}
+
+/**
+ * Whether the host CLI vision channel is switched off.
+ *
+ * - `FIELDNOTES_HOST_CLI_VISION=disabled` is the GLOBAL channel switch: it disables the
+ *   channel for everyone, including callers with an explicit `harnessId`.
+ * - `FIELDNOTES_VISION_CLI_HARNESS=disabled` is only the priority-2 environment lock: an
+ *   explicit `harnessId` hard pin (priority 1) pierces it.
+ */
+function isHostCliVisionDisabled(
+  env: Record<string, string | undefined>,
+  explicitHarnessId?: CliHarnessId | null,
+): boolean {
+  if (isGlobalHostCliVisionDisabled(env)) return true;
+  if (explicitHarnessId) return false;
   const visionHarnessFlag = (env.FIELDNOTES_VISION_CLI_HARNESS ?? '').trim().toLowerCase();
-  if (DISABLED_ENDPOINT_VALUES.has(visionHarnessFlag)) return true;
-  return false;
+  return DISABLED_ENDPOINT_VALUES.has(visionHarnessFlag);
+}
+
+function buildDisabledHostCliVisionStatus(): HostCliVisionStatus {
+  return {
+    available: false,
+    ready: false,
+    disabled: true,
+    selectedHarness: null,
+    selectedProtocol: null,
+    pinnedHarness: null,
+    harnesses: [],
+    renderers: {
+      pdftoppm: null,
+      pymupdf: false,
+      gs: null,
+      preferredBackend: 'pure_js_fallback',
+    },
+    statusText: 'Host CLI vision disabled.',
+  };
 }
 
 function buildEffectiveEnvForHostCliProbe(
@@ -2331,36 +2374,52 @@ function buildEffectiveEnvForHostCliProbe(
 }
 
 const HOST_CLI_VISION_CACHE_TTL_MS = 10_000;
-const hostCliVisionStatusCache = new Map<
-  string,
-  { expiresAt: number; value?: HostCliVisionStatus; inflight?: Promise<HostCliVisionStatus> }
->();
 
-async function getCachedHostCliVisionStatus(
-  env: Record<string, string | undefined>,
+interface HostCliVisionRawCacheEntry {
+  epoch: number;
+  expiresAt: number;
+  /**
+   * When the PDF rasterizer availability inside `value` was actually probed. It has its
+   * own lifetime: reusing the renderers for a newer CLI list must never extend it.
+   */
+  renderersExpiresAt?: number;
+  /**
+   * hq#18 R3 P1-2/P1-3: the REAL sampling moment of `value.harnesses`. `expiresAt`
+   * always counts from this timestamp (never renewed by a consumer reading an old
+   * list), and a late-finishing older probe round may never replace an entry whose
+   * list was sampled NEWER.
+   */
+  harnessesCapturedAtMs?: number;
+  value?: HostCliVisionRawProbe;
+  inflight?: Promise<HostCliVisionRawProbe>;
+}
+
+// The cache holds the RAW probe (installed/ready harnesses + rasterizers) only. The
+// selection policy (explicit pin > env pin > Sidekick-selected CLI > ...) is applied
+// per request on top of it, so the preference is never part of a stale cached verdict.
+const hostCliVisionStatusCache = new Map<string, HostCliVisionRawCacheEntry>();
+let hostCliVisionCacheEpoch = 0;
+
+/**
+ * Drops every cached host-CLI-vision probe and bumps the cache epoch so that probes
+ * still in flight can never write their (now outdated) result back. Call on binding
+ * / preference changes and whenever a fresh probe round is known to differ.
+ */
+export function invalidateHostCliVisionStatusCache(): void {
+  hostCliVisionCacheEpoch += 1;
+  hostCliVisionStatusCache.clear();
+}
+
+/** Current cache generation (bumped by every invalidation); see `precomputedGeneration`. */
+export function getHostCliVisionCacheGeneration(): number {
+  return hostCliVisionCacheEpoch;
+}
+
+function hostCliVisionRawCacheKey(
+  effectiveEnv: Record<string, string | undefined>,
   cliOpts?: CliHarnessOptions,
-): Promise<HostCliVisionStatus> {
-  if (isHostCliVisionDisabled(env)) {
-    return {
-      available: false,
-      ready: false,
-      disabled: true,
-      selectedHarness: null,
-      selectedProtocol: null,
-      pinnedHarness: null,
-      harnesses: [],
-      renderers: {
-        pdftoppm: null,
-        pymupdf: false,
-        gs: null,
-        preferredBackend: 'pure_js_fallback',
-      },
-      statusText: 'Host CLI vision disabled.',
-    };
-  }
-
-  const effectiveEnv = buildEffectiveEnvForHostCliProbe(env, cliOpts);
-  const cacheKey = [
+): string {
+  return [
     effectiveEnv.PATH ?? '',
     effectiveEnv.HOME ?? '',
     effectiveEnv.FIELDNOTES_CLI_HARNESS ?? '',
@@ -2374,34 +2433,200 @@ async function getCachedHostCliVisionStatus(
     cliOpts?.claudePath ?? '',
     cliOpts?.dshPath ?? '',
   ].join('||');
+}
 
+async function getHostCliVisionRaw(
+  effectiveEnv: Record<string, string | undefined>,
+  cliOpts?: CliHarnessOptions,
+  precomputed?: {
+    harnesses: ReadonlyArray<CliHarnessStatus>;
+    /** Cache generation the list was captured under (see `invalidateHostCliVisionStatusCache`). */
+    generation?: number;
+    /** hq#18 R3 P1-2: the REAL sampling moment of `harnesses` (model-router probe). */
+    capturedAtMs?: number;
+  },
+): Promise<HostCliVisionRawProbe> {
+  const cacheKey = hostCliVisionRawCacheKey(effectiveEnv, cliOpts);
+  const epoch = hostCliVisionCacheEpoch;
   const now = Date.now();
   const cached = hostCliVisionStatusCache.get(cacheKey);
-  if (cached && cached.value && cached.expiresAt > now) {
-    return cached.value;
-  }
-  if (cached?.inflight) {
-    return cached.inflight;
+  const reusable = cached && cached.epoch === epoch ? cached : undefined;
+
+  // A list captured before the latest invalidation (a binding changed in between) must
+  // neither be published into the newer cache nor answer for it: probe afresh instead.
+  const captured =
+    precomputed &&
+    (precomputed.generation === undefined || precomputed.generation === epoch)
+      ? precomputed
+      : undefined;
+  // hq#18 R3 P1-2: a list from the (up to 15s old) model-router cache is NOT a fresh
+  // vision probe. Once it is older than the vision TTL it must never answer for a new
+  // round: a real probe runs instead.
+  const capturedAtMs = captured?.capturedAtMs;
+  const withinVisionTtl =
+    capturedAtMs === undefined || now - capturedAtMs < HOST_CLI_VISION_CACHE_TTL_MS;
+  // hq#18 R3 P1-3: a late-finishing OLDER probe round (same config epoch) may never
+  // replace - or overwrite - the vision cache entry published by a NEWER round.
+  const notOlderThanCached =
+    capturedAtMs === undefined ||
+    reusable?.harnessesCapturedAtMs === undefined ||
+    capturedAtMs >= reusable.harnessesCapturedAtMs;
+  const usablePrecomputed =
+    captured && withinVisionTtl && notOlderThanCached ? captured : undefined;
+
+  if (!usablePrecomputed) {
+    if (reusable?.value && reusable.expiresAt > now) {
+      // hq#18 R3 P2-2: the CLI list may still be fresh while the rasterizer
+      // availability already expired: re-probe ONLY the renderers and keep the fresh
+      // CLI list instead of silently reusing the expired renderers.
+      const renderersExpiry = reusable.renderersExpiresAt ?? reusable.expiresAt;
+      const cachedValue = reusable.value;
+      if (reusable.inflight) return reusable.inflight;
+      if (renderersExpiry > now) return cachedValue;
+      return refreshHostCliVisionRenderers(
+        cacheKey,
+        epoch,
+        reusable,
+        cachedValue.harnesses,
+        effectiveEnv,
+      );
+    }
+    if (reusable?.inflight) return reusable.inflight;
   }
 
-  const inflight = getHostCliVisionStatus(effectiveEnv, cliOpts)
-    .then((res) => {
-      hostCliVisionStatusCache.set(cacheKey, {
-        expiresAt: Date.now() + HOST_CLI_VISION_CACHE_TTL_MS,
-        value: res,
-      });
-      return res;
-    })
-    .catch((err) => {
-      hostCliVisionStatusCache.delete(cacheKey);
-      throw err;
-    });
-
-  hostCliVisionStatusCache.set(cacheKey, {
-    expiresAt: now + HOST_CLI_VISION_CACHE_TTL_MS,
-    inflight,
+  // A same-round harness list (model router probe) replaces whatever was cached. The
+  // rasterizer availability is reused only inside ITS OWN original lifetime.
+  const reuseRenderers =
+    usablePrecomputed !== undefined &&
+    reusable?.value !== undefined &&
+    (reusable.renderersExpiresAt ?? reusable.expiresAt) > now;
+  const probe = probeHostCliVisionRaw(effectiveEnv, cliOpts, {
+    ...(usablePrecomputed ? { precomputedHarnesses: usablePrecomputed.harnesses } : {}),
+    ...(reuseRenderers ? { precomputedRenderers: reusable!.value!.renderers } : {}),
   });
-  return inflight;
+  // hq#18 R3 P1-2: the cache lifetime ALWAYS counts from the moment the harness list
+  // was sampled - never renewed by `now` when an old list is consumed.
+  const harnessesCapturedAtMs = usablePrecomputed
+    ? (usablePrecomputed.capturedAtMs ?? now)
+    : now;
+  const expiresAt = harnessesCapturedAtMs + HOST_CLI_VISION_CACHE_TTL_MS;
+  const renderersExpiresAt = reuseRenderers
+    ? (reusable!.renderersExpiresAt ?? reusable!.expiresAt)
+    : now + HOST_CLI_VISION_CACHE_TTL_MS;
+  const entry: HostCliVisionRawCacheEntry = {
+    epoch,
+    expiresAt,
+    renderersExpiresAt,
+    harnessesCapturedAtMs,
+    inflight: probe,
+  };
+  hostCliVisionStatusCache.set(cacheKey, entry);
+  try {
+    const value = await probe;
+    // Only the newest entry of the current epoch may publish its result.
+    if (
+      hostCliVisionCacheEpoch === epoch &&
+      hostCliVisionStatusCache.get(cacheKey) === entry
+    ) {
+      hostCliVisionStatusCache.set(cacheKey, {
+        epoch,
+        expiresAt,
+        renderersExpiresAt,
+        harnessesCapturedAtMs,
+        value,
+      });
+    }
+    return value;
+  } catch (err) {
+    if (hostCliVisionStatusCache.get(cacheKey) === entry) {
+      hostCliVisionStatusCache.delete(cacheKey);
+    }
+    throw err;
+  }
+}
+
+/**
+ * hq#18 R3 P2-2: re-probes ONLY the PDF rasterizer availability while the cached CLI
+ * harness list is still inside its own lifetime. The CLI list keeps its ORIGINAL
+ * sampled expiry; only `renderers` and `renderersExpiresAt` are refreshed.
+ */
+async function refreshHostCliVisionRenderers(
+  cacheKey: string,
+  epoch: number,
+  base: HostCliVisionRawCacheEntry,
+  baseHarnesses: HostCliVisionRawProbe['harnesses'],
+  effectiveEnv: Record<string, string | undefined>,
+): Promise<HostCliVisionRawProbe> {
+  const refresh = (async (): Promise<HostCliVisionRawProbe> => {
+    const renderers = await detectAvailablePdfRenderers(effectiveEnv);
+    const value: HostCliVisionRawProbe = { harnesses: baseHarnesses, renderers };
+    if (
+      hostCliVisionCacheEpoch === epoch &&
+      hostCliVisionStatusCache.get(cacheKey) === base
+    ) {
+      hostCliVisionStatusCache.set(cacheKey, {
+        epoch,
+        // The CLI list keeps its original sampled lifetime; only the renderer
+        // availability gets a fresh one.
+        expiresAt: base.expiresAt,
+        renderersExpiresAt: Date.now() + HOST_CLI_VISION_CACHE_TTL_MS,
+        harnessesCapturedAtMs: base.harnessesCapturedAtMs,
+        value,
+      });
+    }
+    return value;
+  })();
+  // Coalesce concurrent callers onto this renderer re-probe.
+  if (hostCliVisionStatusCache.get(cacheKey) === base) {
+    base.inflight = refresh;
+  }
+  return refresh;
+}
+
+interface HostCliVisionStatusRequest {
+  /** Soft preference (usually the Sidekick-selected CLI). `undefined` = none provided. */
+  preferredCliHarnessId?: CliHarnessId | null;
+  /** Explicit hard pin; pierces `FIELDNOTES_VISION_CLI_HARNESS` (but not the global switch). */
+  explicitHarnessId?: CliHarnessId | null;
+  /** Already-probed harness statuses of the same probe round: no CLI is probed again. */
+  precomputedHarnesses?: ReadonlyArray<CliHarnessStatus>;
+  /** Cache generation `precomputedHarnesses` was captured under. */
+  precomputedGeneration?: number;
+  /** hq#18 R3 P1-2: the REAL sampling moment of `precomputedHarnesses`. */
+  precomputedHarnessesCheckedAtMs?: number;
+}
+
+async function getCachedHostCliVisionStatus(
+  env: Record<string, string | undefined>,
+  cliOpts?: CliHarnessOptions,
+  request?: HostCliVisionStatusRequest,
+): Promise<HostCliVisionStatus> {
+  const explicitHarnessId = request?.explicitHarnessId ?? undefined;
+  if (isHostCliVisionDisabled(env, explicitHarnessId)) {
+    return buildDisabledHostCliVisionStatus();
+  }
+  const effectiveEnv = buildEffectiveEnvForHostCliProbe(env, cliOpts);
+  const raw = await getHostCliVisionRaw(
+    effectiveEnv,
+    cliOpts,
+    request?.precomputedHarnesses
+      ? {
+          harnesses: request.precomputedHarnesses,
+          ...(request.precomputedGeneration !== undefined
+            ? { generation: request.precomputedGeneration }
+            : {}),
+          ...(request.precomputedHarnessesCheckedAtMs !== undefined
+            ? { capturedAtMs: request.precomputedHarnessesCheckedAtMs }
+            : {}),
+        }
+      : undefined,
+  );
+  return deriveHostCliVisionStatus(
+    raw,
+    effectiveEnv,
+    request?.preferredCliHarnessId,
+    explicitHarnessId,
+  );
 }
 
 export interface UnifiedParserStatusOptions {
@@ -2410,6 +2635,43 @@ export interface UnifiedParserStatusOptions {
   multimodalConfigured?: boolean;
   multimodalProviderLabel?: string | null;
   multimodalIsRemote?: boolean;
+  /**
+   * hq#18: soft host-CLI-vision preference (usually the CLI currently selected
+   * in Sidekick). Applied below hard pins (`FIELDNOTES_VISION_CLI_HARNESS` /
+   * explicit harnessId) but above `FIELDNOTES_CLI_HARNESS` and the static
+   * priority list; also invalidates the 10s status cache per value.
+   */
+  preferredCliHarnessId?: CliHarnessId | null;
+  /**
+   * hq#18: CLI harness statuses already probed in the SAME round (model router).
+   * Host CLI vision then reuses them instead of probing every CLI again.
+   */
+  precomputedCliHarnesses?: ReadonlyArray<CliHarnessStatus>;
+  /** Cache generation `precomputedCliHarnesses` was captured under. */
+  precomputedGeneration?: number;
+  /** hq#18 R3 P1-2: the REAL sampling moment of `precomputedCliHarnesses`. */
+  precomputedCliHarnessesCheckedAtMs?: number;
+}
+
+const LOOPBACK_ENDPOINT_RE = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i;
+
+/**
+ * The ONE definition of the multimodal_ingest plan metadata. `/api/models/status`,
+ * `/api/parsers/status` and the model router all derive `plannedRoute` from it, so
+ * `isGuaranteedOffline` / `mayUseRemoteModel` / the provider label can never disagree.
+ */
+export function buildMultimodalPlanContext(slot: {
+  configured: boolean;
+  providerLabel?: string | null;
+  baseUrl?: string | null;
+}): { configured: boolean; providerLabel: string | null; isRemote: boolean } {
+  const endpoint = slot.baseUrl?.trim() || null;
+  const isLocal = endpoint ? LOOPBACK_ENDPOINT_RE.test(endpoint) : false;
+  return {
+    configured: slot.configured,
+    providerLabel: slot.providerLabel ?? null,
+    isRemote: slot.configured ? !isLocal : false,
+  };
 }
 
 export function computePlannedParserRoute(
@@ -2516,7 +2778,20 @@ export async function getUnifiedParserServiceStatus(
   const [ppSettled, vlmSettled, cliSettled] = await Promise.allSettled([
     probePPStructureHealth(env),
     getLocalVlmStatus(env, opts?.localVlmFetchFn),
-    getCachedHostCliVisionStatus(env, opts?.cliHarnessOptions),
+    getCachedHostCliVisionStatus(env, opts?.cliHarnessOptions, {
+      preferredCliHarnessId: opts?.preferredCliHarnessId,
+      ...(opts?.precomputedCliHarnesses
+        ? {
+            precomputedHarnesses: opts.precomputedCliHarnesses,
+            ...(opts.precomputedGeneration !== undefined
+              ? { precomputedGeneration: opts.precomputedGeneration }
+              : {}),
+            ...(opts.precomputedCliHarnessesCheckedAtMs !== undefined
+              ? { precomputedHarnessesCheckedAtMs: opts.precomputedCliHarnessesCheckedAtMs }
+              : {}),
+          }
+        : {}),
+    }),
   ]);
 
   const ppUrls = resolveConfiguredPPStructureUrls(env);
@@ -2641,6 +2916,15 @@ export async function getUnifiedParserServiceStatus(
     },
     hostCliVision: {
       ready: hostCliReady,
+      // The soft preference this snapshot was derived from (`null` = none selected,
+      // absent = not provided). Callers compare it with the live Sidekick CLI to
+      // decide whether the snapshot is current - never `selectedHarness`, which may
+      // legitimately differ (hard pin, offline soft fallback).
+      ...(opts !== undefined &&
+      Object.prototype.hasOwnProperty.call(opts, 'preferredCliHarnessId') &&
+      opts.preferredCliHarnessId !== undefined
+        ? { preferredHarness: opts.preferredCliHarnessId }
+        : {}),
       selectedHarness: hostCliDisabled ? null : hostCli.selectedHarness,
       protocol: hostCliDisabled ? null : hostCli.selectedProtocol,
       rasterizerBackend: hostCli.renderers.preferredBackend,
@@ -2716,7 +3000,11 @@ export async function getUnifiedParserServiceStatus(
         activeAccelerator = 'local_vlm';
       } else if (ppProbe.healthy) {
         activeAccelerator = ppActiveKind;
-      } else if (hostCliReady) {
+      } else if (hostCliReady && !opts?.multimodalConfigured) {
+        // parse() skips host CLI vision in auto mode once a multimodal_ingest slot is
+        // configured (the built-in layout + hybrid VLM path takes over), so the plan
+        // must not announce the CLI channel in that case. Its readiness stays visible
+        // in `channels.hostCliVision` / `availableAccelerators`.
         activeAccelerator = 'host_cli_vision';
       } else {
         activeAccelerator = 'builtin';
@@ -3820,6 +4108,38 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
     return lowerMime.includes('pdf') || lowerName.endsWith('.pdf');
   }
 
+  /**
+   * hq#18: resolves the CLI harness currently selected in Sidekick
+   * (`activeCliHarnessId`) so host CLI vision follows the user's live choice
+   * instead of the static priority list. Prefers
+   * `ModelRouterInterface.resolveActiveCliHarnessId()` and otherwise falls back
+   * to `getSlotProviderKind('deep_reasoning') -> getSlotProviderKind('fast_extract')`
+   * via `isCliProviderKind` + `harnessIdForProviderKind`. Any error degrades to
+   * `null` (smooth fallback to env/priority selection).
+   */
+  private async resolveSidekickPreferredHarness(
+    ctx: ModalityParserContext,
+  ): Promise<CliHarnessId | null> {
+    try {
+      const router = ctx.modelRouter;
+      if (router && typeof router.resolveActiveCliHarnessId === 'function') {
+        const resolved = await router.resolveActiveCliHarnessId();
+        return resolved ?? null;
+      }
+      const deepKind = await router?.getSlotProviderKind?.('deep_reasoning');
+      if (deepKind && isCliProviderKind(deepKind)) {
+        return harnessIdForProviderKind(deepKind);
+      }
+      const fastKind = await router?.getSlotProviderKind?.('fast_extract');
+      if (fastKind && isCliProviderKind(fastKind)) {
+        return harnessIdForProviderKind(fastKind);
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   async parse(
     input: ModalityParseInput,
     ctx: ModalityParserContext,
@@ -3836,6 +4156,37 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
     const attemptedChain: string[] = [];
     const failureReasons: string[] = [];
     let fallbackUsed = false;
+
+    // hq#18: when neither a hard `harnessId` nor an explicit
+    // `preferredHarnessId` is configured on the parser options, resolve the
+    // Sidekick-selected CLI once per parse() (memoized) and thread it through
+    // as the soft host-CLI-vision preference.
+    const explicitHarnessId = this.options?.hostCliVisionOptions?.harnessId;
+    // Environment used for host CLI discovery/dispatch. It may differ from the parser
+    // `env` (e.g. the managed `cli-bin` PATH of an embedded app) and is then the SAME
+    // one the status probes use.
+    const hostCliBaseEnv = (this.options?.hostCliVisionOptions?.env ?? env) as Record<
+      string,
+      string | undefined
+    >;
+    // The global channel switch is honoured in BOTH the parser env and the nested host CLI
+    // env; neither a different nested env nor an explicit harnessId can lift it.
+    const isHostVisionOff = (): boolean =>
+      isGlobalHostCliVisionDisabled(env) ||
+      isHostCliVisionDisabled(hostCliBaseEnv, explicitHarnessId);
+    const hasExplicitHarnessSelection =
+      explicitHarnessId !== undefined ||
+      this.options?.hostCliVisionOptions?.preferredHarnessId !== undefined;
+    let sidekickHarnessPromise: Promise<CliHarnessId | null> | null = null;
+    const resolveSidekickPreferredHarnessOnce = async (): Promise<
+      CliHarnessId | null
+    > => {
+      if (hasExplicitHarnessSelection) return null;
+      if (!sidekickHarnessPromise) {
+        sidekickHarnessPromise = this.resolveSidekickPreferredHarness(ctx);
+      }
+      return sidekickHarnessPromise;
+    };
 
     const recordFailure = (reason: string) => {
       const clean = redactParserSecrets(reason.trim(), env);
@@ -3951,17 +4302,21 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
       if (!attemptedChain.includes('host_cli_vision')) {
         attemptedChain.push('host_cli_vision');
       }
-      if (isHostCliVisionDisabled(env)) {
+      if (isHostVisionOff()) {
         recordFailure('Host CLI vision disabled via environment configuration.');
         return null;
       }
       const hostProbeEnv = buildEffectiveEnvForHostCliProbe(
-        env,
+        hostCliBaseEnv,
         this.options?.hostCliVisionOptions?.harnessOptions,
       );
+      const sidekickPreferred = await resolveSidekickPreferredHarnessOnce();
       const cliRes = await parsePdfWithHostCliVision(input, ctx, {
         ...this.options?.hostCliVisionOptions,
         env: hostProbeEnv,
+        ...(sidekickPreferred !== null
+          ? { preferredHarnessId: sidekickPreferred }
+          : {}),
       });
       if (!cliRes.ok || cliRes.blocks.length === 0) {
         recordFailure(
@@ -4063,10 +4418,17 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
         } else if (ppHealth.healthy || allowLegacyNoHealth) {
           const cpuParsed = await tryPPStructureChannel(ppHealth);
           if (cpuParsed) return cpuParsed;
-        } else if (!multimodalConfigured && !isHostCliVisionDisabled(env)) {
+        } else if (!multimodalConfigured && !isHostVisionOff()) {
+          const sidekickPreferred = await resolveSidekickPreferredHarnessOnce();
           const hostStatus = await getCachedHostCliVisionStatus(
-            env,
+            hostCliBaseEnv,
             this.options?.hostCliVisionOptions?.harnessOptions,
+            {
+              preferredCliHarnessId:
+                this.options?.hostCliVisionOptions?.preferredHarnessId ??
+                sidekickPreferred,
+              explicitHarnessId,
+            },
           );
           if (hostStatus.ready) {
             const cliParsed = await tryHostCliVisionChannel();
