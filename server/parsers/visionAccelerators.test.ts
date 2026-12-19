@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { z } from 'zod';
+import type { CliHarnessId } from '../../src/domain/apiTypes';
 import {
   ANTIGRAVITY_ELIGIBLE_SLOTS,
   AntigravityAcpProviderAdapter,
@@ -1328,6 +1329,150 @@ process.stdin.on('end', () => {
         () => genericAdapter.generateStructured('default', attachmentInput),
         /only supports text prompts/i,
       );
+    });
+
+    describe('hq#18: Sidekick active-CLI soft preference (preferredHarnessId)', () => {
+      it('(a) selects codex via preferredHarnessId when agy & codex are both ready (status + parse, codex_exec_image, concurrency 2)', async () => {
+        const preferredStatus = await getHostCliVisionStatus(
+          buildEnv(),
+          undefined,
+          'codex',
+        );
+        assert.equal(preferredStatus.ready, true);
+        assert.equal(preferredStatus.selectedHarness, 'codex');
+        assert.equal(preferredStatus.selectedProtocol, 'codex_exec_image');
+        assert.equal(preferredStatus.defaultBatchPages, 1);
+        assert.equal(preferredStatus.defaultConcurrency, 2);
+        assert.match(preferredStatus.statusText, /codex/);
+
+        const beforeCount = (await readAuditEntries()).length;
+        const res = await parsePdfWithHostCliVision(
+          { buffer: samplePdf1Page, filename: 'pref.pdf', title: 'pref' },
+          undefined,
+          { env: buildEnv(), preferredHarnessId: 'codex' },
+        );
+        assert.equal(res.ok, true);
+        if (res.ok) {
+          assert.equal(res.harnessId, 'codex');
+          assert.equal(res.protocol, 'codex_exec_image');
+          assert.equal(res.provenance, 'host_cli_vision');
+        }
+        const fresh = (await readAuditEntries()).slice(beforeCount);
+        assert.equal(fresh.filter((e) => e.bin === 'codex').length, 1);
+        assert.equal(
+          fresh.filter((e) => e.bin === 'agy').length,
+          0,
+          'agy must NOT be spawned when preferredHarnessId=codex',
+        );
+      });
+
+      it('(b) FIELDNOTES_VISION_CLI_HARNESS hard pin still overrides preferredHarnessId; disabled value still disables', async () => {
+        const overridden = await getHostCliVisionStatus(
+          buildEnv({ FIELDNOTES_VISION_CLI_HARNESS: 'agy' }),
+          undefined,
+          'codex',
+        );
+        assert.equal(overridden.ready, true);
+        assert.equal(overridden.selectedHarness, 'agy');
+        assert.equal(overridden.pinnedHarness, 'agy');
+        assert.equal(overridden.defaultConcurrency, 3);
+
+        // Parse-level: env pin beats the soft Sidekick preference
+        const beforeCount = (await readAuditEntries()).length;
+        const pinRes = await parsePdfWithHostCliVision(
+          { buffer: samplePdf1Page, filename: 'pin.pdf', title: 'pin' },
+          undefined,
+          {
+            env: buildEnv({ FIELDNOTES_VISION_CLI_HARNESS: 'agy' }),
+            preferredHarnessId: 'codex',
+          },
+        );
+        assert.equal(pinRes.ok, true);
+        if (pinRes.ok) assert.equal(pinRes.harnessId, 'agy');
+        const fresh = (await readAuditEntries()).slice(beforeCount);
+        assert.equal(fresh.filter((e) => e.bin === 'agy').length, 1);
+        assert.equal(fresh.filter((e) => e.bin === 'codex').length, 0);
+
+        const disabled = await getHostCliVisionStatus(
+          buildEnv({ FIELDNOTES_VISION_CLI_HARNESS: 'disabled' }),
+          undefined,
+          'codex',
+        );
+        assert.equal(disabled.disabled, true);
+        assert.equal(disabled.ready, false);
+        assert.equal(disabled.selectedHarness, null);
+        assert.equal(disabled.defaultConcurrency, undefined);
+      });
+
+      it('(c) not-ready / null / invalid preferredHarnessId falls back smoothly (claude missing -> priority; null -> FIELDNOTES_CLI_HARNESS -> priority)', async () => {
+        // Restricted PATH without claude: preferred 'claude' is not ready.
+        const noClaudeBin = path.join(suiteRoot, 'cli-vision-bin-noclaude');
+        await fs.mkdir(noClaudeBin, { recursive: true, mode: 0o700 });
+        for (const name of await fs.readdir(mockCliBin)) {
+          if (name === 'claude') continue;
+          const dest = path.join(noClaudeBin, name);
+          await fs.copyFile(path.join(mockCliBin, name), dest);
+          await fs.chmod(dest, 0o755);
+        }
+        const nodeDir = path.dirname(process.execPath);
+        const noClaudeEnv: Record<string, string> = {
+          PATH: `${noClaudeBin}${path.delimiter}${nodeDir}`,
+          HOME: mockHome,
+          NODE_OPTIONS: '--max-old-space-size=256',
+        };
+
+        const claudeMissing = await detectVisionCliHarnesses({ env: noClaudeEnv });
+        assert.equal(
+          claudeMissing.find((h) => h.id === 'claude')?.ready ?? false,
+          false,
+        );
+
+        const fallbackStatus = await getHostCliVisionStatus(
+          noClaudeEnv,
+          undefined,
+          'claude',
+        );
+        assert.equal(fallbackStatus.ready, true);
+        assert.equal(
+          fallbackStatus.selectedHarness,
+          'agy',
+          'must smoothly fall back to VISION_CLI_HARNESS_PRIORITY (agy first)',
+        );
+        assert.equal(fallbackStatus.pinnedHarness, null);
+
+        // preferred=null -> FIELDNOTES_CLI_HARNESS soft pin applies
+        const generalPref = await getHostCliVisionStatus(
+          buildEnv({ FIELDNOTES_CLI_HARNESS: 'codex' }),
+          undefined,
+          null,
+        );
+        assert.equal(generalPref.selectedHarness, 'codex');
+
+        // preferred=null + no env pin -> static priority fallback (agy)
+        const nonePref = await getHostCliVisionStatus(buildEnv(), undefined, null);
+        assert.equal(nonePref.selectedHarness, 'agy');
+
+        // Invalid (non-harness) preferred id is ignored smoothly
+        const invalidPref = await getHostCliVisionStatus(
+          buildEnv(),
+          undefined,
+          'gemini' as unknown as CliHarnessId,
+        );
+        assert.equal(invalidPref.selectedHarness, 'agy');
+
+        // Parse level: smooth fallback also works end-to-end
+        const beforeCount = (await readAuditEntries()).length;
+        const res = await parsePdfWithHostCliVision(
+          { buffer: samplePdf1Page, filename: 'fb.pdf', title: 'fb' },
+          undefined,
+          { env: noClaudeEnv, preferredHarnessId: 'claude' },
+        );
+        assert.equal(res.ok, true);
+        if (res.ok) assert.equal(res.harnessId, 'agy');
+        const fresh = (await readAuditEntries()).slice(beforeCount);
+        assert.equal(fresh.filter((e) => e.bin === 'claude').length, 0);
+        assert.equal(fresh.filter((e) => e.bin === 'agy').length, 1);
+      });
     });
   });
 });

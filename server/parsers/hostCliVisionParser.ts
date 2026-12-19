@@ -52,6 +52,13 @@ export interface HostCliVisionParseOptions {
   env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
   harnessOptions?: CliHarnessOptions;
   harnessId?: CliHarnessId;
+  /**
+   * Soft preference (hq#18): usually the CLI currently selected in Sidekick
+   * (`activeCliHarnessId`). Unlike `harnessId` (a hard pin that FAILS when the
+   * harness is not ready), a missing/not-ready soft preference falls back
+   * smoothly to `FIELDNOTES_CLI_HARNESS` and then `VISION_CLI_HARNESS_PRIORITY`.
+   */
+  preferredHarnessId?: CliHarnessId | null;
   allowPureJsFallback?: boolean;
   maxPages?: number;
   dpi?: number;
@@ -106,6 +113,7 @@ function selectVisionHarness(
   harnesses: ReadonlyArray<VisionCliHarnessInfo>,
   env: NodeJS.ProcessEnv | Record<string, string | undefined>,
   explicitHarnessId?: CliHarnessId,
+  preferredHarnessId?: CliHarnessId | null,
 ): {
   disabled: boolean;
   pinnedHarness: CliHarnessId | null;
@@ -122,6 +130,8 @@ function selectVisionHarness(
     };
   }
 
+  // Level 1-2 (hard pins): explicit harnessId wins over the env pin; a pinned
+  // harness that is not ready fails instead of falling back.
   const pinned = explicitHarnessId ?? normalizeHarnessId(rawVisionPin);
   if (pinned) {
     const match = harnesses.find((h) => h.id === pinned);
@@ -146,6 +156,17 @@ function selectVisionHarness(
     };
   }
 
+  // Level 3 (soft preference, hq#18): the CLI currently selected in Sidekick.
+  // Normalized + valid + ready -> selected; otherwise fall through smoothly.
+  const softPreferred = normalizeHarnessId(preferredHarnessId);
+  if (softPreferred) {
+    const softMatch = readyList.find((h) => h.id === softPreferred);
+    if (softMatch) {
+      return { disabled: false, pinnedHarness: null, selected: softMatch };
+    }
+  }
+
+  // Level 4 (soft general pin): FIELDNOTES_CLI_HARNESS
   const preferredGeneral = normalizeHarnessId(env.FIELDNOTES_CLI_HARNESS);
   if (preferredGeneral) {
     const prefMatch = readyList.find((h) => h.id === preferredGeneral);
@@ -211,6 +232,7 @@ async function runWithConcurrency<T, R>(
 export async function getHostCliVisionStatus(
   env?: NodeJS.ProcessEnv | Record<string, string | undefined>,
   opts?: CliHarnessOptions,
+  preferredHarnessId?: CliHarnessId | null,
 ): Promise<HostCliVisionStatus> {
   const sourceEnv = env ?? opts?.env ?? process.env;
   const mergedCliOpts: CliHarnessOptions = {
@@ -223,7 +245,7 @@ export async function getHostCliVisionStatus(
     detectAvailablePdfRenderers(sourceEnv),
   ]);
 
-  const selection = selectVisionHarness(harnesses, sourceEnv);
+  const selection = selectVisionHarness(harnesses, sourceEnv, undefined, preferredHarnessId);
   const hasNativeRenderer = renderers.preferredBackend !== 'pure_js_fallback';
   const available = Boolean(selection.selected);
   const ready = Boolean(selection.selected && hasNativeRenderer);
@@ -320,7 +342,12 @@ export async function parsePdfWithHostCliVision(
   };
 
   const harnesses = await detectVisionCliHarnesses(cliOpts);
-  const selection = selectVisionHarness(harnesses, sourceEnv, opts?.harnessId);
+  const selection = selectVisionHarness(
+    harnesses,
+    sourceEnv,
+    opts?.harnessId,
+    opts?.preferredHarnessId,
+  );
   if (!selection.selected) {
     return {
       ok: false,

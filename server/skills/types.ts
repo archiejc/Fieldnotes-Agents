@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { StageId } from '../../src/domain/data';
 import {
   ALL_TASK_MODEL_SLOTS,
+  type CliHarnessId,
   type CodexCliStatus,
   type ModelOnboardingStatus,
   type ProviderKind,
@@ -43,6 +44,14 @@ export interface StructuredGenerateInput<T> {
 export interface ModelRouterInterface {
   isSlotConfigured(slot: TaskModelSlot): Promise<boolean>;
   getSlotProviderKind?(slot: TaskModelSlot): Promise<ProviderKind | null>;
+  /**
+   * hq#18: resolves the CLI harness currently selected in Sidekick
+   * (`activeCliHarnessId`), following the strict `deep_reasoning ->
+   * fast_extract` rule for BOTH auto-bound and manually bound slots.
+   * Returns `null` when no CLI provider kind is active. Implementations MUST
+   * never call the parser status probe (no recursion).
+   */
+  resolveActiveCliHarnessId?(): Promise<CliHarnessId | null>;
   getOnboardingStatus(): Promise<ModelOnboardingStatus>;
   generateStructured<T>(
     input: StructuredGenerateInput<T>,

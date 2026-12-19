@@ -286,9 +286,14 @@ export interface CreateModelRouterOptions {
    */
   enableLocalEmbeddingFallback?: boolean;
   /**
-   * Optional probe callback reporting local `PP-StructureV3` Docker / built-in parser status.
+   * Optional probe callback reporting local `PP-StructureV3` Docker / built-in
+   * parser status. hq#18: may receive the soft `preferredCliHarnessId`
+   * (the CLI currently selected in Sidekick) so probed host-CLI-vision status
+   * follows the live Sidekick selection instead of the static priority list.
    */
-  getParserStatus?: () => Promise<ParserServiceStatus>;
+  getParserStatus?: (
+    opts?: { preferredCliHarnessId?: CliHarnessId | null },
+  ) => Promise<ParserServiceStatus>;
   /**
    * Test hook (R3-08): invoked immediately before the main provider-profile
    * write transaction commits, so tests can pause a real in-flight commit.
@@ -751,7 +756,9 @@ export class ModelRouter implements ManageableModelRouter {
   private readonly enableEnvFallback: boolean;
   private readonly enableCliAutoDetect: boolean;
   private readonly enableLocalEmbeddingFallback: boolean;
-  private readonly getParserStatus?: () => Promise<ParserServiceStatus>;
+  private readonly getParserStatus?: (
+    opts?: { preferredCliHarnessId?: CliHarnessId | null },
+  ) => Promise<ParserServiceStatus>;
   private readonly beforeCommitHook?: (info: { op: string }) => Promise<void> | void;
   private static readonly PROBE_CACHE_TTL_MS = 15_000;
   private static readonly TEST_LEDGER_TTL_MS = 10 * 60 * 1000;
@@ -2084,6 +2091,29 @@ export class ModelRouter implements ManageableModelRouter {
     return target?.providerKind ?? null;
   }
 
+  /**
+   * hq#18: resolves the CLI harness currently selected in Sidekick
+   * (`activeCliHarnessId`) using the SAME strict `deep_reasoning ->
+   * fast_extract` rule as `getOnboardingStatus`, covering both auto-detected
+   * and manually bound slots. Never calls `getParserStatus` (zero recursion)
+   * and degrades to `null` on any error.
+   */
+  async resolveActiveCliHarnessId(): Promise<CliHarnessId | null> {
+    try {
+      const deepKind = await this.getSlotProviderKind('deep_reasoning');
+      if (deepKind && isCliProviderKind(deepKind)) {
+        return harnessIdForProviderKind(deepKind);
+      }
+      const fastKind = await this.getSlotProviderKind('fast_extract');
+      if (fastKind && isCliProviderKind(fastKind)) {
+        return harnessIdForProviderKind(fastKind);
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   private async runLiveProbes(params: {
     cacheKey: string;
     savedLocalRow: typeof schema.providerProfiles.$inferSelect | undefined;
@@ -2120,7 +2150,11 @@ export class ModelRouter implements ManageableModelRouter {
       }> => {
         if (!this.getParserStatus) return {};
         try {
-          const ps = await this.getParserStatus();
+          // hq#18: probe the parser status with the CLI currently selected in
+          // Sidekick so `channels.hostCliVision.selectedHarness` matches the
+          // `activeCliHarnessId` computed for the same status response.
+          const preferredCliHarnessId = await this.resolveActiveCliHarnessId();
+          const ps = await this.getParserStatus({ preferredCliHarnessId });
           return {
             parserService: ps,
             parserProbeError: ps.probeError ?? null,

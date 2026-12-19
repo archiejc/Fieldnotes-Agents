@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import {
   ALL_TASK_MODEL_SLOTS,
+  type CliHarnessId,
   type ModelResetMode,
   type ParserServiceStatus,
   type ProviderAuthMode,
@@ -247,7 +248,9 @@ function parseAndValidateExtraHeaders(
 
 export interface ModelsRouterDeps {
   modelRouter: ManageableModelRouter;
-  getParserStatus?: () => Promise<ParserServiceStatus>;
+  getParserStatus?: (
+    opts?: { preferredCliHarnessId?: CliHarnessId | null },
+  ) => Promise<ParserServiceStatus>;
 }
 
 export function createModelsRouter(deps: ModelsRouterDeps): Router {
@@ -269,9 +272,26 @@ export function createModelsRouter(deps: ModelsRouterDeps): Router {
     let parserService = status.parserService;
     let parserProbeError = status.probeDiagnostics?.parserProbeError ?? null;
 
-    if (getParserStatus && (refresh || !parserService)) {
+    // hq#18: keep `parserService.channels.hostCliVision.selectedHarness` in strict
+    // sync with the `activeCliHarnessId` of THIS SAME response (including the
+    // `refresh=0` path right after switching the Sidekick CLI). Refetch the
+    // parser status with the live active CLI as the soft preference whenever the
+    // cached snapshot disagrees; no recursion (the callback resolves nothing
+    // from the onboarding status itself).
+    const activeHarnessId = status.activeCliHarnessId ?? null;
+    const snapshotHarnessId =
+      parserService?.channels?.hostCliVision?.selectedHarness ?? null;
+    const needsHarnessSync =
+      Boolean(activeHarnessId) && snapshotHarnessId !== activeHarnessId;
+
+    if (
+      getParserStatus &&
+      (refresh || !parserService || needsHarnessSync)
+    ) {
       try {
-        const freshParser = await getParserStatus();
+        const freshParser = await getParserStatus({
+          preferredCliHarnessId: activeHarnessId,
+        });
         parserService = freshParser;
         parserProbeError = freshParser.probeError ?? null;
       } catch (err) {

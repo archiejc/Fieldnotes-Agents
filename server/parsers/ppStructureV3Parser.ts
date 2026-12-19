@@ -5,12 +5,17 @@ import type { SourceAnchorKind } from '../../src/domain/data';
 import type {
   AnchorBBoxJson,
   AnchorStructuredPayloadJson,
+  CliHarnessId,
   HealthResponse,
   ParserAcceleratorMode,
   ParserServiceChannels,
   ParserServiceStatus,
 } from '../../src/domain/apiTypes';
-import type { CliHarnessOptions } from '../providers/cliHarnessRegistry';
+import {
+  harnessIdForProviderKind,
+  isCliProviderKind,
+  type CliHarnessOptions,
+} from '../providers/cliHarnessRegistry';
 import { ModelNotConfiguredError } from '../skills/types';
 import {
   getHostCliVisionStatus,
@@ -2339,6 +2344,7 @@ const hostCliVisionStatusCache = new Map<
 async function getCachedHostCliVisionStatus(
   env: Record<string, string | undefined>,
   cliOpts?: CliHarnessOptions,
+  preferredCliHarnessId?: CliHarnessId | null,
 ): Promise<HostCliVisionStatus> {
   if (isHostCliVisionDisabled(env)) {
     return {
@@ -2373,6 +2379,10 @@ async function getCachedHostCliVisionStatus(
     cliOpts?.piPath ?? '',
     cliOpts?.claudePath ?? '',
     cliOpts?.dshPath ?? '',
+    // hq#18: the Sidekick-selected CLI changes the selection outcome, so it
+    // MUST be part of the cache key to avoid a stale 10s cache hit right after
+    // switching the active CLI.
+    preferredCliHarnessId ?? '',
   ].join('||');
 
   const now = Date.now();
@@ -2384,7 +2394,11 @@ async function getCachedHostCliVisionStatus(
     return cached.inflight;
   }
 
-  const inflight = getHostCliVisionStatus(effectiveEnv, cliOpts)
+  const inflight = getHostCliVisionStatus(
+    effectiveEnv,
+    cliOpts,
+    preferredCliHarnessId,
+  )
     .then((res) => {
       hostCliVisionStatusCache.set(cacheKey, {
         expiresAt: Date.now() + HOST_CLI_VISION_CACHE_TTL_MS,
@@ -2410,6 +2424,13 @@ export interface UnifiedParserStatusOptions {
   multimodalConfigured?: boolean;
   multimodalProviderLabel?: string | null;
   multimodalIsRemote?: boolean;
+  /**
+   * hq#18: soft host-CLI-vision preference (usually the CLI currently selected
+   * in Sidekick). Applied below hard pins (`FIELDNOTES_VISION_CLI_HARNESS` /
+   * explicit harnessId) but above `FIELDNOTES_CLI_HARNESS` and the static
+   * priority list; also invalidates the 10s status cache per value.
+   */
+  preferredCliHarnessId?: CliHarnessId | null;
 }
 
 export function computePlannedParserRoute(
@@ -2516,7 +2537,11 @@ export async function getUnifiedParserServiceStatus(
   const [ppSettled, vlmSettled, cliSettled] = await Promise.allSettled([
     probePPStructureHealth(env),
     getLocalVlmStatus(env, opts?.localVlmFetchFn),
-    getCachedHostCliVisionStatus(env, opts?.cliHarnessOptions),
+    getCachedHostCliVisionStatus(
+      env,
+      opts?.cliHarnessOptions,
+      opts?.preferredCliHarnessId,
+    ),
   ]);
 
   const ppUrls = resolveConfiguredPPStructureUrls(env);
@@ -3820,6 +3845,38 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
     return lowerMime.includes('pdf') || lowerName.endsWith('.pdf');
   }
 
+  /**
+   * hq#18: resolves the CLI harness currently selected in Sidekick
+   * (`activeCliHarnessId`) so host CLI vision follows the user's live choice
+   * instead of the static priority list. Prefers
+   * `ModelRouterInterface.resolveActiveCliHarnessId()` and otherwise falls back
+   * to `getSlotProviderKind('deep_reasoning') -> getSlotProviderKind('fast_extract')`
+   * via `isCliProviderKind` + `harnessIdForProviderKind`. Any error degrades to
+   * `null` (smooth fallback to env/priority selection).
+   */
+  private async resolveSidekickPreferredHarness(
+    ctx: ModalityParserContext,
+  ): Promise<CliHarnessId | null> {
+    try {
+      const router = ctx.modelRouter;
+      if (router && typeof router.resolveActiveCliHarnessId === 'function') {
+        const resolved = await router.resolveActiveCliHarnessId();
+        return resolved ?? null;
+      }
+      const deepKind = await router?.getSlotProviderKind?.('deep_reasoning');
+      if (deepKind && isCliProviderKind(deepKind)) {
+        return harnessIdForProviderKind(deepKind);
+      }
+      const fastKind = await router?.getSlotProviderKind?.('fast_extract');
+      if (fastKind && isCliProviderKind(fastKind)) {
+        return harnessIdForProviderKind(fastKind);
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   async parse(
     input: ModalityParseInput,
     ctx: ModalityParserContext,
@@ -3836,6 +3893,24 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
     const attemptedChain: string[] = [];
     const failureReasons: string[] = [];
     let fallbackUsed = false;
+
+    // hq#18: when neither a hard `harnessId` nor an explicit
+    // `preferredHarnessId` is configured on the parser options, resolve the
+    // Sidekick-selected CLI once per parse() (memoized) and thread it through
+    // as the soft host-CLI-vision preference.
+    const hasExplicitHarnessSelection =
+      this.options?.hostCliVisionOptions?.harnessId !== undefined ||
+      this.options?.hostCliVisionOptions?.preferredHarnessId !== undefined;
+    let sidekickHarnessPromise: Promise<CliHarnessId | null> | null = null;
+    const resolveSidekickPreferredHarnessOnce = async (): Promise<
+      CliHarnessId | null
+    > => {
+      if (hasExplicitHarnessSelection) return null;
+      if (!sidekickHarnessPromise) {
+        sidekickHarnessPromise = this.resolveSidekickPreferredHarness(ctx);
+      }
+      return sidekickHarnessPromise;
+    };
 
     const recordFailure = (reason: string) => {
       const clean = redactParserSecrets(reason.trim(), env);
@@ -3959,9 +4034,13 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
         env,
         this.options?.hostCliVisionOptions?.harnessOptions,
       );
+      const sidekickPreferred = await resolveSidekickPreferredHarnessOnce();
       const cliRes = await parsePdfWithHostCliVision(input, ctx, {
         ...this.options?.hostCliVisionOptions,
         env: hostProbeEnv,
+        ...(sidekickPreferred !== null
+          ? { preferredHarnessId: sidekickPreferred }
+          : {}),
       });
       if (!cliRes.ok || cliRes.blocks.length === 0) {
         recordFailure(
@@ -4064,9 +4143,12 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
           const cpuParsed = await tryPPStructureChannel(ppHealth);
           if (cpuParsed) return cpuParsed;
         } else if (!multimodalConfigured && !isHostCliVisionDisabled(env)) {
+          const sidekickPreferred = await resolveSidekickPreferredHarnessOnce();
           const hostStatus = await getCachedHostCliVisionStatus(
             env,
             this.options?.hostCliVisionOptions?.harnessOptions,
+            this.options?.hostCliVisionOptions?.preferredHarnessId ??
+              sidekickPreferred,
           );
           if (hostStatus.ready) {
             const cliParsed = await tryHostCliVisionChannel();

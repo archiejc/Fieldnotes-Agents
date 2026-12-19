@@ -13,7 +13,9 @@ import type { ViteDevServer } from 'vite';
 import {
   MAX_PROJECT_BACKUP_BYTES,
   MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
+  type CliHarnessId,
   type ModelNotConfiguredHttpError,
+  type ParserServiceStatus,
 } from '../src/domain/apiTypes';
 import {
   createDatabase,
@@ -424,8 +426,30 @@ export async function createApp(
       ? { FIELDNOTES_HOST_CLI_VISION: 'disabled' }
       : {}),
   };
-  const getParserStatus = () =>
-    getUnifiedParserServiceStatus(routerEnv, {
+  // hq#18: unified parser status probe. When callers pass explicit options
+  // containing the `preferredCliHarnessId` key (e.g. the model router probe or
+  // `GET /api/models/status`, which already knows the active CLI), it is used
+  // verbatim. Otherwise (e.g. `GET /api/parsers/status`) the CLI currently
+  // selected in Sidekick is resolved from the model router
+  // (`resolveActiveCliHarnessId()`, zero recursion into parser probing) and
+  // threaded through as the soft host-CLI-vision preference.
+  const getParserStatus = async (
+    opts?: { preferredCliHarnessId?: CliHarnessId | null },
+  ): Promise<ParserServiceStatus> => {
+    let preferredCliHarnessId: CliHarnessId | null | undefined;
+    if (opts && Object.prototype.hasOwnProperty.call(opts, 'preferredCliHarnessId')) {
+      preferredCliHarnessId = opts.preferredCliHarnessId;
+    } else if (
+      modelRouter &&
+      typeof modelRouter.resolveActiveCliHarnessId === 'function'
+    ) {
+      try {
+        preferredCliHarnessId = await modelRouter.resolveActiveCliHarnessId();
+      } catch {
+        preferredCliHarnessId = null;
+      }
+    }
+    return getUnifiedParserServiceStatus(routerEnv, {
       cliHarnessOptions: {
         codexPath: options.codexPath ?? env.FIELDNOTES_CODEX_PATH?.trim(),
         agyPath: options.agyPath ?? env.FIELDNOTES_AGY_PATH?.trim(),
@@ -436,7 +460,9 @@ export async function createApp(
         scratchDir,
         env: routerEnv,
       },
+      preferredCliHarnessId,
     });
+  };
 
   try {
     const seed = options.seedOnBoot === true ? await seedCase04IfEmpty(dbCtx.db) : null;
