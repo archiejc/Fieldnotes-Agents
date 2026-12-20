@@ -161,25 +161,20 @@ export function buildTestResponse(
     ...(rest.timeoutSec !== undefined ? { timeoutSec: rest.timeoutSec } : {}),
     ...(rest.modelMismatch !== undefined ? { modelMismatch: rest.modelMismatch } : {}),
     catalogModels,
-    detectedModels: rest.detectedModels ?? catalogModels,
+    ...(rest.detectedModels !== undefined
+      ? { detectedModels: rest.detectedModels }
+      : catalogModels.length > 0
+        ? { detectedModels: catalogModels }
+        : {}),
   };
 }
 
 export function classifyProviderErrorKind(
   message: string,
-  extra?: { code?: string; isUnsupportedModel?: boolean; hasAuthHint?: boolean },
+  extra?: { code?: string; isUnsupportedModel?: boolean; authPattern?: RegExp },
 ): TestProviderErrorKind {
-  if (extra?.code === 'MODEL_NOT_FOUND' || extra?.isUnsupportedModel) {
-    return 'model_not_found';
-  }
-  if (/timed?\s*out/i.test(message)) {
-    return 'timeout';
-  }
-  if (
-    extra?.hasAuthHint ||
-    /not logged in|unauthenticated|\blogin\b|\bauth\b/i.test(message)
-  ) {
-    return 'cli_not_logged_in';
-  }
+  if (extra?.code === 'MODEL_NOT_FOUND' || extra?.isUnsupportedModel) return 'model_not_found';
+  if (/timed?\s*out/i.test(message)) return 'timeout';
+  if ((extra?.authPattern ?? /not logged in|unauthenticated|\blogin\b|\bauth\b/i).test(message)) return 'cli_not_logged_in';
   return 'inference_failed';
 }

@@ -2279,7 +2279,7 @@ export class ModelRouter implements ManageableModelRouter {
     const kind = req.kind ?? stored?.kind;
     if (!kind) throw new InvalidSlotBindingError('Provider kind is required for connectivity testing.', 400, 'INVALID_PROVIDER_KIND');
     if (req.slot && !eligibleSlotsForProviderKind(kind).includes(req.slot)) {
-      return buildTestResponse({ startedAt, checkedAt, ok: false, errorKind: 'unknown', serviceReachable: false, message: `Provider kind "${kind}" cannot serve slot "${req.slot}".` });
+      return buildTestResponse({ startedAt, checkedAt, ok: false, errorKind: 'unknown', serviceReachable: false, detectedModels: [], message: `Provider kind "${kind}" cannot serve slot "${req.slot}".` });
     }
 
     const explicitKey = typeof req.apiKey === 'string' && req.apiKey.trim() ? req.apiKey.trim() : null;
@@ -2305,7 +2305,7 @@ export class ModelRouter implements ManageableModelRouter {
 
     if (authMode === 'saved' && stored && storedHasCreds && !canUseStored) {
       return buildTestResponse({
-        startedAt, checkedAt, ok: false, errorKind: 'origin_mismatch', serviceReachable: false, capability: req.slot === 'embedding' ? 'embedding' : 'chat', requestedModel, effectiveModel: null,
+        startedAt, checkedAt, ok: false, errorKind: 'origin_mismatch', serviceReachable: false, capability: req.slot === 'embedding' ? 'embedding' : 'chat', requestedModel, effectiveModel: null, detectedModels: [],
         message: `Target origin (${targetOrigin ?? 'none'}) or kind (${kind}) does not match saved credential origin (${storedOrigin ?? 'none'}) / kind (${stored.kind}). Provide a new API key or switch to anonymous mode.`,
       });
     }

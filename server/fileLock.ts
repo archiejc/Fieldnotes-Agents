@@ -2,40 +2,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-export interface FileLockPayload {
-  lockId: string;
-  pid: number;
-  createdAt: number | string;
-  [key: string]: unknown;
-}
-
+export interface FileLockPayload { lockId: string; pid: number; createdAt: number | string; [key: string]: unknown }
 export type LockInspectionResult =
   | { state: 'missing' }
   | { state: 'invalid'; lstat: fs.Stats }
-  | {
-      state: 'corrupt';
-      lstat: fs.Stats;
-      ino: number;
-      lockId: string | null;
-      pid: null;
-    }
-  | {
-      state: 'valid';
-      lstat: fs.Stats;
-      ino: number;
-      lockId: string | null;
-      pid: number;
-      payload: Record<string, unknown>;
-    };
-
-export interface ExclusiveFileLockHandle {
-  lockPath: string;
-  lockId: string;
-  ino: number;
-  release(): Promise<void>;
-  releaseSync(): void;
-}
-
+  | { state: 'corrupt'; lstat: fs.Stats; ino: number; lockId: string | null; pid: null }
+  | { state: 'valid'; lstat: fs.Stats; ino: number; lockId: string | null; pid: number; payload: Record<string, unknown> };
+export interface ExclusiveFileLockHandle { lockPath: string; lockId: string; ino: number; release(): Promise<void>; releaseSync(): void }
 export interface AcquireExclusiveFileLockOptions {
   lockId?: string;
   payload?: Record<string, unknown>;
@@ -49,912 +22,305 @@ export interface AcquireExclusiveFileLockOptions {
   onBeforeMirrorReleaseSync?: () => void;
   onBeforeTicketReleaseSync?: () => void;
 }
-
 export type AcquireExclusiveFileLockResult =
-  | {
-      acquired: true;
-      handle: ExclusiveFileLockHandle;
-    }
-  | {
-      acquired: false;
-      reason: 'live_holder' | 'corrupt_unexpired' | 'invalid_lock' | 'timeout';
-      holderPid: number | null;
-    };
+  | { acquired: true; handle: ExclusiveFileLockHandle }
+  | { acquired: false; reason: 'live_holder' | 'corrupt_unexpired' | 'invalid_lock' | 'timeout'; holderPid: number | null };
 
-const DEFAULT_DOORWAY_FENCE_TIMEOUT_MS = 15_000;
-const TICKET_FILE_RE = /^ticket-(\d{24})-(.+)\.json$/;
-const ENTER_FILE_RE = /^enter-(.+)\.json$/;
-
-function sleepAsyncMs(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, Math.max(1, ms)));
-}
+const DOORWAY_FENCE_TIMEOUT_MS = 15_000;
+const TICKET_RE = /^ticket-(\d{24})-(.+)\.json$/;
+const ENTER_RE = /^enter-(.+)\.json$/;
+const errCode = (e: unknown): string | undefined => (e as NodeJS.ErrnoException | null)?.code;
+const sleepMs = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, Math.max(1, ms)));
+const trimOrNull = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
+const strOrNull = (v: unknown): string | null => (typeof v === 'string' && v.length > 0 ? v : null);
+const tryUnlink = (p: string): void => { try { fs.unlinkSync(p); } catch { /* ignore */ } };
 
 export function isPidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException | null)?.code;
-    return code === 'EPERM';
-  }
+  try { process.kill(pid, 0); return true; } catch (e) { return errCode(e) === 'EPERM'; }
 }
 
 export function getCurrentProcessStartToken(pid = process.pid): string | null {
-  if (!Number.isInteger(pid) || pid <= 0) return null;
-  if (process.platform !== 'linux') return null;
+  if (!Number.isInteger(pid) || pid <= 0 || process.platform !== 'linux') return null;
   try {
     const raw = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-    const closeParenIdx = raw.lastIndexOf(')');
-    if (closeParenIdx === -1) return null;
-    const afterComm = raw.slice(closeParenIdx + 1).trim();
-    if (!afterComm) return null;
-    const fields = afterComm.split(/\s+/);
-    const startTime = fields[19];
-    return typeof startTime === 'string' && startTime.length > 0
-      ? startTime
-      : null;
-  } catch {
-    return null;
-  }
+    const idx = raw.lastIndexOf(')');
+    return idx === -1 ? null : strOrNull(raw.slice(idx + 1).trim().split(/\s+/)[19]);
+  } catch { return null; }
 }
 
-export function isProcessInstanceAlive(
-  pid: number,
-  expectedStartToken?: string | null,
-): boolean {
+export function isProcessInstanceAlive(pid: number, expectedStartToken?: string | null): boolean {
   if (!isPidAlive(pid)) return false;
-  if (
-    typeof expectedStartToken === 'string' &&
-    expectedStartToken.length > 0
-  ) {
+  if (typeof expectedStartToken === 'string' && expectedStartToken.length > 0) {
     const actual = getCurrentProcessStartToken(pid);
-    if (actual !== null && actual !== expectedStartToken) {
-      return false;
-    }
+    if (actual !== null && actual !== expectedStartToken) return false;
   }
   return true;
 }
 
+function lstatOrMissing(p: string): fs.Stats | null {
+  try { return fs.lstatSync(p); } catch (e) { if (errCode(e) === 'ENOENT') return null; throw e; }
+}
+const isInvalidType = (p: string, kind: 'file' | 'dir'): boolean => {
+  const st = lstatOrMissing(p);
+  return Boolean(st && (st.isSymbolicLink() || (kind === 'file' ? st.isDirectory() || !st.isFile() : !st.isDirectory())));
+};
+const writeFullSync = (fd: number, buf: Buffer): void => {
+  for (let off = 0; off < buf.length; ) off += fs.writeSync(fd, buf, off, buf.length - off);
+};
+const safeUnlink = (p: string, onlyRegular = false): void => {
+  try {
+    if (onlyRegular) {
+      const st = fs.lstatSync(p);
+      if (st.isSymbolicLink() || !st.isFile()) return;
+    }
+    fs.unlinkSync(p);
+  } catch (e) { if (errCode(e) !== 'ENOENT') throw e; }
+};
+
 export function inspectLockFile(lockPath: string): LockInspectionResult {
-  let lstat: fs.Stats;
-  try {
-    lstat = fs.lstatSync(lockPath);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
-      return { state: 'missing' };
-    }
-    throw err;
-  }
-
-  if (lstat.isSymbolicLink() || !lstat.isFile()) {
-    return { state: 'invalid', lstat };
-  }
-
+  const lstat = lstatOrMissing(lockPath);
+  if (!lstat) return { state: 'missing' };
+  if (lstat.isSymbolicLink() || !lstat.isFile()) return { state: 'invalid', lstat };
+  const corrupt = (lockId: string | null = null): LockInspectionResult => ({ state: 'corrupt', lstat, ino: lstat.ino, lockId, pid: null });
   let raw = '';
-  try {
-    raw = fs.readFileSync(lockPath, 'utf8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
-      return { state: 'missing' };
-    }
-    return { state: 'corrupt', lstat, ino: lstat.ino, lockId: null, pid: null };
-  }
-
-  if (!raw.trim()) {
-    return { state: 'corrupt', lstat, ino: lstat.ino, lockId: null, pid: null };
-  }
-
+  try { raw = fs.readFileSync(lockPath, 'utf8'); } catch (e) { return errCode(e) === 'ENOENT' ? { state: 'missing' } : corrupt(); }
+  if (!raw.trim()) return corrupt();
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown> | null;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { state: 'corrupt', lstat, ino: lstat.ino, lockId: null, pid: null };
-    }
-    const lockId =
-      typeof parsed.lockId === 'string' && parsed.lockId.trim()
-        ? parsed.lockId.trim()
-        : null;
-    const pid =
-      typeof parsed.pid === 'number' &&
-      Number.isInteger(parsed.pid) &&
-      parsed.pid > 0
-        ? parsed.pid
-        : null;
-    if (pid === null) {
-      return { state: 'corrupt', lstat, ino: lstat.ino, lockId, pid: null };
-    }
-    return {
-      state: 'valid',
-      lstat,
-      ino: lstat.ino,
-      lockId,
-      pid,
-      payload: parsed,
-    };
-  } catch {
-    return { state: 'corrupt', lstat, ino: lstat.ino, lockId: null, pid: null };
-  }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return corrupt();
+    const lockId = trimOrNull(parsed.lockId);
+    const pid = typeof parsed.pid === 'number' && Number.isInteger(parsed.pid) && parsed.pid > 0 ? parsed.pid : null;
+    return pid === null ? corrupt(lockId) : { state: 'valid', lstat, ino: lstat.ino, lockId, pid, payload: parsed };
+  } catch { return corrupt(); }
 }
 
-/**
- * Publishes a lock file with zero 0-byte window by writing + fsyncing the full JSON
- * payload to a sibling temporary file first, then atomically hard-linking it to `destPath`.
- * Falls back to `openSync('wx')` only when hard links are unsupported by the filesystem.
- */
+/** Publishes a lock file without a 0-byte window via temp write + fsync + hard-link (wx fallback). */
 export function publishLockFileAtomic(
   destPath: string,
   payloadObj: Record<string, unknown>,
 ): { ok: true; ino: number } | { ok: false; reason: 'exists' } {
   const dir = path.dirname(destPath);
   fs.mkdirSync(dir, { recursive: true });
-  const tmpPath = path.join(
-    dir,
-    `.${path.basename(destPath)}.tmp.${process.pid}.${crypto.randomUUID()}`,
-  );
-  const serialized = `${JSON.stringify(payloadObj)}\n`;
+  const tmpPath = path.join(dir, `.${path.basename(destPath)}.tmp.${process.pid}.${crypto.randomUUID()}`);
+  const buf = Buffer.from(`${JSON.stringify(payloadObj)}\n`, 'utf8');
   let tmpCreated = false;
-
   try {
     const fd = fs.openSync(tmpPath, 'wx', 0o600);
     tmpCreated = true;
     let tmpIno = 0;
-    try {
-      fs.writeSync(fd, Buffer.from(serialized, 'utf8'));
-      fs.fsyncSync(fd);
-      tmpIno = fs.fstatSync(fd).ino;
-    } finally {
-      fs.closeSync(fd);
-    }
-
-    try {
-      fs.linkSync(tmpPath, destPath);
-      return { ok: true, ino: tmpIno };
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException | null)?.code;
-      if (code === 'EEXIST') {
-        return { ok: false, reason: 'exists' };
-      }
-      if (code === 'EXDEV' || code === 'EPERM' || code === 'ENOSYS') {
-        let wxFd: number | null = null;
-        try {
-          wxFd = fs.openSync(destPath, 'wx', 0o600);
-          fs.writeSync(wxFd, Buffer.from(serialized, 'utf8'));
-          fs.fsyncSync(wxFd);
-          const wxIno = fs.fstatSync(wxFd).ino;
-          return { ok: true, ino: wxIno };
-        } catch (wxErr) {
-          if ((wxErr as NodeJS.ErrnoException | null)?.code === 'EEXIST') {
-            return { ok: false, reason: 'exists' };
-          }
-          throw wxErr;
-        } finally {
-          if (wxFd !== null) {
-            try {
-              fs.closeSync(wxFd);
-            } catch {
-              // ignore close failure
-            }
-          }
-        }
-      }
-      throw err;
-    }
-  } finally {
-    if (tmpCreated) {
+    try { writeFullSync(fd, buf); fs.fsyncSync(fd); tmpIno = fs.fstatSync(fd).ino; } finally { fs.closeSync(fd); }
+    try { fs.linkSync(tmpPath, destPath); return { ok: true, ino: tmpIno }; } catch (e) {
+      const code = errCode(e);
+      if (code === 'EEXIST') return { ok: false, reason: 'exists' };
+      if (code !== 'EXDEV' && code !== 'EPERM' && code !== 'ENOSYS') throw e;
+      let wxFd: number | null = null;
       try {
-        fs.unlinkSync(tmpPath);
-      } catch {
-        // ignore cleanup failure
-      }
+        wxFd = fs.openSync(destPath, 'wx', 0o600);
+        writeFullSync(wxFd, buf);
+        fs.fsyncSync(wxFd);
+        return { ok: true, ino: fs.fstatSync(wxFd).ino };
+      } catch (wxErr) {
+        if (errCode(wxErr) === 'EEXIST') return { ok: false, reason: 'exists' };
+        throw wxErr;
+      } finally { if (wxFd !== null) { try { fs.closeSync(wxFd); } catch { /* ignore */ } } }
     }
-  }
+  } finally { if (tmpCreated) tryUnlink(tmpPath); }
 }
 
-function writeAtomicJsonSync(
-  dirPath: string,
-  targetFileName: string,
-  payloadObj: Record<string, unknown>,
-): { filePath: string; ino: number } {
-  const finalPath = path.join(dirPath, targetFileName);
-  const tmpPath = path.join(dirPath, `.tmp-${crypto.randomUUID()}`);
+function writeAtomicJsonSync(dir: string, fileName: string, payloadObj: Record<string, unknown>): { filePath: string; ino: number } {
+  const finalPath = path.join(dir, fileName);
+  const tmpPath = path.join(dir, `.tmp-${crypto.randomUUID()}`);
   const buf = Buffer.from(`${JSON.stringify(payloadObj)}\n`, 'utf8');
-  let tmpCreated = false;
-
+  let created = false;
   try {
     const fd = fs.openSync(tmpPath, 'wx', 0o600);
-    tmpCreated = true;
-    try {
-      let offset = 0;
-      while (offset < buf.length) {
-        offset += fs.writeSync(fd, buf, offset, buf.length - offset);
-      }
-      fs.fchmodSync(fd, 0o600);
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
-    }
+    created = true;
+    try { writeFullSync(fd, buf); fs.fchmodSync(fd, 0o600); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     fs.renameSync(tmpPath, finalPath);
-    tmpCreated = false;
-    return {
-      filePath: finalPath,
-      ino: fs.lstatSync(finalPath).ino,
-    };
-  } finally {
-    if (tmpCreated) {
-      try {
-        fs.unlinkSync(tmpPath);
-      } catch {
-        // ignore cleanup failure
-      }
-    }
-  }
+    created = false;
+    return { filePath: finalPath, ino: fs.lstatSync(finalPath).ino };
+  } finally { if (created) tryUnlink(tmpPath); }
 }
 
-function safeUnlinkOwnFile(filePath: string): void {
-  try {
-    fs.unlinkSync(filePath);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
-      throw err;
+interface LiveTicket { filePath: string; num: bigint; numStr: string; lockId: string; pid: number; procStartToken: string | null }
+const cmpTicket = (a: LiveTicket, b: LiveTicket) => (a.num < b.num ? -1 : a.num > b.num ? 1 : a.lockId.localeCompare(b.lockId));
+
+function scanBakeryLockDir(lockDir: string) {
+  const liveTickets: LiveTicket[] = [];
+  const liveEnters: Array<{ claimId: string; pid: number }> = [];
+  const deadTicketPaths: string[] = [];
+  const deadEnterPaths: string[] = [];
+  for (const name of fs.readdirSync(lockDir)) {
+    const tm = TICKET_RE.exec(name);
+    const em = tm ? null : ENTER_RE.exec(name);
+    if (!tm && !em) continue;
+    const filePath = path.join(lockDir, name);
+    const info = inspectLockFile(filePath);
+    if (info.state === 'missing' || info.state === 'invalid') continue;
+    const tok = info.state === 'valid' ? strOrNull(info.payload.procStartToken) : null;
+    if (info.state === 'corrupt' || !isProcessInstanceAlive(info.pid, tok)) {
+      (tm ? deadTicketPaths : deadEnterPaths).push(filePath);
+    } else if (tm) {
+      liveTickets.push({ filePath, num: BigInt(tm[1]!), numStr: tm[1]!, lockId: info.lockId ?? tm[2]!, pid: info.pid, procStartToken: tok });
+    } else {
+      liveEnters.push({ claimId: trimOrNull(info.payload.claimId) ?? em![1]!, pid: info.pid });
     }
   }
-}
-
-function unlinkIfNonSymlinkFile(filePath: string): void {
-  try {
-    const st = fs.lstatSync(filePath);
-    if (st.isSymbolicLink() || !st.isFile()) {
-      return;
-    }
-    fs.unlinkSync(filePath);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
-      throw err;
-    }
-  }
-}
-
-type LockDirJsonReadResult =
-  | { status: 'missing' }
-  | { status: 'invalid_type' }
-  | { status: 'corrupt' }
-  | {
-      status: 'parsed';
-      pid: number;
-      procStartToken: string | null;
-      payload: Record<string, unknown>;
-    };
-
-function readLockDirJsonFile(filePath: string): LockDirJsonReadResult {
-  let st: fs.Stats;
-  try {
-    st = fs.lstatSync(filePath);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
-      return { status: 'missing' };
-    }
-    throw err;
-  }
-
-  if (st.isSymbolicLink() || !st.isFile()) {
-    return { status: 'invalid_type' };
-  }
-
-  let raw = '';
-  try {
-    raw = fs.readFileSync(filePath, 'utf8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
-      return { status: 'missing' };
-    }
-    return { status: 'corrupt' };
-  }
-
-  if (!raw.trim()) {
-    return { status: 'corrupt' };
-  }
-
-  try {
-    const parsed = JSON.parse(raw) as Record<string, unknown> | null;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { status: 'corrupt' };
-    }
-    if (
-      typeof parsed.pid !== 'number' ||
-      !Number.isInteger(parsed.pid) ||
-      parsed.pid <= 0
-    ) {
-      return { status: 'corrupt' };
-    }
-    const procStartToken =
-      typeof parsed.procStartToken === 'string' &&
-      parsed.procStartToken.length > 0
-        ? parsed.procStartToken
-        : null;
-    return {
-      status: 'parsed',
-      pid: parsed.pid,
-      procStartToken,
-      payload: parsed,
-    };
-  } catch {
-    return { status: 'corrupt' };
-  }
-}
-
-interface LiveBakeryTicket {
-  filePath: string;
-  num: bigint;
-  numStr: string;
-  lockId: string;
-  pid: number;
-  procStartToken: string | null;
-}
-
-function compareBakeryTickets(
-  a: Pick<LiveBakeryTicket, 'num' | 'lockId'>,
-  b: Pick<LiveBakeryTicket, 'num' | 'lockId'>,
-): number {
-  if (a.num < b.num) return -1;
-  if (a.num > b.num) return 1;
-  return a.lockId.localeCompare(b.lockId);
+  liveTickets.sort(cmpTicket);
+  liveEnters.sort((a, b) => a.claimId.localeCompare(b.claimId));
+  return { liveTickets, liveEnters, deadTicketPaths, deadEnterPaths };
 }
 
 export function inspectExclusiveLockState(
   lockPath: string,
   corruptGraceMs: number,
 ): { locked: boolean; holderPid: number | null; lockId: string | null } {
-  const resolvedLockPath = path.resolve(lockPath);
-  const lockDir = `${resolvedLockPath}.d`;
-
+  const resolved = path.resolve(lockPath);
+  const lockDir = `${resolved}.d`;
   try {
-    const st = fs.lstatSync(resolvedLockPath);
-    if (st.isSymbolicLink() || !st.isFile()) {
-      return { locked: true, holderPid: null, lockId: null };
+    if (isInvalidType(resolved, 'file')) return { locked: true, holderPid: null, lockId: null };
+    const dirSt = lstatOrMissing(lockDir);
+    if (dirSt) {
+      if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) return { locked: true, holderPid: null, lockId: null };
+      const { liveTickets, liveEnters } = scanBakeryLockDir(lockDir);
+      if (liveTickets.length) return { locked: true, holderPid: liveTickets[0]!.pid, lockId: liveTickets[0]!.lockId };
+      if (liveEnters.length) return { locked: true, holderPid: liveEnters[0]!.pid, lockId: liveEnters[0]!.claimId };
     }
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
-      return { locked: true, holderPid: null, lockId: null };
+    const info = inspectLockFile(resolved);
+    if (info.state === 'missing') return { locked: false, holderPid: null, lockId: null };
+    if (info.state === 'invalid') return { locked: true, holderPid: null, lockId: null };
+    if (info.state === 'corrupt') {
+      return Date.now() - info.lstat.mtimeMs <= corruptGraceMs
+        ? { locked: true, holderPid: null, lockId: info.lockId }
+        : { locked: false, holderPid: null, lockId: null };
     }
-  }
-
-  let dirExists = false;
-  try {
-    const dirSt = fs.lstatSync(lockDir);
-    if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) {
-      return { locked: true, holderPid: null, lockId: null };
-    }
-    dirExists = true;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
-      return { locked: true, holderPid: null, lockId: null };
-    }
-  }
-
-  if (dirExists) {
-    try {
-      const entries = fs.readdirSync(lockDir);
-      const liveTickets: LiveBakeryTicket[] = [];
-      const liveEnters: Array<{ claimId: string; pid: number }> = [];
-
-      for (const entryName of entries) {
-        const ticketMatch = TICKET_FILE_RE.exec(entryName);
-        if (ticketMatch) {
-          const filePath = path.join(lockDir, entryName);
-          const entry = readLockDirJsonFile(filePath);
-          if (entry.status !== 'parsed') {
-            continue;
-          }
-          if (!isProcessInstanceAlive(entry.pid, entry.procStartToken)) {
-            continue;
-          }
-          const ticketLockId =
-            typeof entry.payload.lockId === 'string' &&
-            entry.payload.lockId.trim()
-              ? entry.payload.lockId.trim()
-              : ticketMatch[2]!;
-          liveTickets.push({
-            filePath,
-            num: BigInt(ticketMatch[1]!),
-            numStr: ticketMatch[1]!,
-            lockId: ticketLockId,
-            pid: entry.pid,
-            procStartToken: entry.procStartToken,
-          });
-          continue;
-        }
-
-        const enterMatch = ENTER_FILE_RE.exec(entryName);
-        if (enterMatch) {
-          const filePath = path.join(lockDir, entryName);
-          const entry = readLockDirJsonFile(filePath);
-          if (entry.status !== 'parsed') {
-            continue;
-          }
-          if (!isProcessInstanceAlive(entry.pid, entry.procStartToken)) {
-            continue;
-          }
-          const claimId =
-            typeof entry.payload.claimId === 'string' &&
-            entry.payload.claimId.trim()
-              ? entry.payload.claimId.trim()
-              : enterMatch[1]!;
-          liveEnters.push({
-            claimId,
-            pid: entry.pid,
-          });
-        }
-      }
-
-      if (liveTickets.length > 0) {
-        liveTickets.sort(compareBakeryTickets);
-        return {
-          locked: true,
-          holderPid: liveTickets[0]!.pid,
-          lockId: liveTickets[0]!.lockId,
-        };
-      }
-
-      if (liveEnters.length > 0) {
-        liveEnters.sort((a, b) => a.claimId.localeCompare(b.claimId));
-        return {
-          locked: true,
-          holderPid: liveEnters[0]!.pid,
-          lockId: liveEnters[0]!.claimId,
-        };
-      }
-    } catch {
-      return { locked: true, holderPid: null, lockId: null };
-    }
-  }
-
-  let info: LockInspectionResult;
-  try {
-    info = inspectLockFile(resolvedLockPath);
-  } catch {
-    return { locked: true, holderPid: null, lockId: null };
-  }
-
-  if (info.state === 'missing') {
-    return { locked: false, holderPid: null, lockId: null };
-  }
-  if (info.state === 'invalid') {
-    return { locked: true, holderPid: null, lockId: null };
-  }
-  if (info.state === 'corrupt') {
-    if (Date.now() - info.lstat.mtimeMs <= corruptGraceMs) {
-      return { locked: true, holderPid: null, lockId: info.lockId };
-    }
-    return { locked: false, holderPid: null, lockId: null };
-  }
-
-  if (info.payload.managedBy === 'bakery-v2') {
-    return { locked: false, holderPid: null, lockId: null };
-  }
-
-  const procStartToken =
-    typeof info.payload.procStartToken === 'string'
-      ? info.payload.procStartToken
-      : null;
-  if (isProcessInstanceAlive(info.pid, procStartToken)) {
-    return { locked: true, holderPid: info.pid, lockId: info.lockId };
-  }
-  return { locked: false, holderPid: null, lockId: null };
+    if (info.payload.managedBy === 'bakery-v2') return { locked: false, holderPid: null, lockId: null };
+    return isProcessInstanceAlive(info.pid, strOrNull(info.payload.procStartToken))
+      ? { locked: true, holderPid: info.pid, lockId: info.lockId }
+      : { locked: false, holderPid: null, lockId: null };
+  } catch { return { locked: true, holderPid: null, lockId: null }; }
 }
 
 export async function acquireExclusiveFileLock(
   targetLockPath: string,
   opts: AcquireExclusiveFileLockOptions,
 ): Promise<AcquireExclusiveFileLockResult> {
-  const resolvedLockPath = path.resolve(targetLockPath);
-  const lockDir = `${resolvedLockPath}.d`;
-
-  // Symlink & directory guard on target mirror path before touching lockDir
-  try {
-    const st = fs.lstatSync(resolvedLockPath);
-    if (st.isSymbolicLink() || st.isDirectory() || !st.isFile()) {
-      return { acquired: false, reason: 'invalid_lock', holderPid: null };
-    }
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
-      throw err;
-    }
-  }
-
-  // Ensure lockDir is neither a symlink nor a non-directory file
-  try {
-    const preDirSt = fs.lstatSync(lockDir);
-    if (preDirSt.isSymbolicLink() || !preDirSt.isDirectory()) {
-      return { acquired: false, reason: 'invalid_lock', holderPid: null };
-    }
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
-      throw err;
-    }
-  }
-
-  fs.mkdirSync(path.dirname(resolvedLockPath), { recursive: true });
-  try {
-    fs.mkdirSync(lockDir, { recursive: true, mode: 0o700 });
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException | null)?.code !== 'EEXIST') {
-      throw err;
-    }
-  }
-
-  const dirSt = fs.lstatSync(lockDir);
-  if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) {
-    return { acquired: false, reason: 'invalid_lock', holderPid: null };
-  }
+  const resolved = path.resolve(targetLockPath);
+  const lockDir = `${resolved}.d`;
+  const fail = (reason: 'live_holder' | 'corrupt_unexpired' | 'invalid_lock' | 'timeout', holderPid: number | null): AcquireExclusiveFileLockResult =>
+    ({ acquired: false, reason, holderPid });
+  if (isInvalidType(resolved, 'file') || isInvalidType(lockDir, 'dir')) return fail('invalid_lock', null);
+  fs.mkdirSync(path.dirname(resolved), { recursive: true });
+  try { fs.mkdirSync(lockDir, { recursive: true, mode: 0o700 }); } catch (e) { if (errCode(e) !== 'EEXIST') throw e; }
+  if (isInvalidType(lockDir, 'dir')) return fail('invalid_lock', null);
 
   const claimId = `${process.pid}-${crypto.randomUUID()}`;
-  const myStartToken = getCurrentProcessStartToken();
-  const enterFileName = `enter-${claimId}.json`;
-  const enterPath = path.join(lockDir, enterFileName);
-  let ticketFileName = '';
+  const myToken = getCurrentProcessStartToken();
+  const enterName = `enter-${claimId}.json`;
+  const enterPath = path.join(lockDir, enterName);
   let ticketPath = '';
   let num24 = '';
 
   // Synchronous Lamport Doorway (Phases 1-3, zero awaits)
   try {
-    // Phase 1: Announce doorway entry
-    writeAtomicJsonSync(lockDir, enterFileName, {
-      claimId,
-      pid: process.pid,
-      procStartToken: myStartToken,
-      createdAt: Date.now(),
-    });
+    writeAtomicJsonSync(lockDir, enterName, { claimId, pid: process.pid, procStartToken: myToken, createdAt: Date.now() });
     opts.onAfterDoorwayEnterSync?.();
-
-    // Phase 2: Choose strictly monotonic ticket number
     let maxNum = 0n;
-    for (const entryName of fs.readdirSync(lockDir)) {
-      const m = TICKET_FILE_RE.exec(entryName);
-      if (m) {
-        const parsedNum = BigInt(m[1]!);
-        if (parsedNum > maxNum) {
-          maxNum = parsedNum;
-        }
-      }
+    for (const name of fs.readdirSync(lockDir)) {
+      const m = TICKET_RE.exec(name);
+      if (m && BigInt(m[1]!) > maxNum) maxNum = BigInt(m[1]!);
     }
     const baseNum = BigInt(Math.max(0, Date.now())) * 1_000_000n;
-    const myNum = maxNum >= baseNum ? maxNum + 1n : baseNum;
-    num24 = myNum.toString().padStart(24, '0');
-    ticketFileName = `ticket-${num24}-${claimId}.json`;
-    ticketPath = path.join(lockDir, ticketFileName);
-
-    writeAtomicJsonSync(lockDir, ticketFileName, {
-      ...(opts.payload ?? {}),
-      lockId: claimId,
-      num: num24,
-      pid: process.pid,
-      procStartToken: myStartToken,
-      createdAt: Date.now(),
-      managedBy: 'bakery-v2',
+    num24 = (maxNum >= baseNum ? maxNum + 1n : baseNum).toString().padStart(24, '0');
+    ticketPath = path.join(lockDir, `ticket-${num24}-${claimId}.json`);
+    writeAtomicJsonSync(lockDir, `ticket-${num24}-${claimId}.json`, {
+      ...(opts.payload ?? {}), lockId: claimId, num: num24, pid: process.pid, procStartToken: myToken, createdAt: Date.now(), managedBy: 'bakery-v2',
     });
     opts.onBeforeDoorwayExitSync?.();
-
-    // Phase 3: Exit doorway
-    safeUnlinkOwnFile(enterPath);
+    safeUnlink(enterPath);
   } catch (err) {
-    try {
-      safeUnlinkOwnFile(enterPath);
-    } catch {
-      // ignore cleanup failure
-    }
-    if (ticketPath) {
-      try {
-        safeUnlinkOwnFile(ticketPath);
-      } catch {
-        // ignore cleanup failure
-      }
-    }
+    tryUnlink(enterPath);
+    if (ticketPath) tryUnlink(ticketPath);
     throw err;
   }
 
-  // Phases 4a-4b: Async doorway fence, precedence arbitration, and sole-owner mirror publication
+  const abortWith = (reason: 'live_holder' | 'corrupt_unexpired' | 'invalid_lock' | 'timeout', holderPid: number | null) => {
+    safeUnlink(ticketPath);
+    return fail(reason, holderPid);
+  };
   try {
-    // Phase 4a: Mandatory async doorway fence (even when waitTimeoutMs === 0)
-    const snapshotEnters = fs
-      .readdirSync(lockDir)
-      .filter(
-        (name) =>
-          ENTER_FILE_RE.test(name) && name !== enterFileName,
-      );
-    const fenceDeadline =
-      Date.now() +
-      Math.max(opts.mutexTimeoutMs ?? DEFAULT_DOORWAY_FENCE_TIMEOUT_MS, DEFAULT_DOORWAY_FENCE_TIMEOUT_MS);
-
-    for (const otherEnterName of snapshotEnters) {
-      const otherEnterPath = path.join(lockDir, otherEnterName);
-      while (true) {
-        const entry = readLockDirJsonFile(otherEnterPath);
-        if (
-          entry.status === 'missing' ||
-          entry.status === 'invalid_type' ||
-          entry.status === 'corrupt' ||
-          !isProcessInstanceAlive(entry.pid, entry.procStartToken)
-        ) {
-          break;
-        }
-        if (Date.now() >= fenceDeadline) {
-          safeUnlinkOwnFile(ticketPath);
-          return {
-            acquired: false,
-            reason: 'timeout',
-            holderPid: entry.pid,
-          };
-        }
-        await sleepAsyncMs(2);
+    const otherEnters = fs.readdirSync(lockDir).filter((n) => ENTER_RE.test(n) && n !== enterName);
+    const fenceDeadline = Date.now() + Math.max(opts.mutexTimeoutMs ?? DOORWAY_FENCE_TIMEOUT_MS, DOORWAY_FENCE_TIMEOUT_MS);
+    for (const name of otherEnters) {
+      const p = path.join(lockDir, name);
+      for (;;) {
+        const info = inspectLockFile(p);
+        if (info.state !== 'valid' || !isProcessInstanceAlive(info.pid, strOrNull(info.payload.procStartToken))) break;
+        if (Date.now() >= fenceDeadline) return abortWith('timeout', info.pid);
+        await sleepMs(2);
       }
     }
 
-    // Phase 4b: Precedence arbitration & sole-owner mirror publication
     const waitTimeoutMs = Math.max(0, opts.waitTimeoutMs ?? 0);
     const pollMs = Math.max(2, opts.pollMs ?? 15);
     const deadline = Date.now() + waitTimeoutMs;
-
-    while (true) {
-      // 1. Verify target mirror path is not symlink/directory
-      try {
-        const lockSt = fs.lstatSync(resolvedLockPath);
-        if (lockSt.isSymbolicLink() || lockSt.isDirectory() || !lockSt.isFile()) {
-          safeUnlinkOwnFile(ticketPath);
-          return { acquired: false, reason: 'invalid_lock', holderPid: null };
-        }
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
-          throw err;
-        }
-      }
-
-      // 2. Scan lockDir for live/dead tickets and dead enters
-      const loopDirSt = fs.lstatSync(lockDir);
-      if (loopDirSt.isSymbolicLink() || !loopDirSt.isDirectory()) {
-        safeUnlinkOwnFile(ticketPath);
-        return { acquired: false, reason: 'invalid_lock', holderPid: null };
-      }
-
-      const liveTickets: LiveBakeryTicket[] = [];
-      const deadTicketPaths: string[] = [];
-      const deadEnterPaths: string[] = [];
-
-      for (const entryName of fs.readdirSync(lockDir)) {
-        const ticketMatch = TICKET_FILE_RE.exec(entryName);
-        if (ticketMatch) {
-          const filePath = path.join(lockDir, entryName);
-          const entry = readLockDirJsonFile(filePath);
-          if (entry.status === 'missing' || entry.status === 'invalid_type') {
-            continue;
-          }
-          if (
-            entry.status === 'corrupt' ||
-            !isProcessInstanceAlive(entry.pid, entry.procStartToken)
-          ) {
-            deadTicketPaths.push(filePath);
-            continue;
-          }
-          const ticketLockId =
-            typeof entry.payload.lockId === 'string' &&
-            entry.payload.lockId.trim()
-              ? entry.payload.lockId.trim()
-              : ticketMatch[2]!;
-          liveTickets.push({
-            filePath,
-            num: BigInt(ticketMatch[1]!),
-            numStr: ticketMatch[1]!,
-            lockId: ticketLockId,
-            pid: entry.pid,
-            procStartToken: entry.procStartToken,
-          });
-          continue;
-        }
-
-        if (ENTER_FILE_RE.test(entryName)) {
-          const filePath = path.join(lockDir, entryName);
-          const entry = readLockDirJsonFile(filePath);
-          if (entry.status === 'missing' || entry.status === 'invalid_type') {
-            continue;
-          }
-          if (
-            entry.status === 'corrupt' ||
-            !isProcessInstanceAlive(entry.pid, entry.procStartToken)
-          ) {
-            deadEnterPaths.push(filePath);
-          }
-        }
-      }
-
-      // 3. Sort liveTickets ascending & verify own ticket is present
-      liveTickets.sort(compareBakeryTickets);
+    for (;;) {
+      if (isInvalidType(resolved, 'file') || isInvalidType(lockDir, 'dir')) return abortWith('invalid_lock', null);
+      const { liveTickets, deadTicketPaths, deadEnterPaths } = scanBakeryLockDir(lockDir);
       if (!liveTickets.some((t) => t.lockId === claimId)) {
-        throw new Error(
-          `Own Bakery lock ticket disappeared during arbitration (${ticketPath}).`,
-        );
+        throw new Error(`Own Bakery lock ticket disappeared during arbitration (${ticketPath}).`);
       }
-
-      // 4. Yield if another live contender holds precedence
       if (liveTickets[0]!.lockId !== claimId) {
-        if (waitTimeoutMs === 0) {
-          safeUnlinkOwnFile(ticketPath);
-          return {
-            acquired: false,
-            reason: 'live_holder',
-            holderPid: liveTickets[0]!.pid,
-          };
-        }
-        if (Date.now() >= deadline) {
-          safeUnlinkOwnFile(ticketPath);
-          return {
-            acquired: false,
-            reason: 'timeout',
-            holderPid: liveTickets[0]!.pid,
-          };
-        }
-        await sleepAsyncMs(pollMs);
+        if (waitTimeoutMs === 0) return abortWith('live_holder', liveTickets[0]!.pid);
+        if (Date.now() >= deadline) return abortWith('timeout', liveTickets[0]!.pid);
+        await sleepMs(pollMs);
         continue;
       }
 
-      // 5. Sole Bakery leader: inspect mirror path & legacy artifacts
-      const leg = inspectLockFile(resolvedLockPath);
-      if (leg.state === 'invalid') {
-        safeUnlinkOwnFile(ticketPath);
-        return { acquired: false, reason: 'invalid_lock', holderPid: null };
+      const leg = inspectLockFile(resolved);
+      if (leg.state === 'invalid') return abortWith('invalid_lock', null);
+      if (leg.state === 'corrupt' && Date.now() - leg.lstat.mtimeMs <= opts.corruptGraceMs) {
+        if (waitTimeoutMs === 0 || Date.now() >= deadline) return abortWith(waitTimeoutMs === 0 ? 'corrupt_unexpired' : 'timeout', null);
+        await sleepMs(pollMs);
+        continue;
       }
-
-      if (
-        leg.state === 'corrupt' &&
-        Date.now() - leg.lstat.mtimeMs <= opts.corruptGraceMs
-      ) {
-        if (waitTimeoutMs === 0 || Date.now() >= deadline) {
-          safeUnlinkOwnFile(ticketPath);
-          return {
-            acquired: false,
-            reason: waitTimeoutMs === 0 ? 'corrupt_unexpired' : 'timeout',
-            holderPid: null,
-          };
-        }
-        await sleepAsyncMs(pollMs);
+      if (leg.state === 'valid' && leg.payload.managedBy !== 'bakery-v2' && isProcessInstanceAlive(leg.pid, strOrNull(leg.payload.procStartToken))) {
+        if (waitTimeoutMs === 0 || Date.now() >= deadline) return abortWith(waitTimeoutMs === 0 ? 'live_holder' : 'timeout', leg.pid);
+        await sleepMs(pollMs);
         continue;
       }
 
-      if (
-        leg.state === 'valid' &&
-        leg.payload.managedBy !== 'bakery-v2' &&
-        isProcessInstanceAlive(
-          leg.pid,
-          typeof leg.payload.procStartToken === 'string'
-            ? leg.payload.procStartToken
-            : null,
-        )
-      ) {
-        if (waitTimeoutMs === 0 || Date.now() >= deadline) {
-          safeUnlinkOwnFile(ticketPath);
-          return {
-            acquired: false,
-            reason: waitTimeoutMs === 0 ? 'live_holder' : 'timeout',
-            holderPid: leg.pid,
-          };
-        }
-        await sleepAsyncMs(pollMs);
-        continue;
-      }
-
-      const legacyMutexFiles: string[] = [];
-      for (const legacyPath of [
-        `${resolvedLockPath}.acquire.mutex`,
-        `${resolvedLockPath}.acquire.mutex.reclaim`,
-      ]) {
-        try {
-          const legacySt = fs.lstatSync(legacyPath);
-          if (!legacySt.isSymbolicLink() && legacySt.isFile()) {
-            legacyMutexFiles.push(legacyPath);
-          }
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
-            throw err;
-          }
-        }
-      }
-
-      const hasDeadArtifacts =
-        deadTicketPaths.length > 0 ||
-        deadEnterPaths.length > 0 ||
-        leg.state === 'valid' ||
-        leg.state === 'corrupt' ||
-        legacyMutexFiles.length > 0;
-
-      if (hasDeadArtifacts) {
+      const legacyMutex = [`${resolved}.acquire.mutex`, `${resolved}.acquire.mutex.reclaim`].filter((p) => {
+        const st = lstatOrMissing(p);
+        return Boolean(st && !st.isSymbolicLink() && st.isFile());
+      });
+      if (deadTicketPaths.length || deadEnterPaths.length || leg.state === 'valid' || leg.state === 'corrupt' || legacyMutex.length) {
         await opts.onBeforeEvictDeadLock?.();
       }
+      for (const p of [...deadTicketPaths, ...deadEnterPaths, ...legacyMutex]) safeUnlink(p, true);
 
-      for (const p of deadTicketPaths) {
-        unlinkIfNonSymlinkFile(p);
-      }
-      for (const p of deadEnterPaths) {
-        unlinkIfNonSymlinkFile(p);
-      }
-      for (const p of legacyMutexFiles) {
-        unlinkIfNonSymlinkFile(p);
-      }
-
-      // Re-verify resolvedLockPath is not symlink/directory before atomic mirror write
-      try {
-        const preMirrorSt = fs.lstatSync(resolvedLockPath);
-        if (
-          preMirrorSt.isSymbolicLink() ||
-          preMirrorSt.isDirectory() ||
-          !preMirrorSt.isFile()
-        ) {
-          safeUnlinkOwnFile(ticketPath);
-          return { acquired: false, reason: 'invalid_lock', holderPid: null };
-        }
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
-          throw err;
-        }
-      }
-
-      const mirror = writeAtomicJsonSync(
-        path.dirname(resolvedLockPath),
-        path.basename(resolvedLockPath),
-        {
-          ...(opts.payload ?? {}),
-          lockId: claimId,
-          num: num24,
-          pid: process.pid,
-          procStartToken: myStartToken,
-          createdAt: Date.now(),
-          managedBy: 'bakery-v2',
-        },
-      );
-      const mirrorIno = mirror.ino;
-
+      if (isInvalidType(resolved, 'file')) return abortWith('invalid_lock', null);
+      const mirror = writeAtomicJsonSync(path.dirname(resolved), path.basename(resolved), {
+        ...(opts.payload ?? {}), lockId: claimId, num: num24, pid: process.pid, procStartToken: myToken, createdAt: Date.now(), managedBy: 'bakery-v2',
+      });
       let released = false;
       const releaseSync = (): void => {
         if (released) return;
         released = true;
-        try {
-          opts.onBeforeMirrorReleaseSync?.();
-        } finally {
+        try { opts.onBeforeMirrorReleaseSync?.(); } finally {
           try {
-            const cur = inspectLockFile(resolvedLockPath);
-            if (
-              cur.state === 'valid' &&
-              cur.ino === mirrorIno &&
-              cur.lockId === claimId
-            ) {
-              safeUnlinkOwnFile(resolvedLockPath);
-            }
+            const cur = inspectLockFile(resolved);
+            if (cur.state === 'valid' && cur.ino === mirror.ino && cur.lockId === claimId) safeUnlink(resolved);
           } finally {
-            try {
-              opts.onBeforeTicketReleaseSync?.();
-            } finally {
-              safeUnlinkOwnFile(ticketPath);
-            }
+            try { opts.onBeforeTicketReleaseSync?.(); } finally { safeUnlink(ticketPath); }
           }
         }
       };
-
-      const handle: ExclusiveFileLockHandle = {
-        lockPath: resolvedLockPath,
-        lockId: claimId,
-        ino: mirrorIno,
-        async release(): Promise<void> {
-          releaseSync();
-        },
-        releaseSync,
-      };
-
-      return { acquired: true, handle };
+      return { acquired: true, handle: { lockPath: resolved, lockId: claimId, ino: mirror.ino, async release() { releaseSync(); }, releaseSync } };
     }
   } catch (err) {
-    try {
-      safeUnlinkOwnFile(ticketPath);
-    } catch {
-      // ignore cleanup failure
-    }
+    tryUnlink(ticketPath);
     throw err;
   }
 }
-

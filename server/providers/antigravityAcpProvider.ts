@@ -707,7 +707,7 @@ export class AntigravityAcpProviderAdapter {
     }
     const status = await this.getStatus();
     if (!status.installed || !status.acpSupported) {
-      return buildTestResponse({ ...base, ok: false, message: status.statusText, errorKind: 'network_unreachable', serviceReachable: false, effectiveModel: null, catalogModels: [] });
+      return buildTestResponse({ ...base, ok: false, message: status.statusText, errorKind: 'network_unreachable', serviceReachable: false, effectiveModel: null, catalogModels: [], detectedModels: [] });
     }
     if (!status.loggedIn) {
       return buildTestResponse({ ...base, ok: false, message: `${status.statusText} (${status.loginHint})`, error: status.statusText, errorKind: 'cli_not_logged_in', serviceReachable: true, effectiveModel: null });
@@ -735,6 +735,7 @@ export class AntigravityAcpProviderAdapter {
       const errorKind = classifyProviderErrorKind(rawMessage, {
         code: (err as { code?: string } | null)?.code,
         isUnsupportedModel: /not in Antigravity ACP|model.*not found/i.test(rawMessage),
+        authPattern: /not logged in|unauthenticated|login/i,
       });
       return buildTestResponse({
         ...base, ok: false, message: `Antigravity ACP verification failed: ${rawMessage}`, error: rawMessage, errorKind,

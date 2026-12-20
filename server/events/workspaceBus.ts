@@ -12,49 +12,25 @@ export interface WorkspaceBroadcastEvent {
   pageUpdate?: PageUpdateNotice;
 }
 
-/**
- * In-process broadcast bus that pushes external host-agent (Codex, Antigravity,
- * Claude Code, DeepSeek Harness) MCP mutations and stage navigation directly to
- * any open local browser viewer tabs via SSE (`GET /api/projects/:projectId/events`).
- */
 export class WorkspaceEventBus {
   private readonly emitter = new EventEmitter();
-
-  constructor() {
-    this.emitter.setMaxListeners(100);
-  }
-
+  constructor() { this.emitter.setMaxListeners(100); }
   publish(event: WorkspaceBroadcastEvent): void {
     this.emitter.emit(`project:${event.projectId}`, event);
     this.emitter.emit('all', event);
   }
-
-  subscribe(
-    projectId: string,
-    listener: (event: WorkspaceBroadcastEvent) => void,
-  ): () => void {
-    const channel = `project:${projectId}`;
-    this.emitter.on(channel, listener);
-    return () => {
-      this.emitter.off(channel, listener);
-    };
+  subscribe(projectId: string, listener: (event: WorkspaceBroadcastEvent) => void): () => void {
+    const ch = `project:${projectId}`;
+    this.emitter.on(ch, listener);
+    return () => { this.emitter.off(ch, listener); };
   }
-
   subscribeAll(listener: (event: WorkspaceBroadcastEvent) => void): () => void {
     this.emitter.on('all', listener);
-    return () => {
-      this.emitter.off('all', listener);
-    };
+    return () => { this.emitter.off('all', listener); };
   }
-
   listenerCount(projectId?: string): number {
-    if (!projectId) {
-      return this.emitter.listenerCount('all');
-    }
-    return this.emitter.listenerCount(`project:${projectId}`);
+    return this.emitter.listenerCount(projectId ? `project:${projectId}` : 'all');
   }
 }
 
-export function createWorkspaceEventBus(): WorkspaceEventBus {
-  return new WorkspaceEventBus();
-}
+export const createWorkspaceEventBus = (): WorkspaceEventBus => new WorkspaceEventBus();

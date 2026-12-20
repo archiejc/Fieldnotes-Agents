@@ -480,7 +480,7 @@ export class CodexCliProviderAdapter {
 
     const status = await this.getStatus();
     if (!status.installed) {
-      return buildTestResponse({ ...base, ok: false, message: status.statusText, errorKind: 'network_unreachable', serviceReachable: false, effectiveModel: null, catalogModels: [] });
+      return buildTestResponse({ ...base, ok: false, message: status.statusText, errorKind: 'network_unreachable', serviceReachable: false, effectiveModel: null, catalogModels: [], detectedModels: [] });
     }
     if (!status.loggedIn) {
       return buildTestResponse({ ...base, ok: false, message: `${status.statusText} (${status.loginHint})`, error: status.statusText, errorKind: 'cli_not_logged_in', serviceReachable: true, effectiveModel: null });
@@ -504,7 +504,7 @@ export class CodexCliProviderAdapter {
       });
     } catch (err) {
       const rawMessage = err instanceof Error ? err.message : String(err);
-      const errorKind = classifyProviderErrorKind(rawMessage, { isUnsupportedModel: this.isUnsupportedCodexModelError(rawMessage) });
+      const errorKind = classifyProviderErrorKind(rawMessage, { isUnsupportedModel: this.isUnsupportedCodexModelError(rawMessage), authPattern: /not logged in|unauthenticated|auth/i });
       return buildTestResponse({
         ...base,
         ok: false,

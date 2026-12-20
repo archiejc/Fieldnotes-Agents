@@ -10,170 +10,89 @@ import { drizzle as drizzleNodePg } from 'drizzle-orm/node-postgres';
 import type { PgDatabase } from 'drizzle-orm/pg-core';
 import * as schema from './schema';
 import { BOOTSTRAP_SQL } from './bootstrapSql';
-import {
-  acquireExclusiveFileLock,
-  getCurrentProcessStartToken,
-  inspectExclusiveLockState,
-  isPidAlive,
-  isProcessInstanceAlive,
-} from '../fileLock';
+import { acquireExclusiveFileLock, getCurrentProcessStartToken, inspectExclusiveLockState, isProcessInstanceAlive } from '../fileLock';
 import { resolveDefaultRuntimeDataDir } from '../listenOptions';
 import { preferUnpackedPath, resolvePackageRoot } from '../runtimePaths';
 
 export type AppDatabase = PgDatabase<any, typeof schema>;
-
-export interface DatabaseContext {
-  db: AppDatabase;
-  storageMode: 'pglite' | 'postgres';
-  execRaw(sqlText: string): Promise<void>;
-  close(): Promise<void>;
-}
-
-export interface CreateDatabaseOptions {
-  /** Local PGlite directory. Default: resolved via resolveDefaultRuntimeDataDir() + '/pgdata' */
-  dataDir?: string;
-  /** Ephemeral in-memory PGlite ('memory://') for isolated unit/integration tests */
-  inMemory?: boolean;
-  /** PostgreSQL URL override; defaults to process.env.DATABASE_URL?.trim() when !inMemory */
-  databaseUrl?: string;
-  /** Optional injected pg.Pool (enables isomorphic Postgres wiring tests without live TCP server) */
-  pool?: pg.Pool;
-  /** Run idempotent BOOTSTRAP_SQL on initialization (default: true) */
-  runBootstrap?: boolean;
-  /** Internal deterministic lock hooks for concurrent contention regression tests */
-  _lockTestHooks?: {
-    onBeforeEvictDeadLock?: () => Promise<void> | void;
-    onAfterDoorwayEnterSync?: () => void;
-    onBeforeDoorwayExitSync?: () => void;
-    onBeforeMirrorReleaseSync?: () => void;
-    onBeforeTicketReleaseSync?: () => void;
-  };
-}
-
-interface PgliteWasmAssets {
-  pgliteWasmModule: WebAssembly.Module;
-  fsBundle: Blob;
-}
-
-interface PgliteMemoryTemplate extends PgliteWasmAssets {
-  bootstrappedDataDir: File | Blob;
-}
+export interface DatabaseContext { db: AppDatabase; storageMode: 'pglite' | 'postgres'; execRaw(sqlText: string): Promise<void>; close(): Promise<void> }
+type LockTestHooks = {
+  onBeforeEvictDeadLock?: () => Promise<void> | void;
+  onAfterDoorwayEnterSync?: () => void;
+  onBeforeDoorwayExitSync?: () => void;
+  onBeforeMirrorReleaseSync?: () => void;
+  onBeforeTicketReleaseSync?: () => void;
+};
+export interface CreateDatabaseOptions { dataDir?: string; inMemory?: boolean; databaseUrl?: string; pool?: pg.Pool; runBootstrap?: boolean; _lockTestHooks?: LockTestHooks }
+interface PgliteWasmAssets { pgliteWasmModule: WebAssembly.Module; fsBundle: Blob }
+interface PgliteMemoryTemplate extends PgliteWasmAssets { bootstrappedDataDir: File | Blob }
 
 let wasmAssetsPromise: Promise<PgliteWasmAssets | null> | null = null;
 let memoryTemplatePromise: Promise<PgliteMemoryTemplate | null> | null = null;
+const sha256Hex = (s: string) => crypto.createHash('sha256').update(s).digest('hex');
+const errCode = (e: unknown): string | undefined => (e as NodeJS.ErrnoException | null)?.code;
 
-export function resolvePgliteDistAssetsPaths(
-  resolvedEntryPath: string,
-  existsSyncFn: (p: string) => boolean = fs.existsSync,
-): { distDir: string; wasmPath: string; dataPath: string } {
-  const rawDistDir = path.dirname(resolvedEntryPath);
-  const distDir = preferUnpackedPath(rawDistDir, existsSyncFn);
-  const wasmPath = preferUnpackedPath(path.join(distDir, 'pglite.wasm'), existsSyncFn);
-  const dataPath = preferUnpackedPath(path.join(distDir, 'pglite.data'), existsSyncFn);
-  return { distDir, wasmPath, dataPath };
+export function resolvePgliteDistAssetsPaths(resolvedEntryPath: string, existsSyncFn: (p: string) => boolean = fs.existsSync) {
+  const distDir = preferUnpackedPath(path.dirname(resolvedEntryPath), existsSyncFn);
+  return {
+    distDir,
+    wasmPath: preferUnpackedPath(path.join(distDir, 'pglite.wasm'), existsSyncFn),
+    dataPath: preferUnpackedPath(path.join(distDir, 'pglite.data'), existsSyncFn),
+  };
 }
 
-async function getPgliteWasmAssets(): Promise<PgliteWasmAssets | null> {
-  if (wasmAssetsPromise) {
-    return wasmAssetsPromise;
-  }
+function getPgliteWasmAssets(): Promise<PgliteWasmAssets | null> {
+  if (wasmAssetsPromise) return wasmAssetsPromise;
   const pending = (async (): Promise<PgliteWasmAssets | null> => {
     try {
       const req = createRequire(import.meta.url);
-      const { wasmPath, dataPath } = resolvePgliteDistAssetsPaths(
-        req.resolve('@electric-sql/pglite'),
-      );
-      const wasmBytes = await fs.promises.readFile(wasmPath);
-      const dataRaw = await fs.promises.readFile(dataPath);
+      const { wasmPath, dataPath } = resolvePgliteDistAssetsPaths(req.resolve('@electric-sql/pglite'));
+      const [wasmBytes, dataRaw] = await Promise.all([fs.promises.readFile(wasmPath), fs.promises.readFile(dataPath)]);
       const dataCopy = new Uint8Array(dataRaw.byteLength);
       dataCopy.set(dataRaw);
-      const pgliteWasmModule = await WebAssembly.compile(wasmBytes);
-      const fsBundle = new Blob([dataCopy]);
-      return { pgliteWasmModule, fsBundle };
-    } catch {
-      wasmAssetsPromise = null;
-      return null;
-    }
+      return { pgliteWasmModule: await WebAssembly.compile(wasmBytes), fsBundle: new Blob([dataCopy]) };
+    } catch { wasmAssetsPromise = null; return null; }
   })();
-  wasmAssetsPromise = pending;
-  return pending;
+  return (wasmAssetsPromise = pending);
 }
 
-async function getBootstrappedMemoryTemplate(): Promise<PgliteMemoryTemplate | null> {
-  if (memoryTemplatePromise) {
-    return memoryTemplatePromise;
-  }
+function getBootstrappedMemoryTemplate(): Promise<PgliteMemoryTemplate | null> {
+  if (memoryTemplatePromise) return memoryTemplatePromise;
   const pending = (async (): Promise<PgliteMemoryTemplate | null> => {
     const assets = await getPgliteWasmAssets();
-    if (!assets) {
-      memoryTemplatePromise = null;
-      return null;
-    }
+    if (!assets) { memoryTemplatePromise = null; return null; }
     let tmpl: PGlite | null = null;
     try {
-      tmpl = await PGlite.create('memory://', {
-        extensions: { vector },
-        pgliteWasmModule: assets.pgliteWasmModule,
-        fsBundle: assets.fsBundle,
-        relaxedDurability: true,
-      });
+      tmpl = await PGlite.create('memory://', { extensions: { vector }, pgliteWasmModule: assets.pgliteWasmModule, fsBundle: assets.fsBundle, relaxedDurability: true });
       await tmpl.exec(BOOTSTRAP_SQL);
-      const bootstrappedDataDir = await tmpl.dumpDataDir('none');
-      return {
-        ...assets,
-        bootstrappedDataDir,
-      };
-    } catch {
-      memoryTemplatePromise = null;
-      return null;
-    } finally {
-      if (tmpl && !tmpl.closed) {
-        await tmpl.close().catch(() => undefined);
-      }
-    }
+      return { ...assets, bootstrappedDataDir: await tmpl.dumpDataDir('none') };
+    } catch { memoryTemplatePromise = null; return null; }
+    finally { if (tmpl && !tmpl.closed) await tmpl.close().catch(() => undefined); }
   })();
-  memoryTemplatePromise = pending;
-  return pending;
+  return (memoryTemplatePromise = pending);
 }
 
-export function isPgliteVirtualUri(value: string | undefined): boolean {
-  const v = (value ?? '').trim().toLowerCase();
-  return (
-    v === 'memory://' ||
-    v.startsWith('memory://') ||
-    v === 'idb://' ||
-    v.startsWith('idb://')
-  );
-}
+const openPglite = (uri: string, assets: PgliteWasmAssets | null, extra: Record<string, unknown> = {}) =>
+  PGlite.create(uri, { extensions: { vector }, ...(assets ? { pgliteWasmModule: assets.pgliteWasmModule, fsBundle: assets.fsBundle } : {}), ...extra });
 
-function normalizePgliteVirtualUri(value: string | undefined): string {
-  const trimmed = (value ?? '').trim();
-  const lower = trimmed.toLowerCase();
-  if (!trimmed || lower === 'memory://') {
-    return 'memory://';
-  }
-  if (lower.startsWith('memory://')) {
-    return `memory://${trimmed.slice('memory://'.length)}`;
-  }
-  if (lower === 'idb://') {
-    return 'idb://';
-  }
-  if (lower.startsWith('idb://')) {
-    return `idb://${trimmed.slice('idb://'.length)}`;
-  }
+export const isPgliteVirtualUri = (v: string | undefined): boolean => {
+  const s = (v ?? '').trim().toLowerCase();
+  return s === 'memory://' || s.startsWith('memory://') || s === 'idb://' || s.startsWith('idb://');
+};
+const normalizePgliteVirtualUri = (v: string | undefined): string => {
+  const t = (v ?? '').trim();
+  const l = t.toLowerCase();
+  if (l.startsWith('memory://')) return `memory://${t.slice(9)}`;
+  if (l.startsWith('idb://')) return `idb://${t.slice(6)}`;
   return 'memory://';
-}
+};
 
 export class PgdataLockError extends Error {
   readonly code = 'EPGDATALOCKED' as const;
   readonly pgdataDir: string;
   readonly lockPath: string;
   readonly holderPid: number | null;
-
-  constructor(
-    message: string,
-    details: { pgdataDir: string; lockPath: string; holderPid: number | null },
-  ) {
+  constructor(message: string, details: { pgdataDir: string; lockPath: string; holderPid: number | null }) {
     super(message);
     this.name = 'PgdataLockError';
     this.pgdataDir = details.pgdataDir;
@@ -181,702 +100,230 @@ export class PgdataLockError extends Error {
     this.holderPid = details.holderPid;
   }
 }
-
-export interface PgdataLockInspection {
-  locked: boolean;
-  holderPid: number | null;
-  lockId: string | null;
-}
-
-const ACTIVE_IN_PROCESS_PGDATA_LOCKS = new Set<string>();
-const CORRUPT_PGDATA_LOCK_GRACE_MS = 10_000;
+export interface PgdataLockInspection { locked: boolean; holderPid: number | null; lockId: string | null }
+const ACTIVE_LOCKS = new Set<string>();
+const CORRUPT_GRACE_MS = 10_000;
 
 export function canonicalizePgdataPath(pgdataDir: string): string {
   const resolved = path.resolve(pgdataDir);
-  const missingTail: string[] = [];
+  const tail: string[] = [];
   let cursor = resolved;
-
-  while (true) {
-    try {
-      const real = fs.realpathSync(cursor);
-      return missingTail.length > 0
-        ? path.join(real, ...missingTail.reverse())
-        : real;
-    } catch {
+  for (;;) {
+    try { const real = fs.realpathSync(cursor); return tail.length ? path.join(real, ...tail.reverse()) : real; }
+    catch {
       const parent = path.dirname(cursor);
-      if (parent === cursor) {
-        return resolved;
-      }
-      missingTail.push(path.basename(cursor));
+      if (parent === cursor) return resolved;
+      tail.push(path.basename(cursor));
       cursor = parent;
     }
   }
 }
 
-/**
- * Returns the exclusive lock file path placed as a sibling of `pgdata/`
- * (NEVER inside `pgdata/`, otherwise PGlite/PostgreSQL initdb fails on a non-empty directory).
- */
-export function getPgdataLockPath(pgdataDir: string): string {
-  const canonical = canonicalizePgdataPath(pgdataDir);
-  return path.join(
-    path.dirname(canonical),
-    `.${path.basename(canonical)}.pgdata.lock`,
-  );
-}
+/** Sibling lock path outside `pgdata/` so PGlite/Postgres initdb sees an empty directory. */
+export const getPgdataLockPath = (pgdataDir: string): string => {
+  const c = canonicalizePgdataPath(pgdataDir);
+  return path.join(path.dirname(c), `.${path.basename(c)}.pgdata.lock`);
+};
 
 export function inspectPgdataLock(pgdataDir: string): PgdataLockInspection {
   try {
     const canonical = canonicalizePgdataPath(pgdataDir);
-    const lockPath = getPgdataLockPath(canonical);
-
-    if (ACTIVE_IN_PROCESS_PGDATA_LOCKS.has(canonical)) {
-      const ext = inspectExclusiveLockState(
-        lockPath,
-        CORRUPT_PGDATA_LOCK_GRACE_MS,
-      );
-      return {
-        locked: true,
-        holderPid: process.pid,
-        lockId: ext.lockId,
-      };
-    }
-
-    return inspectExclusiveLockState(lockPath, CORRUPT_PGDATA_LOCK_GRACE_MS);
-  } catch {
-    return { locked: true, holderPid: null, lockId: null };
-  }
+    const ext = inspectExclusiveLockState(getPgdataLockPath(canonical), CORRUPT_GRACE_MS);
+    return ACTIVE_LOCKS.has(canonical) ? { locked: true, holderPid: process.pid, lockId: ext.lockId } : ext;
+  } catch { return { locked: true, holderPid: null, lockId: null }; }
 }
 
 export const PGDATA_STAGING_INIT_MARKER = '.fieldnotes-staging-init.json';
-const PGDATA_STAGING_INIT_MARKER_MAGIC = 'fieldnotes-pgdata-staging-init';
-const PGDATA_STAGING_INIT_MARKER_VERSION = 1;
-const STAGING_SUFFIX_RE =
-  /^(\d+)\.([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+const MARKER_MAGIC = 'fieldnotes-pgdata-staging-init';
+const STAGING_SUFFIX_RE = /^(\d+)\.([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+export interface WritePgdataStagingInitMarkerParams { canonicalPgdataDir: string; pid: number; procStartToken?: string | null; stagingId: string }
 
-export interface WritePgdataStagingInitMarkerParams {
-  canonicalPgdataDir: string;
-  pid: number;
-  procStartToken?: string | null;
-  stagingId: string;
-}
-
-export function writePgdataStagingInitMarker(
-  stageDir: string,
-  params: WritePgdataStagingInitMarkerParams,
-): string {
+export function writePgdataStagingInitMarker(stageDir: string, params: WritePgdataStagingInitMarkerParams): string {
   fs.mkdirSync(stageDir, { recursive: true, mode: 0o700 });
-  const targetCanonicalPathHash = crypto
-    .createHash('sha256')
-    .update(canonicalizePgdataPath(params.canonicalPgdataDir))
-    .digest('hex');
   const markerPath = path.join(stageDir, PGDATA_STAGING_INIT_MARKER);
-  const tmpPath = path.join(
-    stageDir,
-    `.${PGDATA_STAGING_INIT_MARKER}.tmp.${process.pid}.${crypto.randomUUID()}`,
-  );
-  const serialized = `${JSON.stringify({
-    magic: PGDATA_STAGING_INIT_MARKER_MAGIC,
-    version: PGDATA_STAGING_INIT_MARKER_VERSION,
-    targetCanonicalPathHash,
-    pid: params.pid,
-    procStartToken: params.procStartToken ?? null,
-    stagingId: params.stagingId,
-    createdAt: Date.now(),
-  })}\n`;
-
-  let tmpCreated = false;
+  const tmpPath = path.join(stageDir, `.${PGDATA_STAGING_INIT_MARKER}.tmp.${process.pid}.${crypto.randomUUID()}`);
+  const body = Buffer.from(`${JSON.stringify({
+    magic: MARKER_MAGIC, version: 1, targetCanonicalPathHash: sha256Hex(canonicalizePgdataPath(params.canonicalPgdataDir)),
+    pid: params.pid, procStartToken: params.procStartToken ?? null, stagingId: params.stagingId, createdAt: Date.now(),
+  })}\n`, 'utf8');
+  let created = false;
   try {
     const fd = fs.openSync(tmpPath, 'wx', 0o600);
-    tmpCreated = true;
-    try {
-      fs.writeSync(fd, Buffer.from(serialized, 'utf8'));
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
-    }
+    created = true;
+    try { fs.writeSync(fd, body); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     fs.renameSync(tmpPath, markerPath);
-    tmpCreated = false;
+    created = false;
     return markerPath;
-  } finally {
-    if (tmpCreated) {
-      try {
-        fs.unlinkSync(tmpPath);
-      } catch {
-        // ignore temp file cleanup failure
-      }
-    }
-  }
+  } finally { if (created) { try { fs.unlinkSync(tmpPath); } catch { /* ignore */ } } }
 }
 
 function cleanupStaleInitStagingDirs(canonicalPgdataDir: string): void {
   const canonicalTarget = canonicalizePgdataPath(canonicalPgdataDir);
   const parentDir = path.dirname(canonicalTarget);
   const prefix = `.${path.basename(canonicalTarget)}.init.`;
-  const expectedTargetHash = crypto
-    .createHash('sha256')
-    .update(canonicalTarget)
-    .digest('hex');
-
+  const expectedHash = sha256Hex(canonicalTarget);
   let entries: string[];
-  try {
-    entries = fs.readdirSync(parentDir);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
-      return;
-    }
-    throw err;
-  }
-
+  try { entries = fs.readdirSync(parentDir); } catch (e) { if (errCode(e) === 'ENOENT') return; throw e; }
   for (const entry of entries) {
-    if (!entry.startsWith(prefix)) {
-      continue;
-    }
-    const suffix = entry.slice(prefix.length);
-    const match = STAGING_SUFFIX_RE.exec(suffix);
-    if (!match) {
-      continue;
-    }
-
-    const dirPid = Number(match[1]);
-    const dirStagingId = match[2]!;
-    if (!Number.isSafeInteger(dirPid) || dirPid <= 0) {
-      continue;
-    }
-
-    const candidatePath = path.join(parentDir, entry);
-    let candidateStat: fs.Stats;
-    try {
-      candidateStat = fs.lstatSync(candidatePath);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
-        continue;
-      }
-      throw err;
-    }
-    if (candidateStat.isSymbolicLink() || !candidateStat.isDirectory()) {
-      continue;
-    }
-
-    const markerPath = path.join(candidatePath, PGDATA_STAGING_INIT_MARKER);
-    let markerStat: fs.Stats;
-    try {
-      markerStat = fs.lstatSync(markerPath);
-    } catch {
-      continue;
-    }
-    if (markerStat.isSymbolicLink() || !markerStat.isFile()) {
-      continue;
-    }
-
+    if (!entry.startsWith(prefix)) continue;
+    const match = STAGING_SUFFIX_RE.exec(entry.slice(prefix.length));
+    const dirPid = match ? Number(match[1]) : 0;
+    if (!match || !Number.isSafeInteger(dirPid) || dirPid <= 0) continue;
+    const candidate = path.join(parentDir, entry);
+    let st: fs.Stats;
+    try { st = fs.lstatSync(candidate); } catch (e) { if (errCode(e) === 'ENOENT') continue; throw e; }
+    if (st.isSymbolicLink() || !st.isDirectory()) continue;
+    const markerPath = path.join(candidate, PGDATA_STAGING_INIT_MARKER);
     let parsed: Record<string, unknown> | null = null;
     try {
-      const raw = fs.readFileSync(markerPath, 'utf8');
-      const data = JSON.parse(raw) as unknown;
-      if (data && typeof data === 'object' && !Array.isArray(data)) {
-        parsed = data as Record<string, unknown>;
-      }
-    } catch {
-      continue;
-    }
-
-    if (
-      !parsed ||
-      parsed.magic !== PGDATA_STAGING_INIT_MARKER_MAGIC ||
-      parsed.version !== PGDATA_STAGING_INIT_MARKER_VERSION ||
-      parsed.targetCanonicalPathHash !== expectedTargetHash ||
-      typeof parsed.pid !== 'number' ||
-      parsed.pid !== dirPid ||
-      typeof parsed.stagingId !== 'string' ||
-      parsed.stagingId !== dirStagingId
-    ) {
-      continue;
-    }
-
-    const procStartToken =
-      typeof parsed.procStartToken === 'string' ? parsed.procStartToken : null;
-    if (
-      parsed.pid === process.pid ||
-      isProcessInstanceAlive(parsed.pid, procStartToken)
-    ) {
-      continue;
-    }
-
-    // All 4 conditions proven: propagate fs.rmSync errors (e.g. EACCES on 0o555)
-    fs.rmSync(candidatePath, { recursive: true, force: true });
+      const mst = fs.lstatSync(markerPath);
+      if (mst.isSymbolicLink() || !mst.isFile()) continue;
+      const d = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+      if (d && typeof d === 'object' && !Array.isArray(d)) parsed = d as Record<string, unknown>;
+    } catch { continue; }
+    if (!parsed || parsed.magic !== MARKER_MAGIC || parsed.version !== 1 || parsed.targetCanonicalPathHash !== expectedHash || parsed.pid !== dirPid || parsed.stagingId !== match[2]) continue;
+    if (parsed.pid === process.pid || isProcessInstanceAlive(parsed.pid, typeof parsed.procStartToken === 'string' ? parsed.procStartToken : null)) continue;
+    fs.rmSync(candidate, { recursive: true, force: true });
   }
 }
 
-interface PgdataLockHandle {
-  canonicalPgdataDir: string;
-  lockPath: string;
-  releaseAsync: () => Promise<void>;
-  releaseSync: () => void;
-}
+interface PgdataLockHandle { canonicalPgdataDir: string; lockPath: string; releaseAsync: () => Promise<void>; releaseSync: () => void }
 
-async function acquirePgdataExclusiveLock(
-  resolvedDir: string,
-  lockTestHooks?: CreateDatabaseOptions['_lockTestHooks'],
-): Promise<PgdataLockHandle> {
-  const parentInputDir = path.dirname(resolvedDir);
-  fs.mkdirSync(parentInputDir, { recursive: true });
-  const realParentDir = fs.realpathSync(parentInputDir);
-  const baseName = path.basename(resolvedDir);
-  const candidateCanonical = path.join(realParentDir, baseName);
-
-  let canonicalPgdataDir = candidateCanonical;
+async function acquirePgdataExclusiveLock(resolvedDir: string, lockTestHooks?: LockTestHooks): Promise<PgdataLockHandle> {
+  fs.mkdirSync(path.dirname(resolvedDir), { recursive: true });
+  const candidate = path.join(fs.realpathSync(path.dirname(resolvedDir)), path.basename(resolvedDir));
+  let canonical = candidate;
   try {
     const st = fs.lstatSync(resolvedDir);
     if (st.isSymbolicLink() || !st.isDirectory()) {
-      throw new PgdataLockError(
-        `Refusing to open PGlite because pgdata path "${resolvedDir}" is a symbolic link or not a directory.`,
-        {
-          pgdataDir: candidateCanonical,
-          lockPath: getPgdataLockPath(candidateCanonical),
-          holderPid: null,
-        },
-      );
+      throw new PgdataLockError(`Refusing to open PGlite because pgdata path "${resolvedDir}" is a symbolic link or not a directory.`, { pgdataDir: candidate, lockPath: getPgdataLockPath(candidate), holderPid: null });
     }
-    canonicalPgdataDir = fs.realpathSync(resolvedDir);
-  } catch (err) {
-    if (err instanceof PgdataLockError) {
-      throw err;
-    }
-    if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
-      throw err;
-    }
+    canonical = fs.realpathSync(resolvedDir);
+  } catch (e) { if (e instanceof PgdataLockError || errCode(e) !== 'ENOENT') throw e; }
+
+  const lockPath = getPgdataLockPath(canonical);
+  if (ACTIVE_LOCKS.has(canonical)) {
+    throw new PgdataLockError(`PGlite directory "${canonical}" is already open in this process.`, { pgdataDir: canonical, lockPath, holderPid: process.pid });
   }
-
-  const lockPath = getPgdataLockPath(canonicalPgdataDir);
-
-  if (ACTIVE_IN_PROCESS_PGDATA_LOCKS.has(canonicalPgdataDir)) {
-    throw new PgdataLockError(
-      `PGlite directory "${canonicalPgdataDir}" is already open in this process.`,
-      { pgdataDir: canonicalPgdataDir, lockPath, holderPid: process.pid },
-    );
-  }
-
   let released = false;
-  let diskHandle:
-    | {
-        release(): Promise<void>;
-        releaseSync(): void;
-      }
-    | null = null;
-
-  const onProcessExit = (): void => {
+  let diskHandle: { release(): Promise<void>; releaseSync(): void } | null = null;
+  const finish = (asyncMode: boolean): Promise<void> | void => {
     if (released) return;
     released = true;
-    try {
-      diskHandle?.releaseSync();
-    } finally {
-      ACTIVE_IN_PROCESS_PGDATA_LOCKS.delete(canonicalPgdataDir);
-    }
+    process.off('exit', onExit);
+    if (asyncMode && diskHandle) return diskHandle.release().catch(() => diskHandle?.releaseSync()).finally(() => { ACTIVE_LOCKS.delete(canonical); });
+    try { diskHandle?.releaseSync(); } finally { ACTIVE_LOCKS.delete(canonical); }
   };
+  const onExit = () => { finish(false); };
+  const releaseSync = () => { finish(false); };
+  const releaseAsync = async () => { await finish(true); };
 
-  const releaseSync = (): void => {
-    if (released) return;
-    released = true;
-    try {
-      process.off('exit', onProcessExit);
-      diskHandle?.releaseSync();
-    } finally {
-      ACTIVE_IN_PROCESS_PGDATA_LOCKS.delete(canonicalPgdataDir);
-    }
-  };
-
-  const releaseAsync = async (): Promise<void> => {
-    if (released) return;
-    released = true;
-    try {
-      process.off('exit', onProcessExit);
-      if (diskHandle) {
-        try {
-          await diskHandle.release();
-        } catch {
-          diskHandle.releaseSync();
-        }
-      }
-    } finally {
-      ACTIVE_IN_PROCESS_PGDATA_LOCKS.delete(canonicalPgdataDir);
-    }
-  };
-
-  // Reserve in-process synchronously before any await so concurrent createDatabase() calls cannot race.
-  ACTIVE_IN_PROCESS_PGDATA_LOCKS.add(canonicalPgdataDir);
-
+  ACTIVE_LOCKS.add(canonical);
   try {
-    const acquired = await acquireExclusiveFileLock(lockPath, {
-      corruptGraceMs: CORRUPT_PGDATA_LOCK_GRACE_MS,
-      waitTimeoutMs: 0,
-      payload: {
-        pgdata: canonicalPgdataDir,
-        startedAt: new Date().toISOString(),
-      },
-      onBeforeEvictDeadLock: lockTestHooks?.onBeforeEvictDeadLock,
-      onAfterDoorwayEnterSync: lockTestHooks?.onAfterDoorwayEnterSync,
-      onBeforeDoorwayExitSync: lockTestHooks?.onBeforeDoorwayExitSync,
-      onBeforeMirrorReleaseSync: lockTestHooks?.onBeforeMirrorReleaseSync,
-      onBeforeTicketReleaseSync: lockTestHooks?.onBeforeTicketReleaseSync,
-    });
-
-    if (!acquired.acquired) {
-      if (acquired.reason === 'invalid_lock') {
-        throw new PgdataLockError(
-          `Refusing to open PGlite because lock "${lockPath}" is invalid or a symbolic link.`,
-          { pgdataDir: canonicalPgdataDir, lockPath, holderPid: null },
-        );
-      }
-      if (acquired.reason === 'live_holder' && acquired.holderPid !== null) {
-        throw new PgdataLockError(
-          `PGlite directory "${canonicalPgdataDir}" is locked by active process PID ${acquired.holderPid}.`,
-          {
-            pgdataDir: canonicalPgdataDir,
-            lockPath,
-            holderPid: acquired.holderPid,
-          },
-        );
-      }
-      throw new PgdataLockError(
-        `PGlite directory "${canonicalPgdataDir}" is currently locked (${lockPath}).`,
-        { pgdataDir: canonicalPgdataDir, lockPath, holderPid: acquired.holderPid },
-      );
+    const acq = await acquireExclusiveFileLock(lockPath, { corruptGraceMs: CORRUPT_GRACE_MS, waitTimeoutMs: 0, payload: { pgdata: canonical, startedAt: new Date().toISOString() }, ...lockTestHooks });
+    if (!acq.acquired) {
+      const msg = acq.reason === 'invalid_lock' ? `Refusing to open PGlite because lock "${lockPath}" is invalid or a symbolic link.`
+        : acq.reason === 'live_holder' && acq.holderPid !== null ? `PGlite directory "${canonical}" is locked by active process PID ${acq.holderPid}.`
+          : `PGlite directory "${canonical}" is currently locked (${lockPath}).`;
+      throw new PgdataLockError(msg, { pgdataDir: canonical, lockPath, holderPid: acq.reason === 'invalid_lock' ? null : acq.holderPid });
     }
-
-    diskHandle = acquired.handle;
-    process.on('exit', onProcessExit);
-    return { canonicalPgdataDir, lockPath, releaseAsync, releaseSync };
-  } catch (err) {
-    releaseSync();
-    throw err;
-  }
+    diskHandle = acq.handle;
+    process.on('exit', onExit);
+    return { canonicalPgdataDir: canonical, lockPath, releaseAsync, releaseSync };
+  } catch (e) { releaseSync(); throw e; }
 }
 
 export async function createDatabase(opts: CreateDatabaseOptions = {}): Promise<DatabaseContext> {
   const runBootstrap = opts.runBootstrap ?? true;
-  const explicitVirtualUri = isPgliteVirtualUri(opts.dataDir);
-  const envVirtualUri =
-    opts.dataDir === undefined &&
-    !opts.databaseUrl &&
-    !opts.pool &&
-    isPgliteVirtualUri(process.env.FIELDNOTES_PGDATA_DIR);
-  const useVirtualPglite = Boolean(opts.inMemory || explicitVirtualUri || envVirtualUri);
-
-  const envDbUrl = useVirtualPglite
-    ? undefined
-    : (opts.databaseUrl ?? process.env.DATABASE_URL)?.trim();
-
-  if (!useVirtualPglite && (opts.pool || envDbUrl)) {
+  const useVirtual = Boolean(
+    opts.inMemory || isPgliteVirtualUri(opts.dataDir) ||
+      (opts.dataDir === undefined && !opts.databaseUrl && !opts.pool && isPgliteVirtualUri(process.env.FIELDNOTES_PGDATA_DIR)),
+  );
+  const envDbUrl = useVirtual ? undefined : (opts.databaseUrl ?? process.env.DATABASE_URL)?.trim();
+  if (!useVirtual && (opts.pool || envDbUrl)) {
     const ownsPool = !opts.pool;
-    const pool =
-      opts.pool ??
-      new pg.Pool({
-        connectionString: envDbUrl,
-        max: 10,
-        idleTimeoutMillis: 30_000,
-        connectionTimeoutMillis: 10_000,
-      });
-
+    const pool = opts.pool ?? new pg.Pool({ connectionString: envDbUrl, max: 10, idleTimeoutMillis: 30_000, connectionTimeoutMillis: 10_000 });
     let closed = false;
-    const execRaw = async (sqlText: string): Promise<void> => {
-      await pool.query(sqlText);
-    };
-    const close = async (): Promise<void> => {
-      if (closed) return;
-      closed = true;
-      if (ownsPool) {
-        await pool.end();
-      }
-    };
-
+    const execRaw = async (s: string) => { await pool.query(s); };
+    const close = async () => { if (!closed) { closed = true; if (ownsPool) await pool.end(); } };
     try {
-      if (runBootstrap) {
-        await execRaw(BOOTSTRAP_SQL);
-      }
-      const db: AppDatabase = drizzleNodePg(pool, { schema });
-      return { db, storageMode: 'postgres', execRaw, close };
-    } catch (err) {
-      await close().catch(() => undefined);
-      throw err;
-    }
+      if (runBootstrap) await execRaw(BOOTSTRAP_SQL);
+      return { db: drizzleNodePg(pool, { schema }), storageMode: 'postgres', execRaw, close };
+    } catch (e) { await close().catch(() => undefined); throw e; }
   }
 
-  // Default Local-First Mode: @electric-sql/pglite@0.6.1 + @electric-sql/pglite-pgvector@0.1.1
-  let targetUri = 'memory://';
   let pgdataLock: PgdataLockHandle | null = null;
   let pglite: PGlite | null = null;
   let closed = false;
-
-  const releaseLockAsync = async (): Promise<void> => {
-    if (pgdataLock) {
-      const handle = pgdataLock;
-      pgdataLock = null;
-      await handle.releaseAsync();
-    }
-  };
-  const releaseLockSync = (): void => {
-    if (pgdataLock) {
-      const handle = pgdataLock;
-      pgdataLock = null;
-      handle.releaseSync();
-    }
-  };
-
-  const close = async (): Promise<void> => {
+  const releaseSync = () => { if (pgdataLock) { const h = pgdataLock; pgdataLock = null; h.releaseSync(); } };
+  const close = async () => {
     if (closed) return;
     closed = true;
-    try {
-      if (pglite && !pglite.closed) {
-        await pglite.close();
-      }
-    } finally {
-      await releaseLockAsync();
-    }
+    try { if (pglite && !pglite.closed) await pglite.close(); }
+    finally { if (pgdataLock) { const h = pgdataLock; pgdataLock = null; await h.releaseAsync(); } }
+  };
+  const wrap = async (inst: PGlite, shouldBoot: boolean): Promise<DatabaseContext> => {
+    pglite = inst;
+    const execRaw = async (s: string) => { await pglite!.exec(s); };
+    if (shouldBoot) await execRaw(BOOTSTRAP_SQL);
+    return { db: drizzlePglite(pglite, { schema }), storageMode: 'pglite', execRaw, close };
   };
 
   try {
-    if (useVirtualPglite) {
-      targetUri = opts.inMemory
-        ? 'memory://'
-        : normalizePgliteVirtualUri(opts.dataDir ?? process.env.FIELDNOTES_PGDATA_DIR);
+    let targetUri = 'memory://';
+    if (useVirtual) {
+      targetUri = opts.inMemory ? 'memory://' : normalizePgliteVirtualUri(opts.dataDir ?? process.env.FIELDNOTES_PGDATA_DIR);
     } else {
-      const rawDiskDir =
-        opts.dataDir?.trim() ||
-        process.env.FIELDNOTES_PGDATA_DIR?.trim() ||
-        path.join(
-          resolveDefaultRuntimeDataDir(
-            resolvePackageRoot(import.meta.url),
-            process.env,
-          ),
-          'pgdata',
-        );
-      const resolvedDir = path.resolve(rawDiskDir);
-      const lockHandle = await acquirePgdataExclusiveLock(
-        resolvedDir,
-        opts._lockTestHooks,
-      );
-      pgdataLock = lockHandle;
-      targetUri = lockHandle.canonicalPgdataDir;
+      const rawDir = opts.dataDir?.trim() || process.env.FIELDNOTES_PGDATA_DIR?.trim() || path.join(resolveDefaultRuntimeDataDir(resolvePackageRoot(import.meta.url), process.env), 'pgdata');
+      pgdataLock = await acquirePgdataExclusiveLock(path.resolve(rawDir), opts._lockTestHooks);
+      targetUri = pgdataLock.canonicalPgdataDir;
       cleanupStaleInitStagingDirs(targetUri);
     }
-
-    const isVirtualMemoryTarget =
-      useVirtualPglite && targetUri.toLowerCase().startsWith('memory://');
-
-    if (isVirtualMemoryTarget) {
-      const template = runBootstrap ? await getBootstrappedMemoryTemplate() : null;
-      const wasmAssets = template ? null : await getPgliteWasmAssets();
-
-      pglite = template
-        ? await PGlite.create(targetUri, {
-            extensions: { vector },
-            pgliteWasmModule: template.pgliteWasmModule,
-            fsBundle: template.fsBundle,
-            loadDataDir: template.bootstrappedDataDir,
-            relaxedDurability: true,
-          })
-        : await PGlite.create(targetUri, {
-            extensions: { vector },
-            ...(wasmAssets
-              ? {
-                  pgliteWasmModule: wasmAssets.pgliteWasmModule,
-                  fsBundle: wasmAssets.fsBundle,
-                }
-              : {}),
-          });
-
-      const execRaw = async (sqlText: string): Promise<void> => {
-        await pglite!.exec(sqlText);
-      };
-
-      if (runBootstrap && !template) {
-        await execRaw(BOOTSTRAP_SQL);
-      }
-      const db: AppDatabase = drizzlePglite(pglite, { schema });
-      return { db, storageMode: 'pglite', execRaw, close };
+    if (useVirtual) {
+      const tmpl = targetUri.toLowerCase().startsWith('memory://') && runBootstrap ? await getBootstrappedMemoryTemplate() : null;
+      return await wrap(await openPglite(targetUri, tmpl ?? (await getPgliteWasmAssets()), tmpl ? { loadDataDir: tmpl.bootstrappedDataDir, relaxedDurability: true } : {}), runBootstrap && !tmpl);
     }
 
-    if (useVirtualPglite) {
-      const wasmAssets = await getPgliteWasmAssets();
-      pglite = await PGlite.create(targetUri, {
-        extensions: { vector },
-        ...(wasmAssets
-          ? {
-              pgliteWasmModule: wasmAssets.pgliteWasmModule,
-              fsBundle: wasmAssets.fsBundle,
-            }
-          : {}),
-      });
-      const execRaw = async (sqlText: string): Promise<void> => {
-        await pglite!.exec(sqlText);
-      };
-      if (runBootstrap) {
-        await execRaw(BOOTSTRAP_SQL);
-      }
-      const db: AppDatabase = drizzlePglite(pglite, { schema });
-      return { db, storageMode: 'pglite', execRaw, close };
-    }
-
-    // Local disk PGlite: determine whether targetUri is brand-new/empty vs an existing initialized database.
-    let needsAtomicInit = false;
-    let targetExistsEmpty = false;
+    let needsInit = false, targetExistsEmpty = false;
     try {
-      const targetStat = fs.lstatSync(targetUri);
-      if (targetStat.isSymbolicLink() || !targetStat.isDirectory()) {
-        throw new Error(`Invalid PGlite directory "${targetUri}".`);
-      }
-      if (fs.readdirSync(targetUri).length === 0) {
-        needsAtomicInit = true;
-        targetExistsEmpty = true;
-      }
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
-        needsAtomicInit = true;
-        targetExistsEmpty = false;
-      } else {
-        throw err;
-      }
-    }
+      const st = fs.lstatSync(targetUri);
+      if (st.isSymbolicLink() || !st.isDirectory()) throw new Error(`Invalid PGlite directory "${targetUri}".`);
+      if (fs.readdirSync(targetUri).length === 0) { needsInit = true; targetExistsEmpty = true; }
+    } catch (e) { if (errCode(e) !== 'ENOENT') throw e; needsInit = true; }
 
-    if (needsAtomicInit) {
-      const parentDir = path.dirname(targetUri);
-      const baseName = path.basename(targetUri);
+    if (needsInit) {
       const stagingId = crypto.randomUUID();
-      const stageDir = path.join(
-        parentDir,
-        `.${baseName}.init.${process.pid}.${stagingId}`,
-      );
+      const stageDir = path.join(path.dirname(targetUri), `.${path.basename(targetUri)}.init.${process.pid}.${stagingId}`);
       fs.mkdirSync(stageDir, { recursive: true, mode: 0o700 });
-
-      let stagePglite: PGlite | null = null;
-      const stageTemplate = runBootstrap
-        ? await getBootstrappedMemoryTemplate()
-        : null;
-      const stageWasmAssets = stageTemplate
-        ? null
-        : await getPgliteWasmAssets();
-
+      let stageDb: PGlite | null = null;
+      const tmpl = runBootstrap ? await getBootstrappedMemoryTemplate() : null;
+      const assets = tmpl ?? (await getPgliteWasmAssets());
+      const writeMarker = () => writePgdataStagingInitMarker(stageDir, { canonicalPgdataDir: targetUri, pid: process.pid, procStartToken: getCurrentProcessStartToken(), stagingId });
       try {
-        if (stageTemplate) {
-          writePgdataStagingInitMarker(stageDir, {
-            canonicalPgdataDir: targetUri,
-            pid: process.pid,
-            procStartToken: getCurrentProcessStartToken(),
-            stagingId,
-          });
-          stagePglite = await PGlite.create(stageDir, {
-            extensions: { vector },
-            pgliteWasmModule: stageTemplate.pgliteWasmModule,
-            fsBundle: stageTemplate.fsBundle,
-            loadDataDir: stageTemplate.bootstrappedDataDir,
-          });
-        } else {
-          stagePglite = await PGlite.create(stageDir, {
-            extensions: { vector },
-            ...(stageWasmAssets
-              ? {
-                  pgliteWasmModule: stageWasmAssets.pgliteWasmModule,
-                  fsBundle: stageWasmAssets.fsBundle,
-                }
-              : {}),
-          });
-          writePgdataStagingInitMarker(stageDir, {
-            canonicalPgdataDir: targetUri,
-            pid: process.pid,
-            procStartToken: getCurrentProcessStartToken(),
-            stagingId,
-          });
+        if (tmpl) { writeMarker(); stageDb = await openPglite(stageDir, tmpl, { loadDataDir: tmpl.bootstrappedDataDir }); }
+        else { stageDb = await openPglite(stageDir, assets); writeMarker(); }
+        if (runBootstrap && !tmpl) await stageDb.exec(BOOTSTRAP_SQL);
+        await stageDb.query('SELECT 1 AS ok');
+        if (runBootstrap && !(await stageDb.query<{ rel: string | null }>("SELECT to_regclass('public.projects') AS rel")).rows[0]?.rel) {
+          throw new Error('PGlite staging initialization failed to materialize public.projects.');
         }
-
-        if (runBootstrap && !stageTemplate) {
-          await stagePglite.exec(BOOTSTRAP_SQL);
+        await stageDb.close();
+        stageDb = null;
+        if (!fs.existsSync(path.join(stageDir, 'PG_VERSION')) || !fs.existsSync(path.join(stageDir, 'global', 'pg_control'))) {
+          throw new Error('PGlite staging directory missing PG_VERSION or global/pg_control after close().');
         }
-
-        await stagePglite.query('SELECT 1 AS ok');
-        if (runBootstrap) {
-          const checkRes = await stagePglite.query<{ rel: string | null }>(
-            "SELECT to_regclass('public.projects') AS rel",
-          );
-          if (!checkRes.rows[0]?.rel) {
-            throw new Error(
-              'PGlite staging initialization failed to materialize public.projects.',
-            );
-          }
-        }
-
-        // Flush clean Postgres shutdown checkpoint into stageDir before atomic renameSync.
-        await stagePglite.close();
-        stagePglite = null;
-
-        if (
-          !fs.existsSync(path.join(stageDir, 'PG_VERSION')) ||
-          !fs.existsSync(path.join(stageDir, 'global', 'pg_control'))
-        ) {
-          throw new Error(
-            'PGlite staging directory missing PG_VERSION or global/pg_control after close().',
-          );
-        }
-
-        if (targetExistsEmpty) {
-          fs.rmdirSync(targetUri);
-        }
-        fs.rmSync(path.join(stageDir, PGDATA_STAGING_INIT_MARKER), {
-          force: true,
-        });
+        if (targetExistsEmpty) fs.rmdirSync(targetUri);
+        fs.rmSync(path.join(stageDir, PGDATA_STAGING_INIT_MARKER), { force: true });
         fs.renameSync(stageDir, targetUri);
-      } catch (err) {
-        if (stagePglite && !stagePglite.closed) {
-          await stagePglite.close().catch(() => undefined);
-        }
+      } catch (e) {
+        if (stageDb && !stageDb.closed) await stageDb.close().catch(() => undefined);
         fs.rmSync(stageDir, { recursive: true, force: true });
-        throw err;
+        throw e;
       }
-
-      const runtimeWasmAssets =
-        stageTemplate ?? stageWasmAssets ?? (await getPgliteWasmAssets());
-      pglite = await PGlite.create(targetUri, {
-        extensions: { vector },
-        ...(runtimeWasmAssets
-          ? {
-              pgliteWasmModule: runtimeWasmAssets.pgliteWasmModule,
-              fsBundle: runtimeWasmAssets.fsBundle,
-            }
-          : {}),
-      });
-
-      const execRaw = async (sqlText: string): Promise<void> => {
-        await pglite!.exec(sqlText);
-      };
-      const db: AppDatabase = drizzlePglite(pglite, { schema });
-      return { db, storageMode: 'pglite', execRaw, close };
+      return await wrap(await openPglite(targetUri, assets ?? (await getPgliteWasmAssets())), false);
     }
-
-    // Existing initialized pgdata directory: open in place without disturbing existing data.
-    const wasmAssets = await getPgliteWasmAssets();
-    pglite = await PGlite.create(targetUri, {
-      extensions: { vector },
-      ...(wasmAssets
-        ? {
-            pgliteWasmModule: wasmAssets.pgliteWasmModule,
-            fsBundle: wasmAssets.fsBundle,
-          }
-        : {}),
-    });
-
-    const execRaw = async (sqlText: string): Promise<void> => {
-      await pglite!.exec(sqlText);
-    };
-
-    if (runBootstrap) {
-      await execRaw(BOOTSTRAP_SQL);
-    }
-    const db: AppDatabase = drizzlePglite(pglite, { schema });
-    return { db, storageMode: 'pglite', execRaw, close };
-  } catch (err) {
-    await close().catch(() => {});
-    releaseLockSync();
-    throw err;
-  }
+    return await wrap(await openPglite(targetUri, await getPgliteWasmAssets()), runBootstrap);
+  } catch (e) { await close().catch(() => undefined); releaseSync(); throw e; }
 }
 
 export { schema };

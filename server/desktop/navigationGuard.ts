@@ -20,27 +20,16 @@ export interface DesktopWebPreferences {
 }
 
 interface SecurityPolicyModule {
-  evaluateDesktopNavigation(
-    targetUrl: string,
-    allowedOrigin: string,
-  ): DesktopNavigationDecision;
+  evaluateDesktopNavigation(targetUrl: string, allowedOrigin: string): DesktopNavigationDecision;
   buildSecureWebPreferences(preloadPath: string): DesktopWebPreferences;
 }
 
-const require = createRequire(import.meta.url);
-const securityPolicy = require(
+const securityPolicy = createRequire(import.meta.url)(
   resolvePackageAssetPath('electron', 'securityPolicy.cjs'),
 ) as SecurityPolicyModule;
 
-export function evaluateDesktopNavigation(
-  targetUrl: string,
-  allowedOrigin: string,
-): DesktopNavigationDecision {
-  return securityPolicy.evaluateDesktopNavigation(targetUrl, allowedOrigin);
-}
+export const evaluateDesktopNavigation = (targetUrl: string, allowedOrigin: string): DesktopNavigationDecision =>
+  securityPolicy.evaluateDesktopNavigation(targetUrl, allowedOrigin);
 
-export function buildSecureWebPreferences(
-  preloadPath: string,
-): DesktopWebPreferences {
-  return securityPolicy.buildSecureWebPreferences(preloadPath);
-}
+export const buildSecureWebPreferences = (preloadPath: string): DesktopWebPreferences =>
+  securityPolicy.buildSecureWebPreferences(preloadPath);

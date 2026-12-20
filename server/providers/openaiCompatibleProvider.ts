@@ -438,7 +438,7 @@ export class OpenAICompatibleProviderAdapter {
     const httpStatus = getErrorStatus(err);
     const rawMsg = err instanceof Error ? err.message : String(err);
     if (httpStatus === 401 || httpStatus === 403) return { errorKind: 'auth_failed', httpStatus, serviceReachable: true };
-    if (isAbortOrTimeoutError(err, httpStatus)) return { errorKind: 'timeout', httpStatus, serviceReachable: false };
+    if (isAbortOrTimeoutError(err)) return { errorKind: 'timeout', httpStatus, serviceReachable: false };
     if (isNetworkUnreachableError(err)) return { errorKind: 'network_unreachable', httpStatus, serviceReachable: false };
     if (
       /model.*not\s*found|unknown\s*model|does\s*not\s*exist|no\s*such\s*model|invalid\s*model/i.test(rawMsg) ||
@@ -558,7 +558,7 @@ export class OpenAICompatibleProviderAdapter {
     const { startedAt, requestedModel } = base;
 
     if (this.config.baseUrl?.trim() && !normalizeOrigin(this.config.baseUrl)) {
-      return buildTestResponse({ ...base, ok: false, message: 'Invalid Base URL (expected http:// or https://).', errorKind: 'invalid_url', serviceReachable: false });
+      return buildTestResponse({ ...base, ok: false, message: 'Invalid Base URL (expected http:// or https://).', errorKind: 'invalid_url', serviceReachable: false, detectedModels: [] });
     }
 
     let serviceReachable = false;
@@ -586,15 +586,17 @@ export class OpenAICompatibleProviderAdapter {
         listStatus = getErrorStatus(listErr);
         listError = listErr;
         if (listStatus === 401 || listStatus === 403) throw listErr;
-        const classified = this.classifyTestError(listErr, { duringInference: false, requestedModel, modelInCatalog: null });
-        if (classified.errorKind === 'network_unreachable' || classified.errorKind === 'timeout') throw listErr;
+        if (listStatus !== 408 && listStatus !== 504) {
+          const classified = this.classifyTestError(listErr, { duringInference: false, requestedModel, modelInCatalog: null });
+          if (classified.errorKind === 'network_unreachable' || classified.errorKind === 'timeout') throw listErr;
+        }
       }
 
       if (!modelsListed && (listStatus === 404 || listStatus === 405 || listStatus === 501) && this.config.baseUrl?.trim()) {
       const healthProbe = await probeLocalDeployEndpoint({ baseUrl: this.config.baseUrl.trim(), apiKey: probeKey, configuredModels: [], timeoutMs: this.config.timeoutMs, fetchFn: this.getOriginSafeFetch() });
       if (healthProbe.errorKind === 'auth_failed' || healthProbe.errorKind === 'network_unreachable' || healthProbe.errorKind === 'timeout') {
         return buildTestResponse({
-          ...base, ok: false, message: scrubSecretFromMessage(healthProbe.statusText, probeKey), errorKind: healthProbe.errorKind,
+          ...base, ok: false, message: scrubSecretFromMessage(healthProbe.statusText, probeKey), errorKind: healthProbe.errorKind, detectedModels: [],
           ...(healthProbe.errorKind === 'auth_failed' ? { httpStatus: healthProbe.httpStatus, serviceReachable: true } : { serviceReachable: false }),
         });
       }

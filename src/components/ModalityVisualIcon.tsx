@@ -1,10 +1,4 @@
-import {
-  FileText,
-  Film,
-  Image as ImageIcon,
-  Layers,
-  Mic,
-} from 'lucide-react';
+import { FileText, Film, Image as ImageIcon, Layers, Mic } from 'lucide-react';
 import { type SourcesSubPageId } from '../domain/data';
 import { getModalityMeta, useLocale } from '../domain/i18n';
 
@@ -21,34 +15,18 @@ const SIZE_CLASSES: Record<NonNullable<ModalityVisualIconProps['size']>, string>
   md: 'w-9 h-9 rounded-[6px]',
   lg: 'w-11 h-11 rounded-[8px]',
 };
-
 const ICON_CLASSES: Record<NonNullable<ModalityVisualIconProps['size']>, string> = {
-  xs: 'w-3 h-3',
-  sm: 'w-3.5 h-3.5',
-  md: 'w-4 h-4',
-  lg: 'w-5 h-5',
+  xs: 'w-3 h-3', sm: 'w-3.5 h-3.5', md: 'w-4 h-4', lg: 'w-5 h-5',
+};
+const ICONS: Record<SourcesSubPageId, typeof Layers> = {
+  curation: Layers, document: FileText, audio: Mic, image: ImageIcon, video: Film,
 };
 
-export function ModalityVisualIcon({
-  kind,
-  size = 'md',
-  decorative = true,
-  label,
-}: ModalityVisualIconProps) {
+export function ModalityVisualIcon({ kind, size = 'md', decorative = true, label }: ModalityVisualIconProps) {
   const { locale } = useLocale();
-  const isEn = locale === 'en';
-  const sizeClass = SIZE_CLASSES[size];
-  const iconClass = ICON_CLASSES[size];
-
-  const accessibleLabel =
-    label ??
-    (kind === 'curation'
-      ? isEn
-        ? 'Data Curation icon'
-        : '线索整理图标'
-      : isEn
-        ? `${getModalityMeta(kind, locale).pageTitle} icon`
-        : `${getModalityMeta(kind, locale).pageTitle}图标`);
+  const Icon = ICONS[kind];
+  const baseLabel = kind === 'curation' ? (locale === 'en' ? 'Data Curation' : '线索整理') : getModalityMeta(kind, locale).pageTitle;
+  const accessibleLabel = label ?? (locale === 'en' ? `${baseLabel} icon` : `${baseLabel}图标`);
 
   return (
     <span
@@ -56,13 +34,9 @@ export function ModalityVisualIcon({
       role={decorative ? undefined : 'img'}
       aria-label={decorative ? undefined : accessibleLabel}
       aria-hidden={decorative ? 'true' : undefined}
-      className={`liquid-glass-icon inline-flex items-center justify-center shrink-0 select-none border ${sizeClass}`}
+      className={`liquid-glass-icon inline-flex items-center justify-center shrink-0 select-none border ${SIZE_CLASSES[size]}`}
     >
-      {kind === 'curation' && <Layers className={iconClass} strokeWidth={1.9} aria-hidden="true" />}
-      {kind === 'document' && <FileText className={iconClass} strokeWidth={1.9} aria-hidden="true" />}
-      {kind === 'audio' && <Mic className={iconClass} strokeWidth={1.9} aria-hidden="true" />}
-      {kind === 'image' && <ImageIcon className={iconClass} strokeWidth={1.9} aria-hidden="true" />}
-      {kind === 'video' && <Film className={iconClass} strokeWidth={1.9} aria-hidden="true" />}
+      <Icon className={ICON_CLASSES[size]} strokeWidth={1.9} aria-hidden="true" />
     </span>
   );
 }

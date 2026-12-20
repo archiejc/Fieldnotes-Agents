@@ -557,13 +557,13 @@ export function parseDshHeadlessOutput(rawStdout: string): string {
   for (const ev of events) {
     const kind = String(ev.type ?? ev.event ?? '').toLowerCase();
     const txt =
-      (typeof ev.text === 'string' && ev.text) ||
-      (typeof ev.delta === 'string' && ev.delta) ||
-      (typeof ev.content === 'string' && ev.content) ||
-      (typeof ev.output === 'string' && ev.output) ||
-      (typeof ev.result === 'string' && ev.result) ||
-      (ev.message && typeof ev.message === 'object' && typeof (ev.message as Record<string, unknown>).content === 'string'
-        ? ((ev.message as Record<string, unknown>).content as string) : '') || '';
+      typeof ev.text === 'string' ? ev.text
+      : typeof ev.delta === 'string' ? ev.delta
+      : typeof ev.content === 'string' ? ev.content
+      : typeof ev.output === 'string' ? ev.output
+      : typeof ev.result === 'string' ? ev.result
+      : ev.message && typeof ev.message === 'object' && typeof (ev.message as Record<string, unknown>).content === 'string'
+        ? ((ev.message as Record<string, unknown>).content as string) : '';
     if (!txt) continue;
     if (/final|result|done|complete/.test(kind) || kind === 'assistant_message' || ev.role === 'assistant') finalText = txt;
     else if (/delta|chunk|text/.test(kind)) deltas.push(txt);
@@ -738,7 +738,7 @@ export class GenericCliHarnessAdapter {
       const rawBase = typeof opts?.baseUrl === 'string' ? opts.baseUrl.trim() : typeof this.options.localBaseUrl === 'string' ? this.options.localBaseUrl.trim() : '';
       const piCap: TestProviderResponse['capability'] = opts?.slot === 'embedding' ? 'embedding' : 'chat';
       if (rawBase && !normalizeOrigin(rawBase)) {
-        return buildTestResponse({ ...base, ok: false, capability: piCap, errorKind: 'invalid_url', serviceReachable: false, effectiveModel: null, catalogModels: [], message: 'Invalid Base URL (expected http:// or https://, e.g. http://127.0.0.1:8000/v1).' });
+        return buildTestResponse({ ...base, ok: false, capability: piCap, errorKind: 'invalid_url', serviceReachable: false, effectiveModel: null, catalogModels: [], detectedModels: [], message: 'Invalid Base URL (expected http:// or https://, e.g. http://127.0.0.1:8000/v1).' });
       }
       const explicitBase = normalizeLocalBaseUrl(rawBase || null);
       const autoConfig = readLocalDeployAutoConfig(this.options.env);
@@ -773,7 +773,7 @@ export class GenericCliHarnessAdapter {
     const status = await this.getStatus();
     const knownModels = status.availableModels?.length ? [...status.availableModels] : [...meta.defaultModels];
     if (!status.installed) {
-      return buildTestResponse({ ...base, ok: false, message: status.statusText, errorKind: 'network_unreachable', serviceReachable: false, effectiveModel: null, catalogModels: [] });
+      return buildTestResponse({ ...base, ok: false, message: status.statusText, errorKind: 'network_unreachable', serviceReachable: false, effectiveModel: null, catalogModels: [], detectedModels: [] });
     }
     if (!status.ready) {
       return buildTestResponse({ ...base, ok: false, message: `${status.statusText} (${status.loginHint})`, error: status.statusText, errorKind: 'cli_not_logged_in', serviceReachable: true, effectiveModel: null, catalogModels: knownModels });
@@ -789,7 +789,7 @@ export class GenericCliHarnessAdapter {
       const errorKind = classifyProviderErrorKind(rawMessage, {
         code: (err as { code?: string } | null)?.code,
         isUnsupportedModel: isUnsupportedModelFailure(rawMessage),
-        hasAuthHint: EXPLICIT_UNAUTH_RE.test(rawMessage),
+        authPattern: EXPLICIT_UNAUTH_RE,
       });
       return buildTestResponse({
         ...base, ok: false, message: `${meta.displayName} verification failed: ${rawMessage}`, error: rawMessage, errorKind,
@@ -912,8 +912,8 @@ export interface DshVisionTurnInput {
   timeoutMs?: number;
   signal?: AbortSignal;
 }
-export type PiVisionTurnInput = DshVisionTurnInput;
-export type ClaudeVisionTurnInput = DshVisionTurnInput;
+export interface PiVisionTurnInput extends DshVisionTurnInput {}
+export interface ClaudeVisionTurnInput extends DshVisionTurnInput {}
 
 async function runCliVisionTurn(id: 'dsh' | 'pi' | 'claude', input: DshVisionTurnInput, options?: CliHarnessOptions): Promise<{ replyText: string }> {
   const meta = HARNESS_TABLE[id];

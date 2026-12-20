@@ -375,12 +375,12 @@ export class GeminiProviderAdapter {
     const { startedAt, requestedModel } = base;
 
     if (this.config.baseUrl?.trim() && !normalizeOrigin(this.config.baseUrl)) {
-      return buildTestResponse({ ...base, ok: false, message: 'Invalid Base URL (expected http:// or https://).', errorKind: 'invalid_url', serviceReachable: false });
+      return buildTestResponse({ ...base, ok: false, message: 'Invalid Base URL (expected http:// or https://).', errorKind: 'invalid_url', serviceReachable: false, detectedModels: [] });
     }
     if (this.config.kind === 'vertex_adc' && this.config.credentialsJson?.trim()) {
       const validation = validateVertexCredentialsJson(this.config.credentialsJson);
       if (!validation.ok) {
-        return buildTestResponse({ ...base, ok: false, message: validation.message, errorKind: 'invalid_credentials_json', serviceReachable: false });
+        return buildTestResponse({ ...base, ok: false, message: validation.message, errorKind: 'invalid_credentials_json', serviceReachable: false, detectedModels: [] });
       }
     }
 

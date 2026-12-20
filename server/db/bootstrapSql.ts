@@ -1,13 +1,9 @@
 export const SCHEMA_DDL_VERSION = 3;
 
-/**
- * Idempotent PostgreSQL / PGlite bootstrap DDL matching all 19 tables in `server/db/schema.ts`,
- * enabling pgvector and creating HNSW cosine indexes on 768-d embeddings.
- */
+/** Idempotent PostgreSQL / PGlite bootstrap DDL matching all 20 tables in `server/db/schema.ts`, with pgvector + HNSW cosine indexes. */
 export const BOOTSTRAP_SQL = `
 CREATE EXTENSION IF NOT EXISTS vector;
 
--- 1. provider_profiles
 CREATE TABLE IF NOT EXISTS provider_profiles (
   id TEXT PRIMARY KEY,
   kind TEXT NOT NULL,
@@ -24,7 +20,6 @@ CREATE TABLE IF NOT EXISTS provider_profiles (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 2. task_model_bindings
 CREATE TABLE IF NOT EXISTS task_model_bindings (
   slot TEXT PRIMARY KEY,
   provider_id TEXT NOT NULL REFERENCES provider_profiles(id) ON DELETE CASCADE,
@@ -36,7 +31,6 @@ CREATE TABLE IF NOT EXISTS task_model_bindings (
 );
 CREATE INDEX IF NOT EXISTS idx_task_model_bindings_provider ON task_model_bindings(provider_id);
 
--- 3. projects
 CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL,
@@ -75,7 +69,6 @@ CREATE TABLE IF NOT EXISTS user_mcp_tokens (
 );
 CREATE INDEX IF NOT EXISTS idx_user_mcp_tokens_uid ON user_mcp_tokens(user_uid);
 
--- 4. sources
 CREATE TABLE IF NOT EXISTS sources (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -104,7 +97,6 @@ CREATE TABLE IF NOT EXISTS sources (
 );
 CREATE INDEX IF NOT EXISTS idx_sources_project_sort ON sources(project_id, sort_order);
 
--- 5. source_anchors
 CREATE TABLE IF NOT EXISTS source_anchors (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -124,7 +116,6 @@ CREATE TABLE IF NOT EXISTS source_anchors (
 CREATE INDEX IF NOT EXISTS idx_source_anchors_source_sort ON source_anchors(source_id, sort_order);
 CREATE INDEX IF NOT EXISTS idx_source_anchors_project ON source_anchors(project_id);
 
--- 6. project_themes
 CREATE TABLE IF NOT EXISTS project_themes (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -140,7 +131,6 @@ CREATE TABLE IF NOT EXISTS project_themes (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_project_themes_project_slug ON project_themes(project_id, slug);
 CREATE INDEX IF NOT EXISTS idx_project_themes_project_sort ON project_themes(project_id, sort_order);
 
--- 7. data_slices
 CREATE TABLE IF NOT EXISTS data_slices (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -170,18 +160,15 @@ CREATE TABLE IF NOT EXISTS data_slices (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 ALTER TABLE data_slices ADD COLUMN IF NOT EXISTS embedding_space_id TEXT;
--- The original Case #04 slices have known deterministic embeddings. Other historical vectors lack per-slice provenance.
 UPDATE data_slices
 SET embedding_space_id = 'deterministic-hash-768'
 WHERE embedding_space_id IS NULL AND embedding IS NOT NULL
   AND project_id IN (SELECT id FROM projects WHERE is_case04_seed = TRUE)
-  AND id IN ('SLC-01', 'SLC-02', 'SLC-03', 'SLC-04', 'SLC-05', 'SLC-06', 'SLC-07',
-             'SLC-08', 'SLC-09', 'SLC-10', 'SLC-11', 'SLC-12', 'SLC-13', 'SLC-14');
+  AND id IN ('SLC-01','SLC-02','SLC-03','SLC-04','SLC-05','SLC-06','SLC-07','SLC-08','SLC-09','SLC-10','SLC-11','SLC-12','SLC-13','SLC-14');
 CREATE INDEX IF NOT EXISTS idx_data_slices_project_focused ON data_slices(project_id, focused);
 CREATE INDEX IF NOT EXISTS idx_data_slices_source_sort ON data_slices(source_id, sort_order);
 CREATE INDEX IF NOT EXISTS idx_data_slices_embedding_hnsw ON data_slices USING hnsw (embedding vector_cosine_ops);
 
--- 8. ontology_entity_types
 CREATE TABLE IF NOT EXISTS ontology_entity_types (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -196,7 +183,6 @@ CREATE TABLE IF NOT EXISTS ontology_entity_types (
 );
 CREATE INDEX IF NOT EXISTS idx_ontology_entity_types_project_sort ON ontology_entity_types(project_id, sort_order);
 
--- 9. ontology_relation_types
 CREATE TABLE IF NOT EXISTS ontology_relation_types (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -213,7 +199,6 @@ CREATE TABLE IF NOT EXISTS ontology_relation_types (
 );
 CREATE INDEX IF NOT EXISTS idx_ontology_relation_types_project_sort ON ontology_relation_types(project_id, sort_order);
 
--- 10. ontology_lenses
 CREATE TABLE IF NOT EXISTS ontology_lenses (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -230,7 +215,6 @@ CREATE TABLE IF NOT EXISTS ontology_lenses (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_ontology_lenses_project_slug ON ontology_lenses(project_id, slug);
 CREATE INDEX IF NOT EXISTS idx_ontology_lenses_project_sort ON ontology_lenses(project_id, sort_order);
 
--- 11. lens_type_memberships
 CREATE TABLE IF NOT EXISTS lens_type_memberships (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -250,7 +234,6 @@ CREATE TABLE IF NOT EXISTS lens_type_memberships (
 );
 CREATE INDEX IF NOT EXISTS idx_lens_memberships_lens_sort ON lens_type_memberships(lens_id, member_kind, sort_order);
 
--- 12. canonical_nodes
 CREATE TABLE IF NOT EXISTS canonical_nodes (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -271,12 +254,10 @@ UPDATE canonical_nodes
 SET embedding_space_id = 'deterministic-hash-768'
 WHERE embedding_space_id IS NULL AND embedding IS NOT NULL
   AND project_id IN (SELECT id FROM projects WHERE is_case04_seed = TRUE)
-  AND id IN ('node-lin', 'node-east-alley', 'node-south-street', 'node-lamp-07',
-             'node-wo-612', 'node-blackout', 'node-relay-r04');
+  AND id IN ('node-lin','node-east-alley','node-south-street','node-lamp-07','node-wo-612','node-blackout','node-relay-r04');
 CREATE INDEX IF NOT EXISTS idx_canonical_nodes_project ON canonical_nodes(project_id);
 CREATE INDEX IF NOT EXISTS idx_canonical_nodes_embedding_hnsw ON canonical_nodes USING hnsw (embedding vector_cosine_ops);
 
--- 13. entity_mentions
 CREATE TABLE IF NOT EXISTS entity_mentions (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -302,7 +283,6 @@ CREATE INDEX IF NOT EXISTS idx_entity_mentions_project_node ON entity_mentions(p
 CREATE INDEX IF NOT EXISTS idx_entity_mentions_source ON entity_mentions(source_id);
 CREATE INDEX IF NOT EXISTS idx_entity_mentions_slice ON entity_mentions(slice_id);
 
--- 14. relation_triples
 CREATE TABLE IF NOT EXISTS relation_triples (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -326,7 +306,6 @@ CREATE TABLE IF NOT EXISTS relation_triples (
 CREATE INDEX IF NOT EXISTS idx_relation_triples_project_active ON relation_triples(project_id, active);
 CREATE INDEX IF NOT EXISTS idx_relation_triples_endpoints ON relation_triples(from_node_id, to_node_id);
 
--- 15. triple_slices
 CREATE TABLE IF NOT EXISTS triple_slices (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -339,7 +318,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_triple_slices_triple_slice ON triple_slices
 CREATE INDEX IF NOT EXISTS idx_triple_slices_triple_sort ON triple_slices(triple_id, sort_order);
 CREATE INDEX IF NOT EXISTS idx_triple_slices_slice ON triple_slices(slice_id);
 
--- 16. user_graph_overrides
 CREATE TABLE IF NOT EXISTS user_graph_overrides (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -357,7 +335,6 @@ CREATE TABLE IF NOT EXISTS user_graph_overrides (
 );
 CREATE INDEX IF NOT EXISTS idx_user_graph_overrides_project_active ON user_graph_overrides(project_id, active, created_at);
 
--- 17. artifacts
 CREATE TABLE IF NOT EXISTS artifacts (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -377,38 +354,19 @@ CREATE TABLE IF NOT EXISTS artifacts (
 );
 CREATE INDEX IF NOT EXISTS idx_artifacts_project_created ON artifacts(project_id, created_at);
 WITH ranked_artifacts AS (
-  SELECT
-    id,
-    project_id,
-    kind,
-    version_no,
-    created_at,
-    ROW_NUMBER() OVER (
-      PARTITION BY project_id, kind, version_no
-      ORDER BY created_at ASC, id ASC
-    ) AS dup_rank,
-    MAX(version_no) OVER (
-      PARTITION BY project_id, kind
-    ) AS max_ver
+  SELECT id, project_id, kind, version_no, created_at,
+    ROW_NUMBER() OVER (PARTITION BY project_id, kind, version_no ORDER BY created_at ASC, id ASC) AS dup_rank,
+    MAX(version_no) OVER (PARTITION BY project_id, kind) AS max_ver
   FROM artifacts
 ),
 duplicate_artifacts AS (
-  SELECT
-    id,
-    GREATEST(max_ver, 0) + ROW_NUMBER() OVER (
-      PARTITION BY project_id, kind
-      ORDER BY created_at ASC, version_no ASC, id ASC
-    ) AS next_version_no
-  FROM ranked_artifacts
-  WHERE dup_rank > 1
+  SELECT id,
+    GREATEST(max_ver, 0) + ROW_NUMBER() OVER (PARTITION BY project_id, kind ORDER BY created_at ASC, version_no ASC, id ASC) AS next_version_no
+  FROM ranked_artifacts WHERE dup_rank > 1
 )
-UPDATE artifacts AS a
-SET version_no = d.next_version_no
-FROM duplicate_artifacts AS d
-WHERE a.id = d.id;
+UPDATE artifacts AS a SET version_no = d.next_version_no FROM duplicate_artifacts AS d WHERE a.id = d.id;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_artifacts_project_kind_ver ON artifacts(project_id, kind, version_no);
 
--- 18. agent_messages
 CREATE TABLE IF NOT EXISTS agent_messages (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -427,7 +385,6 @@ CREATE TABLE IF NOT EXISTS agent_messages (
 );
 CREATE INDEX IF NOT EXISTS idx_agent_messages_project_sort ON agent_messages(project_id, sort_order, created_at);
 
--- 19. agent_skill_runs
 CREATE TABLE IF NOT EXISTS agent_skill_runs (
   id TEXT PRIMARY KEY,
   project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
@@ -448,16 +405,10 @@ CREATE TABLE IF NOT EXISTS agent_skill_runs (
 CREATE INDEX IF NOT EXISTS idx_agent_skill_runs_project_started ON agent_skill_runs(project_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_agent_skill_runs_skill_status ON agent_skill_runs(skill_name, status);
 
--- Cached-plan PL/pgSQL snapshot & sub-5ms lens projection functions (zero extra tables in public)
 CREATE OR REPLACE FUNCTION fn_hydrate_project_snapshot(p_project_id TEXT)
-RETURNS JSON
-LANGUAGE plpgsql
-SET plan_cache_mode = force_generic_plan
-AS $$
-DECLARE
-  v_result JSON;
+RETURNS JSON LANGUAGE plpgsql SET plan_cache_mode = force_generic_plan AS $$
+DECLARE v_result JSON;
 BEGIN
-  -- Aggregate composite rows directly, avoiding an intermediate JSON value per row.
   SELECT json_build_object(
     'project', p,
     'sources', COALESCE((SELECT json_agg(s) FROM (SELECT id, title, filename, modality, mime_type, blob_key, has_blob, media_url, image_url, included, meta, summary, date_recorded, duration_sec, waveform_json, ingest_status FROM sources WHERE project_id = p.id AND is_staged_preset = FALSE ORDER BY sort_order ASC, created_at ASC, id ASC) s), '[]'::json),
@@ -475,64 +426,39 @@ BEGIN
     'overrides', COALESCE((SELECT json_agg(ugo) FROM (SELECT id, override_kind, target_node_id, merged_into_node_id, target_edge_id, from_node_id, relation_type_id, to_node_id, payload_json, reason, active FROM user_graph_overrides WHERE project_id = p.id AND active = TRUE ORDER BY created_at ASC, id ASC) ugo), '[]'::json),
     'artifacts', COALESCE((SELECT json_agg(a) FROM (SELECT id, kind, version_no, parent_artifact_id, custom_prompt, title, subtitle, generated_at_version, grounded_node_count, grounded_edge_count, sections_json, evidence_gaps_json, markdown_content, created_at FROM artifacts WHERE project_id = p.id ORDER BY created_at DESC, version_no DESC, id DESC) a), '[]'::json),
     'messages', COALESCE((SELECT json_agg(am) FROM (SELECT id, role, timestamp, stage, text, actions_json, page_update_json, artifact_id, artifact_snapshot_json, artifact_markdown, model_setup_card FROM agent_messages WHERE project_id = p.id ORDER BY sort_order ASC, created_at ASC, id ASC) am), '[]'::json)
-  ) INTO v_result
-  FROM projects p
-  WHERE p.id = p_project_id;
-
+  ) INTO v_result FROM projects p WHERE p.id = p_project_id;
   RETURN v_result;
 END;
 $$;
 
 CREATE OR REPLACE FUNCTION fn_switch_project_lens(p_project_id TEXT, p_lens_id TEXT, p_target_stage TEXT)
-RETURNS JSON
-LANGUAGE plpgsql
-SET plan_cache_mode = force_generic_plan
-AS $$
+RETURNS JSON LANGUAGE plpgsql SET plan_cache_mode = force_generic_plan AS $$
 BEGIN
   WITH target_lens AS (
-    SELECT l.slug, l.name
-    FROM ontology_lenses l
-    WHERE l.project_id = p_project_id
-      AND (l.slug = p_lens_id OR l.id = p_lens_id)
-    ORDER BY (l.slug = p_lens_id) DESC, l.sort_order ASC, l.id ASC
-    LIMIT 1
+    SELECT l.slug, l.name FROM ontology_lenses l
+    WHERE l.project_id = p_project_id AND (l.slug = p_lens_id OR l.id = p_lens_id)
+    ORDER BY (l.slug = p_lens_id) DESC, l.sort_order ASC, l.id ASC LIMIT 1
   )
-  UPDATE projects p
-  SET
+  UPDATE projects p SET
     active_lens_id = l.slug,
     active_stage = COALESCE(p_target_stage, p.active_stage),
     ontology_cold_start = FALSE,
     schema_version = p.schema_version + 1,
     ui_state_json = jsonb_set(
-      CASE
-        WHEN p.ui_state_json IS NOT NULL AND jsonb_typeof(p.ui_state_json) = 'object'
-        THEN p.ui_state_json
-        ELSE '{}'::jsonb
-      END,
+      CASE WHEN p.ui_state_json IS NOT NULL AND jsonb_typeof(p.ui_state_json) = 'object' THEN p.ui_state_json ELSE '{}'::jsonb END,
       '{notice}',
-      to_jsonb(
-        ('Applied "' || l.name || '" (Schema v' || (p.schema_version + 1)::text || '). Verified decisions preserved.')::text
-      ),
+      to_jsonb(('Applied "' || l.name || '" (Schema v' || (p.schema_version + 1)::text || '). Verified decisions preserved.')::text),
       true
     ),
     updated_at = NOW()
-  FROM target_lens l
-  WHERE p.id = p_project_id;
-
-  IF NOT FOUND THEN
-    RETURN NULL;
-  END IF;
-
-  -- Use the same cached snapshot plan as workspace reads and Sidekick.
+  FROM target_lens l WHERE p.id = p_project_id;
+  IF NOT FOUND THEN RETURN NULL; END IF;
   RETURN fn_hydrate_project_snapshot(p_project_id);
 END;
 $$;
 
--- Existing callers that only project a lens keep their current stage.
 CREATE OR REPLACE FUNCTION fn_switch_project_lens(p_project_id TEXT, p_lens_id TEXT)
-RETURNS JSON
-LANGUAGE SQL
-AS $$
+RETURNS JSON LANGUAGE SQL AS $$
   SELECT fn_switch_project_lens(p_project_id, p_lens_id, NULL::text);
 $$;
 `;
