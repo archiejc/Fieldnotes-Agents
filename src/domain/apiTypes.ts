@@ -40,422 +40,198 @@ import type {
   StudioState,
 } from './workspace';
 
-/** Full 5-kind deliverable union ('framework' | 'design' | 'contradictions' | 'timeline' | 'custom') */
 export type ArtifactKind = DeliverableKind;
 export type ServerArtifactKind = DeliverableKind;
 export type {
-  AgentActionChip,
-  AgentMessage,
-  ArtifactSection,
-  CanonicalGraphNode,
-  CanonicalNodeMeta,
-  DataSlice,
-  DeliverableArtifactKind,
-  DeliverableKind,
-  DerivedGraphEdge,
-  DerivedKnowledgeGraph,
-  EdgeNature,
-  EntityColorKey,
-  EntityMention,
-  EpistemicEdgeNature,
-  EvidenceGapAction,
-  ExtendedArtifactKind,
-  GeneratedArtifact,
-  GraphCanvasFilter,
-  ImageRegion,
-  LegacyArtifactKind,
-  OntologyEntityType,
-  OntologyLensConfig,
-  OntologyRelationType,
-  PageUpdateNotice,
-  ProjectSource,
-  ProjectThemeItem,
-  RelationTriple,
-  SourceAnchorKind,
-  SourceModality,
-  SourcesSubPageId,
-  StageId,
-  StudioState,
-  TextSegment,
-  TrustTier,
-  VerificationStatus,
-  VideoKeyframe,
+  AgentActionChip, AgentMessage, ArtifactSection, CanonicalGraphNode, CanonicalNodeMeta,
+  DataSlice, DeliverableArtifactKind, DeliverableKind, DerivedGraphEdge, DerivedKnowledgeGraph,
+  EdgeNature, EntityColorKey, EntityMention, EpistemicEdgeNature, EvidenceGapAction,
+  ExtendedArtifactKind, GeneratedArtifact, GraphCanvasFilter, ImageRegion, LegacyArtifactKind,
+  OntologyEntityType, OntologyLensConfig, OntologyRelationType, PageUpdateNotice, ProjectSource,
+  ProjectThemeItem, RelationTriple, SliceContentCategory, SourceAnchorKind, SourceModality,
+  SourcesSubPageId, StageId, StudioState, TextSegment, TrustTier, VerificationStatus, VideoKeyframe,
 };
 
 // --- Model Routing & Onboarding DTOs ---
-export type TaskModelSlot =
-  | 'multimodal_ingest'
-  | 'fast_extract'
-  | 'deep_reasoning'
-  | 'embedding';
-
+export type TaskModelSlot = 'multimodal_ingest' | 'fast_extract' | 'deep_reasoning' | 'embedding';
 export const ALL_TASK_MODEL_SLOTS: ReadonlyArray<TaskModelSlot> = [
-  'multimodal_ingest',
-  'fast_extract',
-  'deep_reasoning',
-  'embedding',
+  'multimodal_ingest', 'fast_extract', 'deep_reasoning', 'embedding',
 ];
 
 export type CliHarnessId = 'codex' | 'agy' | 'pi' | 'claude' | 'dsh';
-
-export type CliHarnessProviderKind =
-  | 'codex_cli'
-  | 'antigravity_acp'
-  | 'pi_cli'
-  | 'claude_cli'
-  | 'dsh_cli';
-
-export type ProviderKind =
-  | 'gemini_api'
-  | 'vertex_adc'
-  | 'openai_compatible'
-  | CliHarnessProviderKind
-  | 'local_deterministic';
-
+export type CliHarnessProviderKind = 'codex_cli' | 'antigravity_acp' | 'pi_cli' | 'claude_cli' | 'dsh_cli';
+export type ProviderKind = 'gemini_api' | 'vertex_adc' | 'openai_compatible' | CliHarnessProviderKind | 'local_deterministic';
 export type ProviderAuthMode = 'saved' | 'anonymous' | 'replace';
-
 export type SlotBindingMode = 'auto' | 'explicit' | 'disabled';
-
 export type ModelResetMode = 'routing_only' | 'full_local_reset';
+export type ParserAcceleratorMode =
+  | 'auto' | 'pp_structure_gpu' | 'pp_structure_remote' | 'local_vlm'
+  | 'host_cli_vision' | 'pp_structure_cpu' | 'builtin';
 
 export interface ActiveConversationEngineDTO {
-  configured: boolean;
-  sourceSlot: 'deep_reasoning' | 'fast_extract' | null;
-  providerId: string | null;
-  providerKind: ProviderKind | null;
-  serviceLabel: string;
-  modelId: string | null;
-  lastVerifiedAt: string | null;
-  lastTestOk: boolean | null;
-  requestedModel?: string | null;
-  effectiveModel?: string | null;
-  downgradeReason?: string | null;
+  configured: boolean; sourceSlot: 'deep_reasoning' | 'fast_extract' | null;
+  providerId: string | null; providerKind: ProviderKind | null;
+  serviceLabel: string; modelId: string | null;
+  lastVerifiedAt: string | null; lastTestOk: boolean | null;
+  requestedModel?: string | null; effectiveModel?: string | null; downgradeReason?: string | null;
 }
 
 export interface EmbeddingStatusDTO {
   mode: 'external' | 'builtin_keyword_hash';
-  providerId: string | null;
-  providerLabel: string;
-  modelId: string;
-  spaceId: string;
-  dimensions: number;
-  fallbackReason?: string | null;
+  providerId: string | null; providerLabel: string; modelId: string;
+  spaceId: string; dimensions: number; fallbackReason?: string | null;
 }
 
 export interface ModelProbeDiagnosticsDTO {
-  checkedAt: string;
-  stale: boolean;
-  localDeployError?: string | null;
-  cliProbeErrors?: Record<string, string>;
-  parserProbeError?: string | null;
+  checkedAt: string; stale: boolean;
+  localDeployError?: string | null; cliProbeErrors?: Record<string, string>; parserProbeError?: string | null;
 }
 
 export interface LocalDeployStatusDTO {
-  serviceName: string | null;
-  baseUrl: string | null;
-  autoDetectedBaseUrl: string | null;
-  isCustomBaseUrl: boolean;
-  defaultModel: string | null;
-  autoDetectedModel: string | null;
-  availableModels: string[];
-  timeoutSec: number;
-  hasApiKey: boolean;
-  /** Masked suffix e.g. "••••7f9a"; NEVER exposes plaintext key */
-  maskedApiKey: string | null;
-  reachable: boolean;
-  healthy: boolean;
+  serviceName: string | null; baseUrl: string | null; autoDetectedBaseUrl: string | null;
+  isCustomBaseUrl: boolean; defaultModel: string | null; autoDetectedModel: string | null;
+  availableModels: string[]; timeoutSec: number; hasApiKey: boolean; maskedApiKey: string | null;
+  reachable: boolean; healthy: boolean;
   probeKind: 'openai_models' | 'health_endpoint' | 'cli_only' | 'none';
   configSource: 'override' | 'pi_config' | 'kapitsa_default' | 'none';
-  statusText: string;
-  checkedAt?: string | null;
-  stale?: boolean;
+  statusText: string; checkedAt?: string | null; stale?: boolean;
   probeState?: 'online' | 'timeout' | 'offline' | 'unchecked';
-  latencyMs?: number | null;
-  error?: string | null;
+  latencyMs?: number | null; error?: string | null;
 }
 
 export interface CliHarnessStatus {
-  id: CliHarnessId;
-  providerKind: CliHarnessProviderKind;
-  displayName: string;
-  binaryName: string;
-  binaryPath: string | null;
-  installed: boolean;
-  loggedIn: boolean;
-  ready: boolean;
-  authMode: string;
-  versionText?: string;
-  statusText: string;
-  loginHint: string;
+  id: CliHarnessId; providerKind: CliHarnessProviderKind; displayName: string;
+  binaryName: string; binaryPath: string | null;
+  installed: boolean; loggedIn: boolean; ready: boolean;
+  authMode: string; versionText?: string; statusText: string; loginHint: string;
   eligibleSlots: ReadonlyArray<TaskModelSlot>;
-  /** Non-secret local inference metadata for item #3 (Local Deploy) */
-  baseUrl?: string | null;
-  availableModels?: string[];
-  hasApiKey?: boolean;
-  requestedModel?: string | null;
-  effectiveModel?: string | null;
-  downgradeReason?: string | null;
-  probeError?: string | null;
-  checkedAt?: string | null;
+  baseUrl?: string | null; availableModels?: string[]; hasApiKey?: boolean;
+  requestedModel?: string | null; effectiveModel?: string | null; downgradeReason?: string | null;
+  probeError?: string | null; checkedAt?: string | null;
 }
-
-export type ParserAcceleratorMode =
-  | 'auto'
-  | 'pp_structure_gpu'
-  | 'pp_structure_remote'
-  | 'local_vlm'
-  | 'host_cli_vision'
-  | 'pp_structure_cpu'
-  | 'builtin';
 
 export interface ParserServiceChannels {
   ppStructure?: {
-    configured: boolean;
-    healthy: boolean;
-    reachable: boolean;
-    endpoint: string | null;
-    isRemote: boolean;
-    device: 'gpu' | 'cpu';
-    gpuAvailable: boolean;
-    gpuName: string | null;
-    recommendedBatchSize: number;
-    maxConcurrency: number;
-    authRequired: boolean;
-    statusText: string;
+    configured: boolean; healthy: boolean; reachable: boolean; endpoint: string | null;
+    isRemote: boolean; device: 'gpu' | 'cpu'; gpuAvailable: boolean; gpuName: string | null;
+    recommendedBatchSize: number; maxConcurrency: number; authRequired: boolean; statusText: string;
   };
   localVlm?: {
-    configured: boolean;
-    healthy: boolean;
-    reachable: boolean;
-    endpoint: string | null;
-    model: string | null;
-    availableModels?: string[];
-    statusText: string;
+    configured: boolean; healthy: boolean; reachable: boolean; endpoint: string | null;
+    model: string | null; availableModels?: string[]; statusText: string;
   };
   hostCliVision?: {
-    ready: boolean;
-    /**
-     * The soft (Sidekick-selected CLI) preference this snapshot was derived from:
-     * `null` = no CLI selected, absent = not provided. Distinct from
-     * `selectedHarness`, which also reflects hard pins and offline fallbacks.
-     */
-    preferredHarness?: CliHarnessId | null;
-    selectedHarness: CliHarnessId | null;
-    protocol: string | null;
-    rasterizerBackend: string;
-    availableHarnesses: CliHarnessId[];
-    defaultBatchPages?: number;
-    defaultConcurrency?: number;
-    statusText: string;
+    ready: boolean; preferredHarness?: CliHarnessId | null; selectedHarness: CliHarnessId | null;
+    protocol: string | null; rasterizerBackend: string; availableHarnesses: CliHarnessId[];
+    defaultBatchPages?: number; defaultConcurrency?: number; statusText: string;
   };
-  builtin?: {
-    ready: true;
-    statusText: string;
-  };
+  builtin?: { ready: true; statusText: string };
 }
 
 export interface ParserServiceStatus {
   mode:
-    | 'pp_structure_v3_docker'
-    | 'pp_structure_v3_gpu'
-    | 'pp_structure_v3_remote'
-    | 'local_vlm_openai'
-    | 'host_cli_vision'
-    | 'builtin_local';
-  endpoint: string | null;
-  healthy: boolean;
-  reachable: boolean;
-  serviceVersion?: string;
+    | 'pp_structure_v3_docker' | 'pp_structure_v3_gpu' | 'pp_structure_v3_remote'
+    | 'local_vlm_openai' | 'host_cli_vision' | 'builtin_local';
+  endpoint: string | null; healthy: boolean; reachable: boolean; serviceVersion?: string;
   capabilities: {
-    layout: boolean;
-    tableMarkdown: boolean;
-    formulaLatex: boolean;
-    figureCrop: boolean;
-    page1CoverFilter: boolean;
+    layout: boolean; tableMarkdown: boolean; formulaLatex: boolean;
+    figureCrop: boolean; page1CoverFilter: boolean;
   };
   statusText: string;
   requestedAccelerator?: ParserAcceleratorMode;
   activeAccelerator?: Exclude<ParserAcceleratorMode, 'auto'>;
   device?: 'gpu' | 'cpu' | 'vlm' | 'cli_vision' | 'builtin';
-  gpuAvailable?: boolean;
-  gpuName?: string | null;
-  recommendedBatchSize?: number;
-  maxConcurrency?: number;
-  authRequired?: boolean;
+  gpuAvailable?: boolean; gpuName?: string | null;
+  recommendedBatchSize?: number; maxConcurrency?: number; authRequired?: boolean;
   channels?: ParserServiceChannels;
   availableAccelerators?: Array<Exclude<ParserAcceleratorMode, 'auto'>>;
   plannedRoute?: {
-    mode: ParserServiceStatus['mode'];
-    isGuaranteedOffline: boolean;
-    label: string;
-    mayUseRemoteModel: boolean;
-    reason?: string | null;
+    mode: ParserServiceStatus['mode']; isGuaranteedOffline: boolean; label: string;
+    mayUseRemoteModel: boolean; reason?: string | null;
   };
   probeError?: string | null;
 }
 
-export interface ProviderUnverifiedDraftStored {
-  kind: ProviderKind;
-  label: string;
-  baseUrl: string | null;
-  defaultModel: string | null;
-  timeoutSec?: number;
-  project?: string;
-  location?: string;
-  apiKeyEncrypted?: string | null;
-  apiKeyHint?: string | null;
-  credentialsJsonEncrypted?: string | null;
-  headers?: Record<string, string>;
-  lastTestError?: string | null;
-  savedAt: string;
+interface ProviderDraftBase {
+  kind: ProviderKind; label: string; baseUrl: string | null; defaultModel: string | null;
+  timeoutSec?: number; project?: string; location?: string; lastTestError?: string | null; savedAt: string;
 }
 
-export interface ProviderUnverifiedDraftSummary {
-  kind: ProviderKind;
-  label: string;
-  baseUrl: string | null;
-  defaultModel: string | null;
-  timeoutSec?: number;
-  project?: string;
-  location?: string;
-  hasApiKey: boolean;
-  maskedApiKey: string | null;
-  hasCredentialsJson: boolean;
-  lastTestError?: string | null;
-  savedAt: string;
+export interface ProviderUnverifiedDraftStored extends ProviderDraftBase {
+  apiKeyEncrypted?: string | null; apiKeyHint?: string | null;
+  credentialsJsonEncrypted?: string | null; headers?: Record<string, string>;
+}
+
+export interface ProviderUnverifiedDraftSummary extends ProviderDraftBase {
+  hasApiKey: boolean; maskedApiKey: string | null; hasCredentialsJson: boolean;
 }
 
 export interface ProviderExtraConfigJson {
-  project?: string;
-  location?: string;
-  credentialsJsonEncrypted?: string;
-  headers?: Record<string, string>;
-  timeoutSec?: number;
-  credentialOrigin?: string | null;
-  credentialKind?: ProviderKind | null;
-  configVersion?: number;
-  credentialVersion?: number;
-  authHeadersOrigin?: string | null;
-  authHeadersKind?: ProviderKind | null;
+  project?: string; location?: string; credentialsJsonEncrypted?: string;
+  headers?: Record<string, string>; timeoutSec?: number;
+  credentialOrigin?: string | null; credentialKind?: ProviderKind | null;
+  configVersion?: number; credentialVersion?: number;
+  authHeadersOrigin?: string | null; authHeadersKind?: ProviderKind | null;
   authHeadersCredentialVersion?: number;
-  verifiedOrigin?: string | null;
-  verifiedKind?: ProviderKind | null;
-  verifiedCredentialVersion?: number;
-  verifiedModel?: string | null;
+  verifiedOrigin?: string | null; verifiedKind?: ProviderKind | null;
+  verifiedCredentialVersion?: number; verifiedModel?: string | null;
   verifiedCapabilities?: Array<'chat' | 'embedding' | 'multimodal' | 'cli_text'>;
-  lastTestError?: string | null;
-  lastTestDetail?: string | null;
+  lastTestError?: string | null; lastTestDetail?: string | null;
   lastTestErrorKind?: TestProviderErrorKind | null;
-  lastTestOrigin?: string | null;
-  lastTestCredentialVersion?: number;
-  verifiedModels?: string[];
-  unverifiedDraft?: ProviderUnverifiedDraftStored | null;
+  lastTestOrigin?: string | null; lastTestCredentialVersion?: number;
+  verifiedModels?: string[]; unverifiedDraft?: ProviderUnverifiedDraftStored | null;
 }
 
 export interface ProviderProfileDTO {
-  id: string;
-  kind: ProviderKind;
-  label: string;
-  baseUrl: string | null;
-  hasApiKey: boolean;
-  /** Masked suffix e.g. "••••7f9a"; NEVER exposes plaintext key */
-  maskedApiKey: string | null;
-  defaultModel: string | null;
-  timeoutSec?: number;
-  extraConfig: {
-    project?: string;
-    location?: string;
-    hasCredentialsJson?: boolean;
-    timeoutSec?: number;
-  };
-  enabled: boolean;
-  /** CLI harnesses -> ['fast_extract', 'deep_reasoning']; local_deterministic -> ['embedding']; others -> all 4 slots */
-  eligibleSlots: TaskModelSlot[];
-  lastTestedAt: string | null;
-  lastTestOk: boolean | null;
-  credentialOrigin?: string | null;
-  configVersion?: number;
-  credentialVersion?: number;
-  /** Opaque per-row identity (NOT a credential); changes when the same ID is deleted and recreated. */
+  id: string; kind: ProviderKind; label: string; baseUrl: string | null;
+  hasApiKey: boolean; maskedApiKey: string | null; defaultModel: string | null; timeoutSec?: number;
+  extraConfig: { project?: string; location?: string; hasCredentialsJson?: boolean; timeoutSec?: number };
+  enabled: boolean; eligibleSlots: TaskModelSlot[];
+  lastTestedAt: string | null; lastTestOk: boolean | null;
+  credentialOrigin?: string | null; configVersion?: number; credentialVersion?: number;
   instanceToken?: string;
-  verifiedOrigin?: string | null;
-  verifiedCredentialVersion?: number;
-  verifiedModel?: string | null;
+  verifiedOrigin?: string | null; verifiedCredentialVersion?: number; verifiedModel?: string | null;
   verifiedCapabilities?: Array<'chat' | 'embedding' | 'multimodal' | 'cli_text'>;
-  lastTestError?: string | null;
-  verifiedModels?: string[];
-  hasUnverifiedDraft?: boolean;
-  unverifiedDraft?: ProviderUnverifiedDraftSummary | null;
+  lastTestError?: string | null; verifiedModels?: string[];
+  hasUnverifiedDraft?: boolean; unverifiedDraft?: ProviderUnverifiedDraftSummary | null;
 }
 
 export type ProviderProfileSummary = ProviderProfileDTO;
 
 export interface TaskModelBindingDTO {
-  slot: TaskModelSlot;
-  providerId: string | null;
-  providerKind: ProviderKind | null;
-  providerLabel: string | null;
-  modelId: string | null;
-  configured: boolean;
-  bindingMode?: SlotBindingMode;
-  isVirtualFallback?: boolean;
+  slot: TaskModelSlot; providerId: string | null; providerKind: ProviderKind | null;
+  providerLabel: string | null; modelId: string | null; configured: boolean;
+  bindingMode?: SlotBindingMode; isVirtualFallback?: boolean;
 }
 
 export interface CodexCliStatus {
-  installed: boolean;
-  loggedIn: boolean;
+  installed: boolean; loggedIn: boolean;
   authMode: 'chatgpt' | 'api_key' | 'agent_identity' | 'none' | 'unknown';
-  statusText: string;
-  eligibleSlots: ReadonlyArray<TaskModelSlot>;
-  loginHint: string;
-  binaryPath?: string | null;
-  versionText?: string;
+  statusText: string; eligibleSlots: ReadonlyArray<TaskModelSlot>; loginHint: string;
+  binaryPath?: string | null; versionText?: string;
 }
 
 export interface AntigravityAcpStatus {
-  installed: boolean;
-  loggedIn: boolean;
+  installed: boolean; loggedIn: boolean;
   authMode: 'acp_oauth' | 'antigravity_cli' | 'none' | 'unknown';
-  acpSupported: boolean;
-  statusText: string;
-  eligibleSlots: ReadonlyArray<TaskModelSlot>;
-  loginHint: string;
-  versionText?: string;
-  binaryPath?: string | null;
+  acpSupported: boolean; statusText: string; eligibleSlots: ReadonlyArray<TaskModelSlot>;
+  loginHint: string; versionText?: string; binaryPath?: string | null;
 }
 
 export interface GoogleComplianceNotice {
-  headline: string;
-  summary: string;
-  /** Explicit Clause 6 warning against wrapping consumer Google One AI Pro/Ultra `agy` OAuth */
-  prohibitedChannelWarning: string;
-  recommendedChannels: string[];
+  headline: string; summary: string;
+  prohibitedChannelWarning: string; recommendedChannels: string[];
 }
 
 export interface ModelOnboardingStatus {
-  /** True when core text reasoning slots (fast_extract & deep_reasoning) have active bindings/env/CLI harness */
-  configured: boolean;
-  /** True when all 4 slots (including multimodal_ingest & embedding) are bound */
-  allSlotsConfigured: boolean;
+  configured: boolean; allSlotsConfigured: boolean;
   slots: Record<TaskModelSlot, TaskModelBindingDTO>;
   providers: ProviderProfileDTO[];
-  codexCli: CodexCliStatus;
-  antigravityAcp?: AntigravityAcpStatus;
-  cliHarnesses?: CliHarnessStatus[];
-  activeCliHarnessId?: CliHarnessId | null;
-  localDeploy?: LocalDeployStatusDTO;
-  parserService?: ParserServiceStatus;
-  localEmbeddingFallback?: {
-    enabled: boolean;
-    modelId: string;
-    dimensions: number;
-    spaceId: string;
-  };
-  envDetected: {
-    geminiApiKey: boolean;
-    openaiApiKey: boolean;
-    vertexAdc: boolean;
-  };
+  codexCli: CodexCliStatus; antigravityAcp?: AntigravityAcpStatus;
+  cliHarnesses?: CliHarnessStatus[]; activeCliHarnessId?: CliHarnessId | null;
+  localDeploy?: LocalDeployStatusDTO; parserService?: ParserServiceStatus;
+  localEmbeddingFallback?: { enabled: boolean; modelId: string; dimensions: number; spaceId: string };
+  envDetected: { geminiApiKey: boolean; openaiApiKey: boolean; vertexAdc: boolean };
   complianceNotice: GoogleComplianceNotice;
   activeConversationEngine?: ActiveConversationEngineDTO;
   embeddingStatus?: EmbeddingStatusDTO;
@@ -463,160 +239,72 @@ export interface ModelOnboardingStatus {
 }
 
 export interface DeleteProviderResponse extends ModelOnboardingStatus {
-  deletedProviderId: string;
-  affectedSlots: TaskModelSlot[];
+  deletedProviderId: string; affectedSlots: TaskModelSlot[];
 }
-
-export interface ResetModelsRequest {
-  mode: ModelResetMode;
-}
-
+export interface ResetModelsRequest { mode: ModelResetMode }
 export interface ResetModelsResponse extends ModelOnboardingStatus {
-  resetMode: ModelResetMode;
-  clearedSlots: TaskModelSlot[];
-  clearedProviderIds: string[];
+  resetMode: ModelResetMode; clearedSlots: TaskModelSlot[]; clearedProviderIds: string[];
 }
 
 // --- Granular Anchors, Themes, Lenses & Governance DTOs ---
-export interface AnchorBBoxJson {
-  x: number; // 0..100 normalized percentage
-  y: number;
-  w: number;
-  h: number;
-}
+export interface AnchorBBoxJson { x: number; y: number; w: number; h: number }
 
 export interface AnchorStructuredPayloadJson {
-  markdownTable?: string;
-  latex?: string;
-  displayMode?: boolean;
-  figureCaption?: string;
-  footnoteMarker?: string;
-  cropUri?: string;
-  scene?: 'alley-approach' | 'pedestrian-detour' | string;
-  acousticEvent?: string;
+  markdownTable?: string; latex?: string; displayMode?: boolean;
+  figureCaption?: string; footnoteMarker?: string; cropUri?: string;
+  scene?: 'alley-approach' | 'pedestrian-detour' | string; acousticEvent?: string;
   parserProvenance?:
-    | 'pp_structure_v3_docker'
-    | 'pp_structure_v3_gpu'
-    | 'pp_structure_v3_remote'
-    | 'local_vlm_openai'
-    | 'host_cli_vision'
-    | 'builtin_local'
-    | 'hybrid_vlm'
-    | string;
-  parserMode?: string;
-  accelerator?: string;
-  elapsedMs?: number;
-  fallbackUsed?: boolean;
-  fallbackOccurred?: boolean;
-  fallbackReason?: string | null;
-  attemptedChain?: string[];
-  actualParserSource?: string;
+    | 'pp_structure_v3_docker' | 'pp_structure_v3_gpu' | 'pp_structure_v3_remote'
+    | 'local_vlm_openai' | 'host_cli_vision' | 'builtin_local' | 'hybrid_vlm' | string;
+  parserMode?: string; accelerator?: string; elapsedMs?: number;
+  fallbackUsed?: boolean; fallbackOccurred?: boolean; fallbackReason?: string | null;
+  attemptedChain?: string[]; actualParserSource?: string;
   [key: string]: unknown;
 }
 
 export type UserGraphOverrideKind =
-  | 'merge_node'
-  | 'rename_node'
-  | 'retype_node'
-  | 'delete_node'
-  | 'delete_edge'
-  | 'set_edge_nature'
-  | 'add_edge';
+  | 'merge_node' | 'rename_node' | 'retype_node' | 'delete_node'
+  | 'delete_edge' | 'set_edge_nature' | 'add_edge';
 
 export interface UserGraphOverridePayloadJson {
-  newName?: string;
-  aliases?: string[];
-  newEntityTypeId?: string;
-  edgeNature?: EdgeNature;
-  status?: VerificationStatus;
-  evidenceNote?: string;
-  judgmentReason?: string;
-  sliceIds?: string[];
-  sourceIds?: string[];
-  confidence?: number;
+  newName?: string; aliases?: string[]; newEntityTypeId?: string;
+  edgeNature?: EdgeNature; status?: VerificationStatus;
+  evidenceNote?: string; judgmentReason?: string;
+  sliceIds?: string[]; sourceIds?: string[]; confidence?: number;
 }
 
 export interface UserGraphOverrideRecord {
-  id: string;
-  projectId?: string;
-  overrideKind: UserGraphOverrideKind;
-  targetNodeId: string | null;
-  mergedIntoNodeId: string | null;
-  targetEdgeId: string | null;
-  fromNodeId: string | null;
-  relationTypeId: string | null;
-  toNodeId: string | null;
-  payload: UserGraphOverridePayloadJson;
-  reason: string;
-  active: boolean;
-  createdAt: string;
+  id: string; projectId?: string; overrideKind: UserGraphOverrideKind;
+  targetNodeId: string | null; mergedIntoNodeId: string | null; targetEdgeId: string | null;
+  fromNodeId: string | null; relationTypeId: string | null; toNodeId: string | null;
+  payload: UserGraphOverridePayloadJson; reason: string; active: boolean; createdAt: string;
 }
 
 export type ProjectVisibility = 'private' | 'team';
 
 export interface ProjectSummary {
-  id: string;
-  title: string;
-  description: string;
-  caseDossierTitle: string;
-  isCase04Seed: boolean;
-  isActive: boolean;
-  activeStage: StageId;
-  sourceCount: number;
-  sliceCount: number;
-  nodeCount: number;
-  edgeCount: number;
-  ownerUid?: string | null;
-  ownerEmail?: string | null;
-  visibility?: ProjectVisibility;
-  createdAt: string;
-  updatedAt: string;
+  id: string; title: string; description: string; caseDossierTitle: string;
+  isCase04Seed: boolean; isActive: boolean; activeStage: StageId;
+  sourceCount: number; sliceCount: number; nodeCount: number; edgeCount: number;
+  ownerUid?: string | null; ownerEmail?: string | null; visibility?: ProjectVisibility;
+  createdAt: string; updatedAt: string;
 }
 
-export interface FirebaseWebConfigDTO {
-  apiKey: string;
-  authDomain: string;
-  projectId: string;
-  appId: string;
-}
-
+export interface FirebaseWebConfigDTO { apiKey: string; authDomain: string; projectId: string; appId: string }
 export interface CloudAuthUserDTO {
-  uid: string;
-  email: string | null;
-  displayName: string | null;
-  photoURL: string | null;
+  uid: string; email: string | null; displayName: string | null; photoURL: string | null;
 }
-
 export interface CloudAuthConfigResponse {
-  mode: 'local' | 'firebase';
-  firebaseConfig: FirebaseWebConfigDTO | null;
-  user: CloudAuthUserDTO | null;
+  mode: 'local' | 'firebase'; firebaseConfig: FirebaseWebConfigDTO | null; user: CloudAuthUserDTO | null;
 }
-
 export interface UserMcpTokenDTO {
-  id: string;
-  label: string;
-  tokenPrefix: string;
-  createdAt: string;
-  lastUsedAt: string | null;
+  id: string; label: string; tokenPrefix: string; createdAt: string; lastUsedAt: string | null;
 }
-
-export interface ListUserMcpTokensResponse {
-  tokens: UserMcpTokenDTO[];
-  mcpEndpointUrl: string;
-  skillUrl: string;
-}
-
+export interface ListUserMcpTokensResponse { tokens: UserMcpTokenDTO[]; mcpEndpointUrl: string; skillUrl: string }
 export interface CreateUserMcpTokenResponse {
-  tokenRecord: UserMcpTokenDTO;
-  token: string;
-  mcpEndpointUrl: string;
-  skillUrl: string;
+  tokenRecord: UserMcpTokenDTO; token: string; mcpEndpointUrl: string; skillUrl: string;
 }
-
-export interface UpdateProjectVisibilityResponse {
-  project: ProjectSummary;
-}
+export interface UpdateProjectVisibilityResponse { project: ProjectSummary }
 
 export const MAX_PROJECT_BACKUP_BYTES = 50 * 1024 * 1024;
 export const PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES = 64 * 1024;
@@ -624,11 +312,7 @@ export const MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES =
   MAX_PROJECT_BACKUP_BYTES + PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES;
 
 export interface MissingBlobSourceInfo {
-  sourceId: string;
-  title: string;
-  modality?: SourceModality;
-  fileName?: string;
-  mimeType?: string;
+  sourceId: string; title: string; modality?: SourceModality; fileName?: string; mimeType?: string;
 }
 
 export interface ProjectExportBundle {
@@ -636,35 +320,18 @@ export interface ProjectExportBundle {
   version: '1.0';
   exportedAt: string;
   project: {
-    id: string;
-    title: string;
-    description: string;
-    caseDossierTitle: string;
-    isCase04Seed: boolean;
-    activeStage: StageId;
-    activeLensId: string | null;
-    ontologyColdStart: boolean;
-    schemaVersion: number;
-    embeddingModelId: string | null;
-    uiState: Record<string, unknown>;
-    createdAt: string;
-    updatedAt: string;
+    id: string; title: string; description: string; caseDossierTitle: string;
+    isCase04Seed: boolean; activeStage: StageId; activeLensId: string | null;
+    ontologyColdStart: boolean; schemaVersion: number; embeddingModelId: string | null;
+    uiState: Record<string, unknown>; createdAt: string; updatedAt: string;
   };
   themes: ProjectThemeItem[];
   sources: Array<ProjectSource & { blobKey?: string | null }>;
   sourceAnchors: Array<{
-    id: string;
-    sourceId: string;
-    anchorKind: SourceAnchorKind;
-    pageNo: number | null;
-    locator: string;
-    startSec: number | null;
-    endSec: number | null;
-    bbox: AnchorBBoxJson | null;
-    speaker: string | null;
-    rawText: string;
-    structuredPayload: AnchorStructuredPayloadJson | null;
-    sortOrder: number;
+    id: string; sourceId: string; anchorKind: SourceAnchorKind;
+    pageNo: number | null; locator: string; startSec: number | null; endSec: number | null;
+    bbox: AnchorBBoxJson | null; speaker: string | null; rawText: string;
+    structuredPayload: AnchorStructuredPayloadJson | null; sortOrder: number;
   }>;
   slices: DataSlice[];
   ontologyPool: {
@@ -672,38 +339,20 @@ export interface ProjectExportBundle {
     relationTypes: OntologyRelationType[];
     lenses: OntologyLensConfig[];
     memberships: Array<{
-      id: string;
-      lensId: string;
-      memberKind: 'entity' | 'relation';
-      entityTypeId: string | null;
-      relationTypeId: string | null;
-      overrideName: string | null;
-      overrideLabel: string | null;
-      overrideDescription: string | null;
-      overrideExamples: string | null;
-      sortOrder: number;
+      id: string; lensId: string; memberKind: 'entity' | 'relation';
+      entityTypeId: string | null; relationTypeId: string | null;
+      overrideName: string | null; overrideLabel: string | null;
+      overrideDescription: string | null; overrideExamples: string | null; sortOrder: number;
     }>;
   };
   knowledgeGraph: {
     canonicalNodes: Array<{
-      id: string;
-      canonicalName: string;
-      aliases: string[];
-      primaryTypeId: string;
-      description: string;
-      layoutX: number;
-      layoutY: number;
-      mergedIntoId: string | null;
+      id: string; canonicalName: string; aliases: string[]; primaryTypeId: string;
+      description: string; layoutX: number; layoutY: number; mergedIntoId: string | null;
     }>;
     mentions: EntityMention[];
     relations: RelationTriple[];
-    tripleSlices: Array<{
-      id: string;
-      tripleId: string;
-      sliceId: string;
-      sourceId: string;
-      sortOrder: number;
-    }>;
+    tripleSlices: Array<{ id: string; tripleId: string; sliceId: string; sourceId: string; sortOrder: number }>;
     overrides: UserGraphOverrideRecord[];
   };
   artifacts: Array<GeneratedArtifact & { markdownContent: string; createdAt: string }>;
@@ -714,340 +363,146 @@ export interface ProjectExportBundle {
 
 // --- REST Endpoint Request & Response Contracts ---
 export interface HealthResponse {
-  ok: true;
-  storageMode: 'pglite' | 'postgres';
-  blobMode: 'local' | 's3';
-  activeProjectId: string | null;
-  modelConfigured: boolean;
-  app?: 'fieldnotes';
-  instanceId?: string;
-  pid?: number;
-  dataDirHash?: string;
-  frontendEnabled?: boolean;
+  ok: true; storageMode: 'pglite' | 'postgres'; blobMode: 'local' | 's3';
+  activeProjectId: string | null; modelConfigured: boolean;
+  app?: 'fieldnotes'; instanceId?: string; pid?: number; dataDirHash?: string; frontendEnabled?: boolean;
   parserAccelerator?: {
-    requestedMode: ParserAcceleratorMode;
-    ppStructureConfigured: boolean;
-    ppStructureEndpoint: string | null;
-    localVlmConfigured: boolean;
-    visionCliHint: string | null;
+    requestedMode: ParserAcceleratorMode; ppStructureConfigured: boolean;
+    ppStructureEndpoint: string | null; localVlmConfigured: boolean; visionCliHint: string | null;
   };
 }
-
 export interface BootstrapResponse {
-  projects: ProjectSummary[];
-  activeProjectId: string | null;
-  workspace: StudioState | null;
-  modelStatus: ModelOnboardingStatus;
+  projects: ProjectSummary[]; activeProjectId: string | null;
+  workspace: StudioState | null; modelStatus: ModelOnboardingStatus;
 }
-
-export interface ListProjectsResponse {
-  projects: ProjectSummary[];
-  activeProjectId: string | null;
-}
-
-export interface CreateProjectRequest {
-  title: string;
-  description?: string;
-}
-
-export interface CreateProjectResponse {
-  project: ProjectSummary;
-  workspace: StudioState;
-}
-
+export interface ListProjectsResponse { projects: ProjectSummary[]; activeProjectId: string | null }
+export interface CreateProjectRequest { title: string; description?: string }
+export interface CreateProjectResponse { project: ProjectSummary; workspace: StudioState }
 export type ImportProjectMode = 'create_new' | 'overwrite_existing';
-
 export interface ImportProjectRequest {
-  bundle: ProjectExportBundle;
-  mode?: ImportProjectMode;
-  targetProjectId?: string;
-  title?: string;
-  activate?: boolean;
+  bundle: ProjectExportBundle; mode?: ImportProjectMode;
+  targetProjectId?: string; title?: string; activate?: boolean;
 }
-
 export interface ImportProjectSummary {
-  mode: ImportProjectMode;
-  projectId: string;
-  sourceCount: number;
-  sliceCount: number;
-  nodeCount: number;
-  edgeCount: number;
-  artifactCount: number;
-  messageCount: number;
-  missingBlobSourceCount: number;
+  mode: ImportProjectMode; projectId: string;
+  sourceCount: number; sliceCount: number; nodeCount: number; edgeCount: number;
+  artifactCount: number; messageCount: number; missingBlobSourceCount: number;
   missingBlobSources?: MissingBlobSourceInfo[];
 }
-
 export interface ImportProjectResponse {
-  project: ProjectSummary;
-  workspace: StudioState;
-  summary: ImportProjectSummary;
-  missingBlobSources?: MissingBlobSourceInfo[];
+  project: ProjectSummary; workspace: StudioState;
+  summary: ImportProjectSummary; missingBlobSources?: MissingBlobSourceInfo[];
 }
-
 export interface SeedCase04Response {
-  seeded: boolean;
-  project: ProjectSummary;
-  activeProjectId: string;
-  workspace: StudioState;
+  seeded: boolean; project: ProjectSummary; activeProjectId: string; workspace: StudioState;
 }
-
-export interface ActivateProjectResponse {
-  activeProjectId: string;
-  workspace: StudioState;
-}
-
-export interface DeleteProjectResponse {
-  ok: true;
-  activeProjectId: string | null;
-  workspace: StudioState | null;
-}
-
-export interface WorkspaceResponse {
-  workspace: StudioState;
-}
-
-export interface UploadSourceResponse {
-  source: ProjectSource;
-  slices: DataSlice[];
-  workspace: StudioState;
-}
-
+export interface ActivateProjectResponse { activeProjectId: string; workspace: StudioState }
+export interface DeleteProjectResponse { ok: true; activeProjectId: string | null; workspace: StudioState | null }
+export interface WorkspaceResponse { workspace: StudioState }
+export interface UploadSourceResponse { source: ProjectSource; slices: DataSlice[]; workspace: StudioState }
 export interface RebindSourceBlobResponse {
-  ok: true;
-  projectId: string;
-  sourceId: string;
-  source: ProjectSource;
-  workspace: StudioState;
-  missingBlobSources: MissingBlobSourceInfo[];
-  missingBlobSourceCount: number;
+  ok: true; projectId: string; sourceId: string; source: ProjectSource; workspace: StudioState;
+  missingBlobSources: MissingBlobSourceInfo[]; missingBlobSourceCount: number;
 }
-
 export interface ModelNotConfiguredHttpError {
-  errorCode: 'MODEL_NOT_CONFIGURED';
-  requiredSlot: TaskModelSlot;
-  message: string;
-  modelStatus: ModelOnboardingStatus;
+  errorCode: 'MODEL_NOT_CONFIGURED'; requiredSlot: TaskModelSlot;
+  message: string; modelStatus: ModelOnboardingStatus;
 }
-
-export interface AddNoteSourceRequest {
-  title: string;
-  modality?: SourceModality;
-  content: string;
-}
-
-export interface AddPresetSourceRequest {
-  presetId: string;
-}
-
+export interface AddNoteSourceRequest { title: string; modality?: SourceModality; content: string }
+export interface AddPresetSourceRequest { presetId: string }
 export interface CurationPatchRequest {
-  sourceFilterId?: string | null;
-  modalityFilter?: SourceModality | null;
-  contentCategoryFilter?: SliceContentCategory | null;
-  signalFilterId?: string | null;
-  themeFilter?: string | null; // 'all' | dynamic theme slug
-  resetFilters?: boolean;
-  toggleSourceId?: string;
-  setSourceIncluded?: { sourceId: string; included: boolean };
-  toggleSliceId?: string;
-  focusOnlySliceIds?: string[];
-  includeSliceIds?: string[];
-  focusAll?: boolean;
-  sourcesSubPage?: SourcesSubPageId;
-  highlightedSliceId?: string | null;
+  sourceFilterId?: string | null; modalityFilter?: SourceModality | null;
+  contentCategoryFilter?: SliceContentCategory | null; signalFilterId?: string | null;
+  themeFilter?: string | null; resetFilters?: boolean;
+  toggleSourceId?: string; setSourceIncluded?: { sourceId: string; included: boolean };
+  toggleSliceId?: string; focusOnlySliceIds?: string[]; includeSliceIds?: string[];
+  focusAll?: boolean; sourcesSubPage?: SourcesSubPageId; highlightedSliceId?: string | null;
 }
-
-export type { SliceContentCategory };
-
-export interface SwitchLensRequest {
-  lensId: string;
-}
-
-export interface SwitchLensResponse {
-  workspace: StudioState;
-  elapsedMs: number;
-}
-
+export interface SwitchLensRequest { lensId: string }
+export interface SwitchLensResponse { workspace: StudioState; elapsedMs: number }
 export interface BuildKnowledgeGraphRequest {
-  mode?: 'full' | 'incremental';
-  resume?: boolean;
-  runEpistemicAudit?: boolean;
+  mode?: 'full' | 'incremental'; resume?: boolean; runEpistemicAudit?: boolean;
 }
-
 export interface BuildKnowledgeGraphResponse {
   mode: 'full' | 'incremental';
-  canonicalNodesCreated: number;
-  canonicalNodesMerged: number;
-  mentionsInserted: number;
-  observedTriplesInserted: number;
-  tensionsInferred?: number;
-  hypothesesInferred?: number;
-  batchesTotal?: number;
-  batchesSucceeded?: number;
-  batchesFailed?: number;
-  partialSuccess?: boolean;
-  warnings?: string[];
-  workspace: StudioState;
+  canonicalNodesCreated: number; canonicalNodesMerged: number;
+  mentionsInserted: number; observedTriplesInserted: number;
+  tensionsInferred?: number; hypothesesInferred?: number;
+  batchesTotal?: number; batchesSucceeded?: number; batchesFailed?: number;
+  partialSuccess?: boolean; warnings?: string[]; workspace: StudioState;
+}
+
+interface ProviderExtraConfigInput {
+  project?: string; location?: string; credentialsJson?: string;
+  headers?: Record<string, string>; timeoutSec?: number;
 }
 
 export interface UpsertProviderRequest {
-  id?: string;
-  kind: ProviderKind;
-  label: string;
-  baseUrl?: string | null;
-  apiKey?: string | null;
-  authMode?: ProviderAuthMode;
-  clearApiKeyOnly?: boolean;
-  saveAsDraft?: boolean;
-  createNew?: boolean;
-  defaultModel?: string | null;
-  timeoutSec?: number;
-  extraConfig?: {
-    project?: string;
-    location?: string;
-    credentialsJson?: string;
-    headers?: Record<string, string>;
-    timeoutSec?: number;
-  };
-  enabled?: boolean;
+  id?: string; kind: ProviderKind; label: string; baseUrl?: string | null;
+  apiKey?: string | null; authMode?: ProviderAuthMode; clearApiKeyOnly?: boolean;
+  saveAsDraft?: boolean; createNew?: boolean; defaultModel?: string | null; timeoutSec?: number;
+  extraConfig?: ProviderExtraConfigInput; enabled?: boolean;
   bindSlots?: Partial<Record<TaskModelSlot, string>>;
   slotModes?: Partial<Record<TaskModelSlot, SlotBindingMode>>;
 }
-
 export interface UpdateBindingsRequest {
   bindings: Array<{
-    slot: TaskModelSlot;
-    providerId?: string | null;
-    modelId?: string | null;
-    mode?: SlotBindingMode;
+    slot: TaskModelSlot; providerId?: string | null; modelId?: string | null; mode?: SlotBindingMode;
   }>;
 }
-
 export interface TestProviderRequest {
-  providerId?: string;
-  kind: ProviderKind;
-  baseUrl?: string | null;
-  apiKey?: string | null;
-  authMode?: ProviderAuthMode;
-  exactModelRequired?: boolean;
-  modelId?: string | null;
-  slot?: TaskModelSlot;
-  timeoutSec?: number;
-  extraConfig?: {
-    project?: string;
-    location?: string;
-    credentialsJson?: string;
-    headers?: Record<string, string>;
-    timeoutSec?: number;
-  };
+  providerId?: string; kind: ProviderKind; baseUrl?: string | null; apiKey?: string | null;
+  authMode?: ProviderAuthMode; exactModelRequired?: boolean; modelId?: string | null;
+  slot?: TaskModelSlot; timeoutSec?: number; extraConfig?: ProviderExtraConfigInput;
 }
 
 export type TestProviderErrorKind =
-  | 'network_unreachable'
-  | 'timeout'
-  | 'auth_failed'
-  | 'invalid_url'
-  | 'endpoint_not_found'
-  | 'server_error'
-  | 'invalid_credentials_json'
-  | 'model_not_found'
-  | 'model_mismatch'
-  | 'cli_not_logged_in'
-  | 'inference_failed'
-  | 'origin_mismatch'
-  | 'unknown';
+  | 'network_unreachable' | 'timeout' | 'auth_failed' | 'invalid_url' | 'endpoint_not_found'
+  | 'server_error' | 'invalid_credentials_json' | 'model_not_found' | 'model_mismatch'
+  | 'cli_not_logged_in' | 'inference_failed' | 'origin_mismatch' | 'unknown';
 
 export interface TestProviderResponse {
-  ok: boolean;
-  latencyMs: number;
-  message: string;
-  detectedModels?: string[];
-  catalogModels?: string[];
-  serviceReachable?: boolean;
-  modelInCatalog?: boolean | null;
-  inferenceVerified?: boolean;
-  embeddingVerified?: boolean;
-  modelMismatch?: boolean;
+  ok: boolean; latencyMs: number; message: string;
+  detectedModels?: string[]; catalogModels?: string[];
+  serviceReachable?: boolean; modelInCatalog?: boolean | null;
+  inferenceVerified?: boolean; embeddingVerified?: boolean; modelMismatch?: boolean;
   capability?: 'chat' | 'embedding' | 'multimodal' | 'cli_text';
-  checkedAt?: string;
-  requestedModel?: string | null;
-  effectiveModel?: string | null;
-  downgradeReason?: string | null;
-  error?: string | null;
-  errorKind?: TestProviderErrorKind;
-  httpStatus?: number;
-  timeoutSec?: number;
+  checkedAt?: string; requestedModel?: string | null; effectiveModel?: string | null;
+  downgradeReason?: string | null; error?: string | null;
+  errorKind?: TestProviderErrorKind; httpStatus?: number; timeoutSec?: number;
 }
-
-export interface ListArtifactsResponse {
-  artifacts: GeneratedArtifact[];
-}
+export interface ListArtifactsResponse { artifacts: GeneratedArtifact[] }
 
 // --- Sidekick SSE Streaming Protocol (7 Event Types) ---
 export type SidekickExplicitAction =
   | { kind: 'open_model_setup' }
   | { kind: 'induce_lenses' }
   | {
-      kind: 'evolve_ontology';
-      entityName?: string;
-      color?: EntityColorKey;
-      description?: string;
-      relationName?: string;
-      fromTypeId?: string;
-      toTypeId?: string;
+      kind: 'evolve_ontology'; entityName?: string; color?: EntityColorKey;
+      description?: string; relationName?: string; fromTypeId?: string; toTypeId?: string;
     }
   | { kind: 'run_epistemic_audit' }
   | { kind: 'curate_graph'; operation?: UserGraphOverrideKind; targetId?: string }
   | {
-      kind: 'synthesize_artifact';
-      artifactKind: DeliverableKind;
-      parentArtifactId?: string | null;
-      targetSectionIndex?: number | null;
+      kind: 'synthesize_artifact'; artifactKind: DeliverableKind;
+      parentArtifactId?: string | null; targetSectionIndex?: number | null;
     }
   | { kind: 'ingest_preset'; presetId: string };
 
 export interface SidekickStreamRequest {
-  prompt: string;
-  stage: StageId;
-  selectedGraphItemId?: string | null;
-  explicitAction?: SidekickExplicitAction;
+  prompt: string; stage: StageId;
+  selectedGraphItemId?: string | null; explicitAction?: SidekickExplicitAction;
 }
-
-export interface SidekickStepPlanPayload {
-  steps: string[];
-  skillChain: string[];
-}
-
-export interface SidekickStepProgressPayload {
-  activeStepIdx: number;
-  stepLabel: string;
-  skill: string;
-}
-
-export interface SidekickTokenDeltaPayload {
-  delta: string;
-}
-
-export interface SidekickStatePatchPayload {
-  workspace: StudioState;
-}
-
-export interface SidekickPageUpdatePayload {
-  stage: StageId;
-  summary: string;
-}
-
+export interface SidekickStepPlanPayload { steps: string[]; skillChain: string[] }
+export interface SidekickStepProgressPayload { activeStepIdx: number; stepLabel: string; skill: string }
+export interface SidekickTokenDeltaPayload { delta: string }
+export interface SidekickStatePatchPayload { workspace: StudioState }
+export interface SidekickPageUpdatePayload { stage: StageId; summary: string }
 export interface SidekickMessageFinalPayload {
-  message: AgentMessage;
-  workspace: StudioState;
-  modelStatus?: ModelOnboardingStatus;
+  message: AgentMessage; workspace: StudioState; modelStatus?: ModelOnboardingStatus;
 }
-
 export interface SidekickErrorPayload {
-  code: string;
-  message: string;
-  onboardingRequired?: boolean;
-  modelStatus?: ModelOnboardingStatus;
+  code: string; message: string; onboardingRequired?: boolean; modelStatus?: ModelOnboardingStatus;
 }
 
 export interface SidekickSseEventMap {
@@ -1059,14 +514,7 @@ export interface SidekickSseEventMap {
   message_final: SidekickMessageFinalPayload;
   error: SidekickErrorPayload;
 }
-
 export type SidekickSseEventName = keyof SidekickSseEventMap;
-
-export type SidekickSseEvent =
-  | { event: 'step_plan'; data: SidekickStepPlanPayload }
-  | { event: 'step_progress'; data: SidekickStepProgressPayload }
-  | { event: 'token_delta'; data: SidekickTokenDeltaPayload }
-  | { event: 'state_patch'; data: SidekickStatePatchPayload }
-  | { event: 'page_update'; data: SidekickPageUpdatePayload }
-  | { event: 'message_final'; data: SidekickMessageFinalPayload }
-  | { event: 'error'; data: SidekickErrorPayload };
+export type SidekickSseEvent = {
+  [K in SidekickSseEventName]: { event: K; data: SidekickSseEventMap[K] };
+}[SidekickSseEventName];

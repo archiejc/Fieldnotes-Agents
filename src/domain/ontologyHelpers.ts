@@ -17,11 +17,18 @@ export interface EntityGovernanceRow {
   description: string;
 }
 
-/**
- * Computes exact cross-literature coverage (`sourceIds` union across `node.sourceIds`,
- * matching `mentions`, and incident `relations[].sourceIds`) and ranks entities descending
- * by cross-source paper count so hub concepts spanning >=2 papers appear at the top.
- */
+export interface OntologyEntityFilterOptions {
+  entityTypeId?: string | null;
+  searchQuery?: string;
+  hideSingleSourceEdge?: boolean;
+}
+
+export interface RelationTypeTripleInstance {
+  edge: DerivedGraphEdge;
+  supportingSlices: DataSlice[];
+  supportingSources: ProjectSource[];
+}
+
 export function computeCrossSourceRankedEntities(
   nodes: ReadonlyArray<CanonicalGraphNode>,
   mentions: ReadonlyArray<EntityMention> = [],
@@ -31,23 +38,15 @@ export function computeCrossSourceRankedEntities(
   const metaById = new Map(canonicalNodes.map((m) => [m.id, m]));
 
   const rows: EntityGovernanceRow[] = nodes.map((node) => {
-    const sourceSet = new Set<string>();
-    for (const sid of node.sourceIds ?? []) {
-      if (sid) sourceSet.add(sid);
-    }
-
-    let mentionCount = node.mentions?.length ?? 0;
+    const sourceSet = new Set<string>((node.sourceIds ?? []).filter(Boolean));
+    let activeMentions = 0;
     for (const m of mentions) {
       if (m.canonicalNodeId === node.id && m.status !== 'rejected') {
+        activeMentions += 1;
         if (m.sourceId) sourceSet.add(m.sourceId);
       }
     }
-    const matchingMentions = mentions.filter(
-      (m) => m.canonicalNodeId === node.id && m.status !== 'rejected',
-    );
-    if (matchingMentions.length > mentionCount) {
-      mentionCount = matchingMentions.length;
-    }
+    const mentionCount = Math.max(node.mentions?.length ?? 0, activeMentions);
 
     let relationCount = 0;
     for (const rel of relations) {
@@ -60,11 +59,7 @@ export function computeCrossSourceRankedEntities(
     }
 
     const meta = metaById.get(node.id);
-    const aliases = Array.from(
-      new Set([...(node.aliases ?? []), ...(meta?.aliases ?? [])].filter(Boolean)),
-    );
-    const description = (meta?.description ?? '').trim();
-
+    const aliases = Array.from(new Set([...(node.aliases ?? []), ...(meta?.aliases ?? [])].filter(Boolean)));
     return {
       node,
       crossSourceCount: sourceSet.size,
@@ -72,61 +67,33 @@ export function computeCrossSourceRankedEntities(
       mentionCount,
       relationCount,
       aliases,
-      description,
+      description: (meta?.description ?? '').trim(),
     };
   });
 
-  rows.sort((a, b) => {
-    if (b.crossSourceCount !== a.crossSourceCount) {
-      return b.crossSourceCount - a.crossSourceCount;
-    }
-    if (b.relationCount !== a.relationCount) {
-      return b.relationCount - a.relationCount;
-    }
-    if (b.mentionCount !== a.mentionCount) {
-      return b.mentionCount - a.mentionCount;
-    }
-    return a.node.name.localeCompare(b.node.name);
-  });
-
-  return rows;
+  return rows.sort((a, b) =>
+    b.crossSourceCount - a.crossSourceCount ||
+    b.relationCount - a.relationCount ||
+    b.mentionCount - a.mentionCount ||
+    a.node.name.localeCompare(b.node.name),
+  );
 }
 
-export interface OntologyEntityFilterOptions {
-  entityTypeId?: string | null;
-  searchQuery?: string;
-  hideSingleSourceEdge?: boolean;
-}
-
-/**
- * Filters cross-source ranked entities by entity type, keyword search (canonical name,
- * aliases, description, type name), and optional collapse/hide of single-source peripheral entities.
- */
 export function filterGovernanceEntities(
   rows: ReadonlyArray<EntityGovernanceRow>,
   opts: OntologyEntityFilterOptions,
-): {
-  visible: EntityGovernanceRow[];
-  hiddenSingleSourceCount: number;
-} {
+): { visible: EntityGovernanceRow[]; hiddenSingleSourceCount: number } {
   const query = (opts.searchQuery ?? '').trim().toLowerCase();
   let hiddenSingleSourceCount = 0;
-
   const visible: EntityGovernanceRow[] = [];
+
   for (const row of rows) {
-    if (opts.entityTypeId && row.node.entityTypeId !== opts.entityTypeId) {
-      continue;
-    }
-    if (query.length > 0) {
-      const haystack = [
-        row.node.name,
-        row.node.entityTypeName,
-        ...row.aliases,
-        row.description,
-      ]
+    if (opts.entityTypeId && row.node.entityTypeId !== opts.entityTypeId) continue;
+    if (query) {
+      const hay = [row.node.name, row.node.entityTypeName, ...row.aliases, row.description]
         .join(' ')
         .toLowerCase();
-      if (!haystack.includes(query)) continue;
+      if (!hay.includes(query)) continue;
     }
     if (opts.hideSingleSourceEdge && row.crossSourceCount <= 1) {
       hiddenSingleSourceCount += 1;
@@ -134,20 +101,9 @@ export function filterGovernanceEntities(
     }
     visible.push(row);
   }
-
   return { visible, hiddenSingleSourceCount };
 }
 
-export interface RelationTypeTripleInstance {
-  edge: DerivedGraphEdge;
-  supportingSlices: DataSlice[];
-  supportingSources: ProjectSource[];
-}
-
-/**
- * Resolves all concrete triples (`fromName -> relationLabel -> toName`) and supporting slices/sources
- * for a selected ontology relation type (`relationTypes[].id`).
- */
 export function getTriplesForRelationType(
   relationTypeId: string | null,
   edges: ReadonlyArray<DerivedGraphEdge>,
@@ -160,19 +116,10 @@ export function getTriplesForRelationType(
 
   return edges
     .filter((edge) => edge.relationTypeId === relationTypeId)
-    .sort((a, b) => {
-      if (b.sourceIds.length !== a.sourceIds.length) {
-        return b.sourceIds.length - a.sourceIds.length;
-      }
-      return b.confidence - a.confidence;
-    })
-    .map((edge) => {
-      const supportingSlices = edge.sliceIds
-        .map((id) => sliceById.get(id))
-        .filter((s): s is DataSlice => Boolean(s));
-      const supportingSources = edge.sourceIds
-        .map((id) => sourceById.get(id))
-        .filter((s): s is ProjectSource => Boolean(s));
-      return { edge, supportingSlices, supportingSources };
-    });
+    .sort((a, b) => b.sourceIds.length - a.sourceIds.length || b.confidence - a.confidence)
+    .map((edge) => ({
+      edge,
+      supportingSlices: edge.sliceIds.map((id) => sliceById.get(id)).filter((s): s is DataSlice => Boolean(s)),
+      supportingSources: edge.sourceIds.map((id) => sourceById.get(id)).filter((s): s is ProjectSource => Boolean(s)),
+    }));
 }

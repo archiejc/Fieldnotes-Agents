@@ -11,6 +11,7 @@ import {
   uniqueIndex,
   vector,
   type AnyPgColumn,
+  type ExtraConfigColumn,
 } from 'drizzle-orm/pg-core';
 import type {
   AgentActionChip,
@@ -65,6 +66,17 @@ export interface ProjectUiStateJson {
   seq?: number;
 }
 
+const tsCol = <N extends string>(name: N) => timestamp(name, { withTimezone: true });
+const createdAtCol = () => tsCol('created_at').defaultNow().notNull();
+const updatedAtCol = () => tsCol('updated_at').defaultNow().notNull();
+const createdUpdated = () => ({ createdAt: createdAtCol(), updatedAt: updatedAtCol() });
+const projectRef = () => text('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' });
+const emptyJsonObj = () => sql`'{}'::jsonb`;
+const emptyJsonArr = () => sql`'[]'::jsonb`;
+const emptyTextArr = () => sql`'{}'::text[]`;
+const hnswCosine = (name: string, col: ExtraConfigColumn) =>
+  index(name).using('hnsw', col.op('vector_cosine_ops'));
+
 // 1. provider_profiles
 export const providerProfiles = pgTable('provider_profiles', {
   id: text('id').primaryKey(),
@@ -74,15 +86,11 @@ export const providerProfiles = pgTable('provider_profiles', {
   apiKeyEncrypted: text('api_key_encrypted'),
   apiKeyHint: text('api_key_hint'),
   defaultModel: text('default_model'),
-  extraConfigJson: jsonb('extra_config_json')
-    .$type<ProviderExtraConfigJson>()
-    .default(sql`'{}'::jsonb`)
-    .notNull(),
+  extraConfigJson: jsonb('extra_config_json').$type<ProviderExtraConfigJson>().default(emptyJsonObj()).notNull(),
   enabled: boolean('enabled').default(true).notNull(),
-  lastTestedAt: timestamp('last_tested_at', { withTimezone: true }),
+  lastTestedAt: tsCol('last_tested_at'),
   lastTestOk: boolean('last_test_ok'),
-  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  ...createdUpdated(),
 });
 
 // 2. task_model_bindings
@@ -90,17 +98,11 @@ export const taskModelBindings = pgTable(
   'task_model_bindings',
   {
     slot: text('slot').$type<TaskModelSlot>().primaryKey(),
-    providerId: text('provider_id')
-      .notNull()
-      .references(() => providerProfiles.id, { onDelete: 'cascade' }),
+    providerId: text('provider_id').notNull().references(() => providerProfiles.id, { onDelete: 'cascade' }),
     modelId: text('model_id').notNull(),
     temperature: doublePrecision('temperature'),
-    extraOptionsJson: jsonb('extra_options_json')
-      .$type<Record<string, unknown>>()
-      .default(sql`'{}'::jsonb`)
-      .notNull(),
-    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+    extraOptionsJson: jsonb('extra_options_json').$type<Record<string, unknown>>().default(emptyJsonObj()).notNull(),
+    ...createdUpdated(),
   },
   (t) => [index('idx_task_model_bindings_provider').on(t.providerId)],
 );
@@ -120,15 +122,11 @@ export const projects = pgTable(
     ontologyColdStart: boolean('ontology_cold_start').default(true).notNull(),
     schemaVersion: integer('schema_version').default(1).notNull(),
     embeddingModelId: text('embedding_model_id'),
-    uiStateJson: jsonb('ui_state_json')
-      .$type<ProjectUiStateJson>()
-      .default(sql`'{}'::jsonb`)
-      .notNull(),
+    uiStateJson: jsonb('ui_state_json').$type<ProjectUiStateJson>().default(emptyJsonObj()).notNull(),
     ownerUid: text('owner_uid'),
     ownerEmail: text('owner_email'),
     visibility: text('visibility').$type<'private' | 'team'>().default('private').notNull(),
-    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+    ...createdUpdated(),
   },
   (t) => [
     index('idx_projects_is_active').on(t.isActive),
@@ -141,9 +139,7 @@ export const sources = pgTable(
   'sources',
   {
     id: text('id').primaryKey(),
-    projectId: text('project_id')
-      .notNull()
-      .references(() => projects.id, { onDelete: 'cascade' }),
+    projectId: projectRef(),
     title: text('title').notNull(),
     filename: text('filename').notNull(),
     modality: text('modality').$type<SourceModality>().notNull(),
@@ -161,14 +157,10 @@ export const sources = pgTable(
     dateRecorded: text('date_recorded').default('').notNull(),
     durationSec: doublePrecision('duration_sec'),
     waveformJson: jsonb('waveform_json').$type<number[] | null>(),
-    ingestStatus: text('ingest_status')
-      .$type<'ready' | 'processing' | 'failed'>()
-      .default('ready')
-      .notNull(),
+    ingestStatus: text('ingest_status').$type<'ready' | 'processing' | 'failed'>().default('ready').notNull(),
     ingestError: text('ingest_error'),
     sortOrder: integer('sort_order').default(0).notNull(),
-    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+    ...createdUpdated(),
   },
   (t) => [index('idx_sources_project_sort').on(t.projectId, t.sortOrder)],
 );
@@ -178,12 +170,8 @@ export const sourceAnchors = pgTable(
   'source_anchors',
   {
     id: text('id').primaryKey(),
-    projectId: text('project_id')
-      .notNull()
-      .references(() => projects.id, { onDelete: 'cascade' }),
-    sourceId: text('source_id')
-      .notNull()
-      .references(() => sources.id, { onDelete: 'cascade' }),
+    projectId: projectRef(),
+    sourceId: text('source_id').notNull().references(() => sources.id, { onDelete: 'cascade' }),
     anchorKind: text('anchor_kind').$type<SourceAnchorKind>().notNull(),
     pageNo: integer('page_no'),
     locator: text('locator').notNull(),
@@ -194,7 +182,7 @@ export const sourceAnchors = pgTable(
     rawText: text('raw_text').default('').notNull(),
     structuredPayloadJson: jsonb('structured_payload_json').$type<AnchorStructuredPayloadJson | null>(),
     sortOrder: integer('sort_order').default(0).notNull(),
-    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    createdAt: createdAtCol(),
   },
   (t) => [
     index('idx_source_anchors_source_sort').on(t.sourceId, t.sortOrder),
@@ -207,17 +195,14 @@ export const projectThemes = pgTable(
   'project_themes',
   {
     id: text('id').primaryKey(),
-    projectId: text('project_id')
-      .notNull()
-      .references(() => projects.id, { onDelete: 'cascade' }),
+    projectId: projectRef(),
     slug: text('slug').notNull(),
     label: text('label').notNull(),
     takeaway: text('takeaway').default('').notNull(),
     description: text('description').default('').notNull(),
     origin: text('origin').$type<'seed' | 'agent' | 'user'>().default('agent').notNull(),
     sortOrder: integer('sort_order').default(0).notNull(),
-    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+    ...createdUpdated(),
   },
   (t) => [
     uniqueIndex('uq_project_themes_project_slug').on(t.projectId, t.slug),
@@ -230,25 +215,16 @@ export const dataSlices = pgTable(
   'data_slices',
   {
     id: text('id').primaryKey(),
-    projectId: text('project_id')
-      .notNull()
-      .references(() => projects.id, { onDelete: 'cascade' }),
-    sourceId: text('source_id')
-      .notNull()
-      .references(() => sources.id, { onDelete: 'cascade' }),
-    anchorId: text('anchor_id')
-      .notNull()
-      .references(() => sourceAnchors.id, { onDelete: 'cascade' }),
+    projectId: projectRef(),
+    sourceId: text('source_id').notNull().references(() => sources.id, { onDelete: 'cascade' }),
+    anchorId: text('anchor_id').notNull().references(() => sourceAnchors.id, { onDelete: 'cascade' }),
     method: text('method').notNull(),
     locator: text('locator').notNull(),
     headline: text('headline').notNull(),
     summary: text('summary').notNull(),
-    fieldsJson: jsonb('fields_json')
-      .$type<Array<{ label: string; value: string }>>()
-      .default(sql`'[]'::jsonb`)
-      .notNull(),
-    signals: text('signals').array().default(sql`'{}'::text[]`).notNull(),
-    themeIds: text('theme_ids').array().default(sql`'{}'::text[]`).notNull(),
+    fieldsJson: jsonb('fields_json').$type<Array<{ label: string; value: string }>>().default(emptyJsonArr()).notNull(),
+    signals: text('signals').array().default(emptyTextArr()).notNull(),
+    themeIds: text('theme_ids').array().default(emptyTextArr()).notNull(),
     epistemicBoundary: text('epistemic_boundary').default('').notNull(),
     rawQuote: text('raw_quote'),
     highlightSpan: text('highlight_span'),
@@ -262,13 +238,12 @@ export const dataSlices = pgTable(
     embedding: vector('embedding', { dimensions: 768 }),
     embeddingSpaceId: text('embedding_space_id'),
     sortOrder: integer('sort_order').default(0).notNull(),
-    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+    ...createdUpdated(),
   },
   (t) => [
     index('idx_data_slices_project_focused').on(t.projectId, t.focused),
     index('idx_data_slices_source_sort').on(t.sourceId, t.sortOrder),
-    index('idx_data_slices_embedding_hnsw').using('hnsw', t.embedding.op('vector_cosine_ops')),
+    hnswCosine('idx_data_slices_embedding_hnsw', t.embedding),
   ],
 );
 
@@ -277,17 +252,14 @@ export const ontologyEntityTypes = pgTable(
   'ontology_entity_types',
   {
     id: text('id').primaryKey(),
-    projectId: text('project_id')
-      .notNull()
-      .references(() => projects.id, { onDelete: 'cascade' }),
+    projectId: projectRef(),
     name: text('name').notNull(),
     color: text('color').$type<EntityColorKey>().notNull(),
     description: text('description').default('').notNull(),
     examples: text('examples').default('').notNull(),
     origin: text('origin').$type<'agent' | 'user'>().default('agent').notNull(),
     sortOrder: integer('sort_order').default(0).notNull(),
-    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+    ...createdUpdated(),
   },
   (t) => [index('idx_ontology_entity_types_project_sort').on(t.projectId, t.sortOrder)],
 );
@@ -297,23 +269,16 @@ export const ontologyRelationTypes = pgTable(
   'ontology_relation_types',
   {
     id: text('id').primaryKey(),
-    projectId: text('project_id')
-      .notNull()
-      .references(() => projects.id, { onDelete: 'cascade' }),
+    projectId: projectRef(),
     name: text('name').notNull(),
     label: text('label').notNull(),
-    fromTypeId: text('from_type_id')
-      .notNull()
-      .references(() => ontologyEntityTypes.id, { onDelete: 'cascade' }),
-    toTypeId: text('to_type_id')
-      .notNull()
-      .references(() => ontologyEntityTypes.id, { onDelete: 'cascade' }),
+    fromTypeId: text('from_type_id').notNull().references(() => ontologyEntityTypes.id, { onDelete: 'cascade' }),
+    toTypeId: text('to_type_id').notNull().references(() => ontologyEntityTypes.id, { onDelete: 'cascade' }),
     description: text('description').default('').notNull(),
     isSymmetric: boolean('is_symmetric').default(false).notNull(),
     origin: text('origin').$type<'agent' | 'user'>().default('agent').notNull(),
     sortOrder: integer('sort_order').default(0).notNull(),
-    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+    ...createdUpdated(),
   },
   (t) => [index('idx_ontology_relation_types_project_sort').on(t.projectId, t.sortOrder)],
 );
@@ -323,9 +288,7 @@ export const ontologyLenses = pgTable(
   'ontology_lenses',
   {
     id: text('id').primaryKey(),
-    projectId: text('project_id')
-      .notNull()
-      .references(() => projects.id, { onDelete: 'cascade' }),
+    projectId: projectRef(),
     slug: text('slug').notNull(),
     name: text('name').notNull(),
     shortLabel: text('short_label').notNull(),
@@ -333,8 +296,7 @@ export const ontologyLenses = pgTable(
     description: text('description').default('').notNull(),
     origin: text('origin').$type<'seed' | 'agent' | 'user'>().default('agent').notNull(),
     sortOrder: integer('sort_order').default(0).notNull(),
-    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+    ...createdUpdated(),
   },
   (t) => [
     uniqueIndex('uq_ontology_lenses_project_slug').on(t.projectId, t.slug),
@@ -347,19 +309,11 @@ export const lensTypeMemberships = pgTable(
   'lens_type_memberships',
   {
     id: text('id').primaryKey(),
-    projectId: text('project_id')
-      .notNull()
-      .references(() => projects.id, { onDelete: 'cascade' }),
-    lensId: text('lens_id')
-      .notNull()
-      .references(() => ontologyLenses.id, { onDelete: 'cascade' }),
+    projectId: projectRef(),
+    lensId: text('lens_id').notNull().references(() => ontologyLenses.id, { onDelete: 'cascade' }),
     memberKind: text('member_kind').$type<'entity' | 'relation'>().notNull(),
-    entityTypeId: text('entity_type_id').references(() => ontologyEntityTypes.id, {
-      onDelete: 'cascade',
-    }),
-    relationTypeId: text('relation_type_id').references(() => ontologyRelationTypes.id, {
-      onDelete: 'cascade',
-    }),
+    entityTypeId: text('entity_type_id').references(() => ontologyEntityTypes.id, { onDelete: 'cascade' }),
+    relationTypeId: text('relation_type_id').references(() => ontologyRelationTypes.id, { onDelete: 'cascade' }),
     overrideName: text('override_name'),
     overrideLabel: text('override_label'),
     overrideDescription: text('override_description'),
@@ -369,33 +323,26 @@ export const lensTypeMemberships = pgTable(
   (t) => [index('idx_lens_memberships_lens_sort').on(t.lensId, t.memberKind, t.sortOrder)],
 );
 
-// 12. canonical_nodes (self-FK merged_into_id uses (): AnyPgColumn => canonicalNodes.id)
+// 12. canonical_nodes (self-FK merged_into_id)
 export const canonicalNodes = pgTable(
   'canonical_nodes',
   {
     id: text('id').primaryKey(),
-    projectId: text('project_id')
-      .notNull()
-      .references(() => projects.id, { onDelete: 'cascade' }),
+    projectId: projectRef(),
     canonicalName: text('canonical_name').notNull(),
-    aliases: text('aliases').array().default(sql`'{}'::text[]`).notNull(),
-    primaryTypeId: text('primary_type_id')
-      .notNull()
-      .references(() => ontologyEntityTypes.id, { onDelete: 'cascade' }),
+    aliases: text('aliases').array().default(emptyTextArr()).notNull(),
+    primaryTypeId: text('primary_type_id').notNull().references(() => ontologyEntityTypes.id, { onDelete: 'cascade' }),
     description: text('description').default('').notNull(),
     layoutX: doublePrecision('layout_x').notNull(),
     layoutY: doublePrecision('layout_y').notNull(),
-    mergedIntoId: text('merged_into_id').references((): AnyPgColumn => canonicalNodes.id, {
-      onDelete: 'set null',
-    }),
+    mergedIntoId: text('merged_into_id').references((): AnyPgColumn => canonicalNodes.id, { onDelete: 'set null' }),
     embedding: vector('embedding', { dimensions: 768 }),
     embeddingSpaceId: text('embedding_space_id'),
-    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+    ...createdUpdated(),
   },
   (t) => [
     index('idx_canonical_nodes_project').on(t.projectId),
-    index('idx_canonical_nodes_embedding_hnsw').using('hnsw', t.embedding.op('vector_cosine_ops')),
+    hnswCosine('idx_canonical_nodes_embedding_hnsw', t.embedding),
   ],
 );
 
@@ -404,19 +351,11 @@ export const entityMentions = pgTable(
   'entity_mentions',
   {
     id: text('id').primaryKey(),
-    projectId: text('project_id')
-      .notNull()
-      .references(() => projects.id, { onDelete: 'cascade' }),
-    canonicalNodeId: text('canonical_node_id')
-      .notNull()
-      .references(() => canonicalNodes.id, { onDelete: 'cascade' }),
+    projectId: projectRef(),
+    canonicalNodeId: text('canonical_node_id').notNull().references(() => canonicalNodes.id, { onDelete: 'cascade' }),
     canonicalName: text('canonical_name').notNull(),
-    entityTypeId: text('entity_type_id')
-      .notNull()
-      .references(() => ontologyEntityTypes.id, { onDelete: 'cascade' }),
-    sourceId: text('source_id')
-      .notNull()
-      .references(() => sources.id, { onDelete: 'cascade' }),
+    entityTypeId: text('entity_type_id').notNull().references(() => ontologyEntityTypes.id, { onDelete: 'cascade' }),
+    sourceId: text('source_id').notNull().references(() => sources.id, { onDelete: 'cascade' }),
     sliceId: text('slice_id').references(() => dataSlices.id, { onDelete: 'cascade' }),
     anchorId: text('anchor_id').references(() => sourceAnchors.id, { onDelete: 'set null' }),
     segmentId: text('segment_id'),
@@ -428,8 +367,7 @@ export const entityMentions = pgTable(
     status: text('status').$type<VerificationStatus>().default('verified').notNull(),
     isStagedPreset: boolean('is_staged_preset').default(false).notNull(),
     presetId: text('preset_id'),
-    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+    ...createdUpdated(),
   },
   (t) => [
     index('idx_entity_mentions_project_node').on(t.projectId, t.canonicalNodeId),
@@ -443,31 +381,22 @@ export const relationTriples = pgTable(
   'relation_triples',
   {
     id: text('id').primaryKey(),
-    projectId: text('project_id')
-      .notNull()
-      .references(() => projects.id, { onDelete: 'cascade' }),
-    relationTypeId: text('relation_type_id')
-      .notNull()
-      .references(() => ontologyRelationTypes.id, { onDelete: 'cascade' }),
-    fromNodeId: text('from_node_id')
-      .notNull()
-      .references(() => canonicalNodes.id, { onDelete: 'cascade' }),
-    toNodeId: text('to_node_id')
-      .notNull()
-      .references(() => canonicalNodes.id, { onDelete: 'cascade' }),
+    projectId: projectRef(),
+    relationTypeId: text('relation_type_id').notNull().references(() => ontologyRelationTypes.id, { onDelete: 'cascade' }),
+    fromNodeId: text('from_node_id').notNull().references(() => canonicalNodes.id, { onDelete: 'cascade' }),
+    toNodeId: text('to_node_id').notNull().references(() => canonicalNodes.id, { onDelete: 'cascade' }),
     edgeNature: text('edge_nature').$type<EdgeNature>().default('observed').notNull(),
     status: text('status').$type<VerificationStatus>().default('verified').notNull(),
     trustTier: text('trust_tier').$type<TrustTier>().default('routine').notNull(),
     evidenceNote: text('evidence_note').default('').notNull(),
     judgmentReason: text('judgment_reason'),
     confidence: doublePrecision('confidence').default(0.9).notNull(),
-    sourceIds: text('source_ids').array().default(sql`'{}'::text[]`).notNull(),
+    sourceIds: text('source_ids').array().default(emptyTextArr()).notNull(),
     active: boolean('active').default(true).notNull(),
     origin: text('origin').$type<'seed' | 'agent' | 'user'>().default('agent').notNull(),
     isStagedPreset: boolean('is_staged_preset').default(false).notNull(),
     presetId: text('preset_id'),
-    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+    ...createdUpdated(),
   },
   (t) => [
     index('idx_relation_triples_project_active').on(t.projectId, t.active),
@@ -480,18 +409,10 @@ export const tripleSlices = pgTable(
   'triple_slices',
   {
     id: text('id').primaryKey(),
-    projectId: text('project_id')
-      .notNull()
-      .references(() => projects.id, { onDelete: 'cascade' }),
-    tripleId: text('triple_id')
-      .notNull()
-      .references(() => relationTriples.id, { onDelete: 'cascade' }),
-    sliceId: text('slice_id')
-      .notNull()
-      .references(() => dataSlices.id, { onDelete: 'cascade' }),
-    sourceId: text('source_id')
-      .notNull()
-      .references(() => sources.id, { onDelete: 'cascade' }),
+    projectId: projectRef(),
+    tripleId: text('triple_id').notNull().references(() => relationTriples.id, { onDelete: 'cascade' }),
+    sliceId: text('slice_id').notNull().references(() => dataSlices.id, { onDelete: 'cascade' }),
+    sourceId: text('source_id').notNull().references(() => sources.id, { onDelete: 'cascade' }),
     sortOrder: integer('sort_order').default(0).notNull(),
   },
   (t) => [
@@ -506,9 +427,7 @@ export const userGraphOverrides = pgTable(
   'user_graph_overrides',
   {
     id: text('id').primaryKey(),
-    projectId: text('project_id')
-      .notNull()
-      .references(() => projects.id, { onDelete: 'cascade' }),
+    projectId: projectRef(),
     overrideKind: text('override_kind').$type<UserGraphOverrideKind>().notNull(),
     targetNodeId: text('target_node_id'),
     mergedIntoNodeId: text('merged_into_node_id'),
@@ -516,54 +435,37 @@ export const userGraphOverrides = pgTable(
     fromNodeId: text('from_node_id'),
     relationTypeId: text('relation_type_id'),
     toNodeId: text('to_node_id'),
-    payloadJson: jsonb('payload_json')
-      .$type<UserGraphOverridePayloadJson>()
-      .default(sql`'{}'::jsonb`)
-      .notNull(),
+    payloadJson: jsonb('payload_json').$type<UserGraphOverridePayloadJson>().default(emptyJsonObj()).notNull(),
     reason: text('reason').default('').notNull(),
     active: boolean('active').default(true).notNull(),
-    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    createdAt: createdAtCol(),
   },
   (t) => [index('idx_user_graph_overrides_project_active').on(t.projectId, t.active, t.createdAt)],
 );
 
-// 17. artifacts (self-FK parent_artifact_id uses (): AnyPgColumn => artifacts.id)
+// 17. artifacts (self-FK parent_artifact_id)
 export const artifacts = pgTable(
   'artifacts',
   {
     id: text('id').primaryKey(),
-    projectId: text('project_id')
-      .notNull()
-      .references(() => projects.id, { onDelete: 'cascade' }),
+    projectId: projectRef(),
     kind: text('kind').$type<DeliverableKind>().notNull(),
     versionNo: integer('version_no').default(1).notNull(),
-    parentArtifactId: text('parent_artifact_id').references((): AnyPgColumn => artifacts.id, {
-      onDelete: 'set null',
-    }),
+    parentArtifactId: text('parent_artifact_id').references((): AnyPgColumn => artifacts.id, { onDelete: 'set null' }),
     customPrompt: text('custom_prompt'),
     title: text('title').notNull(),
     subtitle: text('subtitle').default('').notNull(),
     generatedAtVersion: integer('generated_at_version').default(1).notNull(),
     groundedNodeCount: integer('grounded_node_count').default(0).notNull(),
     groundedEdgeCount: integer('grounded_edge_count').default(0).notNull(),
-    sectionsJson: jsonb('sections_json')
-      .$type<ArtifactSection[]>()
-      .default(sql`'[]'::jsonb`)
-      .notNull(),
-    evidenceGapsJson: jsonb('evidence_gaps_json')
-      .$type<EvidenceGapAction[]>()
-      .default(sql`'[]'::jsonb`)
-      .notNull(),
+    sectionsJson: jsonb('sections_json').$type<ArtifactSection[]>().default(emptyJsonArr()).notNull(),
+    evidenceGapsJson: jsonb('evidence_gaps_json').$type<EvidenceGapAction[]>().default(emptyJsonArr()).notNull(),
     markdownContent: text('markdown_content').default('').notNull(),
-    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    createdAt: createdAtCol(),
   },
   (t) => [
     index('idx_artifacts_project_created').on(t.projectId, t.createdAt),
-    uniqueIndex('uq_artifacts_project_kind_ver').on(
-      t.projectId,
-      t.kind,
-      t.versionNo,
-    ),
+    uniqueIndex('uq_artifacts_project_kind_ver').on(t.projectId, t.kind, t.versionNo),
   ],
 );
 
@@ -572,9 +474,7 @@ export const agentMessages = pgTable(
   'agent_messages',
   {
     id: text('id').primaryKey(),
-    projectId: text('project_id')
-      .notNull()
-      .references(() => projects.id, { onDelete: 'cascade' }),
+    projectId: projectRef(),
     role: text('role').$type<'agent' | 'user'>().notNull(),
     timestamp: text('timestamp').notNull(),
     stage: text('stage').$type<StageId>(),
@@ -586,7 +486,7 @@ export const agentMessages = pgTable(
     artifactMarkdown: text('artifact_markdown'),
     modelSetupCard: boolean('model_setup_card').default(false).notNull(),
     sortOrder: integer('sort_order').default(0).notNull(),
-    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    createdAt: createdAtCol(),
   },
   (t) => [index('idx_agent_messages_project_sort').on(t.projectId, t.sortOrder, t.createdAt)],
 );
@@ -604,18 +504,12 @@ export const agentSkillRuns = pgTable(
     modelId: text('model_id'),
     stage: text('stage').$type<StageId>(),
     status: text('status').$type<'running' | 'succeeded' | 'failed'>().notNull(),
-    inputSummaryJson: jsonb('input_summary_json')
-      .$type<Record<string, unknown>>()
-      .default(sql`'{}'::jsonb`)
-      .notNull(),
-    outputSummaryJson: jsonb('output_summary_json')
-      .$type<Record<string, unknown>>()
-      .default(sql`'{}'::jsonb`)
-      .notNull(),
+    inputSummaryJson: jsonb('input_summary_json').$type<Record<string, unknown>>().default(emptyJsonObj()).notNull(),
+    outputSummaryJson: jsonb('output_summary_json').$type<Record<string, unknown>>().default(emptyJsonObj()).notNull(),
     errorMessage: text('error_message'),
     latencyMs: integer('latency_ms'),
-    startedAt: timestamp('started_at', { withTimezone: true }).defaultNow().notNull(),
-    completedAt: timestamp('completed_at', { withTimezone: true }),
+    startedAt: tsCol('started_at').defaultNow().notNull(),
+    completedAt: tsCol('completed_at'),
   },
   (t) => [
     index('idx_agent_skill_runs_project_started').on(t.projectId, t.startedAt),
@@ -633,9 +527,9 @@ export const userMcpTokens = pgTable(
     label: text('label').default('Personal Agent Token').notNull(),
     tokenHash: text('token_hash').notNull(),
     tokenPrefix: text('token_prefix').notNull(),
-    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
-    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdAt: createdAtCol(),
+    lastUsedAt: tsCol('last_used_at'),
+    revokedAt: tsCol('revoked_at'),
   },
   (t) => [
     uniqueIndex('uq_user_mcp_tokens_hash').on(t.tokenHash),

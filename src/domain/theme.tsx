@@ -1,11 +1,4 @@
-import React, {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useState,
-} from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type ResolvedTheme = 'light' | 'dark';
@@ -33,48 +26,31 @@ export interface ThemeContextValue {
   setMode: (mode: ThemeMode) => void;
 }
 
-const DEFAULT_THEME_CONTEXT: ThemeContextValue = {
-  mode: 'system',
-  resolvedTheme: 'light',
-  setMode: () => {},
-};
-
+const DEFAULT_THEME_CONTEXT: ThemeContextValue = { mode: 'system', resolvedTheme: 'light', setMode: () => {} };
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
-export function normalizeThemeMode(raw: unknown): ThemeMode {
-  if (raw === 'light' || raw === 'dark' || raw === 'system') {
-    return raw;
-  }
-  return DEFAULT_THEME_MODE;
-}
+const resolveBridge = (bridge?: DesktopThemeBridge | null) =>
+  bridge !== undefined ? bridge : typeof window !== 'undefined' ? window.fieldnotesDesktop : null;
 
-export function isValidThemeMode(raw: unknown): raw is ThemeMode {
-  return raw === 'light' || raw === 'dark' || raw === 'system';
-}
+const resolveStorage = <T,>(storage?: T | null): T | Storage | null =>
+  storage !== undefined ? storage : typeof window !== 'undefined' ? window.localStorage : null;
 
-export function readDesktopInitialThemeMode(
-  bridge?: DesktopThemeBridge | null,
-): ThemeMode | null {
-  const target =
-    bridge !== undefined
-      ? bridge
-      : typeof window !== 'undefined'
-        ? window.fieldnotesDesktop
-        : null;
+export const isValidThemeMode = (raw: unknown): raw is ThemeMode =>
+  raw === 'light' || raw === 'dark' || raw === 'system';
+
+export const normalizeThemeMode = (raw: unknown): ThemeMode =>
+  isValidThemeMode(raw) ? raw : DEFAULT_THEME_MODE;
+
+export function readDesktopInitialThemeMode(bridge?: DesktopThemeBridge | null): ThemeMode | null {
+  const target = resolveBridge(bridge);
   if (!target) return null;
   if (typeof target.getThemeModeSync === 'function') {
     try {
-      const liveMode = target.getThemeModeSync();
-      if (isValidThemeMode(liveMode)) {
-        return liveMode;
-      }
-    } catch {
-      // Fall back to initialThemeMode when live sync IPC fails
-    }
+      const live = target.getThemeModeSync();
+      if (isValidThemeMode(live)) return live;
+    } catch { /* fall back to initialThemeMode */ }
   }
-  return isValidThemeMode(target.initialThemeMode)
-    ? target.initialThemeMode
-    : null;
+  return isValidThemeMode(target.initialThemeMode) ? target.initialThemeMode : null;
 }
 
 export function readStoredThemeMode(
@@ -82,19 +58,10 @@ export function readStoredThemeMode(
   bridge?: DesktopThemeBridge | null,
 ): ThemeMode {
   const desktopInitial = readDesktopInitialThemeMode(bridge);
-  const target =
-    storage !== undefined
-      ? storage
-      : typeof window !== 'undefined'
-        ? window.localStorage
-        : null;
+  const target = resolveStorage(storage);
   if (desktopInitial) {
     if (target && typeof target.setItem === 'function') {
-      try {
-        target.setItem(THEME_STORAGE_KEY, desktopInitial);
-      } catch {
-        // Ignore restricted storage environments (private mode / sandboxed frames)
-      }
+      try { target.setItem(THEME_STORAGE_KEY, desktopInitial); } catch { /* ignore */ }
     }
     return desktopInitial;
   }
@@ -106,90 +73,47 @@ export function readStoredThemeMode(
   }
 }
 
-export function writeStoredThemeMode(
-  mode: ThemeMode,
-  storage?: Pick<Storage, 'setItem'> | null,
-): void {
-  const target =
-    storage !== undefined
-      ? storage
-      : typeof window !== 'undefined'
-        ? window.localStorage
-        : null;
+export function writeStoredThemeMode(mode: ThemeMode, storage?: Pick<Storage, 'setItem'> | null): void {
+  const target = resolveStorage(storage);
   if (!target) return;
-  try {
-    target.setItem(THEME_STORAGE_KEY, mode);
-  } catch {
-    // Ignore restricted storage environments (private mode / sandboxed frames)
-  }
+  try { target.setItem(THEME_STORAGE_KEY, mode); } catch { /* ignore */ }
 }
 
 export function getSystemPrefersDark(
   win?: { matchMedia?: (query: string) => { matches: boolean } } | null,
 ): boolean {
-  const target =
-    win !== undefined
-      ? win
-      : typeof window !== 'undefined'
-        ? window
-        : null;
+  const target = win !== undefined ? win : typeof window !== 'undefined' ? window : null;
   if (!target?.matchMedia) return false;
-  try {
-    return Boolean(target.matchMedia('(prefers-color-scheme: dark)').matches);
-  } catch {
-    return false;
-  }
+  try { return Boolean(target.matchMedia('(prefers-color-scheme: dark)').matches); } catch { return false; }
 }
 
-export function resolveTheme(
-  mode: ThemeMode,
-  systemDark: boolean,
-): ResolvedTheme {
-  if (mode === 'dark') return 'dark';
-  if (mode === 'light') return 'light';
-  return systemDark ? 'dark' : 'light';
-}
+export const resolveTheme = (mode: ThemeMode, systemDark: boolean): ResolvedTheme =>
+  mode === 'system' ? (systemDark ? 'dark' : 'light') : mode;
 
 export function applyThemeToDocument(
   mode: ThemeMode,
   resolved: ResolvedTheme,
   doc?: Document | null,
 ): void {
-  const target =
-    doc !== undefined
-      ? doc
-      : typeof document !== 'undefined'
-        ? document
-        : null;
+  const target = doc !== undefined ? doc : typeof document !== 'undefined' ? document : null;
   if (!target?.documentElement) return;
   const root = target.documentElement;
   root.setAttribute('data-theme', resolved);
   root.setAttribute('data-theme-mode', mode);
   root.classList.toggle('dark', resolved === 'dark');
   root.style.colorScheme = resolved;
-  const themeMeta = target.querySelector?.('meta[name="theme-color"]');
-  themeMeta?.setAttribute('content', resolved === 'dark' ? '#0f1115' : '#ffffff');
+  target.querySelector?.('meta[name="theme-color"]')?.setAttribute('content', resolved === 'dark' ? '#0f1115' : '#ffffff');
 }
 
-export function syncDesktopThemeSource(
-  mode: ThemeMode,
-  bridge?: DesktopThemeBridge | null,
-): void {
-  const target =
-    bridge !== undefined
-      ? bridge
-      : typeof window !== 'undefined'
-        ? window.fieldnotesDesktop
-        : null;
+export function syncDesktopThemeSource(mode: ThemeMode, bridge?: DesktopThemeBridge | null): void {
+  const target = resolveBridge(bridge);
   if (!target?.setThemeSource) return;
   try {
     const res = target.setThemeSource(mode);
     if (res && typeof (res as Promise<unknown>).catch === 'function') {
       void (res as Promise<unknown>).catch(() => undefined);
     }
-  } catch {
-    // Ignore preload bridge failures in non-Electron environments
-  }
+  } catch { /* ignore preload bridge failures */ }
 }
 
 export function ThemeProvider({
@@ -207,18 +131,13 @@ export function ThemeProvider({
   const [systemDark, setSystemDark] = useState<boolean>(() =>
     initialSystemDark !== undefined ? initialSystemDark : getSystemPrefersDark(),
   );
-
   const resolvedTheme = resolveTheme(mode, systemDark);
 
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-      return undefined;
-    }
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined;
     const mql = window.matchMedia('(prefers-color-scheme: dark)');
     setSystemDark(mql.matches);
-    const onChange = (event: MediaQueryListEvent) => {
-      setSystemDark(event.matches);
-    };
+    const onChange = (event: MediaQueryListEvent) => setSystemDark(event.matches);
     if (typeof mql.addEventListener === 'function') {
       mql.addEventListener('change', onChange);
       return () => mql.removeEventListener('change', onChange);
@@ -233,21 +152,14 @@ export function ThemeProvider({
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
     const onStorage = (event: StorageEvent) => {
-      if (event.key === THEME_STORAGE_KEY) {
-        setModeState(normalizeThemeMode(event.newValue));
-      }
+      if (event.key === THEME_STORAGE_KEY) setModeState(normalizeThemeMode(event.newValue));
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
   }, []);
 
-  useEffect(() => {
-    applyThemeToDocument(mode, resolvedTheme);
-  }, [mode, resolvedTheme]);
-
-  useEffect(() => {
-    syncDesktopThemeSource(mode);
-  }, [mode]);
+  useEffect(() => { applyThemeToDocument(mode, resolvedTheme); }, [mode, resolvedTheme]);
+  useEffect(() => { syncDesktopThemeSource(mode); }, [mode]);
 
   const setMode = useCallback((nextMode: ThemeMode) => {
     const normalized = normalizeThemeMode(nextMode);
@@ -256,21 +168,8 @@ export function ThemeProvider({
     syncDesktopThemeSource(normalized);
   }, []);
 
-  const value = useMemo<ThemeContextValue>(
-    () => ({
-      mode,
-      resolvedTheme,
-      setMode,
-    }),
-    [mode, resolvedTheme, setMode],
-  );
-
-  return (
-    <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>
-  );
+  const value = useMemo<ThemeContextValue>(() => ({ mode, resolvedTheme, setMode }), [mode, resolvedTheme, setMode]);
+  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }
 
-export function useTheme(): ThemeContextValue {
-  const ctx = useContext(ThemeContext);
-  return ctx ?? DEFAULT_THEME_CONTEXT;
-}
+export const useTheme = (): ThemeContextValue => useContext(ThemeContext) ?? DEFAULT_THEME_CONTEXT;

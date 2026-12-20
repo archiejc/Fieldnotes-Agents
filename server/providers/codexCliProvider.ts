@@ -1,38 +1,18 @@
-import {
-  spawn,
-  type ChildProcess,
-  type ChildProcessByStdio,
-} from 'node:child_process';
 import crypto from 'node:crypto';
-import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
-import type { Readable, Writable } from 'node:stream';
-import type {
-  CodexCliStatus,
-  TaskModelSlot,
-  TestProviderResponse,
-} from '../../src/domain/apiTypes';
+import type { CodexCliStatus, TaskModelSlot, TestProviderResponse } from '../../src/domain/apiTypes';
 import { zodToStrictJsonSchema, type StructuredGenerateInput } from '../skills/types';
-import {
-  applyEnrichedPathToEnv,
-  resolveCliBinaryPath,
-  resolveCliSpawnTarget,
-} from './cliExecutableResolver';
+import { resolveCliBinaryPath } from './cliExecutableResolver';
 import { classifyCliAuthProbeOutput } from './cliHarnessRegistry';
+import { DEFAULT_CLI_EXEC_TIMEOUT_MS, DEFAULT_CLI_PROBE_TIMEOUT_MS, createIsolatedCliDir, runManagedCliExec } from './cliProcessUtils';
 import { extractJsonPayload } from './crypto';
+import { assertTextOnlyStructuredInput, buildTestResponse, classifyProviderErrorKind, initTestProbe, makeAbortError } from './providerShared';
 
-export const CODEX_ELIGIBLE_SLOTS: ReadonlyArray<TaskModelSlot> = [
-  'fast_extract',
-  'deep_reasoning',
-];
-
-const DEFAULT_PROBE_TIMEOUT_MS = 5_000;
-const DEFAULT_EXEC_TIMEOUT_MS = 180_000;
-const KILL_GRACE_MS = 1_500;
-const MAX_STDOUT_BYTES = 4 * 1024 * 1024; // 4 MB
-const MAX_STDERR_BYTES = 1 * 1024 * 1024; // 1 MB
+export const CODEX_ELIGIBLE_SLOTS: ReadonlyArray<TaskModelSlot> = ['fast_extract', 'deep_reasoning'];
+const KNOWN_CODEX_MODELS = ['gpt-5-codex', 'o4-mini', 'gpt-4.1'];
+const DEFAULT_CODEX_LOGIN_HINT =
+  'Run `codex login` in your local terminal to reuse your ChatGPT Plus/Pro subscription for text reasoning slots.';
 
 export interface CodexCliProviderOptions {
   codexPath?: string;
@@ -43,281 +23,64 @@ export interface CodexCliProviderOptions {
   env?: NodeJS.ProcessEnv;
 }
 
-const DEFAULT_CODEX_LOGIN_HINT =
-  'Run `codex login` in your local terminal to reuse your ChatGPT Plus/Pro subscription for text reasoning slots.';
-
 function resolveCodexBinarySpec(options?: CodexCliProviderOptions): string {
-  const envSource = options?.env ?? process.env;
-  return options?.codexPath?.trim() || envSource.FIELDNOTES_CODEX_PATH?.trim() || 'codex';
+  return options?.codexPath?.trim() || (options?.env ?? process.env).FIELDNOTES_CODEX_PATH?.trim() || 'codex';
 }
 
-function resolveExecutablePath(
-  binarySpec: string,
-  env?: NodeJS.ProcessEnv,
-): string | null {
-  return resolveCliBinaryPath(binarySpec, { env });
-}
-
-async function createIsolatedTurnDir(
-  options?: CodexCliProviderOptions,
-): Promise<string> {
-  const explicitScratch = options?.scratchDir?.trim();
-  if (explicitScratch) {
-    const baseDir = path.resolve(explicitScratch);
-    await fs.mkdir(baseDir, { recursive: true, mode: 0o700 });
-    return fs.mkdtemp(path.join(baseDir, 'turn-'));
-  }
-  return fs.mkdtemp(path.join(os.tmpdir(), 'fieldnotes-codex-'));
-}
-
-function buildSafeChildEnv(
-  tempDir: string,
-  baseEnv?: NodeJS.ProcessEnv,
-): NodeJS.ProcessEnv {
-  const source = baseEnv ?? process.env;
-  const rawBasePath = source.PATH !== undefined ? source.PATH : process.env.PATH;
-  const envWithPath =
-    rawBasePath !== undefined ? { ...source, PATH: rawBasePath } : source;
-  const enriched = applyEnrichedPathToEnv(envWithPath);
-  const childEnv: NodeJS.ProcessEnv = {
-    ...enriched,
-    TMPDIR: tempDir,
-  };
-  delete childEnv.NODE_OPTIONS;
-  return childEnv;
-}
-
-function spawnResolvedCli(
-  binOrSpec: string,
-  args: string[],
-  cwd: string,
-  childEnv: NodeJS.ProcessEnv,
-  stdio: ['pipe', 'pipe', 'pipe'],
-): ChildProcessByStdio<Writable, Readable, Readable>;
-function spawnResolvedCli(
-  binOrSpec: string,
-  args: string[],
-  cwd: string,
-  childEnv: NodeJS.ProcessEnv,
-  stdio: ['ignore', 'pipe', 'pipe'],
-): ChildProcessByStdio<null, Readable, Readable>;
-function spawnResolvedCli(
-  binOrSpec: string,
-  args: string[],
-  cwd: string,
-  childEnv: NodeJS.ProcessEnv,
-  stdio: ['ignore' | 'pipe', 'pipe', 'pipe'],
-): ChildProcess {
-  const target = resolveCliSpawnTarget(binOrSpec, args, { env: childEnv });
-  const command = target ? target.command : binOrSpec;
-  const finalArgs = target ? target.args : args;
-  const mergedEnv = target?.extraEnv
-    ? { ...childEnv, ...target.extraEnv }
-    : childEnv;
-  return spawn(command, finalArgs, {
-    cwd,
-    env: mergedEnv,
-    shell: false,
-    stdio: stdio as ['pipe', 'pipe', 'pipe'],
-  });
-}
-
-function terminateChildWithGrace(
-  child: ReturnType<typeof spawn>,
-  graceMs = KILL_GRACE_MS,
-): void {
-  if (child.exitCode !== null || child.signalCode !== null) {
-    return;
-  }
-  try {
-    child.kill('SIGTERM');
-  } catch {
-    // ignore
-  }
-  const forceTimer = setTimeout(() => {
-    if (child.exitCode === null && child.signalCode === null) {
-      try {
-        child.kill('SIGKILL');
-      } catch {
-        // ignore
-      }
-    }
-  }, graceMs);
-  forceTimer.unref?.();
-}
-
-function appendCappedStderr(current: string, chunk: string): string {
-  const next = current + chunk;
-  if (Buffer.byteLength(next, 'utf8') <= MAX_STDERR_BYTES) {
-    return next;
-  }
-  const halfChars = Math.floor(MAX_STDERR_BYTES / 4);
-  return `${next.slice(0, halfChars)}\n...[truncated]...\n${next.slice(-halfChars)}`;
-}
-
-function appendCappedStdout(
-  current: string,
-  currentBytes: number,
-  chunk: string,
-): { text: string; bytes: number } {
-  if (currentBytes >= MAX_STDOUT_BYTES) {
-    return { text: current, bytes: currentBytes };
-  }
-  const chunkBytes = Buffer.byteLength(chunk, 'utf8');
-  if (currentBytes + chunkBytes <= MAX_STDOUT_BYTES) {
-    return { text: current + chunk, bytes: currentBytes + chunkBytes };
-  }
-  const remaining = MAX_STDOUT_BYTES - currentBytes;
-  const slice = Buffer.from(chunk, 'utf8').subarray(0, remaining).toString('utf8');
-  return { text: current + slice, bytes: MAX_STDOUT_BYTES };
-}
-
-function classifyAuthMode(
-  statusOutput: string,
-  authModeHint?: string,
-): CodexCliStatus['authMode'] {
-  if (
-    authModeHint === 'agent_identity' ||
-    authModeHint === 'api_key' ||
-    authModeHint === 'chatgpt'
-  ) {
+function classifyAuthMode(statusOutput: string, authModeHint?: string): CodexCliStatus['authMode'] {
+  if (authModeHint === 'agent_identity' || authModeHint === 'api_key' || authModeHint === 'chatgpt') {
     return authModeHint;
   }
   const lower = statusOutput.toLowerCase();
-  if (/\bagent[ _-]?identity\b|\bworkload\b/.test(lower)) {
-    return 'agent_identity';
-  }
-  if (/\bapi[ _-]?key\b|\bsk-[a-z0-9_-]*/.test(lower)) {
-    return 'api_key';
-  }
-  if (/\bchatgpt\b|\bplus\b|\bpro\b|\boauth\b|\bsubscription\b/.test(lower)) {
-    return 'chatgpt';
-  }
+  if (/\bagent[ _-]?identity\b|\bworkload\b/.test(lower)) return 'agent_identity';
+  if (/\bapi[ _-]?key\b|\bsk-[a-z0-9_-]*/.test(lower)) return 'api_key';
+  if (/\bchatgpt\b|\bplus\b|\bpro\b|\boauth\b|\bsubscription\b/.test(lower)) return 'chatgpt';
   return 'unknown';
 }
 
-/**
- * Probes official local `codex login status` without EVER reading or touching `~/.codex/auth.json`.
- */
-export async function getCodexCliStatus(
-  options?: CodexCliProviderOptions,
-): Promise<CodexCliStatus> {
+/** Probes official local `codex login status` without reading `~/.codex/auth.json`. */
+export async function getCodexCliStatus(options?: CodexCliProviderOptions): Promise<CodexCliStatus> {
   const codexSpec = resolveCodexBinarySpec(options);
-  const resolvedBin = resolveExecutablePath(codexSpec, options?.env);
+  const resolvedBin = resolveCliBinaryPath(codexSpec, { env: options?.env });
+  const base = { eligibleSlots: [...CODEX_ELIGIBLE_SLOTS], loginHint: DEFAULT_CODEX_LOGIN_HINT };
   if (!resolvedBin) {
-    return {
-      installed: false,
-      loggedIn: false,
-      authMode: 'none',
-      binaryPath: null,
-      statusText: `Codex CLI binary not found (${codexSpec}).`,
-      eligibleSlots: [...CODEX_ELIGIBLE_SLOTS],
-      loginHint: DEFAULT_CODEX_LOGIN_HINT,
-    };
+    return { ...base, installed: false, loggedIn: false, authMode: 'none', binaryPath: null, statusText: `Codex CLI binary not found (${codexSpec}).` };
   }
 
-  const timeout = options?.statusTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
-  const tempDir = await createIsolatedTurnDir(options);
-  const childEnv = buildSafeChildEnv(tempDir, options?.env);
-
+  const turnDir = await createIsolatedCliDir('fieldnotes-codex-', options?.scratchDir, 'turn-');
   try {
-    return await new Promise<CodexCliStatus>((resolve) => {
-      const child = spawnResolvedCli(
-        resolvedBin,
-        ['login', 'status'],
-        tempDir,
-        childEnv,
-        ['ignore', 'pipe', 'pipe'],
-      );
-
-      let stdout = '';
-      let stdoutBytes = 0;
-      let stderr = '';
-      let timedOut = false;
-      let settled = false;
-
-      const timer = setTimeout(() => {
-        timedOut = true;
-        terminateChildWithGrace(child, KILL_GRACE_MS);
-      }, timeout);
-
-      child.stdout?.setEncoding('utf8');
-      child.stderr?.setEncoding('utf8');
-
-      child.stdout?.on('data', (chunk: string) => {
-        const next = appendCappedStdout(stdout, stdoutBytes, chunk);
-        stdout = next.text;
-        stdoutBytes = next.bytes;
-      });
-
-      child.stderr?.on('data', (chunk: string) => {
-        stderr = appendCappedStderr(stderr, chunk);
-      });
-
-      child.on('error', (err: NodeJS.ErrnoException) => {
-        clearTimeout(timer);
-        if (settled) return;
-        settled = true;
-
-        if (err.code === 'ENOENT' || err.code === 'EACCES') {
-          resolve({
-            installed: false,
-            loggedIn: false,
-            authMode: 'none',
-            binaryPath: null,
-            statusText: `Codex CLI binary not found (${codexSpec}).`,
-            eligibleSlots: [...CODEX_ELIGIBLE_SLOTS],
-            loginHint: DEFAULT_CODEX_LOGIN_HINT,
-          });
-          return;
-        }
-
-        resolve({
-          installed: true,
-          loggedIn: false,
-          authMode: 'none',
-          binaryPath: resolvedBin,
-          statusText: err.message || 'Codex CLI installed, but no active login session found.',
-          eligibleSlots: [...CODEX_ELIGIBLE_SLOTS],
-          loginHint: DEFAULT_CODEX_LOGIN_HINT,
-        });
-      });
-
-      child.on('close', (code) => {
-        clearTimeout(timer);
-        if (settled) return;
-        settled = true;
-
-        const combined = `${stdout}\n${stderr}`.trim();
-        const exitOk = !timedOut && code === 0;
-        const probeClass = classifyCliAuthProbeOutput(stdout, stderr, exitOk);
-
-        if (!probeClass.loggedIn) {
-          resolve({
-            installed: true,
-            loggedIn: false,
-            authMode: 'none',
-            binaryPath: resolvedBin,
-            statusText: combined || 'Codex CLI installed, but no active login session found.',
-            eligibleSlots: [...CODEX_ELIGIBLE_SLOTS],
-            loginHint: DEFAULT_CODEX_LOGIN_HINT,
-          });
-          return;
-        }
-
-        resolve({
-          installed: true,
-          loggedIn: true,
-          authMode: classifyAuthMode(combined, probeClass.authModeHint),
-          binaryPath: resolvedBin,
-          statusText: combined || 'Logged in via local Codex CLI.',
-          eligibleSlots: [...CODEX_ELIGIBLE_SLOTS],
-          loginHint: DEFAULT_CODEX_LOGIN_HINT,
-        });
-      });
+    const res = await runManagedCliExec({
+      executablePath: resolvedBin,
+      args: ['login', 'status'],
+      cwd: turnDir,
+      timeoutMs: options?.statusTimeoutMs ?? DEFAULT_CLI_PROBE_TIMEOUT_MS,
+      env: options?.env,
     });
+    if (res.errnoCode === 'ENOENT' || res.errnoCode === 'EACCES') {
+      return { ...base, installed: false, loggedIn: false, authMode: 'none', binaryPath: null, statusText: `Codex CLI binary not found (${codexSpec}).` };
+    }
+    const combined = `${res.stdout}\n${res.stderr}`.trim();
+    const probeClass = classifyCliAuthProbeOutput(res.stdout, res.stderr, res.ok);
+    if (!probeClass.loggedIn) {
+      return {
+        ...base,
+        installed: true,
+        loggedIn: false,
+        authMode: 'none',
+        binaryPath: resolvedBin,
+        statusText: combined || 'Codex CLI installed, but no active login session found.',
+      };
+    }
+    return {
+      ...base,
+      installed: true,
+      loggedIn: true,
+      authMode: classifyAuthMode(combined, probeClass.authModeHint),
+      binaryPath: resolvedBin,
+      statusText: combined || 'Logged in via local Codex CLI.',
+    };
   } finally {
-    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+    await fs.rm(turnDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 
@@ -341,28 +104,16 @@ export interface CodexAgentTurnInput {
   onItemCompleted?: (text: string) => void;
 }
 
-export function isControlledLocalFieldnotesMcpOnly(
-  mcpServers?: CodexAgentMcpServerConfig[],
-): boolean {
-  if (!Array.isArray(mcpServers) || mcpServers.length === 0) {
-    return false;
-  }
+export function isControlledLocalFieldnotesMcpOnly(mcpServers?: CodexAgentMcpServerConfig[]): boolean {
+  if (!Array.isArray(mcpServers) || mcpServers.length === 0) return false;
   return mcpServers.every((srv) => {
-    if (!srv || srv.name !== 'fieldnotes') {
-      return false;
-    }
+    if (!srv || srv.name !== 'fieldnotes') return false;
     const token = srv.env?.FIELDNOTES_MCP_TOKEN?.trim() ?? '';
     const rawUrl = srv.env?.FIELDNOTES_MCP_URL?.trim() ?? '';
-    if (!token || !rawUrl) {
-      return false;
-    }
+    if (!token || !rawUrl) return false;
     try {
       const parsed = new URL(rawUrl);
-      return (
-        parsed.protocol === 'http:' &&
-        parsed.hostname === '127.0.0.1' &&
-        parsed.pathname === '/mcp'
-      );
+      return parsed.protocol === 'http:' && parsed.hostname === '127.0.0.1' && parsed.pathname === '/mcp';
     } catch {
       return false;
     }
@@ -385,31 +136,19 @@ export interface CodexVisionExecInput {
   signal?: AbortSignal;
 }
 
-function encodeTomlStringArray(items: string[]): string {
-  return `[${items.map((item) => JSON.stringify(item)).join(',')}]`;
-}
-
 function buildCodexMcpConfigArgs(mcpServers?: CodexAgentMcpServerConfig[]): string[] {
-  if (!mcpServers || mcpServers.length === 0) return [];
+  if (!mcpServers?.length) return [];
   const args: string[] = [];
   for (const srv of mcpServers) {
     const cleanName = srv.name.replace(/[^A-Za-z0-9_-]/g, '_');
     args.push('-c', `mcp_servers.${cleanName}.command=${JSON.stringify(srv.command)}`);
-    args.push('-c', `mcp_servers.${cleanName}.args=${encodeTomlStringArray(srv.args)}`);
+    args.push('-c', `mcp_servers.${cleanName}.args=[${srv.args.map((i) => JSON.stringify(i)).join(',')}]`);
     if (srv.env && Object.keys(srv.env).length > 0) {
-      const pairs = Object.entries(srv.env)
-        .map(([k, v]) => `${k}=${JSON.stringify(v)}`)
-        .join(',');
+      const pairs = Object.entries(srv.env).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(',');
       args.push('-c', `mcp_servers.${cleanName}.env={${pairs}}`);
     }
   }
   return args;
-}
-
-function makeAbortError(message: string): Error {
-  const err = new Error(message);
-  err.name = 'AbortError';
-  return err;
 }
 
 export class CodexCliProviderAdapter {
@@ -425,111 +164,122 @@ export class CodexCliProviderAdapter {
 
   private normalizeRequestedModel(modelId?: string): string {
     const clean = (modelId ?? '').trim();
-    if (!clean) return '';
-    if (/^(?:default|auto|codex-default)$/i.test(clean)) {
-      return '';
-    }
-    return clean;
+    return !clean || /^(?:default|auto|codex-default)$/i.test(clean) ? '' : clean;
   }
 
   private isUnsupportedCodexModelError(message: string): boolean {
-    return /not supported when using codex with a chatgpt account|model metadata for .* not found|\bunsupported model\b|model .* not found/i.test(
-      message,
-    );
-  }
-
-  private hasReasoningEffortConfigArg(args?: ReadonlyArray<string>): boolean {
-    if (!args || args.length === 0) return false;
-    return args.some((arg) => /\bmodel_reasoning_effort\s*=/i.test(arg));
-  }
-
-  private resolveReasoningEffort(
-    kind: 'fast_extract' | 'deep_reasoning' | 'agent',
-  ): string {
-    if (this.hasReasoningEffortConfigArg(this.options.extraExecArgs)) {
-      return '';
-    }
-    const envSource = this.options.env ?? process.env;
-    const raw =
-      kind === 'fast_extract'
-        ? envSource.FIELDNOTES_CODEX_FAST_REASONING_EFFORT?.trim() || 'low'
-        : kind === 'deep_reasoning'
-          ? envSource.FIELDNOTES_CODEX_DEEP_REASONING_EFFORT?.trim() || 'medium'
-          : envSource.FIELDNOTES_CODEX_AGENT_REASONING_EFFORT?.trim() || 'medium';
-    if (!raw || /^(?:none|off|inherit|default)$/i.test(raw)) {
-      return '';
-    }
-    return raw.replace(/[\r\n"']/g, '').trim();
+    return /not supported when using codex with a chatgpt account|model metadata for .* not found|\bunsupported model\b|model .* not found/i.test(message);
   }
 
   private isUnsupportedReasoningEffortError(message: string): boolean {
-    return /model_reasoning_effort|reasoning[_\s-]*effort.*(?:unsupported|invalid|unknown|unrecognized|not\s+supported|not\s+allowed|expected)|(?:unsupported|invalid|unknown|unrecognized|unexpected)\s+(?:config|override|value|option|flag|argument).*(?:reasoning|effort|-c\b)/i.test(
-      message,
-    );
+    return /model_reasoning_effort|reasoning[_\s-]*effort.*(?:unsupported|invalid|unknown|unrecognized|not\s+supported|not\s+allowed|expected)|(?:unsupported|invalid|unknown|unrecognized|unexpected)\s+(?:config|override|value|option|flag|argument).*(?:reasoning|effort|-c\b)/i.test(message);
   }
 
-  private extractCodexErrorDetail(
-    stderr: string,
-    stdout: string,
-    turnFailureMessage?: string,
-  ): string {
-    if (turnFailureMessage?.trim()) {
-      return turnFailureMessage.trim().slice(0, 600);
-    }
+  private hasReasoningEffortConfigArg(args?: ReadonlyArray<string>): boolean {
+    return Boolean(args?.some((arg) => /\bmodel_reasoning_effort\s*=/i.test(arg)));
+  }
+
+  private resolveReasoningEffort(kind: 'fast_extract' | 'deep_reasoning' | 'agent'): string {
+    if (this.hasReasoningEffortConfigArg(this.options.extraExecArgs)) return '';
+    const env = this.options.env ?? process.env;
+    const raw =
+      kind === 'fast_extract'
+        ? env.FIELDNOTES_CODEX_FAST_REASONING_EFFORT?.trim() || 'low'
+        : kind === 'deep_reasoning'
+          ? env.FIELDNOTES_CODEX_DEEP_REASONING_EFFORT?.trim() || 'medium'
+          : env.FIELDNOTES_CODEX_AGENT_REASONING_EFFORT?.trim() || 'medium';
+    return !raw || /^(?:none|off|inherit|default)$/i.test(raw) ? '' : raw.replace(/[\r\n"']/g, '').trim();
+  }
+
+  private extractCodexErrorDetail(stderr: string, stdout: string, turnFailureMessage?: string): string {
+    if (turnFailureMessage?.trim()) return turnFailureMessage.trim().slice(0, 600);
     const combined = `${stderr}\n${stdout}`.trim();
-    const errorLines = Array.from(
-      new Set(
-        combined
-          .split(/\r?\n/)
-          .map((line) => line.trim())
-          .filter((line) => /^ERROR:/i.test(line)),
-      ),
-    );
-    if (errorLines.length > 0) {
-      return errorLines.join(' | ').slice(0, 600);
+    const errorLines = [...new Set(combined.split(/\r?\n/).map((l) => l.trim()).filter((l) => /^ERROR:/i.test(l)))];
+    return (errorLines.length > 0 ? errorLines.join(' | ') : combined.slice(-600)).slice(0, 600);
+  }
+
+  private resolveBin(): string {
+    const spec = resolveCodexBinarySpec(this.options);
+    return resolveCliBinaryPath(spec, { env: this.options.env }) ?? spec;
+  }
+
+  private async runWithRetry<T>(params: {
+    initialModel: string;
+    initialEffort: string;
+    signal?: AbortSignal;
+    exactModelRequired?: boolean;
+    invoke: (model: string, effort: string) => Promise<T>;
+  }): Promise<{ value: T; effectiveModel: string; downgraded: boolean }> {
+    let activeModel = params.initialModel;
+    let activeEffort = params.initialEffort;
+    while (true) {
+      try {
+        const value = await params.invoke(activeModel, activeEffort);
+        return { value, effectiveModel: activeModel || 'default', downgraded: Boolean(params.initialModel && !activeModel) };
+      } catch (err) {
+        if (params.signal?.aborted || (err as { name?: string } | null)?.name === 'AbortError') throw err;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (activeEffort && this.isUnsupportedReasoningEffortError(msg)) {
+          activeEffort = '';
+          continue;
+        }
+        if (!params.exactModelRequired && activeModel && this.isUnsupportedCodexModelError(msg)) {
+          activeModel = '';
+          continue;
+        }
+        throw err;
+      }
     }
-    return combined.slice(-600);
+  }
+
+  private assertNotAbortedOrFailed(
+    res: Awaited<ReturnType<typeof runManagedCliExec>>,
+    opts: {
+      label: string;
+      abortMessage: string;
+      timeoutMs: number;
+      codexBin: string;
+      turnFailureMessage?: string;
+      extraErrorProps?: Record<string, unknown>;
+    },
+  ): void {
+    const wrap = (msg: string) => Object.assign(new Error(msg), opts.extraErrorProps);
+    if (res.aborted) throw makeAbortError(opts.abortMessage);
+    if (res.timedOut) throw wrap(`${opts.label} timed out after ${opts.timeoutMs}ms.`);
+    if (res.errnoCode) throw wrap(`Failed to launch Codex CLI (${opts.codexBin}): ${res.stderr}`);
+    if (res.code !== 0) {
+      throw wrap(`${opts.label.replace(' execution', '')} exited with code ${res.code}: ${this.extractCodexErrorDetail(res.stderr, res.stdout, opts.turnFailureMessage)}`);
+    }
+    if (res.stdinError) throw wrap(`Failed to send prompt to Codex CLI: ${res.stdinError.message}`);
   }
 
   async runAgentTurn(input: CodexAgentTurnInput): Promise<CodexAgentTurnResult> {
     const initialModel = this.normalizeRequestedModel(input.modelId);
     let activeModel = initialModel;
-    let activeReasoningEffort = this.resolveReasoningEffort('agent');
-    const controlledLocalFieldnotes = isControlledLocalFieldnotesMcpOnly(input.mcpServers);
-    let includeDisableApps = controlledLocalFieldnotes;
-    let includeApprovalNever = controlledLocalFieldnotes;
+    let activeEffort = this.resolveReasoningEffort('agent');
+    const controlledLocal = isControlledLocalFieldnotesMcpOnly(input.mcpServers);
+    let includeDisableApps = controlledLocal;
+    let includeApprovalNever = controlledLocal;
+
     while (true) {
       try {
-        const res = await this.runAgentTurnOnce(
-          input,
-          activeModel,
-          activeReasoningEffort,
-          { includeDisableApps, includeApprovalNever },
-        );
-        return {
-          ...res,
-          effectiveModel: activeModel || 'default',
-          downgraded: Boolean(initialModel && !activeModel),
-        };
+        const res = await this.runAgentTurnOnce(input, activeModel, activeEffort, { includeDisableApps, includeApprovalNever });
+        return { ...res, effectiveModel: activeModel || 'default', downgraded: Boolean(initialModel && !activeModel) };
       } catch (err) {
-        if (input.signal?.aborted || (err as { name?: string } | null)?.name === 'AbortError') {
-          throw err;
-        }
-        const canRetryBeforeSessionStart =
-          (err as { canRetryBeforeSessionStart?: boolean } | null)?.canRetryBeforeSessionStart !==
-            false &&
-          (err as { allowConfigFallback?: boolean } | null)?.allowConfigFallback !== false &&
-          !Boolean((err as { enteredExecutionPhase?: boolean } | null)?.enteredExecutionPhase) &&
-          !Boolean(input.hasExternalSideEffects?.());
-        if (!canRetryBeforeSessionStart) {
+        if (input.signal?.aborted || (err as { name?: string } | null)?.name === 'AbortError') throw err;
+        const meta = err as { canRetryBeforeSessionStart?: boolean; allowConfigFallback?: boolean; enteredExecutionPhase?: boolean };
+        if (
+          meta.canRetryBeforeSessionStart === false ||
+          meta.allowConfigFallback === false ||
+          Boolean(meta.enteredExecutionPhase) ||
+          Boolean(input.hasExternalSideEffects?.())
+        ) {
           throw err;
         }
         const msg = err instanceof Error ? err.message : String(err);
-        const isConfigParseFailure =
-          /(?:unknown\s+(?:config\s+)?(?:field|key)|unrecognized\s+(?:option|argument|key)|unexpected\s+argument|invalid\s+(?:config|configuration|toml|value)|failed\s+to\s+parse|unsupported\s+(?:config|option|flag))/i.test(
-            msg,
-          ) || /\b(?:features\.apps|approval_policy)\b/i.test(msg);
-        if (isConfigParseFailure) {
+        if (
+          /(?:unknown\s+(?:config\s+)?(?:field|key)|unrecognized\s+(?:option|argument|key)|unexpected\s+argument|invalid\s+(?:config|configuration|toml|value)|failed\s+to\s+parse|unsupported\s+(?:config|option|flag))|\b(?:features\.apps|approval_policy)\b/i.test(msg)
+        ) {
           let degraded = false;
           if (/\bfeatures\.apps\b/i.test(msg) && includeDisableApps) {
             includeDisableApps = false;
@@ -539,15 +289,11 @@ export class CodexCliProviderAdapter {
             includeApprovalNever = false;
             degraded = true;
           }
-          if (degraded) {
-            continue;
-          }
+          if (degraded) continue;
         }
         if (this.isUnsupportedReasoningEffortError(msg)) {
-          if (!activeReasoningEffort) {
-            throw err;
-          }
-          activeReasoningEffort = '';
+          if (!activeEffort) throw err;
+          activeEffort = '';
           continue;
         }
         if (!input.exactModelRequired && activeModel && this.isUnsupportedCodexModelError(msg)) {
@@ -559,64 +305,43 @@ export class CodexCliProviderAdapter {
     }
   }
 
+  private async withCodexTurnDir<T>(
+    abortMessage: string,
+    signal: AbortSignal | undefined,
+    fn: (ctx: { codexBin: string; turnDir: string; token: string }) => Promise<T>,
+  ): Promise<T> {
+    if (signal?.aborted) throw makeAbortError(abortMessage);
+    const codexBin = this.resolveBin();
+    const turnDir = await createIsolatedCliDir('fieldnotes-codex-', this.options.scratchDir, 'turn-');
+    try {
+      return await fn({ codexBin, turnDir, token: crypto.randomUUID() });
+    } finally {
+      await fs.rm(turnDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+
   private async runAgentTurnOnce(
     input: CodexAgentTurnInput,
     cleanModel: string,
-    reasoningEffort = '',
-    nonInteractiveOverrides: { includeDisableApps: boolean; includeApprovalNever: boolean } = {
-      includeDisableApps: false,
-      includeApprovalNever: false,
-    },
+    reasoningEffort: string,
+    nonInteractive: { includeDisableApps: boolean; includeApprovalNever: boolean },
   ): Promise<CodexAgentTurnResult> {
-    if (input.signal?.aborted) {
-      throw makeAbortError('Codex CLI agent turn aborted.');
-    }
+    return this.withCodexTurnDir('Codex CLI agent turn aborted.', input.signal, async ({ codexBin, turnDir, token }) => {
+      const outputPath = path.join(turnDir, `codex-agent-out-${token}.txt`);
+      const timeoutMs = this.options.execTimeoutMs ?? DEFAULT_CLI_EXEC_TIMEOUT_MS;
+      const fullPrompt = [input.systemInstruction.trim(), input.userPrompt.trim()].filter(Boolean).join('\n\n---\n\n');
+      const args: string[] = [
+        'exec', '--skip-git-repo-check', '--ephemeral', '--sandbox', 'read-only', '--json',
+        ...(cleanModel ? ['--model', cleanModel] : []),
+        ...(reasoningEffort ? ['-c', `model_reasoning_effort=${JSON.stringify(reasoningEffort)}`] : []),
+        '-C', input.cwd || turnDir,
+        ...(nonInteractive.includeDisableApps ? ['-c', 'features.apps=false'] : []),
+        ...(nonInteractive.includeApprovalNever ? ['-c', 'approval_policy="never"'] : []),
+        ...buildCodexMcpConfigArgs(input.mcpServers),
+        ...(this.options.extraExecArgs ?? []),
+        '-o', outputPath, '-',
+      ];
 
-    const codexSpec = resolveCodexBinarySpec(this.options);
-    const codexBin = resolveExecutablePath(codexSpec, this.options.env) ?? codexSpec;
-    const turnDir = await createIsolatedTurnDir(this.options);
-
-    const runToken = crypto.randomUUID();
-    const outputPath = path.join(turnDir, `codex-agent-out-${runToken}.txt`);
-    const execTimeoutMs = this.options.execTimeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS;
-
-    const fullPrompt = [input.systemInstruction.trim(), input.userPrompt.trim()]
-      .filter(Boolean)
-      .join('\n\n---\n\n');
-
-    const effectiveCwd = input.cwd || turnDir;
-    const mcpConfigArgs = buildCodexMcpConfigArgs(input.mcpServers);
-    const nonInteractiveMcpArgs: string[] = [];
-    if (nonInteractiveOverrides.includeDisableApps) {
-      nonInteractiveMcpArgs.push('-c', 'features.apps=false');
-    }
-    if (nonInteractiveOverrides.includeApprovalNever) {
-      nonInteractiveMcpArgs.push('-c', 'approval_policy="never"');
-    }
-    const args: string[] = [
-      'exec',
-      '--skip-git-repo-check',
-      '--ephemeral',
-      '--sandbox',
-      'read-only',
-      '--json',
-      ...(cleanModel ? ['--model', cleanModel] : []),
-      ...(reasoningEffort
-        ? ['-c', `model_reasoning_effort=${JSON.stringify(reasoningEffort)}`]
-        : []),
-      '-C',
-      effectiveCwd,
-      ...nonInteractiveMcpArgs,
-      ...mcpConfigArgs,
-      ...(this.options.extraExecArgs ?? []),
-      '-o',
-      outputPath,
-      '-',
-    ];
-
-    try {
-      let stdoutAccum = '';
-      let stdoutBytes = 0;
       let lastAgentMessage = '';
       let turnFailureMessage = '';
       let usedJsonEvents = false;
@@ -624,117 +349,27 @@ export class CodexCliProviderAdapter {
       let allowConfigFallback = true;
       let canRetryBeforeSessionStart = true;
 
-      await new Promise<void>((resolve, reject) => {
-        const execChildEnv = buildSafeChildEnv(turnDir, this.options.env);
-        const child = spawnResolvedCli(
-          codexBin,
-          args,
-          turnDir,
-          execChildEnv,
-          ['pipe', 'pipe', 'pipe'],
-        );
-
-        let lineBuf = '';
-        let stderr = '';
-        let stdinError: Error | undefined;
-        let settled = false;
-        let pendingOutcome: (() => void) | null = null;
-
-        const waitChildCloseOrFallback = (finish: () => void) => {
-          if (child.exitCode !== null || child.signalCode !== null) {
-            finish();
-            return;
-          }
-          pendingOutcome = finish;
-          const postKillSafety = setTimeout(() => {
-            if (pendingOutcome) {
-              const fn = pendingOutcome;
-              pendingOutcome = null;
-              fn();
-            }
-          }, KILL_GRACE_MS + 350);
-          postKillSafety.unref?.();
-        };
-
-        const onAbort = () => {
-          if (!settled) {
-            settled = true;
-            clearTimeout(timer);
-            terminateChildWithGrace(child, KILL_GRACE_MS);
-            waitChildCloseOrFallback(() =>
-              reject(makeAbortError('Codex CLI agent turn aborted.')),
-            );
-          }
-        };
-
-        const timer = setTimeout(() => {
-          input.signal?.removeEventListener('abort', onAbort);
-          if (!settled) {
-            settled = true;
-            terminateChildWithGrace(child, KILL_GRACE_MS);
-            waitChildCloseOrFallback(() =>
-              reject(
-                Object.assign(
-                  new Error(`Codex CLI agent turn timed out after ${execTimeoutMs}ms.`),
-                  { enteredExecutionPhase, allowConfigFallback, canRetryBeforeSessionStart },
-                ),
-              ),
-            );
-          }
-        }, execTimeoutMs);
-
-        if (input.signal) {
-          if (input.signal.aborted) {
-            clearTimeout(timer);
-            settled = true;
-            terminateChildWithGrace(child, KILL_GRACE_MS);
-            waitChildCloseOrFallback(() =>
-              reject(makeAbortError('Codex CLI agent turn aborted.')),
-            );
-            return;
-          }
-          input.signal.addEventListener('abort', onAbort, { once: true });
-        }
-
-        const processJsonEventLine = (rawLine: string): void => {
-          if (!rawLine || !rawLine.startsWith('{')) return;
-          try {
-            const evt = JSON.parse(rawLine) as {
-              type?: string;
-              message?: string;
-              error?: { message?: string };
-              item?: { type?: string; text?: string; message?: string };
-              delta?: string;
-            };
-            usedJsonEvents = true;
-            if (
-              evt &&
-              typeof evt === 'object' &&
-              !Array.isArray(evt) &&
-              ((typeof evt.type === 'string' && evt.type.trim().length > 0) ||
-                Boolean(evt.delta) ||
-                Boolean(evt.item) ||
-                Boolean(evt.error) ||
-                (typeof evt.message === 'string' && evt.message.trim().length > 0))
-            ) {
+      const onStdoutLine = (rawLine: string) => {
+        if (!rawLine.startsWith('{')) return;
+        try {
+          const evt = JSON.parse(rawLine) as {
+            type?: string;
+            message?: string;
+            error?: { message?: string };
+            item?: { type?: string; text?: string };
+            delta?: string;
+          };
+          usedJsonEvents = true;
+          if (evt && typeof evt === 'object' && !Array.isArray(evt)) {
+            const hasType = typeof evt.type === 'string' && evt.type.trim().length > 0;
+            if (hasType || evt.delta || evt.item || evt.error || (typeof evt.message === 'string' && evt.message.trim())) {
               canRetryBeforeSessionStart = false;
               allowConfigFallback = false;
             }
-            if (
-              (typeof evt.type === 'string' &&
-                (evt.type === 'turn.started' ||
-                  evt.type === 'turn.completed' ||
-                  evt.type.startsWith('item.'))) ||
-              Boolean(evt.delta) ||
-              Boolean(evt.item)
-            ) {
+            if ((hasType && (evt.type === 'turn.started' || evt.type === 'turn.completed' || evt.type!.startsWith('item.'))) || evt.delta || evt.item) {
               enteredExecutionPhase = true;
             }
-            if (
-              evt.type === 'item.completed' &&
-              evt.item?.type === 'agent_message' &&
-              typeof evt.item.text === 'string'
-            ) {
+            if (evt.type === 'item.completed' && evt.item?.type === 'agent_message' && typeof evt.item.text === 'string') {
               lastAgentMessage = evt.item.text;
               input.onItemCompleted?.(evt.item.text);
               input.onTextDelta?.(evt.item.text);
@@ -745,341 +380,54 @@ export class CodexCliProviderAdapter {
             } else if (typeof evt.delta === 'string' && evt.delta) {
               input.onTextDelta?.(evt.delta);
             }
-          } catch {
-            // non-JSON line
           }
-        };
-
-        child.stdout.setEncoding('utf8');
-        child.stderr.setEncoding('utf8');
-
-        child.stdout.on('data', (chunk: string) => {
-          const next = appendCappedStdout(stdoutAccum, stdoutBytes, chunk);
-          stdoutAccum = next.text;
-          stdoutBytes = next.bytes;
-
-          if (Buffer.byteLength(lineBuf, 'utf8') + Buffer.byteLength(chunk, 'utf8') <= MAX_STDOUT_BYTES) {
-            lineBuf += chunk;
-          }
-          let nl = lineBuf.indexOf('\n');
-          while (nl >= 0) {
-            const rawLine = lineBuf.slice(0, nl).trim();
-            lineBuf = lineBuf.slice(nl + 1);
-            nl = lineBuf.indexOf('\n');
-            processJsonEventLine(rawLine);
-          }
-        });
-
-        child.stderr.on('data', (chunk: string) => {
-          stderr = appendCappedStderr(stderr, chunk);
-        });
-
-        child.stdin.on('error', (err) => {
-          stdinError = err;
-        });
-
-        child.on('error', (err) => {
-          input.signal?.removeEventListener('abort', onAbort);
-          clearTimeout(timer);
-          if (pendingOutcome) {
-            const fn = pendingOutcome;
-            pendingOutcome = null;
-            fn();
-            return;
-          }
-          if (!settled) {
-            settled = true;
-            reject(
-              Object.assign(
-                new Error(`Failed to launch Codex CLI (${codexBin}): ${err.message}`),
-                { enteredExecutionPhase, allowConfigFallback, canRetryBeforeSessionStart },
-              ),
-            );
-          }
-        });
-
-        child.on('close', (code) => {
-          if (lineBuf.trim()) {
-            processJsonEventLine(lineBuf.trim());
-            lineBuf = '';
-          }
-          input.signal?.removeEventListener('abort', onAbort);
-          clearTimeout(timer);
-          if (pendingOutcome) {
-            const fn = pendingOutcome;
-            pendingOutcome = null;
-            fn();
-            return;
-          }
-          if (settled) return;
-          settled = true;
-          if (code !== 0) {
-            const detail = this.extractCodexErrorDetail(
-              stderr,
-              stdoutAccum,
-              turnFailureMessage,
-            );
-            reject(
-              Object.assign(
-                new Error(`Codex CLI exited with code ${code}: ${detail}`),
-                { enteredExecutionPhase, allowConfigFallback, canRetryBeforeSessionStart },
-              ),
-            );
-            return;
-          }
-          if (turnFailureMessage && !lastAgentMessage.trim()) {
-            reject(
-              Object.assign(
-                new Error(`Codex CLI turn failed: ${turnFailureMessage}`),
-                { enteredExecutionPhase, allowConfigFallback, canRetryBeforeSessionStart },
-              ),
-            );
-            return;
-          }
-          if (stdinError) {
-            reject(
-              Object.assign(
-                new Error(`Failed to send prompt to Codex CLI: ${stdinError.message}`),
-                { enteredExecutionPhase, allowConfigFallback, canRetryBeforeSessionStart },
-              ),
-            );
-            return;
-          }
-          resolve();
-        });
-
-        child.stdin.end(fullPrompt, 'utf8');
-      });
-
-      let fileOutput = '';
-      try {
-        fileOutput = await fs.readFile(outputPath, 'utf8');
-      } catch {
-        fileOutput = '';
-      }
-
-      const replyText =
-        fileOutput.trim() || lastAgentMessage.trim() || stdoutAccum.trim();
-
-      return {
-        replyText,
-        usedJsonEvents,
+        } catch {
+          // non-JSON line
+        }
       };
-    } finally {
-      await fs.rm(turnDir, { recursive: true, force: true }).catch(() => undefined);
-    }
+
+      const res = await runManagedCliExec({
+        executablePath: codexBin, args, cwd: turnDir, stdinText: fullPrompt,
+        timeoutMs, signal: input.signal, env: this.options.env, onStdoutLine,
+      });
+      const extraErrorProps = { enteredExecutionPhase, allowConfigFallback, canRetryBeforeSessionStart };
+      this.assertNotAbortedOrFailed(res, {
+        label: 'Codex CLI agent turn', abortMessage: 'Codex CLI agent turn aborted.',
+        timeoutMs, codexBin, turnFailureMessage, extraErrorProps,
+      });
+      if (turnFailureMessage && !lastAgentMessage.trim()) {
+        throw Object.assign(new Error(`Codex CLI turn failed: ${turnFailureMessage}`), extraErrorProps);
+      }
+      const fileOutput = await fs.readFile(outputPath, 'utf8').catch(() => '');
+      return { replyText: fileOutput.trim() || lastAgentMessage.trim() || res.stdout.trim(), usedJsonEvents };
+    });
   }
 
   async runVisionExec(input: CodexVisionExecInput): Promise<{ replyText: string }> {
-    if (!input.imagePaths || input.imagePaths.length === 0) {
-      throw new Error('Codex CLI runVisionExec requires at least one image path.');
-    }
-    let activeModel = this.normalizeRequestedModel(input.modelId);
-    let activeReasoningEffort = this.hasReasoningEffortConfigArg(this.options.extraExecArgs)
-      ? ''
-      : 'low';
-
-    while (true) {
-      try {
-        return await this.runVisionExecOnce(input, activeModel, activeReasoningEffort);
-      } catch (err) {
-        if (input.signal?.aborted || (err as { name?: string } | null)?.name === 'AbortError') {
-          throw err;
-        }
-        const msg = err instanceof Error ? err.message : String(err);
-        if (activeReasoningEffort && this.isUnsupportedReasoningEffortError(msg)) {
-          activeReasoningEffort = '';
-          continue;
-        }
-        if (activeModel && this.isUnsupportedCodexModelError(msg)) {
-          activeModel = '';
-          continue;
-        }
-        throw err;
-      }
-    }
-  }
-
-  private async runVisionExecOnce(
-    input: CodexVisionExecInput,
-    cleanModel: string,
-    reasoningEffort = 'low',
-  ): Promise<{ replyText: string }> {
-    if (input.signal?.aborted) {
-      throw makeAbortError('Codex CLI vision execution aborted.');
-    }
-
-    const codexSpec = resolveCodexBinarySpec(this.options);
-    const codexBin = resolveExecutablePath(codexSpec, this.options.env) ?? codexSpec;
-    const turnDir = await createIsolatedTurnDir(this.options);
-
-    const runToken = crypto.randomUUID();
-    const outputPath = path.join(turnDir, `codex-vision-out-${runToken}.txt`);
-    const execTimeoutMs =
-      input.timeoutMs ?? this.options.execTimeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS;
-
-    const fullPrompt = [input.systemInstruction.trim(), input.userPrompt.trim()]
-      .filter(Boolean)
-      .join('\n\n---\n\n');
-
-    const imageArgs: string[] = [];
-    for (const imgPath of input.imagePaths) {
-      imageArgs.push('-i', imgPath);
-    }
-
-    const args: string[] = [
-      'exec',
-      ...imageArgs,
-      ...(cleanModel ? ['--model', cleanModel] : []),
-      ...(reasoningEffort
-        ? ['-c', `model_reasoning_effort=${JSON.stringify(reasoningEffort)}`]
-        : []),
-      '--output-last-message',
-      outputPath,
-      '--skip-git-repo-check',
-      ...(this.options.extraExecArgs ?? []),
-      '-',
-    ];
-
-    try {
-      const stdoutText = await new Promise<string>((resolve, reject) => {
-        const execChildEnv = buildSafeChildEnv(turnDir, this.options.env);
-        const child = spawnResolvedCli(
-          codexBin,
-          args,
-          turnDir,
-          execChildEnv,
-          ['pipe', 'pipe', 'pipe'],
-        );
-
-        let stdout = '';
-        let stdoutBytes = 0;
-        let stderr = '';
-        let stdinError: Error | undefined;
-        let settled = false;
-        let pendingOutcome: (() => void) | null = null;
-
-        const waitChildCloseOrFallback = (finish: () => void) => {
-          if (child.exitCode !== null || child.signalCode !== null) {
-            finish();
-            return;
-          }
-          pendingOutcome = finish;
-          const postKillSafety = setTimeout(() => {
-            if (pendingOutcome) {
-              const fn = pendingOutcome;
-              pendingOutcome = null;
-              fn();
-            }
-          }, KILL_GRACE_MS + 350);
-          postKillSafety.unref?.();
-        };
-
-        const onAbort = () => {
-          if (!settled) {
-            settled = true;
-            clearTimeout(timer);
-            terminateChildWithGrace(child, KILL_GRACE_MS);
-            waitChildCloseOrFallback(() =>
-              reject(makeAbortError('Codex CLI vision execution aborted.')),
-            );
-          }
-        };
-
-        const timer = setTimeout(() => {
-          input.signal?.removeEventListener('abort', onAbort);
-          if (!settled) {
-            settled = true;
-            terminateChildWithGrace(child, KILL_GRACE_MS);
-            waitChildCloseOrFallback(() =>
-              reject(
-                new Error(`Codex CLI vision execution timed out after ${execTimeoutMs}ms.`),
-              ),
-            );
-          }
-        }, execTimeoutMs);
-
-        if (input.signal) {
-          if (input.signal.aborted) {
-            clearTimeout(timer);
-            settled = true;
-            terminateChildWithGrace(child, KILL_GRACE_MS);
-            waitChildCloseOrFallback(() =>
-              reject(makeAbortError('Codex CLI vision execution aborted.')),
-            );
-            return;
-          }
-          input.signal.addEventListener('abort', onAbort, { once: true });
-        }
-
-        child.stdout.setEncoding('utf8');
-        child.stderr.setEncoding('utf8');
-
-        child.stdout.on('data', (chunk: string) => {
-          const next = appendCappedStdout(stdout, stdoutBytes, chunk);
-          stdout = next.text;
-          stdoutBytes = next.bytes;
-        });
-        child.stderr.on('data', (chunk: string) => {
-          stderr = appendCappedStderr(stderr, chunk);
-        });
-        child.stdin.on('error', (err) => {
-          stdinError = err;
-        });
-
-        child.on('error', (err) => {
-          input.signal?.removeEventListener('abort', onAbort);
-          clearTimeout(timer);
-          if (pendingOutcome) {
-            const fn = pendingOutcome;
-            pendingOutcome = null;
-            fn();
-            return;
-          }
-          if (!settled) {
-            settled = true;
-            reject(new Error(`Failed to launch Codex CLI (${codexBin}): ${err.message}`));
-          }
-        });
-
-        child.on('close', (code) => {
-          input.signal?.removeEventListener('abort', onAbort);
-          clearTimeout(timer);
-          if (pendingOutcome) {
-            const fn = pendingOutcome;
-            pendingOutcome = null;
-            fn();
-            return;
-          }
-          if (settled) return;
-          settled = true;
-          if (code !== 0) {
-            const detail = this.extractCodexErrorDetail(stderr, stdout);
-            reject(new Error(`Codex CLI vision exited with code ${code}: ${detail}`));
-            return;
-          }
-          if (stdinError) {
-            reject(new Error(`Failed to send vision prompt to Codex CLI: ${stdinError.message}`));
-            return;
-          }
-          resolve(stdout);
-        });
-
-        child.stdin.end(fullPrompt, 'utf8');
-      });
-
-      let fileOutput = '';
-      try {
-        fileOutput = await fs.readFile(outputPath, 'utf8');
-      } catch {
-        fileOutput = '';
-      }
-
-      const replyText = fileOutput.trim() || stdoutText.trim();
-      return { replyText };
-    } finally {
-      await fs.rm(turnDir, { recursive: true, force: true }).catch(() => undefined);
-    }
+    if (!input.imagePaths?.length) throw new Error('Codex CLI runVisionExec requires at least one image path.');
+    const timeoutMs = input.timeoutMs ?? this.options.execTimeoutMs ?? DEFAULT_CLI_EXEC_TIMEOUT_MS;
+    const { value } = await this.runWithRetry({
+      initialModel: this.normalizeRequestedModel(input.modelId),
+      initialEffort: this.hasReasoningEffortConfigArg(this.options.extraExecArgs) ? '' : 'low',
+      signal: input.signal,
+      invoke: (cleanModel, effort) =>
+        this.withCodexTurnDir('Codex CLI vision execution aborted.', input.signal, async ({ codexBin, turnDir, token }) => {
+          const outputPath = path.join(turnDir, `codex-vision-out-${token}.txt`);
+          const fullPrompt = [input.systemInstruction.trim(), input.userPrompt.trim()].filter(Boolean).join('\n\n---\n\n');
+          const args = [
+            'exec', ...input.imagePaths.flatMap((p) => ['-i', p]),
+            ...(cleanModel ? ['--model', cleanModel] : []),
+            ...(effort ? ['-c', `model_reasoning_effort=${JSON.stringify(effort)}`] : []),
+            '--output-last-message', outputPath, '--skip-git-repo-check',
+            ...(this.options.extraExecArgs ?? []), '-',
+          ];
+          const res = await runManagedCliExec({ executablePath: codexBin, args, cwd: turnDir, stdinText: fullPrompt, timeoutMs, signal: input.signal, env: this.options.env });
+          this.assertNotAbortedOrFailed(res, { label: 'Codex CLI vision execution', abortMessage: 'Codex CLI vision execution aborted.', timeoutMs, codexBin });
+          const fileOutput = await fs.readFile(outputPath, 'utf8').catch(() => '');
+          return { replyText: fileOutput.trim() || res.stdout.trim() };
+        }),
+    });
+    return value;
   }
 
   async generateStructured<T>(
@@ -1087,319 +435,78 @@ export class CodexCliProviderAdapter {
     input: StructuredGenerateInput<T> & { signal?: AbortSignal },
     opts?: { signal?: AbortSignal },
   ): Promise<T> {
-    const runtimeSlot = input.slot as TaskModelSlot;
-    if (!CODEX_ELIGIBLE_SLOTS.includes(runtimeSlot)) {
-      throw new Error(
-        `Codex CLI provider only supports text reasoning slots (${CODEX_ELIGIBLE_SLOTS.join(', ')}); cannot execute slot "${runtimeSlot}".`,
-      );
-    }
-
-    if (input.attachments && input.attachments.length > 0) {
-      throw new Error(
-        'Codex CLI provider only supports text prompts and cannot ingest binary multimodal attachments.',
-      );
-    }
-
+    const runtimeSlot = assertTextOnlyStructuredInput('Codex CLI', CODEX_ELIGIBLE_SLOTS, input);
     const signal = opts?.signal ?? input.signal;
-    let activeModel = this.normalizeRequestedModel(modelId);
-    let activeReasoningEffort = this.resolveReasoningEffort(
-      runtimeSlot === 'fast_extract' ? 'fast_extract' : 'deep_reasoning',
-    );
-    while (true) {
-      try {
-        return await this.generateStructuredOnce(
-          activeModel,
-          input,
-          signal,
-          activeReasoningEffort,
-        );
-      } catch (err) {
-        if (signal?.aborted || (err as { name?: string } | null)?.name === 'AbortError') {
-          throw err;
-        }
-        const msg = err instanceof Error ? err.message : String(err);
-        if (activeReasoningEffort && this.isUnsupportedReasoningEffortError(msg)) {
-          activeReasoningEffort = '';
-          continue;
-        }
-        if (activeModel && this.isUnsupportedCodexModelError(msg)) {
-          activeModel = '';
-          continue;
-        }
-        throw err;
-      }
-    }
-  }
-
-  private async generateStructuredOnce<T>(
-    cleanModel: string,
-    input: StructuredGenerateInput<T>,
-    signal?: AbortSignal,
-    reasoningEffort = '',
-  ): Promise<T> {
-    if (signal?.aborted) {
-      throw makeAbortError('Codex CLI execution aborted.');
-    }
-
-    const codexSpec = resolveCodexBinarySpec(this.options);
-    const codexBin = resolveExecutablePath(codexSpec, this.options.env) ?? codexSpec;
-    const turnDir = await createIsolatedTurnDir(this.options);
-
-    const runToken = crypto.randomUUID();
-    const schemaPath = path.join(turnDir, `codex-schema-${runToken}.json`);
-    const outputPath = path.join(turnDir, `codex-out-${runToken}.json`);
-
+    const timeoutMs = this.options.execTimeoutMs ?? DEFAULT_CLI_EXEC_TIMEOUT_MS;
     const jsonSchema = zodToStrictJsonSchema(input.outputSchema);
-    const execTimeoutMs = this.options.execTimeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS;
-
-    const fullPrompt = [
-      input.systemInstruction.trim(),
-      input.userPrompt.trim(),
-      `Return ONLY valid JSON matching the provided output schema (${input.schemaName}).`,
-    ]
-      .filter(Boolean)
-      .join('\n\n');
-
-    const args: string[] = [
-      'exec',
-      '--skip-git-repo-check',
-      '--ephemeral',
-      '--sandbox',
-      'read-only',
-      ...(cleanModel ? ['--model', cleanModel] : []),
-      ...(reasoningEffort
-        ? ['-c', `model_reasoning_effort=${JSON.stringify(reasoningEffort)}`]
-        : []),
-      ...(this.options.extraExecArgs ?? []),
-      '--output-schema',
-      schemaPath,
-      '-o',
-      outputPath,
-      '-',
-    ];
-
-    try {
-      await fs.writeFile(schemaPath, JSON.stringify(jsonSchema, null, 2), {
-        encoding: 'utf8',
-        mode: 0o600,
-      });
-
-      const stdoutText = await new Promise<string>((resolve, reject) => {
-        const execChildEnv = buildSafeChildEnv(turnDir, this.options.env);
-        const child = spawnResolvedCli(
-          codexBin,
-          args,
-          turnDir,
-          execChildEnv,
-          ['pipe', 'pipe', 'pipe'],
-        );
-
-        let stdout = '';
-        let stdoutBytes = 0;
-        let stderr = '';
-        let stdinError: Error | undefined;
-        let settled = false;
-        let pendingOutcome: (() => void) | null = null;
-
-        const waitChildCloseOrFallback = (finish: () => void) => {
-          if (child.exitCode !== null || child.signalCode !== null) {
-            finish();
-            return;
-          }
-          pendingOutcome = finish;
-          const postKillSafety = setTimeout(() => {
-            if (pendingOutcome) {
-              const fn = pendingOutcome;
-              pendingOutcome = null;
-              fn();
-            }
-          }, KILL_GRACE_MS + 350);
-          postKillSafety.unref?.();
-        };
-
-        const onAbort = () => {
-          if (!settled) {
-            settled = true;
-            clearTimeout(timer);
-            terminateChildWithGrace(child, KILL_GRACE_MS);
-            waitChildCloseOrFallback(() =>
-              reject(makeAbortError('Codex CLI execution aborted.')),
-            );
-          }
-        };
-
-        const timer = setTimeout(() => {
-          signal?.removeEventListener('abort', onAbort);
-          if (!settled) {
-            settled = true;
-            terminateChildWithGrace(child, KILL_GRACE_MS);
-            waitChildCloseOrFallback(() =>
-              reject(new Error(`Codex CLI execution timed out after ${execTimeoutMs}ms.`)),
-            );
-          }
-        }, execTimeoutMs);
-
-        if (signal) {
-          if (signal.aborted) {
-            clearTimeout(timer);
-            settled = true;
-            terminateChildWithGrace(child, KILL_GRACE_MS);
-            waitChildCloseOrFallback(() =>
-              reject(makeAbortError('Codex CLI execution aborted.')),
-            );
-            return;
-          }
-          signal.addEventListener('abort', onAbort, { once: true });
-        }
-
-        child.stdout.setEncoding('utf8');
-        child.stderr.setEncoding('utf8');
-
-        child.stdout.on('data', (chunk: string) => {
-          const next = appendCappedStdout(stdout, stdoutBytes, chunk);
-          stdout = next.text;
-          stdoutBytes = next.bytes;
-        });
-        child.stderr.on('data', (chunk: string) => {
-          stderr = appendCappedStderr(stderr, chunk);
-        });
-        child.stdin.on('error', (err) => {
-          // Codex may exit before reading the prompt. Wait for the exit status and stderr.
-          stdinError = err;
-        });
-
-        child.on('error', (err) => {
-          signal?.removeEventListener('abort', onAbort);
-          clearTimeout(timer);
-          if (pendingOutcome) {
-            const fn = pendingOutcome;
-            pendingOutcome = null;
-            fn();
-            return;
-          }
-          if (!settled) {
-            settled = true;
-            reject(
-              new Error(`Failed to launch Codex CLI (${codexBin}): ${err.message}`),
-            );
-          }
-        });
-
-        child.on('close', (code) => {
-          signal?.removeEventListener('abort', onAbort);
-          clearTimeout(timer);
-          if (pendingOutcome) {
-            const fn = pendingOutcome;
-            pendingOutcome = null;
-            fn();
-            return;
-          }
-          if (settled) return;
-          settled = true;
-          if (code !== 0) {
-            const detail = this.extractCodexErrorDetail(stderr, stdout);
-            reject(new Error(`Codex CLI exited with code ${code}: ${detail}`));
-            return;
-          }
-          if (stdinError) {
-            reject(new Error(`Failed to send the prompt to Codex CLI: ${stdinError.message}`));
-            return;
-          }
-          resolve(stdout);
-        });
-
-        child.stdin.end(fullPrompt, 'utf8');
-      });
-
-      let rawOutput = '';
-      try {
-        rawOutput = await fs.readFile(outputPath, 'utf8');
-      } catch {
-        rawOutput = stdoutText;
-      }
-
-      if (!rawOutput.trim()) {
-        rawOutput = stdoutText;
-      }
-
-      const parsedJson = extractJsonPayload(rawOutput);
-      return input.outputSchema.parse(parsedJson);
-    } finally {
-      await fs.rm(turnDir, { recursive: true, force: true }).catch(() => undefined);
-    }
+    const { value } = await this.runWithRetry({
+      initialModel: this.normalizeRequestedModel(modelId),
+      initialEffort: this.resolveReasoningEffort(runtimeSlot === 'fast_extract' ? 'fast_extract' : 'deep_reasoning'),
+      signal,
+      invoke: (cleanModel, effort) =>
+        this.withCodexTurnDir('Codex CLI execution aborted.', signal, async ({ codexBin, turnDir, token }) => {
+          const schemaPath = path.join(turnDir, `codex-schema-${token}.json`);
+          const outputPath = path.join(turnDir, `codex-out-${token}.json`);
+          const fullPrompt = [
+            input.systemInstruction.trim(),
+            input.userPrompt.trim(),
+            `Return ONLY valid JSON matching the provided output schema (${input.schemaName}).`,
+          ].filter(Boolean).join('\n\n');
+          const args = [
+            'exec', '--skip-git-repo-check', '--ephemeral', '--sandbox', 'read-only',
+            ...(cleanModel ? ['--model', cleanModel] : []),
+            ...(effort ? ['-c', `model_reasoning_effort=${JSON.stringify(effort)}`] : []),
+            ...(this.options.extraExecArgs ?? []),
+            '--output-schema', schemaPath, '-o', outputPath, '-',
+          ];
+          await fs.writeFile(schemaPath, JSON.stringify(jsonSchema, null, 2), { encoding: 'utf8', mode: 0o600 });
+          const res = await runManagedCliExec({ executablePath: codexBin, args, cwd: turnDir, stdinText: fullPrompt, timeoutMs, signal, env: this.options.env });
+          this.assertNotAbortedOrFailed(res, { label: 'Codex CLI execution', abortMessage: 'Codex CLI execution aborted.', timeoutMs, codexBin });
+          const fileOutput = await fs.readFile(outputPath, 'utf8').catch(() => res.stdout);
+          return input.outputSchema.parse(extractJsonPayload(fileOutput.trim() || res.stdout));
+        }),
+    });
+    return value;
   }
 
-  async testConnection(opts?: {
-    slot?: TaskModelSlot;
-    modelId?: string | null;
-    exactModelRequired?: boolean;
-  }): Promise<TestProviderResponse> {
-    const started = Date.now();
-    const checkedAt = new Date().toISOString();
-    const requestedModel = opts?.modelId?.trim() || null;
-    const capability: TestProviderResponse['capability'] = 'cli_text';
-    const knownModels = ['gpt-5-codex', 'o4-mini', 'gpt-4.1'];
+  async testConnection(opts?: { slot?: TaskModelSlot; modelId?: string | null; exactModelRequired?: boolean }): Promise<TestProviderResponse> {
+    const base = initTestProbe(opts?.modelId, 'cli_text', KNOWN_CODEX_MODELS);
+    const { requestedModel } = base;
 
     if (opts?.slot && !CODEX_ELIGIBLE_SLOTS.includes(opts.slot)) {
-      const msg = `Codex CLI only supports text slots (${CODEX_ELIGIBLE_SLOTS.join(', ')}); slot "${opts.slot}" requires Gemini or an OpenAI-compatible multimodal/embedding endpoint.`;
-      return {
+      return buildTestResponse({
+        ...base,
         ok: false,
-        latencyMs: Math.max(1, Date.now() - started),
-        message: msg,
-        error: msg,
+        message: `Codex CLI only supports text slots (${CODEX_ELIGIBLE_SLOTS.join(', ')}); slot "${opts.slot}" requires Gemini or an OpenAI-compatible multimodal/embedding endpoint.`,
         errorKind: 'unknown',
         serviceReachable: false,
-        modelInCatalog: null,
-        inferenceVerified: false,
-        embeddingVerified: false,
-        capability,
-        checkedAt,
-        requestedModel,
         effectiveModel: null,
-        catalogModels: knownModels,
-        detectedModels: knownModels,
-      };
+      });
     }
 
     const status = await this.getStatus();
-
     if (!status.installed) {
-      return {
+      return buildTestResponse({
+        ...base,
         ok: false,
-        latencyMs: Math.max(1, Date.now() - started),
         message: status.statusText,
-        error: status.statusText,
         errorKind: 'network_unreachable',
         serviceReachable: false,
-        modelInCatalog: null,
-        inferenceVerified: false,
-        embeddingVerified: false,
-        capability,
-        checkedAt,
-        requestedModel,
         effectiveModel: null,
         catalogModels: [],
         detectedModels: [],
-      };
+      });
     }
     if (!status.loggedIn) {
-      return {
+      return buildTestResponse({
+        ...base,
         ok: false,
-        latencyMs: Math.max(1, Date.now() - started),
         message: `${status.statusText} (${status.loginHint})`,
         error: status.statusText,
         errorKind: 'cli_not_logged_in',
         serviceReachable: true,
-        modelInCatalog: null,
-        inferenceVerified: false,
-        embeddingVerified: false,
-        capability,
-        checkedAt,
-        requestedModel,
         effectiveModel: null,
-        catalogModels: knownModels,
-        detectedModels: knownModels,
-      };
+      });
     }
 
     try {
@@ -1410,56 +517,28 @@ export class CodexCliProviderAdapter {
         userPrompt: 'Reply with OK',
       });
       const effectiveModel = turnRes.effectiveModel || 'default';
-      const downgradeReason =
-        turnRes.downgraded && requestedModel
-          ? `Requested model "${requestedModel}" was unsupported; fell back to Codex default.`
-          : null;
-      const latencyMs = Math.max(1, Date.now() - started);
-      return {
+      return buildTestResponse({
+        ...base,
         ok: true,
-        latencyMs,
         message: `Codex CLI ready (${status.authMode}, ${effectiveModel}): ${status.statusText}`,
-        serviceReachable: true,
-        modelInCatalog: null,
         inferenceVerified: true,
-        embeddingVerified: false,
-        capability,
-        checkedAt,
-        requestedModel,
         effectiveModel,
-        downgradeReason,
-        error: null,
-        catalogModels: knownModels,
-        detectedModels: knownModels,
-      };
+        downgradeReason: turnRes.downgraded && requestedModel ? `Requested model "${requestedModel}" was unsupported; fell back to Codex default.` : null,
+      });
     } catch (err) {
-      const latencyMs = Math.max(1, Date.now() - started);
       const rawMessage = err instanceof Error ? err.message : String(err);
-      const errorKind = this.isUnsupportedCodexModelError(rawMessage)
-        ? 'model_not_found'
-        : /timed?\s*out/i.test(rawMessage)
-          ? 'timeout'
-          : /not logged in|unauthenticated|auth/i.test(rawMessage)
-            ? 'cli_not_logged_in'
-            : 'inference_failed';
-      return {
+      const errorKind = classifyProviderErrorKind(rawMessage, { isUnsupportedModel: this.isUnsupportedCodexModelError(rawMessage), authPattern: /not logged in|unauthenticated|auth/i });
+      return buildTestResponse({
+        ...base,
         ok: false,
-        latencyMs,
         message: `Codex CLI verification failed: ${rawMessage}`,
         error: rawMessage,
         errorKind,
         serviceReachable: true,
         modelInCatalog: errorKind === 'model_not_found' ? false : null,
-        inferenceVerified: false,
-        embeddingVerified: false,
-        capability,
-        checkedAt,
-        requestedModel,
         effectiveModel: null,
         downgradeReason: null,
-        catalogModels: knownModels,
-        detectedModels: knownModels,
-      };
+      });
     }
   }
 }

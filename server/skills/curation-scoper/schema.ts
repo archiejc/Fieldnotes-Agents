@@ -1,9 +1,5 @@
 import { z } from 'zod';
-import type {
-  AgentMessage,
-  PageUpdateNotice,
-  SourceModality,
-} from '../../../src/domain/data';
+import type { AgentMessage, PageUpdateNotice, SourceModality } from '../../../src/domain/data';
 import type { StudioState } from '../../../src/domain/workspace';
 import {
   AgentMessageSchema,
@@ -28,7 +24,6 @@ export const CompiledCurationPlanSchema = z.object({
   topK: z.number().int().nullable(),
   rationale: z.string(),
 });
-
 export type CompiledCurationPlan = z.infer<typeof CompiledCurationPlanSchema>;
 
 export const ExplicitCurationFiltersSchema = z.object({
@@ -45,7 +40,6 @@ export const ExplicitCurationFiltersSchema = z.object({
   minSimilarity: z.number().nullish(),
   topK: z.number().int().nullish(),
 });
-
 export type ExplicitCurationFilters = z.infer<typeof ExplicitCurationFiltersSchema>;
 
 export const CurationScoperInputSchema = z.object({
@@ -53,7 +47,6 @@ export const CurationScoperInputSchema = z.object({
   explicitFilters: ExplicitCurationFiltersSchema.nullish(),
   persistMessage: z.boolean().nullish(),
 });
-
 export type CurationScoperInput = z.infer<typeof CurationScoperInputSchema>;
 
 export interface CurationScoperOutput {
@@ -82,12 +75,7 @@ export const CurationScoperOutputSchema: z.ZodType<CurationScoperOutput> = z.obj
   workspace: StudioStateSchema,
 }) as unknown as z.ZodType<CurationScoperOutput>;
 
-export function slugifySignalFilterId(label: string): string {
-  const slug = label
-    .toLowerCase()
-    .replace(/[^a-z0-9\u4e00-\u9fff]+/g, '-')
-    .replace(/^-|-$/g, '');
-  return `sig-${slug}`;
-}
+export const slugifySignalFilterId = (label: string): string =>
+  `sig-${label.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, '-').replace(/^-|-$/g, '')}`;
 
 export type { SourceModality };

@@ -5,55 +5,21 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { clamp } from './parserShared';
 
 export const DEFAULT_VISION_RENDER_DPI = 150;
 export const MIN_VISION_RENDER_DPI = 96;
 export const MAX_VISION_RENDER_DPI = 300;
-
 const DEFAULT_RENDER_SUBPROCESS_TIMEOUT_MS = 60_000;
 const DEFAULT_PROBE_TIMEOUT_MS = 3_000;
 
 export type PdfRenderBackend = 'pdftoppm' | 'pymupdf' | 'gs' | 'pure_js_fallback';
 
-export interface PdfRendererAvailability {
-  pdftoppm: string | null;
-  pymupdf: boolean;
-  gs: string | null;
-  preferredBackend: PdfRenderBackend;
-}
-
-export interface RenderedPdfPage {
-  pageNo: number;
-  pngPath: string;
-  pngBuffer: Buffer;
-}
-
-export interface RenderPdfPagesOptions {
-  startPage?: number;
-  endPage?: number;
-  maxPages?: number;
-  dpi?: number;
-  env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
-  keepFiles?: boolean;
-  forceBackend?: PdfRenderBackend;
-  timeoutMs?: number;
-}
-
-export interface RenderedPdfPagesResult {
-  pages: RenderedPdfPage[];
-  totalPages: number;
-  backend: PdfRenderBackend;
-  tempDir: string | null;
-  cleanup: () => Promise<void>;
-}
-
-export interface RenderSinglePdfPageOptions {
-  dpi?: number;
-  env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
-  allowPureJsFallback?: boolean;
-  forceBackend?: PdfRenderBackend;
-  timeoutMs?: number;
-}
+export interface PdfRendererAvailability { pdftoppm: string | null; pymupdf: boolean; gs: string | null; preferredBackend: PdfRenderBackend }
+export interface RenderedPdfPage { pageNo: number; pngPath: string; pngBuffer: Buffer }
+export interface RenderPdfPagesOptions { startPage?: number; endPage?: number; maxPages?: number; dpi?: number; env?: NodeJS.ProcessEnv | Record<string, string | undefined>; keepFiles?: boolean; forceBackend?: PdfRenderBackend; timeoutMs?: number }
+export interface RenderedPdfPagesResult { pages: RenderedPdfPage[]; totalPages: number; backend: PdfRenderBackend; tempDir: string | null; cleanup: () => Promise<void> }
+export interface RenderSinglePdfPageOptions { dpi?: number; env?: NodeJS.ProcessEnv | Record<string, string | undefined>; allowPureJsFallback?: boolean; forceBackend?: PdfRenderBackend; timeoutMs?: number }
 
 const PYMUPDF_RENDER_SCRIPT = [
   'import os, sys, fitz',
@@ -61,42 +27,30 @@ const PYMUPDF_RENDER_SCRIPT = [
   'start_p, end_p, dpi = int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])',
   'doc = fitz.open(pdf_path)',
   'try:',
-  '    last_p = min(end_p, len(doc))',
-  '    for p in range(max(1, start_p), last_p + 1):',
-  '        pix = doc[p - 1].get_pixmap(dpi=dpi)',
-  '        pix.save(os.path.join(out_dir, f"page-{p:04d}.png"))',
+  '    for p in range(max(1, start_p), min(end_p, len(doc)) + 1):',
+  '        doc[p - 1].get_pixmap(dpi=dpi).save(os.path.join(out_dir, f"page-{p:04d}.png"))',
   'finally:',
   '    doc.close()',
 ].join('\n');
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 export function resolveVisionRenderDpi(
   explicitDpi?: number,
   env?: NodeJS.ProcessEnv | Record<string, string | undefined>,
 ): number {
-  const sourceEnv = env ?? process.env;
-  const candidate =
-    explicitDpi !== undefined
-      ? explicitDpi
-      : sourceEnv.FIELDNOTES_VISION_RENDER_DPI !== undefined &&
-          sourceEnv.FIELDNOTES_VISION_RENDER_DPI.trim() !== ''
-        ? Number(sourceEnv.FIELDNOTES_VISION_RENDER_DPI.trim())
-        : DEFAULT_VISION_RENDER_DPI;
-
-  if (!Number.isFinite(candidate)) {
-    return DEFAULT_VISION_RENDER_DPI;
-  }
-  return Math.max(
-    MIN_VISION_RENDER_DPI,
-    Math.min(MAX_VISION_RENDER_DPI, Math.round(candidate)),
-  );
+  const raw = (env ?? process.env).FIELDNOTES_VISION_RENDER_DPI;
+  const candidate = explicitDpi !== undefined
+    ? explicitDpi
+    : raw !== undefined && raw.trim() !== ''
+      ? Number(raw.trim())
+      : DEFAULT_VISION_RENDER_DPI;
+  return Number.isFinite(candidate) ? clamp(Math.round(candidate), MIN_VISION_RENDER_DPI, MAX_VISION_RENDER_DPI) : DEFAULT_VISION_RENDER_DPI;
 }
 
 function isExecutableFile(candidate: string): boolean {
   try {
-    const st = fsSync.statSync(candidate);
-    if (!st.isFile()) return false;
-    fsSync.accessSync(candidate, fsSync.constants.X_OK);
-    return true;
+    return fsSync.statSync(candidate).isFile() && (fsSync.accessSync(candidate, fsSync.constants.X_OK), true);
   } catch {
     return false;
   }
@@ -109,234 +63,98 @@ function resolveExecutableInEnv(
 ): string | null {
   const trimmed = binaryName.trim();
   if (!trimmed) return null;
-
   if (trimmed.includes('/') || trimmed.includes(path.sep)) {
     const resolved = path.resolve(trimmed);
     return isExecutableFile(resolved) ? resolved : null;
   }
-
-  const hasExplicitPath =
-    env !== undefined && Object.prototype.hasOwnProperty.call(env, 'PATH');
+  const hasExplicitPath = env !== undefined && Object.prototype.hasOwnProperty.call(env, 'PATH');
   const rawPath = hasExplicitPath ? (env.PATH ?? '') : (process.env.PATH ?? '');
-
-  if (rawPath) {
-    for (const rawDir of rawPath.split(path.delimiter)) {
-      const dir = rawDir.trim();
-      if (!dir) continue;
-      const candidate = path.join(dir, trimmed);
-      if (isExecutableFile(candidate)) {
-        return candidate;
-      }
-    }
+  for (const rawDir of rawPath.split(path.delimiter)) {
+    const dir = rawDir.trim();
+    if (dir && isExecutableFile(path.join(dir, trimmed))) return path.join(dir, trimmed);
   }
-
-  // Only probe standard system fallback paths when the caller did not explicitly pin PATH
-  // (or passed process.env directly), keeping mocked PATH environments deterministic.
   if (!hasExplicitPath || env === process.env) {
-    for (const absCandidate of fallbackAbsolutePaths) {
-      if (isExecutableFile(absCandidate)) {
-        return absCandidate;
-      }
+    for (const abs of fallbackAbsolutePaths) {
+      if (isExecutableFile(abs)) return abs;
     }
   }
-
   return null;
 }
 
-function buildSafeExecEnv(
-  tempDir: string | null,
-  env?: NodeJS.ProcessEnv | Record<string, string | undefined>,
-): NodeJS.ProcessEnv {
-  const source = env ?? process.env;
-  const childEnv: NodeJS.ProcessEnv = {
-    ...(source as NodeJS.ProcessEnv),
-  };
-  if (tempDir) {
-    childEnv.TMPDIR = tempDir;
-  }
+function buildSafeExecEnv(tempDir: string | null, env?: NodeJS.ProcessEnv | Record<string, string | undefined>): NodeJS.ProcessEnv {
+  const childEnv: NodeJS.ProcessEnv = { ...((env ?? process.env) as NodeJS.ProcessEnv) };
+  if (tempDir) childEnv.TMPDIR = tempDir;
   delete childEnv.NODE_OPTIONS;
   return childEnv;
 }
 
-function execFileSafe(
-  file: string,
-  args: string[],
-  opts: {
-    cwd?: string;
-    env: NodeJS.ProcessEnv;
-    timeoutMs: number;
-  },
-): Promise<{ ok: boolean; stdout: string; stderr: string; errorMessage?: string }> {
+function execFileSafe(file: string, args: string[], opts: { cwd?: string; env: NodeJS.ProcessEnv; timeoutMs: number }): Promise<{ ok: boolean; stderr: string; errorMessage?: string }> {
   return new Promise((resolve) => {
-    execFile(
-      file,
-      args,
-      {
-        cwd: opts.cwd,
-        env: opts.env,
-        timeout: opts.timeoutMs,
-        maxBuffer: 4 * 1024 * 1024,
-        shell: false,
-      },
-      (err, stdout, stderr) => {
-        const outStr = String(stdout ?? '');
-        const errStr = String(stderr ?? '');
-        if (err) {
-          resolve({
-            ok: false,
-            stdout: outStr,
-            stderr: errStr,
-            errorMessage: err.message,
-          });
-          return;
-        }
-        resolve({ ok: true, stdout: outStr, stderr: errStr });
-      },
-    );
+    execFile(file, args, { cwd: opts.cwd, env: opts.env, timeout: opts.timeoutMs, maxBuffer: 4 * 1024 * 1024, shell: false }, (err, _stdout, stderr) => {
+      resolve({ ok: !err, stderr: String(stderr ?? ''), errorMessage: err?.message });
+    });
   });
 }
 
-async function probePyMuPdf(
-  env?: NodeJS.ProcessEnv | Record<string, string | undefined>,
-): Promise<{ available: boolean; pythonBin: string | null }> {
-  const pythonBin = resolveExecutableInEnv('python3', env);
-  if (!pythonBin) {
-    return { available: false, pythonBin: null };
-  }
-  const safeEnv = buildSafeExecEnv(null, env);
-  const res = await execFileSafe(pythonBin, ['-c', 'import fitz'], {
-    env: safeEnv,
-    timeoutMs: DEFAULT_PROBE_TIMEOUT_MS,
-  });
-  return { available: res.ok, pythonBin: res.ok ? pythonBin : null };
-}
-
-/**
- * Probes host PDF rasterization backends in strict priority order:
- * 1. `pdftoppm` (Poppler)
- * 2. `python3` + `pymupdf` (`fitz`)
- * 3. `gs` (Ghostscript)
- * 4. `pure_js_fallback` (`pdfjs-dist` + Node `zlib` minimal PNG)
- */
+/** Probes host PDF rasterizers in priority order: `pdftoppm` -> `pymupdf` -> `gs` -> `pure_js_fallback`. */
 export async function detectAvailablePdfRenderers(
   env?: NodeJS.ProcessEnv | Record<string, string | undefined>,
 ): Promise<PdfRendererAvailability> {
   const pdftoppm = resolveExecutableInEnv('pdftoppm', env);
   const gs = resolveExecutableInEnv('gs', env, ['/usr/bin/gs']);
-  const pyProbe = await probePyMuPdf(env);
-  const pymupdf = pyProbe.available;
-
-  let preferredBackend: PdfRenderBackend = 'pure_js_fallback';
-  if (pdftoppm) {
-    preferredBackend = 'pdftoppm';
-  } else if (pymupdf) {
-    preferredBackend = 'pymupdf';
-  } else if (gs) {
-    preferredBackend = 'gs';
-  }
-
-  return {
-    pdftoppm,
-    pymupdf,
-    gs,
-    preferredBackend,
-  };
-}
-
-// --- Pure-JS PNG generator (RFC 2083 compliant via Node zlib) ---
-
-const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-
-const CRC32_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) {
-      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    }
-    table[n] = c >>> 0;
-  }
-  return table;
-})();
-
-function crc32(buf: Buffer): number {
-  let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) {
-    c = CRC32_TABLE[(c ^ buf[i]!) & 0xff]! ^ (c >>> 8);
-  }
-  return (c ^ 0xffffffff) >>> 0;
+  const pythonBin = resolveExecutableInEnv('python3', env);
+  const pymupdf = pythonBin
+    ? (await execFileSafe(pythonBin, ['-c', 'import fitz'], { env: buildSafeExecEnv(null, env), timeoutMs: DEFAULT_PROBE_TIMEOUT_MS })).ok
+    : false;
+  const preferredBackend: PdfRenderBackend = pdftoppm ? 'pdftoppm' : pymupdf ? 'pymupdf' : gs ? 'gs' : 'pure_js_fallback';
+  return { pdftoppm, pymupdf, gs, preferredBackend };
 }
 
 function makePngChunk(type: string, data: Buffer): Buffer {
   const typeBuf = Buffer.from(type, 'ascii');
   const lenBuf = Buffer.alloc(4);
   lenBuf.writeUInt32BE(data.length, 0);
-  const crcInput = Buffer.concat([typeBuf, data]);
   const crcBuf = Buffer.alloc(4);
-  crcBuf.writeUInt32BE(crc32(crcInput), 0);
+  crcBuf.writeUInt32BE(zlib.crc32(Buffer.concat([typeBuf, data])) >>> 0, 0);
   return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
 }
 
 function encodeMinimalRgbPng(width: number, height: number): Buffer {
-  const w = Math.max(1, Math.min(256, Math.round(width)));
-  const h = Math.max(1, Math.min(256, Math.round(height)));
-
+  const w = clamp(Math.round(width), 1, 256);
+  const h = clamp(Math.round(height), 1, 256);
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(w, 0);
   ihdr.writeUInt32BE(h, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 2; // RGB color type
-  ihdr[10] = 0; // compression
-  ihdr[11] = 0; // filter
-  ihdr[12] = 0; // interlace
+  ihdr[8] = 8;
+  ihdr[9] = 2;
 
   const rowStride = 1 + w * 3;
   const raw = Buffer.alloc(rowStride * h);
   for (let y = 0; y < h; y++) {
     const rowOffset = y * rowStride;
-    raw[rowOffset] = 0; // filter type None
-    // White page fill with subtle border
+    raw[rowOffset] = 0;
     const isBorder = y === 0 || y === h - 1;
     for (let x = 0; x < w; x++) {
-      const px = rowOffset + 1 + x * 3;
       const val = isBorder || x === 0 || x === w - 1 ? 0xd8 : 0xff;
-      raw[px] = val;
-      raw[px + 1] = val;
-      raw[px + 2] = val;
+      raw.fill(val, rowOffset + 1 + x * 3, rowOffset + 4 + x * 3);
     }
   }
-
-  const compressed = zlib.deflateSync(raw);
-  return Buffer.concat([
-    PNG_SIGNATURE,
-    makePngChunk('IHDR', ihdr),
-    makePngChunk('IDAT', compressed),
-    makePngChunk('IEND', Buffer.alloc(0)),
-  ]);
+  return Buffer.concat([PNG_SIGNATURE, makePngChunk('IHDR', ihdr), makePngChunk('IDAT', zlib.deflateSync(raw)), makePngChunk('IEND', Buffer.alloc(0))]);
 }
 
 async function inspectPdfMetadataWithPdfjs(
   pdfBuffer: Buffer,
 ): Promise<{ totalPages: number; pageDimensions: Array<{ width: number; height: number }> }> {
   try {
-    const loadingTask = pdfjsLib.getDocument({
-      data: new Uint8Array(pdfBuffer),
-      disableFontFace: true,
-      useSystemFonts: true,
-      verbosity: 0,
-    });
+    const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(pdfBuffer), disableFontFace: true, useSystemFonts: true, verbosity: 0 });
     const pdfDoc = await loadingTask.promise;
     const totalPages = Math.max(1, pdfDoc.numPages);
     const pageDimensions: Array<{ width: number; height: number }> = [];
     try {
       for (let p = 1; p <= totalPages; p++) {
         try {
-          const page = await pdfDoc.getPage(p);
-          const vp = page.getViewport({ scale: 1.0 });
-          pageDimensions.push({
-            width: Math.max(1, Math.round(vp.width)),
-            height: Math.max(1, Math.round(vp.height)),
-          });
+          const vp = (await pdfDoc.getPage(p)).getViewport({ scale: 1.0 });
+          pageDimensions.push({ width: Math.max(1, Math.round(vp.width)), height: Math.max(1, Math.round(vp.height)) });
         } catch {
           pageDimensions.push({ width: 612, height: 792 });
         }
@@ -346,53 +164,34 @@ async function inspectPdfMetadataWithPdfjs(
     }
     return { totalPages, pageDimensions };
   } catch {
-    // Fallback heuristic if synthetic buffer cannot be parsed by pdfjs
-    const latin1 = pdfBuffer.toString('latin1');
-    const pageMatches = latin1.match(/\/Type\s*\/Page\b(?!s)/g);
+    const pageMatches = pdfBuffer.toString('latin1').match(/\/Type\s*\/Page\b(?!s)/g);
     const totalPages = Math.max(1, pageMatches ? pageMatches.length : 1);
-    const pageDimensions = Array.from({ length: totalPages }, () => ({
-      width: 612,
-      height: 792,
-    }));
-    return { totalPages, pageDimensions };
+    return { totalPages, pageDimensions: Array.from({ length: totalPages }, () => ({ width: 612, height: 792 })) };
   }
 }
 
 async function collectRenderedPngs(
   tempDir: string,
   pattern: RegExp,
-  mapMatchToPageNo: (match: RegExpExecArray, index: number) => number,
+  mapPageNo: (match: RegExpExecArray, index: number) => number,
 ): Promise<RenderedPdfPage[]> {
-  const entries = await fs.readdir(tempDir);
-  const matched: Array<{ name: string; sortKey: number; match: RegExpExecArray }> = [];
-  for (const name of entries) {
-    const m = pattern.exec(name);
-    if (!m) continue;
-    matched.push({ name, sortKey: Number(m[1] ?? 0), match: m });
-  }
-  matched.sort((a, b) => a.sortKey - b.sortKey || a.name.localeCompare(b.name));
+  const matched = (await fs.readdir(tempDir))
+    .map((name) => ({ name, match: pattern.exec(name) }))
+    .filter((item): item is { name: string; match: RegExpExecArray } => item.match !== null)
+    .sort((a, b) => Number(a.match[1] ?? 0) - Number(b.match[1] ?? 0) || a.name.localeCompare(b.name));
 
   const pages: RenderedPdfPage[] = [];
   for (let i = 0; i < matched.length; i++) {
-    const item = matched[i]!;
-    const pngPath = path.join(tempDir, item.name);
+    const pngPath = path.join(tempDir, matched[i]!.name);
     const pngBuffer = await fs.readFile(pngPath);
-    if (pngBuffer.byteLength < 8) continue;
-    pages.push({
-      pageNo: mapMatchToPageNo(item.match, i),
-      pngPath,
-      pngBuffer,
-    });
+    if (pngBuffer.byteLength >= 8) pages.push({ pageNo: mapPageNo(matched[i]!.match, i), pngPath, pngBuffer });
   }
   return pages;
 }
 
 /**
- * Renders PDF pages to PNG buffers/files using the highest-priority available host backend:
- * `pdftoppm` -> `pymupdf` -> `gs` -> `pure_js_fallback`.
- *
- * When `keepFiles` is false/omitted, the isolated temporary directory is ALWAYS removed in `finally`.
- * When `keepFiles` is true, the caller MUST invoke `result.cleanup()` in its own `finally` block.
+ * Renders PDF pages to PNG buffers/files via `pdftoppm` -> `pymupdf` -> `gs` -> `pure_js_fallback`.
+ * When `keepFiles` is true, caller MUST invoke `result.cleanup()` in `finally`.
  */
 export async function renderPdfPagesToPng(
   pdfBuffer: Buffer,
@@ -401,17 +200,13 @@ export async function renderPdfPagesToPng(
   if (!Buffer.isBuffer(pdfBuffer) || pdfBuffer.byteLength === 0) {
     throw new Error('renderPdfPagesToPng requires a non-empty PDF Buffer.');
   }
-
   const dpi = resolveVisionRenderDpi(opts?.dpi, opts?.env);
   const timeoutMs = Math.max(1_000, opts?.timeoutMs ?? DEFAULT_RENDER_SUBPROCESS_TIMEOUT_MS);
   const meta = await inspectPdfMetadataWithPdfjs(pdfBuffer);
-  const totalPages = meta.totalPages;
+  const { totalPages } = meta;
 
-  const startPage = Math.max(1, Math.min(totalPages, Math.floor(opts?.startPage ?? 1)));
-  let endPage =
-    opts?.endPage !== undefined
-      ? Math.max(startPage, Math.min(totalPages, Math.floor(opts.endPage)))
-      : totalPages;
+  const startPage = clamp(Math.floor(opts?.startPage ?? 1), 1, totalPages);
+  let endPage = opts?.endPage !== undefined ? clamp(Math.floor(opts.endPage), startPage, totalPages) : totalPages;
   if (opts?.maxPages !== undefined && Number.isFinite(opts.maxPages) && opts.maxPages > 0) {
     endPage = Math.min(endPage, startPage + Math.floor(opts.maxPages) - 1);
   }
@@ -419,7 +214,7 @@ export async function renderPdfPagesToPng(
   const keepFiles = opts?.keepFiles === true;
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fieldnotes-pdf-render-'));
   let cleaned = false;
-  const cleanup = async (): Promise<void> => {
+  const cleanup = async () => {
     if (cleaned) return;
     cleaned = true;
     await fs.rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
@@ -430,181 +225,91 @@ export async function renderPdfPagesToPng(
     const pdfPath = path.join(tempDir, 'input.pdf');
     await fs.writeFile(pdfPath, pdfBuffer);
     const safeEnv = buildSafeExecEnv(tempDir, opts?.env);
-
     const backendsToTry: PdfRenderBackend[] = opts?.forceBackend
       ? [opts.forceBackend]
       : ['pdftoppm', 'pymupdf', 'gs', 'pure_js_fallback'];
+    const availability: PdfRendererAvailability = opts?.forceBackend === 'pure_js_fallback'
+      ? { pdftoppm: null, pymupdf: false, gs: null, preferredBackend: 'pure_js_fallback' }
+      : await detectAvailablePdfRenderers(opts?.env);
 
-    const availability =
-      opts?.forceBackend === 'pure_js_fallback'
-        ? {
-            pdftoppm: null,
-            pymupdf: false,
-            gs: null,
-            preferredBackend: 'pure_js_fallback' as PdfRenderBackend,
-          }
-        : await detectAvailablePdfRenderers(opts?.env);
+    const subprocessSpecs: Record<
+      Exclude<PdfRenderBackend, 'pure_js_fallback'>,
+      { bin: () => string | null; args: () => string[]; pattern: RegExp; mapPage: (m: RegExpExecArray, idx: number) => number; missing: string }
+    > = {
+      pdftoppm: {
+        bin: () => availability.pdftoppm,
+        args: () => ['-png', '-r', String(dpi), '-f', String(startPage), '-l', String(endPage), pdfPath, path.join(tempDir, 'page')],
+        pattern: /^page-(\d+)\.png$/,
+        mapPage: (m) => Number(m[1]),
+        missing: 'pdftoppm not found',
+      },
+      pymupdf: {
+        bin: () => (availability.pymupdf ? resolveExecutableInEnv('python3', opts?.env) : null),
+        args: () => ['-c', PYMUPDF_RENDER_SCRIPT, pdfPath, tempDir, String(startPage), String(endPage), String(dpi)],
+        pattern: /^page-(\d+)\.png$/,
+        mapPage: (m) => Number(m[1]),
+        missing: 'pymupdf unavailable',
+      },
+      gs: {
+        bin: () => availability.gs,
+        args: () => ['-q', '-dNOPAUSE', '-dBATCH', '-dSAFER', '-sDEVICE=png16m', `-r${dpi}`, `-dFirstPage=${startPage}`, `-dLastPage=${endPage}`, `-sOutputFile=${path.join(tempDir, 'gs-page-%04d.png')}`, pdfPath],
+        pattern: /^gs-page-(\d+)\.png$/,
+        mapPage: (_m, idx) => startPage + idx,
+        missing: 'gs not found',
+      },
+    };
 
     let pages: RenderedPdfPage[] = [];
     let usedBackend: PdfRenderBackend | null = null;
     const errors: string[] = [];
 
     for (const backend of backendsToTry) {
-      if (backend === 'pdftoppm') {
-        if (!availability.pdftoppm) {
-          errors.push('pdftoppm not found');
-          continue;
-        }
-        const outPrefix = path.join(tempDir, 'page');
-        const res = await execFileSafe(
-          availability.pdftoppm,
-          [
-            '-png',
-            '-r',
-            String(dpi),
-            '-f',
-            String(startPage),
-            '-l',
-            String(endPage),
-            pdfPath,
-            outPrefix,
-          ],
-          { cwd: tempDir, env: safeEnv, timeoutMs },
-        );
-        if (res.ok) {
-          const collected = await collectRenderedPngs(
-            tempDir,
-            /^page-(\d+)\.png$/,
-            (m) => Number(m[1]),
-          );
-          if (collected.length > 0) {
-            pages = collected;
-            usedBackend = 'pdftoppm';
-            break;
-          }
-        }
-        errors.push(`pdftoppm failed: ${res.stderr.trim() || res.errorMessage || 'no output'}`);
-      } else if (backend === 'pymupdf') {
-        const pythonBin = availability.pymupdf
-          ? resolveExecutableInEnv('python3', opts?.env)
-          : null;
-        if (!pythonBin) {
-          errors.push('pymupdf unavailable');
-          continue;
-        }
-        const res = await execFileSafe(
-          pythonBin,
-          [
-            '-c',
-            PYMUPDF_RENDER_SCRIPT,
-            pdfPath,
-            tempDir,
-            String(startPage),
-            String(endPage),
-            String(dpi),
-          ],
-          { cwd: tempDir, env: safeEnv, timeoutMs },
-        );
-        if (res.ok) {
-          const collected = await collectRenderedPngs(
-            tempDir,
-            /^page-(\d+)\.png$/,
-            (m) => Number(m[1]),
-          );
-          if (collected.length > 0) {
-            pages = collected;
-            usedBackend = 'pymupdf';
-            break;
-          }
-        }
-        errors.push(`pymupdf failed: ${res.stderr.trim() || res.errorMessage || 'no output'}`);
-      } else if (backend === 'gs') {
-        if (!availability.gs) {
-          errors.push('gs not found');
-          continue;
-        }
-        const outPattern = path.join(tempDir, 'gs-page-%04d.png');
-        const res = await execFileSafe(
-          availability.gs,
-          [
-            '-q',
-            '-dNOPAUSE',
-            '-dBATCH',
-            '-dSAFER',
-            '-sDEVICE=png16m',
-            `-r${dpi}`,
-            `-dFirstPage=${startPage}`,
-            `-dLastPage=${endPage}`,
-            `-sOutputFile=${outPattern}`,
-            pdfPath,
-          ],
-          { cwd: tempDir, env: safeEnv, timeoutMs },
-        );
-        if (res.ok) {
-          const collected = await collectRenderedPngs(
-            tempDir,
-            /^gs-page-(\d+)\.png$/,
-            (_m, idx) => startPage + idx,
-          );
-          if (collected.length > 0) {
-            pages = collected;
-            usedBackend = 'gs';
-            break;
-          }
-        }
-        errors.push(`gs failed: ${res.stderr.trim() || res.errorMessage || 'no output'}`);
-      } else if (backend === 'pure_js_fallback') {
-        const fallbackPages: RenderedPdfPage[] = [];
+      if (backend === 'pure_js_fallback') {
         for (let p = startPage; p <= endPage; p++) {
           const dim = meta.pageDimensions[p - 1] ?? { width: 612, height: 792 };
-          // Preserve aspect ratio in a compact valid PNG (max 64px side)
-          const aspect = dim.width / Math.max(1, dim.height);
-          const pngH = 48;
-          const pngW = Math.max(16, Math.min(96, Math.round(pngH * aspect)));
-          const pngBuffer = encodeMinimalRgbPng(pngW, pngH);
+          const pngBuffer = encodeMinimalRgbPng(clamp(Math.round(48 * (dim.width / Math.max(1, dim.height))), 16, 96), 48);
           const pngPath = path.join(tempDir, `fallback-page-${String(p).padStart(4, '0')}.png`);
-          if (keepFiles) {
-            await fs.writeFile(pngPath, pngBuffer);
-          }
-          fallbackPages.push({
-            pageNo: p,
-            pngPath: keepFiles ? pngPath : '',
-            pngBuffer,
-          });
+          if (keepFiles) await fs.writeFile(pngPath, pngBuffer);
+          pages.push({ pageNo: p, pngPath: keepFiles ? pngPath : '', pngBuffer });
         }
-        pages = fallbackPages;
         usedBackend = 'pure_js_fallback';
         break;
       }
+      const spec = subprocessSpecs[backend];
+      const bin = spec.bin();
+      if (!bin) {
+        errors.push(spec.missing);
+        continue;
+      }
+      const res = await execFileSafe(bin, spec.args(), { cwd: tempDir, env: safeEnv, timeoutMs });
+      if (res.ok) {
+        const collected = await collectRenderedPngs(tempDir, spec.pattern, spec.mapPage);
+        if (collected.length > 0) {
+          pages = collected;
+          usedBackend = backend;
+          break;
+        }
+      }
+      errors.push(`${backend} failed: ${res.stderr.trim() || res.errorMessage || 'no output'}`);
     }
 
     if (!usedBackend || pages.length === 0) {
-      throw new Error(
-        `Failed to render PDF pages (${startPage}..${endPage}): ${errors.join('; ') || 'no backend succeeded'}.`,
-      );
+      throw new Error(`Failed to render PDF pages (${startPage}..${endPage}): ${errors.join('; ') || 'no backend succeeded'}.`);
     }
-
     succeeded = true;
     return {
-      pages: keepFiles
-        ? pages
-        : pages.map((p) => ({ pageNo: p.pageNo, pngPath: '', pngBuffer: p.pngBuffer })),
+      pages: keepFiles ? pages : pages.map((p) => ({ pageNo: p.pageNo, pngPath: '', pngBuffer: p.pngBuffer })),
       totalPages,
       backend: usedBackend,
       tempDir: keepFiles ? tempDir : null,
       cleanup,
     };
   } finally {
-    if (!keepFiles || !succeeded) {
-      await cleanup();
-    }
+    if (!keepFiles || !succeeded) await cleanup();
   }
 }
 
-/**
- * Renders a single 1-indexed PDF page to a PNG buffer and ALWAYS cleans up its temp directory in `finally`.
- * Returns `null` when only `pure_js_fallback` is available unless `allowPureJsFallback: true`.
- */
+/** Renders a single 1-indexed PDF page to a PNG buffer and cleans up its temp dir. */
 export async function renderSinglePdfPagePng(
   pdfBuffer: Buffer,
   pageNo: number,
@@ -620,17 +325,7 @@ export async function renderSinglePdfPagePng(
     forceBackend: opts?.forceBackend,
     timeoutMs: opts?.timeoutMs,
   });
-
-  if (result.backend === 'pure_js_fallback' && !opts?.allowPureJsFallback) {
-    return null;
-  }
-
+  if (result.backend === 'pure_js_fallback' && !opts?.allowPureJsFallback) return null;
   const first = result.pages[0];
-  if (!first) {
-    return null;
-  }
-  return {
-    buffer: first.pngBuffer,
-    backend: result.backend,
-  };
+  return first ? { buffer: first.pngBuffer, backend: result.backend } : null;
 }
