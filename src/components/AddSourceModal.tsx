@@ -157,6 +157,7 @@ export function AddSourceModal({
   const [tab, setTab] = useState<AddSourceTabId>(initialTab ?? 'upload');
   const [queue, setQueue] = useState<BatchQueueState>(() => createEmptyBatchQueueState());
   const [uploadTitle, setUploadTitle] = useState('');
+  const [preservedDraftNotice, setPreservedDraftNotice] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [uploading, setUploading] = useState(defaultUploading);
   const [runProgress, setRunProgress] = useState<BatchRunProgress | null>(null);
@@ -170,11 +171,13 @@ export function AddSourceModal({
   const fileRef = useRef<HTMLInputElement>(null);
   const dragDepthRef = useRef(0);
   const queueRef = useRef<BatchQueueState>(queue);
+  const uploadTitleRef = useRef(uploadTitle);
   const runningRef = useRef(false);
   const mountedRef = useRef(true);
   const preserveDraftOnCloseRef = useRef(false);
   const lastProjectIdRef = useRef<string | undefined>(projectId);
   queueRef.current = queue;
+  uploadTitleRef.current = uploadTitle;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -189,13 +192,23 @@ export function AddSourceModal({
     setQueue(next);
   };
 
+  const stampSingleDraftTitle = (state: BatchQueueState, rawTitle: string): BatchQueueState => {
+    const trimmed = rawTitle.trim();
+    if (state.items.length === 1 && trimmed && !state.items[0]!.customTitle?.trim()) {
+      return updateQueueItem(state, state.items[0]!.id, { customTitle: trimmed });
+    }
+    return state;
+  };
+
   const resetDraftState = () => {
     preserveDraftOnCloseRef.current = false;
     dragDepthRef.current = 0;
     setDragOver(false);
     setRunProgress(null);
     setError(null);
+    setPreservedDraftNotice(false);
     setUploadTitle('');
+    uploadTitleRef.current = '';
     setUploading(defaultUploading);
     const empty = createEmptyBatchQueueState();
     queueRef.current = empty;
@@ -222,7 +235,9 @@ export function AddSourceModal({
       setRunProgress(null);
       setError(null);
       if (!runningRef.current && !preserveDraftOnCloseRef.current) {
+        setPreservedDraftNotice(false);
         setUploadTitle('');
+        uploadTitleRef.current = '';
         setUploading(defaultUploading);
         const empty = createEmptyBatchQueueState();
         queueRef.current = empty;
@@ -254,7 +269,7 @@ export function AddSourceModal({
     runningRef.current = true;
     setUploading(true);
     setError(null);
-    const singleTitle = itemsSnapshot.length === 1 ? uploadTitle : undefined;
+    const singleTitle = itemsSnapshot.length === 1 ? uploadTitleRef.current : undefined;
 
     try {
       const result = await runBatchUploadQueue({
@@ -293,15 +308,18 @@ export function AddSourceModal({
 
       if (result.succeededCount > 0 && itemsSnapshot.length === 1) {
         setUploadTitle('');
+        uploadTitleRef.current = '';
       }
 
       const finalSummary = summarizeBatchQueue(queueRef.current);
       if (finalSummary.allSucceeded) {
         preserveDraftOnCloseRef.current = false;
+        setPreservedDraftNotice(false);
         const empty = createEmptyBatchQueueState();
         queueRef.current = empty;
         setQueue(empty);
         setUploadTitle('');
+        uploadTitleRef.current = '';
         setError(null);
         onClose();
       }
@@ -334,17 +352,27 @@ export function AddSourceModal({
     if (!open || !initialFiles || initialFiles.length === 0) return;
     setTab('upload');
     setError(null);
-    const nextQueue = enqueueFiles(queueRef.current, initialFiles, isEn);
+    const prevItems = queueRef.current.items;
+    const hadExistingDraft = prevItems.length > 0;
+    const existingIds = new Set(prevItems.map((it) => it.id));
+    const baseQueue = stampSingleDraftTitle(queueRef.current, uploadTitleRef.current);
+    const nextQueue = enqueueFiles(baseQueue, initialFiles, isEn);
     queueRef.current = nextQueue;
     setQueue(nextQueue);
     onInitialFilesConsumed?.();
-    if (autoStartUpload && !runningRef.current) {
-      const startIds = new Set(
-        nextQueue.items.filter((it) => it.status === 'pending').map((it) => it.id),
-      );
-      if (startIds.size > 0) {
-        void executeBatch(nextQueue.items, startIds);
-      }
+
+    if (hadExistingDraft) {
+      setPreservedDraftNotice(true);
+      return;
+    }
+
+    const newlyAddedIds = new Set(
+      nextQueue.items
+        .filter((it) => !existingIds.has(it.id) && it.status === 'pending')
+        .map((it) => it.id),
+    );
+    if (autoStartUpload && !runningRef.current && newlyAddedIds.size > 0) {
+      void executeBatch(nextQueue.items, newlyAddedIds);
     }
   }, [open, initialFiles, autoStartUpload]);
 
@@ -363,7 +391,22 @@ export function AddSourceModal({
     const list = Array.from(incoming);
     if (list.length === 0) return;
     setError(null);
-    updateQueueState((prev) => enqueueFiles(prev, list, isEn));
+    updateQueueState((prev) => enqueueFiles(stampSingleDraftTitle(prev, uploadTitleRef.current), list, isEn));
+  };
+
+  const handleRemoveQueueItem = (itemId: string) => {
+    const next = removeQueueItem(queueRef.current, itemId);
+    queueRef.current = next;
+    setQueue(next);
+    if (next.items.length === 1) {
+      const restored = next.items[0]!.customTitle?.trim() ?? '';
+      uploadTitleRef.current = restored;
+      setUploadTitle(restored);
+    } else if (next.items.length === 0) {
+      uploadTitleRef.current = '';
+      setUploadTitle('');
+      setPreservedDraftNotice(false);
+    }
   };
 
   const handleUploadSubmit = async (e: React.FormEvent) => {
@@ -376,10 +419,14 @@ export function AddSourceModal({
     if (!summary.hasPending) {
       return setError(t('请先选择或拖拽至少一份有效文件。', 'Select or drop at least one valid file first.'));
     }
+    setPreservedDraftNotice(false);
+    const stamped = stampSingleDraftTitle(queueRef.current, uploadTitleRef.current);
+    queueRef.current = stamped;
+    setQueue(stamped);
     const submitIds = new Set(
-      queueRef.current.items.filter((it) => it.status === 'pending').map((it) => it.id),
+      stamped.items.filter((it) => it.status === 'pending').map((it) => it.id),
     );
-    await executeBatch(queueRef.current.items, submitIds);
+    await executeBatch(stamped.items, submitIds);
   };
 
   const handleRetryFailed = (itemId?: string) => {
@@ -391,6 +438,7 @@ export function AddSourceModal({
     );
     if (retryIds.size === 0) return;
     setError(null);
+    setPreservedDraftNotice(false);
     const nextQueue = resetFailedItemsToPending(queueRef.current, itemId);
     queueRef.current = nextQueue;
     setQueue(nextQueue);
@@ -566,6 +614,19 @@ export function AddSourceModal({
         )}
       </div>
 
+      {preservedDraftNotice && hasQueueItems && (
+        <div
+          role="status"
+          data-testid="batch-preserved-draft-notice"
+          className="rounded-[8px] border border-[var(--accent-border)] bg-[var(--accent-tint)] px-3.5 py-2.5 text-[12.5px] font-medium text-[var(--ink)]"
+        >
+          {t(
+            '已保留此前未完成的待提取队列，请确认后再点击「上传并提取」。',
+            'Your unfinished queue was preserved. Review the list and click Upload & extract when ready.',
+          )}
+        </div>
+      )}
+
       {queue.rejected.length > 0 && (
         <div
           role="alert"
@@ -648,6 +709,15 @@ export function AddSourceModal({
                     <p className="text-[11.5px] text-[var(--ink-secondary)] tabular-nums">
                       {getModalitySingularLabel(item.modality, locale)} · {formatUploadFileSize(item.size)}
                     </p>
+                    {queue.items.length > 1 && item.customTitle?.trim() && (
+                      <p
+                        data-testid="batch-queue-item-custom-title"
+                        className="text-[11.5px] text-[var(--ink-secondary)] truncate"
+                        title={item.customTitle.trim()}
+                      >
+                        {t(`标题：${item.customTitle.trim()}`, `Title: ${item.customTitle.trim()}`)}
+                      </p>
+                    )}
                     {item.status === 'failed' && item.error && (
                       <p className="text-[11.5px] text-[var(--danger-text)] break-words" data-testid="batch-queue-item-error">
                         {item.error}
@@ -673,7 +743,7 @@ export function AddSourceModal({
                     data-testid="batch-queue-remove-item"
                     disabled={item.status === 'uploading'}
                     aria-label={t(`移除 ${item.name}`, `Remove ${item.name}`)}
-                    onClick={() => updateQueueState((prev) => removeQueueItem(prev, item.id))}
+                    onClick={() => handleRemoveQueueItem(item.id)}
                     className={`h-6 w-6 rounded-[6px] inline-flex items-center justify-center text-[var(--ink-secondary)] hover:bg-[var(--subtle)] hover:text-[var(--ink)] cursor-pointer ${CLS_DISABLED}`}
                   >
                     <X className="w-3.5 h-3.5" aria-hidden="true" />
@@ -735,7 +805,20 @@ export function AddSourceModal({
         <div>
           <label htmlFor="upload-src-title" className="block text-[11.5px] font-medium text-[var(--ink-secondary)] mb-1">{t('自定义标题（可选）', 'Custom Title (Optional)')}</label>
           <input
-            id="upload-src-title" type="text" value={uploadTitle} disabled={slicing} onChange={(e) => setUploadTitle(e.target.value)}
+            id="upload-src-title" type="text" value={uploadTitle} disabled={slicing}
+            onChange={(e) => {
+              const nextVal = e.target.value;
+              uploadTitleRef.current = nextVal;
+              setUploadTitle(nextVal);
+              if (queueRef.current.items.length === 1) {
+                const onlyId = queueRef.current.items[0]!.id;
+                updateQueueState((prev) =>
+                  prev.items.length === 1
+                    ? updateQueueItem(prev, onlyId, { customTitle: nextVal.trim() || null })
+                    : prev,
+                );
+              }
+            }}
             placeholder={suggested || t('例如：东巷配电箱夜间巡检录音', 'e.g. East Alley Junction Box Night Patrol Audio')}
             className={`${C_INP} placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100`}
           />

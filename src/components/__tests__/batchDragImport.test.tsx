@@ -1380,3 +1380,396 @@ describe('Batch Drag-and-Drop Import — R2 P1 fixes (real React 19 act + DOM)',
     });
   });
 });
+
+describe('Batch Drag-and-Drop Import — R3 P1 fixes (428 draft + SourcesStage drop)', () => {
+  it('R3 P1 (unit): runBatchUploadQueue prefers per-item customTitle even in multi-file queues', async () => {
+    const a = makeFile('A.pdf', 1000, 'application/pdf', 1);
+    const b = makeFile('B.pdf', 1000, 'application/pdf', 2);
+    let state = enqueueFiles(createEmptyBatchQueueState(), [a, b], true);
+    state = updateQueueItem(state, state.items[0]!.id, { customTitle: 'Preserved Custom A' });
+    state = updateQueueItem(state, state.items[1]!.id, { customTitle: '   ' });
+
+    const calls: Array<[string, string | undefined]> = [];
+    const res = await runBatchUploadQueue({
+      items: state.items,
+      isEn: true,
+      singleCustomTitle: 'Should Not Apply To Multi',
+      uploadFile: async (file, title) => {
+        calls.push([file.name, title]);
+      },
+    });
+
+    assert.equal(res.succeededCount, 2);
+    assert.deepEqual(calls, [
+      ['A.pdf', 'Preserved Custom A'],
+      ['B.pdf', 'B'],
+    ]);
+  });
+
+  it('R3 P1 #1 (DOM): 428 on A.pdf ("Custom title") + SourcesStage drop B.pdf does NOT auto-resend and preserves customTitle on explicit submit', async () => {
+    await withAddSourceModalDom(async ({ container, renderModal, selectFiles, typeInput, clickEl, getQueueRows }) => {
+      const uploadedCalls: Array<[string, string | undefined]> = [];
+      let hit428 = true;
+      let isOpen = true;
+      let consumedCount = 0;
+
+      const makeProps = (
+        open: boolean,
+        extra?: Partial<AddSourceModalProps>,
+      ): AddSourceModalProps => ({
+        open,
+        projectId: 'proj-1',
+        existingSources: [],
+        initialTab: 'upload',
+        onClose: () => { isOpen = false; },
+        onRequireModelSetup: noop,
+        onInitialFilesConsumed: () => { consumedCount += 1; },
+        onAddPreset: noop,
+        onAddCustom: () => null,
+        onUploadFile: async (file, customTitle) => {
+          uploadedCalls.push([file.name, customTitle]);
+          if (hit428) {
+            throw new ModelNotConfiguredApiError({
+              errorCode: 'MODEL_NOT_CONFIGURED',
+              message: 'Configure model first',
+              requiredSlot: 'multimodal_ingest',
+            });
+          }
+        },
+        ...extra,
+      });
+
+      // Step 1: A.pdf + Custom title hits 428 -> detour closes modal preserving draft
+      await renderModal(makeProps(true));
+      await selectFiles([makeFile('A.pdf', 1000, 'application/pdf', 1)]);
+      const titleInput = container.querySelector('#upload-src-title');
+      assert.ok(titleInput instanceof TestDomInputElement);
+      await typeInput(titleInput, 'Custom title');
+      const submitBtn = container.querySelector('[data-testid="upload-source-submit"]');
+      assert.ok(submitBtn);
+      await clickEl(submitBtn);
+
+      assert.equal(isOpen, false);
+      assert.deepEqual(uploadedCalls, [['A.pdf', 'Custom title']]);
+      await renderModal(makeProps(false));
+
+      // Step 2: Simulate SourcesStage drop of B.pdf WITHOUT manual reopen
+      isOpen = true;
+      hit428 = false;
+      await renderModal(
+        makeProps(true, {
+          initialFiles: [makeFile('B.pdf', 1200, 'application/pdf', 2)],
+          autoStartUpload: true,
+        }),
+      );
+
+      assert.equal(consumedCount, 1);
+      assert.deepEqual(
+        uploadedCalls,
+        [['A.pdf', 'Custom title']],
+        'Dropping B.pdf onto an unfinished 428 draft must NOT auto-upload A.pdf or B.pdf',
+      );
+      const notice = container.querySelector('[data-testid="batch-preserved-draft-notice"]');
+      assert.ok(notice, 'Expected preserved draft notice banner');
+      assert.match(notice.textContent, /已保留此前未完成的待提取队列/);
+      assert.deepEqual(getQueueRows().map((r) => [r.fileName, r.status]), [
+        ['A.pdf', 'pending'],
+        ['B.pdf', 'pending'],
+      ]);
+      const rowA = getQueueRows().find((r) => r.fileName === 'A.pdf');
+      const hintA = rowA?.el.querySelector('[data-testid="batch-queue-item-custom-title"]');
+      assert.ok(hintA, 'Expected preserved custom title hint on A.pdf row');
+      assert.match(hintA.textContent, /Custom title/);
+
+      // Step 3: Explicit user submit uploads A.pdf WITH "Custom title" and B.pdf with "B"
+      const confirmBtn = container.querySelector('[data-testid="upload-source-submit"]');
+      assert.ok(confirmBtn);
+      await clickEl(confirmBtn);
+
+      assert.deepEqual(uploadedCalls, [
+        ['A.pdf', 'Custom title'],
+        ['A.pdf', 'Custom title'],
+        ['B.pdf', 'B'],
+      ]);
+      assert.equal(isOpen, false);
+    });
+  });
+
+  it('R3 P1 #2 (DOM): 428 + unconfirmed C.pdf + drop B.pdf keeps [A, C, B] pending with zero auto-uploads and lets user remove C.pdf first', async () => {
+    await withAddSourceModalDom(async ({ container, renderModal, selectFiles, typeInput, clickEl, getQueueRows }) => {
+      const uploadedCalls: Array<[string, string | undefined]> = [];
+      let hit428 = true;
+      let isOpen = true;
+
+      const makeProps = (
+        open: boolean,
+        extra?: Partial<AddSourceModalProps>,
+      ): AddSourceModalProps => ({
+        open,
+        projectId: 'proj-1',
+        existingSources: [],
+        initialTab: 'upload',
+        onClose: () => { isOpen = false; },
+        onRequireModelSetup: noop,
+        onAddPreset: noop,
+        onAddCustom: () => null,
+        onUploadFile: async (file, customTitle) => {
+          uploadedCalls.push([file.name, customTitle]);
+          if (hit428) {
+            throw new ModelNotConfiguredApiError({
+              errorCode: 'MODEL_NOT_CONFIGURED',
+              message: 'Configure model first',
+              requiredSlot: 'multimodal_ingest',
+            });
+          }
+        },
+        ...extra,
+      });
+
+      // Hit 428 on A.pdf with Custom title
+      await renderModal(makeProps(true));
+      await selectFiles([makeFile('A.pdf', 1000, 'application/pdf', 1)]);
+      const titleInput = container.querySelector('#upload-src-title');
+      assert.ok(titleInput instanceof TestDomInputElement);
+      await typeInput(titleInput, 'Custom title');
+      const submit1 = container.querySelector('[data-testid="upload-source-submit"]');
+      assert.ok(submit1);
+      await clickEl(submit1);
+      assert.equal(isOpen, false);
+      await renderModal(makeProps(false));
+
+      // Reopen, append unconfirmed C.pdf, hit 428 again (both A and C stay pending in draft)
+      isOpen = true;
+      await renderModal(makeProps(true));
+      await selectFiles([makeFile('C.pdf', 1100, 'application/pdf', 3)]);
+      const submit2 = container.querySelector('[data-testid="upload-source-submit"]');
+      assert.ok(submit2);
+      await clickEl(submit2);
+      assert.equal(isOpen, false);
+      await renderModal(makeProps(false));
+
+      const callsBeforeDrop = uploadedCalls.length;
+      assert.equal(callsBeforeDrop, 2);
+
+      // Now drop B.pdf directly onto SourcesStage
+      isOpen = true;
+      hit428 = false;
+      await renderModal(
+        makeProps(true, {
+          initialFiles: [makeFile('B.pdf', 1200, 'application/pdf', 2)],
+          autoStartUpload: true,
+        }),
+      );
+
+      assert.equal(uploadedCalls.length, callsBeforeDrop, 'Must trigger ZERO auto-uploads when old draft exists');
+      assert.ok(container.querySelector('[data-testid="batch-preserved-draft-notice"]'));
+      assert.deepEqual(getQueueRows().map((r) => [r.fileName, r.status]), [
+        ['A.pdf', 'pending'],
+        ['C.pdf', 'pending'],
+        ['B.pdf', 'pending'],
+      ]);
+
+      // User removes unconfirmed C.pdf before explicitly confirming [A.pdf, B.pdf]
+      const removeC = getQueueRows().find((r) => r.fileName === 'C.pdf')?.el.querySelector('[data-testid="batch-queue-remove-item"]');
+      assert.ok(removeC);
+      await clickEl(removeC);
+      assert.deepEqual(getQueueRows().map((r) => r.fileName), ['A.pdf', 'B.pdf']);
+
+      const confirmBtn = container.querySelector('[data-testid="upload-source-submit"]');
+      assert.ok(confirmBtn);
+      await clickEl(confirmBtn);
+
+      assert.deepEqual(uploadedCalls.slice(callsBeforeDrop), [
+        ['A.pdf', 'Custom title'],
+        ['B.pdf', 'B'],
+      ]);
+      assert.equal(isOpen, false);
+    });
+  });
+
+  it('R3 P1 #3 (DOM): 428 on A.pdf ("Custom title") + drop ONLY bad.exe shows rejection with zero auto-resend and preserves title', async () => {
+    await withAddSourceModalDom(async ({ container, renderModal, selectFiles, typeInput, clickEl, getQueueRows }) => {
+      const uploadedCalls: Array<[string, string | undefined]> = [];
+      let hit428 = true;
+      let isOpen = true;
+
+      const makeProps = (
+        open: boolean,
+        extra?: Partial<AddSourceModalProps>,
+      ): AddSourceModalProps => ({
+        open,
+        projectId: 'proj-1',
+        existingSources: [],
+        initialTab: 'upload',
+        onClose: () => { isOpen = false; },
+        onRequireModelSetup: noop,
+        onAddPreset: noop,
+        onAddCustom: () => null,
+        onUploadFile: async (file, customTitle) => {
+          uploadedCalls.push([file.name, customTitle]);
+          if (hit428) {
+            throw new ModelNotConfiguredApiError({
+              errorCode: 'MODEL_NOT_CONFIGURED',
+              message: 'Configure model first',
+              requiredSlot: 'multimodal_ingest',
+            });
+          }
+        },
+        ...extra,
+      });
+
+      await renderModal(makeProps(true));
+      await selectFiles([makeFile('A.pdf', 1000, 'application/pdf', 1)]);
+      const titleInput = container.querySelector('#upload-src-title');
+      assert.ok(titleInput instanceof TestDomInputElement);
+      await typeInput(titleInput, 'Custom title');
+      const submitBtn = container.querySelector('[data-testid="upload-source-submit"]');
+      assert.ok(submitBtn);
+      await clickEl(submitBtn);
+      assert.equal(isOpen, false);
+      await renderModal(makeProps(false));
+
+      // Drop only bad.exe onto SourcesStage
+      isOpen = true;
+      hit428 = false;
+      await renderModal(
+        makeProps(true, {
+          initialFiles: [makeFile('bad.exe', 512, 'application/octet-stream', 9)],
+          autoStartUpload: true,
+        }),
+      );
+
+      assert.deepEqual(uploadedCalls, [['A.pdf', 'Custom title']], 'Dropping only bad.exe must NOT auto-resend A.pdf');
+      assert.ok(container.querySelector('[data-testid="batch-preserved-draft-notice"]'));
+      const rejected = container.querySelector('[data-testid="batch-rejected-list"]');
+      assert.ok(rejected, 'Expected batch-rejected-list showing bad.exe');
+      assert.match(rejected.textContent, /bad\.exe/);
+      assert.deepEqual(getQueueRows().map((r) => [r.fileName, r.status]), [['A.pdf', 'pending']]);
+      const preservedInput = container.querySelector('#upload-src-title');
+      assert.ok(preservedInput instanceof TestDomInputElement);
+      assert.equal(preservedInput.value, 'Custom title');
+
+      // Explicit submit uploads A.pdf with its Custom title
+      const confirmBtn = container.querySelector('[data-testid="upload-source-submit"]');
+      assert.ok(confirmBtn);
+      await clickEl(confirmBtn);
+
+      assert.deepEqual(uploadedCalls, [
+        ['A.pdf', 'Custom title'],
+        ['A.pdf', 'Custom title'],
+      ]);
+      assert.equal(container.querySelector('[data-testid="batch-preserved-draft-notice"]'), null);
+    });
+  });
+
+  it('R3 P1 #4 (DOM): clean empty queue still auto-uploads valid drops and shows rejection only for invalid drops', async () => {
+    await withAddSourceModalDom(async ({ container, renderModal }) => {
+      const uploadedCalls: Array<[string, string | undefined]> = [];
+      let closeCount = 0;
+
+      await renderModal(
+        {
+          open: true,
+          projectId: 'proj-clean',
+          existingSources: [],
+          initialTab: 'upload',
+          initialFiles: [
+            makeFile('B1.txt', 200, 'text/plain', 1),
+            makeFile('B2.txt', 300, 'text/plain', 2),
+          ],
+          autoStartUpload: true,
+          onClose: () => { closeCount += 1; },
+          onAddPreset: noop,
+          onAddCustom: () => null,
+          onUploadFile: async (file, title) => {
+            uploadedCalls.push([file.name, title]);
+          },
+        },
+        'en',
+      );
+
+      assert.deepEqual(uploadedCalls, [
+        ['B1.txt', 'B1'],
+        ['B2.txt', 'B2'],
+      ]);
+      assert.equal(container.querySelector('[data-testid="batch-preserved-draft-notice"]'), null);
+      assert.equal(closeCount, 1, 'Clean direct drop should auto-close after all files succeed');
+    });
+
+    await withAddSourceModalDom(async ({ container, renderModal }) => {
+      const uploadedCalls: Array<[string, string | undefined]> = [];
+      let closeCount = 0;
+
+      await renderModal(
+        {
+          open: true,
+          projectId: 'proj-clean-bad',
+          existingSources: [],
+          initialTab: 'upload',
+          initialFiles: [makeFile('bad.exe', 512, 'application/octet-stream', 5)],
+          autoStartUpload: true,
+          onClose: () => { closeCount += 1; },
+          onAddPreset: noop,
+          onAddCustom: () => null,
+          onUploadFile: async (file, title) => {
+            uploadedCalls.push([file.name, title]);
+          },
+        },
+        'en',
+      );
+
+      assert.equal(uploadedCalls.length, 0);
+      assert.equal(closeCount, 0);
+      assert.equal(container.querySelector('[data-testid="batch-preserved-draft-notice"]'), null);
+      const rejected = container.querySelector('[data-testid="batch-rejected-list"]');
+      assert.ok(rejected, 'Expected batch-rejected-list for invalid-only drop');
+      assert.match(rejected.textContent, /bad\.exe/);
+    });
+  });
+
+  it('R3 P1 #5 (DOM): trimming a multi-file queue back to 1 item restores its customTitle and clears when untitled', async () => {
+    await withAddSourceModalDom(async ({ container, renderModal, selectFiles, typeInput, clickEl, getQueueRows }) => {
+      await renderModal(
+        {
+          open: true,
+          projectId: 'proj-trim',
+          existingSources: [],
+          initialTab: 'upload',
+          onClose: noop,
+          onAddPreset: noop,
+          onAddCustom: () => null,
+        },
+        'en',
+      );
+
+      await selectFiles([makeFile('A.pdf', 1000, 'application/pdf', 1)]);
+      const inputA = container.querySelector('#upload-src-title');
+      assert.ok(inputA instanceof TestDomInputElement);
+      await typeInput(inputA, 'Field Survey A');
+
+      // Append B.pdf -> switches to multi-file view with quiet Title hint on A.pdf
+      await selectFiles([makeFile('B.pdf', 1000, 'application/pdf', 2)]);
+      assert.equal(container.querySelector('#upload-src-title'), null);
+      const hintA = getQueueRows().find((r) => r.fileName === 'A.pdf')?.el.querySelector('[data-testid="batch-queue-item-custom-title"]');
+      assert.ok(hintA);
+      assert.match(hintA.textContent, /Title: Field Survey A/);
+
+      // Remove B.pdf -> restores "Field Survey A" into #upload-src-title
+      const removeB = getQueueRows().find((r) => r.fileName === 'B.pdf')?.el.querySelector('[data-testid="batch-queue-remove-item"]');
+      assert.ok(removeB);
+      await clickEl(removeB);
+      const restored = container.querySelector('#upload-src-title');
+      assert.ok(restored instanceof TestDomInputElement);
+      assert.equal(restored.value, 'Field Survey A');
+
+      // Append C.pdf, then remove A.pdf -> remaining C.pdf must NOT inherit A's title
+      await selectFiles([makeFile('C.pdf', 1000, 'application/pdf', 3)]);
+      const removeA = getQueueRows().find((r) => r.fileName === 'A.pdf')?.el.querySelector('[data-testid="batch-queue-remove-item"]');
+      assert.ok(removeA);
+      await clickEl(removeA);
+      const inputC = container.querySelector('#upload-src-title');
+      assert.ok(inputC instanceof TestDomInputElement);
+      assert.equal(inputC.value, '');
+    });
+  });
+});

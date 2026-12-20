@@ -29,6 +29,7 @@ export interface BatchQueueItem {
   modality: SourceModality;
   status: BatchQueueItemStatus;
   error?: string | null;
+  customTitle?: string | null;
 }
 
 export interface BatchValidationError {
@@ -201,7 +202,7 @@ export function enqueueFiles(
 export function updateQueueItem(
   state: BatchQueueState,
   id: string,
-  patch: Partial<Pick<BatchQueueItem, 'status' | 'error'>>,
+  patch: Partial<Pick<BatchQueueItem, 'status' | 'error' | 'customTitle'>>,
 ): BatchQueueState {
   return {
     ...state,
@@ -354,9 +355,14 @@ export async function runBatchUploadQueue(options: RunBatchUploadQueueOptions): 
         continue;
       }
     }
-    const customTitle = useSingleTitle
-      ? singleCustomTitle!.trim()
-      : (suggestSourceTitleFromFilename(item.name) || undefined);
+    const itemCustomTitle =
+      typeof item.customTitle === 'string' && item.customTitle.trim().length > 0
+        ? item.customTitle.trim()
+        : null;
+    const customTitle = itemCustomTitle
+      ?? (useSingleTitle
+        ? singleCustomTitle!.trim()
+        : (suggestSourceTitleFromFilename(item.name) || undefined));
 
     item.status = 'uploading';
     item.error = null;
