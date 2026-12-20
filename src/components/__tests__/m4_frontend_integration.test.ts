@@ -926,7 +926,7 @@ describe('Suite 4 — AddSourceModal.tsx Multimodal Upload & Preset Gating', () 
     assert.match(htmlCase04, /data-testid="add-source-tab-presets"/);
     assert.match(
       htmlCase04,
-      /accept="\.pdf,\.mp3,\.wav,\.m4a,\.jpg,\.jpeg,\.png,\.webp,\.mp4,\.mov,\.txt,\.md"/,
+      /accept="\.pdf,\.mp3,\.wav,\.m4a,\.ogg,\.jpg,\.jpeg,\.png,\.webp,\.mp4,\.mov,\.webm,\.txt,\.md"/,
     );
     assert.match(htmlCase04, /data-testid="stage01-slicing-progress"/);
     assert.match(htmlCase04, /先整理后建构/);

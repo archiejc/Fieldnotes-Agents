@@ -1,44 +1,62 @@
-import React, { useRef, useState } from 'react';
-import { Check, Loader2, Plus, UploadCloud, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { AlertCircle, Check, CheckCircle2, Loader2, Plus, RotateCcw, UploadCloud, X } from 'lucide-react';
 import type { ProjectSource, SourceModality } from '../domain/data';
 import type { ModelOnboardingStatus, ParserServiceStatus, TaskModelSlot } from '../domain/apiTypes';
 import { case04TemplateId } from '../domain/case04Ids';
 import { getStagedPresetSourcesForLocale } from '../domain/case04En';
 import { getModalitySingularLabel, useLocale } from '../domain/i18n';
-import { isModelNotConfiguredError } from '../api/client';
+import {
+  SUPPORTED_UPLOAD_ACCEPT,
+  clearRejectedItems,
+  createEmptyBatchQueueState,
+  dismissRejectedItem,
+  enqueueFiles,
+  extractModelNotConfiguredInfo,
+  formatUploadFileSize,
+  inferModalityFromFile,
+  removeQueueItem,
+  resetFailedItemsToPending,
+  runBatchUploadQueue,
+  suggestSourceTitleFromFilename,
+  summarizeBatchQueue,
+  updateQueueItem,
+  type BatchQueueItem,
+  type BatchQueueState,
+  type BatchRunProgress,
+} from '../lib/batchUploadQueue';
 import { ModalityVisualIcon } from './ModalityVisualIcon';
 import { GoogleDriveSourceTab } from './GoogleDriveSourceTab';
 import { CLS_DISABLED, CLS_SM_RAIL, errMessage } from './setupSharedUi';
 
+export { inferModalityFromFile };
+
 export type AddSourceTabId = 'upload' | 'drive' | 'custom' | 'presets';
-export interface ModelSetupRedirectInfo { requiredSlot: TaskModelSlot, message: string, modelStatus?: ModelOnboardingStatus }
+export interface ModelSetupRedirectInfo { requiredSlot: TaskModelSlot; message: string; modelStatus?: ModelOnboardingStatus }
 export interface UploadParsingBadgeInfo {
-  mode: string, isGuaranteedOffline: boolean, mayUseRemoteModel: boolean
-  tone: 'offline_safe' | 'remote_or_vision' | 'neutral', text: string
+  mode: string; isGuaranteedOffline: boolean; mayUseRemoteModel: boolean;
+  tone: 'offline_safe' | 'remote_or_vision' | 'neutral'; text: string;
 }
 export interface AddSourceModalProps {
-  open: boolean, existingSources: ProjectSource[], projectId?: string, isCase04Seed?: boolean
-  initialTab?: AddSourceTabId, defaultUploading?: boolean, parserStatus?: ParserServiceStatus | null
-  modelStatus?: ModelOnboardingStatus | null, onClose: () => void
-  onUploadFile?: (file: File, customTitle?: string) => Promise<void>
-  onAddPreset: (presetId: string) => void | Promise<void>
-  onAddCustom: (title: string, modality: SourceModality, content: string) => (string | null) | Promise<string | null>
-  onRequireModelSetup?: (info: ModelSetupRedirectInfo) => void
+  open: boolean; existingSources: ProjectSource[]; projectId?: string; isCase04Seed?: boolean;
+  initialTab?: AddSourceTabId; defaultUploading?: boolean; parserStatus?: ParserServiceStatus | null;
+  modelStatus?: ModelOnboardingStatus | null;
+  initialFiles?: ReadonlyArray<File> | null;
+  autoStartUpload?: boolean;
+  onInitialFilesConsumed?: () => void;
+  onClose: () => void;
+  onUploadFile?: (file: File, customTitle?: string, options?: { keepModalOpen?: boolean }) => Promise<void>;
+  onAddPreset: (presetId: string) => void | Promise<void>;
+  onAddCustom: (title: string, modality: SourceModality, content: string) => (string | null) | Promise<string | null>;
+  onRequireModelSetup?: (info: ModelSetupRedirectInfo) => void;
 }
 
-const MODALITY_MATCHERS: ReadonlyArray<{ modality: SourceModality, exts: readonly string[], mimeExact?: string, mimePrefix: string }> = [
-  { modality: 'document', exts: ['.pdf', '.txt', '.md'], mimeExact: 'application/pdf', mimePrefix: 'text/' },
-  { modality: 'audio', exts: ['.mp3', '.wav', '.m4a', '.ogg'], mimePrefix: 'audio/' },
-  { modality: 'image', exts: ['.jpg', '.jpeg', '.png', '.webp'], mimePrefix: 'image/' },
-  { modality: 'video', exts: ['.mp4', '.mov', '.webm'], mimePrefix: 'video/' },
-];
-const MODALITY_OPTIONS: ReadonlyArray<{ value: SourceModality, zh: string, en: string }> = [
+const MODALITY_OPTIONS: ReadonlyArray<{ value: SourceModality; zh: string; en: string }> = [
   { value: 'document', zh: '文档（.pdf / .txt）', en: 'Document (.pdf / .txt)' },
   { value: 'audio', zh: '音频（.mp3）', en: 'Audio (.mp3)' },
   { value: 'image', zh: '照片（.jpg）', en: 'Photo (.jpg)' },
   { value: 'video', zh: '视频（.mp4）', en: 'Video (.mp4)' },
 ];
-const TABS: ReadonlyArray<{ id: AddSourceTabId, zh: string, en: string, presetOnly?: boolean }> = [
+const TABS: ReadonlyArray<{ id: AddSourceTabId; zh: string; en: string; presetOnly?: boolean }> = [
   { id: 'upload', zh: '上传文件', en: 'Upload File' },
   { id: 'drive', zh: 'Google Drive', en: 'Google Drive' },
   { id: 'custom', zh: '粘贴笔记', en: 'Paste Note' },
@@ -50,8 +68,9 @@ const REMOTE_BADGE_MAP: Record<string, readonly [string, string]> = {
 };
 const C_INP = 'w-full h-10 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 text-[13.5px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]';
 const C_CANCEL = `min-h-[36px] px-4 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[13px] font-medium text-[var(--ink-secondary)] ${CLS_DISABLED} cursor-pointer`;
+const C_SEC_ACCENT = `min-h-[32px] px-3 rounded-[6px] border border-[var(--accent-border)] bg-[var(--accent-tint)] hover:bg-[var(--accent-border)]/70 text-[12px] font-semibold text-[var(--accent-text)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${CLS_DISABLED}`;
 const C_PRIM = `min-h-[36px] px-5 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-ink)] disabled:border ${CLS_DISABLED} text-[13px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer`;
-const C_DLG = 'relative z-10 w-full sm:max-w-lg rounded-[8px] border border-[var(--border)] bg-[var(--surface)] p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-5 shadow-[var(--shadow-modal)]';
+const C_DLG = 'relative z-10 w-full sm:max-w-xl max-h-[90dvh] overflow-y-auto fn-scroll rounded-[8px] border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-4 shadow-[var(--shadow-modal)]';
 
 function isLoopbackEndpointUrl(endpoint: string | null | undefined): boolean {
   if (!endpoint) return false;
@@ -123,18 +142,10 @@ export function resolveUploadParsingBadgeInfo(
   );
 }
 
-export function inferModalityFromFile(file: Pick<File, 'name' | 'type'>): SourceModality | null {
-  const lower = (file.name || '').toLowerCase();
-  const mime = (file.type || '').toLowerCase();
-  return MODALITY_MATCHERS.find((m) => m.exts.some((e) => lower.endsWith(e)) || (m.mimeExact && mime === m.mimeExact) || mime.startsWith(m.mimePrefix))?.modality ?? null;
-}
-
-const fmtSize = (b: number) =>
-  !Number.isFinite(b) || b < 1024 ? `${Math.max(0, b)} B` : b < 1048576 ? `${(b / 1024).toFixed(1)} KB` : `${(b / 1048576).toFixed(2)} MB`;
-
 export function AddSourceModal({
   open, existingSources, isCase04Seed, initialTab, defaultUploading = false,
-  parserStatus = null, modelStatus = null, onClose, onUploadFile, onAddPreset, onAddCustom, onRequireModelSetup,
+  parserStatus = null, modelStatus = null, initialFiles = null, autoStartUpload = false,
+  onInitialFilesConsumed, onClose, onUploadFile, onAddPreset, onAddCustom, onRequireModelSetup,
 }: AddSourceModalProps) {
   const { locale } = useLocale();
   const isEn = locale === 'en';
@@ -144,10 +155,11 @@ export function AddSourceModal({
   const badge = resolveUploadParsingBadgeInfo(parserStatus, modelStatus, isEn);
 
   const [tab, setTab] = useState<AddSourceTabId>(initialTab ?? 'upload');
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [queue, setQueue] = useState<BatchQueueState>(() => createEmptyBatchQueueState());
   const [uploadTitle, setUploadTitle] = useState('');
   const [dragOver, setDragOver] = useState(false);
   const [uploading, setUploading] = useState(defaultUploading);
+  const [runProgress, setRunProgress] = useState<BatchRunProgress | null>(null);
   const [driveImporting, setDriveImporting] = useState(false);
   const [submittingNote, setSubmittingNote] = useState(false);
   const [addingPresetId, setAddingPresetId] = useState<string | null>(null);
@@ -156,52 +168,179 @@ export function AddSourceModal({
   const [content, setContent] = useState('');
   const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const dragDepthRef = useRef(0);
+  const queueRef = useRef<BatchQueueState>(queue);
+  const runningRef = useRef(false);
+  const mountedRef = useRef(true);
+  queueRef.current = queue;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const updateQueueState = (updater: (prev: BatchQueueState) => BatchQueueState) => {
+    const next = updater(queueRef.current);
+    queueRef.current = next;
+    setQueue(next);
+  };
+
+  useEffect(() => {
+    if (!open) {
+      dragDepthRef.current = 0;
+      setDragOver(false);
+      setRunProgress(null);
+      setError(null);
+      setUploadTitle('');
+      if (!runningRef.current) {
+        setUploading(defaultUploading);
+        const empty = createEmptyBatchQueueState();
+        queueRef.current = empty;
+        setQueue(empty);
+      }
+      if (initialTab) setTab(initialTab);
+    }
+  }, [open, defaultUploading, initialTab]);
+
+  const executeBatch = async (itemsSnapshot: ReadonlyArray<BatchQueueItem>) => {
+    if (runningRef.current) return;
+    if (!onUploadFile) {
+      setError(t('文件上传通道尚未就绪。', 'Upload channel is not ready yet.'));
+      return;
+    }
+    const pendingItems = itemsSnapshot.filter((it) => it.status === 'pending');
+    if (pendingItems.length === 0) {
+      setError(t('请先选择或拖拽至少一份有效文件。', 'Select or drop at least one valid file first.'));
+      return;
+    }
+
+    runningRef.current = true;
+    setUploading(true);
+    setError(null);
+    const singleTitle = itemsSnapshot.length === 1 ? uploadTitle : undefined;
+
+    try {
+      const result = await runBatchUploadQueue({
+        items: itemsSnapshot,
+        isEn,
+        singleCustomTitle: singleTitle,
+        uploadFile: (file, customTitle) => onUploadFile(file, customTitle, { keepModalOpen: true }),
+        onItemStatusChange: (id, patch) => {
+          if (!mountedRef.current) return;
+          updateQueueState((prev) => updateQueueItem(prev, id, patch));
+        },
+        onProgress: (prog) => {
+          if (!mountedRef.current) return;
+          setRunProgress(prog);
+        },
+        isCancelled: () => !mountedRef.current,
+      });
+
+      if (!mountedRef.current) return;
+
+      if (result.stoppedByModelNotConfigured && result.modelNotConfiguredInfo) {
+        const mnc = result.modelNotConfiguredInfo;
+        setUploading(false);
+        setRunProgress(null);
+        if (onRequireModelSetup) {
+          onRequireModelSetup(mnc);
+          onClose();
+          return;
+        }
+        setError(mnc.message);
+        return;
+      }
+
+      if (result.succeededCount > 0 && itemsSnapshot.length === 1) {
+        setUploadTitle('');
+      }
+
+      const finalSummary = summarizeBatchQueue(queueRef.current);
+      if (finalSummary.allSucceeded) {
+        const empty = createEmptyBatchQueueState();
+        queueRef.current = empty;
+        setQueue(empty);
+        setUploadTitle('');
+        setError(null);
+        onClose();
+      }
+    } catch (err: unknown) {
+      if (!mountedRef.current) return;
+      const mnc = extractModelNotConfiguredInfo(err, isEn);
+      if (mnc) {
+        setUploading(false);
+        setRunProgress(null);
+        if (onRequireModelSetup) {
+          onRequireModelSetup(mnc);
+          onClose();
+          return;
+        }
+        setError(mnc.message);
+        return;
+      }
+      setError(errMessage(err, t('上传并提取文件失败。', 'Failed to upload and extract file.')));
+    } finally {
+      runningRef.current = false;
+      if (mountedRef.current) {
+        setUploading(false);
+        setRunProgress(null);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!open || !initialFiles || initialFiles.length === 0) return;
+    setTab('upload');
+    setError(null);
+    const nextQueue = enqueueFiles(queueRef.current, initialFiles, isEn);
+    queueRef.current = nextQueue;
+    setQueue(nextQueue);
+    onInitialFilesConsumed?.();
+    if (autoStartUpload && !runningRef.current && nextQueue.items.some((it) => it.status === 'pending')) {
+      void executeBatch(nextQueue.items);
+    }
+  }, [open, initialFiles, autoStartUpload]);
 
   if (!open) return null;
 
   const effectiveTab: AddSourceTabId = tab === 'presets' && !showPresets ? 'upload' : tab;
   const existingIds = new Set(existingSources.map((s) => case04TemplateId(s.id)));
-  const inferred = selectedFile ? inferModalityFromFile(selectedFile) : null;
-  const suggested = selectedFile ? selectedFile.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ') : '';
+  const summary = summarizeBatchQueue(queue);
+  const singleItem = queue.items.length === 1 ? queue.items[0]! : null;
+  const suggested = singleItem ? suggestSourceTitleFromFilename(singleItem.name) : '';
   const slicing = uploading || driveImporting || defaultUploading;
   const dotCls = badge.tone === 'offline_safe' ? 'bg-[var(--success)]' : badge.tone === 'remote_or_vision' ? 'bg-[var(--tension)]' : 'bg-[var(--ink-muted)]';
 
-  const pickFile = (file: File | undefined | null) => {
-    if (!file) return;
-    if (!inferModalityFromFile(file)) return setError(t('不支持的文件类型。请上传 PDF、MP3、WAV、M4A、JPG、PNG、WEBP、MP4、MOV、TXT 或 MD。', 'Unsupported file type. Upload PDF, MP3, WAV, M4A, JPG, PNG, WEBP, MP4, MOV, TXT, or MD.'));
-    setSelectedFile(file);
+  const appendFiles = (incoming: FileList | ReadonlyArray<File> | null | undefined) => {
+    if (!incoming) return;
+    const list = Array.from(incoming);
+    if (list.length === 0) return;
     setError(null);
+    updateQueueState((prev) => enqueueFiles(prev, list, isEn));
   };
 
-  const handleUpload = async (e: React.FormEvent) => {
+  const handleUploadSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedFile) return setError(t('请先选择或拖拽一份多模态文件。', 'Select or drop a multimodal file first.'));
-    if (!onUploadFile) return setError(t('文件上传通道尚未就绪。', 'Upload channel is not ready yet.'));
-    setUploading(true);
-    setError(null);
-    try {
-      await onUploadFile(selectedFile, uploadTitle.trim() || suggested || undefined);
-      setSelectedFile(null);
-      setUploadTitle('');
-    } catch (err: unknown) {
-      const ae = err as { status?: number, errorCode?: string, requiredSlot?: TaskModelSlot, message?: string, modelStatus?: ModelOnboardingStatus } | null;
-      if (isModelNotConfiguredError(err) || ae?.status === 428 || ae?.errorCode === 'MODEL_NOT_CONFIGURED') {
-        const requiredSlot: TaskModelSlot = isModelNotConfiguredError(err) ? err.requiredSlot : (ae?.requiredSlot ?? 'multimodal_ingest');
-        const message = (err instanceof Error && err.message) || ae?.message || t(
-        `此操作需要为 "${requiredSlot}" 模型槽位绑定本机 CLI 或模型接口。`,
-        `Model slot "${requiredSlot}" needs an active host CLI or provider binding for this action.`,
-      );
-        setUploading(false);
-        if (onRequireModelSetup) {
-          onRequireModelSetup({ requiredSlot, message, modelStatus: isModelNotConfiguredError(err) ? err.modelStatus : ae?.modelStatus });
-          return onClose();
-        }
-        return setError(message);
-      }
-      setError(errMessage(err, t('上传并提取文件失败。', 'Failed to upload and extract file.')));
-    } finally {
-      setUploading(false);
+    if (slicing) return;
+    if (!summary.hasPending && summary.succeededCount > 0 && summary.failedCount === 0) {
+      onClose();
+      return;
     }
+    if (!summary.hasPending) {
+      return setError(t('请先选择或拖拽至少一份有效文件。', 'Select or drop at least one valid file first.'));
+    }
+    await executeBatch(queueRef.current.items);
+  };
+
+  const handleRetryFailed = (itemId?: string) => {
+    if (runningRef.current) return;
+    setError(null);
+    const nextQueue = resetFailedItemsToPending(queueRef.current, itemId);
+    queueRef.current = nextQueue;
+    setQueue(nextQueue);
+    void executeBatch(nextQueue.items);
   };
 
   const handleCustom = async (e: React.FormEvent) => {
@@ -244,56 +383,291 @@ export function AddSourceModal({
     </>
   );
 
+  const hasQueueItems = queue.items.length > 0;
+  const primaryLabel = slicing
+    ? runProgress
+      ? t(`正在提取 (${runProgress.currentIndex}/${runProgress.totalInRun})…`, `Extracting (${runProgress.currentIndex}/${runProgress.totalInRun})…`)
+      : t('正在提取…', 'Extracting…')
+    : summary.pendingCount > 1
+      ? t(`上传并提取 (${summary.pendingCount} 份)`, `Upload & extract (${summary.pendingCount})`)
+      : !summary.hasPending && summary.succeededCount > 0 && summary.failedCount === 0
+        ? t('完成', 'Done')
+        : t('上传并提取', 'Upload & extract');
+  const primaryDisabled = slicing || (!summary.hasPending && !(summary.succeededCount > 0 && summary.failedCount === 0));
+
+  const renderStatusCell = (item: BatchQueueItem) => {
+    if (item.status === 'uploading') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--accent-text)] whitespace-nowrap">
+          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+          <span>{t('提取中', 'Extracting')}</span>
+        </span>
+      );
+    }
+    if (item.status === 'succeeded') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--success-text)] whitespace-nowrap">
+          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>{t('已完成', 'Done')}</span>
+        </span>
+      );
+    }
+    if (item.status === 'failed') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--danger-text)] whitespace-nowrap">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>{t('失败', 'Failed')}</span>
+        </span>
+      );
+    }
+    return <span className="text-[11.5px] text-[var(--ink-secondary)] whitespace-nowrap">{t('待上传', 'Pending')}</span>;
+  };
+
   const uploadView = (
-    <form onSubmit={(e) => void handleUpload(e)} className="space-y-4">
+    <form onSubmit={(e) => void handleUploadSubmit(e)} className="space-y-3.5">
       <input
-        ref={fileRef} id="upload-source-file" data-testid="upload-source-file-input" type="file"
-        accept=".pdf,.mp3,.wav,.m4a,.jpg,.jpeg,.png,.webp,.mp4,.mov,.txt,.md"
-        onChange={(e) => pickFile(e.target.files?.[0])} className="sr-only"
+        ref={fileRef} id="upload-source-file" data-testid="upload-source-file-input" type="file" multiple
+        accept={SUPPORTED_UPLOAD_ACCEPT}
+        onChange={(e) => {
+          appendFiles(e.target.files);
+          e.target.value = '';
+        }}
+        className="sr-only"
       />
       <div
         role="button" tabIndex={0} data-testid="upload-dropzone"
-        onClick={() => !slicing && fileRef.current?.click()}
+        onClick={() => fileRef.current?.click()}
         onKeyDown={(e) => {
-          if ((e.key === 'Enter' || e.key === ' ') && !slicing) {
+          if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
             fileRef.current?.click();
           }
         }}
         onDragEnter={(e) => {
           e.preventDefault();
-          if (!slicing) setDragOver(true);
+          dragDepthRef.current += 1;
+          setDragOver(true);
         }}
         onDragOver={(e) => {
           e.preventDefault();
-          if (!slicing) setDragOver(true);
+          if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+          if (!dragOver) setDragOver(true);
         }}
-        onDragLeave={() => setDragOver(false)}
+        onDragLeave={(e) => {
+          e.preventDefault();
+          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+          if (dragDepthRef.current === 0) setDragOver(false);
+        }}
         onDrop={(e) => {
           e.preventDefault();
+          dragDepthRef.current = 0;
           setDragOver(false);
-          if (!slicing) pickFile(e.dataTransfer.files?.[0]);
+          appendFiles(e.dataTransfer.files);
         }}
-        className={`rounded-[8px] border-2 border-dashed p-5 text-center transition-colors cursor-pointer space-y-2.5 ${
+        className={`rounded-[8px] border-2 border-dashed text-center transition-colors cursor-pointer ${
+          hasQueueItems ? 'px-4 py-3 flex items-center justify-between gap-3 text-left' : 'p-5 space-y-2.5'
+        } ${
           dragOver ? 'border-[var(--accent)] bg-[var(--accent-tint)]' : 'border-[var(--border)] bg-[var(--rail-bg)] hover:border-[var(--accent)]/50'
         }`}
       >
-        <div className="flex justify-center"><ModalityVisualIcon kind={inferred ?? 'curation'} size="md" decorative /></div>
-        {selectedFile ? (
-          <div className="space-y-0.5">
-            <p className="text-[13.5px] font-semibold text-[var(--ink)] truncate">{selectedFile.name}</p>
-            <p className="text-[11.5px] text-[var(--ink-secondary)] tabular-nums">{inferred ? getModalitySingularLabel(inferred, locale) : t('文件', 'File')} · {fmtSize(selectedFile.size)}</p>
-          </div>
+        {hasQueueItems ? (
+          <>
+            <div className="flex items-center gap-2.5 min-w-0">
+              <UploadCloud className="w-4 h-4 text-[var(--accent-text)] shrink-0" aria-hidden="true" />
+              <div className="min-w-0">
+                <p className="text-[12.5px] font-medium text-[var(--ink)] truncate">
+                  {t('拖拽更多文件到此处，或点击继续添加', 'Drop more files here, or click to append')}
+                </p>
+                <p className="text-[11px] text-[var(--ink-secondary)] tabular-nums">
+                  {t(`已加入 ${queue.items.length} 份有效文件 · 单个不超过 50 MB`, `${queue.items.length} valid file${queue.items.length === 1 ? '' : 's'} queued · max 50 MB each`)}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="upload-add-more-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                fileRef.current?.click();
+              }}
+              className="h-8 px-3 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink)] inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{t('继续添加文件', 'Add more files')}</span>
+            </button>
+          </>
         ) : (
-          <div className="space-y-1">
-            <p className="text-[13.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5">
-              <UploadCloud className="w-4 h-4 text-[var(--accent-text)]" aria-hidden="true" />
-              <span>{t('拖拽研究文件到此处，或点击浏览', 'Drop research files here, or click to browse')}</span>
-            </p>
-            <p className="text-[11.5px] text-[var(--ink-secondary)]">{t('支持 PDF、MP3、WAV、M4A、JPG、PNG、WEBP、MP4、MOV、TXT、MD', 'Supports PDF, MP3, WAV, M4A, JPG, PNG, WEBP, MP4, MOV, TXT, MD')}</p>
-          </div>
+          <>
+            <div className="flex justify-center"><ModalityVisualIcon kind="curation" size="md" decorative /></div>
+            <div className="space-y-1">
+              <p className="text-[13.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5">
+                <UploadCloud className="w-4 h-4 text-[var(--accent-text)]" aria-hidden="true" />
+                <span>{t('拖拽研究文件到此处，或点击浏览（支持多选）', 'Drop research files here, or click to browse (multi-select)')}</span>
+              </p>
+              <p className="text-[11.5px] text-[var(--ink-secondary)]">
+                {t('支持 PDF、MP3、WAV、M4A、OGG、JPG、PNG、WEBP、MP4、MOV、WEBM、TXT、MD（单个 ≤ 50 MB）', 'Supports PDF, MP3, WAV, M4A, OGG, JPG, PNG, WEBP, MP4, MOV, WEBM, TXT, MD (up to 50 MB each)')}
+              </p>
+            </div>
+          </>
         )}
       </div>
+
+      {queue.rejected.length > 0 && (
+        <div
+          role="alert"
+          data-testid="batch-rejected-list"
+          className="rounded-[8px] border border-[var(--danger-border)] bg-[var(--danger-tint)] p-3 space-y-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-semibold text-[var(--danger-text)] tabular-nums">
+              {t(`${queue.rejected.length} 份文件未通过校验`, `${queue.rejected.length} file${queue.rejected.length === 1 ? '' : 's'} skipped`)}
+            </span>
+            {queue.rejected.length > 1 && (
+              <button
+                type="button"
+                data-testid="batch-rejected-clear-all"
+                onClick={() => updateQueueState(clearRejectedItems)}
+                className="text-[11.5px] font-medium text-[var(--danger-text)] hover:underline cursor-pointer"
+              >
+                {t('清除全部', 'Clear all')}
+              </button>
+            )}
+          </div>
+          <ul className="space-y-1.5">
+            {queue.rejected.map((rej) => (
+              <li
+                key={rej.id}
+                data-testid="batch-rejected-item"
+                data-error-code={rej.code}
+                className="flex items-start justify-between gap-2 text-[12px] text-[var(--ink-body)]"
+              >
+                <div className="min-w-0 flex-1">
+                  <span className="font-medium text-[var(--ink)] break-all">{rej.name}</span>
+                  <span className="text-[var(--ink-secondary)] tabular-nums"> · {formatUploadFileSize(rej.size)}</span>
+                  <p className="text-[11.5px] text-[var(--danger-text)]">{rej.message}</p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="batch-rejected-dismiss"
+                  aria-label={t(`忽略 ${rej.name} 的错误提示`, `Dismiss error for ${rej.name}`)}
+                  onClick={() => updateQueueState((prev) => dismissRejectedItem(prev, rej.id))}
+                  className="h-6 w-6 rounded-[6px] inline-flex items-center justify-center text-[var(--danger-text)] hover:bg-[var(--surface)] shrink-0 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {hasQueueItems && (
+        <div
+          data-testid="batch-upload-queue"
+          className="rounded-[8px] border border-[var(--border)] bg-[var(--surface)] overflow-hidden"
+        >
+          <div className="px-3.5 py-2 border-b border-[var(--border-subtle)] bg-[var(--rail-bg)] flex items-center justify-between gap-2 text-[11.5px] text-[var(--ink-secondary)]">
+            <span className="font-medium text-[var(--ink)] tabular-nums">
+              {t(`待提取队列（${queue.items.length} 份）`, `Upload queue (${queue.items.length})`)}
+            </span>
+            <span className="tabular-nums">
+              {summary.succeededCount > 0 && `${t('已完成', 'Done')} ${summary.succeededCount}`}
+              {summary.succeededCount > 0 && (summary.failedCount > 0 || summary.pendingCount > 0) && ' · '}
+              {summary.failedCount > 0 && `${t('失败', 'Failed')} ${summary.failedCount}`}
+              {summary.failedCount > 0 && summary.pendingCount > 0 && ' · '}
+              {summary.pendingCount > 0 && `${t('待上传', 'Pending')} ${summary.pendingCount}`}
+            </span>
+          </div>
+          <ul className="max-h-[220px] overflow-y-auto fn-scroll divide-y divide-[var(--border-subtle)]">
+            {queue.items.map((item) => (
+              <li
+                key={item.id}
+                data-testid="batch-queue-item"
+                data-file-name={item.name}
+                data-status={item.status}
+                className="px-3.5 py-2.5 flex items-start justify-between gap-3 bg-[var(--surface)]"
+              >
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                  <ModalityVisualIcon kind={item.modality} size="sm" decorative />
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <p className="text-[13px] font-medium text-[var(--ink)] truncate" title={item.name}>{item.name}</p>
+                    <p className="text-[11.5px] text-[var(--ink-secondary)] tabular-nums">
+                      {getModalitySingularLabel(item.modality, locale)} · {formatUploadFileSize(item.size)}
+                    </p>
+                    {item.status === 'failed' && item.error && (
+                      <p className="text-[11.5px] text-[var(--danger-text)] break-words" data-testid="batch-queue-item-error">
+                        {item.error}
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
+                  {renderStatusCell(item)}
+                  {item.status === 'failed' && !slicing && (
+                    <button
+                      type="button"
+                      data-testid="batch-queue-retry-item"
+                      aria-label={t(`重试 ${item.name}`, `Retry ${item.name}`)}
+                      onClick={() => handleRetryFailed(item.id)}
+                      className="h-6 w-6 rounded-[6px] border border-[var(--accent-border)] bg-[var(--accent-tint)] text-[var(--accent-text)] inline-flex items-center justify-center hover:bg-[var(--accent-border)]/70 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="batch-queue-remove-item"
+                    disabled={item.status === 'uploading'}
+                    aria-label={t(`移除 ${item.name}`, `Remove ${item.name}`)}
+                    onClick={() => updateQueueState((prev) => removeQueueItem(prev, item.id))}
+                    className={`h-6 w-6 rounded-[6px] inline-flex items-center justify-center text-[var(--ink-secondary)] hover:bg-[var(--subtle)] hover:text-[var(--ink)] cursor-pointer ${CLS_DISABLED}`}
+                  >
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {!slicing && summary.failedCount > 0 && (
+        <div
+          role="status"
+          data-testid="batch-upload-summary"
+          className="rounded-[8px] border border-[var(--danger-border)] bg-[var(--danger-tint)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+        >
+          <p className="text-[12.5px] font-medium text-[var(--danger-text)] tabular-nums">
+            {t(
+              `已完成 ${summary.succeededCount} / ${summary.total} 份，${summary.failedCount} 份失败`,
+              `Completed ${summary.succeededCount} of ${summary.total} files, ${summary.failedCount} failed`,
+            )}
+          </p>
+          <button
+            type="button"
+            data-testid="batch-retry-failed-btn"
+            onClick={() => handleRetryFailed()}
+            className={C_SEC_ACCENT}
+          >
+            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{t('重试失败项', 'Retry failed')}</span>
+          </button>
+        </div>
+      )}
+
+      {!slicing && summary.failedCount === 0 && summary.succeededCount > 0 && summary.rejectedCount > 0 && (
+        <div
+          role="status"
+          data-testid="batch-upload-summary"
+          className="rounded-[8px] border border-[var(--success-border)] bg-[var(--success-tint)] px-3.5 py-2.5 text-[12.5px] font-medium text-[var(--success-text)] tabular-nums"
+        >
+          {t(
+            `已成功提取 ${summary.succeededCount} 份有效资料，另有 ${summary.rejectedCount} 份文件未通过校验`,
+            `Extracted ${summary.succeededCount} valid file${summary.succeededCount === 1 ? '' : 's'}; ${summary.rejectedCount} skipped`,
+          )}
+        </div>
+      )}
+
       <div
         data-testid="local-parser-zero-key-badge" data-planned-mode={badge.mode}
         data-guaranteed-offline={badge.isGuaranteedOffline ? 'true' : 'false'}
@@ -302,29 +676,45 @@ export function AddSourceModal({
         <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotCls}`} />
         <span>{badge.text}</span>
       </div>
-      <div>
-        <label htmlFor="upload-src-title" className="block text-[11.5px] font-medium text-[var(--ink-secondary)] mb-1">{t('自定义标题（可选）', 'Custom Title (Optional)')}</label>
-        <input
-          id="upload-src-title" type="text" value={uploadTitle} disabled={slicing} onChange={(e) => setUploadTitle(e.target.value)}
-          placeholder={suggested || t('例如：东巷配电箱夜间巡检录音', 'e.g. East Alley Junction Box Night Patrol Audio')}
-          className={`${C_INP} placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100`}
-        />
-      </div>
+
+      {queue.items.length <= 1 ? (
+        <div>
+          <label htmlFor="upload-src-title" className="block text-[11.5px] font-medium text-[var(--ink-secondary)] mb-1">{t('自定义标题（可选）', 'Custom Title (Optional)')}</label>
+          <input
+            id="upload-src-title" type="text" value={uploadTitle} disabled={slicing} onChange={(e) => setUploadTitle(e.target.value)}
+            placeholder={suggested || t('例如：东巷配电箱夜间巡检录音', 'e.g. East Alley Junction Box Night Patrol Audio')}
+            className={`${C_INP} placeholder:text-[var(--ink-placeholder)] placeholder:opacity-100`}
+          />
+        </div>
+      ) : (
+        <p className="text-[11.5px] text-[var(--ink-secondary)]">
+          {t('批量导入时将自动以各文件名作为默认标题，且仅提取阶段 01 摘录，不触发本体或图谱综合。', 'Batch imports derive each title from its filename and extract Stage 01 excerpts only without triggering Ontology or Graph synthesis.')}
+        </p>
+      )}
+
       {slicing && (
         <div role="status" aria-live="polite" data-testid="stage01-slicing-progress" className="rounded-[8px] border border-[var(--accent-border)] bg-[var(--accent-tint)] p-3.5 space-y-1">
-          <div className="flex items-center gap-2 text-[12.5px] font-semibold text-[var(--accent-text)]">
+          <div className="flex items-center gap-2 text-[12.5px] font-semibold text-[var(--accent-text)] tabular-nums">
             <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
-            <span>{t('阶段 01 · 正在提取锚点、主题聚类与证据边界…', 'Stage 01 · Extracting anchors, themes, and evidence boundaries…')}</span>
+            <span className="truncate">
+              {runProgress
+                ? t(
+                  `正在解析第 ${runProgress.currentIndex} / ${runProgress.totalInRun} 份：${runProgress.currentFileName}`,
+                  `Extracting ${runProgress.currentIndex} of ${runProgress.totalInRun}: ${runProgress.currentFileName}`,
+                )
+                : t('阶段 01 · 正在提取锚点、主题聚类与证据边界…', 'Stage 01 · Extracting anchors, themes, and evidence boundaries…')}
+            </span>
           </div>
           <p className="text-[11.5px] text-[var(--ink-secondary)] pl-6">
-            {t('先整理后建构：当前仅提取阶段 01 摘录，本体框架与知识图谱将等待你审阅后生成。', 'Curate first, structure second: only Stage 01 excerpts are extracted now; Ontology and Graph await your review.')}
+            {t('先整理后建构：当前仅提取阶段 01 摘录，不触发本体框架或知识图谱综合。', 'Curate first, structure second: only Stage 01 excerpts are extracted now; Ontology and Graph synthesis are not triggered.')}
           </p>
         </div>
       )}
+
       {footer(
-        <button type="submit" data-testid="upload-source-submit" disabled={!selectedFile || slicing} className={C_PRIM}>
+        <button type="submit" data-testid="upload-source-submit" disabled={primaryDisabled} className={C_PRIM}>
           {slicing && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
-          <span>{slicing ? t('正在提取…', 'Extracting…') : t('上传并提取', 'Upload & extract')}</span>
+          <span>{primaryLabel}</span>
         </button>,
         slicing,
       )}

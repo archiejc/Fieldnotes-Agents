@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Code2, Image as ImageIcon, RefreshCw, Search, SlidersHorizontal, Volume2, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Code2, Image as ImageIcon, RefreshCw, Search, SlidersHorizontal, UploadCloud, Volume2, X } from 'lucide-react';
 import { SLICE_FOCUS_THEMES, type DataSlice, type ProjectSource, type ProjectThemeItem, type SliceContentCategory, type SliceFocusThemeId, type SourceModality } from '../domain/data';
 import { classifySliceForStage01, computeStage01CategoryCounts, filterStage01Slices } from '../domain/curationHelpers';
 import { computeSliceDistribution } from '../domain/distribution';
@@ -31,6 +31,41 @@ export interface SourcesStageProps {
   onResetFilters: () => void;
   onToggleSliceFocus?: (sliceId: string) => void;
   onToggleSourceInclusion?: (sourceId: string) => void;
+  onDropFiles?: (files: File[]) => void;
+}
+
+export function hasDraggedFiles(dataTransfer: Pick<DataTransfer, 'types'> | null | undefined): boolean {
+  const types = dataTransfer?.types;
+  if (!types) return false;
+  return Array.from(types).includes('Files');
+}
+
+export function SourcesStageDropOverlay({ isEn }: { isEn: boolean }) {
+  return (
+    <div
+      data-testid="sources-stage-drop-overlay"
+      role="region"
+      aria-label={isEn ? 'Drop files to enqueue for Stage 01 extraction' : '松开即可将研究资料加入阶段 01 提取队列'}
+      className="pointer-events-none absolute inset-3 z-30 rounded-[8px] border-2 border-dashed border-[var(--accent)] bg-[var(--accent-tint)] flex flex-col items-center justify-center p-6 text-center space-y-2.5"
+    >
+      <div className="w-11 h-11 rounded-[8px] border border-[var(--accent-border)] bg-[var(--surface)] inline-flex items-center justify-center text-[var(--accent-text)]">
+        <UploadCloud className="w-5 h-5" aria-hidden="true" />
+      </div>
+      <p className="text-[16px] font-semibold tracking-[-0.015em] text-[var(--ink)]">
+        {isEn ? 'Drop files to enqueue for Stage 01 extraction' : '松开即可将研究资料加入阶段 01 提取队列'}
+      </p>
+      <p className="text-[13px] text-[var(--ink-secondary)] max-w-md leading-relaxed">
+        {isEn
+          ? 'Extracts Stage 01 excerpts only — does not trigger Ontology or Graph synthesis.'
+          : '仅提取阶段 01 摘录，不触发本体框架或知识图谱综合。'}
+      </p>
+      <p className="text-[12px] text-[var(--ink-faint)] tabular-nums">
+        {isEn
+          ? 'PDF, MP3, WAV, M4A, OGG, JPG, PNG, WEBP, MP4, MOV, WEBM, TXT, MD · up to 50 MB each'
+          : '支持 PDF、MP3、WAV、M4A、OGG、JPG、PNG、WEBP、MP4、MOV、WEBM、TXT、MD（单个不超过 50 MB）'}
+      </p>
+    </div>
+  );
 }
 
 const CORE_ACADEMIC_CATEGORIES: ReadonlyArray<SliceContentCategory> = ['text', 'formula', 'table', 'image'];
@@ -249,7 +284,7 @@ export function SourcesStage({
   projectId, sources, slices, highlightedSliceId, sourceFilterId, modalityFilter,
   contentCategoryFilter = null, signalFilterId, activeSliceTheme, activeThemeSlug,
   projectThemes, reslicingSourceId = null, onResliceSource, onUpdateFilters,
-  onResetFilters, onToggleSliceFocus,
+  onResetFilters, onToggleSliceFocus, onDropFiles,
 }: SourcesStageProps) {
   const { locale } = useLocale();
   const isEn = locale === 'en';
@@ -257,6 +292,8 @@ export function SourcesStage({
   const [showDetailLatex, setShowDetailLatex] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [themesDrawerOpen, setThemesDrawerOpen] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const dragDepthRef = useRef(0);
   const [failedImageIds, setFailedImageIds] = useState<Record<string, boolean>>(() => Object.create(null) as Record<string, boolean>);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const player = useMediaSegmentPlayer({ projectId });
@@ -607,8 +644,43 @@ export function SourcesStage({
     );
   };
 
+  const handleStageDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!onDropFiles || !hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDragOver(true);
+  };
+  const handleStageDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!onDropFiles || !hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    if (!isDragOver) setIsDragOver(true);
+  };
+  const handleStageDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!onDropFiles || !hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setIsDragOver(false);
+  };
+  const handleStageDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!onDropFiles || !hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    dragDepthRef.current = 0;
+    setIsDragOver(false);
+    const dropped = Array.from(e.dataTransfer?.files ?? []);
+    if (dropped.length > 0) onDropFiles(dropped);
+  };
+
   return (
-    <div data-testid="data-curation-tab" className="flex-1 lg:h-full lg:min-h-0 fn-paper-card rounded-none bg-[var(--bg)] border-0 shadow-none flex flex-col overflow-hidden">
+    <div
+      data-testid="data-curation-tab"
+      onDragEnter={handleStageDragEnter}
+      onDragOver={handleStageDragOver}
+      onDragLeave={handleStageDragLeave}
+      onDrop={handleStageDrop}
+      className="relative flex-1 lg:h-full lg:min-h-0 fn-paper-card rounded-none bg-[var(--bg)] border-0 shadow-none flex flex-col overflow-hidden"
+    >
+      {isDragOver && <SourcesStageDropOverlay isEn={isEn} />}
       <BreadcrumbDrillBar
         stageStep="01"
         testId="sources-breadcrumb-bar"

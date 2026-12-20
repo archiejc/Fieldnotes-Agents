@@ -382,6 +382,7 @@ export default function App() {
   const [synthesisGraphPreviewDefault, setSynthesisGraphPreviewDefault] = useState(false);
   const [graphFocusRequest, setGraphFocusRequest] = useState<GraphFocusRequest | null>(null);
   const [sidekickPrefill, setSidekickPrefill] = useState<{ id: number; text: string } | null>(null);
+  const [pendingDroppedFiles, setPendingDroppedFiles] = useState<File[] | null>(null);
 
   const offlineProjects = useRef(new Map<string, StudioState>());
   const modelSetupEdited = useRef(false);
@@ -447,6 +448,7 @@ export default function App() {
       setRecentPageUpdate(null);
       setRestoredMissingBlobInfo(null);
       setDismissedMissingBlobBannerKey(null);
+      setPendingDroppedFiles(null);
       restoredKnownSourceIdsRef.current = new Set();
     }
     activeProjectIdRef.current = nextProjectId;
@@ -469,6 +471,7 @@ export default function App() {
     setDriveModalOpen(false);
     setPendingDeleteProject(null);
     syncProjectUrlParam(null);
+    setPendingDroppedFiles(null);
     setState((prev) => (prev.addSourceModalOpen ? { ...prev, addSourceModalOpen: false } : prev));
     markProjectHubEnteredInSession();
     setPostCoverView('hub');
@@ -552,7 +555,13 @@ export default function App() {
   const syncLensSwitch = (lensId: string) =>
     syncWorkspacePatch(lensReqSeqRef, (pid) => switchOntologyLens(pid, lensId));
 
-  const applyHydratedSourceUpdate = (reqProjectId: string, workspace: StudioState, highlightedSliceId: string | null, resetScope: boolean) => {
+  const applyHydratedSourceUpdate = (
+    reqProjectId: string,
+    workspace: StudioState,
+    highlightedSliceId: string | null,
+    resetScope: boolean,
+    keepModalOpen = false,
+  ) => {
     curationReqSeqRef.current += 1;
     const base = normalizeWorkspaceMessages(workspace, state.seq);
     const nextWs = resetScope ? resetSourcesScope(base, highlightedSliceId) : { ...base, stage: 'sources' as StageId, highlightedSliceId };
@@ -561,7 +570,7 @@ export default function App() {
       seq: computeMonotonicSeq(prev.seq, nextWs.seq, nextWs.agentMessages),
       sourcesSidebarCollapsed: prev.sourcesSidebarCollapsed,
       sourceFilterId: resetScope ? null : prev.sourceFilterId,
-      addSourceModalOpen: false,
+      addSourceModalOpen: keepModalOpen ? prev.addSourceModalOpen : false,
     }));
     syncProjectUrlParam(reqProjectId, 'sources');
     syncSummaryFromWorkspace(nextWs);
@@ -1191,7 +1200,7 @@ export default function App() {
     call: (pid: string) => Promise<T>,
     resetScope: boolean,
     formatSummary: (res: T) => string,
-    opts?: { onError?: (err: unknown) => void; rethrow?: boolean; autoSetup?: boolean },
+    opts?: { onError?: (err: unknown) => void; rethrow?: boolean; autoSetup?: boolean; keepModalOpen?: boolean },
   ): Promise<boolean> => {
     const reqEpoch = projectEpochRef.current;
     const reqProjectId = activeProjectIdRef.current;
@@ -1208,18 +1217,24 @@ export default function App() {
       return false;
     }
     if (isStale(reqEpoch, reqProjectId, res.workspace)) return false;
-    applyHydratedSourceUpdate(reqProjectId, res.workspace, res.slices[0]?.id ?? res.workspace.highlightedSliceId ?? null, resetScope);
+    applyHydratedSourceUpdate(reqProjectId, res.workspace, res.slices[0]?.id ?? res.workspace.highlightedSliceId ?? null, resetScope, Boolean(opts?.keepModalOpen));
     showRecentPageUpdate({ stage: 'sources', summary: formatSummary(res) });
     return true;
   };
 
-  const handleUploadSourceFile = async (file: File, customTitle?: string) => {
+  const handleUploadSourceFile = async (file: File, customTitle?: string, options?: { keepModalOpen?: boolean }) => {
     if (!backendConnected) throw new Error(L('File import requires the local service. Paste a note to work offline.', '文件导入需要连接本地服务。离线时可改用粘贴笔记。'));
     await applyServerSourceUpdate(
       (pid) => uploadSourceFile(pid, file, customTitle),
       true,
       (res) => L(`Extracted "${res.source.title}" into ${res.slices.length} excerpts`, `已从「${res.source.title}」提取 ${res.slices.length} 条摘录`),
-      { rethrow: true, autoSetup: false },);
+      { rethrow: true, autoSetup: false, keepModalOpen: options?.keepModalOpen },);
+  };
+
+  const handleDropFilesOnSourcesStage = (files: File[]) => {
+    if (!files.length) return;
+    setPendingDroppedFiles(files);
+    setState((prev) => ({ ...prev, stage: 'sources', addSourceModalOpen: true }));
   };
 
   const handleResliceSource = async (sourceId: string) => {
@@ -1542,6 +1557,7 @@ export default function App() {
                   activeThemeSlug={displayState.activeThemeSlug} projectThemes={displayState.projectThemes}
                   reslicingSourceId={reslicingSourceId} onResliceSource={(sourceId) => void handleResliceSource(sourceId)}
                   onUpdateFilters={handleUpdateFilters} onResetFilters={handleResetFilters} onToggleSliceFocus={handleToggleSliceFocus} onToggleSourceInclusion={handleToggleSourceInclusion}
+                  onDropFiles={handleDropFilesOnSourcesStage}
                 />
               </main>
             </div>
@@ -1606,7 +1622,13 @@ export default function App() {
       </div>
 
       <AddSourceModal open={displayState.addSourceModalOpen} existingSources={displayState.sources} projectId={activeProjectId} isCase04Seed={displayState.isCase04Seed}
-        modelStatus={modelStatus} parserStatus={modelStatus?.parserService ?? null} onClose={() => setState((prev) => ({ ...prev, addSourceModalOpen: false }))}
+        modelStatus={modelStatus} parserStatus={modelStatus?.parserService ?? null}
+        initialFiles={pendingDroppedFiles} autoStartUpload={Boolean(pendingDroppedFiles?.length)}
+        onInitialFilesConsumed={() => setPendingDroppedFiles(null)}
+        onClose={() => {
+          setPendingDroppedFiles(null);
+          setState((prev) => ({ ...prev, addSourceModalOpen: false }));
+        }}
         onUploadFile={handleUploadSourceFile} onAddPreset={handleAddPresetSource} onAddCustom={handleAddCustomNoteSource} onRequireModelSetup={handleRequireModelSetup} />
       <GoogleDriveModal open={driveModalOpen} projectId={activeProjectId} projectTitle={displayState.projectTitle ?? displayState.caseDossierTitle ?? CASE_DOSSIER_TITLE}
         exportTitle={activeExportArtifact?.title ?? ''} exportMarkdown={artifactMarkdown} onClose={() => setDriveModalOpen(false)} onUploadFile={handleUploadSourceFile}
