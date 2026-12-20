@@ -74,7 +74,15 @@ import {
   type WorkspaceEventBus,
 } from './events/workspaceBus';
 import { createMcpRouter } from './routes/mcp';
-import { createCloudAuthRouterAndMiddleware } from './auth/cloudAuth';
+import {
+  createCloudAuthRouterAndMiddleware,
+  type AuthenticatedCloudUser,
+} from './auth/cloudAuth';
+import {
+  contentTypeForPdfjsAsset,
+  resolvePdfjsDevAssetPath,
+} from './pdfjsAssets';
+export { resolvePdfjsDevAssetPath };
 import { createHostSetupService } from './mcp/hostSetupService';
 import {
   createGoogleDriveDesktopOAuthService,
@@ -143,6 +151,10 @@ export interface CreateAppOptions {
   onOAuthFocusMainWindow?: () => void;
   googleDriveSecretProtector?: GoogleDriveSecretProtector;
   googleDriveFetchFn?: typeof fetch;
+  /** Optional cloud auth verifier override for deterministic unit tests. */
+  cloudAuthVerifyTokenOverride?: (
+    token: string,
+  ) => Promise<AuthenticatedCloudUser | null>;
 }
 
 export interface AppInstance {
@@ -826,6 +838,9 @@ export async function createApp(
       db: dbCtx.db,
       env: routerEnv,
       packageRoot: appPackageRoot,
+      ...(options.cloudAuthVerifyTokenOverride
+        ? { verifyTokenOverride: options.cloudAuthVerifyTokenOverride }
+        : {}),
     }),
   );
   apiRouter.use(
@@ -847,6 +862,7 @@ export async function createApp(
       blobStorage,
       modelRouter,
       skillRegistry,
+      env: routerEnv,
     }),
   );
   apiRouter.use(createModelsRouter({ modelRouter, getParserStatus }));
@@ -1122,6 +1138,40 @@ export async function createApp(
         res.sendFile(path.join(activeDistDir, 'index.html'));
       });
     } else if (resolvedMode === 'development') {
+      // hq#19: serve the same /pdfjs/* surface as production dist/pdfjs/
+      // (worker + cmaps + standard_fonts) directly from node_modules/pdfjs-dist
+      // BEFORE Vite middlewares take over. Strict whitelist, no traversal.
+      const pdfjsDevRoot = resolvePackageAssetPath('node_modules', 'pdfjs-dist');
+      app.use('/pdfjs', (req: Request, res: Response) => {
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          res.status(405).json({
+            errorCode: 'METHOD_NOT_ALLOWED',
+            code: 'METHOD_NOT_ALLOWED',
+            error: 'Only GET and HEAD are allowed for /pdfjs assets.',
+            message: 'Only GET and HEAD are allowed for /pdfjs assets.',
+          });
+          return;
+        }
+        const rawUrlPath = (req.url ?? '/').split('?')[0] ?? '/';
+        const assetPath = resolvePdfjsDevAssetPath(pdfjsDevRoot, rawUrlPath);
+        if (!assetPath) {
+          res.status(404).json({
+            errorCode: 'PDFJS_ASSET_NOT_FOUND',
+            code: 'PDFJS_ASSET_NOT_FOUND',
+            error: 'pdf.js runtime asset not found.',
+            message: 'pdf.js runtime asset not found.',
+          });
+          return;
+        }
+        res.setHeader('Content-Type', contentTypeForPdfjsAsset(path.basename(assetPath)));
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        if (req.method === 'HEAD') {
+          res.status(200).end();
+          return;
+        }
+        res.sendFile(assetPath);
+      });
       const { createServer: createViteServer, normalizePath } = await import('vite');
       const disableHmr = env.DISABLE_HMR === 'true' || !options.httpServer;
       const privateDirectories = [baseDataDir, blobsDir, scratchDir];
@@ -1130,6 +1180,9 @@ export async function createApp(
       viteServer = await createViteServer({
         root: REPO_ROOT,
         appType: 'spa',
+        ...(env.VITE_DISABLE_DEPS_OPTIMIZER === 'true'
+          ? { optimizeDeps: { noDiscovery: true, include: [] } }
+          : {}),
         server: {
           middlewareMode: true,
           fs: {

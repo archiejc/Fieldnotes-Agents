@@ -66,11 +66,29 @@ export interface CliHarnessesStatusResponse {
 
 let defaultApiBaseUrl = '';
 let defaultAuthTokenProvider: (() => Promise<string | null>) | null = null;
+const authProviderChangeListeners = new Set<() => void>();
+
+export function subscribeAuthTokenProviderChange(listener: () => void): () => void {
+  authProviderChangeListeners.add(listener);
+  return () => {
+    authProviderChangeListeners.delete(listener);
+  };
+}
 
 export function setApiAuthTokenProvider(
   provider: (() => Promise<string | null>) | null,
 ): void {
+  const changed = defaultAuthTokenProvider !== provider;
   defaultAuthTokenProvider = provider;
+  if (changed) {
+    for (const listener of authProviderChangeListeners) {
+      try {
+        listener();
+      } catch {
+        // Ignore subscriber cleanup errors
+      }
+    }
+  }
 }
 
 export function setApiBaseUrl(baseUrl: string): void {
@@ -79,6 +97,157 @@ export function setApiBaseUrl(baseUrl: string): void {
 
 export function getApiBaseUrl(): string {
   return defaultApiBaseUrl;
+}
+
+export function hasApiAuthTokenProvider(): boolean {
+  return defaultAuthTokenProvider !== null;
+}
+
+// hq#19: reusable authenticated-fetch helpers shared by the API client and
+// component-level media loading (PdfAnchorPreview /media + /pdf-page PNG).
+// Cloud mode injects the Firebase Bearer token (ONLY for same-origin or the
+// configured trusted API base origin); local mode relies on the HttpOnly
+// session cookie via credentials: 'same-origin'.
+export function resolveApiUrl(path: string, baseUrl?: string): string {
+  const base =
+    baseUrl !== undefined ? cleanBaseUrl(baseUrl) : cleanBaseUrl();
+  if (!base) return path;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(path) || path.startsWith('//')) return path;
+  // Idempotent: avoid double-prefixing relative base URLs like `/edge/edge/api/...`
+  if (path === base || path.startsWith(`${base}/`) || path.startsWith(`${base}?`)) {
+    return path;
+  }
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  return `${base}${normalizedPath}`;
+}
+
+function getFallbackOrigin(): string | null {
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    const o = window.location.origin;
+    if (o && o !== 'null') return o;
+  }
+  return null;
+}
+
+function isTrustedAuthUrl(targetUrl: string, trustedBaseUrl?: string): boolean {
+  const fallbackOrigin = getFallbackOrigin() ?? 'http://localhost.invalid';
+  let parsedTarget: URL;
+  try {
+    parsedTarget = new URL(targetUrl, fallbackOrigin);
+  } catch {
+    return false;
+  }
+  if (parsedTarget.protocol !== 'http:' && parsedTarget.protocol !== 'https:') {
+    return false;
+  }
+
+  const allowedOrigins = new Set<string>();
+  const windowOrigin = getFallbackOrigin();
+  if (windowOrigin) {
+    allowedOrigins.add(windowOrigin);
+  } else if (parsedTarget.hostname === 'localhost.invalid') {
+    // Pure relative path in non-browser SSR/Node environment
+    return true;
+  }
+
+  const candidateBases = [cleanBaseUrl(), trustedBaseUrl ? cleanBaseUrl(trustedBaseUrl) : ''];
+  for (const base of candidateBases) {
+    if (!base) continue;
+    try {
+      const parsedBase = new URL(base, fallbackOrigin);
+      if (parsedBase.protocol === 'http:' || parsedBase.protocol === 'https:') {
+        allowedOrigins.add(parsedBase.origin);
+      }
+    } catch {
+      // Ignore malformed configured base
+    }
+  }
+
+  return allowedOrigins.has(parsedTarget.origin);
+}
+
+async function applyApiAuthHeaders(
+  targetUrl: string,
+  init?: RequestInit,
+  baseHeaders?: HeadersInit,
+  trustedBaseUrl?: string,
+): Promise<RequestInit> {
+  const mergedHeaders = new Headers(baseHeaders);
+  if (init?.headers) {
+    const overrideHeaders = new Headers(init.headers);
+    overrideHeaders.forEach((value, key) => {
+      mergedHeaders.set(key, value);
+    });
+  }
+
+  const tokenProvider = defaultAuthTokenProvider;
+  const shouldAttachBearer =
+    tokenProvider !== null &&
+    !mergedHeaders.has('Authorization') &&
+    isTrustedAuthUrl(targetUrl, trustedBaseUrl);
+
+  if (shouldAttachBearer && tokenProvider) {
+    let token: string | null = null;
+    try {
+      token = await tokenProvider();
+    } catch (err) {
+      const authErr = new Error(
+        `Authentication token retrieval failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      authErr.name = 'AuthTokenUnavailableError';
+      throw authErr;
+    }
+    if (!token) {
+      const authErr = new Error('Authentication token unavailable for protected API request.');
+      authErr.name = 'AuthTokenUnavailableError';
+      throw authErr;
+    }
+    mergedHeaders.set('Authorization', `Bearer ${token}`);
+  }
+
+  const hasAnyHeader =
+    init?.headers !== undefined ||
+    baseHeaders !== undefined ||
+    mergedHeaders.has('Authorization');
+
+  return {
+    ...init,
+    credentials: init?.credentials ?? 'same-origin',
+    ...(hasAnyHeader ? { headers: mergedHeaders } : {}),
+  };
+}
+
+/**
+ * Fetch wrapper that prefixes relative paths once with the configured API base
+ * URL, preserves headers on `Request` inputs, injects `Authorization: Bearer`
+ * strictly for normalized same-origin / trusted API-base origins, and defaults
+ * `credentials` to `'same-origin'`.
+ */
+export async function fetchWithApiAuth(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+  fetchImpl?: typeof fetch,
+  trustedBaseUrl?: string,
+): Promise<Response> {
+  const baseFetch = fetchImpl ?? fetch;
+  const isRequestObj = typeof Request !== 'undefined' && input instanceof Request;
+  const resolvedInput =
+    typeof input === 'string'
+      ? resolveApiUrl(input, trustedBaseUrl)
+      : input;
+  const targetUrl =
+    typeof resolvedInput === 'string'
+      ? resolvedInput
+      : resolvedInput instanceof URL
+        ? resolvedInput.toString()
+        : resolvedInput.url;
+  const authedInit = await applyApiAuthHeaders(
+    targetUrl,
+    init,
+    isRequestObj ? input.headers : undefined,
+    trustedBaseUrl,
+  );
+  return baseFetch(resolvedInput, authedInit);
 }
 
 function cleanBaseUrl(baseUrl?: string): string {
@@ -804,24 +973,23 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
     if (!defaultAuthTokenProvider || callOpts?.fetchImpl || defaultOpts?.fetchImpl) {
       return baseFetch;
     }
-    const tokenProvider = defaultAuthTokenProvider;
     return (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const headers = new Headers(init?.headers);
-      if (!headers.has('Authorization')) {
-        try {
-          const token = await tokenProvider();
-          if (token) {
-            headers.set('Authorization', `Bearer ${token}`);
-          }
-        } catch {
-          // Proceed without Bearer header if token refresh fails
-        }
-      }
-      return baseFetch(input, {
-        ...init,
-        credentials: init?.credentials ?? 'same-origin',
-        headers,
-      });
+      // hq#19: single authenticated-header implementation shared with
+      // fetchWithApiAuth used by PdfAnchorPreview and other media loaders.
+      const isRequestObj = typeof Request !== 'undefined' && input instanceof Request;
+      const targetUrl =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      const authedInit = await applyApiAuthHeaders(
+        targetUrl,
+        init,
+        isRequestObj ? input.headers : undefined,
+        defaultOpts?.baseUrl,
+      );
+      return baseFetch(input, authedInit);
     }) as typeof fetch;
   };
 
