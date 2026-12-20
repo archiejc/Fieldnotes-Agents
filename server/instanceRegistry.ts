@@ -75,14 +75,21 @@ export const getInstanceRecordPath = (baseDataDir: string): string =>
 export const getStartupLockPath = (baseDataDir: string): string =>
   path.join(path.resolve(baseDataDir), STARTUP_LOCK_FILENAME);
 
-const isRegularFile = (filePath: string): boolean => { const st = fs.lstatSync(filePath); return !st.isSymbolicLink() && st.isFile(); };
+const isRegularFile = (filePath: string): boolean => {
+  const st = fs.lstatSync(filePath);
+  return !st.isSymbolicLink() && st.isFile();
+};
 function writeJsonAtomic0600(targetPath: string, payload: unknown, tmpPath: string): void {
   let created = false;
   try {
     const fd = fs.openSync(tmpPath, 'wx', 0o600);
     created = true;
-    try { fs.writeSync(fd, Buffer.from(`${JSON.stringify(payload, null, 2)}\n`, 'utf8')); fs.fsyncSync(fd); }
-    finally { fs.closeSync(fd); }
+    try {
+      fs.writeSync(fd, Buffer.from(`${JSON.stringify(payload, null, 2)}\n`, 'utf8'));
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
     fs.chmodSync(tmpPath, 0o600);
     fs.renameSync(tmpPath, targetPath);
     fs.chmodSync(targetPath, 0o600);

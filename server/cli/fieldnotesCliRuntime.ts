@@ -45,7 +45,10 @@ export async function runFieldnotesCli(argv: readonly string[] = process.argv.sl
     return;
   }
   const version = readPackageVersion();
-  if (cliMode === 'version') { process.stdout.write(`${version}\n`); return; }
+  if (cliMode === 'version') {
+    process.stdout.write(`${version}\n`);
+    return;
+  }
   if (cliMode === 'help') {
     process.stdout.write([
       `FieldNotes v${version}`, '', 'Usage:',
@@ -95,14 +98,23 @@ export async function runFieldnotesCli(argv: readonly string[] = process.argv.sl
       const onError = (err: NodeJS.ErrnoException) => {
         if (!hasExplicitPort && err.code === 'EADDRINUSE') {
           httpServer.once('error', reject);
-          httpServer.listen(0, listen.host, () => { httpServer.off('error', reject); resolve(); });
+          httpServer.listen(0, listen.host, () => {
+            httpServer.off('error', reject);
+            resolve();
+          });
           return;
         }
         reject(err);
       };
       httpServer.once('error', onError);
-      httpServer.listen(listen.port, listen.host, () => { httpServer.off('error', reject); resolve(); });
-    }).catch(async (err) => { await appInstance.close().catch(() => undefined); throw err; });
+      httpServer.listen(listen.port, listen.host, () => {
+        httpServer.off('error', reject);
+        resolve();
+      });
+    }).catch(async (err) => {
+      await appInstance.close().catch(() => undefined);
+      throw err;
+    });
 
     const boundPort = (httpServer.address() as AddressInfo | null)?.port ?? listen.port;
     const origin = `http://${listen.host === '0.0.0.0' ? '127.0.0.1' : listen.host}:${boundPort}`;
@@ -127,7 +139,10 @@ export async function runFieldnotesCli(argv: readonly string[] = process.argv.sl
   const shutdown = async () => {
     if (closing) return;
     closing = true;
-    if (keepAliveTimer) { clearInterval(keepAliveTimer); keepAliveTimer = null; }
+    if (keepAliveTimer) {
+      clearInterval(keepAliveTimer);
+      keepAliveTimer = null;
+    }
     removeInstanceRecordIfOwned(appInstance.paths.baseDataDir, appInstance.instanceId);
     await new Promise<void>((resolve) => {
       httpServer.close(() => resolve());

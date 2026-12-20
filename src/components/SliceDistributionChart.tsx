@@ -151,7 +151,10 @@ export function SliceDistributionChart({
                     aria-pressed={selected}
                     aria-label={isEn ? `Filter by cue "${item.label}": ${item.totalCount} of ${signalDistribution.poolSize} excerpts` : `按线索“${item.label}”筛选：${item.totalCount} / ${signalDistribution.poolSize} 条摘录`}
                     onClick={() => onSelectSignalCluster(selected ? null : item.id)}
-                    className={`w-full min-h-[34px] px-3 py-1.5 rounded-[6px] text-left transition-all duration-150 cursor-pointer grid grid-cols-[minmax(112px,148px)_1fr_28px] items-center gap-3 ${selected ? 'lg-pill-active' : 'hover:bg-[var(--subtle)]'} ${selectedSignalId !== null && !selected ? 'opacity-85 hover:opacity-100' : ''}`}
+                    className={[
+                      'w-full min-h-[34px] px-3 py-1.5 rounded-[6px] text-left transition-all duration-150 cursor-pointer grid grid-cols-[minmax(112px,148px)_1fr_28px] items-center gap-3',
+                      `${selected ? 'lg-pill-active' : 'hover:bg-[var(--subtle)]'} ${selectedSignalId !== null && !selected ? 'opacity-85 hover:opacity-100' : ''}`,
+                    ].join(' ')}
                   >
                     <span className={`text-[13px] truncate ${selected ? 'font-semibold text-[var(--accent-text)]' : 'font-medium text-[var(--ink)]'}`}>{item.label}</span>
                     <ModalityStackedBar item={item} poolSize={signalDistribution.poolSize} />

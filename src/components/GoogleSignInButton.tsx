@@ -89,7 +89,10 @@ export function GoogleDriveClientSetupCard({
   const runSave = async (action: () => Promise<void>, fallbackEn: string, fallbackZh: string) => {
     setSavingConfig(true);
     setLocalError(null);
-    try { await action(); await onConfiguredAndSignIn(); }
+    try {
+      await action();
+      await onConfiguredAndSignIn();
+    }
     catch (err) { setLocalError(err instanceof Error ? err.message : isEn ? fallbackEn : fallbackZh); }
     finally { setSavingConfig(false); }
   };
@@ -98,7 +101,10 @@ export function GoogleDriveClientSetupCard({
     e.preventDefault();
     const id = clientId.trim();
     const secret = clientSecret.trim();
-    if (!id) { setLocalError(isEn ? 'Enter a Google Desktop OAuth Client ID first.' : '请先填入 Google Desktop OAuth Client ID。'); return; }
+    if (!id) {
+      setLocalError(isEn ? 'Enter a Google Desktop OAuth Client ID first.' : '请先填入 Google Desktop OAuth Client ID。');
+      return;
+    }
     await runSave(() => saveGoogleDriveClientConfig({ clientId: id, ...(secret ? { clientSecret: secret } : {}) }).then(() => {}),
       'Failed to save Google OAuth Client ID.', '保存 Google OAuth Client ID 失败。');
   };
@@ -156,7 +162,10 @@ export function GoogleDriveClientSetupCard({
             <div key={id}>
               <label htmlFor={id} className="block text-[11.5px] font-medium text-[var(--ink-muted)] mb-1">{label}</label>
               <input id={id} data-testid={testId} type={type} value={value} disabled={busy} placeholder={placeholder} className={fieldCls}
-                onChange={(e) => { setValue(e.target.value); if (localError) setLocalError(null); }} />
+                onChange={(e) => {
+                  setValue(e.target.value);
+                  if (localError) setLocalError(null);
+                }} />
             </div>
           ))}
         </div>

@@ -106,7 +106,13 @@ async function resolveOrActivateExistingProjectId(db: AppDatabase): Promise<stri
     const existing = await listProjects(db);
     if (existing.length === 0) return null;
     try { return (await activateProject(db, existing[0]!.id)).activeProjectId; }
-    catch (err) { if (err instanceof ProjectNotFoundError) { invalidateActiveProjectIdCache(db); continue; } throw err; }
+    catch (err) {
+      if (err instanceof ProjectNotFoundError) {
+        invalidateActiveProjectIdCache(db);
+        continue;
+      }
+      throw err;
+    }
   }
   return getActiveProjectId(db);
 }
@@ -146,7 +152,11 @@ function checkImportByteLimits(req: Request, res: Response, bodyObj: Record<stri
   }
   const bareBytes = ranges && !ranges.hasBundleWrapper
     ? ranges.rawBundleBytes
-    : (() => { requireValid(); const s = JSON.stringify(bodyObj); return typeof s === 'string' ? Buffer.byteLength(s, 'utf8') : 0; })();
+    : (() => {
+      requireValid();
+      const s = JSON.stringify(bodyObj);
+      return typeof s === 'string' ? Buffer.byteLength(s, 'utf8') : 0;
+    })();
   if (bareBytes > MAX_PROJECT_BACKUP_BYTES) {
     send413(res, MAX_PROJECT_BACKUP_BYTES, bareBytes, `Backup bundle (${bareBytes} bytes) exceeds the 50 MiB (${MAX_PROJECT_BACKUP_BYTES} bytes) limit by +${bareBytes - MAX_PROJECT_BACKUP_BYTES} B.`, { limitMiB: 50 });
     return false;
@@ -164,7 +174,8 @@ function parseImportEnvelopeOptions(bodyObj: Record<string, unknown>) {
     const val = bodyObj[key];
     if (val !== undefined && val !== null) {
       if (typeof val !== 'string') throw new HttpRequestError(400, 'BAD_REQUEST', `Import "${key}" must be a string.`);
-      if (key === 'targetProjectId') targetProjectId = val; else title = val;
+      if (key === 'targetProjectId') targetProjectId = val;
+      else title = val;
     }
   }
   if (bodyObj.activate !== undefined) {

@@ -679,7 +679,10 @@ async function applyActionToBaseGraph(params: {
       and(eq(schema.relationTriples.projectId, projectId), eq(schema.relationTriples.active, true), eq(schema.relationTriples.isStagedPreset, false)),
     );
     const groups = new Map<string, typeof rewritten>();
-    for (const t of rewritten) { const k = `${t.fromNodeId}|${t.relationTypeId}|${t.toNodeId}`; groups.set(k, [...(groups.get(k) ?? []), t]); }
+    for (const t of rewritten) {
+      const k = `${t.fromNodeId}|${t.relationTypeId}|${t.toNodeId}`;
+      groups.set(k, [...(groups.get(k) ?? []), t]);
+    }
     for (const g of groups.values()) {
       if (g.length <= 1) continue;
       g.sort((a, b) => ((b.origin === 'user' ? 100 : 0) + (b.status === 'verified' ? 10 : 0) + b.confidence) - ((a.origin === 'user' ? 100 : 0) + (a.status === 'verified' ? 10 : 0) + a.confidence));

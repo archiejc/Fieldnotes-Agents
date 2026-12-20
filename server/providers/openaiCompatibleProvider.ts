@@ -633,10 +633,8 @@ export class OpenAICompatibleProviderAdapter {
         listStatus = getErrorStatus(listErr);
         listError = listErr;
         if (listStatus === 401 || listStatus === 403) throw listErr;
-        if (listStatus !== 408 && listStatus !== 504) {
-          const classified = this.classifyTestError(listErr, { duringInference: false, requestedModel, modelInCatalog: null });
-          if (classified.errorKind === 'network_unreachable' || classified.errorKind === 'timeout') throw listErr;
-        }
+        const classified = this.classifyTestError(listErr, { duringInference: false, requestedModel, modelInCatalog: null });
+        if (classified.errorKind === 'network_unreachable' || classified.errorKind === 'timeout') throw listErr;
       }
 
       if (!modelsListed && (listStatus === 404 || listStatus === 405 || listStatus === 501) && this.config.baseUrl?.trim()) {

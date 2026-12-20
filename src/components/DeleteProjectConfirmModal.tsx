@@ -52,8 +52,13 @@ export function DeleteProjectConfirmModal({
     const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled');
     const first = buttons[0], last = buttons[buttons.length - 1];
     if (!first) event.preventDefault();
-    else if (event.shiftKey && event.target === first) { event.preventDefault(); last.focus(); }
-    else if (!event.shiftKey && event.target === last) { event.preventDefault(); first.focus(); }
+    else if (event.shiftKey && event.target === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && event.target === last) {
+      event.preventDefault();
+      first.focus();
+    }
   };
 
   return (
@@ -65,7 +70,10 @@ export function DeleteProjectConfirmModal({
       aria-describedby="delete-project-confirm-name delete-project-confirm-desc"
       data-testid="delete-project-confirm-modal"
       className="m-auto w-[calc(100%-2rem)] max-w-[440px] rounded-[8px] border-0 bg-transparent p-0 shadow-[var(--shadow-modal)] backdrop:bg-[var(--scrim)]"
-      onCancel={(e) => { e.preventDefault(); if (!busy) onCancel(); }}
+      onCancel={(e) => {
+        e.preventDefault();
+        if (!busy) onCancel();
+      }}
       onClick={(e) => { if (e.target === e.currentTarget && !busy) onCancel(); }}
       onKeyDown={onKeyDown}
     >

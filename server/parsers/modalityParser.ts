@@ -163,7 +163,10 @@ export function computeAudioWaveformBars(
       if (totalFrames > 0) {
         const readSample = (pos: number): number => {
           if (pos + bps > buffer.byteLength) return 0;
-          if (audioFormat === 3 && bps === 4) { const v = buffer.readFloatLE(pos); return Number.isFinite(v) ? clamp(v, -1, 1) : 0; }
+          if (audioFormat === 3 && bps === 4) {
+            const v = buffer.readFloatLE(pos);
+            return Number.isFinite(v) ? clamp(v, -1, 1) : 0;
+          }
           if (bps === 1) return (buffer.readUInt8(pos) - 128) / 128;
           if (bps === 2) return buffer.readInt16LE(pos) / 32768;
           if (bps === 3) return (((buffer[pos]! | (buffer[pos + 1]! << 8) | (buffer[pos + 2]! << 16)) << 8) >> 8) / 8388608;
@@ -486,10 +489,20 @@ export class DeterministicTextParser implements ModalityParserAdapter {
 
     for (let i = 0; i < lines.length;) {
       const trimmed = lines[i]!.trim();
-      if (!trimmed) { flushPara(); i += 1; continue; }
+      if (!trimmed) {
+        flushPara();
+        i += 1;
+        continue;
+      }
 
       const heading = /^#{1,6}\s+(.+)$/.exec(trimmed);
-      if (heading) { flushPara(); sectionCount += 1; currentHeading = heading[1]!.trim(); i += 1; continue; }
+      if (heading) {
+        flushPara();
+        sectionCount += 1;
+        currentHeading = heading[1]!.trim();
+        i += 1;
+        continue;
+      }
 
       if (trimmed.startsWith('$$')) {
         flushPara();
@@ -503,7 +516,11 @@ export class DeterministicTextParser implements ModalityParserAdapter {
           i += 1;
           while (i < lines.length) {
             const nt = lines[i]!.trim();
-            if (nt.endsWith('$$')) { mathLines.push(nt.slice(0, -2)); i += 1; break; }
+            if (nt.endsWith('$$')) {
+              mathLines.push(nt.slice(0, -2));
+              i += 1;
+              break;
+            }
             mathLines.push(lines[i]!);
             i += 1;
           }

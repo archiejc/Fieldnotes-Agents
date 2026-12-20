@@ -53,7 +53,9 @@ export const CloudAccountModal: React.FC<CloudAccountModalProps> = ({ open, loca
     listUserMcpTokens()
       .then((res) => {
         if (cancelled) return;
-        setTokens(res.tokens); setMcpEndpointUrl(res.mcpEndpointUrl); setSkillUrl(res.skillUrl);
+        setTokens(res.tokens);
+        setMcpEndpointUrl(res.mcpEndpointUrl);
+        setSkillUrl(res.skillUrl);
       })
       .catch((err) => !cancelled && setError(errorMessage(err, 'Failed to load MCP tokens.')))
       .finally(() => !cancelled && setLoading(false));
@@ -63,23 +65,33 @@ export const CloudAccountModal: React.FC<CloudAccountModalProps> = ({ open, loca
   if (!open || !user) return null;
 
   const handleCreate = async () => {
-    setCreating(true); setError(null);
+    setCreating(true);
+    setError(null);
     try {
       const created = await createUserMcpToken(labelInput.trim() || undefined);
       setTokens((prev) => [created.tokenRecord, ...prev]);
-      setMcpEndpointUrl(created.mcpEndpointUrl); setSkillUrl(created.skillUrl);
-      setNewlyCreatedToken(created.token); setLabelInput('');
+      setMcpEndpointUrl(created.mcpEndpointUrl);
+      setSkillUrl(created.skillUrl);
+      setNewlyCreatedToken(created.token);
+      setLabelInput('');
     } catch (err) { setError(errorMessage(err, 'Failed to create token.')); } finally { setCreating(false); }
   };
 
   const handleRevoke = async (id: string) => {
     setError(null);
-    try { await revokeUserMcpToken(id); setTokens((prev) => prev.filter((tok) => tok.id !== id)); }
+    try {
+      await revokeUserMcpToken(id);
+      setTokens((prev) => prev.filter((tok) => tok.id !== id));
+    }
     catch (err) { setError(errorMessage(err, 'Failed to revoke token.')); }
   };
 
   const copyText = async (text: string, mode: 'token' | 'prompt') => {
-    try { await navigator.clipboard.writeText(text); setCopiedMode(mode); setTimeout(() => setCopiedMode(null), 2000); }
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedMode(mode);
+      setTimeout(() => setCopiedMode(null), 2000);
+    }
     catch { /* clipboard unavailable */ }
   };
 
@@ -106,7 +118,10 @@ export const CloudAccountModal: React.FC<CloudAccountModalProps> = ({ open, loca
               <div className="text-[13.5px] font-medium text-[var(--ink)] truncate">{user.displayName || user.email || user.uid}</div>
               {user.email && <div className="text-[12px] text-[var(--ink-secondary)] truncate">{user.email}</div>}
             </div>
-            <button type="button" onClick={() => { onClose(); void signOut(); }}
+            <button type="button" onClick={() => {
+              onClose();
+              void signOut();
+            }}
               className={`h-8 px-3 text-[12.5px] text-[var(--ink-secondary)] hover:text-[var(--ink)] ${OUTLINE_BTN_CLS}`}>
               <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
               <span>{t('退出登录', 'Sign Out')}</span>

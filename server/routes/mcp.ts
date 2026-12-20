@@ -166,7 +166,7 @@ export function createMcpRouter(deps: CreateMcpRouterDeps): Router {
         if (cloudAuthActive) {
           mcpAuthUser = { uid: (await resolveAdminUidByEmail(deps.db, envSource.FIELDNOTES_ADMIN_EMAIL)) || '__legacy_team_only__', email: envSource.FIELDNOTES_ADMIN_EMAIL?.trim() || null };
         }
-      } else { sendRpcErr(401, null, -32001, 'Unauthorized MCP access.'); return; }
+      } else return sendRpcErr(401, null, -32001, 'Unauthorized MCP access.');
     } else if (cloudAuthActive || configuredToken) {
       sendRpcErr(401, null, -32001, 'Unauthorized MCP access.');
       return;
@@ -199,7 +199,7 @@ export function createMcpRouter(deps: CreateMcpRouterDeps): Router {
       res.json({ jsonrpc: '2.0', id, result: { resources: [{ uri: 'fieldnotes://skill/SKILL.md', name: 'FieldNotes Universal Research Workflow Skill', description: 'Complete 3-stage Curate -> Ontology -> Graph protocol for Codex, Antigravity, Claude Code, and DeepSeek Harness.', mimeType: 'text/markdown' }] } });
     } else if (rpc.method === 'resources/read') {
       const uri = typeof rpc.params?.uri === 'string' ? rpc.params.uri : '';
-      if (uri !== 'fieldnotes://skill/SKILL.md') { sendRpcErr(200, id, -32002, `Resource not found: ${uri}`); return; }
+      if (uri !== 'fieldnotes://skill/SKILL.md') return sendRpcErr(200, id, -32002, `Resource not found: ${uri}`);
       const text = await fs.readFile(resolveSkillMarkdownFile(envSource), 'utf8').catch(() => '# FieldNotes Skill');
       res.json({ jsonrpc: '2.0', id, result: { contents: [{ uri, mimeType: 'text/markdown', text }] } });
     } else if (rpc.method === 'tools/call') {
@@ -226,7 +226,10 @@ export function createMcpRouter(deps: CreateMcpRouterDeps): Router {
     const unsubscribe = deps.eventBus.subscribe(projectId, (evt) => writeEvent(evt.type, evt));
     const heartbeat = setInterval(() => { if (!res.writableEnded && !res.destroyed) res.write(': keepalive\n\n'); }, 25_000);
     heartbeat.unref?.();
-    req.on('close', () => { clearInterval(heartbeat); unsubscribe(); });
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+    });
   });
 
   return router;

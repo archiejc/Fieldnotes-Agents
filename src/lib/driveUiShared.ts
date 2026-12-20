@@ -107,11 +107,18 @@ export function handleDriveImportError(opts: {
       : `请先配置 "${requiredSlot}" 模型槽位，再对多模态文件进行摘录提取。`);
     const modelStatus = isModelNotConfiguredError(err) ? err.modelStatus : anyErr?.modelStatus;
     clearImporting();
-    if (onRequireModelSetup) { onRequireModelSetup({ requiredSlot, message, modelStatus }); onClose?.(); return; }
+    if (onRequireModelSetup) {
+      onRequireModelSetup({ requiredSlot, message, modelStatus });
+      onClose?.();
+      return;
+    }
     setError(message);
     return;
   }
-  if (err instanceof GoogleDriveApiError && err.status === 401) { clearExpiredDriveAccessToken(); onUnauthorized(); }
+  if (err instanceof GoogleDriveApiError && err.status === 401) {
+    clearExpiredDriveAccessToken();
+    onUnauthorized();
+  }
   setError(formatDriveApiError(err, isEn));
 }
 
@@ -128,39 +135,63 @@ export function useDriveFileList(opts: {
   const listReqSeqRef = useRef(0), inFlightQueryRef = useRef<string | null>(null), loadingFilesRef = useRef(false);
 
   const abortListRequests = useCallback(() => {
-    listAbortRef.current?.abort(); listReqSeqRef.current += 1;
-    loadingFilesRef.current = false; inFlightQueryRef.current = null;
-    setLoadingFiles(false); setLoadingMore(false);
+    listAbortRef.current?.abort();
+    listReqSeqRef.current += 1;
+    loadingFilesRef.current = false;
+    inFlightQueryRef.current = null;
+    setLoadingFiles(false);
+    setLoadingMore(false);
   }, []);
 
   const fetchPage = useCallback(async (query: string, pageToken?: string) => {
     const isMore = Boolean(pageToken);
-    if (!isMore) { appliedSearchRef.current = query; listAbortRef.current?.abort(); }
+    if (!isMore) {
+      appliedSearchRef.current = query;
+      listAbortRef.current?.abort();
+    }
     const controller = new AbortController();
     listAbortRef.current = controller;
     const reqSeq = ++listReqSeqRef.current;
 
     if (isMore) setLoadingMore(true);
-    else { inFlightQueryRef.current = query; loadingFilesRef.current = true; setLoadingFiles(true); setLoadingMore(false); }
+    else {
+      inFlightQueryRef.current = query;
+      loadingFilesRef.current = true;
+      setLoadingFiles(true);
+      setLoadingMore(false);
+    }
     setError(null);
 
     try {
       const token = await getGoogleDriveAccessToken();
       if (controller.signal.aborted || reqSeq !== listReqSeqRef.current) return;
-      if (!token) { setAuthSnap(getDriveAuthSnapshot()); return; }
+      if (!token) {
+        setAuthSnap(getDriveAuthSnapshot());
+        return;
+      }
       const res = await listGoogleDriveFiles(token, { search: query, pageSize, ...(pageToken ? { pageToken } : {}), signal: controller.signal });
       if (controller.signal.aborted || reqSeq !== listReqSeqRef.current) return;
-      if (isMore) setFiles((prev) => { const seen = new Set(prev.map((i) => i.id)); return [...prev, ...res.files.filter((i) => !seen.has(i.id))]; });
+      if (isMore) setFiles((prev) => {
+        const seen = new Set(prev.map((i) => i.id));
+        return [...prev, ...res.files.filter((i) => !seen.has(i.id))];
+      });
       else setFiles(res.files);
       setNextPageToken(res.nextPageToken);
     } catch (err) {
       if (isAbortError(err, controller.signal) || reqSeq !== listReqSeqRef.current) return;
-      if (err instanceof GoogleDriveApiError && err.status === 401) { clearExpiredDriveAccessToken(); setAuthSnap(getDriveAuthSnapshot()); }
+      if (err instanceof GoogleDriveApiError && err.status === 401) {
+        clearExpiredDriveAccessToken();
+        setAuthSnap(getDriveAuthSnapshot());
+      }
       setError(formatError(err, isEn));
     } finally {
       if (reqSeq === listReqSeqRef.current) {
         if (isMore) setLoadingMore(false);
-        else { loadingFilesRef.current = false; inFlightQueryRef.current = null; setLoadingFiles(false); }
+        else {
+          loadingFilesRef.current = false;
+          inFlightQueryRef.current = null;
+          setLoadingFiles(false);
+        }
       }
     }
   }, [formatError, isEn, pageSize, setAuthSnap, setError]);

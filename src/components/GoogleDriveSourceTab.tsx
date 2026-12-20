@@ -51,27 +51,42 @@ export function GoogleDriveSourceTab({
   const handleSignIn = async () => {
     setSigningIn(true);
     setError(null);
-    try { await googleDriveSignIn(); setAuthSnap(getDriveAuthSnapshot()); }
+    try {
+      await googleDriveSignIn();
+      setAuthSnap(getDriveAuthSnapshot());
+    }
     catch (err) { setError(err instanceof Error ? err.message : isEn ? 'Google Sign-In failed.' : 'Google 登录失败。'); }
     finally { setSigningIn(false); }
   };
 
   const handleSignOut = async () => {
-    clearFiles(); setError(null);
-    await googleDriveLogout(); setAuthSnap(getDriveAuthSnapshot());
+    clearFiles();
+    setError(null);
+    await googleDriveLogout();
+    setAuthSnap(getDriveAuthSnapshot());
   };
 
   const handleResetClientConfig = async () => {
     setError(null);
-    try { await clearGoogleDriveClientConfig(); setAuthSnap(getDriveAuthSnapshot()); }
+    try {
+      await clearGoogleDriveClientConfig();
+      setAuthSnap(getDriveAuthSnapshot());
+    }
     catch (err) { setError(err instanceof Error ? err.message : isEn ? 'Failed to clear Google OAuth configuration.' : '清除 Google OAuth 配置失败。'); }
   };
 
   const handleImport = async (item: DriveFileItem) => {
-    if (!onUploadFile) { setError(isEn ? 'Upload channel is not ready yet.' : '文件上传通道尚未就绪。'); return; }
+    if (!onUploadFile) {
+      setError(isEn ? 'Upload channel is not ready yet.' : '文件上传通道尚未就绪。');
+      return;
+    }
     const token = await getGoogleDriveAccessToken();
-    if (!token) { setAuthSnap(getDriveAuthSnapshot()); return; }
-    setImportingFileId(item.id); setError(null);
+    if (!token) {
+      setAuthSnap(getDriveAuthSnapshot());
+      return;
+    }
+    setImportingFileId(item.id);
+    setError(null);
     try {
       const { file, suggestedTitle } = await downloadDriveFileAsBrowserFile(token, item);
       await onUploadFile(file, suggestedTitle);

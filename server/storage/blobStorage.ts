@@ -274,7 +274,7 @@ export class LocalFsBlobStorage implements BlobStorageAdapter {
     return { kind: 'local_path' as const, absolutePath, mimeType };
   }
 
-  async readBlobBuffer(projectId: string, blobKey: string) {
+  async readBlobBuffer(projectId: string, blobKey: string): Promise<{ buffer: Buffer; mimeType: string }> {
     const { blobPath, metaPath } = this.resolveBlobPaths(projectId, blobKey);
     const realBlobPath = await this.verifyExistingRegularFile(projectId, blobKey, blobPath);
     const [buffer, mimeType] = await Promise.all([
@@ -355,7 +355,10 @@ export async function serveLocalBlobWithRange({ req, res, absolutePath, mimeType
   const isHead = (req.method ?? 'GET').toUpperCase() === 'HEAD';
   const parsedRange = parseHttpByteRange(Array.isArray(req.headers.range) ? req.headers.range[0] : req.headers.range, totalSize);
   res.setHeader('Accept-Ranges', 'bytes');
-  if (parsedRange.kind === 'unsatisfiable') { res.setHeader('Content-Range', `bytes */${totalSize}`); return endWithStatus(res, 416); }
+  if (parsedRange.kind === 'unsatisfiable') {
+    res.setHeader('Content-Range', `bytes */${totalSize}`);
+    return endWithStatus(res, 416);
+  }
   res.setHeader('Content-Type', mimeType);
   if (parsedRange.kind === 'none') {
     res.statusCode = 200;

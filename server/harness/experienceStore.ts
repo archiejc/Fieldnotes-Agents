@@ -588,9 +588,16 @@ function parseIndexMarkdownContent(rawInput: string) {
         continue;
       }
       seen.add(k);
-      if (k === 'title') { row.rawTitle = v; row.title = v; }
-      else if (k === 'cues') { row.rawCues = v; row.cues = splitCues(v); }
-      else if (k === 'skills') { row.rawSkills = v; row.relatedSkills = v.split(/[,，]+/).map((s) => s.trim()).filter(Boolean); }
+      if (k === 'title') {
+        row.rawTitle = v;
+        row.title = v;
+      } else if (k === 'cues') {
+        row.rawCues = v;
+        row.cues = splitCues(v);
+      } else if (k === 'skills') {
+        row.rawSkills = v;
+        row.relatedSkills = v.split(/[,，]+/).map((s) => s.trim()).filter(Boolean);
+      }
       else if (k === 'cardchars') {
         row.rawCardChars = v;
         row.hasCardChars = true;
@@ -857,7 +864,10 @@ function renderIndexMarkdownWithFixedPointChars(rows: ReadonlyArray<string>, fp:
   const render = (chars: number) => ['---', 'schemaVersion: 1', `alwaysOnChars: ${chars}`, `storeFingerprint: ${fp}`, '---', '', '# Domain Experience Index', '', ...rows, ''].join('\n');
   let prevLen = 0;
   let rendered = render(prevLen);
-  for (let i = 0; i < 4 && rendered.length !== prevLen; i += 1) { prevLen = rendered.length; rendered = render(prevLen); }
+  for (let i = 0; i < 4 && rendered.length !== prevLen; i += 1) {
+    prevLen = rendered.length;
+    rendered = render(prevLen);
+  }
   return rendered;
 }
 
@@ -946,7 +956,10 @@ export function evaluateAlwaysOnRepoBudget(
 export function buildCanonicalExperienceStoreSnapshot(params: {
   experiencesDir: string;
   pendingMutation?: { domainSlug: string; explicitDomainTitle?: string; entry: DomainExperienceEntry };
-}) {
+}): {
+  rows: string[]; fingerprint: string; finalIndexMarkdown: string;
+  cardContentBySlug: ReadonlyMap<string, string>; targetCardMarkdown?: string; resolvedTargetTitle?: string;
+} {
   const resolvedDir = path.resolve(params.experiencesDir);
   assertCleanExperienceStorePaths(resolvedDir);
   const indexPath = path.join(resolvedDir, 'INDEX.md');

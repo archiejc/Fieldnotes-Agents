@@ -207,7 +207,11 @@ export function inspectImportPayloadRawRanges(buf: Buffer): ImportPayloadByteRan
     }
     if (state === STATE_OBJ_COMMA_OR_END || state === STATE_ARR_COMMA_OR_END) {
       const isObj = state === STATE_OBJ_COMMA_OR_END;
-      if (b === 0x2c) { pos += 1; state = isObj ? STATE_OBJ_KEY : STATE_ARR_VALUE; continue; }
+      if (b === 0x2c) {
+        pos += 1;
+        state = isObj ? STATE_OBJ_KEY : STATE_ARR_VALUE;
+        continue;
+      }
       if (b === (isObj ? 0x7d : 0x5d) && closeFrame(isObj)) continue;
       return null;
     }

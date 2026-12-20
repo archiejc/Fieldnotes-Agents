@@ -76,7 +76,10 @@ function groupByKey<T>(items: ReadonlyArray<T>, getKey: (item: T) => string): Ma
   for (const item of items) {
     const k = getKey(item);
     let arr = map.get(k);
-    if (!arr) { arr = []; map.set(k, arr); }
+    if (!arr) {
+      arr = [];
+      map.set(k, arr);
+    }
     arr.push(item);
   }
   return map;
@@ -286,7 +289,12 @@ export function orderGraphItemsBalancedAcrossSources<
 
   const activeOrder: string[] = [];
   const seen = new Set<string>();
-  const addSid = (sid: string) => { if (sid && !seen.has(sid)) { seen.add(sid); activeOrder.push(sid); } };
+  const addSid = (sid: string) => {
+    if (sid && !seen.has(sid)) {
+      seen.add(sid);
+      activeOrder.push(sid);
+    }
+  };
   for (const s of sources) if (!s.isStagedPreset && s.included !== false) addSid(s.id);
   for (const item of items) for (const sid of item.sourceIds) addSid(sid);
 

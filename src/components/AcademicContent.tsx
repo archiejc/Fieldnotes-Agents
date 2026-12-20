@@ -50,7 +50,11 @@ export function splitMathSegments(input: string): MathSegment[] {
   const segments: MathSegment[] = [];
   let cursor = 0;
   let textBuf = '';
-  const flush = () => { if (textBuf) { segments.push({ type: 'text', value: textBuf }); textBuf = ''; } };
+  const flush = () => {
+    if (!textBuf) return;
+    segments.push({ type: 'text', value: textBuf });
+    textBuf = '';
+  };
   const tryDelimited = (open: string, close: string, type: 'display_math' | 'inline_math', singleLine: boolean): boolean => {
     if (!input.startsWith(open, cursor)) return false;
     const closeIdx = input.indexOf(close, cursor + open.length);
@@ -81,9 +85,15 @@ export function splitMathSegments(input: string): MathSegment[] {
       let idx = cursor + 1;
       let found = -1;
       while (idx < input.length) {
-        if (input[idx] === '\\' && input[idx + 1] === '$') { idx += 2; continue; }
+        if (input[idx] === '\\' && input[idx + 1] === '$') {
+          idx += 2;
+          continue;
+        }
         if (input[idx] === '\n') break;
-        if (input[idx] === '$') { found = idx; break; }
+        if (input[idx] === '$') {
+          found = idx;
+          break;
+        }
         idx += 1;
       }
       if (found > cursor + 1) {
@@ -138,7 +148,10 @@ export function extractInlineGraphRefIds(
     const item = m[1] ? resolveGraphRef(graphRefs, m[1]) : undefined;
     if (!item) continue;
     const [seen, list] = item.kind === 'node' ? [seenN, nodeIds] : [seenE, edgeIds];
-    if (!seen.has(item.id)) { seen.add(item.id); list.push(item.id); }
+    if (!seen.has(item.id)) {
+      seen.add(item.id);
+      list.push(item.id);
+    }
   }
   return { nodeIds, edgeIds };
 }
@@ -346,7 +359,10 @@ function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
   while (i < lines.length) {
     const raw = lines[i]!;
     const trimmed = raw.trim();
-    if (!trimmed) { i += 1; continue; }
+    if (!trimmed) {
+      i += 1;
+      continue;
+    }
 
     if (trimmed.startsWith('$$') || trimmed.startsWith('\\[')) {
       const close = trimmed.startsWith('\\[') ? '\\]' : '$$';
@@ -359,7 +375,11 @@ function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       i += 1;
       while (i < lines.length) {
         const l = lines[i]!;
-        if (l.trim().endsWith(close)) { math.push(l.trim().slice(0, -2)); i += 1; break; }
+        if (l.trim().endsWith(close)) {
+          math.push(l.trim().slice(0, -2));
+          i += 1;
+          break;
+        }
         math.push(l);
         i += 1;
       }
@@ -368,12 +388,19 @@ function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
     }
 
     const heading = trimmed.match(/^(#{1,4})\s+(.+)$/);
-    if (heading) { blocks.push({ type: 'heading', level: heading[1]!.length, content: heading[2]!.trim() }); i += 1; continue; }
+    if (heading) {
+      blocks.push({ type: 'heading', level: heading[1]!.length, content: heading[2]!.trim() });
+      i += 1;
+      continue;
+    }
 
     if (trimmed.includes('|') && i + 1 < lines.length && /^\|?[\s:|-]+\|?$/.test(lines[i + 1]!.trim()) && lines[i + 1]!.includes('-')) {
       const table = [raw];
       i += 1;
-      while (i < lines.length && lines[i]!.trim().includes('|')) { table.push(lines[i]!); i += 1; }
+      while (i < lines.length && lines[i]!.trim().includes('|')) {
+        table.push(lines[i]!);
+        i += 1;
+      }
       blocks.push({ type: 'table', content: table.join('\n') });
       continue;
     }

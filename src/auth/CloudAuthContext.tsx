@@ -58,7 +58,10 @@ export const CloudAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     let unsubscribeAuth: (() => void) | null = null;
     const resetLocalMode = () => {
       if (cancelled) return;
-      setEnabled(false); setUser(null); setApiAuthTokenProvider(null); setReady(true);
+      setEnabled(false);
+      setUser(null);
+      setApiAuthTokenProvider(null);
+      setReady(true);
     };
     try {
       if (typeof window !== 'undefined' && window.self !== window.top) setPopupBlockedOrEmbedded(true);
@@ -128,7 +131,12 @@ export const CloudAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         resetLocalMode();
       }
     })();
-    return () => { cancelled = true; authOpSeqRef.current += 1; sessionSyncAbortRef.current?.abort(); unsubscribeAuth?.(); };
+    return () => {
+      cancelled = true;
+      authOpSeqRef.current += 1;
+      sessionSyncAbortRef.current?.abort();
+      unsubscribeAuth?.();
+    };
   }, []);
 
   const signInWithGoogle = useCallback(async () => {
@@ -173,7 +181,10 @@ export const CloudAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const { signOut: fbSignOut } = await import('firebase/auth');
       await fbSignOut(auth as Parameters<typeof fbSignOut>[0]);
     } finally {
-      if (authOpSeqRef.current === mySeq) { setUser(null); setPdfPreviewAuthTransitioning(false); }
+      if (authOpSeqRef.current === mySeq) {
+        setUser(null);
+        setPdfPreviewAuthTransitioning(false);
+      }
     }
   }, []);
 

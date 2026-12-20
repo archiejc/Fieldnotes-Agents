@@ -41,10 +41,16 @@ async function main(): Promise<void> {
   let pendingSignal: string | null = null;
 
   const shutdown = async (signal: string): Promise<void> => {
-    if (!readyApp || !activeServer) { pendingSignal = signal; return; }
+    if (!readyApp || !activeServer) {
+      pendingSignal = signal;
+      return;
+    }
     if (shuttingDown) return;
     shuttingDown = true;
-    if (keepAliveTimer) { clearInterval(keepAliveTimer); keepAliveTimer = null; }
+    if (keepAliveTimer) {
+      clearInterval(keepAliveTimer);
+      keepAliveTimer = null;
+    }
     removeInstanceRecordIfOwned(readyApp.paths.baseDataDir, readyApp.instanceId);
     try {
       const closed = new Promise<void>((resolve) => {
@@ -80,9 +86,15 @@ async function main(): Promise<void> {
     try {
       await new Promise<void>((resolve, reject) => {
         httpServer.once('error', reject);
-        httpServer.listen(parsedPort, host, () => { httpServer.off('error', reject); resolve(); });
+        httpServer.listen(parsedPort, host, () => {
+          httpServer.off('error', reject);
+          resolve();
+        });
       });
-    } catch (err) { await appInstance.close().catch(() => {}); throw err; }
+    } catch (err) {
+      await appInstance.close().catch(() => {});
+      throw err;
+    }
     const boundPort = (httpServer.address() as AddressInfo | null)?.port ?? parsedPort;
     if (isStrictLoopbackHost(host) || host === '0.0.0.0') {
       writeInstanceRecord(appInstance.paths.baseDataDir, {
@@ -97,7 +109,10 @@ async function main(): Promise<void> {
   const booted = usesLocalPglite ? await withStartupLock(baseDataDir, bootServer) : await bootServer();
   readyApp = booted.appInstance;
   activeServer = booted.httpServer;
-  if (pendingSignal) { await shutdown(pendingSignal); return; }
+  if (pendingSignal) {
+    await shutdown(pendingSignal);
+    return;
+  }
   activeServer.ref?.();
   keepAliveTimer = setInterval(() => {}, 60_000);
   process.stdout.write(`[fieldnotes-server] Ready on http://${host}:${booted.boundPort} (mode=${readyApp.mode}, db=${readyApp.dbCtx.storageMode}, blobs=${readyApp.blobStorage.mode})\n`);

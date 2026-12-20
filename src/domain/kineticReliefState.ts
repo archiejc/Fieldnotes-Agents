@@ -258,11 +258,13 @@ export function computeEnterKeycapScreenBounds(camera: ReliefCamera): EnterKeyca
     [-72.5, RELIEF_KEYCAP_REST_HEIGHT, cz - 21.7], [72.5, RELIEF_KEYCAP_REST_HEIGHT, cz - 21.7],
     [72.5, RELIEF_KEYCAP_REST_HEIGHT, cz + 17.7], [-72.5, RELIEF_KEYCAP_REST_HEIGHT, cz + 17.7],
   ];
-  let minX = Infinity; let maxX = -Infinity; let minY = Infinity; let maxY = -Infinity;
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   for (const [wx, wy, wz] of corners) {
     const pt = projectReliefPoint(wx, wy, wz, camera);
-    if (pt.x < minX) minX = pt.x; if (pt.x > maxX) maxX = pt.x;
-    if (pt.y < minY) minY = pt.y; if (pt.y > maxY) maxY = pt.y;
+    if (pt.x < minX) minX = pt.x;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.y > maxY) maxY = pt.y;
   }
   return { left: minX - 4, top: minY - 4, width: maxX - minX + 8, height: maxY - minY + 8 };
 }

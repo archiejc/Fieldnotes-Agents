@@ -65,7 +65,10 @@ const canFetchApi = () => typeof window !== 'undefined' || customFetch !== null 
 const endpoint = (pathname: string) => `${getApiBaseUrl()}${pathname}`;
 const hasValidToken = () => Boolean(state.accessToken) && Date.now() < state.accessTokenExpiresAt - TOKEN_REFRESH_BUFFER_MS;
 const isPendingStage = (s?: DriveAuthStage) => s === 'waiting_callback' || s === 'exchanging_token';
-const clearToken = () => { state.accessToken = null; state.accessTokenExpiresAt = 0; };
+const clearToken = () => {
+  state.accessToken = null;
+  state.accessTokenExpiresAt = 0;
+};
 const resetTransient = (stage: DriveAuthStage = 'idle') => {
   Object.assign(state, { authInProgress: false, attemptId: null, authStage: stage, errorCode: null, authUrl: null });
 };
@@ -79,7 +82,10 @@ const getSnapshot = (): DriveAuthSnapshot => ({
   configSource: state.configSource, clientIdHint: state.clientIdHint,
   hasAccessToken: hasValidToken(), needsAuth: !state.connected, error: state.error, authUrl: state.authUrl,
 });
-const notify = () => { const snap = getSnapshot(); for (const l of subscribers) l(snap); };
+const notify = () => {
+  const snap = getSnapshot();
+  for (const l of subscribers) l(snap);
+};
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 function applyStatus(status: DriveAuthStatusResponse): void {
@@ -327,7 +333,10 @@ async function mutateConfig(body: unknown, fallback: string, reset: boolean): Pr
   if (!canFetchApi()) throw new Error('Google Drive client config endpoint is unavailable.');
   const res = await postAuth('/api/google-drive/auth/client-config', body, fallback);
   const data = (await res.json()) as { ok: boolean; status: DriveAuthStatusResponse };
-  if (reset) { clearToken(); resetTransient('idle'); }
+  if (reset) {
+    clearToken();
+    resetTransient('idle');
+  }
   if (data?.status) applyStatus(data.status);
   notify();
   return getSnapshot();
@@ -357,7 +366,10 @@ export async function googleDriveLogout(): Promise<void> {
   try {
     const res = await postAuth('/api/google-drive/auth/logout', {}, 'Failed to log out of Google Drive');
     const data = (await res.json()) as { ok: boolean; status?: DriveAuthStatusResponse };
-    if (data?.status) { applyStatus(data.status); notify(); }
+    if (data?.status) {
+      applyStatus(data.status);
+      notify();
+    }
   } catch { /* Local disconnect state is already cleared cleanly. */ }
 }
 
@@ -366,7 +378,10 @@ export function setDriveAuthPollIntervalForTest(ms: number | null): void { pollI
 export function resetDriveAuthStateForTest(): void {
   attemptGen += 1;
   Object.assign(state, createInitialState());
-  inFlightStatus = null; inFlightToken = null; inFlightForceToken = null;
-  customFetch = null; pollIntervalOverride = null;
+  inFlightStatus = null;
+  inFlightToken = null;
+  inFlightForceToken = null;
+  customFetch = null;
+  pollIntervalOverride = null;
   subscribers.clear();
 }

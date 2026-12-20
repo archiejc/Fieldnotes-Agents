@@ -67,13 +67,19 @@ async function listenLoopback(httpServer: http.Server, preferredPort: number): P
     const onInitialError = (err: NodeJS.ErrnoException) => {
       if (err.code === 'EADDRINUSE' && preferredPort !== 0) {
         httpServer.once('error', reject);
-        httpServer.listen(0, '127.0.0.1', () => { httpServer.off('error', reject); resolve(); });
+        httpServer.listen(0, '127.0.0.1', () => {
+          httpServer.off('error', reject);
+          resolve();
+        });
         return;
       }
       reject(err);
     };
     httpServer.once('error', onInitialError);
-    httpServer.listen(preferredPort, '127.0.0.1', () => { httpServer.off('error', reject); resolve(); });
+    httpServer.listen(preferredPort, '127.0.0.1', () => {
+      httpServer.off('error', reject);
+      resolve();
+    });
   });
   const addr = httpServer.address() as AddressInfo | null;
   if (!addr || typeof addr.port !== 'number') throw new Error('Failed to bind local loopback port for FieldNotes Desktop.');
@@ -122,7 +128,12 @@ export async function createDesktopBackendController(options: DesktopBackendCont
   let consecutiveFailures = 0;
   let stopped = false;
 
-  const stopHealthMonitor = () => { if (healthTimer) { clearInterval(healthTimer); healthTimer = null; } };
+  const stopHealthMonitor = () => {
+    if (healthTimer) {
+      clearInterval(healthTimer);
+      healthTimer = null;
+    }
+  };
   const startHealthMonitor = () => {
     stopHealthMonitor();
     if (pollIntervalMs <= 0) return;
@@ -239,9 +250,12 @@ export async function createDesktopBackendController(options: DesktopBackendCont
     if (stopped || mode !== 'reused' || (!reusedTarget && !waitingForHeadlessRelease) || monitorInFlight) return;
     monitorInFlight = true;
     try {
-      if (waitingForHeadlessRelease) { await handleDisconnect(); return; }
+      if (waitingForHeadlessRelease) return handleDisconnect();
       if (!reusedTarget) return;
-      if (await probeReusedTarget(reusedTarget)) { consecutiveFailures = 0; return; }
+      if (await probeReusedTarget(reusedTarget)) {
+        consecutiveFailures = 0;
+        return;
+      }
       if (++consecutiveFailures >= failoverThreshold) await handleDisconnect();
     } finally { monitorInFlight = false; }
   };

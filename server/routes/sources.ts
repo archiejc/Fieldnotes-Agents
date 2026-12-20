@@ -401,7 +401,10 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
   // POST /api/projects/:projectId/sources/upload
   router.post(
     '/projects/:projectId/sources/upload',
-    asyncHandler(async (req, _res, next) => { await assertProjectExists(db, req.params.projectId); next(); }),
+    asyncHandler(async (req, _res, next) => {
+      await assertProjectExists(db, req.params.projectId);
+      next();
+    }),
     handleMultipartFile,
     asyncHandler(async (req, res) => {
       const { projectId } = req.params;

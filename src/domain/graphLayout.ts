@@ -327,7 +327,11 @@ export function computeAntiOverlapLayout(
       let dx = posX[i]! - posX[j]!;
       let dy = posY[i]! - posY[j]!;
       let dist = Math.hypot(dx, dy);
-      if (dist < 0.01) { dx = 1; dy = 0; dist = 1; }
+      if (dist < 0.01) {
+        dx = 1;
+        dy = 0;
+        dist = 1;
+      }
       if (dist < cellSize) {
         const rep = ((minSep * minSep) / dist) * 0.42;
         dispX[i]! += (dx / dist) * rep;
@@ -369,7 +373,11 @@ export function computeAntiOverlapLayout(
       let dy = posY[i]! - posY[j]!;
       let dist = Math.hypot(dx, dy);
       if (dist < hardMin) {
-        if (dist < 0.01) { dx = 1; dy = 0.25; dist = Math.hypot(dx, dy); }
+        if (dist < 0.01) {
+          dx = 1;
+          dy = 0.25;
+          dist = Math.hypot(dx, dy);
+        }
         const push = (hardMin - dist) * 0.56;
         posX[i]! += (dx / dist) * push;
         posY[i]! += (dy / dist) * push;
@@ -397,7 +405,7 @@ export function computeAntiOverlapLayout(
 
 export function computeGraphBounds(coords: Map<string, NodeCoord>) {
   if (coords.size === 0) return { minX: 0, minY: 0, maxX: 940, maxY: 500, width: 940, height: 500 };
-  let minX = Infinity; let minY = Infinity; let maxX = -Infinity; let maxY = -Infinity;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const pt of coords.values()) {
     if (pt.x < minX) minX = pt.x;
     if (pt.y < minY) minY = pt.y;

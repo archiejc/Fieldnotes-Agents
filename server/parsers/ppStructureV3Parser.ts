@@ -478,7 +478,10 @@ function isCategoricalTickRow(line: PositionedPdfLine, visualBoxes: Boxes, maxFo
     ? line.spans.map((s) => s.text.trim()).filter(Boolean)
     : t.split(/\s+/).filter(Boolean);
   if (tokens.length < 3 || tokens.length > 12) return false;
-  if (!tokens.every((tok) => { const c = tok.replace(/\.$/, ''); return tok.length <= 12 && c.length > 0 && c.length <= 10; })) return false;
+  if (!tokens.every((tok) => {
+    const c = tok.replace(/\.$/, '');
+    return tok.length <= 12 && c.length > 0 && c.length <= 10;
+  })) return false;
   if (t.includes('.')) {
     const dotted = tokens.filter((tok) => tok.includes('.'));
     if (!dotted.every((tok) => /^\d+\.\d+%?$/.test(tok)) && !(dotted.length >= 2 && dotted.every((tok) => /^[A-Za-z][A-Za-z0-9]{0,4}\.$/.test(tok) || /^\d+\.\d+%?$/.test(tok)))) {
@@ -1769,7 +1772,10 @@ function computeScatterGridStats(allBoxes: Boxes): ScatterGridStats | null {
   });
   const rowHGaps = colHGaps.length > 0 ? [] : bucketSortedItems([...bodyDots].sort((a, b) => a.y - b.y || a.x - b.x), (d) => d.y, Math.max(0.8, medH))
     .filter((b) => b.length >= 2)
-    .flatMap((b) => { const s = [...b].sort((a, b2) => a.x - b2.x); return sortedPositiveGaps(s.map((d) => d.x), s.map((d) => d.x + d.w), 10); });
+    .flatMap((b) => {
+      const s = [...b].sort((a, b2) => a.x - b2.x);
+      return sortedPositiveGaps(s.map((d) => d.x), s.map((d) => d.x + d.w), 10);
+    });
   return {
     medW, medH, tolW, tolH, bodyDots, bodyColumns, allColumns,
     stepX: colHGaps.length > 0 ? median(colHGaps) : rowHGaps.length > 0 ? median(rowHGaps) : 4.0,
@@ -2127,7 +2133,10 @@ function stitchFullPageStripTiles(rawBoxes: Boxes): { stitchedFullPages: Box[]; 
     const groups: Array<{ refA: number; refB: number; refSize: number; members: StripItem[] }> = [];
     for (const item of items) {
       const a = axis === 'horiz' ? item.box.y : item.box.x, size = axis === 'horiz' ? item.box.h : item.box.w, b = a + size;
-      let grp = groups.find((g) => { const tol = Math.min(2.0, Math.min(g.refSize, size) * 0.35); return Math.abs(g.refA - a) <= tol && Math.abs(g.refB - b) <= tol; });
+      let grp = groups.find((g) => {
+        const tol = Math.min(2.0, Math.min(g.refSize, size) * 0.35);
+        return Math.abs(g.refA - a) <= tol && Math.abs(g.refB - b) <= tol;
+      });
       if (!grp) groups.push((grp = { refA: a, refB: b, refSize: size, members: [] }));
       grp.members.push(item);
     }
@@ -2408,8 +2417,11 @@ function evaluateCompoundPolygons(
         { x0: outer.x0, y0: outer.y0, x1: inner.x0, y1: outer.y1 }, { x0: inner.x1, y0: outer.y0, x1: outer.x1, y1: outer.y1 },
         { x0: inner.x0, y0: outer.y0, x1: inner.x1, y1: inner.y0 }, { x0: inner.x0, y0: inner.y1, x1: inner.x1, y1: outer.y1 },
       ];
-      if (!subpaths.every((o, k) => k === i || k === j || consumed[k] || (() => { const ob = rawPolyBBox(o); return strips.every((st) => ob.x1 < st.x0 - 1e-4
-        || ob.x0 > st.x1 + 1e-4 || ob.y1 < st.y0 - 1e-4 || ob.y0 > st.y1 + 1e-4); })())) continue;
+      if (!subpaths.every((o, k) => {
+        if (k === i || k === j || consumed[k]) return true;
+        const ob = rawPolyBBox(o);
+        return strips.every((st) => ob.x1 < st.x0 - 1e-4 || ob.x0 > st.x1 + 1e-4 || ob.y1 < st.y0 - 1e-4 || ob.y0 > st.y1 + 1e-4);
+      })) continue;
       consumed[i] = consumed[j] = 1;
       for (const st of strips) if (st.x1 - st.x0 > 1e-4 && st.y1 - st.y0 > 1e-4) working.push(boundsToPoly(st));
       break;

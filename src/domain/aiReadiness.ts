@@ -90,18 +90,31 @@ function formatEngineLabels(p: {
   let fullPrefix: string;
   let model = cleanModel;
 
-  if (kind === 'codex_cli' || pid === 'prov-host-codex') { serviceLabel = cli('codex'); fullPrefix = 'OpenAI Codex'; }
-  else if (pid === 'prov-host-codex-key') { serviceLabel = 'Codex'; fullPrefix = 'OpenAI Codex'; model = cleanModel || 'gpt-4o'; }
-  else if (kind === 'antigravity_acp' || pid === 'prov-host-agy' || pid === 'prov-host-agy-gemini') {
-    serviceLabel = cli('agy'); fullPrefix = 'Google Antigravity';
+  if (kind === 'codex_cli' || pid === 'prov-host-codex') {
+    serviceLabel = cli('codex');
+    fullPrefix = 'OpenAI Codex';
+  } else if (pid === 'prov-host-codex-key') {
+    serviceLabel = 'Codex';
+    fullPrefix = 'OpenAI Codex';
+    model = cleanModel || 'gpt-4o';
+  } else if (kind === 'antigravity_acp' || pid === 'prov-host-agy' || pid === 'prov-host-agy-gemini') {
+    serviceLabel = cli('agy');
+    fullPrefix = 'Google Antigravity';
     model = cleanModel || (pid === 'prov-host-agy-gemini' ? 'gemini-4-hydrogen' : '');
-  } else if (kind === 'pi_cli' || pid === 'cli:pi' || pid.startsWith('prov-pi-cli')) { serviceLabel = fullPrefix = cli('pi'); }
-  else if (kind === 'claude_cli' || pid === 'prov-host-claude' || pid === 'prov-host-claude-cli' || (kind !== 'openai_compatible' && /anthropic|claude/i.test(raw))) {
-    serviceLabel = fullPrefix = cli('claude'); model = (cleanModel || 'default').replace(/-\d{8}$/, '');
-  } else if (kind === 'dsh_cli' || pid === 'cli:dsh') { serviceLabel = fullPrefix = cli('dsh'); }
-  else if (pid === 'prov-host-deepseek' || /deepseek/i.test(raw)) { serviceLabel = fullPrefix = 'DeepSeek'; model = cleanModel || 'deepseek-chat'; }
-  else if (kind === 'gemini_api' || kind === 'vertex_adc') { serviceLabel = kind === 'vertex_adc' ? 'Vertex AI' : 'Gemini'; fullPrefix = raw || serviceLabel; }
-  else {
+  } else if (kind === 'pi_cli' || pid === 'cli:pi' || pid.startsWith('prov-pi-cli')) {
+    serviceLabel = fullPrefix = cli('pi');
+  } else if (kind === 'claude_cli' || pid === 'prov-host-claude' || pid === 'prov-host-claude-cli' || (kind !== 'openai_compatible' && /anthropic|claude/i.test(raw))) {
+    serviceLabel = fullPrefix = cli('claude');
+    model = (cleanModel || 'default').replace(/-\d{8}$/, '');
+  } else if (kind === 'dsh_cli' || pid === 'cli:dsh') {
+    serviceLabel = fullPrefix = cli('dsh');
+  } else if (pid === 'prov-host-deepseek' || /deepseek/i.test(raw)) {
+    serviceLabel = fullPrefix = 'DeepSeek';
+    model = cleanModel || 'deepseek-chat';
+  } else if (kind === 'gemini_api' || kind === 'vertex_adc') {
+    serviceLabel = kind === 'vertex_adc' ? 'Vertex AI' : 'Gemini';
+    fullPrefix = raw || serviceLabel;
+  } else {
     serviceLabel = raw || (kind === 'openai_compatible' ? tx(locale, 'OpenAI 接口', 'OpenAI API') : tx(locale, 'AI 引擎', 'AI Engine'));
     fullPrefix = serviceLabel;
   }

@@ -231,10 +231,19 @@ export async function startFieldnotesMcpStdio(
         await new Promise<void>((resolve, reject) => {
           httpServer.once('error', () => {
             httpServer.once('error', reject);
-            httpServer.listen(0, '127.0.0.1', () => { httpServer.off('error', reject); resolve(); });
+            httpServer.listen(0, '127.0.0.1', () => {
+              httpServer.off('error', reject);
+              resolve();
+            });
           });
-          httpServer.listen(desiredPort, '127.0.0.1', () => { httpServer.removeAllListeners('error'); resolve(); });
-        }).catch(async (err) => { await appInstance.close().catch(() => undefined); throw err; });
+          httpServer.listen(desiredPort, '127.0.0.1', () => {
+            httpServer.removeAllListeners('error');
+            resolve();
+          });
+        }).catch(async (err) => {
+          await appInstance.close().catch(() => undefined);
+          throw err;
+        });
 
         const boundPort = (httpServer.address() as AddressInfo | null)?.port ?? desiredPort;
         const origin = `http://127.0.0.1:${boundPort}`;

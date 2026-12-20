@@ -310,7 +310,11 @@ export const curationScoperSkill: SkillModule<CurationScoperInput, CurationScope
       for (const req of requestedThemes) {
         const lower = req.toLowerCase();
         const hits = projectThemes.filter((t) => t.slug.toLowerCase() === lower || t.id.toLowerCase() === lower || t.label.toLowerCase() === lower);
-        if (hits.length > 0) hits.forEach((t) => { tokens.add(t.slug); tokens.add(t.id); matchedSlugs.add(t.slug); });
+        if (hits.length > 0) hits.forEach((t) => {
+          tokens.add(t.slug);
+          tokens.add(t.id);
+          matchedSlugs.add(t.slug);
+        });
         else tokens.add(req);
       }
       if (matchedSlugs.size === 1) singleResolvedThemeSlug = Array.from(matchedSlugs)[0]!;

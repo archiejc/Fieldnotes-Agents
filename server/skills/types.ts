@@ -241,13 +241,19 @@ function scanYaml(val: string, splitCommas: boolean): string[] {
     const ch = val[i]!;
     if (quote === "'") {
       cur += ch;
-      if (ch === "'" && val[i + 1] === "'") { cur += "'"; i++; }
+      if (ch === "'" && val[i + 1] === "'") {
+        cur += "'";
+        i++;
+      }
       else if (ch === "'") quote = null;
       continue;
     }
     if (quote === '"') {
       cur += ch;
-      if (ch === '\\' && i + 1 < val.length) { cur += val[i + 1]!; i++; }
+      if (ch === '\\' && i + 1 < val.length) {
+        cur += val[i + 1]!;
+        i++;
+      }
       else if (ch === '"') quote = null;
       continue;
     }
@@ -311,7 +317,10 @@ function parseYamlScalar(rawVal: string): unknown {
 function formatBlockScalar(style: '|' | '>', chomp: '-' | '+' | undefined, rawLines: string[]): string {
   const lines = [...rawLines];
   let trailing = 0;
-  while (lines.length > 0 && lines[lines.length - 1] === '') { lines.pop(); trailing++; }
+  while (lines.length > 0 && lines[lines.length - 1] === '') {
+    lines.pop();
+    trailing++;
+  }
   if (lines.length === 0) return chomp === '+' ? '\n'.repeat(trailing) : '';
 
   let core: string;

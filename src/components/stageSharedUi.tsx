@@ -104,8 +104,10 @@ export const BTN_ACCENT_CHIP =
   'bg-[var(--accent-tint)] border-[var(--accent-border)] text-[var(--accent-text)] font-semibold';
 export const BTN_SUBTLE_CHIP =
   'bg-[var(--subtle)] border-[var(--border)] text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--subtle-hover)] font-medium';
-export const BTN_SURFACE_SM =
-  'h-[28px] px-2 xl:px-2.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed transition-colors whitespace-nowrap';
+export const BTN_SURFACE_SM = [
+  'h-[28px] px-2 xl:px-2.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors',
+  'disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed',
+].join(' ');
 
 export function SliceJumpChip({
   sliceId,
@@ -128,7 +130,10 @@ export function SliceJumpChip({
       onClick={() => onInspect?.(sliceId)}
       disabled={!onInspect}
       title={isEn ? `Jump to ${label}` : `跳转到${label}`}
-      className={`h-[24px] px-2 rounded-[6px] bg-[var(--accent-tint)] hover:bg-[var(--accent-border)]/70 border border-[var(--accent-border)] text-[11.5px] font-medium text-[var(--accent-text)] tabular-nums inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:cursor-default transition-colors ${className}`}
+      className={[
+        'h-[24px] px-2 rounded-[6px] bg-[var(--accent-tint)] hover:bg-[var(--accent-border)]/70 border border-[var(--accent-border)] text-[11.5px] font-medium text-[var(--accent-text)] tabular-nums inline-flex items-center gap-1 shrink-0',
+        `cursor-pointer disabled:cursor-default transition-colors ${className}`,
+      ].join(' ')}
     >
       <span>{label}</span>
       {onInspect && <ExternalLink className="w-3 h-3" aria-hidden="true" />}
@@ -172,7 +177,10 @@ export function RailSearchInput({
         data-testid={testId}
         placeholder={placeholder}
         aria-label={ariaLabel}
-        className={`w-full h-[32px] ${showIcon ? 'pl-7 xl:pl-8' : 'pl-3'} ${value ? 'pr-6' : showIcon ? 'pr-1.5 xl:pr-2.5' : 'pr-3'} [&::-webkit-search-cancel-button]:hidden rounded-[6px] bg-[var(--subtle)] border border-[var(--border)] text-[12px] text-[var(--ink)] placeholder:text-[var(--ink-faint)] focus:border-[var(--accent)] focus:bg-[var(--surface)] focus:outline-none transition-colors`}
+        className={[
+          `w-full h-[32px] ${showIcon ? 'pl-7 xl:pl-8' : 'pl-3'} ${value ? 'pr-6' : showIcon ? 'pr-1.5 xl:pr-2.5' : 'pr-3'} [&::-webkit-search-cancel-button]:hidden rounded-[6px] bg-[var(--subtle)] border border-[var(--border)]`,
+          'text-[12px] text-[var(--ink)] placeholder:text-[var(--ink-faint)] focus:border-[var(--accent)] focus:bg-[var(--surface)] focus:outline-none transition-colors',
+        ].join(' ')}
       />
       {value && (
         <button

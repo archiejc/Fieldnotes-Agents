@@ -217,11 +217,20 @@ export function createCloudAuthRouterAndMiddleware(deps: CreateCloudAuthDeps): R
   });
 
   router.post('/auth/session', async (req: Request, res: Response) => {
-    if (!enabled) { res.status(200).json({ ok: true, mode: 'local', user: null }); return; }
+    if (!enabled) {
+      res.status(200).json({ ok: true, mode: 'local', user: null });
+      return;
+    }
     const idToken = extractBearerToken(req);
-    if (!idToken) { res.status(401).json({ errorCode: 'AUTH_REQUIRED', message: 'Missing Authorization Bearer Firebase ID token.' }); return; }
+    if (!idToken) {
+      res.status(401).json({ errorCode: 'AUTH_REQUIRED', message: 'Missing Authorization Bearer Firebase ID token.' });
+      return;
+    }
     const user = await verifyCredential(req);
-    if (!user) { res.status(401).json({ errorCode: 'INVALID_AUTH_TOKEN', message: 'Invalid or expired Firebase ID token.' }); return; }
+    if (!user) {
+      res.status(401).json({ errorCode: 'INVALID_AUTH_TOKEN', message: 'Invalid or expired Firebase ID token.' });
+      return;
+    }
     if (!isEmailAllowed(user.email, env)) {
       res.status(403).json({ errorCode: 'EMAIL_NOT_ALLOWED', message: 'Your Google account is not authorized for this FieldNotes workspace.' });
       return;
@@ -245,7 +254,7 @@ export function createCloudAuthRouterAndMiddleware(deps: CreateCloudAuthDeps): R
   if (!enabled) return router;
 
   router.use(async (req: CloudAuthRequest, res: Response, next: NextFunction) => {
-    if (PUBLIC_PATHS.has(req.path)) { next(); return; }
+    if (PUBLIC_PATHS.has(req.path)) return next();
     const user = await verifyCredential(req);
     if (!user) {
       res.status(401).json({ errorCode: 'AUTH_REQUIRED', code: 'AUTH_REQUIRED', message: 'Please sign in with Google to access this FieldNotes workspace.' });

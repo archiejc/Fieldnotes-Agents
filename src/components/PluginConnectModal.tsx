@@ -1269,7 +1269,7 @@ export function PluginConnectModal({
           <p className="text-[12px] text-[var(--ink-secondary)] leading-relaxed">{activeHost.detailMessage}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {activeHost.ready && !activeMcpOnly && !activeHost.boundInRouter && (
+          {activeHost.ready && !activeMcpOnly && !activeHost.boundInRouter && !(activeHost.id === 'claude_code' && activeHost.cliLoggedIn && showLoginForm) && (
             <button
               type="button" data-testid={`activate-host-${activeHost.id}`}
               disabled={isCurrentHostBusy} onClick={() => void handleDeployOrActivateHost(true)} className={CLS_BTN_PRIMARY}
@@ -1329,7 +1329,7 @@ export function PluginConnectModal({
         <p className="truncate"><strong className="text-[var(--ink)]">{t('Skill: ', '技能路径：')}</strong>{activeHost.skillInstallPath || t('Managed automatically', '自动定位')}</p>
       </div>
 
-      {activeHost.restartHint && activeHandshakeOk && (
+      {activeHost.restartHint && (
         <p data-testid={`host-restart-guidance-${activeHost.id}`} className="text-[11.5px] text-[var(--ink-secondary)]">{activeHost.restartHint}</p>
       )}
 
@@ -1337,18 +1337,27 @@ export function PluginConnectModal({
         <div className="space-y-3 pt-1">
           <div className="flex flex-wrap items-center gap-2">
             {activeMcpOnly ? (
-              <button type="button" data-testid="deploy-mcp-only-btn" disabled={isCurrentHostBusy} onClick={() => void handleExplicitDeployOrLogin()} className={CLS_BTN_PRIMARY}>
+              <button type="button" data-testid={`one-click-login-${activeHost.id}`} disabled={isCurrentHostBusy} onClick={() => void handleExplicitDeployOrLogin()} className={CLS_BTN_PRIMARY}>
                 {activeHostBusy?.action === 'deploy' ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <Terminal className="w-3.5 h-3.5" aria-hidden="true" />}
                 <span>{activeHost.pluginConfigured && activeHandshakeOk ? t('Redeploy & Verify MCP', '重新部署并验证 MCP') : t('Deploy MCP & Verify', '部署并验证 MCP')}</span>
               </button>
             ) : activeHost.supportsBrowserLogin ? (
-              <button
-                type="button" data-testid={`one-click-login-${activeHost.id}`}
-                disabled={isCurrentHostBusy} onClick={() => void handleExplicitDeployOrLogin()} className={CLS_BTN_PRIMARY}
-              >
-                {activeHostBusy?.action === 'login' ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <LogIn className="w-3.5 h-3.5" aria-hidden="true" />}
-                <span>{t(`Connect ${activeHost.shortName}`, `一键连接 ${activeHost.shortName}`)}</span>
-              </button>
+              <>
+                {activeHost.id === 'claude_code' && activeHost.cliLoggedIn && !activeHost.boundInRouter ? (
+                  <button type="button" data-testid="activate-host-claude_code" disabled={isCurrentHostBusy} onClick={() => void handleDeployOrActivateHost(true)} className={CLS_BTN_PRIMARY}>
+                    {activeHostBusy?.action === 'deploy' ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <Check className="w-3.5 h-3.5" aria-hidden="true" />}
+                    <span>{t('Activate Claude CLI as Engine', '使用 Claude CLI 设为当前引擎')}</span>
+                  </button>
+                ) : (
+                  <button type="button" data-testid={`one-click-login-${activeHost.id}`} disabled={isCurrentHostBusy} onClick={() => void handleExplicitDeployOrLogin()} className={CLS_BTN_PRIMARY}>
+                    {activeHostBusy?.action === 'login' ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <LogIn className="w-3.5 h-3.5" aria-hidden="true" />}
+                    <span>{t(`Connect ${activeHost.shortName}`, `一键连接 ${activeHost.shortName}`)}</span>
+                  </button>
+                )}
+                <button type="button" data-testid="deploy-mcp-only-btn" disabled={isCurrentHostBusy} onClick={() => void handleDeployOrActivateHost(false)} className={CLS_BTN_SECONDARY}>
+                  <span>{t('Deploy MCP', '仅部署 MCP')}</span>
+                </button>
+              </>
             ) : null}
             {!activeMcpOnly && activeHost.supportsApiKeyLogin && activeHost.id !== 'deepseek_harness' && (
               <button type="button" data-testid={`toggle-key-login-${activeHost.id}`} onClick={() => setShowKeyOption((v) => !v)} className={CLS_BTN_SECONDARY}>

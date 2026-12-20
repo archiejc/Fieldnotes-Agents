@@ -916,7 +916,7 @@ const ZH_CLAUSE_INIT_Q_RE = /^(?:请问\s{0,2})?(?:为什么|为何|怎么|怎�
 const EN_PREP_START_RE = new RegExp(`^${EN_POL_PLS}(?:in|under|within|using|use|with|according\\s{1,4}to|from|based\\s{1,4}on|on|for)\\s{1,4}`, 'i');
 const EN_SCOPE_NOUN_RE = /\b(?:lens(?:es)?|projects?|workspaces?|studies|study|cases?|stages?|graphs?|canvas|views?)\b/i;
 const EN_COMPOUND_SW_RE = new RegExp(
-  `^${EN_POL_PLS}(?:${EN_SW_PROJ}(?:\\s{0,4},\\s{0,4}|\\s{1,4}))?${EN_POLITE_OPT}(?:switch|change|set|activate|apply|select|use)\\s{1,4}`,
+  `^${EN_POL_PLS}(?:${EN_SW_PROJ}(?:\\s{0,4},\\s{0,4}|\\s{1,4}))?${EN_POLITE_OPT.replace('(?:(?:please|now)\\s{1,4})?', '(?:(?:please|now)\\s{1,4}(?:,\\s{0,4})?)?')}(?:switch|change|set|activate|apply|select|use)\\s{1,4}`,
   'i',
 );
 const EN_ANALYTICAL_RE = /^(?:audit(?!\s{1,4}(?:chain\s{1,4})?lens(?:es)?\b)|check|analyze|compare|contrast|trace|validate|corroborate|cross[-\s]?check|analyse|inspect|investigate|diagnose|spot|find|identify|surface|evaluate|assess|summarize|summarise|outline|explain|describe|clarify|elaborate|review|examine|determine|see|infer|detect|uncover|(?:walk|talk)\s{1,4}(?:(?:me|us)\s{1,4})?through|talk\s{1,4}about|break\s{1,4}(?:(?:it|this|that|them)\s{1,4})?down|look\s{1,4}(?:(?:closely|carefully)\s{1,4})?(?:at|into|for|over|through)|(?:take|have)\s{1,4}a\s{1,4}(?:closer\s{1,4}|quick\s{1,4}|brief\s{1,4})?look|give\s{1,4}(?:(?:me|us)\s{1,4})?(?:an?\s{1,4})?(?:(?:quick|brief|short|detailed)\s{1,4})?(?:overview|summary|breakdown|explanation|analysis|assessment|rundown)|(?:run|perform|conduct|do)\s{1,4}(?:an?\s{1,4}|the\s{1,4})?(?:[\w-]{1,20}\s{1,4}){0,3}(?:analysis|audit|check|diagnosis|inspection|review|assessment|evaluation|investigation)|tell\s{1,4}(?:me|us|if|whether|what|why|how|which|where|who|when)|what|why|how|where|which|who|when|whether|is|are|was|were|does|do|did|has|have|had|should|(?:can|could|would|will|may)(?!\s{1,4}(?:you|we|i)\b))\b/i;
@@ -2248,7 +2248,11 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
         }
         const pool = focused.length ? focused : ws0.slices;
         const buckets = new Map<string, typeof pool>();
-        for (const sl of pool) { const a = buckets.get(sl.sourceId) ?? []; a.push(sl); buckets.set(sl.sourceId, a); }
+        for (const sl of pool) {
+          const a = buckets.get(sl.sourceId) ?? [];
+          a.push(sl);
+          buckets.set(sl.sourceId, a);
+        }
         const sampled: typeof pool = [];
         for (let r = 0; sampled.length < 18; r++) {
           let added = false;

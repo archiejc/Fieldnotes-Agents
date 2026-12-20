@@ -2282,7 +2282,8 @@ export class ModelRouter implements ManageableModelRouter {
       const mid = entry.modelId?.trim() || '';
       if (mode === 'disabled' || mode === 'auto' || isVirtualProviderId(pid) || !pid || !mid) {
         toDelete.push(entry.slot);
-        if (mode === 'disabled') nextDisabled.add(entry.slot); else nextDisabled.delete(entry.slot);
+        if (mode === 'disabled') nextDisabled.add(entry.slot);
+        else nextDisabled.delete(entry.slot);
         continue;
       }
       const p = providerMap.get(pid);

@@ -41,7 +41,7 @@ const CTA_PRIMARY = 'bg-[var(--accent)] hover:bg-[var(--accent-hover)] border bo
 const CTA_SECONDARY = 'bg-[var(--surface)] hover:bg-[var(--subtle)] border border-[var(--border)] text-[var(--ink-body)] hover:text-[var(--ink)] font-medium';
 const MENU_UTIL_BTN = 'h-[26px] px-2 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)]'
   + ' text-[12px] font-medium text-[var(--ink-body)] inline-flex items-center gap-1 cursor-pointer transition-colors';
-const TOP_ACT_BTN = 'h-7 lg:h-8 justify-center rounded-[6px] text-[11.5px] xl:text-[12px] inline-flex items-center gap-1 xl:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer';
+const TOP_ACT_BTN = 'h-7 lg:h-8 justify-center rounded-[6px] text-[11.5px] xl:text-[12px] items-center gap-1 xl:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer';
 const MENU_PANEL_CLS = 'absolute left-0 top-[calc(100%+8px)] z-50 w-[min(352px,calc(100vw-3rem))] max-h-[calc(100dvh-8rem)]'
   + ' overflow-y-auto overscroll-contain bg-[var(--surface-elevated)] border border-[var(--border)] rounded-[8px] shadow-[var(--shadow-card)] p-3 space-y-2.5 fn-reveal';
 const MENU_HUB_BTN = 'w-full h-[32px] px-2.5 rounded-[6px] border border-[var(--accent-border)] bg-[var(--accent-tint)]'
@@ -170,13 +170,13 @@ export function TopNav({
               <span aria-hidden="true" className="hidden lg:block h-4 w-px bg-[var(--border)] shrink-0" />
               <button type="button" data-testid="topnav-return-hub-btn" onClick={() => onReturnToHub?.()}
                 aria-label={t('返回项目列表', 'Return to Projects Hub')} title={t('返回项目列表', 'Projects Hub')}
-                className={`${TOP_ACT_BTN} w-[26px] lg:w-8 2xl:w-auto 2xl:px-2.5 ${CTA_SECONDARY} transition-colors`}>
+                className={`${TOP_ACT_BTN} inline-flex w-[26px] lg:w-8 2xl:w-auto 2xl:px-2.5 ${CTA_SECONDARY} transition-colors`}>
                 <LayoutGrid className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" aria-hidden="true" />
                 <span className="hidden 2xl:inline">{t('项目列表', 'Projects')}</span>
               </button>
               <button type="button" data-testid="project-switcher-trigger" aria-haspopup="dialog" aria-expanded={menuOpen}
                 aria-label={t(`当前项目：${resolvedProjectTitle}`, `Active project: ${resolvedProjectTitle}`)} title={resolvedProjectTitle} onClick={() => setMenuOpen((prev) => !prev)}
-                className={`h-7 lg:h-8 px-1.5 lg:px-2 xl:px-2.5 rounded-[6px] ${CTA_SECONDARY} inline-flex items-center gap-1 text-[11.5px] xl:text-[12.5px] min-w-0 flex-1 shrink cursor-pointer ${
+                className={`h-7 lg:h-8 px-1.5 lg:px-2 xl:px-2.5 rounded-[6px] ${CTA_SECONDARY} inline-flex items-center gap-1 xl:gap-1.5 text-[11.5px] xl:text-[12.5px] min-w-0 flex-1 shrink cursor-pointer ${
                   isEn ? 'max-w-[96px] sm:max-w-[156px] xl:max-w-[228px]' : 'max-w-[96px] sm:max-w-[164px] lg:max-w-[184px] xl:max-w-[200px]'
                 }`}>
                 <span aria-hidden="true" className="hidden lg:block w-2 h-2 rounded-full bg-[var(--accent)] shrink-0" />
@@ -288,7 +288,7 @@ export function TopNav({
 
           <div className="flex items-center gap-1 lg:gap-1.5 xl:gap-2 shrink-0">
             <button type="button" data-testid="topnav-add-source-btn" aria-label={t('添加资料', 'Add source')} title={t('添加资料', 'Add source')} onClick={onOpenAddSource}
-              className={`${TOP_ACT_BTN} w-[26px] lg:w-auto lg:px-2 xl:px-2.5 ${!isSynthesisStage ? CTA_PRIMARY : CTA_SECONDARY}`}>
+              className={`${TOP_ACT_BTN} inline-flex w-[26px] lg:w-auto lg:px-2 xl:px-2.5 ${!isSynthesisStage ? CTA_PRIMARY : CTA_SECONDARY}`}>
               <Plus aria-hidden="true" className="w-4 h-4 lg:w-3 lg:h-3" />
               <span className="hidden lg:inline">{t('添加资料', 'Add source')}</span>
             </button>
@@ -305,7 +305,7 @@ export function TopNav({
               <button type="button" data-testid="sidekick-dock-toggle" aria-expanded={sidekickDockOpen}
                 aria-label={sidekickDockOpen ? t('收起右侧 Sidekick 栏', 'Collapse Sidekick Dock') : t('展开右侧 Sidekick 栏', 'Expand Sidekick Dock')}
                 title={sidekickDockOpen ? t('收起 Sidekick', 'Collapse Sidekick') : t('展开 Sidekick', 'Expand Sidekick')} onClick={onToggleSidekickDock}
-                className={`${TOP_ACT_BTN} w-[26px] lg:w-8 2xl:w-auto 2xl:px-2.5 border text-[12px] ${
+                className={`${TOP_ACT_BTN} inline-flex w-[26px] lg:w-8 2xl:w-auto 2xl:px-2.5 border text-[12px] ${
                   sidekickDockOpen ? 'bg-[var(--accent-tint)] border-[var(--accent-border)] text-[var(--accent-text)] font-semibold' : CTA_SECONDARY
                 }`}>
                 {sidekickDockOpen ? <PanelRightClose className="w-3.5 h-3.5" aria-hidden="true" /> : <PanelRightOpen className="w-3.5 h-3.5" aria-hidden="true" />}

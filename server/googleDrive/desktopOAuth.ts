@@ -306,10 +306,27 @@ export function renderGoogleDriveOAuthCallbackHtml(params: {
 
 const closeHttpServerGracefully = (server: http.Server): Promise<void> => new Promise((resolve) => {
   let done = false;
-  const finish = () => { if (!done) { done = true; resolve(); } };
-  const timer = setTimeout(() => { server.closeAllConnections?.(); finish(); }, 1500);
+  const finish = () => {
+    if (!done) {
+      done = true;
+      resolve();
+    }
+  };
+  const timer = setTimeout(() => {
+    server.closeAllConnections?.();
+    finish();
+  }, 1500);
   timer.unref?.();
-  try { server.close(() => { clearTimeout(timer); finish(); }); server.closeIdleConnections?.(); } catch { clearTimeout(timer); finish(); }
+  try {
+    server.close(() => {
+      clearTimeout(timer);
+      finish();
+    });
+    server.closeIdleConnections?.();
+  } catch {
+    clearTimeout(timer);
+    finish();
+  }
 });
 const sendPlain = (res: http.ServerResponse, status: number, text?: string): void => {
   res.statusCode = status;
@@ -675,7 +692,10 @@ export function createGoogleDriveDesktopOAuthService(
       });
       await new Promise<void>((resolve, reject) => {
         server.once('error', reject);
-        server.listen(0, '127.0.0.1', () => { server.off('error', reject); resolve(); });
+        server.listen(0, '127.0.0.1', () => {
+          server.off('error', reject);
+          resolve();
+        });
       });
 
       if (generation !== sessionGeneration) {
@@ -806,7 +826,11 @@ export function createGoogleDriveDesktopOAuthService(
     refreshInFlight = null;
     await closeActiveAttempt('cancelled');
     if (hadActive) lastErrorCode = 'session_cancelled';
-    else { lastAttemptId = null; lastAttemptStage = 'idle'; lastErrorCode = null; }
+    else {
+      lastAttemptId = null;
+      lastAttemptStage = 'idle';
+      lastErrorCode = null;
+    }
     unlinkIfExists(credentialsPath);
 
     if (tokenToRevoke) {

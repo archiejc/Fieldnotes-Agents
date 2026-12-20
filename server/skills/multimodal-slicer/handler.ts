@@ -128,7 +128,10 @@ function extractHeuristicSignals(text: string, title: string, existingSignals: R
   const add = (raw: string): boolean => {
     const clean = raw.replace(/\s+/g, ' ').trim().slice(0, 42);
     const key = clean.toLowerCase();
-    if (clean.length >= 2 && !seen.has(key)) { seen.add(key); signals.push(clean); }
+    if (clean.length >= 2 && !seen.has(key)) {
+      seen.add(key);
+      signals.push(clean);
+    }
     return signals.length >= 4;
   };
   for (const sig of existingSignals) if (sig.length >= 3 && lower.includes(sig.toLowerCase()) && add(sig)) return signals;
@@ -385,7 +388,8 @@ function reconcileThemesAndSlices(p: {
     let keyframeId: string | null = null;
     let loc = anc.locator;
     if ((modality === 'audio' || modality === 'video') && anc.startSec !== null && anc.endSec !== null && anc.endSec > anc.startSec) {
-      if (modality === 'audio') audioRangeJson = [anc.startSec, anc.endSec]; else videoRangeJson = [anc.startSec, anc.endSec];
+      if (modality === 'audio') audioRangeJson = [anc.startSec, anc.endSec];
+      else videoRangeJson = [anc.startSec, anc.endSec];
       loc = formatTimeRangeLocator(anc.startSec, anc.endSec);
     }
     if (modality === 'image' && anc.anchorKind === 'image_region' && anc.bboxJson) {

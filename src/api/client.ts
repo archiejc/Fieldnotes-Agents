@@ -293,8 +293,14 @@ function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.reject(createAbortError(signal.reason));
   if (ms <= 0) return Promise.resolve();
   return new Promise<void>((resolve, reject) => {
-    const onAbort = () => { clearTimeout(timer); reject(createAbortError(signal?.reason)); };
-    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError(signal?.reason));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
     signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
@@ -423,7 +429,10 @@ export async function parseSseStream(
   let sawFirstChar = false;
 
   const dispatchFrame = () => {
-    if (dataLines.length === 0) { eventName = ''; return; }
+    if (dataLines.length === 0) {
+      eventName = '';
+      return;
+    }
     const rawData = dataLines.join('\n');
     const resolved = (eventName || 'message') as SidekickSseEventName | 'message';
     eventName = '';
@@ -441,8 +450,8 @@ export async function parseSseStream(
   };
 
   const processLine = (line: string) => {
-    if (line === '') { dispatchFrame(); return; }
-    if (line.startsWith(':')) { handlers.onComment?.(line.slice(1).trimStart()); return; }
+    if (line === '') return dispatchFrame();
+    if (line.startsWith(':')) return handlers.onComment?.(line.slice(1).trimStart());
     const colon = line.indexOf(':');
     const field = colon === -1 ? line : line.slice(0, colon);
     let value = colon === -1 ? '' : line.slice(colon + 1);
@@ -470,7 +479,10 @@ export async function parseSseStream(
         processLine(lineBuffer);
         lineBuffer = '';
         if (idx + 1 < text.length) idx += text[idx + 1] === '\n' ? 2 : 1;
-        else { pendingCR = true; idx += 1; }
+        else {
+          pendingCR = true;
+          idx += 1;
+        }
       } else if (ch === '\n') {
         processLine(lineBuffer);
         lineBuffer = '';
@@ -494,7 +506,10 @@ export async function parseSseStream(
         const flushed = decoder.decode();
         if (flushed) feedText(flushed);
         pendingCR = false;
-        if (lineBuffer) { processLine(lineBuffer); lineBuffer = ''; }
+        if (lineBuffer) {
+          processLine(lineBuffer);
+          lineBuffer = '';
+        }
         if (dataLines.length > 0) dispatchFrame();
         break;
       }

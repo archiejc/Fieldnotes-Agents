@@ -653,7 +653,8 @@ export async function runKgExtractorResolver(rawInput: KgExtractorInput, ctx: Sk
     if (missingEmbNodes.length > 0) {
       const backfilled = await computeBatchEmbeddings768(ctx, missingEmbNodes.map((n) => `${n.canonicalName} ${n.aliases.join(' ')} ${n.description}`.trim()));
       missingEmbNodes.forEach((n, i) => {
-        n.embedding = backfilled[i]!.vector; n.embeddingSpaceId = backfilled[i]!.spaceId;
+        n.embedding = backfilled[i]!.vector;
+        n.embeddingSpaceId = backfilled[i]!.spaceId;
         pendingEmbUpdates.push({ id: n.id, embedding: n.embedding, embeddingSpaceId: n.embeddingSpaceId });
       });
     }
@@ -897,7 +898,8 @@ export async function runKgExtractorResolver(rawInput: KgExtractorInput, ctx: Sk
                 active: true, origin: 'agent', isStagedPreset: false, presetId: null, createdAt: ts, updatedAt: ts,
               };
               await tx.insert(schema.relationTriples).values(row);
-              activeTripleByKey.set(semKey, row); bTriples++;
+              activeTripleByKey.set(semKey, row);
+              bTriples++;
             }
             for (let sIdx = 0; sIdx < vt.sliceIds.length; sIdx++) {
               const sid = vt.sliceIds[sIdx]!;

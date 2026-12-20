@@ -37,7 +37,12 @@ const tryUnlink = (p: string): void => { try { fs.unlinkSync(p); } catch { /* ig
 
 export function isPidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch (e) { return errCode(e) === 'EPERM'; }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return errCode(e) === 'EPERM';
+  }
 }
 
 export function getCurrentProcessStartToken(pid = process.pid): string | null {
@@ -59,7 +64,12 @@ export function isProcessInstanceAlive(pid: number, expectedStartToken?: string 
 }
 
 function lstatOrMissing(p: string): fs.Stats | null {
-  try { return fs.lstatSync(p); } catch (e) { if (errCode(e) === 'ENOENT') return null; throw e; }
+  try {
+    return fs.lstatSync(p);
+  } catch (e) {
+    if (errCode(e) === 'ENOENT') return null;
+    throw e;
+  }
 }
 const isInvalidType = (p: string, kind: 'file' | 'dir'): boolean => {
   const st = lstatOrMissing(p);
@@ -109,8 +119,17 @@ export function publishLockFileAtomic(
     const fd = fs.openSync(tmpPath, 'wx', 0o600);
     tmpCreated = true;
     let tmpIno = 0;
-    try { writeFullSync(fd, buf); fs.fsyncSync(fd); tmpIno = fs.fstatSync(fd).ino; } finally { fs.closeSync(fd); }
-    try { fs.linkSync(tmpPath, destPath); return { ok: true, ino: tmpIno }; } catch (e) {
+    try {
+      writeFullSync(fd, buf);
+      fs.fsyncSync(fd);
+      tmpIno = fs.fstatSync(fd).ino;
+    } finally {
+      fs.closeSync(fd);
+    }
+    try {
+      fs.linkSync(tmpPath, destPath);
+      return { ok: true, ino: tmpIno };
+    } catch (e) {
       const code = errCode(e);
       if (code === 'EEXIST') return { ok: false, reason: 'exists' };
       if (code !== 'EXDEV' && code !== 'EPERM' && code !== 'ENOSYS') throw e;
@@ -136,7 +155,13 @@ function writeAtomicJsonSync(dir: string, fileName: string, payloadObj: Record<s
   try {
     const fd = fs.openSync(tmpPath, 'wx', 0o600);
     created = true;
-    try { writeFullSync(fd, buf); fs.fchmodSync(fd, 0o600); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    try {
+      writeFullSync(fd, buf);
+      fs.fchmodSync(fd, 0o600);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
     fs.renameSync(tmpPath, finalPath);
     created = false;
     return { filePath: finalPath, ino: fs.lstatSync(finalPath).ino };

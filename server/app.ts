@@ -190,7 +190,12 @@ async function ensureProductionDistBuilt(outDir: string): Promise<string> {
     return outDir;
   })();
   prodBuildCache.set(outDir, promise);
-  try { return await promise; } catch (err) { prodBuildCache.delete(outDir); throw err; }
+  try {
+    return await promise;
+  } catch (err) {
+    prodBuildCache.delete(outDir);
+    throw err;
+  }
 }
 
 export async function createApp(options: CreateAppOptions = {}): Promise<AppInstance> {
@@ -263,7 +268,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
       const snapPromise = typeof modelRouter.getCliHarnessesStatusSnapshot === 'function'
         ? modelRouter.getCliHarnessesStatusSnapshot()
         : modelRouter.getCliHarnessesStatus().then((harnesses) => ({ harnesses, checkedAtMs: Date.now() }));
-      pending.push(snapPromise.then((s) => { precomputedCliHarnesses = s.harnesses; precomputedCliHarnessesCheckedAtMs = s.checkedAtMs; }).catch(() => undefined));
+      pending.push(snapPromise.then((s) => {
+        precomputedCliHarnesses = s.harnesses;
+        precomputedCliHarnessesCheckedAtMs = s.checkedAtMs;
+      }).catch(() => undefined));
     }
     if (!multimodal && modelRouter) {
       const mmPromise = typeof modelRouter.getMultimodalPlanContext === 'function'
@@ -359,7 +367,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
     res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range, Accept, X-Requested-With');
     res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, Content-Length, Content-Disposition');
-    if (req.method === 'OPTIONS') { res.status(204).end(); return; }
+    if (req.method === 'OPTIONS') return void res.status(204).end();
     next();
   });
 
@@ -458,7 +466,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
   });
 
   app.use('/api', (err: unknown, _req: Request, res: Response, next: NextFunction) => {
-    if (res.headersSent) { next(err); return; }
+    if (res.headersSent) return next(err);
     if (err instanceof ModelNotConfiguredError) {
       void modelRouter.getOnboardingStatus().then((modelStatus) => {
         const payload: ModelNotConfiguredHttpError = { errorCode: 'MODEL_NOT_CONFIGURED', requiredSlot: err.slot, message: err.message, modelStatus };
@@ -497,7 +505,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
   const srcAssetsDir = fs.existsSync(repoSrcAssetsDir) ? repoSrcAssetsDir : path.join(resolvePackageAssetPath('dist'), 'src', 'assets');
   app.use('/src/assets', express.static(srcAssetsDir, { fallthrough: false }));
   app.use('/src/assets', (err: unknown, _req: Request, res: Response, next: NextFunction) => {
-    if (res.headersSent) { next(err); return; }
+    if (res.headersSent) return next(err);
     const is400 = typeof err === 'object' && err !== null && (err as { status?: unknown }).status === 400;
     res.status(is400 ? 400 : 404).json(httpErrorDto(is400 ? 'BAD_REQUEST' : 'ASSET_NOT_FOUND', is400 ? 'Invalid asset path.' : 'Static asset not found.'));
   });
@@ -516,7 +524,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
         : await ensureProductionDistBuilt(safeEnvTmp ? path.join(safeEnvTmp, 'fieldnotes_prod_dist') : path.join(baseDataDir, '.prod-dist'));
       app.use(express.static(activeDistDir, { index: false }));
       app.use((req: Request, res: Response, next: NextFunction) => {
-        if (req.method !== 'GET' && req.method !== 'HEAD') { next(); return; }
+        if (req.method !== 'GET' && req.method !== 'HEAD') return next();
         if (req.path.startsWith('/assets/') || STATIC_ASSET_EXT_RE.test(req.path)) {
           res.status(404).json(httpErrorDto('ASSET_NOT_FOUND', `Asset not found: ${req.path}`));
           return;
@@ -538,7 +546,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
         }
         res.setHeader('Content-Type', contentTypeForPdfjsAsset(path.basename(assetPath)));
         res.setHeader('Cache-Control', 'public, max-age=86400');
-        if (req.method === 'HEAD') { res.status(200).end(); return; }
+        if (req.method === 'HEAD') return void res.status(200).end();
         res.sendFile(assetPath);
       });
       const { createServer: createViteServer, normalizePath } = await import('vite');

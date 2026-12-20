@@ -519,7 +519,10 @@ export function createHostSetupService(options: HostSetupServiceOptions): HostSe
     const finish = (res: { ok: boolean; error: string | null }) => {
       if (settled) return;
       settled = true;
-      if (timeoutTimer) { clearTimeout(timeoutTimer); timeoutTimer = null; }
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = null;
+      }
       if (resolveOutcome) resolveOutcome(res);
       else earlyOutcome = res;
     };
@@ -561,7 +564,10 @@ export function createHostSetupService(options: HostSetupServiceOptions): HostSe
           resolveExit();
         }, outcome.ok ? 3_500 : 250);
         killFallback.unref?.();
-        child.once('exit', () => { clearTimeout(killFallback); resolveExit(); });
+        child.once('exit', () => {
+          clearTimeout(killFallback);
+          resolveExit();
+        });
         try {
           if (!outcome.ok) child.kill('SIGTERM');
           child.stdin?.end();
@@ -993,7 +999,12 @@ export function createHostSetupService(options: HostSetupServiceOptions): HostSe
 
     await new Promise<void>((resolveInitial) => {
       let settled = false;
-      const finishWait = () => { if (!settled) { settled = true; resolveInitial(); } };
+      const finishWait = () => {
+        if (!settled) {
+          settled = true;
+          resolveInitial();
+        }
+      };
       let child: ChildProcess;
       try {
         const spawnTarget = spawnFn === spawn ? resolveCliSpawnTarget(bin, chosenArgs, { env: childEnv }) : null;
@@ -1018,7 +1029,11 @@ export function createHostSetupService(options: HostSetupServiceOptions): HostSe
       };
       child.stdout?.on('data', onChunk);
       child.stderr?.on('data', onChunk);
-      child.on('error', (err) => { state.exited = true; state.error = err.message; finishWait(); });
+      child.on('error', (err) => {
+        state.exited = true;
+        state.error = err.message;
+        finishWait();
+      });
       child.on('exit', (code) => {
         state.exited = true;
         if (code === 0) void autoBindInRouterIfEligible(hostId, { prefer: 'cli' });
