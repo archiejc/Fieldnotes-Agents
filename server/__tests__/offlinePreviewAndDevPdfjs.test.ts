@@ -124,7 +124,11 @@ describe('hq#19 offline preview & dev pdfjs static assets', () => {
       enableFrontend: true,
       seedOnBoot: false,
       enableEnvFallback: false,
-      env: { DISABLE_HMR: 'true', PATH: process.env.PATH ?? '' },
+      env: {
+        DISABLE_HMR: 'true',
+        VITE_DISABLE_DEPS_OPTIMIZER: 'true',
+        PATH: process.env.PATH ?? '',
+      },
     });
     try {
       const workerRes = await fetch(`${srv.origin}/pdfjs/pdf.worker.min.mjs`);
@@ -213,6 +217,7 @@ describe('hq#19 offline preview & dev pdfjs static assets', () => {
     const vite = await createViteServer({
       root: REPO_ROOT,
       configFile: path.join(REPO_ROOT, 'vite.config.ts'),
+      optimizeDeps: { noDiscovery: true, include: [] },
       server: { port: 0, host: '127.0.0.1', hmr: false, ws: false, watch: null },
       logLevel: 'silent',
     });

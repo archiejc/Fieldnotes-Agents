@@ -1180,6 +1180,9 @@ export async function createApp(
       viteServer = await createViteServer({
         root: REPO_ROOT,
         appType: 'spa',
+        ...(env.VITE_DISABLE_DEPS_OPTIMIZER === 'true'
+          ? { optimizeDeps: { noDiscovery: true, include: [] } }
+          : {}),
         server: {
           middlewareMode: true,
           fs: {
