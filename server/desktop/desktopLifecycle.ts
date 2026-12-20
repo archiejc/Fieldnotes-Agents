@@ -250,7 +250,10 @@ export async function createDesktopBackendController(options: DesktopBackendCont
     if (stopped || mode !== 'reused' || (!reusedTarget && !waitingForHeadlessRelease) || monitorInFlight) return;
     monitorInFlight = true;
     try {
-      if (waitingForHeadlessRelease) return handleDisconnect();
+      if (waitingForHeadlessRelease) {
+        await handleDisconnect();
+        return;
+      }
       if (!reusedTarget) return;
       if (await probeReusedTarget(reusedTarget)) {
         consecutiveFailures = 0;

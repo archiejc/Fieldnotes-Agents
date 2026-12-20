@@ -256,7 +256,11 @@ export async function startFieldnotesMcpStdio(
 
         embeddedClose = async () => {
           removeInstanceRecordIfOwned(appInstance.paths.baseDataDir, appInstance.instanceId);
-          await new Promise<void>((resolve) => { httpServer.close(() => resolve()); httpServer.closeIdleConnections?.(); httpServer.closeAllConnections?.(); });
+          await new Promise<void>((resolve) => {
+            httpServer.close(() => resolve());
+            httpServer.closeIdleConnections?.();
+            httpServer.closeAllConnections?.();
+          });
           await appInstance.closeFrontend().catch(() => undefined);
           await appInstance.close().catch(() => undefined);
         };

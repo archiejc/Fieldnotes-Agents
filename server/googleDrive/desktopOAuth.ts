@@ -500,7 +500,13 @@ export function createGoogleDriveDesktopOAuthService(
     attempt.abortController.abort();
     const closePromise = trackServerClose(attempt.server);
     if (prevStage === 'exchanging_token') {
-      await Promise.race([closePromise, new Promise<void>((r) => { const t = setTimeout(r, 25); t.unref?.(); })]);
+      await Promise.race([
+        closePromise,
+        new Promise<void>((r) => {
+          const t = setTimeout(r, 25);
+          t.unref?.();
+        }),
+      ]);
     } else {
       await closePromise;
     }

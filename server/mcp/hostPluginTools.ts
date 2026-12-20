@@ -386,8 +386,12 @@ export function createHostPluginMcpDispatcher(params: HostMcpDispatcherParams) {
               const existingId = (et.id ? entityMap.get(et.id.trim()) : undefined) ?? entityMap.get(et.name.trim().toLowerCase());
               const fields = { name: et.name.trim(), color: et.color as EntityColorKey, description: et.description?.trim() ?? '', examples: et.examples?.trim() ?? '' };
               const id = existingId ?? (et.id?.trim() || mintId('ENT'));
-              if (existingId) await tx.update(schema.ontologyEntityTypes).set({ ...fields, updatedAt: new Date() }).where(eq(schema.ontologyEntityTypes.id, existingId));
-              else { await tx.insert(schema.ontologyEntityTypes).values({ id, projectId, ...fields, origin: 'agent', sortOrder: entOrder++ }); entityMap.set(id, id); }
+              if (existingId) {
+                await tx.update(schema.ontologyEntityTypes).set({ ...fields, updatedAt: new Date() }).where(eq(schema.ontologyEntityTypes.id, existingId));
+              } else {
+                await tx.insert(schema.ontologyEntityTypes).values({ id, projectId, ...fields, origin: 'agent', sortOrder: entOrder++ });
+                entityMap.set(id, id);
+              }
               entityMap.set(fields.name.toLowerCase(), id);
               if (et.id) entityMap.set(et.id.trim(), id);
             }
@@ -402,8 +406,12 @@ export function createHostPluginMcpDispatcher(params: HostMcpDispatcherParams) {
               const existingId = (rt.id ? relationMap.get(rt.id.trim()) : undefined) ?? relationMap.get(rt.name.trim().toLowerCase());
               const fields = { name: rt.name.trim(), label: rt.label.trim(), fromTypeId: fromId, toTypeId: toId, description: rt.description?.trim() ?? '', isSymmetric: Boolean(rt.isSymmetric) };
               const id = existingId ?? (rt.id?.trim() || mintId('RELTYPE'));
-              if (existingId) await tx.update(schema.ontologyRelationTypes).set({ ...fields, updatedAt: new Date() }).where(eq(schema.ontologyRelationTypes.id, existingId));
-              else { await tx.insert(schema.ontologyRelationTypes).values({ id, projectId, ...fields, origin: 'agent', sortOrder: relOrder++ }); relationMap.set(id, id); }
+              if (existingId) {
+                await tx.update(schema.ontologyRelationTypes).set({ ...fields, updatedAt: new Date() }).where(eq(schema.ontologyRelationTypes.id, existingId));
+              } else {
+                await tx.insert(schema.ontologyRelationTypes).values({ id, projectId, ...fields, origin: 'agent', sortOrder: relOrder++ });
+                relationMap.set(id, id);
+              }
               relationMap.set(fields.name.toLowerCase(), id);
             }
 

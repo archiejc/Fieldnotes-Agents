@@ -1269,7 +1269,7 @@ export function PluginConnectModal({
           <p className="text-[12px] text-[var(--ink-secondary)] leading-relaxed">{activeHost.detailMessage}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {activeHost.ready && !activeMcpOnly && !activeHost.boundInRouter && !(activeHost.id === 'claude_code' && activeHost.cliLoggedIn && showLoginForm) && (
+          {activeHost.ready && !activeMcpOnly && !showRelogin && !activeHost.boundInRouter && (
             <button
               type="button" data-testid={`activate-host-${activeHost.id}`}
               disabled={isCurrentHostBusy} onClick={() => void handleDeployOrActivateHost(true)} className={CLS_BTN_PRIMARY}
@@ -1278,8 +1278,8 @@ export function PluginConnectModal({
               <span>{t('Set Active Engine', '设为当前引擎')}</span>
             </button>
           )}
-          {activeHost.ready && !activeMcpOnly && (
-            <button type="button" data-testid={`switch-account-${activeHost.id}`} onClick={() => setShowRelogin((v) => !v)} className={CLS_BTN_SECONDARY}>
+          {activeHost.ready && !activeMcpOnly && !showRelogin && (
+            <button type="button" data-testid={`switch-account-${activeHost.id}`} disabled={isCurrentHostBusy} onClick={() => setShowRelogin(true)} className={CLS_BTN_SECONDARY}>
               {t('Switch Account', '切换账号')}
             </button>
           )}
@@ -1329,7 +1329,7 @@ export function PluginConnectModal({
         <p className="truncate"><strong className="text-[var(--ink)]">{t('Skill: ', '技能路径：')}</strong>{activeHost.skillInstallPath || t('Managed automatically', '自动定位')}</p>
       </div>
 
-      {activeHost.restartHint && (
+      {activeMcpOnly && activeHost.restartHint && (
         <p data-testid={`host-restart-guidance-${activeHost.id}`} className="text-[11.5px] text-[var(--ink-secondary)]">{activeHost.restartHint}</p>
       )}
 
