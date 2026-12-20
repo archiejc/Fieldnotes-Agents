@@ -1,5 +1,6 @@
 import type { z } from 'zod';
 import type { StageId } from '../../src/domain/data';
+import type { ModalityParserAdapter } from '../parsers/modalityParser';
 import { resolveSkillMarkdownPathWithFallback } from '../runtimePaths';
 import {
   loadSkillMarkdown,
@@ -10,46 +11,21 @@ import {
   type TaskModelSlot,
 } from './types';
 import { modelOnboardingSkill } from './model-onboarding/handler';
-import type {
-  ModelOnboardingInput,
-  ModelOnboardingOutput,
-} from './model-onboarding/schema';
-import type { ModalityParserAdapter } from '../parsers/modalityParser';
+import type { ModelOnboardingInput, ModelOnboardingOutput } from './model-onboarding/schema';
 import { multimodalSlicerSkill } from './multimodal-slicer/handler';
-import type {
-  MultimodalSlicerInput,
-  MultimodalSlicerOutput,
-} from './multimodal-slicer/schema';
+import type { MultimodalSlicerInput, MultimodalSlicerOutput } from './multimodal-slicer/schema';
 import { curationScoperSkill } from './curation-scoper/handler';
-import type {
-  CurationScoperInput,
-  CurationScoperOutput,
-} from './curation-scoper/schema';
+import type { CurationScoperInput, CurationScoperOutput } from './curation-scoper/schema';
 import { ontologyArchitectSkill } from './ontology-architect/handler';
-import type {
-  OntologyArchitectInput,
-  OntologyArchitectOutput,
-} from './ontology-architect/schema';
+import type { OntologyArchitectInput, OntologyArchitectOutput } from './ontology-architect/schema';
 import { kgExtractorResolverSkill } from './kg-extractor-resolver/handler';
-import type {
-  KgExtractorInput,
-  KgExtractorOutput,
-} from './kg-extractor-resolver/schema';
+import type { KgExtractorInput, KgExtractorOutput } from './kg-extractor-resolver/schema';
 import { epistemicAuditorSkill } from './epistemic-auditor/handler';
-import type {
-  EpistemicAuditorInput,
-  EpistemicAuditorOutput,
-} from './epistemic-auditor/schema';
+import type { EpistemicAuditorInput, EpistemicAuditorOutput } from './epistemic-auditor/schema';
 import { graphCuratorSkill } from './graph-curator/handler';
-import type {
-  GraphCuratorInput,
-  GraphCuratorOutput,
-} from './graph-curator/schema';
+import type { GraphCuratorInput, GraphCuratorOutput } from './graph-curator/schema';
 import { groundedSynthesizerSkill } from './grounded-synthesizer/handler';
-import type {
-  GroundedSynthesizerInput,
-  GroundedSynthesizerOutput,
-} from './grounded-synthesizer/schema';
+import type { GroundedSynthesizerInput, GroundedSynthesizerOutput } from './grounded-synthesizer/schema';
 
 export const SKILL_NAMES = [
   'model-onboarding',
@@ -118,223 +94,124 @@ export interface SkillRegistry {
   listSkillMetadata(): ReadonlyArray<SkillMetadata>;
 }
 
-function isSkillName(value: string): value is SkillName {
-  return (SKILL_NAMES as ReadonlyArray<string>).includes(value);
-}
+const DEFAULT_MODULES: SkillModuleMap = {
+  'model-onboarding': modelOnboardingSkill,
+  'multimodal-slicer': multimodalSlicerSkill,
+  'curation-scoper': curationScoperSkill,
+  'ontology-architect': ontologyArchitectSkill,
+  'kg-extractor-resolver': kgExtractorResolverSkill,
+  'epistemic-auditor': epistemicAuditorSkill,
+  'graph-curator': graphCuratorSkill,
+  'grounded-synthesizer': groundedSynthesizerSkill,
+};
 
-function normalizeStage(value: unknown, fallback: StageId | 'all'): StageId | 'all' {
-  if (
-    value === 'sources' ||
-    value === 'ontology' ||
-    value === 'studio' ||
-    value === 'synthesis' ||
-    value === 'all'
-  ) {
-    return value;
-  }
-  return fallback;
-}
+const DEFAULT_STAGES: Record<SkillName, StageId | 'all'> = {
+  'model-onboarding': 'all',
+  'multimodal-slicer': 'sources',
+  'curation-scoper': 'sources',
+  'ontology-architect': 'ontology',
+  'kg-extractor-resolver': 'ontology',
+  'epistemic-auditor': 'studio',
+  'graph-curator': 'studio',
+  'grounded-synthesizer': 'studio',
+};
 
-function defaultStageForSkill(name: SkillName): StageId | 'all' {
-  switch (name) {
-    case 'model-onboarding':
-      return 'all';
-    case 'multimodal-slicer':
-    case 'curation-scoper':
-      return 'sources';
-    case 'ontology-architect':
-    case 'kg-extractor-resolver':
-      return 'ontology';
-    case 'epistemic-auditor':
-    case 'graph-curator':
-    case 'grounded-synthesizer':
-      return 'studio';
-  }
-}
+const VALID_STAGES = new Set<string>(['sources', 'ontology', 'studio', 'synthesis', 'all']);
+const isSkillName = (value: string): value is SkillName => (SKILL_NAMES as ReadonlyArray<string>).includes(value);
 
-function wrapSkillModule<TIn, TOut>(
-  name: SkillName,
-  mod: SkillModule<TIn, TOut>,
-  resolvedSkillMdPath: string,
-): RegisteredSkillModule {
+function buildSkillEntry<TIn, TOut>(index: number, name: SkillName, mod: SkillModule<TIn, TOut>): RegisteredSkillEntry {
+  const effectivePath = resolveSkillMarkdownPathWithFallback(mod.skillMdPath, name);
+  const markdown = loadSkillMarkdown(effectivePath);
+  const fm = markdown.frontmatter;
+  const stage = typeof fm.stage === 'string' && VALID_STAGES.has(fm.stage) ? (fm.stage as StageId | 'all') : DEFAULT_STAGES[name];
+  const version = typeof fm.version === 'string' && fm.version.trim()
+    ? fm.version.trim()
+    : typeof fm.version === 'number' ? String(fm.version) : '1.0.0';
+
   return {
+    index,
     name,
-    slot: mod.slot,
-    skillMdPath: resolvedSkillMdPath,
-    inputSchema: mod.inputSchema,
-    outputSchema: mod.outputSchema,
-    async run(input: unknown, ctx: SkillExecutionContext): Promise<unknown> {
-      const parsed = mod.inputSchema.parse(input);
-      return mod.run(parsed, ctx);
+    module: {
+      name,
+      slot: mod.slot,
+      skillMdPath: effectivePath,
+      inputSchema: mod.inputSchema,
+      outputSchema: mod.outputSchema,
+      async run(input, ctx) {
+        return mod.run(mod.inputSchema.parse(input), ctx);
+      },
+    },
+    markdown,
+    metadata: {
+      index,
+      name,
+      slot: mod.slot,
+      requiredSlots: mod.slot === 'none' ? [] : [mod.slot],
+      stage,
+      description: typeof fm.description === 'string' && fm.description.trim() ? fm.description.trim() : `${name} skill module`,
+      version,
+      triggers: Array.isArray(fm.triggers) ? fm.triggers.filter((t): t is string => typeof t === 'string' && Boolean(t.trim())) : [],
+      frontmatter: fm,
+      body: markdown.body,
+      filePath: markdown.filePath,
     },
   };
 }
 
-function buildSkillEntry<TIn, TOut>(
-  index: number,
-  name: SkillName,
-  mod: SkillModule<TIn, TOut>,
-): RegisteredSkillEntry {
-  const effectiveSkillMdPath = resolveSkillMarkdownPathWithFallback(
-    mod.skillMdPath,
-    name,
+export function createSkillRegistry(overrides?: Partial<SkillModuleMap>): SkillRegistry {
+  const modules: SkillModuleMap = { ...DEFAULT_MODULES, ...overrides };
+  const entries = SKILL_NAMES.map((name, idx) =>
+    buildSkillEntry(idx, name, modules[name] as SkillModule<unknown, unknown>),
   );
-  const markdown = loadSkillMarkdown(effectiveSkillMdPath);
-  const fm = markdown.frontmatter;
-  const requiredSlots: ReadonlyArray<TaskModelSlot> =
-    mod.slot === 'none' ? [] : [mod.slot];
-  const rawTriggers = Array.isArray(fm.triggers)
-    ? fm.triggers.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
-    : [];
-
-  const metadata: SkillMetadata = {
-    index,
-    name,
-    slot: mod.slot,
-    requiredSlots,
-    stage: normalizeStage(fm.stage, defaultStageForSkill(name)),
-    description:
-      typeof fm.description === 'string' && fm.description.trim().length > 0
-        ? fm.description.trim()
-        : `${name} skill module`,
-    version:
-      typeof fm.version === 'string' && fm.version.trim().length > 0
-        ? fm.version.trim()
-        : typeof fm.version === 'number'
-          ? String(fm.version)
-          : '1.0.0',
-    triggers: rawTriggers,
-    frontmatter: fm,
-    body: markdown.body,
-    filePath: markdown.filePath,
-  };
-
-  return {
-    index,
-    name,
-    module: wrapSkillModule(name, mod, effectiveSkillMdPath),
-    markdown,
-    metadata,
-  };
-}
-
-export function createSkillRegistry(
-  overrides?: Partial<SkillModuleMap>,
-): SkillRegistry {
-  const modules: SkillModuleMap = {
-    'model-onboarding': overrides?.['model-onboarding'] ?? modelOnboardingSkill,
-    'multimodal-slicer': overrides?.['multimodal-slicer'] ?? multimodalSlicerSkill,
-    'curation-scoper': overrides?.['curation-scoper'] ?? curationScoperSkill,
-    'ontology-architect': overrides?.['ontology-architect'] ?? ontologyArchitectSkill,
-    'kg-extractor-resolver': overrides?.['kg-extractor-resolver'] ?? kgExtractorResolverSkill,
-    'epistemic-auditor': overrides?.['epistemic-auditor'] ?? epistemicAuditorSkill,
-    'graph-curator': overrides?.['graph-curator'] ?? graphCuratorSkill,
-    'grounded-synthesizer': overrides?.['grounded-synthesizer'] ?? groundedSynthesizerSkill,
-  };
-
-  const entries: ReadonlyArray<RegisteredSkillEntry> = [
-    buildSkillEntry(0, 'model-onboarding', modules['model-onboarding']),
-    buildSkillEntry(1, 'multimodal-slicer', modules['multimodal-slicer']),
-    buildSkillEntry(2, 'curation-scoper', modules['curation-scoper']),
-    buildSkillEntry(3, 'ontology-architect', modules['ontology-architect']),
-    buildSkillEntry(4, 'kg-extractor-resolver', modules['kg-extractor-resolver']),
-    buildSkillEntry(5, 'epistemic-auditor', modules['epistemic-auditor']),
-    buildSkillEntry(6, 'graph-curator', modules['graph-curator']),
-    buildSkillEntry(7, 'grounded-synthesizer', modules['grounded-synthesizer']),
-  ];
-
-  const entryByName = new Map<SkillName, RegisteredSkillEntry>(
-    entries.map((entry) => [entry.name, entry]),
-  );
+  const entryByName = new Map(entries.map((e) => [e.name, e]));
 
   function getSkillImpl<K extends SkillName>(name: K): SkillModuleMap[K];
   function getSkillImpl(name: string): RegisteredSkillModule | undefined;
-  function getSkillImpl(
-    name: string,
-  ): SkillModuleMap[SkillName] | RegisteredSkillModule | undefined {
-    if (isSkillName(name)) {
-      return modules[name];
-    }
-    return undefined;
+  function getSkillImpl(name: string): SkillModuleMap[SkillName] | RegisteredSkillModule | undefined {
+    return isSkillName(name) ? modules[name] : undefined;
   }
 
   return {
     modules,
     hasSkill: isSkillName,
     getSkill: getSkillImpl,
-    getEntry(name: SkillName | string): RegisteredSkillEntry | undefined {
-      if (!isSkillName(name)) return undefined;
-      return entryByName.get(name);
-    },
-    getByIndex(index: number): RegisteredSkillEntry | undefined {
-      if (!Number.isInteger(index) || index < 0 || index >= entries.length) {
-        return undefined;
-      }
-      return entries[index];
-    },
-    listSkills(): ReadonlyArray<RegisteredSkillEntry> {
-      return entries;
-    },
-    getSkillMetadata(name: SkillName | string): SkillMetadata | undefined {
-      if (!isSkillName(name)) return undefined;
-      return entryByName.get(name)?.metadata;
-    },
-    listSkillMetadata(): ReadonlyArray<SkillMetadata> {
-      return entries.map((e) => e.metadata);
-    },
+    getEntry: (name) => (isSkillName(name) ? entryByName.get(name) : undefined),
+    getByIndex: (index) => (Number.isInteger(index) && index >= 0 && index < entries.length ? entries[index] : undefined),
+    listSkills: () => entries,
+    getSkillMetadata: (name) => (isSkillName(name) ? entryByName.get(name)?.metadata : undefined),
+    listSkillMetadata: () => entries.map((e) => e.metadata),
   };
 }
 
-/**
- * Returns a registry view in which the DEFAULT multimodal slicer parses with the given
- * application parser (carried through the execution context). The shared registry is
- * never mutated, and a slicer the caller created with its own `parser` (or any custom
- * module) is left exactly as provided.
- */
-export function withAppModalityParser(
-  registry: SkillRegistry,
-  parser: ModalityParserAdapter,
-): SkillRegistry {
+/** Returns a registry view where the default multimodal slicer injects the given app parser. */
+export function withAppModalityParser(registry: SkillRegistry, parser: ModalityParserAdapter): SkillRegistry {
   const original = registry.modules['multimodal-slicer'];
   if (original !== multimodalSlicerSkill) return registry;
 
   const inject = (ctx: SkillExecutionContext): SkillExecutionContext =>
     ctx.modalityParser ? ctx : { ...ctx, modalityParser: parser };
-  const wrappedModule: SkillModuleMap['multimodal-slicer'] = {
+  const wrapped: SkillModuleMap['multimodal-slicer'] = {
     ...original,
     run: (input, ctx) => original.run(input, inject(ctx)),
   };
-  const wrapRegistered = (m: RegisteredSkillModule): RegisteredSkillModule =>
-    m.name === 'multimodal-slicer'
-      ? { ...m, run: (input, ctx) => m.run(input, inject(ctx)) }
-      : m;
-  const wrapEntry = (e: RegisteredSkillEntry): RegisteredSkillEntry =>
-    e.name === 'multimodal-slicer' ? { ...e, module: wrapRegistered(e.module) } : e;
+  const wrapEntry = (e: RegisteredSkillEntry | undefined) =>
+    e?.name === 'multimodal-slicer'
+      ? { ...e, module: { ...e.module, run: (input: unknown, ctx: SkillExecutionContext) => e.module.run(input, inject(ctx)) } }
+      : e;
 
   function getSkillImpl<K extends SkillName>(name: K): SkillModuleMap[K];
   function getSkillImpl(name: string): RegisteredSkillModule | undefined;
-  function getSkillImpl(
-    name: string,
-  ): SkillModuleMap[SkillName] | RegisteredSkillModule | undefined {
-    if (name === 'multimodal-slicer') return wrappedModule;
-    return registry.getSkill(name);
+  function getSkillImpl(name: string): SkillModuleMap[SkillName] | RegisteredSkillModule | undefined {
+    return name === 'multimodal-slicer' ? wrapped : registry.getSkill(name);
   }
 
   return {
-    modules: { ...registry.modules, 'multimodal-slicer': wrappedModule },
-    hasSkill: (name: string): name is SkillName => registry.hasSkill(name),
+    ...registry,
+    modules: { ...registry.modules, 'multimodal-slicer': wrapped },
     getSkill: getSkillImpl,
-    getEntry: (name) => {
-      const e = registry.getEntry(name);
-      return e ? wrapEntry(e) : e;
-    },
-    getByIndex: (index) => {
-      const e = registry.getByIndex(index);
-      return e ? wrapEntry(e) : e;
-    },
-    listSkills: () => registry.listSkills().map(wrapEntry),
-    getSkillMetadata: (name) => registry.getSkillMetadata(name),
-    listSkillMetadata: () => registry.listSkillMetadata(),
+    getEntry: (name) => wrapEntry(registry.getEntry(name)),
+    getByIndex: (index) => wrapEntry(registry.getByIndex(index)),
+    listSkills: () => registry.listSkills().map((e) => wrapEntry(e)!),
   };
 }
 
@@ -342,19 +219,9 @@ export const defaultSkillRegistry: SkillRegistry = createSkillRegistry();
 
 export function getSkill<K extends SkillName>(name: K): SkillModuleMap[K];
 export function getSkill(name: string): RegisteredSkillModule | undefined;
-export function getSkill(
-  name: string,
-): SkillModuleMap[SkillName] | RegisteredSkillModule | undefined {
-  if (defaultSkillRegistry.hasSkill(name)) {
-    return defaultSkillRegistry.getSkill(name);
-  }
-  return undefined;
+export function getSkill(name: string): SkillModuleMap[SkillName] | RegisteredSkillModule | undefined {
+  return defaultSkillRegistry.hasSkill(name) ? defaultSkillRegistry.getSkill(name) : undefined;
 }
 
-export function listSkills(): ReadonlyArray<RegisteredSkillEntry> {
-  return defaultSkillRegistry.listSkills();
-}
-
-export function getSkillMetadata(name: SkillName | string): SkillMetadata | undefined {
-  return defaultSkillRegistry.getSkillMetadata(name);
-}
+export const listSkills = (): ReadonlyArray<RegisteredSkillEntry> => defaultSkillRegistry.listSkills();
+export const getSkillMetadata = (name: SkillName | string): SkillMetadata | undefined => defaultSkillRegistry.getSkillMetadata(name);

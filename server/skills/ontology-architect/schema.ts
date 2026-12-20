@@ -1,19 +1,8 @@
 import { z } from 'zod';
 import type { OntologyLensConfig } from '../../../src/domain/data';
 import type { StudioState } from '../../../src/domain/workspace';
-
-export const VALID_ENTITY_COLORS = [
-  'teal',
-  'lapis',
-  'amber',
-  'crimson',
-  'plum',
-  'forest',
-] as const;
-
-export const EntityColorKeySchema = z.enum(VALID_ENTITY_COLORS);
-
-// --- Skill Module Input & Output Schemas ---
+import { AgentActionChipSchema, EntityColorKeySchema, PageUpdateNoticeSchema, VALID_ENTITY_COLORS } from '../shared';
+export { AgentActionChipSchema, EntityColorKeySchema, PageUpdateNoticeSchema, VALID_ENTITY_COLORS };
 
 export const ExplicitEvolutionHintSchema = z.object({
   entityName: z.string().nullable().optional(),
@@ -37,92 +26,44 @@ export const OntologyArchitectInputSchema = z.object({
 });
 export type OntologyArchitectInput = z.infer<typeof OntologyArchitectInputSchema>;
 
-export const PageUpdateNoticeSchema = z.object({
-  stage: z.enum(['sources', 'ontology', 'studio', 'synthesis']),
-  summary: z.string(),
-});
-
-export const AgentActionChipSchema = z.object({
-  id: z.string(),
-  label: z.string(),
-  actionType: z.enum([
-    'focus_theme',
-    'apply_lens',
-    'goto_stage',
-    'inspect_slice',
-    'inspect_source',
-    'approve_lead',
-    'generate_artifact',
-    'open_add_source',
-    'open_model_setup',
-    'induce_lenses',
-  ]),
-  payload: z.string(),
-});
-
 export const OntologyArchitectOutputSchema = z.object({
   mode: z.enum(['induce_lenses', 'evolve_dimension']),
-  schemaVersion: z.number().int(),
-  activeLensId: z.string(),
+  schemaVersion: z.number().int(), activeLensId: z.string(),
   lenses: z.array(z.custom<OntologyLensConfig>((v) => Boolean(v && typeof v === 'object'))),
-  unionEntityTypeIds: z.array(z.string()),
-  unionRelationTypeIds: z.array(z.string()),
-  targetEntityTypeIds: z.array(z.string()),
-  targetRelationTypeIds: z.array(z.string()),
-  addedEntityTypeIds: z.array(z.string()),
-  addedRelationTypeIds: z.array(z.string()),
-  replyText: z.string(),
-  pageUpdate: PageUpdateNoticeSchema,
-  actions: z.array(AgentActionChipSchema),
-  skillRunId: z.string(),
-  workspace: z.custom<StudioState>((v) => Boolean(v && typeof v === 'object')),
+  unionEntityTypeIds: z.array(z.string()), unionRelationTypeIds: z.array(z.string()),
+  targetEntityTypeIds: z.array(z.string()), targetRelationTypeIds: z.array(z.string()),
+  addedEntityTypeIds: z.array(z.string()), addedRelationTypeIds: z.array(z.string()),
+  replyText: z.string(), pageUpdate: PageUpdateNoticeSchema, actions: z.array(AgentActionChipSchema),
+  skillRunId: z.string(), workspace: z.custom<StudioState>((v) => Boolean(v && typeof v === 'object')),
 });
 export type OntologyArchitectOutput = z.infer<typeof OntologyArchitectOutputSchema>;
 
-// --- Strict LLM Structured Output Schemas (.nullable() ONLY, ZERO .optional()/.default()) ---
-
+// Strict LLM schemas: .nullable() ONLY, zero .optional()/.default()
 export const LlmPoolEntityTypeSchema = z.object({
-  key: z.string(),
-  name: z.string(),
-  color: EntityColorKeySchema,
-  description: z.string(),
-  examples: z.string(),
+  key: z.string(), name: z.string(), color: EntityColorKeySchema, description: z.string(), examples: z.string(),
 });
 export type LlmPoolEntityType = z.infer<typeof LlmPoolEntityTypeSchema>;
 
 export const LlmPoolRelationTypeSchema = z.object({
-  key: z.string(),
-  name: z.string(),
-  label: z.string(),
-  fromEntityKey: z.string(),
-  toEntityKey: z.string(),
-  description: z.string(),
-  isSymmetric: z.boolean(),
+  key: z.string(), name: z.string(), label: z.string(),
+  fromEntityKey: z.string(), toEntityKey: z.string(), description: z.string(), isSymmetric: z.boolean(),
 });
 export type LlmPoolRelationType = z.infer<typeof LlmPoolRelationTypeSchema>;
 
 export const LlmLensEntityMembershipSchema = z.object({
-  entityKey: z.string(),
-  overrideName: z.string().nullable(),
-  overrideDescription: z.string().nullable(),
-  overrideExamples: z.string().nullable(),
+  entityKey: z.string(), overrideName: z.string().nullable(),
+  overrideDescription: z.string().nullable(), overrideExamples: z.string().nullable(),
 });
 export type LlmLensEntityMembership = z.infer<typeof LlmLensEntityMembershipSchema>;
 
 export const LlmLensRelationMembershipSchema = z.object({
-  relationKey: z.string(),
-  overrideName: z.string().nullable(),
-  overrideLabel: z.string().nullable(),
-  overrideDescription: z.string().nullable(),
+  relationKey: z.string(), overrideName: z.string().nullable(),
+  overrideLabel: z.string().nullable(), overrideDescription: z.string().nullable(),
 });
 export type LlmLensRelationMembership = z.infer<typeof LlmLensRelationMembershipSchema>;
 
 export const LlmInducedLensSchema = z.object({
-  slug: z.string(),
-  name: z.string(),
-  shortLabel: z.string(),
-  tagline: z.string(),
-  description: z.string(),
+  slug: z.string(), name: z.string(), shortLabel: z.string(), tagline: z.string(), description: z.string(),
   entityMemberships: z.array(LlmLensEntityMembershipSchema),
   relationMemberships: z.array(LlmLensRelationMembershipSchema),
 });
@@ -138,12 +79,7 @@ export const OntologyInductionLlmSchema = z.object({
 export type OntologyInductionLlmResult = z.infer<typeof OntologyInductionLlmSchema>;
 
 export const LlmEvolvedRelationTypeSchema = z.object({
-  name: z.string(),
-  label: z.string(),
-  fromRef: z.string(),
-  toRef: z.string(),
-  description: z.string(),
-  isSymmetric: z.boolean(),
+  name: z.string(), label: z.string(), fromRef: z.string(), toRef: z.string(), description: z.string(), isSymmetric: z.boolean(),
 });
 export type LlmEvolvedRelationType = z.infer<typeof LlmEvolvedRelationTypeSchema>;
 

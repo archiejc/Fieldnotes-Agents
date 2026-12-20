@@ -1,11 +1,7 @@
 /**
  * Zero-side-effect core runtime for the FieldNotes Stdio MCP Server.
- * Imported by both `server/mcp/fieldnotesMcpCli.ts` and `server/cli/fieldnotesCliRuntime.ts`
- * so bundling `fieldnotes.mjs` never pulls in a second top-level entrypoint.
- *
- * IMPORTANT: Never write logs to stdout — stdout is reserved exclusively for MCP JSON-RPC.
+ * Never write logs to stdout — stdout is reserved exclusively for MCP JSON-RPC.
  */
-
 import crypto from 'node:crypto';
 import fsSync from 'node:fs';
 import http from 'node:http';
@@ -42,7 +38,6 @@ export interface StartFieldnotesMcpStdioOptions {
 
 export class FatalMcpStartupError extends Error {
   readonly code: string;
-
   constructor(message: string, code = 'EFATALMCP') {
     super(message);
     this.name = 'FatalMcpStartupError';
@@ -63,104 +58,39 @@ function resolveEffectivePgDataDir(
   baseDataDir: string,
   envSource: Record<string, string | undefined>,
 ): string {
-  const rawPgDataDir = envSource.FIELDNOTES_PGDATA_DIR?.trim() || '';
-  if (!rawPgDataDir) {
-    return path.join(baseDataDir, 'pgdata');
-  }
-  if (isPgliteVirtualUri(rawPgDataDir)) {
-    return rawPgDataDir;
-  }
-  if (path.isAbsolute(rawPgDataDir)) {
-    return rawPgDataDir;
-  }
-  const hasExplicitDataDir = Boolean(
-    envSource.FIELDNOTES_DATA_DIR?.trim() || envSource.DATA_DIR?.trim(),
-  );
-  return hasExplicitDataDir
-    ? path.resolve(baseDataDir, rawPgDataDir)
-    : path.resolve(rawPgDataDir);
+  const raw = envSource.FIELDNOTES_PGDATA_DIR?.trim() || '';
+  if (!raw) return path.join(baseDataDir, 'pgdata');
+  if (isPgliteVirtualUri(raw) || path.isAbsolute(raw)) return raw;
+  const hasExplicit = Boolean(envSource.FIELDNOTES_DATA_DIR?.trim() || envSource.DATA_DIR?.trim());
+  return hasExplicit ? path.resolve(baseDataDir, raw) : path.resolve(raw);
 }
 
 export async function probeExplicitFieldnotesUrl(
   rawUrl: string,
   opts?: { timeoutMs?: number; fetchFn?: typeof fetch },
-): Promise<{
-  ok: boolean;
-  isLoopback: boolean;
-  origin: string;
-  mcpUrl: string;
-  reason?: string;
-}> {
+): Promise<{ ok: boolean; isLoopback: boolean; origin: string; mcpUrl: string; reason?: string }> {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
   } catch {
-    throw new FatalMcpStartupError(
-      `Malformed FIELDNOTES_URL "${rawUrl}".`,
-      'EINVALIDURL',
-    );
+    throw new FatalMcpStartupError(`Malformed FIELDNOTES_URL "${rawUrl}".`, 'EINVALIDURL');
   }
-
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new FatalMcpStartupError(
-      `Unsupported FIELDNOTES_URL protocol "${parsed.protocol}".`,
-      'EINVALIDURL',
-    );
+    throw new FatalMcpStartupError(`Unsupported FIELDNOTES_URL protocol "${parsed.protocol}".`, 'EINVALIDURL');
   }
 
   const timeoutMs = opts?.timeoutMs ?? 1_000;
   const isLoopback = isStrictLoopbackHost(parsed.hostname);
-  let altLoopback: string | null = null;
-  if (isLoopback) {
-    const port = parsed.port
-      ? Number(parsed.port)
-      : parsed.protocol === 'https:'
-        ? 443
-        : 3000;
-    const candidate = `http://127.0.0.1:${port}`;
-    if (candidate !== parsed.origin) {
-      altLoopback = candidate;
-    }
-  }
+  const port = parsed.port ? Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 3000;
+  const altLoopback = isLoopback && `http://127.0.0.1:${port}` !== parsed.origin ? `http://127.0.0.1:${port}` : null;
 
-  const [directProbe, altProbe] = await Promise.all([
-    probeFieldnotesInstance(parsed.origin, {
-      timeoutMs,
-      fetchFn: opts?.fetchFn,
-    }),
-    altLoopback
-      ? probeFieldnotesInstance(altLoopback, {
-          timeoutMs,
-          fetchFn: opts?.fetchFn,
-        })
-      : Promise.resolve(null),
+  const [direct, alt] = await Promise.all([
+    probeFieldnotesInstance(parsed.origin, { timeoutMs, fetchFn: opts?.fetchFn }),
+    altLoopback ? probeFieldnotesInstance(altLoopback, { timeoutMs, fetchFn: opts?.fetchFn }) : null,
   ]);
-
-  if (directProbe.ok) {
-    return {
-      ok: true,
-      isLoopback,
-      origin: directProbe.origin,
-      mcpUrl: `${directProbe.origin}/api/mcp`,
-    };
-  }
-
-  if (altProbe?.ok) {
-    return {
-      ok: true,
-      isLoopback: true,
-      origin: altProbe.origin,
-      mcpUrl: `${altProbe.origin}/api/mcp`,
-    };
-  }
-
-  return {
-    ok: false,
-    isLoopback,
-    origin: parsed.origin,
-    mcpUrl: '',
-    reason: directProbe.reason,
-  };
+  if (direct.ok) return { ok: true, isLoopback, origin: direct.origin, mcpUrl: `${direct.origin}/api/mcp` };
+  if (alt?.ok) return { ok: true, isLoopback: true, origin: alt.origin, mcpUrl: `${alt.origin}/api/mcp` };
+  return { ok: false, isLoopback, origin: parsed.origin, mcpUrl: '', reason: direct.reason };
 }
 
 export async function startFieldnotesMcpStdio(
@@ -169,11 +99,8 @@ export async function startFieldnotesMcpStdio(
   const stderr = options.stderr ?? process.stderr;
   installStdoutLogGuard(stderr);
 
-  const isDefaultProcessStdio =
-    !options.stdin && !options.stdout && options.exitOnEnd !== false;
-  if (isDefaultProcessStdio && activeStdioRunner) {
-    return activeStdioRunner;
-  }
+  const isDefaultProcessStdio = !options.stdin && !options.stdout && options.exitOnEnd !== false;
+  if (isDefaultProcessStdio && activeStdioRunner) return activeStdioRunner;
 
   const runPromise = (async () => {
     const envSource = options.env ?? process.env;
@@ -181,22 +108,16 @@ export async function startFieldnotesMcpStdio(
     const stdout = options.stdout ?? process.stdout;
     const exitOnEnd = options.exitOnEnd ?? true;
 
-    const explicitBaseUrl = (envSource.FIELDNOTES_URL ?? '')
-      .trim()
-      .replace(/\/+$/, '');
+    const explicitBaseUrl = (envSource.FIELDNOTES_URL ?? '').trim().replace(/\/+$/, '');
     const fallbackBaseUrl = explicitBaseUrl || 'http://127.0.0.1:3000';
     const mcpToken = envSource.FIELDNOTES_MCP_TOKEN?.trim() || '';
-    const autoStart =
-      options.autoStart ?? envSource.FIELDNOTES_AUTO_START !== 'false';
+    const autoStart = options.autoStart ?? envSource.FIELDNOTES_AUTO_START !== 'false';
 
     const packageRoot = resolvePackageRoot(import.meta.url, envSource);
-    const baseDataDir = path.resolve(
-      resolveDefaultRuntimeDataDir(packageRoot, envSource),
-    );
+    const baseDataDir = path.resolve(resolveDefaultRuntimeDataDir(packageRoot, envSource));
     const expectedDataDirHash = computeDataDirHash(baseDataDir);
     const pgDataDir = resolveEffectivePgDataDir(baseDataDir, envSource);
-    const usesLocalDiskPglite =
-      !isPgliteVirtualUri(pgDataDir) && !(envSource.DATABASE_URL ?? '').trim();
+    const usesLocalDiskPglite = !isPgliteVirtualUri(pgDataDir) && !(envSource.DATABASE_URL ?? '').trim();
 
     let activeMcpUrl = `${fallbackBaseUrl}/api/mcp`;
     let verifiedExternalMcpUrl: string | null = null;
@@ -212,64 +133,39 @@ export async function startFieldnotesMcpStdio(
       await closeFn().catch(() => undefined);
     };
 
-    const ensureBackendReady = async (): Promise<string> => {
-      // 1. If explicit FIELDNOTES_URL was provided, probe and verify FieldNotes identity.
+    const tryDiscoverExisting = async (defaultTimeoutMs: number): Promise<string | null> => {
       if (explicitBaseUrl) {
-        const explicitProbe = await probeExplicitFieldnotesUrl(explicitBaseUrl, {
-          timeoutMs: 1_000,
-        });
-        if (explicitProbe.ok) {
-          activeMcpUrl = explicitProbe.mcpUrl;
-          return activeMcpUrl;
-        }
-        // Non-loopback remote URL unreachable or invalid -> fail closed, NEVER start local DB.
-        if (!explicitProbe.isLoopback) {
+        const probe = await probeExplicitFieldnotesUrl(explicitBaseUrl, { timeoutMs: 1_000 });
+        if (probe.ok) return probe.mcpUrl;
+        if (!probe.isLoopback && defaultTimeoutMs === 1_000) {
           throw new FatalMcpStartupError(
             `Remote FIELDNOTES_URL (${explicitBaseUrl}) is unreachable or failed FieldNotes identity verification${
-              explicitProbe.reason ? `: ${explicitProbe.reason}` : '.'
+              probe.reason ? `: ${probe.reason}` : '.'
             }`,
             'EREMOTEUNREACHABLE',
           );
         }
-        // Loopback FIELDNOTES_URL unreachable (e.g. Desktop moved to dynamic port):
-        // ALWAYS re-discover same-baseDataDir instance BEFORE attempting to start a second DB!
-        const discovered = await discoverActiveInstance(baseDataDir, {
-          timeoutMs: 1_000,
-        });
-        if (discovered) {
-          activeMcpUrl = discovered.mcpUrl;
-          return activeMcpUrl;
-        }
-      } else {
-        // 2. Discover running FieldNotes desktop/CLI instance sharing the same data dir.
-        const discovered = await discoverActiveInstance(baseDataDir, {
-          timeoutMs: 1_000,
-        });
-        if (discovered) {
-          activeMcpUrl = discovered.mcpUrl;
-          return activeMcpUrl;
-        }
-        const defaultProbe = await probeFieldnotesInstance(fallbackBaseUrl, {
-          expectedDataDirHash,
-          timeoutMs: 1_000,
-        });
-        if (defaultProbe.ok) {
-          activeMcpUrl = `${defaultProbe.origin}/api/mcp`;
-          return activeMcpUrl;
-        }
+        const discovered = await discoverActiveInstance(baseDataDir, { timeoutMs: 1_000 });
+        return discovered ? discovered.mcpUrl : null;
       }
+      const discovered = await discoverActiveInstance(baseDataDir, { timeoutMs: 1_000 });
+      if (discovered) return discovered.mcpUrl;
+      const defaultProbe = await probeFieldnotesInstance(fallbackBaseUrl, {
+        expectedDataDirHash,
+        timeoutMs: defaultTimeoutMs,
+      });
+      return defaultProbe.ok ? `${defaultProbe.origin}/api/mcp` : null;
+    };
+
+    const ensureBackendReady = async (): Promise<string> => {
+      const found = await tryDiscoverExisting(1_000);
+      if (found) return (activeMcpUrl = found);
 
       if (usesLocalDiskPglite) {
         const preLock = inspectPgdataLock(pgDataDir);
         if (preLock.locked) {
-          // Give a concurrent peer that holds pgdata lock a brief chance if instance.json just appeared
-          const retryDiscovered = await discoverActiveInstance(baseDataDir, {
-            timeoutMs: 1_000,
-          });
-          if (retryDiscovered) {
-            activeMcpUrl = retryDiscovered.mcpUrl;
-            return activeMcpUrl;
-          }
+          const retry = await discoverActiveInstance(baseDataDir, { timeoutMs: 1_000 });
+          if (retry) return (activeMcpUrl = retry.mcpUrl);
           throw new FatalMcpStartupError(
             `FieldNotes database at "${pgDataDir}" is already locked by process PID ${preLock.holderPid ?? 'unknown'} without a matching reachable HTTP instance. Refusing to double-open PGlite.`,
             'EPGDATALOCKED',
@@ -284,36 +180,9 @@ export async function startFieldnotesMcpStdio(
         );
       }
 
-      return await withStartupLock(baseDataDir, async () => {
-        if (explicitBaseUrl) {
-          const explicitRaceProbe =
-            await probeExplicitFieldnotesUrl(explicitBaseUrl);
-          if (explicitRaceProbe.ok) {
-            activeMcpUrl = explicitRaceProbe.mcpUrl;
-            return activeMcpUrl;
-          }
-        }
-
-        // Always re-check same-dataDir active instance inside startup.lock before creating PGlite.
-        const raceWinner = await discoverActiveInstance(baseDataDir);
-        if (raceWinner) {
-          activeMcpUrl = raceWinner.mcpUrl;
-          return activeMcpUrl;
-        }
-
-        if (!explicitBaseUrl) {
-          const defaultRaceProbe = await probeFieldnotesInstance(
-            fallbackBaseUrl,
-            {
-              expectedDataDirHash,
-              timeoutMs: 1_200,
-            },
-          );
-          if (defaultRaceProbe.ok) {
-            activeMcpUrl = `${defaultRaceProbe.origin}/api/mcp`;
-            return activeMcpUrl;
-          }
-        }
+      return withStartupLock(baseDataDir, async () => {
+        const raceWinner = await tryDiscoverExisting(1_200);
+        if (raceWinner) return (activeMcpUrl = raceWinner);
 
         if (usesLocalDiskPglite) {
           const pgLock = inspectPgdataLock(pgDataDir);
@@ -329,285 +198,146 @@ export async function startFieldnotesMcpStdio(
         const explicitBindPort = envSource.FIELDNOTES_MCP_BIND_PORT?.trim();
         if (explicitBindPort !== undefined && explicitBindPort !== '') {
           const parsedPort = Number(explicitBindPort);
-          if (Number.isInteger(parsedPort) && parsedPort >= 0 && parsedPort <= 65535) {
-            desiredPort = parsedPort;
-          }
+          if (Number.isInteger(parsedPort) && parsedPort >= 0 && parsedPort <= 65535) desiredPort = parsedPort;
         } else if (!explicitBaseUrl) {
           try {
             const parsed = new URL(fallbackBaseUrl);
-            if (parsed.port) {
-              desiredPort = Number(parsed.port);
-            }
+            if (parsed.port) desiredPort = Number(parsed.port);
           } catch {
             // keep 3000
           }
         }
 
-        const distIndexPath = resolvePackageAssetPath('dist', 'index.html');
         const resolvedMode =
           envSource.NODE_ENV?.trim() === 'development'
             ? 'development'
-            : fsSync.existsSync(distIndexPath)
+            : fsSync.existsSync(resolvePackageAssetPath('dist', 'index.html'))
               ? 'production'
               : 'development';
 
-        const instanceId = crypto.randomUUID();
         const httpServer = http.createServer();
         let appInstance: AppInstance;
         try {
           const { createApp } = await import('../app');
-          appInstance = await createApp({
-            httpServer,
-            env: envSource,
-            dataDir: baseDataDir,
-            enableFrontend: true,
-            mode: resolvedMode,
-            seedOnBoot: true,
-            instanceId,
-          });
+          appInstance = await createApp({ httpServer, env: envSource, dataDir: baseDataDir, enableFrontend: true, mode: resolvedMode, seedOnBoot: true, instanceId: crypto.randomUUID() });
         } catch (err) {
-          if (
-            err instanceof PgdataLockError ||
-            (err as { code?: unknown } | null)?.code === 'EPGDATALOCKED'
-          ) {
-            throw new FatalMcpStartupError(
-              err instanceof Error ? err.message : String(err),
-              'EPGDATALOCKED',
-            );
+          if (err instanceof PgdataLockError || (err as { code?: unknown } | null)?.code === 'EPGDATALOCKED') {
+            throw new FatalMcpStartupError(err instanceof Error ? err.message : String(err), 'EPGDATALOCKED');
           }
           throw err;
         }
         httpServer.on('request', appInstance.app);
 
         await new Promise<void>((resolve, reject) => {
-          const onInitialError = () => {
+          httpServer.once('error', () => {
             httpServer.once('error', reject);
-            httpServer.listen(0, '127.0.0.1', () => {
-              httpServer.off('error', reject);
-              resolve();
-            });
-          };
-          httpServer.once('error', onInitialError);
-          httpServer.listen(desiredPort, '127.0.0.1', () => {
-            httpServer.off('error', reject);
-            resolve();
+            httpServer.listen(0, '127.0.0.1', () => { httpServer.off('error', reject); resolve(); });
           });
-        }).catch(async (err) => {
-          await appInstance.close().catch(() => undefined);
-          throw err;
-        });
+          httpServer.listen(desiredPort, '127.0.0.1', () => { httpServer.removeAllListeners('error'); resolve(); });
+        }).catch(async (err) => { await appInstance.close().catch(() => undefined); throw err; });
 
-        const addr = httpServer.address() as AddressInfo | null;
-        const boundPort = addr?.port ?? desiredPort;
+        const boundPort = (httpServer.address() as AddressInfo | null)?.port ?? desiredPort;
         const origin = `http://127.0.0.1:${boundPort}`;
         activeMcpUrl = `${origin}/api/mcp`;
-
         writeInstanceRecord(baseDataDir, {
-          app: 'fieldnotes',
-          instanceId: appInstance.instanceId,
-          pid: process.pid,
-          host: '127.0.0.1',
-          port: boundPort,
-          origin,
-          dataDirHash: appInstance.dataDirHash,
-          role: 'mcp',
-          frontendEnabled: true,
-          startedAt: new Date().toISOString(),
+          app: 'fieldnotes', instanceId: appInstance.instanceId, pid: process.pid, host: '127.0.0.1', port: boundPort,
+          origin, dataDirHash: appInstance.dataDirHash, role: 'mcp', frontendEnabled: true, startedAt: new Date().toISOString(),
         });
-
-        stderr.write(
-          `[fieldnotes-mcp] Embedded local viewer started at ${origin} (mode=${resolvedMode})\n`,
-        );
+        stderr.write(`[fieldnotes-mcp] Embedded local viewer started at ${origin} (mode=${resolvedMode})\n`);
 
         embeddedClose = async () => {
-          removeInstanceRecordIfOwned(
-            appInstance.paths.baseDataDir,
-            appInstance.instanceId,
-          );
-          await new Promise<void>((resolve) => {
-            httpServer.close(() => resolve());
-            httpServer.closeIdleConnections?.();
-            httpServer.closeAllConnections?.();
-          });
+          removeInstanceRecordIfOwned(appInstance.paths.baseDataDir, appInstance.instanceId);
+          await new Promise<void>((resolve) => { httpServer.close(() => resolve()); httpServer.closeIdleConnections?.(); httpServer.closeAllConnections?.(); });
           await appInstance.closeFrontend().catch(() => undefined);
           await appInstance.close().catch(() => undefined);
         };
-
         return activeMcpUrl;
       });
     };
 
-    const writeResponse = (payload: unknown, framing: McpFrameStyle) => {
-      stdout.write(encodeMcpFrame(payload, framing), 'utf8');
+    const writeError = (id: string | number | null | undefined, message: string, framing: McpFrameStyle) => {
+      stdout.write(encodeMcpFrame({ jsonrpc: '2.0', id, error: { code: -32603, message } }, framing), 'utf8');
     };
 
-    const forwardRpc = async (
-      req: JsonRpcRequest,
-      framing: McpFrameStyle,
-    ): Promise<void> => {
+    const forwardRpc = async (req: JsonRpcRequest, framing: McpFrameStyle): Promise<void> => {
       const isNotification = req.id === undefined || req.id === null;
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         ...(mcpToken ? { Authorization: `Bearer ${mcpToken}` } : {}),
       };
+      const post = (url: string) =>
+        fetch(url, { method: 'POST', redirect: 'error', headers, body: JSON.stringify(req) });
 
       try {
-        let endpoint = embeddedClose
-          ? activeMcpUrl
-          : (verifiedExternalMcpUrl ?? (await ensureBackendReady()));
-        if (!embeddedClose) {
-          verifiedExternalMcpUrl = endpoint;
-        }
+        let endpoint = embeddedClose ? activeMcpUrl : (verifiedExternalMcpUrl ?? (await ensureBackendReady()));
+        if (!embeddedClose) verifiedExternalMcpUrl = endpoint;
+
         let res: Response;
         try {
-          res = await fetch(endpoint, {
-            method: 'POST',
-            redirect: 'error',
-            headers,
-            body: JSON.stringify(req),
-          });
+          res = await post(endpoint);
         } catch (fetchErr) {
           if (!embeddedClose && verifiedExternalMcpUrl) {
             verifiedExternalMcpUrl = null;
             endpoint = await ensureBackendReady();
-            if (!embeddedClose) {
-              verifiedExternalMcpUrl = endpoint;
-            }
-            res = await fetch(endpoint, {
-              method: 'POST',
-              redirect: 'error',
-              headers,
-              body: JSON.stringify(req),
-            });
+            if (!embeddedClose) verifiedExternalMcpUrl = endpoint;
+            res = await post(endpoint);
           } else {
             throw fetchErr;
           }
         }
-
         if (isNotification) return;
 
         const text = await res.text();
         if (!text.trim()) {
-          writeResponse(
-            {
-              jsonrpc: '2.0',
-              id: req.id,
-              error: {
-                code: -32603,
-                message: `Empty response from FieldNotes MCP endpoint (HTTP ${res.status}).`,
-              },
-            },
-            framing,
-          );
+          writeError(req.id, `Empty response from FieldNotes MCP endpoint (HTTP ${res.status}).`, framing);
           return;
         }
-
         const parsed = JSON.parse(text) as Record<string, unknown>;
-        writeResponse(
-          {
-            ...parsed,
-            jsonrpc: '2.0',
-            id: req.id,
-          },
-          framing,
-        );
+        stdout.write(encodeMcpFrame({ ...parsed, jsonrpc: '2.0', id: req.id }, framing), 'utf8');
       } catch (err) {
         if (err instanceof FatalMcpStartupError) {
           fatalStartupError = err;
           stderr.write(`[fieldnotes-mcp] ${err.message}\n`);
         }
-        if (isNotification) return;
-        writeResponse(
-          {
-            jsonrpc: '2.0',
-            id: req.id,
-            error: {
-              code: -32603,
-              message: err instanceof Error ? err.message : String(err),
-            },
-          },
-          framing,
-        );
+        if (!isNotification) writeError(req.id, err instanceof Error ? err.message : String(err), framing);
       }
     };
 
     let queue = Promise.resolve();
-    let defaultFraming: McpFrameStyle = 'ndjson';
-
     const parser = createMcpFrameParser(
       (frame) => {
-        defaultFraming = frame.framing;
-        if (
-          frame.payload &&
-          typeof frame.payload === 'object' &&
-          !Array.isArray(frame.payload)
-        ) {
-          queue = queue.then(() =>
-            forwardRpc(frame.payload as JsonRpcRequest, frame.framing),
-          );
+        if (frame.payload && typeof frame.payload === 'object' && !Array.isArray(frame.payload)) {
+          queue = queue.then(() => forwardRpc(frame.payload as JsonRpcRequest, frame.framing));
         }
       },
-      (err) => {
-        stderr.write(
-          `[fieldnotes-mcp] Ignored malformed JSON-RPC frame: ${err.message}\n`,
-        );
-      },
+      (err) => stderr.write(`[fieldnotes-mcp] Ignored malformed JSON-RPC frame: ${err.message}\n`),
     );
 
-    const onSignal = () => {
-      void cleanupEmbedded().finally(() => {
-        if (exitOnEnd) {
-          process.exit(0);
-        }
-      });
-    };
-
+    const onSignal = () => void cleanupEmbedded().finally(() => { if (exitOnEnd) process.exit(0); });
     process.once('SIGTERM', onSignal);
     process.once('SIGINT', onSignal);
 
     await new Promise<void>((resolve, reject) => {
-      const onData = (chunk: Buffer | string) => {
-        parser.push(chunk);
-      };
-
-      const onEnd = () => {
+      stdin.on('data', (chunk: Buffer | string) => parser.push(chunk));
+      stdin.once('end', () => {
         parser.flush();
         void queue.finally(async () => {
           process.off('SIGTERM', onSignal);
           process.off('SIGINT', onSignal);
           await cleanupEmbedded();
           if (exitOnEnd) {
-            // Ensure stdout buffer flushes before exiting
-            await new Promise<void>((resFlush) => {
-              if (
-                defaultFraming === 'content-length' ||
-                defaultFraming === 'ndjson'
-              ) {
-                stdout.write('', () => resFlush());
-              } else {
-                resFlush();
-              }
-            }).catch(() => undefined);
+            await new Promise<void>((resFlush) => stdout.write('', () => resFlush())).catch(() => undefined);
             process.exit(fatalStartupError ? 1 : 0);
           }
-          if (fatalStartupError) {
-            reject(fatalStartupError);
-            return;
-          }
+          if (fatalStartupError) return reject(fatalStartupError);
           resolve();
         });
-      };
-
-      stdin.on('data', onData);
-      stdin.once('end', onEnd);
+      });
     });
   })();
 
   if (isDefaultProcessStdio) {
-    activeStdioRunner = runPromise.finally(() => {
-      activeStdioRunner = null;
-    });
+    activeStdioRunner = runPromise.finally(() => { activeStdioRunner = null; });
   }
-
   return runPromise;
 }

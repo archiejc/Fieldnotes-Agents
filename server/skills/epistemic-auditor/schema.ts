@@ -1,38 +1,8 @@
 import { z } from 'zod';
 import type { StudioState } from '../../../src/domain/workspace';
+import { AgentActionChipSchema, EvidenceGapActionSchema, PageUpdateNoticeSchema } from '../shared';
 
-// --- Skill Module Input & Output Schemas ---
-
-export const EvidenceGapActionSchema = z.object({
-  id: z.string(),
-  label: z.string(),
-  detail: z.string(),
-  actionType: z.enum(['ingest_preset', 'open_add_source', 'review_lead']),
-  payload: z.string(),
-});
-
-export const PageUpdateNoticeSchema = z.object({
-  stage: z.enum(['sources', 'ontology', 'studio', 'synthesis']),
-  summary: z.string(),
-});
-
-export const AgentActionChipSchema = z.object({
-  id: z.string(),
-  label: z.string(),
-  actionType: z.enum([
-    'focus_theme',
-    'apply_lens',
-    'goto_stage',
-    'inspect_slice',
-    'inspect_source',
-    'approve_lead',
-    'generate_artifact',
-    'open_add_source',
-    'open_model_setup',
-    'induce_lenses',
-  ]),
-  payload: z.string(),
-});
+export { AgentActionChipSchema, EvidenceGapActionSchema, PageUpdateNoticeSchema };
 
 export const EpistemicAuditorInputSchema = z.object({
   prompt: z.string().nullable().optional(),
@@ -59,27 +29,19 @@ export const EpistemicAuditorOutputSchema = z.object({
 });
 export type EpistemicAuditorOutput = z.infer<typeof EpistemicAuditorOutputSchema>;
 
-// --- Strict LLM Structured Output Schemas (.nullable() ONLY, ZERO .optional()/.default()) ---
-
+// Strict LLM schemas: .nullable() ONLY, zero .optional()/.default()
 export const LlmInferredEpistemicTripleSchema = z.object({
   edgeNature: z.enum(['tension', 'hypothesis']),
-  fromNodeId: z.string(),
-  toNodeId: z.string(),
-  relationTypeId: z.string(),
-  sliceIds: z.array(z.string()),
-  evidenceNote: z.string(),
-  judgmentReason: z.string(),
-  confidence: z.number(),
+  fromNodeId: z.string(), toNodeId: z.string(), relationTypeId: z.string(),
+  sliceIds: z.array(z.string()), evidenceNote: z.string(), judgmentReason: z.string(), confidence: z.number(),
 });
 export type LlmInferredEpistemicTriple = z.infer<typeof LlmInferredEpistemicTripleSchema>;
 
 export const LlmDiagnosedGapSchema = z.object({
   gapKind: z.enum(['isolated_claim', 'broken_chain', 'unreviewed_lead']),
-  label: z.string(),
-  detail: z.string(),
+  label: z.string(), detail: z.string(),
   actionType: z.enum(['ingest_preset', 'open_add_source', 'review_lead']),
-  suggestedPresetId: z.string().nullable(),
-  relatedNodeOrEdgeId: z.string().nullable(),
+  suggestedPresetId: z.string().nullable(), relatedNodeOrEdgeId: z.string().nullable(),
 });
 export type LlmDiagnosedGap = z.infer<typeof LlmDiagnosedGapSchema>;
 
