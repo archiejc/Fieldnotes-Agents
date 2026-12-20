@@ -143,7 +143,7 @@ export function resolveUploadParsingBadgeInfo(
 }
 
 export function AddSourceModal({
-  open, existingSources, isCase04Seed, initialTab, defaultUploading = false,
+  open, existingSources, projectId, isCase04Seed, initialTab, defaultUploading = false,
   parserStatus = null, modelStatus = null, initialFiles = null, autoStartUpload = false,
   onInitialFilesConsumed, onClose, onUploadFile, onAddPreset, onAddCustom, onRequireModelSetup,
 }: AddSourceModalProps) {
@@ -172,6 +172,8 @@ export function AddSourceModal({
   const queueRef = useRef<BatchQueueState>(queue);
   const runningRef = useRef(false);
   const mountedRef = useRef(true);
+  const preserveDraftOnCloseRef = useRef(false);
+  const lastProjectIdRef = useRef<string | undefined>(projectId);
   queueRef.current = queue;
 
   useEffect(() => {
@@ -187,30 +189,63 @@ export function AddSourceModal({
     setQueue(next);
   };
 
+  const resetDraftState = () => {
+    preserveDraftOnCloseRef.current = false;
+    dragDepthRef.current = 0;
+    setDragOver(false);
+    setRunProgress(null);
+    setError(null);
+    setUploadTitle('');
+    setUploading(defaultUploading);
+    const empty = createEmptyBatchQueueState();
+    queueRef.current = empty;
+    setQueue(empty);
+    if (initialTab) setTab(initialTab);
+  };
+
+  const handleExplicitClose = () => {
+    preserveDraftOnCloseRef.current = false;
+    onClose();
+  };
+
+  useEffect(() => {
+    if (lastProjectIdRef.current !== projectId) {
+      lastProjectIdRef.current = projectId;
+      resetDraftState();
+    }
+  }, [projectId, defaultUploading, initialTab]);
+
   useEffect(() => {
     if (!open) {
       dragDepthRef.current = 0;
       setDragOver(false);
       setRunProgress(null);
       setError(null);
-      setUploadTitle('');
-      if (!runningRef.current) {
+      if (!runningRef.current && !preserveDraftOnCloseRef.current) {
+        setUploadTitle('');
         setUploading(defaultUploading);
         const empty = createEmptyBatchQueueState();
         queueRef.current = empty;
         setQueue(empty);
+        if (initialTab) setTab(initialTab);
       }
-      if (initialTab) setTab(initialTab);
+    } else {
+      preserveDraftOnCloseRef.current = false;
     }
   }, [open, defaultUploading, initialTab]);
 
-  const executeBatch = async (itemsSnapshot: ReadonlyArray<BatchQueueItem>) => {
+  const executeBatch = async (
+    itemsSnapshot: ReadonlyArray<BatchQueueItem>,
+    targetIds?: ReadonlySet<string>,
+  ) => {
     if (runningRef.current) return;
     if (!onUploadFile) {
       setError(t('文件上传通道尚未就绪。', 'Upload channel is not ready yet.'));
       return;
     }
-    const pendingItems = itemsSnapshot.filter((it) => it.status === 'pending');
+    const pendingItems = itemsSnapshot.filter(
+      (it) => it.status === 'pending' && (!targetIds || targetIds.has(it.id)),
+    );
     if (pendingItems.length === 0) {
       setError(t('请先选择或拖拽至少一份有效文件。', 'Select or drop at least one valid file first.'));
       return;
@@ -226,6 +261,8 @@ export function AddSourceModal({
         items: itemsSnapshot,
         isEn,
         singleCustomTitle: singleTitle,
+        targetItemIds: targetIds,
+        getCurrentItems: () => queueRef.current.items,
         uploadFile: (file, customTitle) => onUploadFile(file, customTitle, { keepModalOpen: true }),
         onItemStatusChange: (id, patch) => {
           if (!mountedRef.current) return;
@@ -245,6 +282,7 @@ export function AddSourceModal({
         setUploading(false);
         setRunProgress(null);
         if (onRequireModelSetup) {
+          preserveDraftOnCloseRef.current = true;
           onRequireModelSetup(mnc);
           onClose();
           return;
@@ -259,6 +297,7 @@ export function AddSourceModal({
 
       const finalSummary = summarizeBatchQueue(queueRef.current);
       if (finalSummary.allSucceeded) {
+        preserveDraftOnCloseRef.current = false;
         const empty = createEmptyBatchQueueState();
         queueRef.current = empty;
         setQueue(empty);
@@ -273,6 +312,7 @@ export function AddSourceModal({
         setUploading(false);
         setRunProgress(null);
         if (onRequireModelSetup) {
+          preserveDraftOnCloseRef.current = true;
           onRequireModelSetup(mnc);
           onClose();
           return;
@@ -298,8 +338,13 @@ export function AddSourceModal({
     queueRef.current = nextQueue;
     setQueue(nextQueue);
     onInitialFilesConsumed?.();
-    if (autoStartUpload && !runningRef.current && nextQueue.items.some((it) => it.status === 'pending')) {
-      void executeBatch(nextQueue.items);
+    if (autoStartUpload && !runningRef.current) {
+      const startIds = new Set(
+        nextQueue.items.filter((it) => it.status === 'pending').map((it) => it.id),
+      );
+      if (startIds.size > 0) {
+        void executeBatch(nextQueue.items, startIds);
+      }
     }
   }, [open, initialFiles, autoStartUpload]);
 
@@ -325,22 +370,31 @@ export function AddSourceModal({
     e.preventDefault();
     if (slicing) return;
     if (!summary.hasPending && summary.succeededCount > 0 && summary.failedCount === 0) {
-      onClose();
+      handleExplicitClose();
       return;
     }
     if (!summary.hasPending) {
       return setError(t('请先选择或拖拽至少一份有效文件。', 'Select or drop at least one valid file first.'));
     }
-    await executeBatch(queueRef.current.items);
+    const submitIds = new Set(
+      queueRef.current.items.filter((it) => it.status === 'pending').map((it) => it.id),
+    );
+    await executeBatch(queueRef.current.items, submitIds);
   };
 
   const handleRetryFailed = (itemId?: string) => {
     if (runningRef.current) return;
+    const retryIds = new Set(
+      queueRef.current.items
+        .filter((it) => it.status === 'failed' && (!itemId || it.id === itemId))
+        .map((it) => it.id),
+    );
+    if (retryIds.size === 0) return;
     setError(null);
     const nextQueue = resetFailedItemsToPending(queueRef.current, itemId);
     queueRef.current = nextQueue;
     setQueue(nextQueue);
-    void executeBatch(nextQueue.items);
+    void executeBatch(nextQueue.items, retryIds);
   };
 
   const handleCustom = async (e: React.FormEvent) => {
@@ -377,7 +431,7 @@ export function AddSourceModal({
     <>
       {error && <p role="alert" className="text-[12.5px] text-[var(--danger-text)]">{error}</p>}
       <div className="flex justify-end gap-2 pt-1">
-        <button type="button" disabled={cancelOff} onClick={onClose} className={C_CANCEL}>{t('取消', 'Cancel')}</button>
+        <button type="button" disabled={cancelOff} onClick={handleExplicitClose} className={C_CANCEL}>{t('取消', 'Cancel')}</button>
         {btn}
       </div>
     </>
@@ -787,12 +841,12 @@ export function AddSourceModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4">
-      <div aria-hidden="true" onClick={() => !slicing && onClose()} className="fixed inset-0 bg-[var(--scrim)]" />
+      <div aria-hidden="true" onClick={() => !slicing && handleExplicitClose()} className="fixed inset-0 bg-[var(--scrim)]" />
       <div role="dialog" aria-modal="true" aria-labelledby="add-source-modal-title" className={C_DLG}>
         <div className="flex items-center justify-between gap-3">
           <h2 id="add-source-modal-title" className="text-[20px] font-semibold tracking-[-0.025em] text-[var(--ink)]">{t('添加资料', 'Add source')}</h2>
           <button
-            type="button" disabled={slicing} onClick={onClose} aria-label={t('关闭添加资料弹窗', 'Close add source dialog')}
+            type="button" disabled={slicing} onClick={handleExplicitClose} aria-label={t('关闭添加资料弹窗', 'Close add source dialog')}
             className={`h-8 w-8 rounded-[6px] inline-flex items-center justify-center text-[var(--ink-secondary)] hover:bg-[var(--subtle)] ${CLS_DISABLED} cursor-pointer`}
           >
             <X className="w-4 h-4" aria-hidden="true" />
@@ -817,7 +871,7 @@ export function AddSourceModal({
           ))}
         </div>
         {effectiveTab === 'upload' ? uploadView : effectiveTab === 'drive' ? (
-          <GoogleDriveSourceTab disabled={uploading || defaultUploading} onClose={onClose} onUploadFile={onUploadFile} onRequireModelSetup={onRequireModelSetup} onBusyChange={setDriveImporting} />
+          <GoogleDriveSourceTab disabled={uploading || defaultUploading} onClose={handleExplicitClose} onUploadFile={onUploadFile} onRequireModelSetup={onRequireModelSetup} onBusyChange={setDriveImporting} />
         ) : effectiveTab === 'presets' ? presetsView : customView}
       </div>
     </div>

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import React from 'react';
+import React, { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ModelNotConfiguredApiError } from '../../api/client';
 import { INITIAL_SLICES, INITIAL_SOURCES } from '../../domain/data';
@@ -25,7 +25,7 @@ import {
   updateQueueItem,
   validateUploadFile,
 } from '../../lib/batchUploadQueue';
-import { AddSourceModal } from '../AddSourceModal';
+import { AddSourceModal, type AddSourceModalProps } from '../AddSourceModal';
 import { SourcesStage, SourcesStageDropOverlay, hasDraggedFiles } from '../SourcesStage';
 
 const noop = () => {};
@@ -392,5 +392,991 @@ describe('Batch Drag-and-Drop Import — UI markup, overlay & App wiring', () =>
       'Must preserve placeholder opacity/color tokens on all 3 text inputs',
     );
     assert.doesNotMatch(modalSrc, /backdrop-blur|backdrop-filter|\bfont-mono\b/);
+  });
+});
+
+// --- Lightweight Standards-Compliant DOM Harness for React 19 createRoot + act ---
+
+class TestDomEvent {
+  type: string;
+  bubbles: boolean;
+  cancelable: boolean;
+  defaultPrevented = false;
+  target: unknown = null;
+  currentTarget: unknown = null;
+  key?: string;
+  constructor(type: string, init?: { bubbles?: boolean; cancelable?: boolean; key?: string }) {
+    this.type = type;
+    this.bubbles = Boolean(init?.bubbles);
+    this.cancelable = Boolean(init?.cancelable);
+    this.key = init?.key;
+  }
+  preventDefault() {
+    if (this.cancelable) this.defaultPrevented = true;
+  }
+  stopPropagation() {}
+  stopImmediatePropagation() {}
+}
+
+class TestDomNode {
+  nodeType: number;
+  childNodes: TestDomNode[] = [];
+  parentNode: TestDomNode | null = null;
+  ownerDocument: TestDomDocument;
+  private listeners = new Map<string, Array<{ fn: (e: TestDomEvent) => void; capture: boolean }>>();
+
+  constructor(nodeType: number, doc: TestDomDocument) {
+    this.nodeType = nodeType;
+    this.ownerDocument = doc;
+  }
+  get nodeName(): string {
+    return '#node';
+  }
+  get firstChild(): TestDomNode | null {
+    return this.childNodes[0] ?? null;
+  }
+  get lastChild(): TestDomNode | null {
+    return this.childNodes[this.childNodes.length - 1] ?? null;
+  }
+  get nextSibling(): TestDomNode | null {
+    if (!this.parentNode) return null;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    return idx >= 0 ? (this.parentNode.childNodes[idx + 1] ?? null) : null;
+  }
+  get previousSibling(): TestDomNode | null {
+    if (!this.parentNode) return null;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    return idx > 0 ? (this.parentNode.childNodes[idx - 1] ?? null) : null;
+  }
+  get isConnected(): boolean {
+    let cur: TestDomNode | null = this;
+    while (cur) {
+      if (cur === this.ownerDocument.documentElement || cur === this.ownerDocument) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+  contains(other: TestDomNode | null): boolean {
+    let cur = other;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+  appendChild(child: TestDomNode): TestDomNode {
+    return this.insertBefore(child, null);
+  }
+  insertBefore(child: TestDomNode, ref: TestDomNode | null): TestDomNode {
+    if (child.nodeType === 11) {
+      for (const c of [...child.childNodes]) this.insertBefore(c, ref);
+      return child;
+    }
+    if (child.parentNode) child.parentNode.removeChild(child);
+    child.parentNode = this;
+    if (!ref) this.childNodes.push(child);
+    else {
+      const idx = this.childNodes.indexOf(ref);
+      if (idx === -1) this.childNodes.push(child);
+      else this.childNodes.splice(idx, 0, child);
+    }
+    return child;
+  }
+  removeChild(child: TestDomNode): TestDomNode {
+    const idx = this.childNodes.indexOf(child);
+    if (idx !== -1) {
+      this.childNodes.splice(idx, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+  addEventListener(type: string, fn: (e: TestDomEvent) => void, opts?: boolean | { capture?: boolean }) {
+    const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+    const list = this.listeners.get(type) ?? [];
+    list.push({ fn, capture });
+    this.listeners.set(type, list);
+  }
+  removeEventListener(type: string, fn: (e: TestDomEvent) => void, opts?: boolean | { capture?: boolean }) {
+    const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+    const list = this.listeners.get(type) ?? [];
+    this.listeners.set(
+      type,
+      list.filter((l) => l.fn !== fn || l.capture !== capture),
+    );
+  }
+  dispatchEvent(ev: TestDomEvent): boolean {
+    ev.target = this;
+    const chain: TestDomNode[] = [];
+    let cur: TestDomNode | null = this;
+    while (cur) {
+      chain.push(cur);
+      cur = cur.parentNode;
+    }
+    if (this.ownerDocument && chain[chain.length - 1] !== this.ownerDocument) {
+      chain.push(this.ownerDocument);
+    }
+    for (let i = chain.length - 1; i >= 0; i -= 1) {
+      ev.currentTarget = chain[i];
+      for (const l of [...(chain[i]!.listeners.get(ev.type) ?? [])]) {
+        if (l.capture) l.fn.call(chain[i], ev);
+      }
+    }
+    if (ev.bubbles) {
+      for (let i = 0; i < chain.length; i += 1) {
+        ev.currentTarget = chain[i];
+        for (const l of [...(chain[i]!.listeners.get(ev.type) ?? [])]) {
+          if (!l.capture) l.fn.call(chain[i], ev);
+        }
+      }
+    } else {
+      ev.currentTarget = this;
+      for (const l of [...(this.listeners.get(ev.type) ?? [])]) {
+        if (!l.capture) l.fn.call(this, ev);
+      }
+    }
+    return !ev.defaultPrevented;
+  }
+}
+
+class TestDomText extends TestDomNode {
+  data: string;
+  constructor(data: string, doc: TestDomDocument) {
+    super(3, doc);
+    this.data = String(data);
+  }
+  override get nodeName(): string {
+    return '#text';
+  }
+  get nodeValue(): string {
+    return this.data;
+  }
+  set nodeValue(v: string) {
+    this.data = String(v);
+  }
+  get textContent(): string {
+    return this.data;
+  }
+  set textContent(v: string) {
+    this.data = String(v);
+  }
+}
+
+class TestDomComment extends TestDomNode {
+  data: string;
+  constructor(data: string, doc: TestDomDocument) {
+    super(8, doc);
+    this.data = String(data);
+  }
+  override get nodeName(): string {
+    return '#comment';
+  }
+}
+
+function matchesSimpleSelector(el: TestDomElement, sel: string): boolean {
+  let rem = sel.trim();
+  let tagReq: string | null = null;
+  const tagMatch = /^[a-zA-Z0-9_-]+/.exec(rem);
+  if (tagMatch) {
+    tagReq = tagMatch[0].toLowerCase();
+    rem = rem.slice(tagMatch[0].length);
+  }
+  if (tagReq && el.tagName.toLowerCase() !== tagReq) return false;
+  while (rem.length > 0) {
+    if (rem.startsWith('#')) {
+      const m = /^#([^\s\[#.]+)/.exec(rem);
+      if (!m || el.getAttribute('id') !== m[1]) return false;
+      rem = rem.slice(m[0].length);
+    } else if (rem.startsWith('[')) {
+      const m = /^\[([a-zA-Z0-9_-]+)="([^"]*)"\]/.exec(rem);
+      if (!m || el.getAttribute(m[1]!) !== m[2]) return false;
+      rem = rem.slice(m[0].length);
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+class TestDomElement extends TestDomNode {
+  tagName: string;
+  namespaceURI = 'http://www.w3.org/1999/xhtml';
+  attrs = new Map<string, string>();
+  style: Record<string, string> = {};
+  disabled = false;
+  inert = false;
+  type = '';
+  name = '';
+  _value = '';
+  _checked = false;
+  private classes = new Set<string>();
+  classList = {
+    add: (...tokens: string[]) => {
+      for (const t of tokens) this.classes.add(t);
+    },
+    remove: (...tokens: string[]) => {
+      for (const t of tokens) this.classes.delete(t);
+    },
+    toggle: (token: string, force?: boolean) => {
+      const next = force !== undefined ? Boolean(force) : !this.classes.has(token);
+      if (next) this.classes.add(token);
+      else this.classes.delete(token);
+      return next;
+    },
+    contains: (token: string) => this.classes.has(token),
+  };
+
+  constructor(tag: string, doc: TestDomDocument) {
+    super(1, doc);
+    this.tagName = tag.toUpperCase();
+  }
+  override get nodeName(): string {
+    return this.tagName;
+  }
+  setAttribute(k: string, v: string) {
+    this.attrs.set(k, String(v));
+    if (k === 'disabled') this.disabled = true;
+    if (k === 'inert') this.inert = true;
+    if (k === 'type') this.type = String(v);
+    if (k === 'name') this.name = String(v);
+    if (k === 'value') this._value = String(v);
+    if (k === 'class') this.classes = new Set(String(v).split(/\s+/).filter(Boolean));
+  }
+  removeAttribute(k: string) {
+    this.attrs.delete(k);
+    if (k === 'disabled') this.disabled = false;
+    if (k === 'inert') this.inert = false;
+    if (k === 'class') this.classes.clear();
+  }
+  getAttribute(k: string): string | null {
+    if (k === 'disabled') return this.disabled ? '' : null;
+    if (k === 'inert') return this.inert ? '' : null;
+    if (k === 'type' && this.type) return this.type;
+    if (k === 'name' && this.name) return this.name;
+    return this.attrs.get(k) ?? null;
+  }
+  hasAttribute(k: string): boolean {
+    return this.getAttribute(k) !== null;
+  }
+  get textContent(): string {
+    return this.childNodes.map((c) => (c as { textContent?: string }).textContent ?? '').join('');
+  }
+  set textContent(v: string) {
+    this.childNodes = [];
+    if (v !== '' && v != null) this.appendChild(new TestDomText(String(v), this.ownerDocument));
+  }
+  querySelectorAll(sel: string): TestDomElement[] {
+    const out: TestDomElement[] = [];
+    const walk = (n: TestDomNode) => {
+      for (const c of n.childNodes) {
+        if (c instanceof TestDomElement) {
+          if (matchesSimpleSelector(c, sel)) out.push(c);
+          walk(c);
+        }
+      }
+    };
+    walk(this);
+    return out;
+  }
+  querySelector(sel: string): TestDomElement | null {
+    return this.querySelectorAll(sel)[0] ?? null;
+  }
+  focus() {
+    this.ownerDocument.activeElement = this;
+  }
+  click() {
+    this.dispatchEvent(new TestDomEvent('click', { bubbles: true, cancelable: true }));
+  }
+  scrollIntoView() {}
+  getContext() {
+    return null;
+  }
+  getBoundingClientRect() {
+    return { left: 0, top: 0, width: 100, height: 30, right: 100, bottom: 30 };
+  }
+}
+
+class TestDomInputElement extends TestDomElement {
+  files: ReadonlyArray<File> | null = null;
+  get value(): string {
+    return this._value;
+  }
+  set value(v: string) {
+    this._value = String(v ?? '');
+  }
+  get checked(): boolean {
+    return this._checked;
+  }
+  set checked(v: boolean) {
+    this._checked = Boolean(v);
+  }
+}
+
+class TestDomIFrameElement extends TestDomElement {}
+
+class TestDomDocument extends TestDomNode {
+  documentElement: TestDomElement;
+  body: TestDomElement;
+  head: TestDomElement;
+  title = '';
+  activeElement: unknown = null;
+  defaultView: unknown = null;
+  HTMLIFrameElement = TestDomIFrameElement;
+  oninput = null;
+
+  constructor() {
+    super(9, null as unknown as TestDomDocument);
+    this.ownerDocument = this;
+    this.documentElement = new TestDomElement('html', this);
+    this.head = new TestDomElement('head', this);
+    this.body = new TestDomElement('body', this);
+    this.documentElement.appendChild(this.head);
+    this.documentElement.appendChild(this.body);
+    this.childNodes.push(this.documentElement);
+  }
+  override get nodeName(): string {
+    return '#document';
+  }
+  createElement(tag: string): TestDomElement {
+    const lower = tag.toLowerCase();
+    return lower === 'input' || lower === 'textarea' || lower === 'select'
+      ? new TestDomInputElement(tag, this)
+      : new TestDomElement(tag, this);
+  }
+  createElementNS(_ns: string, tag: string): TestDomElement {
+    return new TestDomElement(tag, this);
+  }
+  createTextNode(t: string): TestDomText {
+    return new TestDomText(t, this);
+  }
+  createComment(t: string): TestDomComment {
+    return new TestDomComment(t, this);
+  }
+  createDocumentFragment(): TestDomNode {
+    return new TestDomNode(11, this);
+  }
+  querySelector(sel: string): TestDomElement | null {
+    return this.documentElement.querySelector(sel);
+  }
+  querySelectorAll(sel: string): TestDomElement[] {
+    return this.documentElement.querySelectorAll(sel);
+  }
+}
+
+function makeMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() {
+      return store.size;
+    },
+    clear: () => store.clear(),
+    getItem: (k: string) => store.get(k) ?? null,
+    key: (i: number) => Array.from(store.keys())[i] ?? null,
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+    setItem: (k: string, v: string) => {
+      store.set(k, String(v));
+    },
+  };
+}
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (err: unknown) => void;
+}
+
+function createDeferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (err: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function withAddSourceModalDom(
+  fn: (ctx: {
+    container: TestDomElement;
+    renderModal: (props: AddSourceModalProps, locale?: 'zh' | 'en') => Promise<void>;
+    selectFiles: (files: ReadonlyArray<File>) => Promise<void>;
+    typeInput: (input: TestDomInputElement, val: string) => Promise<void>;
+    clickEl: (el: TestDomElement) => Promise<void>;
+    getQueueRows: () => Array<{ fileName: string | null; status: string | null; el: TestDomElement }>;
+  }) => Promise<void>,
+): Promise<void> {
+  const g = globalThis as Record<string, unknown>;
+  const prev = new Map<string, unknown>();
+  const keys = [
+    'window',
+    'document',
+    'HTMLElement',
+    'HTMLInputElement',
+    'HTMLIFrameElement',
+    'Node',
+    'Element',
+    'Event',
+    'IS_REACT_ACT_ENVIRONMENT',
+  ];
+  for (const k of keys) {
+    prev.set(k, Object.prototype.hasOwnProperty.call(g, k) ? g[k] : undefined);
+  }
+
+  const doc = new TestDomDocument();
+  const winListeners = new Map<string, Set<(ev: unknown) => void>>();
+  const localStorage = makeMemoryStorage();
+  const sessionStorage = makeMemoryStorage();
+  const win: Record<string, unknown> = {
+    document: doc,
+    navigator: { userAgent: 'node-test' },
+    location: { search: '', href: 'http://127.0.0.1/', pathname: '/', origin: 'http://127.0.0.1', hash: '' },
+    history: { state: null, replaceState: () => {} },
+    localStorage,
+    sessionStorage,
+    matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
+    addEventListener: (type: string, cb: (ev: unknown) => void) => {
+      const set = winListeners.get(type) ?? new Set();
+      set.add(cb);
+      winListeners.set(type, set);
+    },
+    removeEventListener: (type: string, cb: (ev: unknown) => void) => {
+      winListeners.get(type)?.delete(cb);
+    },
+    dispatchEvent: (ev: TestDomEvent) => {
+      for (const cb of [...(winListeners.get(ev.type) ?? [])]) cb(ev);
+      return !ev.defaultPrevented;
+    },
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    requestAnimationFrame: (cb: (ts: number) => void) => globalThis.setTimeout(() => cb(Date.now()), 0),
+    cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => globalThis.clearTimeout(id),
+    HTMLElement: TestDomElement,
+    HTMLInputElement: TestDomInputElement,
+    HTMLIFrameElement: TestDomIFrameElement,
+    Node: TestDomNode,
+    Element: TestDomElement,
+    Event: TestDomEvent,
+    open: () => null,
+  };
+  doc.defaultView = win;
+
+  Object.assign(g, {
+    window: win,
+    document: doc,
+    HTMLElement: TestDomElement,
+    HTMLInputElement: TestDomInputElement,
+    HTMLIFrameElement: TestDomIFrameElement,
+    Node: TestDomNode,
+    Element: TestDomElement,
+    Event: TestDomEvent,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+
+  const { createRoot } = await import('react-dom/client');
+  const container = doc.createElement('div');
+  doc.body.appendChild(container);
+  const root = createRoot(container as unknown as Element);
+
+  const findForm = (el: TestDomNode | null): TestDomElement | null => {
+    let cur = el?.parentNode ?? null;
+    while (cur) {
+      if (cur instanceof TestDomElement && cur.tagName === 'FORM') return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  };
+
+  const renderModal = async (props: AddSourceModalProps, locale: 'zh' | 'en' = 'zh') => {
+    await act(async () => {
+      root.render(
+        React.createElement(ThemeProvider, {
+          initialMode: 'light',
+          initialSystemDark: false,
+          children: React.createElement(LocaleProvider, {
+            locale,
+            setLocale: noop,
+            children: React.createElement(AddSourceModal, props),
+          }),
+        }),
+      );
+    });
+  };
+
+  const selectFiles = async (files: ReadonlyArray<File>) => {
+    const fileInput = container.querySelector('[data-testid="upload-source-file-input"]');
+    assert.ok(fileInput instanceof TestDomInputElement, 'Expected file input in DOM');
+    await act(async () => {
+      fileInput.files = files;
+      fileInput.dispatchEvent(new TestDomEvent('change', { bubbles: true }));
+    });
+  };
+
+  const typeInput = async (input: TestDomInputElement, val: string) => {
+    const setter = Object.getOwnPropertyDescriptor(TestDomInputElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setter.call(input, val);
+      input.dispatchEvent(new TestDomEvent('input', { bubbles: true }));
+    });
+  };
+
+  const clickEl = async (el: TestDomElement) => {
+    assert.equal(el.disabled, false, 'Clicked control must not be disabled');
+    await act(async () => {
+      const ev = new TestDomEvent('click', { bubbles: true, cancelable: true });
+      const notPrevented = el.dispatchEvent(ev);
+      if (notPrevented && el.tagName === 'BUTTON' && el.getAttribute('type') === 'submit') {
+        const form = findForm(el);
+        form?.dispatchEvent(new TestDomEvent('submit', { bubbles: true, cancelable: true }));
+      }
+    });
+  };
+
+  const getQueueRows = () =>
+    container.querySelectorAll('[data-testid="batch-queue-item"]').map((el) => ({
+      fileName: el.getAttribute('data-file-name'),
+      status: el.getAttribute('data-status'),
+      el,
+    }));
+
+  try {
+    await fn({ container, renderModal, selectFiles, typeInput, clickEl, getQueueRows });
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    for (const k of keys) {
+      const orig = prev.get(k);
+      if (orig === undefined) delete g[k];
+      else g[k] = orig;
+    }
+  }
+}
+
+describe('Batch Drag-and-Drop Import — R2 P1 fixes (real React 19 act + DOM)', () => {
+  it('P1 #1 (unit): runBatchUploadQueue skips removed/non-pending live items and respects targetItemIds', async () => {
+    const a = makeFile('A.pdf', 1000, 'application/pdf');
+    const b = makeFile('B.pdf', 1000, 'application/pdf');
+    const c = makeFile('C.pdf', 1000, 'application/pdf');
+    let state = enqueueFiles(createEmptyBatchQueueState(), [a, b, c], true);
+    const idB = state.items[1]!.id;
+    const idC = state.items[2]!.id;
+
+    const uploaded: string[] = [];
+    const res = await runBatchUploadQueue({
+      items: state.items,
+      isEn: true,
+      targetItemIds: new Set([state.items[0]!.id, idB]),
+      getCurrentItems: () => state.items,
+      onItemStatusChange: (id, patch) => {
+        state = updateQueueItem(state, id, patch);
+      },
+      uploadFile: async (file) => {
+        uploaded.push(file.name);
+        if (file.name === 'A.pdf') {
+          state = removeQueueItem(state, idB);
+        }
+      },
+    });
+
+    assert.deepEqual(uploaded, ['A.pdf']);
+    assert.equal(res.succeededCount, 1);
+    assert.equal(res.skippedCount, 1);
+    assert.equal(state.items.find((it) => it.id === idC)?.status, 'pending');
+  });
+
+  it('P1 #1 (DOM): removing pending B.pdf while A.pdf is uploading never sends B.pdf and closes cleanly', async () => {
+    await withAddSourceModalDom(async ({ container, renderModal, selectFiles, clickEl, getQueueRows }) => {
+      const deferredA = createDeferred<void>();
+      const uploaded: string[] = [];
+      let closeCount = 0;
+
+      await renderModal({
+        open: true,
+        projectId: 'proj-1',
+        existingSources: [],
+        initialTab: 'upload',
+        onClose: () => { closeCount += 1; },
+        onAddPreset: noop,
+        onAddCustom: () => null,
+        onUploadFile: async (file) => {
+          uploaded.push(file.name);
+          if (file.name === 'A.pdf') await deferredA.promise;
+        },
+      });
+
+      await selectFiles([
+        makeFile('A.pdf', 1200, 'application/pdf', 1),
+        makeFile('B.pdf', 1200, 'application/pdf', 2),
+      ]);
+      assert.deepEqual(getQueueRows().map((r) => [r.fileName, r.status]), [
+        ['A.pdf', 'pending'],
+        ['B.pdf', 'pending'],
+      ]);
+
+      const submitBtn = container.querySelector('[data-testid="upload-source-submit"]');
+      assert.ok(submitBtn);
+      await clickEl(submitBtn);
+
+      assert.deepEqual(uploaded, ['A.pdf']);
+      const rowB = getQueueRows().find((r) => r.fileName === 'B.pdf');
+      assert.ok(rowB, 'B.pdf should still be queued while A.pdf uploads');
+      const removeB = rowB.el.querySelector('[data-testid="batch-queue-remove-item"]');
+      assert.ok(removeB);
+      await clickEl(removeB);
+
+      assert.deepEqual(getQueueRows().map((r) => r.fileName), ['A.pdf']);
+
+      await act(async () => {
+        deferredA.resolve();
+      });
+
+      assert.deepEqual(uploaded, ['A.pdf'], 'Removed B.pdf must NEVER be uploaded');
+      assert.equal(closeCount, 1, 'Modal should close cleanly once remaining A.pdf succeeds');
+    });
+  });
+
+  it('P1 #1 (DOM): removing B.pdf and appending C.pdf during A.pdf upload leaves C.pdf pending and modal open', async () => {
+    await withAddSourceModalDom(async ({ container, renderModal, selectFiles, clickEl, getQueueRows }) => {
+      const deferredA = createDeferred<void>();
+      const uploaded: string[] = [];
+      let closeCount = 0;
+
+      await renderModal({
+        open: true,
+        projectId: 'proj-1',
+        existingSources: [],
+        initialTab: 'upload',
+        onClose: () => { closeCount += 1; },
+        onAddPreset: noop,
+        onAddCustom: () => null,
+        onUploadFile: async (file) => {
+          uploaded.push(file.name);
+          if (file.name === 'A.pdf') await deferredA.promise;
+        },
+      });
+
+      await selectFiles([
+        makeFile('A.pdf', 1200, 'application/pdf', 1),
+        makeFile('B.pdf', 1200, 'application/pdf', 2),
+      ]);
+      const submitBtn = container.querySelector('[data-testid="upload-source-submit"]');
+      assert.ok(submitBtn);
+      await clickEl(submitBtn);
+
+      const removeB = getQueueRows().find((r) => r.fileName === 'B.pdf')?.el.querySelector('[data-testid="batch-queue-remove-item"]');
+      assert.ok(removeB);
+      await clickEl(removeB);
+
+      // Append C.pdf while A.pdf is still uploading
+      await selectFiles([makeFile('C.pdf', 1200, 'application/pdf', 3)]);
+      assert.deepEqual(getQueueRows().map((r) => [r.fileName, r.status]), [
+        ['A.pdf', 'uploading'],
+        ['C.pdf', 'pending'],
+      ]);
+
+      await act(async () => {
+        deferredA.resolve();
+      });
+
+      assert.deepEqual(uploaded, ['A.pdf']);
+      assert.equal(closeCount, 0, 'Modal must stay open while unconfirmed C.pdf remains pending');
+      assert.deepEqual(getQueueRows().map((r) => [r.fileName, r.status]), [
+        ['A.pdf', 'succeeded'],
+        ['C.pdf', 'pending'],
+      ]);
+    });
+  });
+
+  it('P1 #2 (DOM): single-item retry on B.pdf does NOT submit newly appended unconfirmed C.pdf', async () => {
+    await withAddSourceModalDom(async ({ container, renderModal, selectFiles, clickEl, getQueueRows }) => {
+      const uploaded: string[] = [];
+      let failB = true;
+      let closeCount = 0;
+
+      await renderModal({
+        open: true,
+        projectId: 'proj-1',
+        existingSources: [],
+        initialTab: 'upload',
+        onClose: () => { closeCount += 1; },
+        onAddPreset: noop,
+        onAddCustom: () => null,
+        onUploadFile: async (file) => {
+          uploaded.push(file.name);
+          if (file.name === 'B.pdf' && failB) throw new Error('Transient B failure');
+        },
+      });
+
+      await selectFiles([
+        makeFile('A.pdf', 1000, 'application/pdf', 1),
+        makeFile('B.pdf', 1000, 'application/pdf', 2),
+      ]);
+      const submitBtn = container.querySelector('[data-testid="upload-source-submit"]');
+      assert.ok(submitBtn);
+      await clickEl(submitBtn);
+
+      assert.deepEqual(uploaded, ['A.pdf', 'B.pdf']);
+      assert.deepEqual(getQueueRows().map((r) => [r.fileName, r.status]), [
+        ['A.pdf', 'succeeded'],
+        ['B.pdf', 'failed'],
+      ]);
+
+      // Append unconfirmed C.pdf before clicking retry on B.pdf
+      await selectFiles([makeFile('C.pdf', 1000, 'application/pdf', 3)]);
+      failB = false;
+
+      const retryB = getQueueRows().find((r) => r.fileName === 'B.pdf')?.el.querySelector('[data-testid="batch-queue-retry-item"]');
+      assert.ok(retryB);
+      await clickEl(retryB);
+
+      assert.deepEqual(uploaded, ['A.pdf', 'B.pdf', 'B.pdf'], 'Retry must ONLY upload B.pdf');
+      assert.equal(closeCount, 0, 'Modal must stay open with C.pdf still pending');
+      assert.deepEqual(getQueueRows().map((r) => [r.fileName, r.status]), [
+        ['A.pdf', 'succeeded'],
+        ['B.pdf', 'succeeded'],
+        ['C.pdf', 'pending'],
+      ]);
+    });
+  });
+
+  it('P1 #2 (DOM): Retry-failed button retries ONLY failed B.pdf & D.pdf, never pending C.pdf', async () => {
+    await withAddSourceModalDom(async ({ container, renderModal, selectFiles, clickEl, getQueueRows }) => {
+      const uploaded: string[] = [];
+      let failOnce = true;
+      let closeCount = 0;
+
+      await renderModal({
+        open: true,
+        projectId: 'proj-1',
+        existingSources: [],
+        initialTab: 'upload',
+        onClose: () => { closeCount += 1; },
+        onAddPreset: noop,
+        onAddCustom: () => null,
+        onUploadFile: async (file) => {
+          uploaded.push(file.name);
+          if ((file.name === 'B.pdf' || file.name === 'D.pdf') && failOnce) {
+            throw new Error(`Failed ${file.name}`);
+          }
+        },
+      });
+
+      await selectFiles([
+        makeFile('A.pdf', 1000, 'application/pdf', 1),
+        makeFile('B.pdf', 1000, 'application/pdf', 2),
+        makeFile('D.pdf', 1000, 'application/pdf', 4),
+      ]);
+      const submitBtn = container.querySelector('[data-testid="upload-source-submit"]');
+      assert.ok(submitBtn);
+      await clickEl(submitBtn);
+
+      // Append unconfirmed C.pdf
+      await selectFiles([makeFile('C.pdf', 1000, 'application/pdf', 3)]);
+      failOnce = false;
+
+      const retryAllBtn = container.querySelector('[data-testid="batch-retry-failed-btn"]');
+      assert.ok(retryAllBtn);
+      await clickEl(retryAllBtn);
+
+      assert.deepEqual(uploaded, ['A.pdf', 'B.pdf', 'D.pdf', 'B.pdf', 'D.pdf']);
+      assert.equal(closeCount, 0, 'Modal must stay open with C.pdf still pending');
+      assert.deepEqual(getQueueRows().map((r) => [r.fileName, r.status]), [
+        ['A.pdf', 'succeeded'],
+        ['B.pdf', 'succeeded'],
+        ['D.pdf', 'succeeded'],
+        ['C.pdf', 'pending'],
+      ]);
+    });
+  });
+
+  it('P1 #3 (DOM): single-file HTTP 428 preserves A.pdf and Custom title on same project reopen and submits with title', async () => {
+    await withAddSourceModalDom(async ({ container, renderModal, selectFiles, typeInput, clickEl, getQueueRows }) => {
+      const uploadedCalls: Array<[string, string | undefined]> = [];
+      let hit428 = true;
+      let setupRedirectCount = 0;
+      let isOpen = true;
+
+      const makeProps = (open: boolean, projectId = 'proj-1'): AddSourceModalProps => ({
+        open,
+        projectId,
+        existingSources: [],
+        initialTab: 'upload',
+        onClose: () => { isOpen = false; },
+        onRequireModelSetup: () => { setupRedirectCount += 1; },
+        onAddPreset: noop,
+        onAddCustom: () => null,
+        onUploadFile: async (file, customTitle) => {
+          uploadedCalls.push([file.name, customTitle]);
+          if (hit428) {
+            throw new ModelNotConfiguredApiError({
+              errorCode: 'MODEL_NOT_CONFIGURED',
+              message: 'Configure model first',
+              requiredSlot: 'multimodal_ingest',
+            });
+          }
+        },
+      });
+
+      await renderModal(makeProps(isOpen, 'proj-1'));
+      await selectFiles([makeFile('A.pdf', 1000, 'application/pdf', 1)]);
+      const titleInput = container.querySelector('#upload-src-title');
+      assert.ok(titleInput instanceof TestDomInputElement);
+      await typeInput(titleInput, 'Custom title');
+
+      const submitBtn = container.querySelector('[data-testid="upload-source-submit"]');
+      assert.ok(submitBtn);
+      await clickEl(submitBtn);
+
+      assert.equal(setupRedirectCount, 1);
+      assert.equal(isOpen, false);
+
+      // Simulate App closing modal for setup detour
+      await renderModal(makeProps(false, 'proj-1'));
+      // Reopen on same project
+      isOpen = true;
+      hit428 = false;
+      await renderModal(makeProps(true, 'proj-1'));
+
+      assert.deepEqual(getQueueRows().map((r) => [r.fileName, r.status]), [['A.pdf', 'pending']]);
+      const reopenedTitle = container.querySelector('#upload-src-title');
+      assert.ok(reopenedTitle instanceof TestDomInputElement);
+      assert.equal(reopenedTitle.value, 'Custom title', 'Custom title must survive 428 setup redirect');
+
+      const submitAgain = container.querySelector('[data-testid="upload-source-submit"]');
+      assert.ok(submitAgain);
+      await clickEl(submitAgain);
+
+      assert.deepEqual(uploadedCalls, [
+        ['A.pdf', 'Custom title'],
+        ['A.pdf', 'Custom title'],
+      ]);
+      assert.equal(isOpen, false);
+    });
+  });
+
+  it('P1 #3 (DOM): multi-file HTTP 428 preserves [A succeeded, B pending, C pending] and resumes ONLY B & C', async () => {
+    await withAddSourceModalDom(async ({ container, renderModal, selectFiles, clickEl, getQueueRows }) => {
+      const uploaded: string[] = [];
+      let hit428OnB = true;
+      let isOpen = true;
+      let setupRedirectCount = 0;
+
+      const makeProps = (open: boolean, projectId = 'proj-1'): AddSourceModalProps => ({
+        open,
+        projectId,
+        existingSources: [],
+        initialTab: 'upload',
+        onClose: () => { isOpen = false; },
+        onRequireModelSetup: () => { setupRedirectCount += 1; },
+        onAddPreset: noop,
+        onAddCustom: () => null,
+        onUploadFile: async (file) => {
+          uploaded.push(file.name);
+          if (file.name === 'B.pdf' && hit428OnB) {
+            throw new ModelNotConfiguredApiError({
+              errorCode: 'MODEL_NOT_CONFIGURED',
+              message: 'Configure model first',
+              requiredSlot: 'multimodal_ingest',
+            });
+          }
+        },
+      });
+
+      await renderModal(makeProps(true, 'proj-1'));
+      await selectFiles([
+        makeFile('A.pdf', 1000, 'application/pdf', 1),
+        makeFile('B.pdf', 1000, 'application/pdf', 2),
+        makeFile('C.pdf', 1000, 'application/pdf', 3),
+      ]);
+      const submitBtn = container.querySelector('[data-testid="upload-source-submit"]');
+      assert.ok(submitBtn);
+      await clickEl(submitBtn);
+
+      assert.equal(setupRedirectCount, 1);
+      assert.equal(isOpen, false);
+      assert.deepEqual(uploaded, ['A.pdf', 'B.pdf']);
+
+      // Simulate detour close and reopen on same project
+      await renderModal(makeProps(false, 'proj-1'));
+      isOpen = true;
+      hit428OnB = false;
+      await renderModal(makeProps(true, 'proj-1'));
+
+      assert.deepEqual(getQueueRows().map((r) => [r.fileName, r.status]), [
+        ['A.pdf', 'succeeded'],
+        ['B.pdf', 'pending'],
+        ['C.pdf', 'pending'],
+      ]);
+
+      const resumeBtn = container.querySelector('[data-testid="upload-source-submit"]');
+      assert.ok(resumeBtn);
+      await clickEl(resumeBtn);
+
+      assert.deepEqual(uploaded, ['A.pdf', 'B.pdf', 'B.pdf', 'C.pdf']);
+      assert.equal(isOpen, false);
+    });
+  });
+
+  it('P1 #3 (DOM): switching projectId isolates draft after 428, and explicit Cancel clears draft on same project', async () => {
+    await withAddSourceModalDom(async ({ container, renderModal, selectFiles, typeInput, clickEl, getQueueRows }) => {
+      let isOpen = true;
+
+      const makeProps = (open: boolean, projectId: string): AddSourceModalProps => ({
+        open,
+        projectId,
+        existingSources: [],
+        initialTab: 'upload',
+        onClose: () => { isOpen = false; },
+        onRequireModelSetup: () => {},
+        onAddPreset: noop,
+        onAddCustom: () => null,
+        onUploadFile: async () => {
+          throw new ModelNotConfiguredApiError({
+            errorCode: 'MODEL_NOT_CONFIGURED',
+            message: 'Configure model first',
+            requiredSlot: 'multimodal_ingest',
+          });
+        },
+      });
+
+      // Trigger 428 on proj-1 with A.pdf + Custom title
+      await renderModal(makeProps(true, 'proj-1'));
+      await selectFiles([makeFile('A.pdf', 1000, 'application/pdf', 1)]);
+      const titleInput = container.querySelector('#upload-src-title');
+      assert.ok(titleInput instanceof TestDomInputElement);
+      await typeInput(titleInput, 'Proj 1 Title');
+      const submitBtn = container.querySelector('[data-testid="upload-source-submit"]');
+      assert.ok(submitBtn);
+      await clickEl(submitBtn);
+      assert.equal(isOpen, false);
+      await renderModal(makeProps(false, 'proj-1'));
+
+      // Switching to proj-2 must wipe queue & title cleanly
+      isOpen = true;
+      await renderModal(makeProps(true, 'proj-2'));
+      assert.equal(getQueueRows().length, 0, 'Switching project must clear preserved queue');
+      const proj2Title = container.querySelector('#upload-src-title');
+      assert.ok(proj2Title instanceof TestDomInputElement);
+      assert.equal(proj2Title.value, '', 'Switching project must clear preserved title');
+
+      // Now stage a draft on proj-2, explicitly click Cancel, and reopen proj-2
+      await selectFiles([makeFile('X.pdf', 1000, 'application/pdf', 9)]);
+      await typeInput(proj2Title, 'Temp Cancel Title');
+      assert.equal(getQueueRows().length, 1);
+
+      const cancelBtn = container.querySelectorAll('button').find((b) => b.textContent.trim() === '取消' || b.textContent.trim() === 'Cancel');
+      assert.ok(cancelBtn, 'Expected Cancel button in footer');
+      await clickEl(cancelBtn);
+      assert.equal(isOpen, false);
+      await renderModal(makeProps(false, 'proj-2'));
+
+      isOpen = true;
+      await renderModal(makeProps(true, 'proj-2'));
+      assert.equal(getQueueRows().length, 0, 'Explicit Cancel must clear queue');
+      const afterCancelTitle = container.querySelector('#upload-src-title');
+      assert.ok(afterCancelTitle instanceof TestDomInputElement);
+      assert.equal(afterCancelTitle.value, '', 'Explicit Cancel must clear custom title');
+    });
   });
 });

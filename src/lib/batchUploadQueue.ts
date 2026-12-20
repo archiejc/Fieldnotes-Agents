@@ -302,6 +302,8 @@ export interface RunBatchUploadQueueOptions {
   onItemStatusChange?: (id: string, patch: Partial<Pick<BatchQueueItem, 'status' | 'error'>>) => void;
   onProgress?: (progress: BatchRunProgress | null) => void;
   isCancelled?: () => boolean;
+  getCurrentItems?: () => ReadonlyArray<BatchQueueItem>;
+  targetItemIds?: ReadonlySet<string> | ReadonlyArray<string>;
 }
 
 /**
@@ -310,10 +312,23 @@ export interface RunBatchUploadQueueOptions {
  * Continues past individual file failures; halts cleanly on 428 MODEL_NOT_CONFIGURED.
  */
 export async function runBatchUploadQueue(options: RunBatchUploadQueueOptions): Promise<BatchRunResult> {
-  const { items, isEn, singleCustomTitle, uploadFile, onItemStatusChange, onProgress, isCancelled } = options;
+  const {
+    items,
+    isEn,
+    singleCustomTitle,
+    uploadFile,
+    onItemStatusChange,
+    onProgress,
+    isCancelled,
+    getCurrentItems,
+    targetItemIds,
+  } = options;
+  const targetIdSet = targetItemIds
+    ? (targetItemIds instanceof Set ? targetItemIds : new Set(targetItemIds))
+    : null;
   const working = items.map((it) => ({ ...it }));
   const pendingIndices = working
-    .map((it, idx) => (it.status === 'pending' ? idx : -1))
+    .map((it, idx) => (it.status === 'pending' && (!targetIdSet || targetIdSet.has(it.id)) ? idx : -1))
     .filter((idx) => idx >= 0);
 
   const totalInRun = pendingIndices.length;
@@ -332,6 +347,13 @@ export async function runBatchUploadQueue(options: RunBatchUploadQueueOptions): 
     }
     const idx = pendingIndices[runPos]!;
     const item = working[idx]!;
+    if (getCurrentItems) {
+      const live = getCurrentItems().find((it) => it.id === item.id);
+      if (!live || live.status !== 'pending') {
+        skippedCount += 1;
+        continue;
+      }
+    }
     const customTitle = useSingleTitle
       ? singleCustomTitle!.trim()
       : (suggestSourceTitleFromFilename(item.name) || undefined);

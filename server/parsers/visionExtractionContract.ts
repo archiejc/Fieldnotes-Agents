@@ -121,6 +121,7 @@ export function parseVisionExtractionToBlocks(
   const blocks: PPStructureLayoutBlock[] = [];
   const captionOnlyIndices = new Set<number>();
   const tableCaptionIndices = new Set<number>();
+  const syntheticTableIndices = new Set<number>();
   let currentSectionTitle: string | null = null;
   let tableCounter = 0;
   let formulaCounter = 0;
@@ -162,11 +163,12 @@ export function parseVisionExtractionToBlocks(
           ? content
           : '';
         const capMatch = cleanCaption ? TABLE_CAPTION_RE.exec(cleanCaption) : null;
+        if (!capMatch) syntheticTableIndices.add(blocks.length);
         blocks.push({
           pageNo,
           kind: 'table',
           sectionTitle: currentSectionTitle,
-          locator: `Page ${pageNo} · ${capMatch ? `Table ${capMatch[1]}` : `Table ${tableCounter}`}`,
+          locator: `Page ${pageNo} · ${capMatch ? `Table ${capMatch[1]}` : `Table #${tableCounter}`}`,
           bbox,
           rawText: cleanCaption ? `${cleanCaption}\n${mdTable}` : mdTable,
           structuredPayload: { ...baseMeta, markdownTable: mdTable },
@@ -244,7 +246,16 @@ export function parseVisionExtractionToBlocks(
       blocks.push({ pageNo, kind, sectionTitle: currentSectionTitle, locator: sectionLocator(pageNo), bbox, rawText: content, structuredPayload: baseMeta });
     }
   }
-  return deduplicatePageFigureBlocks(blocks, { captionOnlyIndices, tableCaptionIndices });
+  const deduped = deduplicatePageFigureBlocks(blocks, {
+    captionOnlyIndices,
+    tableCaptionIndices,
+    syntheticTableIndices,
+  });
+  return deduped.map((blk) =>
+    blk.kind === 'table' && /^Page\s+\d+\s*·\s*Table\s+#\d+$/.test(blk.locator)
+      ? { ...blk, locator: blk.locator.replace(/Table\s+#(\d+)$/, 'Table $1') }
+      : blk,
+  );
 }
 
 export interface VisionPdfPipelineConfig {

@@ -5,9 +5,19 @@ export const DISABLED_PARSER_VALUES = new Set(['disabled', 'off', 'false', 'none
 export const BOILERPLATE_HEADER_FOOTER_RE =
   /^(?:contents\s+lists\s+available\s+at\s+sciencedirect|journal\s+homepage\s*:|preprint\s+submitted\s+to|https?:\/\/doi\.org\/|©\s*\d{4}|all\s+rights\s+reserved|received\s+\d+\s+[a-z]+|revised\s+\d+\s+[a-z]+|accepted\s+\d+\s+[a-z]+|available\s+online\s+\d+|article\s+info\b|article\s+history\b|corresponding\s+authors?\b|e-?mail\s+address(?:es)?\s*:|\d{1,3}$|page\s+\d+(?:\s+of\s+\d+)?$)/i;
 
-export const TABLE_CAPTION_RE = /^(?:Table|TABLE|Tab\.|表)\s*([0-9IVX]+[a-zA-Z]?)(.*)$/;
-export const FIGURE_CAPTION_RE = /^(?:Fig(?:ure)?\.?|FIG(?:URE)?\.?|Chart|Scheme|Plate|图)\s*([0-9IVX]+[a-zA-Z]?)(.*)$/;
-export const EXPLICIT_FIGURE_NUM_RE = /^(?:fig(?:ure)?\.?|chart|scheme|plate|图)\s*[0-9IVX]+/i;
+// Full hierarchical chapter numbers (e.g. 2.1, 2-1, 3.1.2, S1.2, A.1) plus strictly uppercase word-bounded Roman numerals.
+const CAPTION_NUM_TOKEN =
+  '(?:(?:[SA][.-]?)?[0-9]+(?:[.-][0-9]+)*[a-zA-Z]?(?![A-Za-z0-9]|-[A-Za-z])|(?<=[\\s.图表])[IVX]+(?![A-Za-z0-9]|-[A-Za-z]))';
+
+export const TABLE_CAPTION_RE = new RegExp(
+  `^(?:Table|TABLE|Tab\\.|表)\\s*(${CAPTION_NUM_TOKEN})(.*)$`,
+);
+export const FIGURE_CAPTION_RE = new RegExp(
+  `^(?:Fig(?:ure)?\\.?|FIG(?:URE)?\\.?|Chart|Scheme|Plate|图)\\s*(${CAPTION_NUM_TOKEN})(.*)$`,
+);
+export const EXPLICIT_FIGURE_NUM_RE = new RegExp(
+  `^(?:[Ff][Ii][Gg](?:[Uu][Rr][Ee])?\\.?|[Cc][Hh][Aa][Rr][Tt]|[Ss][Cc][Hh][Ee][Mm][Ee]|[Pp][Ll][Aa][Tt][Ee]|图)\\s*${CAPTION_NUM_TOKEN}`,
+);
 export const EQUATION_TRAILER_RE = /\((\d{1,2}[a-z]?)\)\s*$/;
 
 export const PAGE1_PUBLISHER_LOGO_RE =

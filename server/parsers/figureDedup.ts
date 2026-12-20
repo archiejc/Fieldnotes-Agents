@@ -10,16 +10,42 @@ const CAPTION_MIN_SIGNED_GAP = -6;
 const CAPTION_MIN_X_OVERLAP_RATIO = 0.3;
 const TABLE_CAPTION_MAX_VERTICAL_GAP = 12;
 
-const FLEX_TABLE_CAPTION_RE =
-  /^(?:table|tab\.?|表)\s*\.?\s*([0-9]+|[IVX]+)(?:\s*\(\s*([a-zA-Z])\s*\)|([a-zA-Z])(?![a-zA-Z]))?(.*)$/i;
-const FLEX_FIGURE_CAPTION_RE =
-  /^(?:fig(?:ure)?\.?|chart|scheme|plate|图)\s*\.?\s*([0-9]+|[IVX]+)(?:\s*\(\s*([a-zA-Z])\s*\)|([a-zA-Z])(?![a-zA-Z]))?(.*)$/i;
-const LOCATOR_EXPLICIT_FIGURE_RE =
-  /\b(?:fig(?:ure)?\.?|chart|scheme|plate|图)\s*\.?\s*([0-9]+|[IVX]+)(?:\s*\(\s*([a-zA-Z])\s*\)|([a-zA-Z])(?![a-zA-Z]))?\b/i;
+const FIG_PREFIX_SRC =
+  '(?:[Ff][Ii][Gg](?:[Uu][Rr][Ee])?\\.?|[Cc][Hh][Aa][Rr][Tt]|[Ss][Cc][Hh][Ee][Mm][Ee]|[Pp][Ll][Aa][Tt][Ee]|图)';
+const TBL_PREFIX_SRC =
+  '(?:[Tt][Aa][Bb][Ll][Ee]|[Tt][Aa][Bb]\\.?|表)';
+const NUM_BASE_SRC = '(?:[SA][.-]?)?[0-9]+(?:[.-][0-9]+)*';
+const NUM_SUB_SRC = '(?:\\s*\\(\\s*([a-zA-Z])\\s*\\)|([a-zA-Z])(?![A-Za-z0-9]))?';
+const ROMAN_BASE_SRC = '(?<=[\\s.图表])[IVX]+';
+const ROMAN_SUB_SRC = '(?:\\s*\\(\\s*([a-zA-Z])\\s*\\))?';
+const CAP_END_GUARD = '(?![A-Za-z0-9]|-[A-Za-z])';
+
+const FLEX_TABLE_NUM_RE = new RegExp(
+  `^${TBL_PREFIX_SRC}\\s*\\.?\\s*(${NUM_BASE_SRC})${NUM_SUB_SRC}${CAP_END_GUARD}(.*)$`,
+);
+const FLEX_TABLE_ROMAN_RE = new RegExp(
+  `^${TBL_PREFIX_SRC}\\s*\\.?\\s*(${ROMAN_BASE_SRC})${ROMAN_SUB_SRC}${CAP_END_GUARD}(.*)$`,
+);
+const FLEX_FIGURE_NUM_RE = new RegExp(
+  `^${FIG_PREFIX_SRC}\\s*\\.?\\s*(${NUM_BASE_SRC})${NUM_SUB_SRC}${CAP_END_GUARD}(.*)$`,
+);
+const FLEX_FIGURE_ROMAN_RE = new RegExp(
+  `^${FIG_PREFIX_SRC}\\s*\\.?\\s*(${ROMAN_BASE_SRC})${ROMAN_SUB_SRC}${CAP_END_GUARD}(.*)$`,
+);
+const LOCATOR_EXPLICIT_FIGURE_NUM_RE = new RegExp(
+  `(?:^|[\\s·(\\[\\u4E00-\\u9FFF])${FIG_PREFIX_SRC}\\s*\\.?\\s*(${NUM_BASE_SRC})${NUM_SUB_SRC}${CAP_END_GUARD}`,
+);
+const LOCATOR_EXPLICIT_FIGURE_ROMAN_RE = new RegExp(
+  `(?:^|[\\s·(\\[\\u4E00-\\u9FFF])${FIG_PREFIX_SRC}\\s*\\.?\\s*(${ROMAN_BASE_SRC})${ROMAN_SUB_SRC}${CAP_END_GUARD}`,
+);
 const LOCATOR_SYNTHETIC_FIGURE_RE =
   /\b(?:fig(?:ure)?\.?|chart|scheme|plate|图)\s*#\s*\d+/i;
-const LOCATOR_EXPLICIT_TABLE_RE =
-  /\b(?:table|tab\.?|表)\s*\.?\s*([0-9]+|[IVX]+)(?:\s*\(\s*([a-zA-Z])\s*\)|([a-zA-Z])(?![a-zA-Z]))?\b/i;
+const LOCATOR_EXPLICIT_TABLE_NUM_RE = new RegExp(
+  `(?:^|[\\s·(\\[\\u4E00-\\u9FFF])${TBL_PREFIX_SRC}\\s*\\.?\\s*(${NUM_BASE_SRC})${NUM_SUB_SRC}${CAP_END_GUARD}`,
+);
+const LOCATOR_EXPLICIT_TABLE_ROMAN_RE = new RegExp(
+  `(?:^|[\\s·(\\[\\u4E00-\\u9FFF])${TBL_PREFIX_SRC}\\s*\\.?\\s*(${ROMAN_BASE_SRC})${ROMAN_SUB_SRC}${CAP_END_GUARD}`,
+);
 const PROSE_REF_VERB_RE =
   /^(?:summarizes|summarise[sd]?|shows?|presents?|lists?|compares?|reports?|illustrates?|depicts?|demonstrates?|describes?|provides?|gives?|contains?|displays?|indicates?|reveals?|outlines?|details?|evaluates?|is|are|was|were|has|have|can|may|will)\b/i;
 const PLACEHOLDER_FIGURE_TEXT_RE =
@@ -44,6 +70,8 @@ export interface FigureDedupOptions {
   captionOnlyIndices?: ReadonlySet<number>;
   /** Block indices explicitly tagged as table captions (e.g., remote `table_title`). */
   tableCaptionIndices?: ReadonlySet<number>;
+  /** Block indices whose `Table N` locator is a synthetic sequential auto-counter (not a printed table number). */
+  syntheticTableIndices?: ReadonlySet<number>;
   /** Optional true graphic bbox per block index (before caption union) so wide text captions do not cause false overlap merges with adjacent independent figures. */
   visualBoxByIndex?: ReadonlyMap<number, AnchorBBoxJson>;
 }
@@ -108,26 +136,40 @@ function buildParsedFigureNumber(baseRaw: string, subRaw?: string): ParsedFigure
   return { full: `${base}${sub}`, base, sub, display };
 }
 
+function matchFigureCaptionParts(
+  text: string,
+  numRe: RegExp,
+  romanRe: RegExp,
+): ParsedFigureNumber | null {
+  const numMatch = numRe.exec(text);
+  if (numMatch) return buildParsedFigureNumber(numMatch[1]!, numMatch[2] || numMatch[3]);
+  const romanMatch = romanRe.exec(text);
+  if (romanMatch) return buildParsedFigureNumber(romanMatch[1]!, romanMatch[2]);
+  return null;
+}
+
 function matchFigureNumberInStart(text: string): ParsedFigureNumber | null {
   const clean = text.trim();
   if (!clean) return null;
-  const m = FLEX_FIGURE_CAPTION_RE.exec(clean);
-  if (!m) return null;
-  return buildParsedFigureNumber(m[1]!, m[2] || m[3]);
+  return matchFigureCaptionParts(clean, FLEX_FIGURE_NUM_RE, FLEX_FIGURE_ROMAN_RE);
 }
 
 function parseTableCaptionText(text: string): ParsedTableCaption | null {
   const clean = text.trim();
-  if (!clean || FLEX_FIGURE_CAPTION_RE.test(clean)) return null;
-  const m = FLEX_TABLE_CAPTION_RE.exec(clean);
+  if (!clean || matchFigureNumberInStart(clean)) return null;
+  const numMatch = FLEX_TABLE_NUM_RE.exec(clean);
+  const romanMatch = numMatch ? null : FLEX_TABLE_ROMAN_RE.exec(clean);
+  const m = numMatch ?? romanMatch;
   if (!m) return null;
   const base = m[1]!;
-  const sub = (m[2] || m[3] || '').toLowerCase();
-  const rest = m[4] ?? '';
+  const sub = (numMatch ? (m[2] || m[3] || '') : (m[2] || '')).toLowerCase();
+  const rest = (numMatch ? m[4] : m[3]) ?? '';
   const hasDelimiter = /^\s*[:：.。、\-–—]/.test(rest);
+  const startsWithCjkOrParen = /^[\u4E00-\u9FFF（(【「《]/.test(rest);
   const restAfterDelim = rest.replace(/^\s*[:：.。、\-–—]?\s*/, '');
-  // Require delimiter or clean caption tail (avoid matching words like "tablets" or "tabulate")
-  if (!hasDelimiter && rest.length > 0 && !/^\s/.test(rest)) return null;
+  // Require delimiter, whitespace, or CJK/opening-bracket tail (so tight Chinese captions like "表1数据来源" match,
+  // while glued English words like "tablets" or "tabulate" are rejected).
+  if (!hasDelimiter && !startsWithCjkOrParen && rest.length > 0 && !/^\s/.test(rest)) return null;
   const isProseRef = !hasDelimiter && PROSE_REF_VERB_RE.test(restAfterDelim);
   return {
     num: `${base.toLowerCase()}${sub}`,
@@ -166,16 +208,30 @@ function extractTableCaptionFromBlock(block: PPStructureLayoutBlock): ParsedTabl
   return { ...lineHit, text: fullText };
 }
 
-function extractExplicitTableNumber(block: PPStructureLayoutBlock): string | null {
-  const firstLine = firstNonEmptyLine(block.rawText);
+function extractExplicitTableNumber(
+  block: PPStructureLayoutBlock,
+  isSyntheticCounter = false,
+): string | null {
+  const trimmedRaw = block.rawText.trim();
+  const firstLine = firstNonEmptyLine(trimmedRaw);
   if (firstLine && !firstLine.startsWith('|')) {
     const hit = parseTableCaptionText(firstLine);
     if (hit && !hit.isProseRef) return hit.num;
   }
+  // Never mistake a synthetic sequential auto-counter (e.g. "Page 4 · Table 2" on a captionless pipe table)
+  // for a printed table number.
+  if (isSyntheticCounter || trimmedRaw.startsWith('|')) return null;
   if (block.locator && !/#\s*\d+/.test(block.locator)) {
-    const locMatch = LOCATOR_EXPLICIT_TABLE_RE.exec(block.locator);
-    if (locMatch) {
-      return `${locMatch[1]!.toLowerCase()}${(locMatch[2] || locMatch[3] || '').toLowerCase()}`;
+    const afterDot = block.locator.includes('·')
+      ? block.locator.slice(block.locator.indexOf('·') + 1).trim()
+      : block.locator.trim();
+    const numMatch = LOCATOR_EXPLICIT_TABLE_NUM_RE.exec(afterDot);
+    if (numMatch) {
+      return `${numMatch[1]!.toLowerCase()}${(numMatch[2] || numMatch[3] || '').toLowerCase()}`;
+    }
+    const romanMatch = LOCATOR_EXPLICIT_TABLE_ROMAN_RE.exec(afterDot);
+    if (romanMatch) {
+      return `${romanMatch[1]!.toLowerCase()}${(romanMatch[2] || '').toLowerCase()}`;
     }
   }
   return null;
@@ -197,8 +253,8 @@ function extractExplicitFigureNumber(block: PPStructureLayoutBlock): ParsedFigur
   const loc = (block.locator ?? '').trim();
   if (loc && !LOCATOR_SYNTHETIC_FIGURE_RE.test(loc) && !isPlaceholderFigureText(block.rawText)) {
     const afterDot = loc.includes('·') ? loc.slice(loc.indexOf('·') + 1).trim() : loc;
-    const locMatch = LOCATOR_EXPLICIT_FIGURE_RE.exec(afterDot);
-    if (locMatch) return buildParsedFigureNumber(locMatch[1]!, locMatch[2] || locMatch[3]);
+    const locNum = matchFigureCaptionParts(afterDot, LOCATOR_EXPLICIT_FIGURE_NUM_RE, LOCATOR_EXPLICIT_FIGURE_ROMAN_RE);
+    if (locNum) return locNum;
   }
   return null;
 }
@@ -285,9 +341,15 @@ function chooseRicherCaption(a: PPStructureLayoutBlock, b: PPStructureLayoutBloc
   const capB = (b.structuredPayload?.figureCaption ?? '').trim();
   const cleanA = isPlaceholderFigureText(capA) ? '' : capA;
   const cleanB = isPlaceholderFigureText(capB) ? '' : capB;
-  const expA = Boolean(cleanA && matchFigureNumberInStart(cleanA));
-  const expB = Boolean(cleanB && matchFigureNumberInStart(cleanB));
+  const numA = cleanA ? matchFigureNumberInStart(cleanA) : null;
+  const numB = cleanB ? matchFigureNumberInStart(cleanB) : null;
+  const expA = Boolean(numA);
+  const expB = Boolean(numB);
 
+  // Parent-over-subpanel rule: always preserve the parent figure caption over a subpanel caption
+  // of the same base number regardless of caption string length.
+  if (numA && !numA.sub && numB?.sub && numA.base === numB.base) return cleanA;
+  if (numB && !numB.sub && numA?.sub && numB.base === numA.base) return cleanB;
   if (expA && !expB) return cleanA;
   if (expB && !expA) return cleanB;
   if (cleanA && cleanB) {
@@ -298,13 +360,21 @@ function chooseRicherCaption(a: PPStructureLayoutBlock, b: PPStructureLayoutBloc
     if (bNorm.includes(aNorm)) return cleanB;
     return cleanA.length >= cleanB.length ? cleanA : cleanB;
   }
+  const txtA = isPlaceholderFigureText(a.rawText) ? '' : a.rawText.trim();
+  const txtB = isPlaceholderFigureText(b.rawText) ? '' : b.rawText.trim();
+  const txtNumA = txtA ? matchFigureNumberInStart(firstNonEmptyLine(txtA)) : null;
+  const txtNumB = txtB ? matchFigureNumberInStart(firstNonEmptyLine(txtB)) : null;
+  if (!cleanA && numB?.sub && txtNumA && !txtNumA.sub && txtNumA.base === numB.base) return txtA.slice(0, 320);
+  if (!cleanB && numA?.sub && txtNumB && !txtNumB.sub && txtNumB.base === numA.base) return txtB.slice(0, 320);
   if (cleanA) return cleanA;
   if (cleanB) return cleanB;
 
-  const txtA = isPlaceholderFigureText(a.rawText) ? '' : a.rawText.trim();
-  const txtB = isPlaceholderFigureText(b.rawText) ? '' : b.rawText.trim();
-  if (txtA && matchFigureNumberInStart(firstNonEmptyLine(txtA))) return txtA.slice(0, 320);
-  if (txtB && matchFigureNumberInStart(firstNonEmptyLine(txtB))) return txtB.slice(0, 320);
+  if (txtNumA && !txtNumB) return txtA.slice(0, 320);
+  if (txtNumB && !txtNumA) return txtB.slice(0, 320);
+  if (txtNumA && !txtNumA.sub && txtNumB?.sub && txtNumA.base === txtNumB.base) return txtA.slice(0, 320);
+  if (txtNumB && !txtNumB.sub && txtNumA?.sub && txtNumB.base === txtNumA.base) return txtB.slice(0, 320);
+  if (txtNumA) return txtA.slice(0, 320);
+  if (txtNumB) return txtB.slice(0, 320);
   return capA || capB || txtA.slice(0, 240) || txtB.slice(0, 240);
 }
 
@@ -347,6 +417,7 @@ interface WorkingItem {
   orderIdx: number;
   captionOnly: boolean;
   tableCaption: boolean;
+  syntheticTable: boolean;
   /** True visual graphic bbox if known (before unioning with a wide text caption). */
   visualBox: AnchorBBoxJson | null;
   removed: boolean;
@@ -415,7 +486,7 @@ function attachTableCaptionToPageTables(
   for (const tblItem of pageTables) {
     if (tblItem.removed) continue;
     const tbl = tblItem.block;
-    const tblExplicitNum = extractExplicitTableNumber(tbl);
+    const tblExplicitNum = extractExplicitTableNumber(tbl, tblItem.syntheticTable);
     const sameNum = tblExplicitNum !== null && tblExplicitNum === capInfo.num;
     const hasDifferentExplicitNum = tblExplicitNum !== null && tblExplicitNum !== capInfo.num;
     if (hasDifferentExplicitNum && tbl.rawText.trim() && !tbl.rawText.trim().startsWith('|') && parseTableCaptionText(firstNonEmptyLine(tbl.rawText))) {
@@ -467,6 +538,7 @@ function attachTableCaptionToPageTables(
     bbox: unionBBoxes([tbl.bbox, capBox]),
     rawText: mergedRawText,
   };
+  bestTable.syntheticTable = false;
   capItem.removed = true;
   return true;
 }
@@ -474,7 +546,10 @@ function attachTableCaptionToPageTables(
 function demoteToParagraph(item: WorkingItem): void {
   const b = item.block;
   const text = b.rawText.trim() || (b.structuredPayload?.figureCaption ?? '').trim();
-  if (text.length < 6 || /^(?:table|tab\.?|表)\s*\.?\s*[0-9IVX]+[a-zA-Z]?[.:\-–—]?$/i.test(text)) {
+  const bareTableMatch = FLEX_TABLE_NUM_RE.exec(text) ?? FLEX_TABLE_ROMAN_RE.exec(text);
+  const isBareTableStub = bareTableMatch !== null
+    && /^[.:\-–—]?$/.test(((bareTableMatch.length >= 5 ? bareTableMatch[4] : bareTableMatch[3]) ?? '').trim());
+  if (text.length < 6 || isBareTableStub) {
     item.removed = true;
     return;
   }
@@ -622,6 +697,7 @@ export function deduplicatePageFigureBlocks(
     orderIdx: idx,
     captionOnly: Boolean(options?.captionOnlyIndices?.has(idx)),
     tableCaption: Boolean(options?.tableCaptionIndices?.has(idx)),
+    syntheticTable: Boolean(options?.syntheticTableIndices?.has(idx)),
     visualBox: options?.visualBoxByIndex?.get(idx) ?? null,
     removed: false,
   }));
